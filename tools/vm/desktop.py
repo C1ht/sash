@@ -141,6 +141,9 @@ try:
     check("after a restart the shell starts again and the setting is still kept",
           applied == "1" and still == "1", f"shell starts: {applied}, kept: {still}")
     sh(vm, "cp /tmp/sash.log /tmp/sash-desktop.log; systemctl stop sash-session; chvt 1")
+    # Leave the guest as it was for the other scenarios: no kept settings (this run
+    # chose Light) and no installed shell or Settings.
+    sh(vm, f"rm -rf {STATE}; rm -f /usr/bin/sash-shell /usr/bin/sash-settings")
 finally:
     vm.stop()
     print(f"\n{sum(ok for _, ok in results)} of {len(results)} checks passed")

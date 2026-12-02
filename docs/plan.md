@@ -848,6 +848,7 @@ The report is docs/m19-investigation.md: tables A to E and eight questions for t
   - The VM's renderer-recovery check (every swap failing) saw no timed retries once sash-shell was installed in the guest: a frame asked for during the backoff (the shell's first commits) was drawn at once, failed again and reached the rebuild and the give-up early. Both backends now hold frames while a retry is armed; the retry timer draws in full (the M11a rule).
   - The VM's titles check sampled the old reserved slot, which now holds the minimize glyph; it samples the 8 px margin after the three buttons.
   - tools/check-deps.sh allowed only `-p sash-wm` builds in build-iso.sh; the shell and Settings are each built with their own `-p` (no workspace build, no feature unification for sash-wm).
+  - The VM scenarios shared state: desktop.py left `appearance=light` in the guest, so the full scenario's titles check compared against the dark bar. desktop.py now restores the guest when it ends; scenario.py starts from the default settings. Final VM runs: scenario 38 of 38, desktop 7 of 7.
 - **Green commits for the owner to tag** (tools/check-all.sh passed on each): d1fb955 (D2), e7c2af0 (D4; D3's commit fec9c3e failed clippy, fixed in D4), be7882c (D5/D6), 0efc991 (D7). D10's commit follows with its own run.
 
 **Decisions (Claude, under the mandate; for the owner to review):**

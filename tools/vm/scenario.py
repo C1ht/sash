@@ -184,6 +184,9 @@ try:
     # Kernel messages on the serial console would mix into command output.
     sh(vm, "dmesg -n 1")
     sh(vm, "mkdir -p /mnt/sash; mountpoint -q /mnt/sash || mount -o ro /dev/sr0 /mnt/sash")
+    # The default settings: nothing kept from another run (tools/vm/desktop.py changes
+    # the appearance).
+    sh(vm, "rm -rf /home/sash/.local/state/sash")
     print("guest:", sh(vm, "uname -r; cat /etc/debian_version").replace("\n", " "))
 
     # 1. Starts on the console (no --backend: it chooses DRM itself) and shows two
