@@ -44,6 +44,18 @@ struct WindowState {
     /// the order it was floated in; it returns to its leaf when there is room again,
     /// unless it was touched (`touch`) while floating.
     floated_for_size: Option<u64>,
+    /// Minimized (docs/plan.md, "Usable desktop", decision 6): not drawn, not hit, never
+    /// focused; with where it returns to.
+    minimized: Option<Restore>,
+}
+
+/// Where a minimized window returns to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Restore {
+    /// Its leaf (a placeholder while minimized), or the pointer's tile.
+    Tile,
+    /// Its floating rectangle (None: it had none yet).
+    Float(Option<Rect>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -77,7 +89,7 @@ pub struct Presentation {
 
 impl WindowState {
     fn mode(&self) -> Mode {
-        if self.forced {
+        if self.forced || self.minimized.is_some() {
             Mode::Floating
         } else {
             self.own_mode
@@ -511,6 +523,7 @@ impl MonitorLayout {
             snap: None,
             maximized_tiled: false,
             floated_for_size: None,
+            minimized: None,
         };
         let mode = state.mode();
         self.windows.insert(window, state);
@@ -635,6 +648,10 @@ impl MonitorLayout {
     /// (plus its decorations), clamped; forced windows centered over their parent (or
     /// the output), others cascaded. Returns the window's rectangle.
     pub fn place(&mut self, window: WindowId, size: (i32, i32)) -> Option<Rect> {
+        // A minimized window is left alone until it is restored.
+        if self.is_minimized(window) {
+            return None;
+        }
         let state = self.windows.get(&window)?;
         if state.mode() == Mode::Floating
             && !self.floating.contains(window)
@@ -683,11 +700,15 @@ impl MonitorLayout {
         }
         if self.focused == Some(window) {
             self.focused = None;
+            let siblings: Vec<WindowId> = siblings
+                .into_iter()
+                .filter(|w| !self.is_minimized(*w))
+                .collect();
             let next = match state.mode() {
                 Mode::Tiled => self.most_recent_of(&siblings),
                 Mode::Floating => None,
             }
-            .or_else(|| self.history.last().copied());
+            .or_else(|| self.most_recent_shown());
             if let Some(next) = next {
                 self.focus(next);
             }
@@ -745,7 +766,7 @@ impl MonitorLayout {
     /// Focuses and raises a window without recording it in the history (while
     /// cycling with mod+Tab).
     pub fn preview_focus(&mut self, window: WindowId) -> bool {
-        if !self.contains(window) {
+        if !self.contains(window) || self.is_minimized(window) {
             return false;
         }
         self.focused = Some(window);
@@ -769,6 +790,7 @@ impl MonitorLayout {
     pub fn recent_first(&self) -> Vec<WindowId> {
         let mut order: Vec<WindowId> = self.history.iter().rev().copied().collect();
         order.extend(self.windows().filter(|w| !self.history.contains(w)));
+        order.retain(|w| !self.is_minimized(*w));
         order
     }
 
@@ -961,6 +983,10 @@ impl MonitorLayout {
     /// pre-snap rectangle). Fixed-size windows never snap. Returns false if nothing
     /// happened.
     pub fn snap(&mut self, window: WindowId, zone: ZoneId) -> bool {
+        // A minimized window is left alone until it is restored.
+        if self.is_minimized(window) {
+            return false;
+        }
         self.touch(window);
         let Some(rect) = self.zone_rect(zone) else {
             return false;
@@ -987,6 +1013,10 @@ impl MonitorLayout {
     /// Unsnaps a window back to its pre-snap rectangle. Returns false if it was not
     /// snapped.
     pub fn unsnap_restore(&mut self, window: WindowId) -> bool {
+        // A minimized window is left alone until it is restored.
+        if self.is_minimized(window) {
+            return false;
+        }
         if self.mode(window) != Some(Mode::Floating) {
             return false;
         }
@@ -1007,6 +1037,9 @@ impl MonitorLayout {
         grabbed: (i32, i32),
         pointer: (i32, i32),
     ) -> Option<Rect> {
+        if self.is_minimized(window) {
+            return None;
+        }
         let snap = self
             .snapped_zone(window)
             .and(self.windows.get(&window)?.snap)?;
@@ -1022,6 +1055,10 @@ impl MonitorLayout {
     /// first; the pre-snap rectangle is kept as for other snaps). A fullscreen window
     /// ignores it, and so does a window already in `zone`.
     pub fn snap_quarter(&mut self, window: WindowId, zone: ZoneId) -> bool {
+        // A minimized window is left alone until it is restored.
+        if self.is_minimized(window) {
+            return false;
+        }
         self.touch(window);
         if self.fullscreen == Some(window) || self.snapped_zone(window) == Some(zone) {
             return false;
@@ -1040,6 +1077,10 @@ impl MonitorLayout {
     /// mod+arrow, by the state table (snap::snap_step). Maximize on a tiled window
     /// keeps its leaf; other zones float a tiled window first.
     pub fn snap_key(&mut self, window: WindowId, key: Direction) -> bool {
+        // A minimized window is left alone until it is restored.
+        if self.is_minimized(window) {
+            return false;
+        }
         self.touch(window);
         let Some(state) = self.windows.get(&window) else {
             return false;
@@ -1088,6 +1129,10 @@ impl MonitorLayout {
     /// Client set_maximized / unset_maximized. A tiled window keeps its leaf; a
     /// floating one snaps to the maximized zone. Fixed-size windows never maximize.
     pub fn set_maximized(&mut self, window: WindowId, maximized: bool) -> bool {
+        // A minimized window is left alone until it is restored.
+        if self.is_minimized(window) {
+            return false;
+        }
         self.touch(window);
         let Some(state) = self.windows.get(&window) else {
             return false;
@@ -1120,6 +1165,10 @@ impl MonitorLayout {
     /// new one replaces the old, which keeps its previous state. A window that goes
     /// fullscreen gets focus.
     pub fn set_fullscreen(&mut self, window: WindowId, fullscreen: bool) -> bool {
+        // A minimized window is left alone until it is restored.
+        if self.is_minimized(window) {
+            return false;
+        }
         self.touch(window);
         if !self.contains(window) {
             return false;
@@ -1178,6 +1227,10 @@ impl MonitorLayout {
     /// where its tile is); a floating window returns to its leaf. Does nothing on a
     /// forced-floating window.
     pub fn toggle(&mut self, window: WindowId) -> bool {
+        // A minimized window is left alone until it is restored.
+        if self.is_minimized(window) {
+            return false;
+        }
         let Some(state) = self.windows.get(&window) else {
             return false;
         };
@@ -1322,9 +1375,122 @@ impl MonitorLayout {
         }
     }
 
+    /// Tests: whether `window` was floated by the shrink rule (M19b) and may return.
+    #[cfg(test)]
+    pub fn is_floated_for_size(&self, window: WindowId) -> bool {
+        self.windows
+            .get(&window)
+            .is_some_and(|s| s.floated_for_size.is_some())
+    }
+
+    /// Whether `window` is minimized.
+    pub fn is_minimized(&self, window: WindowId) -> bool {
+        self.windows
+            .get(&window)
+            .is_some_and(|s| s.minimized.is_some())
+    }
+
+    /// The most recently focused window that is not minimized.
+    fn most_recent_shown(&self) -> Option<WindowId> {
+        self.history
+            .iter()
+            .rev()
+            .copied()
+            .find(|w| !self.is_minimized(*w))
+    }
+
+    /// Minimizes a window (docs/plan.md, "Usable desktop", decision 6): a tile's leaf
+    /// becomes a placeholder (its sibling takes the space), a floating window leaves
+    /// the stack; it ends fullscreen first. Focus goes to the most recently focused
+    /// window still shown. Returns false if it was minimized already or is unknown.
+    pub fn minimize(&mut self, window: WindowId) -> bool {
+        let Some(state) = self.windows.get(&window) else {
+            return false;
+        };
+        if state.minimized.is_some() {
+            return false;
+        }
+        if self.fullscreen == Some(window) {
+            self.set_fullscreen(window, false);
+        }
+        let state = self.windows.get(&window).expect("checked");
+        let restore = match state.mode() {
+            Mode::Tiled => Restore::Tile,
+            Mode::Floating => Restore::Float(self.floating.rect_of(window)),
+        };
+        self.windows.get_mut(&window).expect("checked").minimized = Some(restore);
+        self.tree.set_mode(window, Mode::Floating);
+        self.floating.remove(window);
+        if self.focused == Some(window) {
+            self.focused = None;
+            if let Some(next) = self.most_recent_shown() {
+                self.focus(next);
+            }
+        }
+        self.touch(window);
+        true
+    }
+
+    /// Restores a minimized window and focuses it. A tile goes to the tile under
+    /// `pointer` by the M19b rules when the pointer is over one, otherwise back to its
+    /// own leaf; if the tiles would not hold the minimum it floats from its tile. A
+    /// floating window returns to its rectangle. Returns false if it was not
+    /// minimized.
+    pub fn restore(&mut self, window: WindowId, pointer: Option<(i32, i32)>) -> bool {
+        let Some(restore) = self
+            .windows
+            .get_mut(&window)
+            .and_then(|s| s.minimized.take())
+        else {
+            return false;
+        };
+        let mode = self.windows.get(&window).expect("known").mode();
+        self.tree.set_mode(window, mode);
+        // By the mode it has now: it may have become forced or unforced meanwhile.
+        let mut tile_rect = None;
+        if mode == Mode::Tiled {
+            let at = pointer.filter(|(x, y)| self.tile_at(*x, *y).is_some());
+            if at.is_some() {
+                self.tree.remove_returning_sibling(window);
+                self.place_tiled(window, at);
+            }
+            if self.mode(window) == Some(Mode::Tiled)
+                && !(self.tiles_fit() && self.holds_minimum(window, true))
+            {
+                // No room: it floats (placed below, from its tile at the latest).
+                tile_rect = self.tree.rect_of(window).map(|r| self.inset(r));
+                self.set_own_mode(window, Mode::Floating);
+            }
+        }
+        if self.mode(window) == Some(Mode::Floating) && !self.floating.contains(window) {
+            // A snapped window returns to its zone as it is now (the area may have
+            // changed while it was minimized); else its rectangle from before.
+            let state = self.windows.get(&window).expect("known");
+            let saved = match restore {
+                Restore::Float(rect) => rect,
+                Restore::Tile => None,
+            };
+            let rect = state
+                .snap
+                .and_then(|z| self.zone_rect(z.zone))
+                .or(saved)
+                .or(state.last_floating)
+                .or(tile_rect);
+            if let Some(rect) = rect {
+                self.floating.insert_at(window, rect);
+            }
+        }
+        self.focus(window);
+        true
+    }
+
     /// Floats a tiled window where its tile is (a drag or keyboard move on a tiled
     /// window). Returns false if it was not tiled.
     pub fn float_in_place(&mut self, window: WindowId) -> bool {
+        // A minimized window is left alone until it is restored.
+        if self.is_minimized(window) {
+            return false;
+        }
         if self.mode(window) != Some(Mode::Tiled) {
             return false;
         }
@@ -1370,7 +1536,7 @@ impl MonitorLayout {
         let floating: Vec<WindowId> = self
             .windows
             .iter()
-            .filter(|(_, s)| s.mode() == Mode::Floating && !s.forced)
+            .filter(|(_, s)| s.mode() == Mode::Floating && !s.forced && s.minimized.is_none())
             .map(|(w, _)| *w)
             .collect();
         for window in floating {
@@ -1488,6 +1654,10 @@ impl MonitorLayout {
     /// is clamped to the window's limits, the position by the visibility rule. A
     /// snapped window stops being snapped.
     pub fn set_floating_rect(&mut self, window: WindowId, rect: Rect) -> Option<Rect> {
+        // A minimized window is left alone until it is restored.
+        if self.is_minimized(window) {
+            return None;
+        }
         let state = self.windows.get_mut(&window)?;
         if state.mode() == Mode::Floating {
             state.snap = None;
@@ -1500,6 +1670,10 @@ impl MonitorLayout {
 
     /// Keyboard move by (dx, dy). A tiled window is floated in place first.
     pub fn move_by(&mut self, window: WindowId, dx: i32, dy: i32) -> Option<Rect> {
+        // A minimized window is left alone until it is restored.
+        if self.is_minimized(window) {
+            return None;
+        }
         self.touch(window);
         self.float_in_place(window);
         let r = self.floating.rect_of(window)?;
@@ -1510,6 +1684,10 @@ impl MonitorLayout {
     /// tiled window moves the split on its right (dw) and bottom (dh) edges, and nothing
     /// happens on an edge that lies on the output boundary.
     pub fn resize_by(&mut self, window: WindowId, dw: i32, dh: i32) -> Option<Rect> {
+        // A minimized window is left alone until it is restored.
+        if self.is_minimized(window) {
+            return None;
+        }
         if self.mode(window) == Some(Mode::Tiled) {
             for (side, delta) in [(Side::Right, dw), (Side::Bottom, dh)] {
                 if delta != 0
@@ -1677,12 +1855,26 @@ impl MonitorLayout {
             );
         }
         match self.focused {
-            Some(f) => assert!(self.contains(f), "focus on an unknown window"),
-            // Only windows that never had focus (opened, not mapped yet: M9e).
+            Some(f) => {
+                assert!(self.contains(f), "focus on an unknown window");
+                assert!(!self.is_minimized(f), "focus on minimized {f:?}");
+            }
+            // Only windows that never had focus (opened, not mapped yet: M9e), or
+            // minimized ones.
             None => assert!(
-                self.windows.keys().all(|w| !self.history.contains(w)),
+                self.windows
+                    .keys()
+                    .all(|w| !self.history.contains(w) || self.is_minimized(*w)),
                 "windows that had focus exist but none is focused"
             ),
+        }
+        for (window, state) in &self.windows {
+            if state.minimized.is_some() {
+                assert!(
+                    !stack.contains(window),
+                    "minimized {window:?} is in the stacking order"
+                );
+            }
         }
         for (window, state) in &self.windows {
             if let (Mode::Floating, Some(snap), Some(rect)) =

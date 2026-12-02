@@ -1,0 +1,428 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! The shell's view of the windows (owner, 2026-12-02; docs/plan.md, "Usable desktop",
+//! decisions 3, 4 and 7):
+//!
+//! - ext-foreign-toplevel-list-v1 through Smithay: a handle per mapped window with its
+//!   title and app id. Both are untrusted client text: forwarded to the shell, never
+//!   logged or recorded.
+//! - sash_shell_v1 (protocols/sash-shell-v1.xml): the state the dock shows (focused,
+//!   minimized, needs attention, fullscreen, maximized), the actions it takes
+//!   (activate, close, minimize, start Settings, end the session), the launcher's
+//!   dismiss-on-outside-press grab and the launcher keybind.
+//!
+//! Both globals are visible only to the shell's privileged connection
+//! (`trust::shell_only`).
+
+use std::collections::{HashMap, HashSet};
+
+use smithay::{
+    reexports::wayland_server::{
+        Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource,
+        backend::ClientId, protocol::wl_surface::WlSurface,
+    },
+    utils::{Logical, Point},
+    wayland::{
+        compositor,
+        foreign_toplevel_list::{
+            ForeignToplevelHandle, ForeignToplevelListHandler, ForeignToplevelListState,
+        },
+        shell::xdg::XdgToplevelSurfaceData,
+    },
+};
+
+use crate::{
+    layout::WindowId,
+    sash_protocols::shell::{
+        sash_dismiss_grab_v1::{self, SashDismissGrabV1},
+        sash_shell_v1::{self, SashShellV1, State},
+    },
+    state::Sash,
+};
+
+/// Titles sent to the shell are cut to this many bytes (sash-text's client text cap).
+const TITLE_BYTES: usize = 1024;
+/// App ids sent to the shell are cut to this many bytes.
+const APP_ID_BYTES: usize = 256;
+/// Dismiss grabs at most (one launcher; a few for safety).
+const GRABS: usize = 4;
+
+/// One listed window.
+struct Listed {
+    handle: ForeignToplevelHandle,
+    /// The state last sent to the shells.
+    sent: Option<State>,
+}
+
+/// A dismiss grab: the surface it guards.
+struct Grab {
+    resource: SashDismissGrabV1,
+    surface: WlSurface,
+}
+
+pub struct WindowList {
+    list: ForeignToplevelListState,
+    listed: HashMap<WindowId, Listed>,
+    /// Bound sash_shell_v1 objects.
+    shells: Vec<SashShellV1>,
+    /// Windows that asked for attention (activation refused) since their last focus.
+    pub attention: HashSet<WindowId>,
+    grabs: Vec<Grab>,
+    /// Windows whose title or app id changed since the last refresh.
+    dirty: HashSet<WindowId>,
+}
+
+impl WindowList {
+    pub fn new(display: &DisplayHandle) -> Self {
+        display.create_global::<Sash, SashShellV1, ()>(1, ());
+        Self {
+            list: ForeignToplevelListState::new_with_filter::<Sash>(
+                display,
+                crate::trust::shell_only,
+            ),
+            listed: HashMap::new(),
+            shells: Vec::new(),
+            attention: HashSet::new(),
+            grabs: Vec::new(),
+            dirty: HashSet::new(),
+        }
+    }
+
+    /// The window a foreign toplevel identifier names.
+    fn window(&self, identifier: &str) -> Option<WindowId> {
+        self.listed
+            .iter()
+            .find(|(_, l)| l.handle.identifier() == identifier)
+            .map(|(id, _)| *id)
+    }
+}
+
+/// Cuts `text` to at most `max` bytes at a character boundary.
+fn cut(mut text: String, max: usize) -> String {
+    if text.len() > max {
+        let mut end = max;
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        text.truncate(end);
+    }
+    text
+}
+
+/// A toplevel's title and app id, cut to the limits.
+fn strings_of(surface: &WlSurface) -> (String, String) {
+    compositor::with_states(surface, |states| {
+        states
+            .data_map
+            .get::<XdgToplevelSurfaceData>()
+            .and_then(|data| data.lock().ok())
+            .map(|d| {
+                (
+                    cut(d.title.clone().unwrap_or_default(), TITLE_BYTES),
+                    cut(d.app_id.clone().unwrap_or_default(), APP_ID_BYTES),
+                )
+            })
+            .unwrap_or_default()
+    })
+}
+
+impl ForeignToplevelListHandler for Sash {
+    fn foreign_toplevel_list_state(&mut self) -> &mut ForeignToplevelListState {
+        &mut self.window_list.list
+    }
+}
+
+crate::limits::counted_global!(smithay::reexports::wayland_protocols::ext::foreign_toplevel_list::v1::server::ext_foreign_toplevel_list_v1::ExtForeignToplevelListV1: smithay::wayland::foreign_toplevel_list::ForeignToplevelListGlobalData => ForeignToplevelListState);
+smithay::reexports::wayland_server::delegate_dispatch!(Sash: [smithay::reexports::wayland_protocols::ext::foreign_toplevel_list::v1::server::ext_foreign_toplevel_list_v1::ExtForeignToplevelListV1: ()] => ForeignToplevelListState);
+smithay::reexports::wayland_server::delegate_dispatch!(Sash: [smithay::reexports::wayland_protocols::ext::foreign_toplevel_list::v1::server::ext_foreign_toplevel_handle_v1::ExtForeignToplevelHandleV1: ForeignToplevelHandle] => ForeignToplevelListState);
+
+impl Sash {
+    /// A window mapped: it joins the list.
+    pub fn list_window(&mut self, id: WindowId) {
+        if self.window_list.listed.contains_key(&id) {
+            return;
+        }
+        let Some(surface) = self
+            .windows
+            .by_id(id)
+            .and_then(|m| m.window.toplevel().map(|t| t.wl_surface().clone()))
+        else {
+            return;
+        };
+        let (title, app_id) = strings_of(&surface);
+        let handle = self.window_list.list.new_toplevel::<Sash>(title, app_id);
+        self.window_list
+            .listed
+            .insert(id, Listed { handle, sent: None });
+    }
+
+    /// A window unmapped or was destroyed: it leaves the list.
+    pub fn unlist_window(&mut self, id: WindowId) {
+        if let Some(listed) = self.window_list.listed.remove(&id) {
+            self.window_list.list.remove_toplevel(&listed.handle);
+        }
+        self.window_list.attention.remove(&id);
+        self.window_list.dirty.remove(&id);
+    }
+
+    /// The title or app id of a window changed: sent with the next refresh.
+    pub fn window_strings_changed(&mut self, surface: &WlSurface) {
+        if let Some(id) = self.windows.by_surface(surface).map(|m| m.id)
+            && self.window_list.listed.contains_key(&id)
+        {
+            self.window_list.dirty.insert(id);
+        }
+    }
+
+    /// What the shell is told about a window.
+    fn shell_state(&self, id: WindowId) -> State {
+        let layout = &self.windows.layout;
+        let mut state = State::empty();
+        if self.activated_window() == Some(id) {
+            state |= State::Focused;
+        }
+        if layout.is_minimized(id) {
+            state |= State::Minimized;
+        }
+        if self.window_list.attention.contains(&id) {
+            state |= State::Attention;
+        }
+        if layout.fullscreen() == Some(id) {
+            state |= State::Fullscreen;
+        }
+        if layout.is_maximized(id) {
+            state |= State::Maximized;
+        }
+        state
+    }
+
+    /// Sends what changed to the shells: titles and app ids, then states. Called after
+    /// every layout or focus change (`sync_keyboard_focus`).
+    pub fn refresh_window_list(&mut self) {
+        // A focused window no longer needs attention.
+        if let Some(focused) = self.activated_window() {
+            self.window_list.attention.remove(&focused);
+        }
+        for id in std::mem::take(&mut self.window_list.dirty) {
+            let Some(surface) = self
+                .windows
+                .by_id(id)
+                .and_then(|m| m.window.toplevel().map(|t| t.wl_surface().clone()))
+            else {
+                continue;
+            };
+            let (title, app_id) = strings_of(&surface);
+            if let Some(listed) = self.window_list.listed.get(&id) {
+                let handle = &listed.handle;
+                let changed = handle.title() != title || handle.app_id() != app_id;
+                if changed {
+                    handle.send_title(&title);
+                    handle.send_app_id(&app_id);
+                    handle.send_done();
+                }
+            }
+        }
+        let ids: Vec<WindowId> = self.window_list.listed.keys().copied().collect();
+        for id in ids {
+            let state = self.shell_state(id);
+            let listed = self.window_list.listed.get_mut(&id).expect("listed");
+            if listed.sent == Some(state) {
+                continue;
+            }
+            listed.sent = Some(state);
+            let identifier = listed.handle.identifier();
+            for shell in &self.window_list.shells {
+                shell.window_state(identifier.clone(), state);
+            }
+        }
+    }
+
+    /// A pointer press at `location`: true if a dismiss grab took it (the press is not
+    /// delivered; the grab's owner was told).
+    pub fn dismiss_grab_press(&mut self, location: Point<f64, Logical>) -> bool {
+        self.window_list
+            .grabs
+            .retain(|g| g.resource.is_alive() && g.surface.is_alive());
+        if self.window_list.grabs.is_empty() {
+            return false;
+        }
+        // A press on a grabbed surface or one of its popups is the launcher's own.
+        let on_grabbed = self
+            .layer_above(location)
+            .and_then(|(id, _)| self.layers.by_id(id))
+            .is_some_and(|entry| {
+                self.window_list
+                    .grabs
+                    .iter()
+                    .any(|g| entry.handle.wl_surface() == &g.surface)
+            });
+        if on_grabbed {
+            return false;
+        }
+        let shown = self.layer_roots();
+        let mut took = false;
+        for grab in std::mem::take(&mut self.window_list.grabs) {
+            if shown.contains(&grab.surface) {
+                grab.resource.dismissed();
+                took = true;
+            }
+        }
+        took
+    }
+
+    /// The launcher keybind: tells the shells to open or close the launcher.
+    pub fn toggle_launcher(&mut self, serial: u32) {
+        for shell in &self.window_list.shells {
+            shell.toggle_launcher(serial);
+        }
+    }
+
+    /// sash_shell_v1.activate: restore, focus and raise.
+    fn shell_activate(&mut self, id: WindowId) {
+        let pointer = self.restore_pointer();
+        if self.windows.layout.is_minimized(id) {
+            self.windows.layout.restore(id, pointer);
+        }
+        self.focus_window(id);
+        self.arrange();
+    }
+
+    /// Where a restored tile goes: the pointer's tile, if the pointer moved and is not
+    /// over a layer surface above the windows (from the dock: its own slot).
+    pub fn restore_pointer(&self) -> Option<(i32, i32)> {
+        self.seat
+            .get_pointer()
+            .filter(|_| self.pointer_has_moved)
+            .map(|p| p.current_location())
+            .filter(|at| self.layer_above(*at).is_none())
+            .map(|at| (at.x.floor() as i32, at.y.floor() as i32))
+    }
+
+    /// Minimizes a window (the shell, the bar's button, the keybind).
+    pub fn minimize_window(&mut self, id: WindowId) {
+        self.dismiss_popups(id);
+        if self.windows.layout.minimize(id) {
+            self.arrange();
+        }
+    }
+}
+
+impl GlobalDispatch<SashShellV1, ()> for Sash {
+    fn bind(
+        state: &mut Self,
+        dh: &DisplayHandle,
+        client: &Client,
+        resource: New<SashShellV1>,
+        _: &(),
+        data_init: &mut DataInit<'_, Self>,
+    ) {
+        let shell = data_init.init(resource, ());
+        crate::limits::count_bind(dh, client);
+        // Every listed window's state, right away.
+        let ids: Vec<WindowId> = state.window_list.listed.keys().copied().collect();
+        for id in ids {
+            let s = state.shell_state(id);
+            let identifier = state.window_list.listed[&id].handle.identifier();
+            shell.window_state(identifier, s);
+        }
+        state.window_list.shells.push(shell);
+    }
+
+    fn can_view(client: Client, _: &()) -> bool {
+        crate::trust::shell_only(&client)
+    }
+}
+
+impl Dispatch<SashShellV1, ()> for Sash {
+    fn request(
+        state: &mut Self,
+        _client: &Client,
+        resource: &SashShellV1,
+        request: sash_shell_v1::Request,
+        _: &(),
+        _dh: &DisplayHandle,
+        data_init: &mut DataInit<'_, Self>,
+    ) {
+        use sash_shell_v1::Request;
+        match request {
+            Request::Destroy => {}
+            Request::Activate { identifier } => {
+                if let Some(id) = state.window_list.window(&identifier) {
+                    state.shell_activate(id);
+                }
+            }
+            Request::Close { identifier } => {
+                if let Some(window) = state
+                    .window_list
+                    .window(&identifier)
+                    .and_then(|id| state.windows.by_id(id))
+                    .map(|m| m.window.clone())
+                {
+                    state.request_close(&window);
+                }
+            }
+            Request::Minimize { identifier } => {
+                if let Some(id) = state.window_list.window(&identifier) {
+                    state.minimize_window(id);
+                }
+            }
+            Request::StartSettings => state.start_settings(),
+            Request::ExitSession => {
+                tracing::info!("the shell ended the session");
+                state.loop_signal.stop();
+            }
+            Request::GetDismissGrab { id, surface } => {
+                let grab = data_init.init(id, ());
+                let ours = surface.client().map(|c| c.id()) == resource.client().map(|c| c.id());
+                let is_layer = state.layer_roots().contains(&surface)
+                    || state
+                        .layers
+                        .entries
+                        .iter()
+                        .any(|e| e.handle.wl_surface() == &surface);
+                if !ours || !is_layer {
+                    resource.post_error(
+                        sash_shell_v1::Error::NotALayerSurface,
+                        "get_dismiss_grab needs a layer surface of this client",
+                    );
+                    return;
+                }
+                if state.window_list.grabs.len() >= GRABS {
+                    tracing::warn!(limit = GRABS, "dismiss grab refused: too many");
+                    grab.dismissed();
+                    return;
+                }
+                state.window_list.grabs.push(Grab {
+                    resource: grab,
+                    surface,
+                });
+            }
+        }
+    }
+
+    fn destroyed(state: &mut Self, _client: ClientId, resource: &SashShellV1, _: &()) {
+        state.window_list.shells.retain(|s| s != resource);
+    }
+}
+
+impl Dispatch<SashDismissGrabV1, ()> for Sash {
+    fn request(
+        state: &mut Self,
+        _client: &Client,
+        resource: &SashDismissGrabV1,
+        request: sash_dismiss_grab_v1::Request,
+        _: &(),
+        _dh: &DisplayHandle,
+        _data_init: &mut DataInit<'_, Self>,
+    ) {
+        match request {
+            sash_dismiss_grab_v1::Request::Destroy => {
+                state.window_list.grabs.retain(|g| &g.resource != resource);
+            }
+        }
+    }
+
+    fn destroyed(state: &mut Self, _client: ClientId, resource: &SashDismissGrabV1, _: &()) {
+        state.window_list.grabs.retain(|g| &g.resource != resource);
+    }
+}

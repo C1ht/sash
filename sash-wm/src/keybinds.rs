@@ -33,7 +33,8 @@ impl Modifier {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
-    /// Starts foot. Debug builds only.
+    /// Starts a terminal from the fixed program list, unprivileged (the approved
+    /// recovery terminal, proposal A: every build, always available).
     SpawnTerminal,
     CloseFocused,
     Focus(Direction),
@@ -56,6 +57,11 @@ pub enum Action {
     CyclePrevious,
     /// Flips the monitor's default mode. Debug builds only.
     ToggleDefaultMode,
+    /// Minimizes the focused window (owner, 2026-12-02; the dock restores it).
+    Minimize,
+    /// Opens or closes the launcher (sash_shell_v1.toggle_launcher). Global: it also
+    /// closes the launcher while that holds the keyboard.
+    ToggleLauncher,
     /// Pointer: drag to move the window under the pointer.
     MoveDrag,
     /// Pointer: drag to resize the window under the pointer (3x3 grid).
@@ -69,7 +75,7 @@ impl Action {
     /// VT switches and the debug hotkey are handled before the table. Every other
     /// action targets windows.
     pub fn is_global(self) -> bool {
-        matches!(self, Action::Quit)
+        matches!(self, Action::Quit | Action::ToggleLauncher)
     }
 
     /// Whether the action moves keyboard focus (it cancels a drag and drop first).
@@ -269,6 +275,18 @@ pub const TABLE: &[Binding] = &[
         "Toggle floating for the focused window",
     ),
     key(
+        Mod,
+        Keysym::m,
+        Action::Minimize,
+        "Minimize the focused window (the dock restores it)",
+    ),
+    key(
+        Mod,
+        Keysym::space,
+        Action::ToggleLauncher,
+        "Open or close the launcher",
+    ),
+    key(
         ModShift,
         Keysym::f,
         Action::FloatAll,
@@ -383,7 +401,12 @@ pub const TABLE: &[Binding] = &[
         "Close the focused window",
     ),
     key(ModShift, Keysym::e, Action::Quit, "Quit sash-wm"),
-    debug_key(Mod, Keysym::Return, Action::SpawnTerminal, "Start foot"),
+    key(
+        Mod,
+        Keysym::Return,
+        Action::SpawnTerminal,
+        "Start a terminal (recovery: also when the shell is not running)",
+    ),
     debug_key(
         ModCtrl,
         Keysym::d,
@@ -649,7 +672,7 @@ mod tests {
         let debug = |action| cfg!(debug_assertions).then_some(action);
         assert_eq!(
             lookup(Modifier::Alt, &alt, Some(Keysym::Return)),
-            debug(Action::SpawnTerminal)
+            Some(Action::SpawnTerminal)
         );
         assert_eq!(
             lookup(Modifier::Alt, &alt_ctrl, Some(Keysym::d)),

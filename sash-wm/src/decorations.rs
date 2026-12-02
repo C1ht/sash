@@ -112,7 +112,7 @@ pub fn pieces(theme: &Theme, outer: Rect, decoration: Decoration, look: Look) ->
             if hovered && area.w >= HOVER_SQUARE && area.h >= HOVER_SQUARE {
                 let color = match button {
                     Button::Close => theme.close_hover,
-                    Button::Maximize => theme.overlay(Overlay::Strong),
+                    Button::Maximize | Button::Minimize => theme.overlay(Overlay::Strong),
                 };
                 out.push(Piece::Square(area, color));
             }
@@ -121,6 +121,7 @@ pub fn pieces(theme: &Theme, outer: Rect, decoration: Decoration, look: Look) ->
                     Button::Close => Glyph::Close,
                     Button::Maximize if look.maximized => Glyph::Restore,
                     Button::Maximize => Glyph::Maximize,
+                    Button::Minimize => Glyph::Minimize,
                 };
                 let ink = if hovered {
                     theme.hovered_glyph()
@@ -536,6 +537,7 @@ impl Sash {
                     self.request_close(&managed.window.clone());
                 }
             }
+            Button::Minimize => self.minimize_window(window),
             // Toggles the top-zone snap (maximize).
             Button::Maximize => {
                 let layout = &mut self.windows.layout;
@@ -718,7 +720,7 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(glyphs, [t.text, t.text]);
+        assert_eq!(glyphs, [t.text, t.text, t.text]);
         let unfocused = pieces(t, OUTER, Decoration::FULL, look(false));
         let inner = Decoration::FULL.inner(OUTER);
         assert_eq!(
@@ -760,6 +762,7 @@ mod tests {
         for (button, square) in [
             (Button::Close, t.close_hover),
             (Button::Maximize, t.overlay(Overlay::Strong)),
+            (Button::Minimize, t.overlay(Overlay::Strong)),
         ] {
             for focused in [true, false] {
                 let p = pieces(

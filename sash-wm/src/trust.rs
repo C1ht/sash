@@ -38,12 +38,25 @@ use crate::{
 /// A closed privileged connection: the program's file name and its pid.
 type Closed = (String, u32);
 
+/// What a privileged connection may see (owner, 2026-12-02; docs/plan.md, "Usable
+/// desktop", decision 3). Decided by sash-wm when it starts the program, never by
+/// anything the program says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role {
+    /// sash-shell (the dock, the launcher, the wallpaper): layer-shell, the window
+    /// list, `sash_shell_v1`, reading the settings.
+    Shell,
+    /// The Settings app: the settings protocol only.
+    Settings,
+}
+
 /// What sash-wm knows about a privileged connection.
 #[derive(Clone, Debug)]
 pub struct Privileged {
     /// The program's file name, for logs (never used to decide anything).
     pub program: String,
     pub pid: u32,
+    pub role: Role,
     /// Tells the event loop when the connection closes.
     closed: Sender<Closed>,
 }
@@ -56,16 +69,11 @@ impl Privileged {
 
 /// Bookkeeping of privileged connections.
 pub struct Trust {
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the mechanism only; first-party clients come later"
-        )
-    )]
     closed: Sender<Closed>,
     /// Privileged connections open now.
     pub open: usize,
+    /// The pid and role of each privileged program running now.
+    pub running: Vec<(u32, Role)>,
     /// Privileged clients cut off for not reading their events (limits.rs).
     pub cut_off: Arc<AtomicUsize>,
 }
@@ -85,16 +93,29 @@ impl Trust {
         Self {
             closed,
             open: 0,
+            running: Vec::new(),
             cut_off: Arc::default(),
         }
     }
 }
 
-/// A global filter: true only for connections sash-wm created for a program it started.
-pub fn privileged_only(client: &Client) -> bool {
+/// The role of a privileged connection; None for every other client.
+pub fn role_of(client: &Client) -> Option<Role> {
     client
         .get_data::<ClientState>()
-        .is_some_and(|state| state.privileged.is_some())
+        .and_then(|state| state.privileged.as_ref())
+        .map(|p| p.role)
+}
+
+/// A global filter: the shell only (layer-shell, the window list, `sash_shell_v1`).
+pub fn shell_only(client: &Client) -> bool {
+    role_of(client) == Some(Role::Shell)
+}
+
+/// A global filter: the shell or the Settings app (the settings protocol).
+#[expect(dead_code, reason = "the settings protocol comes in D5")]
+pub fn shell_or_settings(client: &Client) -> bool {
+    matches!(role_of(client), Some(Role::Shell | Role::Settings))
 }
 
 impl Sash {
@@ -102,14 +123,7 @@ impl Sash {
     /// is added as a privileged client and whose other end the program gets as
     /// `WAYLAND_SOCKET` (WAYLAND_DISPLAY is set to sash-wm's public socket, for its
     /// children). Returns the program's pid. On any failure nothing is added.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the mechanism only; first-party clients come later"
-        )
-    )]
-    pub fn spawn_privileged(&mut self, mut command: Command) -> io::Result<u32> {
+    pub fn spawn_privileged(&mut self, mut command: Command, role: Role) -> io::Result<u32> {
         let program = std::path::Path::new(command.get_program())
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
@@ -129,6 +143,7 @@ impl Sash {
         let privileged = Privileged {
             program: program.clone(),
             pid,
+            role,
             closed: self.trust.closed.clone(),
         };
         let watch = Watch::new(&ours, None, self.trust.cut_off.clone());
@@ -140,7 +155,8 @@ impl Sash {
             return Err(err);
         }
         self.trust.open += 1;
-        tracing::info!(program, pid, "started a privileged client");
+        self.trust.running.push((pid, role));
+        tracing::info!(program, pid, ?role, "started a privileged client");
         record!(self, "client_spawned", "program" => program.clone(), "pid" => pid);
         // Reap it when it exits so it does not linger as a zombie.
         std::thread::spawn(move || match child.wait() {
@@ -150,9 +166,28 @@ impl Sash {
         Ok(pid)
     }
 
+    /// sash_shell_v1.start_settings: starts the Settings app from the fixed list with
+    /// its own privileged connection (the settings role), unless it runs already.
+    pub fn start_settings(&mut self) {
+        if self.trust.running.iter().any(|(_, r)| *r == Role::Settings) {
+            tracing::debug!("Settings is running already");
+            return;
+        }
+        let Some(path) = crate::programs::find(crate::programs::Program::Settings) else {
+            tracing::warn!("Settings is not installed (or not root-owned)");
+            return;
+        };
+        let mut command = Command::new(path);
+        clean_environment(&mut command);
+        if let Err(err) = self.spawn_privileged(command, Role::Settings) {
+            tracing::warn!(%err, "could not start Settings");
+        }
+    }
+
     /// A privileged connection closed: its privilege is gone with it.
     fn privileged_closed(&mut self, program: &str, pid: u32) {
         self.trust.open = self.trust.open.saturating_sub(1);
+        self.trust.running.retain(|(p, _)| *p != pid);
         tracing::info!(program, pid, "privileged connection closed");
         record!(self, "privileged_closed", "program" => program, "pid" => pid);
     }
@@ -160,13 +195,20 @@ impl Sash {
 
 #[cfg(test)]
 impl Sash {
-    /// Tests: a privileged connection inside the test process (no program started);
-    /// returns the client's end. Same bookkeeping as `spawn_privileged`.
+    /// Tests: a privileged connection with the shell's role inside the test process
+    /// (no program started); returns the client's end. Same bookkeeping as
+    /// `spawn_privileged`.
     pub fn privileged_connection_for_tests(&mut self) -> UnixStream {
+        self.privileged_connection_for_tests_as(Role::Shell)
+    }
+
+    /// Tests: as `privileged_connection_for_tests`, with the given role.
+    pub fn privileged_connection_for_tests_as(&mut self, role: Role) -> UnixStream {
         let (ours, theirs) = UnixStream::pair().expect("socket pair");
         let privileged = Privileged {
             program: "test".into(),
             pid: std::process::id(),
+            role,
             closed: self.trust.closed.clone(),
         };
         let watch = Watch::new(&ours, None, self.trust.cut_off.clone());
@@ -179,64 +221,42 @@ impl Sash {
     }
 }
 
-/// A stand-in privileged global for the tests (ext_foreign_toplevel_list_v1, which
-/// lists windows: the kind of data only first-party clients should see). It lists
-/// nothing; it only proves the filter. Compiled into tests only, never into a build of
-/// sash-wm; tools/check-release.sh checks its marker.
-#[cfg(test)]
-pub mod stand_in {
-    use smithay::reexports::{
-        wayland_protocols::ext::foreign_toplevel_list::v1::server::ext_foreign_toplevel_list_v1::{
-            self, ExtForeignToplevelListV1,
-        },
-        wayland_server::{
-            Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, backend::GlobalId,
-        },
-    };
+/// Variables a started program keeps; everything else is dropped (owner, after M16:
+/// a clean environment). sash-wm adds WAYLAND_DISPLAY (and WAYLAND_SOCKET for
+/// privileged programs) itself.
+const KEPT: &[&str] = &[
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "PATH",
+    "LANG",
+    "LANGUAGE",
+    "TZ",
+    "XDG_RUNTIME_DIR",
+    "XDG_DATA_HOME",
+    "XDG_DATA_DIRS",
+    "XDG_CONFIG_HOME",
+    "XDG_CONFIG_DIRS",
+    "XDG_STATE_HOME",
+    "XDG_CACHE_HOME",
+    "XDG_SEAT",
+    "XDG_SESSION_ID",
+    "XDG_VTNR",
+];
 
-    use crate::state::Sash;
-
-    /// The marker tools/check-release.sh looks for.
-    pub const MARKER: &str = "privileged stand-in global (tests only)";
-
-    pub struct StandIn;
-
-    pub fn advertise(display: &DisplayHandle) -> GlobalId {
-        tracing::debug!("{MARKER}");
-        display.create_global::<Sash, ExtForeignToplevelListV1, StandIn>(1, StandIn)
-    }
-
-    impl GlobalDispatch<ExtForeignToplevelListV1, StandIn> for Sash {
-        fn bind(
-            _: &mut Self,
-            dh: &DisplayHandle,
-            client: &Client,
-            resource: New<ExtForeignToplevelListV1>,
-            _: &StandIn,
-            data_init: &mut DataInit<'_, Self>,
-        ) {
-            data_init.init(resource, ());
-            crate::limits::count_bind(dh, client);
-        }
-
-        fn can_view(client: Client, _: &StandIn) -> bool {
-            super::privileged_only(&client)
+/// Clears `command`'s environment down to `KEPT`, the locale (`LC_*`) and the XKB
+/// defaults (`XKB_DEFAULT_*`), and names the desktop.
+pub fn clean_environment(command: &mut Command) {
+    command.env_clear();
+    for (key, value) in std::env::vars_os() {
+        let Some(name) = key.to_str() else {
+            continue;
+        };
+        if KEPT.contains(&name) || name.starts_with("LC_") || name.starts_with("XKB_DEFAULT_") {
+            command.env(&key, value);
         }
     }
-
-    impl Dispatch<ExtForeignToplevelListV1, ()> for Sash {
-        fn request(
-            _: &mut Self,
-            _: &Client,
-            resource: &ExtForeignToplevelListV1,
-            request: ext_foreign_toplevel_list_v1::Request,
-            _: &(),
-            _: &DisplayHandle,
-            _: &mut DataInit<'_, Self>,
-        ) {
-            if let ext_foreign_toplevel_list_v1::Request::Stop = request {
-                resource.finished();
-            }
-        }
-    }
+    command
+        .env("XDG_CURRENT_DESKTOP", "Sash")
+        .env("XDG_SESSION_TYPE", "wayland");
 }

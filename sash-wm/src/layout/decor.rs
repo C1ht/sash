@@ -22,8 +22,8 @@ pub const GLYPH_STROKE: i32 = 2;
 /// The square a hovered button shows behind its glyph: 21 px, radius 5.
 pub const HOVER_SQUARE: i32 = 21;
 pub const HOVER_RADIUS: i32 = 5;
-/// Button slots: close, maximize, and the one reserved for minimize (E5), which has
-/// no button yet and is bar.
+/// Button slots: close, maximize, minimize (docs/design.md; minimize since the usable
+/// desktop step, owner 2026-12-02).
 pub const SLOTS: i32 = 3;
 /// Between the slots and the title's area.
 pub const TITLE_MARGIN: i32 = 8;
@@ -49,10 +49,11 @@ pub const BUTTON_SIDE: Side = Side::Left;
 pub enum Button {
     Close,
     Maximize,
+    Minimize,
 }
 
 /// The buttons, starting from BUTTON_SIDE's end of the bar.
-pub const BUTTONS: [Button; 2] = [Button::Close, Button::Maximize];
+pub const BUTTONS: [Button; 3] = [Button::Close, Button::Maximize, Button::Minimize];
 
 /// What a window is decorated with.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -150,19 +151,13 @@ impl Decoration {
 
     /// Where the title goes (owner, M18b): the bar less SLOTS x BUTTON + TITLE_MARGIN
     /// on BOTH sides, so a short title is centred on the bar and adding a button to
-    /// the reserved slot moves nothing. None without a bar or when no width is left.
+    /// a button moves nothing. None without a bar or when no width is left.
     /// Part of the bar for hit-testing (the drag handle).
     pub fn title_rect(self, outer: Rect) -> Option<Rect> {
         let bar = self.bar_rect(outer)?;
         let reserve = SLOTS * BUTTON + TITLE_MARGIN;
         let (left, right) = (bar.x + reserve, bar.right() - reserve);
         (right > left).then(|| Rect::new(left, bar.y, right - left, bar.h))
-    }
-
-    /// The slot reserved for minimize (E5): no button, no glyph; it is bar.
-    #[cfg(test)]
-    pub fn reserved_rect(self, outer: Rect) -> Option<Rect> {
-        self.slot_rect(outer, BUTTONS.len() as i32, BUTTON_SIDE)
     }
 
     /// A button's hit area, clipped to the bar.
@@ -315,8 +310,11 @@ mod tests {
             d.button_rect(OUTER, Button::Maximize),
             Some(Rect::new(135, 101, 34, 34))
         );
-        // The reserved third slot (minimize, E5) follows.
-        assert_eq!(d.reserved_rect(OUTER), Some(Rect::new(169, 101, 34, 34)));
+        // Minimize, the third slot, follows.
+        assert_eq!(
+            d.button_rect(OUTER, Button::Minimize),
+            Some(Rect::new(169, 101, 34, 34))
+        );
         assert_eq!(Decoration::BORDER.button_rect(OUTER, Button::Close), None);
         // With the side constant set to Right: close in the right corner, then maximize.
         assert_eq!(
@@ -347,9 +345,10 @@ mod tests {
         assert_eq!(hit(134, 134), Some(Part::Button(Button::Close)));
         assert_eq!(hit(135, 101), Some(Part::Button(Button::Maximize)));
         assert_eq!(hit(168, 134), Some(Part::Button(Button::Maximize)));
-        // The reserved slot is bar (below the top zone): no button, no action.
-        assert_eq!(hit(169, 120), Some(Part::Bar));
-        assert_eq!(hit(202, 134), Some(Part::Bar));
+        // The third slot is minimize; right of it is bar.
+        assert_eq!(hit(169, 120), Some(Part::Button(Button::Minimize)));
+        assert_eq!(hit(202, 134), Some(Part::Button(Button::Minimize)));
+        assert_eq!(hit(203, 120), Some(Part::Bar));
         // The outer border pixel at the top-left is not a button: it is the corner.
         assert_eq!(
             hit(100, 100),

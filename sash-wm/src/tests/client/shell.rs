@@ -1,0 +1,238 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! The test client's shell side (tests only): the window list
+//! (ext-foreign-toplevel-list-v1) and sash_shell_v1, as sash-shell uses them.
+
+use std::collections::HashMap;
+
+use wayland_client::{
+    Connection, Dispatch, Proxy, QueueHandle, backend::ObjectId, protocol::wl_surface::WlSurface,
+};
+use wayland_protocols::ext::foreign_toplevel_list::v1::client::{
+    ext_foreign_toplevel_handle_v1::{self, ExtForeignToplevelHandleV1},
+    ext_foreign_toplevel_list_v1::{self, ExtForeignToplevelListV1},
+};
+
+use super::{Events, TestClient};
+
+/// The string tools/check-release.sh looks for (tests only).
+pub const MARKER: &str = "shell test client (tests only)";
+use crate::tests::sash_client::shell::{
+    sash_dismiss_grab_v1::{self, SashDismissGrabV1},
+    sash_shell_v1::{self, SashShellV1},
+};
+
+/// One window in the list, as the shell sees it.
+#[derive(Clone, Debug, Default)]
+pub struct Listed {
+    pub identifier: String,
+    pub title: String,
+    pub app_id: String,
+    pub closed: bool,
+}
+
+#[derive(Default)]
+pub struct ShellEvents {
+    pub list: Option<ExtForeignToplevelListV1>,
+    pub shell: Option<SashShellV1>,
+    /// Handles by object, with what they said (after their `done`).
+    pub windows: HashMap<ObjectId, Listed>,
+    pending: HashMap<ObjectId, Listed>,
+    /// The last state per identifier.
+    pub states: HashMap<String, u32>,
+    pub launcher_toggles: Vec<u32>,
+    pub dismissed: u32,
+}
+
+impl ShellEvents {
+    /// The identifier of the listed window with this title.
+    pub fn identifier(&self, title: &str) -> Option<String> {
+        self.windows
+            .values()
+            .find(|w| w.title == title && !w.closed)
+            .map(|w| w.identifier.clone())
+    }
+}
+
+impl TestClient {
+    pub fn shell(&self) -> SashShellV1 {
+        self.events
+            .shell
+            .shell
+            .clone()
+            .expect("sash_shell_v1 bound")
+    }
+
+    /// A dismiss grab on one of this client's surfaces.
+    pub fn dismiss_grab(&mut self, surface: &WlSurface) -> SashDismissGrabV1 {
+        let qh = self.qh();
+        let grab = self.shell().get_dismiss_grab(surface, &qh, ());
+        self.roundtrip();
+        grab
+    }
+}
+
+impl Dispatch<ExtForeignToplevelListV1, ()> for Events {
+    fn event(
+        _: &mut Self,
+        _: &ExtForeignToplevelListV1,
+        _: ext_foreign_toplevel_list_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+
+    wayland_client::event_created_child!(Events, ExtForeignToplevelListV1, [
+        ext_foreign_toplevel_list_v1::EVT_TOPLEVEL_OPCODE => (ExtForeignToplevelHandleV1, ()),
+    ]);
+}
+
+impl Dispatch<ExtForeignToplevelHandleV1, ()> for Events {
+    fn event(
+        events: &mut Self,
+        handle: &ExtForeignToplevelHandleV1,
+        event: ext_foreign_toplevel_handle_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        use ext_foreign_toplevel_handle_v1::Event;
+        let shell = &mut events.shell;
+        let pending = shell
+            .pending
+            .entry(handle.id())
+            .or_insert_with(|| shell.windows.get(&handle.id()).cloned().unwrap_or_default());
+        match event {
+            Event::Identifier { identifier } => pending.identifier = identifier,
+            Event::Title { title } => pending.title = title,
+            Event::AppId { app_id } => pending.app_id = app_id,
+            Event::Closed => pending.closed = true,
+            Event::Done => {
+                let done = pending.clone();
+                shell.windows.insert(handle.id(), done);
+            }
+            _ => {}
+        }
+        if let Some(p) = shell.pending.get(&handle.id())
+            && p.closed
+        {
+            let closed = p.clone();
+            shell.windows.insert(handle.id(), closed);
+        }
+    }
+}
+
+impl Dispatch<SashShellV1, ()> for Events {
+    fn event(
+        events: &mut Self,
+        _: &SashShellV1,
+        event: sash_shell_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            sash_shell_v1::Event::WindowState { identifier, state } => {
+                let bits = match state {
+                    wayland_client::WEnum::Value(s) => s.bits(),
+                    wayland_client::WEnum::Unknown(u) => u,
+                };
+                events.shell.states.insert(identifier, bits);
+            }
+            sash_shell_v1::Event::ToggleLauncher { serial } => {
+                events.shell.launcher_toggles.push(serial);
+            }
+        }
+    }
+}
+
+impl Dispatch<SashDismissGrabV1, ()> for Events {
+    fn event(
+        events: &mut Self,
+        _: &SashDismissGrabV1,
+        event: sash_dismiss_grab_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let sash_dismiss_grab_v1::Event::Dismissed = event;
+        events.shell.dismissed += 1;
+    }
+}
+
+// xdg-activation-v1, as a launcher (the shell) or an app uses it.
+
+use wayland_protocols::xdg::activation::v1::client::{
+    xdg_activation_token_v1::{self, XdgActivationTokenV1},
+    xdg_activation_v1::XdgActivationV1,
+};
+
+#[derive(Default)]
+pub struct ActivationEvents {
+    pub manager: Option<XdgActivationV1>,
+    /// Tokens received, by token object.
+    pub tokens: HashMap<ObjectId, String>,
+}
+
+impl TestClient {
+    /// Asks for an activation token, with the serial of an input event if given.
+    pub fn activation_token(&mut self, serial: Option<u32>) -> String {
+        let qh = self.qh();
+        let manager = self
+            .events
+            .activation
+            .manager
+            .clone()
+            .expect("xdg_activation_v1");
+        let token = manager.get_activation_token(&qh, ());
+        if let (Some(serial), Some(seat)) = (serial, self.seat()) {
+            token.set_serial(serial, &seat);
+        }
+        token.commit();
+        let id = token.id();
+        self.dispatch_until("the activation token", |e| {
+            e.activation.tokens.contains_key(&id)
+        });
+        self.events.activation.tokens[&id].clone()
+    }
+
+    /// Presents a token for one of this client's surfaces.
+    pub fn activate(&mut self, token: &str, surface: &WlSurface) {
+        let manager = self
+            .events
+            .activation
+            .manager
+            .clone()
+            .expect("xdg_activation_v1");
+        manager.activate(token.into(), surface);
+        self.roundtrip();
+    }
+}
+
+impl Dispatch<XdgActivationV1, ()> for Events {
+    fn event(
+        _: &mut Self,
+        _: &XdgActivationV1,
+        _: wayland_protocols::xdg::activation::v1::client::xdg_activation_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl Dispatch<XdgActivationTokenV1, ()> for Events {
+    fn event(
+        events: &mut Self,
+        token: &XdgActivationTokenV1,
+        event: xdg_activation_token_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let xdg_activation_token_v1::Event::Done { token: value } = event {
+            events.activation.tokens.insert(token.id(), value);
+        }
+    }
+}

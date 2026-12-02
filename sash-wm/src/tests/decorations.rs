@@ -298,10 +298,11 @@ fn the_maximize_button_toggles_the_top_zone_and_restores() {
     });
 }
 
-/// The slot reserved for minimize (E5, owner M18b): no button, no hover square and no
-/// action of its own; it is bar: a click focuses and raises, a drag moves the window.
+/// The third slot is the minimize button (docs/design.md; owner, 2026-12-02): it shows
+/// the hover square, and a click minimizes the window (not drawn, no focus); the
+/// shell's activate restores it to its rectangle.
 #[test]
-fn the_reserved_slot_is_bar() {
+fn the_minimize_button_minimizes() {
     let mut harness = Harness::new();
     let socket = harness.socket_path();
     harness.run_with_remote(move |server| {
@@ -315,26 +316,35 @@ fn the_reserved_slot_is_bar() {
             let at = (x, y).into();
             assert_eq!(
                 h.server.state.decoration_at(at),
-                Some((WindowId(1), crate::layout::decor::Part::Bar))
+                Some((
+                    WindowId(1),
+                    crate::layout::decor::Part::Button(crate::layout::decor::Button::Minimize)
+                ))
             );
             h.pointer_to(x, y);
             let look = h.server.state.decoration_look(WindowId(1), true);
-            assert_eq!(look.hover, None, "no hover square");
+            assert_eq!(
+                look.hover,
+                Some(crate::layout::decor::Button::Minimize),
+                "its hover square"
+            );
         });
         click(&server, x, y);
         c.roundtrip();
         assert!(!c.events.close_requested, "not close");
         server.on_server(move |h| {
-            assert_eq!(h.rect_of(1), Some(FLOAT), "not maximize, not moved");
-            assert!(!h.server.state.windows.layout.is_maximized(WindowId(1)));
-            assert_eq!(h.server.state.windows.layout.focused(), Some(WindowId(1)));
-            // A drag from it moves the window.
-            h.pointer_to(x, y);
-            h.button(BTN_LEFT, ButtonState::Pressed);
-            assert!(h.pointer_grabbed(), "a move grab");
-            h.pointer_to(x + 30.0, y + 20.0);
-            h.button(BTN_LEFT, ButtonState::Released);
-            assert_eq!(h.rect_of(1), Some(Rect::new(130, 120, 400, 300)));
+            assert!(h.server.state.windows.layout.is_minimized(WindowId(1)));
+            assert_eq!(
+                h.server.state.windows.layout.focused(),
+                None,
+                "nothing else to focus"
+            );
+            assert!(
+                h.server.state.window_at((x, y).into()).is_none(),
+                "not drawn"
+            );
+            assert!(h.server.state.windows.layout.restore(WindowId(1), None));
+            assert_eq!(h.rect_of(1), Some(FLOAT), "back at its rectangle");
         });
         c.roundtrip();
         assert_eq!(c.events.buttons_pressed, Vec::<u32>::new());

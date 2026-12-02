@@ -215,7 +215,7 @@ fn a_spawned_client_sees_it_and_loses_it_when_its_connection_closes() {
     let pid = harness
         .server
         .state
-        .spawn_privileged(command)
+        .spawn_privileged(command, crate::trust::Role::Shell)
         .expect("spawn");
     assert!(pid > 0);
     assert_eq!(
@@ -234,7 +234,7 @@ fn a_spawned_client_sees_it_and_loses_it_when_its_connection_closes() {
     harness
         .server
         .state
-        .spawn_privileged(command)
+        .spawn_privileged(command, crate::trust::Role::Shell)
         .expect("restart");
     let list = wait_for_list(&mut harness, &out2);
     assert!(list.iter().any(|i| i == STAND_IN), "{list:?}");
@@ -250,7 +250,7 @@ fn a_spawned_clients_child_is_unprivileged() {
     harness
         .server
         .state
-        .spawn_privileged(command)
+        .spawn_privileged(command, crate::trust::Role::Shell)
         .expect("spawn");
     let parent = wait_for_list(&mut harness, &out);
     let child = wait_for_list(&mut harness, &out.with_extension("child"));
@@ -297,7 +297,13 @@ fn the_server_survives_every_failure() {
     let dir = Scratch::new();
     let mut harness = Harness::new();
     let missing = Command::new("/nonexistent/sash-first-party-client");
-    assert!(harness.server.state.spawn_privileged(missing).is_err());
+    assert!(
+        harness
+            .server
+            .state
+            .spawn_privileged(missing, crate::trust::Role::Shell)
+            .is_err()
+    );
     assert_eq!(harness.server.state.trust.open, 0, "nothing added");
     for mode in ["abort", "garbage"] {
         let out = dir.file(mode);
@@ -305,7 +311,7 @@ fn the_server_survives_every_failure() {
         harness
             .server
             .state
-            .spawn_privileged(command)
+            .spawn_privileged(command, crate::trust::Role::Shell)
             .expect("spawn");
         wait_for_list(&mut harness, &out);
         harness.run_until("its connection closes", |h| h.server.state.trust.open == 0);
@@ -331,7 +337,7 @@ fn a_privileged_clients_own_descriptor_never_becomes_a_connection() {
     harness
         .server
         .state
-        .spawn_privileged(command)
+        .spawn_privileged(command, crate::trust::Role::Shell)
         .expect("spawn");
     wait_for_list(&mut harness, &out);
     harness.run_until("the privileged connection closes", |h| {
@@ -347,7 +353,10 @@ fn a_privileged_clients_own_descriptor_never_becomes_a_connection() {
         let _window = source.map_window();
         let copied = source.copy(&["text/plain"], b"not a wayland message".to_vec());
         server.on_server(move |h| {
-            h.server.state.spawn_privileged(command).expect("spawn");
+            h.server
+                .state
+                .spawn_privileged(command, crate::trust::Role::Shell)
+                .expect("spawn");
         });
         source.dispatch_until("the send event", |e| {
             !e.data.source(&copied).sends.is_empty()

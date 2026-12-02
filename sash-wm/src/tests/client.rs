@@ -55,6 +55,7 @@ use wayland_protocols::xdg::shell::client::{
 
 pub mod data;
 pub mod layer;
+pub mod shell;
 
 pub const WINDOW_SIZE: (i32, i32) = (100, 100);
 
@@ -135,6 +136,10 @@ pub struct Events {
     pub data: data::DataEvents,
     /// Layer-shell (privileged clients only).
     pub layers: layer::LayerEvents,
+    /// The window list and sash_shell_v1 (the shell's role only).
+    pub shell: shell::ShellEvents,
+    /// xdg-activation-v1.
+    pub activation: shell::ActivationEvents,
 }
 
 /// What a test popup asks for (an xdg_positioner).
@@ -213,6 +218,11 @@ impl TestClient {
         client.roundtrip(); // globals
         client.roundtrip(); // seat capabilities
         client
+    }
+
+    /// The bound wl_seat.
+    pub fn seat(&self) -> Option<WlSeat> {
+        self.events.seat.clone()
     }
 
     pub fn qh(&self) -> QueueHandle<Events> {
@@ -321,6 +331,18 @@ impl TestClient {
             preferred: WINDOW_SIZE,
             color: 0,
         }
+    }
+
+    /// Maps a window with this title and app id (the shell's window list).
+    pub fn create_window_titled(&mut self, title: &str, app_id: &str) -> TestWindow {
+        let window = self.create_window_without_commit();
+        window.toplevel.set_title(title.into());
+        window.toplevel.set_app_id(app_id.into());
+        window.surface.commit();
+        let seen = self.events.configures;
+        self.dispatch_until("initial configure", |e| e.configures > seen);
+        self.ack_and_commit(&window);
+        window
     }
 
     /// Creates a toplevel, waits for its configure, acks it and commits a buffer.
@@ -800,6 +822,14 @@ impl Dispatch<WlRegistry, ()> for Events {
                 tracing::trace!("{}", layer::MARKER);
                 events.layers.shell = Some(registry.bind(name, version.min(4), qh, ()))
             }
+            "ext_foreign_toplevel_list_v1" => {
+                events.shell.list = Some(registry.bind(name, 1, qh, ()))
+            }
+            "sash_shell_v1" => {
+                tracing::trace!("{}", shell::MARKER);
+                events.shell.shell = Some(registry.bind(name, 1, qh, ()))
+            }
+            "xdg_activation_v1" => events.activation.manager = Some(registry.bind(name, 1, qh, ())),
             _ => {}
         }
     }
@@ -1059,7 +1089,6 @@ impl Dispatch<ZwpLinuxDmabufFeedbackV1, ()> for Events {
 delegate_noop!(Events: ignore ZwpLinuxDmabufV1);
 delegate_noop!(Events: WpCursorShapeManagerV1);
 delegate_noop!(Events: ZxdgDecorationManagerV1);
-delegate_noop!(Events: ignore ExtForeignToplevelListV1);
 
 impl Dispatch<ZxdgToplevelDecorationV1, ()> for Events {
     fn event(

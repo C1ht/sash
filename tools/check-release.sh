@@ -41,8 +41,11 @@ markers=(
     SASH_DEBUG_FAIL_SWAPS
     SASH_DEBUG_CONTEXT_LOST
     SASH_DEBUG_STOP_FLIPS
-    # M13a: the stand-in privileged global exists in test builds only.
-    "privileged stand-in global (tests only)"
+    # The shell's test client (the window list, sash_shell_v1, activation) exists in
+    # test builds only (it replaced M13a's stand-in privileged global).
+    "shell test client (tests only)"
+    # The debug-only program directory override (programs.rs).
+    SASH_DEBUG_PROGRAM_DIR
     # M15: the title size override exists in debug builds only.
     SASH_DEBUG_FONT_PX
     # M18a: the gap and corner radius overrides exist in debug builds only (M15b's
@@ -91,26 +94,26 @@ for marker in SASH_CAPTURE_DIR sash-wm-input- "--mode takes WxH@R" \
     "--mode: only the requested mode is tried" SASH_DEBUG_REJECT_MODES \
     SASH_DEBUG_REJECT_ALL_MODES "fault injection" SASH_DEBUG_FONT_PX \
     SASH_DEBUG_OUTER_GAP_PX SASH_DEBUG_INNER_GAP_PX SASH_DEBUG_RADIUS_PX \
-    SASH_DEBUG_FOCUS_FOLLOWS_POINTER; do
+    SASH_DEBUG_FOCUS_FOLLOWS_POINTER SASH_DEBUG_PROGRAM_DIR; do
     if ! grep -aqF -- "$marker" target/debug/sash-wm; then
         echo "FAIL: control: debug binary lacks $marker, the check is stale"
         exit 1
     fi
 done
-# Control for the stand-in privileged global: it is in the test binary, and in no
-# sash-wm binary (not even a debug one).
+# Control for the shell test client: it is in the test binary, and in no sash-wm
+# binary (not even a debug one).
 test_bin=$(cargo test --locked -p sash-wm --no-run --message-format=json 2> /dev/null |
     python3 -I -c 'import sys, json
 for line in sys.stdin:
     m = json.loads(line)
     if m.get("reason") == "compiler-artifact" and m.get("profile", {}).get("test") and m.get("executable"):
         print(m["executable"])' | head -1)
-if ! grep -aqF -- "privileged stand-in global (tests only)" "$test_bin"; then
-    echo "FAIL: control: the test binary lacks the stand-in marker, the check is stale"
+if ! grep -aqF -- "shell test client (tests only)" "$test_bin"; then
+    echo "FAIL: control: the test binary lacks the shell test client marker, the check is stale"
     exit 1
 fi
-if grep -aqF -- "privileged stand-in global (tests only)" target/debug/sash-wm; then
-    echo "FAIL: the debug sash-wm binary contains the test-only stand-in global"
+if grep -aqF -- "shell test client (tests only)" target/debug/sash-wm; then
+    echo "FAIL: the debug sash-wm binary contains the test-only shell test client"
     exit 1
 fi
 # Control for the layer-shell test client and sash-ui's test panel (M17): their markers
@@ -166,4 +169,4 @@ else
     fi
 fi
 
-echo "ok: release binary has no debug-only capture, synthetic input, --mode, fault injection, title size and gap overrides or debug recording code; the test-only privileged stand-in, layer-shell test client and sash-ui test panel are in tests only"
+echo "ok: release binary has no debug-only capture, synthetic input, --mode, fault injection, title size and gap overrides or debug recording code; the program directory override; the test-only shell test client, layer-shell test client and sash-ui test panel are in tests only"

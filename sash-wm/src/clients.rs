@@ -76,13 +76,6 @@ impl Watch {
 }
 
 impl ClientState {
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the mechanism only; first-party clients come later"
-        )
-    )]
     pub fn privileged(privileged: Privileged, watch: Option<Watch>) -> Self {
         Self {
             privileged: Some(privileged),

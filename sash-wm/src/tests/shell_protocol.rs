@@ -1,0 +1,321 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! The shell's window list and sash_shell_v1 end to end (owner, 2026-12-02;
+//! docs/plan.md, "Usable desktop", decisions 3, 4, 6 and 7): only the shell sees them;
+//! titles and states reach it; activate, close and minimize act; the launcher keybind
+//! and the dismiss grab.
+
+use smithay::backend::input::{ButtonState, KeyState};
+use wayland_client::Connection;
+use wayland_protocols_wlr::layer_shell::v1::client::{
+    zwlr_layer_shell_v1::Layer, zwlr_layer_surface_v1::KeyboardInteractivity,
+};
+
+use super::{
+    client::{TestClient, layer::LayerSpec},
+    harness::{
+        Harness,
+        keys::{ALT, M, SPACE},
+    },
+};
+use crate::{layout::WindowId, seat::BTN_LEFT, trust::Role};
+
+const FOCUSED: u32 = 1;
+const MINIMIZED: u32 = 2;
+
+/// A privileged connection for `role`; the client is made from it inside the run
+/// (its first roundtrip needs the server loop).
+fn privileged(harness: &mut Harness, role: Role) -> std::os::unix::net::UnixStream {
+    harness
+        .server
+        .state
+        .privileged_connection_for_tests_as(role)
+}
+
+fn client(stream: std::os::unix::net::UnixStream) -> TestClient {
+    TestClient::from_connection(Connection::from_socket(stream).expect("connection"))
+}
+
+/// Only the shell's connection sees the window list and sash_shell_v1: not a normal
+/// client, not the Settings app.
+#[test]
+fn only_the_shell_sees_the_list_and_the_protocol() {
+    let mut harness = Harness::new();
+    let socket = harness.socket_path();
+    let shell = privileged(&mut harness, Role::Shell);
+    let settings = privileged(&mut harness, Role::Settings);
+    harness.run_with_remote(move |_server| {
+        let shell = client(shell);
+        let settings = client(settings);
+        let normal = TestClient::connect(&socket);
+        let sees = |c: &TestClient, name: &str| c.events.globals.iter().any(|(_, i)| i == name);
+        for name in [
+            "ext_foreign_toplevel_list_v1",
+            "sash_shell_v1",
+            "zwlr_layer_shell_v1",
+        ] {
+            assert!(sees(&shell, name), "the shell sees {name}");
+            assert!(!sees(&normal, name), "a normal client does not see {name}");
+            assert!(!sees(&settings, name), "Settings does not see {name}");
+        }
+    });
+}
+
+/// A mapped window reaches the shell with its title and app id and its state; the
+/// state follows focus, minimize and activate; close asks the client to close.
+#[test]
+fn windows_their_state_and_the_actions() {
+    let mut harness = Harness::new();
+    let socket = harness.socket_path();
+    let shell = privileged(&mut harness, Role::Shell);
+    harness.run_with_remote(move |server| {
+        let mut shell = client(shell);
+        let mut c1 = TestClient::connect(&socket);
+        let w1 = c1.create_window_titled("one", "org.example.One");
+        let mut c2 = TestClient::connect(&socket);
+        let w2 = c2.create_window_titled("two", "org.example.Two");
+        shell.dispatch_until("both windows listed", |e| {
+            e.shell.identifier("one").is_some() && e.shell.identifier("two").is_some()
+        });
+        let one = shell.events.shell.identifier("one").unwrap();
+        let two = shell.events.shell.identifier("two").unwrap();
+        let app = |s: &TestClient, id: &str| {
+            s.events
+                .shell
+                .windows
+                .values()
+                .find(|w| w.identifier == id)
+                .map(|w| w.app_id.clone())
+        };
+        assert_eq!(app(&shell, &one).as_deref(), Some("org.example.One"));
+        // Window 2 mapped last: it has focus.
+        let state = |s: &TestClient, id: &str| s.events.shell.states.get(id).copied().unwrap_or(0);
+        shell.dispatch_until("two focused", |e| {
+            e.shell.states.get(&two).copied().unwrap_or(0) & FOCUSED != 0
+        });
+        assert_eq!(state(&shell, &one) & FOCUSED, 0);
+
+        // A new title reaches the list.
+        w1.toplevel.set_title("one, renamed".into());
+        c1.roundtrip();
+        shell.dispatch_until("the new title", |e| {
+            e.shell.identifier("one, renamed").is_some()
+        });
+
+        // Minimize two: it is minimized, unfocused, not drawn; one gets focus.
+        shell.shell().minimize(two.clone());
+        shell.dispatch_until("two minimized", |e| {
+            e.shell.states.get(&two).copied().unwrap_or(0) & MINIMIZED != 0
+        });
+        assert_eq!(state(&shell, &two) & FOCUSED, 0);
+        shell.dispatch_until("one focused", |e| {
+            e.shell.states.get(&one).copied().unwrap_or(0) & FOCUSED != 0
+        });
+        server.on_server(|h| {
+            assert!(h.server.state.windows.layout.is_minimized(WindowId(2)));
+            assert_eq!(
+                h.server.state.windows.layout.tiled_rects().len(),
+                1,
+                "one fills the area"
+            );
+        });
+
+        // Activate two: restored to its slot, focused.
+        shell.shell().activate(two.clone());
+        shell.dispatch_until("two back and focused", |e| {
+            let s = e.shell.states.get(&two).copied().unwrap_or(0);
+            s & MINIMIZED == 0 && s & FOCUSED != 0
+        });
+        server.on_server(|h| {
+            assert_eq!(h.server.state.windows.layout.tiled_rects().len(), 2);
+        });
+
+        // Close one: the client is asked to close.
+        shell.shell().close(one.clone());
+        shell.roundtrip();
+        c1.dispatch_until("close requested", |e| e.close_requested);
+        drop(w2);
+    });
+}
+
+/// mod+M minimizes the focused window; mod+Space tells the shell to toggle the
+/// launcher (and is never delivered to the client).
+#[test]
+fn the_minimize_and_launcher_keybinds() {
+    let mut harness = Harness::new();
+    let socket = harness.socket_path();
+    let shell = privileged(&mut harness, Role::Shell);
+    harness.run_with_remote(move |server| {
+        let mut shell = client(shell);
+        let mut c = TestClient::connect(&socket);
+        let _w = c.create_window_titled("only", "org.example.Only");
+        shell.dispatch_until("listed", |e| e.shell.identifier("only").is_some());
+        server.on_server(|h| h.chord(&[ALT, SPACE]));
+        shell.dispatch_until("a launcher toggle", |e| e.shell.launcher_toggles.len() == 1);
+        server.on_server(|h| {
+            h.chord(&[ALT, M]);
+            assert!(h.server.state.windows.layout.is_minimized(WindowId(1)));
+        });
+        c.roundtrip();
+        // Modifiers are delivered around chords (M19a); the chord keys never are.
+        assert!(
+            !c.events.keys_pressed.iter().any(|k| [SPACE, M].contains(k)),
+            "keybinds never reach clients"
+        );
+    });
+}
+
+/// The dismiss grab: a press outside the shell's layer surface ends it and reaches
+/// nothing; a press inside is the surface's own. A grab on a surface that is not a
+/// layer surface of the shell is a protocol error.
+#[test]
+fn the_dismiss_grab() {
+    let mut harness = Harness::new();
+    let socket = harness.socket_path();
+    let shell = privileged(&mut harness, Role::Shell);
+    harness.run_with_remote(move |server| {
+        let mut shell = client(shell);
+        let mut c = TestClient::connect(&socket);
+        let _w = c.create_window_titled("under", "org.example.Under");
+        let launcher = shell.map_layer(&LayerSpec::centered(
+            Layer::Overlay,
+            (200, 100),
+            KeyboardInteractivity::Exclusive,
+        ));
+        let _grab = shell.dismiss_grab(&launcher.surface);
+        // Inside the launcher (centred on 800 x 600: x 300..500, y 250..350).
+        server.on_server(|h| {
+            h.pointer_to(400.0, 300.0);
+            h.button(BTN_LEFT, ButtonState::Pressed);
+            h.button(BTN_LEFT, ButtonState::Released);
+        });
+        shell.roundtrip();
+        assert_eq!(shell.events.shell.dismissed, 0, "its own press");
+        // Outside, over the window: dismissed, and the window gets nothing.
+        server.on_server(|h| {
+            h.pointer_to(50.0, 50.0);
+            h.button(BTN_LEFT, ButtonState::Pressed);
+            h.button(BTN_LEFT, ButtonState::Released);
+        });
+        shell.dispatch_until("dismissed", |e| e.shell.dismissed == 1);
+        c.roundtrip();
+        assert!(
+            c.events.buttons_pressed.is_empty(),
+            "the press reached nothing"
+        );
+        // The grab is over: the next press reaches the window.
+        server.on_server(|h| {
+            h.button(BTN_LEFT, ButtonState::Pressed);
+            h.button(BTN_LEFT, ButtonState::Released);
+        });
+        c.dispatch_until("the next press", |e| !e.buttons_pressed.is_empty());
+        let _ = KeyState::Pressed;
+    });
+    // A grab on a plain surface: a protocol error for the shell only.
+    let mut harness = Harness::new();
+    let shell = privileged(&mut harness, Role::Shell);
+    harness.run_with_remote(move |_server| {
+        let mut shell = client(shell);
+        let qh = shell.qh();
+        let surface = shell
+            .events
+            .compositor
+            .clone()
+            .expect("compositor")
+            .create_surface(&qh, ());
+        let _grab = shell.shell().get_dismiss_grab(&surface, &qh, ());
+        let err = shell.try_roundtrip();
+        assert!(err.is_err(), "not a layer surface: a protocol error");
+    });
+}
+
+/// xdg-activation: a token the shell issued activates a window of another client
+/// (focused and raised); used again it does nothing; one issued to an unfocused client
+/// is refused and the window needs attention, which the shell sees until the window
+/// is focused.
+#[test]
+fn activation_tokens() {
+    const ATTENTION: u32 = 4;
+    let mut harness = Harness::new();
+    let socket = harness.socket_path();
+    let shell = privileged(&mut harness, Role::Shell);
+    harness.run_with_remote(move |server| {
+        let mut shell = client(shell);
+        let mut a = TestClient::connect(&socket);
+        let wa = a.create_window_titled("a", "org.example.A");
+        let mut b = TestClient::connect(&socket);
+        let _wb = b.create_window_titled("b", "org.example.B");
+        // b mapped last and has focus; a does not.
+        server.on_server(|h| {
+            assert_eq!(h.server.state.windows.layout.focused(), Some(WindowId(2)));
+        });
+        // The shell's token activates a.
+        let token = shell.activation_token(None);
+        a.activate(&token, &wa.surface);
+        server.on_server(|h| {
+            assert_eq!(h.server.state.windows.layout.focused(), Some(WindowId(1)));
+        });
+        // Single use: the same token again (after b is focused) is refused.
+        server.on_server(|h| h.server.state.focus_window(WindowId(2)));
+        a.activate(&token, &wa.surface);
+        server.on_server(|h| {
+            assert_eq!(h.server.state.windows.layout.focused(), Some(WindowId(2)));
+        });
+        // (Smithay ignores a token it no longer knows: nothing happens.)
+        // A token issued to an unfocused client (a, now unfocused) is refused, and a
+        // needs attention.
+        let own = a.activation_token(None);
+        a.activate(&own, &wa.surface);
+        server.on_server(|h| {
+            assert_eq!(h.server.state.windows.layout.focused(), Some(WindowId(2)));
+        });
+        shell.roundtrip();
+        let one = shell.events.shell.identifier("a").expect("listed");
+        assert_ne!(
+            shell.events.shell.states.get(&one).copied().unwrap_or(0) & ATTENTION,
+            0,
+            "a needs attention"
+        );
+        // Focusing a clears the attention.
+        server.on_server(|h| h.server.state.focus_window(WindowId(1)));
+        shell.roundtrip();
+        assert_eq!(
+            shell.events.shell.states.get(&one).copied().unwrap_or(0) & ATTENTION,
+            0
+        );
+    });
+}
+
+/// A token expires after TOKEN_LIFETIME.
+#[test]
+fn tokens_expire() {
+    use crate::activation::TOKEN_LIFETIME;
+    assert_eq!(TOKEN_LIFETIME.as_secs(), 34);
+}
+
+/// A token from the focused client with an input serial (a link opened from a
+/// terminal) activates another client's window.
+#[test]
+fn a_token_from_the_focused_client_activates() {
+    let mut harness = Harness::new();
+    let socket = harness.socket_path();
+    harness.run_with_remote(move |server| {
+        let mut a = TestClient::connect(&socket);
+        let wa = a.create_window_titled("a", "org.example.A");
+        let mut b = TestClient::connect(&socket);
+        let _wb = b.create_window_titled("b", "org.example.B");
+        // A click on b (the right half): b is focused and has the press's serial.
+        server.on_server(|h| {
+            h.pointer_to(600.0, 300.0);
+            h.button(BTN_LEFT, ButtonState::Pressed);
+            h.button(BTN_LEFT, ButtonState::Released);
+        });
+        b.dispatch_until("the press", |e| e.button_serial.is_some());
+        let serial = b.events.button_serial;
+        let token = b.activation_token(serial);
+        a.activate(&token, &wa.surface);
+        server.on_server(|h| {
+            assert_eq!(h.server.state.windows.layout.focused(), Some(WindowId(1)));
+        });
+    });
+}

@@ -135,6 +135,10 @@ enum Op {
     /// A move drag of a tile released at this point (owner, M19c); `home`: at a point
     /// inside its own visible rectangle instead (the coordinates pick it).
     DropDrag(usize, i32, i32, bool),
+    /// Minimize (owner, 2026-12-02).
+    Minimize(usize),
+    /// Restore a minimized window, with the pointer here if anywhere.
+    Restore(usize, Option<(i32, i32)>),
 }
 
 /// Every tile's visible rectangle (owner, M19b: the minimum is measured on it).
@@ -297,6 +301,9 @@ fn op() -> impl Strategy<Value = Op> {
             .prop_map(|(i, cell, dx, dy)| Op::TiledDrag(i, cell, dx, dy)),
         3 => (index, -200..4000i32, -200..3000i32, any::<bool>())
             .prop_map(|(i, x, y, home)| Op::DropDrag(i, x, y, home)),
+        2 => index.prop_map(Op::Minimize),
+        2 => (index, prop::option::of((-200..4000i32, -200..3000i32)))
+            .prop_map(|(i, p)| Op::Restore(i, p)),
     ]
 }
 
@@ -456,6 +463,10 @@ fn apply(layout: &mut MonitorLayout, world: &mut World, op: &Op) {
         }
         Op::Focus(i) => {
             if let Some(w) = pick(layout, i) {
+                if layout.is_minimized(w) {
+                    assert!(!layout.focus(w), "a minimized window is never focused");
+                    return;
+                }
                 layout.focus(w);
                 assert_eq!(layout.recent_first().first(), Some(&w));
                 if layout.mode(w) == Some(Mode::Floating) && layout.is_placed(w) {
@@ -572,10 +583,34 @@ fn apply(layout: &mut MonitorLayout, world: &mut World, op: &Op) {
                 }
             }
         }
+        Op::Minimize(i) => {
+            if let Some(w) = pick(layout, i) {
+                let was = layout.is_minimized(w);
+                assert_eq!(layout.minimize(w), !was);
+                assert!(layout.is_minimized(w));
+                assert_ne!(layout.focused(), Some(w), "a minimized window has no focus");
+                assert!(
+                    layout.stacking().iter().all(|(s, _, _)| *s != w),
+                    "a minimized window is not drawn"
+                );
+            }
+        }
+        Op::Restore(i, pointer) => {
+            if let Some(w) = pick(layout, i) {
+                let was = layout.is_minimized(w);
+                assert_eq!(layout.restore(w, pointer), was);
+                assert!(!layout.is_minimized(w));
+                if was {
+                    assert_eq!(layout.focused(), Some(w), "a restored window has focus");
+                }
+            }
+        }
         Op::Unsnap(i) => {
             if let Some(w) = pick(layout, i) {
                 layout.unsnap_restore(w);
-                assert_eq!(layout.snapped_zone(w), None);
+                if !layout.is_minimized(w) {
+                    assert_eq!(layout.snapped_zone(w), None);
+                }
             }
         }
         Op::UnsnapDrag(i, x, y) => {
@@ -595,14 +630,20 @@ fn apply(layout: &mut MonitorLayout, world: &mut World, op: &Op) {
         }
         Op::Fullscreen(i, on) => {
             if let Some(w) = pick(layout, i) {
+                let minimized = layout.is_minimized(w);
                 layout.set_fullscreen(w, on);
-                if on {
+                if on && !minimized {
                     assert_eq!(layout.fullscreen(), Some(w));
                 }
             }
         }
         Op::Cycle(i) => {
             if let Some(w) = pick(layout, i) {
+                if layout.is_minimized(w) {
+                    // mod+Tab never offers a minimized window (recent_first).
+                    assert!(!layout.preview_focus(w));
+                    return;
+                }
                 layout.preview_focus(w);
                 layout.commit_focus();
                 if let Some(f) = layout.fullscreen() {
@@ -715,6 +756,8 @@ proptest! {
             .floating_rects()
             .into_iter()
             .filter(|(w, _)| layout.snapped_zone(*w).is_none())
+            // Floated by the shrink rule (M19b): it may return to its leaf now.
+            .filter(|(w, _)| !layout.is_floated_for_size(*w))
             .collect();
         world.add_panel(LayerSurface {
             id: LayerId(0),

@@ -30,6 +30,7 @@ macro_rules! record_context {
     };
 }
 
+mod activation;
 mod backend;
 #[cfg(debug_assertions)]
 mod capture;
@@ -48,10 +49,12 @@ mod layout;
 mod limits;
 mod output;
 mod popups;
+mod programs;
 #[cfg(feature = "debug-record")]
 mod record;
 mod render;
 mod rounded;
+mod sash_protocols;
 pub mod seat;
 mod server;
 mod shell;
@@ -63,6 +66,7 @@ mod synthetic;
 mod tests;
 mod titles;
 mod trust;
+mod window_list;
 mod windows;
 
 use std::time::{Duration, Instant};

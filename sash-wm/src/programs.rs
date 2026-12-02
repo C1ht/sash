@@ -1,0 +1,120 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! The programs sash-wm may start (owner, after M13a; docs/trust.md): a fixed list of
+//! absolute paths, compiled in, never looked up in PATH and never taken from the
+//! environment. A path is used only if it (and, after following links, the file it
+//! names) is a regular executable file owned by root and writable by nobody else.
+//!
+//! Debug builds only: `SASH_DEBUG_PROGRAM_DIR=<dir>` looks the same file names up in
+//! that directory instead, without the ownership check (development runs from
+//! `target/debug`). tools/check-release.sh proves it absent from release builds.
+
+use std::path::{Path, PathBuf};
+
+/// A program sash-wm starts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Program {
+    /// The dock, the launcher and the wallpaper (privileged: the shell role).
+    #[expect(dead_code, reason = "sash-wm starts the shell in D3")]
+    Shell,
+    /// The Settings app (privileged: the settings role).
+    Settings,
+    /// A terminal for recovery (unprivileged).
+    #[cfg_attr(test, expect(dead_code, reason = "tests start no terminal"))]
+    Terminal,
+}
+
+/// The candidates for each program, in order: the first that passes the checks wins.
+fn candidates(program: Program) -> &'static [&'static str] {
+    match program {
+        Program::Shell => &["/usr/bin/sash-shell"],
+        Program::Settings => &["/usr/bin/sash-settings"],
+        // Debian's alternatives link is checked after it is resolved.
+        Program::Terminal => &["/usr/bin/foot", "/usr/bin/x-terminal-emulator"],
+    }
+}
+
+/// The path to start `program` from, or None if no candidate passes the checks.
+pub fn find(program: Program) -> Option<PathBuf> {
+    #[cfg(debug_assertions)]
+    if let Some(dir) = std::env::var_os("SASH_DEBUG_PROGRAM_DIR").filter(|d| !d.is_empty()) {
+        let dir = PathBuf::from(dir);
+        return candidates(program)
+            .iter()
+            .filter_map(|c| Path::new(c).file_name())
+            .map(|name| dir.join(name))
+            .find(|p| is_executable_file(p));
+    }
+    candidates(program)
+        .iter()
+        .map(PathBuf::from)
+        .find(|p| trusted(p))
+}
+
+/// A regular file with an execute bit.
+fn is_executable_file(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+}
+
+/// Absolute, and the path itself and the file it resolves to are root-owned,
+/// writable by nobody else, and the file is a regular executable.
+fn trusted(path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    if !path.is_absolute() {
+        return false;
+    }
+    let root_only = |m: &std::fs::Metadata| m.uid() == 0 && m.mode() & 0o022 == 0;
+    let Ok(link) = std::fs::symlink_metadata(path) else {
+        return false;
+    };
+    if !link.file_type().is_symlink() && !root_only(&link) {
+        return false;
+    }
+    let Ok(real) = std::fs::canonicalize(path) else {
+        return false;
+    };
+    // Every directory on the way must be root-owned and not writable by others, or
+    // someone could swap the file.
+    let dirs_ok = real
+        .ancestors()
+        .skip(1)
+        .all(|d| std::fs::metadata(d).is_ok_and(|m| root_only(&m)));
+    dirs_ok && std::fs::metadata(&real).is_ok_and(|m| root_only(&m)) && is_executable_file(&real)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn relative_and_missing_paths_are_never_trusted() {
+        assert!(!trusted(Path::new("sh")));
+        assert!(!trusted(Path::new("bin/sh")));
+        assert!(!trusted(Path::new("/nonexistent/sash-shell")));
+    }
+
+    #[test]
+    fn a_root_owned_system_binary_is_trusted() {
+        // /bin/sh exists on every system the tests run on, owned by root.
+        let sh = std::fs::canonicalize("/bin/sh").expect("/bin/sh");
+        assert!(trusted(&sh), "{sh:?}");
+    }
+
+    #[test]
+    fn a_file_the_user_owns_is_not_trusted() {
+        let dir = std::env::temp_dir().join(format!("sash-programs-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("sash-shell");
+        std::fs::write(&file, b"#!/bin/sh\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(is_executable_file(&file));
+        // Running as root (a container), the file is root-owned: nothing to check.
+        use std::os::unix::fs::MetadataExt;
+        if std::fs::metadata(&file).unwrap().uid() != 0 {
+            assert!(!trusted(&file), "owned by the user, not root");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

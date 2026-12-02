@@ -54,6 +54,14 @@ impl XdgShellHandler for Sash {
     /// The title is untrusted client text: kept for the bar, never logged (titles.rs).
     fn title_changed(&mut self, surface: ToplevelSurface) {
         Sash::title_changed(self, &surface);
+        self.window_strings_changed(surface.wl_surface());
+        self.refresh_window_list();
+    }
+
+    /// The app id goes to the shell's window list only (never logged).
+    fn app_id_changed(&mut self, surface: ToplevelSurface) {
+        self.window_strings_changed(surface.wl_surface());
+        self.refresh_window_list();
     }
 
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {

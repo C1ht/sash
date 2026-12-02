@@ -299,6 +299,12 @@ impl Sash {
         );
         match state {
             ButtonState::Pressed if !pointer.is_grabbed() => {
+                // The launcher's dismiss grab (sash_shell_v1): a press outside it closes
+                // it and reaches nothing.
+                if self.dismiss_grab_press(location) {
+                    self.windows.swallowed_buttons.push(button);
+                    return;
+                }
                 let mods = self
                     .seat
                     .get_keyboard()

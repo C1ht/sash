@@ -394,6 +394,7 @@ impl Sash {
         if !mapped {
             if has_buffer {
                 self.windows.by_id_mut(id).expect("managed").mapped = true;
+                self.list_window(id);
                 record!(self, "map", "window" => id);
                 record_context!(self, "map");
                 let geometry = window.geometry().size;
@@ -512,6 +513,7 @@ impl Sash {
 
     fn leave_layout(&mut self, id: WindowId) {
         record_context!(self, "window left the layout");
+        self.unlist_window(id);
         self.dismiss_popups(id);
         if self.dragged_window() == Some(id) {
             // The window is going away: no snap on the way out.
@@ -728,6 +730,7 @@ impl Sash {
             keyboard.set_focus(self, target, SERIAL_COUNTER.next_serial());
         }
         self.sync_activated();
+        self.refresh_window_list();
     }
 
     /// Sends the activated state where it changed outside `arrange` (a layer surface
@@ -1282,6 +1285,15 @@ impl Sash {
                     self.arrange();
                 }
             }
+            Action::Minimize => {
+                if let Some(id) = focused {
+                    self.minimize_window(id);
+                }
+            }
+            Action::ToggleLauncher => {
+                let serial = SERIAL_COUNTER.next_serial();
+                self.toggle_launcher(serial.into());
+            }
             Action::FloatAll => {
                 self.windows.layout.float_all();
                 self.arrange();
@@ -1379,11 +1391,20 @@ impl Sash {
         }
     }
 
+    /// The terminal from the fixed program list (programs.rs): unprivileged, a clean
+    /// environment, WAYLAND_DISPLAY only.
     #[cfg(not(test))]
     fn spawn_terminal(&mut self) {
-        let spawned = Command::new("foot")
+        let Some(path) = crate::programs::find(crate::programs::Program::Terminal) else {
+            tracing::warn!("no terminal installed (or not root-owned)");
+            return;
+        };
+        let mut command = Command::new(path);
+        crate::trust::clean_environment(&mut command);
+        let spawned = command
             .env("WAYLAND_DISPLAY", &self.keybinds.display_name)
             .spawn();
+        tracing::info!("recovery terminal started from its keybind");
         match spawned {
             // Reap the child when it exits so it does not linger as a zombie.
             Ok(mut child) => {
@@ -1392,7 +1413,7 @@ impl Sash {
                 self.focus.note_spawn();
                 drop(std::thread::spawn(move || child.wait()));
             }
-            Err(err) => tracing::warn!(%err, "could not start foot"),
+            Err(err) => tracing::warn!(%err, "could not start the terminal"),
         }
     }
 

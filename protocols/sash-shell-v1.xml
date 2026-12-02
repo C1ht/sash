@@ -1,0 +1,114 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<protocol name="sash_shell_v1">
+  <copyright>
+    Copyright The Sash Authors. Licensed under the Apache License, Version 2.0.
+  </copyright>
+
+  <description summary="the shell's window actions and state">
+    A privileged protocol between sash-wm and sash-shell (the dock, the launcher,
+    the wallpaper). sash-wm offers it only to the connection of the shell it started
+    itself; every other client neither sees nor can bind it.
+
+    Windows are named by the identifier of their ext_foreign_toplevel_handle_v1
+    (ext-foreign-toplevel-list-v1), which carries the title and the app id. This
+    protocol adds the state the dock shows and the actions it takes.
+
+    Version 1. Changes are made by adding a new version; existing requests and
+    events never change meaning.
+  </description>
+
+  <interface name="sash_shell_v1" version="1">
+    <description summary="window state and actions for the shell">
+      Bound once by the shell. Right after the bind, sash-wm sends window_state
+      for every listed window. Unknown identifiers in requests are ignored.
+    </description>
+
+    <enum name="state" bitfield="true">
+      <entry name="focused" value="1" summary="has keyboard focus"/>
+      <entry name="minimized" value="2" summary="minimized: not drawn"/>
+      <entry name="attention" value="4" summary="asked for attention"/>
+      <entry name="fullscreen" value="8" summary="fullscreen"/>
+      <entry name="maximized" value="16" summary="maximized"/>
+    </enum>
+
+    <enum name="error">
+      <entry name="not_a_layer_surface" value="0"
+             summary="get_dismiss_grab on a surface that is not a mapped layer surface of this client"/>
+    </enum>
+
+    <request name="destroy" type="destructor">
+      <description summary="stop receiving events"/>
+    </request>
+
+    <request name="activate">
+      <description summary="focus and raise a window">
+        Restores the window if it is minimized, focuses it and raises it. Only the
+        shell can do this; it is how a click on the dock reaches a window.
+      </description>
+      <arg name="identifier" type="string" summary="the window's foreign toplevel identifier"/>
+    </request>
+
+    <request name="close">
+      <description summary="ask a window to close (xdg_toplevel.close)"/>
+      <arg name="identifier" type="string"/>
+    </request>
+
+    <request name="minimize">
+      <description summary="minimize a window"/>
+      <arg name="identifier" type="string"/>
+    </request>
+
+    <request name="start_settings">
+      <description summary="start the Settings app">
+        sash-wm starts the Settings app itself from its fixed list of programs, with
+        its own privileged connection: a child of the shell gets no privilege. If
+        Settings is already running, nothing is started.
+      </description>
+    </request>
+
+    <request name="exit_session">
+      <description summary="end the session (log out)">
+        Asks every window to close and exits sash-wm.
+      </description>
+    </request>
+
+    <request name="get_dismiss_grab">
+      <description summary="close a layer surface on a press outside it">
+        While the grab exists and the surface is mapped, a pointer button press
+        outside the surface (and outside its popups) is not delivered to anything:
+        sash-wm sends dismissed and the grab ends. Used by the launcher.
+      </description>
+      <arg name="id" type="new_id" interface="sash_dismiss_grab_v1"/>
+      <arg name="surface" type="object" interface="wl_surface"/>
+    </request>
+
+    <event name="window_state">
+      <description summary="a window's state changed (or is sent after the bind)"/>
+      <arg name="identifier" type="string"/>
+      <arg name="state" type="uint" enum="state"/>
+    </event>
+
+    <event name="toggle_launcher">
+      <description summary="the launcher keybind was pressed">
+        The shell opens the launcher if it is closed and closes it if it is open.
+        The serial is the key press's, for an activation token.
+      </description>
+      <arg name="serial" type="uint"/>
+    </event>
+  </interface>
+
+  <interface name="sash_dismiss_grab_v1" version="1">
+    <description summary="a grab that ends on a press outside a surface"/>
+
+    <request name="destroy" type="destructor">
+      <description summary="end the grab"/>
+    </request>
+
+    <event name="dismissed">
+      <description summary="a press outside the surface ended the grab">
+        The press was not delivered. The grab is inert afterwards; destroy it.
+      </description>
+    </event>
+  </interface>
+</protocol>

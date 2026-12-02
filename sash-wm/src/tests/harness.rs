@@ -326,4 +326,6 @@ pub mod keys {
     pub const U: u32 = 22;
     pub const B: u32 = 48;
     pub const N: u32 = 49;
+    pub const M: u32 = 50;
+    pub const SPACE: u32 = 57;
 }

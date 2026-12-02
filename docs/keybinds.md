@@ -19,6 +19,8 @@
 | mod+Shift+K | mod+Shift | Swap the tiled window with its neighbour above | all |
 | mod+Shift+L | mod+Shift | Swap the tiled window with its neighbour to the right | all |
 | mod+F | mod | Toggle floating for the focused window | all |
+| mod+M | mod | Minimize the focused window (the dock restores it) | all |
+| mod+XK_space | mod | Open or close the launcher | all |
 | mod+Shift+F | mod+Shift | Float all windows on the monitor | all |
 | mod+Shift+T | mod+Shift | Tile all windows on the monitor | all |
 | mod+Ctrl+H | mod+Ctrl | Move the window 34 px left (floats a tiled window) | all |
@@ -39,7 +41,7 @@
 | mod+N | mod | Snap to the bottom-right quarter | all |
 | mod+Q | mod | Close the focused window | all |
 | mod+Shift+E | mod+Shift | Quit sash-wm | all |
-| mod+Return | mod | Start foot | debug only |
+| mod+Return | mod | Start a terminal (recovery: also when the shell is not running) | all |
 | mod+Ctrl+D | mod+Ctrl | Toggle the monitor's default mode | debug only |
 | mod+left drag | mod | Move the window; a tiled window floats; hold Shift to turn edge snapping off (keyboard: mod+Ctrl+H/J/K/L, mod+arrows) | all |
 | mod+right drag | mod | Resize from the pointer's cell of a 3x3 grid; tiled: moves splits (keyboard: mod+Ctrl+Shift+H/J/K/L) | all |

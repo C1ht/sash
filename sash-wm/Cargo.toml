@@ -25,6 +25,10 @@ png = "0.18"
 nix = { version = "0.31", default-features = false, features = ["signal", "fs"] }
 smithay = { version = "=0.7.0", default-features = false, features = ["backend_winit", "desktop", "wayland_frontend", "backend_drm", "backend_gbm", "backend_libinput", "backend_udev", "backend_session_libseat"] }
 tracing = "0.1"
+# The native Sash protocols (protocols/*.xml): generated server code (owner, 2026-12-02;
+# already in the tree through Smithay's wayland-protocols, no new crate).
+wayland-scanner = "0.31"
+bitflags = "2"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 # Cursor theme files (owner, M11a; MIT, already in the tree through Smithay).
 xcursor = "=0.3.11"

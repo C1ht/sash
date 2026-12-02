@@ -17,6 +17,8 @@ pub enum Glyph {
     Maximize,
     /// The maximize button of a maximized window: two overlapping squares.
     Restore,
+    /// A horizontal line (Tabler's "minus" shape on the 24 px grid).
+    Minimize,
 }
 
 /// The glyph's side in physical pixels at `scale`: 15 rounded once (halves up).
@@ -56,6 +58,7 @@ fn inked(glyph: Glyph, x: f64, y: f64) -> bool {
         Glyph::Maximize => {
             rounded_rect(x, y, (g(3.0), g(3.0), g(21.0), g(21.0)), corner).abs() <= half
         }
+        Glyph::Minimize => segment(x, y, (g(5.0), g(12.0)), (g(19.0), g(12.0))) <= half,
         Glyph::Restore => {
             // The front square low left, the back one high right, hidden behind it.
             let front = (g(3.0), g(8.0), g(16.0), g(21.0));

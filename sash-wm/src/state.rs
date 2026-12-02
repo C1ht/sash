@@ -48,13 +48,6 @@ pub struct Protocols {
     pub xdg_decoration: XdgDecorationState,
     /// wlr-layer-shell, privileged (layer_shell.rs).
     pub layer_shell: smithay::wayland::shell::wlr_layer::WlrLayerShellState,
-    /// The tests' stand-in privileged global (trust.rs).
-    #[cfg(test)]
-    #[expect(
-        dead_code,
-        reason = "the global lives on the display; this keeps its id"
-    )]
-    pub stand_in: smithay::reexports::wayland_server::backend::GlobalId,
 }
 
 impl Protocols {
@@ -76,9 +69,7 @@ impl Protocols {
             layer_shell: smithay::wayland::shell::wlr_layer::WlrLayerShellState::new_with_filter::<
                 Sash,
                 _,
-            >(display, crate::trust::privileged_only),
-            #[cfg(test)]
-            stand_in: crate::trust::stand_in::advertise(display),
+            >(display, crate::trust::shell_only),
         }
     }
 }
@@ -119,6 +110,10 @@ pub struct Sash {
     pub dim: bool,
     /// Privileged connections (trust.rs).
     pub trust: crate::trust::Trust,
+    /// The shell's window list and sash_shell_v1 (window_list.rs).
+    pub window_list: crate::window_list::WindowList,
+    /// xdg-activation tokens (activation.rs).
+    pub activation: smithay::wayland::xdg_activation::XdgActivationState,
     pub keybinds: Keybinds,
 
     /// Process start; the clock for frame callback timestamps and startup time.
@@ -162,6 +157,9 @@ impl Sash {
         socket_name: OsString,
     ) -> Self {
         let mut protocols = Protocols::advertise(&display_handle);
+        let window_list = crate::window_list::WindowList::new(&display_handle);
+        let activation =
+            smithay::wayland::xdg_activation::XdgActivationState::new::<Sash>(&display_handle);
         let clipboard = crate::data_device::DataDevices::new(&display_handle);
         let mut seat = protocols.seat.new_wl_seat(&display_handle, "seat0");
         if let Err(err) =
@@ -191,6 +189,8 @@ impl Sash {
             appearance: sash_theme::Appearance::default(),
             dim: true,
             trust: crate::trust::Trust::new(&loop_handle),
+            window_list,
+            activation,
             keybinds: Keybinds::new(modifier, socket_name),
             started,
             loop_signal,
