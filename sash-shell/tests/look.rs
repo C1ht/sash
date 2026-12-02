@@ -132,3 +132,29 @@ fn the_launcher() {
     launcher.ui.draw(&mut canvas);
     golden("launcher-dark-x1", &pixels, w, h);
 }
+
+/// The stand-in wallpaper has no visible steps: neighbours differ by at most one level
+/// per channel (it was drawn in 64 px blocks once; found in the VM screenshot).
+#[test]
+fn the_stand_in_gradient_is_smooth() {
+    let (w, h) = (640u32, 360u32);
+    let (from, to) = sash_shell::wallpaper::stand_in(&sash_theme::Theme::DARK);
+    let mut pixels = vec![0u8; (w * h * 4) as usize];
+    let mut canvas =
+        Canvas::new(&mut pixels, w, h, Rect::new(0, 0, w as i32, h as i32)).expect("canvas");
+    sash_shell::wallpaper::draw_gradient(&mut canvas, (w, h), from, to);
+    let at = |x: u32, y: u32| {
+        let i = ((y * w + x) * 4) as usize;
+        [pixels[i], pixels[i + 1], pixels[i + 2]]
+    };
+    for y in 0..h {
+        for x in 1..w {
+            let (a, b) = (at(x - 1, y), at(x, y));
+            assert!(
+                a.iter().zip(b).all(|(p, q)| p.abs_diff(q) <= 1),
+                "a step at ({x}, {y})"
+            );
+        }
+    }
+    assert_ne!(at(0, 0), at(w - 1, h - 1), "a gradient, not a fill");
+}

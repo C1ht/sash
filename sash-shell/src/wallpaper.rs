@@ -6,7 +6,7 @@
 //! gradient between two spec tokens (dark: the chrome colour to the accent tile;
 //! light: raised to the light accent tile). Drawn once per size; nothing animates.
 
-use sash_ui::{Canvas, Color, Rect, theme::color};
+use sash_ui::{Canvas, Color, theme::color};
 
 /// The stand-in's two ends for an appearance.
 pub fn stand_in(theme: &sash_theme::Theme) -> (Color, Color) {
@@ -17,29 +17,22 @@ pub fn stand_in(theme: &sash_theme::Theme) -> (Color, Color) {
 }
 
 /// Draws the gradient from the top-left (`from`) to the bottom-right (`to`) over a
-/// surface of `size` buffer pixels, inside the canvas's clip only.
+/// surface of `size` buffer pixels, inside the canvas's clip only, pixel by pixel (no
+/// visible steps; drawn once per size).
 pub fn draw_gradient(canvas: &mut Canvas, size: (u32, u32), from: Color, to: Color) {
     let clip = canvas.clip();
+    if clip.w <= 0 || clip.h <= 0 {
+        return;
+    }
     let (w, h) = (size.0.max(1) as f32, size.1.max(1) as f32);
-    // Bands of 4 pixels: invisible steps, a quarter of the fills.
-    const BAND: i32 = 4;
-    let mut y = clip.y;
-    while y < clip.bottom() {
-        let mut x = clip.x;
-        // A diagonal gradient: t from the top-left corner to the bottom-right.
-        while x < clip.right() {
+    let mut row = vec![0u8; clip.w as usize * 4];
+    for y in clip.y..clip.bottom() {
+        for (i, x) in (clip.x..clip.right()).enumerate() {
             let t = ((x as f32 / w) + (y as f32 / h)) / 2.0;
             let c = lerp(from, to, t.clamp(0.0, 1.0));
-            let band = Rect::new(
-                x,
-                y,
-                (clip.right() - x).min(64),
-                (clip.bottom() - y).min(BAND),
-            );
-            canvas.fill(band, c);
-            x += 64;
+            row[i * 4..i * 4 + 4].copy_from_slice(&[c.r, c.g, c.b, 255]);
         }
-        y += BAND;
+        canvas.pixels(&row, clip.w as u32, 1, clip.x, y);
     }
 }
 
