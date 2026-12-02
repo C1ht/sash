@@ -1693,6 +1693,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "sash-settings"
+version = "0.1.0"
+dependencies = [
+ "png",
+ "sash-text",
+ "sash-theme",
+ "sash-ui",
+]
+
+[[package]]
 name = "sash-shell"
 version = "0.1.0"
 dependencies = [
@@ -1740,6 +1750,7 @@ dependencies = [
  "nix",
  "png",
  "proptest",
+ "sash-settings",
  "sash-shell",
  "sash-text",
  "sash-theme",

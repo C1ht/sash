@@ -60,6 +60,10 @@ use smithay_client_toolkit::{
     shell::{
         WaylandSurface,
         wlr_layer::{self, LayerShell, LayerShellHandler, LayerSurface, LayerSurfaceConfigure},
+        xdg::{
+            XdgShell,
+            window::{Window, WindowConfigure, WindowDecorations, WindowHandler},
+        },
     },
     shm::{
         Shm, ShmHandler,
@@ -182,6 +186,7 @@ pub enum Event {
 
 enum Command {
     CreateLayer(SurfaceId, PanelSpec),
+    CreateWindow(SurfaceId, WindowSpec),
     Destroy(SurfaceId),
     Damage(SurfaceId, Option<Rect>),
     Resize(SurfaceId, (u32, u32), i32),
@@ -211,6 +216,14 @@ impl Ctl {
         self.next_surface += 1;
         let id = self.next_surface;
         self.commands.push(Command::CreateLayer(id, spec));
+        id
+    }
+
+    /// Makes a window (xdg-shell, the compositor's bar); it is drawn once configured.
+    pub fn create_window(&mut self, spec: WindowSpec) -> SurfaceId {
+        self.next_surface += 1;
+        let id = self.next_surface;
+        self.commands.push(Command::CreateWindow(id, spec));
         id
     }
 
@@ -312,8 +325,43 @@ struct Slot {
     missed: Damage,
 }
 
+/// A surface's role: a layer surface (the shell) or a window (apps: Settings).
+enum Role {
+    Layer(LayerSurface),
+    Window(Window),
+}
+
+impl Role {
+    fn wl_surface(&self) -> &wl_surface::WlSurface {
+        match self {
+            Role::Layer(l) => l.wl_surface(),
+            Role::Window(w) => w.wl_surface(),
+        }
+    }
+
+    fn commit(&self) {
+        match self {
+            Role::Layer(l) => l.commit(),
+            Role::Window(w) => w.commit(),
+        }
+    }
+}
+
+/// How an app's window asks to be shown (xdg-shell; the compositor draws its bar).
+#[derive(Clone, Debug)]
+pub struct WindowSpec {
+    /// The window's title: the app's own string.
+    pub title: String,
+    pub app_id: String,
+    /// The size it opens at (logical), when the compositor lets it choose.
+    pub size: (u32, u32),
+    pub min_size: (u32, u32),
+}
+
 struct Surf {
-    layer: LayerSurface,
+    layer: Role,
+    /// The size a window asked for (when the compositor leaves it the choice).
+    wanted: (u32, u32),
     size: Option<(u32, u32)>,
     slots: Vec<Slot>,
     last: Option<usize>,
@@ -328,7 +376,8 @@ struct Inner<A: App> {
     shm: Shm,
     pool: SlotPool,
     compositor: CompositorState,
-    layer_shell: LayerShell,
+    layer_shell: Option<LayerShell>,
+    xdg: Option<XdgShell>,
     qh: QueueHandle<Inner<A>>,
     handle: LoopHandle<'static, Inner<A>>,
     app: A,
@@ -392,8 +441,9 @@ impl<A: App> Runtime<A> {
         let qh = queue.handle();
         let compositor =
             CompositorState::bind(&globals, &qh).map_err(|_| Error::Missing("wl_compositor"))?;
-        let layer_shell =
-            LayerShell::bind(&globals, &qh).map_err(|_| Error::Missing("zwlr_layer_shell_v1"))?;
+        // Layer-shell for the shell; xdg-shell windows for apps (Settings).
+        let layer_shell = LayerShell::bind(&globals, &qh).ok();
+        let xdg = XdgShell::bind(&globals, &qh).ok();
         let shm = Shm::bind(&globals, &qh).map_err(|_| Error::Missing("wl_shm"))?;
         let pool = SlotPool::new(4096, &shm).map_err(|err| Error::Io(io::Error::other(err)))?;
         let shell = bind_optional::<SashShellV1, A>(&globals, &qh);
@@ -409,6 +459,7 @@ impl<A: App> Runtime<A> {
             pool,
             compositor,
             layer_shell,
+            xdg,
             qh: qh.clone(),
             handle: event_loop.handle(),
             app,
@@ -527,6 +578,7 @@ impl<A: App> Inner<A> {
     fn run(&mut self, command: Command) {
         match command {
             Command::CreateLayer(id, spec) => self.create_layer(id, &spec),
+            Command::CreateWindow(id, spec) => self.create_window(id, &spec),
             Command::Destroy(id) => {
                 self.surfaces.remove(&id);
                 if self.pointer_on == Some(id) {
@@ -546,10 +598,14 @@ impl<A: App> Inner<A> {
                 }
             }
             Command::Resize(id, size, zone) => {
-                if let Some(s) = self.surfaces.get(&id) {
-                    s.layer.set_size(size.0, size.1);
-                    s.layer.set_exclusive_zone(zone);
-                    s.layer.commit();
+                if let Some(Surf {
+                    layer: Role::Layer(l),
+                    ..
+                }) = self.surfaces.get(&id)
+                {
+                    l.set_size(size.0, size.1);
+                    l.set_exclusive_zone(zone);
+                    l.commit();
                 }
             }
             Command::Activate(identifier) => {
@@ -616,9 +672,36 @@ impl<A: App> Inner<A> {
         let _ = self.conn.flush();
     }
 
-    fn create_layer(&mut self, id: SurfaceId, spec: &PanelSpec) {
+    fn create_window(&mut self, id: SurfaceId, spec: &WindowSpec) {
+        let Some(xdg) = &self.xdg else {
+            return;
+        };
         let surface = self.compositor.create_surface(&self.qh);
-        let layer = self.layer_shell.create_layer_surface(
+        let window = xdg.create_window(surface, WindowDecorations::RequestServer, &self.qh);
+        window.set_title(spec.title.clone());
+        window.set_app_id(spec.app_id.clone());
+        window.set_min_size(Some(spec.min_size));
+        window.commit();
+        self.surfaces.insert(
+            id,
+            Surf {
+                layer: Role::Window(window),
+                wanted: spec.size,
+                size: None,
+                slots: Vec::new(),
+                last: None,
+                pending: Damage::default(),
+                frame_pending: false,
+            },
+        );
+    }
+
+    fn create_layer(&mut self, id: SurfaceId, spec: &PanelSpec) {
+        let Some(layer_shell) = &self.layer_shell else {
+            return;
+        };
+        let surface = self.compositor.create_surface(&self.qh);
+        let layer = layer_shell.create_layer_surface(
             &self.qh,
             surface,
             match spec.layer {
@@ -649,7 +732,8 @@ impl<A: App> Inner<A> {
         self.surfaces.insert(
             id,
             Surf {
-                layer,
+                layer: Role::Layer(layer),
+                wanted: (0, 0),
                 size: None,
                 slots: Vec::new(),
                 last: None,
@@ -910,6 +994,48 @@ impl<A: App> LayerShellHandler for Inner<A> {
             s.last = None;
             s.pending = Damage::full(Rect::sized(size.0 as i32, size.1 as i32));
             self.tell(Event::Configured { surface: id, size });
+        }
+        self.draw_if_due(id);
+    }
+}
+
+impl<A: App> WindowHandler for Inner<A> {
+    fn request_close(&mut self, _: &Connection, _: &QueueHandle<Self>, window: &Window) {
+        if let Some(id) = self.id_of(window.wl_surface()) {
+            self.tell(Event::Closed { surface: id });
+        }
+    }
+
+    fn configure(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        window: &Window,
+        configure: WindowConfigure,
+        _: u32,
+    ) {
+        let Some(id) = self.id_of(window.wl_surface()) else {
+            return;
+        };
+        let s = self.surfaces.get_mut(&id).expect("found");
+        // The compositor's size, else the one the window asked for.
+        let size = (
+            configure.new_size.0.map_or(s.wanted.0, |v| v.get()).max(1),
+            configure.new_size.1.map_or(s.wanted.1, |v| v.get()).max(1),
+        );
+        if s.size != Some(size) {
+            s.size = Some(size);
+            s.slots.clear();
+            s.last = None;
+            s.pending = Damage::full(Rect::sized(size.0 as i32, size.1 as i32));
+            self.tell(Event::Configured { surface: id, size });
+        }
+        // A configure must be answered by a commit even when nothing changed.
+        if let Some(s) = self.surfaces.get_mut(&id)
+            && let Some((w, h)) = s.size
+            && s.pending.is_empty()
+        {
+            s.pending.add(Rect::sized(w as i32, h as i32));
         }
         self.draw_if_due(id);
     }

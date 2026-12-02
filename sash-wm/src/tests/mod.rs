@@ -26,6 +26,7 @@ mod reference;
 #[cfg(feature = "debug-record")]
 mod replay;
 mod sash_client;
+mod settings_app;
 mod shell_app;
 mod shell_protocol;
 mod snapping;

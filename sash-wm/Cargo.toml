@@ -40,6 +40,7 @@ proptest = "1"
 sash-ui = { path = "../sash-ui" }
 # The shell end to end in the harness (tests only, like sash-ui).
 sash-shell = { path = "../sash-shell" }
+sash-settings = { path = "../sash-settings" }
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
 # The layer-shell test client (tests only; already in the tree through Smithay).
