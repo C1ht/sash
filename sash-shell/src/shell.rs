@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! sash-shell's app: the wallpaper, the dock and (D4) the launcher on the shell's one
+//! sash-shell's app: the wallpaper, the dock and the launcher on the shell's one
 //! privileged connection, fed by the window list and sash_shell_v1.
 
 use std::{cell::RefCell, collections::HashMap, rc::Rc, time::Duration};
@@ -16,8 +16,16 @@ use crate::{
     apps::{self, Apps},
     clock,
     dock::{self, Dock, FOCUSED, Item, Win},
+    launcher::{self, Launcher, Power, Request},
+    recents::{self, Recent},
     wallpaper,
 };
+
+/// Whether the Settings app is installed where sash-wm starts it from (no dead
+/// controls: its tile and pill are shown only then).
+fn settings_installed() -> bool {
+    std::path::Path::new("/usr/bin/sash-settings").exists()
+}
 
 /// Timer tags.
 const CLOCK_TIMER: u64 = 1;
@@ -39,16 +47,25 @@ pub struct Shell {
     next_tag: u64,
     pub launcher_open: bool,
     dock_width: u32,
+    pub launcher: Launcher,
+    launcher_surface: Option<SurfaceId>,
+    pub recents: Vec<Recent>,
 }
 
 impl Shell {
     pub fn new(apps: Apps) -> Self {
         let theme = Theme::dark();
         let loader = Rc::new(RefCell::new(IconLoader::system()));
+        let recents = recents::path()
+            .map(|p| recents::load(&p))
+            .unwrap_or_default();
         Self {
             apps,
             theme,
-            dock: Dock::new(theme, loader),
+            dock: Dock::new(theme, loader.clone()),
+            launcher: Launcher::new(theme, loader, settings_installed()),
+            launcher_surface: None,
+            recents,
             dock_surface: None,
             wallpaper_surface: None,
             wallpaper_size: (0, 0),
@@ -127,11 +144,116 @@ impl Shell {
         }
     }
 
+    /// Opens the launcher if it is closed, else closes it.
+    pub fn toggle_launcher(&mut self, ctl: &mut Ctl) {
+        if self.launcher_open {
+            self.close_launcher(ctl);
+        } else {
+            self.open_launcher(ctl);
+        }
+    }
+
+    fn open_launcher(&mut self, ctl: &mut Ctl) {
+        if self.launcher_open {
+            return;
+        }
+        self.launcher
+            .reset(&self.apps, &self.recents, self.apps.files.is_some());
+        let surface = ctl.create_layer(PanelSpec {
+            layer: Layer::Overlay,
+            anchor: Edges {
+                top: false,
+                bottom: true,
+                left: false,
+                right: false,
+            },
+            size: (launcher::WIDTH as u32, launcher::HEIGHT as u32),
+            exclusive_zone: 0,
+            margin: launcher::MARGIN,
+            namespace: "launcher".into(),
+            keyboard: Keyboard::Exclusive,
+        });
+        ctl.dismiss_grab(surface);
+        self.launcher_surface = Some(surface);
+        self.launcher_open = true;
+        self.refresh_dock(ctl);
+    }
+
+    fn close_launcher(&mut self, ctl: &mut Ctl) {
+        if let Some(surface) = self.launcher_surface.take() {
+            ctl.destroy(surface);
+        }
+        self.launcher_open = false;
+        self.refresh_dock(ctl);
+    }
+
+    /// Starts app `index` (with an activation token) and remembers it in Recent.
+    fn start_app(&mut self, index: usize, ctl: &mut Ctl) {
+        self.next_tag += 1;
+        self.launches.insert(self.next_tag, index);
+        ctl.token(self.next_tag, self.launcher_surface.or(self.dock_surface));
+        let id = self.apps.entries[index].id.clone();
+        recents::note(&mut self.recents, &id, recents::now());
+        self.save_recents();
+    }
+
+    fn save_recents(&self) {
+        if let Some(path) = recents::path()
+            && let Err(err) = recents::save(&path, &self.recents)
+        {
+            eprintln!("sash-shell: recents not saved: {err}");
+        }
+    }
+
+    /// What the launcher asked for.
+    fn launcher_requests(&mut self, requests: Vec<Request>, ctl: &mut Ctl) {
+        for request in requests {
+            match request {
+                Request::Launch(index) => {
+                    self.start_app(index, ctl);
+                    self.close_launcher(ctl);
+                }
+                Request::OpenFolder(dir) => {
+                    if let Some(files) = self.apps.files {
+                        apps::launch_with(&self.apps.entries[files], &[&dir], None);
+                    }
+                    self.close_launcher(ctl);
+                }
+                Request::Settings => {
+                    ctl.start_settings();
+                    self.close_launcher(ctl);
+                }
+                Request::Power(Power::LogOut) => ctl.exit_session(),
+                Request::Power(Power::Suspend) => {
+                    self.close_launcher(ctl);
+                    apps::systemctl("suspend");
+                }
+                Request::Power(Power::Restart) => {
+                    apps::systemctl("reboot");
+                }
+                Request::Power(Power::PowerOff) => {
+                    apps::systemctl("poweroff");
+                }
+                Request::ClearRecents => {
+                    self.recents.clear();
+                    self.save_recents();
+                    self.launcher
+                        .rebuild(&self.apps, &self.recents, self.apps.files.is_some());
+                }
+                Request::Close => self.close_launcher(ctl),
+            }
+        }
+        if let Some(surface) = self.launcher_surface {
+            for rect in self.launcher.ui.take_damage().rects() {
+                ctl.damage(surface, *rect);
+            }
+        }
+    }
+
     /// A dock tile was activated.
     fn activate(&mut self, item: Item, ctl: &mut Ctl) {
         match item {
-            // The launcher comes with D4.
-            Item::Launcher => {}
+            Item::Launcher => self.toggle_launcher(ctl),
             Item::Window(identifier) => ctl.activate(&identifier),
             Item::App(index) => {
                 let mine: Vec<&Win> = self
@@ -146,9 +268,7 @@ impl Shell {
                 } else if let Some(w) = mine.iter().max_by_key(|w| w.focused_at) {
                     ctl.activate(&w.identifier.clone());
                 } else {
-                    self.next_tag += 1;
-                    self.launches.insert(self.next_tag, index);
-                    ctl.token(self.next_tag, self.dock_surface);
+                    self.start_app(index, ctl);
                 }
             }
         }
@@ -159,6 +279,8 @@ impl App for Shell {
     fn draw(&mut self, surface: SurfaceId, canvas: &mut Canvas) {
         if Some(surface) == self.dock_surface {
             self.dock.ui.draw(canvas);
+        } else if Some(surface) == self.launcher_surface {
+            self.launcher.ui.draw(canvas);
         } else if Some(surface) == self.wallpaper_surface {
             let (from, to) = wallpaper::stand_in(self.theme.tokens);
             wallpaper::draw_gradient(canvas, self.wallpaper_size, from, to);
@@ -170,6 +292,8 @@ impl App for Shell {
             Event::Configured { surface, size } => {
                 if Some(surface) == self.dock_surface {
                     View::configure(&mut self.dock.ui, size);
+                } else if Some(surface) == self.launcher_surface {
+                    View::configure(&mut self.launcher.ui, size);
                 } else if Some(surface) == self.wallpaper_surface {
                     self.wallpaper_size = size;
                 }
@@ -177,6 +301,10 @@ impl App for Shell {
             Event::Closed { surface } => {
                 if Some(surface) == self.dock_surface {
                     self.dock_surface = None;
+                }
+                if Some(surface) == self.launcher_surface {
+                    self.launcher_surface = None;
+                    self.launcher_open = false;
                 }
             }
             Event::Input {
@@ -192,6 +320,15 @@ impl App for Shell {
                     for item in self.dock.take_activated() {
                         self.activate(item, ctl);
                     }
+                } else if Some(surface) == self.launcher_surface {
+                    let damage = View::input(&mut self.launcher.ui, input, now);
+                    for rect in damage.rects() {
+                        ctl.damage(surface, *rect);
+                    }
+                    let requests =
+                        self.launcher
+                            .handle(&self.apps, &self.recents, self.apps.files.is_some());
+                    self.launcher_requests(requests, ctl);
                 }
             }
             Event::KeyboardFocus { .. } => {}
@@ -242,8 +379,12 @@ impl App for Shell {
                             }
                         }
                     }
-                    ShellEvent::ToggleLauncher { .. } => {}
-                    ShellEvent::Dismissed { .. } => {}
+                    ShellEvent::ToggleLauncher { .. } => self.toggle_launcher(ctl),
+                    ShellEvent::Dismissed { surface } => {
+                        if Some(surface) == self.launcher_surface {
+                            self.close_launcher(ctl);
+                        }
+                    }
                 }
                 self.refresh_dock(ctl);
             }
@@ -261,15 +402,21 @@ impl App for Shell {
     }
 
     fn animating(&self, surface: SurfaceId) -> bool {
-        Some(surface) == self.dock_surface && self.dock.ui.animating()
+        (Some(surface) == self.dock_surface && self.dock.ui.animating())
+            || (Some(surface) == self.launcher_surface && self.launcher.ui.animating())
     }
 
     fn frame(&mut self, surface: SurfaceId, now: Duration, ctl: &mut Ctl) {
-        if Some(surface) == self.dock_surface {
-            let damage = View::frame(&mut self.dock.ui, now);
-            for rect in damage.rects() {
-                ctl.damage(surface, *rect);
-            }
+        let ui = if Some(surface) == self.dock_surface {
+            &mut self.dock.ui
+        } else if Some(surface) == self.launcher_surface {
+            &mut self.launcher.ui
+        } else {
+            return;
+        };
+        let damage = View::frame(ui, now);
+        for rect in damage.rects() {
+            ctl.damage(surface, *rect);
         }
     }
 }

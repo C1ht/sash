@@ -7,5 +7,7 @@ pub mod apps;
 pub mod clock;
 pub mod desktop;
 pub mod dock;
+pub mod launcher;
+pub mod recents;
 pub mod shell;
 pub mod wallpaper;

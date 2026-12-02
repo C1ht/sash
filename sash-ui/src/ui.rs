@@ -25,7 +25,8 @@ use crate::{
     theme::{Overlay, Surface, TextLevel, Theme},
     tree::{
         BUTTON_PADDING, Button, ButtonStyle, CAPTION_HEIGHT, DOT, ICON_GAP, INDICATOR_GAP, Icon,
-        Indicator, Issue, Kind, Node, NodeId, PILL, Semantics, Text, TextStyle, Tree,
+        Indicator, Issue, Kind, MAX_FIELD_CHARS, Node, NodeId, PILL, Semantics, Text, TextStyle,
+        Tree,
     },
 };
 
@@ -50,6 +51,10 @@ pub enum UiEvent {
     Activated(NodeId),
     /// Escape with nothing open to close.
     Escape,
+    /// A text field's text changed (by typing or Backspace).
+    TextChanged(NodeId),
+    /// The wheel turned (logical pixels, positive down).
+    Scroll(i32),
 }
 
 struct CachedText {
@@ -388,9 +393,70 @@ impl Ui {
                 }
             }
             Key::Escape => self.events.push(UiEvent::Escape),
-            // Editing keys belong to text fields; plain widgets ignore them.
-            Key::Backspace | Key::Delete => {}
+            // Editing keys act on a focused text field (the caret is always at the
+            // end: Backspace removes the last character).
+            Key::Backspace => {
+                if let Some(id) = self.focused_field() {
+                    self.edit_field(id, |text| {
+                        text.pop();
+                    });
+                }
+            }
+            Key::Delete => {}
         }
+    }
+
+    /// The focused node if it is a text field.
+    fn focused_field(&self) -> Option<NodeId> {
+        self.focus
+            .filter(|f| matches!(self.tree.get(*f).map(|n| &n.kind), Some(Kind::TextField(_))))
+    }
+
+    fn edit_field(&mut self, id: NodeId, change: impl FnOnce(&mut String)) {
+        let Some(node) = self.tree.get_mut(id) else {
+            return;
+        };
+        let Kind::TextField(field) = &mut node.kind else {
+            return;
+        };
+        let before = field.text.len();
+        change(&mut field.text);
+        if field.text.chars().count() > MAX_FIELD_CHARS {
+            let end = field
+                .text
+                .char_indices()
+                .nth(MAX_FIELD_CHARS)
+                .map_or(field.text.len(), |(i, _)| i);
+            field.text.truncate(end);
+        }
+        let changed = field.text.len() != before;
+        let rect = node.rect;
+        if changed {
+            self.texts.remove(&id);
+            self.mark(rect);
+            self.events.push(UiEvent::TextChanged(id));
+        }
+    }
+
+    /// Typed text goes to the focused text field.
+    pub fn type_text(&mut self, text: &str, now: Duration) {
+        self.advance(now);
+        if let Some(id) = self.focused_field() {
+            self.edit_field(id, |t| t.push_str(text));
+        }
+    }
+
+    /// What the user typed into a text field.
+    pub fn field_text(&self, id: NodeId) -> Option<&str> {
+        match self.tree.get(id).map(|n| &n.kind) {
+            Some(Kind::TextField(f)) => Some(&f.text),
+            _ => None,
+        }
+    }
+
+    /// Empties a text field (the launcher on closing).
+    pub fn clear_field(&mut self, id: NodeId) {
+        self.edit_field(id, String::clear);
     }
 
     pub fn pointer(&mut self, event: Pointer, now: Duration) {
@@ -413,6 +479,7 @@ impl Ui {
                     self.move_focus(Some(id), false);
                 }
             }
+            Pointer::Scroll { dy } => self.events.push(UiEvent::Scroll(dy.round() as i32)),
             Pointer::Release { x, y } => {
                 let hit = self.hit(x, y);
                 if let Some(id) = self.pressed.filter(|&p| Some(p) == hit) {
@@ -644,7 +711,17 @@ impl Ui {
         for (id, rect, kind) in visible {
             let disabled = self.tree.is_disabled(id);
             match kind {
-                Kind::Container(_) => {}
+                Kind::Container(c) => {
+                    if c.plate {
+                        let d = to_device(rect, s);
+                        canvas.fill_rounded(
+                            d,
+                            radius(d, s),
+                            self.theme.surface_color(Surface::Raised),
+                        );
+                    }
+                }
+                Kind::TextField(f) => self.draw_field(canvas, id, &f, rect),
                 Kind::Separator => {
                     canvas.fill(to_device(rect, s), self.theme.hairline());
                 }
@@ -698,8 +775,12 @@ impl Ui {
             self.draw_tile(canvas, id, b, rect, caption, off);
             return;
         }
+        if b.style == ButtonStyle::Row {
+            self.draw_row(canvas, id, b, rect, off);
+            return;
+        }
         let content = match b.style {
-            ButtonStyle::Tile { .. } => unreachable!("drawn above"),
+            ButtonStyle::Tile { .. } | ButtonStyle::Row => unreachable!("drawn above"),
             ButtonStyle::Flat => {
                 if off {
                     // Disabled: the secondary token, and no hover or pressed shape.
@@ -863,6 +944,125 @@ impl Ui {
         }
     }
 
+    /// A list row: hover and pressed as flat buttons; the icon (on the plate when it is
+    /// a glyph), the label in 17 px, the detail under it in 13 px secondary.
+    fn draw_row(&mut self, canvas: &mut Canvas, id: NodeId, b: &Button, rect: Rect, off: bool) {
+        let s = canvas.scale();
+        let theme = self.theme;
+        let px = |v: i32| ((v as f32 * s).round() as i32).max(1);
+        let r = to_device(rect, s);
+        let rad = radius(r, s);
+        if !off && self.pressed == Some(id) {
+            canvas.fill_rounded(r, rad, theme.overlay(Overlay::Pressed));
+        } else if !off && self.drawn_hover(id) > 0.0 {
+            let k = self.drawn_hover(id).clamp(0.0, 1.0);
+            let c = theme.overlay(Overlay::Hover);
+            canvas.fill_rounded(r, rad, c.with_alpha(f32::from(c.a) / 255.0 * k));
+            let h = theme.hairline();
+            canvas.ring(r, rad, px(1), h.with_alpha(f32::from(h.a) / 255.0 * k));
+        }
+        let pad = (rect.h - crate::tree::ROW_ICON) / 2;
+        if let Some(icon) = &b.icon {
+            let slot = Rect::new(rect.x + pad, rect.y, icon.size, rect.h);
+            self.draw_icon(canvas, id, icon, slot, theme.text(TextLevel::Primary));
+        }
+        let x = rect.x + pad + crate::tree::ROW_ICON + ICON_GAP + 5;
+        let w = (rect.right() - x - pad).max(0);
+        if let Some(label) = &b.label {
+            let slot = Rect::new(x, rect.y + 6, w, 24);
+            self.draw_text(
+                canvas,
+                id,
+                label,
+                slot,
+                theme.text(TextLevel::Primary),
+                TextStyle::BODY,
+            );
+        }
+        if let Some(detail) = &b.detail {
+            // A second cache slot for the detail line: its id's bit pattern turned.
+            let slot = Rect::new(x, rect.y + 30, w, 18);
+            let detail_id = NodeId(!id.0);
+            self.draw_text(
+                canvas,
+                detail_id,
+                detail,
+                slot,
+                theme.text(TextLevel::Secondary),
+                TextStyle::SMALL,
+            );
+        }
+    }
+
+    /// A text field: the raised fill and a hairline (the accent ring shows focus), the
+    /// icon, the text in 21 px or the placeholder in the secondary colour.
+    fn draw_field(
+        &mut self,
+        canvas: &mut Canvas,
+        id: NodeId,
+        f: &crate::tree::TextField,
+        rect: Rect,
+    ) {
+        let s = canvas.scale();
+        let theme = self.theme;
+        let px = |v: i32| ((v as f32 * s).round() as i32).max(1);
+        let r = to_device(rect, s);
+        let rad = (13.0 * s).min(radius(r, s));
+        canvas.fill_rounded(r, rad, theme.surface_color(Surface::Raised));
+        canvas.ring(r, rad, px(1), theme.hairline());
+        let mut x = rect.x + BUTTON_PADDING;
+        if let Some(icon) = &f.icon {
+            let slot = Rect::new(x, rect.y, icon.size, rect.h);
+            self.draw_icon(canvas, id, icon, slot, theme.text(TextLevel::Secondary));
+            x += icon.size + ICON_GAP + 5;
+        }
+        let slot = Rect::new(
+            x,
+            rect.y,
+            (rect.right() - x - BUTTON_PADDING).max(0),
+            rect.h,
+        );
+        if f.text.is_empty() {
+            let placeholder = f.placeholder.clone();
+            self.draw_text(
+                canvas,
+                id,
+                &placeholder,
+                slot,
+                theme.text(TextLevel::Secondary),
+                TextStyle::LARGE,
+            );
+        } else {
+            // What the user typed is their own text (not a client's): shaped as such.
+            let typed = Text::from(f.text.clone());
+            self.draw_text(
+                canvas,
+                id,
+                &typed,
+                slot,
+                theme.text(TextLevel::Primary),
+                TextStyle::LARGE,
+            );
+            // The caret after the text.
+            let width = self
+                .text
+                .line(
+                    &typed.shaped(),
+                    TextStyle::LARGE.text(),
+                    Some(slot.w as f32),
+                )
+                .width()
+                .ceil() as i32;
+            if self.focus == Some(id) {
+                let caret = to_device(
+                    Rect::new(slot.x + width + 1, rect.y + 16, 2, rect.h - 32),
+                    s,
+                );
+                canvas.fill(caret, theme.accent());
+            }
+        }
+    }
+
     /// Draws `text` centred in `slot` (a tile's caption), cut with an ellipsis.
     fn draw_text_centred(
         &mut self,
@@ -978,7 +1178,7 @@ impl View for Ui {
         match input {
             Input::Key(key) => self.key(key, now),
             Input::Pointer(p) => self.pointer(p, now),
-            Input::Text(_) => {}
+            Input::Text(text) => self.type_text(&text, now),
         }
         self.take_damage()
     }

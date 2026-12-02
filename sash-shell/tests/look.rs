@@ -102,3 +102,33 @@ fn the_dock() {
     dock.ui.draw(&mut canvas);
     golden("dock-dark-x1", &pixels, w, h);
 }
+
+#[test]
+fn the_launcher() {
+    use sash_shell::{launcher::Launcher, recents::Recent};
+    let apps = apps();
+    let loader = Rc::new(RefCell::new(IconLoader::system()));
+    let mut launcher = Launcher::new(Theme::dark(), loader, true);
+    // Launched on 1 Nov and 20 Oct 2026 at noon UTC: their dates hold in any zone.
+    let recents = vec![
+        Recent {
+            at: 1_793_534_400,
+            id: "firefox.desktop".into(),
+        },
+        Recent {
+            at: 1_792_497_600,
+            id: "foot.desktop".into(),
+        },
+    ];
+    launcher.reset(&apps, &recents, true);
+    let (w, h) = (
+        sash_shell::launcher::WIDTH as u32,
+        sash_shell::launcher::HEIGHT as u32,
+    );
+    View::configure(&mut launcher.ui, (w, h));
+    let mut pixels = vec![0u8; (w * h * 4) as usize];
+    let mut canvas =
+        Canvas::new(&mut pixels, w, h, Rect::new(0, 0, w as i32, h as i32)).expect("canvas");
+    launcher.ui.draw(&mut canvas);
+    golden("launcher-dark-x1", &pixels, w, h);
+}

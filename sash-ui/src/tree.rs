@@ -121,6 +121,8 @@ impl Insets {
 pub struct Container {
     /// None: a stack (children on top of each other).
     pub axis: Option<Axis>,
+    /// Drawn as a raised plate (rounded by the chrome rule): the launcher's Recent.
+    pub plate: bool,
     pub spacing: i32,
     pub padding: Insets,
     pub align: Align,
@@ -234,6 +236,9 @@ pub enum ButtonStyle {
     /// An app tile: the icon on top, its caption (if shown) under it, the
     /// indicator below the icon.
     Tile { caption: bool },
+    /// A list row (the launcher's Recent): the icon on the left, the label in 17
+    /// px, the detail under it in 13 px secondary.
+    Row,
 }
 
 #[derive(Clone, Debug)]
@@ -245,7 +250,32 @@ pub struct Button {
     pub style: ButtonStyle,
     /// Tiles only.
     pub indicator: Indicator,
+    /// Rows only: the second line.
+    pub detail: Option<Text>,
 }
+
+/// A one-line text field (the launcher's search). The text is what the user typed:
+/// it is kept here, never logged, and given to the app on request.
+#[derive(Clone)]
+pub struct TextField {
+    pub text: String,
+    /// Shown while empty, and the accessible name.
+    pub placeholder: Text,
+    pub icon: Option<Icon>,
+}
+
+impl fmt::Debug for TextField {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TextField")
+            .field("bytes", &self.text.len())
+            .finish_non_exhaustive()
+    }
+}
+
+/// A text field holds at most this many characters.
+pub const MAX_FIELD_CHARS: usize = 256;
+/// The search field's height and radius (docs/design.md: 55, radius 13).
+pub const FIELD_HEIGHT: i32 = 55;
 
 #[derive(Clone, Debug)]
 pub enum Kind {
@@ -255,6 +285,7 @@ pub enum Kind {
     Button(Button),
     /// A hairline between groups (the dock's separator); decorative.
     Separator,
+    TextField(TextField),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -263,6 +294,7 @@ pub enum Role {
     Label,
     Image,
     Button,
+    TextField,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -299,6 +331,9 @@ pub const ICON_GAP: i32 = 8;
 /// A tile's caption under its icon: 13 px text in this much height (the launcher's
 /// 124 x 152 cells: 89 icon, the caption below).
 pub const CAPTION_HEIGHT: i32 = 34;
+/// A list row (docs/design.md, "Launcher": rows 55, icon 34).
+pub const ROW_HEIGHT: i32 = 55;
+pub const ROW_ICON: i32 = 34;
 
 impl Node {
     fn new(kind: Kind, width: Size, height: Size) -> Self {
@@ -317,6 +352,7 @@ impl Node {
         Self::new(
             Kind::Container(Container {
                 axis,
+                plate: false,
                 spacing: 0,
                 padding: Insets::default(),
                 align: Align::Start,
@@ -374,6 +410,7 @@ impl Node {
                 name: None,
                 style: ButtonStyle::Flat,
                 indicator: Indicator::None,
+                detail: None,
             }),
             Size::Content,
             Size::Fixed(BUTTON_HEIGHT),
@@ -401,10 +438,60 @@ impl Node {
                 name: Some(name),
                 style: ButtonStyle::Tile { caption },
                 indicator: Indicator::None,
+                detail: None,
             }),
             Size::Fixed(icon_size),
             Size::Fixed(icon_size + caption_height),
         )
+    }
+
+    /// A list row: `icon` (34), `label` and a `detail` line under it.
+    pub fn list_row(
+        source: Rc<dyn IconSource>,
+        label: impl Into<Text>,
+        detail: impl Into<Text>,
+    ) -> Self {
+        Self::new(
+            Kind::Button(Button {
+                label: Some(label.into()),
+                icon: Some(Icon {
+                    source,
+                    size: ROW_ICON,
+                    name: None,
+                }),
+                name: None,
+                style: ButtonStyle::Row,
+                indicator: Indicator::None,
+                detail: Some(detail.into()),
+            }),
+            Size::Flex(1),
+            Size::Fixed(ROW_HEIGHT),
+        )
+    }
+
+    /// A text field with `placeholder` (also its accessible name).
+    pub fn text_field(placeholder: impl Into<Text>, icon: Option<Rc<dyn IconSource>>) -> Self {
+        Self::new(
+            Kind::TextField(TextField {
+                text: String::new(),
+                placeholder: placeholder.into(),
+                icon: icon.map(|source| Icon {
+                    source,
+                    size: ICON_SEARCH,
+                    name: None,
+                }),
+            }),
+            Size::Flex(1),
+            Size::Fixed(FIELD_HEIGHT),
+        )
+    }
+
+    /// A container drawn as a raised plate.
+    pub fn plate(mut self) -> Self {
+        if let Kind::Container(c) = &mut self.kind {
+            c.plate = true;
+        }
+        self
     }
 
     /// A hairline `length` long, across a row (vertical) or a column (horizontal).
@@ -433,6 +520,7 @@ impl Node {
                 name: Some(name.into()),
                 style: ButtonStyle::Flat,
                 indicator: Indicator::None,
+                detail: None,
             }),
             Size::Fixed(BUTTON_HEIGHT),
             Size::Fixed(BUTTON_HEIGHT),
@@ -461,7 +549,7 @@ impl Node {
             Kind::Container(c) => c.name = name,
             Kind::Icon(i) => i.name = name,
             Kind::Button(b) => b.name = name,
-            Kind::Label(_) | Kind::Separator => {}
+            Kind::Label(_) | Kind::Separator | Kind::TextField(_) => {}
         }
         self
     }
@@ -545,7 +633,7 @@ impl Node {
     /// Whether the widget takes input (exhaustive, so a new kind must decide).
     pub fn is_interactive(&self) -> bool {
         match self.kind {
-            Kind::Button(_) => true,
+            Kind::Button(_) | Kind::TextField(_) => true,
             Kind::Container(_) | Kind::Label(_) | Kind::Icon(_) | Kind::Separator => false,
         }
     }
@@ -557,6 +645,7 @@ impl Node {
             Kind::Icon(i) => i.name.is_some().then_some(Role::Image),
             Kind::Button(_) => Some(Role::Button),
             Kind::Separator => None,
+            Kind::TextField(_) => Some(Role::TextField),
         }
     }
 
@@ -568,6 +657,7 @@ impl Node {
             Kind::Icon(i) => i.name.as_ref(),
             Kind::Button(b) => b.name.as_ref().or(b.label.as_ref()),
             Kind::Separator => None,
+            Kind::TextField(t) => Some(&t.placeholder),
         };
         name.filter(|n| !n.is_empty())
     }

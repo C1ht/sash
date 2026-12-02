@@ -74,6 +74,8 @@ pub struct Apps {
     pub entries: Vec<DesktopEntry>,
     /// Indexes into `entries`, in dock order.
     pub pinned: Vec<usize>,
+    /// The file manager (the launcher's Files and Downloads), if one is installed.
+    pub files: Option<usize>,
 }
 
 impl Apps {
@@ -96,15 +98,18 @@ impl Apps {
     }
 
     pub fn from_entries(entries: Vec<DesktopEntry>) -> Self {
-        let pinned = PINNED
-            .iter()
-            .filter_map(|group| {
-                group
-                    .iter()
-                    .find_map(|id| entries.iter().position(|e| e.id == *id))
-            })
-            .collect();
-        Self { entries, pinned }
+        let first = |group: &[&str]| {
+            group
+                .iter()
+                .find_map(|id| entries.iter().position(|e| e.id == *id))
+        };
+        let pinned = PINNED.iter().filter_map(|group| first(group)).collect();
+        let files = first(PINNED[2]);
+        Self {
+            entries,
+            pinned,
+            files,
+        }
     }
 
     /// The entry a window belongs to, by its app id: the desktop file id without
@@ -146,9 +151,10 @@ impl Apps {
     }
 }
 
-/// The argument vector to start `entry` (in a terminal if it asks for one).
-pub fn command_line(entry: &DesktopEntry) -> Option<Vec<String>> {
-    let argv = entry.command(&[]);
+/// The argument vector to start `entry` with `files` (in a terminal if it asks for
+/// one).
+pub fn command_line(entry: &DesktopEntry, files: &[&str]) -> Option<Vec<String>> {
+    let argv = entry.command(files);
     if argv.is_empty() {
         return None;
     }
@@ -165,7 +171,12 @@ pub fn command_line(entry: &DesktopEntry) -> Option<Vec<String>> {
 /// shell, a clean environment, its own process group, stdin from /dev/null, and a
 /// thread that reaps it. Returns whether it started.
 pub fn launch(entry: &DesktopEntry, token: Option<&str>) -> bool {
-    let Some(argv) = command_line(entry) else {
+    launch_with(entry, &[], token)
+}
+
+/// `launch` with files or folders for the entry's file field codes.
+pub fn launch_with(entry: &DesktopEntry, files: &[&str], token: Option<&str>) -> bool {
+    let Some(argv) = command_line(entry, files) else {
         return false;
     };
     let mut command = Command::new(&argv[0]);
@@ -209,6 +220,28 @@ pub fn launch(entry: &DesktopEntry, token: Option<&str>) -> bool {
         Err(err) => {
             // The OS error only: never the app's name or command line.
             eprintln!("sash-shell: an app did not start: {err}");
+            false
+        }
+    }
+}
+
+/// Runs a power action: `/usr/bin/systemctl <verb>` by absolute path, no shell, its
+/// output dropped, reaped (owner, M17).
+pub fn systemctl(verb: &str) -> bool {
+    let spawned = Command::new("/usr/bin/systemctl")
+        .arg(verb)
+        .env_clear()
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+    match spawned {
+        Ok(mut child) => {
+            std::thread::spawn(move || child.wait());
+            true
+        }
+        Err(err) => {
+            eprintln!("sash-shell: systemctl did not start: {err}");
             false
         }
     }

@@ -249,7 +249,7 @@ impl Dock {
             .into_iter()
             .filter_map(|e| match e {
                 UiEvent::Activated(node) => self.item(node).cloned(),
-                UiEvent::Escape => None,
+                _ => None,
             })
             .collect()
     }

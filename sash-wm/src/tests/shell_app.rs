@@ -155,3 +155,160 @@ fn the_wallpaper_the_dock_and_its_tiles() {
         });
     });
 }
+
+/// The launcher: mod+Space opens it on the overlay layer with the keyboard (the dock's
+/// launcher tile shows the pill); typing filters, Enter starts the first result (with
+/// an activation token) and closes it; a press outside closes it and reaches nothing;
+/// Escape closes it.
+#[test]
+fn the_launcher_opens_searches_starts_and_closes() {
+    use super::harness::keys::{ALT, ENTER, SPACE};
+    let mut harness = Harness::new();
+    // An output larger than the launcher (987 x 610).
+    harness.server.state.set_layout_area((1600, 1000).into());
+    let stream = harness.server.state.privileged_connection_for_tests();
+    let socket = harness.socket_path();
+    harness.run_with_remote(move |server| {
+        let mut rt =
+            Runtime::connect(stream, Shell::new(apps()), |s, ctl| s.start(ctl)).expect("the shell");
+        pump(&mut rt, "the dock", |rt| rt.size(2).is_some());
+        let open = |server: &super::harness::Remote| {
+            server.on_server(|h| h.chord(&[ALT, SPACE]));
+        };
+        open(&server);
+        pump(&mut rt, "the launcher open", |rt| {
+            rt.app().launcher_open && rt.size(3).is_some()
+        });
+        assert_eq!(rt.size(3), Some((987, 610)));
+        server.on_server(|h| {
+            let layout = &h.server.state;
+            let launcher = layout
+                .layers
+                .entries
+                .iter()
+                .find(|e| e.namespace == "launcher")
+                .expect("the launcher")
+                .rect;
+            // Centred, 21 above the dock (13 + 97 + 21 from the bottom).
+            assert_eq!(launcher.bottom(), 1000 - 131);
+            assert_eq!(launcher.x, (1600 - 987) / 2, "centred");
+        });
+        // The dock's launcher tile shows the pill while the launcher is open.
+        let (launcher_tile, _, _) = tile(&rt, &Item::Launcher, (1600, 1000));
+        assert_eq!(indicator(&rt, launcher_tile), Indicator::Pill);
+        // Typing "oth" leaves the Other app; Enter starts it and closes the launcher.
+        for key in [24u32, 20, 35] {
+            // o, t, h
+            server.on_server(move |h| {
+                h.key(key, smithay::backend::input::KeyState::Pressed);
+                h.key(key, smithay::backend::input::KeyState::Released);
+            });
+        }
+        server.on_server(|h| {
+            h.key(ENTER, smithay::backend::input::KeyState::Pressed);
+            h.key(ENTER, smithay::backend::input::KeyState::Released);
+        });
+        pump(&mut rt, "the launch and the close", |rt| {
+            !rt.app().launcher_open
+                && rt.app().recents.first().map(|r| r.id.as_str())
+                    == Some("org.example.Other.desktop")
+        });
+        server.on_server(|h| {
+            h.run_until("the launch's token", |h| {
+                h.server.state.activation.tokens().count() > 0
+            });
+        });
+        // Open again; a press outside it (over a window) closes it and reaches nothing.
+        let mut c = TestClient::connect(&socket);
+        let _w = c.create_window_titled("under", "org.example.Under");
+        open(&server);
+        // The second launcher surface (after the wallpaper, the dock and the first one)
+        // is configured, then drawn and committed by the next dispatches.
+        pump(&mut rt, "open again", |rt| {
+            rt.app().launcher_open && rt.size(4).is_some()
+        });
+        for _ in 0..10 {
+            rt.dispatch(Some(Duration::from_millis(5))).expect("shell");
+        }
+        server.on_server(|h| {
+            assert!(
+                h.server
+                    .state
+                    .layers
+                    .entries
+                    .iter()
+                    .any(|e| e.namespace == "launcher" && e.mapped.is_some()),
+                "the launcher is mapped"
+            );
+            h.pointer_to(30.0, 30.0);
+            h.button(BTN_LEFT, ButtonState::Pressed);
+            h.button(BTN_LEFT, ButtonState::Released);
+        });
+        pump(&mut rt, "closed by the press outside", |rt| {
+            !rt.app().launcher_open
+        });
+        c.roundtrip();
+        assert!(
+            c.events.buttons_pressed.is_empty(),
+            "the press reached nothing"
+        );
+        // Escape closes it too.
+        open(&server);
+        pump(&mut rt, "open a third time", |rt| {
+            rt.app().launcher_open && rt.size(5).is_some()
+        });
+        server.on_server(|h| {
+            h.key(1, smithay::backend::input::KeyState::Pressed);
+            h.key(1, smithay::backend::input::KeyState::Released);
+        });
+        pump(&mut rt, "closed by Escape", |rt| !rt.app().launcher_open);
+    });
+}
+
+/// Dead keys and compose in text fields (owner, M17): with the "us intl" layout, the
+/// dead acute and then "e" give "é" in the launcher's search field (the client
+/// composes through the locale's compose table, as smithay-client-toolkit does).
+#[test]
+fn dead_keys_compose_in_the_search_field() {
+    use super::harness::keys::{ALT, SPACE};
+    use smithay::{backend::input::KeyState, input::keyboard::XkbConfig};
+    let mut harness = Harness::new();
+    harness.server.state.set_layout_area((1600, 1000).into());
+    let stream = harness.server.state.privileged_connection_for_tests();
+    harness.run_with_remote(move |server| {
+        server.on_server(|h| {
+            let keyboard = h.server.state.seat.get_keyboard().expect("keyboard");
+            keyboard
+                .set_xkb_config(
+                    &mut h.server.state,
+                    XkbConfig {
+                        layout: "us",
+                        variant: "intl",
+                        ..XkbConfig::default()
+                    },
+                )
+                .expect("us intl");
+        });
+        let mut rt =
+            Runtime::connect(stream, Shell::new(apps()), |s, ctl| s.start(ctl)).expect("the shell");
+        pump(&mut rt, "the dock", |rt| rt.size(2).is_some());
+        server.on_server(|h| h.chord(&[ALT, SPACE]));
+        pump(&mut rt, "the launcher", |rt| {
+            rt.app().launcher_open && rt.size(3).is_some()
+        });
+        for _ in 0..5 {
+            rt.dispatch(Some(Duration::from_millis(5))).expect("shell");
+        }
+        // The apostrophe key (dead acute in us intl), then e.
+        for key in [40u32, 18] {
+            server.on_server(move |h| {
+                h.key(key, KeyState::Pressed);
+                h.key(key, KeyState::Released);
+            });
+        }
+        pump(&mut rt, "the composed letter", |rt| {
+            !rt.app().launcher.search_text().is_empty()
+        });
+        assert_eq!(rt.app().launcher.search_text(), "é");
+    });
+}

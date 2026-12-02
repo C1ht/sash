@@ -24,10 +24,23 @@ pub enum Key {
 /// The primary pointer button only; other buttons are ignored.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Pointer {
-    Motion { x: f64, y: f64 },
+    Motion {
+        x: f64,
+        y: f64,
+    },
     Leave,
-    Press { x: f64, y: f64 },
-    Release { x: f64, y: f64 },
+    Press {
+        x: f64,
+        y: f64,
+    },
+    Release {
+        x: f64,
+        y: f64,
+    },
+    /// The wheel or a touchpad: logical pixels, positive down.
+    Scroll {
+        dy: f64,
+    },
 }
 
 #[derive(Clone, PartialEq)]

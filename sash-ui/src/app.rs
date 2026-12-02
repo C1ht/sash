@@ -956,6 +956,11 @@ impl<A: App> PointerHandler for Inner<A> {
                 PointerEventKind::Release { button, .. } if button == PRIMARY => {
                     Pointer::Release { x, y }
                 }
+                PointerEventKind::Axis { vertical, .. } if vertical.absolute != 0.0 => {
+                    Pointer::Scroll {
+                        dy: vertical.absolute,
+                    }
+                }
                 _ => continue,
             };
             self.input(surface, Input::Pointer(input));

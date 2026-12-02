@@ -182,9 +182,11 @@ impl<'a> Canvas<'a> {
         ) else {
             return;
         };
-        let mut paint = Paint::default();
-        paint.shader = shader;
-        paint.anti_alias = true;
+        let paint = Paint {
+            shader,
+            anti_alias: true,
+            ..Paint::default()
+        };
         self.paint_path(rect, &path, FillRule::Winding, &paint);
     }
 
