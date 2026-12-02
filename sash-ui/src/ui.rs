@@ -199,6 +199,16 @@ impl Ui {
         self.keep_focus(&before);
     }
 
+    /// Changes the theme (the appearance and accent settings): everything is drawn
+    /// again.
+    pub fn set_theme(&mut self, theme: Theme) {
+        if self.theme != theme {
+            self.theme = theme;
+            self.texts.clear();
+            self.mark_all();
+        }
+    }
+
     /// Draws the background as a rounded panel of `radius` (logical) with a hairline
     /// edge, transparent outside it (the dock and the launcher: 34).
     pub fn set_panel(&mut self, radius: f32) {
@@ -219,8 +229,8 @@ impl Ui {
         }
         b.indicator = indicator;
         let r = node.rect;
-        let below = crate::tree::INDICATOR_GAP + crate::tree::PILL.1 + 2;
-        self.mark(Rect::new(r.x - 8, r.y, r.w + 16, r.h + below));
+        let m = crate::tree::INDICATOR_GAP + crate::tree::PILL.0;
+        self.mark(Rect::new(r.x - m, r.y - m, r.w + 2 * m, r.h + 2 * m));
     }
 
     /// Changes a tile's or an icon's picture.
@@ -693,15 +703,16 @@ impl Ui {
             .filter_map(|id| {
                 let node = self.tree.get(id)?;
                 let r = node.rect;
-                // A tile's indicator lies below its rectangle.
-                let below = match &node.kind {
+                // A tile's indicator lies outside its rectangle (below or beside).
+                let extra = match &node.kind {
                     Kind::Button(Button {
                         style: ButtonStyle::Tile { .. },
                         ..
-                    }) => INDICATOR_GAP + PILL.1 + 2,
+                    }) => INDICATOR_GAP + PILL.0,
                     _ => 0,
                 };
-                let grown = Rect::new(r.x - out, r.y - out, r.w + 2 * out, r.h + 2 * out + below);
+                let o = out + extra;
+                let grown = Rect::new(r.x - o, r.y - o, r.w + 2 * o, r.h + 2 * o);
                 if to_device(grown, s).intersect(&clip).is_empty() {
                     return None;
                 }
@@ -929,19 +940,40 @@ impl Ui {
             let slot = Rect::new(rect.x, rect.y + icon.size, rect.w, CAPTION_HEIGHT);
             self.draw_text_centred(canvas, id, label, slot, theme.text(level));
         }
-        let top = rect.y + icon.size + INDICATOR_GAP;
-        let centre = rect.x + rect.w / 2;
-        match b.indicator {
-            Indicator::None => {}
-            Indicator::Dot => {
-                let dot = to_device(Rect::new(centre - DOT / 2, top, DOT, DOT), s);
-                canvas.fill_rounded(dot, DOT as f32 * s / 2.0, theme.text(TextLevel::Secondary));
-            }
-            Indicator::Pill => {
-                let pill = to_device(Rect::new(centre - PILL.0 / 2, top, PILL.0, PILL.1), s);
-                canvas.fill_rounded(pill, PILL.1 as f32 * s / 2.0, theme.accent());
-            }
-        }
+        // Below the icon, or on the dock's outer edge (a pill turned upright).
+        let (w, h) = match (b.indicator, b.indicator_side) {
+            (Indicator::None, _) => return,
+            (Indicator::Dot, _) => (DOT, DOT),
+            (Indicator::Pill, crate::tree::IndicatorSide::Below) => PILL,
+            (Indicator::Pill, _) => (PILL.1, PILL.0),
+        };
+        let icon_rect = Rect::new(
+            rect.x + (rect.w - icon.size) / 2,
+            rect.y,
+            icon.size,
+            icon.size,
+        );
+        let (x, y) = match b.indicator_side {
+            crate::tree::IndicatorSide::Below => (
+                icon_rect.x + (icon.size - w) / 2,
+                icon_rect.bottom() + INDICATOR_GAP,
+            ),
+            crate::tree::IndicatorSide::Left => (
+                icon_rect.x - INDICATOR_GAP - w,
+                icon_rect.y + (icon.size - h) / 2,
+            ),
+            crate::tree::IndicatorSide::Right => (
+                icon_rect.right() + INDICATOR_GAP,
+                icon_rect.y + (icon.size - h) / 2,
+            ),
+        };
+        let mark = to_device(Rect::new(x, y, w, h), s);
+        let color = if b.indicator == Indicator::Pill {
+            theme.accent()
+        } else {
+            theme.text(TextLevel::Secondary)
+        };
+        canvas.fill_rounded(mark, w.min(h) as f32 * s / 2.0, color);
     }
 
     /// A list row: hover and pressed as flat buttons; the icon (on the plate when it is

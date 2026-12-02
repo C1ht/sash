@@ -57,6 +57,7 @@ mod rounded;
 mod sash_protocols;
 pub mod seat;
 mod server;
+mod settings;
 mod shell;
 mod shell_process;
 mod state;
@@ -253,7 +254,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         unsafe { signal(Signal::SIGUSR1, SigHandler::SigIgn) }?;
     }
 
-    // The dock, the launcher and the wallpaper (programs.rs: the fixed list).
+    // The kept settings (settings.rs), then the dock, the launcher and the wallpaper
+    // (programs.rs: the fixed list).
+    server.state.load_settings();
     server.state.start_shell();
     event_loop.run(None, &mut server, Server::flush)?;
     if let Some(reason) = server.state.fatal.take() {

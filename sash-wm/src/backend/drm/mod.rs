@@ -126,7 +126,7 @@ struct Drm {
     libinput: Libinput,
     pacer: Pacer,
     tracker: SessionTracker,
-    devices: input::Devices,
+    devices: input::Devices<smithay::reexports::input::Device>,
     arrow: MemoryRenderBuffer,
     /// Duration of one refresh at the chosen mode.
     refresh: Duration,
@@ -335,6 +335,13 @@ pub fn start(
             faults,
         })
     });
+    // The pointer settings (settings.rs) reach every libinput device.
+    let drm_for_settings = Rc::downgrade(&drm);
+    state.input_settings = Some(Box::new(move |settings| {
+        if let Some(drm) = drm_for_settings.upgrade() {
+            drm.borrow_mut().devices.set(*settings);
+        }
+    }));
 
     if let Some((main_device, formats)) = dmabuf_offer {
         let for_imports = drm.clone();

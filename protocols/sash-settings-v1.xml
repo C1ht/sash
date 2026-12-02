@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<protocol name="sash_settings_v1">
+  <copyright>
+    Copyright The Sash Authors. Licensed under the Apache License, Version 2.0.
+  </copyright>
+
+  <description summary="the desktop's settings, kept by the compositor">
+    The compositor owns every setting (CLAUDE.md, "Settings and configuration": the
+    closed list). This privileged protocol is offered only to the shell and to the
+    Settings app, which sash-wm starts itself; every other client neither sees nor can
+    bind it. Only the Settings app may change a value; the shell reads.
+
+    Keys and values are short ASCII strings from a closed list; anything else is
+    refused. Version 1. Changes are made by adding a new version.
+  </description>
+
+  <interface name="sash_settings_v1" version="1">
+    <description summary="read and change the settings">
+      Right after the bind, sash-wm sends every setting once, then done. Afterwards it
+      sends each change, then done.
+    </description>
+
+    <enum name="refusal">
+      <entry name="unknown_key" value="0" summary="not a setting"/>
+      <entry name="invalid_value" value="1" summary="not a value of that setting"/>
+      <entry name="read_only" value="2" summary="this client may not change settings"/>
+    </enum>
+
+    <request name="destroy" type="destructor">
+      <description summary="stop receiving settings"/>
+    </request>
+
+    <request name="set">
+      <description summary="change a setting (the Settings app only)">
+        The new value is applied, kept and sent to every bound object; a refused one
+        changes nothing and gets the refused event.
+      </description>
+      <arg name="key" type="string"/>
+      <arg name="value" type="string"/>
+    </request>
+
+    <event name="setting">
+      <description summary="a setting's value"/>
+      <arg name="key" type="string"/>
+      <arg name="value" type="string"/>
+    </event>
+
+    <event name="done">
+      <description summary="the settings sent so far form one consistent state"/>
+    </event>
+
+    <event name="refused">
+      <description summary="a set request was refused"/>
+      <arg name="key" type="string"/>
+      <arg name="reason" type="uint" enum="refusal"/>
+    </event>
+  </interface>
+</protocol>

@@ -25,3 +25,18 @@ pub mod shell {
 
     wayland_scanner::generate_client_code!("../protocols/sash-shell-v1.xml");
 }
+
+pub mod settings {
+    use wayland_client;
+    use wayland_client::backend as wayland_backend;
+    use wayland_client::protocol::*;
+
+    pub mod __interfaces {
+        use wayland_client::backend as wayland_backend;
+        use wayland_client::protocol::__interfaces::*;
+        wayland_scanner::generate_interfaces!("../protocols/sash-settings-v1.xml");
+    }
+    use self::__interfaces::*;
+
+    wayland_scanner::generate_client_code!("../protocols/sash-settings-v1.xml");
+}

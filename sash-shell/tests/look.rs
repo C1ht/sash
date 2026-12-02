@@ -78,7 +78,7 @@ fn golden(name: &str, pixels: &[u8], w: u32, h: u32) {
 fn the_dock() {
     let apps = apps();
     let loader = Rc::new(RefCell::new(IconLoader::system()));
-    let mut dock = Dock::new(Theme::dark(), loader);
+    let mut dock = Dock::new(Theme::dark(), loader, dock::Side::Bottom);
     let mut windows = HashMap::new();
     // The terminal focused, the browser running, a minimized window of Files.
     windows.insert(1, win("t", "foot", dock::FOCUSED));

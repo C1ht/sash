@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Input devices on DRM (libinput): the fixed defaults applied when a device appears
-//! (owner decision: no input settings yet). Tap-to-click on, natural scrolling off,
-//! libinput's default pointer speed. Devices are tracked so a removal is noticed.
+//! Input devices on DRM (libinput): the pointer settings (settings.rs: pointer speed,
+//! natural scrolling, tap-to-click; defaults tap on, natural off, libinput's default
+//! speed) applied when a device appears and again to every device when they change.
+//! Devices are tracked so a removal is noticed.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
+
+use crate::settings::InputSettings;
 
 /// What the defaults need from a device; libinput's devices and test fakes.
 pub trait InputDevice {
@@ -20,32 +23,66 @@ pub trait InputDevice {
 /// libinput's default pointer speed (-1 to 1).
 pub const POINTER_SPEED: f64 = 0.0;
 
-#[derive(Debug, Default)]
-pub struct Devices {
-    known: BTreeSet<String>,
+impl Default for InputSettings {
+    fn default() -> Self {
+        Self {
+            speed: POINTER_SPEED,
+            natural_scrolling: false,
+            tap_to_click: true,
+        }
+    }
 }
 
-impl Devices {
-    /// A device appeared: apply the defaults. Returns false if it was already known.
-    pub fn added(&mut self, device: &mut impl InputDevice) -> bool {
-        if !self.known.insert(device.sysname()) {
+#[derive(Debug)]
+pub struct Devices<D> {
+    known: BTreeMap<String, D>,
+    settings: InputSettings,
+}
+
+impl<D> Default for Devices<D> {
+    fn default() -> Self {
+        Self {
+            known: BTreeMap::new(),
+            settings: InputSettings::default(),
+        }
+    }
+}
+
+fn apply(device: &mut impl InputDevice, s: &InputSettings) {
+    if device.tap_finger_count() > 0 {
+        device.set_tap(s.tap_to_click);
+    }
+    if device.has_natural_scroll() {
+        device.set_natural_scroll(s.natural_scrolling);
+    }
+    if device.has_pointer_speed() {
+        device.set_pointer_speed(s.speed);
+    }
+}
+
+impl<D: InputDevice + Clone> Devices<D> {
+    /// A device appeared: apply the settings. Returns false if it was already known.
+    pub fn added(&mut self, device: &mut D) -> bool {
+        let name = device.sysname();
+        if self.known.contains_key(&name) {
             return false;
         }
-        if device.tap_finger_count() > 0 {
-            device.set_tap(true);
-        }
-        if device.has_natural_scroll() {
-            device.set_natural_scroll(false);
-        }
-        if device.has_pointer_speed() {
-            device.set_pointer_speed(POINTER_SPEED);
-        }
+        apply(device, &self.settings);
+        self.known.insert(name, device.clone());
         true
     }
 
     /// A device went away. Returns false if it was not known.
-    pub fn removed(&mut self, device: &impl InputDevice) -> bool {
-        self.known.remove(&device.sysname())
+    pub fn removed(&mut self, device: &D) -> bool {
+        self.known.remove(&device.sysname()).is_some()
+    }
+
+    /// New settings: applied to every device now and to the ones that come later.
+    pub fn set(&mut self, settings: InputSettings) {
+        self.settings = settings;
+        for device in self.known.values_mut() {
+            apply(device, &settings);
+        }
     }
 
     #[cfg(test)]
@@ -88,7 +125,7 @@ impl InputDevice for smithay::reexports::input::Device {
 mod tests {
     use super::*;
 
-    #[derive(Default)]
+    #[derive(Clone, Default)]
     struct Fake {
         name: &'static str,
         tap_fingers: u32,

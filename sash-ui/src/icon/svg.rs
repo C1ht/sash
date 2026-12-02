@@ -141,7 +141,49 @@ impl Work {
 /// Draws `bytes` into a `px` x `px` pixmap (premultiplied RGBA), fitted and centred.
 /// `guard` is the wall-clock backstop ([`GUARD`]); the work budget decides.
 pub fn render(bytes: &[u8], px: u32, guard: Duration) -> Result<Pixmap, SvgError> {
-    if bytes.len() > MAX_SVG_BYTES {
+    let started = Instant::now();
+    let tree = parse(bytes, MAX_SVG_BYTES, guard)?;
+    let size = tree.size();
+    let (w, h) = (size.width(), size.height());
+    let px = px.clamp(1, super::MAX_ICON_PX);
+    let mut pixmap = Pixmap::new(px, px).ok_or(SvgError::BadSize)?;
+    let scale = px as f32 / w.max(h);
+    let transform = Transform::from_row(
+        scale,
+        0.0,
+        0.0,
+        scale,
+        (px as f32 - w * scale) / 2.0,
+        (px as f32 - h * scale) / 2.0,
+    );
+    draw(&tree, transform, &mut pixmap, guard, started)?;
+    Ok(pixmap)
+}
+
+/// Draws a parsed tree; a panic is an error, and so is running past `guard`.
+pub fn draw(
+    tree: &usvg::Tree,
+    transform: Transform,
+    pixmap: &mut Pixmap,
+    guard: Duration,
+    started: Instant,
+) -> Result<(), SvgError> {
+    let drawing = Instant::now();
+    catch_unwind(AssertUnwindSafe(|| {
+        resvg::render(tree, transform, &mut pixmap.as_mut());
+    }))
+    .map_err(|_| SvgError::Panicked)?;
+    if drawing.elapsed() > guard || started.elapsed() > guard * 2 {
+        return Err(SvgError::OverBudget);
+    }
+    Ok(())
+}
+
+/// Parses an untrusted SVG of at most `max_bytes` with every check: no DTD, the node,
+/// depth and `use` caps, no external references or scripts, sane size and geometry,
+/// the work budget, and `guard` on the clock (icons and wallpapers).
+pub fn parse(bytes: &[u8], max_bytes: usize, guard: Duration) -> Result<usvg::Tree, SvgError> {
+    if bytes.len() > max_bytes {
         return Err(SvgError::TooLarge);
     }
     let text = std::str::from_utf8(bytes).map_err(|_| SvgError::NotUtf8)?;
@@ -190,26 +232,7 @@ pub fn render(bytes: &[u8], px: u32, guard: Duration) -> Result<Pixmap, SvgError
     if started.elapsed() > guard {
         return Err(SvgError::OverBudget);
     }
-    let px = px.clamp(1, super::MAX_ICON_PX);
-    let mut pixmap = Pixmap::new(px, px).ok_or(SvgError::BadSize)?;
-    let scale = px as f32 / w.max(h);
-    let transform = Transform::from_row(
-        scale,
-        0.0,
-        0.0,
-        scale,
-        (px as f32 - w * scale) / 2.0,
-        (px as f32 - h * scale) / 2.0,
-    );
-    let drawing = Instant::now();
-    catch_unwind(AssertUnwindSafe(|| {
-        resvg::render(&tree, transform, &mut pixmap.as_mut());
-    }))
-    .map_err(|_| SvgError::Panicked)?;
-    if drawing.elapsed() > guard {
-        return Err(SvgError::OverBudget);
-    }
-    Ok(pixmap)
+    Ok(tree)
 }
 
 /// The checks before usvg sees the document.

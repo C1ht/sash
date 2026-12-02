@@ -27,3 +27,19 @@ pub mod shell {
 
     wayland_scanner::generate_client_code!("../protocols/sash-shell-v1.xml");
 }
+
+/// sash_settings_v1: the settings, kept by the compositor.
+pub mod settings {
+    use smithay_client_toolkit::reexports::client as wayland_client;
+    use smithay_client_toolkit::reexports::client::backend as wayland_backend;
+    use smithay_client_toolkit::reexports::client::protocol::*;
+
+    pub mod __interfaces {
+        use smithay_client_toolkit::reexports::client::backend as wayland_backend;
+        use smithay_client_toolkit::reexports::client::protocol::__interfaces::*;
+        wayland_scanner::generate_interfaces!("../protocols/sash-settings-v1.xml");
+    }
+    use self::__interfaces::*;
+
+    wayland_scanner::generate_client_code!("../protocols/sash-settings-v1.xml");
+}

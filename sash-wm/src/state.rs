@@ -108,6 +108,12 @@ pub struct Sash {
     pub appearance: sash_theme::Appearance,
     /// The inactive dim, one of the effect toggles (owner, M18b: default on).
     pub dim: bool,
+    /// The accent setting (teal by default; blue is the preset).
+    pub accent: sash_theme::Accent,
+    /// The settings and sash_settings_v1 (settings.rs).
+    pub settings: crate::settings::SettingsState,
+    /// Applies the pointer settings to the input devices (the DRM backend sets it).
+    pub input_settings: Option<crate::settings::ApplyInput>,
     /// Privileged connections (trust.rs).
     pub trust: crate::trust::Trust,
     /// The shell's window list and sash_shell_v1 (window_list.rs).
@@ -146,7 +152,7 @@ pub struct Sash {
 impl Sash {
     /// The theme of the current appearance.
     pub fn theme(&self) -> &'static sash_theme::Theme {
-        sash_theme::Theme::of(self.appearance.mode())
+        sash_theme::Theme::with_accent(self.appearance.mode(), self.accent)
     }
 
     pub fn new(
@@ -160,6 +166,7 @@ impl Sash {
     ) -> Self {
         let mut protocols = Protocols::advertise(&display_handle);
         let window_list = crate::window_list::WindowList::new(&display_handle);
+        crate::settings::SettingsState::advertise(&display_handle);
         let activation =
             smithay::wayland::xdg_activation::XdgActivationState::new::<Sash>(&display_handle);
         let clipboard = crate::data_device::DataDevices::new(&display_handle);
@@ -190,6 +197,9 @@ impl Sash {
             titles: Default::default(),
             appearance: sash_theme::Appearance::default(),
             dim: true,
+            accent: sash_theme::Accent::default(),
+            settings: Default::default(),
+            input_settings: None,
             trust: crate::trust::Trust::new(&loop_handle),
             window_list,
             activation,

@@ -140,6 +140,8 @@ pub struct Events {
     pub shell: shell::ShellEvents,
     /// xdg-activation-v1.
     pub activation: shell::ActivationEvents,
+    /// sash_settings_v1 (the shell and Settings only).
+    pub settings: shell::SettingsEvents,
 }
 
 /// What a test popup asks for (an xdg_positioner).
@@ -830,6 +832,7 @@ impl Dispatch<WlRegistry, ()> for Events {
                 events.shell.shell = Some(registry.bind(name, 1, qh, ()))
             }
             "xdg_activation_v1" => events.activation.manager = Some(registry.bind(name, 1, qh, ())),
+            "sash_settings_v1" => events.settings.object = Some(registry.bind(name, 1, qh, ())),
             _ => {}
         }
     }

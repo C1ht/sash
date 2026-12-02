@@ -312,3 +312,81 @@ fn dead_keys_compose_in_the_search_field() {
         assert_eq!(rt.app().launcher.search_text(), "é");
     });
 }
+
+/// The shell follows the settings (sash_settings_v1): the Settings app moves the dock
+/// to the left edge (the usable area follows), turns the appearance light and picks a
+/// PNG wallpaper, which the shell decodes and shows.
+#[test]
+fn the_shell_follows_the_settings() {
+    use crate::trust::Role;
+    let dir = std::env::temp_dir().join(format!("sash-shell-settings-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let png = dir.join("wall.png");
+    {
+        // A 4 x 2 opaque PNG.
+        let file = std::fs::File::create(&png).unwrap();
+        let mut enc = png::Encoder::new(std::io::BufWriter::new(file), 4, 2);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        enc.write_header()
+            .unwrap()
+            .write_image_data(&[0x40; 32])
+            .unwrap();
+    }
+    let mut harness = Harness::new();
+    let stream = harness.server.state.privileged_connection_for_tests();
+    let settings = harness
+        .server
+        .state
+        .privileged_connection_for_tests_as(Role::Settings);
+    let path = png.to_string_lossy().into_owned();
+    harness.run_with_remote(move |server| {
+        let mut rt =
+            Runtime::connect(stream, Shell::new(apps()), |s, ctl| s.start(ctl)).expect("the shell");
+        pump(&mut rt, "the dock", |rt| rt.size(2).is_some());
+        let mut app = TestClient::from_connection(
+            wayland_client::Connection::from_socket(settings).expect("connection"),
+        );
+        let object = app
+            .events
+            .settings
+            .object
+            .clone()
+            .expect("sash_settings_v1");
+        object.set("dock_position".into(), "left".into());
+        object.set("appearance".into(), "light".into());
+        object.set("wallpaper".into(), path.clone());
+        app.roundtrip();
+        pump(
+            &mut rt,
+            "the dock on the left, light, the wallpaper",
+            |rt| {
+                rt.app().dock.side == dock::Side::Left
+                    && rt.app().theme().tokens.mode == sash_theme::Mode::Light
+                    && rt.app().wallpaper_loaded()
+            },
+        );
+        // The new dock surface (the third: after the wallpaper and the first dock).
+        pump(&mut rt, "the left dock configured", |rt| {
+            rt.size(3).is_some()
+        });
+        assert_eq!(
+            rt.size(3).map(|s| s.0),
+            Some(dock::HEIGHT as u32),
+            "97 wide"
+        );
+        for _ in 0..10 {
+            rt.dispatch(Some(Duration::from_millis(5))).expect("shell");
+        }
+        server.on_server(|h| {
+            let area = h.server.state.windows.layout.area();
+            assert_eq!(
+                area.x,
+                dock::ZONE,
+                "the usable area starts after the left dock"
+            );
+            assert_eq!(area.h, 600, "nothing reserved at the bottom any more");
+        });
+    });
+    let _ = std::fs::remove_dir_all(&dir);
+}

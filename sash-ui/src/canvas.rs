@@ -288,6 +288,23 @@ impl<'a> Canvas<'a> {
 
     /// Blends a premultiplied RGBA image (`size` x `size`) with its top-left corner at
     /// (x, y): a full-colour icon.
+    /// Copies `rgba` (premultiplied, `w` x `h`, opaque or not) with its top-left
+    /// corner at (x, y), inside the clip only (the wallpaper).
+    pub fn pixels(&mut self, rgba: &[u8], w: u32, h: u32, x: i32, y: i32) {
+        let area = Rect::new(x, y, w as i32, h as i32).intersect(&self.clip);
+        if area.is_empty() || rgba.len() < (w * h * 4) as usize {
+            return;
+        }
+        let stride = self.pixmap.width() as usize * 4;
+        let data = self.pixmap.data_mut();
+        for py in area.y..area.bottom() {
+            let s = (((py - y) as u32 * w + (area.x - x) as u32) * 4) as usize;
+            let d = py as usize * stride + area.x as usize * 4;
+            let n = area.w as usize * 4;
+            data[d..d + n].copy_from_slice(&rgba[s..s + n]);
+        }
+    }
+
     pub fn image(&mut self, rgba: &[u8], size: u32, x: i32, y: i32) {
         let area = Rect::new(x, y, size as i32, size as i32).intersect(&self.clip);
         if area.is_empty() || rgba.len() < (size * size * 4) as usize {

@@ -119,6 +119,11 @@ impl CursorTheme {
         theme
     }
 
+    /// Adwaita at `size` (the cursor size setting: 24, 36 or 48).
+    pub fn with_size(size: u32) -> Self {
+        Self::load(Path::new(THEME_ROOT), THEME, size)
+    }
+
     /// The theme `name` under `root`, following its Inherits= within `root`.
     pub fn load(root: &Path, name: &str, size: u32) -> Self {
         Self {

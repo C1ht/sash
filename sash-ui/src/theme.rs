@@ -57,6 +57,13 @@ impl Theme {
         }
     }
 
+    /// The tokens for an appearance mode and an accent (the settings).
+    pub const fn with(mode: sash_theme::Mode, accent: sash_theme::Accent) -> Self {
+        Self {
+            tokens: sash_theme::Theme::with_accent(mode, accent),
+        }
+    }
+
     pub const fn light() -> Self {
         Self {
             tokens: &sash_theme::Theme::LIGHT,

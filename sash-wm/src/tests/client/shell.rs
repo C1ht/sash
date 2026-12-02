@@ -236,3 +236,41 @@ impl Dispatch<XdgActivationTokenV1, ()> for Events {
         }
     }
 }
+
+// sash_settings_v1, as the shell and the Settings app use it.
+
+use crate::tests::sash_client::settings::sash_settings_v1::{self, SashSettingsV1};
+
+#[derive(Default)]
+pub struct SettingsEvents {
+    pub object: Option<SashSettingsV1>,
+    pub values: HashMap<String, String>,
+    pub dones: u32,
+    pub refused: Vec<(String, u32)>,
+}
+
+impl Dispatch<SashSettingsV1, ()> for Events {
+    fn event(
+        events: &mut Self,
+        _: &SashSettingsV1,
+        event: sash_settings_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let s = &mut events.settings;
+        match event {
+            sash_settings_v1::Event::Setting { key, value } => {
+                s.values.insert(key, value);
+            }
+            sash_settings_v1::Event::Done => s.dones += 1,
+            sash_settings_v1::Event::Refused { key, reason } => {
+                let reason = match reason {
+                    wayland_client::WEnum::Value(r) => r as u32,
+                    wayland_client::WEnum::Unknown(u) => u,
+                };
+                s.refused.push((key, reason));
+            }
+        }
+    }
+}

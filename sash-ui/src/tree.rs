@@ -203,6 +203,16 @@ pub enum Indicator {
     Pill,
 }
 
+/// Where a tile's indicator sits: below the icon, or on the dock's outer edge for a
+/// dock on the left or the right (docs/design.md).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum IndicatorSide {
+    #[default]
+    Below,
+    Left,
+    Right,
+}
+
 /// The indicator's metrics (docs/design.md).
 pub const DOT: i32 = 5;
 pub const PILL: (i32, i32) = (21, 5);
@@ -250,6 +260,7 @@ pub struct Button {
     pub style: ButtonStyle,
     /// Tiles only.
     pub indicator: Indicator,
+    pub indicator_side: IndicatorSide,
     /// Rows only: the second line.
     pub detail: Option<Text>,
 }
@@ -410,6 +421,7 @@ impl Node {
                 name: None,
                 style: ButtonStyle::Flat,
                 indicator: Indicator::None,
+                indicator_side: IndicatorSide::Below,
                 detail: None,
             }),
             Size::Content,
@@ -438,6 +450,7 @@ impl Node {
                 name: Some(name),
                 style: ButtonStyle::Tile { caption },
                 indicator: Indicator::None,
+                indicator_side: IndicatorSide::Below,
                 detail: None,
             }),
             Size::Fixed(icon_size),
@@ -462,6 +475,7 @@ impl Node {
                 name: None,
                 style: ButtonStyle::Row,
                 indicator: Indicator::None,
+                indicator_side: IndicatorSide::Below,
                 detail: Some(detail.into()),
             }),
             Size::Flex(1),
@@ -499,6 +513,14 @@ impl Node {
         Self::new(Kind::Separator, Size::Fixed(1), Size::Fixed(length))
     }
 
+    /// Where a tile's indicator sits.
+    pub fn indicator_side(mut self, side: IndicatorSide) -> Self {
+        if let Kind::Button(b) = &mut self.kind {
+            b.indicator_side = side;
+        }
+        self
+    }
+
     /// A step of the type ramp for a label.
     pub fn text_style(mut self, style: TextStyle) -> Self {
         if let Kind::Label(l) = &mut self.kind {
@@ -520,6 +542,7 @@ impl Node {
                 name: Some(name.into()),
                 style: ButtonStyle::Flat,
                 indicator: Indicator::None,
+                indicator_side: IndicatorSide::Below,
                 detail: None,
             }),
             Size::Fixed(BUTTON_HEIGHT),

@@ -113,7 +113,6 @@ pub fn shell_only(client: &Client) -> bool {
 }
 
 /// A global filter: the shell or the Settings app (the settings protocol).
-#[expect(dead_code, reason = "the settings protocol comes in D5")]
 pub fn shell_or_settings(client: &Client) -> bool {
     matches!(role_of(client), Some(Role::Shell | Role::Settings))
 }

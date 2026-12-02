@@ -26,6 +26,7 @@ pub mod protocols;
 pub mod theme;
 pub mod tree;
 pub mod ui;
+pub mod wallpaper;
 
 pub use canvas::{Canvas, Color};
 pub use damage::Damage;
@@ -35,6 +36,7 @@ pub use input::{Input, Key, Pointer};
 pub use panel::{Edges, Keyboard, Layer, Panel, PanelSpec, Stats, View};
 pub use theme::{Surface, TextLevel, Theme};
 pub use tree::{
-    Align, Axis, Indicator, Insets, Node, NodeId, Role, Semantics, Size, Text, TextStyle,
+    Align, Axis, Indicator, IndicatorSide, Insets, Node, NodeId, Role, Semantics, Size, Text,
+    TextStyle,
 };
 pub use ui::{Ui, UiEvent};

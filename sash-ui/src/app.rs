@@ -73,9 +73,12 @@ use crate::{
     geometry::Rect,
     input::{Input, Key, Pointer},
     panel::{Edges, Error, Keyboard, Layer, MAX_BUFFERS, PanelSpec},
-    protocols::shell::{
-        sash_dismiss_grab_v1::{self, SashDismissGrabV1},
-        sash_shell_v1::{self, SashShellV1},
+    protocols::{
+        settings::sash_settings_v1::{self, SashSettingsV1},
+        shell::{
+            sash_dismiss_grab_v1::{self, SashDismissGrabV1},
+            sash_shell_v1::{self, SashShellV1},
+        },
     },
 };
 
@@ -163,6 +166,18 @@ pub enum Event {
         tag: u64,
         now: Duration,
     },
+    /// A setting's value (sash_settings_v1), after the bind and on every change.
+    Setting {
+        key: String,
+        value: String,
+    },
+    /// The settings sent so far are one consistent state.
+    SettingsDone,
+    /// A `set_setting` was refused (the reason as the protocol's number).
+    SettingRefused {
+        key: String,
+        reason: u32,
+    },
 }
 
 enum Command {
@@ -178,6 +193,7 @@ enum Command {
     DismissGrab(SurfaceId),
     Token(u64, Option<SurfaceId>),
     Timer(u64, Duration),
+    SetSetting(String, String),
     Quit,
 }
 
@@ -186,6 +202,7 @@ pub struct Ctl {
     commands: Vec<Command>,
     next_surface: SurfaceId,
     shell_bound: bool,
+    settings_bound: bool,
 }
 
 impl Ctl {
@@ -250,6 +267,17 @@ impl Ctl {
     /// `Event::Token` brings it.
     pub fn token(&mut self, tag: u64, surface: Option<SurfaceId>) {
         self.commands.push(Command::Token(tag, surface));
+    }
+
+    /// Changes a setting (only the Settings app's connection may; others are refused).
+    pub fn set_setting(&mut self, key: &str, value: &str) {
+        self.commands
+            .push(Command::SetSetting(key.to_owned(), value.to_owned()));
+    }
+
+    /// Whether the compositor offers the settings protocol to this app.
+    pub fn has_settings(&self) -> bool {
+        self.settings_bound
     }
 
     /// `Event::Timer` with `tag` after `after`.
@@ -317,6 +345,7 @@ struct Inner<A: App> {
     serial: Option<u32>,
     epoch: Instant,
     shell: Option<SashShellV1>,
+    settings: Option<SashSettingsV1>,
     activation: Option<XdgActivationV1>,
     _list: Option<ExtForeignToplevelListV1>,
     /// Window list handles: their key and what they said since the last `done`.
@@ -370,6 +399,7 @@ impl<A: App> Runtime<A> {
         let shell = bind_optional::<SashShellV1, A>(&globals, &qh);
         let list = bind_optional::<ExtForeignToplevelListV1, A>(&globals, &qh);
         let activation = bind_optional::<XdgActivationV1, A>(&globals, &qh);
+        let settings = bind_optional::<SashSettingsV1, A>(&globals, &qh);
         let event_loop = EventLoop::try_new().map_err(|err| Error::Io(io::Error::other(err)))?;
         let mut inner = Inner {
             conn: conn.clone(),
@@ -386,6 +416,7 @@ impl<A: App> Runtime<A> {
                 commands: Vec::new(),
                 next_surface: 0,
                 shell_bound: shell.is_some(),
+                settings_bound: settings.is_some(),
             },
             surfaces: HashMap::new(),
             seats: SeatState::new(&globals, &qh),
@@ -398,6 +429,7 @@ impl<A: App> Runtime<A> {
             serial: None,
             epoch: Instant::now(),
             shell,
+            settings,
             activation,
             _list: list,
             windows: HashMap::new(),
@@ -573,6 +605,11 @@ impl<A: App> Inner<A> {
                             inner.draw_all();
                             TimeoutAction::Drop
                         });
+            }
+            Command::SetSetting(key, value) => {
+                if let Some(settings) = &self.settings {
+                    settings.set(key, value);
+                }
             }
             Command::Quit => self.quit = true,
         }
@@ -1200,6 +1237,30 @@ impl<A: App> Dispatch<XdgActivationTokenV1, ()> for Inner<A> {
             token.destroy();
             inner.tell(Event::Token { tag, token: value });
         }
+    }
+}
+
+impl<A: App> Dispatch<SashSettingsV1, ()> for Inner<A> {
+    fn event(
+        inner: &mut Self,
+        _: &SashSettingsV1,
+        event: sash_settings_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let event = match event {
+            sash_settings_v1::Event::Setting { key, value } => Event::Setting { key, value },
+            sash_settings_v1::Event::Done => Event::SettingsDone,
+            sash_settings_v1::Event::Refused { key, reason } => Event::SettingRefused {
+                key,
+                reason: match reason {
+                    smithay_client_toolkit::reexports::client::WEnum::Value(r) => r as u32,
+                    smithay_client_toolkit::reexports::client::WEnum::Unknown(u) => u,
+                },
+            },
+        };
+        inner.tell(event);
     }
 }
 

@@ -46,10 +46,39 @@ pub struct Shell {
     launches: HashMap<u64, usize>,
     next_tag: u64,
     pub launcher_open: bool,
-    dock_width: u32,
+    dock_size: (u32, u32),
     pub launcher: Launcher,
     launcher_surface: Option<SurfaceId>,
     pub recents: Vec<Recent>,
+    loader: Rc<RefCell<IconLoader>>,
+    /// The settings as the compositor sent them (sash_settings_v1).
+    pub settings: HashMap<String, String>,
+    /// The chosen wallpaper and its picture at the surface's size.
+    wallpaper_path: String,
+    wallpaper_pixels: Option<Vec<u8>>,
+}
+
+/// The dock's layer surface on `side`: anchored to that edge only (centred along it),
+/// 13 from it, reserving 13 + 97.
+fn dock_spec(side: dock::Side, size: (u32, u32)) -> PanelSpec {
+    PanelSpec {
+        layer: Layer::Top,
+        anchor: edge(side),
+        size,
+        exclusive_zone: dock::ZONE,
+        margin: dock::MARGIN,
+        namespace: "dock".into(),
+        keyboard: Keyboard::None,
+    }
+}
+
+fn edge(side: dock::Side) -> Edges {
+    Edges {
+        top: false,
+        bottom: side == dock::Side::Bottom,
+        left: side == dock::Side::Left,
+        right: side == dock::Side::Right,
+    }
 }
 
 impl Shell {
@@ -62,8 +91,12 @@ impl Shell {
         Self {
             apps,
             theme,
-            dock: Dock::new(theme, loader.clone()),
-            launcher: Launcher::new(theme, loader, settings_installed()),
+            dock: Dock::new(theme, loader.clone(), dock::Side::Bottom),
+            launcher: Launcher::new(theme, loader.clone(), settings_installed()),
+            loader,
+            settings: HashMap::new(),
+            wallpaper_path: String::new(),
+            wallpaper_pixels: None,
             launcher_surface: None,
             recents,
             dock_surface: None,
@@ -75,7 +108,7 @@ impl Shell {
             launches: HashMap::new(),
             next_tag: 100,
             launcher_open: false,
-            dock_width: 0,
+            dock_size: (0, 0),
         }
     }
 
@@ -97,20 +130,7 @@ impl Shell {
             keyboard: Keyboard::None,
         }));
         self.refresh_dock(ctl);
-        self.dock_surface = Some(ctl.create_layer(PanelSpec {
-            layer: Layer::Top,
-            anchor: Edges {
-                top: false,
-                bottom: true,
-                left: false,
-                right: false,
-            },
-            size: (self.dock_width, dock::HEIGHT as u32),
-            exclusive_zone: dock::ZONE,
-            margin: dock::MARGIN,
-            namespace: "dock".into(),
-            keyboard: Keyboard::None,
-        }));
+        self.dock_surface = Some(ctl.create_layer(dock_spec(self.dock.side, self.dock_size)));
         self.tick(ctl);
     }
 
@@ -121,19 +141,102 @@ impl Shell {
         ctl.timer(CLOCK_TIMER, wait);
     }
 
-    /// Brings the dock up to date and asks for its new width when it changed.
+    /// Brings the dock up to date and asks for its new size when it changed.
     fn refresh_dock(&mut self, ctl: &mut Ctl) {
         let now = clock::now();
         self.dock
             .update(&self.apps, &self.windows, self.launcher_open, now);
-        let width = self.dock.width();
-        if width != self.dock_width {
-            self.dock_width = width;
+        let size = self.dock.size();
+        if size != self.dock_size {
+            self.dock_size = size;
             if let Some(surface) = self.dock_surface {
-                ctl.resize(surface, (width, dock::HEIGHT as u32), dock::ZONE);
+                ctl.resize(surface, size, dock::ZONE);
             }
         }
         self.flush_dock(ctl);
+    }
+
+    /// The settings the compositor sent, applied: the theme (appearance and accent),
+    /// the dock's edge, the wallpaper.
+    fn apply_settings(&mut self, ctl: &mut Ctl) {
+        let get = |k: &str| self.settings.get(k).map(String::as_str).unwrap_or("");
+        // Automatic has no source yet: dark (a known limit, CLAUDE.md M18b).
+        let mode = match get("appearance") {
+            "light" => sash_theme::Mode::Light,
+            _ => sash_theme::Mode::Dark,
+        };
+        let accent = match get("accent") {
+            "blue" => sash_theme::Accent::Blue,
+            _ => sash_theme::Accent::Teal,
+        };
+        let theme = Theme::with(mode, accent);
+        let side = dock::Side::parse(get("dock_position")).unwrap_or_default();
+        let wallpaper = get("wallpaper").to_owned();
+        if theme != self.theme {
+            self.theme = theme;
+            self.dock.ui.set_theme(theme);
+            self.launcher.ui.set_theme(theme);
+            if let Some(surface) = self.launcher_surface {
+                ctl.damage_all(surface);
+            }
+            if let Some(surface) = self.wallpaper_surface {
+                ctl.damage_all(surface);
+            }
+        }
+        if side != self.dock.side {
+            // A new dock on the new edge (its layout turns with it).
+            if let Some(surface) = self.dock_surface.take() {
+                ctl.destroy(surface);
+            }
+            self.dock = Dock::new(self.theme, self.loader.clone(), side);
+            self.dock_size = (0, 0);
+            self.refresh_dock(ctl);
+            self.dock_surface = Some(ctl.create_layer(dock_spec(side, self.dock_size)));
+            if self.launcher_open {
+                self.close_launcher(ctl);
+            }
+        }
+        self.flush_dock(ctl);
+        if let Some(surface) = self.launcher_surface {
+            for rect in self.launcher.ui.take_damage().rects() {
+                ctl.damage(surface, *rect);
+            }
+        }
+        if wallpaper != self.wallpaper_path {
+            self.wallpaper_path = wallpaper;
+            self.load_wallpaper();
+            if let Some(surface) = self.wallpaper_surface {
+                ctl.damage_all(surface);
+            }
+        }
+    }
+
+    /// The theme in use (tests).
+    pub fn theme(&self) -> Theme {
+        self.theme
+    }
+
+    /// Whether a chosen wallpaper picture is shown (not the stand-in).
+    pub fn wallpaper_loaded(&self) -> bool {
+        self.wallpaper_pixels.is_some()
+    }
+
+    /// Decodes the chosen wallpaper at the surface's size; a file that does not load
+    /// leaves the stand-in (one line on stderr, never the path).
+    fn load_wallpaper(&mut self) {
+        self.wallpaper_pixels = None;
+        if self.wallpaper_path.is_empty() || self.wallpaper_size.0 == 0 {
+            return;
+        }
+        match sash_ui::wallpaper::load(
+            std::path::Path::new(&self.wallpaper_path),
+            self.wallpaper_size,
+        ) {
+            Ok(pixels) => self.wallpaper_pixels = Some(pixels),
+            Err(err) => {
+                eprintln!("sash-shell: the wallpaper did not load ({err:?}); the default shows")
+            }
+        }
     }
 
     fn flush_dock(&mut self, ctl: &mut Ctl) {
@@ -159,14 +262,10 @@ impl Shell {
         }
         self.launcher
             .reset(&self.apps, &self.recents, self.apps.files.is_some());
+        // Beside the dock: above a bottom dock, next to a side one (vertically centred).
         let surface = ctl.create_layer(PanelSpec {
             layer: Layer::Overlay,
-            anchor: Edges {
-                top: false,
-                bottom: true,
-                left: false,
-                right: false,
-            },
+            anchor: edge(self.dock.side),
             size: (launcher::WIDTH as u32, launcher::HEIGHT as u32),
             exclusive_zone: 0,
             margin: launcher::MARGIN,
@@ -282,8 +381,16 @@ impl App for Shell {
         } else if Some(surface) == self.launcher_surface {
             self.launcher.ui.draw(canvas);
         } else if Some(surface) == self.wallpaper_surface {
-            let (from, to) = wallpaper::stand_in(self.theme.tokens);
-            wallpaper::draw_gradient(canvas, self.wallpaper_size, from, to);
+            match &self.wallpaper_pixels {
+                Some(pixels) => {
+                    let (w, h) = self.wallpaper_size;
+                    canvas.pixels(pixels, w, h, 0, 0);
+                }
+                None => {
+                    let (from, to) = wallpaper::stand_in(self.theme.tokens);
+                    wallpaper::draw_gradient(canvas, self.wallpaper_size, from, to);
+                }
+            }
         }
     }
 
@@ -296,6 +403,7 @@ impl App for Shell {
                     View::configure(&mut self.launcher.ui, size);
                 } else if Some(surface) == self.wallpaper_surface {
                     self.wallpaper_size = size;
+                    self.load_wallpaper();
                 }
             }
             Event::Closed { surface } => {
@@ -398,6 +506,11 @@ impl App for Shell {
                     self.tick(ctl);
                 }
             }
+            Event::Setting { key, value } => {
+                self.settings.insert(key, value);
+            }
+            Event::SettingsDone => self.apply_settings(ctl),
+            Event::SettingRefused { .. } => {}
         }
     }
 

@@ -319,3 +319,83 @@ fn a_token_from_the_focused_client_activates() {
         });
     });
 }
+
+/// sash_settings_v1: the shell and Settings see every setting after the bind; only
+/// Settings may change one; a change is applied, sent to both and kept in the state
+/// file (mode 0600); bad keys and values are refused and change nothing.
+#[test]
+fn settings_are_read_by_the_shell_and_set_by_settings() {
+    const READ_ONLY: u32 = 2;
+    const UNKNOWN: u32 = 0;
+    const INVALID: u32 = 1;
+    let dir = std::env::temp_dir().join(format!("sash-settings-test-{}", std::process::id()));
+    let path = dir.join("sash/settings");
+    let mut harness = Harness::new();
+    harness.server.state.settings.path = Some(path.clone());
+    let socket = harness.socket_path();
+    let shell = privileged(&mut harness, Role::Shell);
+    let settings = privileged(&mut harness, Role::Settings);
+    harness.run_with_remote(move |server| {
+        let mut shell = client(shell);
+        let mut settings = client(settings);
+        let normal = TestClient::connect(&socket);
+        assert!(
+            !normal
+                .events
+                .globals
+                .iter()
+                .any(|(_, i)| i == "sash_settings_v1"),
+            "a normal client does not see the settings"
+        );
+        shell.roundtrip();
+        settings.roundtrip();
+        for c in [&shell, &settings] {
+            assert_eq!(c.events.settings.values.len(), crate::settings::KEYS.len());
+            assert_eq!(c.events.settings.values["effects.dim"], "on");
+            assert!(c.events.settings.dones >= 1);
+        }
+        // The shell may not change anything.
+        let object = shell.events.settings.object.clone().unwrap();
+        object.set("effects.dim".into(), "off".into());
+        shell.roundtrip();
+        assert_eq!(
+            shell.events.settings.refused,
+            vec![("effects.dim".into(), READ_ONLY)]
+        );
+        server.on_server(|h| assert!(h.server.state.dim));
+        // Settings changes the dim, the default mode and the accent: applied, sent to
+        // both, kept.
+        let object = settings.events.settings.object.clone().unwrap();
+        object.set("effects.dim".into(), "off".into());
+        object.set("default_mode".into(), "floating".into());
+        object.set("accent".into(), "blue".into());
+        object.set("nonsense".into(), "1".into());
+        object.set("cursor.size".into(), "100".into());
+        settings.roundtrip();
+        shell.roundtrip();
+        assert_eq!(
+            settings.events.settings.refused,
+            vec![
+                ("nonsense".into(), UNKNOWN),
+                ("cursor.size".into(), INVALID)
+            ]
+        );
+        assert_eq!(shell.events.settings.values["effects.dim"], "off");
+        assert_eq!(shell.events.settings.values["accent"], "blue");
+        server.on_server(|h| {
+            let state = &h.server.state;
+            assert!(!state.dim);
+            assert_eq!(
+                state.windows.layout.default_mode(),
+                crate::layout::Mode::Floating
+            );
+            assert_eq!(state.theme().accent, sash_theme::Theme::DARK_BLUE.accent);
+        });
+        let kept = std::fs::read_to_string(&path).expect("the state file");
+        assert!(kept.contains("effects.dim=off") && kept.contains("accent=blue"));
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    });
+    let _ = std::fs::remove_dir_all(&dir);
+}

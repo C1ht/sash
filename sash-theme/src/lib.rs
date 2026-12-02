@@ -207,6 +207,27 @@ impl Theme {
         }
     }
 
+    /// The dark tokens with the blue accent preset (owner, M18b: blue stays a preset).
+    pub const DARK_BLUE: Theme = Theme {
+        accent: Accent::Blue.color(Mode::Dark),
+        ..Theme::DARK
+    };
+    /// The light tokens with the blue accent preset.
+    pub const LIGHT_BLUE: Theme = Theme {
+        accent: Accent::Blue.color(Mode::Light),
+        ..Theme::LIGHT
+    };
+
+    /// The tokens for an appearance mode and an accent (the settings).
+    pub const fn with_accent(mode: Mode, accent: Accent) -> &'static Theme {
+        match (mode, accent) {
+            (Mode::Dark, Accent::Teal) => &Theme::DARK,
+            (Mode::Light, Accent::Teal) => &Theme::LIGHT,
+            (Mode::Dark, Accent::Blue) => &Theme::DARK_BLUE,
+            (Mode::Light, Accent::Blue) => &Theme::LIGHT_BLUE,
+        }
+    }
+
     /// The bar's tone: focus shows by it (owner, M18b).
     pub const fn bar(&self, focused: bool) -> Color {
         if focused {

@@ -14,7 +14,7 @@ use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 use sash_text::ClientText;
 use sash_ui::{
-    Align, Indicator, Insets, Node, NodeId, Size, TextStyle, Ui, UiEvent,
+    Align, Indicator, IndicatorSide, Insets, Node, NodeId, Size, TextStyle, Ui, UiEvent,
     icon::{IconLoader, IconName, IconSource, Symbol, SymbolIcon, ThemedIcon},
     theme::{Surface, TextLevel, Theme},
 };
@@ -56,8 +56,33 @@ pub struct Win {
 pub const FOCUSED: u32 = 1;
 pub const MINIMIZED: u32 = 2;
 
+/// The edge the dock sits on (the dock position setting, per monitor).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Side {
+    #[default]
+    Bottom,
+    Left,
+    Right,
+}
+
+impl Side {
+    pub fn parse(value: &str) -> Option<Side> {
+        match value {
+            "bottom" => Some(Side::Bottom),
+            "left" => Some(Side::Left),
+            "right" => Some(Side::Right),
+            _ => None,
+        }
+    }
+
+    pub fn vertical(self) -> bool {
+        self != Side::Bottom
+    }
+}
+
 pub struct Dock {
     pub ui: Ui,
+    pub side: Side,
     row: NodeId,
     items: Vec<(NodeId, Item)>,
     time: Option<NodeId>,
@@ -66,18 +91,23 @@ pub struct Dock {
 }
 
 impl Dock {
-    pub fn new(theme: Theme, loader: Rc<RefCell<IconLoader>>) -> Self {
-        let root = Node::row()
-            .padding(Insets::all(PADDING))
-            .spacing(GAP)
-            .align(Align::Center)
-            .height(Size::Fixed(HEIGHT))
-            .named("Dock");
+    pub fn new(theme: Theme, loader: Rc<RefCell<IconLoader>>, side: Side) -> Self {
+        // A row along the bottom; a column on the left or right edge.
+        let root = if side.vertical() {
+            Node::column().width(Size::Fixed(HEIGHT))
+        } else {
+            Node::row().height(Size::Fixed(HEIGHT))
+        }
+        .padding(Insets::all(PADDING))
+        .spacing(GAP)
+        .align(Align::Center)
+        .named("Dock");
         let mut ui = Ui::new(root, theme, Surface::Chrome);
         ui.set_panel(RADIUS);
         let row = ui.root();
         Self {
             ui,
+            side,
             row,
             items: Vec::new(),
             time: None,
@@ -148,10 +178,24 @@ impl Dock {
             }
             self.items.clear();
             let mut separated = false;
+            let side = match self.side {
+                Side::Bottom => IndicatorSide::Below,
+                Side::Left => IndicatorSide::Left,
+                Side::Right => IndicatorSide::Right,
+            };
+            let separator = || {
+                if self.side.vertical() {
+                    Node::separator(SEPARATOR)
+                        .width(Size::Fixed(SEPARATOR))
+                        .height(Size::Fixed(1))
+                } else {
+                    Node::separator(SEPARATOR)
+                }
+            };
             for item in wanted {
                 if matches!(item, Item::Window(_)) && !separated {
                     // Minimized windows and window tiles follow the separator.
-                    self.ui.add(self.row, Node::separator(SEPARATOR));
+                    self.ui.add(self.row, separator());
                     separated = true;
                 }
                 let node = match &item {
@@ -177,11 +221,11 @@ impl Dock {
                         Node::tile(self.icon_for(apps, entry), name, ICON, false)
                     }
                 };
-                let id = self.ui.add(self.row, node);
+                let id = self.ui.add(self.row, node.indicator_side(side));
                 self.items.push((id, item));
             }
             if !separated {
-                self.ui.add(self.row, Node::separator(SEPARATOR));
+                self.ui.add(self.row, separator());
             }
             let column = self
                 .ui
@@ -254,8 +298,18 @@ impl Dock {
             .collect()
     }
 
-    /// The width the dock asks for.
+    /// The size the dock asks for: its content along its edge, 97 across.
+    pub fn size(&mut self) -> (u32, u32) {
+        let (w, h) = self.ui.natural_size();
+        if self.side.vertical() {
+            (HEIGHT as u32, h.max(HEIGHT) as u32)
+        } else {
+            (w.max(HEIGHT) as u32, HEIGHT as u32)
+        }
+    }
+
+    /// The width the dock asks for (a bottom dock).
     pub fn width(&mut self) -> u32 {
-        self.ui.natural_size().0.max(HEIGHT) as u32
+        self.size().0
     }
 }
