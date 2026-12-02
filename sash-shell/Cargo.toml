@@ -6,10 +6,17 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "The dock and the launcher: Desktop Entry parsing and lookup (E4)"
+description = "The dock, the launcher and the wallpaper (one process, started by sash-wm)"
+
+[[bin]]
+name = "sash-shell"
+path = "src/main.rs"
 
 [dependencies]
 sash-text = { path = "../sash-text" }
+sash-theme = { path = "../sash-theme" }
+sash-ui = { path = "../sash-ui" }
 
 [dev-dependencies]
 proptest = "1"
+png = "0.18"

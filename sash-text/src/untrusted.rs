@@ -59,10 +59,40 @@ impl ClientText {
     pub fn is_empty(&self) -> bool {
         self.text.is_empty()
     }
+
+    /// Orders by the lowercased text (sorting app names); gives no content back.
+    pub fn cmp_caseless(&self, other: &ClientText) -> std::cmp::Ordering {
+        self.text
+            .chars()
+            .flat_map(char::to_lowercase)
+            .cmp(other.text.chars().flat_map(char::to_lowercase))
+    }
+
+    /// Whether `query` occurs in the text, ignoring case (the launcher's search);
+    /// gives no content back. An empty query matches everything.
+    pub fn contains_caseless(&self, query: &str) -> bool {
+        let query = query.to_lowercase();
+        query.is_empty() || self.text.to_lowercase().contains(&query)
+    }
 }
 
 impl From<&str> for ClientText {
     fn from(text: &str) -> Self {
         Self::new(text.as_bytes())
+    }
+}
+
+#[cfg(test)]
+mod caseless_tests {
+    use super::ClientText;
+
+    #[test]
+    fn caseless_order_and_search() {
+        let a = ClientText::from("Æble");
+        let b = ClientText::from("æblegrød");
+        assert_eq!(a.cmp_caseless(&b), std::cmp::Ordering::Less);
+        assert!(b.contains_caseless("GRØD"));
+        assert!(b.contains_caseless(""));
+        assert!(!a.contains_caseless("pære"));
     }
 }

@@ -1,0 +1,104 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! The dock as drawn (CPU, deterministic: a fixed clock, the built-in glyphs): a
+//! golden image, SASH_UI_BLESS=1 writes it (looked at before keeping).
+
+use std::{cell::RefCell, collections::HashMap, rc::Rc};
+
+use sash_shell::{
+    apps::Apps,
+    clock::Local,
+    desktop,
+    dock::{self, Dock, Win},
+};
+use sash_ui::{Canvas, Rect, View, icon::IconLoader, theme::Theme};
+
+fn apps() -> Apps {
+    let entry = |id: &str, name: &str| {
+        let text = format!("[Desktop Entry]\nType=Application\nName={name}\nExec=/bin/true\n");
+        desktop::parse(text.as_bytes(), id, "", None).expect("entry")
+    };
+    Apps::from_entries(vec![
+        entry("foot.desktop", "Terminal"),
+        entry("firefox.desktop", "Browser"),
+        entry("org.gnome.Nautilus.desktop", "Files"),
+    ])
+}
+
+fn win(identifier: &str, app_id: &str, state: u32) -> Win {
+    Win {
+        identifier: identifier.into(),
+        title: identifier.into(),
+        app_id: app_id.into(),
+        state,
+        focused_at: 0,
+    }
+}
+
+fn golden(name: &str, pixels: &[u8], w: u32, h: u32) {
+    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/golden")
+        .join(format!("{name}.png"));
+    if std::env::var_os("SASH_UI_BLESS").is_some() {
+        let file = std::fs::File::create(&path).expect("golden file");
+        let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), w, h);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().expect("png header");
+        writer.write_image_data(pixels).expect("png data");
+        return;
+    }
+    let decoder = png::Decoder::new(std::io::BufReader::new(
+        std::fs::File::open(&path).expect("golden missing (SASH_UI_BLESS=1 writes it)"),
+    ));
+    let mut reader = decoder.read_info().expect("png");
+    let mut data = vec![0; reader.output_buffer_size().expect("png size")];
+    let info = reader.next_frame(&mut data).expect("png frame");
+    assert_eq!((info.width, info.height), (w, h), "{name}: size");
+    // As sash-ui's goldens: within 2 on all but 0.5% of the pixels, none beyond 32.
+    let mut off = 0usize;
+    let mut worst = 0u8;
+    for (a, b) in pixels.chunks(4).zip(data.chunks(4)) {
+        let d = a
+            .iter()
+            .zip(b)
+            .map(|(x, y)| x.abs_diff(*y))
+            .max()
+            .unwrap_or(0);
+        off += usize::from(d > 2);
+        worst = worst.max(d);
+    }
+    assert!(
+        off <= (w * h) as usize / 200 && worst <= 32,
+        "{name}: {off} off, worst {worst}"
+    );
+}
+
+#[test]
+fn the_dock() {
+    let apps = apps();
+    let loader = Rc::new(RefCell::new(IconLoader::system()));
+    let mut dock = Dock::new(Theme::dark(), loader);
+    let mut windows = HashMap::new();
+    // The terminal focused, the browser running, a minimized window of Files.
+    windows.insert(1, win("t", "foot", dock::FOCUSED));
+    windows.insert(2, win("b", "firefox", 0));
+    windows.insert(3, win("f", "org.gnome.Nautilus", dock::MINIMIZED));
+    let clock = Local {
+        hour: 14,
+        minute: 32,
+        second: 0,
+        weekday: 6,
+        day: 7,
+        month: 10,
+    };
+    dock.update(&apps, &windows, false, Some(clock));
+    let w = dock.width();
+    let h = dock::HEIGHT as u32;
+    View::configure(&mut dock.ui, (w, h));
+    let mut pixels = vec![0u8; (w * h * 4) as usize];
+    let mut canvas =
+        Canvas::new(&mut pixels, w, h, Rect::new(0, 0, w as i32, h as i32)).expect("canvas");
+    dock.ui.draw(&mut canvas);
+    golden("dock-dark-x1", &pixels, w, h);
+}

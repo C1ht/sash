@@ -188,6 +188,7 @@ impl Sash {
     fn privileged_closed(&mut self, program: &str, pid: u32) {
         self.trust.open = self.trust.open.saturating_sub(1);
         self.trust.running.retain(|(p, _)| *p != pid);
+        self.shell_closed(pid);
         tracing::info!(program, pid, "privileged connection closed");
         record!(self, "privileged_closed", "program" => program, "pid" => pid);
     }

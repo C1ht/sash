@@ -58,6 +58,7 @@ mod sash_protocols;
 pub mod seat;
 mod server;
 mod shell;
+mod shell_process;
 mod state;
 mod surface;
 #[cfg(debug_assertions)]
@@ -252,6 +253,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         unsafe { signal(Signal::SIGUSR1, SigHandler::SigIgn) }?;
     }
 
+    // The dock, the launcher and the wallpaper (programs.rs: the fixed list).
+    server.state.start_shell();
     event_loop.run(None, &mut server, Server::flush)?;
     if let Some(reason) = server.state.fatal.take() {
         // Everything is dropped on the way out (the session gives the display back).

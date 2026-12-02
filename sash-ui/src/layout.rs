@@ -20,6 +20,18 @@ use crate::{
 /// Measures a label or button text: (width, height), logical pixels, rounded up.
 pub(crate) type Measure<'a> = dyn FnMut(NodeId, &Node) -> (i32, i32) + 'a;
 
+/// The root's natural size: what its content takes (logical pixels).
+pub(crate) fn natural_size(tree: &Tree, measure: &mut Measure) -> (i32, i32) {
+    let mut content = HashMap::new();
+    let root = tree.root();
+    let (w, h) = content_size(tree, root, measure, &mut content);
+    let node = tree.get(root);
+    (
+        node.map_or(w, |n| fixed_or(n.width, w)),
+        node.map_or(h, |n| fixed_or(n.height, h)),
+    )
+}
+
 /// Lays out the tree into `area`.
 pub(crate) fn layout(tree: &mut Tree, area: Rect, measure: &mut Measure) {
     let mut content = HashMap::new();
@@ -39,6 +51,7 @@ fn content_size(
     };
     let size = match &node.kind {
         Kind::Label(_) => measure(id, node),
+        Kind::Separator => (1, 1),
         Kind::Icon(i) => (i.size.max(0), i.size.max(0)),
         Kind::Button(b) => {
             let icon = b.icon.as_ref().map_or(0, |i| i.size.max(0));

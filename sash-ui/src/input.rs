@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Input as sash-ui's widgets see it: logical pixel positions and the keys that
-//! navigate and activate. Typed text is not part of it (no text field yet).
+//! Input as sash-ui's widgets see it: logical pixel positions, the keys that navigate
+//! and activate, and typed text (the launcher's search field; never logged).
 
 /// The keys widgets use. Shift+Tab arrives as `BackTab`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -17,6 +17,8 @@ pub enum Key {
     Enter,
     Space,
     Escape,
+    Backspace,
+    Delete,
 }
 
 /// The primary pointer button only; other buttons are ignored.
@@ -28,8 +30,21 @@ pub enum Pointer {
     Release { x: f64, y: f64 },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub enum Input {
     Pointer(Pointer),
     Key(Key),
+    /// Typed text (printable characters only). It is what the user types, so it has
+    /// no Debug output of its content.
+    Text(String),
+}
+
+impl std::fmt::Debug for Input {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Input::Pointer(p) => write!(f, "Pointer({p:?})"),
+            Input::Key(k) => write!(f, "Key({k:?})"),
+            Input::Text(t) => write!(f, "Text({} bytes)", t.len()),
+        }
+    }
 }

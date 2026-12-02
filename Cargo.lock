@@ -1696,8 +1696,11 @@ dependencies = [
 name = "sash-shell"
 version = "0.1.0"
 dependencies = [
+ "png",
  "proptest",
  "sash-text",
+ "sash-theme",
+ "sash-ui",
 ]
 
 [[package]]
@@ -1717,6 +1720,7 @@ version = "0.1.0"
 name = "sash-ui"
 version = "0.1.0"
 dependencies = [
+ "bitflags 2.13.2",
  "png",
  "proptest",
  "resvg",
@@ -1724,6 +1728,7 @@ dependencies = [
  "sash-theme",
  "smithay-client-toolkit 0.21.1",
  "tiny-skia",
+ "wayland-scanner",
 ]
 
 [[package]]
@@ -1735,6 +1740,7 @@ dependencies = [
  "nix",
  "png",
  "proptest",
+ "sash-shell",
  "sash-text",
  "sash-theme",
  "sash-ui",

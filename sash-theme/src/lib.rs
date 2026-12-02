@@ -71,6 +71,16 @@ impl Color {
 pub const WHITE: Color = Color::hex(0xFFFFFF);
 pub const BLACK: Color = Color::hex(0x000000);
 
+/// The stand-in icon plate (docs/design.md, "Icons (STAND-INS ...)"), the same in both
+/// appearances: an ink gradient from the top to the bottom, an inner edge of white
+/// 10%, a top highlight of white 14%, the glyph in white 96% (its second tone 45%).
+pub const ICON_PLATE_TOP: Color = Color::hex(0x1A1D21);
+pub const ICON_PLATE_BOTTOM: Color = Color::hex(0x0D0D0F);
+pub const ICON_PLATE_EDGE: Color = WHITE.at(10);
+pub const ICON_PLATE_HIGHLIGHT: Color = WHITE.at(14);
+pub const ICON_GLYPH: Color = WHITE.at(96);
+pub const ICON_GLYPH_SECOND: Color = WHITE.at(45);
+
 /// The appearance setting (closed settings list: dark / light / auto).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Appearance {

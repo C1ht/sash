@@ -15,7 +15,6 @@ use std::path::{Path, PathBuf};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Program {
     /// The dock, the launcher and the wallpaper (privileged: the shell role).
-    #[expect(dead_code, reason = "sash-wm starts the shell in D3")]
     Shell,
     /// The Settings app (privileged: the settings role).
     Settings,

@@ -10,7 +10,7 @@
 
 use std::{collections::HashMap, rc::Rc, time::Duration};
 
-use sash_text::{Image, Style, TextStack};
+use sash_text::{Image, TextStack};
 
 use crate::{
     anim::Tween,
@@ -24,8 +24,8 @@ use crate::{
     panel::View,
     theme::{Overlay, Surface, TextLevel, Theme},
     tree::{
-        BUTTON_PADDING, Button, ButtonStyle, ICON_GAP, Icon, Issue, Kind, Node, NodeId, Semantics,
-        Text, Tree,
+        BUTTON_PADDING, Button, ButtonStyle, CAPTION_HEIGHT, DOT, ICON_GAP, INDICATOR_GAP, Icon,
+        Indicator, Issue, Kind, Node, NodeId, PILL, Semantics, Text, TextStyle, Tree,
     },
 };
 
@@ -62,6 +62,9 @@ pub struct Ui {
     tree: Tree,
     theme: Theme,
     background: Surface,
+    /// A panel shape: the background is a rounded rectangle of this radius with a
+    /// hairline edge, transparent outside (the dock, the launcher); None fills all.
+    panel_radius: Option<f32>,
     scale: f32,
     /// Logical size.
     size: (i32, i32),
@@ -89,6 +92,7 @@ impl Ui {
             tree: Tree::new(root),
             theme,
             background,
+            panel_radius: None,
             scale: 1.0,
             size: (0, 0),
             text: TextStack::new(),
@@ -188,6 +192,45 @@ impl Ui {
             }
         }
         self.keep_focus(&before);
+    }
+
+    /// Draws the background as a rounded panel of `radius` (logical) with a hairline
+    /// edge, transparent outside it (the dock and the launcher: 34).
+    pub fn set_panel(&mut self, radius: f32) {
+        self.panel_radius = Some(radius);
+        self.mark_all();
+    }
+
+    /// Changes a tile's indicator.
+    pub fn set_indicator(&mut self, id: NodeId, indicator: crate::tree::Indicator) {
+        let Some(node) = self.tree.get_mut(id) else {
+            return;
+        };
+        let Kind::Button(b) = &mut node.kind else {
+            return;
+        };
+        if b.indicator == indicator {
+            return;
+        }
+        b.indicator = indicator;
+        let r = node.rect;
+        let below = crate::tree::INDICATOR_GAP + crate::tree::PILL.1 + 2;
+        self.mark(Rect::new(r.x - 8, r.y, r.w + 16, r.h + below));
+    }
+
+    /// Changes a tile's or an icon's picture.
+    pub fn set_icon(&mut self, id: NodeId, source: std::rc::Rc<dyn crate::icon::IconSource>) {
+        let Some(node) = self.tree.get_mut(id) else {
+            return;
+        };
+        match &mut node.kind {
+            Kind::Icon(i) => i.source = source,
+            Kind::Button(Button { icon: Some(i), .. }) => i.source = source,
+            _ => return,
+        }
+        let rect = node.rect;
+        self.icons.retain(|(n, _), _| *n != id);
+        self.mark(rect);
     }
 
     /// Changes a label's or a button's text.
@@ -345,6 +388,8 @@ impl Ui {
                 }
             }
             Key::Escape => self.events.push(UiEvent::Escape),
+            // Editing keys belong to text fields; plain widgets ignore them.
+            Key::Backspace | Key::Delete => {}
         }
     }
 
@@ -492,6 +537,13 @@ impl Ui {
         self.pressed = to;
     }
 
+    /// The size the content takes (logical pixels): what a panel sized to its content
+    /// asks the compositor for (the dock).
+    pub fn natural_size(&mut self) -> (i32, i32) {
+        let text = &mut self.text;
+        crate::layout::natural_size(&self.tree, &mut |_, node| measure(text, node))
+    }
+
     fn relayout(&mut self) {
         let before: HashMap<NodeId, Rect> = self
             .tree
@@ -557,7 +609,15 @@ impl Ui {
     pub fn draw(&mut self, canvas: &mut Canvas) {
         let s = canvas.scale();
         let clip = canvas.clip();
-        canvas.fill(clip, self.theme.surface_color(self.background));
+        match self.panel_radius {
+            None => canvas.fill(clip, self.theme.surface_color(self.background)),
+            Some(radius) => {
+                let full = to_device(Rect::sized(self.size.0, self.size.1), s);
+                let r = radius * s;
+                canvas.fill_rounded(full, r, self.theme.surface_color(self.background));
+                canvas.ring(full, r, (s.round() as i32).max(1), self.theme.hairline());
+            }
+        }
         let out = RING_GAP + RING_WIDTH + 1;
         let visible: Vec<(NodeId, Rect, Kind)> = self
             .tree
@@ -566,7 +626,15 @@ impl Ui {
             .filter_map(|id| {
                 let node = self.tree.get(id)?;
                 let r = node.rect;
-                let grown = Rect::new(r.x - out, r.y - out, r.w + 2 * out, r.h + 2 * out);
+                // A tile's indicator lies below its rectangle.
+                let below = match &node.kind {
+                    Kind::Button(Button {
+                        style: ButtonStyle::Tile { .. },
+                        ..
+                    }) => INDICATOR_GAP + PILL.1 + 2,
+                    _ => 0,
+                };
+                let grown = Rect::new(r.x - out, r.y - out, r.w + 2 * out, r.h + 2 * out + below);
                 if to_device(grown, s).intersect(&clip).is_empty() {
                     return None;
                 }
@@ -577,6 +645,9 @@ impl Ui {
             let disabled = self.tree.is_disabled(id);
             match kind {
                 Kind::Container(_) => {}
+                Kind::Separator => {
+                    canvas.fill(to_device(rect, s), self.theme.hairline());
+                }
                 Kind::Label(l) => {
                     let level = if disabled {
                         TextLevel::Secondary
@@ -584,7 +655,7 @@ impl Ui {
                         l.level
                     };
                     let color = self.theme.text(level);
-                    self.draw_text(canvas, id, &l.text, rect, color);
+                    self.draw_text(canvas, id, &l.text, rect, color, l.style);
                 }
                 Kind::Icon(i) => {
                     let level = if disabled {
@@ -623,7 +694,12 @@ impl Ui {
         let faded = |c: crate::canvas::Color, k: f32| {
             c.with_alpha(f32::from(c.a) / 255.0 * k.clamp(0.0, 1.0))
         };
+        if let ButtonStyle::Tile { caption } = b.style {
+            self.draw_tile(canvas, id, b, rect, caption, off);
+            return;
+        }
         let content = match b.style {
+            ButtonStyle::Tile { .. } => unreachable!("drawn above"),
             ButtonStyle::Flat => {
                 if off {
                     // Disabled: the secondary token, and no hover or pressed shape.
@@ -672,10 +748,139 @@ impl Ui {
                 }
                 let right = rect.right() - BUTTON_PADDING;
                 let slot = Rect::new(x, rect.y, (right - x).max(0), rect.h);
-                self.draw_text(canvas, id, label, slot, content);
+                self.draw_text(canvas, id, label, slot, content, TextStyle::SMALL);
             }
             (None, None) => {}
         }
+    }
+
+    /// An app tile (docs/design.md, "Dock" and "Launcher"): hover is the 5% fill with
+    /// a hairline edge, pressed the 8% fill (a change of shape, never only colour);
+    /// the icon on top, the caption centred under it, the indicator below the icon.
+    fn draw_tile(
+        &mut self,
+        canvas: &mut Canvas,
+        id: NodeId,
+        b: &Button,
+        rect: Rect,
+        caption: bool,
+        off: bool,
+    ) {
+        let s = canvas.scale();
+        let theme = self.theme;
+        let px = |v: i32| ((v as f32 * s).round() as i32).max(1);
+        let hover = self.drawn_hover(id);
+        let pressed = self.pressed == Some(id);
+        let cell = to_device(rect, s);
+        let cell_radius = radius(cell, s);
+        if !off && pressed {
+            canvas.fill_rounded(cell, cell_radius, theme.overlay(Overlay::Pressed));
+        } else if !off && hover > 0.0 {
+            let k = hover.clamp(0.0, 1.0);
+            let c = theme.overlay(Overlay::Hover);
+            canvas.fill_rounded(cell, cell_radius, c.with_alpha(f32::from(c.a) / 255.0 * k));
+            let h = theme.hairline();
+            canvas.ring(
+                cell,
+                cell_radius,
+                px(1),
+                h.with_alpha(f32::from(h.a) / 255.0 * k),
+            );
+        }
+        let Some(icon) = &b.icon else {
+            return;
+        };
+        let level = if off {
+            TextLevel::Secondary
+        } else {
+            TextLevel::Primary
+        };
+        let icon_slot = Rect::new(rect.x, rect.y, rect.w, icon.size);
+        let plate_px = ((icon.size as f32 * s).round() as u32).max(1);
+        let is_glyph = matches!(
+            self.icon_raster(id, icon, plate_px, s).as_deref(),
+            Some(IconRaster::Mask(_))
+        );
+        if is_glyph {
+            // A built-in glyph sits on the stand-in plate (docs/design.md, "Icons"):
+            // the ink gradient, the inner edge, the top highlight, the glyph at about
+            // 60% of the plate in white 96%.
+            let plate = to_device(
+                Rect::new(
+                    rect.x + (rect.w - icon.size) / 2,
+                    rect.y,
+                    icon.size,
+                    icon.size,
+                ),
+                s,
+            );
+            let r = (plate.w as f32 * crate::ui::RADIUS_FACTOR).min(MAX_RADIUS * s);
+            let c = crate::theme::color;
+            canvas.fill_rounded_gradient(
+                plate,
+                r,
+                c(sash_theme::ICON_PLATE_TOP),
+                c(sash_theme::ICON_PLATE_BOTTOM),
+            );
+            canvas.ring(plate, r, px(1), c(sash_theme::ICON_PLATE_EDGE));
+            let top = Rect::new(
+                plate.x + r as i32,
+                plate.y + px(1),
+                plate.w - 2 * r as i32,
+                px(1),
+            );
+            canvas.fill(top, c(sash_theme::ICON_PLATE_HIGHLIGHT));
+            let glyph = Icon {
+                source: icon.source.clone(),
+                size: (icon.size * 3 / 5).max(1),
+                name: None,
+            };
+            let ink = if off {
+                theme.text(TextLevel::Secondary)
+            } else {
+                c(sash_theme::ICON_GLYPH)
+            };
+            self.draw_icon(canvas, id, &glyph, icon_slot, ink);
+        } else {
+            self.draw_icon(canvas, id, icon, icon_slot, theme.text(level));
+        }
+        if caption && let Some(label) = &b.label {
+            let slot = Rect::new(rect.x, rect.y + icon.size, rect.w, CAPTION_HEIGHT);
+            self.draw_text_centred(canvas, id, label, slot, theme.text(level));
+        }
+        let top = rect.y + icon.size + INDICATOR_GAP;
+        let centre = rect.x + rect.w / 2;
+        match b.indicator {
+            Indicator::None => {}
+            Indicator::Dot => {
+                let dot = to_device(Rect::new(centre - DOT / 2, top, DOT, DOT), s);
+                canvas.fill_rounded(dot, DOT as f32 * s / 2.0, theme.text(TextLevel::Secondary));
+            }
+            Indicator::Pill => {
+                let pill = to_device(Rect::new(centre - PILL.0 / 2, top, PILL.0, PILL.1), s);
+                canvas.fill_rounded(pill, PILL.1 as f32 * s / 2.0, theme.accent());
+            }
+        }
+    }
+
+    /// Draws `text` centred in `slot` (a tile's caption), cut with an ellipsis.
+    fn draw_text_centred(
+        &mut self,
+        canvas: &mut Canvas,
+        id: NodeId,
+        text: &Text,
+        slot: Rect,
+        color: Color,
+    ) {
+        let width = {
+            let line = self
+                .text
+                .line(&text.shaped(), TextStyle::SMALL.text(), Some(slot.w as f32));
+            line.width().ceil() as i32
+        };
+        let x = slot.x + ((slot.w - width) / 2).max(0);
+        let slot = Rect::new(x, slot.y, slot.w - (x - slot.x), slot.h);
+        self.draw_text(canvas, id, text, slot, color, TextStyle::SMALL);
     }
 
     /// Draws `text` in `slot` (logical), left-aligned, centred vertically, cut with an
@@ -687,13 +892,14 @@ impl Ui {
         text: &Text,
         slot: Rect,
         color: Color,
+        style: TextStyle,
     ) {
         let s = canvas.scale();
         let key = (s.to_bits(), color.rgba(), slot.w);
         if self.texts.get(&id).is_none_or(|c| c.key != key) {
             let line = self
                 .text
-                .line(&text.shaped(), Style::default(), Some(slot.w as f32));
+                .line(&text.shaped(), style.text(), Some(slot.w as f32));
             let image = self.text.draw(&line, s, color.rgba());
             self.texts.insert(
                 id,
@@ -709,6 +915,14 @@ impl Ui {
         let x = (slot.x as f32 * s).round() as i32;
         let y = (top * s).round() as i32;
         canvas.text(&cached.image, x, y);
+    }
+
+    /// The raster of `icon` at `px` device pixels (cached per widget and size).
+    fn icon_raster(&mut self, id: NodeId, icon: &Icon, px: u32, s: f32) -> Option<Rc<IconRaster>> {
+        self.icons
+            .entry((id, px))
+            .or_insert_with(|| icon.source.raster(px, s))
+            .clone()
     }
 
     /// Draws `icon` centred in `slot` (logical).
@@ -738,12 +952,12 @@ impl Ui {
 }
 
 fn measure(text: &mut TextStack, node: &Node) -> (i32, i32) {
-    let label = match &node.kind {
-        Kind::Label(l) => &l.text,
-        Kind::Button(Button { label: Some(l), .. }) => l,
+    let (label, style) = match &node.kind {
+        Kind::Label(l) => (&l.text, l.style),
+        Kind::Button(Button { label: Some(l), .. }) => (l, TextStyle::SMALL),
         _ => return (0, 0),
     };
-    let line = text.line(&label.shaped(), Style::default(), None);
+    let line = text.line(&label.shaped(), style.text(), None);
     (line.width().ceil() as i32, line.height().ceil() as i32)
 }
 
@@ -764,6 +978,7 @@ impl View for Ui {
         match input {
             Input::Key(key) => self.key(key, now),
             Input::Pointer(p) => self.pointer(p, now),
+            Input::Text(_) => {}
         }
         self.take_damage()
     }

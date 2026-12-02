@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! sash-shell: the dock and the launcher. This part holds the freedesktop Desktop
-//! Entry parser and the lookup over the XDG data directories.
+//! sash-shell: the dock, the launcher and the wallpaper in one process, started by
+//! sash-wm with the shell's privileged connection (owner, after M16).
 
+pub mod apps;
+pub mod clock;
 pub mod desktop;
+pub mod dock;
+pub mod shell;
+pub mod wallpaper;

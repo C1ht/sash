@@ -13,6 +13,7 @@
 //! delays logical state.
 
 pub mod anim;
+pub mod app;
 pub mod canvas;
 pub mod damage;
 mod focus;
@@ -21,6 +22,7 @@ pub mod icon;
 pub mod input;
 mod layout;
 pub mod panel;
+pub mod protocols;
 pub mod theme;
 pub mod tree;
 pub mod ui;
@@ -32,5 +34,7 @@ pub use icon::{IconLoader, IconName, IconRaster, IconSource, Symbol};
 pub use input::{Input, Key, Pointer};
 pub use panel::{Edges, Keyboard, Layer, Panel, PanelSpec, Stats, View};
 pub use theme::{Surface, TextLevel, Theme};
-pub use tree::{Align, Axis, Insets, Node, NodeId, Role, Semantics, Size, Text};
+pub use tree::{
+    Align, Axis, Indicator, Insets, Node, NodeId, Role, Semantics, Size, Text, TextStyle,
+};
 pub use ui::{Ui, UiEvent};

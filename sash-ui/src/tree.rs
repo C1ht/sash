@@ -133,7 +133,79 @@ pub struct Container {
 pub struct Label {
     pub text: Text,
     pub level: TextLevel,
+    pub style: TextStyle,
 }
+
+/// A step of the type ramp (docs/design.md: 13, 17, 21, 34; weights 400, 500, 600).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TextStyle {
+    pub size: f32,
+    pub weight: u16,
+}
+
+impl TextStyle {
+    /// Secondary text, labels, window titles, dates.
+    pub const SMALL: TextStyle = TextStyle {
+        size: 13.0,
+        weight: 400,
+    };
+    /// Section headers ("Pinned", "Recent").
+    pub const HEADER: TextStyle = TextStyle {
+        size: 13.0,
+        weight: 600,
+    };
+    /// Body and list rows, the default UI size.
+    pub const BODY: TextStyle = TextStyle {
+        size: 17.0,
+        weight: 400,
+    };
+    /// The clock.
+    pub const CLOCK: TextStyle = TextStyle {
+        size: 17.0,
+        weight: 500,
+    };
+    /// Search text, dialog titles.
+    pub const LARGE: TextStyle = TextStyle {
+        size: 21.0,
+        weight: 500,
+    };
+    /// Display, empty states.
+    pub const DISPLAY: TextStyle = TextStyle {
+        size: 34.0,
+        weight: 600,
+    };
+
+    pub fn text(self) -> sash_text::Style {
+        sash_text::Style {
+            size: self.size,
+            weight: self.weight,
+        }
+    }
+}
+
+impl Default for TextStyle {
+    fn default() -> Self {
+        TextStyle::SMALL
+    }
+}
+
+/// What a tile shows under its icon (docs/design.md, "Dock": indicators).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Indicator {
+    /// Not running.
+    #[default]
+    None,
+    /// Running: a 5 px dot.
+    Dot,
+    /// Focused (also the launcher open): a 21 x 5 accent pill.
+    Pill,
+}
+
+/// The indicator's metrics (docs/design.md).
+pub const DOT: i32 = 5;
+pub const PILL: (i32, i32) = (21, 5);
+/// The indicator's distance below the tile's icon.
+pub const INDICATOR_GAP: i32 = 8;
 
 #[derive(Clone)]
 pub struct Icon {
@@ -159,6 +231,9 @@ pub enum ButtonStyle {
     Flat,
     /// The derived accent fill, with text on it.
     Accent,
+    /// An app tile: the icon on top, its caption (if shown) under it, the
+    /// indicator below the icon.
+    Tile { caption: bool },
 }
 
 #[derive(Clone, Debug)]
@@ -168,6 +243,8 @@ pub struct Button {
     /// The accessible name when it is not the label (an icon-only button).
     pub name: Option<Text>,
     pub style: ButtonStyle,
+    /// Tiles only.
+    pub indicator: Indicator,
 }
 
 #[derive(Clone, Debug)]
@@ -176,6 +253,8 @@ pub enum Kind {
     Label(Label),
     Icon(Icon),
     Button(Button),
+    /// A hairline between groups (the dock's separator); decorative.
+    Separator,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -217,6 +296,9 @@ pub const ICON_TRAY: i32 = 24;
 /// An icon's size unless set ([`Node::icon_size`]): the footer's.
 pub const ICON_SIZE: i32 = ICON_FOOTER;
 pub const ICON_GAP: i32 = 8;
+/// A tile's caption under its icon: 13 px text in this much height (the launcher's
+/// 124 x 152 cells: 89 icon, the caption below).
+pub const CAPTION_HEIGHT: i32 = 34;
 
 impl Node {
     fn new(kind: Kind, width: Size, height: Size) -> Self {
@@ -263,6 +345,7 @@ impl Node {
             Kind::Label(Label {
                 text: text.into(),
                 level: TextLevel::Primary,
+                style: TextStyle::SMALL,
             }),
             Size::Content,
             Size::Content,
@@ -290,10 +373,51 @@ impl Node {
                 icon: None,
                 name: None,
                 style: ButtonStyle::Flat,
+                indicator: Indicator::None,
             }),
             Size::Content,
             Size::Fixed(BUTTON_HEIGHT),
         )
+    }
+
+    /// An app tile: `icon` at `icon_size`, announced as `name`; with `caption` the
+    /// name is also shown under the icon (the launcher's grid; the dock shows none).
+    pub fn tile(
+        source: Rc<dyn IconSource>,
+        name: impl Into<Text>,
+        icon_size: i32,
+        caption: bool,
+    ) -> Self {
+        let name = name.into();
+        let caption_height = if caption { CAPTION_HEIGHT } else { 0 };
+        Self::new(
+            Kind::Button(Button {
+                label: caption.then(|| name.clone()),
+                icon: Some(Icon {
+                    source,
+                    size: icon_size,
+                    name: None,
+                }),
+                name: Some(name),
+                style: ButtonStyle::Tile { caption },
+                indicator: Indicator::None,
+            }),
+            Size::Fixed(icon_size),
+            Size::Fixed(icon_size + caption_height),
+        )
+    }
+
+    /// A hairline `length` long, across a row (vertical) or a column (horizontal).
+    pub fn separator(length: i32) -> Self {
+        Self::new(Kind::Separator, Size::Fixed(1), Size::Fixed(length))
+    }
+
+    /// A step of the type ramp for a label.
+    pub fn text_style(mut self, style: TextStyle) -> Self {
+        if let Kind::Label(l) = &mut self.kind {
+            l.style = style;
+        }
+        self
     }
 
     /// A square button showing only an icon; `name` is what it is announced as.
@@ -308,6 +432,7 @@ impl Node {
                 }),
                 name: Some(name.into()),
                 style: ButtonStyle::Flat,
+                indicator: Indicator::None,
             }),
             Size::Fixed(BUTTON_HEIGHT),
             Size::Fixed(BUTTON_HEIGHT),
@@ -336,7 +461,7 @@ impl Node {
             Kind::Container(c) => c.name = name,
             Kind::Icon(i) => i.name = name,
             Kind::Button(b) => b.name = name,
-            Kind::Label(_) => {}
+            Kind::Label(_) | Kind::Separator => {}
         }
         self
     }
@@ -421,7 +546,7 @@ impl Node {
     pub fn is_interactive(&self) -> bool {
         match self.kind {
             Kind::Button(_) => true,
-            Kind::Container(_) | Kind::Label(_) | Kind::Icon(_) => false,
+            Kind::Container(_) | Kind::Label(_) | Kind::Icon(_) | Kind::Separator => false,
         }
     }
 
@@ -431,6 +556,7 @@ impl Node {
             Kind::Label(_) => Some(Role::Label),
             Kind::Icon(i) => i.name.is_some().then_some(Role::Image),
             Kind::Button(_) => Some(Role::Button),
+            Kind::Separator => None,
         }
     }
 
@@ -441,6 +567,7 @@ impl Node {
             Kind::Label(l) => Some(&l.text),
             Kind::Icon(i) => i.name.as_ref(),
             Kind::Button(b) => b.name.as_ref().or(b.label.as_ref()),
+            Kind::Separator => None,
         };
         name.filter(|n| !n.is_empty())
     }

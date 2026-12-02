@@ -14,7 +14,10 @@ use std::{
 
 use wayland_client::Connection;
 
+use smithay::backend::input::ButtonState;
+
 use super::{client::TestClient, harness::Harness};
+use crate::seat::BTN_LEFT;
 
 const STAND_IN: &str = "ext_foreign_toplevel_list_v1";
 
@@ -377,4 +380,129 @@ fn a_privileged_clients_own_descriptor_never_becomes_a_connection() {
     harness.run_until("every connection closes", |h| {
         h.server.connections.open() == 0
     });
+}
+
+/// The required real-process test (owner, M17, E6): the real sash-shell binary started
+/// through spawn_privileged gets the shell's globals (it maps its dock), and an app it
+/// starts from the dock (a "terminal" entry running this test binary as the helper)
+/// gets none of them: the environment is cleaned and the socket is close-on-exec.
+#[test]
+fn the_real_shell_gets_privilege_and_the_apps_it_starts_do_not() {
+    // Build the shell binary for this profile (the workspace's own target directory).
+    let release = !cfg!(debug_assertions);
+    let mut build = Command::new(env!("CARGO"));
+    build
+        .args(["build", "-q", "-p", "sash-shell", "--manifest-path"])
+        .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/../Cargo.toml"));
+    if release {
+        build.arg("--release");
+    }
+    assert!(
+        build.status().expect("cargo build").success(),
+        "sash-shell builds"
+    );
+    let exe = std::env::current_exe().expect("the test binary");
+    let profile_dir = exe
+        .parent()
+        .and_then(Path::parent)
+        .expect("target/<profile>");
+    let shell = profile_dir.join("sash-shell");
+    assert!(shell.exists(), "{shell:?}");
+
+    let dir = Scratch::new();
+    let mut harness = Harness::new();
+    let out = dir.file("child");
+    // The terminal entry runs a script that starts this binary's helper in "child"
+    // mode (the shell gives apps a clean environment, so the script sets the helper's
+    // variables itself).
+    std::fs::create_dir_all(dir.file("home")).expect("home");
+    let apps = dir.file("data/applications");
+    std::fs::create_dir_all(&apps).expect("applications dir");
+    let script = dir.file("child.sh");
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\nSASH_TRUST_HELPER=child SASH_TRUST_OUT='{}' SASH_TRUST_DISPLAY='{}' exec '{}' \
+             --exact tests::trust::helper_process --ignored --nocapture --test-threads=1 -q\n",
+            out.display(),
+            harness.server.socket_name.to_string_lossy(),
+            exe.display()
+        ),
+    )
+    .expect("script");
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    std::fs::write(
+        apps.join("foot.desktop"),
+        format!(
+            "[Desktop Entry]\nType=Application\nName=Terminal\nExec={}\n",
+            script.display()
+        ),
+    )
+    .expect("entry");
+
+    let mut command = Command::new(&shell);
+    command
+        .env_clear()
+        .env("HOME", dir.file("home"))
+        .env("XDG_DATA_HOME", dir.file("no-data-home"))
+        .env("XDG_DATA_DIRS", dir.file("data"))
+        .env("PATH", "/usr/bin:/bin")
+        // As sash-wm's clean environment keeps it: the socket lives there.
+        .env(
+            "XDG_RUNTIME_DIR",
+            std::env::var_os("XDG_RUNTIME_DIR").expect("XDG_RUNTIME_DIR"),
+        )
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let pid = harness
+        .server
+        .state
+        .spawn_privileged(command, crate::trust::Role::Shell)
+        .expect("spawn the shell");
+    // The shell has layer-shell: its dock maps.
+    harness.run_until("the shell's dock", |h| {
+        h.server
+            .state
+            .layers
+            .entries
+            .iter()
+            .any(|e| e.namespace == "dock" && e.mapped.is_some())
+    });
+    let dock = harness
+        .server
+        .state
+        .layers
+        .entries
+        .iter()
+        .find(|e| e.namespace == "dock")
+        .expect("dock")
+        .rect;
+    // The pinned terminal: the second tile (after the launcher).
+    let x = f64::from(dock.x + 21 + 55 + 8 + 27);
+    let y = f64::from(dock.y + 21 + 27);
+    harness.pointer_to(x, y);
+    harness.run_until("the pointer on the dock", |_| true);
+    harness.button(BTN_LEFT, ButtonState::Pressed);
+    harness.button(BTN_LEFT, ButtonState::Released);
+    harness.run_until("the launch's activation token", |h| {
+        h.server.state.activation.tokens().count() > 0
+    });
+    let list = wait_for_list(&mut harness, &out);
+    // Only what sash-wm recorded starting is killed: the shell's pid.
+    let _ = nix::sys::signal::kill(
+        nix::unistd::Pid::from_raw(pid as i32),
+        nix::sys::signal::Signal::SIGTERM,
+    );
+    assert!(list.iter().any(|g| g == "wl_compositor"), "{list:?}");
+    for privileged in [
+        "zwlr_layer_shell_v1",
+        "ext_foreign_toplevel_list_v1",
+        "sash_shell_v1",
+    ] {
+        assert!(
+            !list.iter().any(|g| g == privileged),
+            "the app sees {privileged}: {list:?}"
+        );
+    }
 }

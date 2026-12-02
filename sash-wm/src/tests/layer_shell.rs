@@ -255,11 +255,12 @@ fn exclusive_surfaces_hold_the_keyboard_top_layer_first_then_newest() {
 fn window_keybinds_do_nothing_while_an_exclusive_surface_holds_the_keyboard() {
     use crate::keybinds::{Action, TABLE};
     assert!(
-        TABLE
-            .iter()
-            .all(|b| b.action.is_global()
-                == matches!(b.action, Action::Quit | Action::ToggleLauncher)),
-        "quit and the launcher are the only global table actions"
+        TABLE.iter().all(|b| b.action.is_global()
+            == matches!(
+                b.action,
+                Action::Quit | Action::ToggleLauncher | Action::StartShell
+            )),
+        "quit, the launcher and the shell restart are the only global table actions"
     );
     let mut harness = Harness::new();
     let stream = privileged(&mut harness);

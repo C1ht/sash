@@ -1285,6 +1285,7 @@ impl Sash {
                     self.arrange();
                 }
             }
+            Action::StartShell => self.restart_shell_by_hand(),
             Action::Minimize => {
                 if let Some(id) = focused {
                     self.minimize_window(id);

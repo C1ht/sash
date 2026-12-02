@@ -19,6 +19,10 @@ tiny-skia = { version = "=0.12.0", default-features = false, features = ["std", 
 resvg = { version = "=0.49.0", default-features = false }
 # PNG icons (owner, M17 E3).
 png = "0.18"
+# The native Sash protocols (protocols/*.xml): generated client code (owner,
+# 2026-12-02; both already in the tree, no new crate).
+wayland-scanner = "0.31"
+bitflags = "2"
 
 [dev-dependencies]
 proptest = "1"

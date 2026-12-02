@@ -1,0 +1,1202 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! An app with several surfaces on one connection (owner, 2026-12-02; docs/plan.md,
+//! "Usable desktop"): what sash-shell (the dock, the launcher, the wallpaper) is
+//! built on. It keeps the panel's drawing rules for every surface (panel.rs: damage
+//! only, one frame in flight, buffer age, ABGR8888, idle is 0 frames) and adds:
+//!
+//! - layer surfaces made and destroyed while the app runs;
+//! - the shell's protocols when the compositor offers them (the shell's privileged
+//!   connection): the window list (ext-foreign-toplevel-list-v1), sash_shell_v1 and
+//!   xdg-activation tokens;
+//! - one-shot timers.
+//!
+//! The app gets everything as [`Event`]s and acts through [`Ctl`]: commands are run
+//! after the app returns, so it never holds the runtime.
+//!
+//! Titles from the window list are untrusted: they reach the app as `ClientText`.
+
+use std::{
+    collections::HashMap,
+    io,
+    time::{Duration, Instant},
+};
+
+use sash_text::ClientText;
+use smithay_client_toolkit::{
+    compositor::{CompositorHandler, CompositorState, FrameCallbackData},
+    delegate_dispatch2, delegate_registry,
+    output::{OutputHandler, OutputState},
+    reexports::{
+        calloop::{
+            EventLoop, LoopHandle,
+            timer::{TimeoutAction, Timer},
+        },
+        calloop_wayland_source::WaylandSource,
+        client::{
+            Connection, Dispatch, Proxy, QueueHandle,
+            backend::ObjectId,
+            globals::{GlobalList, registry_queue_init},
+            protocol::{wl_keyboard, wl_output, wl_pointer, wl_seat, wl_shm, wl_surface},
+        },
+        protocols::{
+            ext::foreign_toplevel_list::v1::client::{
+                ext_foreign_toplevel_handle_v1::{self, ExtForeignToplevelHandleV1},
+                ext_foreign_toplevel_list_v1::{self, ExtForeignToplevelListV1},
+            },
+            xdg::activation::v1::client::{
+                xdg_activation_token_v1::{self, XdgActivationTokenV1},
+                xdg_activation_v1::{self, XdgActivationV1},
+            },
+        },
+    },
+    registry::{ProvidesRegistryState, RegistryState},
+    registry_handlers,
+    seat::{
+        Capability, SeatHandler, SeatState,
+        keyboard::{KeyEvent, KeyboardHandler, Keysym, Modifiers, RawModifiers},
+        pointer::{PointerEvent, PointerEventKind, PointerHandler},
+    },
+    shell::{
+        WaylandSurface,
+        wlr_layer::{self, LayerShell, LayerShellHandler, LayerSurface, LayerSurfaceConfigure},
+    },
+    shm::{
+        Shm, ShmHandler,
+        slot::{Buffer, SlotPool},
+    },
+};
+
+use crate::{
+    canvas::Canvas,
+    damage::Damage,
+    geometry::Rect,
+    input::{Input, Key, Pointer},
+    panel::{Edges, Error, Keyboard, Layer, MAX_BUFFERS, PanelSpec},
+    protocols::shell::{
+        sash_dismiss_grab_v1::{self, SashDismissGrabV1},
+        sash_shell_v1::{self, SashShellV1},
+    },
+};
+
+/// A surface of the app.
+pub type SurfaceId = u32;
+
+/// A window in the compositor's list, named by sash-ui (stable while it exists).
+pub type WindowKey = u64;
+
+/// What the shell's protocols say.
+pub enum ShellEvent {
+    /// A window appeared: its identifier (sash_shell_v1 names windows by it).
+    WindowNew {
+        window: WindowKey,
+        identifier: String,
+    },
+    /// Its title, app id or both changed (after the list's `done`).
+    WindowChanged {
+        window: WindowKey,
+        title: ClientText,
+        app_id: String,
+    },
+    WindowClosed {
+        window: WindowKey,
+    },
+    /// sash_shell_v1.window_state: the bits of `sash_shell_v1::State`.
+    WindowState {
+        identifier: String,
+        state: u32,
+    },
+    /// The launcher keybind.
+    ToggleLauncher {
+        serial: u32,
+    },
+    /// A press outside the surface ended its dismiss grab.
+    Dismissed {
+        surface: SurfaceId,
+    },
+}
+
+impl std::fmt::Debug for ShellEvent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Titles and app ids are never printed.
+        match self {
+            ShellEvent::WindowNew { window, .. } => write!(f, "WindowNew({window})"),
+            ShellEvent::WindowChanged { window, .. } => write!(f, "WindowChanged({window})"),
+            ShellEvent::WindowClosed { window } => write!(f, "WindowClosed({window})"),
+            ShellEvent::WindowState { state, .. } => write!(f, "WindowState({state})"),
+            ShellEvent::ToggleLauncher { serial } => write!(f, "ToggleLauncher({serial})"),
+            ShellEvent::Dismissed { surface } => write!(f, "Dismissed({surface})"),
+        }
+    }
+}
+
+/// What the app is told.
+#[derive(Debug)]
+pub enum Event {
+    /// The compositor gave a surface its size (buffer pixels); it is drawn next.
+    Configured {
+        surface: SurfaceId,
+        size: (u32, u32),
+    },
+    /// The compositor closed a surface.
+    Closed {
+        surface: SurfaceId,
+    },
+    Input {
+        surface: SurfaceId,
+        input: Input,
+        now: Duration,
+    },
+    /// The keyboard entered or left a surface.
+    KeyboardFocus {
+        surface: SurfaceId,
+        focused: bool,
+    },
+    Shell(ShellEvent),
+    /// An activation token asked for with `Ctl::token`.
+    Token {
+        tag: u64,
+        token: String,
+    },
+    /// A timer set with `Ctl::timer`.
+    Timer {
+        tag: u64,
+        now: Duration,
+    },
+}
+
+enum Command {
+    CreateLayer(SurfaceId, PanelSpec),
+    Destroy(SurfaceId),
+    Damage(SurfaceId, Option<Rect>),
+    Resize(SurfaceId, (u32, u32), i32),
+    Activate(String),
+    Close(String),
+    Minimize(String),
+    StartSettings,
+    ExitSession,
+    DismissGrab(SurfaceId),
+    Token(u64, Option<SurfaceId>),
+    Timer(u64, Duration),
+    Quit,
+}
+
+/// How the app acts on the runtime; commands run after the app returns.
+pub struct Ctl {
+    commands: Vec<Command>,
+    next_surface: SurfaceId,
+    shell_bound: bool,
+}
+
+impl Ctl {
+    /// Makes a layer surface; it is drawn once configured.
+    pub fn create_layer(&mut self, spec: PanelSpec) -> SurfaceId {
+        self.next_surface += 1;
+        let id = self.next_surface;
+        self.commands.push(Command::CreateLayer(id, spec));
+        id
+    }
+
+    pub fn destroy(&mut self, surface: SurfaceId) {
+        self.commands.push(Command::Destroy(surface));
+    }
+
+    /// Marks `rect` (buffer pixels) of `surface` to be drawn again.
+    pub fn damage(&mut self, surface: SurfaceId, rect: Rect) {
+        self.commands.push(Command::Damage(surface, Some(rect)));
+    }
+
+    pub fn damage_all(&mut self, surface: SurfaceId) {
+        self.commands.push(Command::Damage(surface, None));
+    }
+
+    /// Asks for a new logical size and exclusive zone (the compositor configures).
+    pub fn resize(&mut self, surface: SurfaceId, size: (u32, u32), exclusive_zone: i32) {
+        self.commands
+            .push(Command::Resize(surface, size, exclusive_zone));
+    }
+
+    /// Whether the compositor gave this app the shell's protocols.
+    pub fn is_shell(&self) -> bool {
+        self.shell_bound
+    }
+
+    pub fn activate(&mut self, identifier: &str) {
+        self.commands.push(Command::Activate(identifier.to_owned()));
+    }
+
+    pub fn close(&mut self, identifier: &str) {
+        self.commands.push(Command::Close(identifier.to_owned()));
+    }
+
+    pub fn minimize(&mut self, identifier: &str) {
+        self.commands.push(Command::Minimize(identifier.to_owned()));
+    }
+
+    pub fn start_settings(&mut self) {
+        self.commands.push(Command::StartSettings);
+    }
+
+    pub fn exit_session(&mut self) {
+        self.commands.push(Command::ExitSession);
+    }
+
+    /// Closes `surface` on a press outside it (`ShellEvent::Dismissed`).
+    pub fn dismiss_grab(&mut self, surface: SurfaceId) {
+        self.commands.push(Command::DismissGrab(surface));
+    }
+
+    /// Asks for an activation token, with the latest input serial and `surface`;
+    /// `Event::Token` brings it.
+    pub fn token(&mut self, tag: u64, surface: Option<SurfaceId>) {
+        self.commands.push(Command::Token(tag, surface));
+    }
+
+    /// `Event::Timer` with `tag` after `after`.
+    pub fn timer(&mut self, tag: u64, after: Duration) {
+        self.commands.push(Command::Timer(tag, after));
+    }
+
+    pub fn quit(&mut self) {
+        self.commands.push(Command::Quit);
+    }
+}
+
+/// What an app does with its surfaces.
+pub trait App: 'static {
+    /// Draws `surface`; the canvas keeps only its clip (one damaged rectangle,
+    /// already cleared to transparent).
+    fn draw(&mut self, surface: SurfaceId, canvas: &mut Canvas);
+
+    fn event(&mut self, event: Event, ctl: &mut Ctl);
+
+    /// Whether `surface` animates (it is then drawn every frame).
+    fn animating(&self, _surface: SurfaceId) -> bool {
+        false
+    }
+
+    /// A frame of an animating surface.
+    fn frame(&mut self, _surface: SurfaceId, _now: Duration, _ctl: &mut Ctl) {}
+}
+
+struct Slot {
+    buffer: Buffer,
+    missed: Damage,
+}
+
+struct Surf {
+    layer: LayerSurface,
+    size: Option<(u32, u32)>,
+    slots: Vec<Slot>,
+    last: Option<usize>,
+    pending: Damage,
+    frame_pending: bool,
+}
+
+struct Inner<A: App> {
+    conn: Connection,
+    registry: RegistryState,
+    outputs: OutputState,
+    shm: Shm,
+    pool: SlotPool,
+    compositor: CompositorState,
+    layer_shell: LayerShell,
+    qh: QueueHandle<Inner<A>>,
+    handle: LoopHandle<'static, Inner<A>>,
+    app: A,
+    ctl: Ctl,
+    surfaces: HashMap<SurfaceId, Surf>,
+    seats: SeatState,
+    keyboard: Option<wl_keyboard::WlKeyboard>,
+    pointer: Option<wl_pointer::WlPointer>,
+    seat: Option<wl_seat::WlSeat>,
+    pointer_on: Option<SurfaceId>,
+    keyboard_on: Option<SurfaceId>,
+    shift: bool,
+    /// The latest press or key serial (for activation tokens).
+    serial: Option<u32>,
+    epoch: Instant,
+    shell: Option<SashShellV1>,
+    activation: Option<XdgActivationV1>,
+    _list: Option<ExtForeignToplevelListV1>,
+    /// Window list handles: their key and what they said since the last `done`.
+    windows: HashMap<ObjectId, (WindowKey, Option<String>, Option<String>)>,
+    next_window: WindowKey,
+    grabs: HashMap<ObjectId, (SashDismissGrabV1, SurfaceId)>,
+    tokens: HashMap<ObjectId, u64>,
+    quit: bool,
+}
+
+/// The app and its connection, driven by `run` or `dispatch`.
+pub struct Runtime<A: App> {
+    event_loop: EventLoop<'static, Inner<A>>,
+    inner: Inner<A>,
+}
+
+impl<A: App> Runtime<A> {
+    /// Connects through the environment (WAYLAND_SOCKET, the privileged socket sash-wm
+    /// hands to programs it starts, else WAYLAND_DISPLAY). `start` makes the first
+    /// surfaces.
+    pub fn connect_env(app: A, start: impl FnOnce(&mut A, &mut Ctl)) -> Result<Self, Error> {
+        let conn = Connection::connect_to_env().map_err(|err| Error::Connect(err.to_string()))?;
+        Self::with_connection(conn, app, start)
+    }
+
+    /// Over an already open socket (tests).
+    pub fn connect(
+        stream: std::os::unix::net::UnixStream,
+        app: A,
+        start: impl FnOnce(&mut A, &mut Ctl),
+    ) -> Result<Self, Error> {
+        let conn =
+            Connection::from_socket(stream).map_err(|err| Error::Connect(err.to_string()))?;
+        Self::with_connection(conn, app, start)
+    }
+
+    fn with_connection(
+        conn: Connection,
+        app: A,
+        start: impl FnOnce(&mut A, &mut Ctl),
+    ) -> Result<Self, Error> {
+        let (globals, mut queue) = registry_queue_init::<Inner<A>>(&conn)
+            .map_err(|err| Error::Connect(err.to_string()))?;
+        let qh = queue.handle();
+        let compositor =
+            CompositorState::bind(&globals, &qh).map_err(|_| Error::Missing("wl_compositor"))?;
+        let layer_shell =
+            LayerShell::bind(&globals, &qh).map_err(|_| Error::Missing("zwlr_layer_shell_v1"))?;
+        let shm = Shm::bind(&globals, &qh).map_err(|_| Error::Missing("wl_shm"))?;
+        let pool = SlotPool::new(4096, &shm).map_err(|err| Error::Io(io::Error::other(err)))?;
+        let shell = bind_optional::<SashShellV1, A>(&globals, &qh);
+        let list = bind_optional::<ExtForeignToplevelListV1, A>(&globals, &qh);
+        let activation = bind_optional::<XdgActivationV1, A>(&globals, &qh);
+        let event_loop = EventLoop::try_new().map_err(|err| Error::Io(io::Error::other(err)))?;
+        let mut inner = Inner {
+            conn: conn.clone(),
+            registry: RegistryState::new(&globals),
+            outputs: OutputState::new(&globals, &qh),
+            shm,
+            pool,
+            compositor,
+            layer_shell,
+            qh: qh.clone(),
+            handle: event_loop.handle(),
+            app,
+            ctl: Ctl {
+                commands: Vec::new(),
+                next_surface: 0,
+                shell_bound: shell.is_some(),
+            },
+            surfaces: HashMap::new(),
+            seats: SeatState::new(&globals, &qh),
+            keyboard: None,
+            pointer: None,
+            seat: None,
+            pointer_on: None,
+            keyboard_on: None,
+            shift: false,
+            serial: None,
+            epoch: Instant::now(),
+            shell,
+            activation,
+            _list: list,
+            windows: HashMap::new(),
+            next_window: 0,
+            grabs: HashMap::new(),
+            tokens: HashMap::new(),
+            quit: false,
+        };
+        queue
+            .roundtrip(&mut inner)
+            .map_err(|err| Error::Connect(err.to_string()))?;
+        if !inner.shm.formats().contains(&wl_shm::Format::Abgr8888) {
+            return Err(Error::NoAbgr8888);
+        }
+        queue
+            .roundtrip(&mut inner)
+            .map_err(|err| Error::Connect(err.to_string()))?;
+        start(&mut inner.app, &mut inner.ctl);
+        inner.run_commands();
+        WaylandSource::new(conn, queue)
+            .insert(event_loop.handle())
+            .map_err(|err| Error::Io(io::Error::other(err.error)))?;
+        Ok(Self { event_loop, inner })
+    }
+
+    /// Handles events for up to `timeout` (None: until one arrives) and draws what is
+    /// due. Ok(false) once the app quit.
+    pub fn dispatch(&mut self, timeout: Option<Duration>) -> Result<bool, Error> {
+        self.event_loop
+            .dispatch(timeout, &mut self.inner)
+            .map_err(|err| Error::Io(io::Error::other(err)))?;
+        self.inner.run_commands();
+        self.inner.draw_all();
+        Ok(!self.inner.quit)
+    }
+
+    /// Runs until the app quits or the connection fails.
+    pub fn run(mut self) -> Result<(), Error> {
+        while self.dispatch(None)? {}
+        Ok(())
+    }
+
+    pub fn app(&self) -> &A {
+        &self.inner.app
+    }
+
+    pub fn app_mut(&mut self) -> &mut A {
+        &mut self.inner.app
+    }
+
+    /// The configured size of a surface.
+    pub fn size(&self, surface: SurfaceId) -> Option<(u32, u32)> {
+        self.inner.surfaces.get(&surface).and_then(|s| s.size)
+    }
+
+    /// The pixels of a surface's last committed buffer (premultiplied RGBA), tests.
+    pub fn last_pixels(&mut self, surface: SurfaceId) -> Option<Vec<u8>> {
+        let inner = &mut self.inner;
+        let s = inner.surfaces.get(&surface)?;
+        let slot = s.slots.get(s.last?)?;
+        let len = (slot.buffer.height() * slot.buffer.stride()) as usize;
+        let slot = slot.buffer.slot();
+        Some(inner.pool.raw_data_mut(&slot)[..len].to_vec())
+    }
+}
+
+fn bind_optional<I, A>(globals: &GlobalList, qh: &QueueHandle<Inner<A>>) -> Option<I>
+where
+    I: Proxy + 'static,
+    A: App,
+    Inner<A>: Dispatch<I, ()>,
+{
+    globals.bind::<I, _, _>(qh, 1..=1, ()).ok()
+}
+
+impl<A: App> Inner<A> {
+    fn now(&self) -> Duration {
+        self.epoch.elapsed()
+    }
+
+    /// Gives `event` to the app, then runs what it asked for.
+    fn tell(&mut self, event: Event) {
+        self.app.event(event, &mut self.ctl);
+        self.run_commands();
+    }
+
+    fn run_commands(&mut self) {
+        while !self.ctl.commands.is_empty() {
+            for command in std::mem::take(&mut self.ctl.commands) {
+                self.run(command);
+            }
+        }
+    }
+
+    fn run(&mut self, command: Command) {
+        match command {
+            Command::CreateLayer(id, spec) => self.create_layer(id, &spec),
+            Command::Destroy(id) => {
+                self.surfaces.remove(&id);
+                if self.pointer_on == Some(id) {
+                    self.pointer_on = None;
+                }
+                if self.keyboard_on == Some(id) {
+                    self.keyboard_on = None;
+                }
+            }
+            Command::Damage(id, rect) => {
+                if let Some(s) = self.surfaces.get_mut(&id) {
+                    match (rect, s.size) {
+                        (Some(r), _) => s.pending.add(r),
+                        (None, Some((w, h))) => s.pending.add(Rect::sized(w as i32, h as i32)),
+                        (None, None) => {}
+                    }
+                }
+            }
+            Command::Resize(id, size, zone) => {
+                if let Some(s) = self.surfaces.get(&id) {
+                    s.layer.set_size(size.0, size.1);
+                    s.layer.set_exclusive_zone(zone);
+                    s.layer.commit();
+                }
+            }
+            Command::Activate(identifier) => {
+                if let Some(shell) = &self.shell {
+                    shell.activate(identifier);
+                }
+            }
+            Command::Close(identifier) => {
+                if let Some(shell) = &self.shell {
+                    shell.close(identifier);
+                }
+            }
+            Command::Minimize(identifier) => {
+                if let Some(shell) = &self.shell {
+                    shell.minimize(identifier);
+                }
+            }
+            Command::StartSettings => {
+                if let Some(shell) = &self.shell {
+                    shell.start_settings();
+                }
+            }
+            Command::ExitSession => {
+                if let Some(shell) = &self.shell {
+                    shell.exit_session();
+                }
+            }
+            Command::DismissGrab(id) => {
+                if let (Some(shell), Some(s)) = (&self.shell, self.surfaces.get(&id)) {
+                    let grab = shell.get_dismiss_grab(s.layer.wl_surface(), &self.qh, ());
+                    self.grabs.insert(grab.id(), (grab, id));
+                }
+            }
+            Command::Token(tag, surface) => {
+                if let Some(activation) = &self.activation {
+                    let token = activation.get_activation_token(&self.qh, ());
+                    if let (Some(serial), Some(seat)) = (self.serial, &self.seat) {
+                        token.set_serial(serial, seat);
+                    }
+                    if let Some(s) = surface.and_then(|id| self.surfaces.get(&id)) {
+                        token.set_surface(s.layer.wl_surface());
+                    }
+                    token.commit();
+                    self.tokens.insert(token.id(), tag);
+                }
+            }
+            Command::Timer(tag, after) => {
+                let _ =
+                    self.handle
+                        .insert_source(Timer::from_duration(after), move |_, _, inner| {
+                            let now = inner.now();
+                            inner.tell(Event::Timer { tag, now });
+                            inner.draw_all();
+                            TimeoutAction::Drop
+                        });
+            }
+            Command::Quit => self.quit = true,
+        }
+        let _ = self.conn.flush();
+    }
+
+    fn create_layer(&mut self, id: SurfaceId, spec: &PanelSpec) {
+        let surface = self.compositor.create_surface(&self.qh);
+        let layer = self.layer_shell.create_layer_surface(
+            &self.qh,
+            surface,
+            match spec.layer {
+                Layer::Background => wlr_layer::Layer::Background,
+                Layer::Bottom => wlr_layer::Layer::Bottom,
+                Layer::Top => wlr_layer::Layer::Top,
+                Layer::Overlay => wlr_layer::Layer::Overlay,
+            },
+            Some(spec.namespace.clone()),
+            None,
+        );
+        layer.set_anchor(anchor(spec.anchor));
+        layer.set_size(spec.size.0, spec.size.1);
+        layer.set_exclusive_zone(spec.exclusive_zone);
+        let m = |on: bool| if on { spec.margin } else { 0 };
+        layer.set_margin(
+            m(spec.anchor.top),
+            m(spec.anchor.right),
+            m(spec.anchor.bottom),
+            m(spec.anchor.left),
+        );
+        layer.set_keyboard_interactivity(match spec.keyboard {
+            Keyboard::None => wlr_layer::KeyboardInteractivity::None,
+            Keyboard::OnDemand => wlr_layer::KeyboardInteractivity::OnDemand,
+            Keyboard::Exclusive => wlr_layer::KeyboardInteractivity::Exclusive,
+        });
+        layer.commit();
+        self.surfaces.insert(
+            id,
+            Surf {
+                layer,
+                size: None,
+                slots: Vec::new(),
+                last: None,
+                pending: Damage::default(),
+                frame_pending: false,
+            },
+        );
+    }
+
+    fn id_of(&self, surface: &wl_surface::WlSurface) -> Option<SurfaceId> {
+        self.surfaces
+            .iter()
+            .find(|(_, s)| s.layer.wl_surface() == surface)
+            .map(|(id, _)| *id)
+    }
+
+    fn draw_all(&mut self) {
+        let ids: Vec<SurfaceId> = self.surfaces.keys().copied().collect();
+        for id in ids {
+            self.draw_if_due(id);
+        }
+    }
+
+    fn draw_if_due(&mut self, id: SurfaceId) {
+        let Some(s) = self.surfaces.get(&id) else {
+            return;
+        };
+        if s.frame_pending {
+            return;
+        }
+        if self.app.animating(id) {
+            let now = self.now();
+            self.app.frame(id, now, &mut self.ctl);
+            self.run_commands();
+        }
+        let Some(s) = self.surfaces.get_mut(&id) else {
+            return;
+        };
+        let Some((width, height)) = s.size else {
+            return;
+        };
+        let full = Rect::sized(width as i32, height as i32);
+        s.pending.clip(full);
+        if s.pending.is_empty() {
+            return;
+        }
+        let Some(index) = free_slot(s, &mut self.pool, width, height) else {
+            return;
+        };
+        let damage = std::mem::take(&mut s.pending);
+        let mut region = s.slots[index].missed.clone();
+        region.add_all(&damage);
+        s.slots[index].missed.clear();
+        for (i, slot) in s.slots.iter_mut().enumerate() {
+            if i != index {
+                slot.missed.add_all(&damage);
+            }
+        }
+        let slot = &s.slots[index];
+        let Some(pixels) = slot.buffer.canvas(&mut self.pool) else {
+            return;
+        };
+        for rect in region.rects() {
+            if let Some(mut canvas) = Canvas::new(pixels, width, height, *rect) {
+                canvas.clear();
+                self.app.draw(id, &mut canvas);
+            }
+        }
+        let surface = s.layer.wl_surface();
+        for rect in damage.rects() {
+            surface.damage_buffer(rect.x, rect.y, rect.w, rect.h);
+        }
+        if slot.buffer.attach_to(surface).is_err() {
+            return;
+        }
+        surface.frame(&self.qh, FrameCallbackData(surface.clone()));
+        s.layer.commit();
+        s.frame_pending = true;
+        s.last = Some(index);
+        let _ = self.conn.flush();
+    }
+
+    fn input(&mut self, surface: SurfaceId, input: Input) {
+        let now = self.now();
+        self.tell(Event::Input {
+            surface,
+            input,
+            now,
+        });
+    }
+
+    fn key(&mut self, event: &KeyEvent) {
+        let Some(surface) = self.keyboard_on else {
+            return;
+        };
+        let key = match event.keysym {
+            Keysym::Tab if self.shift => Key::BackTab,
+            Keysym::Tab => Key::Tab,
+            Keysym::ISO_Left_Tab => Key::BackTab,
+            Keysym::Left => Key::Left,
+            Keysym::Right => Key::Right,
+            Keysym::Up => Key::Up,
+            Keysym::Down => Key::Down,
+            Keysym::Home => Key::Home,
+            Keysym::End => Key::End,
+            Keysym::Return | Keysym::KP_Enter => Key::Enter,
+            Keysym::space => Key::Space,
+            Keysym::Escape => Key::Escape,
+            Keysym::BackSpace => Key::Backspace,
+            Keysym::Delete => Key::Delete,
+            _ => {
+                // Typed text (the launcher's search); control characters are dropped.
+                if let Some(text) = event.utf8.as_deref()
+                    && !text.is_empty()
+                    && text.chars().all(|c| !c.is_control())
+                {
+                    self.input(surface, Input::Text(text.to_owned()));
+                    self.draw_all();
+                }
+                return;
+            }
+        };
+        self.input(surface, Input::Key(key));
+        self.draw_all();
+    }
+}
+
+fn anchor(edges: Edges) -> wlr_layer::Anchor {
+    let mut anchor = wlr_layer::Anchor::empty();
+    for (on, edge) in [
+        (edges.top, wlr_layer::Anchor::TOP),
+        (edges.bottom, wlr_layer::Anchor::BOTTOM),
+        (edges.left, wlr_layer::Anchor::LEFT),
+        (edges.right, wlr_layer::Anchor::RIGHT),
+    ] {
+        if on {
+            anchor |= edge;
+        }
+    }
+    anchor
+}
+
+fn free_slot(s: &mut Surf, pool: &mut SlotPool, width: u32, height: u32) -> Option<usize> {
+    if let Some(i) = s
+        .slots
+        .iter()
+        .position(|slot| slot.buffer.canvas(pool).is_some())
+    {
+        return Some(i);
+    }
+    if s.slots.len() >= MAX_BUFFERS {
+        return None;
+    }
+    let (buffer, _) = pool
+        .create_buffer(
+            width as i32,
+            height as i32,
+            width as i32 * 4,
+            wl_shm::Format::Abgr8888,
+        )
+        .ok()?;
+    s.slots.push(Slot {
+        buffer,
+        missed: Damage::full(Rect::sized(width as i32, height as i32)),
+    });
+    Some(s.slots.len() - 1)
+}
+
+impl<A: App> CompositorHandler for Inner<A> {
+    fn scale_factor_changed(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_surface::WlSurface,
+        _: i32,
+    ) {
+    }
+
+    fn transform_changed(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_surface::WlSurface,
+        _: wl_output::Transform,
+    ) {
+    }
+
+    fn frame(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        surface: &wl_surface::WlSurface,
+        _: u32,
+    ) {
+        if let Some(id) = self.id_of(surface) {
+            if let Some(s) = self.surfaces.get_mut(&id) {
+                s.frame_pending = false;
+            }
+            self.draw_if_due(id);
+        }
+    }
+
+    fn surface_enter(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_surface::WlSurface,
+        _: &wl_output::WlOutput,
+    ) {
+    }
+
+    fn surface_leave(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_surface::WlSurface,
+        _: &wl_output::WlOutput,
+    ) {
+    }
+}
+
+impl<A: App> OutputHandler for Inner<A> {
+    fn output_state(&mut self) -> &mut OutputState {
+        &mut self.outputs
+    }
+
+    fn new_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
+
+    fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
+
+    fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
+}
+
+impl<A: App> LayerShellHandler for Inner<A> {
+    fn closed(&mut self, _: &Connection, _: &QueueHandle<Self>, layer: &LayerSurface) {
+        if let Some(id) = self.id_of(layer.wl_surface()) {
+            self.surfaces.remove(&id);
+            self.tell(Event::Closed { surface: id });
+        }
+    }
+
+    fn configure(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        layer: &LayerSurface,
+        configure: LayerSurfaceConfigure,
+        _: u32,
+    ) {
+        let Some(id) = self.id_of(layer.wl_surface()) else {
+            return;
+        };
+        let size = (configure.new_size.0.max(1), configure.new_size.1.max(1));
+        let s = self.surfaces.get_mut(&id).expect("found");
+        if s.size != Some(size) {
+            s.size = Some(size);
+            s.slots.clear();
+            s.last = None;
+            s.pending = Damage::full(Rect::sized(size.0 as i32, size.1 as i32));
+            self.tell(Event::Configured { surface: id, size });
+        }
+        self.draw_if_due(id);
+    }
+}
+
+impl<A: App> SeatHandler for Inner<A> {
+    fn seat_state(&mut self) -> &mut SeatState {
+        &mut self.seats
+    }
+
+    fn new_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, seat: wl_seat::WlSeat) {
+        self.seat = Some(seat);
+    }
+
+    fn new_capability(
+        &mut self,
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+        seat: wl_seat::WlSeat,
+        capability: Capability,
+    ) {
+        if capability == Capability::Keyboard && self.keyboard.is_none() {
+            self.keyboard = self.seats.get_keyboard(qh, &seat, None).ok();
+        }
+        if capability == Capability::Pointer && self.pointer.is_none() {
+            self.pointer = self.seats.get_pointer(qh, &seat).ok();
+        }
+        self.seat = Some(seat);
+    }
+
+    fn remove_capability(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: wl_seat::WlSeat,
+        capability: Capability,
+    ) {
+        if capability == Capability::Keyboard
+            && let Some(k) = self.keyboard.take()
+        {
+            k.release();
+        }
+        if capability == Capability::Pointer
+            && let Some(p) = self.pointer.take()
+        {
+            p.release();
+        }
+    }
+
+    fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
+}
+
+impl<A: App> PointerHandler for Inner<A> {
+    fn pointer_frame(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_pointer::WlPointer,
+        events: &[PointerEvent],
+    ) {
+        /// BTN_LEFT (linux/input-event-codes.h).
+        const PRIMARY: u32 = 0x110;
+        for event in events {
+            let Some(surface) = self.id_of(&event.surface) else {
+                continue;
+            };
+            let (x, y) = event.position;
+            let input = match event.kind {
+                PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. } => {
+                    self.pointer_on = Some(surface);
+                    Pointer::Motion { x, y }
+                }
+                PointerEventKind::Leave { .. } => {
+                    self.pointer_on = None;
+                    Pointer::Leave
+                }
+                PointerEventKind::Press { button, serial, .. } if button == PRIMARY => {
+                    self.serial = Some(serial);
+                    Pointer::Press { x, y }
+                }
+                PointerEventKind::Release { button, .. } if button == PRIMARY => {
+                    Pointer::Release { x, y }
+                }
+                _ => continue,
+            };
+            self.input(surface, Input::Pointer(input));
+        }
+        self.draw_all();
+    }
+}
+
+impl<A: App> KeyboardHandler for Inner<A> {
+    fn enter(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        surface: &wl_surface::WlSurface,
+        serial: u32,
+        _: &[u32],
+        _: &[Keysym],
+    ) {
+        if let Some(id) = self.id_of(surface) {
+            self.keyboard_on = Some(id);
+            self.serial = Some(serial);
+            self.tell(Event::KeyboardFocus {
+                surface: id,
+                focused: true,
+            });
+            self.draw_all();
+        }
+    }
+
+    fn leave(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        _: &wl_surface::WlSurface,
+        _: u32,
+    ) {
+        self.shift = false;
+        if let Some(id) = self.keyboard_on.take() {
+            self.tell(Event::KeyboardFocus {
+                surface: id,
+                focused: false,
+            });
+            self.draw_all();
+        }
+    }
+
+    fn press_key(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        serial: u32,
+        event: KeyEvent,
+    ) {
+        self.serial = Some(serial);
+        self.key(&event);
+    }
+
+    fn repeat_key(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        _: u32,
+        event: KeyEvent,
+    ) {
+        self.key(&event);
+    }
+
+    fn release_key(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        _: u32,
+        _: KeyEvent,
+    ) {
+    }
+
+    fn update_modifiers(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        _: u32,
+        modifiers: Modifiers,
+        _: RawModifiers,
+        _: u32,
+    ) {
+        self.shift = modifiers.shift;
+    }
+}
+
+impl<A: App> ShmHandler for Inner<A> {
+    fn shm_state(&mut self) -> &mut Shm {
+        &mut self.shm
+    }
+}
+
+impl<A: App> ProvidesRegistryState for Inner<A> {
+    fn registry(&mut self) -> &mut RegistryState {
+        &mut self.registry
+    }
+    registry_handlers![OutputState, SeatState];
+}
+
+impl<A: App> Dispatch<ExtForeignToplevelListV1, ()> for Inner<A> {
+    fn event(
+        _: &mut Self,
+        _: &ExtForeignToplevelListV1,
+        _: ext_foreign_toplevel_list_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+
+    smithay_client_toolkit::reexports::client::event_created_child!(Inner<A>, ExtForeignToplevelListV1, [
+        ext_foreign_toplevel_list_v1::EVT_TOPLEVEL_OPCODE => (ExtForeignToplevelHandleV1, ()),
+    ]);
+}
+
+impl<A: App> Dispatch<ExtForeignToplevelHandleV1, ()> for Inner<A> {
+    fn event(
+        inner: &mut Self,
+        handle: &ExtForeignToplevelHandleV1,
+        event: ext_foreign_toplevel_handle_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        use ext_foreign_toplevel_handle_v1::Event as E;
+        let id = handle.id();
+        if !inner.windows.contains_key(&id) {
+            inner.next_window += 1;
+            inner
+                .windows
+                .insert(id.clone(), (inner.next_window, None, None));
+        }
+        let key = inner.windows[&id].0;
+        match event {
+            E::Identifier { identifier } => inner.tell(Event::Shell(ShellEvent::WindowNew {
+                window: key,
+                identifier,
+            })),
+            E::Title { title } => inner.windows.get_mut(&id).expect("known").1 = Some(title),
+            E::AppId { app_id } => inner.windows.get_mut(&id).expect("known").2 = Some(app_id),
+            E::Done => {
+                let (_, title, app_id) = inner.windows.get_mut(&id).expect("known");
+                let title = ClientText::new(title.as_deref().unwrap_or("").as_bytes());
+                let app_id = app_id.clone().unwrap_or_default();
+                inner.tell(Event::Shell(ShellEvent::WindowChanged {
+                    window: key,
+                    title,
+                    app_id,
+                }));
+            }
+            E::Closed => {
+                inner.windows.remove(&id);
+                handle.destroy();
+                inner.tell(Event::Shell(ShellEvent::WindowClosed { window: key }));
+            }
+            _ => {}
+        }
+    }
+}
+
+impl<A: App> Dispatch<SashShellV1, ()> for Inner<A> {
+    fn event(
+        inner: &mut Self,
+        _: &SashShellV1,
+        event: sash_shell_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let event = match event {
+            sash_shell_v1::Event::WindowState { identifier, state } => {
+                let state = match state {
+                    smithay_client_toolkit::reexports::client::WEnum::Value(s) => s.bits(),
+                    smithay_client_toolkit::reexports::client::WEnum::Unknown(u) => u,
+                };
+                ShellEvent::WindowState { identifier, state }
+            }
+            sash_shell_v1::Event::ToggleLauncher { serial } => {
+                inner.serial = Some(serial);
+                ShellEvent::ToggleLauncher { serial }
+            }
+        };
+        inner.tell(Event::Shell(event));
+    }
+}
+
+impl<A: App> Dispatch<SashDismissGrabV1, ()> for Inner<A> {
+    fn event(
+        inner: &mut Self,
+        grab: &SashDismissGrabV1,
+        event: sash_dismiss_grab_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let sash_dismiss_grab_v1::Event::Dismissed = event;
+        if let Some((grab, surface)) = inner.grabs.remove(&grab.id()) {
+            grab.destroy();
+            inner.tell(Event::Shell(ShellEvent::Dismissed { surface }));
+        }
+    }
+}
+
+impl<A: App> Dispatch<XdgActivationV1, ()> for Inner<A> {
+    fn event(
+        _: &mut Self,
+        _: &XdgActivationV1,
+        _: xdg_activation_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl<A: App> Dispatch<XdgActivationTokenV1, ()> for Inner<A> {
+    fn event(
+        inner: &mut Self,
+        token: &XdgActivationTokenV1,
+        event: xdg_activation_token_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let xdg_activation_token_v1::Event::Done { token: value } = event
+            && let Some(tag) = inner.tokens.remove(&token.id())
+        {
+            token.destroy();
+            inner.tell(Event::Token { tag, token: value });
+        }
+    }
+}
+
+delegate_registry!(@<A: App> Inner<A>);
+delegate_dispatch2!(@<A: App> Inner<A>);

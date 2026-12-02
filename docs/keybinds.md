@@ -42,6 +42,7 @@
 | mod+Q | mod | Close the focused window | all |
 | mod+Shift+E | mod+Shift | Quit sash-wm | all |
 | mod+Return | mod | Start a terminal (recovery: also when the shell is not running) | all |
+| mod+Shift+Return | mod+Shift | Start the shell again (recovery: the dock and the launcher) | all |
 | mod+Ctrl+D | mod+Ctrl | Toggle the monitor's default mode | debug only |
 | mod+left drag | mod | Move the window; a tiled window floats; hold Shift to turn edge snapping off (keyboard: mod+Ctrl+H/J/K/L, mod+arrows) | all |
 | mod+right drag | mod | Resize from the pointer's cell of a 3x3 grid; tiled: moves splits (keyboard: mod+Ctrl+Shift+H/J/K/L) | all |

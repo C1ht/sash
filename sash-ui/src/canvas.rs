@@ -13,7 +13,10 @@
 //! edges never reach past the clip.
 
 use sash_text::Image;
-use tiny_skia::{FillRule, Paint, Path, PathBuilder, Pixmap, PixmapMut, PixmapPaint, Transform};
+use tiny_skia::{
+    FillRule, GradientStop, LinearGradient, Paint, Path, PathBuilder, Pixmap, PixmapMut,
+    PixmapPaint, Point, SpreadMode, Transform,
+};
 
 use crate::geometry::Rect;
 
@@ -159,6 +162,32 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    /// Fills `rect` with rounded corners of `radius`, a vertical gradient from `top` to
+    /// `bottom`, anti-aliased (the stand-in icon plate).
+    pub fn fill_rounded_gradient(&mut self, rect: Rect, radius: f32, top: Color, bottom: Color) {
+        let mut pb = PathBuilder::new();
+        rounded(rect, radius, &mut pb);
+        let Some(path) = pb.finish() else {
+            return;
+        };
+        let stop = |at: f32, c: Color| {
+            GradientStop::new(at, tiny_skia::Color::from_rgba8(c.r, c.g, c.b, c.a))
+        };
+        let Some(shader) = LinearGradient::new(
+            Point::from_xy(0.0, rect.y as f32),
+            Point::from_xy(0.0, rect.bottom() as f32),
+            vec![stop(0.0, top), stop(1.0, bottom)],
+            SpreadMode::Pad,
+            Transform::identity(),
+        ) else {
+            return;
+        };
+        let mut paint = Paint::default();
+        paint.shader = shader;
+        paint.anti_alias = true;
+        self.paint_path(rect, &path, FillRule::Winding, &paint);
+    }
+
     /// A ring `width` pixels wide along the inside of `rect`, its outer corners
     /// rounded by `radius` (the inner ones by `radius - width`), anti-aliased.
     pub fn ring(&mut self, rect: Rect, radius: f32, width: i32, color: Color) {
@@ -184,18 +213,26 @@ impl<'a> Canvas<'a> {
     /// made a partial redraw differ from a full one by a level or two (found in M18b,
     /// when the 3 px focus ring's damage first reached a neighbour's rounded corner).
     fn fill_path(&mut self, bounds: Rect, path: &Path, rule: FillRule, color: Color) {
+        if color.a == 0 {
+            return;
+        }
+        let mut paint = Paint::default();
+        paint.set_color_rgba8(color.r, color.g, color.b, color.a);
+        paint.anti_alias = true;
+        self.paint_path(bounds, path, rule, &paint);
+    }
+
+    /// `fill_path` with any paint (a gradient's shader is in canvas coordinates).
+    fn paint_path(&mut self, bounds: Rect, path: &Path, rule: FillRule, paint: &Paint) {
         let area = bounds.intersect(&self.clip);
-        if area.is_empty() || color.a == 0 {
+        if area.is_empty() {
             return;
         }
         let Some(mut scratch) = Pixmap::new(bounds.w as u32, bounds.h as u32) else {
             return;
         };
-        let mut paint = Paint::default();
-        paint.set_color_rgba8(color.r, color.g, color.b, color.a);
-        paint.anti_alias = true;
         let shift = Transform::from_translate(-bounds.x as f32, -bounds.y as f32);
-        scratch.fill_path(path, &paint, rule, shift, None);
+        scratch.fill_path(path, paint, rule, shift, None);
         let part = tiny_skia::IntRect::from_xywh(
             area.x - bounds.x,
             area.y - bounds.y,

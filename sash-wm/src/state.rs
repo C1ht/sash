@@ -112,6 +112,8 @@ pub struct Sash {
     pub trust: crate::trust::Trust,
     /// The shell's window list and sash_shell_v1 (window_list.rs).
     pub window_list: crate::window_list::WindowList,
+    /// sash-shell's process (shell_process.rs).
+    pub shell_process: crate::shell_process::ShellProcess,
     /// xdg-activation tokens (activation.rs).
     pub activation: smithay::wayland::xdg_activation::XdgActivationState,
     pub keybinds: Keybinds,
@@ -191,6 +193,7 @@ impl Sash {
             trust: crate::trust::Trust::new(&loop_handle),
             window_list,
             activation,
+            shell_process: Default::default(),
             keybinds: Keybinds::new(modifier, socket_name),
             started,
             loop_signal,

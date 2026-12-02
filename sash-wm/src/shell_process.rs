@@ -1,0 +1,171 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! sash-wm starts sash-shell and keeps it running (owner, after M16: a restart with a
+//! backoff and a cap, and a recovery keybind; values proposed with E6, here).
+//!
+//! - Started from the fixed program list (programs.rs) with the shell's privileged
+//!   connection and a clean environment.
+//! - When its connection closes, it is started again after RESTART_DELAYS (0.5 s, 1 s,
+//!   2 s, 4 s, then 4 s), unless it was started MAX_STARTS times within WINDOW: then
+//!   sash-wm stops trying and logs it. The windows keep working; mod+Return still
+//!   opens a terminal.
+//! - mod+Shift+Return starts it again by hand and clears the count.
+
+use std::{
+    collections::VecDeque,
+    process::Command,
+    time::{Duration, Instant},
+};
+
+use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
+
+use crate::{
+    programs::{self, Program},
+    state::Sash,
+    trust::{Role, clean_environment},
+};
+
+/// Waits before each restart, in order; the last repeats.
+pub const RESTART_DELAYS: [Duration; 4] = [
+    Duration::from_millis(500),
+    Duration::from_secs(1),
+    Duration::from_secs(2),
+    Duration::from_secs(4),
+];
+/// At most this many starts within WINDOW; beyond it sash-wm gives up until the
+/// recovery keybind.
+pub const MAX_STARTS: usize = 5;
+pub const WINDOW: Duration = Duration::from_secs(60);
+
+#[derive(Default)]
+pub struct ShellProcess {
+    /// The shell's pid while it runs.
+    pub pid: Option<u32>,
+    /// When it was started, the most recent last (within WINDOW).
+    starts: VecDeque<Instant>,
+    /// A restart is scheduled.
+    pending: bool,
+    /// Too many starts: no more restarts until the keybind.
+    pub gave_up: bool,
+}
+
+impl ShellProcess {
+    /// The delay before the next restart, or None when the cap is reached.
+    pub fn next_delay(&mut self, now: Instant) -> Option<Duration> {
+        while self
+            .starts
+            .front()
+            .is_some_and(|t| now.duration_since(*t) > WINDOW)
+        {
+            self.starts.pop_front();
+        }
+        if self.starts.len() >= MAX_STARTS {
+            return None;
+        }
+        let index = self
+            .starts
+            .len()
+            .saturating_sub(1)
+            .min(RESTART_DELAYS.len() - 1);
+        Some(RESTART_DELAYS[index])
+    }
+
+    fn started(&mut self, pid: u32, now: Instant) {
+        self.pid = Some(pid);
+        self.starts.push_back(now);
+        self.pending = false;
+    }
+}
+
+impl Sash {
+    /// Starts sash-shell if it is not running and installed.
+    pub fn start_shell(&mut self) {
+        if self.shell_process.pid.is_some() {
+            return;
+        }
+        let Some(path) = programs::find(Program::Shell) else {
+            tracing::warn!("sash-shell is not installed (or not root-owned): no dock");
+            return;
+        };
+        let mut command = Command::new(path);
+        clean_environment(&mut command);
+        match self.spawn_privileged(command, Role::Shell) {
+            Ok(pid) => self.shell_process.started(pid, Instant::now()),
+            Err(err) => tracing::warn!(%err, "could not start sash-shell"),
+        }
+    }
+
+    /// The shell's connection closed: start it again after the backoff, or give up.
+    pub fn shell_closed(&mut self, pid: u32) {
+        if self.shell_process.pid != Some(pid) {
+            return;
+        }
+        self.shell_process.pid = None;
+        if self.shell_process.pending || self.shell_process.gave_up {
+            return;
+        }
+        let Some(delay) = self.shell_process.next_delay(Instant::now()) else {
+            self.shell_process.gave_up = true;
+            tracing::error!(
+                starts = MAX_STARTS,
+                window_s = WINDOW.as_secs(),
+                "sash-shell keeps exiting; not restarting it (mod+Shift+Return tries again)"
+            );
+            return;
+        };
+        tracing::warn!(
+            delay_ms = delay.as_millis() as u64,
+            "sash-shell exited; restarting it"
+        );
+        self.shell_process.pending = true;
+        let inserted =
+            self.loop_handle
+                .insert_source(Timer::from_duration(delay), |_, _, server| {
+                    server.state.shell_process.pending = false;
+                    server.state.start_shell();
+                    TimeoutAction::Drop
+                });
+        if inserted.is_err() {
+            self.shell_process.pending = false;
+        }
+    }
+
+    /// mod+Shift+Return: start the shell again, clearing the count.
+    pub fn restart_shell_by_hand(&mut self) {
+        self.shell_process.gave_up = false;
+        self.shell_process.starts.clear();
+        tracing::info!("sash-shell started again by its keybind");
+        self.start_shell();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backoff_and_cap() {
+        let mut p = ShellProcess::default();
+        let t0 = Instant::now();
+        let mut delays = Vec::new();
+        for i in 0..MAX_STARTS {
+            p.started(1, t0 + Duration::from_secs(i as u64));
+            delays.push(p.next_delay(t0 + Duration::from_secs(i as u64)));
+        }
+        assert_eq!(
+            delays,
+            vec![
+                Some(Duration::from_millis(500)),
+                Some(Duration::from_secs(1)),
+                Some(Duration::from_secs(2)),
+                Some(Duration::from_secs(4)),
+                None,
+            ]
+        );
+        // A minute later the old starts no longer count.
+        assert_eq!(
+            p.next_delay(t0 + Duration::from_secs(4) + WINDOW + Duration::from_secs(1)),
+            Some(Duration::from_millis(500))
+        );
+    }
+}

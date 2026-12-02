@@ -59,6 +59,8 @@ pub enum Action {
     ToggleDefaultMode,
     /// Minimizes the focused window (owner, 2026-12-02; the dock restores it).
     Minimize,
+    /// Starts sash-shell again (recovery; clears the restart count). Global.
+    StartShell,
     /// Opens or closes the launcher (sash_shell_v1.toggle_launcher). Global: it also
     /// closes the launcher while that holds the keyboard.
     ToggleLauncher,
@@ -75,7 +77,10 @@ impl Action {
     /// VT switches and the debug hotkey are handled before the table. Every other
     /// action targets windows.
     pub fn is_global(self) -> bool {
-        matches!(self, Action::Quit | Action::ToggleLauncher)
+        matches!(
+            self,
+            Action::Quit | Action::ToggleLauncher | Action::StartShell
+        )
     }
 
     /// Whether the action moves keyboard focus (it cancels a drag and drop first).
@@ -406,6 +411,12 @@ pub const TABLE: &[Binding] = &[
         Keysym::Return,
         Action::SpawnTerminal,
         "Start a terminal (recovery: also when the shell is not running)",
+    ),
+    key(
+        ModShift,
+        Keysym::Return,
+        Action::StartShell,
+        "Start the shell again (recovery: the dock and the launcher)",
     ),
     debug_key(
         ModCtrl,
