@@ -794,6 +794,44 @@ The report is docs/m19-investigation.md: tables A to E and eight questions for t
   - **Known risk, focus stealing:** a window the user did not start takes the keyboard when it maps. Examples: a client opening a second window by itself, a slow app mapping long after its launch, or anything that maps while the user types. Keys meant for the old window, passwords included, go to the new one, and the user's tile is split under the pointer without their asking.
   - Nothing mitigates this before E5.
 
+### Usable desktop (owner, 2026-12-02): roadmap, checklist, decisions
+
+**Mandate (owner, 2026-12-02):** back up the current build, then finish the core desktop: a fully usable window manager with the shell (dock, launcher), wallpapers and a comprehensive Settings app, looking like docs/design.md and docs/design-reference/, with the most efficient, most secure and most integrated choices; at most 2-3 subagents with fitting models. Claude makes the design decisions and logs them here for the owner to review afterwards. **Still gated by the owner:** new third-party crates and deny.toml exceptions, settings outside the closed list, CLAUDE.md edits, tags, sudo, anything on the real display. Those are designed around and batched as questions; never crossed quietly.
+
+**Backup:** `backup/m19c-2026-12-02` (pushed; 11f3b3c) and `~/.cache/sash/backups/2026-12-02-m19c/` (git bundle of every ref, the host release binary, the trixie-built ISO, SHA256SUMS).
+
+**Per step:** rules here first, then code, tests, tools/check-all.sh green, push; green commits listed for the owner to tag. No waiting for approval between steps (owner, 2026-12-02).
+
+**Checklist** (updated every step):
+- [ ] D1 E4: .desktop parsing (sash-shell crate, library part; subagent)
+- [ ] D2 E5: privilege roles; ext-foreign-toplevel-list for the shell; the native protocol `sash_shell_v1` (window state, activate, close, minimize, the launcher's dismiss-on-outside-press, start Settings); xdg-activation; minimize
+- [ ] D3 E6: sash-shell binary: the dock (opaque first), launching apps, sash-wm starts and restarts it, the recovery terminal keybind
+- [ ] D4 E7: the launcher (text field, scrolling list in sash-ui; search, pinned, recent, all apps, footer, power)
+- [ ] D5 settings protocol `sash_settings_v1` and sash-wm's state file; every closed-list setting sash-wm honours
+- [ ] D6 wallpaper (background layer surface from sash-shell)
+- [ ] D7 Settings app (sash-ui toplevel windows, more widgets; one page per honoured setting)
+- [ ] D8 snapped groups in floating mode
+- [ ] D9 blur, shadows, grain (investigate first)
+- [ ] D10 proof in the VM with the release build: the shell up, an app launched from the launcher, a setting surviving a restart, the wallpaper (screendump looked at). Hardware unverified until the owner runs it.
+
+**Decisions (Claude, under the mandate; for the owner to review):**
+1. **Wallpaper is a background-layer surface drawn by sash-shell, not by sash-wm.** sash-wm holds DRM, input and every privileged socket and must never decode untrusted images (nor depend on resvg); a decoder bug then hits the shell, which sash-wm restarts. Cost: one 5120x1440 upload when it changes (3.7 ms p50 measured in E1), then a static texture. Formats: PNG and SVG (already in sash-ui). JPEG needs a new crate: known limit, asked. Cover-fit, never stretched (docs/design.md). Default: a labelled stand-in gradient from spec tokens (dark #15191C to the accent tile #163331, light #F3F5F7 to #DCEFEE); the reference photo has no known licence.
+2. **Settings are kept by sash-wm only,** in `~/.local/state/sash/settings` (mode 0600, written atomically through a temporary file and rename, strictly validated, defaults on any error). This is compositor state, not a user config file: nothing else reads or writes it, and the Settings app changes it only through the protocol.
+3. **Privilege gets a role per started program.** The shell's connection sees layer-shell, the window list, `sash_shell_v1` and issues activation tokens; the Settings connection sees only `sash_settings_v1`. Settings is started by sash-wm on the shell's request (`sash_shell_v1.start_settings`), since a child of the shell gets no privilege.
+4. **Window list:** Smithay's ext-foreign-toplevel-list (the only one Smithay 0.7 offers) for titles, app ids and identifiers; the native `sash_shell_v1` for state (focused, minimized, needs attention) and actions (activate, close, minimize), keyed by the list's identifier. Titles and app ids stay untrusted everywhere.
+5. **User-started windows:** an xdg-activation token counts as user-started when the shell issued it (a launch) or when it came from the focused client with its latest input serial (a link opened from a terminal); single use; expires after 34 s (the CLAUDE.md proposal). A window with such a token takes the pointer placement and focus when it maps; others open unfocused with needs-attention. The interim typing guard stays for windows without a token until it is shown to be redundant.
+6. **Minimize** (open question b, recorded proposal): floating windows hide; a tile's leaf becomes a placeholder (its sibling takes the space). Restore: with the pointer over a tile, placed there by the M19b rules; otherwise (from the dock) back to its own slot.
+7. **The launcher closes on a press outside** through `sash_shell_v1` (recorded recommendation A).
+8. **Glass is opaque first** (the spec's reduce-transparency look: the chrome colour) until D9.
+9. **No dead controls:** a Settings control exists only once sash-wm honours it (no transparency slider before blur).
+10. **Recovery:** the terminal keybind (approved proposal A) and a shell-restart keybind; chords chosen against the table in D3.
+
+**Questions for the owner (batched):**
+- Q1 JPEG wallpapers need a decoder crate (zune-jpeg, MIT/Apache-2.0/Zlib, no dependencies): approve, or PNG and SVG only?
+- Q2 AccessKit: CLAUDE.md says it is decided before the Settings app. The adapter (accesskit_unix) brings zbus and its async stack. Approve for the Settings app and the shell, or keep the semantics tree and record the adapter as a known limit?
+- Q3 CLAUDE.md: approve sections recording the decisions above (drafted at the end of each step).
+- Q4 tags for the green commits listed per step.
+
 ### Proposal: input settings on real hardware (owner decides; nothing implemented)
 
 On DRM (M9), sash-wm reads keyboards and pointers through libinput and xkb itself, so it needs values for: keyboard layout (and variant/options), key repeat delay and rate, pointer speed (acceleration), natural scrolling, and tap-to-click on touchpads. The closed settings list has no input entries today.
