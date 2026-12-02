@@ -1510,6 +1510,12 @@ impl MonitorLayout {
     /// mod+Shift+F: every tiled window floats at its current tile, or in its zone if
     /// it was snapped before tile-all.
     pub fn float_all(&mut self) {
+        // Float-all is the user's choice for every window: windows the shrink rule
+        // floated count as touched and no longer return by themselves (owner, M19b:
+        // only untouched ones return).
+        for state in self.windows.values_mut() {
+            state.floated_for_size = None;
+        }
         let tiles = self.tree.rects();
         for (window, tile) in tiles {
             let state = self

@@ -272,6 +272,11 @@ impl Nested {
 
     /// Draws and submits a frame (a host redraw event, or a recovery retry).
     fn redraw(&mut self, state: &mut Sash) {
+        // After a failed frame the retry timer draws the next one (M11a: the backoff
+        // holds whatever asks for frames meanwhile).
+        if self.retry_armed {
+            return;
+        }
         state.flush_pending_arrange();
         let input_since = state.windows.input_pending_since.take();
         state.frame_started();

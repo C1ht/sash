@@ -796,6 +796,12 @@ impl Drm {
         if !self.pacer.is_active() {
             return;
         }
+        // After a failed frame the retry timer draws the next one, in full (M11a: the
+        // backoff holds whatever asks for frames meanwhile; found in the VM when the
+        // shell's first commits ran frames into the rebuild and give-up early).
+        if self.retry_armed {
+            return;
+        }
         if std::mem::take(&mut self.modeset_pending) {
             self.force_modeset();
         }

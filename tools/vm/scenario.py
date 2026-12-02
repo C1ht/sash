@@ -723,11 +723,11 @@ try:
     # Floated at its visible rectangle, GAP in from the edges (M18a). The bar inside the
     # 1 px outline: y 1..35; three 34 px slots and 8 px off both ends (M18b), so the
     # title area starts at x 111 and a short title is centred on the bar (the screen's
-    # centre); all + GAP. Between the second button and the title area (the reserved
-    # slot and the margin): only the bar's fill.
+    # centre); all + GAP. Between the third button (minimize, since the usable desktop
+    # step) and the title area, the 8 px margin: only the bar's fill.
     title_px = [p for p in region(dump, w17 // 2 - 150, GAP + 6, w17 // 2 + 150, GAP + 28)
                 if sum(p) > 3 * 110]
-    padding = [p for p in region(dump, GAP + 70, GAP + 6, GAP + 110, GAP + 28) if p != fill]
+    padding = [p for p in region(dump, GAP + 104, GAP + 6, GAP + 110, GAP + 28) if p != fill]
     vm.keys("meta_l", "f11")
     time.sleep(2)
     b17 = sh(vm, "ls -d /home/sash/rec17g/bundle-* | tail -1").strip()

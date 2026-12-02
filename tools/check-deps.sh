@@ -68,10 +68,11 @@ if ! tree sash-wm normal,build,dev | grep -q '^sash-ui@'; then
     echo "FAIL: control: sash-wm has no sash-ui dev-dependency, the check is stale"
     failed=1
 fi
-# The shipped binary (the trixie build) is built with -p sash-wm, the configuration this
-# check covers: a workspace build would unify features with sash-ui's.
-if grep -E '^cargo build' tools/vm/build-iso.sh | grep -vq -- '-p sash-wm'; then
-    echo "FAIL: tools/vm/build-iso.sh has a cargo build without -p sash-wm"
+# The shipped binaries (the trixie build) are each built with -p and one package (the
+# shell and Settings since the usable desktop step): sash-wm with -p sash-wm, the
+# configuration this check covers; a workspace build would unify features with sash-ui's.
+if grep -E '^cargo build' tools/vm/build-iso.sh | grep -vqE -- '-p (sash-wm|sash-shell|sash-settings)( |$)'; then
+    echo "FAIL: tools/vm/build-iso.sh has a cargo build that is not -p of one package"
     failed=1
 fi
 if [ "$failed" -ne 0 ]; then
