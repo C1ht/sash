@@ -61,16 +61,16 @@ struct DockDrag {
     moving: bool,
 }
 
-/// Whether the Settings app is installed where sash-wm starts it from (no dead
-/// controls: its tile and pill are shown only then).
-fn settings_installed() -> bool {
+/// Whether a program sash-wm starts (sash-settings, sash-files) is installed where it
+/// starts it from (no dead controls: its tile and pill are shown only then).
+fn installed(program: &str) -> bool {
     // Debug builds only: sash-wm looks programs up in SASH_DEBUG_PROGRAM_DIR instead
     // (sash-wm/src/programs.rs) and passes it on; the button follows the same rule.
     #[cfg(debug_assertions)]
     if let Some(dir) = std::env::var_os("SASH_DEBUG_PROGRAM_DIR").filter(|d| !d.is_empty()) {
-        return std::path::Path::new(&dir).join("sash-settings").is_file();
+        return std::path::Path::new(&dir).join(program).is_file();
     }
-    std::path::Path::new("/usr/bin/sash-settings").exists()
+    std::path::Path::new("/usr/bin").join(program).exists()
 }
 
 /// Timer tags.
@@ -125,7 +125,7 @@ pub struct Shell {
     popover_surface: Option<SurfaceId>,
     popover_size: (u32, u32),
     /// Keep awake's inhibitor, while on.
-    keep_awake: Option<apps::KeepAwake>,
+    keep_awake: Option<crate::power::KeepAwake>,
     /// Do not disturb: shell state (resets at login; CLAUDE.md, "Notifications").
     pub do_not_disturb: bool,
     /// The notification server (main.rs; None in tests unless they give a feed).
@@ -239,8 +239,11 @@ impl Shell {
             .as_deref()
             .map(|d| recents::load(&d.join("recents")))
             .unwrap_or_default();
-        if settings_installed() {
+        if installed("sash-settings") {
             apps.add_settings();
+        }
+        if installed("sash-files") {
+            apps.add_files();
         }
         if let Some(ids) = state_dir
             .as_deref()
@@ -951,7 +954,7 @@ impl Shell {
                 }
                 Request::KeepAwake(on) => {
                     if on {
-                        self.keep_awake = apps::KeepAwake::start();
+                        self.keep_awake = crate::power::KeepAwake::start();
                         ctl.timer(KEEP_AWAKE_TIMER, Duration::from_secs(1));
                     } else {
                         self.keep_awake = None;
@@ -1033,13 +1036,13 @@ impl Shell {
         match power {
             Power::LogOut => ctl.exit_session(),
             Power::Suspend => {
-                apps::systemctl("suspend");
+                crate::power::systemctl("suspend");
             }
             Power::Restart => {
-                apps::systemctl("reboot");
+                crate::power::systemctl("reboot");
             }
             Power::PowerOff => {
-                apps::systemctl("poweroff");
+                crate::power::systemctl("poweroff");
             }
         }
     }
@@ -1120,8 +1123,12 @@ impl Shell {
     /// Starts app `index` (with an activation token) and remembers it in Recent.
     /// Settings is started by sash-wm (or brought forward if it is open).
     fn start_app(&mut self, index: usize, ctl: &mut Ctl) {
-        if self.apps.settings == Some(index) {
-            self.open_settings(ctl);
+        if self.apps.is_built_in(index) {
+            if self.apps.settings == Some(index) {
+                self.open_settings(ctl);
+            } else {
+                self.open_files(ctl);
+            }
             let id = self.apps.entries[index].id.clone();
             recents::note(&mut self.recents, &id, recents::now());
             self.save_recents();
@@ -1150,6 +1157,23 @@ impl Shell {
         match open {
             Some(identifier) => ctl.activate(&identifier),
             None => ctl.start_settings(),
+        }
+    }
+
+    /// Brings the Files window forward, or asks sash-wm to start Files (one window).
+    fn open_files(&mut self, ctl: &mut Ctl) {
+        let open = self
+            .windows
+            .values()
+            .filter(|w| {
+                self.apps.files_app.is_some()
+                    && self.apps.for_app_id(&w.app_id) == self.apps.files_app
+            })
+            .max_by_key(|w| w.focused_at)
+            .map(|w| w.identifier.clone());
+        match open {
+            Some(identifier) => ctl.activate(&identifier),
+            None => ctl.start_files(),
         }
     }
 

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! The dock's clock (docs/design.md: time 17/500, date 13/400, "14:32" over "Sat 7
+//! Local time for the dock's clock and Files' dates (docs/design.md: time 17/500, date 13/400, "14:32" over "Sat 7
 //! Nov"). Local time comes from the C library's `localtime_r`, which follows TZ and
 //! /etc/localtime like every other program on the system (no time crate; the standard
 //! library has no local time). English day and month names: localisation is a known

@@ -1,0 +1,126 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Power actions and Keep awake (moved out of `apps`, which went to sash-ui with the
+//! launching code it shares with Files).
+
+use std::process::{Command, Stdio};
+
+/// Runs a power action: `/usr/bin/systemctl <verb>` by absolute path, no shell, its
+/// output dropped, reaped (owner, M17).
+pub fn systemctl(verb: &str) -> bool {
+    let spawned = Command::new("/usr/bin/systemctl")
+        .arg(verb)
+        .env_clear()
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+    match spawned {
+        Ok(mut child) => {
+            std::thread::spawn(move || child.wait());
+            true
+        }
+        Err(err) => {
+            eprintln!("sash-shell: systemctl did not start: {err}");
+            false
+        }
+    }
+}
+
+/// Keep awake (quick settings; owner, 2026-12-12): a logind idle inhibitor held by
+/// `/usr/bin/systemd-inhibit --what=idle` around `/usr/bin/cat`, both by absolute path,
+/// no shell, a clean environment. The lock lasts while cat reads our pipe: dropping
+/// this closes it (cat ends, systemd-inhibit ends, logind drops the lock), and so does
+/// the shell exiting for any reason. Nothing is ever killed.
+pub struct KeepAwake {
+    child: Option<std::process::Child>,
+    pipe: Option<std::process::ChildStdin>,
+}
+
+/// The programs Keep awake runs.
+pub const INHIBIT: &str = "/usr/bin/systemd-inhibit";
+pub const CAT: &str = "/usr/bin/cat";
+
+impl KeepAwake {
+    pub fn start() -> Option<Self> {
+        Self::start_with(INHIBIT, CAT)
+    }
+
+    /// `start` with other programs (tests).
+    pub fn start_with(inhibit: &str, cat: &str) -> Option<Self> {
+        let spawned = Command::new(inhibit)
+            .args([
+                "--what=idle",
+                "--who=Sash",
+                "--why=Keep awake is on",
+                "--mode=block",
+                cat,
+            ])
+            .env_clear()
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+        match spawned {
+            Ok(mut child) => {
+                let pipe = child.stdin.take();
+                Some(Self {
+                    child: Some(child),
+                    pipe,
+                })
+            }
+            Err(err) => {
+                eprintln!("sash-shell: Keep awake did not start: {err}");
+                None
+            }
+        }
+    }
+
+    /// Whether the inhibitor still runs (it ends at once without logind).
+    pub fn alive(&mut self) -> bool {
+        self.child
+            .as_mut()
+            .is_some_and(|c| matches!(c.try_wait(), Ok(None)))
+    }
+}
+
+impl Drop for KeepAwake {
+    fn drop(&mut self) {
+        // End of input: cat and systemd-inhibit end; reaped off the main thread.
+        drop(self.pipe.take());
+        if let Some(mut child) = self.child.take() {
+            std::thread::spawn(move || child.wait());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Keep awake ends when dropped, with nothing killed. A script stands in for
+    /// systemd-inhibit: it runs its last argument (cat) as systemd-inhibit does.
+    #[test]
+    fn keep_awake_ends_when_its_pipe_closes() {
+        let dir = std::env::temp_dir().join(format!("sash-keep-awake-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let inhibit = dir.join("inhibit");
+        std::fs::write(
+            &inhibit,
+            "#!/bin/sh\nfor last; do :; done\nexec \"$last\"\n",
+        )
+        .expect("script");
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&inhibit, std::fs::Permissions::from_mode(0o700)).expect("mode");
+        let mut keep =
+            KeepAwake::start_with(inhibit.to_str().expect("path"), "/bin/cat").expect("started");
+        assert!(keep.alive(), "holds while the pipe is open");
+        let mut child = keep.child.take().expect("child");
+        drop(keep);
+        let status = child.wait().expect("ends");
+        assert!(status.success(), "cat saw the end of its input");
+        let _ = std::fs::remove_dir_all(&dir);
+        // A program that is not there: no Keep awake.
+        assert!(KeepAwake::start_with("/nonexistent/systemd-inhibit", "/bin/cat").is_none());
+    }
+}

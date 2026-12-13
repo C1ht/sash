@@ -1306,3 +1306,65 @@ opens its menu above the dock at the tiles' menu height, "_Example" shown as
 - Tray menus open over the item at the height of the tiles' menus (an icon is 21,
   a tile 55: the first VM run showed the menu over the dock).
 
+
+### Files (owner, 2026-12-13)
+
+The owner sent the mockup 15 (grid and list) and asked for the file manager.
+docs/files-investigation.md has the investigation and the answers; CLAUDE.md "Files".
+Started by sash-wm with a read-only role (settings to read, blur), Sash's bar on top,
+tokens from the focused client for files it opens, UDisks2 for drives (F3), a 0600 state
+file for its view choices, the shared .desktop and launch code moved into sash-ui.
+Steps: F1 browsing, F2 file operations, F3 tabs and drives; a report and a STOP after
+each.
+
+- **F1, browsing (built, waiting for the owner).**
+  - sash-wm: `Role::Files` (trust.rs) sees sash_settings_v1 and sash_blur_v1 only
+    (`first_party` replaces `shell_or_settings`; `Set` is refused unless the role is
+    Settings); `/usr/bin/sash-files` on the fixed list (`Program::Files`);
+    sash_shell_v1 version 3 adds `start_files` (no arguments; one instance, as
+    Settings). Tests: `files_reads_the_settings_and_blurs_and_nothing_more`,
+    `start_files_starts_nothing_when_files_is_missing_or_running`,
+    `a_file_opened_with_enter_from_files_takes_focus` (the focused-client token, before
+    and after the map), the real-process
+    `files_started_for_real_reads_settings_and_its_apps_get_nothing`; each
+    mutation-checked.
+  - sash-ui: .desktop parsing, the default-app rules, launching, recent files and the
+    clock moved from sash-shell (re-exported there); a built-in Files entry like
+    Settings; popups on windows (the sort menu); `Input::Modifiers`, `Input::Shortcut`
+    (Ctrl plus a letter or digit: never text, so Ctrl+digit no longer types a digit
+    into a field), Page Up and Page Down; `Ui::focus_quietly`; `IconLoader::has_named`.
+    13 Tabler glyphs (60 in all), unmodified from the 3.50.0 npm package (sha1 checked).
+  - sash-shell: Files in the launcher and dock when /usr/bin/sash-files exists, started
+    through `start_files` (an open window is activated instead); no "New window" for
+    built-ins.
+  - sash-files (new crate, nix 0.31 with "fs" for statvfs, approved): the toolbar
+    (back, forward, path crumbs or the search field, search, list, grid, Compact,
+    details, Sort menu), the sidebar (favourites from user-dirs.dirs, Recent, the root
+    drive with its usage, Trash), the grid with thumbnails (PNG, JPEG, SVG on a worker
+    thread, never written to disk) and the list with a sortable header, the details
+    pane, the status bar; folders first, natural order; keyboard, Shift and Ctrl
+    selection, double-click 400 ms; files opened with their default app and a token
+    asked with the click or key that opened them; the view choices (never names) in
+    `$XDG_STATE_HOME/sash/files`, mode 0600. Listing and folder counts on an I/O thread
+    (the newest request wins). Only the visible lines become widgets: 100 000 entries
+    sort and build in 46 ms with 147 widgets (debug test build, this machine).
+  - Tests: sash-files unit tests (17) and tests/window.rs (9): goldens of the grid and
+    the list, dark and light, scales 1, 1.5 and 2 (made-up home, icon theme and MIME
+    database; looked at), every control named, keyboard, clicks and double-click,
+    search, the remembered view (0600, no names), hostile names (invalid UTF-8, control
+    characters, bidi overrides, Arabic, 247 bytes, combining marks) never in debug
+    output, a huge folder, an unreadable folder.
+  - Known limits: paths that are not UTF-8 are shown but cannot be opened (the launch
+    code takes text); no folder watching (the place is read again when the window gets
+    the keyboard); folder item counts only for the first 1000 folders, capped at 9999;
+    the details pane's menu button is left out; no file operations (F2), tabs or other
+    drives (F3).
+  - Checks (F1): tools/check-all.sh passes (788 / 780 / 818 tests passed in the three
+    configurations, 5 font goldens skipped, cargo deny ok, release check ok, trixie
+    glibc floor GLIBC_2.39); similarity skipped (no pinned reference on this machine).
+    VM: the desktop scenario 15 of 15 (Files installed root 755, /usr/share/mime/globs2
+    present); the DRM scenario 37 of 38 on the first run and 38 of 38 on the second. The
+    failure, "flips that stop trip the watchdog" (SASH_DEBUG_STOP_FLIPS=20), saw sash-wm
+    exit with no watchdog line: a flaky VM check, not touched by F1 (no renderer or DRM
+    change); recorded here, not fixed. cargo deny warns that deny.toml's ignore of
+    RUSTSEC-2026-0196 no longer matches any crate (an older line, for the owner).

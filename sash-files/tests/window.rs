@@ -1,0 +1,681 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Files' window as drawn and driven (CPU, no compositor): goldens of the grid and the
+//! list in the dark and light themes at scales 1, 1.5 and 2 (SASH_UI_BLESS=1 writes
+//! them; each is looked at before it is kept), every control named, the keyboard and
+//! the pointer (selection, double-click, opening), hostile names, a huge folder, an
+//! unreadable folder, and the remembered view. Everything runs on made-up folders under
+//! the temporary directory, with a made-up icon theme and MIME database, so nothing
+//! depends on the machine or reads the user's files.
+
+use std::{
+    ffi::OsString,
+    os::unix::ffi::OsStringExt,
+    path::{Path, PathBuf},
+    time::{Duration, SystemTime},
+};
+
+use sash_files::{
+    app::{FilesApp, Place},
+    io::{self, Item, Reply, Request, ThumbKey},
+    listing::{Entry, Kind},
+    mime::Mime,
+    places::Usage,
+    remember::Remembered,
+};
+use sash_ui::{Canvas, Input, Key, Modifiers, Pointer, Rect, View, icon::IconLoader};
+
+/// A window smaller than the real one (5 grid columns beside the details pane), so the
+/// goldens stay small.
+const SIZE: (i32, i32) = (1280, 760);
+/// 3 Apr 2025, 12:00 UTC: a date in another year than the test's, shown as "3 Apr 2025"
+/// in every time zone.
+const WHEN: u64 = 1_743_681_600;
+
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new(tag: &str) -> Self {
+        let dir =
+            std::env::temp_dir().join(format!("sash-files-window-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn write(path: &Path, bytes: &[u8]) {
+    std::fs::write(path, bytes).unwrap();
+    let f = std::fs::File::options().write(true).open(path).unwrap();
+    f.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(WHEN))
+        .unwrap();
+}
+
+/// A small PNG (a two-colour picture, 60 x 40).
+fn png(path: &Path) {
+    let file = std::fs::File::create(path).unwrap();
+    let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), 60, 40);
+    encoder.set_color(png::ColorType::Rgb);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut data = Vec::new();
+    for y in 0..40u8 {
+        for x in 0..60u8 {
+            data.extend_from_slice(&[x * 4, 90, 200 - y * 4]);
+        }
+    }
+    encoder
+        .write_header()
+        .unwrap()
+        .write_image_data(&data)
+        .unwrap();
+    let f = std::fs::File::options().write(true).open(path).unwrap();
+    f.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(WHEN))
+        .unwrap();
+}
+
+/// The made-up icon theme ("hicolor", the lookup's last resort) and MIME database.
+fn fixtures(root: &Path) -> (IconLoader, Mime) {
+    let theme = root.join("icons/hicolor");
+    for dir in ["scalable/places", "scalable/mimetypes"] {
+        std::fs::create_dir_all(theme.join(dir)).unwrap();
+    }
+    std::fs::write(
+        theme.join("index.theme"),
+        "[Icon Theme]\nName=hicolor\nDirectories=scalable/places,scalable/mimetypes\n\n\
+         [scalable/places]\nSize=64\nMinSize=1\nMaxSize=512\nType=Scalable\n\n\
+         [scalable/mimetypes]\nSize=64\nMinSize=1\nMaxSize=512\nType=Scalable\n",
+    )
+    .unwrap();
+    let svg = |fill: &str, fold: bool| {
+        let shape = if fold {
+            "<path d=\"M4 8h20l6 6h30v42H4z\"/>"
+        } else {
+            "<path d=\"M14 4h26l12 12v44H14z\"/>"
+        };
+        format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"64\" height=\"64\" \
+             viewBox=\"0 0 64 64\"><g fill=\"{fill}\">{shape}</g></svg>"
+        )
+    };
+    std::fs::write(
+        theme.join("scalable/places/folder.svg"),
+        svg("#4a90d9", true),
+    )
+    .unwrap();
+    for (name, fill) in [
+        ("text-x-generic", "#d0d4d8"),
+        ("image-png", "#9b6bd9"),
+        ("x-office-spreadsheet", "#3fae5b"),
+        ("application-x-generic", "#8a9096"),
+    ] {
+        std::fs::write(
+            theme.join(format!("scalable/mimetypes/{name}.svg")),
+            svg(fill, false),
+        )
+        .unwrap();
+    }
+    let loader = IconLoader::new(vec![root.join("icons")], Vec::new(), "hicolor", false);
+    let mime = root.join("mime");
+    std::fs::create_dir_all(mime.join("image")).unwrap();
+    std::fs::create_dir_all(mime.join("text")).unwrap();
+    std::fs::write(
+        mime.join("globs2"),
+        "50:image/png:*.png\n50:text/plain:*.txt\n\
+         50:application/vnd.oasis.opendocument.spreadsheet:*.ods\n",
+    )
+    .unwrap();
+    std::fs::write(
+        mime.join("generic-icons"),
+        "application/vnd.oasis.opendocument.spreadsheet:x-office-spreadsheet\n",
+    )
+    .unwrap();
+    std::fs::write(
+        mime.join("image/png.xml"),
+        "<mime-type><comment>PNG image</comment></mime-type>",
+    )
+    .unwrap();
+    std::fs::write(
+        mime.join("text/plain.xml"),
+        "<mime-type><comment>Plain text document</comment></mime-type>",
+    )
+    .unwrap();
+    (loader, Mime::load(&mime))
+}
+
+/// A made-up home ("alex") with the favourites and a Documents folder to show.
+fn home(root: &Path) -> PathBuf {
+    let home = root.join("alex");
+    for dir in [
+        "Documents/Invoices",
+        "Documents/Letters",
+        "Documents/Scans",
+        "Downloads",
+        "Pictures",
+    ] {
+        std::fs::create_dir_all(home.join(dir)).unwrap();
+    }
+    for (name, size) in [
+        ("Documents/Invoices/2026-01.txt", 10),
+        ("Documents/Invoices/2026-02.txt", 10),
+        ("Documents/Letters/Hello.txt", 10),
+    ] {
+        write(&home.join(name), &vec![b'x'; size]);
+    }
+    write(&home.join("Documents/Budget 2026.ods"), &vec![b'x'; 84_200]);
+    write(&home.join("Documents/Notes.txt"), &vec![b'x'; 2_100]);
+    write(
+        &home.join("Documents/A rather long file name that needs two lines.txt"),
+        &vec![b'x'; 820_000],
+    );
+    write(&home.join("Documents/data.bin"), &[0; 12]);
+    png(&home.join("Documents/Scan 2026-04-03.png"));
+    // Folders too get the fixed date (their own changed when files were made in them).
+    for dir in [
+        "Documents/Invoices",
+        "Documents/Letters",
+        "Documents/Scans",
+        "Documents",
+    ] {
+        let f = std::fs::File::open(home.join(dir)).unwrap();
+        f.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(WHEN))
+            .unwrap();
+    }
+    home
+}
+
+/// The app on `home`/Documents, listed, with a made-up drive and every thumbnail made.
+fn app(root: &Path, home: &Path, mime: Mime, loader: IconLoader) -> FilesApp {
+    let mut app = FilesApp::new(
+        Some(home.to_path_buf()),
+        Place::Folder(home.join("Documents")),
+        None,
+    )
+    .with_mime(mime)
+    .with_loader(loader);
+    let _ = root;
+    app.launch = false;
+    app.set_size(SIZE);
+    app.listed(io::serve(
+        &Mime::load(&root.join("mime")),
+        Request::Folder {
+            generation: 0,
+            dir: home.join("Documents"),
+        },
+    ));
+    app.listed(Reply::Usage {
+        path: PathBuf::from("/"),
+        usage: Some(Usage {
+            total: 512_000_000_000,
+            free: 212_000_000_000,
+        }),
+    });
+    app
+}
+
+fn index_of(app: &FilesApp, name: &str) -> usize {
+    (0..app.shown.len())
+        .find(|&i| app.item_name(i).as_deref() == Some(name))
+        .unwrap_or_else(|| panic!("an item called {name}"))
+}
+
+/// Makes the thumbnails the app asked for (as the thumbnail thread would).
+fn thumbnails(app: &mut FilesApp) {
+    for key in app.asked_thumbnails() {
+        app.thumbnail(io::make_thumbnail(key));
+    }
+    app.rebuild();
+}
+
+fn render(app: &mut FilesApp, scale: f32) -> (Vec<u8>, u32, u32) {
+    app.set_scale(scale);
+    thumbnails(app);
+    let (w, h) = (
+        (SIZE.0 as f32 * scale).round() as u32,
+        (SIZE.1 as f32 * scale).round() as u32,
+    );
+    let mut pixels = vec![0u8; (w * h * 4) as usize];
+    let mut canvas = Canvas::new(&mut pixels, w, h, Rect::new(0, 0, w as i32, h as i32))
+        .expect("canvas")
+        .with_scale(scale);
+    canvas.clear();
+    app.ui.draw(&mut canvas);
+    (pixels, w, h)
+}
+
+fn golden(name: &str, pixels: &[u8], w: u32, h: u32) {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/golden")
+        .join(format!("{name}.png"));
+    if std::env::var_os("SASH_UI_BLESS").is_some() {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let file = std::fs::File::create(&path).expect("golden file");
+        let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), w, h);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder
+            .write_header()
+            .expect("png header")
+            .write_image_data(pixels)
+            .expect("png data");
+        return;
+    }
+    let decoder = png::Decoder::new(std::io::BufReader::new(
+        std::fs::File::open(&path).expect("golden missing (SASH_UI_BLESS=1 writes it)"),
+    ));
+    let mut reader = decoder.read_info().expect("png");
+    let mut data = vec![0; reader.output_buffer_size().expect("png size")];
+    let info = reader.next_frame(&mut data).expect("png frame");
+    assert_eq!((info.width, info.height), (w, h), "{name}: size");
+    let mut off = 0usize;
+    let mut worst = 0u8;
+    for (a, b) in pixels.chunks(4).zip(data.chunks(4)) {
+        let d = a
+            .iter()
+            .zip(b)
+            .map(|(x, y)| x.abs_diff(*y))
+            .max()
+            .unwrap_or(0);
+        off += usize::from(d > 2);
+        worst = worst.max(d);
+    }
+    assert!(
+        off <= (w * h) as usize / 200 && worst <= 32,
+        "{name}: {off} off, worst {worst}"
+    );
+}
+
+fn send(app: &mut FilesApp, input: Input, now: Duration) {
+    if app.input(&input, now, None) {
+        let _ = View::input(&mut app.ui, input, now);
+    }
+    app.react(None);
+}
+
+fn click(app: &mut FilesApp, node: sash_ui::tree::NodeId, now: Duration) {
+    let r = app.ui.tree().get(node).expect("node").rect();
+    let (x, y) = (
+        f64::from(r.x) + f64::from(r.w) / 2.0,
+        f64::from(r.y) + f64::from(r.h) / 2.0,
+    );
+    send(app, Input::Pointer(Pointer::Motion { x, y }), now);
+    send(app, Input::Pointer(Pointer::Press { x, y }), now);
+    send(app, Input::Pointer(Pointer::Release { x, y }), now);
+}
+
+fn click_item(app: &mut FilesApp, name: &str, now: Duration) {
+    let node = app.item_node(index_of(app, name)).expect("the item shows");
+    click(app, node, now);
+}
+
+fn modifiers(app: &mut FilesApp, ctrl: bool, shift: bool, alt: bool) {
+    send(
+        app,
+        Input::Modifiers(Modifiers { ctrl, shift, alt }),
+        Duration::ZERO,
+    );
+}
+
+#[test]
+fn goldens_of_the_grid_and_the_list() {
+    let s = Scratch::new("goldens");
+    let home = home(&s.0);
+    for light in [false, true] {
+        for grid in [true, false] {
+            let (loader, mime) = fixtures(&s.0);
+            let mut app = app(&s.0, &home, mime, loader);
+            if light {
+                app.set_value_for_tests("appearance", "light");
+            }
+            if !grid {
+                let list = app.control("List view").expect("the list button");
+                click(&mut app, list, Duration::ZERO);
+            }
+            // The picture selected: the details pane shows its facts.
+            let scan = index_of(&app, "Scan 2026-04-03.png");
+            let node = app.item_node(scan).expect("the picture shows");
+            click(&mut app, node, Duration::from_secs(5));
+            for (scale, tag) in [(1.0, "x1"), (1.5, "x1_5"), (2.0, "x2")] {
+                let (pixels, w, h) = render(&mut app, scale);
+                let name = format!(
+                    "files-{}-{}-{tag}",
+                    if grid { "grid" } else { "list" },
+                    if light { "light" } else { "dark" }
+                );
+                golden(&name, &pixels, w, h);
+            }
+        }
+    }
+}
+
+#[test]
+fn every_control_is_named() {
+    let s = Scratch::new("named");
+    let (loader, mime) = fixtures(&s.0);
+    let home = home(&s.0);
+    let mut app = app(&s.0, &home, mime, loader);
+    assert!(app.ui.issues().is_empty(), "grid: {:?}", app.ui.issues());
+    let list = app.control("List view").unwrap();
+    click(&mut app, list, Duration::ZERO);
+    assert!(app.ui.issues().is_empty(), "list: {:?}", app.ui.issues());
+    app.toggle_search();
+    assert!(app.ui.issues().is_empty(), "search: {:?}", app.ui.issues());
+    for name in [
+        "Back",
+        "Forward",
+        "Search",
+        "List view",
+        "Grid view",
+        "Compact",
+        "Details pane",
+        "Sort",
+        "Home",
+        "Documents",
+        "Downloads",
+        "Pictures",
+        "Recent",
+        "System",
+        "Trash",
+    ] {
+        assert!(app.control(name).is_some(), "{name} is there");
+    }
+}
+
+#[test]
+fn the_keyboard_moves_selects_and_opens() {
+    let s = Scratch::new("keys");
+    let (loader, mime) = fixtures(&s.0);
+    let home = home(&s.0);
+    let mut app = app(&s.0, &home, mime, loader);
+    let t = Duration::ZERO;
+    let n = app.shown.len();
+    assert_eq!(n, 8, "3 folders and 5 files");
+    // The first arrow puts the cursor on the first item.
+    send(&mut app, Input::Key(Key::Down), t);
+    assert_eq!(app.cursor, Some(0));
+    assert_eq!(app.selected.iter().copied().collect::<Vec<_>>(), [0]);
+    send(&mut app, Input::Key(Key::Right), t);
+    assert_eq!(app.cursor, Some(1));
+    // Down: the same column in the next row of cells, past the Files heading.
+    let (cols, _) = app.columns();
+    send(&mut app, Input::Key(Key::Down), t);
+    let files_start = 3;
+    assert_eq!(
+        app.cursor,
+        Some((files_start + 1).min(n - 1)),
+        "{cols} columns"
+    );
+    send(&mut app, Input::Key(Key::End), t);
+    assert_eq!(app.cursor, Some(n - 1));
+    // Shift extends from the anchor.
+    modifiers(&mut app, false, true, false);
+    send(&mut app, Input::Key(Key::Home), t);
+    assert_eq!(app.selected.len(), n);
+    modifiers(&mut app, false, false, false);
+    send(&mut app, Input::Key(Key::Home), t);
+    assert_eq!(app.selected.len(), 1);
+    // Ctrl moves the cursor alone; Space adds it.
+    modifiers(&mut app, true, false, false);
+    send(&mut app, Input::Key(Key::Right), t);
+    send(&mut app, Input::Key(Key::Right), t);
+    modifiers(&mut app, false, false, false);
+    send(&mut app, Input::Key(Key::Space), t);
+    assert_eq!(app.selected.iter().copied().collect::<Vec<_>>(), [0, 2]);
+    // Ctrl+A.
+    send(&mut app, Input::Shortcut('a'), t);
+    assert_eq!(app.selected.len(), n);
+    // Enter on a file opens it (recorded in tests); on a folder goes in.
+    let notes = index_of(&app, "Notes.txt");
+    let node = app.item_node(notes).unwrap();
+    click(&mut app, node, Duration::from_secs(10));
+    send(&mut app, Input::Key(Key::Enter), t);
+    assert_eq!(app.opened.len(), 1);
+    assert!(app.opened[0].0.ends_with("Notes.txt"));
+    let letters = index_of(&app, "Letters");
+    let node = app.item_node(letters).unwrap();
+    click(&mut app, node, Duration::from_secs(20));
+    send(&mut app, Input::Key(Key::Enter), t);
+    assert_eq!(app.place, Place::Folder(home.join("Documents/Letters")));
+    // Backspace: the parent; Alt+Left: back; Alt+Right: forward.
+    send(&mut app, Input::Key(Key::Backspace), t);
+    assert_eq!(app.place, Place::Folder(home.join("Documents")));
+    modifiers(&mut app, false, false, true);
+    send(&mut app, Input::Key(Key::Left), t);
+    assert_eq!(app.place, Place::Folder(home.join("Documents/Letters")));
+    send(&mut app, Input::Key(Key::Right), t);
+    assert_eq!(app.place, Place::Folder(home.join("Documents")));
+    modifiers(&mut app, false, false, false);
+    // Ctrl+F opens the search with the keyboard in it.
+    send(&mut app, Input::Shortcut('f'), t);
+    assert!(app.search_open);
+}
+
+#[test]
+fn clicks_select_and_a_double_click_opens() {
+    let s = Scratch::new("clicks");
+    let (loader, mime) = fixtures(&s.0);
+    let home = home(&s.0);
+    let mut app = app(&s.0, &home, mime, loader);
+    click_item(&mut app, "Notes.txt", Duration::from_secs(1));
+    assert_eq!(app.selected.len(), 1);
+    modifiers(&mut app, true, false, false);
+    click_item(&mut app, "data.bin", Duration::from_secs(2));
+    assert_eq!(app.selected.len(), 2);
+    click_item(&mut app, "data.bin", Duration::from_secs(3));
+    assert_eq!(app.selected.len(), 1, "Ctrl+click again takes it out");
+    modifiers(&mut app, false, true, false);
+    click_item(&mut app, "Invoices", Duration::from_secs(4));
+    // The range runs from the anchor: the last item Ctrl+clicked.
+    let anchor = index_of(&app, "data.bin");
+    let invoices = index_of(&app, "Invoices");
+    assert_eq!(app.selected.len(), anchor.abs_diff(invoices) + 1, "a range");
+    modifiers(&mut app, false, false, false);
+    // Two presses 300 ms apart open; 500 ms apart do not.
+    click_item(&mut app, "Notes.txt", Duration::from_millis(10_000));
+    click_item(&mut app, "Notes.txt", Duration::from_millis(10_500));
+    assert!(app.opened.is_empty(), "too slow for a double-click");
+    click_item(&mut app, "Notes.txt", Duration::from_millis(10_800));
+    assert_eq!(app.opened.len(), 1);
+    click_item(&mut app, "Scans", Duration::from_millis(20_000));
+    click_item(&mut app, "Scans", Duration::from_millis(20_200));
+    assert_eq!(app.place, Place::Folder(home.join("Documents/Scans")));
+    // The Back button returns.
+    let back = app.control("Back").unwrap();
+    click(&mut app, back, Duration::from_secs(30));
+    assert_eq!(app.place, Place::Folder(home.join("Documents")));
+}
+
+#[test]
+fn the_view_is_remembered_in_a_private_file() {
+    use std::os::unix::fs::PermissionsExt;
+    let s = Scratch::new("remember");
+    let (loader, mime) = fixtures(&s.0);
+    let home = home(&s.0);
+    let state = s.0.join("state/sash/files");
+    let mut app = FilesApp::new(
+        Some(home.clone()),
+        Place::Folder(home.join("Documents")),
+        Some(state.clone()),
+    )
+    .with_mime(mime)
+    .with_loader(loader);
+    app.set_size(SIZE);
+    for name in ["List view", "Compact", "Details pane"] {
+        let node = app.control(name).unwrap();
+        click(&mut app, node, Duration::ZERO);
+    }
+    let r = Remembered::load(&state);
+    assert!(!r.grid && r.compact && !r.details);
+    let mode = std::fs::metadata(&state).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600);
+    let text = std::fs::read_to_string(&state).unwrap();
+    assert!(
+        !text.contains("Documents") && !text.contains("alex"),
+        "no names"
+    );
+    let again = FilesApp::new(Some(home.clone()), Place::Folder(home), Some(state));
+    assert_eq!(again.remembered, r);
+}
+
+#[test]
+fn hostile_names_draw_and_never_reach_debug_output() {
+    let s = Scratch::new("hostile");
+    let (loader, mime) = fixtures(&s.0);
+    let home = s.0.join("alex");
+    let dir = home.join("odd");
+    std::fs::create_dir_all(&dir).unwrap();
+    let names: Vec<Vec<u8>> = vec![
+        b"\xff\xfe MARKER-invalid".to_vec(),
+        b"MARKER-ctl\x01\x1b[31m\n".to_vec(),
+        "MARKER-\u{202e}gnp.exe".as_bytes().to_vec(),
+        "MARKER-\u{0627}\u{0644}\u{0639}\u{0631}\u{0628}\u{064a}\u{0629}"
+            .as_bytes()
+            .to_vec(),
+        [b"MARKER-".as_slice(), &[b'w'; 240]].concat(),
+        "MARKER-\u{200b}\u{0301}\u{0301}\u{0301}"
+            .as_bytes()
+            .to_vec(),
+    ];
+    for n in &names {
+        write(&dir.join(OsString::from_vec(n.clone())), b"x");
+    }
+    let mut app = FilesApp::new(Some(home.clone()), Place::Folder(dir.clone()), None)
+        .with_mime(mime)
+        .with_loader(loader);
+    app.launch = false;
+    app.set_size(SIZE);
+    app.listed(io::serve(
+        &Mime::default(),
+        Request::Folder {
+            generation: 0,
+            dir: dir.clone(),
+        },
+    ));
+    assert_eq!(app.shown.len(), names.len());
+    for grid in [true, false] {
+        if !grid {
+            let list = app.control("List view").unwrap();
+            click(&mut app, list, Duration::ZERO);
+        }
+        for i in 0..names.len() {
+            let node = app.item_node(i).unwrap();
+            click(&mut app, node, Duration::from_secs(i as u64 * 10));
+            let _ = render(&mut app, 1.0);
+        }
+        let debug = format!("{:?} {:?}", app.ui.semantics(), app.ui.tree().order());
+        assert!(!debug.contains("MARKER"), "a name reached debug output");
+    }
+}
+
+#[test]
+fn a_huge_folder_builds_only_what_shows() {
+    let s = Scratch::new("huge");
+    let (loader, mime) = fixtures(&s.0);
+    let home = s.0.join("alex");
+    std::fs::create_dir_all(&home).unwrap();
+    let mut app = FilesApp::new(Some(home.clone()), Place::Folder(home.clone()), None)
+        .with_mime(mime)
+        .with_loader(loader);
+    app.set_size(SIZE);
+    let items: Vec<Item> = (0..100_000)
+        .map(|i| Item {
+            entry: Entry {
+                name: OsString::from(format!("file {i}.txt")),
+                kind: if i < 500 { Kind::Folder } else { Kind::File },
+                size: i as u64,
+                modified: WHEN as i64,
+                mode: 0o644,
+                uid: 0,
+                link: false,
+            },
+            path: home.join(format!("file {i}.txt")),
+            mime: "text/plain".into(),
+            count: None,
+        })
+        .collect();
+    let started = std::time::Instant::now();
+    app.listed(Reply::Listed {
+        generation: 0,
+        items,
+        truncated: true,
+        failed: false,
+    });
+    let listed = started.elapsed();
+    let nodes = app.ui.tree().order().len();
+    assert!(nodes < 600, "{nodes} widgets for 100 000 entries");
+    let t = Duration::ZERO;
+    let started = std::time::Instant::now();
+    send(&mut app, Input::Key(Key::End), t);
+    send(&mut app, Input::Key(Key::PageUp), t);
+    send(&mut app, Input::Key(Key::Home), t);
+    let moved = started.elapsed();
+    assert_eq!(app.cursor, Some(0));
+    assert!(app.ui.tree().order().len() < 600);
+    for _ in 0..50 {
+        app.scroll(io::RECENT as i32 * 34);
+    }
+    let list = app.control("List view").unwrap();
+    click(&mut app, list, Duration::ZERO);
+    // The keyboard is on the List view button now: back to the content first.
+    let first = app.item_node(app.top_index()).expect("a row shows");
+    click(&mut app, first, Duration::from_secs(1));
+    send(&mut app, Input::Key(Key::End), t);
+    assert_eq!(app.cursor, Some(99_999));
+    assert!(app.item_node(99_999).is_some(), "the end shows");
+    eprintln!(
+        "100 000 entries: sorted and built in {listed:?}; End, Page Up and Home in {moved:?}; \
+         {nodes} widgets"
+    );
+}
+
+#[test]
+fn unreadable_and_empty_folders() {
+    let s = Scratch::new("unreadable");
+    let (loader, mime) = fixtures(&s.0);
+    let home = s.0.join("alex");
+    std::fs::create_dir_all(home.join("empty")).unwrap();
+    let mut app = FilesApp::new(Some(home.clone()), Place::Folder(home.join("gone")), None)
+        .with_mime(mime)
+        .with_loader(loader);
+    app.set_size(SIZE);
+    app.listed(io::serve(
+        &Mime::default(),
+        Request::Folder {
+            generation: 0,
+            dir: home.join("gone"),
+        },
+    ));
+    assert!(app.failed && app.shown.is_empty());
+    let _ = render(&mut app, 1.0);
+    // A thumbnail of something that is not a picture: none, and no panic.
+    let t = io::make_thumbnail(ThumbKey {
+        path: home.join("empty"),
+        width: 64,
+        height: 46,
+    });
+    assert!(t.pixels.is_none() && t.dimensions.is_none());
+}
+
+#[test]
+fn search_filters_the_folder() {
+    let s = Scratch::new("search");
+    let (loader, mime) = fixtures(&s.0);
+    let home = home(&s.0);
+    let mut app = app(&s.0, &home, mime, loader);
+    let search = app.control("Search").unwrap();
+    click(&mut app, search, Duration::ZERO);
+    assert!(app.search_open);
+    send(&mut app, Input::Text("scan".into()), Duration::ZERO);
+    let names: Vec<String> = (0..app.shown.len())
+        .filter_map(|i| app.item_name(i))
+        .collect();
+    assert_eq!(names, ["Scans", "Scan 2026-04-03.png"]);
+    send(&mut app, Input::Key(Key::Escape), Duration::ZERO);
+    assert!(!app.search_open);
+    assert_eq!(app.shown.len(), 8);
+}

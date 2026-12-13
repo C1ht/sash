@@ -61,6 +61,42 @@ fn only_the_shell_sees_the_list_and_the_protocol() {
     });
 }
 
+/// The Files role (owner, 2026-12-13) sees the settings and blur and nothing else
+/// privileged; it may read every setting and change none.
+#[test]
+fn files_reads_the_settings_and_blurs_and_nothing_more() {
+    const READ_ONLY: u32 = 2;
+    let mut harness = Harness::new();
+    let files = privileged(&mut harness, Role::Files);
+    harness.run_with_remote(move |server| {
+        let mut files = client(files);
+        let sees = |c: &TestClient, name: &str| c.events.globals.iter().any(|(_, i)| i == name);
+        for name in ["sash_settings_v1", "sash_blur_v1"] {
+            assert!(sees(&files, name), "Files sees {name}");
+        }
+        for name in [
+            "ext_foreign_toplevel_list_v1",
+            "sash_shell_v1",
+            "zwlr_layer_shell_v1",
+        ] {
+            assert!(!sees(&files, name), "Files does not see {name}");
+        }
+        files.roundtrip();
+        assert_eq!(
+            files.events.settings.values.len(),
+            crate::settings::KEYS.len()
+        );
+        let object = files.events.settings.object.clone().unwrap();
+        object.set("effects.dim".into(), "off".into());
+        files.roundtrip();
+        assert_eq!(
+            files.events.settings.refused,
+            vec![("effects.dim".into(), READ_ONLY)]
+        );
+        server.on_server(|h| assert!(h.server.state.dim, "nothing changed"));
+    });
+}
+
 /// A mapped window reaches the shell with its title and app id and its state; the
 /// state follows focus, minimize and activate; close asks the client to close.
 #[test]
@@ -344,6 +380,117 @@ fn a_token_from_the_focused_client_activates() {
         a.activate(&token, &wa.surface);
         server.on_server(|h| {
             assert_eq!(h.server.state.windows.layout.focused(), Some(WindowId(1)));
+        });
+    });
+}
+
+/// start_files (version 3) with no Files installed where sash-wm looks: a warning, no
+/// connection, no process, and the shell stays connected; while Files runs, a second
+/// request starts nothing.
+#[test]
+fn start_files_starts_nothing_when_files_is_missing_or_running() {
+    if crate::programs::find(crate::programs::Program::Files).is_some() {
+        eprintln!("skipped: Files is installed on this machine");
+        return;
+    }
+    let mut harness = Harness::new();
+    let shell = privileged(&mut harness, Role::Shell);
+    harness.run_with_remote(move |server| {
+        let mut shell = client(shell);
+        shell.roundtrip();
+        let counts = std::sync::Arc::new(std::sync::Mutex::new((0, 0)));
+        let c = counts.clone();
+        server.on_server(move |h| {
+            *c.lock().unwrap() = (
+                h.server.state.trust.open,
+                h.server.state.trust.running.len(),
+            );
+        });
+        shell.shell().start_files();
+        shell.shell().start_files();
+        shell.roundtrip();
+        let c = counts.clone();
+        server.on_server(move |h| {
+            let before = *c.lock().unwrap();
+            let now = (
+                h.server.state.trust.open,
+                h.server.state.trust.running.len(),
+            );
+            assert_eq!(before, now, "nothing started");
+            // As if Files were running: still nothing.
+            h.server.state.trust.running.push((u32::MAX, Role::Files));
+        });
+        shell.shell().start_files();
+        shell.roundtrip();
+        server.on_server(move |h| {
+            let before = *counts.lock().unwrap();
+            assert_eq!(h.server.state.trust.running.len(), before.1 + 1);
+            h.server.state.trust.running.pop();
+        });
+    });
+}
+
+/// Files opens a file with Enter (owner, 2026-12-13, answer 3): it asks for a token
+/// with the key press's serial while it has keyboard focus and gives it to the app.
+/// The Enter is a keystroke delivered to a client, so the typing guard is armed; the
+/// app's window takes focus when it presents the token, before its first frame (as
+/// GTK does with XDG_ACTIVATION_TOKEN) or after it.
+#[test]
+fn a_file_opened_with_enter_from_files_takes_focus() {
+    const KEY_ENTER: u32 = 28;
+    let mut harness = Harness::new();
+    // A long guard, so the timing of the run cannot decide.
+    harness.server.state.focus.typing_guard = std::time::Duration::from_secs(60);
+    let socket = harness.socket_path();
+    let files = privileged(&mut harness, Role::Files);
+    harness.run_with_remote(move |server| {
+        let mut files = client(files);
+        let _wf = files.map_window();
+        let enter = |server: &super::harness::Remote, files: &mut TestClient| {
+            let seen = files.events.keys_pressed.len();
+            server.on_server(|h| {
+                h.key(KEY_ENTER, KeyState::Pressed);
+                h.key(KEY_ENTER, KeyState::Released);
+            });
+            files.dispatch_until("the Enter", |e| e.keys_pressed.len() > seen);
+            files.events.key_serial
+        };
+        // Before its first frame.
+        let serial = enter(&server, &mut files);
+        let token = files.activation_token(serial);
+        let mut app = TestClient::connect(&socket);
+        let w2 = app.create_window();
+        let seen = app.events.configures;
+        app.dispatch_until("initial configure", |e| e.configures > seen);
+        app.activate(&token, &w2.surface);
+        app.ack_and_commit(&w2);
+        app.roundtrip();
+        server.on_server(|h| {
+            assert_eq!(
+                h.server.state.windows.layout.focused(),
+                Some(WindowId(2)),
+                "token before the first frame: focused"
+            );
+        });
+        // After it: the window maps unfocused (guarded), then the token focuses it.
+        server.on_server(|h| h.server.state.focus_window(WindowId(1)));
+        let serial = enter(&server, &mut files);
+        let token = files.activation_token(serial);
+        let mut late = TestClient::connect(&socket);
+        let w3 = late.map_window();
+        late.roundtrip();
+        server.on_server(|h| {
+            assert_eq!(h.server.state.windows.layout.focused(), Some(WindowId(1)));
+        });
+        late.activate(&token, &w3.surface);
+        late.roundtrip();
+        server.on_server(|h| {
+            assert_eq!(
+                h.server.state.windows.layout.focused(),
+                Some(WindowId(3)),
+                "token after the map: focused"
+            );
+            assert_eq!(h.keyboard_focus(), Some(3));
         });
     });
 }

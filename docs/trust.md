@@ -42,7 +42,13 @@ Therefore:
 - Only trusted code is ever spawned. The programs sash-wm may start are a fixed list
   of absolute paths owned by root, compiled into sash-wm. A program is never looked
   up in `PATH` and never taken from the environment or a file. (The list is added in
-  M16 with the first program, the dock and the launcher; it is empty now.)
+  M16 with the first program, the dock and the launcher.) The list today, with the
+  role each gets: /usr/bin/sash-shell (the shell: layer-shell, the window list,
+  sash_shell_v1, reading the settings, blur), /usr/bin/sash-settings (Settings: the
+  settings protocol, the only one that may change a setting, blur),
+  /usr/bin/sash-files (Files, owner 2026-12-13: reading the settings and blur, nothing
+  else), and a terminal for recovery (/usr/bin/foot or x-terminal-emulator,
+  unprivileged).
 - sash-wm never turns a descriptor it receives in a request into a connection. A
   privileged client that passes its own connection's descriptor to a request taking
   an fd gains nothing: `wl_shm.create_pool` fails to map it (a protocol error for

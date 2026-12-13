@@ -476,6 +476,13 @@ impl Ui {
         self.move_focus(id, true);
     }
 
+    /// Moves keyboard focus to `id` without the ring (after a click: an app that
+    /// rebuilds its widgets puts the focus back where the pointer left it).
+    pub fn focus_quietly(&mut self, id: Option<NodeId>) {
+        let id = id.filter(|&i| self.tree.is_focusable(i));
+        self.move_focus(id, false);
+    }
+
     pub fn issues(&self) -> Vec<Issue> {
         self.tree.issues()
     }
@@ -690,7 +697,9 @@ impl Ui {
                     });
                 }
             }
-            Key::Delete => {}
+            // Apps act on these themselves (Files: Delete moves to the Trash in F2, the
+            // page keys move the selection a page).
+            Key::Delete | Key::PageUp | Key::PageDown => {}
         }
     }
 
@@ -1828,6 +1837,8 @@ impl View for Ui {
             Input::Key(key) => self.key(key, now),
             Input::Pointer(p) => self.pointer(p, now),
             Input::Text(text) => self.type_text(&text, now),
+            // Apps act on these themselves.
+            Input::Modifiers(_) | Input::Shortcut(_) => {}
         }
         self.take_damage()
     }

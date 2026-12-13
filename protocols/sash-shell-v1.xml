@@ -15,10 +15,11 @@
     protocol adds the state the dock shows and the actions it takes.
 
     Version 1. Changes are made by adding a new version; existing requests and
-    events never change meaning. Version 2 adds set_icon_rect.
+    events never change meaning. Version 2 adds set_icon_rect; version 3 adds
+    start_files.
   </description>
 
-  <interface name="sash_shell_v1" version="2">
+  <interface name="sash_shell_v1" version="3">
     <description summary="window state and actions for the shell">
       Bound once by the shell. Right after the bind, sash-wm sends window_state
       for every listed window. Unknown identifiers in requests are ignored.
@@ -98,6 +99,16 @@
       <arg name="width" type="int"/>
       <arg name="height" type="int"/>
     </request>
+
+    <request name="start_files" since="3">
+      <description summary="start the Files app">
+        sash-wm starts Files itself from its fixed list of programs, with its own
+        privileged connection (it may read the settings and ask for blur, nothing
+        else): a child of the shell gets no privilege. If Files is already running,
+        nothing is started. No path is passed: Files opens the home folder.
+      </description>
+    </request>
+
     <event name="window_state">
       <description summary="a window's state changed (or is sent after the bind)"/>
       <arg name="identifier" type="string"/>

@@ -239,8 +239,8 @@ impl Menu {
         } else {
             "New window"
         };
-        // Settings has one window: no New window once it is open.
-        if windows.is_empty() || apps.settings != Some(index) {
+        // Settings and Files have one window: no New window once it is open.
+        if windows.is_empty() || !apps.is_built_in(index) {
             menu.row(start, Action::Launch(index));
         }
         menu.pin_rows(apps, index);
@@ -264,7 +264,7 @@ impl Menu {
         menu.windows(&[win]);
         if let Some(index) = apps.for_app_id(&win.app_id) {
             menu.separator();
-            if apps.settings != Some(index) {
+            if !apps.is_built_in(index) {
                 menu.row("New window", Action::Launch(index));
             }
             menu.pin_rows(apps, index);

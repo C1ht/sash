@@ -21,6 +21,17 @@ pub enum Key {
     Backspace,
     Delete,
     Menu,
+    PageUp,
+    PageDown,
+}
+
+/// The modifier keys held (Files: Ctrl and Shift with a click select more; Alt with an
+/// arrow goes back or forward).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Modifiers {
+    pub ctrl: bool,
+    pub shift: bool,
+    pub alt: bool,
 }
 
 /// The primary pointer button, and the secondary button's press (a context menu);
@@ -58,6 +69,11 @@ pub enum Input {
     /// Typed text (printable characters only). It is what the user types, so it has
     /// no Debug output of its content.
     Text(String),
+    /// The modifier keys changed (sent on every change, before the key they modify).
+    Modifiers(Modifiers),
+    /// A letter or digit pressed with Ctrl held (lower case): a shortcut, never typed
+    /// text.
+    Shortcut(char),
 }
 
 impl std::fmt::Debug for Input {
@@ -66,6 +82,8 @@ impl std::fmt::Debug for Input {
             Input::Pointer(p) => write!(f, "Pointer({p:?})"),
             Input::Key(k) => write!(f, "Key({k:?})"),
             Input::Text(t) => write!(f, "Text({} bytes)", t.len()),
+            Input::Modifiers(m) => write!(f, "Modifiers({m:?})"),
+            Input::Shortcut(c) => write!(f, "Shortcut({c:?})"),
         }
     }
 }

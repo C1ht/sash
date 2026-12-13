@@ -282,9 +282,12 @@ impl Launcher {
     }
 
     fn icon(&self, apps: &Apps, index: usize) -> Rc<dyn IconSource> {
-        // Settings has the chrome's gear, not a theme icon.
+        // Settings and Files have the chrome's gear and folder, not theme icons.
         if apps.settings == Some(index) {
             return self.symbol(Symbol::Settings);
+        }
+        if apps.files_app == Some(index) {
+            return self.symbol(Symbol::Folder);
         }
         match apps.entries[index]
             .icon

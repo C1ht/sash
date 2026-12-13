@@ -105,7 +105,7 @@ impl GlobalDispatch<SashBlurV1, ()> for Sash {
     }
 
     fn can_view(client: Client, _: &()) -> bool {
-        crate::trust::shell_or_settings(&client)
+        crate::trust::first_party(&client)
     }
 }
 

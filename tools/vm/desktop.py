@@ -100,7 +100,8 @@ try:
     vm.login()
     sh(vm, "dmesg -n 1")
     sh(vm, "mkdir -p /mnt/sash; mountpoint -q /mnt/sash || mount -o ro /dev/sr0 /mnt/sash")
-    sh(vm, "install -o root -g root -m 0755 /mnt/sash/sash-shell /mnt/sash/sash-settings /usr/bin/")
+    sh(vm, "install -o root -g root -m 0755 /mnt/sash/sash-shell /mnt/sash/sash-settings "
+           "/mnt/sash/sash-files /usr/bin/")
     sh(vm, f"rm -rf {STATE}")
     # The session bus and notify-send (owner, after B4a; apt in the guest, as for
     # the cursor theme; a guest set up before then lacks them). Before the session
@@ -108,8 +109,11 @@ try:
     sh(vm, "DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends "
            "dbus-user-session libnotify-bin python3-gi gir1.2-ayatanaappindicator3-0.1 "
            ">/dev/null 2>&1; true", timeout=900)
-    mode = sh(vm, "stat -c '%U %a' /usr/bin/sash-shell /usr/bin/sash-settings").split()
+    mode = sh(vm, "stat -c '%U %a' /usr/bin/sash-shell /usr/bin/sash-settings "
+                  "/usr/bin/sash-files").split()
     print("installed:", mode)
+    # Files reads the shared MIME database (globs2) for types and icons.
+    print("mime database:", sh(vm, "test -f /usr/share/mime/globs2 && echo present || echo missing"))
 
     # 1. The shell: started by sash-wm with the shell role; wallpaper and dock.
     start(vm)
@@ -267,8 +271,8 @@ try:
         sh(vm, f"test -s {pidfile} && kill $(cat {pidfile}) 2>/dev/null; true")
     sh(vm, "cp /tmp/sash.log /tmp/sash-desktop.log; systemctl stop sash-session; chvt 1")
     # Leave the guest as it was for the other scenarios: no kept settings (this run
-    # chose Light) and no installed shell or Settings.
-    sh(vm, f"rm -rf {STATE}; rm -f /usr/bin/sash-shell /usr/bin/sash-settings")
+    # chose Light) and no installed shell, Settings or Files.
+    sh(vm, f"rm -rf {STATE}; rm -f /usr/bin/sash-shell /usr/bin/sash-settings /usr/bin/sash-files")
 finally:
     vm.stop()
     print(f"\n{sum(ok for _, ok in results)} of {len(results)} checks passed")

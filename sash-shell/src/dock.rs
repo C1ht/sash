@@ -212,6 +212,9 @@ impl Dock {
         if entry.is_some() && entry == apps.settings {
             return SymbolIcon::new(self.loader.clone(), Symbol::Settings);
         }
+        if entry.is_some() && entry == apps.files_app {
+            return SymbolIcon::new(self.loader.clone(), Symbol::Folder);
+        }
         let named = entry
             .and_then(|i| apps.entries[i].icon.as_deref())
             .filter(|n| !n.starts_with('/'))

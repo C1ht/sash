@@ -54,6 +54,15 @@ const SETTINGS_ENTRY: &str = "[Desktop Entry]\nType=Application\nName=Settings\n
     Keywords=Preferences;Configuration;Appearance;Wallpaper;Dock;Accent;Theme;\n\
     Categories=Settings;\nExec=sash-settings\n";
 
+/// The Files app's desktop file id; its window's app id is "sash-files".
+pub const FILES_ID: &str = "sash-files.desktop";
+
+/// Files as an app (owner, 2026-12-13): built in like Settings, because sash-wm
+/// starts it (it may read the settings and ask for blur).
+const FILES_ENTRY: &str = "[Desktop Entry]\nType=Application\nName=Files\n\
+    Keywords=Folders;Documents;Downloads;File manager;Explorer;\n\
+    Categories=System;FileTools;FileManager;\nExec=sash-files\n";
+
 /// Terminals for Terminal=true entries (root-owned paths only, as sash-wm's list).
 const TERMINALS: &[&str] = &["/usr/bin/foot", "/usr/bin/x-terminal-emulator"];
 
@@ -90,6 +99,8 @@ pub struct Apps {
     pub files: Option<usize>,
     /// The Settings app's entry, once added (`add_settings`).
     pub settings: Option<usize>,
+    /// The Files app's entry, once added (`add_files`).
+    pub files_app: Option<usize>,
     /// A calendar app (the freedesktop "Calendar" category), for the calendar's Open
     /// Calendar.
     pub calendar: Option<usize>,
@@ -130,6 +141,7 @@ impl Apps {
             pinned,
             files,
             settings: None,
+            files_app: None,
             calendar,
         }
     }
@@ -137,13 +149,26 @@ impl Apps {
     /// Adds the Settings app (when it is installed). A file claiming its id is
     /// replaced by the built-in entry: it is started by sash-wm, never by its Exec.
     pub fn add_settings(&mut self) {
-        if self.settings.is_some() {
-            return;
+        if self.settings.is_none() {
+            self.settings = self.add_built_in(SETTINGS_ENTRY, SETTINGS_ID);
         }
-        let Ok(entry) = desktop::parse(SETTINGS_ENTRY.as_bytes(), SETTINGS_ID, "", None) else {
-            return;
-        };
-        let at = match self.entries.iter().position(|e| e.id == SETTINGS_ID) {
+    }
+
+    /// Adds Files (when it is installed), as `add_settings`.
+    pub fn add_files(&mut self) {
+        if self.files_app.is_none() {
+            self.files_app = self.add_built_in(FILES_ENTRY, FILES_ID);
+        }
+    }
+
+    /// Whether `index` is an app sash-wm starts (Settings, Files): one window each.
+    pub fn is_built_in(&self, index: usize) -> bool {
+        self.settings == Some(index) || self.files_app == Some(index)
+    }
+
+    fn add_built_in(&mut self, text: &str, id: &str) -> Option<usize> {
+        let entry = desktop::parse(text.as_bytes(), id, "", None).ok()?;
+        Some(match self.entries.iter().position(|e| e.id == id) {
             Some(at) => {
                 self.entries[at] = entry;
                 at
@@ -152,8 +177,7 @@ impl Apps {
                 self.entries.push(entry);
                 self.entries.len() - 1
             }
-        };
-        self.settings = Some(at);
+        })
     }
 
     /// The pinned apps' desktop file ids, in dock order.
@@ -296,97 +320,8 @@ pub fn launch_with(entry: &DesktopEntry, files: &[&str], token: Option<&str>) ->
         }
         Err(err) => {
             // The OS error only: never the app's name or command line.
-            eprintln!("sash-shell: an app did not start: {err}");
+            eprintln!("an app did not start: {err}");
             false
-        }
-    }
-}
-
-/// Runs a power action: `/usr/bin/systemctl <verb>` by absolute path, no shell, its
-/// output dropped, reaped (owner, M17).
-pub fn systemctl(verb: &str) -> bool {
-    let spawned = Command::new("/usr/bin/systemctl")
-        .arg(verb)
-        .env_clear()
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn();
-    match spawned {
-        Ok(mut child) => {
-            std::thread::spawn(move || child.wait());
-            true
-        }
-        Err(err) => {
-            eprintln!("sash-shell: systemctl did not start: {err}");
-            false
-        }
-    }
-}
-
-/// Keep awake (quick settings; owner, 2026-12-12): a logind idle inhibitor held by
-/// `/usr/bin/systemd-inhibit --what=idle` around `/usr/bin/cat`, both by absolute path,
-/// no shell, a clean environment. The lock lasts while cat reads our pipe: dropping
-/// this closes it (cat ends, systemd-inhibit ends, logind drops the lock), and so does
-/// the shell exiting for any reason. Nothing is ever killed.
-pub struct KeepAwake {
-    child: Option<std::process::Child>,
-    pipe: Option<std::process::ChildStdin>,
-}
-
-/// The programs Keep awake runs.
-pub const INHIBIT: &str = "/usr/bin/systemd-inhibit";
-pub const CAT: &str = "/usr/bin/cat";
-
-impl KeepAwake {
-    pub fn start() -> Option<Self> {
-        Self::start_with(INHIBIT, CAT)
-    }
-
-    /// `start` with other programs (tests).
-    pub fn start_with(inhibit: &str, cat: &str) -> Option<Self> {
-        let spawned = Command::new(inhibit)
-            .args([
-                "--what=idle",
-                "--who=Sash",
-                "--why=Keep awake is on",
-                "--mode=block",
-                cat,
-            ])
-            .env_clear()
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn();
-        match spawned {
-            Ok(mut child) => {
-                let pipe = child.stdin.take();
-                Some(Self {
-                    child: Some(child),
-                    pipe,
-                })
-            }
-            Err(err) => {
-                eprintln!("sash-shell: Keep awake did not start: {err}");
-                None
-            }
-        }
-    }
-
-    /// Whether the inhibitor still runs (it ends at once without logind).
-    pub fn alive(&mut self) -> bool {
-        self.child
-            .as_mut()
-            .is_some_and(|c| matches!(c.try_wait(), Ok(None)))
-    }
-}
-
-impl Drop for KeepAwake {
-    fn drop(&mut self) {
-        // End of input: cat and systemd-inhibit end; reaped off the main thread.
-        drop(self.pipe.take());
-        if let Some(mut child) = self.child.take() {
-            std::thread::spawn(move || child.wait());
         }
     }
 }
@@ -394,32 +329,6 @@ impl Drop for KeepAwake {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Keep awake ends when dropped, with nothing killed. A script stands in for
-    /// systemd-inhibit: it runs its last argument (cat) as systemd-inhibit does.
-    #[test]
-    fn keep_awake_ends_when_its_pipe_closes() {
-        let dir = std::env::temp_dir().join(format!("sash-keep-awake-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("dir");
-        let inhibit = dir.join("inhibit");
-        std::fs::write(
-            &inhibit,
-            "#!/bin/sh\nfor last; do :; done\nexec \"$last\"\n",
-        )
-        .expect("script");
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&inhibit, std::fs::Permissions::from_mode(0o700)).expect("mode");
-        let mut keep =
-            KeepAwake::start_with(inhibit.to_str().expect("path"), "/bin/cat").expect("started");
-        assert!(keep.alive(), "holds while the pipe is open");
-        let mut child = keep.child.take().expect("child");
-        drop(keep);
-        let status = child.wait().expect("ends");
-        assert!(status.success(), "cat saw the end of its input");
-        let _ = std::fs::remove_dir_all(&dir);
-        // A program that is not there: no Keep awake.
-        assert!(KeepAwake::start_with("/nonexistent/systemd-inhibit", "/bin/cat").is_none());
-    }
 
     fn entry(id: &str, name: &str) -> DesktopEntry {
         let text = format!("[Desktop Entry]\nType=Application\nName={name}\nExec=/bin/true\n");

@@ -297,3 +297,94 @@ glass; the bar is the window glass (no separate bar tone), title 13/500.
   n of m" at 13/400 secondary and the month's 34 x 34 arrows. Empty: "No
   notifications" at 13/400 secondary. The card is one keyboard group (Tab
   reaches it, the arrow keys move inside it).
+
+FILES (owner, 2026-12-13, from the mockup 15; logical px at 1x)
+
+The window: the mockup draws 1500 x 960 with its own 47-high top row (window
+buttons and tabs). Sash keeps its server-side bar (owner: option A), so the window
+is 1500 x 947: the bar 34, then the content 913. Window glass as Settings
+(radius 13, glass; the glass-off surface when the window has no blur). The tab row
+(47 high: tabs 34 high radius 8, the active one white 12% with a 19 px close
+button of white 8%, the others text only at 62%; a 34 x 34 "+" of white 8%) comes
+with tabs (F3).
+- Toolbar 55 high, padding 0 13, gap 8, a hairline below. Buttons 34 x 34,
+  radius 8, white 8%, glyph 17 (24 grid, stroke 1.8): back (92%), forward (62%
+  when it has nowhere to go), search, the list view and grid view (the chosen one
+  white 12% with a 1 px inner outline white 14%, glyph 92%; the other glyph 62%),
+  "Compact" (a text button: 34 high, radius 8, white 8%, padding 0 13, 13/500),
+  the details pane (chosen as the view buttons), the menu. The path: a field
+  filling the rest, 34 high, radius 8, white 8%, padding 0 13, gap 8; parents
+  13/400 at 62%, a chevron 13 (stroke 2.2) at 58% between, the current folder
+  13/600 at 92%.
+- Sidebar 233 wide, padding 5 10 13 13, on the glass. Group headers
+  ("Favourites" padding 8 10 6, "Devices" padding 16 10 6) 13/600 at 58%. Rows 34
+  high, radius 8, padding 0 10, gap 10, glyph 17, label 13/500 at 62%, a trailing
+  value 13/400 at 58%; selected: white 12%, label 92%. Favourites: Home, Documents,
+  Downloads, Pictures, Recent. A drive: the row (padding 0 10 8 around it), then a
+  usage bar 3 high radius 2 (track white 12%, the used part in the accent), then
+  "212 GB free" 13/400 at 58%, 6 below the bar; a removable drive has an eject
+  button 21 x 21, radius 11, white 8%, glyph 13. Trash at the bottom.
+- Content: the page colour (#1D2226) with a hairline on its left.
+  - Grid: padding 0 13 13; headings ("Folders", "Files") 13/600 with the count
+    13/400 at 58%, gap 8, padding 13 8 5. Cells at least 134 wide (columns fill
+    the width), gap 8, radius 13, padding 13 8 10, gap 8; the icon 64, the name
+    13/500 on at most two lines (line 17, cut with an ellipsis), the size 13/400
+    at 62%. An image's thumbnail fits 64 x 46, radius 4.
+  - List: padding 0 8 13. Header 44 high, padding 0 13 0 47, gap 13, 13/600, a
+    hairline below and 5 under it; Name (with the sort arrow, glyph 13), Modified
+    170 wide, Size 90 wide right-aligned. Rows 34 high, radius 8, padding 0 13,
+    gap 13, icon 21, the name 13/500, the date and size 13/400 at 62%.
+  - "Compact": the grid's cells at least 97 wide with icons 34 (PROPOSAL: the
+    mockup shows only the button), the list's rows unchanged.
+  - Selected item: white 12% (PROPOSAL, as the sidebar; the mockup's selected
+    cell styles are not in its markup).
+- Details pane 280 wide, padding 21, a hairline on its left. The preview 212 high,
+  radius 13, white 8%, the picture centred (PROPOSAL: a thumbnail for images,
+  else the type icon at 89; the mockup draws stand-in pages). The name 17/600, 16
+  below the preview, line 1.3; the type and size 13/400 at 62%, 2 below; a
+  hairline, 16 above and 8 below; rows padding 8 0, gap 13, line 1.35, the label
+  13/400 at 62%, the value right-aligned 13/400 at 92%: Location, Modified,
+  Dimensions (images), Permissions, Owner ("you" for the user's own files). Then,
+  13 below, "Open" (34 high, radius 8, the accent fill, text on accent 13/600)
+  and a 34 x 34 menu button of white 8%, gap 8.
+- Status bar 34 high, a hairline above, padding 0 21, 13/400: "16 items, 1
+  selected, 1.2 MB" at 62% on the left, the hint at 58% on the right.
+- Light theme: not drawn (PROPOSAL: the same layout with the light tokens; white
+  12% and 8% become the light overlays).
+- The mockup's 58% (group headers, counts, trailing values, the hint) is drawn
+  with the tertiary token (45%), as Settings' sidebar (PROPOSAL: one level fewer;
+  the owner may ask for a 58% token instead).
+- Behaviour the mockup does not show (all PROPOSAL, F1):
+  - The window opens at 1500 x 947 (the compositor fits it to the output), at
+    least 720 x 480 as Settings.
+  - A double-click is two presses on the same item within 400 ms (GTK's default).
+  - Scrolling moves whole lines (a list row, a row of grid cells or a heading): one
+    line per 34 px of wheel or touchpad travel. Nothing scrolls by the pixel, so a
+    folder of any size only builds the lines that show.
+  - Thumbnails: PNG, JPEG and SVG files of at most 32 MiB, decoded on a worker
+    thread with the wallpaper loader's checks, at most 256 kept in memory (the
+    oldest go first), never written to disk.
+  - A folder shows at most 100 000 entries; past that the status bar says
+    "Showing the first 100 000". Hidden files (a name starting with ".") are not
+    shown (no switch in F1). Recent lists the newest 89 files.
+  - Dates as the mockup: "3 Apr, 09:24" this year, "3 Apr 2025" before (English
+    names, as the clock). Sizes in decimal units as the mockup ("84 KB", "0.8 MB",
+    "212 GB"): under 1000 bytes "n bytes", under 100 KB whole KB, then one decimal
+    under 10 and whole numbers above. Folders show "n items". The details pane's
+    Location is the parent folder with the home folder as "~", Permissions as
+    "rw-r--r--", Owner "you" for the user's own files, else "root" or "user n".
+  - The path: from "Home" inside the home folder, else from "System" (the root);
+    at most the last 4 parents, earlier ones as one "…" crumb.
+  - Search: the search button puts a search field (34 high, as the path) in the
+    path's place; it filters the folder by name as typed; Escape or the button
+    again closes it.
+  - The menu button: a menu in the dock menus' style with Sort by name, modified
+    or size, and ascending or descending (the list's header sorts too).
+  - An empty folder says "This folder is empty", one that cannot be read "This
+    folder cannot be opened", both 13/400 secondary, centred.
+  - Keys: the arrows move the cursor (Shift extends the selection, Ctrl moves it
+    alone), Space selects, Enter opens, Backspace goes to the parent folder,
+    Ctrl+A selects all, Ctrl+F searches, Page Up and Page Down move a screen,
+    Home and End to the first and last, Alt+Left and Alt+Right go back and
+    forward (also the toolbar's buttons: in a nested session Alt is Sash's
+    modifier and never reaches Files).

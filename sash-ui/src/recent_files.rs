@@ -60,6 +60,11 @@ pub fn path() -> Option<PathBuf> {
 
 /// The newest `SHOWN` files of the list at `path` that still exist.
 pub fn load(path: &Path) -> Vec<RecentFile> {
+    load_newest(path, SHOWN)
+}
+
+/// The newest `count` files of the list at `path` that still exist (Files' Recent).
+pub fn load_newest(path: &Path, count: usize) -> Vec<RecentFile> {
     let Ok(meta) = std::fs::metadata(path) else {
         return Vec::new();
     };
@@ -69,11 +74,11 @@ pub fn load(path: &Path) -> Vec<RecentFile> {
     let Ok(bytes) = std::fs::read(path) else {
         return Vec::new();
     };
-    // Checked newest first, only until SHOWN are found (each check is a stat).
+    // Checked newest first, only until `count` are found (each check is a stat).
     parse(&String::from_utf8_lossy(&bytes))
         .into_iter()
         .filter(|f| f.path.is_file())
-        .take(SHOWN)
+        .take(count)
         .collect()
 }
 

@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Files, the desktop's file manager (owner, 2026-12-13; docs/files-investigation.md,
+//! docs/design.md "FILES"). F1: browsing.
+
+pub mod app;
+pub mod format;
+pub mod io;
+pub mod listing;
+pub mod mime;
+pub mod places;
+pub mod remember;

@@ -265,6 +265,53 @@ fn a_spawned_clients_child_is_unprivileged() {
     });
 }
 
+/// Files as a real process (CLAUDE.md, "Files"): started through spawn_privileged with
+/// its role, it sees the settings and blur globals and nothing else privileged (no
+/// layer-shell, no window list, no shell protocol); an app it starts sees neither.
+#[test]
+fn files_started_for_real_reads_settings_and_its_apps_get_nothing() {
+    let dir = Scratch::new();
+    let mut harness = Harness::new();
+    let out = dir.file("files");
+    let command = helper("fork", &out, &harness);
+    harness
+        .server
+        .state
+        .spawn_privileged(command, crate::trust::Role::Files)
+        .expect("spawn");
+    let files = wait_for_list(&mut harness, &out);
+    let app = wait_for_list(&mut harness, &out.with_extension("child"));
+    for wanted in ["sash_settings_v1", "sash_blur_v1"] {
+        assert!(
+            files.iter().any(|i| i == wanted),
+            "Files: {wanted}: {files:?}"
+        );
+        assert!(
+            app.iter().all(|i| i != wanted),
+            "its app: {wanted}: {app:?}"
+        );
+    }
+    for refused in [
+        "zwlr_layer_shell_v1",
+        "sash_shell_v1",
+        "ext_foreign_toplevel_list_v1",
+        STAND_IN,
+    ] {
+        assert!(
+            files.iter().all(|i| i != refused),
+            "Files: {refused}: {files:?}"
+        );
+        assert!(
+            app.iter().all(|i| i != refused),
+            "its app: {refused}: {app:?}"
+        );
+    }
+    assert!(!app.is_empty(), "the app is a normal client");
+    harness.run_until("Files' connection closes", |h| {
+        h.server.state.trust.open == 0
+    });
+}
+
 /// A process running the very same program, connected through the public socket, and a
 /// client claiming a first-party name, stay unprivileged: only the socket counts.
 #[test]

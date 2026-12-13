@@ -53,10 +53,24 @@ pub enum Symbol {
     DockGlyph,
     AppsPage,
     Plus,
+    // Files (owner, 2026-12-13).
+    Home,
+    Download,
+    Drive,
+    Removable,
+    Trash,
+    Back,
+    Forward,
+    List,
+    DetailsPane,
+    More,
+    Eject,
+    ArrowUp,
+    ArrowDown,
 }
 
 impl Symbol {
-    pub const ALL: [Symbol; 47] = [
+    pub const ALL: [Symbol; 60] = [
         Symbol::Power,
         Symbol::Restart,
         Symbol::Suspend,
@@ -104,6 +118,19 @@ impl Symbol {
         Symbol::DockGlyph,
         Symbol::AppsPage,
         Symbol::Plus,
+        Symbol::Home,
+        Symbol::Download,
+        Symbol::Drive,
+        Symbol::Removable,
+        Symbol::Trash,
+        Symbol::Back,
+        Symbol::Forward,
+        Symbol::List,
+        Symbol::DetailsPane,
+        Symbol::More,
+        Symbol::Eject,
+        Symbol::ArrowUp,
+        Symbol::ArrowDown,
     ];
 
     /// The Tabler file name (without ".svg").
@@ -156,6 +183,19 @@ impl Symbol {
             Symbol::DockGlyph => "layout-bottombar",
             Symbol::AppsPage => "apps",
             Symbol::Plus => "plus",
+            Symbol::Home => "home",
+            Symbol::Download => "download",
+            Symbol::Drive => "server",
+            Symbol::Removable => "device-usb",
+            Symbol::Trash => "trash",
+            Symbol::Back => "arrow-left",
+            Symbol::Forward => "arrow-right",
+            Symbol::List => "list",
+            Symbol::DetailsPane => "layout-sidebar-right",
+            Symbol::More => "dots",
+            Symbol::Eject => "player-eject",
+            Symbol::ArrowUp => "arrow-up",
+            Symbol::ArrowDown => "arrow-down",
         }
     }
 
@@ -209,6 +249,19 @@ impl Symbol {
             Symbol::DockGlyph => "Desktop and dock",
             Symbol::AppsPage => "Apps",
             Symbol::Plus => "Add",
+            Symbol::Home => "Home",
+            Symbol::Download => "Downloads",
+            Symbol::Drive => "Drive",
+            Symbol::Removable => "Removable drive",
+            Symbol::Trash => "Trash",
+            Symbol::Back => "Back",
+            Symbol::Forward => "Forward",
+            Symbol::List => "List view",
+            Symbol::DetailsPane => "Details pane",
+            Symbol::More => "More",
+            Symbol::Eject => "Eject",
+            Symbol::ArrowUp => "Ascending",
+            Symbol::ArrowDown => "Descending",
         }
     }
 
@@ -261,6 +314,19 @@ impl Symbol {
             Symbol::DockGlyph => include_bytes!("../../icons/tabler/layout-bottombar.svg"),
             Symbol::AppsPage => include_bytes!("../../icons/tabler/apps.svg"),
             Symbol::Plus => include_bytes!("../../icons/tabler/plus.svg"),
+            Symbol::Home => include_bytes!("../../icons/tabler/home.svg"),
+            Symbol::Download => include_bytes!("../../icons/tabler/download.svg"),
+            Symbol::Drive => include_bytes!("../../icons/tabler/server.svg"),
+            Symbol::Removable => include_bytes!("../../icons/tabler/device-usb.svg"),
+            Symbol::Trash => include_bytes!("../../icons/tabler/trash.svg"),
+            Symbol::Back => include_bytes!("../../icons/tabler/arrow-left.svg"),
+            Symbol::Forward => include_bytes!("../../icons/tabler/arrow-right.svg"),
+            Symbol::List => include_bytes!("../../icons/tabler/list.svg"),
+            Symbol::DetailsPane => include_bytes!("../../icons/tabler/layout-sidebar-right.svg"),
+            Symbol::More => include_bytes!("../../icons/tabler/dots.svg"),
+            Symbol::Eject => include_bytes!("../../icons/tabler/player-eject.svg"),
+            Symbol::ArrowUp => include_bytes!("../../icons/tabler/arrow-up.svg"),
+            Symbol::ArrowDown => include_bytes!("../../icons/tabler/arrow-down.svg"),
         }
     }
 }

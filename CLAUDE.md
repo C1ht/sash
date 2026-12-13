@@ -16,6 +16,8 @@ change this file without the owner's approval.
     the owner after M16; created when the dock is built, E6, not before).
   - `sash-settings` — the Settings app (approved by name after M16;
     created later, not before).
+  - `sash-files` — the Files app (approved by the owner, 2026-12-13; see
+    "Files").
   - `sash-theme` — the theme tokens of docs/design.md (dark and light),
     the appearance choice and the contrast maths, with no dependencies
     (approved by the owner in M18b). sash-wm and sash-ui both take every
@@ -37,7 +39,7 @@ change this file without the owner's approval.
 ## Names
 
 - Use only: sash, sash-wm, sash-ui, sash-text, sash-theme, sash-shell,
-  sash-settings.
+  sash-settings, sash-files.
 - Binary names are sash-<role> (owner, after M16); what the user sees is
   the plain name (the dock, the launcher, Settings).
 - First-party apps get plain, unbranded names: Settings, Files,
@@ -406,6 +408,30 @@ change this file without the owner's approval.
   IconThemePath never read.
 - Titles and menu labels are client text, never logged or recorded. Steps T1 and T2,
   a report and a STOP after each; tests never reach the owner's session bus.
+
+## Files (owner, 2026-12-13)
+
+- docs/files-investigation.md, with the owner's answers. The crate and binary
+  sash-files, shown as "Files", to the mockup 15 (values in docs/design.md).
+- Started by sash-wm like Settings (owner, after the answers): /usr/bin/sash-files on
+  the fixed list, with its own privileged role that may only read the settings and
+  ask for blur (never change a setting, never layer-shell or the window list). The
+  shell asks sash-wm to start it (a request with no path or string); one instance,
+  as Settings. Started any other way it is an ordinary client: the default dark
+  theme, no blur. Apps it opens are ordinary clients.
+- The top row: Sash's server-side bar as for Settings (option A); the tabs and
+  toolbar inside the window.
+- Opening a file: Files asks for an xdg-activation token with the click or key that
+  opened it and gives it to the app (the focused-client rule sash-wm has).
+- Drives: Files may use D-Bus for UDisks2 (other drives, mounting, eject), through
+  the same zbus; text from it is client text.
+- What Files remembers (grid or list, density, the details pane, the sort) is kept in
+  a file of mode 0600 under ~/.local/state/sash/, never folder contents or names.
+- .desktop parsing, the default-app rules and launching move from sash-shell into
+  sash-ui (no new crate).
+- File names and paths are untrusted text (client text): never logged or recorded.
+- Steps F1 (browsing), F2 (file operations, Trash with Undo, drag and drop), F3 (tabs
+  and drives); a report and a STOP after each.
 
 ## BSP tiling (M3)
 

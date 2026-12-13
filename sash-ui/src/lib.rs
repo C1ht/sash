@@ -14,8 +14,11 @@
 
 pub mod anim;
 pub mod app;
+pub mod apps;
 pub mod canvas;
+pub mod clock;
 pub mod damage;
+pub mod desktop;
 mod focus;
 pub mod geometry;
 pub mod icon;
@@ -23,6 +26,7 @@ pub mod input;
 mod layout;
 pub mod panel;
 pub mod protocols;
+pub mod recent_files;
 pub mod theme;
 pub mod tree;
 pub mod ui;
@@ -32,7 +36,7 @@ pub use canvas::{Canvas, Color};
 pub use damage::Damage;
 pub use geometry::Rect;
 pub use icon::{IconLoader, IconName, IconRaster, IconSource, Symbol};
-pub use input::{Input, Key, Pointer};
+pub use input::{Input, Key, Modifiers, Pointer};
 pub use panel::{Edges, Keyboard, Layer, Panel, PanelSpec, Stats, View};
 pub use theme::{Surface, TextLevel, Theme};
 pub use tree::{

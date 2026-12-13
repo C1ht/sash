@@ -67,7 +67,7 @@ use smithay_client_toolkit::{
         WaylandSurface,
         wlr_layer::{self, LayerShell, LayerShellHandler, LayerSurface, LayerSurfaceConfigure},
         xdg::{
-            XdgPositioner, XdgShell,
+            XdgPositioner, XdgShell, XdgSurface,
             popup::{Popup, PopupConfigure, PopupHandler},
             window::{Window, WindowConfigure, WindowDecorations, WindowHandler},
         },
@@ -206,7 +206,7 @@ pub enum PopupSide {
     Right,
 }
 
-/// A popup on one of the app's layer surfaces: `size` (logical), opening on `side`
+/// A popup on one of the app's layer surfaces or windows: `size` (logical), opening on `side`
 /// of `anchor` (a rectangle of the parent, logical), `gap` away from it. The
 /// compositor slides it along the edge, or flips it, to keep it on the output. It
 /// takes the keyboard while open (a grab with the latest press); a press outside it
@@ -234,6 +234,7 @@ enum Command {
     Close(String),
     Minimize(String),
     StartSettings,
+    StartFiles,
     ExitSession,
     DismissGrab(SurfaceId),
     Token(u64, Option<SurfaceId>),
@@ -359,6 +360,12 @@ impl Ctl {
 
     pub fn start_settings(&mut self) {
         self.commands.push(Command::StartSettings);
+    }
+
+    /// Asks sash-wm to start Files (sash_shell_v1 version 3; nothing on an older
+    /// compositor).
+    pub fn start_files(&mut self) {
+        self.commands.push(Command::StartFiles);
     }
 
     pub fn exit_session(&mut self) {
@@ -487,6 +494,7 @@ struct Inner<A: App> {
     pointer_on: Option<SurfaceId>,
     keyboard_on: Option<SurfaceId>,
     shift: bool,
+    modifiers: crate::input::Modifiers,
     /// The latest press or key serial (for activation tokens).
     serial: Option<u32>,
     epoch: Instant,
@@ -544,8 +552,9 @@ impl<A: App> Runtime<A> {
         let xdg = XdgShell::bind(&globals, &qh).ok();
         let shm = Shm::bind(&globals, &qh).map_err(|_| Error::Missing("wl_shm"))?;
         let pool = SlotPool::new(4096, &shm).map_err(|err| Error::Io(io::Error::other(err)))?;
-        // Version 2 adds set_icon_rect; a version 1 compositor never gets it.
-        let shell = globals.bind::<SashShellV1, _, _>(&qh, 1..=2, ()).ok();
+        // Version 2 adds set_icon_rect and 3 start_files; an older compositor never
+        // gets them.
+        let shell = globals.bind::<SashShellV1, _, _>(&qh, 1..=3, ()).ok();
         let list = bind_optional::<ExtForeignToplevelListV1, A>(&globals, &qh);
         let activation = bind_optional::<XdgActivationV1, A>(&globals, &qh);
         let settings = bind_optional::<SashSettingsV1, A>(&globals, &qh);
@@ -588,6 +597,7 @@ impl<A: App> Runtime<A> {
             pointer_on: None,
             keyboard_on: None,
             shift: false,
+            modifiers: crate::input::Modifiers::default(),
             serial: None,
             epoch: Instant::now(),
             shell,
@@ -779,6 +789,13 @@ impl<A: App> Inner<A> {
                     shell.start_settings();
                 }
             }
+            Command::StartFiles => {
+                if let Some(shell) = &self.shell
+                    && shell.version() >= 3
+                {
+                    shell.start_files();
+                }
+            }
             Command::ExitSession => {
                 if let Some(shell) = &self.shell {
                     shell.exit_session();
@@ -848,16 +865,15 @@ impl<A: App> Inner<A> {
     }
 
     fn create_popup(&mut self, id: SurfaceId, spec: &PopupSpec) {
-        let (
-            Some(xdg),
-            Some(Surf {
-                layer: Role::Layer(parent),
-                ..
-            }),
-        ) = (&self.xdg, self.surfaces.get(&spec.parent))
+        // A layer surface (the shell's menus) or a window (Files' menu).
+        let (Some(xdg), Some(Surf { layer: parent, .. })) =
+            (&self.xdg, self.surfaces.get(&spec.parent))
         else {
             return;
         };
+        if matches!(parent, Role::Popup(_)) {
+            return;
+        }
         let Ok(positioner) = XdgPositioner::new(xdg) else {
             return;
         };
@@ -900,10 +916,17 @@ impl<A: App> Inner<A> {
         positioner.set_offset(offset.0, offset.1);
         positioner.set_constraint_adjustment(slide | flip);
         let surface = self.compositor.create_surface(&self.qh);
-        let Ok(popup) = Popup::from_surface(None, &positioner, &self.qh, surface, xdg) else {
+        let window_parent = match parent {
+            Role::Window(w) => Some(w.xdg_surface()),
+            _ => None,
+        };
+        let Ok(popup) = Popup::from_surface(window_parent, &positioner, &self.qh, surface, xdg)
+        else {
             return;
         };
-        parent.get_popup(popup.xdg_popup());
+        if let Role::Layer(layer) = parent {
+            layer.get_popup(popup.xdg_popup());
+        }
         if let (Some(seat), Some(serial)) = (&self.seat, self.serial) {
             popup.xdg_popup().grab(seat, serial);
         }
@@ -1077,7 +1100,20 @@ impl<A: App> Inner<A> {
             Keysym::Delete => Key::Delete,
             Keysym::Menu => Key::Menu,
             Keysym::F10 if self.shift => Key::Menu,
+            Keysym::Page_Up => Key::PageUp,
+            Keysym::Page_Down => Key::PageDown,
             _ => {
+                // Ctrl with a letter or digit: a shortcut (its character from the
+                // keysym), never text. Alt with a letter stays text as before.
+                if self.modifiers.ctrl {
+                    if let Some(c) = event.keysym.key_char()
+                        && c.is_ascii_alphanumeric()
+                    {
+                        self.input(surface, Input::Shortcut(c.to_ascii_lowercase()));
+                        self.draw_all();
+                    }
+                    return;
+                }
                 // Typed text (the launcher's search); control characters are dropped.
                 if let Some(text) = event.utf8.as_deref()
                     && !text.is_empty()
@@ -1449,6 +1485,18 @@ impl<A: App> KeyboardHandler for Inner<A> {
     ) {
         self.shift = false;
         if let Some(id) = self.keyboard_on.take() {
+            // Keys held when the keyboard leaves are not held any more for this app:
+            // a Ctrl held across a focus change must not turn the next click into a
+            // multi-selection.
+            if self.modifiers != crate::input::Modifiers::default() {
+                self.modifiers = crate::input::Modifiers::default();
+                let now = self.now();
+                self.tell(Event::Input {
+                    surface: id,
+                    input: Input::Modifiers(self.modifiers),
+                    now,
+                });
+            }
             self.tell(Event::KeyboardFocus {
                 surface: id,
                 focused: false,
@@ -1501,6 +1549,17 @@ impl<A: App> KeyboardHandler for Inner<A> {
         _: u32,
     ) {
         self.shift = modifiers.shift;
+        let now = crate::input::Modifiers {
+            ctrl: modifiers.ctrl,
+            shift: modifiers.shift,
+            alt: modifiers.alt,
+        };
+        if now != self.modifiers {
+            self.modifiers = now;
+            if let Some(surface) = self.keyboard_on {
+                self.input(surface, Input::Modifiers(now));
+            }
+        }
     }
 }
 

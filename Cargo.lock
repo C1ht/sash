@@ -1945,6 +1945,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "sash-files"
+version = "0.1.0"
+dependencies = [
+ "nix",
+ "png",
+ "sash-text",
+ "sash-theme",
+ "sash-ui",
+]
+
+[[package]]
 name = "sash-settings"
 version = "0.1.0"
 dependencies = [

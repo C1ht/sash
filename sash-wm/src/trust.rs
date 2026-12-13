@@ -48,6 +48,9 @@ pub enum Role {
     Shell,
     /// The Settings app: the settings protocol only.
     Settings,
+    /// The Files app (owner, 2026-12-13): reads the settings (never changes one) and
+    /// asks for blur; nothing else privileged.
+    Files,
 }
 
 /// What sash-wm knows about a privileged connection.
@@ -112,9 +115,14 @@ pub fn shell_only(client: &Client) -> bool {
     role_of(client) == Some(Role::Shell)
 }
 
-/// A global filter: the shell or the Settings app (the settings protocol).
-pub fn shell_or_settings(client: &Client) -> bool {
-    matches!(role_of(client), Some(Role::Shell | Role::Settings))
+/// A global filter: the first-party programs sash-wm started (the settings protocol,
+/// which only Settings may change, and blur).
+pub fn first_party(client: &Client) -> bool {
+    // Every role by name: a new role gets neither until it is added here.
+    matches!(
+        role_of(client),
+        Some(Role::Shell | Role::Settings | Role::Files)
+    )
 }
 
 impl Sash {
@@ -183,6 +191,26 @@ impl Sash {
             // first window is exempt from the typing guard, like a launch.
             Ok(_) => self.focus.note_spawn(),
             Err(err) => tracing::warn!(%err, "could not start Settings"),
+        }
+    }
+
+    /// sash_shell_v1.start_files: starts Files from the fixed list with its own
+    /// privileged connection (the files role), unless it runs already.
+    pub fn start_files(&mut self) {
+        if self.trust.running.iter().any(|(_, r)| *r == Role::Files) {
+            tracing::debug!("Files is running already");
+            return;
+        }
+        let Some(path) = crate::programs::find(crate::programs::Program::Files) else {
+            tracing::warn!("Files is not installed (or not root-owned)");
+            return;
+        };
+        let mut command = Command::new(path);
+        clean_environment(&mut command);
+        match self.spawn_privileged(command, Role::Files) {
+            // Started by the user through the shell, as Settings.
+            Ok(_) => self.focus.note_spawn(),
+            Err(err) => tracing::warn!(%err, "could not start Files"),
         }
     }
 

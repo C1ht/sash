@@ -161,6 +161,20 @@ impl IconLoader {
         })
     }
 
+    /// Whether the theme (or its parents, hicolor, pixmaps) has `name` for `px` device
+    /// pixels at `scale`: a lookup only, nothing is read or drawn (Files picks the
+    /// first of a type's icon names that exists).
+    pub fn has_named(&mut self, name: &IconName, px: u32, scale: f32) -> bool {
+        let scale = if scale.is_finite() && scale >= 1.0 {
+            (scale.ceil() as u32).min(16)
+        } else {
+            1
+        };
+        let size = (px.clamp(1, super::MAX_ICON_PX) / scale).max(1);
+        let theme = self.theme.clone();
+        self.themes.find(name, size, scale, &theme).is_some()
+    }
+
     /// An icon from a checked absolute path (Desktop Entry `Icon=/...`).
     pub fn path(&mut self, path: &IconPath, px: u32) -> Rc<IconRaster> {
         let file = path.path().to_path_buf();
