@@ -87,6 +87,9 @@ pub struct Settings {
     /// (Adwaita, then hicolor).
     pub icon_theme: String,
     pub font_size: u32,
+    /// The kept monitor mode (display_mode.rs): "automatic" (the M9 rule) or
+    /// "WxH@mHz". Changed only through a kept trial, never by a plain set.
+    pub monitor_mode: String,
 }
 
 impl Default for Settings {
@@ -113,6 +116,7 @@ impl Default for Settings {
             blur: crate::blur::BLUR as u32,
             icon_theme: String::new(),
             font_size: 13,
+            monitor_mode: "automatic".into(),
         }
     }
 }
@@ -326,16 +330,26 @@ impl Settings {
         let mut settings = Settings::default();
         for line in text.lines() {
             if let Some((key, value)) = line.split_once('=') {
-                let _ = settings.set(key.trim(), value.trim());
+                let (key, value) = (key.trim(), value.trim());
+                if key == "monitor.mode" {
+                    if crate::display_mode::Choice::parse(value).is_some() {
+                        settings.monitor_mode = value.into();
+                    }
+                    continue;
+                }
+                let _ = settings.set(key, value);
             }
         }
         settings
     }
 
     pub fn serialize(&self) -> String {
-        KEYS.iter()
+        let mut text: String = KEYS
+            .iter()
             .filter_map(|k| self.get(k).map(|v| format!("{k}={v}\n")))
-            .collect()
+            .collect();
+        text.push_str(&format!("monitor.mode={}\n", self.monitor_mode));
+        text
     }
 }
 
@@ -475,7 +489,32 @@ impl Sash {
                 to.setting(key.into(), value);
             }
         }
+        for key in crate::display_mode::KEYS {
+            to.setting(key.into(), self.monitor_value(key));
+        }
         to.done();
+    }
+
+    /// Sends these values to every bound object, then done.
+    pub fn broadcast_settings(&self, pairs: &[(String, String)]) {
+        if pairs.is_empty() {
+            return;
+        }
+        for bound in &self.settings.bound {
+            for (key, value) in pairs {
+                bound.setting(key.clone(), value.clone());
+            }
+            bound.done();
+        }
+    }
+
+    /// Writes the state file (if kept).
+    pub fn save_settings(&self) {
+        if let Some(path) = self.settings.path.as_deref()
+            && let Err(err) = save(path, &self.settings.values)
+        {
+            tracing::warn!(%err, "settings not saved");
+        }
     }
 }
 
@@ -538,22 +577,20 @@ impl Dispatch<SashSettingsV1, ()> for Sash {
                     resource.refused(key, Refusal::ReadOnly);
                     return;
                 }
+                // The monitor's mode goes through its trial (display_mode.rs).
+                if key.starts_with("monitor.") {
+                    state.monitor_request(resource, &key, &value);
+                    return;
+                }
                 if let Err(reason) = state.settings.values.set(&key, &value) {
                     resource.refused(key, reason);
                     return;
                 }
                 tracing::info!(key, "setting changed");
                 state.apply_setting(&key);
-                if let Some(path) = state.settings.path.clone()
-                    && let Err(err) = save(&path, &state.settings.values)
-                {
-                    tracing::warn!(%err, "settings not saved");
-                }
+                state.save_settings();
                 let value = state.settings.values.get(&key).unwrap_or_default();
-                for bound in &state.settings.bound {
-                    bound.setting(key.clone(), value.clone());
-                    bound.done();
-                }
+                state.broadcast_settings(&[(key, value)]);
                 // Theme changes redraw every bar.
                 state.arrange();
             }

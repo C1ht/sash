@@ -1,0 +1,380 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Choosing the monitor's mode (step S3; CLAUDE.md, "A comprehensive Settings": the M9
+//! rule "mode selection, no setting" is lifted under "monitors"). One monitor.
+//!
+//! Over sash_settings_v1 (keys, version 1 unchanged): sash-wm sends `monitor.modes`
+//! (the offered modes, "WxH@mHz" joined by commas; empty when the backend cannot change
+//! the mode, as nested), `monitor.current`, `monitor.recommended` (the M9 rule's
+//! choice), `monitor.trial` ("on" while a new mode waits to be kept) and `monitor.mode`
+//! (the kept choice: "automatic" or a mode). Settings sets `monitor.try` (a mode or
+//! "automatic") and `monitor.trial` ("keep" or "revert").
+//!
+//! A tried mode is validated by the backend (a TEST_ONLY commit, as at startup) before
+//! anything changes; refused, nothing changes. Then it is on trial: unless kept within
+//! 15 s (a constant), sash-wm goes back to the mode in use before by itself, with or
+//! without Settings still running. Only a kept choice is saved, so a crash during a
+//! trial never starts the next session in it. A second try during a trial still goes
+//! back to the mode kept before the first.
+
+use std::time::Duration;
+
+use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
+
+use crate::{
+    sash_protocols::settings::sash_settings_v1::{Refusal, SashSettingsV1},
+    state::Sash,
+};
+
+/// How long a new mode waits to be kept (owner: 15 s).
+pub const TRIAL: Duration = Duration::from_secs(15);
+/// At most this many modes are offered (the rest, the smallest, are left out).
+pub const MAX_MODES: usize = 64;
+
+/// The keys sent besides the stored settings, in order.
+pub const KEYS: [&str; 5] = [
+    "monitor.modes",
+    "monitor.current",
+    "monitor.recommended",
+    "monitor.trial",
+    "monitor.mode",
+];
+
+/// A mode as Settings sees it: its size and exact refresh rate in mHz.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ModeName {
+    pub width: u16,
+    pub height: u16,
+    pub mhz: u32,
+}
+
+impl ModeName {
+    /// "5120x1440@239761".
+    pub fn parse(text: &str) -> Option<Self> {
+        let (size, mhz) = text.split_once('@')?;
+        let (width, height) = size.split_once('x')?;
+        let digits =
+            |s: &str| !s.is_empty() && s.len() <= 9 && s.bytes().all(|b| b.is_ascii_digit());
+        if !digits(width) || !digits(height) || !digits(mhz) {
+            return None;
+        }
+        Some(Self {
+            width: width.parse().ok()?,
+            height: height.parse().ok()?,
+            mhz: mhz.parse().ok()?,
+        })
+    }
+
+    pub fn text(&self) -> String {
+        format!("{}x{}@{}", self.width, self.height, self.mhz)
+    }
+}
+
+/// What Settings asked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Choice {
+    /// The M9 selection rule.
+    Automatic,
+    Mode(ModeName),
+}
+
+impl Choice {
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "automatic" => Some(Self::Automatic),
+            _ => ModeName::parse(text).map(Self::Mode),
+        }
+    }
+
+    pub fn text(&self) -> String {
+        match self {
+            Self::Automatic => "automatic".into(),
+            Self::Mode(m) => m.text(),
+        }
+    }
+}
+
+/// What the backend is asked to do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Change {
+    /// Use this mode if it passes its test commit; else change nothing.
+    Try(ModeName),
+    /// Go back to this mode; if it no longer passes, the M9 rule's candidates in order.
+    /// While the session is paused or the display is off, it is applied when they
+    /// come back.
+    Revert(ModeName),
+}
+
+/// Applies a change and returns the mode in use afterwards (None: nothing changed).
+pub type SetMode = Box<dyn FnMut(&mut Sash, Change) -> Option<ModeName>>;
+
+/// A mode on trial.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Trial {
+    /// The mode in use before the first try.
+    kept: ModeName,
+    choice: Choice,
+    generation: u64,
+}
+
+/// The monitor's modes and the trial.
+pub struct Monitor {
+    /// Empty: the mode cannot be changed here (nested).
+    pub modes: Vec<ModeName>,
+    pub current: Option<ModeName>,
+    pub recommended: Option<ModeName>,
+    /// Set by the DRM backend.
+    pub set_mode: Option<SetMode>,
+    /// TRIAL, shorter in tests.
+    pub trial_length: Duration,
+    trial: Option<Trial>,
+    generation: u64,
+}
+
+impl Default for Monitor {
+    fn default() -> Self {
+        Self {
+            modes: Vec::new(),
+            current: None,
+            recommended: None,
+            set_mode: None,
+            trial_length: TRIAL,
+            trial: None,
+            generation: 0,
+        }
+    }
+}
+
+impl Monitor {
+    /// The mode a choice means here, if it is offered.
+    fn resolve(&self, choice: Choice) -> Option<ModeName> {
+        let mode = match choice {
+            Choice::Automatic => self.recommended?,
+            Choice::Mode(m) => m,
+        };
+        self.modes.contains(&mode).then_some(mode)
+    }
+
+    fn value(&self, key: &str) -> String {
+        let name = |m: Option<ModeName>| m.map(|m| m.text()).unwrap_or_default();
+        match key {
+            "monitor.modes" => self
+                .modes
+                .iter()
+                .map(ModeName::text)
+                .collect::<Vec<_>>()
+                .join(","),
+            "monitor.current" => name(self.current),
+            "monitor.recommended" => name(self.recommended),
+            "monitor.trial" => if self.trial.is_some() { "on" } else { "off" }.into(),
+            _ => String::new(),
+        }
+    }
+}
+
+impl Sash {
+    /// The value of one of `KEYS`.
+    pub fn monitor_value(&self, key: &str) -> String {
+        match key {
+            "monitor.mode" => self.settings.values.monitor_mode.clone(),
+            _ => self.monitor.value(key),
+        }
+    }
+
+    /// What the backend offers and uses (DRM at startup and after a reconnect; nested:
+    /// no modes, the window's size). Sent to Settings.
+    pub fn set_monitor(
+        &mut self,
+        mut modes: Vec<ModeName>,
+        current: Option<ModeName>,
+        recommended: Option<ModeName>,
+    ) {
+        modes.truncate(MAX_MODES);
+        let m = &mut self.monitor;
+        if m.modes == modes && m.current == current && m.recommended == recommended {
+            return;
+        }
+        m.modes = modes;
+        m.current = current;
+        m.recommended = recommended;
+        self.send_monitor(&["monitor.modes", "monitor.current", "monitor.recommended"]);
+    }
+
+    /// Nested: no modes to choose, only the window's size.
+    pub fn set_window_size(&mut self, width: i32, height: i32) {
+        let name = ModeName {
+            width: width.clamp(0, u16::MAX as i32) as u16,
+            height: height.clamp(0, u16::MAX as i32) as u16,
+            mhz: 0,
+        };
+        self.set_monitor(Vec::new(), Some(name), None);
+    }
+
+    fn send_monitor(&self, keys: &[&str]) {
+        let pairs: Vec<(String, String)> = keys
+            .iter()
+            .map(|k| ((*k).to_owned(), self.monitor_value(k)))
+            .collect();
+        self.broadcast_settings(&pairs);
+    }
+
+    /// A set request for a `monitor.` key (only Settings gets here).
+    pub fn monitor_request(&mut self, resource: &SashSettingsV1, key: &str, value: &str) {
+        let refused = match key {
+            "monitor.try" => match Choice::parse(value) {
+                Some(choice) => self.try_mode(choice),
+                None => Err(Refusal::InvalidValue),
+            },
+            "monitor.trial" => match value {
+                "keep" => {
+                    self.keep_mode();
+                    Ok(())
+                }
+                "revert" => {
+                    self.revert_mode();
+                    Ok(())
+                }
+                _ => Err(Refusal::InvalidValue),
+            },
+            // Sent by sash-wm, never set.
+            k if KEYS.contains(&k) => Err(Refusal::InvalidValue),
+            _ => Err(Refusal::UnknownKey),
+        };
+        if let Err(reason) = refused {
+            resource.refused(key.into(), reason);
+        }
+    }
+
+    fn change_mode(&mut self, change: Change) -> Option<ModeName> {
+        let mut set = self.monitor.set_mode.take()?;
+        let now = set(self, change);
+        self.monitor.set_mode = Some(set);
+        now
+    }
+
+    fn try_mode(&mut self, choice: Choice) -> Result<(), Refusal> {
+        let wanted = self.monitor.resolve(choice).ok_or(Refusal::InvalidValue)?;
+        let current = self.monitor.current.ok_or(Refusal::InvalidValue)?;
+        if self.monitor.set_mode.is_none() {
+            return Err(Refusal::InvalidValue);
+        }
+        match self.monitor.trial {
+            // Nothing to see: the choice is kept at once (no risk).
+            None if wanted == current => {
+                self.save_monitor_choice(choice);
+                return Ok(());
+            }
+            // Already on trial: only the choice changes.
+            Some(ref mut trial) if wanted == current => {
+                trial.choice = choice;
+                return Ok(());
+            }
+            _ => {}
+        }
+        let kept = self.monitor.trial.map_or(current, |t| t.kept);
+        if self.change_mode(Change::Try(wanted)) != Some(wanted) {
+            tracing::info!(
+                mode = wanted.text(),
+                "the tried mode did not pass; nothing changed"
+            );
+            return Err(Refusal::InvalidValue);
+        }
+        self.monitor.current = Some(wanted);
+        if wanted == kept {
+            // Back where it was: nothing left to keep.
+            self.monitor.trial = None;
+            self.save_monitor_choice(choice);
+            self.send_monitor(&["monitor.current", "monitor.trial"]);
+            return Ok(());
+        }
+        self.monitor.generation += 1;
+        let generation = self.monitor.generation;
+        self.monitor.trial = Some(Trial {
+            kept,
+            choice,
+            generation,
+        });
+        tracing::info!(mode = wanted.text(), from = kept.text(), "mode on trial");
+        let armed = self.loop_handle.insert_source(
+            Timer::from_duration(self.monitor.trial_length),
+            move |_, _, server| {
+                if server.state.monitor.trial.map(|t| t.generation) == Some(generation) {
+                    tracing::info!("the new mode was not kept in time; going back");
+                    server.state.revert_mode();
+                }
+                TimeoutAction::Drop
+            },
+        );
+        if armed.is_err() {
+            // No timer, no trial: back at once.
+            self.revert_mode();
+            return Err(Refusal::InvalidValue);
+        }
+        self.send_monitor(&["monitor.current", "monitor.trial"]);
+        Ok(())
+    }
+
+    fn keep_mode(&mut self) {
+        if let Some(trial) = self.monitor.trial.take() {
+            tracing::info!("the new mode is kept");
+            self.save_monitor_choice(trial.choice);
+            self.send_monitor(&["monitor.trial"]);
+        }
+    }
+
+    /// Ends a trial by going back to the mode kept before it.
+    pub fn revert_mode(&mut self) {
+        let Some(trial) = self.monitor.trial.take() else {
+            return;
+        };
+        if let Some(now) = self.change_mode(Change::Revert(trial.kept)) {
+            self.monitor.current = Some(now);
+        }
+        self.send_monitor(&["monitor.current", "monitor.trial"]);
+    }
+
+    fn save_monitor_choice(&mut self, choice: Choice) {
+        let text = choice.text();
+        if self.settings.values.monitor_mode == text {
+            return;
+        }
+        self.settings.values.monitor_mode = text;
+        self.save_settings();
+        self.send_monitor(&["monitor.mode"]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_and_choices_parse_strictly() {
+        let m = ModeName::parse("5120x1440@239761").unwrap();
+        assert_eq!((m.width, m.height, m.mhz), (5120, 1440, 239_761));
+        assert_eq!(m.text(), "5120x1440@239761");
+        for bad in [
+            "",
+            "5120x1440",
+            "5120x1440@",
+            "x1440@60000",
+            "5120x1440@60.0",
+            "-1x2@3",
+            "5120 x1440@60000",
+            "99999x1@1",
+            "1x1@99999999999",
+            "automatic ",
+        ] {
+            assert_eq!(Choice::parse(bad), None, "{bad:?}");
+        }
+        assert_eq!(Choice::parse("automatic"), Some(Choice::Automatic));
+        assert_eq!(
+            Choice::parse("1920x1080@60000"),
+            Some(Choice::Mode(ModeName {
+                width: 1920,
+                height: 1080,
+                mhz: 60_000
+            }))
+        );
+    }
+}

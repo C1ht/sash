@@ -87,7 +87,14 @@ use self::{
 use super::recovery::{self, Failure, Recovery, Watchdog};
 #[cfg(debug_assertions)]
 use super::recovery::{Faults, Injected};
-use crate::{dmabuf, keybinds::Modifier, output, render, server::Server, state::Sash};
+use crate::{
+    display_mode::{Change, ModeName},
+    dmabuf,
+    keybinds::Modifier,
+    output, render,
+    server::Server,
+    state::Sash,
+};
 
 #[cfg(debug_assertions)]
 pub use self::mode::ModeRequest;
@@ -139,6 +146,11 @@ struct Drm {
     cap_timer: bool,
     /// The connector came back: the next frame is a full modeset.
     modeset_pending: bool,
+    /// The modes Settings may choose (display_mode.rs), with their timings.
+    offered: Vec<(ModeName, Mode)>,
+    /// A revert asked for while the session was paused or the display off: applied
+    /// when they come back.
+    revert_pending: Option<Mode>,
     /// When the connector is re-checked after udev events (merged, input first).
     recheck: recheck::Recheck,
     /// Frames whose page flip was refused because DRM master was already gone (the
@@ -213,8 +225,33 @@ pub fn start(
         connector,
         info,
         crtc,
-        candidates,
+        mut candidates,
     } = choose_output(&device, &options)?;
+    // The mode kept in Settings (step S3) is tried first, if the display still offers
+    // it; then the M9 rule's candidates, so a mode that no longer passes falls back.
+    #[cfg(debug_assertions)]
+    let requested = options.mode.is_some();
+    #[cfg(not(debug_assertions))]
+    let requested = false;
+    let saved = crate::settings::state_path()
+        .map(|p| crate::settings::load(&p).monitor_mode)
+        .and_then(|text| match crate::display_mode::Choice::parse(&text) {
+            Some(crate::display_mode::Choice::Mode(name)) => Some(name),
+            _ => None,
+        });
+    if let Some(name) = saved.filter(|_| !requested)
+        && let Some(&mode) = info
+            .modes()
+            .iter()
+            .find(|m| mode_name_of(m) == name && !m.flags().contains(ModeFlags::INTERLACE))
+    {
+        tracing::info!(
+            mode = mode_name(&mode),
+            "the mode kept in Settings is tried first"
+        );
+        candidates.insert(0, mode);
+    }
+    let recommended = choose_output_recommended(&info);
     let name = format!("{}-{}", info.interface().as_str(), info.interface_id());
     let size_mm = info.size().map_or((0, 0), |(w, h)| (w as i32, h as i32));
     tracing::info!(
@@ -320,6 +357,8 @@ pub fn start(
             idle_callbacks: Rc::new(Cell::new(false)),
             cap_timer: false,
             modeset_pending: false,
+            offered: Vec::new(),
+            revert_pending: None,
             recheck: recheck::Recheck::default(),
             flips_refused: 0,
             resume: None,
@@ -335,6 +374,22 @@ pub fn start(
             faults,
         })
     });
+    // The monitor's modes (display_mode.rs): offered to Settings; a chosen one is
+    // applied here.
+    {
+        let mut d = drm.borrow_mut();
+        d.offered = offered_modes(&info);
+        let names = d.offered.iter().map(|(n, _)| *n).collect();
+        let current = mode_name_of(&d.mode);
+        drop(d);
+        state.set_monitor(names, Some(current), recommended);
+    }
+    let drm_for_modes = Rc::downgrade(&drm);
+    state.monitor.set_mode = Some(Box::new(move |state, change| {
+        let drm = drm_for_modes.upgrade()?;
+        let mut drm = drm.borrow_mut();
+        drm.change_mode(change, state)
+    }));
     // The pointer settings (settings.rs) reach every libinput device.
     let drm_for_settings = Rc::downgrade(&drm);
     state.input_settings = Some(Box::new(move |settings| {
@@ -497,6 +552,33 @@ fn mode_name(mode: &Mode) -> String {
     let (width, height) = mode.size();
     let hz = exact_refresh_mhz(mode) as f64 / 1000.0;
     format!("{width}x{height}@{hz:.3}")
+}
+
+/// A mode as Settings sees it.
+fn mode_name_of(mode: &Mode) -> ModeName {
+    let (width, height) = mode.size();
+    ModeName {
+        width,
+        height,
+        mhz: exact_refresh_mhz(mode),
+    }
+}
+
+/// The modes Settings may choose, with their timings (mode::offered).
+fn offered_modes(info: &connector::Info) -> Vec<(ModeName, Mode)> {
+    let connector = connector_info(info.handle(), info);
+    mode::offered(&connector)
+        .into_iter()
+        .map(|(name, i)| (name, info.modes()[i]))
+        .collect()
+}
+
+/// The M9 rule's first choice (not yet validated), shown as recommended.
+fn choose_output_recommended(info: &connector::Info) -> Option<ModeName> {
+    let connector = connector_info(info.handle(), info);
+    mode::candidates(&connector)
+        .first()
+        .map(|&i| mode_name_of(&info.modes()[i]))
 }
 
 /// The exact refresh rate in mHz: pixel clock / (htotal x vtotal); the kernel's
@@ -1276,13 +1358,29 @@ impl Drm {
                 self.queued = None;
             }
             (false, true) => {
-                if !offers_mode {
+                self.offered = offered_modes(&info);
+                let names = self.offered.iter().map(|(n, _)| *n).collect();
+                let recommended = choose_output_recommended(&info);
+                if let Some(mode) = self.revert_pending.take()
+                    && info.modes().iter().any(|m| same_timings(m, &mode))
+                {
+                    // A trial ended while the display was off.
+                    self.switch_mode(&[mode], state, "a trial ended while the display was off");
+                }
+                // Asked again: a revert above may have changed the mode in use.
+                if !info.modes().iter().any(|m| same_timings(m, &self.mode)) {
                     let order = mode::candidates(&connector_info(self.connector, &info));
                     let candidates: Vec<Mode> = order.iter().map(|&i| info.modes()[i]).collect();
-                    if !self.switch_mode(&candidates, state) {
+                    if !self.switch_mode(
+                        &candidates,
+                        state,
+                        "the display no longer offers the mode in use",
+                    ) {
+                        state.set_monitor(names, None, recommended);
                         return;
                     }
                 }
+                state.set_monitor(names, Some(mode_name_of(&self.mode)), recommended);
                 tracing::info!(
                     mode = format!(
                         "{}x{}@{}",
@@ -1305,10 +1403,11 @@ impl Drm {
     /// from the next frame on; the compositor, the output clients see, the layout area
     /// (the normal output-resize path) and the pacing follow. Returns false if none
     /// passes (the display stays dark).
-    fn switch_mode(&mut self, candidates: &[Mode], state: &mut Sash) -> bool {
+    fn switch_mode(&mut self, candidates: &[Mode], state: &mut Sash, why: &str) -> bool {
         tracing::info!(
             candidates = ?candidates.iter().map(mode_name).collect::<Vec<_>>(),
-            "the display no longer offers the mode in use; mode candidates"
+            why,
+            "mode candidates"
         );
         let Some(mode) = validate(candidates, mode_name, |mode| {
             #[cfg(debug_assertions)]
@@ -1320,7 +1419,7 @@ impl Drm {
             tracing::warn!("no mode passed its test commit; the display stays dark");
             return false;
         };
-        tracing::info!(from = ?self.mode, to = ?mode, "the display no longer offers the mode in use; switching");
+        tracing::info!(from = ?self.mode, to = ?mode, why, "switching mode");
         self.mode = mode;
         self.refresh = refresh_period(&mode);
         self.pacer.set_refresh(self.refresh);
@@ -1328,6 +1427,49 @@ impl Drm {
         let (width, height) = mode.size();
         state.set_layout_area((width as i32, height as i32).into());
         true
+    }
+
+    /// A mode chosen in Settings (display_mode.rs). Returns the mode in use afterwards,
+    /// or None if nothing changed.
+    fn change_mode(&mut self, change: Change, state: &mut Sash) -> Option<ModeName> {
+        let (name, revert) = match change {
+            Change::Try(name) => (name, false),
+            Change::Revert(name) => (name, true),
+        };
+        let wanted = self
+            .offered
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, m)| *m);
+        if self.tracker.is_paused() || !self.pacer.is_connected() {
+            // No test commit is possible now; a revert waits for the way back.
+            if revert && let Some(mode) = wanted {
+                self.revert_pending = Some(mode);
+                return Some(name);
+            }
+            return None;
+        }
+        let mut candidates: Vec<Mode> = wanted.into_iter().collect();
+        if revert {
+            // If the old mode no longer passes: the M9 rule.
+            if let Ok(info) = self.device.get_connector(self.connector, false) {
+                let order = mode::candidates(&connector_info(self.connector, &info));
+                candidates.extend(order.iter().map(|&i| info.modes()[i]));
+            }
+        }
+        if candidates.is_empty() {
+            return None;
+        }
+        let why = if revert {
+            "going back from a trial"
+        } else {
+            "a mode chosen in Settings"
+        };
+        if !self.switch_mode(&candidates, state, why) {
+            return None;
+        }
+        state.request_redraw();
+        Some(mode_name_of(&self.mode))
     }
 
     /// Clears the CRTC, so that the next frame commits a full modeset (a plain page flip
@@ -1366,6 +1508,23 @@ impl Drm {
                 }
             }
             Step::RedrawAll => {
+                if let Some(mode) = self.revert_pending.take() {
+                    // A trial ended while the session was paused: that mode, else the
+                    // M9 rule's candidates; Settings is told what is in use.
+                    let mut candidates = vec![mode];
+                    if let Ok(info) = self.device.get_connector(self.connector, false) {
+                        let order = mode::candidates(&connector_info(self.connector, &info));
+                        candidates.extend(order.iter().map(|&i| info.modes()[i]));
+                    }
+                    self.switch_mode(
+                        &candidates,
+                        state,
+                        "a trial ended while the session was paused",
+                    );
+                    let (modes, recommended) =
+                        (state.monitor.modes.clone(), state.monitor.recommended);
+                    state.set_monitor(modes, Some(mode_name_of(&self.mode)), recommended);
+                }
                 self.compositor.reset_buffers();
                 if self.pacer.resume() {
                     self.render(state);

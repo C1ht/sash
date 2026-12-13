@@ -219,7 +219,7 @@ impl SettingsApp {
                 );
                 continue;
             }
-            self.picker_with(group, role.key, role.title, None, current_name, options, 3);
+            let _ = self.picker_with(group, role.key, role.title, None, current_name, options, 3);
         }
         self.startup_section(column, &data);
         if let Some(note) = self.apps_state.note {

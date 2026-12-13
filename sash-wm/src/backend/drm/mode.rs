@@ -11,6 +11,8 @@
 //!   resolution of the same aspect, largest first, from its highest refresh down.
 //! - Debug builds: `--mode WxH@R` asks for one mode instead.
 
+use crate::display_mode::ModeName;
+
 /// A connector as the selection sees it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConnectorInfo {
@@ -131,6 +133,32 @@ pub fn candidates(connector: &ConnectorInfo) -> Vec<usize> {
         order.extend(at);
     }
     order
+}
+
+/// The modes Settings may choose (step S3): every non-interlaced mode once (the first
+/// in the kernel's order for each size and exact rate), largest first, then fastest;
+/// at most `display_mode::MAX_MODES`. Each with its index in `connector.modes`.
+pub fn offered(connector: &ConnectorInfo) -> Vec<(ModeName, usize)> {
+    let mut out: Vec<(ModeName, usize)> = Vec::new();
+    for (i, m) in connector.modes.iter().enumerate() {
+        let name = ModeName {
+            width: m.width,
+            height: m.height,
+            mhz: m.refresh_mhz,
+        };
+        if !m.interlaced && !out.iter().any(|(n, _)| *n == name) {
+            out.push((name, i));
+        }
+    }
+    out.sort_by_key(|(n, _)| {
+        (
+            std::cmp::Reverse(n.width as u32 * n.height as u32),
+            std::cmp::Reverse(n.width),
+            std::cmp::Reverse(n.mhz),
+        )
+    });
+    out.truncate(crate::display_mode::MAX_MODES);
+    out
 }
 
 /// A mode asked for with `--mode WxH@R` (debug builds).
@@ -445,6 +473,46 @@ mod tests {
         assert!(ModeFaults::parse(Some("5120x1440"), None).is_err());
         assert!(ModeFaults::parse(Some("5120x1440@240,junk"), None).is_err());
         assert!(ModeFaults::parse(None, Some("yes")).is_err());
+    }
+
+    /// Settings' list (step S3): every non-interlaced size and rate once, largest
+    /// then fastest; at most MAX_MODES.
+    #[test]
+    fn offered_modes_are_unique_largest_then_fastest() {
+        let mut interlaced = mode(1920, 1080, 120_000, false);
+        interlaced.interlaced = true;
+        let c = connector(
+            1,
+            (0, 0),
+            vec![
+                mode(1920, 1080, 60_000, false),
+                mode(5120, 1440, 59_977, false),
+                mode(5120, 1440, 239_761, true),
+                mode(1920, 1080, 60_000, false),
+                interlaced,
+                mode(3840, 1080, 119_974, false),
+            ],
+        );
+        let names: Vec<String> = offered(&c).iter().map(|(n, _)| n.text()).collect();
+        assert_eq!(
+            names,
+            [
+                "5120x1440@239761",
+                "5120x1440@59977",
+                "3840x1080@119974",
+                "1920x1080@60000"
+            ]
+        );
+        assert_eq!(offered(&c)[3].1, 0, "the first of two equal modes");
+        let many = connector(
+            1,
+            (0, 0),
+            (0..100)
+                .map(|i| mode(640 + i, 480, 60_000, false))
+                .collect(),
+        );
+        assert_eq!(offered(&many).len(), crate::display_mode::MAX_MODES);
+        assert_eq!(offered(&many)[0].0.width, 739, "the largest kept");
     }
 
     #[cfg(debug_assertions)]

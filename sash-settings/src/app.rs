@@ -29,6 +29,7 @@ use sash_ui::{
 
 mod apps;
 mod bluetooth;
+mod displays;
 mod network;
 pub use apps::AppsData;
 mod shortcuts;
@@ -129,8 +130,6 @@ pub const PAGES: [Page; 14] = [
 enum Missing {
     /// It needs system services over D-Bus (not approved yet).
     Services,
-    /// Nothing to set there yet.
-    NotBuilt,
 }
 
 struct PageInfo {
@@ -186,9 +185,9 @@ const GROUPS: [(Option<&str>, &[PageInfo]); 3] = [
                 Page::Displays,
                 "Displays",
                 Symbol::Desktop,
-                "Resolution, scale and arrangement.",
-                "monitors resolution scale",
-                Some(Missing::NotBuilt),
+                "Resolution and refresh rate.",
+                "monitors resolution refresh rate hz scale screen",
+                None,
             ),
             info(
                 Page::Sound,
@@ -403,6 +402,8 @@ enum Target {
     Toggle(&'static str),
     /// Opens or closes a picker row's choices.
     Open(&'static str),
+    /// A page of the Displays page's resolution choices.
+    SizesPage(usize),
     /// Make this output or input (PipeWire's id) the default (the Sound page).
     UseDevice(u32),
     Blur,
@@ -471,6 +472,9 @@ enum FocusAfter {
     /// The shortcut list opened: Back; closed: its Show button.
     ShortcutsOpened,
     ShortcutsClosed,
+    /// A choice made in a picker that closed: the picker's row (never a button that
+    /// appeared meanwhile, such as Keep on the Displays page).
+    Opener(&'static str),
 }
 
 /// What `react` did: the settings to send, and whether the app quits (Escape).
@@ -577,6 +581,10 @@ pub struct SettingsApp {
     /// the last Clear or Undo says.
     recent_list: Option<std::path::PathBuf>,
     pub recent_cleared: bool,
+    /// sash-wm refused the last tried display mode (the Displays page says so).
+    mode_refused: bool,
+    /// The page of the Displays page's resolution choices.
+    sizes_page: usize,
     pub recent_note: Option<&'static str>,
     /// The Apps page: where it reads and writes, what it read, the startup search.
     apps_data: Option<AppsData>,
@@ -723,6 +731,8 @@ impl SettingsApp {
             reads_system: false,
             recent_list: None,
             recent_cleared: false,
+            mode_refused: false,
+            sizes_page: 0,
             recent_note: None,
             apps_data: None,
             apps_state: apps::AppsState::default(),
@@ -1058,7 +1068,7 @@ impl SettingsApp {
                 )
             })
             .collect();
-        self.picker_with(group, key, title, None, current, options, 1);
+        let _ = self.picker_with(group, key, title, None, current, options, 1);
         true
     }
 
@@ -1522,6 +1532,9 @@ impl SettingsApp {
                 (FocusAfter::Pin, _) => self.pin_field,
                 (FocusAfter::ShortcutsOpened, _) => live(self, &Target::Shortcuts(None)),
                 (FocusAfter::ShortcutsClosed, _) => live(self, &Target::Shortcuts(Some(0))),
+                (FocusAfter::Opener(key), _) => {
+                    return self.ui.refocus(live(self, &Target::Open(key)));
+                }
                 _ => None,
             }
             .or_else(|| {
@@ -1706,7 +1719,6 @@ impl SettingsApp {
             let group = self.group(column);
             let reason = match missing {
                 Missing::Services => "This page needs a system service that Sash does not use yet.",
-                Missing::NotBuilt => "Nothing can be set here yet.",
             };
             let row = self.ui.add(group, self.row_node());
             self.ui.add(
@@ -1755,6 +1767,7 @@ impl SettingsApp {
             Page::Privacy => self.privacy_page(column),
             Page::Updates => self.updates_page(column),
             Page::Sound => self.sound_page(column),
+            Page::Displays => self.displays_page(column),
             Page::Network => self.network_page(column),
             Page::Bluetooth => self.bluetooth_page(column),
             Page::Notifications => self.notifications_page(column),
@@ -1851,7 +1864,7 @@ impl SettingsApp {
                 (Target::Set(key, v), label, on)
             })
             .collect();
-        self.picker_with(group, key, title, detail, current, options, 5);
+        let _ = self.picker_with(group, key, title, detail, current, options, 5);
     }
 
     /// A picker whose choices do anything (`Target`), `per_line` to a line; the chosen
@@ -1866,7 +1879,7 @@ impl SettingsApp {
         current: Text,
         options: Vec<(Target, Text, bool)>,
         per_line: usize,
-    ) {
+    ) -> Option<NodeId> {
         let open = self.open == Some(key);
         let row = self
             .ui
@@ -1890,7 +1903,7 @@ impl SettingsApp {
                 .level(TextLevel::Tertiary),
         );
         if !open {
-            return;
+            return None;
         }
         let list = self.ui.add(
             group,
@@ -1912,6 +1925,7 @@ impl SettingsApp {
                 self.targets.push((id, target.clone()));
             }
         }
+        Some(list)
     }
 
     fn choice(&mut self, group: NodeId, c: &'static Choice) {
@@ -2610,6 +2624,15 @@ impl SettingsApp {
                         self.shortcuts = None;
                         rebuild = true;
                     }
+                    Some(Target::SizesPage(page)) => {
+                        self.focus_after = Some(if page < self.sizes_page {
+                            FocusAfter::Previous
+                        } else {
+                            FocusAfter::Next
+                        });
+                        self.sizes_page = page;
+                        rebuild = true;
+                    }
                     Some(Target::Shortcuts(page)) => {
                         self.focus_after = Some(match (self.shortcuts, page) {
                             (None, _) => FocusAfter::ShortcutsOpened,
@@ -2633,6 +2656,13 @@ impl SettingsApp {
                         rebuild = true;
                     }
                     Some(Target::Set(key, value)) => {
+                        if key == "monitor.try" {
+                            self.mode_refused = false;
+                            self.sizes_page = 0;
+                            if let Some(open) = self.open {
+                                self.focus_after = Some(FocusAfter::Opener(open));
+                            }
+                        }
                         self.set(key, value, &mut out);
                         if key == "keyboard.layout" {
                             out.settings.push(("keyboard.variant", String::new()));
@@ -3076,6 +3106,11 @@ impl App for SettingsApp {
             }
             Event::Setting { key, value } => {
                 self.values.insert(key, value);
+            }
+            Event::SettingRefused { key, .. } if key == "monitor.try" => {
+                self.mode_refused = true;
+                self.rebuild();
+                self.flush(ctl);
             }
             Event::Woken { tag: NOTIFY_WAKE } => {
                 let answer = self

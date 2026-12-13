@@ -43,7 +43,6 @@ impl SessionTracker {
         ]
     }
 
-    #[cfg(test)]
     pub fn is_paused(&self) -> bool {
         self.paused
     }

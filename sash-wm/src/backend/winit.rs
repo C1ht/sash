@@ -162,6 +162,7 @@ pub fn start(
     let size = backend.window_size();
     let output = output::create(state, "nested", size);
     state.set_layout_area(size.to_logical(1));
+    state.set_window_size(size.w, size.h);
     let nested = Rc::new_cyclic(|this| {
         RefCell::new(Nested {
             output,
@@ -257,6 +258,7 @@ impl Nested {
                 tracing::debug!(w = size.w, h = size.h, counters = ?self.counters, "resize");
                 output::set_size(&self.output, size);
                 state.set_layout_area(size.to_logical(1));
+                state.set_window_size(size.w, size.h);
                 self.damage = damage_tracker(size);
                 self.backend.window().request_redraw();
             }

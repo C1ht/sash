@@ -40,6 +40,7 @@ mod cursor;
 mod cursor_theme;
 mod data_device;
 mod decorations;
+mod display_mode;
 mod dmabuf;
 mod focus;
 mod ghosts;

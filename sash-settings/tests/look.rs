@@ -1698,3 +1698,163 @@ fn shows(app: &SettingsApp, name: &str) -> bool {
         })
     })
 }
+
+/// The Displays page (S3): the resolution and refresh rate from what sash-wm offers;
+/// a choice sends `monitor.try` and leaves the keyboard on the picker's row, never on
+/// Keep; on trial, Keep and Go back send `monitor.trial`; nested shows the size only.
+#[test]
+fn displays_resolution_refresh_and_the_trial() {
+    let mut app = defaults();
+    for (k, v) in [
+        (
+            "monitor.modes",
+            "5120x1440@239761,5120x1440@119986,5120x1440@59977,3840x1080@119974,\
+             2560x1440@59951,1920x1080@60000",
+        ),
+        ("monitor.current", "5120x1440@239761"),
+        ("monitor.recommended", "5120x1440@239761"),
+        ("monitor.trial", "off"),
+        ("monitor.mode", "automatic"),
+    ] {
+        app.values.insert(k.into(), v.into());
+    }
+    app.page = Page::Displays;
+    app.rebuild();
+    let (w, h) = WINDOW;
+    golden("settings-displays-dark-x1", &draw(&mut app), w, h);
+    assert!(app.ui.issues().is_empty(), "{:?}", app.ui.issues());
+    let shown = texts(&app);
+    assert!(
+        shown.iter().any(|t| t == "Automatic, 5120 × 1440"),
+        "{shown:?}"
+    );
+    assert!(shown.iter().any(|t| t == "239.76 Hz"), "{shown:?}");
+    assert!(named(&app, "Keep the new display settings").is_none());
+
+    // The resolution picker: Automatic, then each size once.
+    let _ = press_named(&mut app, "Resolution");
+    let _ = draw(&mut app);
+    for size in [
+        "Automatic",
+        "5120 × 1440",
+        "3840 × 1080",
+        "2560 × 1440",
+        "1920 × 1080",
+    ] {
+        assert!(named(&app, size).is_some(), "{size}");
+    }
+    let out = press_named(&mut app, "2560 × 1440");
+    assert_eq!(
+        out.settings,
+        [("monitor.try", "2560x1440@59951".to_owned())]
+    );
+    // sash-wm tried it: on trial.
+    app.values
+        .insert("monitor.current".into(), "2560x1440@59951".into());
+    app.values.insert("monitor.trial".into(), "on".into());
+    app.rebuild();
+    // The focus ring's glide to the row's new place, finished.
+    let _ = draw(&mut app);
+    app.ui.advance(std::time::Duration::from_secs(5));
+    golden("settings-displays-trial-dark-x1", &draw(&mut app), w, h);
+    let keep = named(&app, "Keep the new display settings").expect("Keep");
+    assert!(named(&app, "Go back to the previous display settings").is_some());
+    assert_eq!(
+        app.ui.focused(),
+        named(&app, "Resolution"),
+        "on the picker's row"
+    );
+    assert_ne!(app.ui.focused(), Some(keep));
+    assert!(app.ui.issues().is_empty(), "{:?}", app.ui.issues());
+
+    // Rates at the size in use only.
+    let _ = press_named(&mut app, "Refresh rate");
+    let _ = draw(&mut app);
+    assert!(named(&app, "59.95 Hz").is_some());
+    assert!(named(&app, "239.76 Hz").is_none());
+    let out = press_named(&mut app, "Keep the new display settings");
+    assert_eq!(out.settings, [("monitor.trial", "keep".to_owned())]);
+    let _ = draw(&mut app);
+    assert!(
+        named(&app, "Keep the new display settings").is_none(),
+        "gone at once"
+    );
+    app.values.insert("monitor.trial".into(), "on".into());
+    app.rebuild();
+    let out = press_named(&mut app, "Go back to the previous display settings");
+    assert_eq!(out.settings, [("monitor.trial", "revert".to_owned())]);
+
+    // Nested: the window's size, nothing to choose.
+    app.values.insert("monitor.modes".into(), String::new());
+    app.values
+        .insert("monitor.current".into(), "1280x800@0".into());
+    app.values.insert("monitor.trial".into(), "off".into());
+    app.rebuild();
+    let _ = draw(&mut app);
+    assert!(texts(&app).iter().any(|t| t == "1280 × 800"));
+    assert!(named(&app, "Resolution").is_none());
+    assert!(app.ui.issues().is_empty(), "{:?}", app.ui.issues());
+}
+
+/// Long mode lists (S3): 20 and 64 sizes with the Resolution picker open and the
+/// trial notice showing still fit the page (no overflow), at the test window's size
+/// and at the window's least size.
+#[test]
+fn displays_with_many_modes_fit() {
+    for count in [20u32, 64] {
+        for (w, h) in [WINDOW, (720, 480)] {
+            let mut app = defaults();
+            let modes: Vec<String> = (0..count)
+                .map(|i| format!("{}x{}@60000", 5120 - i * 64, 1440 - i * 16))
+                .collect();
+            for (k, v) in [
+                ("monitor.modes", modes.join(",")),
+                ("monitor.current", modes[0].clone()),
+                ("monitor.recommended", modes[0].clone()),
+                ("monitor.trial", "on".into()),
+                ("monitor.mode", "automatic".into()),
+            ] {
+                app.values.insert(k.into(), v);
+            }
+            app.page = Page::Displays;
+            app.rebuild();
+            let _ = press_named(&mut app, "Resolution");
+            app.set_width(w);
+            View::configure(&mut app.ui, (w, h));
+            let mut pixels = vec![0u8; (w * h * 4) as usize];
+            let mut canvas = Canvas::new(&mut pixels, w, h, Rect::new(0, 0, w as i32, h as i32))
+                .expect("canvas");
+            app.ui.draw(&mut canvas);
+            assert!(app.ui.issues().is_empty(), "{:?}", app.ui.issues());
+            // Every resolution choice and the page buttons inside the window.
+            let tree = app.ui.tree();
+            let mut seen = 0;
+            for n in tree.order() {
+                let Some(node) = tree.get(n) else { continue };
+                let Some(sash_ui::Text::Own(name)) = node.name() else {
+                    continue;
+                };
+                if node.is_interactive()
+                    && (name.contains(" × ")
+                        || ["Automatic", "Previous sizes", "More sizes"].contains(&name.as_ref()))
+                {
+                    // Squeezed by the card's edge, a choice loses its height.
+                    let r = node.rect();
+                    assert!(
+                        r.h >= 30
+                            && r.x >= 0
+                            && r.y >= 0
+                            && r.x + r.w <= w as i32
+                            && r.y + r.h <= h as i32,
+                        "{count} sizes at {w}x{h}: {name} at {r:?}"
+                    );
+                    seen += 1;
+                }
+            }
+            assert!(seen >= 3, "{seen} choices shown");
+            if count > 20 {
+                assert!(named(&app, "More sizes").is_some(), "paged");
+            }
+        }
+    }
+}

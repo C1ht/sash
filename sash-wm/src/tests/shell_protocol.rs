@@ -84,7 +84,7 @@ fn files_reads_the_settings_and_blurs_and_nothing_more() {
         files.roundtrip();
         assert_eq!(
             files.events.settings.values.len(),
-            crate::settings::KEYS.len()
+            crate::settings::KEYS.len() + crate::display_mode::KEYS.len()
         );
         let object = files.events.settings.object.clone().unwrap();
         object.set("effects.dim".into(), "off".into());
@@ -529,7 +529,10 @@ fn settings_are_read_by_the_shell_and_set_by_settings() {
         shell.roundtrip();
         settings.roundtrip();
         for c in [&shell, &settings] {
-            assert_eq!(c.events.settings.values.len(), crate::settings::KEYS.len());
+            assert_eq!(
+                c.events.settings.values.len(),
+                crate::settings::KEYS.len() + crate::display_mode::KEYS.len()
+            );
             assert_eq!(c.events.settings.values["effects.dim"], "on");
             assert!(c.events.settings.dones >= 1);
         }

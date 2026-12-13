@@ -6,6 +6,7 @@ mod client;
 mod clipboard;
 mod clipboard_props;
 mod decorations;
+mod display_modes;
 mod dmabuf;
 mod dnd;
 mod files_app;

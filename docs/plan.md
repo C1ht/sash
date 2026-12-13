@@ -1648,3 +1648,41 @@ docs/files-investigation.md, step F3 (owner: tabs, Devices through UDisks2, ejec
   every test that starts a real binary now also gets a system bus that does not
   exist (DBUS_SYSTEM_BUS_ADDRESS), which also covers Settings' NetworkManager and
   BlueZ there.
+
+## Settings S3, as built (2026-12-13): Displays for one monitor
+
+docs/settings-investigation.md, step S3 (owner: the M9 rule "mode selection, no
+setting" lifted under "monitors").
+
+- sash-wm (display_mode.rs): the offered modes (every non-interlaced size and exact
+  rate once, largest then fastest, at most 64), the mode in use and the M9 rule's
+  choice (recommended) reach Settings as keys of sash_settings_v1 (version 1, no new
+  request or event). Settings sets `monitor.try`; the DRM backend validates it with a
+  TEST_ONLY commit (as at startup) before anything changes, and a refused mode
+  changes nothing. It is then on trial: unless `monitor.trial=keep` comes within 15 s,
+  sash-wm goes back by itself (its own timer: Settings closing changes nothing), to the
+  mode in use before the first try even after several tries; if that mode no longer
+  passes, the M9 rule's candidates in order. Only a kept choice is saved (state file,
+  `monitor.mode`, "automatic" by default), so a crash during a trial never starts the
+  next session in it. At startup a kept mode is tried first when the display still
+  offers it, then the M9 rule. A revert due while the session is paused or the
+  display is off is applied when they come back. Nested: no modes, the window's size.
+- Settings: the Displays page, a resolution picker (Automatic, then each size once)
+  and a refresh rate picker (the rates at the size in use). On trial a notice with Go
+  back and Keep (undo, not a dialog); after a choice the keyboard stays on the
+  picker's row, never on Keep. Scale, night light and more than one display: later.
+- Tests: the trial end to end over the protocol with a stand-in backend (refusals,
+  the shell refused, the revert to the first kept mode, keep, automatic, the revert
+  with Settings gone, nothing saved before keep), nested, the state file; the offered
+  list; the page (goldens viewed, focus never on Keep). Two mutations caught.
+- Not verified: the DRM path has not run (no VM run for this step, nothing on the real
+  display): the mode switch itself, the revert during a pause or with the display off,
+  and the kept mode at startup are untested on hardware or in the VM.
+- The resolution choices are paged (2 lines a page, as many as fit the width), checked
+  with 20 and 64 sizes at the test window and the window's least size (720 x 480).
+- Open, for the owner: renderer recovery against a trial. A mode can pass its
+  TEST_ONLY commit and still fail the real commit or never flip; recovery then retries
+  (0.5, 1, 2 s), rebuilds once and gives up, so sash-wm could exit within about 4 to 6 s,
+  before the 15 s revert. Proposal: while a mode is on trial, a renderer failure or the
+  flip watchdog reverts the mode first and does not count as a recovery failure (the
+  revert done inside the DRM backend). Not built: the recovery rules are the owner's.

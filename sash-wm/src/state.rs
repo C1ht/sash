@@ -122,6 +122,8 @@ pub struct Sash {
     pub settings: crate::settings::SettingsState,
     /// Applies the pointer settings to the input devices (the DRM backend sets it).
     pub input_settings: Option<crate::settings::ApplyInput>,
+    /// The monitor's modes and a mode on trial (display_mode.rs).
+    pub monitor: crate::display_mode::Monitor,
     /// Privileged connections (trust.rs).
     pub trust: crate::trust::Trust,
     /// The shell's window list and sash_shell_v1 (window_list.rs).
@@ -212,6 +214,7 @@ impl Sash {
             accent: sash_theme::Accent::default(),
             settings: Default::default(),
             input_settings: None,
+            monitor: crate::display_mode::Monitor::default(),
             trust: crate::trust::Trust::new(&loop_handle),
             window_list,
             activation,

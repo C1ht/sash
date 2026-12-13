@@ -14,6 +14,15 @@
 
     Keys and values are short ASCII strings from a closed list; anything else is
     refused. Version 1. Changes are made by adding a new version.
+
+    The monitor's mode (step S3, sash-wm's display_mode.rs) uses keys only, so the
+    wire format is unchanged: sash-wm sends monitor.modes (the offered modes as
+    "WxH@mHz" joined by commas, empty when they cannot be changed), monitor.current,
+    monitor.recommended, monitor.trial ("on" or "off") and monitor.mode (the kept
+    choice, "automatic" or a mode); none of them can be set. Settings sets monitor.try
+    (a mode or "automatic"): validated first, refused if it does not pass, then on
+    trial until Settings sets monitor.trial to "keep", or sash-wm goes back by itself
+    after 15 s or when monitor.trial is set to "revert".
   </description>
 
   <interface name="sash_settings_v1" version="1">

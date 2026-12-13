@@ -214,6 +214,10 @@ glass; the bar is the window glass (no separate bar tone), title 13/500.
   0 1 2 black 25%; padding 29 34; content at most 780 wide, centred.
   Title 21/600; description 13/400 at 62%, 2 below. Section header 13/600,
   21 above and 10 below, with an optional note 13/400 at 45%, 8 after it.
+- Displays as built (S3): the existing rows, pickers and buttons; the trial notice is
+  a group row with Go back and Keep (accent). PROPOSAL: the resolution choices are
+  paged, 2 lines a page, as many 110 px slots a line as fit the content width, with
+  Previous and More buttons and "Page 1 of 3" after them (pages cannot scroll).
 - Theme cards: three, gap 21; preview 131 high, radius 13, 1 px hairline,
   selected 2 px accent; radio 17 (off: inset 1.5 px white 45%; on: accent
   with a check), label 13/500 at 62% (selected 13/600 at 92%), 10 below,
