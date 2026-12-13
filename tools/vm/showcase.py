@@ -7,7 +7,6 @@
 # kept (docs/screenshots/).
 #   readme-desktop.png    the launcher over the empty desktop
 #   readme-tiled.png      three foot windows tiled, the dock
-#   readme-launcher.png   (not used in the README; the desktop shot shows the launcher)
 #   readme-quick.png      quick settings
 #   readme-calendar.png   the calendar with two notifications
 #   readme-settings.png   Settings
@@ -154,11 +153,11 @@ try:
     time.sleep(0.6)
     shot(vm, "readme-tiled")
 
-    vm.keys("meta_l", "spc")
-    time.sleep(1.5)
-    shot(vm, "readme-launcher")
-    vm.keys("esc")
-    time.sleep(1)
+    # The rest over the bare wallpaper: close the terminals (mod+Q, focus moves on).
+    for _ in range(3):
+        vm.keys("meta_l", "q")
+        time.sleep(0.8)
+    time.sleep(0.5)
 
     span = dock_span(vm, W, H)
     print("dock", span, flush=True)
@@ -186,6 +185,17 @@ try:
     time.sleep(1)
 
     launch(vm, "settings")
+    time.sleep(1.5)
+    # Alone on the screen it tiles over everything: float it (mod+F), then make it
+    # narrower and shorter and move it to the middle, 34 px a press.
+    vm.keys("meta_l", "f")
+    time.sleep(0.5)
+    for chord, times in ((("ctrl", "shift", "h"), 20), (("ctrl", "shift", "k"), 5),
+                         (("ctrl", "l"), 10), (("ctrl", "j"), 2)):
+        for _ in range(times):
+            vm.keys("meta_l", *chord)
+            time.sleep(0.08)
+    vm.pointer_abs(W - 40, 40, W, H)
     time.sleep(1.5)
     shot(vm, "readme-settings")
     # Tab to the search, the pages, the theme cards (Light first), Enter.
