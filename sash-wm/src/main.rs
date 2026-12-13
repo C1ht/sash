@@ -260,6 +260,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // The kept settings (settings.rs), then the dock, the launcher and the wallpaper
     // (programs.rs: the fixed list).
     server.state.load_settings();
+    // Only a session on the console is a login (autostart entries start once).
+    server.state.shell_process.login = matches!(backend, Backend::Drm);
     server.state.start_shell();
     event_loop.run(None, &mut server, Server::flush)?;
     if let Some(reason) = server.state.fatal.take() {

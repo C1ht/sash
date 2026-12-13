@@ -448,14 +448,9 @@ fn built_executable(messages: &str, name: &str) -> Option<std::path::PathBuf> {
     None
 }
 
-/// The required real-process test (owner, M17, E6): the real sash-shell binary started
-/// through spawn_privileged gets the shell's globals (it maps its dock), and an app it
-/// starts from the dock (a "terminal" entry running this test binary as the helper)
-/// gets none of them: the environment is cleaned and the socket is close-on-exec.
-#[test]
-fn the_real_shell_gets_privilege_and_the_apps_it_starts_do_not() {
-    // Build the shell binary for this profile; cargo says where it put it (the
-    // directory layout differs between cargo versions).
+/// The shell binary for this profile, built now; cargo says where it put it (the
+/// directory layout differs between cargo versions).
+fn shell_binary() -> PathBuf {
     let release = !cfg!(debug_assertions);
     let mut build = Command::new(env!("CARGO"));
     build
@@ -478,6 +473,133 @@ fn the_real_shell_gets_privilege_and_the_apps_it_starts_do_not() {
     let shell = built_executable(&String::from_utf8_lossy(&output.stdout), "sash-shell")
         .expect("cargo reports the sash-shell executable");
     assert!(shell.exists(), "{shell:?}");
+    shell
+}
+
+/// Startup apps (owner, 2026-12-13): the real shell started with SASH_LOGIN=1 starts
+/// the enabled autostart entries, unprivileged; one turned off, one for another
+/// desktop and one hidden by the user's override never start. Every folder is a
+/// scratch one (never the owner's ~/.config or /etc/xdg).
+#[test]
+fn the_real_shell_starts_the_autostart_entries_at_login_unprivileged() {
+    let shell = shell_binary();
+    let exe = std::env::current_exe().expect("the test binary");
+    let dir = Scratch::new();
+    let mut harness = Harness::new();
+    let out = dir.file("started");
+    let user = dir.file("config/autostart");
+    let system = dir.file("etc/autostart");
+    std::fs::create_dir_all(&user).expect("user autostart");
+    std::fs::create_dir_all(&system).expect("system autostart");
+    std::fs::create_dir_all(dir.file("home")).expect("home");
+    use std::os::unix::fs::PermissionsExt;
+    let script = |name: &str, mode: &str, target: &Path| {
+        let path = dir.file(name);
+        std::fs::write(
+            &path,
+            format!(
+                "#!/bin/sh\nSASH_TRUST_HELPER={mode} SASH_TRUST_OUT='{}' SASH_TRUST_DISPLAY='{}' exec '{}' \
+                 --exact tests::trust::helper_process --ignored --nocapture --test-threads=1 -q\n",
+                target.display(),
+                harness.server.socket_name.to_string_lossy(),
+                exe.display()
+            ),
+        )
+        .expect("script");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        path
+    };
+    let entry = |folder: &Path, name: &str, exec: &Path, extra: &str| {
+        std::fs::write(
+            folder.join(name),
+            format!(
+                "[Desktop Entry]\nType=Application\nName=Made-up\nExec={}\n{extra}",
+                exec.display()
+            ),
+        )
+        .expect("entry");
+    };
+    let started = script("started.sh", "child", &out);
+    entry(&system, "started.desktop", &started, "");
+    let never: Vec<PathBuf> = (0..3).map(|i| dir.file(&format!("never-{i}"))).collect();
+    let never_scripts: Vec<PathBuf> = never
+        .iter()
+        .enumerate()
+        .map(|(i, target)| script(&format!("never-{i}.sh"), "child", target))
+        .collect();
+    entry(&system, "off.desktop", &never_scripts[0], "Hidden=true\n");
+    entry(
+        &system,
+        "elsewhere.desktop",
+        &never_scripts[1],
+        "OnlyShowIn=GNOME;\n",
+    );
+    entry(&system, "overridden.desktop", &never_scripts[2], "");
+    std::fs::write(
+        user.join("overridden.desktop"),
+        "[Desktop Entry]\nHidden=true\n",
+    )
+    .expect("override");
+
+    let mut command = Command::new(&shell);
+    command
+        .env_clear()
+        .env("HOME", dir.file("home"))
+        .env("XDG_CONFIG_HOME", dir.file("config"))
+        .env("XDG_CONFIG_DIRS", dir.file("etc"))
+        .env("XDG_DATA_HOME", dir.file("no-data-home"))
+        .env("XDG_DATA_DIRS", dir.file("no-data"))
+        .env("PATH", "/usr/bin:/bin")
+        .env(crate::shell_process::LOGIN_VARIABLE, "1")
+        .env(
+            "XDG_RUNTIME_DIR",
+            std::env::var_os("XDG_RUNTIME_DIR").expect("XDG_RUNTIME_DIR"),
+        )
+        // Never the owner's session bus (see the test above).
+        .env(
+            "DBUS_SESSION_BUS_ADDRESS",
+            format!("unix:path={}", dir.file("no-bus").display()),
+        )
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let pid = harness
+        .server
+        .state
+        .spawn_privileged(command, crate::trust::Role::Shell)
+        .expect("spawn the shell");
+    let list = wait_for_list(&mut harness, &out);
+    // The others had as long to start as the one that did.
+    harness.run_until("the shell's dock", |h| {
+        h.server
+            .state
+            .layers
+            .entries
+            .iter()
+            .any(|e| e.namespace == "dock" && e.mapped.is_some())
+    });
+    let _ = nix::sys::signal::kill(
+        nix::unistd::Pid::from_raw(pid as i32),
+        nix::sys::signal::Signal::SIGTERM,
+    );
+    assert!(list.iter().any(|g| g == "wl_compositor"), "{list:?}");
+    for privileged in ["zwlr_layer_shell_v1", "sash_shell_v1"] {
+        assert!(
+            !list.iter().any(|g| g == privileged),
+            "{privileged}: {list:?}"
+        );
+    }
+    for path in &never {
+        assert!(!path.exists(), "{path:?} started");
+    }
+}
+
+/// The required real-process test (owner, M17, E6): the real sash-shell binary started
+/// through spawn_privileged gets the shell's globals (it maps its dock), and an app it
+/// starts from the dock (a "terminal" entry running this test binary as the helper)
+/// gets none of them: the environment is cleaned and the socket is close-on-exec.
+#[test]
+fn the_real_shell_gets_privilege_and_the_apps_it_starts_do_not() {
+    let shell = shell_binary();
     let exe = std::env::current_exe().expect("the test binary");
 
     let dir = Scratch::new();

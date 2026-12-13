@@ -5,6 +5,7 @@
 
 pub mod dock;
 pub mod launcher;
+pub mod login;
 pub mod menu;
 pub mod notifications;
 pub mod pins;

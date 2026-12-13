@@ -36,6 +36,8 @@ fn main() {
             sash_shell::system::brightness::Logind::system()
                 .map(|l| Box::new(l) as Box<dyn sash_shell::system::brightness::Brightness>),
         );
+    // The startup apps, at the session's login start only (sash_shell::login).
+    sash_shell::login::start_autostart(sash_shell::login::is_login());
     let result = Runtime::connect_env(shell, |shell, ctl| shell.start(ctl)).and_then(Runtime::run);
     if let Err(err) = result {
         eprintln!("sash-shell: {err}");

@@ -15,6 +15,7 @@
 pub mod anim;
 pub mod app;
 pub mod apps;
+pub mod autostart;
 pub mod canvas;
 pub mod clock;
 pub mod damage;
@@ -30,6 +31,7 @@ pub mod recent_files;
 pub mod theme;
 pub mod tree;
 pub mod ui;
+pub mod user_files;
 pub mod wallpaper;
 
 pub use canvas::{Canvas, Color};

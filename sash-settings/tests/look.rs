@@ -1548,3 +1548,153 @@ fn clearing_recent_files_with_undo() {
     assert!(!aside.exists(), "deleted when Settings closes");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// The Apps page with made-up apps in scratch folders (never the session's): choosing
+/// a default writes the user's mimeapps.list keeping its other lines; a startup app
+/// is switched off, one is added through the search, removed and brought back.
+#[test]
+fn default_apps_and_startup_apps() {
+    use sash_settings::app::AppsData;
+    let dir = std::env::temp_dir().join(format!("sash-apps-page-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let apps_dir = dir.join("data/applications");
+    let user = dir.join("config/autostart");
+    let system = dir.join("etc/autostart");
+    for d in [&apps_dir, &user, &system] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    let app = |name: &str, file: &str, mime: &str| {
+        std::fs::write(
+            apps_dir.join(file),
+            format!("[Desktop Entry]\nType=Application\nName={name}\nExec=/usr/bin/true\nMimeType={mime}\n"),
+        )
+        .unwrap();
+    };
+    app(
+        "Browser A",
+        "browser-a.desktop",
+        "x-scheme-handler/http;text/html;",
+    );
+    app(
+        "Browser B",
+        "browser-b.desktop",
+        "x-scheme-handler/http;text/html;",
+    );
+    app("Editor", "editor.desktop", "text/plain;");
+    app("Viewer", "viewer.desktop", "image/png;");
+    std::fs::write(
+        system.join("backup.desktop"),
+        "[Desktop Entry]\nType=Application\nName=Backup\nExec=/usr/bin/true\n",
+    )
+    .unwrap();
+    let list = dir.join("config/mimeapps.list");
+    std::fs::write(
+        &list,
+        "# mine\n[Added Associations]\ntext/plain=editor.desktop;\n",
+    )
+    .unwrap();
+    let entries = sash_ui::desktop::scan(&[dir.join("data")], "C", &["Sash"]);
+    let data = AppsData {
+        apps: sash_ui::apps::Apps::from_entries(entries),
+        lists: vec![list.clone()],
+        user_list: Some(list.clone()),
+        autostart_user: Some(user.clone()),
+        autostart_system: vec![system.clone()],
+        locale: "C".into(),
+    };
+    let mut app = defaults().with_apps(data);
+    app.page = Page::Apps;
+    app.rebuild();
+    let (w, h) = WINDOW;
+    golden("settings-apps-dark-x1", &draw(&mut app), w, h);
+    assert!(app.ui.issues().is_empty(), "{:?}", app.ui.issues());
+
+    // The web browser: Browser A until Browser B is chosen.
+    assert!(shows(&app, "Browser A"));
+    assert!(shows(&app, "Backup"));
+    let _ = press_named(&mut app, "Web browser");
+    let _ = draw(&mut app);
+    let _ = press_named(&mut app, "Browser B");
+    let written = std::fs::read_to_string(&list).unwrap();
+    assert_eq!(
+        written,
+        "# mine\n[Added Associations]\ntext/plain=editor.desktop;\n\n[Default Applications]\n\
+         x-scheme-handler/http=browser-b.desktop;\nx-scheme-handler/https=browser-b.desktop;\n\
+         text/html=browser-b.desktop;\n"
+    );
+    let _ = draw(&mut app);
+    assert!(shows(&app, "Browser B"));
+    assert!(!shows(&app, "Browser A"), "the picker closed");
+
+    // A system startup app switched off: the user's override.
+    let _ = press_named(&mut app, "Start at login: Backup");
+    let text = std::fs::read_to_string(user.join("backup.desktop")).unwrap();
+    assert!(text.contains("Hidden=true"), "{text}");
+    let _ = draw(&mut app);
+    let switch = named(&app, "Start at login: Backup").unwrap();
+    assert_eq!(app.ui.is_on(switch), Some(false));
+    assert!(
+        named(&app, "Remove Backup").is_none(),
+        "a system entry is only switched"
+    );
+
+    // Added through the search, removed, brought back.
+    let field = named(&app, "Search apps").expect("search field");
+    app.ui.set_focus(Some(field));
+    app.ui.type_text("edit", std::time::Duration::ZERO);
+    let _ = app.react();
+    let _ = draw(&mut app);
+    let _ = press_named(&mut app, "Add Editor");
+    assert!(user.join("editor.desktop").exists());
+    let _ = draw(&mut app);
+    assert!(
+        named(&app, "Add Editor").is_none(),
+        "the search was cleared"
+    );
+    let switch = named(&app, "Start at login: Editor").expect("listed");
+    assert_eq!(app.ui.is_on(switch), Some(true));
+    let _ = press_named(&mut app, "Remove Editor");
+    assert!(!user.join("editor.desktop").exists());
+    let _ = draw(&mut app);
+    let _ = press_named(&mut app, "Undo removing the startup app");
+    assert!(user.join("editor.desktop").exists());
+    let _ = draw(&mut app);
+    assert!(named(&app, "Start at login: Editor").is_some());
+    // More than a page: Previous and Next.
+    for i in 0..7 {
+        std::fs::write(
+            user.join(format!("extra-{i}.desktop")),
+            format!("[Desktop Entry]\nType=Application\nName=Extra {i}\nExec=/usr/bin/true\n"),
+        )
+        .unwrap();
+    }
+    let _ = press_named(&mut app, "Sound");
+    let _ = press_named(&mut app, "Apps");
+    let _ = draw(&mut app);
+    // By file name (backup has an override now): backup, editor, extra-0 to extra-6.
+    assert!(named(&app, "Start at login: Extra 0").is_some());
+    assert!(
+        named(&app, "Start at login: Extra 6").is_none(),
+        "on the next page"
+    );
+    let _ = press_named(&mut app, "Next startup apps");
+    let _ = draw(&mut app);
+    assert!(named(&app, "Start at login: Extra 6").is_some());
+    assert!(named(&app, "Start at login: Extra 0").is_none());
+    assert!(app.ui.issues().is_empty(), "{:?}", app.ui.issues());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Whether a label shows this client text (app and device names).
+fn shows(app: &SettingsApp, name: &str) -> bool {
+    let want = sash_text::ClientText::new(name.as_bytes());
+    let tree = app.ui.tree();
+    tree.order().into_iter().any(|n| {
+        tree.get(n).is_some_and(|x| match &x.kind {
+            sash_ui::tree::Kind::Label(l) => {
+                matches!(&l.text, sash_ui::Text::Client(c) if *c == want)
+            }
+            _ => false,
+        })
+    })
+}

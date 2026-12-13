@@ -10,6 +10,9 @@
 //!   sash-wm stops trying and logs it. The windows keep working; mod+Return still
 //!   opens a terminal.
 //! - mod+Shift+Return starts it again by hand and clears the count.
+//! - Its first start in a session on the DRM backend (a login) has SASH_LOGIN=1 in its
+//!   environment, so it starts the XDG autostart entries once (owner, 2026-12-13); a
+//!   restart, a nested run and the tests never have it.
 
 use std::{
     collections::VecDeque,
@@ -36,6 +39,8 @@ pub const RESTART_DELAYS: [Duration; 4] = [
 /// recovery keybind.
 pub const MAX_STARTS: usize = 5;
 pub const WINDOW: Duration = Duration::from_secs(60);
+/// Set to 1 for the shell's login start only.
+pub const LOGIN_VARIABLE: &str = "SASH_LOGIN";
 
 #[derive(Default)]
 pub struct ShellProcess {
@@ -47,6 +52,8 @@ pub struct ShellProcess {
     pending: bool,
     /// Too many starts: no more restarts until the keybind.
     pub gave_up: bool,
+    /// The next start is the session's login start (main.rs: DRM only); taken by it.
+    pub login: bool,
 }
 
 impl ShellProcess {
@@ -89,6 +96,9 @@ impl Sash {
         };
         let mut command = Command::new(path);
         clean_environment(&mut command);
+        if std::mem::take(&mut self.shell_process.login) {
+            command.env(LOGIN_VARIABLE, "1");
+        }
         match self.spawn_privileged(command, Role::Shell) {
             Ok(pid) => self.shell_process.started(pid, Instant::now()),
             Err(err) => tracing::warn!(%err, "could not start sash-shell"),

@@ -62,6 +62,11 @@ impl SettingsApp {
             self.forget_cleared();
             self.recent_note = None;
         }
+        if page == super::Page::Apps {
+            self.read_apps();
+        } else {
+            self.leave_apps();
+        }
         if !self.reads_system {
             return;
         }

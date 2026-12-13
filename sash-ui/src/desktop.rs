@@ -163,6 +163,11 @@ impl DesktopEntry {
         })
     }
 
+    /// The file the entry was read from, if it came from one.
+    pub fn source(&self) -> Option<&Path> {
+        self.source.as_deref()
+    }
+
     /// Whether the entry is shown in the given desktops (OnlyShowIn and NotShowIn,
     /// case-sensitive).
     pub fn shown_in(&self, current_desktop: &[&str]) -> bool {

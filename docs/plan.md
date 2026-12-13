@@ -1591,3 +1591,34 @@ docs/settings-investigation.md, step S1, with the owner's "yes on all".
   it back while the page is open (unless an app wrote a new list since); leaving the
   page, closing Settings or the next start deletes it.
 - Updates: a page saying updates come from the system's package manager.
+
+## Settings S2, as built (2026-12-13)
+
+docs/settings-investigation.md, step S2 (owner: "yes on all").
+
+- Default apps (the Apps page): seven roles (web browser, email, files, music,
+  videos, pictures, text), each a picker of the installed apps whose MimeType has the
+  role's first type (at most 12; NoDisplay entries left out, the current default
+  always shown). Choosing one writes every type of the role under
+  [Default Applications] in `$XDG_CONFIG_HOME/mimeapps.list` (sash-ui's
+  user_files): a temporary file in the same folder, synced, renamed over it; the mode
+  kept (0644 for a new file); a symbolic link followed so it stays a link; every
+  other line kept byte for byte; a file over 1 MiB, or an id that could break the
+  file, refused. Terminal is not a role (no settled standard).
+- Startup apps (sash-ui's autostart): the XDG Autostart folders
+  (`$XDG_CONFIG_HOME/autostart`, then each `$XDG_CONFIG_DIRS/autostart`), the user's
+  file over the system's, `Hidden=true` off (also a short override that has only
+  that), OnlyShowIn and NotShowIn against "Sash", at most 64 files a folder. Settings
+  lists them (6 a page), switches them (the user's file gets `Hidden=`, copied from
+  the system's when there is none), removes the user's own ones with Undo, and adds
+  an installed app through a search (a copy of its desktop file).
+- At login: sash-wm gives the shell SASH_LOGIN=1 on its first start on the DRM
+  backend only (shell_process.rs); sash-shell then starts the enabled entries whose
+  TryExec is found, like dock launches (clean environment, unprivileged) but with no
+  activation token, so they open unfocused. A shell restart, a nested run and the
+  tests start nothing. Real-process test: the real shell with SASH_LOGIN=1 and
+  scratch folders starts the enabled entry unprivileged and none of the turned-off,
+  other-desktop or overridden ones (mutation-checked twice).
+- Known limits: autostart entries with `X-GNOME-Autostart-*` keys or a
+  `X-GNOME-Autostart-Phase` are treated as plain entries; DBus-activatable-only
+  entries are not started.

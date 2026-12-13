@@ -27,8 +27,10 @@ use sash_ui::{
     theme::{Overlay, Surface, TextLevel, Theme},
 };
 
+mod apps;
 mod bluetooth;
 mod network;
+pub use apps::AppsData;
 mod shortcuts;
 mod system;
 
@@ -230,8 +232,8 @@ const GROUPS: [(Option<&str>, &[PageInfo]); 3] = [
                 "Apps",
                 Symbol::AppsPage,
                 "Default apps and startup apps.",
-                "default",
-                Some(Missing::NotBuilt),
+                "default browser email startup autostart login",
+                None,
             ),
         ],
     ),
@@ -423,6 +425,14 @@ enum Target {
     ForgetNetworkCancel,
     /// The shortcut list: a page of it (Some), or back to the Keyboard page (None).
     Shortcuts(Option<usize>),
+    /// The Apps page: a default app (role, app), a startup app's switch, removing one
+    /// (and Undo), adding an installed app.
+    DefaultApp(usize, usize),
+    StartupSwitch(usize),
+    RemoveStartup(usize),
+    UndoRemoveStartup,
+    AddStartup(usize),
+    StartupPage(usize),
     /// The Privacy page: clear the recent-files list, and Undo.
     ClearRecent,
     UndoClearRecent,
@@ -568,6 +578,10 @@ pub struct SettingsApp {
     recent_list: Option<std::path::PathBuf>,
     pub recent_cleared: bool,
     pub recent_note: Option<&'static str>,
+    /// The Apps page: where it reads and writes, what it read, the startup search.
+    apps_data: Option<AppsData>,
+    apps_state: apps::AppsState,
+    startup_field: Option<NodeId>,
     /// Who shows notifications (main.rs: a session-bus check; None in tests), and
     /// the last answer (None: not checked yet).
     notify_check: Option<std::sync::Arc<dyn Fn() -> Server + Send + Sync>>,
@@ -710,6 +724,9 @@ impl SettingsApp {
             recent_list: None,
             recent_cleared: false,
             recent_note: None,
+            apps_data: None,
+            apps_state: apps::AppsState::default(),
+            startup_field: None,
             bluetooth_backend: None,
             bluetooth_offered: false,
             bluetooth: None,
@@ -1452,6 +1469,7 @@ impl SettingsApp {
             .unwrap_or_default()
             .to_owned();
         let layout_focused = focused.is_some() && focused == self.layout_field;
+        let startup_focused = focused.is_some() && focused == self.startup_field;
         // A password being typed survives the page being made again (a Wi-Fi poll).
         let password = self
             .password_field
@@ -1466,6 +1484,7 @@ impl SettingsApp {
         let pin_focused = focused.is_some() && focused == self.pin_field;
         self.targets.clear();
         self.layout_field = None;
+        self.startup_field = None;
         self.password_field = None;
         self.pin_field = None;
         self.blur_label = None;
@@ -1522,6 +1541,8 @@ impl SettingsApp {
             self.ui.refocus(self.pin_field);
         } else if layout_focused {
             self.ui.refocus(self.layout_field);
+        } else if startup_focused {
+            self.ui.refocus(self.startup_field);
         } else if let Some(t) = focused_target {
             let again = live(self, &t);
             self.ui.refocus(again);
@@ -1730,6 +1751,7 @@ impl SettingsApp {
                 self.shortcuts_row(column);
             }
             Page::Storage => self.storage_page(column),
+            Page::Apps => self.apps_page(column),
             Page::Privacy => self.privacy_page(column),
             Page::Updates => self.updates_page(column),
             Page::Sound => self.sound_page(column),
@@ -2768,6 +2790,16 @@ impl SettingsApp {
                     ) => {
                         rebuild |= self.network_target(&t, &mut out);
                     }
+                    Some(
+                        t @ (Target::DefaultApp(..)
+                        | Target::StartupSwitch(_)
+                        | Target::RemoveStartup(_)
+                        | Target::UndoRemoveStartup
+                        | Target::AddStartup(_)
+                        | Target::StartupPage(_)),
+                    ) => {
+                        rebuild |= self.apps_target(&t);
+                    }
                     Some(Target::ClearRecent) => {
                         self.clear_recent(true);
                         rebuild = true;
@@ -2816,7 +2848,13 @@ impl SettingsApp {
                         }
                     }
                 }
-                UiEvent::TextChanged(_) => rebuild = true,
+                UiEvent::TextChanged(node) => {
+                    if Some(node) == self.startup_field {
+                        self.apps_state.query =
+                            self.ui.field_text(node).unwrap_or_default().to_owned();
+                    }
+                    rebuild = true;
+                }
                 UiEvent::Escape => {
                     if self.open.take().is_some() {
                         rebuild = true;
@@ -3109,7 +3147,8 @@ impl App for SettingsApp {
 pub fn system() -> SettingsApp {
     let mut app = SettingsApp::new(sources::layouts(), sources::wallpapers())
         .read_system_on_open()
-        .with_recent_files(sash_ui::recent_files::path());
+        .with_recent_files(sash_ui::recent_files::path())
+        .with_apps(AppsData::session());
     app.account = account_name();
     app.rebuild();
     app
