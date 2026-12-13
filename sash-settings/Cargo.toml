@@ -18,6 +18,8 @@ sash-theme = { path = "../sash-theme" }
 sash-ui = { path = "../sash-ui" }
 # The system module (volume; later D-Bus): CLAUDE.md, "Wallpapers and D-Bus".
 sash-shell = { path = "../sash-shell" }
+# Free space for the Storage page (statvfs), as sash-files has it.
+nix = { version = "0.31", default-features = false, features = ["fs"] }
 
 [dev-dependencies]
 png = "0.18"

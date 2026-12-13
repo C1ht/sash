@@ -373,7 +373,7 @@ fn every_control_is_named() {
         "Grid view",
         "Compact",
         "Details pane",
-        "Sort",
+        "Folder actions",
         "Home",
         "Documents",
         "Downloads",
@@ -678,4 +678,77 @@ fn search_filters_the_folder() {
     send(&mut app, Input::Key(Key::Escape), Duration::ZERO);
     assert!(!app.search_open);
     assert_eq!(app.shown.len(), 8);
+}
+
+/// Measurement only (ignored): one scroll step, one click and one full redraw in a
+/// window the size of a tile on a 3440 x 1440 output, 2000 made-up files.
+#[test]
+#[ignore]
+fn speed_of_a_scroll_a_click_and_a_redraw() {
+    let s = Scratch::new("speed");
+    let (loader, mime) = fixtures(&s.0);
+    let home = s.0.join("alex");
+    std::fs::create_dir_all(&home).unwrap();
+    let mut app = FilesApp::new(Some(home.clone()), Place::Folder(home.clone()), None)
+        .with_mime(mime)
+        .with_loader(loader);
+    let size = (1700, 1380);
+    app.set_size(size);
+    let items: Vec<Item> = (0..2000)
+        .map(|i| Item {
+            entry: Entry {
+                name: OsString::from(format!("Made up file {i}.txt")),
+                kind: Kind::File,
+                size: i as u64,
+                modified: WHEN as i64,
+                mode: 0o644,
+                uid: 0,
+                link: false,
+            },
+            path: home.join(format!("Made up file {i}.txt")),
+            mime: "text/plain".into(),
+            count: None,
+        })
+        .collect();
+    app.listed(Reply::Listed {
+        generation: 0,
+        items,
+        truncated: false,
+        failed: false,
+    });
+    let (w, h) = (size.0 as u32, size.1 as u32);
+    let mut pixels = vec![0u8; (w * h * 4) as usize];
+    let mut draw = |app: &mut FilesApp| {
+        let mut canvas =
+            Canvas::new(&mut pixels, w, h, Rect::new(0, 0, w as i32, h as i32)).unwrap();
+        let t = std::time::Instant::now();
+        app.ui.draw(&mut canvas);
+        t.elapsed()
+    };
+    draw(&mut app);
+    let median = |mut v: Vec<Duration>| {
+        v.sort();
+        v[v.len() / 2]
+    };
+    let (mut scroll, mut redraw) = (Vec::new(), Vec::new());
+    for _ in 0..30 {
+        let t = std::time::Instant::now();
+        app.scroll(34);
+        scroll.push(t.elapsed());
+        redraw.push(draw(&mut app));
+    }
+    let mut clicks = Vec::new();
+    for i in 0..30 {
+        let node = app.item_node(app.top_index() + i % 5).expect("an item");
+        let t = std::time::Instant::now();
+        click(&mut app, node, Duration::from_secs(10 + i as u64 * 2));
+        clicks.push(t.elapsed());
+    }
+    eprintln!(
+        "SPEED scroll step {:?}, click {:?}, full redraw {:?} ({} widgets)",
+        median(scroll),
+        median(clicks),
+        median(redraw),
+        app.ui.tree().order().len()
+    );
 }

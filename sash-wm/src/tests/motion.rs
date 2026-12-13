@@ -112,7 +112,7 @@ fn a_drag_never_glides_and_its_snap_at_release_does() {
             assert_eq!(start, Rect::new(0, 0, 800 - 4 * 34, 600));
             // mod+drag: the window follows the pointer exactly, frame after frame.
             h.key(ALT, KeyState::Pressed);
-            h.key(SHIFT, KeyState::Pressed); // no edge snapping: exact numbers
+            h.key(SHIFT, KeyState::Pressed); // Shift at the release: no tiling, exact numbers
             h.pointer_to(300.0, 300.0);
             h.button(BTN_LEFT, ButtonState::Pressed);
             for i in 1..=5 {

@@ -27,11 +27,16 @@ use sash_ui::{
     theme::{Overlay, Surface, TextLevel, Theme},
 };
 
+mod bluetooth;
+mod network;
+mod shortcuts;
+mod system;
+
 use crate::sources::{self, Layout, Wallpaper};
 use sash_shell::notifications::server::Server;
 use sash_shell::system::{
     Backends, BluetoothRequest, Joined, Reply, Request as SystemRequest, System, WifiRequest,
-    audio::{self, Backend, Device, Level},
+    audio::{self, Backend, Device, Endpoints, Level},
     bluetooth::{Bluetooth, BluetoothState, DeviceId},
     wifi::{Network, Secret, Security, Ssid, Wifi, WifiState},
 };
@@ -163,7 +168,7 @@ const GROUPS: [(Option<&str>, &[PageInfo]); 3] = [
                 Page::Network,
                 "Network",
                 Symbol::Wifi,
-                "Wi-Fi networks.",
+                "Wired and Wi-Fi connections.",
                 "wifi wireless internet password",
                 None,
             ),
@@ -245,25 +250,25 @@ const GROUPS: [(Option<&str>, &[PageInfo]); 3] = [
                 Page::Privacy,
                 "Privacy and security",
                 Symbol::Privacy,
-                "Permissions and the lock screen.",
-                "lock permissions",
-                Some(Missing::NotBuilt),
+                "Recent files.",
+                "recent files history clear lock permissions",
+                None,
             ),
             info(
                 Page::Keyboard,
                 "Keyboard and mouse",
                 Symbol::Keyboard,
-                "Layout, key repeat, the pointer and the touchpad.",
-                "layout repeat pointer touchpad scrolling cursor tap",
+                "Layout, key repeat, the pointer, the touchpad and shortcuts.",
+                "layout repeat pointer touchpad scrolling cursor tap shortcuts keybinds",
                 None,
             ),
             info(
                 Page::Storage,
                 "Storage",
                 Symbol::Storage,
-                "Disks and space.",
-                "disk",
-                Some(Missing::Services),
+                "Drives and free space.",
+                "disk drive space",
+                None,
             ),
             info(
                 Page::Updates,
@@ -271,14 +276,14 @@ const GROUPS: [(Option<&str>, &[PageInfo]); 3] = [
                 Symbol::Updates,
                 "Software updates.",
                 "software",
-                Some(Missing::Services),
+                None,
             ),
             info(
                 Page::About,
                 "About",
                 Symbol::About,
                 "This computer and Sash.",
-                "version licence",
+                "version licence computer processor memory graphics kernel",
                 None,
             ),
         ],
@@ -396,6 +401,8 @@ enum Target {
     Toggle(&'static str),
     /// Opens or closes a picker row's choices.
     Open(&'static str),
+    /// Make this output or input (PipeWire's id) the default (the Sound page).
+    UseDevice(u32),
     Blur,
     /// Opens the wallpaper gallery at a page, or closes it (None).
     Gallery(Option<usize>),
@@ -410,10 +417,30 @@ enum Target {
     JoinWithPassword,
     CancelJoin,
     Disconnect,
+    /// Forget a saved network (asks first), and the question's two answers.
+    ForgetNetwork(usize),
+    ForgetNetworkConfirm,
+    ForgetNetworkCancel,
+    /// The shortcut list: a page of it (Some), or back to the Keyboard page (None).
+    Shortcuts(Option<usize>),
+    /// The Privacy page: clear the recent-files list, and Undo.
+    ClearRecent,
+    UndoClearRecent,
     /// The Bluetooth page: on or off; a paired device's Connect or Disconnect (by a
     /// number given to it while the page shows).
     BluetoothSwitch,
     Device(usize),
+    /// Forget a paired device (asks first), and the question's two answers.
+    Forget(usize),
+    ForgetConfirm,
+    ForgetCancel,
+    /// Search for devices nearby, or stop.
+    Search(bool),
+    /// Pair a device found nearby; the pairing question's yes or no, and the typed
+    /// code's Pair.
+    Pair(usize),
+    PairAnswer(bool),
+    PairCode,
 }
 
 /// Where the keyboard goes after a gallery step (the gallery reuses targets, so the
@@ -429,6 +456,11 @@ enum FocusAfter {
     Add,
     /// A network asked for its password: the password field.
     Password,
+    /// A pairing asked for a PIN or code: its field.
+    Pin,
+    /// The shortcut list opened: Back; closed: its Show button.
+    ShortcutsOpened,
+    ShortcutsClosed,
 }
 
 /// What `react` did: the settings to send, and whether the app quits (Escape).
@@ -470,6 +502,8 @@ pub struct SettingsApp {
     glass: bool,
     /// The wallpaper gallery's page, while it is open (in place of the Appearance page).
     pub gallery: Option<usize>,
+    /// The shortcut list's page, while it is shown in place of the Keyboard page.
+    pub shortcuts: Option<usize>,
     /// The gallery's Previous and Next buttons, when shown.
     gallery_nav: Option<(NodeId, NodeId)>,
     focus_after: Option<FocusAfter>,
@@ -480,6 +514,8 @@ pub struct SettingsApp {
     pub sound: bool,
     /// The output's and input's levels (None until read).
     pub audio: Option<(Option<Level>, Option<Level>)>,
+    /// The outputs and inputs to choose from (None: not read yet, or not known).
+    pub endpoints: Option<Endpoints>,
     level_set: Option<std::time::Instant>,
     /// The Sound page's sliders and their value labels, by device.
     level_nodes: HashMap<Device, (NodeId, NodeId)>,
@@ -515,6 +551,23 @@ pub struct SettingsApp {
     device_numbers: Vec<DeviceId>,
     /// The last connect's or disconnect's failure, said under the list.
     pub bluetooth_note: Option<&'static str>,
+    /// The device being paired, the agent's open question, the field a PIN or code
+    /// is typed in, and the paired device whose Forget asks for confirmation.
+    pub pair_busy: Option<DeviceId>,
+    pub pair_ask: sash_shell::system::pairing::Ask,
+    pin_field: Option<NodeId>,
+    pub forget_asking: Option<DeviceId>,
+    /// The saved network whose Forget asks for confirmation.
+    pub forget_network: Option<Vec<u8>>,
+    /// The drives and this computer (read when their page opens, if `reads_system`).
+    pub volumes: Option<Vec<sources::Volume>>,
+    pub about: Option<sources::About>,
+    reads_system: bool,
+    /// The recent-files list, whether it was just cleared (Undo is offered), and what
+    /// the last Clear or Undo says.
+    recent_list: Option<std::path::PathBuf>,
+    pub recent_cleared: bool,
+    pub recent_note: Option<&'static str>,
     /// Who shows notifications (main.rs: a session-bus check; None in tests), and
     /// the last answer (None: not checked yet).
     notify_check: Option<std::sync::Arc<dyn Fn() -> Server + Send + Sync>>,
@@ -625,12 +678,14 @@ impl SettingsApp {
             content_width: CONTENT_MAX,
             glass: true,
             gallery: None,
+            shortcuts: None,
             gallery_nav: None,
             focus_after: None,
             audio_backend: None,
             system: None,
             sound: false,
             audio: None,
+            endpoints: None,
             level_set: None,
             level_nodes: HashMap::new(),
             wifi_backend: None,
@@ -644,6 +699,17 @@ impl SettingsApp {
             wifi_note: None,
             with_password: false,
             password_field: None,
+            pair_busy: None,
+            pair_ask: sash_shell::system::pairing::Ask::None,
+            pin_field: None,
+            forget_asking: None,
+            forget_network: None,
+            volumes: None,
+            about: None,
+            reads_system: false,
+            recent_list: None,
+            recent_cleared: false,
+            recent_note: None,
             bluetooth_backend: None,
             bluetooth_offered: false,
             bluetooth: None,
@@ -676,6 +742,7 @@ impl SettingsApp {
             let waker = ctl.waker();
             let system = System::start_with(backends, move || waker.wake(SYSTEM_WAKE));
             system.send(SystemRequest::ReadAudio);
+            system.send(SystemRequest::ReadEndpoints);
             system.send(SystemRequest::Wifi(WifiRequest::Read));
             system.send(SystemRequest::Bluetooth(BluetoothRequest::Read));
             if self.page == Page::Network {
@@ -884,6 +951,9 @@ impl SettingsApp {
         ] {
             self.section(column, title, None);
             let group = self.group(column);
+            if self.device_picker(group, device) {
+                self.ui.add(group, hairline());
+            }
             let level = match self.audio {
                 None => {
                     let row = self.ui.add(group, self.row_node());
@@ -944,6 +1014,48 @@ impl SettingsApp {
         }
     }
 
+    /// The output or input chooser (when PipeWire lists any device); true if drawn.
+    /// Device names are client text.
+    fn device_picker(&mut self, group: NodeId, device: Device) -> bool {
+        let Some(list) = self.endpoints.as_ref().map(|e| e.of(device).to_vec()) else {
+            return false;
+        };
+        if list.is_empty() {
+            return false;
+        }
+        let (key, title) = match device {
+            Device::Output => ("sound.output", "Output device"),
+            Device::Input => ("sound.input", "Input device"),
+        };
+        let current = list
+            .iter()
+            .find(|x| x.default)
+            .map_or(Text::from("None chosen"), |x| Text::Client(x.name.clone()));
+        let options = list
+            .iter()
+            .map(|x| {
+                (
+                    Target::UseDevice(x.id),
+                    Text::Client(x.name.clone()),
+                    x.default,
+                )
+            })
+            .collect();
+        self.picker_with(group, key, title, None, current, options, 1);
+        true
+    }
+
+    /// A new list of outputs and inputs (from the system thread; tests call it).
+    pub fn set_endpoints(&mut self, endpoints: Option<Endpoints>) {
+        if endpoints == self.endpoints {
+            return;
+        }
+        self.endpoints = endpoints;
+        if self.page == Page::Sound {
+            self.rebuild();
+        }
+    }
+
     /// The Network page (a PROPOSAL, docs/design.md: the mockup shows only the network
     /// in use): Wi-Fi on or off, the networks (strongest first, the one in use first
     /// of all) with Connect or Disconnect, a password row for a protected network not
@@ -977,10 +1089,14 @@ impl SettingsApp {
             note(
                 self,
                 group,
-                "Wi-Fi needs NetworkManager and a Wi-Fi device; neither answered.",
+                "Networks need NetworkManager and a network device; neither answered.",
             );
             return;
         };
+        self.wired_section(column, &state);
+        if !state.wifi {
+            return;
+        }
         self.section(column, "Wi-Fi", None);
         let group = self.group(column);
         let row = self.ui.add(group, self.row_node());
@@ -1000,6 +1116,11 @@ impl SettingsApp {
         self.targets.push((id, Target::WifiSwitch));
         if !state.enabled {
             return;
+        }
+        if state.link == sash_shell::system::wifi::Link::Connected
+            && let Some(address) = &state.address
+        {
+            self.address_rows(group, address);
         }
         self.section(column, "Networks", None);
         let group = self.group(column);
@@ -1080,6 +1201,7 @@ impl SettingsApp {
                     .named(Text::Client(ClientText::new(&name))),
             );
             self.targets.push((button, target));
+            self.network_forget(row, group, n, number);
             if self.asking.as_ref() == Some(&n.ssid) {
                 self.ui.add(group, hairline());
                 let row = self.ui.add(group, self.row_node());
@@ -1233,13 +1355,7 @@ impl SettingsApp {
             if i > 0 {
                 self.ui.add(group, hairline());
             }
-            let number = match self.device_numbers.iter().position(|x| x == &d.id) {
-                Some(n) => n,
-                None => {
-                    self.device_numbers.push(d.id.clone());
-                    self.device_numbers.len() - 1
-                }
-            };
+            let number = self.device_number(&d.id);
             let busy = self.device_busy.as_ref() == Some(&d.id);
             let row = self.ui.add(group, self.row_node());
             let text = self
@@ -1274,21 +1390,15 @@ impl SettingsApp {
             let button = self.ui.add(
                 row,
                 Node::button(label)
-                    .disabled(busy || self.device_busy.is_some())
+                    .disabled(busy || self.device_busy.is_some() || self.pair_busy.is_some())
                     .named(name),
             );
             self.targets.push((button, Target::Device(number)));
+            self.forget_controls(row, group, d);
         }
-        self.ui.add(column, space(10));
-        self.ui.add(
-            column,
-            Node::label(
-                "Pairing a new device is not built yet: pair it once with another tool, and it shows here.",
-            )
-            .level(TextLevel::Secondary),
-        );
+        self.add_device_section(column, &state);
         if let Some(text) = self.bluetooth_note {
-            self.ui.add(column, space(10));
+            self.ui.add(column, bluetooth::gap());
             self.ui
                 .add(column, Node::label(text).level(TextLevel::Secondary));
         }
@@ -1327,6 +1437,13 @@ impl SettingsApp {
 
     /// The sidebar and the current page, from the values.
     pub fn rebuild(&mut self) {
+        // One layout for the whole page (sash-ui's batch), not one per widget.
+        self.ui.begin_batch();
+        self.rebuild_now();
+        self.ui.end_batch();
+    }
+
+    fn rebuild_now(&mut self) {
         let focused = self.ui.focused();
         let focused_target = focused.and_then(|f| self.target(f));
         let query = self
@@ -1341,9 +1458,16 @@ impl SettingsApp {
             .and_then(|f| self.ui.field_text(f))
             .map(str::to_owned);
         let password_focused = focused.is_some() && focused == self.password_field;
+        // So does a PIN (a Bluetooth poll).
+        let pin = self
+            .pin_field
+            .and_then(|f| self.ui.field_text(f))
+            .map(str::to_owned);
+        let pin_focused = focused.is_some() && focused == self.pin_field;
         self.targets.clear();
         self.layout_field = None;
         self.password_field = None;
+        self.pin_field = None;
         self.blur_label = None;
         self.gallery_nav = None;
         self.level_nodes.clear();
@@ -1352,6 +1476,9 @@ impl SettingsApp {
         self.build_sidebar();
         self.build_page(&query);
         if let (Some(field), Some(text)) = (self.password_field, password.as_deref()) {
+            self.ui.set_field_text(field, text);
+        }
+        if let (Some(field), Some(text)) = (self.pin_field, pin.as_deref()) {
             self.ui.set_field_text(field, text);
         }
         // The keyboard stays on the same control when it is still there (and can
@@ -1373,6 +1500,9 @@ impl SettingsApp {
                 }
                 (FocusAfter::Add, _) => live(self, &Target::Gallery(Some(0))),
                 (FocusAfter::Password, _) => self.password_field,
+                (FocusAfter::Pin, _) => self.pin_field,
+                (FocusAfter::ShortcutsOpened, _) => live(self, &Target::Shortcuts(None)),
+                (FocusAfter::ShortcutsClosed, _) => live(self, &Target::Shortcuts(Some(0))),
                 _ => None,
             }
             .or_else(|| {
@@ -1385,14 +1515,16 @@ impl SettingsApp {
                     .map(|(n, _)| *n)
                     .or_else(|| live(self, &Target::Gallery(None)))
             });
-            self.ui.set_focus(node);
+            self.ui.refocus(node);
         } else if password_focused {
-            self.ui.set_focus(self.password_field);
+            self.ui.refocus(self.password_field);
+        } else if pin_focused {
+            self.ui.refocus(self.pin_field);
         } else if layout_focused {
-            self.ui.set_focus(self.layout_field);
+            self.ui.refocus(self.layout_field);
         } else if let Some(t) = focused_target {
             let again = live(self, &t);
-            self.ui.set_focus(again);
+            self.ui.refocus(again);
         }
     }
 
@@ -1535,6 +1667,12 @@ impl SettingsApp {
             self.build_gallery(column, page);
             return;
         }
+        if self.page == Page::Keyboard
+            && let Some(page) = self.shortcuts
+        {
+            self.build_shortcuts(column, page);
+            return;
+        }
         self.ui
             .add(column, Node::label(info.title).text_style(TextStyle::TITLE));
         self.ui.add(column, space(2));
@@ -1589,7 +1727,11 @@ impl SettingsApp {
                 }
                 self.ui.add(group, hairline());
                 self.choice(group, &CURSOR);
+                self.shortcuts_row(column);
             }
+            Page::Storage => self.storage_page(column),
+            Page::Privacy => self.privacy_page(column),
+            Page::Updates => self.updates_page(column),
             Page::Sound => self.sound_page(column),
             Page::Network => self.network_page(column),
             Page::Bluetooth => self.bluetooth_page(column),
@@ -1603,6 +1745,7 @@ impl SettingsApp {
                     concat!("Sash ", env!("CARGO_PKG_VERSION")),
                     Some("A Wayland desktop. Licensed under Apache-2.0."),
                 );
+                self.about_details(column);
             }
             _ => {}
         }
@@ -1678,6 +1821,30 @@ impl SettingsApp {
         current: Text,
         options: Vec<(String, Text)>,
     ) {
+        let chosen = self.value(key).to_owned();
+        let options = options
+            .into_iter()
+            .map(|(v, label)| {
+                let on = v == chosen;
+                (Target::Set(key, v), label, on)
+            })
+            .collect();
+        self.picker_with(group, key, title, detail, current, options, 5);
+    }
+
+    /// A picker whose choices do anything (`Target`), `per_line` to a line; the chosen
+    /// one is filled with the accent.
+    #[allow(clippy::too_many_arguments)]
+    fn picker_with(
+        &mut self,
+        group: NodeId,
+        key: &'static str,
+        title: &'static str,
+        detail: Option<&'static str>,
+        current: Text,
+        options: Vec<(Target, Text, bool)>,
+        per_line: usize,
+    ) {
         let open = self.open == Some(key);
         let row = self
             .ui
@@ -1703,7 +1870,6 @@ impl SettingsApp {
         if !open {
             return;
         }
-        let chosen = self.value(key).to_owned();
         let list = self.ui.add(
             group,
             Node::column()
@@ -1713,15 +1879,15 @@ impl SettingsApp {
                 .group()
                 .named(title),
         );
-        for chunk in options.chunks(5) {
+        for chunk in options.chunks(per_line.max(1)) {
             let line = self.ui.add(list, Node::row().spacing(8));
-            for (v, label) in chunk {
+            for (target, label, on) in chunk {
                 let mut button = Node::button(label.clone());
-                if *v == chosen {
+                if *on {
                     button = button.accent();
                 }
                 let id = self.ui.add(line, button);
-                self.targets.push((id, Target::Set(key, v.clone())));
+                self.targets.push((id, target.clone()));
             }
         }
     }
@@ -2167,7 +2333,8 @@ impl SettingsApp {
                 .padding(insets(21, 21, 0, 21))
                 .radius(CARD_RADIUS)
                 .picture(backdrop)
-                .ring(ring.0, ring.1),
+                .ring(ring.0, ring.1)
+                .shows_state(),
         );
         let window = self.ui.add(
             preview,
@@ -2383,6 +2550,7 @@ impl SettingsApp {
                     Some(Target::Page(page)) => {
                         if page == Page::Sound && self.sound {
                             out.audio.push(SystemRequest::ReadAudio);
+                            out.audio.push(SystemRequest::ReadEndpoints);
                         }
                         // Wi-Fi is read every few seconds only while its page shows;
                         // opening it asks for a fresh list.
@@ -2398,6 +2566,7 @@ impl SettingsApp {
                             self.numbers.clear();
                             self.asking = None;
                             self.wifi_note = None;
+                            self.forget_network = None;
                         }
                         if page == Page::Notifications && self.page != page {
                             out.check_notifications = true;
@@ -2410,10 +2579,24 @@ impl SettingsApp {
                                     page == Page::Bluetooth,
                                 )));
                             self.bluetooth_note = None;
+                            self.forget_asking = None;
                         }
+                        self.opened(page);
                         self.page = page;
                         self.open = None;
                         self.gallery = None;
+                        self.shortcuts = None;
+                        rebuild = true;
+                    }
+                    Some(Target::Shortcuts(page)) => {
+                        self.focus_after = Some(match (self.shortcuts, page) {
+                            (None, _) => FocusAfter::ShortcutsOpened,
+                            (Some(_), None) => FocusAfter::ShortcutsClosed,
+                            (Some(old), Some(new)) if new < old => FocusAfter::Previous,
+                            (Some(_), Some(_)) => FocusAfter::Next,
+                        });
+                        self.shortcuts = page;
+                        self.open = None;
                         rebuild = true;
                     }
                     Some(Target::Gallery(page)) => {
@@ -2436,6 +2619,21 @@ impl SettingsApp {
                         // A picture chosen in the gallery: back to the page, where
                         // it now leads the row.
                         self.gallery = None;
+                        rebuild = true;
+                    }
+                    Some(Target::UseDevice(id)) => {
+                        if let Some(e) = &mut self.endpoints {
+                            // Shown as chosen at once; the list read back confirms it.
+                            for list in [&mut e.outputs, &mut e.inputs] {
+                                if list.iter().any(|x| x.id == id) {
+                                    for x in list.iter_mut() {
+                                        x.default = x.id == id;
+                                    }
+                                }
+                            }
+                        }
+                        out.audio.push(SystemRequest::SetDefault(id));
+                        self.open = None;
                         rebuild = true;
                     }
                     Some(Target::Toggle(key)) => {
@@ -2551,6 +2749,32 @@ impl SettingsApp {
                             }));
                             rebuild = true;
                         }
+                    }
+                    Some(
+                        t @ (Target::Forget(_)
+                        | Target::ForgetConfirm
+                        | Target::ForgetCancel
+                        | Target::Search(_)
+                        | Target::Pair(_)
+                        | Target::PairAnswer(_)
+                        | Target::PairCode),
+                    ) => {
+                        rebuild |= self.bluetooth_target(&t, &mut out);
+                    }
+                    Some(
+                        t @ (Target::ForgetNetwork(_)
+                        | Target::ForgetNetworkConfirm
+                        | Target::ForgetNetworkCancel),
+                    ) => {
+                        rebuild |= self.network_target(&t, &mut out);
+                    }
+                    Some(Target::ClearRecent) => {
+                        self.clear_recent(true);
+                        rebuild = true;
+                    }
+                    Some(Target::UndoClearRecent) => {
+                        self.clear_recent(false);
+                        rebuild = true;
                     }
                     Some(Target::Disconnect) => {
                         out.audio.push(SystemRequest::Wifi(WifiRequest::Disconnect));
@@ -2834,10 +3058,15 @@ impl App for SettingsApp {
                 for reply in replies {
                     match reply {
                         Reply::Audio { output, input } => self.set_audio(output, input),
+                        Reply::Endpoints(e) => self.set_endpoints(e),
                         Reply::Wifi(state) => self.set_wifi(state),
                         Reply::Joined(ssid, outcome) => self.joined(ssid, outcome),
                         Reply::Bluetooth(state) => self.set_bluetooth(state),
                         Reply::DeviceDone(id, ok) => self.device_done(id, ok),
+                        r @ Reply::WifiForgot(_) => self.network_reply(r),
+                        r @ (Reply::Paired(..) | Reply::Forgot(..) | Reply::PairAsk(_)) => {
+                            self.bluetooth_reply(r)
+                        }
                         Reply::Brightness(_) => {}
                     }
                 }
@@ -2878,7 +3107,9 @@ impl App for SettingsApp {
 
 /// Builds the app with what the machine offers.
 pub fn system() -> SettingsApp {
-    let mut app = SettingsApp::new(sources::layouts(), sources::wallpapers());
+    let mut app = SettingsApp::new(sources::layouts(), sources::wallpapers())
+        .read_system_on_open()
+        .with_recent_files(sash_ui::recent_files::path());
     app.account = account_name();
     app.rebuild();
     app

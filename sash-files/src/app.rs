@@ -22,17 +22,24 @@ use sash_text::ClientText;
 use sash_ui::{
     Canvas, IconName, IconRaster, IconSource, Input, Key, Modifiers, Pointer, Rect, Symbol, Ui,
     UiEvent, View,
-    app::{App, Ctl, Event, PopupSide, PopupSpec, SurfaceId, WindowSpec},
+    app::{App, Ctl, Event, SurfaceId, WindowSpec},
     icon::{IconLoader, loader::SymbolIcon},
     theme::{Overlay, Surface, TextLevel, Theme},
     tree::{Align, Insets, Node, NodeId, Paint, Size, TextStyle},
 };
+
+mod actions;
+
+/// A menu row: label, action, checked (a sort choice), enabled.
+type MenuOption = (&'static str, MenuAction, Option<bool>, bool);
+pub use actions::{Clip, MenuKind, Message, UNDO_KEPT};
 
 use crate::{
     format,
     io::{self, Io, Item, Reply, Request, ThumbKey, ThumbPicture},
     listing::{self, Kind, SortBy},
     mime,
+    ops::Done,
     places::{self, Usage},
     remember::{self, Remembered},
 };
@@ -104,6 +111,15 @@ enum Target {
     Item(usize),
     Sort(SortBy),
     Open,
+    /// The item being renamed's text field.
+    RenameField,
+    /// The details pane's menu button (the selection's menu).
+    ItemMenu,
+    /// The message row's buttons.
+    Undo,
+    Cancel,
+    ConfirmYes,
+    ConfirmNo,
 }
 
 /// A line of the content: a heading, a row of grid cells, or a list row.
@@ -118,6 +134,16 @@ pub enum Line {
 enum MenuAction {
     Sort(SortBy),
     Ascending(bool),
+    Open,
+    Cut,
+    Copy,
+    Paste,
+    Rename,
+    Trash,
+    NewFolder,
+    Restore,
+    DeleteForGood,
+    EmptyTrash,
 }
 
 struct Menu {
@@ -213,6 +239,34 @@ pub struct FilesApp {
     pub opened: Vec<(PathBuf, Option<String>)>,
     /// Opening goes through the app (false in tests: recorded only).
     pub launch: bool,
+    /// Tests without the disk thread: folders are read at once, on this thread.
+    pub inline: bool,
+    // F2: file operations (actions.rs).
+    undo: Vec<Done>,
+    clip: Option<Clip>,
+    /// The clipboard changed and the session's selection should follow.
+    clip_changed: bool,
+    message: Message,
+    /// A job runs on the operations thread.
+    busy: bool,
+    renaming: Option<usize>,
+    rename_text: String,
+    rename_field: Option<NodeId>,
+    /// Paths to select once the folder has been read again.
+    pending_select: Vec<PathBuf>,
+    content_node: Option<NodeId>,
+    item_menu_button: Option<NodeId>,
+    /// A press on an item (where, which), until it moves far enough to drag.
+    press: Option<(f64, f64, usize)>,
+    /// The paths of a drag Files started, until it ends.
+    dragging: Option<Vec<PathBuf>>,
+    /// The folder a drag over the window would drop into (drawn chosen).
+    drop_target: Option<PathBuf>,
+    /// A plain press on one of several selected items: selects only it at release,
+    /// unless a drag started.
+    collapse: Option<usize>,
+    /// A cut was pasted: the session's clipboard is cleared (with the next Ctl).
+    clear_session: bool,
 }
 
 fn insets(top: i32, right: i32, bottom: i32, left: i32) -> Insets {
@@ -271,7 +325,7 @@ impl FilesApp {
                     favourites.push((symbol, *default, path));
                 }
             }
-            trash = Some(places::trash(home));
+            trash = Some(places::trash(&home.join(".local/share")).join("files"));
         }
         let me = std::os::unix::fs::MetadataExt::uid(
             &std::fs::metadata("/proc/self")
@@ -329,6 +383,23 @@ impl FilesApp {
             ring: false,
             opened: Vec::new(),
             launch: true,
+            inline: false,
+            undo: Vec::new(),
+            clip: None,
+            clip_changed: false,
+            message: Message::Idle,
+            busy: false,
+            renaming: None,
+            rename_text: String::new(),
+            rename_field: None,
+            pending_select: Vec::new(),
+            content_node: None,
+            item_menu_button: None,
+            press: None,
+            dragging: None,
+            drop_target: None,
+            collapse: None,
+            clear_session: false,
         };
         app.rebuild();
         app
@@ -342,6 +413,7 @@ impl FilesApp {
             size: WINDOW,
             min_size: MIN_WINDOW,
         }));
+        ctl.accept_drops(&[crate::uri::URI_LIST]);
         let waker = ctl.waker();
         self.io = Some(Io::start(move |tag| waker.wake(tag)));
         self.blur = ctl.has_blur();
@@ -371,6 +443,13 @@ impl FilesApp {
         };
         if let Some(io) = &self.io {
             io.send(request);
+        } else if let Some(mime) = &self.mime
+            && self.inline
+        {
+            // No disk thread (tests that drive operations): read the place at once.
+            let reply = io::serve(mime, request);
+            self.listed(reply);
+            return;
         }
         self.rebuild();
     }
@@ -394,15 +473,22 @@ impl FilesApp {
         if generation != self.generation {
             return;
         }
-        let keep: HashSet<PathBuf> = self
-            .selected
-            .iter()
-            .filter_map(|&i| self.item(i).map(|it| it.path.clone()))
-            .collect();
-        let cursor = self
-            .cursor
-            .and_then(|i| self.item(i))
-            .map(|it| it.path.clone());
+        let pending = std::mem::take(&mut self.pending_select);
+        let keep: HashSet<PathBuf> = if pending.is_empty() {
+            self.selected
+                .iter()
+                .filter_map(|&i| self.item(i).map(|it| it.path.clone()))
+                .collect()
+        } else {
+            pending.iter().cloned().collect()
+        };
+        let cursor = if pending.is_empty() {
+            self.cursor
+                .and_then(|i| self.item(i))
+                .map(|it| it.path.clone())
+        } else {
+            pending.first().cloned()
+        };
         self.all = items;
         self.loading = false;
         self.failed = failed;
@@ -417,6 +503,10 @@ impl FilesApp {
             .collect();
         self.cursor = cursor.and_then(|c| self.shown.iter().position(|&a| self.all[a].path == c));
         self.clamp_top();
+        if !pending.is_empty() {
+            self.anchor = self.cursor;
+            self.reveal();
+        }
         self.rebuild();
     }
 
@@ -675,6 +765,7 @@ impl FilesApp {
 
     /// A press on item `index` at `now` (with the held modifiers).
     pub fn press_item(&mut self, index: usize, now: Duration, ctl: Option<&mut Ctl>) {
+        self.collapse = None;
         let double = self
             .last_press
             .is_some_and(|(i, at)| i == index && now.saturating_sub(at) <= DOUBLE_CLICK);
@@ -699,6 +790,9 @@ impl FilesApp {
                 self.selected.insert(index);
             }
             self.anchor = Some(index);
+        } else if self.selected.contains(&index) && self.selected.len() > 1 {
+            // Kept for a drag of them all; only this one at release.
+            self.collapse = Some(index);
         } else {
             self.selected = BTreeSet::from([index]);
             self.anchor = Some(index);
@@ -975,12 +1069,22 @@ impl FilesApp {
 
     /// The whole window from the state; the keyboard stays on the same control.
     pub fn rebuild(&mut self) {
+        // One layout for the whole page (sash-ui's batch), not one per widget.
+        self.ui.begin_batch();
+        self.rebuild_now();
+        self.ui.end_batch();
+    }
+
+    fn rebuild_now(&mut self) {
         let focused = self.ui.focused();
         let focused_target = focused.and_then(|f| self.target(f));
         let search_focused = focused.is_some() && focused == self.search_field;
         self.targets.clear();
         self.search_field = None;
         self.menu_button = None;
+        self.rename_field = None;
+        self.content_node = None;
+        self.item_menu_button = None;
         let root = self.ui.root();
         let children = self
             .ui
@@ -1013,6 +1117,7 @@ impl FilesApp {
         if let Some(t) = want {
             let node = match &t {
                 Target::SearchField => self.search_field,
+                Target::RenameField => self.rename_field,
                 _ => self.node_of(&t),
             };
             if self.ring {
@@ -1140,7 +1245,14 @@ impl FilesApp {
             details,
             true,
         );
-        let menu = self.tool_button(bar, Symbol::More, "Sort", Target::Menu, false, true);
+        let menu = self.tool_button(
+            bar,
+            Symbol::More,
+            "Folder actions",
+            Target::Menu,
+            false,
+            true,
+        );
         self.menu_button = Some(menu);
     }
 
@@ -1255,6 +1367,8 @@ impl FilesApp {
         target: Target,
         selected: bool,
     ) -> NodeId {
+        let selected = selected
+            || matches!((&target, &self.drop_target), (Target::Go(Place::Folder(p)), Some(d)) if p == d);
         let mut row = Node::row()
             .width(Size::Flex(1))
             .height(Size::Fixed(ROW))
@@ -1394,6 +1508,7 @@ impl FilesApp {
                     insets(0, 8, 13, 8)
                 }),
         );
+        self.content_node = Some(content);
         if !grid {
             self.list_header(content);
         }
@@ -1527,7 +1642,8 @@ impl FilesApp {
                 continue;
             };
             let name = name_of(&item);
-            let selected = self.selected.contains(&index);
+            let selected =
+                self.selected.contains(&index) || self.drop_target.as_ref() == Some(&item.path);
             let (top, side, bottom) = CELL_PADDING;
             let mut cell = Node::column()
                 .width(Size::Fixed(width))
@@ -1569,6 +1685,17 @@ impl FilesApp {
                     self.ui.add(id, Node::icon(icon).icon_size(icon_size));
                 }
             }
+            if self.renaming == Some(index) {
+                self.rename_box(id);
+                let detail = self.detail(&item);
+                self.ui.add(
+                    id,
+                    Node::label(detail)
+                        .level(TextLevel::Secondary)
+                        .height(Size::Fixed(NAME_LINE)),
+                );
+                continue;
+            }
             let lines = self.ui.wrap(&name, TextStyle::LABEL, width - 2 * side, 2);
             let names = self.ui.add(
                 id,
@@ -1593,6 +1720,18 @@ impl FilesApp {
                     .height(Size::Fixed(NAME_LINE)),
             );
         }
+    }
+
+    /// The rename field in an item's place (docs/design.md, "FILES": the compact text
+    /// field), holding the name as typed so far.
+    fn rename_box(&mut self, parent: NodeId) {
+        let field = self
+            .ui
+            .add(parent, Node::text_field("New name", None).small());
+        let text = self.rename_text.clone();
+        self.ui.set_field_text(field, &text);
+        self.rename_field = Some(field);
+        self.targets.push((field, Target::RenameField));
     }
 
     fn list_header(&mut self, parent: NodeId) {
@@ -1654,7 +1793,8 @@ impl FilesApp {
             return;
         };
         let name = name_of(&item);
-        let selected = self.selected.contains(&index);
+        let selected =
+            self.selected.contains(&index) || self.drop_target.as_ref() == Some(&item.path);
         let mut row = Node::row()
             .width(Size::Flex(1))
             .height(Size::Fixed(ROW))
@@ -1671,12 +1811,16 @@ impl FilesApp {
         self.targets.push((id, Target::Item(index)));
         let icon = self.type_icon(&item);
         self.ui.add(id, Node::icon(icon).icon_size(LIST_ICON));
-        self.ui.add(
-            id,
-            Node::label(name)
-                .text_style(TextStyle::LABEL)
-                .width(Size::Flex(1)),
-        );
+        if self.renaming == Some(index) {
+            self.rename_box(id);
+        } else {
+            self.ui.add(
+                id,
+                Node::label(name)
+                    .text_style(TextStyle::LABEL)
+                    .width(Size::Flex(1)),
+            );
+        }
         let year = sash_ui::clock::now().map_or(0, |n| n.year);
         self.ui.add(
             id,
@@ -1846,14 +1990,30 @@ impl FilesApp {
         self.fact(pane, "Permissions", format::permissions(item.entry.mode));
         self.fact(pane, "Owner", format::owner(item.entry.uid, self.me));
         self.ui.add(pane, space(13));
-        let open = self.ui.add(
+        let buttons = self.ui.add(
             pane,
+            Node::row()
+                .width(Size::Flex(1))
+                .height(Size::Fixed(BUTTON))
+                .spacing(GAP),
+        );
+        let open = self.ui.add(
+            buttons,
             Node::button("Open")
                 .accent()
                 .width(Size::Flex(1))
                 .height(Size::Fixed(BUTTON)),
         );
         self.targets.push((open, Target::Open));
+        let menu = self.tool_button(
+            buttons,
+            Symbol::More,
+            "More actions",
+            Target::ItemMenu,
+            false,
+            true,
+        );
+        self.item_menu_button = Some(menu);
     }
 
     fn build_status(&mut self, root: NodeId) {
@@ -1863,8 +2023,12 @@ impl FilesApp {
                 .width(Size::Flex(1))
                 .height(Size::Fixed(STATUS))
                 .padding(insets(0, 21, 0, 21))
+                .spacing(GAP)
                 .align(Align::Center),
         );
+        if self.message_row(bar) {
+            return;
+        }
         let mut text = if self.truncated {
             "Showing the first 100 000".to_owned()
         } else {
@@ -1890,14 +2054,95 @@ impl FilesApp {
             .add(bar, Node::label(HINT).level(TextLevel::Tertiary));
     }
 
-    // ---- The sort menu -------------------------------------------------------------
+    /// The message row in the status bar (docs/design.md, "FILES", file operations);
+    /// false when there is no message (the folder's counts show).
+    fn message_row(&mut self, bar: NodeId) -> bool {
+        let message = self.message.clone();
+        match message {
+            Message::Idle => return false,
+            Message::Done { text, undo } => {
+                self.ui.add(bar, Node::label(text));
+                self.ui.add(bar, Node::spacer());
+                if undo && self.can_undo() {
+                    self.text_button(bar, "Undo", Target::Undo, false);
+                }
+            }
+            Message::Busy { text, done, total } => {
+                self.ui.add(bar, Node::label(text));
+                let width = SIDEBAR;
+                let track = self.ui.add(
+                    bar,
+                    Node::row()
+                        .width(Size::Fixed(width))
+                        .height(Size::Fixed(USAGE_BAR))
+                        .radius(2.0)
+                        .fill(Paint::Overlay(Overlay::Strong)),
+                );
+                if total > 0 {
+                    let part = ((width as f64 * done as f64 / total as f64).round() as i32)
+                        .clamp(0, width);
+                    if part > 0 {
+                        self.ui.add(
+                            track,
+                            Node::row()
+                                .width(Size::Fixed(part))
+                                .height(Size::Fixed(USAGE_BAR))
+                                .radius(2.0)
+                                .fill(Paint::Accent),
+                        );
+                    }
+                }
+                self.ui.add(bar, Node::spacer());
+                if self.io.is_some() {
+                    self.text_button(bar, "Cancel", Target::Cancel, false);
+                }
+            }
+            Message::Confirm { text, .. } => {
+                self.ui.add(bar, Node::label(text).width(Size::Flex(1)));
+                self.text_button(bar, "Cancel", Target::ConfirmNo, false);
+                let yes = self.ui.add(
+                    bar,
+                    Node::button("Delete").accent().height(Size::Fixed(BUTTON)),
+                );
+                self.targets.push((yes, Target::ConfirmYes));
+            }
+            Message::Error { text } => {
+                self.ui.add(bar, Node::label(text));
+                self.ui.add(bar, Node::spacer());
+            }
+        }
+        true
+    }
+
+    /// A text button in the "Compact" button's style.
+    fn text_button(&mut self, parent: NodeId, label: &'static str, target: Target, on: bool) {
+        let id = self.ui.add(
+            parent,
+            Node::row()
+                .height(Size::Fixed(BUTTON))
+                .padding(insets(0, 13, 0, 13))
+                .align(Align::Center)
+                .radius(RADIUS)
+                .fill(Paint::Overlay(if on {
+                    Overlay::Strong
+                } else {
+                    Overlay::Pressed
+                }))
+                .pressable(label),
+        );
+        self.ui
+            .add(id, Node::label(label).text_style(TextStyle::LABEL));
+        self.targets.push((id, target));
+    }
+
+    // ---- The menus -----------------------------------------------------------------
 
     fn open_menu(&mut self, ctl: &mut Ctl) {
         if self.menu.is_some() {
             self.close_menu(ctl);
             return;
         }
-        let (Some(surface), Some(button)) = (self.surface, self.menu_button) else {
+        let Some(button) = self.menu_button else {
             return;
         };
         let anchor = self
@@ -1906,62 +2151,62 @@ impl FilesApp {
             .get(button)
             .map(|n| n.rect())
             .unwrap_or_default();
-        let mut menu = self.build_menu();
-        let (w, h) = menu.ui.natural_size();
-        let w = w.clamp(MENU_MIN, MENU_MAX);
-        menu.ui
-            .set_panel(sash_ui::ui::radius(Rect::new(0, 0, w, h), 1.0));
-        let popup = ctl.create_popup(PopupSpec {
-            parent: surface,
-            anchor,
-            side: PopupSide::Below,
-            gap: GAP,
-            size: (w as u32, h.max(1) as u32),
-        });
-        menu.surface = popup;
-        self.menu = Some(menu);
+        self.open_menu_at(MenuKind::Toolbar, anchor, ctl);
     }
 
-    fn build_menu(&self) -> Menu {
+    fn build_menu(&self, kind: MenuKind) -> Menu {
         let mut ui = Ui::new(
             Node::column()
                 .padding(Insets::all(MENU_PADDING))
                 .align(Align::Stretch)
-                .named("Sort"),
+                .named(match kind {
+                    MenuKind::Toolbar => "Folder actions",
+                    MenuKind::Items => "Item actions",
+                    MenuKind::Background => "Folder actions",
+                }),
             self.theme,
             Surface::Raised,
         );
         let root = ui.root();
         let mut rows = Vec::new();
-        let options = [
-            (
-                "Sort by name",
-                MenuAction::Sort(SortBy::Name),
-                self.remembered.sort == SortBy::Name,
-            ),
-            (
-                "Sort by modified",
-                MenuAction::Sort(SortBy::Modified),
-                self.remembered.sort == SortBy::Modified,
-            ),
-            (
-                "Sort by size",
-                MenuAction::Sort(SortBy::Size),
-                self.remembered.sort == SortBy::Size,
-            ),
-            (
+        // None separates.
+        let mut options: Vec<Option<MenuOption>> = self
+            .menu_rows(kind)
+            .into_iter()
+            .map(|(l, a, on)| Some((l, a, None, on)))
+            .collect();
+        let sorting = kind == MenuKind::Toolbar;
+        if sorting {
+            let r = &self.remembered;
+            options.push(None);
+            for (label, by) in [
+                ("Sort by name", SortBy::Name),
+                ("Sort by modified", SortBy::Modified),
+                ("Sort by size", SortBy::Size),
+            ] {
+                options.push(Some((
+                    label,
+                    MenuAction::Sort(by),
+                    Some(r.sort == by),
+                    true,
+                )));
+            }
+            options.push(None);
+            options.push(Some((
                 "Ascending",
                 MenuAction::Ascending(true),
-                self.remembered.ascending,
-            ),
-            (
+                Some(r.ascending),
+                true,
+            )));
+            options.push(Some((
                 "Descending",
                 MenuAction::Ascending(false),
-                !self.remembered.ascending,
-            ),
-        ];
-        for (i, (label, action, on)) in options.into_iter().enumerate() {
-            if i == 3 {
+                Some(!r.ascending),
+                true,
+            )));
+        }
+        for option in options {
+            let Some((label, action, checked, enabled)) = option else {
                 let around = ui.add(root, Node::column().padding(insets(4, 0, 4, 0)));
                 ui.add(
                     around,
@@ -1969,31 +2214,39 @@ impl FilesApp {
                         .width(Size::Flex(1))
                         .height(Size::Fixed(1)),
                 );
-            }
-            let row = ui.add(
-                root,
-                Node::row()
-                    .width(Size::Flex(1))
-                    .height(Size::Fixed(sash_ui::tree::BUTTON_HEIGHT))
-                    .padding(insets(
-                        0,
-                        sash_ui::tree::BUTTON_PADDING,
-                        0,
-                        sash_ui::tree::BUTTON_PADDING,
-                    ))
-                    .spacing(GAP)
-                    .align(Align::Center)
-                    .radius(RADIUS)
-                    .pressable(label)
-                    .checked(on),
-            );
-            let mark = if on {
-                Node::icon(self.symbol(Symbol::Check)).icon_size(15)
-            } else {
-                Node::row().width(Size::Fixed(15)).height(Size::Fixed(15))
+                continue;
             };
-            ui.add(row, mark);
-            ui.add(row, Node::label(label).text_style(TextStyle::SMALL));
+            let mut node = Node::row()
+                .width(Size::Flex(1))
+                .height(Size::Fixed(sash_ui::tree::BUTTON_HEIGHT))
+                .padding(insets(
+                    0,
+                    sash_ui::tree::BUTTON_PADDING,
+                    0,
+                    sash_ui::tree::BUTTON_PADDING,
+                ))
+                .spacing(GAP)
+                .align(Align::Center)
+                .radius(RADIUS)
+                .pressable(label)
+                .disabled(!enabled);
+            if let Some(on) = checked {
+                node = node.checked(on);
+            }
+            let row = ui.add(root, node);
+            if sorting {
+                let mark = if checked == Some(true) {
+                    Node::icon(self.symbol(Symbol::Check)).icon_size(15)
+                } else {
+                    Node::row().width(Size::Fixed(15)).height(Size::Fixed(15))
+                };
+                ui.add(row, mark);
+            }
+            let mut text = Node::label(label).text_style(TextStyle::SMALL);
+            if !enabled {
+                text = text.level(TextLevel::Secondary);
+            }
+            ui.add(row, text);
             rows.push((row, action));
         }
         Menu {
@@ -2029,17 +2282,14 @@ impl FilesApp {
                 _ => {}
             }
         }
-        if let Some(action) = chosen {
-            match action {
-                MenuAction::Sort(by) => self.remembered.sort = by,
-                MenuAction::Ascending(up) => self.remembered.ascending = up,
-            }
-            self.save_view();
-            self.resort();
-        }
         if close {
             self.close_menu(ctl);
         }
+        if let Some(action) = chosen {
+            self.menu_action(action, Some(ctl));
+        }
+        self.sync_clipboard(ctl);
+        self.flush(ctl);
     }
 
     /// Sorts again, keeping the selection and the cursor on the same entries.
@@ -2122,7 +2372,28 @@ impl FilesApp {
                         }
                         // Items act on the press (selection, double-click) and Enter.
                         Target::Item(_) => {}
+                        Target::RenameField => {}
+                        Target::ItemMenu => {
+                            if let (Some(ctl), Some(button)) =
+                                (ctl.as_deref_mut(), self.item_menu_button)
+                            {
+                                let anchor = self
+                                    .ui
+                                    .tree()
+                                    .get(button)
+                                    .map(|n| n.rect())
+                                    .unwrap_or_default();
+                                self.open_menu_at(MenuKind::Items, anchor, ctl);
+                            }
+                        }
+                        Target::Undo => self.undo_last(),
+                        Target::Cancel => self.cancel_job(),
+                        Target::ConfirmYes => self.confirm(),
+                        Target::ConfirmNo => self.cancel_confirm(),
                     }
+                }
+                UiEvent::TextChanged(node) if Some(node) == self.rename_field => {
+                    self.rename_text = self.ui.field_text(node).unwrap_or_default().to_owned();
                 }
                 UiEvent::TextChanged(node) if Some(node) == self.search_field => {
                     self.search = self.ui.field_text(node).unwrap_or_default().to_owned();
@@ -2132,6 +2403,10 @@ impl FilesApp {
                     self.rebuild();
                 }
                 UiEvent::Scroll(dy) => self.scroll(dy),
+                UiEvent::Escape if self.renaming.is_some() => self.cancel_rename(),
+                UiEvent::Escape if matches!(self.message, Message::Confirm { .. }) => {
+                    self.cancel_confirm();
+                }
                 UiEvent::Escape if self.search_open => self.toggle_search(),
                 _ => {}
             }
@@ -2160,8 +2435,82 @@ impl FilesApp {
 
     /// Input for the window: the content's keys and presses are Files' own; the rest
     /// goes to the widgets. Returns whether the widgets should see it too.
-    pub fn input(&mut self, input: &Input, now: Duration, ctl: Option<&mut Ctl>) -> bool {
-        let in_field = self.ui.focused().is_some() && self.ui.focused() == self.search_field;
+    pub fn input(&mut self, input: &Input, now: Duration, mut ctl: Option<&mut Ctl>) -> bool {
+        let focused = self.ui.focused();
+        let in_rename = focused.is_some() && focused == self.rename_field;
+        let in_field = in_rename || focused.is_some() && focused == self.search_field;
+        if in_rename {
+            match input {
+                Input::Key(Key::Enter) => {
+                    self.commit_rename();
+                    return false;
+                }
+                Input::Key(Key::Escape) => {
+                    self.cancel_rename();
+                    return false;
+                }
+                _ => {}
+            }
+        }
+        if self.renaming.is_some()
+            && let Input::Pointer(Pointer::Press { x, y }) = input
+            && self
+                .ui
+                .hit(*x, *y)
+                .is_none_or(|n| Some(n) != self.rename_field)
+        {
+            // A click elsewhere keeps the old name.
+            self.cancel_rename();
+        }
+        if !in_field {
+            match input {
+                Input::Shortcut('c') => {
+                    self.copy_selection(false);
+                    return false;
+                }
+                Input::Shortcut('x') => {
+                    self.copy_selection(true);
+                    return false;
+                }
+                Input::Shortcut('v') => {
+                    self.paste(ctl);
+                    return false;
+                }
+                Input::Shortcut('z') => {
+                    self.undo_last();
+                    return false;
+                }
+                Input::Shortcut('n') if self.modifiers.shift => {
+                    self.new_folder();
+                    return false;
+                }
+                Input::Key(Key::F2) => {
+                    self.start_rename();
+                    return false;
+                }
+                Input::Key(Key::Delete) => {
+                    self.trash_selection(self.modifiers.shift);
+                    return false;
+                }
+                Input::Key(Key::Escape) if matches!(self.message, Message::Confirm { .. }) => {
+                    self.cancel_confirm();
+                    return false;
+                }
+                Input::Key(Key::Menu) => {
+                    if let Some(ctl) = ctl.as_deref_mut() {
+                        self.context_menu(None, ctl);
+                    }
+                    return false;
+                }
+                Input::Pointer(Pointer::Menu { x, y }) => {
+                    if let Some(ctl) = ctl.as_deref_mut() {
+                        self.context_menu(Some((*x, *y)), ctl);
+                    }
+                    return false;
+                }
+                _ => {}
+            }
+        }
         match input {
             Input::Key(_) | Input::Shortcut(_) => self.ring = true,
             Input::Pointer(Pointer::Press { .. } | Pointer::Menu { .. }) => self.ring = false,
@@ -2238,14 +2587,74 @@ impl FilesApp {
             }
             Input::Pointer(Pointer::Press { x, y }) => {
                 let hit = self.ui.hit(*x, *y).and_then(|n| self.target(n));
-                if let Some(Target::Item(i)) = hit {
+                let item = match hit {
+                    Some(Target::Item(i)) => Some(i),
+                    _ => None,
+                };
+                if let Some(i) = item {
                     self.press_item(i, now, ctl);
                     // The widgets still see the press (focus moves to the item).
                 }
+                self.note_press(*x, *y, item);
+                true
+            }
+            Input::Pointer(Pointer::Motion { x, y }) => {
+                if let (Some(ctl), Some(surface)) = (ctl, self.surface) {
+                    self.maybe_drag(*x, *y, surface, ctl);
+                }
+                true
+            }
+            Input::Pointer(Pointer::Release { .. } | Pointer::Leave) => {
+                self.note_release();
                 true
             }
             _ => true,
         }
+    }
+
+    /// The right button or the Menu key: an item's menu (the item selected first if it
+    /// was not), else the folder background's.
+    fn context_menu(&mut self, at: Option<(f64, f64)>, ctl: &mut Ctl) {
+        let item = match at {
+            Some((x, y)) => match self.ui.hit(x, y).and_then(|n| self.target(n)) {
+                Some(Target::Item(i)) => Some(i),
+                Some(_) => return,
+                None => None,
+            },
+            None => self.focused_item().or(self.cursor),
+        };
+        if let Some(i) = item
+            && !self.selected.contains(&i)
+        {
+            self.selected.clear();
+            self.selected.insert(i);
+            self.cursor = Some(i);
+            self.anchor = Some(i);
+            self.focus_after = Some(Target::Item(i));
+            self.rebuild();
+        }
+        let anchor = match (at, item.and_then(|i| self.node_of(&Target::Item(i)))) {
+            (Some((x, y)), _) => Rect::new(x as i32, y as i32, 1, 1),
+            (None, Some(node)) => self
+                .ui
+                .tree()
+                .get(node)
+                .map(|n| n.rect())
+                .unwrap_or_default(),
+            (None, None) => match self.content_node.and_then(|n| self.ui.tree().get(n)) {
+                Some(n) => {
+                    let r = n.rect();
+                    Rect::new(r.x + 13, r.y + 13, 1, 1)
+                }
+                None => return,
+            },
+        };
+        let kind = if item.is_some() {
+            MenuKind::Items
+        } else {
+            MenuKind::Background
+        };
+        self.open_menu_at(kind, anchor, ctl);
     }
 
     fn flush(&mut self, ctl: &mut Ctl) {
@@ -2258,10 +2667,13 @@ impl FilesApp {
 
     /// The disk's replies (from the worker threads).
     fn drain_io(&mut self) {
-        let (replies, thumbs) = match &self.io {
-            Some(io) => (io.replies(), io.thumbs()),
+        let (replies, thumbs, ops) = match &self.io {
+            Some(io) => (io.replies(), io.thumbs(), io.op_replies()),
             None => return,
         };
+        for reply in ops {
+            self.op_reply(reply);
+        }
         for reply in replies {
             self.listed(reply);
         }
@@ -2278,6 +2690,16 @@ impl FilesApp {
     pub fn with_loader(mut self, loader: IconLoader) -> Self {
         self.loader = Rc::new(RefCell::new(loader));
         self.rebuild();
+        self
+    }
+
+    /// The Trash under another data folder (the session's `$XDG_DATA_HOME`; `new`
+    /// uses the home's `.local/share` and never reads the environment).
+    pub fn with_data_home(mut self, data: &Path) -> Self {
+        if self.home.is_some() {
+            self.trash = Some(places::trash(data).join("files"));
+            self.rebuild();
+        }
         self
     }
 
@@ -2392,6 +2814,7 @@ impl App for FilesApp {
                     }
                 }
                 self.react(Some(ctl));
+                self.sync_clipboard(ctl);
                 self.flush(ctl);
             }
             Event::KeyboardFocus { surface, focused } => {
@@ -2416,6 +2839,32 @@ impl App for FilesApp {
                 }
             }
             Event::Token { tag, token } => self.token(tag, token),
+            Event::Pasted { tag, data } if tag == actions::PASTE_TAG => {
+                self.pasted(data);
+                self.flush(ctl);
+            }
+            Event::DragOver { surface, x, y } if Some(surface) == self.surface => {
+                self.drag_over(x, y, Some(ctl));
+                self.flush(ctl);
+            }
+            Event::DragLeft { surface } if Some(surface) == self.surface => {
+                self.drag_left();
+                self.flush(ctl);
+            }
+            Event::Dropped {
+                surface,
+                x,
+                y,
+                action,
+                data,
+            } if Some(surface) == self.surface => {
+                self.dropped(x, y, action, data);
+                self.flush(ctl);
+            }
+            Event::DragEnded { .. } => {
+                self.drag_ended();
+                self.flush(ctl);
+            }
             Event::Woken { .. } => {
                 self.drain_io();
                 self.flush(ctl);
@@ -2467,5 +2916,10 @@ pub fn system() -> FilesApp {
     let home = places::home();
     let place = Place::Folder(home.clone().unwrap_or_else(|| PathBuf::from("/")));
     let state = remember::state_dir().map(|d| d.join(remember::FILE));
-    FilesApp::new(home, place, state).with_mime(mime::Mime::system())
+    let data = home.as_deref().map(places::data_home);
+    let app = FilesApp::new(home, place, state).with_mime(mime::Mime::system());
+    match data {
+        Some(data) => app.with_data_home(&data),
+        None => app,
+    }
 }

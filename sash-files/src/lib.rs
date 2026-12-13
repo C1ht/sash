@@ -8,5 +8,7 @@ pub mod format;
 pub mod io;
 pub mod listing;
 pub mod mime;
+pub mod ops;
 pub mod places;
 pub mod remember;
+pub mod uri;

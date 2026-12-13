@@ -106,6 +106,48 @@ fn the_keyboard_and_mouse_page() {
     golden("settings-keyboard-dark-x1", &draw(&mut app), w, h);
 }
 
+/// The shortcut list: opened from the Keyboard page, a page at a time, every row of
+/// the generated table once, Back returns with the keyboard on Show.
+#[test]
+fn the_shortcut_list() {
+    let mut app = defaults();
+    app.page = Page::Keyboard;
+    app.shortcuts = Some(0);
+    app.rebuild();
+    let (w, h) = WINDOW;
+    golden("settings-shortcuts-dark-x1", &draw(&mut app), w, h);
+    app.shortcuts = None;
+    app.rebuild();
+    let _ = draw(&mut app);
+    let show = named(&app, "Show keyboard shortcuts").expect("Show");
+    let _ = press(&mut app, show);
+    let _ = draw(&mut app);
+    assert_eq!(app.ui.focused(), named(&app, "Back"), "opened on Back");
+    let mut seen = Vec::new();
+    loop {
+        let said = texts(&app);
+        seen.extend(
+            said.into_iter()
+                .filter(|t| t.starts_with("Super+") || t == "click"),
+        );
+        match named(&app, "Next") {
+            Some(next) if !app.ui.tree().is_disabled(next) => {
+                let _ = press(&mut app, next);
+                let _ = draw(&mut app);
+            }
+            _ => break,
+        }
+    }
+    assert_eq!(seen.len(), 38, "{seen:?}");
+    assert!(seen.iter().any(|t| t == "Super+Space"));
+    assert!(app.ui.issues().is_empty(), "{:?}", app.ui.issues());
+    let back = named(&app, "Back").expect("Back");
+    let _ = press(&mut app, back);
+    let _ = draw(&mut app);
+    assert_eq!(app.shortcuts, None);
+    assert_eq!(app.ui.focused(), named(&app, "Show keyboard shortcuts"));
+}
+
 #[test]
 fn a_page_that_needs_services() {
     let mut app = defaults();
@@ -571,6 +613,61 @@ fn the_sound_page() {
     assert!(named(&bare, "Output volume").is_none());
 }
 
+/// The default output and input are chosen from PipeWire's list (made-up devices):
+/// the row says the default, its choices one to a line, a choice is sent and shown at
+/// once; names never print; no list, no row.
+#[test]
+fn choosing_the_default_output() {
+    use sash_shell::system::{
+        Request,
+        audio::{Endpoint, Endpoints},
+    };
+    let mut app = sound_app();
+    let _ = draw(&mut app);
+    assert!(
+        named(&app, "Output device").is_none(),
+        "no list yet: no row"
+    );
+    let one = |id, name: &str, default| Endpoint {
+        id,
+        name: sash_text::ClientText::from(name),
+        default,
+    };
+    app.set_endpoints(Some(Endpoints {
+        outputs: vec![
+            one(34, "Built-in Speakers", true),
+            one(120, "Travel Headphones", false),
+        ],
+        inputs: vec![one(46, "Built-in Microphone", true)],
+    }));
+    let _ = draw(&mut app);
+    assert!(texts(&app).iter().any(|t| t == "Output device"));
+    let row = named(&app, "Output device").expect("the output row");
+    let _ = press(&mut app, row);
+    let (w, h) = WINDOW;
+    golden("settings-sound-devices-dark-x1", &draw(&mut app), w, h);
+    let headphones = named(&app, "Travel Headphones").expect("a choice");
+    assert_eq!(
+        press(&mut app, headphones).audio,
+        vec![Request::SetDefault(120)]
+    );
+    let e = app.endpoints.clone().unwrap();
+    assert!(
+        e.outputs[1].default && !e.outputs[0].default,
+        "shown at once"
+    );
+    assert!(e.inputs[0].default, "the input is left alone");
+    let _ = draw(&mut app);
+    assert!(
+        named(&app, "Travel Headphones").is_none(),
+        "the list closed"
+    );
+    assert!(named(&app, "Input device").is_some());
+    assert!(app.ui.issues().is_empty(), "{:?}", app.ui.issues());
+    let printed = format!("{:?} {:?}", app.ui.tree(), app.ui.semantics());
+    assert!(!printed.contains("Travel") && !printed.contains("Built-in"));
+}
+
 /// The sliders send 5% steps in place (the same node through a drag), the switches
 /// mute, and a level from the system moves a slider without making the page again.
 #[test]
@@ -610,10 +707,10 @@ fn the_sound_controls() {
     );
     assert_eq!(named(&app, "Output volume"), Some(output));
     assert_eq!(app.ui.slider_value(output), Some(4));
-    // Going to the page asks for a fresh read.
+    // Going to the page asks for a fresh read, levels and devices.
     assert_eq!(
         press_named(&mut app, "Sound").audio,
-        vec![Request::ReadAudio]
+        vec![Request::ReadAudio, Request::ReadEndpoints]
     );
 }
 
@@ -661,6 +758,9 @@ fn networks() -> sash_shell::system::wifi::WifiState {
         active,
     };
     WifiState {
+        wifi: true,
+        address: None,
+        wired: None,
         enabled: true,
         hardware: true,
         link: Link::Connected,
@@ -686,6 +786,64 @@ fn press(app: &mut SettingsApp, node: sash_ui::NodeId) -> sash_settings::app::Re
     app.ui.set_focus(Some(node));
     app.ui.key(sash_ui::Key::Enter, std::time::Duration::ZERO);
     app.react()
+}
+
+/// The addresses in use, a wired connection, a computer with only a wired device, and
+/// forgetting a saved network (asked first; a refusal said).
+#[test]
+fn network_details_wired_and_forgetting() {
+    use sash_shell::system::{
+        Reply, Request, WifiRequest,
+        wifi::{Ipv4, Link, Ssid, Wired},
+    };
+    let address = |a: &str, g: &str| Ipv4 {
+        address: a.parse().unwrap(),
+        prefix: 24,
+        gateway: Some(g.parse().unwrap()),
+    };
+    let mut state = networks();
+    state.address = Some(address("192.168.0.20", "192.168.0.1"));
+    state.wired = Some(Wired {
+        link: Link::Connected,
+        address: Some(address("10.0.0.5", "10.0.0.1")),
+    });
+    let mut app = network_app();
+    app.set_wifi(Some(state.clone()));
+    let (w, h) = WINDOW;
+    golden("settings-network-details-dark-x1", &draw(&mut app), w, h);
+    let said = texts(&app);
+    for t in [
+        "Wired",
+        "Ethernet",
+        "192.168.0.20",
+        "192.168.0.1",
+        "10.0.0.5",
+    ] {
+        assert!(said.iter().any(|x| x == t), "{t} shown");
+    }
+    // Only saved networks can be forgotten.
+    assert!(named(&app, "Forget Neighbour 5G").is_none());
+    let forget = named(&app, "Forget Alex Home Guest").expect("Forget");
+    assert_eq!(press(&mut app, forget).audio, vec![]);
+    let _ = draw(&mut app);
+    let yes = named(&app, "Yes, forget Alex Home Guest").expect("the question");
+    assert_eq!(
+        press(&mut app, yes).audio,
+        vec![Request::Wifi(WifiRequest::Forget(Ssid(
+            b"Alex Home Guest".to_vec()
+        )))]
+    );
+    app.network_reply(Reply::WifiForgot(false));
+    assert!(app.wifi_note.is_some(), "a refusal is said");
+    // Only a wired device: no Wi-Fi section.
+    let mut wired = state;
+    wired.wifi = false;
+    wired.networks.clear();
+    app.set_wifi(Some(wired));
+    let _ = draw(&mut app);
+    assert!(named(&app, "Wi-Fi").is_none());
+    assert!(texts(&app).iter().any(|t| t == "10.0.0.5"));
+    assert!(app.ui.issues().is_empty(), "{:?}", app.ui.issues());
 }
 
 /// The Network page: the list, a password row, the unavailable states; names never
@@ -924,6 +1082,8 @@ fn paired() -> sash_shell::system::bluetooth::BluetoothState {
             dev("mouse", Some("Desk Mouse"), Kind::Mouse, false),
             dev("nameless", None, Kind::Other, false),
         ],
+        discovering: false,
+        nearby: Vec::new(),
     }
 }
 
@@ -1004,6 +1164,122 @@ fn connecting_a_device() {
     assert!(named(&app, "Connect Desk Mouse").is_none(), "off: no list");
 }
 
+/// Searching, pairing (a PIN typed, a code confirmed) and forgetting, as the user does
+/// it: what is sent, what is asked, and a PIN that survives the page being read again.
+#[test]
+fn pairing_and_forgetting_a_device() {
+    use sash_shell::system::{
+        BluetoothRequest, Reply, Request,
+        bluetooth::{Device, DeviceId, Kind},
+        pairing::{Answer, Ask},
+    };
+    let bt = |r| vec![Request::Bluetooth(r)];
+    let id = DeviceId::for_tests;
+    let mut app = bluetooth_app();
+    let _ = draw(&mut app);
+    let search = named(&app, "Search for devices").expect("Search");
+    assert_eq!(
+        press(&mut app, search).audio,
+        bt(BluetoothRequest::Discover(true))
+    );
+    let found = |name: &str, tag: &str, kind| Device {
+        id: id(tag),
+        name: Some(sash_text::ClientText::from(name)),
+        kind,
+        connected: false,
+    };
+    let mut state = paired();
+    state.discovering = true;
+    state.nearby = vec![
+        found("Stranger Phone", "phone", Kind::Phone),
+        found("Travel Keyboard", "keyboard", Kind::Keyboard),
+    ];
+    app.set_bluetooth(Some(state.clone()));
+    let _ = draw(&mut app);
+    assert!(named(&app, "Stop searching").is_some());
+    // A PIN: asked, refused when it is not one, kept across a read, then sent.
+    let keyboard = named(&app, "Pair Travel Keyboard").expect("Pair");
+    assert_eq!(
+        press(&mut app, keyboard).audio,
+        bt(BluetoothRequest::Pair(id("keyboard")))
+    );
+    let _ = draw(&mut app);
+    let phone = named(&app, "Pair Stranger Phone").unwrap();
+    assert!(app.ui.tree().is_disabled(phone), "one pairing at a time");
+    app.bluetooth_reply(Reply::PairAsk(Ask::Pin));
+    let _ = draw(&mut app);
+    let field = named(&app, "PIN").expect("the PIN field");
+    assert_eq!(
+        app.ui.focused(),
+        Some(field),
+        "the keyboard goes to the field"
+    );
+    app.ui.set_field_text(field, "12 34");
+    let send = named(&app, "Pair").expect("the code's Pair");
+    assert_eq!(press(&mut app, send).audio, vec![]);
+    assert!(app.bluetooth_note.is_some(), "not a PIN: said");
+    let _ = draw(&mut app);
+    let field = named(&app, "PIN").unwrap();
+    app.ui.set_field_text(field, "0000");
+    app.set_bluetooth(Some({
+        let mut s = state.clone();
+        s.powered = true;
+        s.devices.pop();
+        s
+    }));
+    let _ = draw(&mut app);
+    let field = named(&app, "PIN").unwrap();
+    assert_eq!(app.ui.field_text(field), Some("0000"), "kept across a read");
+    let send = named(&app, "Pair").unwrap();
+    assert_eq!(
+        press(&mut app, send).audio,
+        bt(BluetoothRequest::Answer(Answer::Text("0000".into())))
+    );
+    app.bluetooth_reply(Reply::Paired(id("keyboard"), true));
+    assert_eq!(app.pair_busy, None);
+    assert_eq!(app.bluetooth_note, None);
+    // A code to confirm.
+    app.set_bluetooth(Some(state.clone()));
+    let _ = draw(&mut app);
+    let phone = named(&app, "Pair Stranger Phone").unwrap();
+    let _ = press(&mut app, phone);
+    app.bluetooth_reply(Reply::PairAsk(Ask::Confirm(123_456)));
+    let (w, h) = WINDOW;
+    golden("settings-bluetooth-pairing-dark-x1", &draw(&mut app), w, h);
+    assert!(
+        texts(&app)
+            .iter()
+            .any(|t| t == "Does the device show 123 456?")
+    );
+    let yes = named(&app, "Yes, pair").expect("Yes");
+    assert_eq!(
+        press(&mut app, yes).audio,
+        bt(BluetoothRequest::Answer(Answer::Yes))
+    );
+    app.bluetooth_reply(Reply::Paired(id("phone"), false));
+    assert!(app.bluetooth_note.is_some(), "the failure is said");
+    // Forget asks first; Cancel sends nothing.
+    let _ = draw(&mut app);
+    let forget = named(&app, "Forget Desk Mouse").expect("Forget");
+    assert_eq!(press(&mut app, forget).audio, vec![]);
+    let _ = draw(&mut app);
+    let cancel = named(&app, "Cancel").expect("Cancel");
+    assert_eq!(press(&mut app, cancel).audio, vec![]);
+    let _ = draw(&mut app);
+    assert!(named(&app, "Yes, forget Desk Mouse").is_none());
+    let forget = named(&app, "Forget Desk Mouse").unwrap();
+    let _ = press(&mut app, forget);
+    let _ = draw(&mut app);
+    let yes = named(&app, "Yes, forget Desk Mouse").expect("the question");
+    assert_eq!(
+        press(&mut app, yes).audio,
+        bt(BluetoothRequest::Forget(id("mouse")))
+    );
+    assert!(app.ui.issues().is_empty(), "{:?}", app.ui.issues());
+    let printed = format!("{:?} {:?}", app.ui.tree(), app.ui.semantics());
+    assert!(!printed.contains("Stranger") && !printed.contains("Travel"));
+}
+
 /// Bluetooth is watched only while its page shows.
 #[test]
 fn bluetooth_is_watched_only_on_its_page() {
@@ -1038,4 +1314,237 @@ fn texts(app: &SettingsApp) -> Vec<String> {
             _ => None,
         })
         .collect()
+}
+
+/// A click as the pointer gives it (motion, press, release), each followed by the
+/// app's reaction, as the runtime does.
+fn click_at(app: &mut SettingsApp, node: sash_ui::NodeId) -> sash_settings::app::Reaction {
+    use sash_ui::{Input, Pointer};
+    let r = app.ui.tree().get(node).expect("node").rect();
+    let (x, y) = (f64::from(r.x + r.w / 2), f64::from(r.y + r.h / 2));
+    let t = std::time::Duration::ZERO;
+    View::input(&mut app.ui, Input::Pointer(Pointer::Motion { x, y }), t);
+    let _ = app.react();
+    View::input(&mut app.ui, Input::Pointer(Pointer::Press { x, y }), t);
+    let _ = app.react();
+    View::input(&mut app.ui, Input::Pointer(Pointer::Release { x, y }), t);
+    app.react()
+}
+
+/// A click never turns the focus ring on (found on hardware: after a click on a theme
+/// card or a picker row, the page built again showed the keyboard's ring around it,
+/// over the text below). The keyboard still shows it.
+#[test]
+fn a_click_shows_no_focus_ring_and_the_keyboard_does() {
+    let mut app = defaults();
+    app.rebuild();
+    let _ = draw(&mut app);
+    let light = named(&app, "Light").expect("Light");
+    let reaction = click_at(&mut app, light);
+    assert_eq!(reaction.settings, vec![("appearance", "light".to_owned())]);
+    app.values.insert("appearance".into(), "light".into());
+    app.apply_settings_for_tests();
+    let _ = draw(&mut app);
+    assert_eq!(app.ui.drawn_ring(), None, "a ring after clicking a card");
+    let row = named(&app, "Icon theme").expect("the icon theme row");
+    let _ = click_at(&mut app, row);
+    let _ = draw(&mut app);
+    assert!(
+        named(&app, "System (Adwaita)").is_some(),
+        "the picker opened"
+    );
+    assert_eq!(app.ui.drawn_ring(), None, "a ring after opening a picker");
+    app.ui.key(sash_ui::Key::Tab, std::time::Duration::ZERO);
+    let _ = draw(&mut app);
+    assert!(app.ui.drawn_ring().is_some(), "Tab shows the ring");
+}
+
+/// The keyboard's ring and the pointer's hover box around a theme card sit on its
+/// preview, never over the radio button and label under it (the ring did with the
+/// generic radius; the hover box, around the whole card, cut through the radio after
+/// every click, the pointer still resting there).
+#[test]
+fn the_ring_around_a_theme_card_leaves_its_radio_alone() {
+    the_card_state_leaves_its_radio_alone(|app| {
+        for _ in 0..3 {
+            app.ui.key(sash_ui::Key::Tab, std::time::Duration::ZERO);
+        }
+        assert_eq!(app.ui.focused(), named(app, "Light"));
+    });
+}
+
+#[test]
+fn the_hover_on_a_theme_card_leaves_its_radio_alone() {
+    the_card_state_leaves_its_radio_alone(|app| {
+        use sash_ui::{Input, Pointer};
+        let card = named(app, "Light").expect("Light");
+        let r = app.ui.tree().get(card).unwrap().rect();
+        let (x, y) = (f64::from(r.x + 40), f64::from(r.y + 40));
+        let t = std::time::Duration::ZERO;
+        View::input(&mut app.ui, Input::Pointer(Pointer::Motion { x, y }), t);
+        let _ = app.react();
+    });
+}
+
+/// Draws the page, applies `state` to the Light card, and checks the card's radio
+/// is untouched while something else changed.
+fn the_card_state_leaves_its_radio_alone(state: impl FnOnce(&mut SettingsApp)) {
+    let mut app = defaults();
+    app.rebuild();
+    let before = draw(&mut app);
+    state(&mut app);
+    app.ui.advance(std::time::Duration::from_secs(5));
+    let after = draw(&mut app);
+    let light = named(&app, "Light").expect("Light");
+    // The radio: the first child of the card's last row, a circle at its left.
+    let card = app.ui.tree().get(light).unwrap();
+    let line = *card.children().last().unwrap();
+    let radio = app.ui.tree().get(line).unwrap().children()[0];
+    let r = app.ui.tree().get(radio).unwrap().rect();
+    let (w, _) = WINDOW;
+    // Only the circle (its square's corners are empty page).
+    let (cx, cy, radius) = (
+        r.x as f32 + r.w as f32 / 2.0,
+        r.y as f32 + r.h as f32 / 2.0,
+        r.w as f32 / 2.0,
+    );
+    let mut changed = 0;
+    for y in r.y..r.y + r.h {
+        for x in r.x..r.x + r.w {
+            let (dx, dy) = (x as f32 + 0.5 - cx, y as f32 + 0.5 - cy);
+            if (dx * dx + dy * dy).sqrt() > radius + 0.5 {
+                continue;
+            }
+            let i = ((y as u32 * w + x as u32) * 4) as usize;
+            changed += usize::from(before[i..i + 4] != after[i..i + 4]);
+        }
+    }
+    assert_eq!(changed, 0, "drawn over the radio");
+    // And the state is drawn.
+    assert_ne!(before, after);
+}
+
+/// Storage and About with made-up facts (never this computer's): what they say; no
+/// facts, a plain sentence.
+#[test]
+fn storage_and_about() {
+    use sash_settings::sources::{About, Volume};
+    let mut app = defaults();
+    app.volumes = Some(vec![
+        Volume {
+            title: "System drive",
+            total: 512_000_000_000,
+            free: 128_000_000_000,
+        },
+        Volume {
+            title: "Home",
+            total: 2_000_000_000_000,
+            free: 1_500_000_000_000,
+        },
+    ]);
+    app.about = Some(About {
+        name: Some("desk".into()),
+        system: Some("Debian GNU/Linux 13 (trixie)".into()),
+        processor: Some("Made-up CPU 8000 \u{00d7} 16".into()),
+        memory: Some(32 * (1 << 30)),
+        graphics: vec!["NVIDIA"],
+        kernel: Some("6.12.0-1-amd64".into()),
+    });
+    let (w, h) = WINDOW;
+    app.page = Page::Storage;
+    app.rebuild();
+    golden("settings-storage-dark-x1", &draw(&mut app), w, h);
+    let said = texts(&app);
+    assert!(
+        said.iter()
+            .any(|t| t == "128 GB free of 512 GB (384 GB used)"),
+        "{said:?}"
+    );
+    assert!(
+        said.iter()
+            .any(|t| t == "1.5 TB free of 2.0 TB (500 GB used)")
+    );
+    app.page = Page::About;
+    app.rebuild();
+    golden("settings-about-dark-x1", &draw(&mut app), w, h);
+    let said = texts(&app);
+    for t in [
+        "desk",
+        "Made-up CPU 8000 \u{00d7} 16",
+        "32 GB",
+        "NVIDIA",
+        "6.12.0-1-amd64",
+    ] {
+        assert!(said.iter().any(|x| x == t), "{t}");
+    }
+    app.volumes = Some(Vec::new());
+    let storage = named(&app, "Storage").unwrap();
+    let _ = press(&mut app, storage);
+    let _ = draw(&mut app);
+    assert!(
+        texts(&app)
+            .iter()
+            .any(|t| t == "The drives could not be read.")
+    );
+    assert!(app.ui.issues().is_empty(), "{:?}", app.ui.issues());
+}
+
+/// Clearing recent files moves the list aside; Undo brings it back; leaving the page
+/// deletes it for good; a list left by a crashed run is deleted at the next start; a
+/// file opened since keeps its new list. Made-up files in a temporary folder.
+#[test]
+fn clearing_recent_files_with_undo() {
+    let dir = std::env::temp_dir().join(format!("sash-recent-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let list = dir.join("recently-used.xbel");
+    let aside = dir.join("recently-used.xbel.sash-cleared");
+    std::fs::write(&aside, "left by a crash").unwrap();
+    std::fs::write(&list, "<xbel/>").unwrap();
+    let mut app = defaults().with_recent_files(Some(list.clone()));
+    assert!(!aside.exists(), "a leftover is deleted at start");
+    let (w, h) = WINDOW;
+    app.page = Page::Updates;
+    app.rebuild();
+    golden("settings-updates-dark-x1", &draw(&mut app), w, h);
+    app.page = Page::Privacy;
+    app.rebuild();
+    golden("settings-privacy-dark-x1", &draw(&mut app), w, h);
+    let clear = named(&app, "Clear recent files").expect("Clear");
+    let _ = press(&mut app, clear);
+    assert!(!list.exists() && aside.exists());
+    let _ = draw(&mut app);
+    let undo = named(&app, "Undo clearing recent files").expect("Undo");
+    let _ = press(&mut app, undo);
+    assert!(list.exists() && !aside.exists(), "back");
+    assert_eq!(std::fs::read_to_string(&list).unwrap(), "<xbel/>");
+    // Cleared, then the page left: gone for good.
+    let _ = draw(&mut app);
+    let clear = named(&app, "Clear recent files").unwrap();
+    let _ = press(&mut app, clear);
+    let _ = draw(&mut app);
+    let sound = named(&app, "Sound").unwrap();
+    let _ = press(&mut app, sound);
+    assert!(!list.exists() && !aside.exists(), "deleted on leaving");
+    // A file opened after the clear: Undo keeps the new list.
+    std::fs::write(&list, "<xbel/>").unwrap();
+    let privacy = named(&app, "Privacy and security").unwrap();
+    let _ = press(&mut app, privacy);
+    let _ = draw(&mut app);
+    let clear = named(&app, "Clear recent files").unwrap();
+    let _ = press(&mut app, clear);
+    std::fs::write(&list, "<xbel>new</xbel>").unwrap();
+    let _ = draw(&mut app);
+    let undo = named(&app, "Undo clearing recent files").unwrap();
+    let _ = press(&mut app, undo);
+    assert_eq!(std::fs::read_to_string(&list).unwrap(), "<xbel>new</xbel>");
+    assert!(!aside.exists());
+    assert!(app.recent_note.is_some(), "said");
+    // Closing Settings with a cleared list deletes it.
+    let _ = draw(&mut app);
+    let clear = named(&app, "Clear recent files").unwrap();
+    let _ = press(&mut app, clear);
+    assert!(aside.exists());
+    drop(app);
+    assert!(!aside.exists(), "deleted when Settings closes");
+    std::fs::remove_dir_all(&dir).unwrap();
 }

@@ -29,6 +29,9 @@ fn main() {
         ))
         // The tray's watcher on the session bus (CLAUDE.md, "The tray"); only here.
         .with_tray(Some(sash_shell::tray::watcher::Tray::session()))
+        // Other apps' light or dark through xdg-desktop-portal (owner, 2026-12-13);
+        // only here.
+        .with_portal(Some(sash_shell::portal::Portal::session()))
         .with_brightness(
             sash_shell::system::brightness::Logind::system()
                 .map(|l| Box::new(l) as Box<dyn sash_shell::system::brightness::Brightness>),

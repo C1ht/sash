@@ -8,6 +8,7 @@
 //! client text and never printed.
 
 use std::{
+    ffi::OsString,
     os::unix::process::CommandExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -89,6 +90,56 @@ const KEPT: &[&str] = &[
     "XDG_SESSION_ID",
     "XDG_VTNR",
 ];
+
+/// Qt's platform theme for launched apps, unless the session sets its own: Qt's portal
+/// theme reads the desktop portal's light or dark (sash-shell answers it), where Qt's
+/// default for an unknown desktop never does (docs/appearance-investigation.md).
+const QT_THEME: (&str, &str) = ("QT_QPA_PLATFORMTHEME", "xdgdesktopportal");
+
+/// The session bus variable. sash-wm's clean environment drops it, and some apps
+/// (Chromium) never look for the bus without it, so they never hear the portal.
+const BUS: &str = "DBUS_SESSION_BUS_ADDRESS";
+
+/// The standard session bus address, `unix:path=$XDG_RUNTIME_DIR/bus`, if that socket
+/// exists.
+fn standard_bus() -> Option<OsString> {
+    let path = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?).join("bus");
+    use std::os::unix::fs::FileTypeExt;
+    if !std::fs::metadata(&path).ok()?.file_type().is_socket() {
+        return None;
+    }
+    let mut address = OsString::from("unix:path=");
+    address.push(path);
+    Some(address)
+}
+
+/// The environment a launched app gets from the shell's `vars`: `KEPT`, the locale
+/// (`LC_*`), the XKB defaults, `QT_THEME` unless `vars` already has that variable, and
+/// the session bus address (the shell's, else `bus`).
+fn app_environment(
+    vars: impl IntoIterator<Item = (OsString, OsString)>,
+    bus: Option<OsString>,
+) -> Vec<(OsString, OsString)> {
+    let mut kept: Vec<(OsString, OsString)> = vars
+        .into_iter()
+        .filter(|(key, _)| {
+            key.to_str().is_some_and(|name| {
+                KEPT.contains(&name)
+                    || name == QT_THEME.0
+                    || name == BUS
+                    || name.starts_with("LC_")
+                    || name.starts_with("XKB_DEFAULT_")
+            })
+        })
+        .collect();
+    if !kept.iter().any(|(key, _)| key == QT_THEME.0) {
+        kept.push((QT_THEME.0.into(), QT_THEME.1.into()));
+    }
+    if let Some(bus) = bus.filter(|_| !kept.iter().any(|(key, _)| key == BUS)) {
+        kept.push((BUS.into(), bus));
+    }
+    kept
+}
 
 /// The installed apps, scanned once at startup.
 pub struct Apps {
@@ -283,12 +334,7 @@ pub fn launch_with(entry: &DesktopEntry, files: &[&str], token: Option<&str>) ->
     let mut command = Command::new(&argv[0]);
     command.args(&argv[1..]);
     command.env_clear();
-    for (key, value) in std::env::vars_os() {
-        let Some(name) = key.to_str() else { continue };
-        if KEPT.contains(&name) || name.starts_with("LC_") || name.starts_with("XKB_DEFAULT_") {
-            command.env(&key, value);
-        }
-    }
+    command.envs(app_environment(std::env::vars_os(), standard_bus()));
     if let Some(token) = token {
         command
             .env("XDG_ACTIVATION_TOKEN", token)
@@ -329,6 +375,67 @@ pub fn launch_with(entry: &DesktopEntry, files: &[&str], token: Option<&str>) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn env(pairs: &[(&str, &str)]) -> Vec<(OsString, OsString)> {
+        pairs
+            .iter()
+            .map(|(k, v)| ((*k).into(), (*v).into()))
+            .collect()
+    }
+
+    #[test]
+    fn apps_get_qts_portal_theme_and_only_the_kept_variables() {
+        let got = app_environment(
+            env(&[
+                ("HOME", "/home/someone"),
+                ("XDG_CURRENT_DESKTOP", "Sash"),
+                ("LC_TIME", "da_DK.UTF-8"),
+                ("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nowhere"),
+                ("SASH_SOMETHING", "x"),
+            ]),
+            None,
+        );
+        assert_eq!(
+            got,
+            env(&[
+                ("HOME", "/home/someone"),
+                ("XDG_CURRENT_DESKTOP", "Sash"),
+                ("LC_TIME", "da_DK.UTF-8"),
+                ("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nowhere"),
+                ("QT_QPA_PLATFORMTHEME", "xdgdesktopportal"),
+            ])
+        );
+    }
+
+    #[test]
+    fn a_qt_theme_the_session_chose_is_kept() {
+        let got = app_environment(env(&[("QT_QPA_PLATFORMTHEME", "qt6ct")]), None);
+        assert_eq!(got, env(&[("QT_QPA_PLATFORMTHEME", "qt6ct")]));
+    }
+
+    /// sash-wm drops the bus address before it starts the shell: apps still get the
+    /// standard one, so Chromium can ask the portal for light or dark.
+    #[test]
+    fn apps_get_the_session_bus_when_the_shell_has_none() {
+        let got = app_environment(env(&[]), Some("unix:path=/run/user/1/bus".into()));
+        assert!(got.contains(&(
+            "DBUS_SESSION_BUS_ADDRESS".into(),
+            "unix:path=/run/user/1/bus".into()
+        )));
+        let shells = env(&[("DBUS_SESSION_BUS_ADDRESS", "unix:path=/elsewhere")]);
+        let got = app_environment(shells, Some("unix:path=/run/user/1/bus".into()));
+        let buses: Vec<_> = got
+            .iter()
+            .filter(|(k, _)| k == "DBUS_SESSION_BUS_ADDRESS")
+            .collect();
+        assert_eq!(
+            buses,
+            [&(
+                "DBUS_SESSION_BUS_ADDRESS".into(),
+                "unix:path=/elsewhere".into()
+            )]
+        );
+    }
 
     fn entry(id: &str, name: &str) -> DesktopEntry {
         let text = format!("[Desktop Entry]\nType=Application\nName={name}\nExec=/bin/true\n");

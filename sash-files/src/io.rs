@@ -4,19 +4,26 @@
 //! a slow folder never blocks the window): reading a folder (with each entry's type
 //! and, for folders, how many entries they hold), Recent, the drives' usage, and
 //! thumbnails (a second thread, so pictures never hold up a listing). Replies wake the
-//! window through sash-ui's waker. Names and paths are never logged.
+//! window through sash-ui's waker. File operations (F2) run on a third thread, one
+//! at a time, with progress and a cancel flag. Names and paths are never logged.
 
 use std::{
     ffi::OsString,
     os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
     rc::Rc,
-    sync::mpsc::{Receiver, Sender, channel},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{Receiver, Sender, channel},
+    },
+    time::{Duration, Instant},
 };
 
 use crate::{
     listing::{self, Entry, Kind, Listing},
     mime::{self, Mime},
+    ops::{self, Done, Roots},
     places::{self, Usage},
 };
 
@@ -32,6 +39,9 @@ pub const RECENT: usize = 89;
 /// Wake tags the window listens for.
 pub const LIST_WAKE: u64 = 1;
 pub const THUMB_WAKE: u64 = 2;
+pub const OPS_WAKE: u64 = 3;
+/// Progress is reported at most this often.
+const PROGRESS_EVERY: Duration = Duration::from_millis(100);
 
 /// An entry with what the window shows about it.
 #[derive(Clone)]
@@ -81,11 +91,40 @@ pub enum Reply {
 }
 
 /// A thumbnail asked for: the file and the size in device pixels.
-#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct ThumbKey {
     pub path: PathBuf,
     pub width: u32,
     pub height: u32,
+}
+
+// Paths are client text: Debug says what and how many, never which.
+impl std::fmt::Debug for ThumbKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "ThumbKey({}x{})", self.width, self.height)
+    }
+}
+
+impl std::fmt::Debug for Job {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Job::Undo(done) => write!(f, "Undo({done:?})"),
+            _ => write!(f, "Job({})", self.words().0),
+        }
+    }
+}
+
+impl std::fmt::Debug for Finished {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Finished({:?}, {:?}, {:?}, {} made)",
+            self.job,
+            self.done,
+            self.error,
+            self.made.len()
+        )
+    }
 }
 
 pub struct Thumb {
@@ -96,11 +135,112 @@ pub struct Thumb {
     pub dimensions: Option<(u32, u32)>,
 }
 
+/// A file operation for the operations thread.
+#[derive(Clone, PartialEq, Eq)]
+pub enum Job {
+    NewFolder {
+        dir: PathBuf,
+    },
+    Rename {
+        path: PathBuf,
+        name: OsString,
+    },
+    Copy {
+        sources: Vec<PathBuf>,
+        dest: PathBuf,
+    },
+    Move {
+        sources: Vec<PathBuf>,
+        dest: PathBuf,
+    },
+    Trash {
+        paths: Vec<PathBuf>,
+    },
+    /// Trash entries (paths inside a Trash's `files/`) put back.
+    Restore {
+        entries: Vec<PathBuf>,
+    },
+    /// Trash entries deleted for good (confirmed by the user first).
+    DeleteForGood {
+        entries: Vec<PathBuf>,
+    },
+    /// Items outside the Trash deleted for good (Shift+Delete, confirmed first).
+    Delete {
+        paths: Vec<PathBuf>,
+    },
+    EmptyTrash {
+        trash: PathBuf,
+    },
+    Undo(Done),
+}
+
+impl Job {
+    /// The message row while it runs ("Copying 3 items") and after ("Moved 3 items to
+    /// the Trash").
+    pub fn words(&self) -> (String, String) {
+        let n = match self.count() {
+            1 => "1 item".to_owned(),
+            n => format!("{n} items"),
+        };
+        match self {
+            Job::NewFolder { .. } => ("Making a folder".into(), "Made a folder".into()),
+            Job::Rename { .. } => ("Renaming".into(), "Renamed".into()),
+            Job::Copy { .. } => (format!("Copying {n}"), format!("Copied {n}")),
+            Job::Move { .. } => (format!("Moving {n}"), format!("Moved {n}")),
+            Job::Trash { .. } => (
+                format!("Moving {n} to the Trash"),
+                format!("Moved {n} to the Trash"),
+            ),
+            Job::Restore { .. } => (format!("Restoring {n}"), format!("Restored {n}")),
+            Job::DeleteForGood { .. } | Job::Delete { .. } => {
+                (format!("Deleting {n}"), format!("Deleted {n}"))
+            }
+            Job::EmptyTrash { .. } => ("Emptying the Trash".into(), "Emptied the Trash".into()),
+            Job::Undo(_) => ("Undoing".into(), "Undone".into()),
+        }
+    }
+
+    /// How many items it acts on.
+    pub fn count(&self) -> usize {
+        match self {
+            Job::Copy { sources, .. } | Job::Move { sources, .. } => sources.len(),
+            Job::Trash { paths } | Job::Delete { paths } => paths.len(),
+            Job::Restore { entries } | Job::DeleteForGood { entries } => entries.len(),
+            _ => 1,
+        }
+    }
+}
+
+/// From the operations thread.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OpReply {
+    /// Bytes done of the total (copies and moves across file systems).
+    Progress {
+        done: u64,
+        total: u64,
+    },
+    Finished(Finished),
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct Finished {
+    pub job: Job,
+    /// What was done (for the undo); None when nothing was or it cannot be undone.
+    pub done: Option<Done>,
+    pub error: Option<ops::Error>,
+    /// The paths made or moved to (selected when the folder is read again).
+    pub made: Vec<PathBuf>,
+}
+
 pub struct Io {
     requests: Sender<Request>,
     replies: Receiver<Reply>,
     thumb_requests: Sender<ThumbKey>,
     thumbs: Receiver<Thumb>,
+    jobs: Sender<(Job, Roots)>,
+    op_replies: Receiver<OpReply>,
+    /// Set to cancel the job running now (cleared when the next one starts).
+    pub cancel: Arc<AtomicBool>,
 }
 
 impl Io {
@@ -131,6 +271,32 @@ impl Io {
                 }
             })
             .expect("the files-io thread");
+        let (jobs, worker_jobs) = channel::<(Job, Roots)>();
+        let (worker_ops, op_replies) = channel::<OpReply>();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let flag = cancel.clone();
+        let w = wake.clone();
+        std::thread::Builder::new()
+            .name("files-ops".into())
+            .spawn(move || {
+                while let Ok((job, roots)) = worker_jobs.recv() {
+                    flag.store(false, Ordering::Relaxed);
+                    let mut last = Instant::now();
+                    let report = |done: u64, total: u64| {
+                        if last.elapsed() >= PROGRESS_EVERY {
+                            last = Instant::now();
+                            let _ = worker_ops.send(OpReply::Progress { done, total });
+                            w(OPS_WAKE);
+                        }
+                    };
+                    let finished = run_job(job, &roots, now(), &flag, report);
+                    if worker_ops.send(OpReply::Finished(finished)).is_err() {
+                        return;
+                    }
+                    w(OPS_WAKE);
+                }
+            })
+            .expect("the files-ops thread");
         let (thumb_requests, worker_thumbs) = channel::<ThumbKey>();
         let (worker_done, thumbs) = channel::<Thumb>();
         std::thread::Builder::new()
@@ -150,7 +316,18 @@ impl Io {
             replies,
             thumb_requests,
             thumbs,
+            jobs,
+            op_replies,
+            cancel,
         }
+    }
+
+    pub fn job(&self, job: Job, roots: Roots) {
+        let _ = self.jobs.send((job, roots));
+    }
+
+    pub fn op_replies(&self) -> Vec<OpReply> {
+        self.op_replies.try_iter().collect()
     }
 
     pub fn send(&self, request: Request) {
@@ -168,6 +345,151 @@ impl Io {
     pub fn thumbs(&self) -> Vec<Thumb> {
         self.thumbs.try_iter().collect()
     }
+}
+
+/// Seconds since the epoch (the Trash's deletion date).
+fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
+}
+
+/// Does one job (the operations thread; tests call it directly). `report(done,
+/// total)` is called as bytes are copied; `cancel` stops a copy between chunks.
+pub fn run_job(
+    job: Job,
+    roots: &Roots,
+    now: i64,
+    cancel: &AtomicBool,
+    mut report: impl FnMut(u64, u64),
+) -> Finished {
+    let mut out = Finished {
+        job: job.clone(),
+        done: None,
+        error: None,
+        made: Vec::new(),
+    };
+    let total = match &job {
+        Job::Copy { sources, .. } | Job::Move { sources, .. } => {
+            sources.iter().map(|p| ops::measure(p).0).sum()
+        }
+        _ => 0,
+    };
+    let mut done_bytes = 0u64;
+    let mut progress = ops::Flag {
+        cancel,
+        report: |n: u64| {
+            done_bytes += n;
+            report(done_bytes, total);
+        },
+    };
+    match job {
+        Job::NewFolder { dir } => match ops::new_folder(&dir) {
+            Ok(path) => {
+                out.made.push(path.clone());
+                out.done = Some(Done::NewFolder(path));
+            }
+            Err(e) => out.error = Some(e),
+        },
+        Job::Rename { path, name } => match ops::rename(&path, &name) {
+            Ok(to) if to == path => {}
+            Ok(to) => {
+                out.made.push(to.clone());
+                out.done = Some(Done::Renamed(ops::Moved { from: path, to }));
+            }
+            Err(e) => out.error = Some(e),
+        },
+        Job::Copy { sources, dest } => {
+            let (made, error) = ops::copy_into(&sources, &dest, &mut progress);
+            out.error = error;
+            if !made.is_empty() {
+                out.made.clone_from(&made);
+                out.done = Some(Done::Copied(made));
+            }
+        }
+        Job::Move { sources, dest } => {
+            let (moved, error) = ops::move_into(&sources, &dest, &mut progress);
+            out.error = error;
+            if !moved.is_empty() {
+                out.made = moved.iter().map(|m| m.to.clone()).collect();
+                out.done = Some(Done::Moved(moved));
+            }
+        }
+        Job::Trash { paths } => {
+            let mut trashed = Vec::new();
+            for path in &paths {
+                match ops::trash(path, roots, now) {
+                    Ok(t) => trashed.push(t),
+                    Err(e) => {
+                        out.error = Some(e);
+                        break;
+                    }
+                }
+            }
+            if !trashed.is_empty() {
+                out.done = Some(Done::Trashed(trashed));
+            }
+        }
+        Job::Restore { entries } => {
+            let mut restored = Vec::new();
+            for entry in &entries {
+                let (Some(trash), Some(name)) =
+                    (entry.parent().and_then(Path::parent), entry.file_name())
+                else {
+                    continue;
+                };
+                match ops::restore(trash, name) {
+                    Ok(at) => {
+                        out.made.push(at.clone());
+                        let t = ops::Trashed {
+                            original: at.clone(),
+                            trash: trash.to_path_buf(),
+                            name: name.to_os_string(),
+                        };
+                        restored.push((t, at));
+                    }
+                    Err(e) => {
+                        out.error = Some(e);
+                        break;
+                    }
+                }
+            }
+            if !restored.is_empty() {
+                out.done = Some(Done::Restored(restored));
+            }
+        }
+        Job::DeleteForGood { entries } => {
+            for entry in &entries {
+                let (Some(trash), Some(name)) =
+                    (entry.parent().and_then(Path::parent), entry.file_name())
+                else {
+                    continue;
+                };
+                if let Err(e) = ops::delete_from_trash(trash, name) {
+                    out.error = Some(e);
+                    break;
+                }
+            }
+        }
+        Job::Delete { paths } => {
+            for path in &paths {
+                if let Err(e) = ops::remove_tree(path) {
+                    out.error = Some(e);
+                    break;
+                }
+            }
+        }
+        Job::EmptyTrash { trash } => {
+            if ops::empty_trash(&trash) > 0 {
+                out.error = Some(ops::Error::Denied);
+            }
+        }
+        Job::Undo(done) => match ops::undo(&done, roots, now) {
+            Ok(again) => out.done = again,
+            Err(e) => out.error = Some(e),
+        },
+    }
+    out
 }
 
 /// Does one request (also called by tests, without the threads).

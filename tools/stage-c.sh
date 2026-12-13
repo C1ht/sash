@@ -10,17 +10,24 @@
 # - Writes everything sash-wm logs to ${XDG_CACHE_HOME:-~/.cache}/sash/stage-c/
 #   <timestamp>-<name>.log, fsynced line by line, so a hang or a power cycle keeps it.
 # - Records sash-wm's PID for the escape steps.
+# - Points SASH_DEBUG_PROGRAM_DIR at target/debug unless it is set, so the debug sash-wm
+#   starts the dock (sash-shell), Settings and Files from this build.
 # - Optionally passes `--mode WxH@R` on (a fixed mode instead of the selection rule).
 # - Optionally starts one client once sash-wm is listening (everything after `--`), with
 #   a throwaway XDG_CONFIG_HOME; its output goes to the same log.
+# - Optionally, with --portal, makes the desktop portal Sash's for the run: checks that
+#   sash-shell/data's two files are installed, sets XDG_CURRENT_DESKTOP=Sash in the user
+#   bus's activation environment and restarts xdg-desktop-portal (so apps get light or
+#   dark from the dock); afterwards puts the previous value back and restarts it again.
 # - Or, with --firefox, Firefox on about:blank through start_firefox
 #   (tools/measure/common.sh: a throwaway profile, no network, the crash reporter and
 #   telemetry off); it is stopped by its recorded PID and its profile removed.
 #
-# Usage: tools/stage-c.sh SECONDS NAME [--mode WxH@R] [--firefox | -- CLIENT ARGS...]
+# Usage: tools/stage-c.sh SECONDS NAME [--mode WxH@R] [--portal] [--firefox | -- CLIENT ARGS...]
 #   e.g. tools/stage-c.sh 20 run1 --mode 5120x1440@60
 #        tools/stage-c.sh 120 run3 -- kitty --config NONE
 #        tools/stage-c.sh 120 run6 --firefox
+#        tools/stage-c.sh 300 run7 --portal
 # Needs no sudo.
 set -u
 
@@ -37,6 +44,11 @@ if [ "${1:-}" = "--mode" ]; then
         *) echo "stage-c: --mode takes WxH@R, e.g. 5120x1440@60" >&2; exit 2 ;;
     esac
     shift 2
+fi
+PORTAL=""
+if [ "${1:-}" = "--portal" ]; then
+    PORTAL=yes
+    shift
 fi
 FIREFOX=""
 if [ "${1:-}" = "--firefox" ]; then
@@ -55,7 +67,7 @@ fail() {
     exit 2
 }
 case "$SECONDS_ARG" in
-    '' | *[!0-9]*) fail "usage: tools/stage-c.sh SECONDS NAME [--mode WxH@R] [--firefox | -- CLIENT ARGS...]" ;;
+    '' | *[!0-9]*) fail "usage: tools/stage-c.sh SECONDS NAME [--mode WxH@R] [--portal] [--firefox | -- CLIENT ARGS...]" ;;
 esac
 [ "$SECONDS_ARG" -ge 5 ] && [ "$SECONDS_ARG" -le 600 ] || fail "SECONDS must be 5..600"
 case "$NAME" in
@@ -69,6 +81,17 @@ case "$(tty)" in
 esac
 [ -x "$BIN" ] || fail "$BIN is missing; build it first (in Hyprland): cargo build -p sash-wm"
 command -v python3 > /dev/null || fail "python3 is needed for the fsynced log"
+PORTAL_DIR=/usr/share/xdg-desktop-portal
+if [ -n "$PORTAL" ]; then
+    for f in "$PORTAL_DIR/portals/sash.portal" "$PORTAL_DIR/sash-portals.conf"; do
+        [ -f "$f" ] || fail "--portal: $f is missing; install both with:
+  sudo install -m 644 '$ROOT/sash-shell/data/sash.portal' $PORTAL_DIR/portals/
+  sudo install -m 644 '$ROOT/sash-shell/data/sash-portals.conf' $PORTAL_DIR/"
+    done
+    # The value to put back afterwards (empty: it was not set).
+    PREVIOUS_DESKTOP=$(systemctl --user show-environment 2> /dev/null |
+        sed -n 's/^XDG_CURRENT_DESKTOP=//p')
+fi
 
 DIR="${XDG_CACHE_HOME:-$HOME/.cache}/sash/stage-c"
 mkdir -p "$DIR" || fail "cannot create $DIR"
@@ -102,6 +125,10 @@ if [ -n "$FIREFOX" ]; then
     echo "Firefox once sash-wm listens: about:blank, throwaway profile, no network,"
     echo "crash reporter and telemetry off (start_firefox)"
 fi
+if [ -n "$PORTAL" ]; then
+    echo "Desktop portal: Sash's for the run (XDG_CURRENT_DESKTOP=Sash, the portal"
+    echo "restarted), then ${PREVIOUS_DESKTOP:-unset} again"
+fi
 echo
 read -r -p "Press Enter to start (Ctrl+C cancels) " _
 
@@ -126,6 +153,21 @@ rm -f "$FIFO"
     [ -n "$FIREFOX" ] && CLIENT_NAME="firefox (start_firefox, about:blank)"
     echo "== client: $CLIENT_NAME; mode: ${MODE[1]:-the selection rule}"
 } >&3
+
+set_portal_desktop() {
+    if [ -n "$1" ]; then
+        dbus-update-activation-environment --systemd "XDG_CURRENT_DESKTOP=$1"
+    else
+        systemctl --user unset-environment XDG_CURRENT_DESKTOP
+    fi
+    systemctl --user restart xdg-desktop-portal.service
+    echo "== portal: XDG_CURRENT_DESKTOP=${1:-unset}, xdg-desktop-portal restarted ($?)" >&3
+}
+[ -n "$PORTAL" ] && set_portal_desktop Sash
+
+# The debug build starts sash-shell, Settings and Files from here (programs.rs).
+export SASH_DEBUG_PROGRAM_DIR="${SASH_DEBUG_PROGRAM_DIR:-$ROOT/target/debug}"
+echo "== programs from $SASH_DEBUG_PROGRAM_DIR" >&3
 
 RUST_LOG=${RUST_LOG:-sash_wm=debug} timeout -k 5 -s TERM $((SECONDS_ARG + 5)) \
     "$BIN" --backend drm --exit-after "$SECONDS_ARG" "${MODE[@]}" >&3 2>&3 &
@@ -181,6 +223,7 @@ elif [ -n "$CLIENT_PID" ]; then
     wait "$CLIENT_PID" 2> /dev/null
     rm -rf -- "$CONFIG"
 fi
+[ -n "$PORTAL" ] && set_portal_desktop "$PREVIOUS_DESKTOP"
 case $STATUS in
     0) MEANING="sash-wm quit by itself (Super+Shift+E or --exit-after)" ;;
     124) MEANING="sash-wm did not quit in time: timeout sent SIGTERM" ;;

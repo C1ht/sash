@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: Apache-2.0
+# Sash's desktop portal backend: sash-shell answers the Settings portal
+# (org.freedesktop.appearance: light or dark, the accent). Installed to
+# /usr/share/xdg-desktop-portal/portals/sash.portal.
+[portal]
+DBusName=org.freedesktop.impl.portal.desktop.sash
+Interfaces=org.freedesktop.impl.portal.Settings;

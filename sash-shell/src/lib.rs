@@ -9,6 +9,7 @@ pub mod menu;
 pub mod notifications;
 pub mod pins;
 pub mod popover;
+pub mod portal;
 pub mod power;
 pub mod recents;
 pub mod shell;

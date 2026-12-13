@@ -2,6 +2,9 @@
 
 //! What the pickers offer: keyboard layouts from xkb's list, wallpapers found on disk.
 //! File names are shown as client text (they can hold anything) and never printed.
+//! Also what the Storage and About pages show (docs/settings-investigation.md, S1):
+//! the drives' size and free space, and this computer's name, system, processor,
+//! memory, graphics and kernel, read from /proc, /sys and /etc with size caps.
 
 use std::path::{Path, PathBuf};
 
@@ -214,5 +217,235 @@ mod wallpaper_tests {
         .collect();
         assert_eq!(found, want);
         std::fs::remove_dir_all(&root).unwrap();
+    }
+}
+
+/// A drive's size and the space left for the user, in bytes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Volume {
+    /// "System drive" or "Home".
+    pub title: &'static str,
+    pub total: u64,
+    pub free: u64,
+}
+
+fn usage(path: &Path, title: &'static str) -> Option<Volume> {
+    let s = nix::sys::statvfs::statvfs(path).ok()?;
+    let block = s.fragment_size();
+    Some(Volume {
+        title,
+        total: s.blocks().saturating_mul(block),
+        free: s.blocks_available().saturating_mul(block),
+    })
+}
+
+/// The system drive ("/") and, when it is another drive, the home folder's.
+pub fn volumes() -> Vec<Volume> {
+    use std::os::unix::fs::MetadataExt;
+    let mut out: Vec<Volume> = usage(Path::new("/"), "System drive").into_iter().collect();
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .filter(|h| h.is_absolute());
+    if let Some(home) = home {
+        let apart = match (std::fs::metadata("/"), std::fs::metadata(&home)) {
+            (Ok(a), Ok(b)) => a.dev() != b.dev(),
+            _ => false,
+        };
+        if apart {
+            out.extend(usage(&home, "Home"));
+        }
+    }
+    out
+}
+
+/// This computer, as the About page says it (each None when it cannot be read).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct About {
+    pub name: Option<String>,
+    pub system: Option<String>,
+    pub processor: Option<String>,
+    pub memory: Option<u64>,
+    pub graphics: Vec<&'static str>,
+    pub kernel: Option<String>,
+}
+
+/// Reads at most `cap` bytes of a text file.
+fn small(path: &Path, cap: u64) -> Option<String> {
+    use std::io::Read;
+    let mut out = String::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take(cap)
+        .read_to_string(&mut out)
+        .ok()?;
+    Some(out)
+}
+
+/// One line of printable text, at most 128 characters (these files are the system's,
+/// but nothing read is trusted to be tidy).
+fn tidy(text: &str) -> Option<String> {
+    let t: String = text
+        .trim()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(128)
+        .collect();
+    let t = t.split_whitespace().collect::<Vec<_>>().join(" ");
+    (!t.is_empty()).then_some(t)
+}
+
+/// os-release's PRETTY_NAME (quotes removed).
+pub fn pretty_name(os_release: &str) -> Option<String> {
+    let line = os_release
+        .lines()
+        .find_map(|l| l.strip_prefix("PRETTY_NAME="))?;
+    tidy(line.trim().trim_matches(['"', '\'']))
+}
+
+/// cpuinfo's first "model name", and how many processors it lists.
+pub fn processor(cpuinfo: &str) -> Option<String> {
+    let model = cpuinfo.lines().find_map(|l| {
+        let (key, value) = l.split_once(':')?;
+        (key.trim() == "model name" || key.trim() == "Model").then_some(value)
+    })?;
+    let count = cpuinfo
+        .lines()
+        .filter(|l| {
+            l.split_once(':')
+                .is_some_and(|(k, _)| k.trim() == "processor")
+        })
+        .count();
+    let model = tidy(model)?;
+    Some(if count > 1 {
+        format!("{model} \u{00d7} {count}")
+    } else {
+        model
+    })
+}
+
+/// meminfo's MemTotal, in bytes.
+pub fn memory(meminfo: &str) -> Option<u64> {
+    let line = meminfo.lines().find_map(|l| l.strip_prefix("MemTotal:"))?;
+    let kb: u64 = line.trim().strip_suffix("kB")?.trim().parse().ok()?;
+    kb.checked_mul(1024)
+}
+
+/// A graphics maker from its PCI vendor id (the ones a desktop meets; others unnamed).
+pub fn graphics_vendor(id: &str) -> Option<&'static str> {
+    match id.trim() {
+        "0x10de" => Some("NVIDIA"),
+        "0x1002" => Some("AMD"),
+        "0x8086" => Some("Intel"),
+        "0x1af4" => Some("Virtio"),
+        _ => None,
+    }
+}
+
+/// This computer, read from the files under `root` ("/" outside tests).
+pub fn about(root: &Path) -> About {
+    let read = |p: &str, cap| small(&root.join(p), cap);
+    let mut graphics = Vec::new();
+    for n in 0..8 {
+        if let Some(v) = read(&format!("sys/class/drm/card{n}/device/vendor"), 16)
+            .as_deref()
+            .and_then(graphics_vendor)
+            && !graphics.contains(&v)
+        {
+            graphics.push(v);
+        }
+    }
+    About {
+        name: read("proc/sys/kernel/hostname", 256)
+            .as_deref()
+            .and_then(tidy),
+        system: read("etc/os-release", 16 * 1024)
+            .or_else(|| read("usr/lib/os-release", 16 * 1024))
+            .as_deref()
+            .and_then(pretty_name),
+        processor: read("proc/cpuinfo", 1024 * 1024)
+            .as_deref()
+            .and_then(processor),
+        memory: read("proc/meminfo", 16 * 1024).as_deref().and_then(memory),
+        graphics,
+        kernel: read("proc/sys/kernel/osrelease", 256)
+            .as_deref()
+            .and_then(tidy),
+    }
+}
+
+/// Bytes as people read them: decimal units, one decimal under 100 ("4.2 GB", "512 GB").
+pub fn size(bytes: u64) -> String {
+    const UNITS: [&str; 5] = ["bytes", "kB", "MB", "GB", "TB"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1000.0 && unit < UNITS.len() - 1 {
+        value /= 1000.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{bytes} bytes")
+    } else if value < 100.0 {
+        format!("{value:.1} {}", UNITS[unit])
+    } else {
+        format!("{value:.0} {}", UNITS[unit])
+    }
+}
+
+/// Memory as it is sold: whole gibibytes, rounded up, written "GB" ("32 GB").
+pub fn memory_size(bytes: u64) -> String {
+    let gib = bytes.div_ceil(1 << 30);
+    format!("{gib} GB")
+}
+
+#[cfg(test)]
+mod system_tests {
+    use super::*;
+
+    #[test]
+    fn the_computer_from_its_files() {
+        let dir = std::env::temp_dir().join(format!("sash-about-{}", std::process::id()));
+        let put = |p: &str, text: &str| {
+            let path = dir.join(p);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        put("proc/sys/kernel/hostname", "desk\n");
+        put(
+            "etc/os-release",
+            "NAME=\"Debian\"\nPRETTY_NAME=\"Debian GNU/Linux 13 (trixie)\"\n",
+        );
+        put(
+            "proc/cpuinfo",
+            "processor\t: 0\nmodel name\t: Made-up CPU 8000\nprocessor\t: 1\nmodel name\t: Made-up CPU 8000\n",
+        );
+        put(
+            "proc/meminfo",
+            "MemTotal:       32768000 kB\nMemFree: 1 kB\n",
+        );
+        put("sys/class/drm/card0/device/vendor", "0x10de\n");
+        put("sys/class/drm/card1/device/vendor", "0x9999\n");
+        put("proc/sys/kernel/osrelease", "6.12.0-1-amd64\n");
+        let a = about(&dir);
+        assert_eq!(a.name.as_deref(), Some("desk"));
+        assert_eq!(a.system.as_deref(), Some("Debian GNU/Linux 13 (trixie)"));
+        assert_eq!(a.processor.as_deref(), Some("Made-up CPU 8000 \u{00d7} 2"));
+        assert_eq!(a.memory.map(memory_size).as_deref(), Some("32 GB"));
+        assert_eq!(a.graphics, ["NVIDIA"]);
+        assert_eq!(a.kernel.as_deref(), Some("6.12.0-1-amd64"));
+        // Nothing there: nothing said, no panic.
+        assert_eq!(about(&dir.join("missing")), About::default());
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(pretty_name("PRETTY_NAME=\n"), None);
+        assert_eq!(tidy("  a\u{0007}b \t c "), Some("ab c".into()));
+        assert_eq!(memory("MemTotal: lots"), None);
+    }
+
+    #[test]
+    fn sizes_read_plainly() {
+        assert_eq!(size(512), "512 bytes");
+        assert_eq!(size(4_200_000_000), "4.2 GB");
+        assert_eq!(size(512_000_000_000), "512 GB");
+        assert_eq!(size(2_000_000_000_000), "2.0 TB");
+        assert!(!volumes().is_empty(), "the system drive is always there");
     }
 }

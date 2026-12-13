@@ -145,6 +145,9 @@ impl std::fmt::Debug for ShellEvent {
     }
 }
 
+mod transfer;
+pub use transfer::{DropAction, Received, Transfer};
+
 /// What the app is told.
 #[derive(Debug)]
 pub enum Event {
@@ -195,6 +198,38 @@ pub enum Event {
         key: String,
         reason: u32,
     },
+    /// What `Ctl::paste` asked for (None: nothing on the clipboard in those types, or
+    /// it did not arrive in time or was too large).
+    Pasted {
+        tag: u64,
+        data: Option<Received>,
+    },
+    /// A drag from any client is over one of the app's surfaces (logical position);
+    /// the app answers with `Ctl::drop_action`.
+    DragOver {
+        surface: SurfaceId,
+        x: f64,
+        y: f64,
+    },
+    /// The drag left the surface (or was refused there when dropped).
+    DragLeft {
+        surface: SurfaceId,
+    },
+    /// Something was dropped on the surface, with the action chosen (None: it did not
+    /// arrive in time or was too large).
+    Dropped {
+        surface: SurfaceId,
+        x: f64,
+        y: f64,
+        action: DropAction,
+        data: Option<Received>,
+    },
+    /// A drag the app started ended: dropped on a target that took it (with the
+    /// action), or not.
+    DragEnded {
+        dropped: bool,
+        action: Option<DropAction>,
+    },
 }
 
 /// Which side of its anchor rectangle a popup opens on.
@@ -240,6 +275,12 @@ enum Command {
     Token(u64, Option<SurfaceId>),
     Timer(u64, Duration),
     SetSetting(String, String),
+    SetClipboard(Transfer),
+    ClearClipboard,
+    Paste(u64, Vec<String>),
+    StartDrag(SurfaceId, Transfer, (bool, bool)),
+    AcceptDrops(Vec<String>),
+    DropAction(Option<DropAction>),
     Quit,
 }
 
@@ -402,6 +443,45 @@ impl Ctl {
     pub fn quit(&mut self) {
         self.commands.push(Command::Quit);
     }
+
+    /// Puts `transfer` on the session's clipboard (with the latest key or press: the
+    /// compositor takes it only from the client with the keyboard).
+    pub fn set_clipboard(&mut self, transfer: Transfer) {
+        self.commands.push(Command::SetClipboard(transfer));
+    }
+
+    /// Takes what the app put on the clipboard off it, if it is still there (another
+    /// client's selection is never touched).
+    pub fn clear_clipboard(&mut self) {
+        self.commands.push(Command::ClearClipboard);
+    }
+
+    /// Asks for the clipboard in the first of `mimes` it has: `Event::Pasted`.
+    pub fn paste(&mut self, tag: u64, mimes: &[&str]) {
+        self.commands.push(Command::Paste(
+            tag,
+            mimes.iter().map(|m| (*m).to_owned()).collect(),
+        ));
+    }
+
+    /// Starts a drag of `transfer` from `surface` with the press that is held now;
+    /// `copy` and `move_` are the actions offered. Ends with `Event::DragEnded`.
+    pub fn start_drag(&mut self, surface: SurfaceId, transfer: Transfer, copy: bool, move_: bool) {
+        self.commands
+            .push(Command::StartDrag(surface, transfer, (copy, move_)));
+    }
+
+    /// The MIME types the app takes in a drop, in its order of preference.
+    pub fn accept_drops(&mut self, mimes: &[&str]) {
+        self.commands.push(Command::AcceptDrops(
+            mimes.iter().map(|m| (*m).to_owned()).collect(),
+        ));
+    }
+
+    /// The answer to `Event::DragOver`: what a drop here would do, or None to refuse.
+    pub fn drop_action(&mut self, action: Option<DropAction>) {
+        self.commands.push(Command::DropAction(action));
+    }
 }
 
 /// What an app does with its surfaces.
@@ -497,6 +577,9 @@ struct Inner<A: App> {
     modifiers: crate::input::Modifiers,
     /// The latest press or key serial (for activation tokens).
     serial: Option<u32>,
+    /// The latest primary press's serial (a drag starts with it).
+    press_serial: Option<u32>,
+    transfers: transfer::Transfers,
     epoch: Instant,
     shell: Option<SashShellV1>,
     settings: Option<SashSettingsV1>,
@@ -559,6 +642,7 @@ impl<A: App> Runtime<A> {
         let activation = bind_optional::<XdgActivationV1, A>(&globals, &qh);
         let settings = bind_optional::<SashSettingsV1, A>(&globals, &qh);
         let blur = bind_optional::<SashBlurV1, A>(&globals, &qh);
+        let data_manager = transfer::Transfers::bind::<A>(&globals, &qh);
         let event_loop = EventLoop::try_new().map_err(|err| Error::Io(io::Error::other(err)))?;
         let (wake_tx, wake_rx) = channel::channel::<u64>();
         event_loop
@@ -566,6 +650,16 @@ impl<A: App> Runtime<A> {
             .insert_source(wake_rx, |event, _, inner: &mut Inner<A>| {
                 if let channel::Event::Msg(tag) = event {
                     inner.tell(Event::Woken { tag });
+                }
+            })
+            .map_err(|err| Error::Io(io::Error::other(err.error)))?;
+        let (arrived_tx, arrived_rx) = channel::channel::<transfer::Arrived>();
+        event_loop
+            .handle()
+            .insert_source(arrived_rx, |event, _, inner: &mut Inner<A>| {
+                if let channel::Event::Msg(arrived) = event {
+                    inner.arrived(arrived);
+                    inner.run_commands();
                 }
             })
             .map_err(|err| Error::Io(io::Error::other(err.error)))?;
@@ -599,6 +693,8 @@ impl<A: App> Runtime<A> {
             shift: false,
             modifiers: crate::input::Modifiers::default(),
             serial: None,
+            press_serial: None,
+            transfers: transfer::Transfers::new(data_manager, arrived_tx),
             epoch: Instant::now(),
             shell,
             settings,
@@ -835,6 +931,12 @@ impl<A: App> Inner<A> {
                     settings.set(key, value);
                 }
             }
+            Command::SetClipboard(t) => self.set_clipboard(t),
+            Command::ClearClipboard => self.clear_clipboard(),
+            Command::Paste(tag, mimes) => self.paste(tag, mimes),
+            Command::StartDrag(surface, t, actions) => self.start_drag(surface, t, actions),
+            Command::AcceptDrops(mimes) => self.accept_drops(mimes),
+            Command::DropAction(action) => self.drop_action(action),
             Command::Quit => self.quit = true,
         }
         let _ = self.conn.flush();
@@ -1098,6 +1200,7 @@ impl<A: App> Inner<A> {
             Keysym::Escape => Key::Escape,
             Keysym::BackSpace => Key::Backspace,
             Keysym::Delete => Key::Delete,
+            Keysym::F2 => Key::F2,
             Keysym::Menu => Key::Menu,
             Keysym::F10 if self.shift => Key::Menu,
             Keysym::Page_Up => Key::PageUp,
@@ -1361,7 +1464,8 @@ impl<A: App> SeatHandler for Inner<A> {
         &mut self.seats
     }
 
-    fn new_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, seat: wl_seat::WlSeat) {
+    fn new_seat(&mut self, _: &Connection, qh: &QueueHandle<Self>, seat: wl_seat::WlSeat) {
+        self.transfers.seat(&seat, qh);
         self.seat = Some(seat);
     }
 
@@ -1378,6 +1482,7 @@ impl<A: App> SeatHandler for Inner<A> {
         if capability == Capability::Pointer && self.pointer.is_none() {
             self.pointer = self.seats.get_pointer(qh, &seat).ok();
         }
+        self.transfers.seat(&seat, qh);
         self.seat = Some(seat);
     }
 
@@ -1430,6 +1535,7 @@ impl<A: App> PointerHandler for Inner<A> {
                 }
                 PointerEventKind::Press { button, serial, .. } if button == PRIMARY => {
                     self.serial = Some(serial);
+                    self.press_serial = Some(serial);
                     Pointer::Press { x, y }
                 }
                 PointerEventKind::Release { button, .. } if button == PRIMARY => {

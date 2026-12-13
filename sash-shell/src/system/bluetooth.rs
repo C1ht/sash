@@ -3,8 +3,11 @@
 //! Bluetooth through BlueZ on the system bus (docs/dbus-investigation.md, B3): on and
 //! off (`Adapter1.Powered`), the paired devices, connect and disconnect
 //! (`Device1.Connect`, `Device1.Disconnect`). BlueZ's bus policy lets a local user
-//! send these; no polkit. Pairing a new device needs an agent (`org.bluez.Agent1`) and
-//! a dialog: a later step (known limit).
+//! send these; no polkit. Settings also searches for devices nearby
+//! (`Adapter1.StartDiscovery`), pairs one (`Device1.Pair`, answered by the agent in
+//! `super::pairing`, then `Trusted` and Connect) and forgets one
+//! (`Adapter1.RemoveDevice`). Pairing runs on its own connection, the one the agent is
+//! registered on, with PAIR_TIMEOUT.
 //!
 //! Device names are chosen by whoever owns the device (anyone nearby): client text,
 //! never logged or recorded. A device without a name is "Unnamed device": BlueZ's
@@ -27,8 +30,14 @@ const DEVICE: &str = "org.bluez.Device1";
 const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
 /// Devices kept (paired ones only).
 pub const DEVICES: usize = 64;
+/// Devices nearby kept while searching (named ones only: nameless ones are mostly
+/// beacons nobody can pick).
+pub const NEARBY: usize = 32;
 /// BlueZ answers Connect when the device is connected or it gave up.
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+/// Pair is answered when it is done, which waits for the user to read or type a code.
+pub const PAIR_TIMEOUT: Duration = Duration::from_secs(90);
+const AGENT_MANAGER: &str = "org.bluez.AgentManager1";
 
 /// A device's BlueZ object path: kept, compared, never printed.
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -109,6 +118,10 @@ pub struct BluetoothState {
     pub blocked: bool,
     /// Paired devices, in a stable order (by name, then id).
     pub devices: Vec<Device>,
+    /// The adapter is searching for devices.
+    pub discovering: bool,
+    /// Named devices nearby that are not paired, by name (filled while searching).
+    pub nearby: Vec<Device>,
 }
 
 impl BluetoothState {
@@ -124,6 +137,22 @@ pub trait Bluetooth: Send {
     fn set_powered(&mut self, on: bool) -> bool;
     fn connect(&mut self, device: &DeviceId) -> bool;
     fn disconnect(&mut self, device: &DeviceId) -> bool;
+    /// Starts or stops searching for devices nearby.
+    fn discover(&mut self, _on: bool) -> bool {
+        false
+    }
+    /// Pairs a device found nearby, trusts it and connects it; true when paired.
+    fn pair(&mut self, _device: &DeviceId) -> bool {
+        false
+    }
+    /// Forgets a paired device (it must be paired again to be used).
+    fn forget(&mut self, _device: &DeviceId) -> bool {
+        false
+    }
+    /// The agent's questions and answers, when this backend pairs.
+    fn prompts(&self) -> Option<super::pairing::Prompts> {
+        None
+    }
 }
 
 type Props = HashMap<String, OwnedValue>;
@@ -141,13 +170,35 @@ pub fn read(objects: &Objects) -> Option<(OwnedObjectPath, BluetoothState)> {
         .min_by(|a, b| a.0.as_str().cmp(b.0.as_str()))?;
     let powered: bool = prop(props, "Powered").unwrap_or(false);
     let blocked = prop::<String>(props, "PowerState").as_deref() == Some("off-blocked");
+    let discovering: bool = prop(props, "Discovering").unwrap_or(false);
+    let devices = devices_of(objects, adapter, true);
+    let mut nearby = devices_of(objects, adapter, false);
+    nearby.retain(|d| d.name.is_some());
+    nearby.truncate(NEARBY);
+    let mut devices = devices;
+    devices.truncate(DEVICES);
+    Some((
+        adapter.clone(),
+        BluetoothState {
+            powered,
+            blocked,
+            devices,
+            discovering,
+            nearby,
+        },
+    ))
+}
+
+/// The adapter's devices that are paired (or, with `paired` false, not), by name
+/// (the nameless last), then id.
+fn devices_of(objects: &Objects, adapter: &OwnedObjectPath, paired: bool) -> Vec<Device> {
     // Sorted by the raw name (lower case) before it becomes client text.
     let mut devices: Vec<(Option<String>, Device)> = objects
         .iter()
         .filter_map(|(path, ifaces)| {
             let d = ifaces.get(DEVICE)?;
             let on: OwnedObjectPath = prop(d, "Adapter")?;
-            if &on != adapter || !prop::<bool>(d, "Paired").unwrap_or(false) {
+            if &on != adapter || prop::<bool>(d, "Paired").unwrap_or(false) != paired {
                 return None;
             }
             // The alias only when the device has a name (else it is the address).
@@ -174,22 +225,17 @@ pub fn read(objects: &Objects) -> Option<(OwnedObjectPath, BluetoothState)> {
             .then_with(|| ka.cmp(kb))
             .then_with(|| a.id.0.cmp(&b.id.0))
     });
-    let mut devices: Vec<Device> = devices.into_iter().map(|(_, d)| d).collect();
-    devices.truncate(DEVICES);
-    Some((
-        adapter.clone(),
-        BluetoothState {
-            powered,
-            blocked,
-            devices,
-        },
-    ))
+    devices.into_iter().map(|(_, d)| d).collect()
 }
 
 /// BlueZ over the system bus (opened on first use).
 pub struct BlueZ {
     reads: Option<Connection>,
     connects: Option<Connection>,
+    /// Pair and the agent (registered once on it).
+    pairs: Option<Connection>,
+    agent: bool,
+    prompts: super::pairing::Prompts,
     system: bool,
 }
 
@@ -198,6 +244,9 @@ impl BlueZ {
         Self {
             reads: None,
             connects: None,
+            pairs: None,
+            agent: false,
+            prompts: super::pairing::Prompts::new(),
             system: true,
         }
     }
@@ -206,7 +255,10 @@ impl BlueZ {
     pub fn with_connection(connection: Connection) -> Self {
         Self {
             reads: Some(connection.clone()),
-            connects: Some(connection),
+            connects: Some(connection.clone()),
+            pairs: Some(connection),
+            agent: false,
+            prompts: super::pairing::Prompts::new(),
             system: false,
         }
     }
@@ -234,14 +286,39 @@ impl BlueZ {
         reply.body().deserialize::<Objects>().ok()
     }
 
-    /// `method` on a device that is one of the adapter's paired devices now (an id
-    /// from an old read is checked again).
+    /// The adapter, if `device` is one of its paired devices now (or, with `paired`
+    /// false, one found nearby): an id from an old read is checked again.
+    fn known(&mut self, device: &DeviceId, paired: bool) -> Option<OwnedObjectPath> {
+        let (adapter, s) = self.objects().and_then(|o| read(&o))?;
+        let list = if paired { &s.devices } else { &s.nearby };
+        list.iter().any(|d| &d.id == device).then_some(adapter)
+    }
+
+    /// The pairing connection, with the agent registered on it.
+    fn pairing_bus(&mut self) -> Option<Connection> {
+        let bus = Self::bus(&mut self.pairs, self.system, PAIR_TIMEOUT)?;
+        if !self.agent {
+            let agent = super::pairing::Agent::new(self.prompts.clone());
+            bus.object_server()
+                .at(super::pairing::AGENT_PATH, agent)
+                .ok()?;
+            let path = zbus::zvariant::ObjectPath::try_from(super::pairing::AGENT_PATH).ok()?;
+            bus.call_method(
+                Some(BLUEZ),
+                "/org/bluez",
+                Some(AGENT_MANAGER),
+                "RegisterAgent",
+                &(path, "KeyboardDisplay"),
+            )
+            .ok()?;
+            self.agent = true;
+        }
+        Some(bus)
+    }
+
+    /// `method` on a device that is one of the adapter's paired devices now.
     fn on_device(&mut self, device: &DeviceId, method: &str) -> bool {
-        let known = self
-            .objects()
-            .and_then(|o| read(&o))
-            .is_some_and(|(_, s)| s.devices.iter().any(|d| &d.id == device));
-        if !known {
+        if self.known(device, true).is_none() {
             return false;
         }
         let Some(bus) = Self::bus(&mut self.connects, self.system, CONNECT_TIMEOUT) else {
@@ -281,6 +358,76 @@ impl Bluetooth for BlueZ {
     fn disconnect(&mut self, device: &DeviceId) -> bool {
         self.on_device(device, "Disconnect")
     }
+
+    fn discover(&mut self, on: bool) -> bool {
+        let Some((adapter, s)) = self.objects().and_then(|o| read(&o)) else {
+            return false;
+        };
+        if s.discovering == on {
+            return true;
+        }
+        let Some(bus) = Self::bus(&mut self.reads, self.system, super::brightness::TIMEOUT) else {
+            return false;
+        };
+        let method = if on {
+            "StartDiscovery"
+        } else {
+            "StopDiscovery"
+        };
+        bus.call_method(Some(BLUEZ), adapter.as_str(), Some(ADAPTER), method, &())
+            .is_ok()
+    }
+
+    fn pair(&mut self, device: &DeviceId) -> bool {
+        if self.known(device, false).is_none() {
+            return false;
+        }
+        let Some(bus) = self.pairing_bus() else {
+            return false;
+        };
+        self.prompts.begin(&device.0);
+        let paired = bus
+            .call_method(Some(BLUEZ), device.0.as_str(), Some(DEVICE), "Pair", &())
+            .is_ok();
+        self.prompts.end();
+        if !paired {
+            return false;
+        }
+        // Trusted: it may connect again by itself later without asking.
+        let _ = bus.call_method(
+            Some(BLUEZ),
+            device.0.as_str(),
+            Some(PROPERTIES),
+            "Set",
+            &(DEVICE, "Trusted", Value::from(true)),
+        );
+        let _ = self.on_device(device, "Connect");
+        true
+    }
+
+    fn forget(&mut self, device: &DeviceId) -> bool {
+        let Some(adapter) = self.known(device, true) else {
+            return false;
+        };
+        let Ok(path) = zbus::zvariant::ObjectPath::try_from(device.0.as_str()) else {
+            return false;
+        };
+        let Some(bus) = Self::bus(&mut self.reads, self.system, super::brightness::TIMEOUT) else {
+            return false;
+        };
+        bus.call_method(
+            Some(BLUEZ),
+            adapter.as_str(),
+            Some(ADAPTER),
+            "RemoveDevice",
+            &(path,),
+        )
+        .is_ok()
+    }
+
+    fn prompts(&self) -> Option<super::pairing::Prompts> {
+        Some(self.prompts.clone())
+    }
 }
 
 #[cfg(test)]
@@ -299,6 +446,8 @@ mod tests {
     const MOUSE: &str = "/org/bluez/hci0/dev_00_00_00_00_00_02";
     const NAMELESS: &str = "/org/bluez/hci0/dev_00_00_00_00_00_03";
     const STRANGER: &str = "/org/bluez/hci0/dev_00_00_00_00_00_04";
+    const KEYBOARD: &str = "/org/bluez/hci0/dev_00_00_00_00_00_05";
+    const BEACON: &str = "/org/bluez/hci0/dev_00_00_00_00_00_06";
 
     fn path(p: &str) -> OwnedObjectPath {
         OwnedObjectPath::try_from(p.to_owned()).unwrap()
@@ -308,6 +457,7 @@ mod tests {
         log: Log,
         powered: bool,
         state: &'static str,
+        discovering: bool,
     }
     #[zbus::interface(name = "org.bluez.Adapter1")]
     impl Adapter {
@@ -324,10 +474,44 @@ mod tests {
         fn power_state(&self) -> String {
             self.state.into()
         }
+        #[zbus(property)]
+        fn discovering(&self) -> bool {
+            self.discovering
+        }
+        fn start_discovery(&mut self) {
+            self.log.lock().unwrap().push("discover true".into());
+            self.discovering = true;
+        }
+        fn stop_discovery(&mut self) {
+            self.log.lock().unwrap().push("discover false".into());
+            self.discovering = false;
+        }
+        fn remove_device(&self, device: OwnedObjectPath) {
+            let tag = if device.as_str() == MOUSE {
+                "mouse"
+            } else {
+                "?"
+            };
+            self.log.lock().unwrap().push(format!("remove {tag}"));
+        }
+    }
+
+    struct Manager {
+        log: Log,
+    }
+    #[zbus::interface(name = "org.bluez.AgentManager1")]
+    impl Manager {
+        fn register_agent(&self, _agent: OwnedObjectPath, capability: String) {
+            self.log
+                .lock()
+                .unwrap()
+                .push(format!("register {capability}"));
+        }
     }
 
     struct Dev {
         log: Log,
+        at: &'static str,
         tag: &'static str,
         name: Option<&'static str>,
         alias: &'static str,
@@ -375,7 +559,51 @@ mod tests {
                 .unwrap()
                 .push(format!("disconnect {}", self.tag));
         }
+        #[zbus(property)]
+        fn set_trusted(&mut self, on: bool) {
+            self.log
+                .lock()
+                .unwrap()
+                .push(format!("trusted {} {on}", self.tag));
+        }
+        #[zbus(property)]
+        fn trusted(&self) -> bool {
+            false
+        }
+        /// As BlueZ: asks the caller's agent (the keyboard a PIN, others a code).
+        async fn pair(
+            &mut self,
+            #[zbus(connection)] conn: &zbus::Connection,
+        ) -> zbus::fdo::Result<()> {
+            const AGENT1: &str = "org.bluez.Agent1";
+            let me = path(self.at);
+            let asked = if self.tag == "keyboard" {
+                conn.call_method(None::<&str>, AGENT, Some(AGENT1), "RequestPinCode", &(me,))
+                    .await
+                    .map(|m| format!("pin {}", m.body().deserialize::<String>().unwrap()))
+            } else {
+                conn.call_method(
+                    None::<&str>,
+                    AGENT,
+                    Some(AGENT1),
+                    "RequestConfirmation",
+                    &(me, 123_456u32),
+                )
+                .await
+                .map(|_| "confirmed".to_owned())
+            };
+            let line = match &asked {
+                Ok(what) => format!("pair {} {what}", self.tag),
+                Err(_) => format!("pair {} refused", self.tag),
+            };
+            self.log.lock().unwrap().push(line);
+            asked
+                .map(|_| self.paired = true)
+                .map_err(|_| zbus::fdo::Error::Failed("refused".into()))
+        }
     }
+
+    const AGENT: &str = super::super::pairing::AGENT_PATH;
 
     fn serve(state: &'static str) -> (BlueZ, Log, Connection) {
         let log: Log = Arc::default();
@@ -383,8 +611,9 @@ mod tests {
         let guid = zbus::Guid::generate();
         let l = log.clone();
         let server = std::thread::spawn(move || {
-            let dev = |tag, name, alias, paired, connected, icon| Dev {
+            let dev = |at, tag, name, alias, paired, connected, icon| Dev {
                 log: l.clone(),
+                at,
                 tag,
                 name,
                 alias,
@@ -404,12 +633,42 @@ mod tests {
                         log: l.clone(),
                         powered: state == "on",
                         state,
+                        discovering: false,
                     },
+                )
+                .unwrap()
+                .serve_at("/org/bluez", Manager { log: l.clone() })
+                .unwrap()
+                .serve_at(
+                    KEYBOARD,
+                    dev(
+                        KEYBOARD,
+                        "keyboard",
+                        Some("Travel Keyboard"),
+                        "Travel Keyboard",
+                        false,
+                        false,
+                        "input-keyboard",
+                    ),
+                )
+                .unwrap()
+                .serve_at(
+                    BEACON,
+                    dev(
+                        BEACON,
+                        "beacon",
+                        None,
+                        "00-00-00-00-00-06",
+                        false,
+                        false,
+                        "",
+                    ),
                 )
                 .unwrap()
                 .serve_at(
                     HEADPHONES,
                     dev(
+                        HEADPHONES,
                         "headphones",
                         Some("Alex Headphones"),
                         "Alex Headphones",
@@ -422,6 +681,7 @@ mod tests {
                 .serve_at(
                     MOUSE,
                     dev(
+                        MOUSE,
                         "mouse",
                         Some("Desk Mouse"),
                         "Desk Mouse",
@@ -433,12 +693,21 @@ mod tests {
                 .unwrap()
                 .serve_at(
                     NAMELESS,
-                    dev("nameless", None, "00-00-00-00-00-03", true, false, ""),
+                    dev(
+                        NAMELESS,
+                        "nameless",
+                        None,
+                        "00-00-00-00-00-03",
+                        true,
+                        false,
+                        "",
+                    ),
                 )
                 .unwrap()
                 .serve_at(
                     STRANGER,
                     dev(
+                        STRANGER,
                         "stranger",
                         Some("Stranger"),
                         "Stranger",
@@ -520,6 +789,76 @@ mod tests {
         assert_eq!(
             format!("{:?}", DeviceId::for_tests(MOUSE)),
             "DeviceId(hidden)"
+        );
+    }
+
+    /// Named devices nearby are listed (never a nameless one); a search starts and
+    /// stops; pairing asks the user through the agent, then trusts and connects; a
+    /// wrong PIN is refused; only devices found nearby are paired and only paired ones
+    /// forgotten.
+    #[test]
+    fn search_pair_and_forget() {
+        use super::super::pairing::{Answer, Ask};
+        let (mut bz, log, _server) = serve("on");
+        let s = bz.state().unwrap();
+        let names: Vec<_> = s.nearby.iter().map(|d| d.name.clone()).collect();
+        assert!(
+            names
+                == [
+                    Some(ClientText::from("Stranger")),
+                    Some(ClientText::from("Travel Keyboard"))
+                ],
+            "the named devices nearby, by name"
+        );
+        assert!(bz.discover(true));
+        assert!(bz.state().unwrap().discovering);
+        assert!(bz.discover(false));
+        let prompts = bz.prompts().unwrap();
+        let (tx, asks) = std::sync::mpsc::channel();
+        prompts.on_ask(move |a| {
+            let _ = tx.send(a);
+        });
+        let next = || {
+            asks.recv_timeout(Duration::from_secs(5))
+                .expect("a question")
+        };
+        let pairing = std::thread::spawn(move || {
+            let ok = bz.pair(&DeviceId::for_tests(STRANGER));
+            (bz, ok)
+        });
+        assert_eq!(next(), Ask::Confirm(123_456));
+        prompts.answer(Answer::Yes);
+        let (mut bz, ok) = pairing.join().unwrap();
+        assert!(ok);
+        let pairing = std::thread::spawn(move || {
+            let ok = bz.pair(&DeviceId::for_tests(KEYBOARD));
+            (bz, ok)
+        });
+        assert_eq!(next(), Ask::None, "the first pairing ended");
+        assert_eq!(next(), Ask::None, "the answered question closed");
+        assert_eq!(next(), Ask::Pin);
+        prompts.answer(Answer::Text("12 34".into()));
+        let (mut bz, ok) = pairing.join().unwrap();
+        assert!(!ok, "not a PIN: refused");
+        assert!(!bz.pair(&DeviceId::for_tests(MOUSE)), "already paired");
+        assert!(
+            !bz.pair(&DeviceId::for_tests(BEACON)),
+            "nameless: not listed"
+        );
+        assert!(bz.forget(&DeviceId::for_tests(MOUSE)));
+        assert!(!bz.forget(&DeviceId::for_tests(KEYBOARD)), "not paired");
+        assert_eq!(
+            *log.lock().unwrap(),
+            vec![
+                "discover true",
+                "discover false",
+                "register KeyboardDisplay",
+                "pair stranger confirmed",
+                "trusted stranger true",
+                "connect stranger",
+                "pair keyboard refused",
+                "remove mouse",
+            ]
         );
     }
 }

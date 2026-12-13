@@ -386,6 +386,13 @@ impl Launcher {
 
     /// Rebuilds the grid, the recent files and the footer from the state.
     pub fn rebuild(&mut self, apps: &Apps) {
+        // One layout for the whole page (sash-ui's batch), not one per widget.
+        self.ui.begin_batch();
+        self.rebuild_now(apps);
+        self.ui.end_batch();
+    }
+
+    fn rebuild_now(&mut self, apps: &Apps) {
         let focused = self.ui.focused();
         let focused_target = focused.and_then(|f| self.target(f));
         self.targets.clear();
@@ -515,7 +522,7 @@ impl Launcher {
                 .find(|(_, target)| *target == t)
                 .map(|(n, _)| *n)
                 .or_else(|| self.targets.first().map(|(n, _)| *n));
-            self.ui.set_focus(again);
+            self.ui.refocus(again);
         }
     }
 

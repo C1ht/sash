@@ -88,10 +88,14 @@ fn files_reads_the_settings_and_blurs_and_nothing_more() {
         );
         let object = files.events.settings.object.clone().unwrap();
         object.set("effects.dim".into(), "off".into());
+        object.set("appearance".into(), "light".into());
         files.roundtrip();
         assert_eq!(
             files.events.settings.refused,
-            vec![("effects.dim".into(), READ_ONLY)]
+            vec![
+                ("effects.dim".into(), READ_ONLY),
+                ("appearance".into(), READ_ONLY)
+            ]
         );
         server.on_server(|h| assert!(h.server.state.dim, "nothing changed"));
     });
@@ -496,7 +500,7 @@ fn a_file_opened_with_enter_from_files_takes_focus() {
 }
 
 /// sash_settings_v1: the shell and Settings see every setting after the bind; only
-/// Settings may change one; a change is applied, sent to both and kept in the state
+/// Settings may change any, the shell only the appearance; a change is applied, sent to both and kept in the state
 /// file (mode 0600); bad keys and values are refused and change nothing.
 #[test]
 fn settings_are_read_by_the_shell_and_set_by_settings() {
@@ -529,15 +533,31 @@ fn settings_are_read_by_the_shell_and_set_by_settings() {
             assert_eq!(c.events.settings.values["effects.dim"], "on");
             assert!(c.events.settings.dones >= 1);
         }
-        // The shell may not change anything.
+        // The shell may change nothing but the appearance.
         let object = shell.events.settings.object.clone().unwrap();
         object.set("effects.dim".into(), "off".into());
+        object.set("accent".into(), "blue".into());
         shell.roundtrip();
         assert_eq!(
             shell.events.settings.refused,
-            vec![("effects.dim".into(), READ_ONLY)]
+            vec![
+                ("effects.dim".into(), READ_ONLY),
+                ("accent".into(), READ_ONLY)
+            ]
         );
         server.on_server(|h| assert!(h.server.state.dim));
+        // Quick settings' Dark mode: the shell turns the appearance light; sash-wm
+        // applies it and Settings is told at once.
+        object.set("appearance".into(), "light".into());
+        shell.roundtrip();
+        settings.roundtrip();
+        assert_eq!(shell.events.settings.refused.len(), 2, "not refused");
+        assert_eq!(settings.events.settings.values["appearance"], "light");
+        server.on_server(|h| assert_eq!(h.server.state.appearance, sash_theme::Appearance::Light));
+        object.set("appearance".into(), "dark".into());
+        shell.roundtrip();
+        settings.roundtrip();
+        assert_eq!(settings.events.settings.values["appearance"], "dark");
         // Settings changes the dim, the default mode and the accent: applied, sent to
         // both, kept.
         let object = settings.events.settings.object.clone().unwrap();

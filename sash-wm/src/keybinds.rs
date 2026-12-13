@@ -428,7 +428,7 @@ pub const TABLE: &[Binding] = &[
         Mod,
         Trigger::Button(BTN_LEFT),
         Action::MoveDrag,
-        "Move the window; a tiled window floats; hold Shift to turn edge snapping off (keyboard: mod+Ctrl+H/J/K/L, mod+arrows)",
+        "Move the window; a tiled window floats and is tiled again where it is let go, or stays floating with Shift held at the release (keyboard: mod+Ctrl+H/J/K/L, mod+arrows)",
     ),
     pointer(
         Mod,
@@ -462,8 +462,8 @@ pub fn lookup(modifier: Modifier, mods: &ModifiersState, key: Option<Keysym>) ->
         .map(|b| b.action)
 }
 
-/// The action for a pointer button press, if any. Shift is ignored: holding it during
-/// a drag turns edge snapping off.
+/// The action for a pointer button press, if any. Shift is ignored: holding it at the
+/// end of a drag floats a dragged tile instead of tiling it.
 pub fn lookup_button(modifier: Modifier, mods: &ModifiersState, button: u32) -> Option<Action> {
     let mods = ModifiersState {
         shift: false,
@@ -523,6 +523,42 @@ fn markdown() -> String {
     out
 }
 
+/// sash-settings' shortcut list (its Keyboard page), generated from the table by the
+/// test below like docs/keybinds.md: the rows every build has, "mod" written as Super
+/// (Settings runs on a real session; the page says Alt replaces it when nested).
+#[cfg(test)]
+fn settings_table() -> String {
+    use std::fmt::Write as _;
+    let mut out = String::from(
+        "// SPDX-License-Identifier: Apache-2.0\n\n\
+         //! Generated from sash-wm/src/keybinds.rs. Do not edit: run\n\
+         //! SASH_WRITE_KEYBINDS_DOC=1 cargo test -p sash-wm keybinds_doc\n\n\
+         /// (chord, what it does), in the table's order.\n\
+         #[rustfmt::skip]\n\
+         pub(super) const SHORTCUTS: &[(&str, &str)] = &[\n",
+    );
+    for b in TABLE.iter().filter(|b| !b.debug_only) {
+        let chord = format!("{}{}", b.mods.label(), b.trigger.label()).replace("mod+", "Super+");
+        let chord = chord.replace("XK_space", "Space");
+        // The word "mod" (never inside another word, as in "mode") is Super too.
+        let mut said = String::new();
+        let mut word = String::new();
+        for c in b.description.chars().chain(std::iter::once(' ')) {
+            if c.is_alphanumeric() {
+                word.push(c);
+                continue;
+            }
+            said.push_str(if word == "mod" { "Super" } else { &word });
+            word.clear();
+            said.push(c);
+        }
+        said.pop();
+        let _ = writeln!(out, "    ({chord:?}, {said:?}),");
+    }
+    out.push_str("];\n");
+    out
+}
+
 /// Mouse actions on the decorations (M11b), each with its existing keybinds (a test
 /// checks they are rows of the table).
 #[cfg(test)]
@@ -535,7 +571,7 @@ const DECORATION_MOUSE: [(&str, &str, &[&str]); 5] = [
     ),
     (
         "left drag on the bar",
-        "Move the window, with edge snapping and snap zones (as mod+left drag)",
+        "Move the window, with snap zones (as mod+left drag)",
         &[
             "mod+Ctrl+H",
             "mod+Ctrl+J",
@@ -763,18 +799,32 @@ mod tests {
         }
     }
 
-    /// Run with SASH_WRITE_KEYBINDS_DOC=1 to rewrite the file.
+    /// Run with SASH_WRITE_KEYBINDS_DOC=1 to rewrite the files (docs/keybinds.md and
+    /// Settings' shortcut list).
     #[test]
     fn keybinds_doc_is_up_to_date() {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../docs/keybinds.md");
-        let expected = markdown();
-        if std::env::var_os("SASH_WRITE_KEYBINDS_DOC").is_some() {
-            std::fs::write(path, &expected).unwrap();
+        let files = [
+            (
+                concat!(env!("CARGO_MANIFEST_DIR"), "/../docs/keybinds.md"),
+                markdown(),
+            ),
+            (
+                concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/../sash-settings/src/app/shortcuts.rs"
+                ),
+                settings_table(),
+            ),
+        ];
+        for (path, expected) in files {
+            if std::env::var_os("SASH_WRITE_KEYBINDS_DOC").is_some() {
+                std::fs::write(path, &expected).unwrap();
+            }
+            let actual = std::fs::read_to_string(path).unwrap_or_default();
+            assert!(
+                actual == expected,
+                "{path} is out of date: run SASH_WRITE_KEYBINDS_DOC=1 cargo test keybinds_doc"
+            );
         }
-        let actual = std::fs::read_to_string(path).unwrap_or_default();
-        assert!(
-            actual == expected,
-            "docs/keybinds.md is out of date: run SASH_WRITE_KEYBINDS_DOC=1 cargo test keybinds_doc"
-        );
     }
 }

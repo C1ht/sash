@@ -13,6 +13,7 @@
 pub mod audio;
 pub mod bluetooth;
 pub mod brightness;
+pub mod pairing;
 pub mod wifi;
 
 use std::{
@@ -24,7 +25,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use audio::{Backend, Device, Level};
+use audio::{Backend, Device, Endpoints, Level};
 use bluetooth::{Bluetooth, BluetoothState, DeviceId};
 use brightness::Brightness;
 use wifi::{Join, Progress, Refused, Secret, Ssid, Wifi, WifiState};
@@ -61,6 +62,8 @@ pub enum WifiRequest {
     Enable(bool),
     Join(Ssid, Option<Secret>),
     Disconnect,
+    /// Delete the saved network with this SSID.
+    Forget(Ssid),
 }
 
 /// How a join ended.
@@ -83,7 +86,19 @@ pub enum BluetoothRequest {
     Power(bool),
     Connect(DeviceId),
     Disconnect(DeviceId),
+    /// Search for devices nearby (stopped by itself after DISCOVERY_LIMIT, and when the
+    /// view stops watching).
+    Discover(bool),
+    /// Pair a device found nearby (the agent's questions come as `Reply::PairAsk`).
+    Pair(DeviceId),
+    /// Answer the agent's open question: given straight to the agent (the thread is
+    /// waiting in Pair).
+    Answer(pairing::Answer),
+    Forget(DeviceId),
 }
+
+/// A search for devices stops by itself after this.
+pub const DISCOVERY_LIMIT: Duration = Duration::from_secs(120);
 
 /// The backends a process has (each None when absent).
 #[derive(Default)]
@@ -109,6 +124,10 @@ pub enum Request {
     ReadAudio,
     SetVolume(Device, u8),
     SetMute(Device, bool),
+    /// Read the outputs and inputs to choose from.
+    ReadEndpoints,
+    /// Make this device (an id from `Reply::Endpoints`) the default of its direction.
+    SetDefault(u32),
     ReadBrightness,
     SetBrightness(u8),
     Wifi(WifiRequest),
@@ -122,16 +141,26 @@ pub enum Reply {
         output: Option<Level>,
         input: Option<Level>,
     },
+    /// The outputs and inputs (None: not known).
+    Endpoints(Option<Endpoints>),
     /// The panel's brightness in percent (None: no backlight).
     Brightness(Option<u8>),
     /// Wi-Fi (None: no NetworkManager or no Wi-Fi device).
     Wifi(Option<WifiState>),
     /// A join of the network with this SSID ended.
     Joined(Ssid, Joined),
+    /// A forget of a saved network ended (false: refused, e.g. saved for all users).
+    WifiForgot(bool),
     /// Bluetooth (None: no BlueZ or no adapter).
     Bluetooth(Option<BluetoothState>),
     /// A connect or disconnect of this device ended (false: it failed).
     DeviceDone(DeviceId, bool),
+    /// A pairing ended (false: it failed or was refused).
+    Paired(DeviceId, bool),
+    /// A forget ended.
+    Forgot(DeviceId, bool),
+    /// The pairing agent asks the user something (`Ask::None`: nothing now).
+    PairAsk(pairing::Ask),
 }
 
 /// The handle the UI thread keeps; dropping it ends the thread.
@@ -139,6 +168,7 @@ pub struct System {
     requests: Sender<Request>,
     wifi: Option<Sender<WifiRequest>>,
     bluetooth: Option<Sender<BluetoothRequest>>,
+    prompts: Option<pairing::Prompts>,
     replies: Receiver<Reply>,
 }
 
@@ -182,12 +212,24 @@ impl System {
                 .ok()
                 .map(|_| tx)
         });
+        let mut prompts = None;
         let bluetooth = bluetooth.and_then(|backend| {
+            if let Some(p) = backend.prompts() {
+                let (out, w) = (outbox.clone(), wake.clone());
+                p.on_ask(move |ask| {
+                    if out.send(Reply::PairAsk(ask)).is_ok() {
+                        w();
+                    }
+                });
+                prompts = Some(p);
+            }
             let (tx, rx) = channel::<BluetoothRequest>();
             let (out, w) = (outbox.clone(), wake.clone());
             std::thread::Builder::new()
                 .name("sash-bluetooth".into())
-                .spawn(move || bluetooth_worker(backend, rx, out, move || w(), WIFI_POLL))
+                .spawn(move || {
+                    bluetooth_worker(backend, rx, out, move || w(), WIFI_POLL, DISCOVERY_LIMIT)
+                })
                 .map_err(|err| eprintln!("sash-shell: the Bluetooth thread did not start: {err}"))
                 .ok()
                 .map(|_| tx)
@@ -202,6 +244,7 @@ impl System {
             requests,
             wifi,
             bluetooth,
+            prompts,
             replies,
         }
     }
@@ -216,6 +259,11 @@ impl System {
             Request::Wifi(r) => {
                 if let Some(wifi) = &self.wifi {
                     let _ = wifi.send(r);
+                }
+            }
+            Request::Bluetooth(BluetoothRequest::Answer(a)) => {
+                if let Some(p) = &self.prompts {
+                    p.answer(a);
                 }
             }
             Request::Bluetooth(r) => {
@@ -248,9 +296,13 @@ fn worker(
         let mut light: Option<Option<u8>> = None;
         let mut volume: HashMap<Device, u8> = HashMap::new();
         let mut mute: HashMap<Device, bool> = HashMap::new();
+        let mut endpoints = false;
+        let mut default: Option<u32> = None;
         for request in std::iter::once(first).chain(inbox.try_iter()) {
             match request {
                 Request::ReadAudio => read = true,
+                Request::ReadEndpoints => endpoints = true,
+                Request::SetDefault(id) => default = Some(id),
                 Request::SetVolume(d, p) => {
                     volume.insert(d, p);
                 }
@@ -276,9 +328,26 @@ fn worker(
                 return;
             }
             wake();
-            if !read && volume.is_empty() && mute.is_empty() {
+            if !read && volume.is_empty() && mute.is_empty() && !endpoints && default.is_none() {
                 continue;
             }
+        }
+        // A new default: its list and levels are read back.
+        let listed = match audio.as_mut() {
+            Some(a) if endpoints || default.is_some() => {
+                if let Some(id) = default {
+                    a.set_default(id);
+                }
+                Some(a.endpoints())
+            }
+            None if endpoints || default.is_some() => Some(None),
+            _ => None,
+        };
+        if let Some(list) = listed {
+            if outbox.send(Reply::Endpoints(list)).is_err() {
+                return;
+            }
+            wake();
         }
         let reply = match audio.as_mut() {
             Some(a) => {
@@ -372,6 +441,9 @@ fn wifi_worker(
                 WifiRequest::Disconnect => {
                     backend.disconnect();
                 }
+                WifiRequest::Forget(ssid) => {
+                    sent.push(Reply::WifiForgot(backend.forget(&ssid.0)));
+                }
             }
         }
         if scan {
@@ -415,17 +487,24 @@ fn wifi_worker(
 }
 
 /// The Bluetooth thread: requests as they come (a connect waits for BlueZ's answer,
-/// up to bluetooth::CONNECT_TIMEOUT); while a view watches, a read every `poll`;
-/// otherwise it sleeps.
+/// up to bluetooth::CONNECT_TIMEOUT, a pairing up to bluetooth::PAIR_TIMEOUT); while a
+/// view watches, a read every `poll`; a search stops after `limit` or when the view
+/// stops watching; otherwise it sleeps.
 fn bluetooth_worker(
     mut backend: Box<dyn Bluetooth>,
     inbox: Receiver<BluetoothRequest>,
     outbox: Sender<Reply>,
     wake: impl Fn(),
     poll: Duration,
+    limit: Duration,
 ) {
     let mut watching = false;
+    let mut searching: Option<Instant> = None;
     loop {
+        if searching.is_some_and(|t| t.elapsed() >= limit) {
+            backend.discover(false);
+            searching = None;
+        }
         let first = if watching {
             match inbox.recv_timeout(poll) {
                 Ok(r) => Some(r),
@@ -441,8 +520,30 @@ fn bluetooth_worker(
         let mut sent = Vec::new();
         for request in first.into_iter().chain(inbox.try_iter()) {
             match request {
-                BluetoothRequest::Watch(on) => watching = on,
+                BluetoothRequest::Watch(on) => {
+                    watching = on;
+                    if !on && searching.take().is_some() {
+                        backend.discover(false);
+                    }
+                }
                 BluetoothRequest::Read => {}
+                BluetoothRequest::Discover(on) => {
+                    if backend.discover(on) && on {
+                        searching = Some(Instant::now());
+                    } else {
+                        searching = None;
+                    }
+                }
+                BluetoothRequest::Pair(id) => {
+                    let ok = backend.pair(&id);
+                    sent.push(Reply::Paired(id, ok));
+                }
+                BluetoothRequest::Forget(id) => {
+                    let ok = backend.forget(&id);
+                    sent.push(Reply::Forgot(id, ok));
+                }
+                // Given to the agent by `System::send`.
+                BluetoothRequest::Answer(_) => {}
                 BluetoothRequest::Power(on) => {
                     backend.set_powered(on);
                 }
@@ -513,6 +614,48 @@ mod tests {
                 .muted = muted;
             true
         }
+        fn endpoints(&mut self) -> Option<Endpoints> {
+            let default = self.log.lock().unwrap().contains(&"default 7".to_owned());
+            let one = |id, on| audio::Endpoint {
+                id,
+                name: sash_text::ClientText::from("Speakers"),
+                default: on,
+            };
+            Some(Endpoints {
+                outputs: vec![one(5, !default), one(7, default)],
+                inputs: Vec::new(),
+            })
+        }
+        fn set_default(&mut self, id: u32) -> bool {
+            self.log.lock().unwrap().push(format!("default {id}"));
+            true
+        }
+    }
+
+    /// Choosing a default sets it, then sends the list read back and the levels.
+    #[test]
+    fn a_new_default_is_read_back() {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let fake = Fake {
+            log: log.clone(),
+            levels: HashMap::new(),
+        };
+        let system = System::start(Some(Box::new(fake)), None, || {});
+        system.send(Request::SetDefault(7));
+        let mut got = Vec::new();
+        for _ in 0..200 {
+            std::thread::sleep(Duration::from_millis(10));
+            got.extend(system.replies());
+            if got.len() >= 2 {
+                break;
+            }
+        }
+        assert_eq!(*log.lock().unwrap(), vec!["default 7"]);
+        let Some(Reply::Endpoints(Some(e))) = got.first() else {
+            panic!("the list first: {got:?}");
+        };
+        assert!(e.outputs[1].default && !e.outputs[0].default);
+        assert!(matches!(got.get(1), Some(Reply::Audio { .. })), "{got:?}");
     }
 
     /// A drag of 50 steps runs far fewer volume changes, ends on the last value, and
@@ -622,6 +765,9 @@ mod tests {
                 wifi::Link::Disconnected
             };
             Some(WifiState {
+                wifi: true,
+                address: None,
+                wired: None,
                 enabled: self.enabled,
                 hardware: true,
                 link,
@@ -721,6 +867,7 @@ mod tests {
     struct Adapter {
         powered: bool,
         reads: std::sync::Arc<std::sync::Mutex<u32>>,
+        discovers: std::sync::Arc<std::sync::Mutex<Vec<bool>>>,
     }
 
     impl Bluetooth for Adapter {
@@ -730,10 +877,16 @@ mod tests {
                 powered: self.powered,
                 blocked: false,
                 devices: Vec::new(),
+                discovering: false,
+                nearby: Vec::new(),
             })
         }
         fn set_powered(&mut self, on: bool) -> bool {
             self.powered = on;
+            true
+        }
+        fn discover(&mut self, on: bool) -> bool {
+            self.discovers.lock().unwrap().push(on);
             true
         }
         fn connect(&mut self, id: &DeviceId) -> bool {
@@ -753,7 +906,14 @@ mod tests {
         let (tx, rx) = channel();
         let (out, replies) = channel();
         std::thread::spawn(move || {
-            bluetooth_worker(Box::new(backend), rx, out, || {}, Duration::from_millis(20))
+            bluetooth_worker(
+                Box::new(backend),
+                rx,
+                out,
+                || {},
+                Duration::from_millis(20),
+                DISCOVERY_LIMIT,
+            )
         });
         let next = || {
             replies
@@ -783,5 +943,37 @@ mod tests {
         let _ = next();
         let _ = next();
         assert!(*reads.lock().unwrap() >= quiet + 2, "watched: read again");
+    }
+
+    /// A search stops by itself after the limit, and when the view stops watching.
+    #[test]
+    fn a_search_for_devices_stops_by_itself() {
+        let backend = Adapter::default();
+        let discovers = backend.discovers.clone();
+        let (tx, rx) = channel();
+        let (out, replies) = channel();
+        std::thread::spawn(move || {
+            bluetooth_worker(
+                Box::new(backend),
+                rx,
+                out,
+                || {},
+                Duration::from_millis(20),
+                Duration::from_millis(80),
+            )
+        });
+        tx.send(BluetoothRequest::Watch(true)).unwrap();
+        tx.send(BluetoothRequest::Discover(true)).unwrap();
+        let _ = replies.recv_timeout(Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(250));
+        assert_eq!(*discovers.lock().unwrap(), vec![true, false], "the limit");
+        tx.send(BluetoothRequest::Discover(true)).unwrap();
+        tx.send(BluetoothRequest::Watch(false)).unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(
+            *discovers.lock().unwrap(),
+            vec![true, false, true, false],
+            "the view closed"
+        );
     }
 }

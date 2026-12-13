@@ -384,7 +384,7 @@ fn mouse_drags_may_go_above_the_top_and_nothing_else_does() {
         let w = c.map_window();
         server.on_server(|h| {
             h.chord(&[ALT, F]); // floats at (0, 0, 800, 600)
-            // Shift held through the drags: no edge snapping, so the numbers are exact.
+            // Shift held through the drags (it once turned edge snapping off; kept as it was).
             h.key(ALT, KeyState::Pressed);
             h.key(SHIFT, KeyState::Pressed);
             // Shrink to 400x300 from the bottom-right corner, then move it to y = 100.
@@ -519,8 +519,8 @@ fn mod_drag_moves_and_resizes_without_reaching_clients() {
             h.pointer_to(270.0, 320.0);
             h.button(BTN_RIGHT, ButtonState::Released);
             assert_eq!(h.rect_of(1), Some(Rect::new(30, 40, 440, 580)));
-            // Right-drag in the top-left cell moves the top-left corner. Shift held:
-            // no edge snapping (x = 10 would otherwise snap to the output edge).
+            // Right-drag in the top-left cell moves the top-left corner (x = 10 stays
+            // 10: no edge snapping).
             h.key(SHIFT, KeyState::Pressed);
             h.pointer_to(40.0, 50.0);
             h.button(BTN_RIGHT, ButtonState::Pressed);
@@ -786,5 +786,48 @@ fn a_pointer_pinned_at_an_edge_during_a_drag_requests_no_frames() {
                 }
             });
         }
+    });
+}
+
+/// No edge snapping (owner, 2026-12-13): a mouse move or resize leaves the window
+/// where the pointer puts it, also a few pixels from the screen's edge (or the
+/// dock's), with no key held.
+#[test]
+fn drags_never_snap_to_edges() {
+    let mut harness = Harness::new();
+    let socket = harness.socket_path();
+    harness.run_with_remote(move |server| {
+        let mut c = TestClient::connect(&socket);
+        let _w = c.map_window();
+        server.on_server(|h| {
+            h.chord(&[ALT, F]); // floats at (0, 0, 800, 600)
+            h.key(ALT, KeyState::Pressed);
+            // Shrink to 400x300 from the bottom-right corner.
+            h.pointer_to(400.0, 300.0);
+            h.button(BTN_RIGHT, ButtonState::Pressed);
+            h.pointer_to(0.0, 0.0);
+            h.button(BTN_RIGHT, ButtonState::Released);
+            assert_eq!(h.rect_of(1), Some(Rect::new(0, 0, 400, 300)));
+            // Moved to 5 px from the right edge and 5 px above the bottom: it stays.
+            h.pointer_to(100.0, 100.0);
+            h.button(BTN_LEFT, ButtonState::Pressed);
+            h.pointer_to(495.0, 395.0);
+            assert_eq!(h.rect_of(1), Some(Rect::new(395, 295, 400, 300)));
+            h.button(BTN_LEFT, ButtonState::Released);
+            assert_eq!(h.rect_of(1), Some(Rect::new(395, 295, 400, 300)));
+            // Moved to 6 px from the left and top edges: it stays.
+            h.pointer_to(500.0, 400.0);
+            h.button(BTN_LEFT, ButtonState::Pressed);
+            h.pointer_to(111.0, 111.0);
+            h.button(BTN_LEFT, ButtonState::Released);
+            assert_eq!(h.rect_of(1), Some(Rect::new(6, 6, 400, 300)));
+            // Resized by the bottom-right corner to 4 px from both edges: it stays.
+            h.pointer_to(400.0, 300.0);
+            h.button(BTN_RIGHT, ButtonState::Pressed);
+            h.pointer_to(790.0, 590.0);
+            h.button(BTN_RIGHT, ButtonState::Released);
+            assert_eq!(h.rect_of(1), Some(Rect::new(6, 6, 790, 590)));
+            h.key(ALT, KeyState::Released);
+        });
     });
 }

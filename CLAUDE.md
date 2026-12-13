@@ -243,7 +243,8 @@ change this file without the owner's approval.
 
 - Interaction constants (docs/design.md, "Interaction constants"): resize
   zone 8 px inside the outline, corner zone 21 x 21, snap edge trigger 8,
-  snap corner trigger 55, edge snap distance 13, visibility rule 55,
+  snap corner trigger 55, edge snap distance 13 (superseded, owner
+  2026-12-13: edge snapping is removed), visibility rule 55,
   keyboard move/resize step 34, cascade 34. They supersede the older
   values in the sections below. Minimum tile 233 x 144 is defined as a
   constant and enforced from M19, not before. Cursor size stays open (21,
@@ -432,6 +433,31 @@ change this file without the owner's approval.
 - File names and paths are untrusted text (client text): never logged or recorded.
 - Steps F1 (browsing), F2 (file operations, Trash with Undo, drag and drop), F3 (tabs
   and drives); a report and a STOP after each.
+
+## A comprehensive Settings (owner, 2026-12-13)
+
+- docs/settings-investigation.md accepted ("yes on all"). Steps, a report and a STOP
+  after each: S1 (Bluetooth pairing and forget; the default sound output and input;
+  Network forget and details; Storage; About; the keyboard shortcut list; clearing
+  recent files), S2 (default apps and startup apps), S3 (Displays for one monitor),
+  then the polkit agent investigation; the rest after its own investigation or
+  milestone (night light, idle and power, scale, arrangement, per-app volume, app
+  permissions, editing keybinds).
+- Default apps: Settings writes `[Default Applications]` in ~/.config/mimeapps.list
+  (atomically, keeping every line it does not own). Startup apps: sash-shell starts
+  XDG autostart entries at login.
+- Displays: the M9 rule "mode selection, no setting" is lifted: under "monitors" the
+  resolution and refresh can be chosen; sash-wm validates the mode as at startup and
+  goes back to the previous one by itself after 15 s unless the change is kept.
+- New pages not in the mockup are wanted: Date and time, Power. New settings on the
+  closed list: a 24-hour clock, night light, screen-off and sleep timers (their keys
+  and values proposed when built).
+- The polkit agent is investigated (a trust question, report first) after S3.
+- Updates: the page stays and explains that updates come from the system's package
+  manager.
+- Unchanged: names of nearby Bluetooth devices, audio devices, networks and apps are
+  client text, never logged or recorded; tests never reach the owner's buses;
+  destructive actions that cannot be undone (forget a device or a network) ask first.
 
 ## BSP tiling (M3)
 
@@ -626,7 +652,9 @@ change this file without the owner's approval.
   its edges snap to the output edges and to edges of other visible
   windows within 12 px (constant; superseded, owner M18c: 13 px), nearest
   first. Shift held during the
-  drag disables it. Not applied to keyboard moves.
+  drag disables it. Not applied to keyboard moves. Superseded (owner,
+  2026-12-13): there is no edge snapping anywhere; a dragged or resized
+  window stays where the pointer puts it. Snap zones are unchanged.
 - Client fullscreen and maximize requests are handled (set/unset
   fullscreen, set/unset maximized) with the right configure states.
   Until layer-shell exists both fill the whole output.
@@ -666,7 +694,8 @@ change this file without the owner's approval.
   - mod+Tab previews do not end fullscreen; only the committed choice of
     a different window does.
   - Edge snapping to another window's edge only when the two windows
-    overlap on the other axis; output edges always count.
+    overlap on the other axis; output edges always count. (Superseded,
+    owner 2026-12-13: no edge snapping.)
   - Dialogs snap like any floating window; fixed-size windows never
     snap (no preview, snap keys and maximize do nothing), but are
     granted fullscreen.
@@ -851,7 +880,8 @@ change this file without the owner's approval.
   sash-wm/src/keybinds.rs; docs/keybinds.md lists it. Pointer rows:
   mod+left-drag move, mod+right-drag resize, plain click focus and raise
   (delivered). Shift is ignored when matching pointer rows, because
-  Shift during a drag turns edge snapping off.
+  Shift held at the end of a drag floats a dragged tile instead of
+  tiling it (it once turned edge snapping off, removed 2026-12-13).
 
 ## linux-dmabuf and cursor-shape (M8)
 

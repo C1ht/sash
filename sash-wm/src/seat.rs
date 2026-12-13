@@ -271,7 +271,7 @@ impl Sash {
         }
     }
 
-    /// Whether Shift is held (disables edge snapping during a drag).
+    /// Whether Shift is held (a dragged tile floats at the release instead of tiling).
     pub fn shift_held(&self) -> bool {
         self.seat
             .get_keyboard()

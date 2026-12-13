@@ -1478,3 +1478,89 @@ fn tray_menus_open_go_into_submenus_and_click_with_a_token() {
         assert!(feed.activations().is_empty(), "never activated");
     });
 }
+
+/// Quick settings' Dark mode (owner, 2026-12-13): the switch in the real shell changes
+/// the appearance in sash-wm, which tells the real Settings app at once, and back
+/// again; one setting, shown the same everywhere.
+#[test]
+fn dark_mode_in_quick_settings_is_the_appearance_everywhere() {
+    use sash_settings::app::SettingsApp;
+    let mut harness = Harness::new();
+    harness.server.state.set_layout_area((1600, 1100).into());
+    let stream = harness.server.state.privileged_connection_for_tests();
+    let settings_stream = harness
+        .server
+        .state
+        .privileged_connection_for_tests_as(crate::trust::Role::Settings);
+    harness.run_with_remote(move |server| {
+        let mut rt = Runtime::connect(stream, Shell::new(apps(), None), |s, ctl| s.start(ctl))
+            .expect("the shell");
+        pump(&mut rt, "the dock", |rt| rt.size(2).is_some());
+        let mut settings = Runtime::connect(settings_stream, SettingsApp::default(), |a, ctl| {
+            a.start(ctl)
+        })
+        .expect("Settings");
+        let both = |rt: &mut Runtime<Shell>, settings: &mut Runtime<SettingsApp>| {
+            rt.dispatch(Some(Duration::from_millis(5))).expect("shell");
+            settings
+                .dispatch(Some(Duration::from_millis(5)))
+                .expect("settings");
+        };
+        let shown =
+            |settings: &Runtime<SettingsApp>| settings.app().values.get("appearance").cloned();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while shown(&settings).as_deref() != Some("automatic") {
+            assert!(Instant::now() < deadline, "Settings read the settings");
+            both(&mut rt, &mut settings);
+        }
+
+        // The dock's volume button opens quick settings.
+        let (x, y) = {
+            let dock = &rt.app().dock.ui;
+            let button = dock
+                .semantics()
+                .iter()
+                .find(|s| {
+                    matches!(&s.name, Some(sash_ui::Text::Own(n)) if n == "Volume: quick settings")
+                })
+                .map(|s| s.id)
+                .expect("the volume button");
+            let r = dock.tree().get(button).unwrap().rect();
+            let width = dock.tree().get(dock.root()).unwrap().rect().w;
+            let left = (1600 - width) / 2;
+            let top = 1100 - dock::MARGIN - dock::HEIGHT;
+            (
+                f64::from(left + r.x + r.w / 2),
+                f64::from(top + r.y + r.h / 2),
+            )
+        };
+        server.on_server(move |h| {
+            h.pointer_to(x, y);
+            h.button(BTN_LEFT, ButtonState::Pressed);
+            h.button(BTN_LEFT, ButtonState::Released);
+        });
+        pump(&mut rt, "quick settings", |rt| {
+            rt.app()
+                .popover
+                .as_ref()
+                .is_some_and(|p| p.kind == sash_shell::popover::Kind::QuickSettings)
+        });
+
+        // Automatic means dark: the switch is on; Enter turns it off (light).
+        use super::harness::keys::{DOWN, ENTER, TAB};
+        popover_reach(&mut rt, &server, TAB, "Do not disturb");
+        popover_reach(&mut rt, &server, DOWN, "Dark mode");
+        for (want, theme) in [
+            ("light", sash_theme::Appearance::Light),
+            ("dark", sash_theme::Appearance::Dark),
+        ] {
+            tap(&server, ENTER);
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while shown(&settings).as_deref() != Some(want) {
+                assert!(Instant::now() < deadline, "Settings shows {want}");
+                both(&mut rt, &mut settings);
+            }
+            server.on_server(move |h| assert_eq!(h.server.state.appearance, theme));
+        }
+    });
+}

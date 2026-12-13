@@ -420,6 +420,13 @@ impl Popover {
     }
 
     fn rebuild(&mut self) {
+        // One layout for the whole page (sash-ui's batch), not one per widget.
+        self.ui.begin_batch();
+        self.rebuild_now();
+        self.ui.end_batch();
+    }
+
+    fn rebuild_now(&mut self) {
         let focused = self.ui.focused();
         // Focus stays on the same control (its node is made again).
         let focused_target = focused.and_then(|f| self.target(f));
@@ -447,11 +454,11 @@ impl Popover {
                 .map(|(n, _)| *n)
         });
         if let Some(n) = again {
-            self.ui.set_focus(Some(n));
+            self.ui.refocus(Some(n));
         } else if focused.is_some() {
             // The control is gone (the footer changed): the first one in its place.
             let first = self.targets.first().map(|(n, _)| *n);
-            self.ui.set_focus(first);
+            self.ui.refocus(first);
         }
     }
 
@@ -1438,6 +1445,43 @@ mod tests {
                 _ => String::new(),
             })
             .collect()
+    }
+
+    /// After a click on a tile the popover is built again (the new state) without
+    /// turning the keyboard's focus ring on (it did: the rebuild restored focus with the
+    /// ring); Tab still shows it.
+    #[test]
+    fn a_click_in_quick_settings_shows_no_focus_ring() {
+        use sash_ui::{Input, Pointer, View};
+        let mut p = Popover::quick_settings(Theme::dark(), true, loader(), Quick::default());
+        let (w, h) = p.size();
+        p.ui.resize(w as i32, h as i32);
+        let id =
+            p.ui.semantics()
+                .iter()
+                .find(|s| matches!(s.name, Some(sash_ui::Text::Own(n)) if n == "Keep awake"))
+                .map(|s| s.id)
+                .expect("Keep awake");
+        let r = p.ui.tree().get(id).unwrap().rect();
+        let (x, y) = (f64::from(r.x + r.w / 2), f64::from(r.y + r.h / 2));
+        let t = std::time::Duration::ZERO;
+        for event in [
+            Pointer::Motion { x, y },
+            Pointer::Press { x, y },
+            Pointer::Release { x, y },
+        ] {
+            View::input(&mut p.ui, Input::Pointer(event), t);
+            let _ = p.handle();
+        }
+        // The shell turns it on and hands the new state back: the popover is built again.
+        p.set_quick(Quick {
+            keep_awake: true,
+            ..Quick::default()
+        });
+        assert!(p.ui.focused().is_some(), "the tile has the focus");
+        assert_eq!(p.ui.drawn_ring(), None, "a ring after a click");
+        p.ui.key(sash_ui::Key::Tab, t);
+        assert!(p.ui.drawn_ring().is_some(), "Tab shows the ring");
     }
 
     #[test]

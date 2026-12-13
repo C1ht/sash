@@ -62,6 +62,11 @@ impl PrivateBus {
         })
     }
 
+    /// The bus's address (for a program a test starts on it).
+    pub fn address(&self) -> &str {
+        &self.address
+    }
+
     pub fn builder(&self) -> zbus::blocking::connection::Builder<'static> {
         zbus::blocking::connection::Builder::address(
             self.address.as_str().parse::<zbus::Address>().unwrap(),

@@ -1317,7 +1317,7 @@ file for its view choices, the shared .desktop and launch code moved into sash-u
 Steps: F1 browsing, F2 file operations, F3 tabs and drives; a report and a STOP after
 each.
 
-- **F1, browsing (built, waiting for the owner).**
+- **F1, browsing (built; pushed as fac2929).**
   - sash-wm: `Role::Files` (trust.rs) sees sash_settings_v1 and sash_blur_v1 only
     (`first_party` replaces `shell_or_settings`; `Set` is refused unless the role is
     Settings); `/usr/bin/sash-files` on the fixed list (`Program::Files`);
@@ -1368,3 +1368,226 @@ each.
     exit with no watchdog line: a flaky VM check, not touched by F1 (no renderer or DRM
     change); recorded here, not fixed. cargo deny warns that deny.toml's ignore of
     RUSTSEC-2026-0196 no longer matches any crate (an older line, for the owner).
+- **F2, file operations (built, waiting for the owner).**
+  - sash-files `ops` (pure std plus nix's renameat2, no UI): new folder, rename,
+    copy, move, trash, restore, delete for good, empty Trash, undo. Nothing is ever
+    overwritten (files created with O_EXCL, renames with RENAME_NOREPLACE, a hard
+    link where the file system lacks it); links are copied and removed as links,
+    never followed; a folder never goes into itself; a move across file systems is a
+    copy, then the source removed; a cancelled copy removes only what it made; a
+    taken name gets the next free one ("a 2.txt", "a.tar 2.gz", ".bashrc 2"). Errors
+    carry a kind only, never a path.
+  - The freedesktop Trash spec: `$XDG_DATA_HOME/Trash` for the home's file system;
+    on another one `$top/.Trash/$uid` when `$top/.Trash` is a sticky folder that is
+    not a link, else `$top/.Trash-$uid` (made 0700); the .trashinfo is written first
+    (O_EXCL, the free name), then the file moved; Path percent-encoded (absolute in
+    the home Trash, relative to the top on other drives), DeletionDate in local
+    time. Reading a .trashinfo refuses "..", an empty Path and files over 64 KiB.
+  - Operations run on a "files-ops" thread with progress every 100 ms and a cancel
+    flag; the window never waits on the disk.
+  - The window (docs/design.md "File operations"): the item, background and folder
+    menus, the rename field, the message row (Undo; progress with Cancel; the one
+    confirmation; errors), the keys, undo (34 kept).
+  - sash-ui, the clipboard and drag and drop on the client side (app/transfer.rs,
+    wl_data_device_manager version 3, no Wayland type in the API): `Ctl::set_clipboard`
+    (with the latest key or press serial), `Ctl::paste` -> `Event::Pasted`,
+    `Ctl::start_drag` (the held press's serial), `Ctl::accept_drops`,
+    `Event::DragOver` answered with `Ctl::drop_action`, `Event::Dropped`,
+    `Event::DragLeft`, `Event::DragEnded`, `Ctl::clear_clipboard` (destroys the app's
+    own source if it is still the selection). What arrives is read on a thread through
+    a socket pair with one 5 s deadline for the whole read and a 4 MiB cap, as `Received` (its Debug shows
+    the type and length only); what the app offers is written on threads, at most 8 at
+    once (past that the request's pipe is closed). Offers keep 32 MIME types of at most
+    256 bytes, as sash-wm.
+  - sash-files `uri`: text/uri-list and x-special/gnome-copied-files, both ways;
+    parsing takes local file:// URIs only (no other host, no "." or ".." segment, no
+    NUL, no query or fragment), at most 10 000.
+  - The clipboard and the Trash: with a window, a paste reads the session's clipboard
+    only (Files' own copy is not used when someone has copied something else since);
+    a cut is pasted once (it leaves Files' clipboard and the session's at once);
+    nothing inside the Trash is pasted, dropped or dragged out (only Restore takes it
+    out, so no .trashinfo is left behind); a drop on the Trash trashes only as a move.
+    A plain press on one of several selected items keeps them all until the release
+    (a drag carries them all). Every Debug output of the operations' types shows
+    kinds and counts, never paths (`Transfer` and `Received` too).
+  - sash-wm: sash-files as a dev-dependency (tests only, like sash-settings).
+    tools/check-deps.sh passes (no sash-files in the normal or build tree), and
+    `cargo tree -p sash-wm -e features,normal,build` is identical with and without it
+    (674 lines).
+  - Tests: sash-files unit tests (36: ops 16, uri 4, the F1 ones), tests/operations.rs
+    (16: each operation with its undo, the confirmation, errors with no names, paste
+    from another file manager, drops on items, sidebar places and the background,
+    refused drops onto the source folder and onto itself, every control and menu
+    named, three goldens looked at, a cut pasted once, the Trash's contents leaving
+    only by Restore, several selected items kept for a drag, Ctrl and Shift at a drop,
+    no name in any Debug output), tests/window.rs (9; its goldens regenerated for the
+    details pane's menu button), sash-wm tests/files_app.rs (4, the real Files on its
+    privileged connection: Ctrl+C read by another client in both formats; a drag from
+    another client copied into the folder; a drag from Files read by another client as
+    a uri-list; a cut pasted in Files leaves the clipboard empty for the other client).
+    Mutation checks, each restored: plain rename (3 ops tests fail), copying through
+    links, removing through links, no selection set, no answer to a drag, no drag
+    started, no Trash filter, the selection collapsed at the press, a Job's Debug
+    showing paths, the session clipboard not cleared (each fails its test).
+  - Known limits: no drag icon; Ctrl and Shift at a drop count only while Files has
+    the keyboard (modifiers go to the focused client), so a drag from another app
+    uses the default (copy), and a drop's action is worked out again on motion only
+    (Ctrl pressed over a still pointer counts from the next motion); in the Trash the details pane shows the Trash location,
+    not the original; delete for good has no undo; a rename typed as text cannot make
+    a name that is not UTF-8; the Trash on other drives is tested through
+    `volume_trash` directly (no second file system in the tests); no folder watching
+    (the folder is read again after each operation and when the window gets the
+    keyboard); a paste or drop over 4 MiB of URIs (about 40 000 paths) is refused.
+- **Settings: the focus ring after clicks (owner's report, 2026-12-13).** After a click
+  on a theme card or a picker row ("drop-down"), the page built again showed the
+  keyboard's focus ring around it: around a card it cut through the radio and the text
+  below, around a picker row it covered the top of the open choices. Two causes: the
+  rebuild restored focus with `set_focus` (always the ring), and the ring took the
+  generic radius (21) instead of the widget's own (13 for the cards). `Ui::refocus` puts
+  focus back keeping the ring as it was (Settings, the launcher and the quick settings
+  and calendar popovers use it after a rebuild; Files already kept it); the ring follows
+  a container's own radius. Tests: a click on a card and a picker row shows no ring and
+  Tab does; the ring around a card leaves its radio's pixels alone (24 changed with the
+  generic radius); the same click test in quick settings. Choosing in a picker was found
+  working (the value is sent and the row closes); nothing else wrong was seen there.
+  Second report (the outline still wrong): two more causes. The pointer rests on the
+  card after the click, and the card's hover box (5% fill and hairline) wrapped the
+  preview and the label together, its corner through the radio; and a container's
+  outline was drawn under its children, so the small window in the preview hid the
+  bottom of the selected card's accent ring. Now a container's outline is drawn after
+  its children, and `Node::shows_state` lets a part of a pressable (the theme card's
+  preview) show its hover, press and focus ring, so the label gets no box. Tests: the
+  hover and the keyboard ring leave the radio's pixels alone (238 changed before);
+  the three Appearance goldens updated (786 pixels each, the cards' bottom edges).
+- **sash-ui speed, step 1: one layout per change (owner, 2026-12-13).** Adding,
+  removing or changing a widget laid the whole window out again and scanned it for
+  accessible names, so a page of N widgets was laid out N times. `Ui::begin_batch` and
+  `end_batch` defer both to the end of the batch (nested batches end with the last);
+  a focus change inside a batch moves the ring once the page is laid out, gliding as
+  before; drawing inside an open batch is a debug assertion; the accessible-name scan
+  runs in debug builds only. Settings, Files, the launcher and the popovers build their
+  pages in a batch. Measured with the real binaries in the test compositor
+  (sash-wm/src/tests/app_startup.rs, ignored; a made-up home): Settings to its window
+  440 -> 14 ms (debug), 100 -> 5 ms (release); Files' rebuilds in its first 1.5 s,
+  release, 40 / 400 / 2000 files: 195 / 957 / 1095 -> 4 / 11 / 10 ms (debug after:
+  15 / 36 / 34 ms). Tests: a page in a batch is laid out once and lands where it would
+  without one; the ring glides to the final place (each fails under its mutation).
+  The tree's slots: see step 2.
+- **sash-ui speed, step 2: the tree's slots and drawing panels (owner, 2026-12-13).**
+  - Slots: a removed widget's slot is used again; `NodeId` carries the slot's
+    generation, so an id kept after its widget went finds nothing (never the widget
+    now in the slot). Building a page 100 times keeps the tree's size (tested; fails
+    with no reuse or no generation check). Also freed on removal: a button's second
+    text-cache entry (its detail line) and the keyboard's remembered place in a removed
+    group.
+  - Measured next (sash-files/tests/window.rs, `speed_of_a_scroll_a_click_and_a_redraw`,
+    ignored; 1700 x 1380, 2000 made-up files): after step 1 a rebuild cost 1.1 ms
+    (release), a full redraw 10.3 ms, 8.7 of it in 16 filled panels: the page-sized one
+    6 to 8 ms (tiny-skia's path pipeline over a scratch the size of the shape). So step
+    2 drew panels faster instead of rebuilding less (rebuilds are now cheap).
+  - `Canvas::fill_rounded` and `ring`: the four corner squares through the anti-aliased
+    path as before, the fully covered rest blended directly (opaque rows by doubling
+    copies; translucent by source-over with a rounded division by 255). The pixels are
+    the same to the bit as the whole shape (property tests over random sizes, radii,
+    widths, clips, colours and backgrounds, 600 cases each, also run with 10 000; every
+    alpha over every channel value; a one-pixel corner error fails them). Every golden
+    unchanged.
+  - Full redraw: 10.3 -> 2.9 ms (release); debug 31 ms either way, now spent in
+    sash-ui's own per-pixel loops (text and icon masks), which debug builds do not
+    optimise: with `[profile.dev.package.sash-ui] opt-level = 2` it is 6.8 ms. Applied
+    (owner, 2026-12-13): sash-ui is the one workspace crate optimised in debug builds.
+- **Other apps' light or dark (owner, 2026-12-13; docs/appearance-investigation.md,
+  option A).** sash-shell is the desktop portal's Settings backend
+  (`sash_shell::portal`): `org.freedesktop.impl.portal.Settings` at
+  /org/freedesktop/portal/desktop on `org.freedesktop.impl.portal.desktop.sash`
+  (asked for without replacing another owner), answering
+  `org.freedesktop.appearance` `color-scheme` (1 dark, 2 light; automatic is dark)
+  and `accent-color` (the accent of the current mode), with SettingChanged when the
+  shell applies new settings; anything else is the portal's NotFound. Started only
+  in sash-shell's main. Files: sash-shell/data/sash.portal and sash-portals.conf
+  (Settings from sash, then gtk; every other portal from gtk), to be installed in
+  /usr/share/xdg-desktop-portal/. The shell never changes the bus's activation
+  environment (the user bus may be shared with a nested run or another session).
+  Tests: Read, ReadAll (patterns), NotFound, the version property, one
+  SettingChanged per changed key, the name on a private bus never taken from another
+  owner, and the real xdg-desktop-portal (this machine's 1.22.1) on a private bus
+  with scratch directories and the shipped files: started before the backend, it
+  answers ReadOne with Sash's value and passes the change on as its SettingChanged
+  (fails with sash left out of sash-portals.conf). Limits: the portal must run with
+  XDG_CURRENT_DESKTOP=Sash (a portal already started by another session, such as
+  Hyprland on the same user bus, keeps that session's configuration); Dolphin and
+  other KDE apps follow KDE's colour scheme, not this; GTK 3 apps follow a theme name
+  (option B, not built).
+- **Qt apps follow it (owner, 2026-12-13).** Apps started by the dock, the launcher
+  and Files get QT_QPA_PLATFORMTHEME=xdgdesktopportal unless the session sets its own
+  value (`sash_ui::apps`), so Qt and KDE apps (Dolphin) read the portal's light or dark
+  when they start (measured with a Qt 6 probe: docs/appearance-investigation.md). Limits:
+  a change applies when the app next starts (Qt updates its scheme but not its palette
+  live); apps started any other way are untouched; with KDE's own colour schemes and
+  Breeze installed, a KDE app's chosen scheme still decides.
+  Launched apps also get DBUS_SESSION_BUS_ADDRESS (the shell's, else
+  unix:path=$XDG_RUNTIME_DIR/bus when that socket exists): sash-wm's clean environment
+  drops it, and Chromium started without it never connected to the session bus, so it
+  never asked the portal (found on hardware, 2026-12-13; Qt falls back to the standard
+  socket by itself).
+- **No edge snapping (owner, 2026-12-13).** A mouse move or resize of a floating
+  window no longer pulls its edges onto the screen's edges, the dock's edge or other
+  windows' edges (the 13 px edge snapping of M5). `snap_to_edges` and `EDGE_SNAP`
+  are deleted; snap zones (halves, quarters, maximize at the top) are unchanged.
+  Shift keeps its other use: held at the release, a dragged tile stays floating.
+  Test: `drags_never_snap_to_edges` (moves to 5 and 6 px from the edges, a resize to
+  4 px from them, no key held; fails with the old code). CLAUDE.md marks the M5, M18c and keybind
+  passages superseded (owner's approval, 2026-12-13).
+- **Dark mode everywhere (owner, 2026-12-13).** Quick settings' Dark mode was refused
+  by sash-wm (only Settings could change a setting), so it changed the shell alone. The
+  shell may now change the appearance, and nothing else (`may_set` in
+  sash-wm/src/settings.rs; the protocol XML and docs/trust.md say so). sash-wm applies
+  it and sends it to every bound client, so the shell, Settings, Files and the window
+  bars all follow, whichever side changed it. Tests: `settings_are_read_by_the_shell_and_set_by_settings`
+  (the shell's dim and accent refused, its appearance applied and sent to Settings),
+  `files_reads_the_settings_and_blurs_and_nothing_more` (Files' appearance refused),
+  and `dark_mode_in_quick_settings_is_the_appearance_everywhere` (the real shell's
+  switch, reached by the keyboard, and the real Settings app showing light, then dark;
+  fails with the old rule).
+  - Checks (F2): tools/check-all.sh passes (827 / 819 / 857 tests passed in the three
+    configurations, 5 font goldens skipped, cargo deny ok, crate boundaries ok, release
+    check ok, trixie glibc floor GLIBC_2.39); similarity skipped (no pinned reference).
+    The VM scenarios were not run: the owner stopped them for now (2026-12-13), while
+    the focus is on making Sash work well.
+
+- **Settings, the missing parts (investigation, 2026-12-13; nothing built).**
+  docs/settings-investigation.md: page by page what Settings lacks and what each part
+  needs (services, new settings, the polkit agent, sash-wm work). Proposed order: S1
+  (Bluetooth pairing and forget, default sound devices, Network forget and details,
+  Storage, About, the shortcut list, clearing recent files: no new settings, no
+  sash-wm change), S2 default apps, S3 Displays for one monitor (needs the M9 "no mode
+  setting" rule lifted), the rest after its own investigation or milestone. Waiting
+  for the owner's answers.
+
+## Settings S1, as built (2026-12-13)
+
+docs/settings-investigation.md, step S1, with the owner's "yes on all".
+
+- Bluetooth: search (stops by itself after 120 s), pairing through an
+  org.bluez.Agent1 agent served on the connection that calls Pair (confirm a code,
+  show a code or PIN, type a PIN or passkey; only the device being paired is
+  answered; 90 s timeout), then Trusted and Connect; Forget (RemoveDevice) asks
+  first. At most 32 nearby devices, named ones only.
+- Sound: the default output and input, from `wpctl status` (the Audio section only,
+  64 KiB cap, 32 devices) and `wpctl set-default <id>` (only ids it listed).
+- Network: the wired connection, the IPv4 address and router, Forget for saved Wi-Fi
+  networks (asks first). A computer with only a wired device works.
+- Storage: statvfs of "/" and of the home folder when it is another drive. New direct
+  dependency of sash-settings: nix 0.31 (default features off, "fs"), the same
+  version and features as sash-files; no new crate in Cargo.lock.
+- About: name, system, processor, memory, graphics maker (by PCI vendor id) and
+  kernel, from /proc, /sys and /etc with size caps; read when the page opens, never
+  in tests (made-up values there).
+- Keyboard shortcuts: a read-only list, generated from sash-wm's keybind table into
+  sash-settings/src/app/shortcuts.rs by the same test as docs/keybinds.md (stale
+  check; release rows only, "mod" written Super). Shown 12 a page in place of the
+  Keyboard page, because Settings' pages do not scroll (known limit).
+- Privacy: Clear recent files renames the list to `<list>.sash-cleared`; Undo puts
+  it back while the page is open (unless an app wrote a new list since); leaving the
+  page, closing Settings or the next start deletes it.
+- Updates: a page saying updates come from the system's package manager.

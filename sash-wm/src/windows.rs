@@ -41,7 +41,7 @@ use crate::{
         SizeLimits, TiledResize, WindowId, ZoneId,
         decor::{Decoration, Part},
         layers::{self, LayerSurface},
-        resize_rect, resize_zone, snap_to_edges,
+        resize_rect, resize_zone,
     },
     popups::popups_of,
     state::Sash,
@@ -1027,7 +1027,8 @@ impl Sash {
     }
 
     /// The pointer moved to `now` during a drag. Returns false if the dragged window is
-    /// gone (the drag must end). `free` (Shift held) disables edge snapping.
+    /// gone (the drag must end). `free`: Shift held (at release a dragged tile floats
+    /// instead of tiling).
     pub fn drag_motion(&mut self, now: Point<f64, Logical>, free: bool) -> bool {
         let Windows { layout, drag, .. } = &mut self.windows;
         let Some(drag) = drag.as_mut() else {
@@ -1057,15 +1058,10 @@ impl Sash {
         let dx = (now.x - drag.pressed_at.x).round() as i32;
         let dy = (now.y - drag.pressed_at.y).round() as i32;
         let from = drag.from;
+        #[cfg(test)]
         let area = layout.area();
-        let others: Vec<Rect> = layout
-            .stacking()
-            .into_iter()
-            .filter(|(w, _, l)| *w != id && *l != Layer::Fullscreen)
-            .map(|(_, r, _)| r)
-            .collect();
         if let Some(resize) = &drag.tiled {
-            // A tiled resize: the splits follow the pointer; no edge snapping or zones.
+            // A tiled resize: the splits follow the pointer; no zones.
             layout.drag_tiled_resize(resize, dx, dy);
             self.windows.note_input(Instant::now());
             self.schedule_arrange();
@@ -1083,20 +1079,13 @@ impl Sash {
                     // the usable area.
                     .then(|| layout.zones().at(layout.output(), px, py).map(|z| z.id))
                     .flatten();
-                if free {
-                    moved
-                } else {
-                    snap_to_edges(moved, Edges::ALL, area, &others)
-                }
+                // No edge snapping (owner, 2026-12-13): the window is where the
+                // pointer puts it.
+                moved
             }
             DragKind::Resize(edges) => {
                 let limits = layout.limits(id);
                 let resized = resize_rect(from, edges, dx, dy, limits);
-                let resized = if free {
-                    resized
-                } else {
-                    snap_to_edges(resized, edges, area, &others)
-                };
                 // Replays of bundles from before 2026-12-10: the old top-edge rule.
                 #[cfg(test)]
                 let resized = if layout.strict_top() {

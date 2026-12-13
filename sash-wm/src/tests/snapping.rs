@@ -280,7 +280,7 @@ fn drop_exactly_on_a_zone_border() {
         let (_c, _w) = one_floating(&socket, &server);
         server.on_server(|h| {
             h.key(ALT, KeyState::Pressed);
-            h.key(SHIFT, KeyState::Pressed); // no edge snapping, so the drop point decides
+            h.key(SHIFT, KeyState::Pressed); // Shift at the release: it floats where dropped
             // x = 8 is the first pixel outside the 8 px edge band: no snap.
             h.pointer_to(250.0, 200.0);
             h.button(BTN_LEFT, ButtonState::Pressed);

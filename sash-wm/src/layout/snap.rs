@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Snap zones as data, the keybind state table, and edge snapping. Plain geometry; the
+//! Snap zones as data and the keybind state table. Plain geometry; the
 //! monitor layout applies the results.
 //!
 //! A zone's rectangle is a span of a grid laid over the output: boundaries sit at
@@ -14,8 +14,6 @@ use super::{Direction, Edges, Rect};
 pub const CORNER_TRIGGER: i32 = 55;
 /// Edge trigger: the pointer within this many pixels of one output edge (8).
 pub const EDGE_TRIGGER: i32 = 8;
-/// Edge snapping threshold during mouse moves and resizes (13).
-pub const EDGE_SNAP: i32 = 13;
 
 /// Identifies a zone in the table. The settings protocol will edit the table; the
 /// keybind table refers to the default zones by these ids.
@@ -257,66 +255,6 @@ pub fn snap_step(from: Option<ZoneId>, key: Direction) -> SnapStep {
     }
 }
 
-/// Snaps the moving edges of `rect` to the output edges and to the edges of `others`
-/// within EDGE_SNAP pixels, nearest first, per axis. A window edge only counts if the
-/// two rectangles overlap on the other axis. `moving` says which edges move: all four
-/// for a move (the size is kept), the dragged ones for a resize.
-pub fn snap_to_edges(rect: Rect, moving: Edges, area: Rect, others: &[Rect]) -> Rect {
-    let overlap = |a0: i32, a1: i32, b0: i32, b1: i32| a0 < b1 && b0 < a1;
-    // Candidate positions for vertical edges (x) and horizontal edges (y).
-    let mut xs = vec![area.x, area.right()];
-    let mut ys = vec![area.y, area.bottom()];
-    for o in others {
-        if overlap(rect.y, rect.bottom(), o.y, o.bottom()) {
-            xs.extend([o.x, o.right()]);
-        }
-        if overlap(rect.x, rect.right(), o.x, o.right()) {
-            ys.extend([o.y, o.bottom()]);
-        }
-    }
-    // The smallest correction (by absolute value) that brings one of `edges` onto a
-    // target, if within the threshold.
-    let best = |edges: &[i32], targets: &[i32]| -> Option<i32> {
-        edges
-            .iter()
-            .flat_map(|e| targets.iter().map(move |t| t - e))
-            .filter(|d| d.abs() <= EDGE_SNAP)
-            .min_by_key(|d| (d.abs(), *d))
-    };
-    let mut out = rect;
-    let is_move = moving == Edges::ALL;
-    if is_move {
-        if let Some(dx) = best(&[rect.x, rect.right()], &xs) {
-            out.x += dx;
-        }
-        if let Some(dy) = best(&[rect.y, rect.bottom()], &ys) {
-            out.y += dy;
-        }
-        return out;
-    }
-    if moving.left
-        && let Some(dx) = best(&[rect.x], &xs)
-    {
-        out.x += dx;
-        out.w -= dx;
-    } else if moving.right
-        && let Some(dx) = best(&[rect.right()], &xs)
-    {
-        out.w += dx;
-    }
-    if moving.top
-        && let Some(dy) = best(&[rect.y], &ys)
-    {
-        out.y += dy;
-        out.h -= dy;
-    } else if moving.bottom
-        && let Some(dy) = best(&[rect.bottom()], &ys)
-    {
-        out.h += dy;
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -503,54 +441,6 @@ mod tests {
         assert_eq!(
             snap_step(Some(ZoneId::BOTTOM_RIGHT), Up),
             SnapStep::To(ZoneId::TOP_RIGHT)
-        );
-    }
-
-    #[test]
-    fn edge_snapping() {
-        let none: &[Rect] = &[];
-        // Move: within 13 px of the left output edge snaps; 14 px does not.
-        let r = Rect::new(13, 100, 200, 100);
-        assert_eq!(
-            snap_to_edges(r, Edges::ALL, AREA, none),
-            Rect::new(0, 100, 200, 100)
-        );
-        let r = Rect::new(14, 100, 200, 100);
-        assert_eq!(snap_to_edges(r, Edges::ALL, AREA, none), r);
-        // Outside the output: the right edge at 810 snaps back to 800.
-        let r = Rect::new(610, 100, 200, 100);
-        assert_eq!(
-            snap_to_edges(r, Edges::ALL, AREA, none),
-            Rect::new(600, 100, 200, 100)
-        );
-        // Nearest wins: left edge 5 px from a window edge, right edge 3 px from the output edge.
-        let other = Rect::new(0, 0, 395, 600);
-        let r = Rect::new(400, 100, 403, 100);
-        assert_eq!(
-            snap_to_edges(r, Edges::ALL, AREA, &[other]),
-            Rect::new(397, 100, 403, 100)
-        );
-        // A window that does not overlap vertically is not a target.
-        let far = Rect::new(0, 400, 395, 100);
-        let r = Rect::new(400, 100, 200, 100);
-        assert_eq!(snap_to_edges(r, Edges::ALL, AREA, &[far]), r);
-        // Resize: only the dragged edge moves; the other edges stay.
-        let r = Rect::new(100, 100, 290, 200);
-        let right = Edges {
-            right: true,
-            ..Default::default()
-        };
-        assert_eq!(
-            snap_to_edges(r, right, AREA, &[Rect::new(400, 0, 100, 600)]),
-            Rect::new(100, 100, 300, 200)
-        );
-        let left = Edges {
-            left: true,
-            ..Default::default()
-        };
-        assert_eq!(
-            snap_to_edges(Rect::new(9, 100, 200, 200), left, AREA, none),
-            Rect::new(0, 100, 209, 200)
         );
     }
 

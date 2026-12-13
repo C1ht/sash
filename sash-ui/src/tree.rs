@@ -21,8 +21,32 @@ use crate::{
     theme::{Overlay, Surface, TextLevel},
 };
 
+/// A widget: its slot in the tree (low 32 bits) and the slot's generation (high 32
+/// bits). A removed widget's slot is used again with the next generation, so an id
+/// kept after its widget was removed finds nothing, never the widget now in the slot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct NodeId(pub(crate) u32);
+pub struct NodeId(pub(crate) u64);
+
+impl NodeId {
+    fn new(slot: u32, generation: u32) -> Self {
+        Self(u64::from(generation) << 32 | u64::from(slot))
+    }
+
+    pub(crate) fn slot(self) -> usize {
+        (self.0 & u64::from(u32::MAX)) as usize
+    }
+
+    fn generation(self) -> u32 {
+        (self.0 >> 32) as u32
+    }
+}
+
+/// A place in the tree: the widget in it (none while free) and its generation.
+#[derive(Clone, Debug)]
+struct Slot {
+    generation: u32,
+    node: Option<Node>,
+}
 
 /// Text shown or announced: a first-party string, or untrusted text from an app.
 #[derive(Clone, PartialEq, Eq)]
@@ -182,6 +206,9 @@ pub struct Container {
     pub align: Align,
     /// One tab stop; arrows move inside it (roving focus).
     pub group: bool,
+    /// A direct child of a pressable that shows the pressable's hover, press and focus
+    /// ring in its place (a theme card's preview: the label under it gets no box).
+    pub shows_state: bool,
     pub name: Option<Text>,
 }
 
@@ -533,6 +560,7 @@ impl Node {
                 padding: Insets::default(),
                 align: Align::Start,
                 group: false,
+                shows_state: false,
                 name: None,
             }),
             Size::Content,
@@ -864,6 +892,15 @@ impl Node {
         self
     }
 
+    /// Shows its pressable parent's hover, press and focus ring in its place, so
+    /// they do not box the parent's other children (a theme card's label).
+    pub fn shows_state(mut self) -> Self {
+        if let Kind::Container(c) = &mut self.kind {
+            c.shows_state = true;
+        }
+        self
+    }
+
     /// A pressable's on/chosen state, announced as pressed.
     pub fn checked(mut self, on: bool) -> Self {
         if let Kind::Container(c) = &mut self.kind {
@@ -1037,26 +1074,45 @@ pub struct Semantics<'a> {
 
 #[derive(Clone, Debug)]
 pub struct Tree {
-    nodes: Vec<Option<Node>>,
+    slots: Vec<Slot>,
+    /// Free slots, used again before the tree grows: a page built again and again
+    /// keeps the tree's size.
+    free: Vec<u32>,
 }
 
 impl Tree {
     pub(crate) fn new(root: Node) -> Self {
         Self {
-            nodes: vec![Some(root)],
+            slots: vec![Slot {
+                generation: 0,
+                node: Some(root),
+            }],
+            free: Vec::new(),
         }
     }
 
     pub fn root(&self) -> NodeId {
-        NodeId(0)
+        NodeId::new(0, 0)
     }
 
     pub fn get(&self, id: NodeId) -> Option<&Node> {
-        self.nodes.get(id.0 as usize)?.as_ref()
+        let slot = self.slots.get(id.slot())?;
+        (slot.generation == id.generation())
+            .then_some(slot.node.as_ref())
+            .flatten()
     }
 
     pub(crate) fn get_mut(&mut self, id: NodeId) -> Option<&mut Node> {
-        self.nodes.get_mut(id.0 as usize)?.as_mut()
+        let slot = self.slots.get_mut(id.slot())?;
+        (slot.generation == id.generation())
+            .then_some(slot.node.as_mut())
+            .flatten()
+    }
+
+    /// Slots in the tree, used and free (tests: the tree does not grow when a page is
+    /// built again).
+    pub fn capacity(&self) -> usize {
+        self.slots.len()
     }
 
     /// Adds `node` as the last child of `parent` (the root if `parent` is gone).
@@ -1066,10 +1122,20 @@ impl Tree {
         } else {
             self.root()
         };
-        let id = NodeId(self.nodes.len() as u32);
         node.parent = Some(parent);
         node.children.clear();
-        self.nodes.push(Some(node));
+        let id = if let Some(free) = self.free.pop() {
+            let slot = &mut self.slots[free as usize];
+            slot.node = Some(node);
+            NodeId::new(free, slot.generation)
+        } else {
+            let index = u32::try_from(self.slots.len()).expect("fewer than 2^32 widgets");
+            self.slots.push(Slot {
+                generation: 0,
+                node: Some(node),
+            });
+            NodeId::new(index, 0)
+        };
         if let Some(p) = self.get_mut(parent) {
             p.children.push(id);
         }
@@ -1089,9 +1155,17 @@ impl Tree {
         }
         let mut stack = vec![id];
         while let Some(next) = stack.pop() {
-            if let Some(node) = self.nodes.get_mut(next.0 as usize).and_then(Option::take) {
+            if self.get(next).is_none() {
+                continue;
+            }
+            let slot = &mut self.slots[next.slot()];
+            if let Some(node) = slot.node.take() {
                 stack.extend(node.children);
             }
+            // The next widget in this slot gets a new id (a generation that wrapped
+            // around after 2^32 uses of one slot could meet a very old id: accepted).
+            slot.generation = slot.generation.wrapping_add(1);
+            self.free.push(next.slot() as u32);
         }
     }
 

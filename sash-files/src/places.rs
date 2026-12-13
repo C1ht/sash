@@ -71,13 +71,19 @@ pub fn user_dirs_text(home: &Path) -> Option<String> {
     std::fs::read_to_string(path).ok()
 }
 
-/// The home trash's files folder ($XDG_DATA_HOME/Trash/files).
-pub fn trash(home: &Path) -> PathBuf {
+/// The user's data folder: `$XDG_DATA_HOME` when it is absolute, else
+/// `home/.local/share` (the real session only: tests pass their own).
+pub fn data_home(home: &Path) -> PathBuf {
     std::env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
         .unwrap_or_else(|| home.join(".local/share"))
-        .join("Trash/files")
+}
+
+/// The home Trash under a data folder (the freedesktop Trash spec: `files/` and
+/// `info/` inside it). Reads nothing from the environment.
+pub fn trash(data_home: &Path) -> PathBuf {
+    data_home.join("Trash")
 }
 
 /// A drive's size and free space in bytes (for the user: statvfs's f_bavail).

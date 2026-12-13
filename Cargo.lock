@@ -1959,6 +1959,7 @@ dependencies = [
 name = "sash-settings"
 version = "0.1.0"
 dependencies = [
+ "nix",
  "png",
  "sash-shell",
  "sash-text",
@@ -2016,6 +2017,7 @@ dependencies = [
  "nix",
  "png",
  "proptest",
+ "sash-files",
  "sash-settings",
  "sash-shell",
  "sash-text",

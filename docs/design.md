@@ -38,8 +38,9 @@ Shadows (only on things that float): window unfocused 0 1 2 black 20% +
 + 0 21 55 25%. Light theme: 10/14, 12/22, 10/14.
 
 Interaction constants (logical px): resize zone 8 inside the outline,
-corner zone 21 x 21; snap edge trigger 8, snap corner trigger 55; edge
-snap distance 13; visibility rule 55 (a moved window keeps at least 55 px
+corner zone 21 x 21; snap edge trigger 8, snap corner trigger 55; no
+edge snapping (owner, 2026-12-13: the 13 px edge snap distance is removed;
+a dragged window stays where the pointer puts it); visibility rule 55 (a moved window keeps at least 55 px
 on the output per axis); keyboard move/resize step 34; cascade 34; minimum
 tile 233 x 144. Cursor size: a setting (input group, per user): medium 24
 (default), large 36, extra large 48, from the sizes the Adwaita cursor
@@ -388,3 +389,47 @@ with tabs (F3).
     Home and End to the first and last, Alt+Left and Alt+Right go back and
     forward (also the toolbar's buttons: in a nested session Alt is Sash's
     modifier and never reaches Files).
+- File operations (all PROPOSAL, F2; the mockup draws none of them, so every
+  surface reuses a style already in this section or the dock's):
+  - The menu: the dock menus' style (rows 34, the menus' padding and radius). On
+    items: Open, Cut, Copy, Rename, Move to Trash; on the folder's background:
+    New folder, Paste; in the Trash: Restore, Delete for good, and on its background
+    Empty Trash. Opened by the right button, the Menu key (Shift+F10) and the
+    details pane's 34 x 34 menu button (white 8%, gap 8 after Open, as the mockup).
+    An entry that cannot act now is shown disabled (secondary text), never hidden.
+  - The toolbar's menu button (the mockup's last button, named "Folder actions")
+    opens the folder menu with New folder, Paste, then the Sort entries of F1.
+  - Rename: the name becomes the compact text field (34 high, fill 8%, radius 8) in
+    the item's place, holding the name with the cursor at its end (sash-ui's field
+    has no selection yet); Enter renames, Escape or a click elsewhere keeps the old
+    name.
+  - The status bar is the message row (34 high, padding 0 21, as the status bar):
+    - after an operation, "Moved 3 items to the Trash" (13/400 at 92%) and an
+      "Undo" text button on the right (the "Compact" button's style); it stays until
+      the next operation (no timer);
+    - a long operation (over 0.5 s): "Copying 3 items" and a bar 233 wide, 3 high,
+      radius 2 (the drive's usage bar: track white 12%, done part the accent), then
+      "Cancel" (the text button);
+    - delete for good and Empty Trash ask in it, as the launcher's power confirmation:
+      "Delete 3 items for good? This cannot be undone.", Cancel (text button) and
+      "Delete" (the accent button); the only confirmations;
+    - an error: its text (13/400 at 92%), no names in it; gone with the next
+      operation.
+  - A name already taken gets the next free one ("Report 2.pdf", "New folder 2"),
+    never a question and never an overwrite.
+  - Undo (Ctrl+Z, and the Undo button) goes back one operation at a time, at most
+    34 kept: a trash is restored, a move or rename goes back, a new folder goes if it
+    is still empty, copies go to the Trash (never deleted), a restore goes back to
+    the Trash. Delete for good has no undo (hence its confirmation).
+  - Drag and drop: a drag of the selection starts after 8 px of motion (the snap
+    edge trigger's 8); dropped on a folder (an item, a sidebar place, the content's
+    background) it moves within one file system and copies across file systems;
+    Ctrl at the drop copies, Shift moves. A folder under the drag shows the selected
+    style (white 12%). Cut and paste does every move a drag does.
+  - Keys: F2 renames, Delete moves to the Trash (in the Trash: asks to delete for
+    good), Shift+Delete asks to delete for good, Ctrl+C copies, Ctrl+X cuts, Ctrl+V
+    pastes, Ctrl+Z undoes, Ctrl+Shift+N makes a new folder, Escape cancels a drag,
+    a rename or a confirmation.
+  - The clipboard holds the selection as text/uri-list (file:// URIs) and
+    x-special/gnome-copied-files ("copy" or "cut", for other file managers); a paste
+    takes local file:// URIs only.

@@ -20,6 +20,8 @@ pub enum Key {
     Escape,
     Backspace,
     Delete,
+    /// F2 (rename in Files).
+    F2,
     Menu,
     PageUp,
     PageDown,

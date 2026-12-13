@@ -23,3 +23,10 @@ overflow-checks = false
 # release; measured on the hardware run, 2026-12-10). Debug-only tools are unchanged.
 [profile.dev.package."*"]
 opt-level = 2
+
+# The exception among the workspace's own crates (owner, 2026-12-13): sash-ui's drawing
+# is per-pixel loops (text and icon masks, panels); unoptimised, a full redraw of a Files
+# window took 31 ms, optimised 6.8 ms (release 2.9 ms). Debug assertions and overflow
+# checks stay on (they are separate settings).
+[profile.dev.package.sash-ui]
+opt-level = 2

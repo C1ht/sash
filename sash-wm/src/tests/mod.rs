@@ -8,6 +8,7 @@ mod clipboard_props;
 mod decorations;
 mod dmabuf;
 mod dnd;
+mod files_app;
 mod floating;
 mod focus;
 mod gaps;
@@ -460,3 +461,4 @@ fn an_animated_cursor_draws_frames_only_while_it_is_shown() {
     );
     let _ = std::fs::remove_dir_all(&root);
 }
+mod app_startup;

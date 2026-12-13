@@ -142,6 +142,8 @@ pub struct Shell {
     listed: Option<u64>,
     /// The tray's watcher (main.rs; None in tests unless they give one).
     tray: Option<crate::tray::watcher::Tray>,
+    /// The desktop portal's Settings backend (main only: the session bus).
+    portal: Option<crate::portal::Portal>,
     /// The tray items, in registration order.
     tray_items: Vec<crate::tray::Item>,
     /// Activation tokens asked for by a tray click or a tray menu entry.
@@ -232,6 +234,12 @@ impl Shell {
         self
     }
 
+    /// The desktop portal's Settings backend (sash-shell's main: the session bus).
+    pub fn with_portal(mut self, portal: Option<crate::portal::Portal>) -> Self {
+        self.portal = portal;
+        self
+    }
+
     pub fn new(mut apps: Apps, state_dir: Option<PathBuf>) -> Self {
         let theme = Theme::dark();
         let loader = Rc::new(RefCell::new(IconLoader::system()));
@@ -265,6 +273,7 @@ impl Shell {
             do_not_disturb: false,
             notifications: None,
             tray: None,
+            portal: None,
             tray_items: Vec::new(),
             tray_clicks: HashMap::new(),
             tray_menu: None,
@@ -632,6 +641,13 @@ impl Shell {
         };
         let accent = sash_theme::Accent::from_key(get("accent")).unwrap_or_default();
         let theme = Theme::with(mode, accent);
+        // Other apps hear it through the portal (the same values).
+        if let Some(portal) = &self.portal {
+            portal.set(crate::portal::Appearance::from_settings(
+                get("appearance"),
+                get("accent"),
+            ));
+        }
         let side = dock::Side::parse(get("dock_position")).unwrap_or_default();
         let wallpaper = get("wallpaper").to_owned();
         // The icon theme and the interface font size: everything is drawn again.
@@ -825,8 +841,13 @@ impl Shell {
             match reply {
                 Reply::Wifi(state) => self.wifi = state,
                 Reply::Bluetooth(state) => self.bluetooth = state,
-                // The shell connects no devices (Settings does).
-                Reply::DeviceDone(..) => {}
+                // The shell connects, pairs and forgets no devices (Settings does).
+                Reply::DeviceDone(..)
+                | Reply::Endpoints(..)
+                | Reply::WifiForgot(..)
+                | Reply::Paired(..)
+                | Reply::Forgot(..)
+                | Reply::PairAsk(..) => {}
                 // The shell starts no joins (Settings does).
                 Reply::Joined(..) => {}
                 Reply::Brightness(percent) => {
@@ -1493,6 +1514,12 @@ impl App for Shell {
             }
             Event::SettingsDone => self.apply_settings(ctl),
             Event::SettingRefused { .. } => {}
+            // The shell takes no clipboard or drops.
+            Event::Pasted { .. }
+            | Event::DragOver { .. }
+            | Event::DragLeft { .. }
+            | Event::Dropped { .. }
+            | Event::DragEnded { .. } => {}
             Event::Woken { tag } => {
                 if tag == SYSTEM_WAKE {
                     self.system_replies(ctl);

@@ -525,7 +525,8 @@ fn the_real_shell_gets_privilege_and_the_apps_it_starts_do_not() {
             std::env::var_os("XDG_RUNTIME_DIR").expect("XDG_RUNTIME_DIR"),
         )
         // Never the owner's session bus: the shell would become its notification
-        // server (CLAUDE.md, "Notifications"). A bus that does not exist.
+        // server (CLAUDE.md, "Notifications") and its portal backend. A bus that does
+        // not exist.
         .env(
             "DBUS_SESSION_BUS_ADDRESS",
             format!("unix:path={}", dir.file("no-bus").display()),

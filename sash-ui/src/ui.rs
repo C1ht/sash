@@ -103,6 +103,17 @@ pub struct Ui {
     events: Vec<UiEvent>,
     texts: HashMap<NodeId, CachedText>,
     icons: HashMap<(NodeId, u32), Option<Rc<IconRaster>>>,
+    /// Open batches (`begin_batch`): while any is open, changes to the tree are laid
+    /// out and checked once, when the last one ends.
+    batches: u32,
+    /// A change waits for the end of the batch.
+    stale: bool,
+    /// Focus moved inside a batch: the ring moves (and glides) once the batch is laid
+    /// out, to where the widget ends up.
+    ring_pending: bool,
+    /// Tests: how many times the tree was laid out.
+    #[cfg(test)]
+    layouts: usize,
 }
 
 impl Ui {
@@ -131,6 +142,11 @@ impl Ui {
             events: Vec::new(),
             texts: HashMap::new(),
             icons: HashMap::new(),
+            batches: 0,
+            stale: false,
+            ring_pending: false,
+            #[cfg(test)]
+            layouts: 0,
         };
         ui.check();
         ui
@@ -151,9 +167,44 @@ impl Ui {
     /// Adds `node` as the last child of `parent`.
     pub fn add(&mut self, parent: NodeId, node: Node) -> NodeId {
         let id = self.tree.add(parent, node);
-        self.check();
-        self.relayout();
+        self.settle();
         id
+    }
+
+    /// Starts a batch of changes (a page built again): until the matching
+    /// `end_batch`, adding, removing and changing text do not lay the tree out, so a
+    /// page of N widgets is laid out once instead of N times. Positions read inside a
+    /// batch are the ones from before it. Batches nest.
+    pub fn begin_batch(&mut self) {
+        self.batches += 1;
+    }
+
+    /// Ends a batch: the tree is checked and laid out once, if anything changed.
+    pub fn end_batch(&mut self) {
+        self.batches = self.batches.saturating_sub(1);
+        if self.batches > 0 {
+            return;
+        }
+        if self.stale {
+            self.stale = false;
+            self.check();
+            self.relayout();
+        }
+        if self.ring_pending {
+            self.ring_pending = false;
+            self.update_ring();
+        }
+    }
+
+    /// After a change to the tree: checked and laid out now, or at the end of the
+    /// open batch.
+    fn settle(&mut self) {
+        if self.batches > 0 {
+            self.stale = true;
+        } else {
+            self.check();
+            self.relayout();
+        }
     }
 
     /// Removes `id` and its subtree; focus moves on if it was inside.
@@ -162,17 +213,21 @@ impl Ui {
             return;
         }
         let before = focus::focusables(&self.tree);
-        let gone: Vec<NodeId> = self
-            .tree
-            .order()
-            .into_iter()
-            .filter(|&n| self.is_within(n, id))
-            .collect();
+        // `id` and everything under it.
+        let mut gone = Vec::new();
+        let mut stack = vec![id];
+        while let Some(n) = stack.pop() {
+            if let Some(node) = self.tree.get(n) {
+                gone.push(n);
+                stack.extend(node.children());
+            }
+        }
         for &n in &gone {
             if let Some(rect) = self.tree.get(n).map(Node::rect) {
                 self.mark(rect);
             }
             self.texts.remove(&n);
+            self.texts.remove(&detail_slot(n));
             self.fades.remove(&n);
             if let Some(drawn) = self.drawn_rect(n) {
                 self.mark_moving(drawn);
@@ -184,6 +239,8 @@ impl Ui {
             self.icons.retain(|&(i, _), _| i != n);
         }
         self.tree.remove(id);
+        self.roving
+            .retain(|stop, at| !gone.contains(stop) && !gone.contains(at));
         if self.hover.is_some_and(|h| gone.contains(&h)) {
             self.hover = None;
         }
@@ -191,7 +248,7 @@ impl Ui {
             self.pressed = None;
         }
         self.keep_focus(&before);
-        self.relayout();
+        self.settle();
     }
 
     pub fn set_disabled(&mut self, id: NodeId, disabled: bool) {
@@ -416,7 +473,7 @@ impl Ui {
     /// The icon theme changed: every icon is loaded again.
     pub fn icons_changed(&mut self) {
         self.icons.clear();
-        self.relayout();
+        self.settle();
         self.mark_all();
     }
 
@@ -432,8 +489,7 @@ impl Ui {
         let rect = node.rect;
         self.texts.remove(&id);
         self.mark(rect);
-        self.check();
-        self.relayout();
+        self.settle();
     }
 
     /// Device pixels per logical pixel (1, 1.5, 2, ...).
@@ -448,7 +504,7 @@ impl Ui {
     pub fn resize(&mut self, width: i32, height: i32) {
         if self.size != (width, height) {
             self.size = (width.max(0), height.max(0));
-            self.relayout();
+            self.settle();
             self.mark_all();
         }
     }
@@ -474,6 +530,14 @@ impl Ui {
     pub fn set_focus(&mut self, id: Option<NodeId>) {
         let id = id.filter(|&i| self.tree.is_focusable(i));
         self.move_focus(id, true);
+    }
+
+    /// Moves keyboard focus to `id`, the ring shown only if it was shown before: a
+    /// page built again puts the focus back where it was, never turning the ring on
+    /// after a click (the ring is for the keyboard).
+    pub fn refocus(&mut self, id: Option<NodeId>) {
+        let id = id.filter(|&i| self.tree.is_focusable(i));
+        self.move_focus(id, self.focus_visible);
     }
 
     /// Moves keyboard focus to `id` without the ring (after a click: an app that
@@ -699,7 +763,7 @@ impl Ui {
             }
             // Apps act on these themselves (Files: Delete moves to the Trash in F2, the
             // page keys move the selection a page).
-            Key::Delete | Key::PageUp | Key::PageDown => {}
+            Key::Delete | Key::F2 | Key::PageUp | Key::PageDown => {}
         }
     }
 
@@ -827,12 +891,16 @@ impl Ui {
         })
     }
 
+    /// Debug builds: every interactive widget has an accessible name (the scan is
+    /// skipped in release builds, where the assertion would not fire anyway).
     fn check(&self) {
-        let issues = self.tree.issues();
-        debug_assert!(
-            issues.is_empty(),
-            "interactive widgets without an accessible name: {issues:?}"
-        );
+        if cfg!(debug_assertions) {
+            let issues = self.tree.issues();
+            debug_assert!(
+                issues.is_empty(),
+                "interactive widgets without an accessible name: {issues:?}"
+            );
+        }
     }
 
     fn is_within(&self, node: NodeId, ancestor: NodeId) -> bool {
@@ -864,8 +932,23 @@ impl Ui {
         self.update_ring();
     }
 
+    /// Where a pressable shows its state: its child marked `shows_state`, else itself.
+    fn state_part(&self, id: NodeId) -> NodeId {
+        let Some(node) = self.tree.get(id) else {
+            return id;
+        };
+        node.children
+            .iter()
+            .copied()
+            .find(|&c| {
+                matches!(self.tree.get(c).map(|n| &n.kind),
+                    Some(Kind::Container(k)) if k.shows_state)
+            })
+            .unwrap_or(id)
+    }
+
     fn ring_rect(&self, id: NodeId) -> Option<Rect> {
-        let r = self.tree.get(id)?.rect;
+        let r = self.tree.get(self.state_part(id))?.rect;
         let out = RING_GAP + RING_WIDTH;
         Some(Rect::new(
             r.x - out,
@@ -876,6 +959,10 @@ impl Ui {
     }
 
     fn update_ring(&mut self) {
+        if self.batches > 0 {
+            self.ring_pending = true;
+            return;
+        }
         let target = if self.focus_visible {
             self.focus.and_then(|f| self.ring_rect(f))
         } else {
@@ -953,6 +1040,10 @@ impl Ui {
     }
 
     fn relayout(&mut self) {
+        #[cfg(test)]
+        {
+            self.layouts += 1;
+        }
         let before: HashMap<NodeId, Rect> = self
             .tree
             .order()
@@ -980,6 +1071,7 @@ impl Ui {
             }
         }
         if self.ring_shown
+            && !self.ring_pending
             && let Some(t) = self.focus.and_then(|f| self.ring_rect(f))
             && t != self.ring.target()
         {
@@ -1027,6 +1119,7 @@ impl Ui {
 
     /// Draws everything inside the canvas's clip, at the canvas's scale.
     pub fn draw(&mut self, canvas: &mut Canvas) {
+        debug_assert_eq!(self.batches, 0, "drawn inside an open batch");
         let s = canvas.scale();
         let clip = canvas.clip();
         let full = to_device(Rect::sized(self.size.0, self.size.1), s);
@@ -1093,10 +1186,27 @@ impl Ui {
                 Some((id, r, node.kind.clone()))
             })
             .collect();
+        // A container's outline is drawn above its children (an outline is the box's
+        // edge: a child reaching the edge, like the small window in a theme card, must
+        // not hide it): held here until the drawing leaves the container's subtree.
+        let mut outlines: Vec<(NodeId, Rect, f32, i32, Color)> = Vec::new();
         for (id, rect, kind) in visible {
+            while let Some(&(owner, d, r, width, color)) = outlines.last() {
+                if self.is_within(id, owner) {
+                    break;
+                }
+                canvas.ring(d, r, width, color);
+                outlines.pop();
+            }
             let disabled = self.tree.is_disabled(id);
             match kind {
-                Kind::Container(c) => self.draw_container(canvas, id, &c, rect, disabled),
+                Kind::Container(c) => {
+                    if let Some((d, r, width, color)) =
+                        self.draw_container(canvas, id, &c, rect, disabled)
+                    {
+                        outlines.push((id, d, r, width, color));
+                    }
+                }
                 Kind::Toggle(t) => self.draw_toggle(canvas, t.on, rect, disabled),
                 Kind::Slider(sl) => self.draw_slider(canvas, id, &sl, rect, disabled),
                 Kind::TextField(f) => self.draw_field(canvas, id, &f, rect),
@@ -1124,20 +1234,33 @@ impl Ui {
                 Kind::Button(b) => self.draw_button(canvas, id, &b, rect, disabled),
             }
         }
+        while let Some((_, d, r, width, color)) = outlines.pop() {
+            canvas.ring(d, r, width, color);
+        }
         if self.ring_shown {
             let r = to_device(self.ring.value(self.now), s);
             let width = ((RING_WIDTH as f32 * s).round() as i32).max(1);
             let outset = ((RING_GAP + RING_WIDTH) as f32 * s).round();
-            // Concentric with the widget's corners: its radius plus the outset.
+            // Concentric with the widget's corners: its radius (its own, when it has
+            // one, as its container is drawn) plus the outset.
             let o = outset as i32;
             let widget = Rect::new(r.x + o, r.y + o, r.w - 2 * o, r.h - 2 * o);
-            let radius = radius(widget, s) + outset;
+            let own = self
+                .focus
+                .and_then(|f| self.tree.get(self.state_part(f)))
+                .and_then(|n| match &n.kind {
+                    Kind::Container(c) => c.decor.radius,
+                    _ => None,
+                });
+            let radius = own.map_or_else(|| radius(widget, s), |r| r * s) + outset;
             canvas.ring(r, radius, width, self.theme.accent());
         }
     }
 
     /// A container's paint, then a pressable's state: hover the 5% fill with a hairline,
     /// pressed the 8% fill a pixel smaller (a change of shape, never only colour).
+    /// Returns its outline (device rectangle, radius, width, colour), which the caller
+    /// draws once the container's children are drawn.
     fn draw_container(
         &mut self,
         canvas: &mut Canvas,
@@ -1145,7 +1268,7 @@ impl Ui {
         c: &crate::tree::Container,
         rect: Rect,
         off: bool,
-    ) {
+    ) -> Option<(Rect, f32, i32, Color)> {
         let s = canvas.scale();
         let d = to_device(rect, s);
         let px = |v: f32| ((v * s).round() as i32).max(1);
@@ -1163,15 +1286,29 @@ impl Ui {
         {
             canvas.pixels_rounded(&pixels, d.w as u32, d.h as u32, d.x, d.y, r);
         }
-        if let Some((paint, width)) = c.decor.ring {
-            canvas.ring(d, r, px(width), self.paint(paint));
-        }
-        if !c.pressable || off {
-            return;
-        }
+        let outline = c
+            .decor
+            .ring
+            .map(|(paint, width)| (d, r, px(width), self.paint(paint)));
+        // The node whose hover and press are shown here: a pressable showing its own,
+        // or the pressable parent of a part that shows it.
+        let owner = if c.shows_state {
+            self.tree.get(id).and_then(|n| n.parent).filter(|&p| {
+                matches!(self.tree.get(p).map(|n| &n.kind),
+                        Some(Kind::Container(k)) if k.pressable)
+                    && !self.tree.is_disabled(p)
+            })
+        } else if c.pressable && !off && self.state_part(id) == id {
+            Some(id)
+        } else {
+            None
+        };
+        let Some(owner) = owner else {
+            return outline;
+        };
         let theme = self.theme;
-        let hover = self.drawn_hover(id);
-        if self.pressed == Some(id) {
+        let hover = self.drawn_hover(owner);
+        if self.pressed == Some(owner) {
             let inset = px(1.0);
             let body = Rect::new(d.x + inset, d.y + inset, d.w - 2 * inset, d.h - 2 * inset);
             canvas.fill_rounded(body, r, theme.overlay(Overlay::Pressed));
@@ -1182,6 +1319,7 @@ impl Ui {
             let h = theme.hairline();
             canvas.ring(d, r, px(1.0), h.with_alpha(f32::from(h.a) / 255.0 * k));
         }
+        outline
     }
 
     /// A toggle (docs/design.md, "PANELS"): 44 x 25, radius 13; on the accent, off
@@ -1567,7 +1705,7 @@ impl Ui {
         if let Some(detail) = &b.detail {
             // A second cache slot for the detail line: its id's bit pattern turned.
             let slot = Rect::new(x, rect.y + 30, w, 18);
-            let detail_id = NodeId(!id.0);
+            let detail_id = detail_slot(id);
             self.draw_text(
                 canvas,
                 detail_id,
@@ -1850,5 +1988,151 @@ impl View for Ui {
     fn frame(&mut self, now: Duration) -> Damage {
         self.advance(now);
         self.take_damage()
+    }
+}
+
+/// The text cache's second entry for a widget (a button's detail line): its id's bit
+/// pattern turned, never the id of a widget in the tree.
+fn detail_slot(id: NodeId) -> NodeId {
+    NodeId(!id.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A page: a column of rows, each a label and a button (made-up text).
+    fn page(ui: &mut Ui, rows: usize) -> Vec<NodeId> {
+        let column = ui.add(ui.root(), Node::column());
+        let mut buttons = Vec::new();
+        for i in 0..rows {
+            let row = ui.add(column, Node::row());
+            ui.add(row, Node::label(format!("Row {i}")));
+            buttons.push(ui.add(row, Node::button(format!("Act {i}"))));
+        }
+        buttons
+    }
+
+    fn sized() -> Ui {
+        let mut ui = Ui::new(Node::column().named("Test"), Theme::dark(), Surface::Page);
+        ui.resize(800, 4000);
+        ui
+    }
+
+    /// A page built in a batch is laid out once, not once per widget, and ends up
+    /// exactly where it would without the batch.
+    #[test]
+    fn a_batch_lays_the_page_out_once_and_in_the_same_place() {
+        let mut plain = sized();
+        let before = plain.layouts;
+        let plain_buttons = page(&mut plain, 100);
+        assert_eq!(plain.layouts - before, 301);
+
+        let mut batched = sized();
+        let before = batched.layouts;
+        batched.begin_batch();
+        batched.begin_batch();
+        let buttons = page(&mut batched, 100);
+        batched.end_batch();
+        assert_eq!(batched.layouts, before, "laid out inside a batch");
+        batched.end_batch();
+        assert_eq!(batched.layouts - before, 1);
+
+        for (a, b) in plain_buttons.iter().zip(&buttons) {
+            assert_eq!(
+                plain.tree().get(*a).map(Node::rect),
+                batched.tree().get(*b).map(Node::rect)
+            );
+        }
+        // Clearing in a batch: once too.
+        let before = batched.layouts;
+        batched.begin_batch();
+        for b in buttons {
+            batched.remove(b);
+        }
+        batched.end_batch();
+        assert_eq!(batched.layouts - before, 1);
+        // An empty batch lays nothing out.
+        batched.begin_batch();
+        batched.end_batch();
+        assert_eq!(batched.layouts - before, 1);
+    }
+
+    /// A page built again and again keeps the tree's size (removed widgets' slots
+    /// are used again), and an id kept from an earlier build finds nothing, even once
+    /// its slot holds a new widget.
+    #[test]
+    fn a_page_built_again_reuses_slots_and_old_ids_find_nothing() {
+        let mut ui = sized();
+        let column = ui.add(ui.root(), Node::column());
+        let build = |ui: &mut Ui| {
+            ui.begin_batch();
+            for child in ui
+                .tree()
+                .get(column)
+                .map(|c| c.children().to_vec())
+                .unwrap()
+            {
+                ui.remove(child);
+            }
+            let mut ids = Vec::new();
+            for i in 0..50 {
+                let row = ui.add(column, Node::row());
+                ids.push(ui.add(row, Node::button(format!("Act {i}"))));
+            }
+            ui.end_batch();
+            ids
+        };
+        let first = build(&mut ui);
+        let size = ui.tree().capacity();
+        let mut last = Vec::new();
+        for _ in 0..100 {
+            last = build(&mut ui);
+        }
+        assert_eq!(ui.tree().capacity(), size, "the tree grew");
+        assert!(first.iter().all(|id| ui.tree().get(*id).is_none()));
+        assert!(last.iter().all(|id| ui.tree().get(*id).is_some()));
+        // The slots were used again: an old id and a live one share a slot.
+        assert!(
+            first
+                .iter()
+                .any(|old| last.iter().any(|new| old.slot() == new.slot()))
+        );
+        // A kept id does nothing to the widget now in its slot.
+        let before = ui.tree().get(last[0]).map(|n| n.rect());
+        ui.remove(first[0]);
+        ui.set_focus(Some(first[0]));
+        assert_eq!(ui.focused(), None);
+        assert_eq!(ui.tree().get(last[0]).map(|n| n.rect()), before);
+    }
+
+    /// Focus moved inside a batch: the ring glides from where it was to where the
+    /// widget ends up once the batch is laid out (not to a place from before it).
+    #[test]
+    fn focus_moved_in_a_batch_glides_the_ring_to_the_final_place() {
+        let mut ui = sized();
+        let buttons = page(&mut ui, 3);
+        ui.set_focus(Some(buttons[0]));
+        let start = ui.ring_target().expect("the ring");
+        ui.begin_batch();
+        // Widgets added after focus moved, inside the batch.
+        let column = ui
+            .tree()
+            .get(buttons[0])
+            .and_then(Node::parent)
+            .and_then(|r| ui.tree().get(r).and_then(Node::parent));
+        let column = column.expect("column");
+        let row = ui.add(column, Node::row());
+        let late = ui.add(row, Node::button("Late"));
+        ui.set_focus(Some(late));
+        for i in 0..5 {
+            ui.add(column, Node::label(format!("Below {i}")));
+        }
+        ui.end_batch();
+        let target = ui.ring_target().expect("the ring");
+        assert_eq!(Some(target), ui.ring_rect(late));
+        assert_ne!(target, start);
+        // Gliding: drawn where it started, not jumped.
+        assert_eq!(ui.drawn_ring(), Some(start));
     }
 }

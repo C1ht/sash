@@ -2,7 +2,10 @@
 
 //! Wi-Fi through NetworkManager on the system bus (docs/dbus-investigation.md, B2):
 //! on and off, the visible networks, connecting to a saved network, joining a new
-//! open or WPA2/WPA3-Personal network with a password, disconnecting.
+//! open or WPA2/WPA3-Personal network with a password, disconnecting, forgetting a
+//! saved network; and for the Network page's details (docs/settings-investigation.md,
+//! S1) the wired connection's state and each device's IPv4 address and gateway. A
+//! computer with a wired device and no Wi-Fi device has a state too.
 //!
 //! What NetworkManager's default polkit rules let the active session do without a
 //! password prompt, and nothing else: `enable-disable-wifi`, `wifi.scan`,
@@ -40,6 +43,8 @@ const CONNECTION: &str = "org.freedesktop.NetworkManager.Settings.Connection";
 const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
 /// NM_DEVICE_TYPE_WIFI.
 const TYPE_WIFI: u32 = 2;
+/// NM_DEVICE_TYPE_ETHERNET.
+const TYPE_ETHERNET: u32 = 1;
 
 /// A network name as bytes, in requests and replies: never printed.
 #[derive(Clone, PartialEq, Eq)]
@@ -154,9 +159,29 @@ pub fn link(state: u32) -> Link {
     }
 }
 
+/// An IPv4 address with its prefix length, and the gateway.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ipv4 {
+    pub address: std::net::Ipv4Addr,
+    pub prefix: u8,
+    pub gateway: Option<std::net::Ipv4Addr>,
+}
+
+/// The wired connection (the first Ethernet device).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Wired {
+    pub link: Link,
+    pub address: Option<Ipv4>,
+}
+
 /// What quick settings and the Network page show.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WifiState {
+    /// There is a Wi-Fi device (else only `wired` means anything).
+    pub wifi: bool,
+    /// The Wi-Fi connection's address, when connected.
+    pub address: Option<Ipv4>,
+    pub wired: Option<Wired>,
     pub enabled: bool,
     /// The radio is not blocked by a hardware switch.
     pub hardware: bool,
@@ -312,6 +337,11 @@ pub trait Wifi: Send {
     /// deleted.
     fn cancel(&mut self, join: &Join);
     fn disconnect(&mut self) -> bool;
+    /// Deletes the saved connections of the network with this SSID (only those this
+    /// user may change: one saved for every user needs an administrator).
+    fn forget(&mut self, _ssid: &[u8]) -> bool {
+        false
+    }
 }
 
 type Props = HashMap<String, OwnedValue>;
@@ -351,7 +381,10 @@ struct Ap {
 struct Snapshot {
     enabled: bool,
     hardware: bool,
-    device: OwnedObjectPath,
+    /// The Wi-Fi device (None: only a wired one).
+    device: Option<OwnedObjectPath>,
+    address: Option<Ipv4>,
+    wired: Option<Wired>,
     state: u32,
     active_ap: Option<OwnedObjectPath>,
     aps: Vec<Ap>,
@@ -417,14 +450,33 @@ impl NetworkManager {
             "GetManagedObjects",
             &(),
         )?;
-        let (device, dev) = objects
-            .iter()
-            .filter_map(|(path, ifaces)| {
-                let d = ifaces.get(DEVICE)?;
-                (prop::<u32>(d, "DeviceType")? == TYPE_WIFI).then_some((path, ifaces))
-            })
-            .min_by(|a, b| a.0.as_str().cmp(b.0.as_str()))
-            .ok_or(Fail::Refused)?;
+        let first = |kind: u32| {
+            objects
+                .iter()
+                .filter_map(|(path, ifaces)| {
+                    let d = ifaces.get(DEVICE)?;
+                    (prop::<u32>(d, "DeviceType")? == kind).then_some((path, ifaces))
+                })
+                .min_by(|a, b| a.0.as_str().cmp(b.0.as_str()))
+        };
+        let wifi = first(TYPE_WIFI);
+        let wired = first(TYPE_ETHERNET).map(|(_, ifaces)| Wired {
+            link: link(
+                ifaces
+                    .get(DEVICE)
+                    .and_then(|d| prop(d, "State"))
+                    .unwrap_or(0),
+            ),
+            address: ipv4(&objects, ifaces),
+        });
+        if wifi.is_none() && wired.is_none() {
+            return Err(Fail::Refused);
+        }
+        let empty = HashMap::new();
+        let (device, dev) = match wifi {
+            Some((path, ifaces)) => (Some(path.clone()), ifaces),
+            None => (None, &empty),
+        };
         let wireless = dev.get(WIRELESS).cloned().unwrap_or_default();
         let listed: Vec<OwnedObjectPath> = prop(&wireless, "AccessPoints").unwrap_or_default();
         let aps = listed
@@ -477,7 +529,9 @@ impl NetworkManager {
             state: dev.get(DEVICE).and_then(|d| prop(d, "State")).unwrap_or(0),
             active_ap: prop::<OwnedObjectPath>(&wireless, "ActiveAccessPoint")
                 .filter(|p| p.as_str() != "/"),
-            device: device.clone(),
+            address: ipv4(&objects, dev),
+            device,
+            wired,
             aps,
             saved,
         })
@@ -517,6 +571,9 @@ impl Wifi for NetworkManager {
             })
             .collect();
         Some(WifiState {
+            wifi: snap.device.is_some(),
+            address: snap.address,
+            wired: snap.wired,
             enabled: snap.enabled,
             hardware: snap.hardware,
             link: link(snap.state),
@@ -538,8 +595,11 @@ impl Wifi for NetworkManager {
         let Ok(snap) = self.snapshot() else {
             return false;
         };
+        let Some(device) = snap.device else {
+            return false;
+        };
         let options: HashMap<&str, Value<'_>> = HashMap::new();
-        self.call::<_, ()>(snap.device.as_str(), WIRELESS, "RequestScan", &(options,))
+        self.call::<_, ()>(device.as_str(), WIRELESS, "RequestScan", &(options,))
             .is_ok()
     }
 
@@ -548,6 +608,7 @@ impl Wifi for NetworkManager {
             return Err(Refused::Unsupported);
         }
         let snap = self.snapshot().map_err(|_| Refused::Failed)?;
+        let device = snap.device.clone().ok_or(Refused::Failed)?;
         let ap = snap
             .aps
             .iter()
@@ -568,7 +629,7 @@ impl Wifi for NetworkManager {
             .map(|(p, _)| p.clone());
         match (saved, password) {
             // Saved, no new password: as it is.
-            (Some(path), None) => self.activate(&path, &snap.device, &ap_path),
+            (Some(path), None) => self.activate(&path, &device, &ap_path),
             // Saved, a new password: its secret replaced, then used.
             (Some(path), Some(password)) => {
                 let mut s: Settings = self
@@ -583,7 +644,7 @@ impl Wifi for NetworkManager {
                 });
                 self.call::<_, ()>(path.as_str(), CONNECTION, "Update", &(s,))
                     .map_err(|_| Refused::Failed)?;
-                self.activate(&path, &snap.device, &ap_path)
+                self.activate(&path, &device, &ap_path)
             }
             // A Personal network never saved, without a password: ask for one.
             (None, None) if security == Security::Personal => Err(Refused::NeedsPassword),
@@ -596,7 +657,7 @@ impl Wifi for NetworkManager {
                         NM_PATH,
                         NM,
                         "AddAndActivateConnection",
-                        &(settings, &snap.device, &ap_path),
+                        &(settings, &device, &ap_path),
                     )
                     .map_err(|_| Refused::Failed)?;
                 Ok(Join {
@@ -640,12 +701,47 @@ impl Wifi for NetworkManager {
     }
 
     fn disconnect(&mut self) -> bool {
+        let Some(device) = self.snapshot().ok().and_then(|s| s.device) else {
+            return false;
+        };
+        self.call::<_, ()>(device.as_str(), DEVICE, "Disconnect", &())
+            .is_ok()
+    }
+
+    fn forget(&mut self, ssid: &[u8]) -> bool {
         let Ok(snap) = self.snapshot() else {
             return false;
         };
-        self.call::<_, ()>(snap.device.as_str(), DEVICE, "Disconnect", &())
-            .is_ok()
+        let paths: Vec<OwnedObjectPath> = snap
+            .saved
+            .into_iter()
+            .filter(|(_, s)| s == ssid)
+            .map(|(p, _)| p)
+            .collect();
+        !paths.is_empty()
+            && paths.iter().all(|p| {
+                self.call::<_, ()>(p.as_str(), CONNECTION, "Delete", &())
+                    .is_ok()
+            })
     }
+}
+
+/// A device's first IPv4 address and its gateway (NetworkManager's IP4Config object,
+/// from the same GetManagedObjects), checked as addresses.
+fn ipv4(objects: &Objects, device: &HashMap<String, Props>) -> Option<Ipv4> {
+    const IP4: &str = "org.freedesktop.NetworkManager.IP4Config";
+    let path: OwnedObjectPath = prop(device.get(DEVICE)?, "Ip4Config")?;
+    let config = objects.get(&path)?.get(IP4)?;
+    let data: Vec<HashMap<String, OwnedValue>> = prop(config, "AddressData")?;
+    let first = data.first()?;
+    let address: String = String::try_from(first.get("address")?.try_clone().ok()?).ok()?;
+    let prefix: u32 = u32::try_from(first.get("prefix")?.try_clone().ok()?).ok()?;
+    let gateway = prop::<String>(config, "Gateway").and_then(|g| g.parse().ok());
+    Some(Ipv4 {
+        address: address.parse().ok()?,
+        prefix: u8::try_from(prefix).ok().filter(|&p| p <= 32)?,
+        gateway,
+    })
 }
 
 #[cfg(test)]
@@ -772,6 +868,8 @@ mod stand_in {
     const AP: &str = "/org/freedesktop/NetworkManager/AccessPoint/";
     const SAVED: &str = "/org/freedesktop/NetworkManager/Settings/1";
     const ACTIVE: &str = "/org/freedesktop/NetworkManager/ActiveConnection/1";
+    const WIRED: &str = "/org/freedesktop/NetworkManager/Devices/2";
+    const IP4: &str = "/org/freedesktop/NetworkManager/IP4Config/1";
 
     fn path(p: &str) -> OwnedObjectPath {
         OwnedObjectPath::try_from(p.to_owned()).unwrap()
@@ -851,16 +949,23 @@ mod stand_in {
 
     struct Device {
         log: Log,
+        kind: u32,
+        state: u32,
+        ip: &'static str,
     }
     #[zbus::interface(name = "org.freedesktop.NetworkManager.Device")]
     impl Device {
         #[zbus(property)]
         fn device_type(&self) -> u32 {
-            2
+            self.kind
         }
         #[zbus(property)]
         fn state(&self) -> u32 {
-            100
+            self.state
+        }
+        #[zbus(property)]
+        fn ip4_config(&self) -> OwnedObjectPath {
+            path(self.ip)
         }
         fn disconnect(&self) {
             self.log.lock().unwrap().push("disconnect".into());
@@ -882,6 +987,24 @@ mod stand_in {
         }
         fn request_scan(&self, _options: HashMap<String, OwnedValue>) {
             self.log.lock().unwrap().push("scan".into());
+        }
+    }
+
+    /// A made-up private address.
+    struct Ip4;
+    #[zbus::interface(name = "org.freedesktop.NetworkManager.IP4Config")]
+    impl Ip4 {
+        #[zbus(property)]
+        fn address_data(&self) -> Vec<HashMap<String, OwnedValue>> {
+            let v = |x: zbus::zvariant::Value<'_>| OwnedValue::try_from(x).unwrap();
+            vec![HashMap::from([
+                ("address".to_owned(), v("192.168.0.20".into())),
+                ("prefix".to_owned(), v(24u32.into())),
+            ])]
+        }
+        #[zbus(property)]
+        fn gateway(&self) -> String {
+            "192.168.0.1".into()
         }
     }
 
@@ -997,7 +1120,27 @@ mod stand_in {
                     },
                 )
                 .unwrap()
-                .serve_at(DEV, Device { log: l.clone() })
+                .serve_at(
+                    DEV,
+                    Device {
+                        log: l.clone(),
+                        kind: 2,
+                        state: 100,
+                        ip: IP4,
+                    },
+                )
+                .unwrap()
+                .serve_at(IP4, Ip4)
+                .unwrap()
+                .serve_at(
+                    WIRED,
+                    Device {
+                        log: l.clone(),
+                        kind: 1,
+                        state: 30,
+                        ip: "/",
+                    },
+                )
                 .unwrap()
                 .serve_at(DEV, Wireless { log: l.clone() })
                 .unwrap()
@@ -1072,6 +1215,34 @@ mod stand_in {
                 ("Corner Cafe".into(), 60, Security::Open, false, false),
             ]
         );
+    }
+
+    /// The Wi-Fi address and gateway, the wired device's state, and forgetting only
+    /// a saved network.
+    #[test]
+    fn details_and_forgetting() {
+        let (mut nm, log, _state, _server) = serve();
+        let s = nm.state().unwrap();
+        assert!(s.wifi);
+        assert_eq!(
+            s.address,
+            Some(Ipv4 {
+                address: "192.168.0.20".parse().unwrap(),
+                prefix: 24,
+                gateway: Some("192.168.0.1".parse().unwrap()),
+            })
+        );
+        assert_eq!(
+            s.wired,
+            Some(Wired {
+                link: Link::Disconnected,
+                address: None
+            })
+        );
+        take(&log);
+        assert!(nm.forget(b"Alex Home"));
+        assert!(!nm.forget(b"Campus"), "not saved");
+        assert_eq!(take(&log), vec!["delete saved"]);
     }
 
     #[test]
@@ -1160,7 +1331,15 @@ mod stand_in {
                     },
                 )
                 .unwrap()
-                .serve_at(DEV, Device { log: l.clone() })
+                .serve_at(
+                    DEV,
+                    Device {
+                        log: l.clone(),
+                        kind: 2,
+                        state: 100,
+                        ip: "/",
+                    },
+                )
                 .unwrap()
                 .serve_at(DEV, Wireless { log: l.clone() })
                 .unwrap()

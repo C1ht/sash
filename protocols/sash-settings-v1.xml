@@ -9,7 +9,8 @@
     The compositor owns every setting (CLAUDE.md, "Settings and configuration": the
     closed list). This privileged protocol is offered only to the shell and to the
     Settings app, which sash-wm starts itself; every other client neither sees nor can
-    bind it. Only the Settings app may change a value; the shell reads.
+    bind it. Only the Settings app may change a value; the shell reads, and may change
+    the appearance only (quick settings' Dark mode).
 
     Keys and values are short ASCII strings from a closed list; anything else is
     refused. Version 1. Changes are made by adding a new version.
@@ -32,7 +33,7 @@
     </request>
 
     <request name="set">
-      <description summary="change a setting (the Settings app only)">
+      <description summary="change a setting (Settings; the shell: the appearance only)">
         The new value is applied, kept and sent to every bound object; a refused one
         changes nothing and gets the refused event.
       </description>

@@ -534,7 +534,7 @@ impl Dispatch<SashSettingsV1, ()> for Sash {
         match request {
             sash_settings_v1::Request::Destroy => {}
             sash_settings_v1::Request::Set { key, value } => {
-                if crate::trust::role_of(client) != Some(Role::Settings) {
+                if !may_set(crate::trust::role_of(client), &key) {
                     resource.refused(key, Refusal::ReadOnly);
                     return;
                 }
@@ -564,6 +564,19 @@ impl Dispatch<SashSettingsV1, ()> for Sash {
         state.settings.bound.retain(|b| b != resource);
     }
 }
+
+/// Who may change a setting: Settings any; the shell only the appearance (quick
+/// settings' Dark mode, owner 2026-12-13); every other client none.
+fn may_set(role: Option<Role>, key: &str) -> bool {
+    match role {
+        Some(Role::Settings) => true,
+        Some(Role::Shell) => SHELL_KEYS.contains(&key),
+        _ => false,
+    }
+}
+
+/// The settings the shell may change.
+const SHELL_KEYS: [&str; 1] = ["appearance"];
 
 #[cfg(test)]
 mod tests {

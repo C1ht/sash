@@ -37,7 +37,7 @@ pub use floating::FloatingLayout;
 pub use geometry::stop_top_edge;
 pub use geometry::{Edges, SizeLimits, resize_rect, resize_zone};
 pub use monitor::{Layer, MonitorLayout, NewWindow, Presentation, STEP, TiledResize};
-pub use snap::{ZoneId, snap_to_edges};
+pub use snap::ZoneId;
 
 /// Identifies a window in a layout. Assigned by the compositor, never reused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]

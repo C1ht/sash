@@ -84,6 +84,63 @@ fn rounded(rect: Rect, radius: f32, pb: &mut PathBuilder) {
     pb.close();
 }
 
+/// One pixel of a colour as a fully covered anti-aliased shape leaves it in a scratch
+/// pixmap (premultiplied, rounded once): the inside of a split shape is filled with it,
+/// so it matches the corners and the whole shape bit for bit.
+struct Solid(Pixmap);
+
+impl Solid {
+    fn new(color: Color) -> Option<Self> {
+        let mut pixel = Pixmap::new(1, 1)?;
+        let mut pb = PathBuilder::new();
+        pb.push_rect(tiny_skia::Rect::from_xywh(0.0, 0.0, 1.0, 1.0)?);
+        let mut paint = Paint::default();
+        paint.set_color_rgba8(color.r, color.g, color.b, color.a);
+        paint.anti_alias = true;
+        pixel.fill_path(
+            &pb.finish()?,
+            &paint,
+            FillRule::Winding,
+            Transform::identity(),
+            None,
+        );
+        Some(Self(pixel))
+    }
+}
+
+/// A ring's path: the outer rounded rectangle and, inside it, the inner one.
+fn ring_path(rect: Rect, radius: f32, width: i32) -> Option<Path> {
+    let inner = Rect::new(
+        rect.x + width,
+        rect.y + width,
+        rect.w - 2 * width,
+        rect.h - 2 * width,
+    );
+    let mut pb = PathBuilder::new();
+    rounded(rect, radius, &mut pb);
+    if !inner.is_empty() {
+        rounded(inner, (radius - width as f32).max(0.0), &mut pb);
+    }
+    pb.finish()
+}
+
+/// The side of the square that holds a corner's curve (and its anti-aliasing).
+fn corner(rect: Rect, radius: f32) -> i32 {
+    let r = radius.clamp(0.0, rect.w.min(rect.h) as f32 / 2.0);
+    r.ceil() as i32
+}
+
+/// The four corner squares of side `c`.
+fn corners(rect: Rect, c: i32) -> [Rect; 4] {
+    let (x, y, w, h) = (rect.x, rect.y, rect.w, rect.h);
+    [
+        Rect::new(x, y, c, c),
+        Rect::new(x + w - c, y, c, c),
+        Rect::new(x, y + h - c, c, c),
+        Rect::new(x + w - c, y + h - c, c, c),
+    ]
+}
+
 impl<'a> Canvas<'a> {
     /// A canvas over `pixels` (`width * height * 4` bytes, rows without padding),
     /// clipped to `clip` (cut to the buffer). None if the sizes do not match.
@@ -154,7 +211,43 @@ impl<'a> Canvas<'a> {
     }
 
     /// Fills `rect` with rounded corners of `radius`, anti-aliased.
+    ///
+    /// Only the four corner squares go through the anti-aliased path (each rasterised
+    /// whole, as `fill_path` says); the rest is fully covered and filled as plain
+    /// rectangles. The pixels are the same as rasterising the whole shape (a property
+    /// test compares them), at a cost that no longer grows with the shape's area: a
+    /// window-sized panel was the most expensive thing Files drew.
     pub fn fill_rounded(&mut self, rect: Rect, radius: f32, color: Color) {
+        if rect.is_empty() || color.a == 0 || rect.intersect(&self.clip).is_empty() {
+            return;
+        }
+        let mut pb = PathBuilder::new();
+        rounded(rect, radius, &mut pb);
+        let Some(path) = pb.finish() else {
+            return;
+        };
+        let c = corner(rect, radius);
+        if 2 * c > rect.w || 2 * c > rect.h {
+            // Corners that would overlap: the whole shape (a small one).
+            self.fill_path(rect, &path, FillRule::Winding, color);
+            return;
+        }
+        let (x, y, w, h) = (rect.x, rect.y, rect.w, rect.h);
+        let Some(solid) = Solid::new(color) else {
+            return;
+        };
+        self.solid(Rect::new(x + c, y, w - 2 * c, h), &solid);
+        self.solid(Rect::new(x, y + c, c, h - 2 * c), &solid);
+        self.solid(Rect::new(x + w - c, y + c, c, h - 2 * c), &solid);
+        for square in corners(rect, c) {
+            self.fill_path(square, &path, FillRule::Winding, color);
+        }
+    }
+
+    /// `fill_rounded` as it was (the whole shape through the anti-aliased path): the
+    /// reference its tests compare with.
+    #[cfg(test)]
+    pub(crate) fn fill_rounded_whole(&mut self, rect: Rect, radius: f32, color: Color) {
         let mut pb = PathBuilder::new();
         rounded(rect, radius, &mut pb);
         if let Some(path) = pb.finish() {
@@ -192,19 +285,38 @@ impl<'a> Canvas<'a> {
 
     /// A ring `width` pixels wide along the inside of `rect`, its outer corners
     /// rounded by `radius` (the inner ones by `radius - width`), anti-aliased.
+    ///
+    /// As `fill_rounded`: the corner squares through the anti-aliased path, the
+    /// straight sides as plain bands (the same pixels, tested).
     pub fn ring(&mut self, rect: Rect, radius: f32, width: i32, color: Color) {
-        let inner = Rect::new(
-            rect.x + width,
-            rect.y + width,
-            rect.w - 2 * width,
-            rect.h - 2 * width,
-        );
-        let mut pb = PathBuilder::new();
-        rounded(rect, radius, &mut pb);
-        if !inner.is_empty() {
-            rounded(inner, (radius - width as f32).max(0.0), &mut pb);
+        if rect.is_empty() || color.a == 0 || rect.intersect(&self.clip).is_empty() {
+            return;
         }
-        if let Some(path) = pb.finish() {
+        let Some(path) = ring_path(rect, radius, width) else {
+            return;
+        };
+        let c = corner(rect, radius);
+        if width <= 0 || c < width || 2 * c > rect.w || 2 * c > rect.h {
+            self.fill_path(rect, &path, FillRule::EvenOdd, color);
+            return;
+        }
+        let (x, y, w, h) = (rect.x, rect.y, rect.w, rect.h);
+        let Some(solid) = Solid::new(color) else {
+            return;
+        };
+        self.solid(Rect::new(x + c, y, w - 2 * c, width), &solid);
+        self.solid(Rect::new(x + c, y + h - width, w - 2 * c, width), &solid);
+        self.solid(Rect::new(x, y + c, width, h - 2 * c), &solid);
+        self.solid(Rect::new(x + w - width, y + c, width, h - 2 * c), &solid);
+        for square in corners(rect, c) {
+            self.fill_path(square, &path, FillRule::EvenOdd, color);
+        }
+    }
+
+    /// `ring` as it was: the reference its tests compare with.
+    #[cfg(test)]
+    pub(crate) fn ring_whole(&mut self, rect: Rect, radius: f32, width: i32, color: Color) {
+        if let Some(path) = ring_path(rect, radius, width) {
             self.fill_path(rect, &path, FillRule::EvenOdd, color);
         }
     }
@@ -222,6 +334,43 @@ impl<'a> Canvas<'a> {
         paint.set_color_rgba8(color.r, color.g, color.b, color.a);
         paint.anti_alias = true;
         self.paint_path(bounds, path, rule, &paint);
+    }
+
+    /// Blends `solid` over `rect` (cut to the clip): what the anti-aliased path gives
+    /// a fully covered pixel, to the last bit (the colour as a shape leaves it in the
+    /// scratch pixmap, source-over with a rounded division by 255, as `paint_path`
+    /// blends the scratch; tested against it). Written directly: tiny-skia's pattern
+    /// and path pipelines took 6 to 8 ms for a page-sized panel, this a fraction of it.
+    fn solid(&mut self, rect: Rect, solid: &Solid) {
+        let rect = rect.intersect(&self.clip);
+        if rect.is_empty() {
+            return;
+        }
+        let src = solid.0.data();
+        let (sr, sg, sb, sa) = (src[0], src[1], src[2], src[3]);
+        let stride = self.pixmap.width() as usize * 4;
+        let data = self.pixmap.data_mut();
+        for y in rect.y..rect.bottom() {
+            let row = &mut data[y as usize * stride + rect.x as usize * 4..][..rect.w as usize * 4];
+            if sa == 255 {
+                // Opaque: the colour itself, copied in doubling runs (a few memcpy calls
+                // a row, fast in debug builds too, where this crate is not optimised).
+                row[..4].copy_from_slice(&[sr, sg, sb, sa]);
+                let mut done = 4;
+                while done < row.len() {
+                    let n = done.min(row.len() - done);
+                    row.copy_within(..n, done);
+                    done += n;
+                }
+                continue;
+            }
+            let keep = 255 - u32::from(sa);
+            for px in row.as_chunks_mut::<4>().0 {
+                for (d, s) in px.iter_mut().zip([sr, sg, sb, sa]) {
+                    *d = (u32::from(s) + (u32::from(*d) * keep + 127) / 255).min(255) as u8;
+                }
+            }
+        }
     }
 
     /// `fill_path` with any paint (a gradient's shader is in canvas coordinates).
@@ -423,6 +572,113 @@ impl<'a> Canvas<'a> {
                     data[d + i] = (u32::from(src) + (dst * keep + 127) / 255).min(255) as u8;
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use proptest::prelude::*;
+
+    use super::*;
+
+    const W: u32 = 160;
+    const H: u32 = 120;
+
+    /// Draws with `paint` over a background, clipped to `clip`; returns the pixels.
+    fn drawn(background: &[u8], clip: Rect, paint: impl FnOnce(&mut Canvas)) -> Vec<u8> {
+        let mut pixels = background.to_vec();
+        let mut canvas = Canvas::new(&mut pixels, W, H, clip).unwrap();
+        paint(&mut canvas);
+        pixels
+    }
+
+    fn shape() -> impl Strategy<Value = (Rect, f32, i32, Rect, Color, Vec<u8>)> {
+        (
+            (-20i32..140, -20i32..100, 0i32..170, 0i32..130),
+            0.0f32..70.0,
+            0i32..6,
+            (0i32..160, 0i32..120, 0i32..170, 0i32..130),
+            (any::<u8>(), any::<u8>(), any::<u8>(), any::<u8>()),
+            proptest::collection::vec(any::<u8>(), 64),
+        )
+            .prop_map(|(r, radius, width, c, (cr, cg, cb, ca), seed)| {
+                // A premultiplied background from the seed, repeated.
+                let background: Vec<u8> = (0..(W * H) as usize)
+                    .flat_map(|i| {
+                        let p = &seed[(i * 4) % 64..(i * 4) % 64 + 4];
+                        let a = p[3];
+                        [p[0].min(a), p[1].min(a), p[2].min(a), a]
+                    })
+                    .collect();
+                (
+                    Rect::new(r.0, r.1, r.2, r.3),
+                    radius,
+                    width,
+                    Rect::new(c.0, c.1, c.2, c.3),
+                    Color {
+                        r: cr,
+                        g: cg,
+                        b: cb,
+                        a: ca,
+                    },
+                    background,
+                )
+            })
+    }
+
+    /// Every alpha level of a colour over a background holding every channel value:
+    /// a split fill matches the whole shape exactly (the interior's own blend against
+    /// tiny-skia's).
+    #[test]
+    fn every_alpha_over_every_value_matches() {
+        let background: Vec<u8> = (0..H)
+            .flat_map(|y| {
+                (0..W).flat_map(move |x| {
+                    let v = ((y * W + x) % 256) as u8;
+                    let a = v.max((x % 256) as u8);
+                    [v.min(a), (255 - v).min(a), (v / 2).min(a), a]
+                })
+            })
+            .collect();
+        let rect = Rect::new(4, 4, W as i32 - 8, H as i32 - 8);
+        let clip = Rect::sized(W as i32, H as i32);
+        for a in 0..=255u8 {
+            let color = Color {
+                r: 200,
+                g: 31,
+                b: 97,
+                a,
+            };
+            let split = drawn(&background, clip, |c| c.fill_rounded(rect, 9.5, color));
+            let whole = drawn(&background, clip, |c| {
+                c.fill_rounded_whole(rect, 9.5, color)
+            });
+            assert!(split == whole, "alpha {a}");
+        }
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(600))]
+
+        /// A rounded fill split into plain parts and corners has the same pixels as the
+        /// whole shape rasterised at once, whatever the size, radius, clip, colour and
+        /// background.
+        #[test]
+        fn a_split_rounded_fill_has_the_same_pixels((rect, radius, _w, clip, color, bg) in shape()) {
+            let split = drawn(&bg, clip, |c| c.fill_rounded(rect, radius, color));
+            let whole = drawn(&bg, clip, |c| c.fill_rounded_whole(rect, radius, color));
+            let worst = split.iter().zip(&whole).map(|(a, b)| a.abs_diff(*b)).max().unwrap_or(0);
+            prop_assert!(worst == 0, "worst {worst}: {rect:?} r {radius} clip {clip:?}");
+        }
+
+        /// The same for a ring.
+        #[test]
+        fn a_split_ring_has_the_same_pixels((rect, radius, width, clip, color, bg) in shape()) {
+            let split = drawn(&bg, clip, |c| c.ring(rect, radius, width, color));
+            let whole = drawn(&bg, clip, |c| c.ring_whole(rect, radius, width, color));
+            let worst = split.iter().zip(&whole).map(|(a, b)| a.abs_diff(*b)).max().unwrap_or(0);
+            prop_assert!(worst == 0, "worst {worst}: {rect:?} r {radius} w {width} clip {clip:?}");
         }
     }
 }
