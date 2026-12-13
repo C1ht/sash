@@ -1175,3 +1175,306 @@ fn the_calendar_lists_notifications_and_closes_them() {
         assert!(rt.app().popover.is_some(), "the calendar stays open");
     });
 }
+
+/// A made-up tray item (no icon: the fallback glyph).
+fn tray_item(key: u64, status: sash_shell::tray::Status) -> sash_shell::tray::Item {
+    use sash_shell::notifications::NoteIcon;
+    sash_shell::tray::Item {
+        key,
+        id: sash_text::ClientText::from(format!("example-{key}").as_str()),
+        title: sash_text::ClientText::from("Example"),
+        status,
+        icon: NoteIcon::None,
+        attention_icon: NoteIcon::None,
+        item_is_menu: false,
+        has_menu: false,
+    }
+}
+
+/// Where a rectangle of the dock's surface is on the output (its centre).
+fn on_dock(rt: &Runtime<Shell>, r: sash_ui::Rect, output: (i32, i32)) -> (f64, f64) {
+    let ui = &rt.app().dock.ui;
+    let width = ui.tree().get(ui.root()).unwrap().rect().w;
+    let left = (output.0 - width) / 2;
+    let top = output.1 - dock::MARGIN - dock::HEIGHT;
+    (
+        f64::from(left + r.x + r.w / 2),
+        f64::from(top + r.y + r.h / 2),
+    )
+}
+
+/// The tray (CLAUDE.md, "The tray"): the capsule shows up to three items that are not
+/// Passive, the chevron only when some are not in it; a click asks sash-wm for an
+/// activation token and the item is activated with it; the chevron lists the rest and
+/// a row activates its item the same way.
+#[test]
+fn the_tray_shows_items_activates_them_with_a_token_and_lists_the_rest() {
+    use sash_shell::{menu::Action, tray::Status, tray::watcher::Tray};
+    let mut harness = Harness::new();
+    harness.server.state.set_layout_area((1600, 1100).into());
+    let stream = harness.server.state.privileged_connection_for_tests();
+    harness.run_with_remote(move |server| {
+        let (tray, feed) = Tray::for_tests();
+        let shell = Shell::new(apps(), None).with_tray(Some(tray));
+        let mut rt = Runtime::connect(stream, shell, |s, ctl| s.start(ctl)).expect("the shell");
+        pump(&mut rt, "the dock", |rt| rt.size(2).is_some());
+        assert_eq!(rt.app().dock.tray_rects(), (Vec::new(), None), "no capsule");
+
+        feed.change(tray_item(1, Status::Active));
+        pump(&mut rt, "one item", |rt| {
+            rt.app().dock.tray_rects().0.len() == 1
+        });
+        let (items, chevron) = rt.app().dock.tray_rects();
+        assert_eq!(chevron, None, "no chevron for one item");
+        assert_eq!((items[0].1.w, items[0].1.h), (21, 21));
+        let (x, y) = on_dock(&rt, items[0].1, (1600, 1100));
+        server.on_server(move |h| {
+            h.pointer_to(x, y);
+            h.button(BTN_LEFT, ButtonState::Pressed);
+            h.button(BTN_LEFT, ButtonState::Released);
+        });
+        let activations = |rt: &mut Runtime<Shell>| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                let got = feed.activations();
+                if !got.is_empty() {
+                    return got;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "timed out waiting for an activation"
+                );
+                rt.dispatch(Some(Duration::from_millis(5))).expect("shell");
+            }
+        };
+        let got = activations(&mut rt);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].0, 1);
+        assert!(
+            got[0].1.as_deref().is_some_and(|t| !t.is_empty()),
+            "activated with sash-wm's token"
+        );
+
+        // Three shown; a Passive one and a fourth active one are under the chevron.
+        feed.change(tray_item(2, Status::NeedsAttention));
+        feed.change(tray_item(3, Status::Passive));
+        feed.change(tray_item(4, Status::Active));
+        feed.change(tray_item(5, Status::Active));
+        pump(&mut rt, "the chevron", |rt| {
+            rt.app().dock.tray_rects().1.is_some()
+        });
+        let (items, chevron) = rt.app().dock.tray_rects();
+        assert_eq!(
+            items.iter().map(|(k, _)| *k).collect::<Vec<_>>(),
+            [1, 2, 4],
+            "never a Passive item in the capsule"
+        );
+        let chevron = chevron.unwrap();
+        assert_eq!((chevron.w, chevron.h), (13, 13));
+        assert!(chevron.x + chevron.w <= items[0].1.x, "the chevron first");
+        assert_eq!(items[1].1.x - (items[0].1.x + 21), 8, "8 apart");
+
+        let (x, y) = on_dock(&rt, chevron, (1600, 1100));
+        server.on_server(move |h| {
+            h.pointer_to(x, y);
+            h.button(BTN_LEFT, ButtonState::Pressed);
+            h.button(BTN_LEFT, ButtonState::Released);
+        });
+        pump(&mut rt, "the chevron's list", |rt| rt.app().menu.is_some());
+        for _ in 0..5 {
+            rt.dispatch(Some(Duration::from_millis(5))).expect("shell");
+        }
+        assert_eq!(
+            rt.app().menu.as_ref().unwrap().actions(),
+            [Action::Tray(3), Action::Tray(5)]
+        );
+        pick(&server, 1);
+        let got = activations(&mut rt);
+        assert_eq!(got[0].0, 5);
+        assert!(got[0].1.as_deref().is_some_and(|t| !t.is_empty()));
+        pump(&mut rt, "the list closed", |rt| rt.app().menu.is_none());
+
+        // Back to three active items and nothing else: no chevron.
+        feed.remove(3);
+        feed.remove(5);
+        pump(&mut rt, "no chevron", |rt| {
+            rt.app().dock.tray_rects().1.is_none()
+        });
+        assert_eq!(rt.app().dock.tray_rects().0.len(), 3);
+        feed.remove(1);
+        feed.remove(2);
+        feed.remove(4);
+        pump(&mut rt, "no capsule", |rt| {
+            rt.app().dock.tray_rects() == (Vec::new(), None)
+        });
+    });
+}
+
+/// A made-up menu entry.
+fn entry(
+    id: i32,
+    label: &str,
+    children: Vec<sash_shell::tray::menu::Entry>,
+) -> sash_shell::tray::menu::Entry {
+    sash_shell::tray::menu::Entry {
+        id,
+        label: sash_text::ClientText::from(label),
+        enabled: true,
+        separator: label.is_empty(),
+        toggle: sash_shell::tray::menu::Toggle::None,
+        submenu: !children.is_empty(),
+        children,
+    }
+}
+
+/// Tray menus (T2; CLAUDE.md, "The tray"): a right click asks for the item's menu and
+/// shows it in the dock's menu style; a submenu replaces the rows, with Back first; a
+/// chosen entry gets sash-wm's token, then "clicked"; an item with no Activate (an
+/// AppIndicator) opens its menu on a left click; an item that is a menu too.
+#[test]
+fn tray_menus_open_go_into_submenus_and_click_with_a_token() {
+    use crate::seat::BTN_RIGHT;
+    use sash_shell::{
+        menu::Action,
+        tray::{
+            Status,
+            watcher::{Tray, TrayCall, TrayEvent},
+        },
+    };
+    let mut harness = Harness::new();
+    harness.server.state.set_layout_area((1600, 1100).into());
+    let stream = harness.server.state.privileged_connection_for_tests();
+    harness.run_with_remote(move |server| {
+        let (tray, feed) = Tray::for_tests();
+        let shell = Shell::new(apps(), None).with_tray(Some(tray));
+        let mut rt = Runtime::connect(stream, shell, |s, ctl| s.start(ctl)).expect("the shell");
+        pump(&mut rt, "the dock", |rt| rt.size(2).is_some());
+        let mut item = tray_item(1, Status::Active);
+        item.has_menu = true;
+        feed.change(item);
+        let mut menu_item = tray_item(2, Status::Active);
+        menu_item.has_menu = true;
+        menu_item.item_is_menu = true;
+        feed.change(menu_item);
+        pump(&mut rt, "two items", |rt| {
+            rt.app().dock.tray_rects().0.len() == 2
+        });
+        let rects = rt.app().dock.tray_rects().0;
+        let at = |rt: &Runtime<Shell>, i: usize| on_dock(rt, rects[i].1, (1600, 1100));
+        let calls = |rt: &mut Runtime<Shell>, what: &str, pick: &dyn Fn(&TrayCall) -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                let got = feed.take(pick);
+                if !got.is_empty() {
+                    return got;
+                }
+                assert!(Instant::now() < deadline, "timed out waiting for {what}");
+                rt.dispatch(Some(Duration::from_millis(5))).expect("shell");
+            }
+        };
+        let rows = |rt: &mut Runtime<Shell>, what: &str, want: Vec<Action>| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                let now = rt.app().menu.as_ref().map(|m| m.actions());
+                if now.as_ref() == Some(&want)
+                    && rt
+                        .app()
+                        .menu_surface()
+                        .is_some_and(|s| rt.size(s).is_some())
+                {
+                    break;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "timed out waiting for {what}: {now:?}"
+                );
+                rt.dispatch(Some(Duration::from_millis(5))).expect("shell");
+            }
+            for _ in 0..5 {
+                rt.dispatch(Some(Duration::from_millis(5))).expect("shell");
+            }
+        };
+
+        // A right click asks for the menu; the app answers.
+        let (x, y) = at(&rt, 0);
+        server.on_server(move |h| {
+            h.pointer_to(x, y);
+            h.button(BTN_RIGHT, ButtonState::Pressed);
+            h.button(BTN_RIGHT, ButtonState::Released);
+        });
+        assert_eq!(
+            calls(&mut rt, "the menu asked for", &|c| matches!(
+                c,
+                TrayCall::Menu(_)
+            )),
+            [TrayCall::Menu(1)]
+        );
+        feed.send(TrayEvent::Menu(
+            1,
+            vec![
+                entry(10, "Open", vec![]),
+                entry(11, "", vec![]),
+                entry(12, "More", vec![entry(13, "Inner", vec![])]),
+            ],
+        ));
+        rows(
+            &mut rt,
+            "the menu",
+            vec![Action::TrayEntry(10), Action::TraySubmenu(2)],
+        );
+        pick(&server, 1);
+        rows(
+            &mut rt,
+            "the submenu",
+            vec![Action::TrayBack, Action::TrayEntry(13)],
+        );
+        pick(&server, 0);
+        rows(
+            &mut rt,
+            "back at the top",
+            vec![Action::TrayEntry(10), Action::TraySubmenu(2)],
+        );
+        pick(&server, 1);
+        rows(
+            &mut rt,
+            "the submenu again",
+            vec![Action::TrayBack, Action::TrayEntry(13)],
+        );
+        pick(&server, 1);
+        let got = calls(&mut rt, "the click", &|c| {
+            matches!(c, TrayCall::MenuClick(..))
+        });
+        match &got[0] {
+            TrayCall::MenuClick(1, 13, Some(token)) => assert!(!token.is_empty()),
+            other => panic!("{other:?}"),
+        }
+        pump(&mut rt, "the menu closed", |rt| rt.app().menu.is_none());
+
+        // A left click on an item with no Activate: Activate, then its menu.
+        let (x, y) = at(&rt, 0);
+        server.on_server(move |h| {
+            h.pointer_to(x, y);
+            h.button(BTN_LEFT, ButtonState::Pressed);
+            h.button(BTN_LEFT, ButtonState::Released);
+        });
+        calls(&mut rt, "Activate", &|c| {
+            matches!(c, TrayCall::Activate(1, _))
+        });
+        feed.send(TrayEvent::NoActivate(1));
+        calls(&mut rt, "the menu after no Activate", &|c| {
+            matches!(c, TrayCall::Menu(1))
+        });
+
+        // An item that is a menu: a left click asks for it at once.
+        let (x, y) = at(&rt, 1);
+        server.on_server(move |h| {
+            h.pointer_to(x, y);
+            h.button(BTN_LEFT, ButtonState::Pressed);
+            h.button(BTN_LEFT, ButtonState::Released);
+        });
+        calls(&mut rt, "the menu of a menu item", &|c| {
+            matches!(c, TrayCall::Menu(2))
+        });
+        assert!(feed.activations().is_empty(), "never activated");
+    });
+}

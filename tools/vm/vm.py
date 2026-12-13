@@ -223,9 +223,9 @@ class VM:
                     raise RuntimeError(f"QMP {name}: {reply['error']}")
                 return reply["return"]
 
-    def screendump(self, path):
-        """The guest's own display, as a PNG."""
-        self.command("screendump", filename=os.path.abspath(path), format="png")
+    def screendump(self, path, fmt="png"):
+        """The guest's own display, as a PNG (or a PPM, to read its pixels)."""
+        self.command("screendump", filename=os.path.abspath(path), format=fmt)
 
     def keys(self, *qcodes, hold=0.05):
         """Presses the keys in order, then releases them in reverse (QEMU qcodes)."""

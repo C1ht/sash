@@ -153,7 +153,15 @@ inset 1 px white 14%, offset -5 right and bottom; in it the mockup's
 window glyph white 85% (an 8 x 8 square, radius 1.8, stroke 1.5, in an 11
 box). Right zone, its items 25 apart (a 9 spacer in the dock's 8 gap):
 tray capsule (only with tray items) 34 high, radius 13, fill 8%, padding
-0 8, gap 8, icons 21; the network glyph 21; the volume glyph 21; the
+0 8, gap 8, icons 21, first in the right zone; in it the up-chevron 13 at
+62% (the secondary token) before the icons. PROPOSAL (T1): the chevron
+shows only when some items are not in the capsule (owner: "more than 3";
+Passive items count, see docs/plan.md); on a left or right dock it points
+away from the screen edge; the capsule shows at most 3 icons. The mockup's
+chevron has stroke 2.4; Tabler's chevron-up (used) has stroke 2, as every
+chrome glyph. PROPOSAL (T2): a tray item's menu uses the dock's menu style;
+the check glyph (15) before a chosen check or radio entry, chevron-right before
+an entry with a submenu, a Back row with chevron-left first in a submenu. The network glyph 21; the volume glyph 21; the
 clock 72 wide, centred, 17/500 + 13/400 at 62%. The network and
 volume glyphs open quick settings; the clock opens the calendar.
 

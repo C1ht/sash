@@ -26,6 +26,7 @@ use sash_ui::{
 use crate::{
     apps::Apps,
     dock::{FOCUSED, MINIMIZED, Win},
+    tray::menu::{Entry, Toggle},
 };
 
 /// Padding around the rows.
@@ -51,6 +52,14 @@ pub enum Action {
     Move(usize, i32),
     /// Ask these windows to close.
     Close(Vec<String>),
+    /// Activate this tray item (the chevron's list).
+    Tray(u64),
+    /// A tray item's menu: choose its entry with this id.
+    TrayEntry(i32),
+    /// A tray item's menu: show the submenu of the entry at this place in the rows.
+    TraySubmenu(usize),
+    /// A tray item's menu: back to the level above.
+    TrayBack,
 }
 
 /// What the menu stands for (to find it again, and in tests).
@@ -59,6 +68,10 @@ pub enum Owner {
     DockApp(usize),
     DockWindow(String),
     LauncherApp(usize),
+    /// The tray's chevron: the items not in the capsule.
+    TrayMore,
+    /// A tray item's own menu (com.canonical.dbusmenu).
+    TrayMenu(u64),
 }
 
 pub struct Menu {
@@ -266,6 +279,79 @@ impl Menu {
         let mut menu = Self::new(theme, Owner::LauncherApp(index), "App menu");
         menu.row("Open", Action::Launch(index));
         menu.pin_rows(apps, index);
+        menu
+    }
+
+    /// The chevron's list: the tray items not in the capsule, by name (CLAUDE.md, "The
+    /// tray"); a row activates its item.
+    pub fn for_tray(theme: Theme, items: &[(u64, sash_ui::Text)]) -> Self {
+        let mut menu = Self::new(theme, Owner::TrayMore, "Tray items");
+        for (key, name) in items {
+            menu.row(name.clone(), Action::Tray(*key));
+        }
+        menu
+    }
+
+    /// A tray item's menu at one level (CLAUDE.md, "The tray"): the app's labels
+    /// (client text, access keys gone), separators, disabled entries shown disabled,
+    /// a check glyph on chosen check and radio entries, a chevron on entries with a
+    /// submenu. A submenu replaces the rows, with a Back row first (`nested`).
+    pub fn for_tray_menu(
+        theme: Theme,
+        loader: &std::rc::Rc<std::cell::RefCell<sash_ui::IconLoader>>,
+        key: u64,
+        entries: &[Entry],
+        nested: bool,
+    ) -> Self {
+        let mut menu = Self::new(theme, Owner::TrayMenu(key), "App menu");
+        let glyph = |symbol| sash_ui::icon::SymbolIcon::new(loader.clone(), symbol);
+        if nested {
+            let root = menu.ui.root();
+            let node = menu.ui.add(
+                root,
+                Node::button("Back")
+                    .with_icon(glyph(sash_ui::Symbol::ChevronLeft))
+                    .width(Size::Flex(1)),
+            );
+            menu.rows.push((node, Action::TrayBack));
+            menu.separator();
+        }
+        // No separator first, last or twice in a row.
+        let mut pending_separator = false;
+        let mut any = false;
+        for (place, e) in entries.iter().enumerate() {
+            if e.separator {
+                pending_separator = any;
+                continue;
+            }
+            if pending_separator {
+                menu.separator();
+                pending_separator = false;
+            }
+            any = true;
+            let label: sash_ui::Text = if e.label.is_empty() {
+                "Menu item".into()
+            } else {
+                sash_ui::Text::Client(e.label.clone())
+            };
+            let mut node = Node::button(label)
+                .width(Size::Flex(1))
+                .disabled(!e.enabled);
+            let chosen = matches!(e.toggle, Toggle::Check(true) | Toggle::Radio(true));
+            if e.submenu {
+                node = node.with_icon(glyph(sash_ui::Symbol::ChevronRight));
+            } else if chosen {
+                node = node.with_icon(glyph(sash_ui::Symbol::Check));
+            }
+            let action = if e.submenu {
+                Action::TraySubmenu(place)
+            } else {
+                Action::TrayEntry(e.id)
+            };
+            let root = menu.ui.root();
+            let id = menu.ui.add(root, node);
+            menu.rows.push((id, action));
+        }
         menu
     }
 

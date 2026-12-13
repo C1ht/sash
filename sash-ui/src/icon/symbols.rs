@@ -34,6 +34,7 @@ pub enum Symbol {
     ChevronRight,
     ChevronLeft,
     ChevronDown,
+    ChevronUp,
     Lock,
     Sliders,
     Check,
@@ -55,7 +56,7 @@ pub enum Symbol {
 }
 
 impl Symbol {
-    pub const ALL: [Symbol; 46] = [
+    pub const ALL: [Symbol; 47] = [
         Symbol::Power,
         Symbol::Restart,
         Symbol::Suspend,
@@ -84,6 +85,7 @@ impl Symbol {
         Symbol::ChevronRight,
         Symbol::ChevronLeft,
         Symbol::ChevronDown,
+        Symbol::ChevronUp,
         Symbol::Lock,
         Symbol::Sliders,
         Symbol::Check,
@@ -135,6 +137,7 @@ impl Symbol {
             Symbol::ChevronRight => "chevron-right",
             Symbol::ChevronLeft => "chevron-left",
             Symbol::ChevronDown => "chevron-down",
+            Symbol::ChevronUp => "chevron-up",
             Symbol::Lock => "lock",
             Symbol::Sliders => "adjustments-horizontal",
             Symbol::Check => "check",
@@ -187,6 +190,7 @@ impl Symbol {
             Symbol::ChevronRight => "Next",
             Symbol::ChevronLeft => "Previous",
             Symbol::ChevronDown => "More",
+            Symbol::ChevronUp => "Show more",
             Symbol::Lock => "Lock",
             Symbol::Sliders => "All settings",
             Symbol::Check => "Selected",
@@ -238,6 +242,7 @@ impl Symbol {
             Symbol::ChevronRight => include_bytes!("../../icons/tabler/chevron-right.svg"),
             Symbol::ChevronLeft => include_bytes!("../../icons/tabler/chevron-left.svg"),
             Symbol::ChevronDown => include_bytes!("../../icons/tabler/chevron-down.svg"),
+            Symbol::ChevronUp => include_bytes!("../../icons/tabler/chevron-up.svg"),
             Symbol::Lock => include_bytes!("../../icons/tabler/lock.svg"),
             Symbol::Sliders => include_bytes!("../../icons/tabler/adjustments-horizontal.svg"),
             Symbol::Check => include_bytes!("../../icons/tabler/check.svg"),

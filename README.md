@@ -1,119 +1,188 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
-# Sash
+<h1 align="center">Sash</h1>
+<p align="center">A Wayland desktop environment written in Rust.</p>
+<p align="center">
+  <a href="LICENSE"><img alt="Licence: Apache-2.0" src="https://img.shields.io/badge/licence-Apache--2.0-5EC4BE"></a>
+  <img alt="Rust, edition 2024" src="https://img.shields.io/badge/rust-2024-5EC4BE">
+  <img alt="Status: early" src="https://img.shields.io/badge/status-early-lightgrey">
+</p>
+<p align="center">
+  <a href="#building-and-running">Building and running</a> |
+  <a href="docs/keybinds.md">Keybinds</a> |
+  <a href="#status">Status</a> |
+  <a href="docs/design.md">Design</a>
+</p>
 
-A Wayland desktop environment in Rust.
+![Three terminals tiled, with the dock at the bottom](docs/screenshots/readme-tiled.png)
 
-- `sash-wm`: the compositor, built on Smithay.
-- `sash-ui`: the first-party UI toolkit (not started yet).
+## About
 
-Licensed under Apache-2.0. See `LICENSE` and `NOTICE`.
+Sash is a whole desktop: the compositor, the dock and the launcher, the notification
+centre and the Settings app. All of it is written for Sash, in Rust, on one small UI
+toolkit of its own. There is no GTK or Qt in it and no configuration file to edit.
 
-## Build and run
+Windows are either **tiled** (a binary space partition: each new window splits the
+tile under the pointer) or **floating**, and every window can move between the two
+without losing its place. Those are the only two modes, on purpose. Floating windows
+snap to halves and quarters, and switching the whole screen between tiling and
+floating gives back the exact layout you had.
+
+Sash is careful about what programs may do. The dock, the launcher and Settings get
+their powers only because Sash started them itself; no other program can draw a
+panel, read the clipboard behind your back or grab the keyboard. Text that comes
+from apps, such as window titles and notifications, is never logged.
+
+## Features
+
+- **Tiling and floating** per window, with lossless switching: float all, tile all
+  and back, and the tree is the same.
+- **Snapping** to halves, quarters and maximized, by dragging to an edge or with the
+  keyboard, with a preview of where the window will land.
+- **New windows open where you look**: a new tile splits the tile under the pointer.
+  Only windows you started take focus; nothing steals it while you type.
+- **Focus follows the pointer** (sloppy, never on a window that merely slides under
+  it), or click to focus.
+- **Server-side title bars** with rounded corners, even gaps, dimmed inactive
+  windows and smooth, interruptible animations that never make you wait.
+- **The dock**: pinned and running apps with their state, minimized windows,
+  reordering by drag, a menu per app, and the clock, network and volume.
+- **The launcher**: search apps and files, pinned apps, recent files.
+- **Quick settings**: dark mode, Do not disturb, Keep awake, Wi-Fi, Bluetooth,
+  volume, microphone and brightness.
+- **Notifications**: Sash is the session's notification server, with banners and a
+  list in the calendar.
+- **The tray**: app status icons (StatusNotifierItem) and their menus.
+- **Settings**: appearance (light, dark, accent colours, background blur),
+  wallpaper, the dock, sound, network, Bluetooth and more.
+- **Clipboard and drag and drop** between apps, with no clipboard managers that
+  could read everything you copy.
+- **Runs on real hardware** (DRM/KMS, libseat, libinput) or nested in another
+  Wayland session, and recovers from a lost GPU context without losing windows.
+
+## Gallery
+
+<table>
+  <tr>
+    <td><img src="docs/screenshots/readme-launcher.png" alt="The launcher open over the terminals"></td>
+    <td><img src="docs/screenshots/readme-calendar.png" alt="The calendar with two notifications, and their banners"></td>
+  </tr>
+  <tr>
+    <td align="center">The launcher</td>
+    <td align="center">The calendar and notifications</td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/readme-settings.png" alt="Settings, the Appearance page"></td>
+    <td><img src="docs/screenshots/readme-light.png" alt="The light theme"></td>
+  </tr>
+  <tr>
+    <td align="center">Settings</td>
+    <td align="center">The light theme</td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/readme-quick.png" alt="Quick settings"></td>
+    <td></td>
+  </tr>
+  <tr>
+    <td align="center">Quick settings (in a VM: no Wi-Fi, Bluetooth or sound hardware)</td>
+    <td></td>
+  </tr>
+</table>
+
+All pictures are real screenshots of Sash running in a Debian 13 virtual machine
+(`tools/vm/showcase.py`).
+
+## Status
+
+Sash is young. It runs and is usable for testing, but it is not ready to be your
+only desktop yet.
+
+- **Hardware:** tested in a virtual machine and nested in another compositor on
+  every change; first runs on real hardware (NVIDIA, a 5120x1440 panel) are done.
+- **Monitors:** one monitor for now.
+- **Scaling:** everything is drawn and tested at scales 1, 1.5 and 2; the output
+  itself runs at scale 1 until fractional scaling is wired up.
+- **Xwayland:** not supported; Wayland apps only.
+- **Workspaces:** not yet.
+- **Configuration:** everything is set in Settings; there is no config file.
+- **Accessibility and input methods:** keyboard navigation works everywhere; screen
+  readers and input methods (IME) are not supported yet.
+- **Packages:** none for now; build from source. The focus is on making Sash work
+  well first.
+- **Target:** Debian 13 (trixie); everything builds with what trixie ships.
+
+## Building and running
+
+You need Rust (the exact version is pinned in `rust-toolchain.toml`; rustup picks it
+up) and these libraries:
+
+- **Debian 13:** `build-essential pkg-config libxkbcommon-dev libseat-dev libinput-dev
+  libudev-dev libgbm-dev`
+- **Arch Linux:** `base-devel libxkbcommon seatd libinput systemd-libs mesa`
 
 ```sh
-cargo build
-cargo clippy --all-targets -- -D warnings
-cargo fmt --check
-cargo test
-cargo test --features debug-record
-cargo deny check
+cargo build --release
 ```
 
-Nested inside an existing Wayland session (for example Hyprland):
+The dock, the launcher and Settings are separate programs that sash-wm starts
+itself, from `/usr/bin` only (that is how they get their powers). Install them there,
+root-owned:
 
 ```sh
-RUST_LOG=sash_wm=debug cargo run -p sash-wm
+sudo install -o root -g root -m 0755 target/release/sash-shell target/release/sash-settings /usr/bin/
 ```
 
-sash-wm logs the name of its own Wayland socket. Start clients against it
-with `WAYLAND_DISPLAY=<socket> <client>`.
+Debug builds can look in another directory instead: `SASH_DEBUG_PROGRAM_DIR=target/debug`.
 
-On the hardware, from a text console (M9; only by the owner's checklist
-`docs/m9-stage-c.md` on the real machine, with `tools/stage-c.sh`; tested in a VM, see
-`tools/vm/README.md`):
+**Nested** in another Wayland session, to try it out:
 
 ```sh
-sash-wm                               # mod is Super; Super+Shift+E quits
-sash-wm --exit-after 20               # debug builds: a watchdog that quits after 20 s
-sash-wm --mode 5120x1440@60           # debug builds: this mode instead of the rule
-SASH_DEBUG_REJECT_MODES=5120x1440@240 sash-wm   # debug builds: fail these test commits
-SASH_DEBUG_REJECT_ALL_MODES=1 sash-wm           # debug builds: fail every test commit
-tools/stage-c.sh 20 run1 --mode 5120x1440@60   # the owner's stage C runs
+cargo run --release -p sash-wm
 ```
 
-Debug recording for bugs on real hardware (feature `debug-record`, debug builds only;
-see docs/DEBUG.md):
+**On real hardware**, from a text console (Ctrl+Alt+F3, log in), run
+`target/release/sash-wm`. Super+Shift+E quits, and Ctrl+Alt+F1 to F12 always switch
+consoles.
 
-```sh
-cargo build -p sash-wm --features debug-record
-SASH_DEBUG_RECORD=~/.cache/sash/debug target/debug/sash-wm   # mod+F11 writes a bundle
-tools/replay.sh ~/.cache/sash/debug/bundle-<time>           # replay it headless
-```
+A few keys to start with (`mod` is Super on hardware, Alt when nested):
 
-The backend is chosen from the environment: nested (winit) when `WAYLAND_DISPLAY` or
-`DISPLAY` is set, DRM in a local console session (`XDG_SESSION_ID`, `XDG_SEAT` and
-`XDG_VTNR` all set; a remote login is refused). `--backend winit|drm` overrides it.
-The mode is the panel's native resolution at its highest refresh rate, each candidate
-checked with a test commit first (rules in CLAUDE.md).
+| Keys | Action |
+| --- | --- |
+| mod+Space | Open the launcher |
+| mod+Return | Start a terminal |
+| mod+Q | Close the window |
+| mod+F | Switch the window between tiled and floating |
+| mod+H / J / K / L | Move focus left, down, up, right |
+| mod+Left / Right / Up | Snap left, right, maximize |
+| mod+Shift+E | Quit |
 
-The keyboard layout follows `XKB_DEFAULT_LAYOUT`, `XKB_DEFAULT_VARIANT`,
-`XKB_DEFAULT_OPTIONS` (and the other `XKB_DEFAULT_*`); nothing is read from system
-configuration. `tools/drm-probe.py [--all-modes]` lists DRM devices, connectors,
-modes and planes with queries only (no DRM master, no mode set).
+Every key is in [docs/keybinds.md](docs/keybinds.md).
 
-## Synthetic input (debug builds)
+## Project layout
 
-Debug builds open `$XDG_RUNTIME_DIR/sash-wm-input-<wayland socket>.sock` (mode 0600).
-Each line is one command, answered with `ok` or `error: ...`:
+| Crate | What it is |
+| --- | --- |
+| `sash-wm` | The compositor, built on [Smithay](https://github.com/Smithay/smithay) |
+| `sash-shell` | The dock, the launcher, quick settings, notifications and the tray (one program) |
+| `sash-settings` | The Settings app |
+| `sash-ui` | The UI toolkit the apps are made with (CPU drawing, keyboard navigation) |
+| `sash-text` | Text shaping and rendering |
+| `sash-theme` | The colours and sizes of the design, light and dark |
 
-```text
-motion <x> <y>                                  pointer to (x, y), output coordinates
-button <left|right|middle|code> <press|release>
-key <evdev code> <press|release>                e.g. 56 = left Alt
-```
+The design itself (colours, sizes, motion) is in [docs/design.md](docs/design.md);
+how the work is planned and what was decided is in [docs/plan.md](docs/plan.md) and
+[docs/STATUS.md](docs/STATUS.md). Tests, debug tools and measurements:
+[docs/development.md](docs/development.md).
 
-Release builds contain neither this nor the capture code: `tools/check-release.sh`
-checks the release binary (CI runs it).
+## Thanks
 
-## Screenshots (debug builds)
+- **[Smithay](https://github.com/Smithay/smithay)**, the building blocks for Wayland
+  compositors that sash-wm stands on.
+- **[swash](https://github.com/dfrg/swash)**, **[tiny-skia](https://github.com/linebender/tiny-skia)**
+  and **[resvg](https://github.com/linebender/resvg)** for text, drawing and icons.
+- **[zbus](https://github.com/dbus2/zbus)** for D-Bus.
+- **[Manrope](https://github.com/sharanda/manrope)**, the typeface, and
+  **[Tabler Icons](https://tabler.io/icons)**, the interface icons.
 
-```sh
-SASH_CAPTURE_DIR=/tmp/shots cargo run -p sash-wm &
-kill -USR1 <sash-wm pid>     # writes /tmp/shots/sash-wm-capture-1.png
-```
+## Licence
 
-sash-wm renders its current output once more into an offscreen buffer and
-writes it as a PNG; the host screen is never read. Release builds ignore
-SIGUSR1.
-
-## Measurement and similarity tools
-
-- `tools/measure/`: scripted measurements through the synthetic input. Build the
-  measurement binary (optimized, debug assertions on) with
-  `source tools/measure/common.sh && build_measure`, then run
-  `tools/measure/run-drags.sh <log>` (drags on three foot windows),
-  `tools/measure/run-popup.sh <log> <capture dir>` (pavucontrol menu while dragging),
-  `tools/measure/run-resize.sh <log> <steps> <client...>` (configure to first buffer at
-  the new size, keyboard resizes) or
-  `tools/measure/idle.sh <log> <windows> <seconds>` (idle CPU and memory, release
-  build). Each prints frame-time and frame-interval statistics from the log.
-- `tools/similarity/`: the per-milestone similarity check against Smithay's examples.
-  In a venv with `pip install copydetect==0.5.0` and a clone of Smithay at tag
-  `v0.7.0`: `python -I tools/similarity/summary.py sash-wm/src <smithay clone> 25 30 4`;
-  `tools/similarity/pair.py <sash file> <reference file> 25 30` shows what matched.
-
-## Debian 13 (trixie) packages
-
-- Build: `build-essential pkg-config libxkbcommon-dev libseat-dev libinput-dev libudev-dev libgbm-dev`
-- Runtime: `libseat1 libinput10 libudev1 libgbm1 libxkbcommon0`; loaded with dlopen:
-  `libwayland-client0` (nested and tests), `libegl1` and a GL driver (Mesa
-  `libegl-mesa0 libgles2 libgl1-mesa-dri`, or the NVIDIA driver)
-
-## Updating the toolchain
-
-The Rust version is pinned exactly in `rust-toolchain.toml`. To update:
-
-1. `rustup check` to see the current stable version.
-2. Change `channel` in `rust-toolchain.toml` to that exact version (for example `"1.100.0"`).
-3. Run the full check list above, plus the Debian trixie container build.
-4. Commit the toolchain change on its own, with the check output in the commit message.
+Apache-2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).

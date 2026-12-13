@@ -108,7 +108,8 @@ floor 2.39), check-clients and the similarity check pass. The fresh clone passed
 - **D8** snapped groups in floating mode: snapped windows share edges like tiles
   (behaviour schematic, diagram 3); halves, thirds and quarters.
 - **D9** shadows and grain (the blur is built: "Panels from the mockups").
-- **Packaging:** a .deb that installs the binaries root-owned in /usr/bin, the
+- **Packaging:** paused (owner, 2026-12-13): no .deb for now; the focus is on making
+  Sash work well first. When it resumes: the binaries root-owned in /usr/bin, the
   Wayland session file for display managers, the fonts' licences.
 - **Later shell features:** the tray, notifications, volume and network (the D-Bus
   investigation is written, docs/dbus-investigation.md, waiting for the owner); workspaces; multi-monitor.

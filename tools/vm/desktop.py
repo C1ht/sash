@@ -14,7 +14,13 @@
 #   4. after a restart of the session the setting is still there (the dock is light);
 #   5. notifications (B4a): the shell holds org.freedesktop.Notifications on the
 #      session's own bus in the guest; notify-send (made-up text) shows a banner
-#      (screenshot).
+#      (screenshot);
+#   6. the tray (T1): a made-up item (tray-item.py, Gio) registers with the shell's
+#      watcher by its bus name and shows in the capsule (its magenta square found in
+#      the screendump); a click gives it an activation token, then Activate; an
+#      AppIndicator (libayatana-appindicator) registers by object path; a left click
+#      on it opens its menu (it has no Activate), Tab and Enter choose its entry
+#      (screenshots).
 # Nothing runs on the host's display.
 #
 # Usage: python3 -I tools/vm/desktop.py [OUTDIR]   (default ~/.cache/sash/vm/desktop)
@@ -59,6 +65,30 @@ def log(vm, pattern):
     return sh(vm, f"sed 's/\\x1b\\[[0-9;]*m//g' /tmp/sash.log | grep -cE '{pattern}' || true").strip()
 
 
+def magenta(path):
+    """The centre of the pure magenta pixels in a PPM screendump, or None."""
+    with open(path, "rb") as f:
+        data = f.read()
+    parts = data.split(maxsplit=4)
+    w, h = int(parts[1]), int(parts[2])
+    pixels = parts[4] if parts[3] == b"255" else b""
+    xs, ys = [], []
+    for y in range(h):
+        row = pixels[y * w * 3:(y + 1) * w * 3]
+        start = 0
+        while True:
+            i = row.find(b"\xff\x00\xff", start)
+            if i < 0:
+                break
+            if i % 3 == 0:
+                xs.append(i // 3)
+                ys.append(y)
+            start = i + 1
+    if len(xs) < 100:
+        return None
+    return (sum(xs) // len(xs), sum(ys) // len(ys), len(xs))
+
+
 def start(vm):
     sh(vm, "systemctl stop sash-session 2>/dev/null; chvt 1; sleep 1")
     sh(vm, f"/mnt/sash/start-session.sh {RELEASE}; sleep 4")
@@ -76,7 +106,8 @@ try:
     # the cursor theme; a guest set up before then lacks them). Before the session
     # starts, so its user manager has the bus.
     sh(vm, "DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends "
-           "dbus-user-session libnotify-bin >/dev/null 2>&1; true", timeout=900)
+           "dbus-user-session libnotify-bin python3-gi gir1.2-ayatanaappindicator3-0.1 "
+           ">/dev/null 2>&1; true", timeout=900)
     mode = sh(vm, "stat -c '%U %a' /usr/bin/sash-shell /usr/bin/sash-settings").split()
     print("installed:", mode)
 
@@ -161,6 +192,79 @@ try:
     check("notify-send shows a banner (a notification layer surface maps)",
           banners != "0", f"log lines: {banners}")
     shot(vm, "08-notification")
+
+    # 6. The tray: a made-up item registers by its bus name and shows; a click gives
+    # it a token, then Activate; an AppIndicator registers by object path.
+    uid = sh(vm, "id -u sash").strip()
+    sh(vm, "rm -f /tmp/tray-calls /tmp/tray-raw.pid /tmp/tray-ayatana.pid; "
+           "touch /tmp/tray-calls; chmod 666 /tmp/tray-calls")
+    # In a subshell: sh() appends "; echo ..." to the command.
+    sh(vm, f"(runuser -u sash -- env {bus} nohup python3 /mnt/sash/tray-item.py raw "
+           "/tmp/tray-raw.pid /tmp/tray-calls >/dev/null 2>&1 &)")
+    time.sleep(3)
+    listed = sh(vm, f"runuser -u sash -- env {bus} busctl --user get-property "
+                    "org.kde.StatusNotifierWatcher /StatusNotifierWatcher "
+                    "org.kde.StatusNotifierWatcher RegisteredStatusNotifierItems 2>&1")
+    check("a tray item registers with the shell's watcher (by its bus name)",
+          "/StatusNotifierItem" in listed, listed.strip()[-80:])
+    ppm = os.path.join(OUT, "tray.ppm")
+    vm.screendump(ppm, fmt="ppm")
+    found = magenta(ppm)
+    os.remove(ppm)
+    check("its icon shows in the dock's capsule", found is not None and found[1] > H - 110,
+          f"magenta at {found}")
+    if found:
+        vm.pointer_abs(found[0], found[1], W, H)
+        time.sleep(0.3)
+        vm.button("left", True)
+        time.sleep(0.05)
+        vm.button("left", False)
+        time.sleep(2)
+    calls = sh(vm, "cat /tmp/tray-calls").split("\n")
+    calls = [c.strip() for c in calls if c.strip()]
+    tokened = (len(calls) >= 3 and calls[-2].startswith("token ")
+               and calls[-2] != "token 0" and calls[-1] == "activate")
+    check("a click gives the item an activation token, then Activate", tokened,
+          " | ".join(calls[-3:]))
+    wayland = sh(vm, f"ls /run/user/{uid}/ | grep -m1 '^wayland-[0-9]*$'").strip()
+    sh(vm, f"(runuser -u sash -- env {bus} XDG_RUNTIME_DIR=/run/user/{uid} "
+           f"WAYLAND_DISPLAY={wayland} GDK_BACKEND=wayland nohup python3 "
+           "/mnt/sash/tray-item.py ayatana /tmp/tray-ayatana.pid /tmp/tray-calls "
+           ">/dev/null 2>&1 &)")
+    time.sleep(4)
+    listed = sh(vm, f"runuser -u sash -- env {bus} busctl --user get-property "
+                    "org.kde.StatusNotifierWatcher /StatusNotifierWatcher "
+                    "org.kde.StatusNotifierWatcher RegisteredStatusNotifierItems 2>&1")
+    check("an AppIndicator (libayatana) registers by object path",
+          "/org/ayatana/NotificationItem/" in listed, listed.strip()[-120:])
+    # Its icon follows the first one in the capsule (21 wide, 8 apart; found again:
+    # the dock grew). It has no Activate: a left click opens its menu; Tab reaches the
+    # entry, Enter chooses it.
+    vm.screendump(ppm, fmt="ppm")
+    found = magenta(ppm)
+    os.remove(ppm)
+    if found:
+        vm.pointer_abs(found[0] + 29, found[1], W, H)
+        time.sleep(0.3)
+        vm.button("left", True)
+        time.sleep(0.05)
+        vm.button("left", False)
+        time.sleep(2)
+        shot(vm, "10-tray-menu")
+        vm.keys("tab")
+        time.sleep(0.3)
+        vm.keys("ret")
+        time.sleep(2)
+    calls = [c.strip() for c in sh(vm, "cat /tmp/tray-calls").split("\n") if c.strip()]
+    check("an AppIndicator's menu opens on a left click and its entry is chosen",
+          calls[-1:] == ["chosen"], " | ".join(calls[-3:]))
+    exited = log(vm, "sash-shell exited")
+    check("the shell keeps running with the tray", exited == "0", f"restarts: {exited}")
+    vm.pointer_abs(W // 2, H // 3, W, H)
+    time.sleep(0.5)
+    shot(vm, "09-tray")
+    for pidfile in ("/tmp/tray-raw.pid", "/tmp/tray-ayatana.pid"):
+        sh(vm, f"test -s {pidfile} && kill $(cat {pidfile}) 2>/dev/null; true")
     sh(vm, "cp /tmp/sash.log /tmp/sash-desktop.log; systemctl stop sash-session; chvt 1")
     # Leave the guest as it was for the other scenarios: no kept settings (this run
     # chose Light) and no installed shell or Settings.

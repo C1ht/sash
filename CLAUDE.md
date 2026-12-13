@@ -28,6 +28,9 @@ change this file without the owner's approval.
   tools/check-release.sh (run by tools/check-all.sh).
 - Do not create any other crate without asking first.
 - Development platform: Arch Linux. Target distro: Debian 13 (trixie).
+- Packaging is paused (owner, 2026-12-13): no .deb for now; the focus is on making
+  Sash work well first. The notes below about what the .deb would depend on stay as
+  a record for when it resumes. Building with what trixie ships is unchanged.
   Everything must build and run with what trixie ships (see "Target
   constraints").
 
@@ -387,6 +390,22 @@ change this file without the owner's approval.
   Settings checks the session bus; signals only to the sender; image-data kept
   at most 89 x 89). The test VM guest gets dbus-user-session and libnotify-bin
   (apt in the guest).
+
+## The tray (owner, 2026-12-13)
+
+- docs/tray-investigation.md accepted with these answers: build it with the caps;
+  the chevron only when there are more than 3 icons (option b); Passive items hidden
+  in the capsule and listed under the chevron; Activate gets an xdg-activation token
+  first (ProvideXdgActivationToken) where the item has it, else the window opens
+  unfocused; menus in the existing menu style, a submenu replacing the rows with a
+  Back row, no mnemonics, no shortcuts shown; the VM guest gets python3-gi and
+  gir1.2-ayatanaappindicator3-0.1 (apt in the guest).
+- Confirmed by the owner (after T1): the chevron also when only Passive items are
+  left out of the capsule; both watcher names (org.kde and org.freedesktop, asked
+  for without replacing another owner); the limits in the investigation;
+  IconThemePath never read.
+- Titles and menu labels are client text, never logged or recorded. Steps T1 and T2,
+  a report and a STOP after each; tests never reach the owner's session bus.
 
 ## BSP tiling (M3)
 

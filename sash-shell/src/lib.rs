@@ -16,4 +16,7 @@ pub mod recent_files;
 pub mod recents;
 pub mod shell;
 pub mod system;
+#[cfg(test)]
+mod test_bus;
+pub mod tray;
 pub mod wallpaper;

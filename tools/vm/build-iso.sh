@@ -36,7 +36,7 @@ cargo build --locked --release -p sash-shell 2>&1 | tail -1
 cargo build --locked --release -p sash-settings 2>&1 | tail -1
 cp target/release/sash-shell target/release/sash-settings /out/
 ' 2>&1 | grep -v '^info:\|^warn:'
-cp "$ROOT"/tools/vm/*.sh "$ROOT"/tools/stage-c.sh "$ROOT"/tools/drm-probe.py "$ISO_DIR"/
+cp "$ROOT"/tools/vm/*.sh "$ROOT"/tools/vm/tray-item.py "$ROOT"/tools/stage-c.sh "$ROOT"/tools/drm-probe.py "$ISO_DIR"/
 xorriso -as mkisofs -quiet -R -J -V SASH -o "$OUT/sash.iso" "$ISO_DIR"
 rm -rf -- "$SRC" "$ISO_DIR"
 echo "wrote $OUT/sash.iso"

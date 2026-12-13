@@ -42,8 +42,10 @@ use crate::{
 };
 
 mod notify;
+mod tray;
 
 use notify::{BannerSurface, NOTIFY_TIMER, NOTIFY_WAKE};
+use tray::TRAY_WAKE;
 
 /// How far an app tile is dragged before it moves (logical pixels; the spec's 8, as
 /// the snap edge trigger and the inner gap).
@@ -138,6 +140,14 @@ pub struct Shell {
     notify_armed: Option<Duration>,
     /// The center's revision the open calendar's list shows.
     listed: Option<u64>,
+    /// The tray's watcher (main.rs; None in tests unless they give one).
+    tray: Option<crate::tray::watcher::Tray>,
+    /// The tray items, in registration order.
+    tray_items: Vec<crate::tray::Item>,
+    /// Activation tokens asked for by a tray click or a tray menu entry.
+    tray_clicks: HashMap<u64, tray::TrayPending>,
+    /// A tray item's menu (asked for or shown).
+    tray_menu: Option<tray::TrayMenu>,
     /// The banners' clock starts here.
     epoch: Instant,
     /// The blur regions last asked for, by surface (sent again only on a change).
@@ -251,6 +261,10 @@ impl Shell {
             keep_awake: None,
             do_not_disturb: false,
             notifications: None,
+            tray: None,
+            tray_items: Vec::new(),
+            tray_clicks: HashMap::new(),
+            tray_menu: None,
             center: Center::default(),
             banners: Vec::new(),
             notify_actions: HashMap::new(),
@@ -325,6 +339,7 @@ impl Shell {
         self.dock_surface = Some(ctl.create_layer(dock_spec(self.dock.side, self.dock_size)));
         self.tick(ctl);
         self.start_notifications(ctl);
+        self.start_tray(ctl);
     }
 
     fn tick(&mut self, ctl: &mut Ctl) {
@@ -490,6 +505,12 @@ impl Shell {
                 Action::Close(identifiers) => {
                     for identifier in identifiers {
                         ctl.close(&identifier);
+                    }
+                }
+                Action::Tray(key) => self.tray_click(key, ctl),
+                Action::TrayEntry(_) | Action::TraySubmenu(_) | Action::TrayBack => {
+                    if let Owner::TrayMenu(key) = owner {
+                        self.tray_menu_row(key, action, ctl);
                     }
                 }
             }
@@ -1313,6 +1334,9 @@ impl App for Shell {
                             DockEvent::Calendar(rect) => {
                                 self.toggle_popover(popover::Kind::Calendar, rect, ctl)
                             }
+                            DockEvent::Tray(key) => self.tray_click(key, ctl),
+                            DockEvent::TrayMore(rect) => self.tray_more(rect, ctl),
+                            DockEvent::TrayMenu(key, rect) => self.open_tray_menu(key, Some(rect)),
                         }
                     }
                 } else if Some(surface) == self.menu_surface {
@@ -1414,6 +1438,9 @@ impl App for Shell {
                 if self.banner_token(tag, token.clone(), ctl) {
                     return;
                 }
+                if self.tray_token(tag, Some(token.clone())) {
+                    return;
+                }
                 if let Some(index) = self.launches.remove(&tag) {
                     apps::launch(&self.apps.entries[index], Some(&token));
                 }
@@ -1427,6 +1454,7 @@ impl App for Shell {
                 }
                 if tag >= 100 {
                     self.token_waited(tag, ctl);
+                    self.tray_token(tag, None);
                 }
                 if tag == KEEP_AWAKE_TIMER {
                     let quick = self.quick();
@@ -1447,6 +1475,9 @@ impl App for Shell {
                 }
                 if tag == NOTIFY_WAKE {
                     self.notifications_arrived(ctl);
+                }
+                if tag == TRAY_WAKE {
+                    self.tray_arrived(ctl);
                 }
             }
         }

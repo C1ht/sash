@@ -60,6 +60,16 @@ pub enum NoteIcon {
     },
 }
 
+impl std::fmt::Debug for NoteIcon {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            NoteIcon::None => f.write_str("None"),
+            NoteIcon::Name(_) => f.write_str("Name"),
+            NoteIcon::Image { width, height, .. } => write!(f, "Image({width}x{height})"),
+        }
+    }
+}
+
 /// An action button: the key goes back to the app, the label is shown.
 #[derive(Clone)]
 pub struct Action {
@@ -125,7 +135,7 @@ fn hint<T: TryFrom<OwnedValue>>(hints: &HashMap<String, OwnedValue>, name: &str)
 }
 
 /// A theme icon name from an app: never a path or a URI.
-fn icon_name(name: &str) -> Option<IconName> {
+pub(crate) fn icon_name(name: &str) -> Option<IconName> {
     if name.is_empty() || name.contains('/') || name.contains(':') {
         return None;
     }

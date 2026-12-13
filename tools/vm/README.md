@@ -22,6 +22,10 @@ guest (`ssh/`) and the results (`out/`). Nothing depends on a temporary director
 - `start-session.sh` (in the guest): sash-wm for `sash` in a logind session on VT 2,
   like a display manager would start it (no `--backend`: sash-wm chooses DRM itself).
 - `foot.sh` (in the guest): a foot window on sash-wm.
+- `showcase.py`: the README's screenshots, from the guest's own display (looked at
+  before they are kept in docs/screenshots/).
+- `tray-item.py` (in the guest, desktop.py step 6): a made-up tray item (Gio, by bus
+  name, a magenta pixmap, logging its calls) or an AppIndicator (by object path).
 - `build-iso.sh`: the trixie-built binaries, the guest scripts, `tools/stage-c.sh` and
   `tools/drm-probe.py` on an ISO.
 - `scenario.py`: every check, PASS/FAIL, screenshots and logs: start (backend chosen

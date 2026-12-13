@@ -27,6 +27,8 @@ fn main() {
         .with_notifications(Some(
             sash_shell::notifications::server::Notifications::session(),
         ))
+        // The tray's watcher on the session bus (CLAUDE.md, "The tray"); only here.
+        .with_tray(Some(sash_shell::tray::watcher::Tray::session()))
         .with_brightness(
             sash_shell::system::brightness::Logind::system()
                 .map(|l| Box::new(l) as Box<dyn sash_shell::system::brightness::Brightness>),

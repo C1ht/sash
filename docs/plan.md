@@ -1160,3 +1160,149 @@ docs/design.md (the B4b proposals).
   on a screen under about 850 logical pixels high it no longer fits above the
   dock (no scrolling). Client text has no plain text to compare in tests, so
   rows are told apart by their times.
+
+### The tray: investigation (2026-12-13)
+
+The owner asked for the dock's tray as in the mockup 09. CLAUDE.md asks for a trust
+investigation first: docs/tray-investigation.md. Nothing is built.
+
+- The mockup: a capsule 34 high, radius 13, fill 8%, padding 0 8, gap 8 (already in
+  docs/design.md), holding an up-chevron 13 px and three app icons at 21 (116 wide).
+- The protocol: StatusNotifierItem over the session bus (sash-shell would be both
+  the watcher and the host), menus through com.canonical.dbusmenu. No new crate.
+- Trust: any session program can register an item; nothing in the protocol says who
+  an item belongs to. Proposed: caps on items, sizes and rates, client text
+  everywhere, calls with a timeout on the D-Bus thread, focus only through a token.
+- Steps T1 (watcher, host, capsule, clicks, chevron) and T2 (menus), a report and a
+  STOP after each. Nine decisions for the owner (section 9 of the investigation).
+
+### Tray T1 (2026-12-13)
+
+The owner's answers to docs/tray-investigation.md, section 9: build it with the caps;
+the chevron only when there are more than 3 icons (option b); Passive items hidden
+in the capsule and listed under the chevron; the token first through
+ProvideXdgActivationToken, else the window opens unfocused; menus in the existing
+menu style with a Back row (T2); the VM guest gets python3-gi and
+gir1.2-ayatanaappindicator3-0.1. Built as proposed, not answered on their own:
+both watcher names, the limits, IconThemePath ignored. The decisions are meant for
+CLAUDE.md ("The tray"); that edit waits for the owner.
+
+Built:
+
+- sash-shell/src/tray/: the model (Status, Item, the pixmap check: the first 8
+  entries, sides 1 to 1024, length exact; the smallest at least 42 wide, else the
+  largest; ARGB in network order to premultiplied RGBA, kept at most 89; theme
+  names never paths) and the capsule's split (up to 3 items that are not Passive;
+  the rest under the chevron).
+- tray/watcher.rs: org.kde.StatusNotifierWatcher and
+  org.freedesktop.StatusNotifierWatcher served in the builder (no call before the
+  interface is there), each name asked for with DoNotQueue (never replacing another
+  owner). An item registers by bus name or by object path (then it is the caller's
+  own connection); a name that is not the caller's own must be owned by the caller,
+  so a program cannot register another program's items. Caps: 3 items per
+  connection, 34 in all (over them: refused and counted). Each item has its own
+  thread (a hanging app stalls only itself; calls time out after 2 s): it reads
+  every property (the KDE interface, else the freedesktop one), follows the item's
+  signals with at most 13 re-reads a second (changes merged; clicks still made at
+  once), calls ProvideXdgActivationToken then Activate, and goes when its
+  connection or name goes (NameOwnerChanged). Registered and Unregistered signals
+  are sent on both interfaces. Nothing an item sends is logged.
+- The shell (shell/tray.rs): only main.rs connects to the session bus; a re-read
+  that changes nothing shown is dropped (apps resend the same icon often); a new
+  item set rebuilds the dock, a new picture only swaps it. A click asks sash-wm for
+  a token (1 s at most, then without one), then the item is activated with it.
+  The chevron opens the existing menu style with one row per item not in the
+  capsule (its title, else its id, else "Tray item"); a row activates it the same
+  way. Accessible names: the item's title (client text); the chevron "Tray: more
+  items"; the capsule is one keyboard group.
+- The dock: the capsule first in the right zone, 17 past the last tile's gap and 25
+  from the network glyph (mockup 09); vertical on a left or right dock with the
+  chevron pointing away from the edge. sash-ui gets Tabler's chevron-up (MIT, the
+  set already in NOTICE).
+
+Not in T1 (to report):
+
+- Middle click (SecondaryActivate) and the wheel (Scroll): sash-ui's pointer has
+  no middle button and its wheel event is not tied to a widget. Left out rather
+  than built half.
+- Right click does nothing until T2 (menus); an ItemIsMenu item is activated like
+  the others until then.
+- NeedsAttention with no attention icon: the item's own icon, no mark. The dock
+  has no needs-attention mark yet (windows neither); it needs a design value.
+- Tooltips, overlay icons, AttentionMovieName: not used (as proposed).
+- AppIndicator items (libayatana-appindicator, what most apps use) have no
+  Activate method (checked in the VM: "No such method"): until T2 a left click on
+  them does nothing; their menu is the way in.
+- Trixie's Adwaita ships only symbolic status icons: an item asking for
+  "dialog-information" finds only dialog-information-symbolic and shows the
+  fallback glyph (seen in the VM). Trying the -symbolic name as a fallback is a
+  proposal, not built. Ignoring IconThemePath means an app that ships its own icon
+  files and sends no pixmap shows the fallback glyph too.
+- The pixmap caps apply after the whole D-Bus reply is read (zbus reads it first;
+  the bus's own message size limit bounds it).
+- The chevron's list has no row cap (at most 31 rows with the caps).
+- Test gaps: goldens only for three items with the chevron at x1, dark and light
+  (the investigation listed one, three and more, at two scales); a theme-named
+  tray icon is not drawn by any test (pictures and the fallback only); the side
+  docks are checked by rectangles (a column, 8 apart, centred), not by goldens.
+
+Tests: the model (split, pixmap checks, names never paths, the attention icon); the
+watcher on a private dbus-daemon (by name: read, NewStatus followed, the token then
+Activate, gone with its connection; a second watcher gets Taken; by path; the cap
+of 3; another program's unique name and well-known name refused, checked with a
+mutation: without the check the test fails); end to end in sash-wm's harness (one
+item and no chevron; a click activates it with sash-wm's token; five items with one
+Passive: three in the capsule, the chevron, its list holds the Passive one and the
+fifth, a row activates with a token; back to three: no chevron; none: no capsule);
+goldens dock-tray dark and light (looked at); the capsule on a side dock is a column; the VM scenario (desktop.py, 14 of 14: a Gio item by bus name shows in the capsule, a click gives it a 32-byte token then Activate; an AppIndicator registers by object path; the shell keeps running); the contact sheets re-blessed for the
+new glyph (looked at).
+
+### Tray T2, menus (2026-12-13)
+
+The owner confirmed after T1: the chevron also when only Passive items are left out,
+both watcher names, the limits, IconThemePath never read (CLAUDE.md, "The tray").
+
+Built:
+
+- tray/menu.rs: a GetLayout reply read into entries: labels as client text without
+  the access-key marks ("_" goes, "__" is "_"), separators, enabled, check and radio
+  states, submenus; invisible entries left out; at most 144 entries in all and 3
+  levels (a deeper submenu shows as an empty submenu row). Shortcuts and icons are
+  not kept (the dock's menu style has neither).
+- The watcher: an item's thread reads its menu (AboutToShow(0), then GetLayout of
+  the whole tree with only the properties used), sends a chosen entry's "clicked"
+  Event after ProvideXdgActivationToken with the click's token, reports an Activate
+  that the item does not have (UnknownMethod: libayatana's items) and follows the
+  menu's LayoutUpdated and ItemsPropertiesUpdated (merged with the 13 a second
+  rule).
+- The shell: a right click or the Menu key on an item, a left click on an item that
+  is a menu (ItemIsMenu) or has no Activate, and a row of the chevron's list for
+  such an item, ask for its menu; it opens over the item's icon (over the chevron
+  for an item under it) in the dock's menu style when the app answers (an empty
+  menu opens nothing). A submenu row replaces the rows with its own, Back first; a
+  menu that changes while open is read again and its rows replaced, the submenu kept
+  if it is still there. A chosen entry asks sash-wm for a token (1 s at most), then
+  the app gets it and "clicked". The menu goes when its item goes.
+- Rows: the check glyph before a chosen check or radio entry, a chevron-right
+  before a submenu entry, Back with chevron-left (docs/design.md, PROPOSAL); disabled
+  entries are drawn disabled; no separator first, last or twice.
+
+Not in T2: icons in menu rows (dbusmenu icon-name and icon-data), shortcuts, and
+"hovered" events; an unchosen check or radio entry shows no glyph (no empty box);
+the accessible state of a chosen entry is its glyph's name ("Selected"), not a
+checked state (sash-ui's buttons have none). Middle click and the wheel, and the
+attention mark, are still not built (T1's list).
+
+Tests: the layout reader (labels, separators, checks, disabled, invisible left out,
+the third level kept and a fourth not, the 144 cap); the watcher on a private bus
+(AboutToShow before GetLayout, the token before "clicked", LayoutUpdated reported,
+an item with no Activate reported); end to end in sash-wm's harness (a right click
+asks for the menu, the rows, into a submenu and Back, an entry chosen with
+sash-wm's token, the menu after an Activate that is not there, a menu item's left
+click asks for its menu and never activates); goldens tray-menu and tray-submenu
+(dark, looked at); the VM scenario, 15 of 15 (a real AppIndicator: a left click
+opens its menu above the dock at the tiles' menu height, "_Example" shown as
+"Example", Tab and Enter choose it and the app's GTK handler runs).
+- Tray menus open over the item at the height of the tiles' menus (an icon is 21,
+  a tile 55: the first VM run showed the menu over the dock).
+

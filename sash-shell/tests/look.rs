@@ -474,3 +474,191 @@ fn a_notification_banner() {
     banner.ui.draw(&mut canvas);
     golden("notification-dark-x2", &pixels, w2, h2);
 }
+
+/// The tray capsule (mockup 09; CLAUDE.md, "The tray"): three items (made-up
+/// pictures: a teal disc, a blue square, a white ring) with the chevron, dark and light.
+#[test]
+fn the_dock_with_the_tray() {
+    use sash_shell::{
+        dock::TrayTile,
+        notifications::{NoteIcon, banner::note_icon},
+    };
+    use sash_ui::Text;
+    let picture = |paint: &dyn Fn(f32, f32) -> [u8; 4]| {
+        let side = 42u32;
+        let mut rgba = Vec::with_capacity((side * side * 4) as usize);
+        for y in 0..side {
+            for x in 0..side {
+                let (dx, dy) = (x as f32 - 20.5, y as f32 - 20.5);
+                rgba.extend_from_slice(&paint(dx, dy));
+            }
+        }
+        NoteIcon::Image {
+            width: side,
+            height: side,
+            rgba: rgba.into(),
+        }
+    };
+    let pictures = [
+        picture(&|dx, dy| {
+            if dx * dx + dy * dy < 400.0 {
+                [94, 196, 190, 255]
+            } else {
+                [0; 4]
+            }
+        }),
+        picture(&|dx, dy| {
+            if dx.abs() < 17.0 && dy.abs() < 17.0 {
+                [10, 132, 255, 255]
+            } else {
+                [0; 4]
+            }
+        }),
+        picture(&|dx, dy| {
+            let d = (dx * dx + dy * dy).sqrt();
+            if (14.0..20.0).contains(&d) {
+                [235, 235, 235, 255]
+            } else {
+                [0; 4]
+            }
+        }),
+    ];
+    for (theme, name) in [
+        (Theme::dark(), "dock-tray-dark-x1"),
+        (Theme::light(), "dock-tray-light-x1"),
+    ] {
+        let apps = apps();
+        let loader = Rc::new(RefCell::new(IconLoader::system()));
+        let mut dock = Dock::new(theme, loader.clone(), dock::Side::Bottom);
+        let tiles = pictures
+            .iter()
+            .enumerate()
+            .map(|(i, p)| TrayTile {
+                key: i as u64 + 1,
+                icon: note_icon(&loader, p).expect("a picture"),
+                name: Text::from("Example"),
+            })
+            .collect();
+        dock.set_tray(tiles, true);
+        let mut windows = HashMap::new();
+        windows.insert(1, win("t", "foot", dock::FOCUSED));
+        let clock = Local {
+            hour: 14,
+            minute: 32,
+            second: 0,
+            weekday: 6,
+            day: 7,
+            month: 10,
+            year: 2026,
+        };
+        dock.update(&apps, &windows, false, Some(clock));
+        let w = dock.width();
+        let h = dock::HEIGHT as u32;
+        View::configure(&mut dock.ui, (w, h));
+        let mut pixels = vec![0u8; (w * h * 4) as usize];
+        let mut canvas =
+            Canvas::new(&mut pixels, w, h, Rect::new(0, 0, w as i32, h as i32)).expect("canvas");
+        dock.ui.draw(&mut canvas);
+        // The capsule: 116 wide (8 + 13 + 3 x (8 + 21) + 8) and 34 high, 17 past the
+        // last tile's gap and 25 from the network glyph.
+        let (items, chevron) = dock.tray_rects();
+        let chevron = chevron.expect("the chevron");
+        assert_eq!(chevron.x - 8, items[2].1.x + 21 + 8 - 116);
+        golden(name, &pixels, w, h);
+    }
+}
+
+/// On a left or right dock the capsule is a column: the chevron first, then the items
+/// 8 apart along the dock, centred across it (CLAUDE.md, "The tray").
+#[test]
+fn the_tray_on_a_side_dock_is_a_column() {
+    use sash_shell::dock::TrayTile;
+    use sash_ui::{
+        Text,
+        icon::{Symbol, SymbolIcon},
+    };
+    for side in [dock::Side::Left, dock::Side::Right] {
+        let loader = Rc::new(RefCell::new(IconLoader::system()));
+        let mut dock = Dock::new(Theme::dark(), loader.clone(), side);
+        let tiles = (1..=3)
+            .map(|key| TrayTile {
+                key,
+                icon: SymbolIcon::new(loader.clone(), Symbol::App),
+                name: Text::from("Example"),
+            })
+            .collect();
+        dock.set_tray(tiles, true);
+        dock.update(&apps(), &HashMap::new(), false, None);
+        let size = dock.size();
+        View::configure(&mut dock.ui, size);
+        let (items, chevron) = dock.tray_rects();
+        let chevron = chevron.expect("the chevron");
+        assert_eq!(items.len(), 3);
+        assert!(
+            chevron.y + chevron.h <= items[0].1.y,
+            "{side:?}: the chevron first"
+        );
+        for pair in items.windows(2) {
+            assert_eq!(pair[1].1.y - (pair[0].1.y + 21), 8, "{side:?}: 8 apart");
+            assert_eq!(pair[1].1.x, pair[0].1.x, "{side:?}: one column");
+        }
+        assert_eq!(
+            chevron.x + chevron.w / 2,
+            items[0].1.x + items[0].1.w / 2,
+            "{side:?}: centred across"
+        );
+    }
+}
+
+/// A tray item's menu (T2): made-up entries, a separator, a chosen check entry, a
+/// disabled one, a submenu; and that submenu, with Back first.
+#[test]
+fn a_tray_menu() {
+    use sash_shell::{
+        menu::Menu,
+        tray::menu::{Entry, Toggle},
+    };
+    use sash_text::ClientText;
+    let e = |id: i32, label: &str| Entry {
+        id,
+        label: ClientText::from(label),
+        enabled: true,
+        separator: label.is_empty(),
+        toggle: Toggle::None,
+        submenu: false,
+        children: Vec::new(),
+    };
+    let entries = [
+        e(1, "Show window"),
+        e(2, ""),
+        Entry {
+            toggle: Toggle::Check(true),
+            ..e(3, "Mute sounds")
+        },
+        Entry {
+            enabled: false,
+            ..e(4, "Offline")
+        },
+        Entry {
+            submenu: true,
+            children: vec![e(6, "Online"), e(7, "Away")],
+            ..e(5, "Status")
+        },
+        e(8, ""),
+        e(9, "Quit"),
+    ];
+    let loader = Rc::new(RefCell::new(IconLoader::system()));
+    for (name, level, nested) in [
+        ("tray-menu-dark-x1", &entries[..], false),
+        ("tray-submenu-dark-x1", &entries[4].children[..], true),
+    ] {
+        let mut menu = Menu::for_tray_menu(Theme::dark(), &loader, 1, level, nested);
+        let (w, h) = menu.size();
+        View::configure(&mut menu.ui, (w, h));
+        let mut pixels = vec![0u8; (w * h * 4) as usize];
+        let mut canvas =
+            Canvas::new(&mut pixels, w, h, Rect::new(0, 0, w as i32, h as i32)).expect("canvas");
+        menu.ui.draw(&mut canvas);
+        golden(name, &pixels, w, h);
+    }
+}
