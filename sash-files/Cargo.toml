@@ -19,6 +19,10 @@ sash-ui = { path = "../sash-ui" }
 # statvfs for the drives' free space (owner, 2026-12-13); the crate and feature
 # sash-wm already uses.
 nix = { version = "0.31", default-features = false, features = ["fs"] }
+# UDisks2 for other drives (CLAUDE.md, "Files": through the same zbus as sash-shell).
+zbus = { version = "=5.19.0", default-features = false, features = ["async-io", "blocking-api"] }
 
 [dev-dependencies]
+# A stand-in UDisks2 over a socket pair (tests only).
+zbus = { version = "=5.19.0", default-features = false, features = ["async-io", "blocking-api", "p2p"] }
 png = "0.18"

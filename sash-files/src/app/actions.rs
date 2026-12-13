@@ -665,8 +665,19 @@ impl FilesApp {
                     .first()
                     .and_then(|p| self.all.iter().find(|it| &it.path == p))
                     .is_some_and(|it| it.entry.kind != Kind::Other);
+                let one_folder = self.chosen().len() == 1
+                    && self
+                        .chosen()
+                        .first()
+                        .and_then(|p| self.all.iter().find(|it| &it.path == p))
+                        .is_some_and(|it| it.entry.kind == Kind::Folder);
                 vec![
                     ("Open", A::Open, one_folder_or_file),
+                    (
+                        "Open in new tab",
+                        A::OpenInTab,
+                        one_folder && self.tabs.len() < super::MAX_TABS,
+                    ),
                     ("Cut", A::Cut, any && folder),
                     ("Copy", A::Copy, any),
                     ("Rename", A::Rename, any && folder),
@@ -719,6 +730,11 @@ impl FilesApp {
             A::Open => {
                 if let Some(i) = self.cursor.or_else(|| self.selected.first().copied()) {
                     self.open(i, ctl);
+                }
+            }
+            A::OpenInTab => {
+                if let [path] = self.chosen().as_slice() {
+                    self.new_tab(Some(Place::Folder(path.clone())));
                 }
             }
             A::Cut => self.copy_selection(true),

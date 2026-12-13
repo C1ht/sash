@@ -308,6 +308,16 @@ is 1500 x 947: the bar 34, then the content 913. Window glass as Settings
 (47 high: tabs 34 high radius 8, the active one white 12% with a 19 px close
 button of white 8%, the others text only at 62%; a 34 x 34 "+" of white 8%) comes
 with tabs (F3).
+  Tabs as built (F3): the row padding 0 13, gap 8; a tab's label 13/500 (92% shown,
+  62% the others), padding 0 13 (0 8 on the right of the shown tab, before its close
+  button), the close glyph 13 at 62%; the shown tab has a close button only when
+  there are two or more. PROPOSALS (the mockup shows widths only for its own titles):
+  a tab is at most 233 wide (the sidebar's width), the tabs share the row when it is
+  narrower (at least 34 each); at most 13 tabs, then "+" is disabled.
+  Other drives as built (F3): under System, each as the System row (the eject
+  button inside the row, at its end); a mounted drive has the usage bar and "212 GB
+  free"; PROPOSAL: a drive not mounted yet shows "64 GB, not opened" (13/400 at 58%)
+  where the bar would be.
 - Toolbar 55 high, padding 0 13, gap 8, a hairline below. Buttons 34 x 34,
   radius 8, white 8%, glyph 17 (24 grid, stroke 1.8): back (92%), forward (62%
   when it has nowhere to go), search, the list view and grid view (the chosen one

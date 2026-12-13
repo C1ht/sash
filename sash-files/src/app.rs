@@ -29,6 +29,9 @@ use sash_ui::{
 };
 
 mod actions;
+mod devices;
+mod tabs;
+pub use tabs::MAX_TABS;
 
 /// A menu row: label, action, checked (a sort choice), enabled.
 type MenuOption = (&'static str, MenuAction, Option<bool>, bool);
@@ -120,6 +123,13 @@ enum Target {
     Cancel,
     ConfirmYes,
     ConfirmNo,
+    /// The tab row (F3): a tab, the shown tab's close button, a new tab.
+    Tab(usize),
+    CloseTab(usize),
+    NewTab,
+    /// The sidebar's other drives (F3): open one (mounting it), eject one.
+    Drive(usize),
+    Eject(usize),
 }
 
 /// A line of the content: a heading, a row of grid cells, or a list row.
@@ -135,6 +145,7 @@ enum MenuAction {
     Sort(SortBy),
     Ascending(bool),
     Open,
+    OpenInTab,
     Cut,
     Copy,
     Paste,
@@ -267,6 +278,13 @@ pub struct FilesApp {
     collapse: Option<usize>,
     /// A cut was pasted: the session's clipboard is cleared (with the next Ctl).
     clear_session: bool,
+    // F3: tabs (tabs.rs); the shown tab's state is in the fields above.
+    tabs: Vec<tabs::Tab>,
+    active_tab: usize,
+    /// Where a tab shown again was scrolled, until its listing arrives.
+    pending_top: Option<usize>,
+    // F3: other drives (devices.rs).
+    devices: devices::DeviceState,
 }
 
 fn insets(top: i32, right: i32, bottom: i32, left: i32) -> Insets {
@@ -400,7 +418,12 @@ impl FilesApp {
             drop_target: None,
             collapse: None,
             clear_session: false,
+            tabs: Vec::new(),
+            active_tab: 0,
+            pending_top: None,
+            devices: devices::DeviceState::default(),
         };
+        app.tabs.push(tabs::Tab::at(app.place.clone()));
         app.rebuild();
         app
     }
@@ -415,7 +438,9 @@ impl FilesApp {
         }));
         ctl.accept_drops(&[crate::uri::URI_LIST]);
         let waker = ctl.waker();
+        let drives_waker = waker.clone();
         self.io = Some(Io::start(move |tag| waker.wake(tag)));
+        self.start_drives(move || drives_waker.wake(crate::drives::DRIVES_WAKE));
         self.blur = ctl.has_blur();
         self.apply_theme();
         self.load();
@@ -464,8 +489,12 @@ impl FilesApp {
             failed,
         } = reply
         else {
-            if let Reply::Usage { usage, .. } = reply {
-                self.usage = usage;
+            if let Reply::Usage { path, usage } = reply {
+                if path == Path::new("/") {
+                    self.usage = usage;
+                } else {
+                    self.drive_usage(path, usage);
+                }
                 self.rebuild();
             }
             return;
@@ -502,6 +531,9 @@ impl FilesApp {
             .map(|(i, _)| i)
             .collect();
         self.cursor = cursor.and_then(|c| self.shown.iter().position(|&a| self.all[a].path == c));
+        if let Some(top) = self.pending_top.take() {
+            self.top = top;
+        }
         self.clamp_top();
         if !pending.is_empty() {
             self.anchor = self.cursor;
@@ -599,7 +631,7 @@ impl FilesApp {
             0
         };
         let w = self.size.0 - SIDEBAR - 1 - details;
-        let h = self.size.1 - TOOLBAR - 1 - 1 - STATUS;
+        let h = self.size.1 - tabs::TAB_ROW - TOOLBAR - 1 - 1 - STATUS;
         (w.max(1), h.max(1))
     }
 
@@ -1095,6 +1127,7 @@ impl FilesApp {
         for c in children {
             self.ui.remove(c);
         }
+        self.build_tabs(root);
         self.build_toolbar(root);
         self.ui.add(root, hairline());
         let body = self
@@ -1452,39 +1485,9 @@ impl FilesApp {
         );
         self.side_row(drive, Symbol::Drive, "System", Target::Go(system), selected);
         if let Some(usage) = self.usage {
-            let bars = self.ui.add(
-                drive,
-                Node::column()
-                    .width(Size::Flex(1))
-                    .padding(insets(0, 0, 0, 10))
-                    .spacing(6),
-            );
-            let width = SIDEBAR - 13 - 10 - 10 - 10;
-            let track = self.ui.add(
-                bars,
-                Node::row()
-                    .width(Size::Fixed(width))
-                    .height(Size::Fixed(USAGE_BAR))
-                    .radius(2.0)
-                    .fill(Paint::Overlay(Overlay::Strong)),
-            );
-            let used = ((width as f32 * usage.used()).round() as i32).clamp(0, width);
-            if used > 0 {
-                self.ui.add(
-                    track,
-                    Node::row()
-                        .width(Size::Fixed(used))
-                        .height(Size::Fixed(USAGE_BAR))
-                        .radius(2.0)
-                        .fill(Paint::Accent),
-                );
-            }
-            self.ui.add(
-                bars,
-                Node::label(format!("{} free", format::size(usage.free)))
-                    .level(TextLevel::Tertiary),
-            );
+            self.usage_bar(drive, usage);
         }
+        self.build_devices(side);
         self.ui.add(side, Node::spacer());
         if let Some(trash) = self.trash.clone() {
             let place = Place::Folder(trash);
@@ -2390,6 +2393,23 @@ impl FilesApp {
                         Target::Cancel => self.cancel_job(),
                         Target::ConfirmYes => self.confirm(),
                         Target::ConfirmNo => self.cancel_confirm(),
+                        Target::Tab(i) => {
+                            self.switch_tab(i);
+                            self.focus_after = Some(Target::Tab(self.active_tab));
+                            self.rebuild();
+                        }
+                        Target::CloseTab(i) => {
+                            self.close_tab(i);
+                            self.focus_after = Some(Target::Tab(self.active_tab));
+                            self.rebuild();
+                        }
+                        Target::Drive(i) => self.open_drive(i),
+                        Target::Eject(i) => self.eject_drive(i),
+                        Target::NewTab => {
+                            self.new_tab(None);
+                            self.focus_after = Some(Target::NewTab);
+                            self.rebuild();
+                        }
                     }
                 }
                 UiEvent::TextChanged(node) if Some(node) == self.rename_field => {
@@ -2461,6 +2481,26 @@ impl FilesApp {
         {
             // A click elsewhere keeps the old name.
             self.cancel_rename();
+        }
+        // Tabs, also from a text field.
+        match input {
+            Input::Shortcut('t') => {
+                self.new_tab(None);
+                return false;
+            }
+            Input::Shortcut('w') => {
+                self.close_tab(self.active_tab);
+                return false;
+            }
+            Input::Key(Key::Tab) if self.modifiers.ctrl => {
+                self.step_tab(!self.modifiers.shift);
+                return false;
+            }
+            Input::Key(Key::PageDown | Key::PageUp) if self.modifiers.ctrl => {
+                self.step_tab(matches!(input, Input::Key(Key::PageDown)));
+                return false;
+            }
+            _ => {}
         }
         if !in_field {
             match input {
@@ -2867,6 +2907,7 @@ impl App for FilesApp {
             }
             Event::Woken { .. } => {
                 self.drain_io();
+                self.drain_drives();
                 self.flush(ctl);
             }
             Event::Setting { key, value } => {

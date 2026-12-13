@@ -752,3 +752,210 @@ fn speed_of_a_scroll_a_click_and_a_redraw() {
         app.ui.tree().order().len()
     );
 }
+
+/// Tabs (F3): Ctrl+T opens one at the same place; each keeps its folder, history and
+/// selection; Ctrl+Tab, Ctrl+PageUp and a click switch; Ctrl+W and the close button
+/// close (never the last); at most MAX_TABS. A golden with three tabs.
+#[test]
+fn tabs_keep_their_own_place() {
+    let s = Scratch::new("tabs");
+    let (loader, mime) = fixtures(&s.0);
+    let home = home(&s.0);
+    let mut app = app(&s.0, &home, mime, loader);
+    app.inline = true;
+    let docs = Place::Folder(home.join("Documents"));
+    click_item(&mut app, "Notes.txt", Duration::ZERO);
+    assert_eq!(app.tabs(), (1, 0));
+    assert!(
+        named(&app, "Close tab Documents").is_none(),
+        "the last tab has no close"
+    );
+
+    send(&mut app, Input::Shortcut('t'), Duration::ZERO);
+    assert_eq!(app.tabs(), (2, 1));
+    assert_eq!(app.place, docs, "a new tab opens where the window was");
+    assert!(app.selected.is_empty(), "with nothing selected");
+    app.go(Place::Folder(home.join("Documents/Invoices")));
+    assert_eq!(app.shown.len(), 2);
+
+    // Back to the first: its folder and its selection.
+    modifiers(&mut app, true, false, false);
+    send(&mut app, Input::Key(Key::Tab), Duration::ZERO);
+    modifiers(&mut app, false, false, false);
+    assert_eq!(app.tabs(), (2, 0));
+    assert_eq!(app.place, docs);
+    let notes = index_of(&app, "Notes.txt");
+    assert!(app.selected.contains(&notes), "the selection came back");
+    // The second kept its folder and its history.
+    modifiers(&mut app, true, false, false);
+    send(&mut app, Input::Key(Key::PageUp), Duration::ZERO);
+    modifiers(&mut app, false, false, false);
+    assert_eq!(app.tabs(), (2, 1));
+    assert_eq!(app.place, Place::Folder(home.join("Documents/Invoices")));
+    app.go_back();
+    assert_eq!(app.place, docs, "Back works per tab");
+
+    // A third tab, a golden, a click on the first tab, the close button.
+    app.new_tab(Some(Place::Folder(home.join("Downloads"))));
+    assert_eq!(app.tabs(), (3, 2));
+    let (pixels, w, h) = render(&mut app, 1.0);
+    golden("files-tabs-dark-x1", &pixels, w, h);
+    let first = named(&app, "Tab Documents").expect("the first tab");
+    click(&mut app, first, Duration::ZERO);
+    assert_eq!(app.tabs(), (3, 0));
+    let close = named(&app, "Close tab Documents").expect("the shown tab's close");
+    click(&mut app, close, Duration::ZERO);
+    assert_eq!(app.tabs(), (2, 0));
+    assert_eq!(
+        app.place, docs,
+        "the next tab is shown (Documents, then Downloads)"
+    );
+    send(&mut app, Input::Shortcut('w'), Duration::ZERO);
+    send(&mut app, Input::Shortcut('w'), Duration::ZERO);
+    assert_eq!(app.tabs(), (1, 0), "the last tab stays");
+    assert_eq!(app.place, Place::Folder(home.join("Downloads")));
+
+    for _ in 0..20 {
+        send(&mut app, Input::Shortcut('t'), Duration::ZERO);
+    }
+    assert_eq!(app.tabs().0, sash_files::app::MAX_TABS);
+    let new = app.control("New tab").unwrap();
+    assert!(app.ui.tree().is_disabled(new));
+    assert!(app.ui.issues().is_empty(), "{:?}", app.ui.issues());
+}
+
+/// The control with this accessible name, own or client text (folder names).
+fn named(app: &FilesApp, name: &str) -> Option<sash_ui::tree::NodeId> {
+    let client = sash_text::ClientText::new(name.as_bytes());
+    app.ui.semantics().into_iter().find_map(|s| match s.name {
+        Some(sash_ui::Text::Own(o)) if o == name => Some(s.id),
+        Some(sash_ui::Text::Client(c)) if *c == client => Some(s.id),
+        _ => None,
+    })
+}
+
+/// A stand-in for UDisks2 (made-up drives): a stick that mounts on a scratch folder and
+/// ejects, and a drive whose mount is refused.
+struct FakeDrives {
+    stick_at: PathBuf,
+    mounted: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ejected: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl sash_files::drives::Udisks for FakeDrives {
+    fn drives(&mut self) -> Result<Vec<sash_files::drives::Drive>, ()> {
+        use sash_files::drives::{Drive, DriveId};
+        use std::sync::atomic::Ordering;
+        let mut out = vec![Drive {
+            id: DriveId::for_tests("/disk/locked"),
+            label: sash_text::ClientText::new(b"Made-up Locked Disk"),
+            mount: None,
+            size: 64_000_000_000,
+            removable: false,
+            can_eject: false,
+        }];
+        if !self.ejected.load(Ordering::SeqCst) {
+            out.push(Drive {
+                id: DriveId::for_tests("/disk/stick"),
+                label: sash_text::ClientText::new(b"Made-up Stick"),
+                mount: self
+                    .mounted
+                    .load(Ordering::SeqCst)
+                    .then(|| self.stick_at.clone()),
+                size: 16_000_000_000,
+                removable: true,
+                can_eject: true,
+            });
+        }
+        Ok(out)
+    }
+    fn mount(&mut self, id: &sash_files::drives::DriveId) -> Result<PathBuf, ()> {
+        if *id == sash_files::drives::DriveId::for_tests("/disk/stick") {
+            self.mounted
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            Ok(self.stick_at.clone())
+        } else {
+            Err(())
+        }
+    }
+    fn unmount(&mut self, _: &sash_files::drives::DriveId) -> Result<(), ()> {
+        self.mounted
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        Ok(())
+    }
+    fn eject(&mut self, _: &sash_files::drives::DriveId) -> Result<(), ()> {
+        self.mounted
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        self.ejected
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+/// Waits (at most 5 s) for the drives thread until `done`.
+fn until(app: &mut FilesApp, what: &str, done: impl Fn(&FilesApp) -> bool) {
+    let start = std::time::Instant::now();
+    while !done(app) {
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "timed out: {what}"
+        );
+        app.drain_drives();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Other drives (F3): listed under System; a press mounts and opens one; a refused
+/// mount is said; eject leaves the drive, says it can be removed, and it goes away.
+#[test]
+fn drives_open_and_eject() {
+    use sash_files::app::Message;
+    let s = Scratch::new("drives");
+    let (loader, mime) = fixtures(&s.0);
+    let home = home(&s.0);
+    let stick = s.0.join("media/stick");
+    std::fs::create_dir_all(&stick).unwrap();
+    write(&stick.join("Holiday.txt"), b"made up");
+    let fake = FakeDrives {
+        stick_at: stick.clone(),
+        mounted: Default::default(),
+        ejected: Default::default(),
+    };
+    let mut app =
+        app(&s.0, &home, mime, loader).with_drives(Box::new(fake), Duration::from_millis(10));
+    app.inline = true;
+    until(&mut app, "the drives", |a| a.drives().len() == 2);
+    app.rebuild();
+    let (pixels, w, h) = render(&mut app, 1.0);
+    golden("files-drives-dark-x1", &pixels, w, h);
+    assert!(app.ui.issues().is_empty(), "{:?}", app.ui.issues());
+    assert!(
+        named(&app, "Eject Made-up Locked Disk").is_none(),
+        "not removable"
+    );
+
+    let locked = named(&app, "Made-up Locked Disk").expect("the locked disk");
+    click(&mut app, locked, Duration::ZERO);
+    until(&mut app, "the refusal", |a| {
+        matches!(a.message(), Message::Error { .. })
+    });
+    assert_eq!(app.place, Place::Folder(home.join("Documents")));
+
+    let row = named(&app, "Made-up Stick").expect("the stick");
+    click(&mut app, row, Duration::ZERO);
+    until(&mut app, "the stick opened", |a| {
+        a.place == Place::Folder(stick.clone())
+    });
+    assert_eq!(app.item_name(0).as_deref(), Some("Holiday.txt"));
+
+    let eject = named(&app, "Eject Made-up Stick").expect("eject");
+    click(&mut app, eject, Duration::ZERO);
+    assert_eq!(
+        app.place,
+        Place::Folder(home.clone()),
+        "left before the eject"
+    );
+    until(&mut app, "the eject", |a| a.drives().len() == 1);
+    assert!(matches!(app.message(), Message::Done { undo: false, .. }));
+    assert!(named(&app, "Made-up Stick").is_none());
+}

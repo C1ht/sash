@@ -1622,3 +1622,29 @@ docs/settings-investigation.md, step S2 (owner: "yes on all").
 - Known limits: autostart entries with `X-GNOME-Autostart-*` keys or a
   `X-GNOME-Autostart-Phase` are treated as plain entries; DBus-activatable-only
   entries are not started.
+
+## Files F3, as built (2026-12-13)
+
+docs/files-investigation.md, step F3 (owner: tabs, Devices through UDisks2, eject).
+
+- Tabs (sash-files/src/app/tabs.rs): a row of 47 above the toolbar, Sash's bar kept
+  (option A). Each tab keeps its place, Back and Forward, scroll position and
+  selection; a switch reads the other tab's folder again. Ctrl+T, Ctrl+W (never the
+  last tab), Ctrl+Tab, Ctrl+Shift+Tab, Ctrl+PageDown, Ctrl+PageUp; "Open in new
+  tab" on a folder's menu; at most 13. Tabs are not remembered. PROPOSALS in
+  docs/design.md (a tab at most 233 wide).
+- Drives (sash-files/src/drives.rs): UDisks2 on the system bus through zbus 5.19
+  (a new direct dependency of sash-files, the crate sash-shell already uses; no new
+  crate in Cargo.lock). Blocks with a filesystem, not ignored, not mounted at a
+  system place (/, /boot, /efi, /home, swap, snaps); at most 16; polled every 2 s on
+  the "sash-files-drives" thread. A press mounts (UDisks2's own rules allow a local
+  user to mount removable media) and opens the drive; eject leaves it, unmounts
+  every filesystem of the drive, then powers it off (else Eject), and says it can be
+  removed. No polkit agent: what needs a password fails and is said (known limit).
+  Labels and mount paths are client text; zbus errors are never formatted (they
+  hold paths). Not yet run against a real drive.
+- Tests never reach the owner's buses: the drives tests use a stand-in UDisks2 over a
+  p2p connection or a fake backend; sash-wm's in-process Files tests use NoDrives;
+  every test that starts a real binary now also gets a system bus that does not
+  exist (DBUS_SYSTEM_BUS_ADDRESS), which also covers Settings' NetworkManager and
+  BlueZ there.

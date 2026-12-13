@@ -48,6 +48,11 @@ fn time(bin: &str, role: Role, runs: usize, files: usize) -> Vec<u128> {
                 "DBUS_SESSION_BUS_ADDRESS",
                 format!("unix:path={}", file("no-bus").display()),
             )
+            // Nor the owner's system bus (UDisks2, NetworkManager, BlueZ).
+            .env(
+                "DBUS_SYSTEM_BUS_ADDRESS",
+                format!("unix:path={}", file("no-bus").display()),
+            )
             .stdout(Stdio::null())
             .stderr(Stdio::inherit());
         let start = Instant::now();

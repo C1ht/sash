@@ -72,7 +72,12 @@ fn a_file_copied_in_files_pastes_in_another_client() {
     let expected = docs.join("Notes 1.txt");
     harness.run_with_remote(move |server| {
         let app = FilesApp::new(Some(home.clone()), Place::Folder(docs.clone()), None)
-            .with_mime(sash_files::mime::Mime::default());
+            .with_mime(sash_files::mime::Mime::default())
+            // Never the owner's system bus (UDisks2).
+            .with_drives(
+                Box::new(sash_files::drives::NoDrives),
+                sash_files::drives::POLL,
+            );
         let mut rt = Runtime::connect(stream, app, |a, ctl| {
             a.launch = false;
             a.start(ctl);
@@ -165,7 +170,12 @@ fn files_and_other(
     docs: PathBuf,
 ) -> (Runtime<FilesApp>, TestClient, super::client::TestWindow) {
     let app = FilesApp::new(Some(home), Place::Folder(docs), None)
-        .with_mime(sash_files::mime::Mime::default());
+        .with_mime(sash_files::mime::Mime::default())
+        // Never the owner's system bus (UDisks2).
+        .with_drives(
+            Box::new(sash_files::drives::NoDrives),
+            sash_files::drives::POLL,
+        );
     let mut rt = Runtime::connect(stream, app, |a, ctl| {
         a.launch = false;
         a.start(ctl);

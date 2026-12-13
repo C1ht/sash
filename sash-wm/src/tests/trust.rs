@@ -560,6 +560,11 @@ fn the_real_shell_starts_the_autostart_entries_at_login_unprivileged() {
             "DBUS_SESSION_BUS_ADDRESS",
             format!("unix:path={}", dir.file("no-bus").display()),
         )
+        // Nor the owner's system bus (UDisks2, NetworkManager, BlueZ).
+        .env(
+            "DBUS_SYSTEM_BUS_ADDRESS",
+            format!("unix:path={}", dir.file("no-bus").display()),
+        )
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     let pid = harness
@@ -651,6 +656,11 @@ fn the_real_shell_gets_privilege_and_the_apps_it_starts_do_not() {
         // not exist.
         .env(
             "DBUS_SESSION_BUS_ADDRESS",
+            format!("unix:path={}", dir.file("no-bus").display()),
+        )
+        // Nor the owner's system bus (UDisks2, NetworkManager, BlueZ).
+        .env(
+            "DBUS_SYSTEM_BUS_ADDRESS",
             format!("unix:path={}", dir.file("no-bus").display()),
         )
         .stdout(Stdio::null())
