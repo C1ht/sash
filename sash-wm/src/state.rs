@@ -108,6 +108,14 @@ pub struct Sash {
     pub appearance: sash_theme::Appearance,
     /// The inactive dim, one of the effect toggles (owner, M18b: default on).
     pub dim: bool,
+    /// Window motion (owner, 2026-12-10): what is drawn follows the layout; its
+    /// enabled flag is the animations effect toggle.
+    pub motion: crate::motion::Motion,
+    /// What each window looked like last frame, and the windows closing (ghosts.rs).
+    /// Rendering takes `&Sash`, hence the cell.
+    pub ghosts: std::cell::RefCell<crate::ghosts::Ghosts>,
+    /// The background blur kept between frames (blur.rs).
+    pub blur: std::cell::RefCell<crate::blur::Cache>,
     /// The accent setting (teal by default; blue is the preset).
     pub accent: sash_theme::Accent,
     /// The settings and sash_settings_v1 (settings.rs).
@@ -167,6 +175,7 @@ impl Sash {
         let mut protocols = Protocols::advertise(&display_handle);
         let window_list = crate::window_list::WindowList::new(&display_handle);
         crate::settings::SettingsState::advertise(&display_handle);
+        crate::blur::advertise(&display_handle);
         let activation =
             smithay::wayland::xdg_activation::XdgActivationState::new::<Sash>(&display_handle);
         let clipboard = crate::data_device::DataDevices::new(&display_handle);
@@ -197,6 +206,9 @@ impl Sash {
             titles: Default::default(),
             appearance: sash_theme::Appearance::default(),
             dim: true,
+            motion: Default::default(),
+            ghosts: Default::default(),
+            blur: Default::default(),
             accent: sash_theme::Accent::default(),
             settings: Default::default(),
             input_settings: None,
@@ -238,9 +250,45 @@ impl Sash {
         self.redraw.ping();
     }
 
-    /// Called by the backend when it starts drawing a frame.
+    /// Called by the backend when it starts drawing a frame. Window motion moves on;
+    /// while something moves, the next frame is requested.
     pub fn frame_started(&mut self) {
         self.cursor_frames.frame_started();
+        if self.update_motion() {
+            self.request_redraw();
+        }
+    }
+
+    /// Feeds this frame's window rectangles to the motion (motion.rs). A pointer drag
+    /// makes every change jump (owner: pointer-driven changes are never animated).
+    fn update_motion(&mut self) -> bool {
+        let fullscreen = self.windows.layout.fullscreen();
+        let focused = self.windows.layout.focused();
+        let seen: Vec<crate::motion::Seen> = self
+            .visible_windows()
+            .iter()
+            .map(|v| crate::motion::Seen {
+                id: v.id,
+                outer: v.outer,
+                fullscreen: fullscreen == Some(v.id),
+                focused: focused == Some(v.id),
+            })
+            .collect();
+        let output = self.windows.layout.output();
+        let dragging = self.windows.drag.is_some();
+        let moving = self.motion.update(&seen, output, dragging);
+        let (target, cut) = self.overlay.preview_target();
+        let preview = self.motion.update_preview(target, cut);
+        let now = self.motion.frame_time();
+        let ghosts = self.ghosts.get_mut();
+        ghosts.retire(now);
+        // A focus cross-fade starts from the title as it was last drawn.
+        for id in self.motion.focus_started() {
+            ghosts.start_title_fade(*id);
+        }
+        let motion = &self.motion;
+        ghosts.keep_title_fades(|id| motion.focus_progress(id).is_some());
+        moving || preview || ghosts.active(now)
     }
 
     /// Called by the backend after a frame for `output` reached the screen.

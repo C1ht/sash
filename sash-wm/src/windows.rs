@@ -41,7 +41,7 @@ use crate::{
         SizeLimits, TiledResize, WindowId, ZoneId,
         decor::{Decoration, Part},
         layers::{self, LayerSurface},
-        resize_rect, resize_zone, snap_to_edges, stop_top_edge,
+        resize_rect, resize_zone, snap_to_edges,
     },
     popups::popups_of,
     state::Sash,
@@ -400,9 +400,14 @@ impl Sash {
                 let geometry = window.geometry().size;
                 self.windows.layout.place(id, (geometry.w, geometry.h));
                 // A new window gets focus when it maps (the last one to map wins),
-                // unless keyboard input came in the last TYPING_GUARD (interim, until
-                // xdg-activation tokens, E5): then it maps unfocused in its place.
-                if self.focus.guard_on_map() {
+                // unless keyboard input came in the last TYPING_GUARD: then it maps
+                // unfocused in its place. A window the shell launched has focus
+                // already (its token, before the map) and keeps it whatever was typed
+                // (owner, 2026-12-13). The guard is asked either way, so a launch's
+                // spawn exemption is used up by its own window.
+                let guarded = self.focus.guard_on_map();
+                let has_focus = self.windows.layout.focused() == Some(id);
+                if guarded && !has_focus {
                     record!(self, "map_unfocused", "window" => id, "reason" => "typing");
                     tracing::debug!(window = id.0, "mapped unfocused: keyboard input just now");
                 } else {
@@ -532,6 +537,12 @@ impl Sash {
         managed.sent = None;
         let window = managed.window.clone();
         self.space.unmap_elem(&window);
+        // It fades out from how it was last drawn (ghosts.rs; owner, 2026-12-10).
+        if self.motion.enabled() {
+            let now = self.motion.clock_now();
+            self.ghosts.get_mut().close(id, now);
+            self.request_redraw();
+        }
         self.windows.layout.close(id);
         self.arrange();
     }
@@ -640,7 +651,10 @@ impl Sash {
                     );
                 });
                 #[cfg_attr(not(feature = "debug-record"), expect(unused_variables))]
-                let serial = if toplevel.is_initial_configure_sent() {
+                // A reply is owed (a state request, granted or not: xdg-shell says
+                // the compositor responds with a configure): sent even if nothing
+                // changed, which send_pending_configure would skip.
+                let serial = if toplevel.is_initial_configure_sent() && !reply {
                     toplevel.send_pending_configure()
                 } else {
                     Some(toplevel.send_configure())
@@ -1083,10 +1097,18 @@ impl Sash {
                 } else {
                     snap_to_edges(resized, edges, area, &others)
                 };
-                stop_top_edge(resized, edges, area, limits)
+                // Replays of bundles from before 2026-12-10: the old top-edge rule.
+                #[cfg(test)]
+                let resized = if layout.strict_top() {
+                    crate::layout::stop_top_edge(resized, edges, area, limits)
+                } else {
+                    resized
+                };
+                resized
             }
         };
-        layout.set_floating_rect(id, rect);
+        // A mouse drag may take the top edge above the usable area (owner, 2026-12-10).
+        layout.drag_floating_rect(id, rect);
         let preview = self.drag_preview();
         self.overlay.set_preview(preview);
         self.windows.note_input(Instant::now());
@@ -1197,7 +1219,7 @@ impl Sash {
             recorder.set_in_drag(false);
             recorder.set_context(format!("{:?} drag", drag.kind));
         }
-        self.overlay.set_preview(None);
+        self.overlay.end_preview();
         self.windows.arrange_pending = false;
         self.arrange();
     }
@@ -1219,15 +1241,33 @@ impl Sash {
 
     /// A client's set/unset_maximized or set/unset_fullscreen. The client always gets a
     /// configure in reply, even if the request is refused.
+    ///
+    /// An app's own maximize is ignored on a tiled window, and before the window first
+    /// appears (owner, 2026-12-12): apps that remember being maximized ask for it when
+    /// they start (kitty: about 0.2 s after its first frame) and covered the tiles. The
+    /// window stays in its tile and is told it is not maximized. The keybind and the
+    /// bar's button still maximize a tiled window; a floating window still obeys its
+    /// app; un-maximize and fullscreen requests are unchanged.
     pub fn client_state_request(&mut self, surface: &WlSurface, request: StateRequest) {
-        let Some(id) = self.windows.by_surface(surface).map(|m| m.id) else {
+        let Some((id, mapped)) = self.windows.by_surface(surface).map(|m| (m.id, m.mapped)) else {
             return;
         };
         record_context!(self, format!("client request {request:?}"));
         let layout = &mut self.windows.layout;
         match request {
-            StateRequest::Maximize(on) => layout.set_maximized(id, on),
-            StateRequest::Fullscreen(on) => layout.set_fullscreen(id, on),
+            StateRequest::Maximize(true)
+                if !mapped || layout.mode(id) == Some(crate::layout::Mode::Tiled) =>
+            {
+                let reason = if mapped { "tiled" } else { "before map" };
+                tracing::debug!(window = id.0, reason, "an app's maximize: ignored");
+                record!(self, "maximize_ignored", "window" => id, "reason" => reason);
+            }
+            StateRequest::Maximize(on) => {
+                layout.set_maximized(id, on);
+            }
+            StateRequest::Fullscreen(on) => {
+                layout.set_fullscreen(id, on);
+            }
         };
         if let Some(managed) = self.windows.by_id_mut(id) {
             managed.reply_due = true;
@@ -1306,6 +1346,7 @@ impl Sash {
             Action::Move(direction) => {
                 if let Some(id) = focused {
                     let (dx, dy) = step(direction);
+                    self.motion.next_takes(crate::motion::STEP);
                     self.windows.layout.move_by(id, dx, dy);
                     self.arrange();
                 }
@@ -1313,6 +1354,7 @@ impl Sash {
             Action::Resize(direction) => {
                 if let Some(id) = focused {
                     let (dw, dh) = step(direction);
+                    self.motion.next_takes(crate::motion::STEP);
                     self.windows.layout.resize_by(id, dw, dh);
                     self.arrange();
                 }

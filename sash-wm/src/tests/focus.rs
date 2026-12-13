@@ -563,6 +563,31 @@ fn a_spawning_chord_exempts_only_the_first_window_to_map() {
     });
 }
 
+/// A key release is not typing (owner, 2026-12-13): the Enter pressed to launch an
+/// app is released after the spawn, and the spawned window still takes focus.
+#[cfg(debug_assertions)]
+#[test]
+fn a_key_release_after_a_spawn_keeps_the_exemption() {
+    use super::harness::keys::ENTER;
+    let mut harness = guarded();
+    harness.server.state.focus.typing_guard = Duration::from_secs(60);
+    let socket = harness.socket_path();
+    harness.run_with_remote(move |server| {
+        let mut c1 = TestClient::connect(&socket);
+        let _w1 = c1.map_window();
+        server.on_server(|h| {
+            h.key(KEY_A, KeyState::Pressed);
+            h.chord(&[ALT, ENTER]);
+            h.key(KEY_A, KeyState::Released);
+        });
+        let mut c2 = TestClient::connect(&socket);
+        let w2 = c2.map_window();
+        c2.roundtrip();
+        assert_eq!(focus(&server), Some(2), "a release cancels nothing");
+        assert!(c2.activated(&w2));
+    });
+}
+
 /// The exemption expires 13 s after the spawn (fake time): a window mapping later is
 /// guarded; one mapping before is not.
 #[cfg(debug_assertions)]

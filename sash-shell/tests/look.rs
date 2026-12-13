@@ -91,6 +91,7 @@ fn the_dock() {
         weekday: 6,
         day: 7,
         month: 10,
+        year: 2026,
     };
     dock.update(&apps, &windows, false, Some(clock));
     let w = dock.width();
@@ -105,22 +106,25 @@ fn the_dock() {
 
 #[test]
 fn the_launcher() {
-    use sash_shell::{launcher::Launcher, recents::Recent};
+    use sash_shell::{launcher::Launcher, recent_files};
     let apps = apps();
     let loader = Rc::new(RefCell::new(IconLoader::system()));
-    let mut launcher = Launcher::new(Theme::dark(), loader, true);
-    // Launched on 1 Nov and 20 Oct 2026 at noon UTC: their dates hold in any zone.
-    let recents = vec![
-        Recent {
-            at: 1_793_534_400,
-            id: "firefox.desktop".into(),
-        },
-        Recent {
-            at: 1_792_497_600,
-            id: "foot.desktop".into(),
-        },
-    ];
-    launcher.reset(&apps, &recents, true);
+    let mut launcher = Launcher::new(Theme::dark(), loader);
+    // A made-up account and made-up files (never the machine's own): used on 1 Nov
+    // and 20 Oct 2026 at noon UTC, so their dates hold in any zone.
+    launcher.set_account("Alex Doe");
+    let xbel = r#"<xbel>
+<bookmark href="file:///home/alex/Documents/Plan.txt" visited="2026-11-01T12:00:00Z"><mime:mime-type type="text/plain"/></bookmark>
+<bookmark href="file:///home/alex/Pictures/Harbour.png" visited="2026-10-20T12:00:00Z"><mime:mime-type type="image/png"/></bookmark>
+<bookmark href="file:///home/alex/Downloads/report.pdf" visited="2026-10-19T12:00:00Z"><mime:mime-type type="application/pdf"/></bookmark>
+</xbel>"#;
+    let files = recent_files::parse(xbel)
+        .into_iter()
+        .enumerate()
+        // The last one has no app that opens it (drawn as unavailable).
+        .map(|(i, f)| (f, (i < 2).then_some(0)))
+        .collect();
+    launcher.reset(&apps, files);
     let (w, h) = (
         sash_shell::launcher::WIDTH as u32,
         sash_shell::launcher::HEIGHT as u32,
@@ -131,6 +135,45 @@ fn the_launcher() {
         Canvas::new(&mut pixels, w, h, Rect::new(0, 0, w as i32, h as i32)).expect("canvas");
     launcher.ui.draw(&mut canvas);
     golden("launcher-dark-x1", &pixels, w, h);
+    launcher.ui.set_theme(Theme::light());
+    let mut pixels = vec![0u8; (w * h * 4) as usize];
+    let mut canvas =
+        Canvas::new(&mut pixels, w, h, Rect::new(0, 0, w as i32, h as i32)).expect("canvas");
+    launcher.ui.draw(&mut canvas);
+    golden("launcher-light-x1", &pixels, w, h);
+}
+
+/// A dock tile's menu (owner, 2026-12-12), dark and light: two windows of the app
+/// (one minimized, under its header), New window, Unpin, Move right, Close all.
+#[test]
+fn the_dock_menu() {
+    use sash_shell::menu::Menu;
+    let apps = apps();
+    let foot = apps.pinned[0];
+    let a = Win {
+        focused_at: 2,
+        ..win("Build log", "foot", dock::FOCUSED)
+    };
+    let b = Win {
+        focused_at: 1,
+        ..win("Notes", "foot", dock::MINIMIZED)
+    };
+    for (name, theme) in [
+        ("menu-dark-x1", Theme::dark()),
+        (
+            "menu-light-x1",
+            Theme::with(sash_theme::Mode::Light, sash_theme::Accent::Teal),
+        ),
+    ] {
+        let mut menu = Menu::for_app(theme, &apps, foot, &[&a, &b], Some((0, 2)), false);
+        let (w, h) = menu.size();
+        View::configure(&mut menu.ui, (w, h));
+        let mut pixels = vec![0u8; (w * h * 4) as usize];
+        let mut canvas =
+            Canvas::new(&mut pixels, w, h, Rect::new(0, 0, w as i32, h as i32)).expect("canvas");
+        menu.ui.draw(&mut canvas);
+        golden(name, &pixels, w, h);
+    }
 }
 
 /// The stand-in wallpaper has no visible steps: neighbours differ by at most one level
@@ -157,4 +200,277 @@ fn the_stand_in_gradient_is_smooth() {
         }
     }
     assert_ne!(at(0, 0), at(w - 1, h - 1), "a gradient, not a fill");
+}
+
+/// Draws `ui` at its size over the mockups' dark wallpaper stand-in (glass is
+/// see-through: a flat ink shows what the tint does without the blur).
+fn draw_over_ink(ui: &mut sash_ui::Ui, w: u32, h: u32) -> Vec<u8> {
+    View::configure(ui, (w, h));
+    let mut pixels = vec![0u8; (w * h * 4) as usize];
+    let mut canvas =
+        Canvas::new(&mut pixels, w, h, Rect::new(0, 0, w as i32, h as i32)).expect("canvas");
+    ui.draw(&mut canvas);
+    pixels
+}
+
+#[test]
+fn the_popovers() {
+    use sash_shell::popover::{Popover, Quick};
+    let loader = Rc::new(RefCell::new(IconLoader::system()));
+    let mut quick = Popover::quick_settings(
+        Theme::dark(),
+        true,
+        loader.clone(),
+        Quick {
+            dark: true,
+            keep_awake: false,
+            do_not_disturb: false,
+            settings: true,
+            output: None,
+            input: None,
+            brightness: None,
+            wifi: None,
+            bluetooth: None,
+        },
+    );
+    let (w, h) = quick.size();
+    let pixels = draw_over_ink(&mut quick.ui, w, h);
+    golden("quick-settings-dark-x1", &pixels, w, h);
+    // With sound: the volume at 60% and the microphone on.
+    let mut sound = Popover::quick_settings(
+        Theme::dark(),
+        true,
+        loader.clone(),
+        Quick {
+            dark: true,
+            keep_awake: false,
+            do_not_disturb: false,
+            settings: true,
+            output: Some(sash_shell::system::audio::Level {
+                percent: 60,
+                muted: false,
+            }),
+            input: Some(sash_shell::system::audio::Level {
+                percent: 80,
+                muted: false,
+            }),
+            brightness: Some(75),
+            // A made-up network name.
+            wifi: Some(sash_shell::popover::QuickWifi {
+                enabled: true,
+                detail: sash_shell::popover::WifiDetail::Connected(sash_text::ClientText::from(
+                    "Alex Home",
+                )),
+            }),
+            bluetooth: Some(sash_shell::popover::QuickBluetooth {
+                powered: true,
+                detail: sash_shell::popover::BluetoothDetail::Device(Some(
+                    sash_text::ClientText::from("Alex Headphones"),
+                )),
+            }),
+        },
+    );
+    let pixels = draw_over_ink(&mut sound.ui, w, h);
+    golden("quick-settings-sound-dark-x1", &pixels, w, h);
+    sound.ui.set_theme(Theme::light());
+    let pixels = draw_over_ink(&mut sound.ui, w, h);
+    golden("quick-settings-sound-light-x1", &pixels, w, h);
+    quick.ui.set_theme(Theme::light());
+    let pixels = draw_over_ink(&mut quick.ui, w, h);
+    golden("quick-settings-light-x1", &pixels, w, h);
+
+    let today = Local {
+        hour: 14,
+        minute: 32,
+        second: 0,
+        weekday: 6,
+        day: 7,
+        month: 10,
+        year: 2026,
+    };
+    let mut calendar = Popover::calendar(
+        Theme::dark(),
+        true,
+        loader,
+        Some(today),
+        Some("Copenhagen".into()),
+        true,
+    );
+    let (w, h) = calendar.size();
+    let pixels = draw_over_ink(&mut calendar.ui, w, h);
+    golden("calendar-dark-x1", &pixels, w, h);
+
+    // The notification list (B4b; made-up content): four, so three and a second page.
+    let note =
+        |id: u32, app: &str, summary: &str, body: &str, time: &str| sash_shell::popover::ListItem {
+            id,
+            app: sash_text::ClientText::from(app),
+            summary: sash_text::ClientText::from(summary),
+            body: sash_text::ClientText::from(body),
+            time: Some(time.to_owned()),
+            icon: sash_shell::notifications::NoteIcon::None,
+        };
+    calendar.set_notes(vec![
+        note(4, "Mail", "Alex Doe", "Lunch at noon?", "14:30"),
+        note(3, "Calendar", "Stand-up in 10 minutes", "", "14:20"),
+        note(
+            2,
+            "Updates",
+            "Updates installed",
+            "Restart to finish",
+            "13:05",
+        ),
+        note(1, "Mail", "Alex Doe", "The plan, attached", "09:12"),
+    ]);
+    assert!(calendar.ui.issues().is_empty(), "every control is named");
+    let (w, h) = calendar.size();
+    let pixels = draw_over_ink(&mut calendar.ui, w, h);
+    golden("calendar-notifications-dark-x1", &pixels, w, h);
+    calendar.ui.set_theme(Theme::light());
+    let pixels = draw_over_ink(&mut calendar.ui, w, h);
+    golden("calendar-notifications-light-x1", &pixels, w, h);
+}
+
+/// A recent file opens with its default app; one with no app is not a control; every
+/// control of the launcher has a name.
+#[test]
+fn a_recent_file_opens_with_its_app() {
+    use sash_shell::{
+        launcher::{Launcher, Request},
+        recent_files,
+    };
+    let apps = apps();
+    let loader = Rc::new(RefCell::new(IconLoader::system()));
+    let mut launcher = Launcher::new(Theme::dark(), loader);
+    launcher.set_account("Alex Doe");
+    let xbel = r#"<bookmark href="file:///home/alex/Documents/Plan.txt" visited="2026-11-01T12:00:00Z"><mime:mime-type type="text/plain"/></bookmark>
+<bookmark href="file:///home/alex/report.pdf" visited="2026-10-19T12:00:00Z"><mime:mime-type type="application/pdf"/></bookmark>"#;
+    let files = recent_files::parse(xbel)
+        .into_iter()
+        .enumerate()
+        .map(|(i, f)| (f, (i == 0).then_some(2)))
+        .collect();
+    launcher.reset(&apps, files);
+    View::configure(
+        &mut launcher.ui,
+        (
+            sash_shell::launcher::WIDTH as u32,
+            sash_shell::launcher::HEIGHT as u32,
+        ),
+    );
+    assert!(
+        launcher.ui.issues().is_empty(),
+        "{:?}",
+        launcher.ui.issues()
+    );
+    // (id, focusable, disabled) of the control named `name`.
+    fn find(launcher: &Launcher, name: &str) -> Option<(sash_ui::NodeId, bool, bool)> {
+        let want = sash_ui::Text::from(sash_text::ClientText::from(name));
+        launcher
+            .ui
+            .semantics()
+            .into_iter()
+            .find(|s| s.name == Some(&want))
+            .map(|s| (s.id, s.focusable, s.disabled))
+    }
+    let (id, focusable, disabled) = find(&launcher, "Plan.txt").expect("the Plan.txt row");
+    assert!(focusable && !disabled);
+    let (_, _, disabled) = find(&launcher, "report.pdf").expect("the report.pdf row");
+    assert!(disabled, "no app opens it");
+    launcher.ui.set_focus(Some(id));
+    launcher
+        .ui
+        .key(sash_ui::Key::Enter, std::time::Duration::ZERO);
+    assert_eq!(
+        launcher.handle(&apps),
+        vec![Request::OpenFile(
+            std::path::PathBuf::from("/home/alex/Documents/Plan.txt"),
+            2
+        )]
+    );
+}
+
+/// A short output keeps the search, the recent files and the footer whole with fewer
+/// grid rows; the full height (712) has three, 607 two, and one row needs 502 (the
+/// floor: a shorter launcher is cut, a known limit). The VM's 1280 x 800 leaves 669,
+/// which holds two.
+#[test]
+fn the_launcher_fits_a_short_output() {
+    use sash_shell::launcher::{HEIGHT, Launcher, WIDTH};
+    let apps = apps();
+    let loader = Rc::new(RefCell::new(IconLoader::system()));
+    let mut launcher = Launcher::new(Theme::dark(), loader);
+    launcher.set_account("Alex Doe");
+    launcher.reset(&apps, Vec::new());
+    for height in [HEIGHT, 669, 607, 502] {
+        launcher.fit(height, &apps);
+        View::configure(&mut launcher.ui, (WIDTH as u32, height as u32));
+        let power = launcher
+            .ui
+            .semantics()
+            .into_iter()
+            .find(|s| matches!(s.name, Some(sash_ui::Text::Own(n)) if n == "Power"))
+            .map(|s| s.rect)
+            .expect("Power");
+        assert_eq!((power.w, power.h), (34, 34), "{height}: Power whole");
+        assert!(
+            power.bottom() <= height - 21,
+            "{height}: Power at {power:?}, above the padding"
+        );
+    }
+}
+
+/// A notification banner (made-up content; the icon is image-data, so no theme is
+/// needed): the header with the time given, the summary, a body wrapped to two lines,
+/// Open and Reply. Dark and light at scale 1, dark at 2.
+#[test]
+fn a_notification_banner() {
+    use sash_shell::notifications::{Note, Request, banner::Banner};
+    use zbus::zvariant::{OwnedValue, Value};
+    let mut pixels = Vec::new();
+    for y in 0..32u8 {
+        for x in 0..32u8 {
+            pixels.extend_from_slice(&[94, 196 - y * 2, 190 - x * 2, 255]);
+        }
+    }
+    let image = OwnedValue::try_from(Value::from((
+        32i32, 32i32, 128i32, true, 8i32, 4i32, pixels,
+    )))
+    .expect("image-data");
+    let note = Note::new(
+        1,
+        Request {
+            app_name: "Mail".into(),
+            app_icon: String::new(),
+            summary: "Alex Doe".into(),
+            body: "Lunch at noon by the harbour? I booked a table for four, so bring \
+                   whoever wants to come along and we can talk about the plan there."
+                .into(),
+            actions: ["default", "Open", "reply", "Reply"]
+                .map(String::from)
+                .to_vec(),
+            hints: HashMap::from([("image-data".to_owned(), image)]),
+            expire_timeout: -1,
+        },
+        0,
+    );
+    let loader = Rc::new(RefCell::new(IconLoader::system()));
+    let mut banner = Banner::with_time(Theme::dark(), true, loader, &note, Some("14:05".into()));
+    let (w, h) = banner.size();
+    let pixels = draw_over_ink(&mut banner.ui, w, h);
+    assert!(banner.ui.issues().is_empty(), "every control is named");
+    golden("notification-dark-x1", &pixels, w, h);
+    banner.ui.set_theme(Theme::light());
+    let pixels = draw_over_ink(&mut banner.ui, w, h);
+    golden("notification-light-x1", &pixels, w, h);
+    banner.ui.set_theme(Theme::dark());
+    banner.ui.set_scale(2.0);
+    let (w2, h2) = (w * 2, h * 2);
+    View::configure(&mut banner.ui, (w2, h2));
+    let mut pixels = vec![0u8; (w2 * h2 * 4) as usize];
+    let mut canvas = Canvas::new(&mut pixels, w2, h2, Rect::new(0, 0, w2 as i32, h2 as i32))
+        .expect("canvas")
+        .with_scale(2.0);
+    banner.ui.draw(&mut canvas);
+    golden("notification-dark-x2", &pixels, w2, h2);
 }

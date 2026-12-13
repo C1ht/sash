@@ -61,6 +61,8 @@ render_elements! {
     Shader=PixelShaderElement,
     /// Glyphs and titles, pixel for pixel.
     Exact=Exact,
+    /// The blurred background under a glass surface (blur.rs).
+    Blur=crate::blur::Slot,
 }
 
 /// A buffer drawn pixel for pixel at a physical rectangle (glyphs and titles, drawn at
@@ -72,17 +74,18 @@ pub struct Exact {
 }
 
 impl Exact {
-    /// `buffer` (scale 1, as many pixels as `at`) at `at`.
+    /// `buffer` (scale 1, as many pixels as `at`) at `at`, at opacity `alpha`.
     pub fn new(
         renderer: &mut GlesRenderer,
         buffer: &MemoryRenderBuffer,
         at: Rectangle<i32, Physical>,
+        alpha: f32,
     ) -> Option<Self> {
         let inner = MemoryRenderBufferRenderElement::from_buffer(
             renderer,
             at.loc.to_f64(),
             buffer,
-            None,
+            (alpha < 1.0).then_some(alpha),
             None,
             None,
             Kind::Unspecified,
@@ -308,6 +311,8 @@ type PreviewKey = ([i32; 4], [u32; 4], u64, i32);
 /// Compositor-drawn rectangles, kept from frame to frame.
 pub struct Overlay {
     preview: Option<Gapped>,
+    /// The preview ended with its drag (motion.rs: gone at once, not faded).
+    cut: bool,
     /// Without the shaders: the fill inside the edge, then the top, bottom, left and
     /// right edge strips.
     pieces: RefCell<[Solid; 5]>,
@@ -321,6 +326,7 @@ impl Overlay {
         let piece = || Solid::new(Rect::default(), BACKDROP.rgba_f32());
         Self {
             preview: None,
+            cut: false,
             pieces: RefCell::new([piece(), piece(), piece(), piece(), piece()]),
             shaders: RefCell::new([None, None]),
             backdrop: None,
@@ -330,6 +336,20 @@ impl Overlay {
     /// Shows the snap preview over what `zone` shows, or hides it.
     pub fn set_preview(&mut self, zone: Option<Gapped>) {
         self.preview = zone;
+        if zone.is_some() {
+            self.cut = false;
+        }
+    }
+
+    /// The drag ended: the preview goes at once (the window glides into its place).
+    pub fn end_preview(&mut self) {
+        self.preview = None;
+        self.cut = true;
+    }
+
+    /// What the preview shows (logical), and whether it ended with its drag.
+    pub fn preview_target(&self) -> (Option<Rect>, bool) {
+        (self.preview.map(|z| z.logical()), self.cut)
     }
 
     #[cfg(test)]
@@ -355,13 +375,30 @@ impl Overlay {
         scale: Scale<f64>,
         theme: &sash_theme::Theme,
         radius: i32,
+        motion: &crate::motion::Motion,
     ) -> Vec<OutputElement> {
-        let Some(zone) = self.preview else {
-            return Vec::new();
+        // Where and how opaque it is drawn: motion fades it in, slides it between zones
+        // and fades it out (motion.rs); at rest, or with motion off, the zone's frame.
+        let (frame, alpha) = if !motion.enabled() {
+            let Some(zone) = self.preview else {
+                return Vec::new();
+            };
+            (zone.frame(scale.x), 1.0)
+        } else {
+            match (motion.preview(), self.preview) {
+                (None, _) => return Vec::new(),
+                (Some((rect, _, true)), Some(zone)) if zone.logical() == rect => {
+                    (zone.frame(scale.x), 1.0)
+                }
+                (Some((rect, alpha, _)), _) => {
+                    (crate::layout::gaps::Frame::plain(rect, scale.x), alpha)
+                }
+            }
         };
-        let frame = zone.frame(scale.x);
-        let fill = theme.accent.at(PREVIEW_FILL).rgba_f32();
-        let edge = theme.accent.at(PREVIEW_EDGE).rgba_f32();
+        let mut fill = theme.accent.at(PREVIEW_FILL).rgba_f32();
+        let mut edge = theme.accent.at(PREVIEW_EDGE).rgba_f32();
+        fill[3] *= alpha;
+        edge[3] *= alpha;
         if let Some(programs) = crate::rounded::programs(renderer) {
             let shape =
                 crate::layout::shape::Shape::from_physical(frame.physical, radius, scale.x as f32);
@@ -436,6 +473,191 @@ impl Overlay {
     }
 }
 
+/// Where a window is drawn this frame. Still: the layout's frame and shape, the surface
+/// at its own position, scale 1. Moving (motion.rs): the frame and shape of the drawn
+/// rectangle, and the client's newest buffer scaled to the drawn client area (owner,
+/// 2026-12-10, option A) about the drawn client area's corner.
+struct Placed {
+    outer: Rect,
+    frame: Option<crate::layout::gaps::Frame>,
+    shape: Option<crate::layout::shape::Shape>,
+    surface_at: Point<i32, Physical>,
+    scale_origin: Point<i32, Physical>,
+    content_scale: Scale<f64>,
+    clip: Rectangle<i32, Physical>,
+}
+
+impl Placed {
+    fn of(state: &Sash, visible: &Visible<'_>, scale: f64) -> Self {
+        let layout = &state.windows.layout;
+        let shaped = layout.shape(visible.id, scale as f32).is_some();
+        let Some(drawn) = state.motion.drawn(visible.id) else {
+            let frame = layout.frame(visible.id, scale);
+            let surface_at = frame.map_or_else(
+                || visible.position.to_physical_precise_round(scale),
+                |f| f.point(visible.position.x, visible.position.y),
+            );
+            let clip = frame.map_or_else(
+                || crate::layout::gaps::to_physical(visible.rect, scale),
+                |f| f.map(visible.rect),
+            );
+            return Self {
+                outer: visible.outer,
+                frame,
+                shape: layout.shape(visible.id, scale as f32),
+                surface_at,
+                scale_origin: surface_at,
+                content_scale: Scale::from(1.0),
+                clip,
+            };
+        };
+        let frame = crate::layout::gaps::Frame::plain(drawn, scale);
+        let shape = shaped
+            .then(|| {
+                crate::layout::shape::Shape::from_physical(
+                    frame.physical,
+                    layout.radius(),
+                    scale as f32,
+                )
+            })
+            .filter(|shape| !shape.is_square());
+        // The client area drawn, and the client's own size (its newest buffer).
+        let inner = visible.decoration.inner(drawn);
+        let client = visible.window.geometry().size;
+        let (cw, ch) = (client.w.max(1) as f64, client.h.max(1) as f64);
+        let content_scale = Scale::from((inner.w as f64 / cw, inner.h as f64 / ch));
+        // The surface's origin lies `rect - position` before the client area's corner.
+        let corner = frame.map(inner).loc;
+        let offset = Point::<i32, smithay::utils::Logical>::from((
+            visible.rect.x - visible.position.x,
+            visible.rect.y - visible.position.y,
+        ))
+        .to_physical_precise_round(scale);
+        Self {
+            outer: drawn,
+            frame: Some(frame),
+            shape,
+            surface_at: corner - offset,
+            scale_origin: corner,
+            content_scale,
+            clip: frame.map(inner),
+        }
+    }
+}
+
+/// Closing windows (ghosts.rs), newest on top: each fades out (ease-in) and shrinks to
+/// 95% about its centre over 144 ms, its last frame and decorations drawn by the same
+/// code as a live window. Ghosts of another GL context are skipped.
+fn ghost_elements(
+    state: &Sash,
+    renderer: &mut GlesRenderer,
+    scale: Scale<f64>,
+) -> Vec<OutputElement> {
+    use crate::motion::{GROW_FROM, ease, ease_in, scaled_about_centre};
+    use smithay::backend::renderer::{Texture, element::texture::TextureRenderElement};
+    let now = state.motion.frame_time();
+    let context = smithay::backend::renderer::Renderer::context_id(renderer);
+    let ghosts = state.ghosts.borrow();
+    let mut out = Vec::new();
+    for leaving in ghosts.closing().collect::<Vec<_>>().into_iter().rev() {
+        let ghost = &leaving.ghost;
+        if ghost.context != context {
+            continue;
+        }
+        let t = leaving.progress(now);
+        if t >= 1.0 {
+            continue;
+        }
+        let fade = (1.0 - ease_in(t)) as f32;
+        let outer = match leaving.into {
+            // Minimizing: into the tile where the dock has it now (it may have moved
+            // since: a minimized window gets a tile of its own).
+            Some(into) => leaving.outer_at(now, state.icon_rect(ghost.id).unwrap_or(into)),
+            None => scaled_about_centre(ghost.outer, 1.0 - (1.0 - GROW_FROM) * ease(t)),
+        };
+        let frame = crate::layout::gaps::Frame::plain(outer, scale.x);
+        let shape = ghost
+            .shaped
+            .then(|| {
+                crate::layout::shape::Shape::from_physical(
+                    frame.physical,
+                    state.windows.layout.radius(),
+                    scale.x as f32,
+                )
+            })
+            .filter(|shape| !shape.is_square());
+        let title = ghost.title.as_ref().and_then(|drawn| {
+            crate::titles::place_title(drawn, ghost.title_outer, outer, ghost.decoration, &frame)
+                .map(|at| (drawn, at))
+        });
+        out.extend(crate::decorations::decoration_elements(
+            state,
+            renderer,
+            &crate::decorations::Drawing {
+                id: ghost.id,
+                outer,
+                decoration: ghost.decoration,
+                frame,
+                shape,
+                look: ghost.look,
+                title,
+                old_title: None,
+                fade,
+            },
+            scale,
+        ));
+        let mask =
+            shape.and_then(|shape| crate::rounded::programs(renderer).map(|p| (p.mask, shape)));
+        // The surfaces were drawn unscaled from `ghost.corner` and scaled about it by
+        // `content_scale`; now about the shrunk client area's corner, by as much more as
+        // the client area shrank.
+        let old_inner = ghost.decoration.inner(ghost.outer);
+        let inner = ghost.decoration.inner(outer);
+        let clip = frame.map(inner);
+        let corner = clip.loc;
+        let content_scale = Scale::from((
+            ghost.content_scale.x * inner.w as f64 / old_inner.w.max(1) as f64,
+            ghost.content_scale.y * inner.h as f64 / old_inner.h.max(1) as f64,
+        ));
+        // Its pixels were at `ghost.scale` (a capture may draw at another scale).
+        let factor = scale.x / ghost.scale;
+        for surface in &ghost.surfaces {
+            let offset = (surface.geometry.loc - ghost.corner)
+                .to_f64()
+                .upscale(factor);
+            let at = corner.to_f64() + offset;
+            let texture_size = surface.texture.size().to_f64();
+            let src = surface
+                .src
+                .to_logical(1.0, surface.transform, &texture_size);
+            let size = surface
+                .geometry
+                .size
+                .to_f64()
+                .to_logical(ghost.scale)
+                .to_i32_round();
+            let element = TextureRenderElement::from_static_texture(
+                surface.id.clone(),
+                context.clone(),
+                at,
+                surface.texture.clone(),
+                1,
+                surface.transform,
+                Some(fade),
+                Some(src),
+                Some(size),
+                None,
+                Kind::Unspecified,
+            );
+            let masked = MaskedSurface::scaled(element, corner, content_scale, mask.clone());
+            out.extend(
+                CropRenderElement::from_element(masked, scale, clip).map(OutputElement::Tiled),
+            );
+        }
+    }
+    out
+}
+
 /// The cursor surface sash-wm draws, if the cursor is one: on top of everything.
 /// Not part of `output_elements`, so offscreen captures show no cursor.
 pub fn cursor_elements(
@@ -468,6 +690,13 @@ fn layer_elements(
 ) -> Vec<OutputElement> {
     let mut out = Vec::new();
     for (surface, origin) in state.layers_to_draw(level) {
+        let launcher =
+            level == Level::Overlay && state.motion.enabled() && state.is_launcher(&surface);
+        if launcher {
+            out.extend(launcher_elements(state, renderer, &surface, origin, scale));
+            continue;
+        }
+        let blur = crate::blur::Slot::for_surface(state, &surface, origin.to_f64(), scale, 1.0);
         let surfaces: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
             render_elements_from_surface_tree(
                 renderer,
@@ -478,8 +707,154 @@ fn layer_elements(
                 Kind::Unspecified,
             );
         out.extend(surfaces.into_iter().map(OutputElement::Window));
+        out.extend(blur.map(OutputElement::Blur));
+    }
+    if level == Level::Overlay && state.motion.enabled() {
+        out.extend(closing_launcher_elements(state, renderer, scale));
     }
     out
+}
+
+/// One logical pixel towards the dock, as (x, y): the launcher rises from the dock's
+/// side and sinks back into it.
+fn towards_dock(state: &Sash) -> (f64, f64) {
+    match state.settings.values.dock_position {
+        crate::settings::DockPosition::Bottom => (0.0, 1.0),
+        crate::settings::DockPosition::Left => (-1.0, 0.0),
+        crate::settings::DockPosition::Right => (1.0, 0.0),
+    }
+}
+
+/// How far the launcher rises and sinks (docs/design.md, "Motion": 13 px).
+const LAUNCHER_RISE: f64 = 13.0;
+
+/// The launcher, opening (owner, 2026-12-10): it fades in, grows from 95% about its
+/// centre and rises 13 px from the dock's side over 144 ms; the shell drew it once.
+fn launcher_elements(
+    state: &Sash,
+    renderer: &mut GlesRenderer,
+    surface: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
+    origin: Point<i32, smithay::utils::Logical>,
+    scale: Scale<f64>,
+) -> Vec<OutputElement> {
+    use crate::motion::{FADE, GROW_FROM, ease, progress};
+    let now = state.motion.frame_time();
+    let t = {
+        let mut ghosts = state.ghosts.borrow_mut();
+        let launcher = &mut ghosts.launcher;
+        if !launcher.drawn_last && !launcher.drawn_now {
+            // It opens: the next frames are wanted (motion.rs did not know yet).
+            launcher.opened = Some(now);
+            launcher.closing = None;
+            launcher.last = None;
+            state.request_redraw();
+        }
+        launcher.drawn_now = true;
+        ease(progress(launcher.opened.unwrap_or(now), now, FADE))
+    };
+    let (dx, dy) = towards_dock(state);
+    let lift = LAUNCHER_RISE * (1.0 - t) * scale.x;
+    let at = origin.to_physical_precise_round(scale)
+        + Point::from(((dx * lift).round() as i32, (dy * lift).round() as i32));
+    let surfaces: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
+        render_elements_from_surface_tree(
+            renderer,
+            surface,
+            at,
+            scale,
+            t as f32,
+            Kind::Unspecified,
+        );
+    // The glass under it fades in with it (it does not grow: 95% is close enough).
+    let blur = crate::blur::Slot::for_surface(state, surface, origin.to_f64(), scale, t as f32)
+        .map(OutputElement::Blur);
+    if t >= 1.0 {
+        // At rest: kept for its closing.
+        state.ghosts.borrow_mut().launcher.last = Some(crate::ghosts::LauncherSnap {
+            surfaces: crate::ghosts::Ghost::surfaces_of(&surfaces, scale),
+            scale: scale.x,
+            context: smithay::backend::renderer::Renderer::context_id(renderer),
+        });
+        return surfaces
+            .into_iter()
+            .map(OutputElement::Window)
+            .chain(blur)
+            .collect();
+    }
+    let Some(bounds) = surfaces
+        .iter()
+        .map(|s| smithay::backend::renderer::element::Element::geometry(s, scale))
+        .reduce(|a, b| a.merge(b))
+    else {
+        return Vec::new();
+    };
+    let centre = bounds.loc + Point::from((bounds.size.w / 2, bounds.size.h / 2));
+    let k = GROW_FROM + (1.0 - GROW_FROM) * t;
+    surfaces
+        .into_iter()
+        .map(|s| OutputElement::Masked(MaskedSurface::scaled(s, centre, Scale::from(k), None)))
+        .chain(blur)
+        .collect()
+}
+
+/// The launcher, closing (owner, 2026-12-10): its last frame fades out (ease-in) and
+/// sinks 13 px into the dock's side over 89 ms.
+fn closing_launcher_elements(
+    state: &Sash,
+    renderer: &mut GlesRenderer,
+    scale: Scale<f64>,
+) -> Vec<OutputElement> {
+    use crate::motion::{STEP, ease, ease_in, progress};
+    use smithay::backend::renderer::{Texture, element::texture::TextureRenderElement};
+    let now = state.motion.frame_time();
+    let context = smithay::backend::renderer::Renderer::context_id(renderer);
+    let ghosts = state.ghosts.borrow();
+    let Some((snap, start)) = ghosts.launcher.closing.as_ref() else {
+        return Vec::new();
+    };
+    let t = progress(*start, now, STEP);
+    if t >= 1.0 || snap.context != context || snap.scale != scale.x {
+        return Vec::new();
+    }
+    let alpha = (1.0 - ease_in(t)) as f32;
+    let (dx, dy) = towards_dock(state);
+    let sink = LAUNCHER_RISE * ease(t) * scale.x;
+    let offset =
+        Point::<i32, Physical>::from(((dx * sink).round() as i32, (dy * sink).round() as i32));
+    snap.surfaces
+        .iter()
+        .map(|surface| {
+            let texture_size = surface.texture.size().to_f64();
+            let src = surface
+                .src
+                .to_logical(1.0, surface.transform, &texture_size);
+            let size = surface
+                .geometry
+                .size
+                .to_f64()
+                .to_logical(snap.scale)
+                .to_i32_round();
+            let element = TextureRenderElement::from_static_texture(
+                surface.id.clone(),
+                context.clone(),
+                (surface.geometry.loc + offset).to_f64(),
+                surface.texture.clone(),
+                1,
+                surface.transform,
+                Some(alpha),
+                Some(src),
+                Some(size),
+                None,
+                Kind::Unspecified,
+            );
+            OutputElement::Masked(MaskedSurface::scaled(
+                element,
+                surface.geometry.loc,
+                Scale::from(1.0),
+                None,
+            ))
+        })
+        .collect()
 }
 
 /// Render elements for the output at the origin with the given scale, front to back
@@ -513,6 +888,11 @@ pub fn output_elements(
     let mut windows_start = elements.len();
     let mut preview_drawn = false;
     let visible_windows = state.visible_windows();
+    // Each window as drawn is kept, so it can fade out if it closes (ghosts.rs).
+    let keep_ghosts = state.motion.enabled();
+    if keep_ghosts {
+        state.ghosts.borrow_mut().begin_frame();
+    }
     let drawn: Vec<_> = visible_windows.iter().map(|v| v.id).collect();
     state.decorations.retain(&drawn);
     let popup_elements = |renderer: &mut GlesRenderer, visible: &Visible<'_>| {
@@ -552,58 +932,119 @@ pub fn output_elements(
                 elements.extend(popup_elements(renderer, tiled));
             }
         }
+        // Where the window is drawn: its own rectangle, or where motion has it on its
+        // way there (motion.rs; owner, 2026-12-10). Hit-testing never looks here.
+        let placed = Placed::of(state, visible, scale.x);
+        // Below 1 while the window opens (motion.rs).
+        let fade = state.motion.alpha(visible.id);
         // Windows with server-side decorations are drawn through their rounded shape
         // (M15b step 2), the toplevel and its subsurfaces alike.
-        let frame = state.windows.layout.frame(visible.id, scale.x);
-        let mask = state
-            .windows
-            .layout
-            .shape(visible.id, scale.x as f32)
+        let mask = placed
+            .shape
             .and_then(|shape| crate::rounded::programs(renderer).map(|p| (p.mask, shape)));
         let surfaces: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
             match visible.window.toplevel() {
                 Some(toplevel) => render_elements_from_surface_tree(
                     renderer,
                     toplevel.wl_surface(),
-                    frame.map_or_else(
-                        || visible.position.to_physical_precise_round(scale),
-                        |f| f.point(visible.position.x, visible.position.y),
-                    ),
+                    placed.surface_at,
                     scale,
-                    1.0,
+                    fade,
                     Kind::Unspecified,
                 ),
                 None => Vec::new(),
             };
         // Bar and border above the client's surfaces (a client's shadow stays below).
-        elements.extend(crate::decorations::decoration_elements(
-            state,
-            renderer,
-            visible.id,
-            visible.outer,
-            visible.decoration,
-            scale,
-        ));
+        if let Some(frame) = placed.frame {
+            let title = state.bar_title_in(
+                visible.id,
+                visible.outer,
+                placed.outer,
+                visible.decoration,
+                &frame,
+            );
+            let look = crate::decorations::Look {
+                focus: state.motion.focus(visible.id),
+                ..state.decoration_look(visible.id, placed.shape.is_some())
+            };
+            // During a focus cross-fade the title as it was fades out under the new one.
+            let old_title = state
+                .motion
+                .focus_progress(visible.id)
+                .and_then(|t| Some((state.ghosts.borrow().old_title(visible.id)?.clone(), t)));
+            let old_placed = old_title.as_ref().and_then(|(drawn, t)| {
+                let at = crate::titles::place_title(
+                    drawn,
+                    visible.outer,
+                    placed.outer,
+                    visible.decoration,
+                    &frame,
+                )?;
+                Some((drawn, at, *t))
+            });
+            elements.extend(crate::decorations::decoration_elements(
+                state,
+                renderer,
+                &crate::decorations::Drawing {
+                    id: visible.id,
+                    outer: placed.outer,
+                    decoration: visible.decoration,
+                    frame,
+                    shape: placed.shape,
+                    look,
+                    title: title.as_ref().map(|(drawn, at)| (drawn, *at)),
+                    old_title: old_placed,
+                    fade,
+                },
+                scale,
+            ));
+            if keep_ghosts && visible.layer != Layer::Fullscreen {
+                state.ghosts.borrow_mut().keep(crate::ghosts::Ghost {
+                    id: visible.id,
+                    outer: placed.outer,
+                    title_outer: visible.outer,
+                    decoration: visible.decoration,
+                    look,
+                    shaped: placed.shape.is_some(),
+                    title: title.map(|(drawn, _)| drawn),
+                    corner: placed.scale_origin,
+                    content_scale: placed.content_scale,
+                    scale: scale.x,
+                    surfaces: crate::ghosts::Ghost::surfaces_of(&surfaces, scale),
+                    context: smithay::backend::renderer::Renderer::context_id(renderer),
+                });
+            }
+        }
+        let masked = |surface| {
+            MaskedSurface::scaled(
+                surface,
+                placed.scale_origin,
+                placed.content_scale,
+                mask.clone(),
+            )
+        };
+        // A glass window (Settings): the blur under its whole shape, bar included.
+        let blur = placed.shape.and_then(|shape| {
+            let surface = visible.window.toplevel()?.wl_surface().clone();
+            crate::blur::Slot::with_shape(state, &surface, shape, fade)
+        });
         match visible.layer {
             Layer::Tiled => {
-                let clip = frame.map_or_else(
-                    || crate::layout::gaps::to_physical(visible.rect, scale.x),
-                    |f| f.map(visible.rect),
-                );
                 elements.extend(
                     surfaces
                         .into_iter()
-                        .map(|surface| MaskedSurface::new(surface, mask.clone()))
-                        .filter_map(|surface| CropRenderElement::from_element(surface, scale, clip))
+                        .map(masked)
+                        .filter_map(|surface| {
+                            CropRenderElement::from_element(surface, scale, placed.clip)
+                        })
                         .map(OutputElement::Tiled),
                 );
             }
             Layer::Maximized | Layer::Floating | Layer::Fullscreen => {
-                elements.extend(surfaces.into_iter().map(|surface| {
-                    OutputElement::Masked(MaskedSurface::new(surface, mask.clone()))
-                }));
+                elements.extend(surfaces.into_iter().map(masked).map(OutputElement::Masked));
             }
         }
+        elements.extend(blur.map(OutputElement::Blur));
         if visible.layer == Layer::Fullscreen {
             elements.extend(
                 state
@@ -616,11 +1057,13 @@ pub fn output_elements(
         if Some(visible.id) == dragged {
             let theme = state.theme();
             let radius = state.windows.layout.radius();
-            elements.extend(
-                state
-                    .overlay
-                    .preview_elements(renderer, scale, theme, radius),
-            );
+            elements.extend(state.overlay.preview_elements(
+                renderer,
+                scale,
+                theme,
+                radius,
+                &state.motion,
+            ));
             preview_drawn = true;
         }
     }
@@ -628,17 +1071,38 @@ pub fn output_elements(
         elements.extend(layer_elements(state, renderer, Level::Top, scale));
         windows_start = elements.len();
     }
+    if keep_ghosts {
+        state.ghosts.borrow_mut().end_frame();
+    }
+    // The launcher: drawn last frame and not now, it closes from its last frame.
+    if keep_ghosts {
+        let mut ghosts = state.ghosts.borrow_mut();
+        let launcher = &mut ghosts.launcher;
+        if launcher.drawn_last && !launcher.drawn_now {
+            if let Some(snap) = launcher.last.take() {
+                launcher.closing = Some((snap, state.motion.frame_time()));
+                state.request_redraw();
+            }
+            launcher.opened = None;
+        }
+        launcher.drawn_last = launcher.drawn_now;
+        launcher.drawn_now = false;
+    }
+    // Closing windows above the others (below the top layer and a fullscreen window).
+    let ghosts = ghost_elements(state, renderer, scale);
+    elements.splice(windows_start..windows_start, ghosts);
     if !preview_drawn {
         // Above the windows, below the top layer.
         let theme = state.theme();
         let radius = state.windows.layout.radius();
         let preview = state
             .overlay
-            .preview_elements(renderer, scale, theme, radius);
+            .preview_elements(renderer, scale, theme, radius, &state.motion);
         elements.splice(windows_start..windows_start, preview);
     }
     elements.extend(layer_elements(state, renderer, Level::Bottom, scale));
     elements.extend(layer_elements(state, renderer, Level::Background, scale));
+    crate::blur::fill(state, renderer, &mut elements, scale);
     elements
 }
 

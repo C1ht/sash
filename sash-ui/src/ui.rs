@@ -25,8 +25,8 @@ use crate::{
     theme::{Overlay, Surface, TextLevel, Theme},
     tree::{
         BUTTON_PADDING, Button, ButtonStyle, CAPTION_HEIGHT, DOT, ICON_GAP, INDICATOR_GAP, Icon,
-        Indicator, Issue, Kind, MAX_FIELD_CHARS, Node, NodeId, PILL, Semantics, Text, TextStyle,
-        Tree,
+        Indicator, Issue, Kind, MAX_FIELD_CHARS, Node, NodeId, PILL, Semantics, TILE_TOP, Text,
+        TextStyle, Tree,
     },
 };
 
@@ -55,10 +55,15 @@ pub enum UiEvent {
     TextChanged(NodeId),
     /// The wheel turned (logical pixels, positive down).
     Scroll(i32),
+    /// A widget's context menu was asked for: a right-click on it, or the Menu key
+    /// (Shift+F10) while it has focus.
+    Menu(NodeId),
+    /// A slider's value changed (by the pointer or the arrow keys).
+    Changed(NodeId),
 }
 
 struct CachedText {
-    key: (u32, [u8; 4], i32),
+    key: (u32, [u8; 4], i32, u32),
     image: Image,
     height: f32,
 }
@@ -70,6 +75,9 @@ pub struct Ui {
     /// A panel shape: the background is a rounded rectangle of this radius with a
     /// hairline edge, transparent outside (the dock, the launcher); None fills all.
     panel_radius: Option<f32>,
+    /// The panel is glass (docs/design.md, "PANELS"): the tint over the compositor's
+    /// blur, an inner edge and a top highlight; else the opaque background.
+    glass: bool,
     scale: f32,
     /// Logical size.
     size: (i32, i32),
@@ -83,6 +91,12 @@ pub struct Ui {
     ring: Tween<Rect>,
     ring_shown: bool,
     fades: HashMap<NodeId, Tween<f32>>,
+    /// Widgets drawn away from their place, gliding back to it (logical offsets):
+    /// their layout, hit-testing and focus are already final.
+    slides: HashMap<NodeId, Tween<(f32, f32)>>,
+    /// A widget held by the pointer: drawn at this offset from its place, above the
+    /// rest, until it is put down.
+    lifted: Option<(NodeId, (f32, f32))>,
     now: Duration,
     /// Device pixels.
     damage: Damage,
@@ -98,6 +112,7 @@ impl Ui {
             theme,
             background,
             panel_radius: None,
+            glass: false,
             scale: 1.0,
             size: (0, 0),
             text: TextStack::new(),
@@ -109,6 +124,8 @@ impl Ui {
             ring: Tween::at(Rect::default()),
             ring_shown: false,
             fades: HashMap::new(),
+            slides: HashMap::new(),
+            lifted: None,
             now: Duration::ZERO,
             damage: Damage::default(),
             events: Vec::new(),
@@ -157,6 +174,13 @@ impl Ui {
             }
             self.texts.remove(&n);
             self.fades.remove(&n);
+            if let Some(drawn) = self.drawn_rect(n) {
+                self.mark_moving(drawn);
+            }
+            self.slides.remove(&n);
+            if self.lifted.is_some_and(|(l, _)| l == n) {
+                self.lifted = None;
+            }
             self.icons.retain(|&(i, _), _| i != n);
         }
         self.tree.remove(id);
@@ -216,6 +240,139 @@ impl Ui {
         self.mark_all();
     }
 
+    /// Glass or the opaque background (the glass effect setting; the compositor
+    /// blurs behind it only when the app asked, `Ctl::set_blur`).
+    pub fn set_glass(&mut self, glass: bool) {
+        if self.glass != glass {
+            self.glass = glass;
+            self.mark_all();
+        }
+    }
+
+    pub fn glass(&self) -> bool {
+        self.glass
+    }
+
+    /// A paint as the canvas's colour.
+    pub fn paint(&self, paint: crate::tree::Paint) -> Color {
+        use crate::tree::Paint;
+        let theme = self.theme;
+        match paint {
+            Paint::Surface(s) => theme.surface_color(s),
+            Paint::Overlay(o) => theme.overlay(o),
+            Paint::Accent => theme.accent(),
+            Paint::AccentAt(percent) => {
+                let c = theme.accent();
+                c.with_alpha(f32::from(c.a) / 255.0 * f32::from(percent.min(100)) / 100.0)
+            }
+            Paint::Hairline => theme.hairline(),
+            Paint::Text(level) => theme.text(level),
+            Paint::Token(token) => crate::theme::color(token),
+        }
+    }
+
+    /// Changes a container's paint.
+    pub fn set_decor(&mut self, id: NodeId, decor: crate::tree::Decor) {
+        let Some(node) = self.tree.get_mut(id) else {
+            return;
+        };
+        let Kind::Container(c) = &mut node.kind else {
+            return;
+        };
+        if c.decor != decor {
+            c.decor = decor;
+            let r = node.rect;
+            self.mark(r);
+        }
+    }
+
+    /// Changes a pressable's on/chosen state.
+    pub fn set_checked(&mut self, id: NodeId, on: bool) {
+        let Some(node) = self.tree.get_mut(id) else {
+            return;
+        };
+        match &mut node.kind {
+            Kind::Container(c) if c.checked != Some(on) => c.checked = Some(on),
+            Kind::Toggle(t) if t.on != on => t.on = on,
+            _ => return,
+        }
+        let r = node.rect;
+        self.mark(r);
+    }
+
+    /// A toggle's state, or a pressable's chosen state.
+    pub fn is_on(&self, id: NodeId) -> Option<bool> {
+        match &self.tree.get(id)?.kind {
+            Kind::Toggle(t) => Some(t.on),
+            Kind::Container(c) => c.checked,
+            _ => None,
+        }
+    }
+
+    /// Changes a label's level or an icon's tint.
+    pub fn set_level(&mut self, id: NodeId, level: TextLevel) {
+        let Some(node) = self.tree.get_mut(id) else {
+            return;
+        };
+        match &mut node.kind {
+            Kind::Label(l) if l.level != level => l.level = level,
+            Kind::Icon(i) if i.level != Some(level) => i.level = Some(level),
+            _ => return,
+        }
+        let r = node.rect;
+        self.texts.remove(&id);
+        self.mark(r);
+    }
+
+    pub fn slider_value(&self, id: NodeId) -> Option<u16> {
+        match &self.tree.get(id)?.kind {
+            Kind::Slider(s) => Some(s.value),
+            _ => None,
+        }
+    }
+
+    /// Sets a slider's value (clamped); reports `Changed` when it moved and `report`.
+    fn move_slider(&mut self, id: NodeId, value: u16, report: bool) {
+        let Some(node) = self.tree.get_mut(id) else {
+            return;
+        };
+        let Kind::Slider(s) = &mut node.kind else {
+            return;
+        };
+        let value = value.min(s.stops.saturating_sub(1));
+        if s.value == value {
+            return;
+        }
+        s.value = value;
+        let r = node.rect;
+        self.mark(r);
+        if report {
+            self.events.push(UiEvent::Changed(id));
+        }
+    }
+
+    pub fn set_slider_value(&mut self, id: NodeId, value: u16) {
+        self.move_slider(id, value, false);
+    }
+
+    /// The stop under x (logical) on slider `id`.
+    fn slider_stop(&self, id: NodeId, x: f64) -> Option<u16> {
+        let node = self.tree.get(id)?;
+        let Kind::Slider(s) = &node.kind else {
+            return None;
+        };
+        let r = node.rect;
+        // A level bar is all track; a slider's ends are half a knob in.
+        let half = if s.bar.is_some() {
+            0.0
+        } else {
+            f64::from(crate::tree::SLIDER_KNOB) / 2.0
+        };
+        let span = (f64::from(r.w) - 2.0 * half).max(1.0);
+        let k = ((x - f64::from(r.x) - half) / span).clamp(0.0, 1.0);
+        Some((k * f64::from(s.stops - 1)).round() as u16)
+    }
+
     /// Changes a tile's indicator.
     pub fn set_indicator(&mut self, id: NodeId, indicator: crate::tree::Indicator) {
         let Some(node) = self.tree.get_mut(id) else {
@@ -249,6 +406,20 @@ impl Ui {
     }
 
     /// Changes a label's or a button's text.
+    /// The interface font size or the icon theme changed: lays out again and draws
+    /// everything again, with text shaped and icons loaded afresh.
+    pub fn text_changed(&mut self) {
+        self.texts.clear();
+        self.icons_changed();
+    }
+
+    /// The icon theme changed: every icon is loaded again.
+    pub fn icons_changed(&mut self) {
+        self.icons.clear();
+        self.relayout();
+        self.mark_all();
+    }
+
     pub fn set_text(&mut self, id: NodeId, text: impl Into<Text>) {
         let Some(node) = self.tree.get_mut(id) else {
             return;
@@ -325,6 +496,11 @@ impl Ui {
                     focused: self.focus == Some(id),
                     disabled: self.tree.is_disabled(id),
                     pressed: self.pressed == Some(id),
+                    checked: self.is_on(id),
+                    value: match &node.kind {
+                        Kind::Slider(s) => Some((s.value, s.stops)),
+                        _ => None,
+                    },
                     actions: node.actions(),
                 })
             })
@@ -358,6 +534,67 @@ impl Ui {
     pub fn animating(&self) -> bool {
         (self.ring_shown && self.ring.running(self.now))
             || self.fades.values().any(|t| t.running(self.now))
+            || self.slides.values().any(|t| t.running(self.now))
+    }
+
+    /// The offset `id` is drawn at now, from its place.
+    fn offset(&self, id: NodeId) -> (f32, f32) {
+        match self.lifted {
+            Some((l, offset)) if l == id => offset,
+            _ => self
+                .slides
+                .get(&id)
+                .map_or((0.0, 0.0), |t| t.value(self.now)),
+        }
+    }
+
+    /// Where `id` is drawn now (logical): its place, moved by a slide or a lift.
+    pub fn drawn_rect(&self, id: NodeId) -> Option<Rect> {
+        let r = self.tree.get(id)?.rect();
+        let (dx, dy) = self.offset(id);
+        Some(Rect::new(
+            r.x + dx.round() as i32,
+            r.y + dy.round() as i32,
+            r.w,
+            r.h,
+        ))
+    }
+
+    /// `id` glides from `from` (logical) to its place over `duration`, starting at
+    /// `now`. Only the drawing moves: its place counts for everything else at once.
+    pub fn slide_from(&mut self, id: NodeId, from: Rect, now: Duration, duration: Duration) {
+        self.advance(now);
+        let Some(place) = self.tree.get(id).map(Node::rect) else {
+            return;
+        };
+        if let Some(drawn) = self.drawn_rect(id) {
+            self.mark_moving(drawn);
+        }
+        let offset = ((from.x - place.x) as f32, (from.y - place.y) as f32);
+        let mut tween = Tween::at(offset).lasting(duration);
+        tween.retarget((0.0, 0.0), now);
+        self.slides.insert(id, tween);
+        self.mark_moving(Rect::new(from.x, from.y, place.w, place.h));
+    }
+
+    /// Holds `id` at `offset` from its place (logical), drawn above the rest; `None`
+    /// puts the held widget down where it is (no glide: see `slide_from`).
+    pub fn lift(&mut self, held: Option<(NodeId, (f32, f32))>) {
+        if let Some(drawn) = self.lifted.and_then(|(id, _)| self.drawn_rect(id)) {
+            self.mark_moving(drawn);
+        }
+        if let Some((id, _)) = held {
+            self.slides.remove(&id);
+        }
+        self.lifted = held;
+        if let Some(drawn) = held.and_then(|(id, _)| self.drawn_rect(id)) {
+            self.mark_moving(drawn);
+        }
+    }
+
+    /// The widget held by the pointer, if any.
+    pub fn lifted(&self) -> Option<NodeId> {
+        self.lifted.map(|(id, _)| id)
     }
 
     /// Moves the clock to `now` and marks what the running animations change.
@@ -381,8 +618,25 @@ impl Ui {
                 self.mark(rect);
             }
         }
+        let sliding: Vec<NodeId> = self
+            .slides
+            .iter()
+            .filter(|(_, t)| t.running(then))
+            .map(|(&id, _)| id)
+            .collect();
+        for id in sliding {
+            if let Some(drawn) = self.drawn_rect(id) {
+                self.mark_moving(drawn);
+            }
+        }
         self.now = now;
         self.fades.retain(|_, t| t.running(now) || t.target() > 0.0);
+        self.slides.retain(|_, t| t.running(now));
+        for id in self.slides.keys().copied().collect::<Vec<_>>() {
+            if let Some(drawn) = self.drawn_rect(id) {
+                self.mark_moving(drawn);
+            }
+        }
     }
 
     pub fn key(&mut self, key: Key, now: Duration) {
@@ -391,6 +645,25 @@ impl Ui {
             Key::Tab | Key::BackTab => {
                 let to = focus::tab(&self.tree, self.focus, key == Key::BackTab, &self.roving);
                 self.move_focus(to, true);
+            }
+            Key::Left | Key::Right | Key::Home | Key::End
+                if let Some(id) = self.focus.filter(|&f| {
+                    matches!(self.tree.get(f).map(|n| &n.kind), Some(Kind::Slider(_)))
+                        && !self.tree.is_disabled(f)
+                }) =>
+            {
+                let (value, stops) = match self.tree.get(id).map(|n| &n.kind) {
+                    Some(Kind::Slider(s)) => (s.value, s.stops),
+                    _ => return,
+                };
+                let to = match key {
+                    Key::Left => value.saturating_sub(1),
+                    Key::Right => value + 1,
+                    Key::Home => 0,
+                    _ => stops - 1,
+                };
+                self.move_slider(id, to, true);
+                self.move_focus(Some(id), true);
             }
             Key::Left | Key::Right | Key::Up | Key::Down | Key::Home | Key::End => {
                 let to = self.focus.and_then(|f| focus::arrow(&self.tree, f, key));
@@ -403,6 +676,11 @@ impl Ui {
                 }
             }
             Key::Escape => self.events.push(UiEvent::Escape),
+            Key::Menu => {
+                if let Some(f) = self.focus.filter(|&f| self.tree.is_focusable(f)) {
+                    self.events.push(UiEvent::Menu(f));
+                }
+            }
             // Editing keys act on a focused text field (the caret is always at the
             // end: Backspace removes the last character).
             Key::Backspace => {
@@ -464,6 +742,14 @@ impl Ui {
         }
     }
 
+    /// Puts `text` in a text field (an app keeping what was typed across a rebuild).
+    pub fn set_field_text(&mut self, id: NodeId, text: &str) {
+        self.edit_field(id, |t| {
+            t.clear();
+            t.push_str(text);
+        });
+    }
+
     /// Empties a text field (the launcher on closing).
     pub fn clear_field(&mut self, id: NodeId) {
         self.edit_field(id, String::clear);
@@ -473,6 +759,13 @@ impl Ui {
         self.advance(now);
         match event {
             Pointer::Motion { x, y } => {
+                // A held slider follows the pointer.
+                if let Some(id) = self.pressed
+                    && let Some(stop) = self.slider_stop(id, x)
+                {
+                    self.move_slider(id, stop, true);
+                    return;
+                }
                 let hit = self.hit(x, y);
                 self.set_hover(hit);
             }
@@ -487,12 +780,28 @@ impl Ui {
                     self.set_pressed(Some(id));
                     // A click focuses without the ring.
                     self.move_focus(Some(id), false);
+                    if let Some(stop) = self.slider_stop(id, x) {
+                        self.move_slider(id, stop, true);
+                    }
                 }
             }
             Pointer::Scroll { dy } => self.events.push(UiEvent::Scroll(dy.round() as i32)),
+            Pointer::Menu { x, y } => {
+                let hit = self.hit(x, y);
+                self.set_hover(hit);
+                // A press of the primary button in progress is dropped (no activation).
+                self.set_pressed(None);
+                if let Some(id) = hit {
+                    self.move_focus(Some(id), false);
+                    self.events.push(UiEvent::Menu(id));
+                }
+            }
             Pointer::Release { x, y } => {
                 let hit = self.hit(x, y);
-                if let Some(id) = self.pressed.filter(|&p| Some(p) == hit) {
+                let slider = self
+                    .pressed
+                    .is_some_and(|p| self.slider_stop(p, 0.0).is_some());
+                if let Some(id) = self.pressed.filter(|&p| Some(p) == hit && !slider) {
                     self.events.push(UiEvent::Activated(id));
                 }
                 self.set_pressed(None);
@@ -614,6 +923,19 @@ impl Ui {
         self.pressed = to;
     }
 
+    /// `text` broken at spaces into at most `lines` lines of `width` logical pixels in
+    /// `style` (sash-text's wrap: the last line is the rest, drawn cut with an
+    /// ellipsis by a label of that width).
+    pub fn wrap(
+        &mut self,
+        text: &sash_text::ClientText,
+        style: TextStyle,
+        width: i32,
+        lines: usize,
+    ) -> Vec<sash_text::ClientText> {
+        self.text.wrap(text, style.text(), width as f32, lines)
+    }
+
     /// The size the content takes (logical pixels): what a panel sized to its content
     /// asks the compositor for (the dock).
     pub fn natural_size(&mut self) -> (i32, i32) {
@@ -678,6 +1000,18 @@ impl Ui {
         self.damage.add(device);
     }
 
+    /// Marks a moving widget's drawn rectangle with what is drawn outside it (a tile's
+    /// indicator).
+    fn mark_moving(&mut self, rect: Rect) {
+        let o = INDICATOR_GAP + PILL.0;
+        self.mark(Rect::new(
+            rect.x - o,
+            rect.y - o,
+            rect.w + 2 * o,
+            rect.h + 2 * o,
+        ));
+    }
+
     fn mark_all(&mut self) {
         self.damage = Damage::full(self.device_size());
     }
@@ -686,23 +1020,54 @@ impl Ui {
     pub fn draw(&mut self, canvas: &mut Canvas) {
         let s = canvas.scale();
         let clip = canvas.clip();
-        match self.panel_radius {
-            None => canvas.fill(clip, self.theme.surface_color(self.background)),
-            Some(radius) => {
-                let full = to_device(Rect::sized(self.size.0, self.size.1), s);
+        let full = to_device(Rect::sized(self.size.0, self.size.1), s);
+        let hairline = (s.round() as i32).max(1);
+        match (self.panel_radius, self.glass) {
+            (None, false) => canvas.fill(clip, self.theme.surface_color(self.background)),
+            (None, true) => {
+                // A glass window's content (Settings): the tint, under the window's own
+                // outline (the compositor draws it).
+                canvas.clear();
+                canvas.fill(clip, crate::theme::color(self.theme.tokens.glass));
+            }
+            (Some(radius), false) => {
                 let r = radius * s;
                 canvas.fill_rounded(full, r, self.theme.surface_color(self.background));
-                canvas.ring(full, r, (s.round() as i32).max(1), self.theme.hairline());
+                canvas.ring(full, r, hairline, self.theme.hairline());
+            }
+            (Some(radius), true) => {
+                // The tint over the blur, an inner edge of white 8%, a top highlight
+                // of white 10% (docs/design.md, "PANELS").
+                let r = radius * s;
+                canvas.clear();
+                canvas.fill_rounded(full, r, crate::theme::color(self.theme.tokens.glass));
+                canvas.ring(
+                    full,
+                    r,
+                    hairline,
+                    crate::theme::color(sash_theme::GLASS_EDGE),
+                );
+                let top = Rect::new(
+                    full.x + r.ceil() as i32,
+                    full.y + hairline,
+                    (full.w - 2 * r.ceil() as i32).max(0),
+                    hairline,
+                );
+                canvas.fill(top, crate::theme::color(sash_theme::GLASS_HIGHLIGHT));
             }
         }
         let out = RING_GAP + RING_WIDTH + 1;
-        let visible: Vec<(NodeId, Rect, Kind)> = self
-            .tree
-            .order()
+        // The held widget is drawn last, above the rest.
+        let mut order = self.tree.order();
+        if let Some(held) = self.lifted() {
+            order.retain(|&id| id != held);
+            order.push(held);
+        }
+        let visible: Vec<(NodeId, Rect, Kind)> = order
             .into_iter()
             .filter_map(|id| {
                 let node = self.tree.get(id)?;
-                let r = node.rect;
+                let r = self.drawn_rect(id)?;
                 // A tile's indicator lies outside its rectangle (below or beside).
                 let extra = match &node.kind {
                     Kind::Button(Button {
@@ -722,16 +1087,9 @@ impl Ui {
         for (id, rect, kind) in visible {
             let disabled = self.tree.is_disabled(id);
             match kind {
-                Kind::Container(c) => {
-                    if c.plate {
-                        let d = to_device(rect, s);
-                        canvas.fill_rounded(
-                            d,
-                            radius(d, s),
-                            self.theme.surface_color(Surface::Raised),
-                        );
-                    }
-                }
+                Kind::Container(c) => self.draw_container(canvas, id, &c, rect, disabled),
+                Kind::Toggle(t) => self.draw_toggle(canvas, t.on, rect, disabled),
+                Kind::Slider(sl) => self.draw_slider(canvas, id, &sl, rect, disabled),
                 Kind::TextField(f) => self.draw_field(canvas, id, &f, rect),
                 Kind::Separator => {
                     canvas.fill(to_device(rect, s), self.theme.hairline());
@@ -749,7 +1107,7 @@ impl Ui {
                     let level = if disabled {
                         TextLevel::Secondary
                     } else {
-                        TextLevel::Primary
+                        i.level.unwrap_or(TextLevel::Primary)
                     };
                     let color = self.theme.text(level);
                     self.draw_icon(canvas, id, &i, rect, color);
@@ -767,6 +1125,139 @@ impl Ui {
             let radius = radius(widget, s) + outset;
             canvas.ring(r, radius, width, self.theme.accent());
         }
+    }
+
+    /// A container's paint, then a pressable's state: hover the 5% fill with a hairline,
+    /// pressed the 8% fill a pixel smaller (a change of shape, never only colour).
+    fn draw_container(
+        &mut self,
+        canvas: &mut Canvas,
+        id: NodeId,
+        c: &crate::tree::Container,
+        rect: Rect,
+        off: bool,
+    ) {
+        let s = canvas.scale();
+        let d = to_device(rect, s);
+        let px = |v: f32| ((v * s).round() as i32).max(1);
+        if c.plate {
+            canvas.fill_rounded(d, radius(d, s), self.theme.surface_color(Surface::Raised));
+        }
+        let r = c.decor.radius.map_or_else(|| radius(d, s), |r| r * s);
+        if let Some(fill) = c.decor.fill {
+            canvas.fill_rounded(d, r, self.paint(fill));
+        }
+        if let Some(picture) = &c.picture
+            && d.w > 0
+            && d.h > 0
+            && let Some(pixels) = picture.0.raster(d.w as u32, d.h as u32)
+        {
+            canvas.pixels_rounded(&pixels, d.w as u32, d.h as u32, d.x, d.y, r);
+        }
+        if let Some((paint, width)) = c.decor.ring {
+            canvas.ring(d, r, px(width), self.paint(paint));
+        }
+        if !c.pressable || off {
+            return;
+        }
+        let theme = self.theme;
+        let hover = self.drawn_hover(id);
+        if self.pressed == Some(id) {
+            let inset = px(1.0);
+            let body = Rect::new(d.x + inset, d.y + inset, d.w - 2 * inset, d.h - 2 * inset);
+            canvas.fill_rounded(body, r, theme.overlay(Overlay::Pressed));
+        } else if hover > 0.0 {
+            let k = hover.clamp(0.0, 1.0);
+            let fill = theme.overlay(Overlay::Hover);
+            canvas.fill_rounded(d, r, fill.with_alpha(f32::from(fill.a) / 255.0 * k));
+            let h = theme.hairline();
+            canvas.ring(d, r, px(1.0), h.with_alpha(f32::from(h.a) / 255.0 * k));
+        }
+    }
+
+    /// A toggle (docs/design.md, "PANELS"): 44 x 25, radius 13; on the accent, off
+    /// white 12%; the knob 21, white, inset 2, on the side of its state (a change of
+    /// shape, not only colour). Disabled: the track's outline only.
+    fn draw_toggle(&mut self, canvas: &mut Canvas, on: bool, rect: Rect, off: bool) {
+        let s = canvas.scale();
+        let (w, h) = crate::tree::TOGGLE;
+        let track = Rect::new(rect.x, rect.y + (rect.h - h) / 2, w, h);
+        let d = to_device(track, s);
+        let r = h as f32 / 2.0 * s;
+        let theme = self.theme;
+        if off {
+            canvas.ring(
+                d,
+                r,
+                (s.round() as i32).max(1),
+                theme.text(TextLevel::Secondary),
+            );
+        } else if on {
+            canvas.fill_rounded(d, r, theme.accent());
+        } else {
+            canvas.fill_rounded(d, r, theme.overlay(Overlay::Strong));
+        }
+        let k = crate::tree::TOGGLE_KNOB;
+        let inset = (h - k) / 2;
+        let x = if on {
+            track.right() - inset - k
+        } else {
+            track.x + inset
+        };
+        let knob = to_device(Rect::new(x, track.y + inset, k, k), s);
+        let ink = if off {
+            theme.text(TextLevel::Secondary)
+        } else {
+            crate::theme::color(sash_theme::KNOB)
+        };
+        canvas.fill_rounded(knob, k as f32 / 2.0 * s, ink);
+    }
+
+    /// A slider (docs/design.md, "PANELS"): track 5 high, radius 3, white 12%; the
+    /// accent up to the value; the knob 17, white.
+    fn draw_slider(
+        &mut self,
+        canvas: &mut Canvas,
+        id: NodeId,
+        sl: &crate::tree::Slider,
+        rect: Rect,
+        off: bool,
+    ) {
+        if let Some(glyph) = &sl.bar {
+            self.draw_level_bar(canvas, id, sl, glyph.clone(), rect, off);
+            return;
+        }
+        let s = canvas.scale();
+        let theme = self.theme;
+        let k = crate::tree::SLIDER_KNOB;
+        let t = crate::tree::SLIDER_TRACK;
+        let span = (rect.w - k).max(0);
+        let at = rect.x
+            + k / 2
+            + (i64::from(span) * i64::from(sl.value) / i64::from(sl.stops.max(2) - 1)) as i32;
+        let cy = rect.y + rect.h / 2;
+        let track = to_device(Rect::new(rect.x + k / 2, cy - t / 2, span, t), s);
+        let tr = t as f32 / 2.0 * s;
+        canvas.fill_rounded(track, tr, theme.overlay(Overlay::Strong));
+        let filled = to_device(
+            Rect::new(rect.x + k / 2, cy - t / 2, at - rect.x - k / 2, t),
+            s,
+        );
+        let ink = if off {
+            theme.text(TextLevel::Secondary)
+        } else {
+            theme.accent()
+        };
+        if filled.w > 0 {
+            canvas.fill_rounded(filled, tr, ink);
+        }
+        let knob = to_device(Rect::new(at - k / 2, cy - k / 2, k, k), s);
+        let knob_ink = if off {
+            theme.text(TextLevel::Secondary)
+        } else {
+            crate::theme::color(sash_theme::KNOB)
+        };
+        canvas.fill_rounded(knob, k as f32 / 2.0 * s, knob_ink);
     }
 
     fn draw_button(&mut self, canvas: &mut Canvas, id: NodeId, b: &Button, rect: Rect, off: bool) {
@@ -882,6 +1373,14 @@ impl Ui {
         let Some(icon) = &b.icon else {
             return;
         };
+        // A captioned tile taller than its icon and caption keeps the icon up to 12
+        // from its top (the launcher's cells, docs/design.md "PANELS").
+        let top = if caption {
+            (rect.h - icon.size - CAPTION_HEIGHT).clamp(0, TILE_TOP)
+        } else {
+            0
+        };
+        let rect = Rect::new(rect.x, rect.y + top, rect.w, rect.h - top);
         let level = if off {
             TextLevel::Secondary
         } else {
@@ -893,7 +1392,18 @@ impl Ui {
             self.icon_raster(id, icon, plate_px, s).as_deref(),
             Some(IconRaster::Mask(_))
         );
-        if is_glyph {
+        if is_glyph && b.bare {
+            // The dock's launcher: the glyph alone, 44 in the 55 tile (docs/design.md,
+            // "PANELS").
+            let glyph = Icon {
+                level: None,
+                source: icon.source.clone(),
+                size: (icon.size * 4 / 5).max(1),
+                name: None,
+            };
+            let ink = theme.text(level);
+            self.draw_icon(canvas, id, &glyph, icon_slot, ink);
+        } else if is_glyph {
             // A built-in glyph sits on the stand-in plate (docs/design.md, "Icons"):
             // the ink gradient, the inner edge, the top highlight, the glyph at about
             // 60% of the plate in white 96%.
@@ -923,6 +1433,7 @@ impl Ui {
             );
             canvas.fill(top, c(sash_theme::ICON_PLATE_HIGHLIGHT));
             let glyph = Icon {
+                level: None,
                 source: icon.source.clone(),
                 size: (icon.size * 3 / 5).max(1),
                 name: None,
@@ -933,8 +1444,41 @@ impl Ui {
                 c(sash_theme::ICON_GLYPH)
             };
             self.draw_icon(canvas, id, &glyph, icon_slot, ink);
+        } else if b.minimized {
+            self.draw_icon_at(canvas, id, icon, icon_slot, theme.text(level), 0.5);
         } else {
             self.draw_icon(canvas, id, icon, icon_slot, theme.text(level));
+        }
+        if b.minimized {
+            // The window badge: 21 x 21, radius 6, 5 past the icon's corner, with the
+            // window glyph (docs/design.md, "PANELS").
+            let size = 21;
+            let reach = 5;
+            let icon_x = rect.x + (rect.w - icon.size) / 2;
+            let badge = Rect::new(
+                icon_x + icon.size - size + reach,
+                rect.y + icon.size - size + reach,
+                size,
+                size,
+            );
+            let d = to_device(badge, s);
+            canvas.fill_rounded(d, 6.0 * s, crate::theme::color(sash_theme::BADGE_FILL));
+            canvas.ring(
+                d,
+                6.0 * s,
+                px(1),
+                crate::theme::color(sash_theme::BADGE_EDGE),
+            );
+            // An 8 x 8 square of radius 1.8 at a 1.5 stroke, centred.
+            let g = ((8.0 * s).round() as i32).max(2);
+            let glyph = Rect::new(d.x + (d.w - g) / 2, d.y + (d.h - g) / 2, g, g);
+            let stroke = ((1.5 * s).round() as i32).max(1);
+            canvas.ring(
+                glyph,
+                1.8 * s,
+                stroke,
+                crate::theme::color(sash_theme::BADGE_GLYPH),
+            );
         }
         if caption && let Some(label) = &b.label {
             let slot = Rect::new(rect.x, rect.y + icon.size, rect.w, CAPTION_HEIGHT);
@@ -1037,23 +1581,22 @@ impl Ui {
     ) {
         let s = canvas.scale();
         let theme = self.theme;
-        let px = |v: i32| ((v as f32 * s).round() as i32).max(1);
         let r = to_device(rect, s);
-        let rad = (13.0 * s).min(radius(r, s));
-        canvas.fill_rounded(r, rad, theme.surface_color(Surface::Raised));
-        canvas.ring(r, rad, px(1), theme.hairline());
-        let mut x = rect.x + BUTTON_PADDING;
+        // docs/design.md, "PANELS": fill white 8%, radius 13, padding 0 13 0 21, gap 13;
+        // the compact field radius 8, padding 0 10, gap 10, 13 px text.
+        let (corner, left, right, gap, style) = if f.small {
+            (8.0, 10, 10, 10, TextStyle::SMALL)
+        } else {
+            (13.0, 21, 13, 13, TextStyle::LARGE)
+        };
+        canvas.fill_rounded(r, corner * s, theme.overlay(Overlay::Pressed));
+        let mut x = rect.x + left;
         if let Some(icon) = &f.icon {
             let slot = Rect::new(x, rect.y, icon.size, rect.h);
             self.draw_icon(canvas, id, icon, slot, theme.text(TextLevel::Secondary));
-            x += icon.size + ICON_GAP + 5;
+            x += icon.size + gap;
         }
-        let slot = Rect::new(
-            x,
-            rect.y,
-            (rect.right() - x - BUTTON_PADDING).max(0),
-            rect.h,
-        );
+        let slot = Rect::new(x, rect.y, (rect.right() - x - right).max(0), rect.h);
         if f.text.is_empty() {
             let placeholder = f.placeholder.clone();
             self.draw_text(
@@ -1062,32 +1605,38 @@ impl Ui {
                 &placeholder,
                 slot,
                 theme.text(TextLevel::Secondary),
-                TextStyle::LARGE,
+                style,
             );
         } else {
-            // What the user typed is their own text (not a client's): shaped as such.
-            let typed = Text::from(f.text.clone());
+            // What the user typed is their own text (not a client's): shaped as such;
+            // a password only as dots.
+            let typed = if f.masked {
+                Text::from("\u{2022}".repeat(f.text.chars().count()))
+            } else {
+                Text::from(f.text.clone())
+            };
             self.draw_text(
                 canvas,
                 id,
                 &typed,
                 slot,
                 theme.text(TextLevel::Primary),
-                TextStyle::LARGE,
+                style,
             );
             // The caret after the text.
             let width = self
                 .text
-                .line(
-                    &typed.shaped(),
-                    TextStyle::LARGE.text(),
-                    Some(slot.w as f32),
-                )
+                .line(&typed.shaped(), style.text(), Some(slot.w as f32))
                 .width()
                 .ceil() as i32;
             if self.focus == Some(id) {
                 let caret = to_device(
-                    Rect::new(slot.x + width + 1, rect.y + 16, 2, rect.h - 32),
+                    Rect::new(
+                        slot.x + width + 1,
+                        rect.y + rect.h * 3 / 10,
+                        2,
+                        rect.h * 4 / 10,
+                    ),
                     s,
                 );
                 canvas.fill(caret, theme.accent());
@@ -1127,7 +1676,7 @@ impl Ui {
         style: TextStyle,
     ) {
         let s = canvas.scale();
-        let key = (s.to_bits(), color.rgba(), slot.w);
+        let key = (s.to_bits(), color.rgba(), slot.w, crate::tree::font_size());
         if self.texts.get(&id).is_none_or(|c| c.key != key) {
             let line = self
                 .text
@@ -1166,6 +1715,74 @@ impl Ui {
         slot: Rect,
         color: Color,
     ) {
+        self.draw_icon_at(canvas, id, icon, slot, color, 1.0);
+    }
+
+    /// A level bar: the fill 8%, the accent to the level, the glyph 20 at 10 (on the
+    /// accent's text colour where the level covers it).
+    fn draw_level_bar(
+        &mut self,
+        canvas: &mut Canvas,
+        id: NodeId,
+        sl: &crate::tree::Slider,
+        glyph: crate::tree::BarGlyph,
+        rect: Rect,
+        off: bool,
+    ) {
+        use crate::tree::{LEVEL_BAR_GLYPH, LEVEL_BAR_INSET, LEVEL_BAR_RADIUS};
+        let s = canvas.scale();
+        let theme = self.theme;
+        let radius = LEVEL_BAR_RADIUS.min(rect.h as f32 / 2.0);
+        canvas.fill_rounded(
+            to_device(rect, s),
+            radius * s,
+            theme.overlay(Overlay::Pressed),
+        );
+        let level =
+            (i64::from(rect.w) * i64::from(sl.value) / i64::from(sl.stops.max(2) - 1)) as i32;
+        if level > 0 && !off {
+            let w = level.max((radius * 2.0) as i32).min(rect.w);
+            canvas.fill_rounded(
+                to_device(Rect::new(rect.x, rect.y, w, rect.h), s),
+                radius * s,
+                theme.accent(),
+            );
+        }
+        let covered = !off && level >= LEVEL_BAR_INSET + LEVEL_BAR_GLYPH;
+        let colour = theme.text(if off {
+            TextLevel::Secondary
+        } else if covered {
+            TextLevel::OnAccent
+        } else {
+            TextLevel::Primary
+        });
+        let icon = Icon {
+            source: glyph.0,
+            size: LEVEL_BAR_GLYPH,
+            level: None,
+            name: None,
+        };
+        let slot = Rect::new(
+            rect.x + LEVEL_BAR_INSET,
+            rect.y + (rect.h - LEVEL_BAR_GLYPH) / 2,
+            LEVEL_BAR_GLYPH,
+            LEVEL_BAR_GLYPH,
+        );
+        // The glyph's raster is cached under the bar's own node.
+        self.draw_icon(canvas, id, &icon, slot, colour);
+    }
+
+    /// `draw_icon` at `opacity` (0 to 1).
+    fn draw_icon_at(
+        &mut self,
+        canvas: &mut Canvas,
+        id: NodeId,
+        icon: &Icon,
+        slot: Rect,
+        color: Color,
+        opacity: f32,
+    ) {
+        let color = color.with_alpha(f32::from(color.a) / 255.0 * opacity.clamp(0.0, 1.0));
         let s = canvas.scale();
         let px = ((icon.size as f32 * s).round() as u32).max(1);
         let raster = self
@@ -1177,7 +1794,7 @@ impl Ui {
         let y = d.y + (d.h - px as i32) / 2;
         match raster.as_deref() {
             Some(IconRaster::Mask(alpha)) => canvas.mask(alpha, px, x, y, color),
-            Some(IconRaster::Color(rgba)) => canvas.image(rgba, px, x, y),
+            Some(IconRaster::Color(rgba)) => canvas.image_at(rgba, px, x, y, opacity),
             None => {}
         }
     }

@@ -178,8 +178,11 @@ impl Sash {
         };
         let mut command = Command::new(path);
         clean_environment(&mut command);
-        if let Err(err) = self.spawn_privileged(command, Role::Settings) {
-            tracing::warn!(%err, "could not start Settings");
+        match self.spawn_privileged(command, Role::Settings) {
+            // Started by the user through the shell (the launcher, the dock): its
+            // first window is exempt from the typing guard, like a launch.
+            Ok(_) => self.focus.note_spawn(),
+            Err(err) => tracing::warn!(%err, "could not start Settings"),
         }
     }
 
@@ -252,7 +255,17 @@ pub fn clean_environment(command: &mut Command) {
         let Some(name) = key.to_str() else {
             continue;
         };
-        if KEPT.contains(&name) || name.starts_with("LC_") || name.starts_with("XKB_DEFAULT_") {
+        // Debug builds only: the development program directory (programs.rs) goes on,
+        // so the shell offers what sash-wm can start from it (Settings).
+        #[cfg(debug_assertions)]
+        let debug_kept = name == "SASH_DEBUG_PROGRAM_DIR";
+        #[cfg(not(debug_assertions))]
+        let debug_kept = false;
+        if debug_kept
+            || KEPT.contains(&name)
+            || name.starts_with("LC_")
+            || name.starts_with("XKB_DEFAULT_")
+        {
             command.env(&key, value);
         }
     }

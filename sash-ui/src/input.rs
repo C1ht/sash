@@ -3,7 +3,8 @@
 //! Input as sash-ui's widgets see it: logical pixel positions, the keys that navigate
 //! and activate, and typed text (the launcher's search field; never logged).
 
-/// The keys widgets use. Shift+Tab arrives as `BackTab`.
+/// The keys widgets use. Shift+Tab arrives as `BackTab`; the Menu key and Shift+F10
+/// arrive as `Menu` (a widget's context menu).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Key {
     Tab,
@@ -19,9 +20,11 @@ pub enum Key {
     Escape,
     Backspace,
     Delete,
+    Menu,
 }
 
-/// The primary pointer button only; other buttons are ignored.
+/// The primary pointer button, and the secondary button's press (a context menu);
+/// other buttons are ignored.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Pointer {
     Motion {
@@ -34,6 +37,11 @@ pub enum Pointer {
         y: f64,
     },
     Release {
+        x: f64,
+        y: f64,
+    },
+    /// The secondary (right) button went down: a context menu.
+    Menu {
         x: f64,
         y: f64,
     },

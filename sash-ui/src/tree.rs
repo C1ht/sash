@@ -15,7 +15,11 @@ use std::{borrow::Cow, fmt, rc::Rc};
 
 use sash_text::ClientText;
 
-use crate::{geometry::Rect, icon::IconSource, theme::TextLevel};
+use crate::{
+    geometry::Rect,
+    icon::IconSource,
+    theme::{Overlay, Surface, TextLevel},
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct NodeId(pub(crate) u32);
@@ -117,12 +121,62 @@ impl Insets {
     }
 }
 
+/// A colour a box is painted with: always a theme token, or a token the app passes
+/// (an accent preset's swatch, a theme card's preview).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Paint {
+    Surface(Surface),
+    Overlay(Overlay),
+    Accent,
+    /// The accent at a percentage of its alpha (the avatar's 20% and 22%).
+    AccentAt(u8),
+    Hairline,
+    Text(TextLevel),
+    Token(sash_theme::Color),
+}
+
+/// How a container is painted under its children (docs/design.md, "PANELS": fills of
+/// white 8%, radii 8, 13 and 21, hairline cards).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Decor {
+    pub fill: Option<Paint>,
+    /// Logical radius; None: the chrome rule (`min(short side x 0.236, 21)`).
+    pub radius: Option<f32>,
+    /// A ring inside the edge: its paint and logical width.
+    pub ring: Option<(Paint, f32)>,
+}
+
+/// A picture drawn by an app (a wallpaper thumbnail): premultiplied RGBA at the asked
+/// size in device pixels, row by row; None draws nothing.
+pub trait PictureSource {
+    fn raster(&self, width: u32, height: u32) -> Option<Rc<Vec<u8>>>;
+}
+
+/// A container's picture, cover-filling it under its children, cut to its radius.
+#[derive(Clone)]
+pub struct Picture(pub Rc<dyn PictureSource>);
+
+impl fmt::Debug for Picture {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Picture")
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Container {
     /// None: a stack (children on top of each other).
     pub axis: Option<Axis>,
     /// Drawn as a raised plate (rounded by the chrome rule): the launcher's Recent.
     pub plate: bool,
+    pub decor: Decor,
+    /// A button made of its children (a quick settings tile, a sidebar row, a
+    /// swatch): it takes the pointer and the keyboard, and needs a name.
+    pub pressable: bool,
+    /// A pressable that stands for an on/off or chosen state (a radio, a selected
+    /// swatch, an on tile): announced as pressed.
+    pub checked: Option<bool>,
+    /// Drawn over the fill, under the ring.
+    pub picture: Option<Picture>,
     pub spacing: i32,
     pub padding: Insets,
     pub align: Align,
@@ -136,6 +190,27 @@ pub struct Label {
     pub text: Text,
     pub level: TextLevel,
     pub style: TextStyle,
+}
+
+/// The interface font size the type ramp is drawn for (docs/design.md: 13).
+pub const BASE_FONT_SIZE: u32 = 13;
+/// The interface font sizes the setting font.size offers (owner, 2026-12-12; the sizes
+/// M14 compared by eye).
+pub const FONT_SIZES: [u32; 3] = [13, 14, 15];
+
+static FONT_SIZE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(BASE_FONT_SIZE);
+
+/// Sets the interface font size for the whole process (the setting font.size): every
+/// text style scales by `px / 13`. A size not offered is ignored; the app lays out
+/// and draws again after it ([`crate::ui::Ui::text_changed`]).
+pub fn set_font_size(px: u32) {
+    if FONT_SIZES.contains(&px) {
+        FONT_SIZE.store(px, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+pub fn font_size() -> u32 {
+    FONT_SIZE.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// A step of the type ramp (docs/design.md: 13, 17, 21, 34; weights 400, 500, 600).
@@ -176,10 +251,37 @@ impl TextStyle {
         size: 34.0,
         weight: 600,
     };
+    /// The calendar's time (docs/design.md, "PANELS": 34/500).
+    pub const TIME: TextStyle = TextStyle {
+        size: 34.0,
+        weight: 500,
+    };
+    /// Settings' page titles (21/600).
+    pub const TITLE: TextStyle = TextStyle {
+        size: 21.0,
+        weight: 600,
+    };
+    /// The calendar's month (17/600).
+    pub const SUBTITLE: TextStyle = TextStyle {
+        size: 17.0,
+        weight: 600,
+    };
+    /// Settings' labels and sidebar rows (13/500).
+    pub const LABEL: TextStyle = TextStyle {
+        size: 13.0,
+        weight: 500,
+    };
+    /// Week numbers only (the ramp's 11).
+    pub const TINY: TextStyle = TextStyle {
+        size: 11.0,
+        weight: 400,
+    };
 
+    /// The style as drawn: the ramp scaled by the interface font size
+    /// ([`set_font_size`]; 13 draws the ramp as it is).
     pub fn text(self) -> sash_text::Style {
         sash_text::Style {
-            size: self.size,
+            size: self.size * font_size() as f32 / BASE_FONT_SIZE as f32,
             weight: self.weight,
         }
     }
@@ -224,6 +326,8 @@ pub struct Icon {
     pub source: Rc<dyn IconSource>,
     /// Logical pixels (square).
     pub size: i32,
+    /// The tint of a symbolic icon (None: primary text).
+    pub level: Option<TextLevel>,
     /// None: decorative, hidden from assistive technologies.
     pub name: Option<Text>,
 }
@@ -263,7 +367,52 @@ pub struct Button {
     pub indicator_side: IndicatorSide,
     /// Rows only: the second line.
     pub detail: Option<Text>,
+    /// Tiles only: a glyph drawn without the stand-in plate (the dock's launcher).
+    pub bare: bool,
+    /// Tiles only: the icon at 50% with the window badge (a minimized window).
+    pub minimized: bool,
 }
+
+/// A slider over `stops` evenly spaced values (docs/design.md, "PANELS": 233 wide,
+/// track 5, knob 17).
+#[derive(Clone, Debug)]
+pub struct Slider {
+    pub value: u16,
+    pub stops: u16,
+    pub name: Option<Text>,
+    /// Drawn as a level bar (quick settings' volume and brightness) with this glyph.
+    pub bar: Option<BarGlyph>,
+}
+
+/// A level bar's glyph.
+#[derive(Clone)]
+pub struct BarGlyph(pub Rc<dyn IconSource>);
+
+impl std::fmt::Debug for BarGlyph {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("BarGlyph")
+    }
+}
+
+/// A level bar (docs/design.md, "PANELS": 34 high, radius 13, fill 8%, the accent to
+/// the level, the glyph 20 at 10).
+pub const LEVEL_BAR_HEIGHT: i32 = 34;
+pub const LEVEL_BAR_RADIUS: f32 = 13.0;
+pub const LEVEL_BAR_GLYPH: i32 = 20;
+pub const LEVEL_BAR_INSET: i32 = 10;
+
+/// An on/off switch (44 x 25).
+#[derive(Clone, Debug)]
+pub struct Toggle {
+    pub on: bool,
+    pub name: Option<Text>,
+}
+
+/// A slider's and a toggle's metrics.
+pub const SLIDER_TRACK: i32 = 5;
+pub const SLIDER_KNOB: i32 = 17;
+pub const TOGGLE: (i32, i32) = (44, 25);
+pub const TOGGLE_KNOB: i32 = 21;
 
 /// A one-line text field (the launcher's search). The text is what the user typed:
 /// it is kept here, never logged, and given to the app on request.
@@ -273,6 +422,10 @@ pub struct TextField {
     /// Shown while empty, and the accessible name.
     pub placeholder: Text,
     pub icon: Option<Icon>,
+    /// The compact field (a sidebar's search): 34 high, 13 px text.
+    pub small: bool,
+    /// A password: drawn as one dot per character, never shown.
+    pub masked: bool,
 }
 
 impl fmt::Debug for TextField {
@@ -287,6 +440,7 @@ impl fmt::Debug for TextField {
 pub const MAX_FIELD_CHARS: usize = 256;
 /// The search field's height and radius (docs/design.md: 55, radius 13).
 pub const FIELD_HEIGHT: i32 = 55;
+pub const SMALL_FIELD_HEIGHT: i32 = 34;
 
 #[derive(Clone, Debug)]
 pub enum Kind {
@@ -297,6 +451,8 @@ pub enum Kind {
     /// A hairline between groups (the dock's separator); decorative.
     Separator,
     TextField(TextField),
+    Toggle(Toggle),
+    Slider(Slider),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -306,6 +462,8 @@ pub enum Role {
     Image,
     Button,
     TextField,
+    Switch,
+    Slider,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -340,8 +498,11 @@ pub const ICON_TRAY: i32 = 24;
 pub const ICON_SIZE: i32 = ICON_FOOTER;
 pub const ICON_GAP: i32 = 8;
 /// A tile's caption under its icon: 13 px text in this much height (the launcher's
-/// 124 x 152 cells: 89 icon, the caption below).
+/// 97-high cells: padding 8, a 55 icon, the caption below).
 pub const CAPTION_HEIGHT: i32 = 34;
+/// The space above a captioned tile's icon when its cell is taller (docs/design.md,
+/// "PANELS": cell padding-top 8 since the launcher was made smaller).
+pub const TILE_TOP: i32 = 8;
 /// A list row (docs/design.md, "Launcher": rows 55, icon 34).
 pub const ROW_HEIGHT: i32 = 55;
 pub const ROW_ICON: i32 = 34;
@@ -364,6 +525,10 @@ impl Node {
             Kind::Container(Container {
                 axis,
                 plate: false,
+                decor: Decor::default(),
+                pressable: false,
+                checked: None,
+                picture: None,
                 spacing: 0,
                 padding: Insets::default(),
                 align: Align::Start,
@@ -405,6 +570,7 @@ impl Node {
             Kind::Icon(Icon {
                 source,
                 size: ICON_SIZE,
+                level: None,
                 name: None,
             }),
             Size::Content,
@@ -423,6 +589,8 @@ impl Node {
                 indicator: Indicator::None,
                 indicator_side: IndicatorSide::Below,
                 detail: None,
+                bare: false,
+                minimized: false,
             }),
             Size::Content,
             Size::Fixed(BUTTON_HEIGHT),
@@ -445,6 +613,7 @@ impl Node {
                 icon: Some(Icon {
                     source,
                     size: icon_size,
+                    level: None,
                     name: None,
                 }),
                 name: Some(name),
@@ -452,6 +621,8 @@ impl Node {
                 indicator: Indicator::None,
                 indicator_side: IndicatorSide::Below,
                 detail: None,
+                bare: false,
+                minimized: false,
             }),
             Size::Fixed(icon_size),
             Size::Fixed(icon_size + caption_height),
@@ -470,6 +641,7 @@ impl Node {
                 icon: Some(Icon {
                     source,
                     size: ROW_ICON,
+                    level: None,
                     name: None,
                 }),
                 name: None,
@@ -477,6 +649,8 @@ impl Node {
                 indicator: Indicator::None,
                 indicator_side: IndicatorSide::Below,
                 detail: Some(detail.into()),
+                bare: false,
+                minimized: false,
             }),
             Size::Flex(1),
             Size::Fixed(ROW_HEIGHT),
@@ -492,12 +666,36 @@ impl Node {
                 icon: icon.map(|source| Icon {
                     source,
                     size: ICON_SEARCH,
+                    level: None,
                     name: None,
                 }),
+                small: false,
+                masked: false,
             }),
             Size::Flex(1),
             Size::Fixed(FIELD_HEIGHT),
         )
+    }
+
+    /// The compact text field (docs/design.md, "PANELS": the Settings sidebar's
+    /// search, 34 high, radius 8, padding 0 10, gap 10, 13/400; its glyph 15).
+    pub fn small(mut self) -> Self {
+        if let Kind::TextField(f) = &mut self.kind {
+            f.small = true;
+            if let Some(i) = &mut f.icon {
+                i.size = 15;
+            }
+            self.height = Size::Fixed(SMALL_FIELD_HEIGHT);
+        }
+        self
+    }
+
+    /// A password field: one dot per character is drawn, never the text.
+    pub fn masked(mut self) -> Self {
+        if let Kind::TextField(f) = &mut self.kind {
+            f.masked = true;
+        }
+        self
     }
 
     /// A container drawn as a raised plate.
@@ -537,6 +735,7 @@ impl Node {
                 icon: Some(Icon {
                     source,
                     size: ICON_SIZE,
+                    level: None,
                     name: None,
                 }),
                 name: Some(name.into()),
@@ -544,6 +743,8 @@ impl Node {
                 indicator: Indicator::None,
                 indicator_side: IndicatorSide::Below,
                 detail: None,
+                bare: false,
+                minimized: false,
             }),
             Size::Fixed(BUTTON_HEIGHT),
             Size::Fixed(BUTTON_HEIGHT),
@@ -572,16 +773,124 @@ impl Node {
             Kind::Container(c) => c.name = name,
             Kind::Icon(i) => i.name = name,
             Kind::Button(b) => b.name = name,
+            Kind::Toggle(t) => t.name = name,
+            Kind::Slider(s) => s.name = name,
             Kind::Label(_) | Kind::Separator | Kind::TextField(_) => {}
         }
         self
     }
 
+    /// A label's text level, or an icon's tint.
     pub fn level(mut self, level: TextLevel) -> Self {
-        if let Kind::Label(l) = &mut self.kind {
-            l.level = level;
+        match &mut self.kind {
+            Kind::Label(l) => l.level = level,
+            Kind::Icon(i) => i.level = Some(level),
+            _ => {}
         }
         self
+    }
+
+    /// An on/off switch; it needs a name ([`Node::named`]).
+    pub fn toggle(on: bool) -> Self {
+        Self::new(
+            Kind::Toggle(Toggle { on, name: None }),
+            Size::Fixed(TOGGLE.0),
+            Size::Fixed(TOGGLE.1),
+        )
+    }
+
+    /// A slider at `value` of `stops` values; it needs a name ([`Node::named`]).
+    pub fn slider(value: u16, stops: u16) -> Self {
+        let stops = stops.max(2);
+        Self::new(
+            Kind::Slider(Slider {
+                value: value.min(stops - 1),
+                stops,
+                name: None,
+                bar: None,
+            }),
+            Size::Content,
+            Size::Fixed(SLIDER_KNOB),
+        )
+    }
+
+    /// Draws a slider as a level bar with `glyph` (34 high; the whole bar is the
+    /// track).
+    pub fn level_bar(mut self, glyph: Rc<dyn IconSource>) -> Self {
+        if let Kind::Slider(s) = &mut self.kind {
+            s.bar = Some(BarGlyph(glyph));
+            self.height = Size::Fixed(LEVEL_BAR_HEIGHT);
+        }
+        self
+    }
+
+    /// Paints the container under its children.
+    pub fn fill(mut self, paint: Paint) -> Self {
+        if let Kind::Container(c) = &mut self.kind {
+            c.decor.fill = Some(paint);
+        }
+        self
+    }
+
+    pub fn radius(mut self, radius: f32) -> Self {
+        if let Kind::Container(c) = &mut self.kind {
+            c.decor.radius = Some(radius);
+        }
+        self
+    }
+
+    /// A ring of `width` logical pixels inside the container's edge.
+    /// A picture filling the container (under its ring and children).
+    pub fn picture(mut self, source: Rc<dyn PictureSource>) -> Self {
+        if let Kind::Container(c) = &mut self.kind {
+            c.picture = Some(Picture(source));
+        }
+        self
+    }
+
+    pub fn ring(mut self, paint: Paint, width: f32) -> Self {
+        if let Kind::Container(c) = &mut self.kind {
+            c.decor.ring = Some((paint, width));
+        }
+        self
+    }
+
+    /// Makes the container a button made of its children, named `name`.
+    pub fn pressable(mut self, name: impl Into<Text>) -> Self {
+        if let Kind::Container(c) = &mut self.kind {
+            c.pressable = true;
+            c.name = Some(name.into());
+        }
+        self
+    }
+
+    /// A pressable's on/chosen state, announced as pressed.
+    pub fn checked(mut self, on: bool) -> Self {
+        if let Kind::Container(c) = &mut self.kind {
+            c.checked = Some(on);
+        }
+        self
+    }
+
+    /// Tiles: a glyph without the stand-in plate.
+    pub fn bare(mut self) -> Self {
+        if let Kind::Button(b) = &mut self.kind {
+            b.bare = true;
+        }
+        self
+    }
+
+    /// Tiles: a minimized window (the icon at 50% with the badge).
+    pub fn minimized(mut self, minimized: bool) -> Self {
+        if let Kind::Button(b) = &mut self.kind {
+            b.minimized = minimized;
+        }
+        self
+    }
+
+    /// An empty flexible space (pushes what follows to the end of a row or column).
+    pub fn spacer() -> Self {
+        Self::row().width(Size::Flex(1)).height(Size::Flex(1))
     }
 
     /// An icon in front of a button's label.
@@ -590,6 +899,7 @@ impl Node {
             b.icon = Some(Icon {
                 source,
                 size: ICON_SIZE,
+                level: None,
                 name: None,
             });
         }
@@ -655,15 +965,19 @@ impl Node {
 
     /// Whether the widget takes input (exhaustive, so a new kind must decide).
     pub fn is_interactive(&self) -> bool {
-        match self.kind {
-            Kind::Button(_) | Kind::TextField(_) => true,
-            Kind::Container(_) | Kind::Label(_) | Kind::Icon(_) | Kind::Separator => false,
+        match &self.kind {
+            Kind::Button(_) | Kind::TextField(_) | Kind::Toggle(_) | Kind::Slider(_) => true,
+            Kind::Container(c) => c.pressable,
+            Kind::Label(_) | Kind::Icon(_) | Kind::Separator => false,
         }
     }
 
     pub fn role(&self) -> Option<Role> {
         match &self.kind {
+            Kind::Container(c) if c.pressable => Some(Role::Button),
             Kind::Container(c) => (c.group || c.name.is_some()).then_some(Role::Group),
+            Kind::Toggle(_) => Some(Role::Switch),
+            Kind::Slider(_) => Some(Role::Slider),
             Kind::Label(_) => Some(Role::Label),
             Kind::Icon(i) => i.name.is_some().then_some(Role::Image),
             Kind::Button(_) => Some(Role::Button),
@@ -680,6 +994,8 @@ impl Node {
             Kind::Icon(i) => i.name.as_ref(),
             Kind::Button(b) => b.name.as_ref().or(b.label.as_ref()),
             Kind::Separator => None,
+            Kind::Toggle(t) => t.name.as_ref(),
+            Kind::Slider(s) => s.name.as_ref(),
             Kind::TextField(t) => Some(&t.placeholder),
         };
         name.filter(|n| !n.is_empty())
@@ -712,6 +1028,10 @@ pub struct Semantics<'a> {
     pub focused: bool,
     pub disabled: bool,
     pub pressed: bool,
+    /// A switch's state, or a pressable's on/chosen state.
+    pub checked: Option<bool>,
+    /// A slider's value and stops.
+    pub value: Option<(u16, u16)>,
     pub actions: &'static [Action],
 }
 

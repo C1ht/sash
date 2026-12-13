@@ -165,11 +165,33 @@ fn index_theme_refuses_bad_input_without_panicking() {
         .collect::<Vec<_>>()
         .join(",");
     many += "\n";
-    for i in 0..600 {
+    for i in 0..5000 {
         many += &format!("[d{i}]\nSize=16\n");
     }
     let idx = index::parse(many.as_bytes()).expect("parses");
-    assert!(idx.directories.len() <= index::MAX_DIRECTORIES);
+    assert_eq!(idx.directories.len(), index::MAX_DIRECTORIES);
+}
+
+/// A theme as large as an ordinary hicolor (649 directories, the scalable ones last)
+/// keeps every directory: the last one is still searched (found on the owner's
+/// machine, 2026-12-12: SVG-only app icons fell back to the stand-in).
+#[test]
+fn a_large_theme_keeps_its_last_directories() {
+    let names: Vec<String> = (0..648)
+        .map(|i| format!("{i}x{i}/apps"))
+        .chain(["scalable/apps".to_string()])
+        .collect();
+    let mut text = format!("[Icon Theme]\nDirectories={}\n", names.join(","));
+    for (i, name) in names.iter().enumerate() {
+        if name == "scalable/apps" {
+            text += "[scalable/apps]\nMinSize=1\nSize=128\nMaxSize=256\nType=Scalable\n";
+        } else {
+            text += &format!("[{name}]\nSize={}\nType=Fixed\n", i + 1);
+        }
+    }
+    let idx = index::parse(text.as_bytes()).expect("parses");
+    assert_eq!(idx.directories.len(), 649);
+    assert!(idx.directories.iter().any(|d| d.path == "scalable/apps"));
 }
 
 // ---- lookup ----
@@ -712,14 +734,15 @@ fn every_tabler_glyph_renders_on_its_grid() {
     assert_eq!(l.stats().failed, 0);
 }
 
-/// The contact sheet: every glyph as a 32 px icon button, two rows.
+/// The contact sheet: every glyph as a 32 px icon button, ten to a row.
 fn sheet(theme: Theme, loader: &Rc<RefCell<IconLoader>>) -> (Ui, i32, i32) {
     let per_row = 10;
+    let rows = (Symbol::ALL.len() as i32 + per_row - 1) / per_row;
     // Square icon buttons BUTTON_HEIGHT on a side, 8 px apart; rows padded by 4 inside
     // a column padded by 4.
     let item = sash_ui::tree::BUTTON_HEIGHT;
     let w = per_row * item + (per_row - 1) * 8 + 2 * 4 + 2 * 4;
-    let h = 2 * (item + 2 * 4) + 2 * 4;
+    let h = rows * (item + 2 * 4) + 2 * 4;
     let mut ui = Ui::new(
         Node::column()
             .padding(Insets::all(4))

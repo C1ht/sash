@@ -326,6 +326,86 @@ fn a_click_activates_and_focuses_without_the_ring() {
     assert!(d.ui.focus_visible());
 }
 
+/// Context menus (owner, 2026-12-12): a right-click on a widget, or the Menu key while
+/// it has focus, asks for its menu; a right-click ends a left press (no activation);
+/// nothing outside a widget, and no disabled widget, asks.
+#[test]
+fn a_right_click_or_the_menu_key_asks_for_a_menu() {
+    let mut d = dock(Theme::dark());
+    let (x, y) = centre(&d.ui, d.open);
+    d.ui.pointer(Pointer::Press { x, y }, ms(0));
+    d.ui.pointer(Pointer::Menu { x, y }, ms(10));
+    assert_eq!(d.ui.pressed(), None, "the left press ends");
+    assert_eq!(d.ui.focused(), Some(d.open));
+    d.ui.pointer(Pointer::Release { x, y }, ms(20));
+    assert_eq!(
+        d.ui.take_events(),
+        vec![UiEvent::Menu(d.open)],
+        "and no activation"
+    );
+    d.ui.key(Key::Tab, ms(30));
+    assert_eq!(d.ui.focused(), Some(d.power));
+    d.ui.key(Key::Menu, ms(40));
+    assert_eq!(d.ui.take_events(), vec![UiEvent::Menu(d.power)]);
+    let (x, y) = centre(&d.ui, d.off);
+    d.ui.pointer(Pointer::Menu { x, y }, ms(50));
+    d.ui.pointer(Pointer::Menu { x: -5.0, y: -5.0 }, ms(60));
+    assert!(
+        d.ui.take_events().is_empty(),
+        "disabled or outside: nothing"
+    );
+}
+
+/// Sliding (owner, 2026-12-12, the dock's rearranging): a widget is drawn gliding
+/// from where it was to its place over the travel time on the design's curve, while
+/// its place counts at once; the damage covers both; a held widget is drawn at its
+/// offset (above the rest) until put down; removing it forgets both.
+#[test]
+fn a_widget_slides_to_its_place_and_can_be_held() {
+    use sash_ui::anim::{TRAVEL, ease};
+    let mut d = dock(Theme::dark());
+    let place = rect(&d.ui, d.open);
+    let from = Rect::new(place.x + 100, place.y, place.w, place.h);
+    d.ui.take_damage();
+    d.ui.slide_from(d.open, from, ms(1000), TRAVEL);
+    assert_eq!(d.ui.drawn_rect(d.open), Some(from), "drawn where it was");
+    assert!(d.ui.animating());
+    let damage = d.ui.take_damage();
+    let device = |r: Rect| to_device(r, 1.0);
+    assert!(
+        damage
+            .rects()
+            .iter()
+            .any(|r| r.contains(device(from).x, device(from).y)),
+        "the old spot is redrawn"
+    );
+    // A quarter of the way in time: the curve's share of the distance.
+    sash_ui::View::frame(&mut d.ui, ms(1000) + TRAVEL / 4);
+    let x = d.ui.drawn_rect(d.open).unwrap().x;
+    let want = place.x + (100.0 * (1.0 - ease(0.25))).round() as i32;
+    assert!((x - want).abs() <= 1, "{x} vs {want}");
+    // Hit-testing uses the place: a click there activates it now.
+    let (cx, cy) = centre(&d.ui, d.open);
+    d.ui.pointer(Pointer::Press { x: cx, y: cy }, ms(1000) + TRAVEL / 4);
+    d.ui.pointer(Pointer::Release { x: cx, y: cy }, ms(1000) + TRAVEL / 4);
+    assert_eq!(d.ui.take_events(), vec![UiEvent::Activated(d.open)]);
+    sash_ui::View::frame(&mut d.ui, ms(1000) + TRAVEL);
+    assert_eq!(d.ui.drawn_rect(d.open), Some(place), "at its place");
+    assert!(!d.ui.animating(), "and still");
+
+    // Held 30 to the right: drawn there, no animation, then put down.
+    d.ui.lift(Some((d.open, (30.0, 0.0))));
+    assert_eq!(d.ui.lifted(), Some(d.open));
+    assert_eq!(d.ui.drawn_rect(d.open).unwrap().x, place.x + 30);
+    assert!(!d.ui.animating());
+    d.ui.lift(None);
+    assert_eq!(d.ui.drawn_rect(d.open), Some(place));
+    // Removing a sliding widget forgets it.
+    d.ui.slide_from(d.power, from, ms(2000), TRAVEL);
+    d.ui.remove(d.power);
+    assert!(!d.ui.animating());
+}
+
 #[test]
 fn a_release_elsewhere_or_on_a_disabled_button_does_nothing() {
     let mut d = dock(Theme::dark());
@@ -413,7 +493,7 @@ fn frames_stop_when_the_animation_ends() {
         assert!(!d.ui.take_damage().is_empty(), "a running animation draws");
         frames += 1;
     }
-    assert_eq!(frames, 12, "180 ms at 16 ms per frame");
+    assert_eq!(frames, 9, "144 ms at 16 ms per frame");
     for _ in 0..10 {
         t += 16;
         d.ui.advance(ms(t));
@@ -465,6 +545,36 @@ fn client_text_never_prints() {
     let mut canvas = Canvas::new(&mut pixels, 400, 40, Rect::sized(400, 40)).expect("canvas");
     ui.draw(&mut canvas);
     assert!(pixels.chunks(4).any(|p| p[0] > 200), "the label shows");
+}
+
+/// A password field draws one dot per character and never the text: it looks exactly
+/// like a plain field holding the dots, differs from one holding the text, and the
+/// text is in no printed tree or accessible description.
+#[test]
+fn a_masked_field_shows_only_dots() {
+    const SECRET: &str = "hunter2hunter2";
+    let draw = |masked: bool, typed: &str| {
+        let mut ui = Ui::new(Node::row(), Theme::dark(), Surface::Raised);
+        let root = ui.root();
+        let mut field = Node::text_field("Password", None);
+        if masked {
+            field = field.masked();
+        }
+        let id = ui.add(root, field);
+        ui.resize(400, 60);
+        ui.set_focus(Some(id));
+        ui.type_text(typed, ms(0));
+        assert_eq!(ui.field_text(id), Some(typed), "the app still reads it");
+        let printed = format!("{:?} {:?}", ui.tree(), ui.semantics());
+        assert!(!printed.contains("hunter"), "the password was printed");
+        let mut pixels = vec![0; 400 * 60 * 4];
+        let mut canvas = Canvas::new(&mut pixels, 400, 60, Rect::sized(400, 60)).expect("canvas");
+        ui.draw(&mut canvas);
+        pixels
+    };
+    let dots = "\u{2022}".repeat(SECRET.chars().count());
+    assert_eq!(draw(true, SECRET), draw(false, &dots));
+    assert_ne!(draw(true, SECRET), draw(false, SECRET));
 }
 
 #[test]

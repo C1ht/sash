@@ -81,6 +81,18 @@ pub const ICON_PLATE_HIGHLIGHT: Color = WHITE.at(14);
 pub const ICON_GLYPH: Color = WHITE.at(96);
 pub const ICON_GLYPH_SECOND: Color = WHITE.at(45);
 
+/// The glass's edges (docs/design.md, "PANELS"): an inner edge of white 8% and a top
+/// highlight of white 10%, over the tint.
+pub const GLASS_EDGE: Color = WHITE.at(8);
+pub const GLASS_HIGHLIGHT: Color = WHITE.at(10);
+/// A toggle's and a slider's knob (docs/design.md, "PANELS": knob white).
+pub const KNOB: Color = WHITE;
+/// The minimized badge (docs/design.md, "PANELS": fill #15191C, inset 1 px white 14%;
+/// the mockup's window glyph in white 85%).
+pub const BADGE_FILL: Color = Color::hex(0x15191C);
+pub const BADGE_EDGE: Color = WHITE.at(14);
+pub const BADGE_GLYPH: Color = WHITE.at(85);
+
 /// The appearance setting (closed settings list: dark / light / auto).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Appearance {
@@ -113,15 +125,75 @@ pub enum Accent {
     #[default]
     Teal,
     Blue,
+    Purple,
+    Pink,
+    Amber,
+    Green,
+    Orange,
+    Graphite,
 }
 
 impl Accent {
+    /// Every preset, in the Settings swatch order (docs/design.md, "PANELS").
+    pub const ALL: [Accent; 8] = [
+        Accent::Teal,
+        Accent::Blue,
+        Accent::Purple,
+        Accent::Pink,
+        Accent::Amber,
+        Accent::Green,
+        Accent::Orange,
+        Accent::Graphite,
+    ];
+
+    /// The presets' dark values are the Settings mockup's swatches (owner, 2026-12-12;
+    /// blue was #0A84FF). Light values exist for teal and blue only; the others use
+    /// their dark value until the owner gives light ones (their contrast is reported).
     pub const fn color(self, mode: Mode) -> Color {
         match (self, mode) {
             (Accent::Teal, Mode::Dark) => Color::hex(0x5EC4BE),
             (Accent::Teal, Mode::Light) => Color::hex(0x0B6E6E),
-            (Accent::Blue, Mode::Dark) => Color::hex(0x0A84FF),
+            (Accent::Blue, Mode::Dark) => Color::hex(0x6EA8FE),
             (Accent::Blue, Mode::Light) => Color::hex(0x007AFF),
+            (Accent::Purple, _) => Color::hex(0xA78BFA),
+            (Accent::Pink, _) => Color::hex(0xF2879B),
+            (Accent::Amber, _) => Color::hex(0xE8B04B),
+            (Accent::Green, _) => Color::hex(0x7BD389),
+            (Accent::Orange, _) => Color::hex(0xF0865C),
+            (Accent::Graphite, _) => Color::hex(0xC9CFD4),
+        }
+    }
+
+    /// The setting's value ("teal", "blue", ...).
+    pub const fn key(self) -> &'static str {
+        match self {
+            Accent::Teal => "teal",
+            Accent::Blue => "blue",
+            Accent::Purple => "purple",
+            Accent::Pink => "pink",
+            Accent::Amber => "amber",
+            Accent::Green => "green",
+            Accent::Orange => "orange",
+            Accent::Graphite => "graphite",
+        }
+    }
+
+    /// The preset named `key`, if it is one.
+    pub fn from_key(key: &str) -> Option<Accent> {
+        Accent::ALL.into_iter().find(|a| a.key() == key)
+    }
+
+    /// Its name, for people (the swatch's accessible name).
+    pub const fn name(self) -> &'static str {
+        match self {
+            Accent::Teal => "Teal",
+            Accent::Blue => "Blue",
+            Accent::Purple => "Purple",
+            Accent::Pink => "Pink",
+            Accent::Amber => "Amber",
+            Accent::Green => "Green",
+            Accent::Orange => "Orange",
+            Accent::Graphite => "Graphite",
         }
     }
 }
@@ -151,6 +223,14 @@ pub struct Theme {
     pub outline_focused: Color,
     /// The inactive dim over an unfocused window's client area.
     pub dim: Color,
+    /// The glass tint over the blur (docs/design.md, "PANELS").
+    pub glass: Color,
+    /// Hints, sidebar values and group headers (dark: white 45%; light: secondary).
+    pub tertiary: Color,
+    /// Week numbers (dark: white 38%; light: secondary).
+    pub faint: Color,
+    /// Secondary text on an accent fill (the on-accent colour at 72%).
+    pub on_accent_secondary: Color,
 }
 
 impl Theme {
@@ -166,12 +246,16 @@ impl Theme {
         secondary: WHITE.at(62),
         accent: Accent::Teal.color(Mode::Dark),
         accent_tile: Color::hex(0x163331),
-        on_accent: Color::hex(0x14181B),
+        on_accent: Color::hex(0x0B1F1E),
         close_hover: Color::hex(0xFF453A),
         overlays: [WHITE.at(5), WHITE.at(8), WHITE.at(12)],
         outline: WHITE.at(8),
         outline_focused: WHITE.at(14),
         dim: BLACK.at(14),
+        glass: Color::hex(0x15191C).at(82),
+        tertiary: WHITE.at(45),
+        faint: WHITE.at(38),
+        on_accent_secondary: Color::hex(0x0B1F1E).at(72),
     };
 
     pub const LIGHT: Theme = Theme {
@@ -198,6 +282,10 @@ impl Theme {
         outline: BLACK.at(10),
         outline_focused: BLACK.at(18),
         dim: BLACK.at(4),
+        glass: Color::hex(0xF3F5F7).at(82),
+        tertiary: Color::hex(0x5A636A),
+        faint: Color::hex(0x5A636A),
+        on_accent_secondary: WHITE.at(72),
     };
 
     pub const fn of(mode: Mode) -> &'static Theme {
@@ -208,24 +296,34 @@ impl Theme {
     }
 
     /// The dark tokens with the blue accent preset (owner, M18b: blue stays a preset).
-    pub const DARK_BLUE: Theme = Theme {
-        accent: Accent::Blue.color(Mode::Dark),
-        ..Theme::DARK
-    };
-    /// The light tokens with the blue accent preset.
-    pub const LIGHT_BLUE: Theme = Theme {
-        accent: Accent::Blue.color(Mode::Light),
-        ..Theme::LIGHT
+    pub const DARK_BLUE: Theme = Theme::DARK.accented(Accent::Blue);
+
+    const fn accented(self, accent: Accent) -> Theme {
+        Theme {
+            accent: accent.color(self.mode),
+            ..self
+        }
+    }
+
+    /// Every appearance with every preset, in `Accent::ALL` order.
+    const ALL: [[Theme; 8]; 2] = {
+        let mut all = [[Theme::DARK; 8], [Theme::LIGHT; 8]];
+        let mut i = 0;
+        while i < 8 {
+            all[0][i] = Theme::DARK.accented(Accent::ALL[i]);
+            all[1][i] = Theme::LIGHT.accented(Accent::ALL[i]);
+            i += 1;
+        }
+        all
     };
 
     /// The tokens for an appearance mode and an accent (the settings).
     pub const fn with_accent(mode: Mode, accent: Accent) -> &'static Theme {
-        match (mode, accent) {
-            (Mode::Dark, Accent::Teal) => &Theme::DARK,
-            (Mode::Light, Accent::Teal) => &Theme::LIGHT,
-            (Mode::Dark, Accent::Blue) => &Theme::DARK_BLUE,
-            (Mode::Light, Accent::Blue) => &Theme::LIGHT_BLUE,
-        }
+        let m = match mode {
+            Mode::Dark => 0,
+            Mode::Light => 1,
+        };
+        &Theme::ALL[m][accent as usize]
     }
 
     /// The bar's tone: focus shows by it (owner, M18b).
@@ -510,6 +608,108 @@ mod tests {
             Accent::Blue.color(Mode::Light).hex_string()
         );
         assert!(spec.contains(&blue), "{blue}");
+    }
+
+    /// The PANELS tokens (owner, 2026-12-12) are the spec's.
+    #[test]
+    fn the_panel_tokens_are_the_spec() {
+        let spec = SPEC.split_whitespace().collect::<Vec<_>>().join(" ");
+        for text in [
+            "tint #15191C at 82%, blur 55, saturation 110%",
+            "tertiary text white 45%",
+            "faint text white 38%",
+            "text on accent fill #0B1F1E",
+            "its secondary at 72%",
+        ] {
+            assert!(spec.contains(text), "{text}");
+        }
+        assert_eq!(Theme::DARK.glass, Color::hex(0x15191C).at(82));
+        assert_eq!(Theme::DARK.tertiary, WHITE.at(45));
+        assert_eq!(Theme::DARK.faint, WHITE.at(38));
+        assert_eq!(Theme::DARK.on_accent_secondary, Color::hex(0x0B1F1E).at(72));
+        for text in [
+            "inner edge white 8%",
+            "top highlight inset 1 px white 10%",
+            "knob 21 white",
+            "badge 21 x 21 radius 6, fill #15191C",
+            "inset 1 px white 14%",
+            "window glyph white 85%",
+        ] {
+            assert!(spec.contains(text), "{text}");
+        }
+        assert_eq!(GLASS_EDGE, WHITE.at(8));
+        assert_eq!(GLASS_HIGHLIGHT, WHITE.at(10));
+        assert_eq!(BADGE_FILL, Color::hex(0x15191C));
+        assert_eq!(BADGE_EDGE, WHITE.at(14));
+        assert_eq!(BADGE_GLYPH, WHITE.at(85));
+        let swatches = Accent::ALL
+            .iter()
+            .map(|a| a.color(Mode::Dark).hex_string())
+            .collect::<Vec<_>>();
+        let listed = format!(
+            "accent presets (dark) {} (default), {}",
+            swatches[0],
+            swatches[1..].join(", ")
+        );
+        assert!(spec.contains(&listed), "{listed}");
+        for accent in Accent::ALL {
+            assert_eq!(Accent::from_key(accent.key()), Some(accent));
+            assert_eq!(
+                Theme::with_accent(Mode::Dark, accent).accent,
+                accent.color(Mode::Dark)
+            );
+        }
+    }
+
+    /// The new pairs (owner, 2026-12-12), reported for the owner, not failing: the
+    /// mockups' tertiary and faint text, and every preset with its text.
+    #[test]
+    fn contrast_of_the_panel_tokens_is_reported() {
+        let mut under = Vec::new();
+        for mode in [Mode::Dark, Mode::Light] {
+            let theme = Theme::of(mode);
+            let mut check = |what: String, fg: Color, bg: Color, threshold: f64| {
+                let ratio = contrast(fg, bg);
+                println!("{mode:?}: {what:<60} {ratio:>6.2} >= {threshold}");
+                if ratio < threshold {
+                    under.push(format!("{mode:?}: {what} {ratio:.2}"));
+                }
+            };
+            for (surface, bg) in [
+                ("raised", theme.raised),
+                ("page", theme.page),
+                ("chrome", theme.chrome),
+            ] {
+                check(
+                    format!("tertiary on {surface}"),
+                    theme.tertiary,
+                    bg,
+                    TEXT_CONTRAST,
+                );
+                check(
+                    format!("faint on {surface}"),
+                    theme.faint,
+                    bg,
+                    TEXT_CONTRAST,
+                );
+            }
+            for accent in Accent::ALL {
+                let t = Theme::with_accent(mode, accent);
+                check(
+                    format!("{} text on its fill", accent.name()),
+                    t.on_accent,
+                    t.accent,
+                    TEXT_CONTRAST,
+                );
+                check(
+                    format!("{} on the page", accent.name()),
+                    t.accent,
+                    t.page,
+                    NON_TEXT_CONTRAST,
+                );
+            }
+        }
+        println!("under the threshold (for the owner): {under:#?}");
     }
 
     #[test]

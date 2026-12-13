@@ -89,6 +89,31 @@ impl IconLoader {
         }
     }
 
+    /// Looks names up in theme `name` from now on (empty: the system's, Adwaita);
+    /// icons already drawn are drawn again from the new theme. A name that is not a
+    /// theme's directory name is refused.
+    pub fn set_theme(&mut self, name: &str) -> bool {
+        let name = if name.is_empty() { SYSTEM_THEME } else { name };
+        if !super::index::is_theme_name(name) {
+            return false;
+        }
+        if name != self.theme {
+            self.theme = name.to_string();
+            self.cache.clear();
+            self.failed.clear();
+        }
+        true
+    }
+
+    pub fn theme(&self) -> &str {
+        &self.theme
+    }
+
+    /// The installed icon themes (for the Settings picker).
+    pub fn installed_themes(&self) -> Vec<String> {
+        self.themes.installed()
+    }
+
     /// The wall-clock guard for parsing and for drawing one SVG (tests lower it); the
     /// work budget is in `svg`.
     pub fn set_budget(&mut self, budget: Duration) {

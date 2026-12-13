@@ -105,6 +105,8 @@ pub struct DesktopEntry {
     pub not_show_in: Vec<String>,
     pub keywords: Vec<ClientText>,
     pub categories: Vec<String>,
+    /// The MIME types it opens (`MimeType`).
+    pub mime_types: Vec<String>,
     pub startup_notify: bool,
     pub startup_wm_class: Option<String>,
     pub actions: Vec<Action>,
@@ -252,6 +254,7 @@ pub(crate) fn parse_with(
         not_show_in: main.list("NotShowIn"),
         keywords,
         categories: main.list("Categories"),
+        mime_types: main.list("MimeType"),
         startup_notify,
         startup_wm_class: opt("StartupWMClass"),
         actions: parse_actions(main, &groups, locale),

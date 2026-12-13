@@ -6,7 +6,27 @@ use sash_settings::app;
 use sash_ui::app::Runtime;
 
 fn main() {
-    let result = Runtime::connect_env(app::system(), |a, ctl| a.start(ctl)).and_then(Runtime::run);
+    let result = Runtime::connect_env(
+        app::system()
+            .with_audio(
+                sash_shell::system::audio::WpCtl::system()
+                    .map(|w| Box::new(w) as Box<dyn sash_shell::system::audio::Backend>),
+            )
+            .with_bluetooth(Some(
+                Box::new(sash_shell::system::bluetooth::BlueZ::system())
+                    as Box<dyn sash_shell::system::bluetooth::Bluetooth>,
+            ))
+            // Who shows notifications: asked on the session bus when the page opens.
+            .with_notifications(Some(std::sync::Arc::new(
+                sash_shell::notifications::server::who_serves_session,
+            )))
+            .with_wifi(
+                sash_shell::system::wifi::NetworkManager::system()
+                    .map(|n| Box::new(n) as Box<dyn sash_shell::system::wifi::Wifi>),
+            ),
+        |a, ctl| a.start(ctl),
+    )
+    .and_then(Runtime::run);
     if let Err(err) = result {
         eprintln!("sash-settings: {err}");
         std::process::exit(1);

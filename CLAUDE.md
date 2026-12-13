@@ -264,6 +264,7 @@ change this file without the owner's approval.
 - The xdg activated state follows keyboard focus (set on the focused window, cleared on the rest).
 - Pointer refresh: after every layout change, wl_pointer goes to the surface under a still pointer; it never moves keyboard focus.
 - Typing guard (interim until E5): a window mapping within 377 ms of a keystroke delivered to a client maps unfocused. Keybinds and modifier keys alone are not typing. Only a keybind that spawns a client exempts the first window to map within 13 s; a keystroke typed before that map cancels it.
+- Launches and the typing guard (owner, 2026-12-13): a window started with a valid activation token from the shell takes focus when it maps, whatever was typed before or after; windows with no token keep the guard. Only key presses are typing (a release is not). Settings started through the shell (sash-wm spawns it, no token) is exempt like a spawning keybind.
 - Details, measurements and targets: docs/plan.md (M19a).
 
 ## M19b, placement at the pointer (owner)
@@ -281,6 +282,111 @@ change this file without the owner's approval.
 - Snap zones win. Shift at release floats instead; mod+F during the drag switches between tile and float at release (never tiles mid-drag).
 - While a release would tile, the snap preview shows the visible rectangle it would get (same code as the release); none with Shift, float at release, or no room.
 - Floating windows, resizes and the floating default mode are unchanged. Details: docs/plan.md (M19c rules).
+
+## Animations (owner, 2026-12-10)
+
+- docs/animation-investigation.md accepted as proposed; durations and the
+  curve are in docs/design.md ("Motion").
+- Logical state never waits: layout, focus, hit-testing and configures
+  change at once; only what is drawn follows. Hit-testing uses the final
+  rectangles during an animation (known behaviour).
+- Pointer-driven changes (drags, interactive resizes, tiled split drags)
+  are never animated; the release animates from where the window was.
+- Interruptible: a change during an animation starts from the drawn value.
+- Idle is 0 frames: frames are requested only while something animates.
+- A window changing size draws its newest buffer scaled to the drawn
+  rectangle (option A); the frame (outline, bar, dim, rounded mask) is
+  drawn at the drawn rectangle by the same shape code.
+- Fullscreen is never animated (entering and leaving jump).
+- "Animations" is an effect toggle on the closed settings list (key
+  effects.animations, default on). Off draws every change at its end at
+  once. Tests run with it off unless a test turns it on.
+- Minimize animates towards the dock icon; the shell reports icon
+  rectangles through a new sash_shell_v1 request (approved, step 5).
+- Steps 1 to 5 of the report, a report and a STOP after each.
+- Superseded in part (owner, 2026-12-12): rearranging dock tiles glides.
+  The held tile follows the pointer (drawn above the others), the others
+  glide out of its way and it glides into its place when let go; the
+  menu's Move left and Move right glide too (233 ms, the design's curve).
+  Only the drawing moves; the order is final at once. Windows keep the
+  rule that pointer-driven changes are never animated.
+
+## Panels from the mockups (owner, 2026-12-12)
+
+- The launcher, the dock, the dock's calendar and quick settings popovers
+  and the Settings app match the mockups 08, 09, 11, 12 and 13; their
+  values are in docs/design.md ("PANELS"). The other apps in the mockups
+  (music, browser, calendar, files) are not built.
+- Glass: the mockups' glass (tint 82%, blur 55, saturation 110%) replaces
+  Glass B. sash-wm draws real background blur behind the surfaces that ask
+  for it (first-party only), measured for frame time.
+- Quick settings: built to the mockup. Dark mode, Keep awake and Do not
+  disturb work at once; Wi-Fi, Bluetooth, volume, the microphone and
+  brightness are drawn but shown as unavailable until a D-Bus
+  investigation (crates, licences) is reported and approved. No media
+  card.
+- Recent files (superseding in part "Recents" under M17): the launcher
+  shows the last four entries of the standard recent-files list
+  (~/.local/share/recently-used.xbel, written by apps), opened with
+  their default app. File names are untrusted text, never logged or
+  recorded.
+- Settings has every page and option in the mockup. The closed settings
+  list gains: the glass effect (an effect toggle), blur strength, icon
+  theme and interface font. Pages that need D-Bus show as unavailable
+  until it is approved.
+
+## Wallpapers and D-Bus (owner, 2026-12-12)
+
+- JPEG wallpapers through zune-jpeg (and zune-core), in sash-ui's
+  wallpaper loader only: decoded in the shell and Settings, never in
+  sash-wm (whose wallpaper value accepts .png, .jpg, .jpeg and .svg in any
+  case and never opens the file).
+- Settings' wallpaper row ends in an Add tile that opens a gallery of the
+  pictures in ~/Pictures and ~/Downloads (newest first), then the
+  system's; 20 a page. No file picker (known limit).
+- D-Bus (docs/dbus-investigation.md; the owner left the choices to
+  Claude): zbus 5.19 (the stack AccessKit uses), default features off,
+  `async-io` and `blocking-api`. Only sash-shell and sash-settings connect,
+  each on a D-Bus thread feeding calloop; sash-wm never does. The shared
+  code is a module of sash-shell's library (no new crate). Volume and the
+  microphone go through /usr/bin/wpctl (no crate). New Wi-Fi networks are
+  saved for the user only (no polkit agent). Text from D-Bus (SSIDs,
+  device names, notifications) is client text, never logged or recorded.
+- Order: B1 (the plumbing, volume, microphone, brightness, the Sound
+  page), then Wi-Fi, Bluetooth, notifications (its own investigation
+  first); a report and a STOP after each.
+
+## Notifications (owner, 2026-12-12)
+
+- docs/notifications-investigation.md accepted as proposed. sash-shell is the
+  session's notification server (org.freedesktop.Notifications, spec 1.3) on
+  the session bus, through zbus (no new crate). It asks for the name without
+  replacing another owner; when another program holds it, Settings says so.
+- Steps: B4a (the server, banners, Do not disturb, the Settings page), then
+  B4b (the list, a section of the calendar popover); a report and a STOP after
+  each.
+- Untrusted: summary, body, app name and action labels are client text, never
+  logged, recorded or written to disk; no markup is parsed (the text shows as
+  sent); icons are theme names (the existing lookup) or checked image-data
+  (at most 1024 x 1024), never file paths or URIs.
+- Constants: a banner stays 5 s (expire -1; 0 and critical never expire), at
+  most 3 shown, 89 kept, 13 per second per sender, 3 actions. Banners at the
+  top right of the usable area, whatever side the dock is on. Do not disturb
+  stays shell state (resets at login) and shows critical banners only.
+- The body has at most two lines (a greedy wrap in sash-text).
+- A click sends ActivationToken (a token from the shell) before ActionInvoked.
+- Tests never reach the owner's session bus: the server is set only in
+  sash-shell's main, and every test that starts the real shell points it at a
+  bus that does not exist. (A nested run on the host would serve the host's
+  session bus: open, for the owner.)
+- The .deb depends on dbus-user-session.
+- Confirmed by the owner (after B4a): the section as written, and the
+  differences from the investigation as built (the name taken without
+  replacing another owner; one top-layer surface per banner; no animation; an
+  "Open" button for the default action; no Do not disturb switch in Settings;
+  Settings checks the session bus; signals only to the sender; image-data kept
+  at most 89 x 89). The test VM guest gets dbus-user-session and libnotify-bin
+  (apt in the guest).
 
 ## BSP tiling (M3)
 
@@ -385,6 +491,24 @@ change this file without the owner's approval.
   move and resize requests, output resize. The sides and the bottom keep
   the 64 px rule. A resize by the top edge stops there (the window gets
   shorter; it is not pushed down).
+- Superseded in part (owner, 2026-12-10, after the first hardware run of
+  the desktop): mouse drags are exempt. A mouse move (title bar, mod+drag,
+  an app's own move request, pulling a window out of a snap) and a mouse
+  resize by the top edge may take the top edge above the usable area; only
+  the visibility rule (55 px inside) holds there, as on the other edges, so
+  the drag stops when the pointer reaches the top. Keyboard moves and
+  resizes, restore from a snap or maximize, client size changes and output
+  or usable-area changes keep the rule; none of them pushes a window that a
+  drag left above the top further up, and only a real change of the usable
+  area moves it back down.
+- Superseded in part (owner, 2026-12-10, after the dock's first hardware run: a
+  drag towards the dock stopped 55 px above it while the pointer went on): a
+  mouse drag is bounded at the bottom only by the pointer (the window goes under
+  the dock until the pointer reaches the screen edge; the layout keeps its top
+  edge on the output), and on the left and right by 55 px inside the whole
+  output, not the usable area. Keyboard moves and resizes, restores and client
+  changes never push a window a drag left beyond the usable area further out and
+  never pull it back in; a real change of the usable area moves it back inside.
 - Z-order: one list per monitor of floating windows. Focusing or
   clicking a window raises it. Pointer hit-testing uses the topmost.
 - Superseded in part (owner, after the design phase): focus follows the
@@ -475,6 +599,14 @@ change this file without the owner's approval.
     fullscreen state. (Confirmed by the owner after M5.)
   - Maximize (client or mod+Up) on a tiled window keeps its leaf and
     tile; unmaximize returns it there. It never floats by maximizing.
+  - Superseded in part (owner, 2026-12-12, after kitty opened maximized
+    over the tiles: it asks for it about 0.2 s after its first frame when
+    it last closed maximized): an app's own maximize request is ignored on
+    a tiled window and before a window first appears; the window stays in
+    its tile and gets a configure saying it is not maximized. mod+Up and
+    the bar's button still maximize; floating windows still obey their
+    app; un-maximize and fullscreen requests are unchanged. A refused
+    state request always gets a configure in reply.
   - mod+Left/Right on a tiled window floats it, then snaps. From a
     maximized tiled window, mod+Left/Right floats it (pre-snap rect =
     its tile) and snaps to the half.
@@ -1839,6 +1971,9 @@ change this file without the owner's approval.
   - dock position (bottom, left, right; per monitor; owner, after the
     design phase)
   - focus follows cursor (default on; owner, after the design phase)
+  - effect toggles include animations (default on; owner, 2026-12-10)
+  - effect toggles include the glass effect; blur strength, icon theme
+    and interface font (owner, 2026-12-12, "Panels from the mockups")
 - Input (owner decision after M8, the "middle ground"): fixed defaults
   for now. The keyboard keymap honours XKB_DEFAULT_LAYOUT,
   XKB_DEFAULT_VARIANT, XKB_DEFAULT_OPTIONS and the other XKB_DEFAULT_*

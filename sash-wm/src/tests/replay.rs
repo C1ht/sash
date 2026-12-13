@@ -173,7 +173,13 @@ fn snapshots(events: &[Json]) -> Vec<(String, Json)> {
         // The gaps, the focus setting and the placement rule are applied before the
         // replay (see `replay`), not compared.
         let mut snapshot = normalized(after, &ids);
-        for key in ["gap", "outer_gap", "focus_follows_pointer", "placement"] {
+        for key in [
+            "gap",
+            "outer_gap",
+            "focus_follows_pointer",
+            "placement",
+            "top_rule",
+        ] {
             snapshot = without_key(&snapshot, key);
         }
         if op == "open window" {
@@ -279,6 +285,12 @@ fn replay_with(bundle: &Path, force_follows_pointer: Option<bool>) -> Result<Rep
         .filter(|e| kind(e) == "layout")
         .filter_map(|e| e.get("after").and_then(|a| a.get("placement")))
         .any(|p| p.as_str() == Some("m19c"));
+    // Mouse drags above the top (owner, 2026-12-10): bundles from before it kept the
+    // top edge inside the usable area.
+    let strict_top = !events
+        .iter()
+        .filter(|e| kind(e) == "layout")
+        .any(|e| e.get("after").and_then(|a| a.get("top_rule")).is_some());
     let before_decorations = !events
         .iter()
         .any(|e| kind(e) == "commit" && e.get("server_side").is_some());
@@ -299,6 +311,7 @@ fn replay_with(bundle: &Path, force_follows_pointer: Option<bool>) -> Result<Rep
             h.server.state.focus.follows_pointer = follows_pointer;
             h.server.state.windows.layout.set_rule_a(rule_a);
             h.server.state.windows.layout.set_no_drop_rule(no_drop_rule);
+            h.server.state.windows.layout.set_strict_top(strict_top);
             h.server.state.set_layout_area((width, height).into());
             let config = Config {
                 dir,
@@ -676,7 +689,7 @@ fn real_hardware_fixtures_hold_only_replay_data() {
         "pointer_position",
         "key",
     ];
-    const FIELDS: [&str; 37] = [
+    const FIELDS: [&str; 38] = [
         "t_us",
         "kind",
         "op",
@@ -687,6 +700,7 @@ fn real_hardware_fixtures_hold_only_replay_data() {
         "outer_gap",
         "focus_follows_pointer",
         "placement",
+        "top_rule",
         "focus",
         "windows",
         "tree",

@@ -95,6 +95,61 @@ fn client_fullscreen_gets_the_output_size_and_unset_restores() {
     });
 }
 
+/// Owner, 2026-12-12 (kitty opened maximized over the tiles: it remembers being
+/// maximized and asks again about 0.2 s after its first frame): an app's maximize is
+/// ignored before the window first appears (before the initial commit or before the
+/// first buffer) and on a tiled window; it stays in its tile and is told it is not
+/// maximized. The keybind still maximizes it.
+#[test]
+fn an_apps_maximize_is_ignored_on_a_tiled_window() {
+    let mut harness = Harness::new();
+    let socket = harness.socket_path();
+    harness.run_with_remote(move |server| {
+        let mut c1 = TestClient::connect(&socket);
+        let _w1 = c1.map_window();
+        // As kitty: set_maximized, then the initial commit.
+        let mut c2 = TestClient::connect(&socket);
+        let w2 = c2.create_window_without_commit();
+        w2.toplevel.set_maximized();
+        w2.surface.commit();
+        c2.dispatch_until("initial configure", |e| e.configures >= 1);
+        // And again between the initial configure and the first buffer.
+        w2.toplevel.set_maximized();
+        c2.roundtrip();
+        c2.ack_and_commit(&w2);
+        let config = c2.config(&w2).expect("configured");
+        assert_eq!(
+            (config.size, config.maximized, config.tiled),
+            (client(400, 600), false, true),
+            "tiled beside the first window, not maximized"
+        );
+        server.on_server(|h| {
+            assert!(!h.server.state.windows.layout.is_maximized(WindowId(2)));
+            assert_eq!(h.rect_of(2), Some(Rect::new(400, 0, 400, 600)));
+            assert_eq!(h.rect_of(1), Some(Rect::new(0, 0, 400, 600)));
+        });
+        // Shown and tiled (as kitty does it): still ignored, and answered.
+        let seen = c2.events.configures;
+        w2.toplevel.set_maximized();
+        c2.dispatch_until("the reply", |e| e.configures > seen);
+        let config = c2.config(&w2).expect("configured");
+        assert_eq!(
+            (config.size, config.maximized, config.tiled),
+            (client(400, 600), false, true)
+        );
+        // The keybind (mod+Up) maximizes it.
+        server.on_server(|h| {
+            h.chord(&[ALT, UP]);
+            assert!(h.server.state.windows.layout.is_maximized(WindowId(2)));
+        });
+        c2.roundtrip();
+        assert_eq!(c2.config(&w2).map(|c| c.maximized), Some(true));
+    });
+}
+
+/// An app's maximize on a tiled window is ignored (owner, 2026-12-12; see
+/// `an_apps_maximize_is_ignored_on_a_tiled_window`); a tiled window the keybind
+/// maximized keeps its leaf, and the app's un-maximize returns it there.
 #[test]
 fn client_maximize_on_a_tiled_and_a_floating_window() {
     let mut harness = Harness::new();
@@ -107,14 +162,23 @@ fn client_maximize_on_a_tiled_and_a_floating_window() {
         w1.toplevel.set_maximized();
         c1.roundtrip();
         let config = c1.config(&w1).expect("configured");
-        assert_eq!((config.size, config.maximized), (client(800, 600), true));
+        assert_eq!(
+            (config.size, config.maximized),
+            (client(400, 600), false),
+            "ignored on a tiled window"
+        );
         server.on_server(|h| {
+            h.server.state.windows.layout.focus(WindowId(1));
+            h.chord(&[ALT, UP]);
             assert_eq!(
                 h.mode_of(1),
                 Some(crate::layout::Mode::Tiled),
                 "keeps its leaf"
             )
         });
+        c1.roundtrip();
+        let config = c1.config(&w1).expect("configured");
+        assert_eq!((config.size, config.maximized), (client(800, 600), true));
         w1.toplevel.unset_maximized();
         c1.roundtrip();
         let config = c1.config(&w1).expect("configured");

@@ -117,8 +117,7 @@ impl XdgActivationHandler for Sash {
         if valid {
             tracing::debug!(window = id.0, "activation granted");
             if self.windows.layout.is_minimized(id) {
-                let pointer = self.restore_pointer();
-                self.windows.layout.restore(id, pointer);
+                self.restore_minimized(id);
             }
             self.focus_window(id);
             self.arrange();

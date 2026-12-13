@@ -42,6 +42,14 @@ impl ClientText {
         Self { text, cut }
     }
 
+    /// A piece of text that was already validated (a wrapped line).
+    pub(crate) fn from_parts(text: &str, cut: bool) -> Self {
+        Self {
+            text: text.to_owned(),
+            cut,
+        }
+    }
+
     pub(crate) fn as_str(&self) -> &str {
         &self.text
     }
@@ -66,6 +74,12 @@ impl ClientText {
             .chars()
             .flat_map(char::to_lowercase)
             .cmp(other.text.chars().flat_map(char::to_lowercase))
+    }
+
+    /// `own` (the app's text), a space, then this text, as client text (an accessible
+    /// name such as "Connect <device>"); gives no content back.
+    pub fn prefixed(&self, own: &str) -> ClientText {
+        ClientText::new(format!("{own} {}", self.text).as_bytes())
     }
 
     /// Whether `query` occurs in the text, ignoring case (the launcher's search);
@@ -94,5 +108,13 @@ mod caseless_tests {
         assert!(b.contains_caseless("GRØD"));
         assert!(b.contains_caseless(""));
         assert!(!a.contains_caseless("pære"));
+    }
+
+    #[test]
+    fn prefixed_stays_client_text() {
+        let name = ClientText::new(b"Desk\x07Mouse");
+        assert_eq!(name.prefixed("Connect").as_str(), "Connect Desk Mouse");
+        let long = ClientText::new(&[b'x'; 2000]);
+        assert!(long.prefixed("Connect").len() <= crate::MAX_TEXT_BYTES);
     }
 }

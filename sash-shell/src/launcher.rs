@@ -1,38 +1,60 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! The launcher (docs/design.md, "Launcher"; docs/design-reference/05): 987 x 610,
-//! radius 34, padding 34, on the overlay layer with the keyboard, centred 21 above the
-//! dock. A search field (55 high, 21 px text); the pinned grid (5 columns, cells
-//! 124 x 152, icons 89, captions 13), "All apps" (the listed apps, a row at a time on
-//! the wheel), search results; the Recent plate (233 x 377, rows 55: icon 34, name
-//! 17, time 13) with Clear; the footer pills (Files, Downloads, Settings, Power).
+//! The launcher (docs/design.md, "PANELS"; the mockup 08, made smaller by the owner,
+//! 2026-12-12, then a little larger again on 2026-12-13): 843 x 712, radius 34,
+//! padding 21, glass, on the overlay
+//! layer with the keyboard, centred 21 above the dock. A search field (55 high, 21 px
+//! text, the "Type to search" hint); "Pinned" with All apps; the grid (6 x 3 cells
+//! 97 high, icons 55), All apps a row at
+//! a time on the wheel, search results; "Recent files" (2 x 2 rows of 55: the last
+//! files of the standard recent-files list, opened with their default app); a divider
+//! and the footer: the account (avatar, name), Lock (unavailable), Sleep and Power.
 //! Power asks before power off and restart (and only then).
 //!
+//! A right-click (or the Menu key) on an app opens its menu: Open, Pin to dock or
+//! Unpin from dock (menu.rs).
+//!
 //! It closes on Escape, on a press outside it (sash_shell_v1's dismiss grab), on the
-//! launcher keybind, and after it starts something. Opaque for now (decision 8).
-//! Every interactive widget has a name; the keyboard reaches everything.
+//! launcher keybind, and after it starts something. Every interactive widget has a
+//! name; the keyboard reaches everything. File names are client text: shown, never
+//! logged.
 
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, path::PathBuf, rc::Rc};
 
+use sash_text::ClientText;
 use sash_ui::{
-    Align, Insets, Node, NodeId, Size, TextStyle, Ui, UiEvent,
+    Align, Insets, Node, NodeId, Paint, Size, TextStyle, Ui, UiEvent,
     icon::{IconLoader, IconName, IconSource, Symbol, SymbolIcon, ThemedIcon},
-    theme::{Surface, Theme},
+    theme::{Overlay, Surface, TextLevel, Theme},
 };
 
-use crate::{apps::Apps, clock, recents::Recent};
+use crate::{apps::Apps, clock, recent_files::RecentFile};
 
-pub const WIDTH: i32 = 987;
-pub const HEIGHT: i32 = 610;
+/// About 85% of the mockup's 987 (owner, 2026-12-13: wider than a dock with a few
+/// apps, 567 with three, 63 more per app).
+pub const WIDTH: i32 = 843;
+/// The sum of the parts (docs/design.md, "PANELS"): 21 + 55 + 21 + 34 + 8 + 307 +
+/// 21 + 21 + 8 + 118 + 21 + 1 + 21 + 34 + 21.
+pub const HEIGHT: i32 = 712;
 pub const RADIUS: f32 = 34.0;
-const PADDING: i32 = 34;
-const COLUMNS: usize = 5;
-const ROWS: usize = 2;
-const CELL: (i32, i32) = (124, 152);
-const TILE_ICON: i32 = 89;
-const CONTENT: i32 = 377;
-const RECENT_WIDTH: i32 = 233;
-const RECENT_ROWS: usize = 5;
+const PADDING: i32 = 21;
+const COLUMNS: usize = 6;
+/// Grid rows at the full height; fewer when the output is too short (`fit`).
+const ROWS: usize = 3;
+const CELL_HEIGHT: i32 = 97;
+const TILE_ICON: i32 = 55;
+const GAP: i32 = 8;
+const SECTION: i32 = 21;
+/// The space between the launcher's sections (the mockup's 21).
+const BREAK: i32 = 21;
+const BUTTON: i32 = 34;
+const BUTTON_RADIUS: f32 = 8.0;
+const ROW: i32 = 55;
+const ROW_RADIUS: f32 = 13.0;
+const FILE_BOX: i32 = 34;
+const FILE_GLYPH: i32 = 21;
+const FOOTER_GLYPH: i32 = 15;
+const HEADER_INSET: i32 = 8;
 /// 21 above the dock (docs/design.md). With exclusive zone 0 the compositor places it
 /// inside the usable area, which already leaves out the dock's 13 + 97.
 pub const MARGIN: i32 = 21;
@@ -65,122 +87,205 @@ pub enum Power {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Request {
     Launch(usize),
-    /// Open a folder in the file manager.
-    OpenFolder(String),
-    Settings,
+    /// Open a file with app `usize` (its default app).
+    OpenFile(PathBuf, usize),
     Power(Power),
-    ClearRecents,
     Close,
+    /// An app's menu (a right-click or the Menu key), next to its tile (the launcher
+    /// surface's coordinates).
+    Menu(usize, sash_ui::Rect),
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 enum Target {
     App(usize),
     AllApps,
-    Clear,
-    Files,
-    Downloads,
-    Settings,
+    File(usize),
     Power,
     Action(Power),
     Confirm(Power),
     Cancel,
 }
 
+/// A recent file and the app that opens it.
+struct Shown {
+    file: RecentFile,
+    app: Option<usize>,
+}
+
 pub struct Launcher {
     pub ui: Ui,
     loader: Rc<RefCell<IconLoader>>,
     field: NodeId,
+    hint: NodeId,
     header: NodeId,
-    all_button: NodeId,
+    all_slot: NodeId,
     grid: NodeId,
-    recent: NodeId,
+    files: NodeId,
     footer: NodeId,
     targets: Vec<(NodeId, Target)>,
     mode: Mode,
     footer_state: Footer,
-    /// Whether the Settings app is installed (no dead controls).
-    settings: bool,
+    /// Grid rows shown (ROWS, or fewer on a short output).
+    rows: usize,
+    recent: Vec<Shown>,
+    /// The account's display name and initials (set by the shell).
+    account: (ClientText, String),
+}
+
+/// A run of `height` logical pixels (the spec's vertical rhythm).
+fn space(height: i32) -> Node {
+    Node::row()
+        .height(Size::Fixed(height))
+        .width(Size::Fixed(1))
+}
+
+fn inset_left(left: i32) -> Insets {
+    Insets {
+        top: 0,
+        right: 0,
+        bottom: 0,
+        left,
+    }
+}
+
+fn padding_x(x: i32) -> Insets {
+    Insets {
+        top: 0,
+        right: x,
+        bottom: 0,
+        left: x,
+    }
 }
 
 impl Launcher {
-    pub fn new(theme: Theme, loader: Rc<RefCell<IconLoader>>, settings: bool) -> Self {
+    pub fn new(theme: Theme, loader: Rc<RefCell<IconLoader>>) -> Self {
         let root = Node::column()
             .padding(Insets::all(PADDING))
-            .spacing(21)
+            .spacing(0)
             .named("Launcher");
         let mut ui = Ui::new(root, theme, Surface::Chrome);
         ui.set_panel(RADIUS);
         let root = ui.root();
+        // The search field with its hint on the right (decoration, not a control).
+        let search_row = ui.add(
+            root,
+            Node::stack()
+                .width(Size::Flex(1))
+                .height(Size::Fixed(sash_ui::tree::FIELD_HEIGHT)),
+        );
         let search = SymbolIcon::new(loader.clone(), Symbol::Search);
         let field = ui.add(
-            root,
+            search_row,
             Node::text_field("Search apps and files", Some(search)),
         );
-        let content = ui.add(
-            root,
+        let hint_row = ui.add(
+            search_row,
             Node::row()
-                .spacing(21)
                 .width(Size::Flex(1))
-                .height(Size::Fixed(CONTENT)),
+                .height(Size::Flex(1))
+                .padding(padding_x(13))
+                .align(Align::Center),
         );
-        let left = ui.add(content, Node::column().spacing(13).width(Size::Flex(1)));
+        ui.add(hint_row, Node::spacer().height(Size::Fixed(1)));
+        let hint = ui.add(hint_row, Node::row().align(Align::Center));
+        ui.add(root, space(BREAK));
+        // "Pinned" and All apps.
         let head = ui.add(
-            left,
+            root,
             Node::row()
                 .align(Align::Center)
                 .width(Size::Flex(1))
-                .height(Size::Fixed(34)),
+                .height(Size::Fixed(BUTTON)),
         );
-        let header = ui.add(head, Node::label("Pinned").text_style(TextStyle::HEADER));
-        ui.add(head, Node::row().width(Size::Flex(1)));
-        let all_button = ui.add(head, Node::button("All apps"));
+        let header_box = ui.add(head, Node::row().padding(inset_left(HEADER_INSET)));
+        let header = ui.add(
+            header_box,
+            Node::label("Pinned").text_style(TextStyle::HEADER),
+        );
+        ui.add(head, Node::spacer().height(Size::Fixed(1)));
+        let all_slot = ui.add(head, Node::row().align(Align::Center));
+        ui.add(root, space(GAP));
         let grid = ui.add(
-            left,
+            root,
             Node::column()
-                .spacing(CELL.1 - TILE_ICON - 34)
+                .spacing(GAP)
+                .width(Size::Flex(1))
                 .group()
                 .named("Apps"),
         );
-        let recent = ui.add(
-            content,
-            Node::column()
-                .plate()
-                .padding(Insets::all(21))
-                .spacing(0)
-                .width(Size::Fixed(RECENT_WIDTH))
-                .height(Size::Flex(1))
-                .named("Recent"),
+        ui.add(root, space(BREAK));
+        let files_head = ui.add(
+            root,
+            Node::row()
+                .height(Size::Fixed(SECTION))
+                .padding(inset_left(HEADER_INSET))
+                .align(Align::Center),
         );
-        // 55 above the footer (docs/design.md): the column's 21 on both sides plus 13.
-        ui.add(root, Node::row().height(Size::Fixed(55 - 2 * 21)));
+        ui.add(
+            files_head,
+            Node::label("Recent files").text_style(TextStyle::HEADER),
+        );
+        ui.add(root, space(GAP));
+        let files = ui.add(
+            root,
+            Node::column()
+                .spacing(GAP)
+                .width(Size::Flex(1))
+                .height(Size::Fixed(2 * ROW + GAP))
+                .group()
+                .named("Recent files"),
+        );
+        ui.add(root, space(BREAK));
+        ui.add(
+            root,
+            Node::row()
+                .height(Size::Fixed(1))
+                .width(Size::Flex(1))
+                .fill(Paint::Overlay(Overlay::Strong))
+                .radius(0.0),
+        );
+        ui.add(root, space(BREAK));
         let footer = ui.add(
             root,
             Node::row()
-                .spacing(8)
+                .spacing(GAP)
                 .width(Size::Flex(1))
-                .height(Size::Fixed(34))
+                .height(Size::Fixed(BUTTON))
                 .align(Align::Center),
         );
         let mut launcher = Self {
             ui,
             loader,
             field,
+            hint,
             header,
-            all_button,
+            all_slot,
             grid,
-            recent,
+            files,
             footer,
             targets: Vec::new(),
             mode: Mode::Pinned,
             footer_state: Footer::Normal,
-            settings,
+            rows: ROWS,
+            recent: Vec::new(),
+            account: (ClientText::from(""), String::new()),
         };
         launcher.ui.set_focus(Some(field));
         launcher
     }
 
+    /// The account shown in the footer: a display name (the passwd entry's full name,
+    /// else the login name).
+    pub fn set_account(&mut self, name: &str) {
+        self.account = (ClientText::from(name), initials(name));
+    }
+
     fn icon(&self, apps: &Apps, index: usize) -> Rc<dyn IconSource> {
+        // Settings has the chrome's gear, not a theme icon.
+        if apps.settings == Some(index) {
+            return self.symbol(Symbol::Settings);
+        }
         match apps.entries[index]
             .icon
             .as_deref()
@@ -194,6 +299,18 @@ impl Launcher {
 
     fn symbol(&self, symbol: Symbol) -> Rc<dyn IconSource> {
         SymbolIcon::new(self.loader.clone(), symbol)
+    }
+
+    /// Fits the grid to a configured `height`: as many rows (up to ROWS, at least one)
+    /// as leave the search, the recent files and the footer whole.
+    pub fn fit(&mut self, height: i32, apps: &Apps) {
+        let grid = CELL_HEIGHT * ROWS as i32 + GAP * (ROWS as i32 - 1);
+        let rest = HEIGHT - grid;
+        let rows = ((height - rest + GAP) / (CELL_HEIGHT + GAP)).clamp(1, ROWS as i32) as usize;
+        if rows != self.rows {
+            self.rows = rows;
+            self.rebuild(apps);
+        }
     }
 
     /// What is in the search field (tests).
@@ -228,35 +345,48 @@ impl Launcher {
                             .is_some_and(|g| g.contains_caseless(&query))
                         || e.keywords.iter().any(|k| k.contains_caseless(&query))
                 })
-                .take(COLUMNS * ROWS)
+                .take(COLUMNS * self.rows)
                 .collect();
         }
         match self.mode {
-            Mode::Pinned => apps.pinned.iter().copied().take(COLUMNS * ROWS).collect(),
+            Mode::Pinned => apps
+                .pinned
+                .iter()
+                .copied()
+                .take(COLUMNS * self.rows)
+                .collect(),
             Mode::All { offset } => apps
                 .listed()
                 .into_iter()
                 .skip(offset * COLUMNS)
-                .take(COLUMNS * ROWS)
+                .take(COLUMNS * self.rows)
                 .collect(),
         }
     }
 
     /// Resets for opening: an empty search, the pinned grid, the normal footer, focus
-    /// in the search field.
-    pub fn reset(&mut self, apps: &Apps, recents: &[Recent], has_files: bool) {
+    /// in the search field; `files` are the recent files to show, each with the app
+    /// that opens it.
+    pub fn reset(&mut self, apps: &Apps, files: Vec<(RecentFile, Option<usize>)>) {
         self.ui.clear_field(self.field);
         self.mode = Mode::Pinned;
         self.footer_state = Footer::Normal;
-        self.rebuild(apps, recents, has_files);
+        self.recent = files
+            .into_iter()
+            .take(crate::recent_files::SHOWN)
+            .map(|(file, app)| Shown { file, app })
+            .collect();
+        self.rebuild(apps);
         self.ui.set_focus(Some(self.field));
         let _ = self.ui.take_events();
     }
 
-    /// Rebuilds the grid, Recent and the footer from the state.
-    pub fn rebuild(&mut self, apps: &Apps, recents: &[Recent], has_files: bool) {
+    /// Rebuilds the grid, the recent files and the footer from the state.
+    pub fn rebuild(&mut self, apps: &Apps) {
+        let focused = self.ui.focused();
+        let focused_target = focused.and_then(|f| self.target(f));
         self.targets.clear();
-        for parent in [self.grid, self.recent, self.footer] {
+        for parent in [self.hint, self.all_slot, self.grid, self.files, self.footer] {
             let children = self
                 .ui
                 .tree()
@@ -267,7 +397,7 @@ impl Launcher {
                 self.ui.remove(c);
             }
         }
-        // The header and its button.
+        // The header, its button and the hint.
         let searching = !self.query().is_empty();
         let (title, button) = match (searching, self.mode) {
             (true, _) => ("Results", "All apps"),
@@ -275,12 +405,29 @@ impl Launcher {
             (false, Mode::All { .. }) => ("All apps", "Pinned"),
         };
         self.ui.set_text(self.header, title);
-        self.ui.set_text(self.all_button, button);
-        self.targets.push((self.all_button, Target::AllApps));
-        // The grid: rows of COLUMNS tiles.
+        let slot = self.all_slot;
+        self.text_button(slot, None, button, Target::AllApps);
+        if !searching {
+            let chip = self.ui.add(
+                self.hint,
+                Node::row()
+                    .height(Size::Fixed(29))
+                    .padding(padding_x(10))
+                    .align(Align::Center)
+                    .radius(BUTTON_RADIUS)
+                    .ring(Paint::Overlay(Overlay::Strong), 1.0),
+            );
+            self.ui.add(
+                chip,
+                Node::label("Type to search").level(TextLevel::Secondary),
+            );
+        }
+        // The grid: ROWS rows of COLUMNS cells (empty cells keep the columns).
         let shown = self.shown(apps);
         for row in shown.chunks(COLUMNS) {
-            let r = self.ui.add(self.grid, Node::row().spacing(0));
+            let r = self
+                .ui
+                .add(self.grid, Node::row().spacing(GAP).width(Size::Flex(1)));
             for &index in row {
                 let tile = Node::tile(
                     self.icon(apps, index),
@@ -288,108 +435,259 @@ impl Launcher {
                     TILE_ICON,
                     true,
                 )
-                .width(Size::Fixed(CELL.0));
+                .width(Size::Flex(1))
+                .height(Size::Fixed(CELL_HEIGHT));
                 let id = self.ui.add(r, tile);
                 self.targets.push((id, Target::App(index)));
             }
+            for _ in row.len()..COLUMNS {
+                self.ui
+                    .add(r, Node::row().width(Size::Flex(1)).height(Size::Fixed(1)));
+            }
         }
-        if shown.is_empty() {
+        // Empty rows keep the grid's height (nothing below it moves).
+        let filled = shown
+            .len()
+            .div_ceil(COLUMNS)
+            .max(usize::from(shown.is_empty()));
+        for _ in filled..self.rows {
             self.ui.add(
                 self.grid,
+                Node::row()
+                    .width(Size::Fixed(1))
+                    .height(Size::Fixed(CELL_HEIGHT)),
+            );
+        }
+        if shown.is_empty() {
+            let empty = self.ui.add(
+                self.grid,
+                Node::row()
+                    .padding(inset_left(HEADER_INSET))
+                    .height(Size::Fixed(CELL_HEIGHT)),
+            );
+            self.ui.add(
+                empty,
                 Node::label(if searching {
                     "No apps match"
                 } else {
                     "No apps"
-                }),
+                })
+                .level(TextLevel::Secondary),
             );
         }
-        // Recent.
-        let head = self.ui.add(
-            self.recent,
-            Node::row()
-                .align(Align::Center)
-                .width(Size::Flex(1))
-                .height(Size::Fixed(34)),
-        );
-        self.ui
-            .add(head, Node::label("Recent").text_style(TextStyle::HEADER));
-        self.ui.add(head, Node::row().width(Size::Flex(1)));
-        if !recents.is_empty() {
-            let clear = self.ui.add(head, Node::button("Clear"));
-            self.targets.push((clear, Target::Clear));
-        }
+        // The recent files, two to a row.
         let now = crate::recents::now();
-        for r in recents.iter().take(RECENT_ROWS) {
-            let Some(index) = apps.entries.iter().position(|e| e.id == r.id) else {
-                continue;
-            };
-            let row = Node::list_row(
-                self.icon(apps, index),
-                apps.entries[index].name.clone(),
-                when(r.at, now),
+        if self.recent.is_empty() {
+            let empty = self
+                .ui
+                .add(self.files, Node::row().padding(inset_left(HEADER_INSET)));
+            self.ui.add(
+                empty,
+                Node::label("No recent files").level(TextLevel::Secondary),
             );
-            let id = self.ui.add(self.recent, row);
-            self.targets.push((id, Target::App(index)));
+        }
+        for pair in (0..self.recent.len()).collect::<Vec<_>>().chunks(2) {
+            let r = self
+                .ui
+                .add(self.files, Node::row().spacing(GAP).width(Size::Flex(1)));
+            for &i in pair {
+                self.file_row(r, i, now);
+            }
+            if pair.len() == 1 {
+                self.ui
+                    .add(r, Node::row().width(Size::Flex(1)).height(Size::Fixed(1)));
+            }
         }
         // The footer.
         match self.footer_state {
-            Footer::Normal => {
-                if has_files {
-                    let files = self.ui.add(
-                        self.footer,
-                        Node::button("Files").with_icon(self.symbol(Symbol::Folder)),
-                    );
-                    self.targets.push((files, Target::Files));
-                    let downloads = self.ui.add(
-                        self.footer,
-                        Node::button("Downloads").with_icon(self.symbol(Symbol::Folder)),
-                    );
-                    self.targets.push((downloads, Target::Downloads));
-                }
-                if self.settings {
-                    let settings = self.ui.add(
-                        self.footer,
-                        Node::button("Settings").with_icon(self.symbol(Symbol::Settings)),
-                    );
-                    self.targets.push((settings, Target::Settings));
-                }
-                self.ui.add(self.footer, Node::row().width(Size::Flex(1)));
-                let power = self.ui.add(
-                    self.footer,
-                    Node::button("Power").with_icon(self.symbol(Symbol::Power)),
-                );
-                self.targets.push((power, Target::Power));
-            }
-            Footer::Power => {
-                self.ui.add(self.footer, Node::row().width(Size::Flex(1)));
-                for (label, action, symbol) in [
-                    ("Suspend", Power::Suspend, Symbol::Suspend),
-                    ("Restart", Power::Restart, Symbol::Restart),
-                    ("Power off", Power::PowerOff, Symbol::Power),
-                    ("Log out", Power::LogOut, Symbol::Close),
-                ] {
-                    let id = self.ui.add(
-                        self.footer,
-                        Node::button(label).with_icon(self.symbol(symbol)),
-                    );
-                    self.targets.push((id, Target::Action(action)));
-                }
-                let cancel = self.ui.add(self.footer, Node::button("Cancel"));
-                self.targets.push((cancel, Target::Cancel));
-            }
-            Footer::Confirm(action) => {
-                let (question, verb) = match action {
-                    Power::Restart => ("Restart now? Open windows close.", "Restart"),
-                    _ => ("Power off now? Open windows close.", "Power off"),
-                };
-                self.ui.add(self.footer, Node::label(question));
-                self.ui.add(self.footer, Node::row().width(Size::Flex(1)));
-                let yes = self.ui.add(self.footer, Node::button(verb).accent());
-                self.targets.push((yes, Target::Confirm(action)));
-                let cancel = self.ui.add(self.footer, Node::button("Cancel"));
-                self.targets.push((cancel, Target::Cancel));
-            }
+            Footer::Normal => self.account_row(),
+            Footer::Power => self.power_row(),
+            Footer::Confirm(action) => self.confirm_row(action),
         }
+        // Focus stays on the same control when it is still there.
+        if let Some(t) = focused_target {
+            let again = self
+                .targets
+                .iter()
+                .find(|(_, target)| *target == t)
+                .map(|(n, _)| *n)
+                .or_else(|| self.targets.first().map(|(n, _)| *n));
+            self.ui.set_focus(again);
+        }
+    }
+
+    /// One recent file: the type glyph in a 34 box, the name, "folder · when".
+    fn file_row(&mut self, parent: NodeId, i: usize, now: i64) {
+        let shown = &self.recent[i];
+        let name = shown.file.name.clone();
+        let folder = shown.file.folder.clone();
+        let detail = format!("\u{b7} {}", when(shown.file.at, now));
+        let symbol = match shown.file.mime.split('/').next() {
+            Some("image") => Symbol::Photo,
+            Some("text") => Symbol::FileText,
+            _ => Symbol::File,
+        };
+        let opens = shown.app.is_some();
+        let mut node = Node::row()
+            .width(Size::Flex(1))
+            .height(Size::Fixed(ROW))
+            .padding(padding_x(13))
+            .spacing(13)
+            .align(Align::Center)
+            .fill(Paint::Overlay(Overlay::Pressed))
+            .radius(ROW_RADIUS);
+        node = if opens {
+            node.pressable(name.clone())
+        } else {
+            node.disabled(true).named(name.clone())
+        };
+        let row = self.ui.add(parent, node);
+        let glyph_box = self.ui.add(
+            row,
+            Node::stack()
+                .width(Size::Fixed(FILE_BOX))
+                .height(Size::Fixed(FILE_BOX))
+                .align(Align::Center)
+                .fill(Paint::Overlay(Overlay::Pressed))
+                .radius(BUTTON_RADIUS),
+        );
+        self.ui.add(
+            glyph_box,
+            Node::icon(self.symbol(symbol)).icon_size(FILE_GLYPH),
+        );
+        let text = self
+            .ui
+            .add(row, Node::column().spacing(2).width(Size::Flex(1)));
+        self.ui
+            .add(text, Node::label(name).text_style(TextStyle::BODY));
+        // "folder · when": the folder is client text, the time is ours.
+        let line = self.ui.add(text, Node::row().spacing(4));
+        self.ui
+            .add(line, Node::label(folder).level(TextLevel::Secondary));
+        self.ui
+            .add(line, Node::label(detail).level(TextLevel::Secondary));
+        if opens {
+            self.targets.push((row, Target::File(i)));
+        }
+    }
+
+    /// A 34 x 34 glyph button (radius 8, fill 8%).
+    fn small_button(&mut self, symbol: Symbol, name: &'static str, target: Option<Target>) {
+        let mut node = Node::stack()
+            .width(Size::Fixed(BUTTON))
+            .height(Size::Fixed(BUTTON))
+            .align(Align::Center)
+            .fill(Paint::Overlay(Overlay::Pressed))
+            .radius(BUTTON_RADIUS);
+        node = match target {
+            Some(_) => node.pressable(name),
+            None => node.disabled(true).named(name),
+        };
+        let button = self.ui.add(self.footer, node);
+        self.ui.add(
+            button,
+            Node::icon(self.symbol(symbol)).icon_size(FOOTER_GLYPH),
+        );
+        if let Some(t) = target {
+            self.targets.push((button, t));
+        }
+    }
+
+    /// A 34 high text button (radius 8, fill 8%, padding 0 13, gap 8).
+    fn text_button(
+        &mut self,
+        parent: NodeId,
+        symbol: Option<Symbol>,
+        label: &'static str,
+        target: Target,
+    ) {
+        let button = self.ui.add(
+            parent,
+            Node::row()
+                .height(Size::Fixed(BUTTON))
+                .padding(padding_x(13))
+                .spacing(GAP)
+                .align(Align::Center)
+                .fill(Paint::Overlay(Overlay::Pressed))
+                .radius(BUTTON_RADIUS)
+                .pressable(label),
+        );
+        if let Some(symbol) = symbol {
+            self.ui.add(
+                button,
+                Node::icon(self.symbol(symbol)).icon_size(FOOTER_GLYPH),
+            );
+        }
+        self.ui.add(button, Node::label(label));
+        self.targets.push((button, target));
+    }
+
+    /// The account (an avatar with initials, the name), then Lock, Sleep and Power.
+    fn account_row(&mut self) {
+        let account = self.ui.add(
+            self.footer,
+            Node::row()
+                .spacing(13)
+                .align(Align::Center)
+                .width(Size::Flex(1)),
+        );
+        let avatar = self.ui.add(
+            account,
+            Node::stack()
+                .width(Size::Fixed(BUTTON))
+                .height(Size::Fixed(BUTTON))
+                .align(Align::Center)
+                .fill(Paint::AccentAt(20))
+                .radius(BUTTON as f32 / 2.0),
+        );
+        let (name, initials) = self.account.clone();
+        self.ui.add(
+            avatar,
+            Node::label(initials)
+                .text_style(TextStyle::HEADER)
+                .level(TextLevel::Accent),
+        );
+        self.ui
+            .add(account, Node::label(name).text_style(TextStyle::BODY));
+        self.small_button(Symbol::Lock, "Lock (unavailable)", None);
+        self.small_button(
+            Symbol::Suspend,
+            "Sleep",
+            Some(Target::Action(Power::Suspend)),
+        );
+        self.small_button(Symbol::Power, "Power", Some(Target::Power));
+    }
+
+    /// Power's choices in the footer's place.
+    fn power_row(&mut self) {
+        let row = self
+            .ui
+            .add(self.footer, Node::row().spacing(GAP).group().named("Power"));
+        for (symbol, label, action) in [
+            (Symbol::Suspend, "Sleep", Power::Suspend),
+            (Symbol::Restart, "Restart", Power::Restart),
+            (Symbol::Power, "Power off", Power::PowerOff),
+            (Symbol::Close, "Log out", Power::LogOut),
+        ] {
+            self.text_button(row, Some(symbol), label, Target::Action(action));
+        }
+        self.ui
+            .add(self.footer, Node::spacer().height(Size::Fixed(1)));
+        self.small_button(Symbol::Close, "Cancel", Some(Target::Cancel));
+    }
+
+    /// Power off and restart ask first (a destructive action).
+    fn confirm_row(&mut self, action: Power) {
+        let (question, verb) = match action {
+            Power::Restart => ("Restart now? Open windows close.", "Restart"),
+            _ => ("Power off now? Open windows close.", "Power off"),
+        };
+        self.ui
+            .add(self.footer, Node::label(question).width(Size::Flex(1)));
+        let footer = self.footer;
+        self.text_button(footer, None, "Cancel", Target::Cancel);
+        let yes = self.ui.add(self.footer, Node::button(verb).accent());
+        self.targets.push((yes, Target::Confirm(action)));
     }
 
     fn target(&self, node: NodeId) -> Option<Target> {
@@ -400,7 +698,7 @@ impl Launcher {
     }
 
     /// Handles what the widgets reported; returns what the shell must do.
-    pub fn handle(&mut self, apps: &Apps, recents: &[Recent], has_files: bool) -> Vec<Request> {
+    pub fn handle(&mut self, apps: &Apps) -> Vec<Request> {
         let mut out = Vec::new();
         let mut rebuild = false;
         for event in self.ui.take_events() {
@@ -413,10 +711,19 @@ impl Launcher {
                     }
                 },
                 UiEvent::TextChanged(_) => rebuild = true,
+                UiEvent::Changed(_) => {}
+                UiEvent::Menu(node) => {
+                    if let (Some(Target::App(index)), Some(rect)) = (
+                        self.target(node),
+                        self.ui.tree().get(node).map(|n| n.rect()),
+                    ) {
+                        out.push(Request::Menu(index, rect));
+                    }
+                }
                 UiEvent::Scroll(dy) => {
                     if let Mode::All { offset } = self.mode {
                         let rows = apps.listed().len().div_ceil(COLUMNS);
-                        let last = rows.saturating_sub(ROWS);
+                        let last = rows.saturating_sub(self.rows);
                         let next = if dy > 0 {
                             (offset + 1).min(last)
                         } else {
@@ -445,19 +752,15 @@ impl Launcher {
                         };
                         rebuild = true;
                     }
-                    Some(Target::Clear) => out.push(Request::ClearRecents),
-                    Some(Target::Files) => {
-                        if let Some(home) = std::env::var_os("HOME") {
-                            out.push(Request::OpenFolder(home.to_string_lossy().into_owned()));
+                    Some(Target::File(i)) => {
+                        if let Some(Shown {
+                            file,
+                            app: Some(app),
+                        }) = self.recent.get(i)
+                        {
+                            out.push(Request::OpenFile(file.path.clone(), *app));
                         }
                     }
-                    Some(Target::Downloads) => {
-                        if let Some(home) = std::env::var_os("HOME") {
-                            let dir = std::path::Path::new(&home).join("Downloads");
-                            out.push(Request::OpenFolder(dir.to_string_lossy().into_owned()));
-                        }
-                    }
-                    Some(Target::Settings) => out.push(Request::Settings),
                     Some(Target::Power) => {
                         self.footer_state = Footer::Power;
                         rebuild = true;
@@ -466,8 +769,11 @@ impl Launcher {
                         self.footer_state = Footer::Confirm(action);
                         rebuild = true;
                     }
-                    Some(Target::Action(action)) => out.push(Request::Power(action)),
-                    Some(Target::Confirm(action)) => out.push(Request::Power(action)),
+                    Some(Target::Action(action)) | Some(Target::Confirm(action)) => {
+                        self.footer_state = Footer::Normal;
+                        rebuild = true;
+                        out.push(Request::Power(action));
+                    }
                     Some(Target::Cancel) => {
                         self.footer_state = Footer::Normal;
                         rebuild = true;
@@ -477,10 +783,38 @@ impl Launcher {
             }
         }
         if rebuild {
-            self.rebuild(apps, recents, has_files);
+            self.rebuild(apps);
         }
         out
     }
+}
+
+/// Up to two initials of a display name, upper case ("Alex Doe" is "AD").
+pub fn initials(name: &str) -> String {
+    name.split_whitespace()
+        .filter_map(|w| w.chars().next())
+        .filter(|c| c.is_alphanumeric())
+        .take(2)
+        .flat_map(char::to_uppercase)
+        .collect()
+}
+
+/// The display name of the user running the shell: the full name in the passwd
+/// entry of $USER (its GECOS field, up to the first comma), else the login name.
+pub fn account_name() -> String {
+    let user = std::env::var("USER").unwrap_or_default();
+    let passwd = std::fs::read_to_string("/etc/passwd").unwrap_or_default();
+    passwd
+        .lines()
+        .filter_map(|l| {
+            let mut f = l.split(':');
+            Some((f.next()?, f.nth(3)?))
+        })
+        .find(|(name, _)| !user.is_empty() && *name == user)
+        .and_then(|(_, gecos)| gecos.split(',').next())
+        .map(str::trim)
+        .filter(|g| !g.is_empty())
+        .map_or(user.clone(), str::to_owned)
 }
 
 /// When a recent launch was, as a row's second line: "Today, 14:20", "Yesterday",

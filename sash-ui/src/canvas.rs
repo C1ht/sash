@@ -288,6 +288,60 @@ impl<'a> Canvas<'a> {
 
     /// Blends a premultiplied RGBA image (`size` x `size`) with its top-left corner at
     /// (x, y): a full-colour icon.
+    /// Blends `rgba` (premultiplied, `w` x `h`) over the canvas at (x, y), cut to a
+    /// rounded rectangle of `radius` (device pixels; the corners anti-aliased).
+    pub fn pixels_rounded(&mut self, rgba: &[u8], w: u32, h: u32, x: i32, y: i32, radius: f32) {
+        let area = Rect::new(x, y, w as i32, h as i32).intersect(&self.clip);
+        if area.is_empty() || rgba.len() < (w * h * 4) as usize {
+            return;
+        }
+        let r = radius.clamp(0.0, w.min(h) as f32 / 2.0);
+        let stride = self.pixmap.width() as usize * 4;
+        let data = self.pixmap.data_mut();
+        for py in area.y..area.bottom() {
+            let ly = (py - y) as f32 + 0.5;
+            for px in area.x..area.right() {
+                let lx = (px - x) as f32 + 0.5;
+                // Coverage: 1 inside, falling off over one pixel past a corner's arc.
+                let cx = if lx < r {
+                    r - lx
+                } else if lx > w as f32 - r {
+                    lx - (w as f32 - r)
+                } else {
+                    0.0
+                };
+                let cy = if ly < r {
+                    r - ly
+                } else if ly > h as f32 - r {
+                    ly - (h as f32 - r)
+                } else {
+                    0.0
+                };
+                let k = if cx > 0.0 && cy > 0.0 {
+                    (r - (cx * cx + cy * cy).sqrt() + 0.5).clamp(0.0, 1.0)
+                } else {
+                    1.0
+                };
+                if k <= 0.0 {
+                    continue;
+                }
+                let s = (((py - y) as u32 * w + (px - x) as u32) * 4) as usize;
+                let k8 = (k * 255.0).round() as u32;
+                let a = (u32::from(rgba[s + 3]) * k8 + 127) / 255;
+                if a == 0 {
+                    continue;
+                }
+                let d = py as usize * stride + px as usize * 4;
+                let keep = 255 - a;
+                for i in 0..4 {
+                    let src = (u32::from(rgba[s + i]) * k8 + 127) / 255;
+                    let dst = u32::from(data[d + i]);
+                    data[d + i] = (src + (dst * keep + 127) / 255).min(255) as u8;
+                }
+            }
+        }
+    }
+
     /// Copies `rgba` (premultiplied, `w` x `h`, opaque or not) with its top-left
     /// corner at (x, y), inside the clip only (the wallpaper).
     pub fn pixels(&mut self, rgba: &[u8], w: u32, h: u32, x: i32, y: i32) {
@@ -306,6 +360,12 @@ impl<'a> Canvas<'a> {
     }
 
     pub fn image(&mut self, rgba: &[u8], size: u32, x: i32, y: i32) {
+        self.image_at(rgba, size, x, y, 1.0);
+    }
+
+    /// `image` at `opacity` (0 to 1): a minimized window's icon at 50%.
+    pub fn image_at(&mut self, rgba: &[u8], size: u32, x: i32, y: i32, opacity: f32) {
+        let k = (opacity.clamp(0.0, 1.0) * 255.0).round() as u32;
         let area = Rect::new(x, y, size as i32, size as i32).intersect(&self.clip);
         if area.is_empty() || rgba.len() < (size * size * 4) as usize {
             return;
@@ -315,7 +375,7 @@ impl<'a> Canvas<'a> {
         for py in area.y..area.bottom() {
             for px in area.x..area.right() {
                 let s = (((py - y) as u32 * size + (px - x) as u32) * 4) as usize;
-                let a = u32::from(rgba[s + 3]);
+                let a = (u32::from(rgba[s + 3]) * k + 127) / 255;
                 if a == 0 {
                     continue;
                 }
@@ -323,8 +383,8 @@ impl<'a> Canvas<'a> {
                 let keep = 255 - a;
                 for i in 0..4 {
                     let dst = u32::from(data[d + i]);
-                    data[d + i] =
-                        (u32::from(rgba[s + i]) + (dst * keep + 127) / 255).min(255) as u8;
+                    let src = (u32::from(rgba[s + i]) * k + 127) / 255;
+                    data[d + i] = (src + (dst * keep + 127) / 255).min(255) as u8;
                 }
             }
         }

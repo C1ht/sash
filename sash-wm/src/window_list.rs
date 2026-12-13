@@ -32,7 +32,7 @@ use smithay::{
 };
 
 use crate::{
-    layout::WindowId,
+    layout::{Rect, WindowId},
     sash_protocols::shell::{
         sash_dismiss_grab_v1::{self, SashDismissGrabV1},
         sash_shell_v1::{self, SashShellV1, State},
@@ -68,13 +68,19 @@ pub struct WindowList {
     /// Windows that asked for attention (activation refused) since their last focus.
     pub attention: HashSet<WindowId>,
     grabs: Vec<Grab>,
+    /// Layer surfaces the shell put a dismiss grab on: the launcher, which sash-wm
+    /// animates (motion, owner 2026-12-10). Only the privileged shell can set one.
+    launchers: Vec<WlSurface>,
     /// Windows whose title or app id changed since the last refresh.
     dirty: HashSet<WindowId>,
+    /// Each window's dock tile as the shell reported it (set_icon_rect): a layer
+    /// surface of the shell and a rectangle in its local coordinates.
+    icons: HashMap<WindowId, (WlSurface, Rect)>,
 }
 
 impl WindowList {
     pub fn new(display: &DisplayHandle) -> Self {
-        display.create_global::<Sash, SashShellV1, ()>(1, ());
+        display.create_global::<Sash, SashShellV1, ()>(2, ());
         Self {
             list: ForeignToplevelListState::new_with_filter::<Sash>(
                 display,
@@ -84,7 +90,9 @@ impl WindowList {
             shells: Vec::new(),
             attention: HashSet::new(),
             grabs: Vec::new(),
+            launchers: Vec::new(),
             dirty: HashSet::new(),
+            icons: HashMap::new(),
         }
     }
 
@@ -96,6 +104,9 @@ impl WindowList {
             .map(|(id, _)| *id)
     }
 }
+
+/// set_icon_rect coordinates and sizes beyond this are refused (logical pixels).
+const ICON_LIMIT: i32 = 1 << 16;
 
 /// Cuts `text` to at most `max` bytes at a character boundary.
 fn cut(mut text: String, max: usize) -> String {
@@ -163,6 +174,37 @@ impl Sash {
         }
         self.window_list.attention.remove(&id);
         self.window_list.dirty.remove(&id);
+        self.window_list.icons.remove(&id);
+    }
+
+    /// Window `id`'s dock tile on the output (logical), if the shell reported one and
+    /// its surface is still a mapped layer surface.
+    pub fn icon_rect(&self, id: WindowId) -> Option<Rect> {
+        let (surface, rect) = self.window_list.icons.get(&id)?;
+        let entry = self
+            .layers
+            .entries
+            .iter()
+            .find(|e| e.handle.wl_surface() == surface)?;
+        Some(Rect::new(
+            entry.rect.x + rect.x,
+            entry.rect.y + rect.y,
+            rect.w,
+            rect.h,
+        ))
+    }
+
+    /// Restores minimized window `id`: it grows back out of its dock tile (or from
+    /// where its minimize had got to).
+    pub fn restore_minimized(&mut self, id: WindowId) {
+        let pointer = self.restore_pointer();
+        let tile = self.icon_rect(id);
+        let now = self.motion.clock_now();
+        let from = self.ghosts.borrow_mut().restore(id, now, tile).or(tile);
+        if let Some(from) = from {
+            self.motion.restore_from(id, from);
+        }
+        self.windows.layout.restore(id, pointer);
     }
 
     /// The title or app id of a window changed: sent with the next refresh.
@@ -237,6 +279,12 @@ impl Sash {
         }
     }
 
+    /// The dismiss grab objects sash-wm holds (tests: none outlive their launcher).
+    #[cfg(test)]
+    pub fn grab_count(&self) -> usize {
+        self.window_list.grabs.len()
+    }
+
     /// A pointer press at `location`: true if a dismiss grab took it (the press is not
     /// delivered; the grab's owner was told).
     pub fn dismiss_grab_press(&mut self, location: Point<f64, Logical>) -> bool {
@@ -256,7 +304,11 @@ impl Sash {
                     .iter()
                     .any(|g| entry.handle.wl_surface() == &g.surface)
             });
-        if on_grabbed {
+        // A press inside a grabbed popup chain (the launcher's menu) is its own.
+        let in_popup = self
+            .surface_at(location)
+            .is_some_and(|(surface, _)| self.popups.in_grab_chain(&surface));
+        if on_grabbed || in_popup {
             return false;
         }
         let shown = self.layer_roots();
@@ -270,6 +322,12 @@ impl Sash {
         took
     }
 
+    /// Whether `surface` is the launcher (a layer surface the shell put a dismiss grab
+    /// on): sash-wm animates it opening and closing.
+    pub fn is_launcher(&self, surface: &WlSurface) -> bool {
+        self.window_list.launchers.contains(surface)
+    }
+
     /// The launcher keybind: tells the shells to open or close the launcher.
     pub fn toggle_launcher(&mut self, serial: u32) {
         for shell in &self.window_list.shells {
@@ -279,9 +337,8 @@ impl Sash {
 
     /// sash_shell_v1.activate: restore, focus and raise.
     fn shell_activate(&mut self, id: WindowId) {
-        let pointer = self.restore_pointer();
         if self.windows.layout.is_minimized(id) {
-            self.windows.layout.restore(id, pointer);
+            self.restore_minimized(id);
         }
         self.focus_window(id);
         self.arrange();
@@ -302,7 +359,15 @@ impl Sash {
     pub fn minimize_window(&mut self, id: WindowId) {
         self.dismiss_popups(id);
         if self.windows.layout.minimize(id) {
+            // It travels into its dock tile from how it was last drawn (docs/design.md,
+            // "Motion": 233 ms); the layout has already changed.
+            if self.motion.enabled() {
+                let now = self.motion.clock_now();
+                let tile = self.icon_rect(id);
+                self.ghosts.borrow_mut().minimize(id, now, tile);
+            }
             self.arrange();
+            self.request_redraw();
         }
     }
 }
@@ -366,6 +431,35 @@ impl Dispatch<SashShellV1, ()> for Sash {
                     state.minimize_window(id);
                 }
             }
+            Request::SetIconRect {
+                identifier,
+                surface,
+                x,
+                y,
+                width,
+                height,
+            } => {
+                let Some(id) = state.window_list.window(&identifier) else {
+                    return;
+                };
+                let ours = surface.client().map(|c| c.id()) == resource.client().map(|c| c.id());
+                let is_layer = state
+                    .layers
+                    .entries
+                    .iter()
+                    .any(|e| e.handle.wl_surface() == &surface);
+                // Bounded, so it never overflows when placed on the output.
+                let fits = |v: i32| (-ICON_LIMIT..=ICON_LIMIT).contains(&v);
+                let valid = width > 0 && height > 0 && [x, y, width, height].into_iter().all(fits);
+                if !ours || !is_layer || !valid {
+                    state.window_list.icons.remove(&id);
+                    return;
+                }
+                state
+                    .window_list
+                    .icons
+                    .insert(id, (surface, Rect::new(x, y, width, height)));
+            }
             Request::StartSettings => state.start_settings(),
             Request::ExitSession => {
                 tracing::info!("the shell ended the session");
@@ -387,10 +481,20 @@ impl Dispatch<SashShellV1, ()> for Sash {
                     );
                     return;
                 }
+                // Grabs whose surface or object is gone do not count (a launcher
+                // opened and closed from the keyboard leaves no press to prune them).
+                state
+                    .window_list
+                    .grabs
+                    .retain(|g| g.resource.is_alive() && g.surface.is_alive());
                 if state.window_list.grabs.len() >= GRABS {
                     tracing::warn!(limit = GRABS, "dismiss grab refused: too many");
                     grab.dismissed();
                     return;
+                }
+                state.window_list.launchers.retain(|s| s.is_alive());
+                if !state.window_list.launchers.contains(&surface) {
+                    state.window_list.launchers.push(surface.clone());
                 }
                 state.window_list.grabs.push(Grab {
                     resource: grab,

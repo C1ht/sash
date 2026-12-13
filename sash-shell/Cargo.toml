@@ -16,7 +16,12 @@ path = "src/main.rs"
 sash-text = { path = "../sash-text" }
 sash-theme = { path = "../sash-theme" }
 sash-ui = { path = "../sash-ui" }
+# D-Bus (CLAUDE.md, "Wallpapers and D-Bus"): the stack AccessKit uses; client side,
+# blocking calls on the system thread only.
+zbus = { version = "=5.19.0", default-features = false, features = ["async-io", "blocking-api"] }
 
 [dev-dependencies]
+# A stand-in logind over a socket pair (tests only).
+zbus = { version = "=5.19.0", default-features = false, features = ["async-io", "blocking-api", "p2p"] }
 proptest = "1"
 png = "0.18"

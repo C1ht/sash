@@ -53,6 +53,8 @@ fn content_size(
         Kind::Label(_) => measure(id, node),
         Kind::Separator => (1, 1),
         Kind::TextField(_) => (0, crate::tree::FIELD_HEIGHT),
+        Kind::Toggle(_) => crate::tree::TOGGLE,
+        Kind::Slider(_) => (crate::tree::SLIDER_KNOB * 4, crate::tree::SLIDER_KNOB),
         Kind::Icon(i) => (i.size.max(0), i.size.max(0)),
         Kind::Button(b) => {
             let icon = b.icon.as_ref().map_or(0, |i| i.size.max(0));

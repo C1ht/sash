@@ -19,8 +19,13 @@ pub use sash_theme::{
 
 use crate::canvas::Color;
 
-/// How long an animation runs (owner, M16: about 180 ms).
-pub const ANIMATION_MS: u64 = 180;
+/// How long an animation runs (docs/design.md, "Motion": 144 ms for things that
+/// appear and go, sash-ui's tween among them; owner, 2026-12-10).
+pub const ANIMATION_MS: u64 = 144;
+
+/// How long something that travels takes (docs/design.md, "Motion": 233 ms; owner,
+/// 2026-12-12: dock tiles making room and settling when rearranged).
+pub const TRAVEL_MS: u64 = 233;
 
 /// The surfaces a widget can sit on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,11 +37,21 @@ pub enum Surface {
 
 pub const SURFACES: [Surface; 3] = [Surface::Page, Surface::Raised, Surface::Chrome];
 
-/// The text levels; there is no accent level and no disabled level.
+/// The text levels; there is no disabled level.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TextLevel {
     Primary,
     Secondary,
+    /// Hints, sidebar values and group headers (docs/design.md, "PANELS").
+    Tertiary,
+    /// Week numbers only.
+    Faint,
+    /// On the accent fill, and its secondary.
+    OnAccent,
+    OnAccentSecondary,
+    /// The accent itself: an avatar's initials and selection marks only, never body
+    /// text.
+    Accent,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -97,6 +112,11 @@ impl Theme {
         match level {
             TextLevel::Primary => self.tokens.text,
             TextLevel::Secondary => self.tokens.secondary,
+            TextLevel::Tertiary => self.tokens.tertiary,
+            TextLevel::Faint => self.tokens.faint,
+            TextLevel::OnAccent => self.tokens.on_accent,
+            TextLevel::OnAccentSecondary => self.tokens.on_accent_secondary,
+            TextLevel::Accent => self.tokens.accent,
         }
     }
 
@@ -230,7 +250,7 @@ mod tests {
         );
         assert_eq!(
             Theme::dark().on_accent(),
-            color(sash_theme::Color::hex(0x14181B))
+            color(sash_theme::Color::hex(0x0B1F1E))
         );
         assert_eq!(
             Theme::light().on_accent(),

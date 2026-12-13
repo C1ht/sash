@@ -1,0 +1,320 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! The shell's notification banners: what the server hands over goes into the
+//! [`Center`]; each banner it shows gets a top-layer surface, stacked from the top
+//! right of the usable area; a press on an action asks for an activation token and
+//! sends it before the action (CLAUDE.md, "Notifications").
+
+use std::time::Duration;
+
+use sash_ui::{
+    Input, Pointer, View,
+    app::{Ctl, SurfaceId},
+};
+
+use super::Shell;
+use crate::notifications::{
+    Change,
+    banner::{self, Banner, Pressed},
+    server::{Incoming, Notifications},
+};
+use crate::popover::ListItem;
+
+/// The server's wake (something arrived).
+pub(super) const NOTIFY_WAKE: u64 = 4;
+/// A banner's time is up.
+pub(super) const NOTIFY_TIMER: u64 = 5;
+/// A pressed action whose activation token has not come by then is sent without one
+/// (a token request the compositor never answers loses no action).
+const TOKEN_WAIT: Duration = Duration::from_secs(1);
+
+pub(super) struct BannerSurface {
+    pub surface: SurfaceId,
+    pub banner: Banner,
+    pub size: (u32, u32),
+    /// The margin from the top of the usable area last asked for.
+    pub top: i32,
+    /// The buffer size the compositor last configured (0 x 0 before the first).
+    pub pixels: (u32, u32),
+}
+
+impl Shell {
+    /// The notification server (main.rs: the session bus; tests: a feed's end).
+    pub fn with_notifications(mut self, notifications: Option<Notifications>) -> Self {
+        self.notifications = notifications;
+        self
+    }
+
+    /// Whether Sash shows the session's notifications.
+    pub fn notification_status(&self) -> Option<crate::notifications::server::Status> {
+        self.notifications.as_ref().map(Notifications::status)
+    }
+
+    /// The banners' surfaces, top to bottom (tests).
+    pub fn banner_surfaces(&self) -> Vec<SurfaceId> {
+        self.banners.iter().map(|b| b.surface).collect()
+    }
+
+    pub(super) fn start_notifications(&mut self, ctl: &mut Ctl) {
+        if let Some(n) = &self.notifications {
+            let waker = ctl.waker();
+            n.set_wake(move || waker.wake(NOTIFY_WAKE));
+        }
+        // Anything that came before the shell was up.
+        self.notifications_arrived(ctl);
+    }
+
+    fn notify_now(&self) -> Duration {
+        self.epoch.elapsed()
+    }
+
+    pub(super) fn notifications_arrived(&mut self, ctl: &mut Ctl) {
+        let Some(n) = &self.notifications else {
+            return;
+        };
+        let now = self.notify_now();
+        for incoming in n.take() {
+            match incoming {
+                Incoming::Notify(note) => self.center.add(note, now),
+                Incoming::Close(id) => self.center.close(id, now),
+            }
+        }
+        self.apply_center(ctl);
+    }
+
+    /// Carries out what the center changed: signals, forgotten ids, banners.
+    pub(super) fn apply_center(&mut self, ctl: &mut Ctl) {
+        let outcome = self.center.take();
+        if let Some(n) = &self.notifications {
+            // Signals first: they are addressed by the sender of a live id.
+            for signal in outcome.signals {
+                n.send(signal);
+            }
+            n.forget(&outcome.forget);
+        }
+        for change in outcome.changes {
+            match change {
+                Change::Shown(id) => {
+                    let Some(note) = self.center.note(id) else {
+                        continue;
+                    };
+                    let mut banner =
+                        Banner::new(self.theme, self.glass(), self.loader.clone(), note);
+                    let size = banner.size();
+                    let surface = ctl.create_layer(banner::spec(size, banner::EDGE));
+                    self.blur(Some(surface), size, banner::RADIUS as u32, ctl);
+                    self.banners.push(BannerSurface {
+                        surface,
+                        banner,
+                        size,
+                        top: banner::EDGE,
+                        pixels: (0, 0),
+                    });
+                }
+                Change::Updated(id) => {
+                    let Some(note) = self.center.note(id) else {
+                        continue;
+                    };
+                    let note = note.clone();
+                    if let Some(i) = self.banners.iter().position(|b| b.banner.id == id) {
+                        self.banners[i].banner.update(&note);
+                        self.refit_banner(i, ctl);
+                    }
+                }
+                Change::Hidden(id) => {
+                    if let Some(i) = self.banners.iter().position(|b| b.banner.id == id) {
+                        let b = self.banners.remove(i);
+                        self.blurred.remove(&b.surface);
+                        ctl.destroy(b.surface);
+                    }
+                }
+            }
+        }
+        self.restack(ctl);
+        self.arm_notify_timer(ctl);
+        self.refresh_note_list(ctl);
+    }
+
+    /// The calendar's list, when it is open and the list changed.
+    pub(super) fn refresh_note_list(&mut self, ctl: &mut Ctl) {
+        let revision = self.center.revision();
+        let Some(p) = &self.popover else {
+            return;
+        };
+        if p.kind != crate::popover::Kind::Calendar || self.listed == Some(revision) {
+            return;
+        }
+        self.listed = Some(revision);
+        let items = self.note_items();
+        if let Some(p) = &mut self.popover {
+            p.set_notes(items);
+        }
+        self.flush_popover(ctl);
+    }
+
+    /// The center's notifications as the list shows them, newest first.
+    pub(super) fn note_items(&self) -> Vec<ListItem> {
+        self.center
+            .list()
+            .map(|n| ListItem {
+                id: n.id,
+                app: n.app.clone(),
+                summary: n.summary.clone(),
+                body: n.body.clone(),
+                time: crate::clock::local(n.arrived).map(|t| t.time()),
+                icon: n.icon.clone(),
+            })
+            .collect()
+    }
+
+    /// Closed in the calendar's list.
+    pub(super) fn dismiss_note(&mut self, id: u32, ctl: &mut Ctl) {
+        let now = self.notify_now();
+        self.center.dismiss(id, now);
+        self.apply_center(ctl);
+    }
+
+    /// The list's Clear all.
+    pub(super) fn clear_notes(&mut self, ctl: &mut Ctl) {
+        let now = self.notify_now();
+        self.center.clear(now);
+        self.apply_center(ctl);
+    }
+
+    /// A banner's new content: its new size and a full redraw.
+    fn refit_banner(&mut self, i: usize, ctl: &mut Ctl) {
+        let size = self.banners[i].banner.size();
+        let surface = self.banners[i].surface;
+        if size != self.banners[i].size {
+            self.banners[i].size = size;
+            ctl.resize(surface, size, 0);
+        }
+        ctl.damage_all(surface);
+        self.blur(Some(surface), size, banner::RADIUS as u32, ctl);
+    }
+
+    /// Newest at the top, 8 apart; only banners that moved are told.
+    fn restack(&mut self, ctl: &mut Ctl) {
+        let order = self.center.shown();
+        self.banners
+            .sort_by_key(|b| order.iter().position(|id| *id == b.banner.id));
+        let mut top = banner::EDGE;
+        for b in &mut self.banners {
+            if b.top != top {
+                b.top = top;
+                ctl.set_margins(b.surface, banner::margins(top));
+            }
+            top += b.size.1 as i32 + banner::GAP;
+        }
+    }
+
+    fn arm_notify_timer(&mut self, ctl: &mut Ctl) {
+        let now = self.notify_now();
+        let Some(deadline) = self.center.next_deadline() else {
+            return;
+        };
+        if self
+            .notify_armed
+            .is_none_or(|armed| deadline < armed || armed <= now)
+        {
+            self.notify_armed = Some(deadline);
+            ctl.timer(NOTIFY_TIMER, deadline.saturating_sub(now));
+        }
+    }
+
+    pub(super) fn notify_timer(&mut self, ctl: &mut Ctl) {
+        self.notify_armed = None;
+        let now = self.notify_now();
+        self.center.tick(now);
+        self.apply_center(ctl);
+    }
+
+    pub(super) fn banner_index(&self, surface: SurfaceId) -> Option<usize> {
+        self.banners.iter().position(|b| b.surface == surface)
+    }
+
+    pub(super) fn banner_input(&mut self, i: usize, input: Input, now: Duration, ctl: &mut Ctl) {
+        let id = self.banners[i].banner.id;
+        let surface = self.banners[i].surface;
+        let clock = self.notify_now();
+        match input {
+            Input::Pointer(Pointer::Motion { .. }) => self.center.hover(id, true, clock),
+            Input::Pointer(Pointer::Leave) => self.center.hover(id, false, clock),
+            _ => {}
+        }
+        let damage = View::input(&mut self.banners[i].banner.ui, input, now);
+        for rect in damage.rects() {
+            ctl.damage(surface, *rect);
+        }
+        for pressed in self.banners[i].banner.handle() {
+            match pressed {
+                Pressed::Close => self.center.dismiss(id, clock),
+                Pressed::Open | Pressed::Action(_) => {
+                    let key = match pressed {
+                        Pressed::Action(key) => key,
+                        _ => "default".to_owned(),
+                    };
+                    // The token first (while the banner's surface still exists), then
+                    // the banner goes; the action is sent when the token arrives.
+                    self.next_tag += 1;
+                    self.notify_actions.insert(self.next_tag, (id, key));
+                    ctl.token(self.next_tag, Some(surface));
+                    // The same tag as a timer (token tags start at 100, above the
+                    // timers' own tags).
+                    ctl.timer(self.next_tag, TOKEN_WAIT);
+                    self.center.press(id, clock);
+                }
+            }
+        }
+        self.apply_center(ctl);
+    }
+
+    /// An activation token for a pressed action: true if it was one.
+    pub(super) fn banner_token(&mut self, tag: u64, token: String, ctl: &mut Ctl) -> bool {
+        let Some((id, key)) = self.notify_actions.remove(&tag) else {
+            return false;
+        };
+        self.center.invoked(id, key, token);
+        self.apply_center(ctl);
+        true
+    }
+
+    /// A token's wait ended: the action goes without one if it is still waiting.
+    pub(super) fn token_waited(&mut self, tag: u64, ctl: &mut Ctl) {
+        self.banner_token(tag, String::new(), ctl);
+    }
+
+    /// The compositor closed a banner's surface.
+    pub(super) fn banner_closed(&mut self, i: usize, ctl: &mut Ctl) {
+        let b = self.banners.remove(i);
+        self.blurred.remove(&b.surface);
+        let now = self.notify_now();
+        self.center.press(b.banner.id, now);
+        // The center's Hidden finds no banner left to remove.
+        self.apply_center(ctl);
+    }
+
+    pub(super) fn set_dnd(&mut self, on: bool, ctl: &mut Ctl) {
+        self.do_not_disturb = on;
+        let now = self.notify_now();
+        self.center.set_dnd(on, now);
+        self.apply_center(ctl);
+    }
+
+    /// The theme, glass or text changed: every banner is made again.
+    pub(super) fn restyle_banners(&mut self, ctl: &mut Ctl) {
+        for i in 0..self.banners.len() {
+            let Some(note) = self.center.note(self.banners[i].banner.id).cloned() else {
+                continue;
+            };
+            self.banners[i].banner =
+                Banner::new(self.theme, self.glass(), self.loader.clone(), &note);
+            let pixels = self.banners[i].pixels;
+            if pixels != (0, 0) {
+                View::configure(&mut self.banners[i].banner.ui, pixels);
+            }
+            self.refit_banner(i, ctl);
+        }
+        self.restack(ctl);
+    }
+}

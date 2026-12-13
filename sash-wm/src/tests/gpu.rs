@@ -1157,6 +1157,7 @@ fn gpu_shm_upload_cost() {
                 size,
                 exclusive_zone: zone,
                 margin: 0,
+                margins: None,
                 namespace: "sash-upload".into(),
                 keyboard: sash_ui::Keyboard::None,
             };
@@ -1343,6 +1344,7 @@ fn gpu_capture_icon_contact_sheet() {
             size: (0, 88),
             exclusive_zone: 88,
             margin: 0,
+            margins: None,
             namespace: "sash-ui icon contact sheet (tests only)".into(),
             keyboard: Keyboard::None,
         };
@@ -1514,6 +1516,1070 @@ fn gpu_capture_look() {
             let path = std::path::Path::new(&dir).join(format!("m18b-{name}-x{scale}.png"));
             std::fs::write(&path, png).expect("write");
             println!("wrote {}", path.display());
+        }
+    }
+}
+
+/// Window motion through the real shaders (owner, 2026-12-10; motion.rs): a floating
+/// window with a bar snaps to the right half; half way, at scales 1, 1.5 and 2, it is
+/// drawn at the in-between rectangle: its client colour fills the drawn client area
+/// (the old buffer scaled, option A: also its far corner, which the unscaled buffer
+/// would not reach), and where it was and where it is going (outside the drawn
+/// rectangle) show the background. Solid-colour test windows only.
+/// Run: `cargo test -p sash-wm -- --ignored --nocapture gpu_motion_draws`.
+#[test]
+#[ignore = "needs a GPU"]
+#[cfg(debug_assertions)]
+fn gpu_motion_draws_at_the_drawn_rectangle() {
+    const GREEN: u32 = 0xff_27_ae_60;
+    let mut renderer = renderer();
+    let mut harness = Harness::new();
+    harness
+        .server
+        .state
+        .windows
+        .layout
+        .set_gaps(crate::layout::gaps::Gaps::DEFAULT);
+    harness
+        .server
+        .state
+        .windows
+        .layout
+        .set_radius(crate::layout::shape::RADIUS);
+    let socket = harness.socket_path();
+    harness.run_with_remote(move |server| {
+        let mut c = TestClient::connect(&socket);
+        let mut w = c.create_window_without_commit();
+        w.color = GREEN;
+        std::mem::forget(c.decorate(&w, None));
+        w.surface.commit();
+        c.dispatch_until("configure", |e| e.configures >= 1);
+        c.ack_and_commit(&w);
+        server.on_server(|h| {
+            h.chord(&[ALT, F]);
+            let start = crate::layout::Rect::new(60, 60, 300, 200);
+            h.server
+                .state
+                .windows
+                .layout
+                .set_floating_rect(crate::layout::WindowId(1), start);
+            h.server.state.arrange();
+            h.pointer_to(700.0, 580.0);
+        });
+        c.roundtrip();
+        c.ack_and_commit(&w);
+        c.roundtrip();
+        std::mem::forget((c, w));
+    });
+    for _ in 0..10 {
+        harness.step();
+    }
+    let start = harness.rect_of(1).expect("floating");
+    // Snap to the right half with motion on, then stop half way. The client is never
+    // asked to redraw meanwhile: its buffer keeps the old size.
+    harness.server.state.motion.set_enabled(true);
+    harness.server.state.motion.freeze_clock();
+    harness.step();
+    harness.chord(&[ALT, crate::tests::harness::keys::RIGHT]);
+    let end = harness.rect_of(1).expect("snapped");
+    assert_ne!(start, end);
+    harness.step();
+    harness
+        .server
+        .state
+        .motion
+        .advance(crate::motion::TRAVEL / 3);
+    harness.step();
+    let drawn = harness
+        .server
+        .state
+        .motion
+        .drawn(crate::layout::WindowId(1))
+        .expect("moving");
+    println!("start {start:?} end {end:?} drawn {drawn:?}");
+    let state = &harness.server.state;
+    let decoration = state
+        .visible_windows()
+        .iter()
+        .find(|v| v.id.0 == 1)
+        .expect("visible")
+        .decoration;
+    let inner = decoration.inner(drawn);
+    let page = state.theme().page;
+    let green = [0x27u8, 0xae, 0x60];
+    for scale in [1.0, 1.5, 2.0] {
+        let (w, _, pixels) = frame_at_scale(&mut renderer, state, scale);
+        let at = |x: i32, y: i32| {
+            let (px, py) = (
+                (f64::from(x) * scale) as usize,
+                (f64::from(y) * scale) as usize,
+            );
+            let i = (py * w + px) * 4;
+            [pixels[i], pixels[i + 1], pixels[i + 2]]
+        };
+        let near = |a: [u8; 3], b: [u8; 3]| a.iter().zip(b).all(|(x, y)| x.abs_diff(y) <= 3);
+        let page = {
+            let c = page.rgba_f32();
+            [c[0], c[1], c[2]].map(|v| (v * 255.0).round() as u8)
+        };
+        // Inside the drawn client area: the client, at both ends (scaled to fill).
+        for (x, y) in [
+            (inner.x + 20, inner.y + 20),
+            (inner.x + inner.w / 2, inner.y + inner.h / 2),
+            (inner.right() - 20, inner.bottom() - 20),
+        ] {
+            assert!(
+                near(at(x, y), green),
+                "x{scale}: client colour at ({x}, {y}), got {:?}",
+                at(x, y)
+            );
+        }
+        // Outside it: where it was and where it is going show the page.
+        for (x, y) in [
+            (start.x + 10, start.bottom() - 10),
+            (end.right() - 10, end.y + 10),
+        ] {
+            let outside = x < drawn.x || x >= drawn.right() || y < drawn.y || y >= drawn.bottom();
+            if outside {
+                assert!(
+                    near(at(x, y), page),
+                    "x{scale}: background at ({x}, {y}), got {:?}",
+                    at(x, y)
+                );
+            }
+        }
+        #[cfg(debug_assertions)]
+        if let Some(dir) = std::env::var_os(crate::capture::CAPTURE_DIR_VAR) {
+            let path = std::path::Path::new(&dir).join(format!("motion-half-way-x{scale}.png"));
+            let file = std::fs::File::create(&path).expect("png file");
+            let (pw, ph) = (
+                (800.0 * scale).round() as u32,
+                (600.0 * scale).round() as u32,
+            );
+            let mut encoder = png::Encoder::new(file, pw, ph);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            let mut writer = encoder.write_header().expect("png header");
+            writer.write_image_data(&pixels).expect("png data");
+            println!("wrote {}", path.display());
+        }
+    }
+}
+
+/// Writes `pixels` (RGBA, 800x600 at `scale`) as `name` into SASH_CAPTURE_DIR, if set.
+#[cfg(debug_assertions)]
+fn save_frame(name: &str, scale: f64, pixels: &[u8]) {
+    let Some(dir) = std::env::var_os(crate::capture::CAPTURE_DIR_VAR) else {
+        return;
+    };
+    let path = std::path::Path::new(&dir).join(name);
+    let file = std::fs::File::create(&path).expect("png file");
+    let (pw, ph) = (
+        (800.0 * scale).round() as u32,
+        (600.0 * scale).round() as u32,
+    );
+    let mut encoder = png::Encoder::new(file, pw, ph);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header().expect("png header");
+    writer.write_image_data(pixels).expect("png data");
+    println!("wrote {}", path.display());
+}
+
+/// A closing window (owner, 2026-12-10; ghosts.rs): after its surface is gone, its last
+/// frame and bar are drawn fading out and shrinking to 95% about the centre for 144 ms,
+/// then nothing; with motion off it is gone at once. Scales 1, 1.5 and 2.
+/// Run: `cargo test -p sash-wm -- --ignored --nocapture gpu_closing_window`.
+#[test]
+#[ignore = "needs a GPU"]
+#[cfg(debug_assertions)]
+fn gpu_closing_window_fades_out_from_its_last_frame() {
+    use crate::motion::FADE;
+    const GREEN: u32 = 0xff_27_ae_60;
+    let green = [0x27u8, 0xae, 0x60];
+    let mut renderer = renderer();
+    for motion in [true, false] {
+        let mut harness = Harness::new();
+        let layout = &mut harness.server.state.windows.layout;
+        layout.set_gaps(crate::layout::gaps::Gaps::DEFAULT);
+        layout.set_radius(crate::layout::shape::RADIUS);
+        let socket = harness.socket_path();
+        harness.run_with_remote(move |server| {
+            let mut c = TestClient::connect(&socket);
+            let mut w = c.create_window_without_commit();
+            w.color = GREEN;
+            std::mem::forget(c.decorate(&w, None));
+            w.surface.commit();
+            c.dispatch_until("configure", |e| e.configures >= 1);
+            c.ack_and_commit(&w);
+            server.on_server(|h| {
+                h.chord(&[ALT, F]);
+                let rect = crate::layout::Rect::new(200, 150, 400, 300);
+                h.server
+                    .state
+                    .windows
+                    .layout
+                    .set_floating_rect(crate::layout::WindowId(1), rect);
+                h.server.state.arrange();
+            });
+            c.roundtrip();
+            c.ack_and_commit(&w);
+            c.roundtrip();
+            std::mem::forget((c, w));
+        });
+        for _ in 0..10 {
+            harness.step();
+        }
+        let outer = harness.rect_of(1).expect("floating");
+        harness.server.state.motion.set_enabled(motion);
+        harness.server.state.motion.freeze_clock();
+        harness.step();
+        let page = {
+            let c = harness.server.state.theme().page.rgba_f32();
+            [c[0], c[1], c[2]].map(|v| (v * 255.0).round() as u8)
+        };
+        // A frame drawn with the window keeps it.
+        let (w, _, pixels) = frame_at_scale(&mut renderer, &harness.server.state, 1.0);
+        let centre = (outer.x + outer.w / 2, outer.y + outer.h / 2);
+        let i = (centre.1 as usize * w + centre.0 as usize) * 4;
+        assert_eq!(&pixels[i..i + 3], &green, "drawn before it closes");
+        // The toplevel goes away (as when its client destroys it).
+        let surface = harness
+            .server
+            .state
+            .windows
+            .by_id(crate::layout::WindowId(1))
+            .and_then(|m| m.window.toplevel().map(|t| t.wl_surface().clone()))
+            .expect("surface");
+        harness.server.state.forget_toplevel(&surface);
+        assert_eq!(harness.rect_of(1), None, "out of the layout at once");
+        assert_eq!(
+            harness.server.state.ghosts.borrow().counts().1,
+            usize::from(motion)
+        );
+        harness.server.state.motion.advance(FADE / 2);
+        harness.step();
+        for scale in [1.0, 1.5, 2.0] {
+            let (w, _, pixels) = frame_at_scale(&mut renderer, &harness.server.state, scale);
+            let at = |x: i32, y: i32| {
+                let (px, py) = (
+                    (f64::from(x) * scale) as usize,
+                    (f64::from(y) * scale) as usize,
+                );
+                let i = (py * w + px) * 4;
+                [pixels[i], pixels[i + 1], pixels[i + 2]]
+            };
+            let near = |a: [u8; 3], b: [u8; 3]| a.iter().zip(b).all(|(x, y)| x.abs_diff(y) <= 3);
+            let c = at(centre.0, centre.1 + 40);
+            if motion {
+                // Half way: part green, part page, never either.
+                assert!(
+                    !near(c, green) && !near(c, page),
+                    "x{scale}: a blend at the centre, got {c:?}"
+                );
+                for k in 0..3 {
+                    let between = |a: u8, b: u8| c[k] >= a.min(b) && c[k] <= a.max(b);
+                    assert!(between(green[k], page[k]), "x{scale}: {c:?}");
+                }
+                // It has shrunk: just inside its old edge shows the page.
+                for (x, y) in [
+                    (outer.x + 3, centre.1 + 40),
+                    (outer.right() - 4, centre.1 + 40),
+                ] {
+                    assert!(
+                        near(at(x, y), page),
+                        "x{scale}: page at ({x}, {y}), got {:?}",
+                        at(x, y)
+                    );
+                }
+                save_frame(&format!("closing-half-way-x{scale}.png"), scale, &pixels);
+            } else {
+                assert!(near(c, page), "x{scale}: off: gone at once, got {c:?}");
+            }
+        }
+        // While it fades, frames are wanted; then none, and nothing is drawn.
+        harness.server.state.motion.advance(FADE);
+        harness.step();
+        assert_eq!(harness.server.state.ghosts.borrow().counts().1, 0);
+        let (w, _, pixels) = frame_at_scale(&mut renderer, &harness.server.state, 1.0);
+        let i = (centre.1 as usize * w + centre.0 as usize) * 4;
+        assert_eq!(&pixels[i..i + 3], &page, "gone after the fade");
+    }
+}
+
+/// A focus change (owner, 2026-12-10; step 3): half way through the 144 ms cross-fade
+/// the bars of the window losing focus and the one gaining it are both between the two
+/// bar tones; at the end each is its token. Scales 1, 1.5 and 2.
+/// Run: `cargo test -p sash-wm -- --ignored --nocapture gpu_focus_cross_fade`.
+#[test]
+#[ignore = "needs a GPU"]
+#[cfg(debug_assertions)]
+fn gpu_focus_cross_fade() {
+    use crate::motion::FADE;
+    let mut renderer = renderer();
+    let mut harness = Harness::new();
+    let layout = &mut harness.server.state.windows.layout;
+    layout.set_gaps(crate::layout::gaps::Gaps::DEFAULT);
+    layout.set_radius(crate::layout::shape::RADIUS);
+    let socket = harness.socket_path();
+    harness.run_with_remote(move |server| {
+        let mut c = TestClient::connect(&socket);
+        for (i, color) in [(1u64, 0xff_27_ae_60u32), (2, 0xff_2d_6c_df)] {
+            let mut w = c.create_window_without_commit();
+            w.color = color;
+            std::mem::forget(c.decorate(&w, None));
+            let seen = c.events.configures;
+            w.surface.commit();
+            c.dispatch_until("configure", |e| e.configures > seen);
+            c.ack_and_commit(&w);
+            c.roundtrip();
+            server.on_server(move |h| {
+                h.server.state.focus_window(crate::layout::WindowId(i));
+                h.chord(&[ALT, F]);
+                let x = if i == 1 { 40 } else { 420 };
+                let rect = crate::layout::Rect::new(x, 150, 340, 260);
+                h.server
+                    .state
+                    .windows
+                    .layout
+                    .set_floating_rect(crate::layout::WindowId(i), rect);
+                h.server.state.arrange();
+            });
+            c.roundtrip();
+            c.ack_and_commit(&w);
+            c.roundtrip();
+            std::mem::forget(w);
+        }
+        std::mem::forget(c);
+    });
+    for _ in 0..10 {
+        harness.step();
+    }
+    let state = &mut harness.server.state;
+    state.motion.set_enabled(true);
+    state.motion.freeze_clock();
+    harness.step();
+    let bar_of = |id: u64, h: &Harness| {
+        let r = h.rect_of(id).expect("floating");
+        (r.x + r.w - 40, r.y + 8)
+    };
+    let (one, two) = (bar_of(1, &harness), bar_of(2, &harness));
+    let theme = *harness.server.state.theme();
+    let rgb = |c: sash_theme::Color| [c.r(), c.g(), c.b()];
+    let (focused, unfocused) = (rgb(theme.bar(true)), rgb(theme.bar(false)));
+    // Window 2 has focus; a frame keeps its title, then focus moves to 1.
+    let _ = frame_at_scale(&mut renderer, &harness.server.state, 1.0);
+    harness
+        .server
+        .state
+        .focus_window(crate::layout::WindowId(1));
+    harness.step();
+    let _ = frame_at_scale(&mut renderer, &harness.server.state, 1.0);
+    harness.server.state.motion.advance(FADE / 4);
+    harness.step();
+    for scale in [1.0, 1.5, 2.0] {
+        let (w, _, pixels) = frame_at_scale(&mut renderer, &harness.server.state, scale);
+        let at = |(x, y): (i32, i32)| {
+            let i = ((f64::from(y) * scale) as usize * w + (f64::from(x) * scale) as usize) * 4;
+            [pixels[i], pixels[i + 1], pixels[i + 2]]
+        };
+        for (point, name) in [(one, "gaining"), (two, "losing")] {
+            let c = at(point);
+            assert!(
+                c != focused && c != unfocused,
+                "x{scale}: {name} mixed, got {c:?}"
+            );
+            for k in 0..3 {
+                let (a, b) = (focused[k], unfocused[k]);
+                assert!(
+                    c[k] >= a.min(b) && c[k] <= a.max(b),
+                    "x{scale}: {name} {c:?}"
+                );
+            }
+        }
+        save_frame(&format!("focus-quarter-way-x{scale}.png"), scale, &pixels);
+    }
+    harness.server.state.motion.advance(FADE);
+    harness.step();
+    let (w, _, pixels) = frame_at_scale(&mut renderer, &harness.server.state, 1.0);
+    let at = |(x, y): (i32, i32)| {
+        let i = (y as usize * w + x as usize) * 4;
+        [pixels[i], pixels[i + 1], pixels[i + 2]]
+    };
+    assert_eq!(at(one), focused, "the focused tone at the end");
+    assert_eq!(at(two), unfocused, "the unfocused tone at the end");
+}
+
+/// The launcher (owner, 2026-12-10; step 4): the layer surface the shell put a dismiss
+/// grab on fades in, grows from 95% and rises 13 px from the dock's side (the bottom)
+/// over 144 ms; destroyed, its last frame fades out and sinks over 89 ms. A layer
+/// surface without the grab is drawn at once.
+/// Run: `cargo test -p sash-wm -- --ignored --nocapture gpu_launcher_opens_and_closes`.
+#[test]
+#[ignore = "needs a GPU"]
+#[cfg(debug_assertions)]
+fn gpu_launcher_opens_and_closes() {
+    use super::client::layer::LayerSpec;
+    use crate::motion::{FADE, STEP};
+    use wayland_client::Connection;
+    use wayland_protocols_wlr::layer_shell::v1::client::{
+        zwlr_layer_shell_v1::Layer, zwlr_layer_surface_v1::KeyboardInteractivity,
+    };
+    const LAUNCHER: [u8; 3] = [0x20, 0x40, 0x60];
+    let mut renderer = renderer();
+    let mut harness = Harness::new();
+    let stream = harness
+        .server
+        .state
+        .privileged_connection_for_tests_as(crate::trust::Role::Shell);
+    harness.server.state.motion.set_enabled(true);
+    harness.server.state.motion.freeze_clock();
+    let (shell, launcher, grab) = harness.run_with_remote(move |_server| {
+        let mut shell =
+            TestClient::from_connection(Connection::from_socket(stream).expect("connection"));
+        // Centred on 800 x 600: x 300..500, y 250..350.
+        let launcher = shell.map_layer(&LayerSpec::centered(
+            Layer::Overlay,
+            (200, 100),
+            KeyboardInteractivity::Exclusive,
+        ));
+        let grab = shell.dismiss_grab(&launcher.surface);
+        (shell, launcher, grab)
+    });
+    harness.step();
+    let page = {
+        let c = harness.server.state.theme().page.rgba_f32();
+        [c[0], c[1], c[2]].map(|v| (v * 255.0).round() as u8)
+    };
+    let sample = |renderer: &mut GlesRenderer, h: &Harness, points: &[(i32, i32)]| {
+        let (w, _, pixels) = frame_at_scale(renderer, &h.server.state, 1.0);
+        let out: Vec<[u8; 3]> = points
+            .iter()
+            .map(|(x, y)| {
+                let i = (*y as usize * w + *x as usize) * 4;
+                [pixels[i], pixels[i + 1], pixels[i + 2]]
+            })
+            .collect();
+        (out, pixels)
+    };
+    let near = |a: [u8; 3], b: [u8; 3]| a.iter().zip(b).all(|(x, y)| x.abs_diff(y) <= 3);
+    // The first frame it is drawn: transparent.
+    let (c, _) = sample(&mut renderer, &harness, &[(400, 300)]);
+    assert!(near(c[0], page), "transparent at first: {:?}", c[0]);
+    // A quarter of the way: part shown; lower and smaller, so its top edge shows page.
+    harness.server.state.motion.advance(FADE / 4);
+    harness.step();
+    let (c, pixels) = sample(&mut renderer, &harness, &[(400, 300), (400, 251)]);
+    assert!(
+        !near(c[0], page) && !near(c[0], LAUNCHER),
+        "fading in: {:?}",
+        c[0]
+    );
+    assert!(near(c[1], page), "risen from below: {:?}", c[1]);
+    save_frame("launcher-opening-quarter.png", 1.0, &pixels);
+    // Open: exactly where the shell put it.
+    harness.server.state.motion.advance(FADE);
+    harness.step();
+    let (c, _) = sample(
+        &mut renderer,
+        &harness,
+        &[(400, 300), (301, 251), (498, 348)],
+    );
+    for colour in c {
+        assert_eq!(colour, LAUNCHER, "at rest");
+    }
+    // The shell destroys it: its last frame sinks and fades out.
+    harness.run_with_remote(move |_server| {
+        let mut shell = shell;
+        drop(grab);
+        launcher.layer.destroy();
+        launcher.surface.destroy();
+        shell.roundtrip();
+        std::mem::forget(shell);
+    });
+    harness.step();
+    let _ = sample(&mut renderer, &harness, &[(400, 300)]);
+    harness.server.state.motion.advance(STEP / 2);
+    harness.step();
+    let (c, pixels) = sample(&mut renderer, &harness, &[(400, 300), (400, 349)]);
+    assert!(!near(c[0], page), "still fading out: {:?}", c[0]);
+    assert!(!near(c[1], page), "sunk towards the dock: {:?}", c[1]);
+    save_frame("launcher-closing-half.png", 1.0, &pixels);
+    harness.server.state.motion.advance(STEP);
+    harness.step();
+    let (c, _) = sample(&mut renderer, &harness, &[(400, 300)]);
+    assert!(near(c[0], page), "gone: {:?}", c[0]);
+}
+
+/// Window motion cost (owner, 2026-12-10): ten tiles with bars' worth of decorations,
+/// gaps and rounded corners at 5120x1440 and 3440x1440, all ten travelling at once
+/// (tile-all from a cascade, and float-all back into the cascade), every frame of each
+/// 233 ms motion at 240 Hz drawn whole and waited for on the GPU; against still frames
+/// of the same scene. The clients never redraw meanwhile, so every frame scales.
+/// Run: `cargo test --release -p sash-wm -- --ignored --nocapture gpu_motion_cost`.
+#[test]
+#[ignore = "needs a GPU"]
+fn gpu_motion_cost() {
+    use crate::tests::harness::keys::{SHIFT, T};
+    let mut renderer = renderer();
+    for (w, h) in [(5120, 1440), (3440, 1440)] {
+        let size: Size<i32, smithay::utils::Physical> = (w, h).into();
+        let mut target: GlesTexture = renderer
+            .create_buffer(Fourcc::Abgr8888, (w, h).into())
+            .expect("offscreen buffer");
+        let mut harness = Harness::new();
+        harness
+            .server
+            .state
+            .windows
+            .layout
+            .set_gaps(crate::layout::gaps::Gaps::DEFAULT);
+        harness
+            .server
+            .state
+            .windows
+            .layout
+            .set_radius(crate::layout::shape::RADIUS);
+        ten_tiled_on(&mut harness, (w, h));
+        let mut draw = |harness: &mut Harness| {
+            let start = Instant::now();
+            let elements = render::output_elements(&harness.server.state, &mut renderer, 1.0);
+            let mut framebuffer = renderer.bind(&mut target).expect("bind");
+            let mut damage = OutputDamageTracker::new(size, 1.0, Transform::Normal);
+            let result = damage
+                .render_output(
+                    &mut renderer,
+                    &mut framebuffer,
+                    0,
+                    &elements,
+                    sash_theme::Theme::DARK.page.rgba_f32(),
+                )
+                .expect("render");
+            result.sync.wait().expect("GPU done");
+            start.elapsed()
+        };
+        let mut still = Vec::new();
+        for _ in 0..300 {
+            still.push(draw(&mut harness));
+        }
+        harness.server.state.motion.set_enabled(true);
+        harness.server.state.motion.freeze_clock();
+        let frame = Duration::from_micros(1_000_000 / 240);
+        let mut moving = Vec::new();
+        let mut frames_per_motion = Vec::new();
+        for run in 0..6 {
+            if run % 2 == 0 {
+                // Float all, then into a cascade.
+                harness.chord(&[ALT, SHIFT, F]);
+                for i in 0..10 {
+                    let rect = crate::layout::Rect::new(
+                        20 + w / 20 * i,
+                        20 + h / 20 * i,
+                        w * 9 / 20,
+                        h * 13 / 30,
+                    );
+                    harness
+                        .server
+                        .state
+                        .windows
+                        .layout
+                        .set_floating_rect(crate::layout::WindowId(i as u64 + 1), rect);
+                }
+                harness.server.state.arrange();
+            } else {
+                harness.chord(&[ALT, SHIFT, T]);
+            }
+            harness.server.state.frame_started();
+            let mut n = 0;
+            loop {
+                harness.server.state.motion.advance(frame);
+                harness.server.state.frame_started();
+                let moving_now = (1..=10).any(|id| {
+                    harness
+                        .server
+                        .state
+                        .motion
+                        .drawn(crate::layout::WindowId(id))
+                        .is_some()
+                });
+                if !moving_now {
+                    break;
+                }
+                moving.push(draw(&mut harness));
+                n += 1;
+            }
+            frames_per_motion.push(n);
+        }
+        println!("{w}x{h}: frames per motion {frames_per_motion:?}");
+        percentiles(&format!("{w}x{h}, 10 tiles still"), still);
+        percentiles(&format!("{w}x{h}, 10 windows travelling"), moving);
+    }
+}
+
+/// Minimize (owner, 2026-12-10; docs/design.md, "Motion"): the window travels into the
+/// dock tile the shell reported (set_icon_rect), keeping its proportions, while it
+/// fades, over 233 ms; the layout changes at once. Restored, it grows back out of the
+/// tile. Off: it simply goes and comes back.
+#[test]
+#[ignore = "needs a GPU (EGL)"]
+#[cfg(debug_assertions)]
+fn gpu_minimize_travels_into_the_dock_tile_and_restore_grows_out_of_it() {
+    use super::client::layer::LayerSpec;
+    use crate::{
+        ghosts::fit_into,
+        layout::{Rect, WindowId},
+        motion::TRAVEL,
+    };
+    use wayland_client::Connection;
+    use wayland_protocols_wlr::layer_shell::v1::client::{
+        zwlr_layer_shell_v1::Layer, zwlr_layer_surface_v1::KeyboardInteractivity,
+    };
+    const GREEN: u32 = 0xff_27_ae_60;
+    let green = [0x27u8, 0xae, 0x60];
+    let mut renderer = renderer();
+    for motion in [true, false] {
+        let mut harness = Harness::new();
+        let stream = harness
+            .server
+            .state
+            .privileged_connection_for_tests_as(crate::trust::Role::Shell);
+        let socket = harness.socket_path();
+        let (mut shell, identifier) = harness.run_with_remote(move |server| {
+            let mut c = TestClient::connect(&socket);
+            let mut w = c.create_window_without_commit();
+            w.color = GREEN;
+            w.toplevel.set_title("minimized".into());
+            std::mem::forget(c.decorate(&w, None));
+            w.surface.commit();
+            c.dispatch_until("configure", |e| e.configures >= 1);
+            c.ack_and_commit(&w);
+            server.on_server(|h| {
+                h.chord(&[ALT, F]);
+                let rect = Rect::new(20, 20, 300, 200);
+                h.server
+                    .state
+                    .windows
+                    .layout
+                    .set_floating_rect(WindowId(1), rect);
+                h.server.state.arrange();
+            });
+            c.roundtrip();
+            c.ack_and_commit(&w);
+            c.roundtrip();
+            std::mem::forget((c, w));
+            // The shell: a "dock" (centred: x 300..500, y 250..350) with the window's
+            // tile at (50, 20) in it, 55 x 55: (350, 270) on the output.
+            let mut shell =
+                TestClient::from_connection(Connection::from_socket(stream).expect("connection"));
+            let dock = shell.map_layer(&LayerSpec::centered(
+                Layer::Top,
+                (200, 100),
+                KeyboardInteractivity::None,
+            ));
+            shell.dispatch_until("the window listed", |e| {
+                e.shell.identifier("minimized").is_some()
+            });
+            let identifier = shell.events.shell.identifier("minimized").unwrap();
+            shell
+                .shell()
+                .set_icon_rect(identifier.clone(), &dock.surface, 50, 20, 55, 55);
+            shell.roundtrip();
+            std::mem::forget(dock);
+            (shell, identifier)
+        });
+        for _ in 0..10 {
+            harness.step();
+        }
+        let tile = Rect::new(350, 270, 55, 55);
+        assert_eq!(
+            harness.server.state.icon_rect(WindowId(1)),
+            Some(tile),
+            "the tile on the output"
+        );
+        let outer = harness.rect_of(1).expect("floating");
+        harness.server.state.motion.set_enabled(motion);
+        harness.server.state.motion.freeze_clock();
+        harness.step();
+        let page = {
+            let c = harness.server.state.theme().page.rgba_f32();
+            [c[0], c[1], c[2]].map(|v| (v * 255.0).round() as u8)
+        };
+        let near = |a: [u8; 3], b: [u8; 3]| a.iter().zip(b).all(|(x, y)| x.abs_diff(y) <= 3);
+        let at = |pixels: &[u8], w: usize, (x, y): (i32, i32)| {
+            let i = (y as usize * w + x as usize) * 4;
+            [pixels[i], pixels[i + 1], pixels[i + 2]]
+        };
+        let centre = |r: Rect| (r.x + r.w / 2, r.y + r.h / 2);
+        // A frame drawn with the window keeps it.
+        let (w, _, pixels) = frame_at_scale(&mut renderer, &harness.server.state, 1.0);
+        assert!(near(at(&pixels, w, centre(outer)), green), "drawn first");
+        harness.server.state.minimize_window(WindowId(1));
+        assert_eq!(harness.rect_of(1), None, "out of the layout at once");
+        assert_eq!(
+            harness.server.state.ghosts.borrow().counts().1,
+            usize::from(motion)
+        );
+        harness.server.state.motion.advance(TRAVEL / 4);
+        harness.step();
+        let (w, _, pixels) = frame_at_scale(&mut renderer, &harness.server.state, 1.0);
+        save_frame(&format!("minimize-quarter-{motion}.png"), 1.0, &pixels);
+        let fitted = fit_into(outer, tile);
+        assert_eq!(fitted, Rect::new(350, 279, 55, 37), "proportions kept");
+        if motion {
+            // A quarter of the way: smaller and nearer the tile; its old top-left
+            // corner shows the page; its drawn centre is the window, fading.
+            let drawn = {
+                let ghosts = harness.server.state.ghosts.borrow();
+                let leaving = ghosts.closing().next().expect("minimizing");
+                leaving.outer_at(harness.server.state.motion.frame_time(), tile)
+            };
+            assert!(drawn.w < outer.w && drawn.w > fitted.w, "{drawn:?}");
+            assert!(drawn.x > outer.x && drawn.y > outer.y, "{drawn:?}");
+            assert!(near(at(&pixels, w, (outer.x + 20, outer.y + 60)), page));
+            let c = at(&pixels, w, centre(drawn));
+            assert!(!near(c, page), "the window, fading: {c:?}");
+            for k in 0..3 {
+                assert!(c[k] >= green[k].min(page[k]) && c[k] <= green[k].max(page[k]));
+            }
+        } else {
+            assert!(near(at(&pixels, w, centre(outer)), page), "gone at once");
+        }
+        harness.server.state.motion.advance(TRAVEL);
+        harness.step();
+        assert_eq!(harness.server.state.ghosts.borrow().counts().1, 0, "ended");
+
+        // The shell restores it: it grows out of the tile over 233 ms.
+        harness.run_with_remote(move |_server| {
+            shell.shell().activate(identifier);
+            shell.roundtrip();
+            std::mem::forget(shell);
+        });
+        harness.step();
+        assert_eq!(
+            harness.rect_of(1),
+            Some(outer),
+            "back in the layout at once"
+        );
+        let drawn = harness.server.state.motion.drawn(WindowId(1));
+        if motion {
+            assert_eq!(drawn, Some(fitted), "from the tile");
+            harness.server.state.motion.advance(TRAVEL);
+            harness.step();
+        }
+        assert_eq!(harness.server.state.motion.drawn(WindowId(1)), None);
+        let (w, _, pixels) = frame_at_scale(&mut renderer, &harness.server.state, 1.0);
+        assert!(near(at(&pixels, w, centre(outer)), green), "shown again");
+    }
+}
+
+/// Red on the left, green above blue on the right, and a see-through decorated window
+/// over the corner where they meet (at `rect`), with a blur region (blur.rs).
+#[cfg(debug_assertions)]
+fn blur_scene(rect: crate::layout::Rect, output: Option<(i32, i32)>) -> Harness {
+    let mut harness = Harness::new();
+    if let (Some(size), Some(o)) = (output, harness.server.state.output.clone()) {
+        crate::output::set_size(&o, size.into());
+        harness.server.state.arrange();
+    }
+    harness
+        .server
+        .state
+        .windows
+        .layout
+        .set_radius(crate::layout::shape::RADIUS);
+    let socket = harness.socket_path();
+    harness.run_with_remote(move |server| {
+        let mut clients = Vec::new();
+        for color in [0xff_c0_00_00u32, 0xff_00_c0_00, 0xff_00_00_c0] {
+            let mut c = TestClient::connect(&socket);
+            let mut w = c.create_window_without_commit();
+            w.color = color;
+            w.surface.commit();
+            c.dispatch_until("configure", |e| e.configures >= 1);
+            c.ack_and_commit(&w);
+            clients.push((c, w));
+        }
+        // 1 | (2 over 3): the right half split into top and bottom.
+        let (c, w, _d) = super::decorations::decorated(
+            &socket,
+            Some(wayland_protocols::xdg::decoration::zv1::client::zxdg_toplevel_decoration_v1::Mode::ServerSide),
+        );
+        server.on_server(move |h| {
+            h.chord(&[ALT, F]);
+            let id = crate::layout::WindowId(4);
+            h.server.state.windows.layout.set_floating_rect(id, rect);
+            h.server.state.arrange();
+        });
+        let mut c = c;
+        c.roundtrip();
+        c.ack_and_commit(&w);
+        server.on_server(|h| {
+            let surface = h
+                .server
+                .state
+                .windows
+                .by_id(crate::layout::WindowId(4))
+                .and_then(|m| m.window.toplevel().map(|t| t.wl_surface().clone()))
+                .expect("window 4");
+            crate::blur::set_region(
+                &surface,
+                Some(crate::blur::Region {
+                    rect: smithay::utils::Rectangle::new((0, 0).into(), (100, 100).into()),
+                    radius: 13.0,
+                }),
+            );
+        });
+        std::mem::forget((clients, c, w));
+    });
+    for _ in 0..10 {
+        harness.step();
+    }
+    harness
+}
+
+/// The blur (owner, 2026-12-12): what is behind a glass window is blurred with the
+/// spec's spread (docs/design.md: blur 55), upright, and a still frame draws no pass.
+/// Run: `cargo test -p sash-wm -- --ignored --nocapture gpu_blur`.
+#[test]
+#[ignore = "needs a GPU"]
+#[cfg(debug_assertions)]
+fn gpu_blur_softens_what_is_behind_a_glass_window() {
+    let harness = blur_scene(crate::layout::Rect::new(150, 100, 500, 400), None);
+    let state = &harness.server.state;
+    let rect = state
+        .windows
+        .layout
+        .rect_of(crate::layout::WindowId(4))
+        .expect("floating");
+    println!("glass window at {rect:?}");
+    let mut gpu = renderer();
+    let slots = render::output_elements(state, &mut gpu, 1.0)
+        .iter()
+        .filter(|e| matches!(e, render::OutputElement::Blur(_)))
+        .count();
+    println!("blur slots {slots}, passes {}", state.blur.borrow().passes);
+    let surface = state
+        .windows
+        .by_id(crate::layout::WindowId(4))
+        .and_then(|m| m.window.toplevel().map(|t| t.wl_surface().clone()))
+        .expect("window 4");
+    println!(
+        "region {:?}, shape {:?}",
+        crate::blur::region_of(&surface),
+        state.windows.layout.shape(crate::layout::WindowId(4), 1.0)
+    );
+    let (w, _h, frame) = frame_at_scale(&mut gpu, state, 1.0);
+    save_frame("blur.png", 1.0, &frame);
+    let px = |x: usize, y: usize| {
+        let i = (y * w + x) * 4;
+        [frame[i], frame[i + 1], frame[i + 2]]
+    };
+    // The vertical edge at x = 400, half way down the window's client area.
+    let y = 400;
+    let red: Vec<f32> = (250..550).map(|x| px(x, y)[0] as f32).collect();
+    let (left, right) = (red[0], red[red.len() - 1]);
+    let at = |frac: f32| {
+        let level = left + (right - left) * frac;
+        red.iter()
+            .position(|v| (*v - level) * (right - left).signum() >= 0.0)
+            .unwrap_or(0) as f32
+    };
+    let spread = (at(0.8413) - at(0.1587)) / 2.0;
+    println!("edge profile: left {left}, right {right}, sigma measured {spread:.1} px");
+    // Upright: green above blue on the right.
+    let (top, bottom) = (px(600, 150 + 34), px(600, 480));
+    println!("right side: top {top:?}, bottom {bottom:?}");
+    assert!(top[1] > top[2] && bottom[2] > bottom[1], "not flipped");
+    assert!(left > right + 50.0, "red on the left");
+    assert!(
+        (spread - crate::blur::BLUR).abs() < crate::blur::BLUR * 0.25,
+        "sigma {spread:.1} not within 25% of {}",
+        crate::blur::BLUR
+    );
+    // A still frame: the cached blur, no new pass.
+    let before = state.blur.borrow().passes;
+    let _ = frame_at_scale(&mut gpu, state, 1.0);
+    assert_eq!(
+        state.blur.borrow().passes,
+        before,
+        "a still frame draws no pass"
+    );
+}
+
+/// The blur strength setting (glass.blur, owner 2026-12-12), on a 1600 x 1000 output
+/// with a wide window (the red edge at x = 800; the row at y = 300, in the green
+/// tile): up to 55 the measured spread is within 25%; no stop is sharper than the
+/// one before; 89 is blurrier than 55
+/// (less contrast 89 px either side of the edge, found where the profile is half way). Past about 60 the spread of a step
+/// no longer reads as a Gaussian sigma (gpu_blur_fit), so 89 is not measured as 89.
+/// Run: `cargo test -p sash-wm -- --ignored --nocapture gpu_blur_follows`.
+#[test]
+#[ignore = "needs a GPU"]
+#[cfg(debug_assertions)]
+fn gpu_blur_follows_the_strength_setting() {
+    let mut harness = blur_scene(
+        crate::layout::Rect::new(200, 100, 1200, 800),
+        Some((1600, 1000)),
+    );
+    let mut gpu = renderer();
+    let mut contrast = Vec::new();
+    for strength in [13u32, 21, 34, 55, 89] {
+        harness.server.state.settings.values.blur = strength;
+        let state = &harness.server.state;
+        state.blur.borrow_mut().invalidate();
+        let (w, _h, frame) = frame_at_scale(&mut gpu, state, 1.0);
+        let red: Vec<f32> = (300..1300)
+            .map(|x| frame[(300 * w + x) * 4] as f32)
+            .collect();
+        let (left, right) = (red[0], red[red.len() - 1]);
+        let at = |frac: f32| {
+            let level = left + (right - left) * frac;
+            red.iter()
+                .position(|v| (*v - level) * (right - left).signum() >= 0.0)
+                .unwrap_or(0) as f32
+        };
+        let spread = (at(0.8413) - at(0.1587)) / 2.0;
+        // The edge where the profile is half way, then 89 px either side of it.
+        let edge = at(0.5) as usize;
+        let near = red[edge.saturating_sub(89)] - red[(edge + 89).min(red.len() - 1)];
+        println!(
+            "strength {strength}: left {left}, right {right}, sigma measured {spread:.1} px, \
+             contrast 89 px either side {near}"
+        );
+        if strength <= 55 {
+            assert!(
+                (spread - strength as f32).abs() < strength as f32 * 0.25 + 1.0,
+                "sigma {spread:.1} not within 25% of {strength}"
+            );
+        }
+        contrast.push(near);
+    }
+    // 89 px out, the small blurs leave the full contrast; from 55 on it falls.
+    assert!(
+        contrast.windows(2).all(|w| w[1] <= w[0]) && contrast[4] < contrast[3],
+        "no stop is sharper than the one before, 89 blurrier than 55: {contrast:?}"
+    );
+}
+
+/// The fit of `blur::passes_for`: the measured spread of a step for each number of
+/// levels and tap offset (prints a table; asserts nothing).
+/// Run: `cargo test -p sash-wm -- --ignored --nocapture gpu_blur_fit`.
+#[test]
+#[ignore = "needs a GPU"]
+#[cfg(debug_assertions)]
+fn gpu_blur_fit() {
+    let harness = blur_scene(
+        crate::layout::Rect::new(200, 100, 1200, 800),
+        Some((1600, 1000)),
+    );
+    let state = &harness.server.state;
+    let mut gpu = renderer();
+    for levels in 3..=7usize {
+        for offset in [0.5f32, 1.0, 1.5, 2.0, 3.0, 4.0] {
+            crate::blur::PASSES_FOR_TESTS.with(|c| c.set(Some((levels, offset))));
+            state.blur.borrow_mut().invalidate();
+            let (w, _h, frame) = frame_at_scale(&mut gpu, state, 1.0);
+            let red: Vec<f32> = (300..1300)
+                .map(|x| frame[(300 * w + x) * 4] as f32)
+                .collect();
+            let (left, right) = (red[0], red[red.len() - 1]);
+            let at = |frac: f32| {
+                let level = left + (right - left) * frac;
+                red.iter()
+                    .position(|v| (*v - level) * (right - left).signum() >= 0.0)
+                    .unwrap_or(0) as f32
+            };
+            let spread = (at(0.8413) - at(0.1587)) / 2.0;
+            println!(
+                "fit levels {levels} offset {offset}: sigma {spread:.1} (left {left}, right {right})"
+            );
+        }
+    }
+    crate::blur::PASSES_FOR_TESTS.with(|c| c.set(None));
+}
+
+/// What the blur costs (owner, 2026-12-12: measured for frame time): a full frame at
+/// 5120x1440 and 3440x1440 with ten windows with bars, the top one a launcher-sized
+/// (987 x 885) glass window: no blur; the blur kept (nothing moved below); the blur
+/// drawn again every frame (something moving below it, the worst case).
+/// Run: `cargo test --release -p sash-wm -- --ignored --nocapture gpu_blur_cost`.
+#[test]
+#[ignore = "needs a GPU"]
+fn gpu_blur_cost() {
+    let mut renderer = renderer();
+    for (w, h) in [(5120, 1440), (3440, 1440)] {
+        let size: Size<i32, smithay::utils::Physical> = (w, h).into();
+        let mut target: GlesTexture = renderer
+            .create_buffer(Fourcc::Abgr8888, (w, h).into())
+            .expect("offscreen buffer");
+        let mut harness = Harness::new();
+        harness
+            .server
+            .state
+            .windows
+            .layout
+            .set_radius(crate::layout::shape::RADIUS);
+        ten_floating_on(&mut harness, true, (w, h));
+        if let Some(output) = harness.server.state.output.clone() {
+            crate::output::set_size(&output, (w, h).into());
+        }
+        let top = crate::layout::WindowId(10);
+        harness.server.state.windows.layout.set_floating_rect(
+            top,
+            crate::layout::Rect::new((w - 987) / 2, (h - 885) / 2, 987, 885),
+        );
+        harness.server.state.arrange();
+        for _ in 0..5 {
+            harness.step();
+        }
+        let surface = harness
+            .server
+            .state
+            .windows
+            .by_id(top)
+            .and_then(|m| m.window.toplevel().map(|t| t.wl_surface().clone()))
+            .expect("window 10");
+        for case in [
+            "no blur",
+            "blur kept",
+            "blur drawn every frame",
+            "blur drawn every frame, strength 89",
+        ] {
+            let strength = if case.ends_with("89") { 89 } else { 55 };
+            harness.server.state.settings.values.blur = strength;
+            crate::blur::set_region(
+                &surface,
+                (case != "no blur").then_some(crate::blur::Region {
+                    rect: smithay::utils::Rectangle::new((0, 0).into(), (100, 100).into()),
+                    radius: 13.0,
+                }),
+            );
+            let mut times = Vec::new();
+            for _ in 0..300 {
+                if case.starts_with("blur drawn every frame") {
+                    harness.server.state.blur.borrow_mut().invalidate();
+                }
+                let start = Instant::now();
+                let elements = render::output_elements(&harness.server.state, &mut renderer, 1.0);
+                let mut framebuffer = renderer.bind(&mut target).expect("bind");
+                let mut damage = OutputDamageTracker::new(size, 1.0, Transform::Normal);
+                let result = damage
+                    .render_output(
+                        &mut renderer,
+                        &mut framebuffer,
+                        0,
+                        &elements,
+                        sash_theme::Theme::DARK.page.rgba_f32(),
+                    )
+                    .expect("render");
+                result.sync.wait().expect("GPU done");
+                times.push(start.elapsed());
+            }
+            percentiles(&format!("{w}x{h}, full frame, 10 windows, {case}"), times);
+            println!(
+                "  blur passes so far: {}",
+                harness.server.state.blur.borrow().passes
+            );
         }
     }
 }

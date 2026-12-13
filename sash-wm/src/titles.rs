@@ -31,7 +31,7 @@ use smithay::{
 };
 
 use crate::{
-    layout::{Rect, WindowId, decor::Decoration},
+    layout::{Rect, WindowId, decor::Decoration, gaps::Frame},
     state::Sash,
 };
 
@@ -43,8 +43,18 @@ pub const UNFOCUSED_WEIGHT: u16 = 400;
 pub const SHAPINGS_PER_SECOND: u32 = 20;
 const SHAPING_INTERVAL: Duration = Duration::from_millis(1000 / SHAPINGS_PER_SECOND as u64);
 
-/// The title size in logical pixels: sash-text's UI size (13). Debug builds only:
-/// SASH_DEBUG_FONT_PX (6 to 48) to compare sizes by eye on hardware; no setting.
+/// The interface font size (the setting font.size), in logical pixels.
+static FONT_PX: std::sync::atomic::AtomicU32 =
+    std::sync::atomic::AtomicU32::new(sash_text::UI_SIZE as u32);
+
+/// Sets the title size from the setting font.size (13, 14 or 15).
+pub fn set_font_px(px: u32) {
+    FONT_PX.store(px, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The title size in logical pixels: the setting font.size (sash-text's UI size, 13,
+/// by default). Debug builds only: SASH_DEBUG_FONT_PX (6 to 48) overrides it to
+/// compare sizes by eye on hardware.
 pub fn title_px() -> f32 {
     #[cfg(debug_assertions)]
     {
@@ -62,7 +72,7 @@ pub fn title_px() -> f32 {
             return px;
         }
     }
-    sash_text::UI_SIZE
+    FONT_PX.load(std::sync::atomic::Ordering::Relaxed) as f32
 }
 
 /// A title drawn in `ink` for the bar: `width` logical pixels at most (cut with an
@@ -189,6 +199,15 @@ impl Titles {
         })
     }
 
+    /// The title size changed: every title is shaped and drawn again at the next frame.
+    pub fn reshape_all(&self) {
+        for title in self.map.borrow_mut().values_mut() {
+            title.shaped = None;
+            title.drawn = None;
+            title.last_new = None;
+        }
+    }
+
     pub fn forget(&self, id: WindowId) {
         self.map.borrow_mut().remove(&id);
     }
@@ -277,9 +296,43 @@ pub fn title_box(
     Rectangle::new((x, y).into(), (w, h).into())
 }
 
+/// Where a title image laid out for `outer` goes on the bar of the rectangle drawn,
+/// `drawn_outer` (with its `frame`): centred; None while the drawn bar is too narrow for
+/// it (a window moving or closing: the image is not laid out again per frame).
+pub fn place_title(
+    drawn: &Drawn,
+    outer: Rect,
+    drawn_outer: Rect,
+    decoration: Decoration,
+    frame: &Frame,
+) -> Option<Rectangle<i32, Physical>> {
+    // A kept image (a closing window, a focus cross-fade) made at another scale (an
+    // offscreen capture) is not drawn: it would have the wrong size.
+    if f32::from_bits(drawn.key.3) != frame.scale as f32 {
+        return None;
+    }
+    let bar = decoration.bar_rect(drawn_outer)?;
+    if drawn_outer != outer {
+        let room = decoration.title_rect(drawn_outer)?;
+        if drawn.line_width > room.w as f32 {
+            return None;
+        }
+    }
+    let line = title_box(
+        (drawn.line_width, drawn.line_height),
+        frame.map(bar),
+        frame.scale,
+    );
+    Some(Rectangle::new(
+        (line.loc.x - drawn.origin.0, line.loc.y - drawn.origin.1).into(),
+        drawn.size.into(),
+    ))
+}
+
 impl Sash {
     /// The title of window `id` for its bar (shaped and drawn if needed) and the exact
     /// physical rectangle its image goes to; None without a bar, title or room.
+    #[cfg(test)]
     pub fn bar_title(
         &self,
         id: WindowId,
@@ -287,23 +340,30 @@ impl Sash {
         decoration: Decoration,
         scale: Scale<f64>,
     ) -> Option<(Drawn, Rectangle<i32, Physical>)> {
-        let area = decoration.title_rect(outer)?;
-        let bar = decoration.bar_rect(outer)?;
         let frame = self.windows.layout.frame(id, scale.x)?;
+        self.bar_title_in(id, outer, outer, decoration, &frame)
+    }
+
+    /// The title laid out for the layout's rectangle `outer`, placed on the bar of the
+    /// rectangle drawn, `drawn` (with its `frame`). While a window moves the image is not
+    /// laid out again for every in-between width (no shaping per frame): it is centred
+    /// on the drawn bar, and left out while it does not fit there.
+    pub fn bar_title_in(
+        &self,
+        id: WindowId,
+        outer: Rect,
+        drawn_outer: Rect,
+        decoration: Decoration,
+        frame: &Frame,
+    ) -> Option<(Drawn, Rectangle<i32, Physical>)> {
+        let scale = Scale::from(frame.scale);
+        let area = decoration.title_rect(outer)?;
         let focused = self.windows.layout.focused() == Some(id);
         let ink = self.theme().bar_ink(focused);
         let drawn =
             self.titles
                 .prepare(id, area.w, focused, ink, scale.x as f32, Instant::now())?;
-        let line = title_box(
-            (drawn.line_width, drawn.line_height),
-            frame.map(bar),
-            scale.x,
-        );
-        let at = Rectangle::new(
-            (line.loc.x - drawn.origin.0, line.loc.y - drawn.origin.1).into(),
-            drawn.size.into(),
-        );
+        let at = place_title(&drawn, outer, drawn_outer, decoration, frame)?;
         Some((drawn, at))
     }
 

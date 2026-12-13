@@ -98,7 +98,11 @@ fn maximize_fills_the_usable_area_and_fullscreen_the_output() {
         c.roundtrip();
         // The tile keeps its 1 px border on the panel edge.
         assert_eq!(c.config(&w).expect("configured").size, (798, 548));
-        w.toplevel.set_maximized();
+        // The keybind (an app's own maximize is ignored on a tiled window: owner,
+        // 2026-12-12).
+        server.on_server(|h| {
+            h.chord(&[super::harness::keys::ALT, super::harness::keys::UP]);
+        });
         c.roundtrip();
         let maximized = c.config(&w).expect("configured");
         assert!(maximized.maximized);

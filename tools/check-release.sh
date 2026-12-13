@@ -74,6 +74,19 @@ if [ "$found" -ne 0 ]; then
     exit 1
 fi
 
+# The shell reads the program directory override too (the Settings button), in debug
+# builds only: absent from its release binary, present in its debug one (control).
+cargo build --release --locked -p sash-shell
+if grep -aqF -- SASH_DEBUG_PROGRAM_DIR target/release/sash-shell; then
+    echo "FAIL: release sash-shell contains debug-only marker: SASH_DEBUG_PROGRAM_DIR"
+    exit 1
+fi
+cargo build --locked -p sash-shell
+if ! grep -aqF -- SASH_DEBUG_PROGRAM_DIR target/debug/sash-shell; then
+    echo "FAIL: control: debug sash-shell lacks SASH_DEBUG_PROGRAM_DIR, the check is stale"
+    exit 1
+fi
+
 # The release binary refuses --mode as an unknown argument (argument parsing comes before
 # anything else: nothing is opened).
 refused=$("$bin" --mode 1x1@1 2>&1 || true)

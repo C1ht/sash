@@ -382,32 +382,56 @@ fn a_privileged_clients_own_descriptor_never_becomes_a_connection() {
     });
 }
 
+/// The executable cargo's JSON messages report for the binary target `name`.
+fn built_executable(messages: &str, name: &str) -> Option<std::path::PathBuf> {
+    let target = format!("\"name\":\"{name}\"");
+    let line = messages
+        .lines()
+        .rfind(|l| l.contains("\"reason\":\"compiler-artifact\"") && l.contains(&target))?;
+    let start = line.find("\"executable\":\"")? + "\"executable\":\"".len();
+    let mut path = String::new();
+    let mut chars = line[start..].chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => return Some(path.into()),
+            '\\' => path.push(chars.next()?),
+            c => path.push(c),
+        }
+    }
+    None
+}
+
 /// The required real-process test (owner, M17, E6): the real sash-shell binary started
 /// through spawn_privileged gets the shell's globals (it maps its dock), and an app it
 /// starts from the dock (a "terminal" entry running this test binary as the helper)
 /// gets none of them: the environment is cleaned and the socket is close-on-exec.
 #[test]
 fn the_real_shell_gets_privilege_and_the_apps_it_starts_do_not() {
-    // Build the shell binary for this profile (the workspace's own target directory).
+    // Build the shell binary for this profile; cargo says where it put it (the
+    // directory layout differs between cargo versions).
     let release = !cfg!(debug_assertions);
     let mut build = Command::new(env!("CARGO"));
     build
-        .args(["build", "-q", "-p", "sash-shell", "--manifest-path"])
+        .args([
+            "build",
+            "-q",
+            "-p",
+            "sash-shell",
+            "--bin",
+            "sash-shell",
+            "--message-format=json",
+            "--manifest-path",
+        ])
         .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/../Cargo.toml"));
     if release {
         build.arg("--release");
     }
-    assert!(
-        build.status().expect("cargo build").success(),
-        "sash-shell builds"
-    );
-    let exe = std::env::current_exe().expect("the test binary");
-    let profile_dir = exe
-        .parent()
-        .and_then(Path::parent)
-        .expect("target/<profile>");
-    let shell = profile_dir.join("sash-shell");
+    let output = build.output().expect("cargo build");
+    assert!(output.status.success(), "sash-shell builds");
+    let shell = built_executable(&String::from_utf8_lossy(&output.stdout), "sash-shell")
+        .expect("cargo reports the sash-shell executable");
     assert!(shell.exists(), "{shell:?}");
+    let exe = std::env::current_exe().expect("the test binary");
 
     let dir = Scratch::new();
     let mut harness = Harness::new();
@@ -452,6 +476,12 @@ fn the_real_shell_gets_privilege_and_the_apps_it_starts_do_not() {
         .env(
             "XDG_RUNTIME_DIR",
             std::env::var_os("XDG_RUNTIME_DIR").expect("XDG_RUNTIME_DIR"),
+        )
+        // Never the owner's session bus: the shell would become its notification
+        // server (CLAUDE.md, "Notifications"). A bus that does not exist.
+        .env(
+            "DBUS_SESSION_BUS_ADDRESS",
+            format!("unix:path={}", dir.file("no-bus").display()),
         )
         .stdout(Stdio::null())
         .stderr(Stdio::null());

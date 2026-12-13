@@ -6,7 +6,7 @@
 //! (reads) and the Settings app (reads and writes).
 //!
 //! Only settings sash-wm honours are here (no dead controls): appearance, accent, the
-//! inactive dim (an effect toggle), the default mode, focus follows cursor, the dock's
+//! inactive dim and window animations (effect toggles), the default mode, focus follows cursor, the dock's
 //! position and the wallpaper (the shell applies those two), and the input group:
 //! keyboard layout and variant, key repeat, cursor size, pointer speed, natural
 //! scrolling and tap-to-click (the last three on real devices, DRM).
@@ -42,6 +42,12 @@ pub const REPEAT_DELAYS: [u32; 5] = [250, 400, 600, 800, 1000];
 pub const REPEAT_RATES: [u32; 4] = [15, 25, 40, 60];
 /// Cursor sizes (docs/design.md: medium 24, large 36, extra large 48).
 pub const CURSOR_SIZES: [u32; 3] = [24, 36, 48];
+/// Blur strengths in logical pixels (owner, 2026-12-12: the Settings mockup's slider
+/// "Blur strength 55 px"; its stops are the design's Fibonacci scale).
+pub const BLUR_STRENGTHS: [u32; 5] = [13, 21, 34, 55, 89];
+/// Interface font sizes (owner, 2026-12-12: "Interface font Manrope, 13 px"; the sizes
+/// M14 compared by eye).
+pub const FONT_SIZES: [u32; 3] = [13, 14, 15];
 /// Pointer speeds in quarters of libinput's range (-1 to 1).
 pub const SPEEDS: std::ops::RangeInclusive<i8> = -4..=4;
 
@@ -58,6 +64,8 @@ pub struct Settings {
     pub appearance: Appearance,
     pub accent: Accent,
     pub dim: bool,
+    /// Window motion, an effect toggle (owner, 2026-12-10: default on).
+    pub animations: bool,
     pub default_mode: Mode,
     pub focus_follows_cursor: bool,
     pub dock_position: DockPosition,
@@ -71,6 +79,14 @@ pub struct Settings {
     pub pointer_speed: i8,
     pub natural_scrolling: bool,
     pub tap_to_click: bool,
+    /// The glass effect, an effect toggle (owner, 2026-12-12): off draws the panels
+    /// opaque.
+    pub glass: bool,
+    pub blur: u32,
+    /// An icon theme's directory name under /usr/share/icons; empty: the system's
+    /// (Adwaita, then hicolor).
+    pub icon_theme: String,
+    pub font_size: u32,
 }
 
 impl Default for Settings {
@@ -79,6 +95,7 @@ impl Default for Settings {
             appearance: Appearance::Automatic,
             accent: Accent::Teal,
             dim: true,
+            animations: true,
             default_mode: Mode::Tiled,
             focus_follows_cursor: true,
             dock_position: DockPosition::Bottom,
@@ -92,15 +109,20 @@ impl Default for Settings {
             pointer_speed: 0,
             natural_scrolling: false,
             tap_to_click: true,
+            glass: true,
+            blur: crate::blur::BLUR as u32,
+            icon_theme: String::new(),
+            font_size: 13,
         }
     }
 }
 
 /// Every key, in the order they are sent.
-pub const KEYS: [&str; 15] = [
+pub const KEYS: [&str; 20] = [
     "appearance",
     "accent",
     "effects.dim",
+    "effects.animations",
     "default_mode",
     "focus_follows_cursor",
     "dock_position",
@@ -113,6 +135,10 @@ pub const KEYS: [&str; 15] = [
     "pointer.speed",
     "pointer.natural_scrolling",
     "pointer.tap_to_click",
+    "effects.glass",
+    "glass.blur",
+    "icon_theme",
+    "font.size",
 ];
 
 fn on_off(on: bool) -> String {
@@ -136,14 +162,28 @@ fn xkb_name(value: &str, may_be_empty: bool) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '_' | ',' | '-'))
 }
 
+/// An icon theme's directory name: a name, never a path.
+fn theme_name(value: &str) -> bool {
+    value.len() <= 64
+        && value != "."
+        && value != ".."
+        && value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '+'))
+}
+
 /// A wallpaper value: empty, or an absolute path without control characters ending
-/// in .png or .svg (the shell decodes it; sash-wm never opens it).
+/// in .png, .jpg, .jpeg or .svg, in any case (the shell decodes it; sash-wm never
+/// opens it).
 fn wallpaper_value(value: &str) -> bool {
+    let lower = value.to_ascii_lowercase();
     value.is_empty()
         || (value.starts_with('/')
             && value.len() <= 4096
             && !value.chars().any(char::is_control)
-            && (value.ends_with(".png") || value.ends_with(".svg")))
+            && [".png", ".jpg", ".jpeg", ".svg"]
+                .iter()
+                .any(|kind| lower.ends_with(kind)))
 }
 
 impl Settings {
@@ -155,12 +195,9 @@ impl Settings {
                 Appearance::Dark => "dark",
             }
             .into(),
-            "accent" => match self.accent {
-                Accent::Teal => "teal",
-                Accent::Blue => "blue",
-            }
-            .into(),
+            "accent" => self.accent.key().into(),
             "effects.dim" => on_off(self.dim),
+            "effects.animations" => on_off(self.animations),
             "default_mode" => match self.default_mode {
                 Mode::Tiled => "tiled",
                 Mode::Floating => "floating",
@@ -182,6 +219,10 @@ impl Settings {
             "pointer.speed" => self.pointer_speed.to_string(),
             "pointer.natural_scrolling" => on_off(self.natural_scrolling),
             "pointer.tap_to_click" => on_off(self.tap_to_click),
+            "effects.glass" => on_off(self.glass),
+            "glass.blur" => self.blur.to_string(),
+            "icon_theme" => self.icon_theme.clone(),
+            "font.size" => self.font_size.to_string(),
             _ => return None,
         })
     }
@@ -199,13 +240,10 @@ impl Settings {
                 }
             }
             "accent" => {
-                self.accent = match value {
-                    "teal" => Accent::Teal,
-                    "blue" => Accent::Blue,
-                    _ => return Err(invalid),
-                }
+                self.accent = Accent::from_key(value).ok_or(invalid)?;
             }
             "effects.dim" => self.dim = parse_on_off(value).ok_or(invalid)?,
+            "effects.animations" => self.animations = parse_on_off(value).ok_or(invalid)?,
             "default_mode" => {
                 self.default_mode = match value {
                     "tiled" => Mode::Tiled,
@@ -259,7 +297,25 @@ impl Settings {
                 self.natural_scrolling = parse_on_off(value).ok_or(invalid)?
             }
             "pointer.tap_to_click" => self.tap_to_click = parse_on_off(value).ok_or(invalid)?,
-            "wallpaper" | "keyboard.layout" | "keyboard.variant" => return Err(invalid),
+            "effects.glass" => self.glass = parse_on_off(value).ok_or(invalid)?,
+            "glass.blur" => {
+                let v: u32 = value.parse().map_err(|_| invalid)?;
+                if !BLUR_STRENGTHS.contains(&v) {
+                    return Err(invalid);
+                }
+                self.blur = v;
+            }
+            "icon_theme" if theme_name(value) => self.icon_theme = value.into(),
+            "font.size" => {
+                let v: u32 = value.parse().map_err(|_| invalid)?;
+                if !FONT_SIZES.contains(&v) {
+                    return Err(invalid);
+                }
+                self.font_size = v;
+            }
+            "wallpaper" | "keyboard.layout" | "keyboard.variant" | "icon_theme" => {
+                return Err(invalid);
+            }
             _ => return Err(Refusal::UnknownKey),
         }
         Ok(())
@@ -358,6 +414,12 @@ impl Sash {
             "appearance" => self.appearance = s.appearance,
             "accent" => self.accent = s.accent,
             "effects.dim" => self.dim = s.dim,
+            "effects.animations" => {
+                self.motion.set_enabled(s.animations);
+                if !s.animations {
+                    self.ghosts.get_mut().clear();
+                }
+            }
             "default_mode" => self.windows.layout.set_default_mode(s.default_mode),
             "focus_follows_cursor" => self.focus.follows_pointer = s.focus_follows_cursor,
             "keyboard.layout" | "keyboard.variant" => self.apply_keymap(),
@@ -373,6 +435,12 @@ impl Sash {
                 if let Some(apply) = self.input_settings.as_mut() {
                     apply(&crate::settings::InputSettings::from(&s));
                 }
+            }
+            "effects.glass" | "glass.blur" => self.request_redraw(),
+            "font.size" => {
+                crate::titles::set_font_px(s.font_size);
+                self.titles.reshape_all();
+                self.request_redraw();
             }
             // The shell applies these.
             _ => {}
@@ -512,17 +580,22 @@ mod tests {
         for (key, bad) in [
             ("appearance", "purple"),
             ("effects.dim", "yes"),
+            ("effects.animations", "maybe"),
             ("keyboard.repeat_delay", "333"),
             ("cursor.size", "100"),
             ("pointer.speed", "9"),
             ("wallpaper", "relative/path.png"),
             ("wallpaper", "/etc/shadow"),
+            ("wallpaper", "/home/a/picture.jpg.txt"),
             ("keyboard.layout", "us;rm -rf"),
         ] {
             assert_eq!(s.set(key, bad), Err(Refusal::InvalidValue), "{key}={bad}");
         }
         assert_eq!(s, Settings::default(), "refusals change nothing");
         s.set("appearance", "light").unwrap();
+        for good in ["/home/a/B.JPG", "/home/a/c.jpeg", "/home/a/d.PNG"] {
+            s.set("wallpaper", good).unwrap();
+        }
         s.set("wallpaper", "/usr/share/backgrounds/a.png").unwrap();
         s.set("keyboard.layout", "us,dk").unwrap();
         assert_eq!(Settings::parse(&s.serialize()), s);

@@ -146,6 +146,9 @@ pub struct PanelSpec {
     pub exclusive_zone: i32,
     /// The margin on every anchored edge.
     pub margin: i32,
+    /// Margins per edge (top, right, bottom, left) instead of `margin`: a popover
+    /// placed over its control along the dock.
+    pub margins: Option<[i32; 4]>,
     pub namespace: String,
     pub keyboard: Keyboard,
 }

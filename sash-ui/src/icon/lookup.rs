@@ -115,6 +115,27 @@ impl Themes {
         self.icons.iter().chain(&self.pixmaps)
     }
 
+    /// The icon themes under the roots, by name, sorted: a directory whose index.theme
+    /// parses and lists directories (cursor-only themes list none). hicolor, the
+    /// fallback every theme ends in, is left out.
+    pub fn installed(&self) -> Vec<String> {
+        let mut names: Vec<String> = self
+            .icons
+            .iter()
+            .filter_map(|root| std::fs::read_dir(root).ok())
+            .flatten()
+            .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+            .filter(|name| name != "hicolor" && index::is_theme_name(name))
+            .filter(|name| {
+                self.read_theme(name)
+                    .is_some_and(|theme| !theme.index.directories.is_empty())
+            })
+            .collect();
+        names.sort();
+        names.dedup();
+        names
+    }
+
     fn load(&mut self, name: &str) -> bool {
         if !self.themes.contains_key(name) {
             let theme = self.read_theme(name);

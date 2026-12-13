@@ -16,6 +16,7 @@ mod harness;
 mod layer_shell;
 mod limits;
 mod look;
+mod motion;
 mod panel;
 mod placement;
 mod popups;

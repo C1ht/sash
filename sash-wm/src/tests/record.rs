@@ -443,3 +443,108 @@ fn titles_and_app_ids_never_reach_a_bundle() {
     }
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// Notifications are untrusted client text (CLAUDE.md, "Notifications"): the summary,
+/// body, app name, action labels and keys reach no bundle, screenshot or log line,
+/// while their banners show on the real shell's layer surfaces.
+#[test]
+fn notification_text_never_reaches_a_bundle() {
+    use sash_shell::{
+        apps::Apps,
+        notifications::{Request, server::Notifications},
+        shell::Shell,
+    };
+    use sash_ui::app::Runtime;
+    use std::time::Duration;
+    static LOG: std::sync::Once = std::sync::Once::new();
+    LOG.call_once(|| {
+        let _ = tracing_subscriber::fmt()
+            .with_env_filter("sash_wm=trace,smithay=debug")
+            .with_writer(record::LogWriter::default)
+            .try_init();
+    });
+    let dir = record::tests::scratch_dir("notify-marker");
+    let mut harness = Harness::new();
+    let config = Config {
+        dir: dir.clone(),
+        session: false,
+        keys_full: false,
+        screenshots_full: false,
+    };
+    harness.server.state.recorder = Some(Recorder::new(config, Instant::now()).unwrap());
+    let stream = harness.server.state.privileged_connection_for_tests();
+    harness.run_with_remote(move |server| {
+        let (n, feed) = Notifications::for_tests();
+        let shell = Shell::new(Apps::from_entries(Vec::new()), None).with_notifications(Some(n));
+        let mut rt = Runtime::connect(stream, shell, |s, ctl| s.start(ctl)).expect("the shell");
+        for i in 0..3 {
+            feed.notify(
+                0,
+                Request {
+                    app_name: "APP-NOTE-MARKER-5e2d".into(),
+                    app_icon: "ICON-NOTE-MARKER-5e2d".into(),
+                    summary: format!("SUMMARY-NOTE-MARKER-5e2d {i}"),
+                    body: "BODY-NOTE-MARKER-5e2d ".repeat(20),
+                    actions: vec![
+                        "KEY-NOTE-MARKER-5e2d".into(),
+                        "LABEL-NOTE-MARKER-5e2d".into(),
+                    ],
+                    hints: Default::default(),
+                    expire_timeout: 0,
+                },
+            );
+        }
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            rt.dispatch(Some(Duration::from_millis(2))).expect("shell");
+            let mapped = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let seen = mapped.clone();
+            server.on_server(move |h| {
+                h.step();
+                let n = h
+                    .server
+                    .state
+                    .layers
+                    .entries
+                    .iter()
+                    .filter(|e| e.namespace == "notification" && e.mapped.is_some())
+                    .count();
+                seen.store(n, std::sync::atomic::Ordering::Relaxed);
+            });
+            if mapped.load(std::sync::atomic::Ordering::Relaxed) == 3 {
+                break;
+            }
+            assert!(Instant::now() < deadline, "the banners mapped");
+        }
+        server.on_server(|h| {
+            h.chord(&[KEY_ALT, KEY_F11]);
+            record::flush_bundle(&mut h.server.state);
+        });
+    });
+    let mut files = Vec::new();
+    files_under(&dir, &mut files);
+    assert!(
+        files.iter().any(|f| f.ends_with("log.txt")),
+        "the log was written"
+    );
+    // The banners were recorded (as layer events with their namespace only).
+    assert!(
+        files.iter().any(|f| {
+            let bytes = fs::read(f).unwrap();
+            bytes.windows(12).any(|w| w == b"notification")
+        }),
+        "the banners' layer events are in the bundle"
+    );
+    for file in &files {
+        let bytes = fs::read(file).unwrap();
+        for marker in [&b"MARKER-5e2d"[..], b"NOTE-MARKER"] {
+            assert!(
+                !bytes.windows(marker.len()).any(|w| w == marker),
+                "{} contains {:?}",
+                file.display(),
+                String::from_utf8_lossy(marker)
+            );
+        }
+    }
+    let _ = fs::remove_dir_all(&dir);
+}

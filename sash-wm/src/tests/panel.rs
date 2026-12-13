@@ -84,6 +84,7 @@ pub(super) fn spec() -> PanelSpec {
         size: (0, HEIGHT as u32),
         exclusive_zone: HEIGHT,
         margin: 0,
+        margins: None,
         namespace: NAMESPACE.into(),
         keyboard: Keyboard::None,
     }

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
 #
-# Crate boundaries (owner, M17): sash-wm never depends on sash-ui as a normal or build
+# Crate boundaries (owner, M17; zbus, 2026-12-12): sash-wm never depends on sash-ui as a normal or build
 # dependency (a dev-dependency used by tests only is allowed); sash-ui never depends on
 # sash-wm; sash-text and sash-theme (owner, M18b) are the only crates they share.
 #
@@ -37,6 +37,9 @@ CLIENT_ONLY=(
     strict-num@v0.1.1
     arrayref@v0.3.9
     arrayvec@v0.7.8
+    # JPEG wallpapers (owner, 2026-12-12).
+    zune-jpeg@v0.5.15
+    zune-core@v0.5.4
 )
 
 tree() {
@@ -63,6 +66,19 @@ if grep -q '^sash-wm@' <<< "$ui_all"; then
     echo "FAIL: sash-ui depends on sash-wm"
     failed=1
 fi
+# D-Bus (CLAUDE.md, "Wallpapers and D-Bus"): only sash-shell and sash-settings connect;
+# sash-wm's normal and build tree holds neither them nor zbus or its runtime.
+for crate in sash-shell sash-settings zbus zbus_names zvariant async-io async-executor; do
+    if grep -q "^$crate@" <<< "$wm"; then
+        echo "FAIL: sash-wm's normal or build tree contains $crate"
+        failed=1
+    fi
+done
+# Control: zbus is in sash-shell's tree, so the check above is not vacuous.
+if ! tree sash-shell normal,build | grep -q '^zbus@'; then
+    echo "FAIL: control: sash-shell has no zbus, the D-Bus check is stale"
+    failed=1
+fi
 # Control: the dev-dependency is there, so the edge check above is not vacuous.
 if ! tree sash-wm normal,build,dev | grep -q '^sash-ui@'; then
     echo "FAIL: control: sash-wm has no sash-ui dev-dependency, the check is stale"
@@ -78,4 +94,4 @@ fi
 if [ "$failed" -ne 0 ]; then
     exit 1
 fi
-echo "ok: sash-wm's normal and build tree holds no sash-ui and none of its ${#CLIENT_ONLY[@]} client-only crates; sash-ui does not depend on sash-wm"
+echo "ok: sash-wm's normal and build tree holds no sash-ui and none of its ${#CLIENT_ONLY[@]} client-only crates, no sash-shell and no zbus; sash-ui does not depend on sash-wm"

@@ -1,0 +1,787 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! The system's services for quick settings and Settings (docs/dbus-investigation.md;
+//! CLAUDE.md, "Wallpapers and D-Bus"): one thread per process does the slow work
+//! (running wpctl, logind's SetBrightness over D-Bus) so the UI thread never waits. Requests go
+//! to the thread; replies come back through a channel, and the thread wakes the UI
+//! loop (sash-ui's `Waker`), so an idle desktop still draws nothing.
+//!
+//! Requests are merged: of the volume changes queued while one runs, only the last
+//! per device is made (a slider drag never queues a run per step), then the state is
+//! read again and sent back.
+
+pub mod audio;
+pub mod bluetooth;
+pub mod brightness;
+pub mod wifi;
+
+use std::{
+    collections::HashMap,
+    sync::{
+        Arc,
+        mpsc::{Receiver, RecvTimeoutError, Sender, channel},
+    },
+    time::{Duration, Instant},
+};
+
+use audio::{Backend, Device, Level};
+use bluetooth::{Bluetooth, BluetoothState, DeviceId};
+use brightness::Brightness;
+use wifi::{Join, Progress, Refused, Secret, Ssid, Wifi, WifiState};
+
+/// While a Wi-Fi view is open, the state is read again this often.
+pub const WIFI_POLL: Duration = Duration::from_secs(3);
+/// While a join runs, its progress is read this often...
+const JOIN_POLL: Duration = Duration::from_secs(1);
+/// ...for at most this long, then it counts as failed.
+pub const JOIN_LIMIT: Duration = Duration::from_secs(45);
+
+/// The Wi-Fi thread's timings (tests use short ones).
+#[derive(Clone, Copy, Debug)]
+struct Timing {
+    poll: Duration,
+    join_poll: Duration,
+    join_limit: Duration,
+}
+
+const TIMING: Timing = Timing {
+    poll: WIFI_POLL,
+    join_poll: JOIN_POLL,
+    join_limit: JOIN_LIMIT,
+};
+
+/// Wi-Fi requests (their own thread: a slow NetworkManager never holds up volume).
+#[derive(Clone, Debug, PartialEq)]
+pub enum WifiRequest {
+    /// A Wi-Fi view opened (true: read now and every WIFI_POLL) or closed.
+    Watch(bool),
+    Read,
+    /// Ask the device for a fresh list of networks.
+    Scan,
+    Enable(bool),
+    Join(Ssid, Option<Secret>),
+    Disconnect,
+}
+
+/// How a join ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Joined {
+    Connected,
+    /// It needs a password (none given, or the one given did not work).
+    NeedsPassword,
+    /// 802.1X or WEP (known limit).
+    Unsupported,
+    Failed,
+}
+
+/// Bluetooth requests (their own thread: BlueZ answers Connect only when done).
+#[derive(Clone, Debug, PartialEq)]
+pub enum BluetoothRequest {
+    /// A Bluetooth view opened (true: read now and every WIFI_POLL) or closed.
+    Watch(bool),
+    Read,
+    Power(bool),
+    Connect(DeviceId),
+    Disconnect(DeviceId),
+}
+
+/// The backends a process has (each None when absent).
+#[derive(Default)]
+pub struct Backends {
+    pub audio: Option<Box<dyn Backend>>,
+    pub brightness: Option<Box<dyn Brightness>>,
+    pub wifi: Option<Box<dyn Wifi>>,
+    pub bluetooth: Option<Box<dyn Bluetooth>>,
+}
+
+impl Backends {
+    pub fn any(&self) -> bool {
+        self.audio.is_some()
+            || self.brightness.is_some()
+            || self.wifi.is_some()
+            || self.bluetooth.is_some()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Request {
+    /// Read both devices' levels.
+    ReadAudio,
+    SetVolume(Device, u8),
+    SetMute(Device, bool),
+    ReadBrightness,
+    SetBrightness(u8),
+    Wifi(WifiRequest),
+    Bluetooth(BluetoothRequest),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Reply {
+    /// The levels (None: that device or wpctl is not there).
+    Audio {
+        output: Option<Level>,
+        input: Option<Level>,
+    },
+    /// The panel's brightness in percent (None: no backlight).
+    Brightness(Option<u8>),
+    /// Wi-Fi (None: no NetworkManager or no Wi-Fi device).
+    Wifi(Option<WifiState>),
+    /// A join of the network with this SSID ended.
+    Joined(Ssid, Joined),
+    /// Bluetooth (None: no BlueZ or no adapter).
+    Bluetooth(Option<BluetoothState>),
+    /// A connect or disconnect of this device ended (false: it failed).
+    DeviceDone(DeviceId, bool),
+}
+
+/// The handle the UI thread keeps; dropping it ends the thread.
+pub struct System {
+    requests: Sender<Request>,
+    wifi: Option<Sender<WifiRequest>>,
+    bluetooth: Option<Sender<BluetoothRequest>>,
+    replies: Receiver<Reply>,
+}
+
+impl System {
+    /// Starts the thread with `audio` (None: no volume); `wake` is called after each
+    /// reply is queued.
+    pub fn start(
+        audio: Option<Box<dyn Backend>>,
+        brightness: Option<Box<dyn Brightness>>,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> Self {
+        Self::start_with(
+            Backends {
+                audio,
+                brightness,
+                ..Backends::default()
+            },
+            wake,
+        )
+    }
+
+    /// Every backend: audio and brightness on "sash-system", Wi-Fi on "sash-wifi",
+    /// Bluetooth on "sash-bluetooth".
+    pub fn start_with(backends: Backends, wake: impl Fn() + Send + Sync + 'static) -> Self {
+        let Backends {
+            audio,
+            brightness,
+            wifi,
+            bluetooth,
+        } = backends;
+        let wake = Arc::new(wake);
+        let (requests, inbox) = channel::<Request>();
+        let (outbox, replies) = channel::<Reply>();
+        let wifi = wifi.and_then(|backend| {
+            let (tx, rx) = channel::<WifiRequest>();
+            let (out, w) = (outbox.clone(), wake.clone());
+            std::thread::Builder::new()
+                .name("sash-wifi".into())
+                .spawn(move || wifi_worker(backend, rx, out, move || w(), TIMING))
+                .map_err(|err| eprintln!("sash-shell: the Wi-Fi thread did not start: {err}"))
+                .ok()
+                .map(|_| tx)
+        });
+        let bluetooth = bluetooth.and_then(|backend| {
+            let (tx, rx) = channel::<BluetoothRequest>();
+            let (out, w) = (outbox.clone(), wake.clone());
+            std::thread::Builder::new()
+                .name("sash-bluetooth".into())
+                .spawn(move || bluetooth_worker(backend, rx, out, move || w(), WIFI_POLL))
+                .map_err(|err| eprintln!("sash-shell: the Bluetooth thread did not start: {err}"))
+                .ok()
+                .map(|_| tx)
+        });
+        let spawned = std::thread::Builder::new()
+            .name("sash-system".into())
+            .spawn(move || worker(audio, brightness, inbox, outbox, move || wake()));
+        if let Err(err) = spawned {
+            eprintln!("sash-shell: the system thread did not start: {err}");
+        }
+        Self {
+            requests,
+            wifi,
+            bluetooth,
+            replies,
+        }
+    }
+
+    /// Whether Wi-Fi has a backend (NetworkManager may still be missing).
+    pub fn has_wifi(&self) -> bool {
+        self.wifi.is_some()
+    }
+
+    pub fn send(&self, request: Request) {
+        match request {
+            Request::Wifi(r) => {
+                if let Some(wifi) = &self.wifi {
+                    let _ = wifi.send(r);
+                }
+            }
+            Request::Bluetooth(r) => {
+                if let Some(bluetooth) = &self.bluetooth {
+                    let _ = bluetooth.send(r);
+                }
+            }
+            r => {
+                let _ = self.requests.send(r);
+            }
+        }
+    }
+
+    /// The replies that arrived (call on `Event::Woken`).
+    pub fn replies(&self) -> Vec<Reply> {
+        self.replies.try_iter().collect()
+    }
+}
+
+fn worker(
+    mut audio: Option<Box<dyn Backend>>,
+    mut brightness: Option<Box<dyn Brightness>>,
+    inbox: Receiver<Request>,
+    outbox: Sender<Reply>,
+    wake: impl Fn(),
+) {
+    while let Ok(first) = inbox.recv() {
+        // Everything queued meanwhile, merged.
+        let mut read = false;
+        let mut light: Option<Option<u8>> = None;
+        let mut volume: HashMap<Device, u8> = HashMap::new();
+        let mut mute: HashMap<Device, bool> = HashMap::new();
+        for request in std::iter::once(first).chain(inbox.try_iter()) {
+            match request {
+                Request::ReadAudio => read = true,
+                Request::SetVolume(d, p) => {
+                    volume.insert(d, p);
+                }
+                Request::SetMute(d, m) => {
+                    mute.insert(d, m);
+                }
+                Request::ReadBrightness => {
+                    light.get_or_insert(None);
+                }
+                Request::SetBrightness(p) => light = Some(Some(p)),
+                // Routed to their threads by `send`.
+                Request::Wifi(_) | Request::Bluetooth(_) => {}
+            }
+        }
+        if let Some(set) = light {
+            let now = brightness.as_mut().and_then(|b| {
+                if let Some(p) = set {
+                    b.set(p);
+                }
+                b.get()
+            });
+            if outbox.send(Reply::Brightness(now)).is_err() {
+                return;
+            }
+            wake();
+            if !read && volume.is_empty() && mute.is_empty() {
+                continue;
+            }
+        }
+        let reply = match audio.as_mut() {
+            Some(a) => {
+                for device in [Device::Output, Device::Input] {
+                    if let Some(p) = volume.get(&device) {
+                        a.set_volume(device, *p);
+                    }
+                    if let Some(m) = mute.get(&device) {
+                        a.set_mute(device, *m);
+                    }
+                }
+                Reply::Audio {
+                    output: a.get(Device::Output),
+                    input: a.get(Device::Input),
+                }
+            }
+            None => Reply::Audio {
+                output: None,
+                input: None,
+            },
+        };
+        // A read, a change or both: the state is read back either way.
+        let _ = read;
+        if outbox.send(reply).is_err() {
+            return;
+        }
+        wake();
+    }
+}
+
+/// The Wi-Fi thread: requests as they come; while a view watches, a read every
+/// WIFI_POLL; while a join runs, its progress every JOIN_POLL. Otherwise it sleeps
+/// (an idle desktop makes no calls).
+fn wifi_worker(
+    mut backend: Box<dyn Wifi>,
+    inbox: Receiver<WifiRequest>,
+    outbox: Sender<Reply>,
+    wake: impl Fn(),
+    timing: Timing,
+) {
+    let mut watching = false;
+    // The join in progress: the SSID, its handle, when it began, whether a password
+    // was given.
+    let mut joining: Option<(Ssid, Join, Instant, bool)> = None;
+    loop {
+        let wait = if joining.is_some() {
+            Some(timing.join_poll)
+        } else if watching {
+            Some(timing.poll)
+        } else {
+            None
+        };
+        let first = match wait {
+            None => match inbox.recv() {
+                Ok(r) => Some(r),
+                Err(_) => return,
+            },
+            Some(t) => match inbox.recv_timeout(t) {
+                Ok(r) => Some(r),
+                Err(RecvTimeoutError::Timeout) => None,
+                Err(RecvTimeoutError::Disconnected) => return,
+            },
+        };
+        // A poll reads; a request reads after it is done.
+        let mut read = first.is_none() && watching;
+        let mut scan = false;
+        let mut sent = Vec::new();
+        for request in first.into_iter().chain(inbox.try_iter()) {
+            read = true;
+            match request {
+                WifiRequest::Watch(on) => watching = on,
+                WifiRequest::Read => {}
+                WifiRequest::Scan => scan = true,
+                WifiRequest::Enable(on) => {
+                    backend.set_enabled(on);
+                }
+                WifiRequest::Join(ssid, password) => {
+                    let had = password.is_some();
+                    match backend.connect(&ssid.0, password.as_ref()) {
+                        Ok(join) => joining = Some((ssid, join, Instant::now(), had)),
+                        Err(why) => sent.push(Reply::Joined(
+                            ssid,
+                            match why {
+                                Refused::NeedsPassword => Joined::NeedsPassword,
+                                Refused::Unsupported => Joined::Unsupported,
+                                Refused::Failed => Joined::Failed,
+                            },
+                        )),
+                    }
+                }
+                WifiRequest::Disconnect => {
+                    backend.disconnect();
+                }
+            }
+        }
+        if scan {
+            backend.scan();
+        }
+        if let Some((ssid, join, began, had)) = &joining {
+            let done = match backend.progress(join) {
+                Progress::Activating if began.elapsed() < timing.join_limit => None,
+                Progress::Activating => {
+                    backend.cancel(join);
+                    Some(if *had {
+                        Joined::NeedsPassword
+                    } else {
+                        Joined::Failed
+                    })
+                }
+                Progress::Connected => Some(Joined::Connected),
+                // A protected network that did not take its password asks again.
+                _ if *had => Some(Joined::NeedsPassword),
+                _ => Some(Joined::Failed),
+            };
+            if let Some(outcome) = done {
+                sent.push(Reply::Joined(ssid.clone(), outcome));
+                joining = None;
+                read = true;
+            }
+        }
+        if read {
+            sent.push(Reply::Wifi(backend.state()));
+        }
+        if sent.is_empty() {
+            continue;
+        }
+        for reply in sent {
+            if outbox.send(reply).is_err() {
+                return;
+            }
+        }
+        wake();
+    }
+}
+
+/// The Bluetooth thread: requests as they come (a connect waits for BlueZ's answer,
+/// up to bluetooth::CONNECT_TIMEOUT); while a view watches, a read every `poll`;
+/// otherwise it sleeps.
+fn bluetooth_worker(
+    mut backend: Box<dyn Bluetooth>,
+    inbox: Receiver<BluetoothRequest>,
+    outbox: Sender<Reply>,
+    wake: impl Fn(),
+    poll: Duration,
+) {
+    let mut watching = false;
+    loop {
+        let first = if watching {
+            match inbox.recv_timeout(poll) {
+                Ok(r) => Some(r),
+                Err(RecvTimeoutError::Timeout) => None,
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
+        } else {
+            match inbox.recv() {
+                Ok(r) => Some(r),
+                Err(_) => return,
+            }
+        };
+        let mut sent = Vec::new();
+        for request in first.into_iter().chain(inbox.try_iter()) {
+            match request {
+                BluetoothRequest::Watch(on) => watching = on,
+                BluetoothRequest::Read => {}
+                BluetoothRequest::Power(on) => {
+                    backend.set_powered(on);
+                }
+                BluetoothRequest::Connect(id) => {
+                    let ok = backend.connect(&id);
+                    sent.push(Reply::DeviceDone(id, ok));
+                }
+                BluetoothRequest::Disconnect(id) => {
+                    let ok = backend.disconnect(&id);
+                    sent.push(Reply::DeviceDone(id, ok));
+                }
+            }
+        }
+        sent.push(Reply::Bluetooth(backend.state()));
+        for reply in sent {
+            if outbox.send(reply).is_err() {
+                return;
+            }
+        }
+        wake();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        sync::{Arc, Mutex},
+        time::Duration,
+    };
+
+    /// A stand-in that records what it is asked and is slow, like a process start.
+    struct Fake {
+        log: Arc<Mutex<Vec<String>>>,
+        levels: HashMap<Device, Level>,
+    }
+
+    impl Backend for Fake {
+        fn get(&mut self, device: Device) -> Option<Level> {
+            self.levels.get(&device).copied()
+        }
+        fn set_volume(&mut self, device: Device, percent: u8) -> bool {
+            std::thread::sleep(Duration::from_millis(30));
+            self.log
+                .lock()
+                .unwrap()
+                .push(format!("volume {device:?} {percent}"));
+            self.levels
+                .entry(device)
+                .or_insert(Level {
+                    percent: 0,
+                    muted: false,
+                })
+                .percent = percent;
+            true
+        }
+        fn set_mute(&mut self, device: Device, muted: bool) -> bool {
+            self.log
+                .lock()
+                .unwrap()
+                .push(format!("mute {device:?} {muted}"));
+            self.levels
+                .entry(device)
+                .or_insert(Level {
+                    percent: 0,
+                    muted: false,
+                })
+                .muted = muted;
+            true
+        }
+    }
+
+    /// A drag of 50 steps runs far fewer volume changes, ends on the last value, and
+    /// every reply is followed by a wake.
+    #[test]
+    fn a_drag_is_merged_and_ends_on_its_last_value() {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let wakes = Arc::new(Mutex::new(0usize));
+        let w = wakes.clone();
+        let fake = Fake {
+            log: log.clone(),
+            levels: HashMap::from([(
+                Device::Input,
+                Level {
+                    percent: 10,
+                    muted: true,
+                },
+            )]),
+        };
+        let system = System::start(Some(Box::new(fake)), None, move || *w.lock().unwrap() += 1);
+        for p in 0..=50u8 {
+            system.send(Request::SetVolume(Device::Output, p * 2));
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        system.send(Request::SetMute(Device::Input, false));
+        let mut last = None;
+        for _ in 0..200 {
+            std::thread::sleep(Duration::from_millis(10));
+            for r in system.replies() {
+                last = Some(r);
+            }
+            if last
+                == Some(Reply::Audio {
+                    output: Some(Level {
+                        percent: 100,
+                        muted: false,
+                    }),
+                    input: Some(Level {
+                        percent: 10,
+                        muted: false,
+                    }),
+                })
+            {
+                break;
+            }
+        }
+        assert_eq!(
+            last,
+            Some(Reply::Audio {
+                output: Some(Level {
+                    percent: 100,
+                    muted: false
+                }),
+                input: Some(Level {
+                    percent: 10,
+                    muted: false
+                }),
+            })
+        );
+        let runs = log
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|l| l.starts_with("volume"))
+            .count();
+        assert!(runs < 20, "{runs} volume runs for 51 steps");
+        assert!(*wakes.lock().unwrap() >= 1);
+    }
+
+    #[test]
+    fn without_wpctl_the_levels_are_none() {
+        let system = System::start(None, None, || {});
+        system.send(Request::ReadAudio);
+        let mut got = Vec::new();
+        for _ in 0..100 {
+            std::thread::sleep(Duration::from_millis(5));
+            got.extend(system.replies());
+            if !got.is_empty() {
+                break;
+            }
+        }
+        assert_eq!(
+            got,
+            vec![Reply::Audio {
+                output: None,
+                input: None
+            }]
+        );
+    }
+
+    /// A stand-in Wi-Fi whose state follows what was asked, a step behind (as
+    /// NetworkManager connects a moment after Wi-Fi is switched on), and whose joins
+    /// stay "activating" forever.
+    #[derive(Default)]
+    struct Slow {
+        log: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+        enabled: bool,
+        reads_since_enable: u32,
+    }
+
+    impl Wifi for Slow {
+        fn state(&mut self) -> Option<WifiState> {
+            self.reads_since_enable += 1;
+            let link = if self.enabled && self.reads_since_enable > 1 {
+                wifi::Link::Connected
+            } else {
+                wifi::Link::Disconnected
+            };
+            Some(WifiState {
+                enabled: self.enabled,
+                hardware: true,
+                link,
+                networks: Vec::new(),
+            })
+        }
+        fn set_enabled(&mut self, on: bool) -> bool {
+            self.enabled = on;
+            self.reads_since_enable = 0;
+            true
+        }
+        fn scan(&mut self) -> bool {
+            self.log.lock().unwrap().push("scan".into());
+            true
+        }
+        fn connect(&mut self, _: &[u8], _: Option<&Secret>) -> Result<Join, Refused> {
+            Ok(Join::for_tests())
+        }
+        fn progress(&mut self, _: &Join) -> Progress {
+            Progress::Activating
+        }
+        fn cancel(&mut self, _: &Join) {
+            self.log.lock().unwrap().push("cancel".into());
+        }
+        fn disconnect(&mut self) -> bool {
+            true
+        }
+    }
+
+    fn run_wifi(backend: Slow) -> (Sender<WifiRequest>, Receiver<Reply>) {
+        let (tx, rx) = channel();
+        let (out, replies) = channel();
+        let timing = Timing {
+            poll: Duration::from_millis(20),
+            join_poll: Duration::from_millis(10),
+            join_limit: Duration::from_millis(60),
+        };
+        std::thread::spawn(move || wifi_worker(Box::new(backend), rx, out, || {}, timing));
+        (tx, replies)
+    }
+
+    fn next_wifi(replies: &Receiver<Reply>) -> Reply {
+        replies
+            .recv_timeout(Duration::from_secs(5))
+            .expect("a reply")
+    }
+
+    /// While watched, the state is read again, so a connection that comes a moment
+    /// after Wi-Fi is switched on shows without reopening anything; a watch never
+    /// scans by itself; unwatched, nothing is read.
+    #[test]
+    fn a_watched_wifi_follows_a_slow_connection() {
+        let backend = Slow::default();
+        let log = backend.log.clone();
+        let (tx, replies) = run_wifi(backend);
+        tx.send(WifiRequest::Watch(true)).unwrap();
+        tx.send(WifiRequest::Enable(true)).unwrap();
+        let first = next_wifi(&replies);
+        assert!(
+            matches!(first, Reply::Wifi(Some(ref s)) if s.enabled && s.link == wifi::Link::Disconnected)
+        );
+        let later = next_wifi(&replies);
+        assert!(matches!(later, Reply::Wifi(Some(ref s)) if s.link == wifi::Link::Connected));
+        assert!(log.lock().unwrap().is_empty(), "no scan without asking");
+        tx.send(WifiRequest::Watch(false)).unwrap();
+        let _ = next_wifi(&replies);
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(replies.try_recv().is_err(), "unwatched: no reads");
+        tx.send(WifiRequest::Scan).unwrap();
+        let _ = next_wifi(&replies);
+        assert_eq!(*log.lock().unwrap(), vec!["scan"]);
+    }
+
+    /// A join that never finishes is given up after the limit: cancelled, and the
+    /// password is asked for again (it was given one).
+    #[test]
+    fn a_slow_join_is_given_up() {
+        let backend = Slow::default();
+        let log = backend.log.clone();
+        let (tx, replies) = run_wifi(backend);
+        tx.send(WifiRequest::Join(
+            wifi::Ssid(b"Alex Home".to_vec()),
+            Some(Secret::new("password1".into())),
+        ))
+        .unwrap();
+        let outcome = loop {
+            if let Reply::Joined(_, outcome) = next_wifi(&replies) {
+                break outcome;
+            }
+        };
+        assert_eq!(outcome, Joined::NeedsPassword);
+        assert_eq!(*log.lock().unwrap(), vec!["cancel"]);
+    }
+
+    /// A stand-in adapter: powered as asked; connecting the mouse fails.
+    #[derive(Default)]
+    struct Adapter {
+        powered: bool,
+        reads: std::sync::Arc<std::sync::Mutex<u32>>,
+    }
+
+    impl Bluetooth for Adapter {
+        fn state(&mut self) -> Option<BluetoothState> {
+            *self.reads.lock().unwrap() += 1;
+            Some(BluetoothState {
+                powered: self.powered,
+                blocked: false,
+                devices: Vec::new(),
+            })
+        }
+        fn set_powered(&mut self, on: bool) -> bool {
+            self.powered = on;
+            true
+        }
+        fn connect(&mut self, id: &DeviceId) -> bool {
+            *id != DeviceId::for_tests("mouse")
+        }
+        fn disconnect(&mut self, _: &DeviceId) -> bool {
+            true
+        }
+    }
+
+    /// Bluetooth requests are answered with the outcome and the state; watched, it
+    /// is read again; unwatched, nothing is read.
+    #[test]
+    fn bluetooth_answers_and_watches() {
+        let backend = Adapter::default();
+        let reads = backend.reads.clone();
+        let (tx, rx) = channel();
+        let (out, replies) = channel();
+        std::thread::spawn(move || {
+            bluetooth_worker(Box::new(backend), rx, out, || {}, Duration::from_millis(20))
+        });
+        let next = || {
+            replies
+                .recv_timeout(Duration::from_secs(5))
+                .expect("a reply")
+        };
+        tx.send(BluetoothRequest::Power(true)).unwrap();
+        assert!(matches!(next(), Reply::Bluetooth(Some(ref s)) if s.powered));
+        tx.send(BluetoothRequest::Connect(DeviceId::for_tests("mouse")))
+            .unwrap();
+        assert_eq!(
+            next(),
+            Reply::DeviceDone(DeviceId::for_tests("mouse"), false)
+        );
+        let _ = next();
+        tx.send(BluetoothRequest::Connect(DeviceId::for_tests("headphones")))
+            .unwrap();
+        assert_eq!(
+            next(),
+            Reply::DeviceDone(DeviceId::for_tests("headphones"), true)
+        );
+        let _ = next();
+        std::thread::sleep(Duration::from_millis(100));
+        let quiet = *reads.lock().unwrap();
+        assert_eq!(quiet, 3, "unwatched: only the answers' reads");
+        tx.send(BluetoothRequest::Watch(true)).unwrap();
+        let _ = next();
+        let _ = next();
+        assert!(*reads.lock().unwrap() >= quiet + 2, "watched: read again");
+    }
+}

@@ -93,6 +93,9 @@ pub fn layout_json(state: &Sash) -> Json {
         ("focus_follows_pointer", state.focus.follows_pointer.into()),
         // How new windows are placed (owner, M19b): bundles without it used rule A.
         ("placement", "m19c".into()),
+        // Mouse drags may take the top edge above the usable area (owner, 2026-12-10):
+        // bundles without it kept the top edge inside.
+        ("top_rule", "drag".into()),
         ("focus", layout.focused().into()),
         ("windows", windows(state)),
         ("tree", tree(state)),

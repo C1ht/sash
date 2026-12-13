@@ -27,6 +27,11 @@ pub struct Recent {
 
 /// The file's location: `$XDG_STATE_HOME/sash/recents`, else under `$HOME`.
 pub fn path() -> Option<PathBuf> {
+    state_dir().map(|d| d.join("recents"))
+}
+
+/// The shell's state directory: `$XDG_STATE_HOME/sash`, else `~/.local/state/sash`.
+pub fn state_dir() -> Option<PathBuf> {
     let state = std::env::var_os("XDG_STATE_HOME")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
@@ -36,11 +41,11 @@ pub fn path() -> Option<PathBuf> {
                 .filter(|p| p.is_absolute())
                 .map(|h| h.join(".local/state"))
         })?;
-    Some(state.join("sash/recents"))
+    Some(state.join("sash"))
 }
 
 /// A desktop file id as the Desktop Entry spec allows (no path, no control characters).
-fn valid_id(id: &str) -> bool {
+pub(crate) fn valid_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 255
         && id.ends_with(".desktop")
@@ -95,10 +100,24 @@ pub fn note(list: &mut Vec<Recent>, id: &str, at: i64) {
 
 /// Writes the list: the directory 0700, the file 0600, through a temporary file.
 pub fn save(path: &Path, list: &[Recent]) -> std::io::Result<()> {
+    let text: String = list
+        .iter()
+        .map(|r| format!("{}\t{}\n", r.at, r.id))
+        .collect();
+    write_private(path, &text)
+}
+
+/// Writes `text` to `path`: the directory 0700, the file 0600, through a temporary
+/// file and a rename (the shell's state files).
+pub(crate) fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
     let dir = path.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
+    let name = path
+        .file_name()
+        .ok_or(std::io::ErrorKind::InvalidInput)?
+        .to_string_lossy();
     std::fs::create_dir_all(dir)?;
     std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
-    let tmp = dir.join(".recents.tmp");
+    let tmp = dir.join(format!(".{name}.tmp"));
     {
         let mut file = std::fs::OpenOptions::new()
             .write(true)
@@ -106,9 +125,7 @@ pub fn save(path: &Path, list: &[Recent]) -> std::io::Result<()> {
             .truncate(true)
             .mode(0o600)
             .open(&tmp)?;
-        for r in list {
-            writeln!(file, "{}\t{}", r.at, r.id)?;
-        }
+        file.write_all(text.as_bytes())?;
         file.sync_all()?;
     }
     std::fs::rename(&tmp, path)

@@ -8,9 +8,13 @@
 #   1. the shell starts: the wallpaper and the dock (screenshot);
 #   2. Super+Space opens the launcher (screenshot); typing "foot" and Enter starts foot
 #      from its desktop entry with an activation token;
-#   3. the launcher's Settings pill starts Settings (the settings role); the keyboard
-#      chooses Light; sash-wm keeps it in its state file (mode 0600);
-#   4. after a restart of the session the setting is still there (the dock is light).
+#   3. Settings, an app in the launcher (search "Settings", Enter), starts with the
+#      settings role; the keyboard chooses the Light theme card; sash-wm keeps it in
+#      its state file (mode 0600);
+#   4. after a restart of the session the setting is still there (the dock is light);
+#   5. notifications (B4a): the shell holds org.freedesktop.Notifications on the
+#      session's own bus in the guest; notify-send (made-up text) shows a banner
+#      (screenshot).
 # Nothing runs on the host's display.
 #
 # Usage: python3 -I tools/vm/desktop.py [OUTDIR]   (default ~/.cache/sash/vm/desktop)
@@ -68,6 +72,11 @@ try:
     sh(vm, "mkdir -p /mnt/sash; mountpoint -q /mnt/sash || mount -o ro /dev/sr0 /mnt/sash")
     sh(vm, "install -o root -g root -m 0755 /mnt/sash/sash-shell /mnt/sash/sash-settings /usr/bin/")
     sh(vm, f"rm -rf {STATE}")
+    # The session bus and notify-send (owner, after B4a; apt in the guest, as for
+    # the cursor theme; a guest set up before then lacks them). Before the session
+    # starts, so its user manager has the bus.
+    sh(vm, "DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends "
+           "dbus-user-session libnotify-bin >/dev/null 2>&1; true", timeout=900)
     mode = sh(vm, "stat -c '%U %a' /usr/bin/sash-shell /usr/bin/sash-settings").split()
     print("installed:", mode)
 
@@ -104,25 +113,24 @@ try:
     check("the launch carried a shell activation token", tokens != "0", f"log lines: {tokens}")
     shot(vm, "04-foot-launched")
 
-    # 3. Settings from the launcher's footer: the pill is the first footer button (no
-    # file manager in the guest), 34 from the panel's left and bottom edges.
+    # 3. Settings from the launcher: it is an app there; search and Enter.
     vm.keys("meta_l", "spc")
     time.sleep(1.5)
-    left = (W - 987) // 2
-    bottom = H - 110 - 21
-    x, y = left + 34 + 45, bottom - 34 - 17
-    vm.pointer_abs(x, y, W, H)
-    time.sleep(0.3)
-    vm.button("left", True)
-    vm.button("left", False)
+    vm.type_text("settings")
+    time.sleep(0.5)
+    vm.keys("ret")
     time.sleep(3)
     settings = log(vm, "started a privileged client.*Settings")
-    check("the launcher's Settings pill starts Settings with the settings role",
+    check("Settings, started from the launcher, has the settings role",
           settings == "1", f"log lines: {settings}")
     shot(vm, "05-settings")
-    # The keyboard: Tab to the Pages group, Tab to the appearance picker, Right to
-    # Light, Enter.
-    for key in ("tab", "tab", "right"):
+    unfocused = log(vm, "mapped unfocused")
+    print("windows mapped unfocused (typing guard):", unfocused, flush=True)
+    print(sh(vm, "sed 's/\\x1b\\[[0-9;]*m//g' /tmp/sash.log | "
+                 "grep -E 'mapped unfocused|activation|privileged client' | tail -12"), flush=True)
+    # The keyboard: Tab to the search, Tab to the pages, Tab to the theme cards (on
+    # Light, the first), Enter (sash-settings' test three_tabs_reach_the_light_card).
+    for key in ("tab", "tab", "tab"):
         vm.keys(key)
         time.sleep(0.2)
     vm.keys("ret")
@@ -140,6 +148,19 @@ try:
     still = sh(vm, f"grep -c appearance=light {STATE}/settings").strip()
     check("after a restart the shell starts again and the setting is still kept",
           applied == "1" and still == "1", f"shell starts: {applied}, kept: {still}")
+    # 5. Notifications: the shell serves the session's bus; notify-send shows a banner.
+    bus = "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u sash)/bus"
+    owner = sh(vm, f"runuser -u sash -- env {bus} busctl --user call "
+                   "org.freedesktop.Notifications /org/freedesktop/Notifications "
+                   "org.freedesktop.Notifications GetServerInformation 2>&1")
+    check("the shell holds org.freedesktop.Notifications on the session bus",
+          '"Sash" "Sash"' in owner, owner.strip()[-80:])
+    sh(vm, f"runuser -u sash -- env {bus} notify-send -a Mail 'Alex Doe' 'Lunch at noon?' 2>&1")
+    time.sleep(1.5)
+    banners = log(vm, "layer surface mapped.*namespace=notification")
+    check("notify-send shows a banner (a notification layer surface maps)",
+          banners != "0", f"log lines: {banners}")
+    shot(vm, "08-notification")
     sh(vm, "cp /tmp/sash.log /tmp/sash-desktop.log; systemctl stop sash-session; chvt 1")
     # Leave the guest as it was for the other scenarios: no kept settings (this run
     # chose Light) and no installed shell or Settings.

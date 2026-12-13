@@ -36,7 +36,7 @@ pub use input::{Input, Key, Pointer};
 pub use panel::{Edges, Keyboard, Layer, Panel, PanelSpec, Stats, View};
 pub use theme::{Surface, TextLevel, Theme};
 pub use tree::{
-    Align, Axis, Indicator, IndicatorSide, Insets, Node, NodeId, Role, Semantics, Size, Text,
-    TextStyle,
+    Align, Axis, Decor, Indicator, IndicatorSide, Insets, Node, NodeId, Paint, Picture,
+    PictureSource, Role, Semantics, Size, Text, TextStyle,
 };
 pub use ui::{Ui, UiEvent};

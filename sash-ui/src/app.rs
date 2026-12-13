@@ -9,7 +9,10 @@
 //! - the shell's protocols when the compositor offers them (the shell's privileged
 //!   connection): the window list (ext-foreign-toplevel-list-v1), sash_shell_v1 and
 //!   xdg-activation tokens;
-//! - one-shot timers.
+//! - one-shot timers;
+//! - popups (xdg_popup) on its layer surfaces: context menus, placed by the
+//!   compositor next to a rectangle of the parent, with a grab (keyboard focus; a
+//!   press outside closes them).
 //!
 //! The app gets everything as [`Event`]s and acts through [`Ctl`]: commands are run
 //! after the app returns, so it never holds the runtime.
@@ -29,7 +32,7 @@ use smithay_client_toolkit::{
     output::{OutputHandler, OutputState},
     reexports::{
         calloop::{
-            EventLoop, LoopHandle,
+            EventLoop, LoopHandle, channel,
             timer::{TimeoutAction, Timer},
         },
         calloop_wayland_source::WaylandSource,
@@ -44,9 +47,12 @@ use smithay_client_toolkit::{
                 ext_foreign_toplevel_handle_v1::{self, ExtForeignToplevelHandleV1},
                 ext_foreign_toplevel_list_v1::{self, ExtForeignToplevelListV1},
             },
-            xdg::activation::v1::client::{
-                xdg_activation_token_v1::{self, XdgActivationTokenV1},
-                xdg_activation_v1::{self, XdgActivationV1},
+            xdg::{
+                activation::v1::client::{
+                    xdg_activation_token_v1::{self, XdgActivationTokenV1},
+                    xdg_activation_v1::{self, XdgActivationV1},
+                },
+                shell::client::xdg_positioner,
             },
         },
     },
@@ -61,7 +67,8 @@ use smithay_client_toolkit::{
         WaylandSurface,
         wlr_layer::{self, LayerShell, LayerShellHandler, LayerSurface, LayerSurfaceConfigure},
         xdg::{
-            XdgShell,
+            XdgPositioner, XdgShell,
+            popup::{Popup, PopupConfigure, PopupHandler},
             window::{Window, WindowConfigure, WindowDecorations, WindowHandler},
         },
     },
@@ -78,6 +85,7 @@ use crate::{
     input::{Input, Key, Pointer},
     panel::{Edges, Error, Keyboard, Layer, MAX_BUFFERS, PanelSpec},
     protocols::{
+        blur::sash_blur_v1::SashBlurV1,
         settings::sash_settings_v1::{self, SashSettingsV1},
         shell::{
             sash_dismiss_grab_v1::{self, SashDismissGrabV1},
@@ -170,6 +178,11 @@ pub enum Event {
         tag: u64,
         now: Duration,
     },
+    /// Another thread called `Waker::wake` with `tag` (merged: several wakes before
+    /// the loop runs may arrive as one).
+    Woken {
+        tag: u64,
+    },
     /// A setting's value (sash_settings_v1), after the bind and on every change.
     Setting {
         key: String,
@@ -184,12 +197,39 @@ pub enum Event {
     },
 }
 
+/// Which side of its anchor rectangle a popup opens on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PopupSide {
+    Above,
+    Below,
+    Left,
+    Right,
+}
+
+/// A popup on one of the app's layer surfaces: `size` (logical), opening on `side`
+/// of `anchor` (a rectangle of the parent, logical), `gap` away from it. The
+/// compositor slides it along the edge, or flips it, to keep it on the output. It
+/// takes the keyboard while open (a grab with the latest press); a press outside it
+/// closes it (`Event::Closed`).
+#[derive(Clone, Debug)]
+pub struct PopupSpec {
+    pub parent: SurfaceId,
+    pub anchor: Rect,
+    pub side: PopupSide,
+    pub gap: i32,
+    pub size: (u32, u32),
+}
+
 enum Command {
     CreateLayer(SurfaceId, PanelSpec),
     CreateWindow(SurfaceId, WindowSpec),
+    CreatePopup(SurfaceId, PopupSpec),
+    SetIconRect(String, SurfaceId, Rect),
+    SetBlur(SurfaceId, Option<(Rect, u32)>),
     Destroy(SurfaceId),
     Damage(SurfaceId, Option<Rect>),
     Resize(SurfaceId, (u32, u32), i32),
+    Margins(SurfaceId, [i32; 4]),
     Activate(String),
     Close(String),
     Minimize(String),
@@ -208,15 +248,63 @@ pub struct Ctl {
     next_surface: SurfaceId,
     shell_bound: bool,
     settings_bound: bool,
+    blur_bound: bool,
+    waker: Waker,
+}
+
+/// Wakes the app's loop from another thread: the app gets `Event::Woken` with the
+/// tag (a worker that finished something). Cheap to clone; dropped wakes after the
+/// app quit are ignored.
+#[derive(Clone)]
+pub struct Waker(channel::Sender<u64>);
+
+impl Waker {
+    pub fn wake(&self, tag: u64) {
+        let _ = self.0.send(tag);
+    }
 }
 
 impl Ctl {
+    /// A handle another thread wakes the loop with.
+    pub fn waker(&self) -> Waker {
+        self.waker.clone()
+    }
+
+    /// Asks the compositor to blur what is behind `rect` (logical, the surface's
+    /// coordinates) with corners of `radius`: the glass (docs/design.md, "PANELS").
+    /// None removes it. Only the shell and Settings can; elsewhere nothing happens.
+    pub fn set_blur(&mut self, surface: SurfaceId, region: Option<(Rect, u32)>) {
+        self.commands.push(Command::SetBlur(surface, region));
+    }
+
+    /// Whether the compositor blurs (sash_blur_v1 bound): glass can be see-through.
+    pub fn has_blur(&self) -> bool {
+        self.blur_bound
+    }
+
     /// Makes a layer surface; it is drawn once configured.
     pub fn create_layer(&mut self, spec: PanelSpec) -> SurfaceId {
         self.next_surface += 1;
         let id = self.next_surface;
         self.commands.push(Command::CreateLayer(id, spec));
         id
+    }
+
+    /// Makes a popup on a layer surface (a context menu); it is drawn once configured.
+    /// It ends with `Event::Closed` when the compositor dismisses it.
+    pub fn create_popup(&mut self, spec: PopupSpec) -> SurfaceId {
+        self.next_surface += 1;
+        let id = self.next_surface;
+        self.commands.push(Command::CreatePopup(id, spec));
+        id
+    }
+
+    /// Tells the compositor where window `identifier`'s tile is on `surface` (logical,
+    /// the surface's coordinates): minimize travels there. An empty rectangle forgets
+    /// it.
+    pub fn set_icon_rect(&mut self, identifier: &str, surface: SurfaceId, rect: Rect) {
+        self.commands
+            .push(Command::SetIconRect(identifier.to_owned(), surface, rect));
     }
 
     /// Makes a window (xdg-shell, the compositor's bar); it is drawn once configured.
@@ -244,6 +332,12 @@ impl Ctl {
     pub fn resize(&mut self, surface: SurfaceId, size: (u32, u32), exclusive_zone: i32) {
         self.commands
             .push(Command::Resize(surface, size, exclusive_zone));
+    }
+
+    /// Moves a layer surface: its margins (top, right, bottom, left) from the edges it
+    /// is anchored to (a notification banner moving up when one above it goes).
+    pub fn set_margins(&mut self, surface: SurfaceId, margins: [i32; 4]) {
+        self.commands.push(Command::Margins(surface, margins));
     }
 
     /// Whether the compositor gave this app the shell's protocols.
@@ -329,6 +423,7 @@ struct Slot {
 enum Role {
     Layer(LayerSurface),
     Window(Window),
+    Popup(Popup),
 }
 
 impl Role {
@@ -336,6 +431,7 @@ impl Role {
         match self {
             Role::Layer(l) => l.wl_surface(),
             Role::Window(w) => w.wl_surface(),
+            Role::Popup(p) => p.wl_surface(),
         }
     }
 
@@ -343,6 +439,7 @@ impl Role {
         match self {
             Role::Layer(l) => l.commit(),
             Role::Window(w) => w.commit(),
+            Role::Popup(p) => p.wl_surface().commit(),
         }
     }
 }
@@ -395,6 +492,7 @@ struct Inner<A: App> {
     epoch: Instant,
     shell: Option<SashShellV1>,
     settings: Option<SashSettingsV1>,
+    blur: Option<SashBlurV1>,
     activation: Option<XdgActivationV1>,
     _list: Option<ExtForeignToplevelListV1>,
     /// Window list handles: their key and what they said since the last `done`.
@@ -446,11 +544,22 @@ impl<A: App> Runtime<A> {
         let xdg = XdgShell::bind(&globals, &qh).ok();
         let shm = Shm::bind(&globals, &qh).map_err(|_| Error::Missing("wl_shm"))?;
         let pool = SlotPool::new(4096, &shm).map_err(|err| Error::Io(io::Error::other(err)))?;
-        let shell = bind_optional::<SashShellV1, A>(&globals, &qh);
+        // Version 2 adds set_icon_rect; a version 1 compositor never gets it.
+        let shell = globals.bind::<SashShellV1, _, _>(&qh, 1..=2, ()).ok();
         let list = bind_optional::<ExtForeignToplevelListV1, A>(&globals, &qh);
         let activation = bind_optional::<XdgActivationV1, A>(&globals, &qh);
         let settings = bind_optional::<SashSettingsV1, A>(&globals, &qh);
+        let blur = bind_optional::<SashBlurV1, A>(&globals, &qh);
         let event_loop = EventLoop::try_new().map_err(|err| Error::Io(io::Error::other(err)))?;
+        let (wake_tx, wake_rx) = channel::channel::<u64>();
+        event_loop
+            .handle()
+            .insert_source(wake_rx, |event, _, inner: &mut Inner<A>| {
+                if let channel::Event::Msg(tag) = event {
+                    inner.tell(Event::Woken { tag });
+                }
+            })
+            .map_err(|err| Error::Io(io::Error::other(err.error)))?;
         let mut inner = Inner {
             conn: conn.clone(),
             registry: RegistryState::new(&globals),
@@ -468,6 +577,8 @@ impl<A: App> Runtime<A> {
                 next_surface: 0,
                 shell_bound: shell.is_some(),
                 settings_bound: settings.is_some(),
+                blur_bound: blur.is_some(),
+                waker: Waker(wake_tx),
             },
             surfaces: HashMap::new(),
             seats: SeatState::new(&globals, &qh),
@@ -481,6 +592,7 @@ impl<A: App> Runtime<A> {
             epoch: Instant::now(),
             shell,
             settings,
+            blur,
             activation,
             _list: list,
             windows: HashMap::new(),
@@ -579,7 +691,36 @@ impl<A: App> Inner<A> {
         match command {
             Command::CreateLayer(id, spec) => self.create_layer(id, &spec),
             Command::CreateWindow(id, spec) => self.create_window(id, &spec),
+            Command::CreatePopup(id, spec) => self.create_popup(id, &spec),
+            Command::SetBlur(id, region) => {
+                if let (Some(blur), Some(s)) = (&self.blur, self.surfaces.get(&id)) {
+                    let (rect, radius) = region.unwrap_or((Rect::new(0, 0, 0, 0), 0));
+                    blur.set_region(s.layer.wl_surface(), rect.x, rect.y, rect.w, rect.h, radius);
+                }
+            }
+            Command::SetIconRect(identifier, id, rect) => {
+                if let (Some(shell), Some(s)) = (&self.shell, self.surfaces.get(&id))
+                    && shell.version() >= 2
+                {
+                    shell.set_icon_rect(
+                        identifier,
+                        s.layer.wl_surface(),
+                        rect.x,
+                        rect.y,
+                        rect.w,
+                        rect.h,
+                    );
+                }
+            }
             Command::Destroy(id) => {
+                // Its dismiss grabs go with it (the compositor counts live grabs).
+                self.grabs.retain(|_, (grab, surface)| {
+                    let keep = *surface != id;
+                    if !keep {
+                        grab.destroy();
+                    }
+                    keep
+                });
                 self.surfaces.remove(&id);
                 if self.pointer_on == Some(id) {
                     self.pointer_on = None;
@@ -605,6 +746,16 @@ impl<A: App> Inner<A> {
                 {
                     l.set_size(size.0, size.1);
                     l.set_exclusive_zone(zone);
+                    l.commit();
+                }
+            }
+            Command::Margins(id, [top, right, bottom, left]) => {
+                if let Some(Surf {
+                    layer: Role::Layer(l),
+                    ..
+                }) = self.surfaces.get(&id)
+                {
+                    l.set_margin(top, right, bottom, left);
                     l.commit();
                 }
             }
@@ -696,6 +847,81 @@ impl<A: App> Inner<A> {
         );
     }
 
+    fn create_popup(&mut self, id: SurfaceId, spec: &PopupSpec) {
+        let (
+            Some(xdg),
+            Some(Surf {
+                layer: Role::Layer(parent),
+                ..
+            }),
+        ) = (&self.xdg, self.surfaces.get(&spec.parent))
+        else {
+            return;
+        };
+        let Ok(positioner) = XdgPositioner::new(xdg) else {
+            return;
+        };
+        use xdg_positioner::{Anchor, ConstraintAdjustment, Gravity};
+        let a = spec.anchor;
+        positioner.set_size(spec.size.0.max(1) as i32, spec.size.1.max(1) as i32);
+        positioner.set_anchor_rect(a.x, a.y, a.w.max(1), a.h.max(1));
+        let (anchor, gravity, offset, slide, flip) = match spec.side {
+            PopupSide::Above => (
+                Anchor::Top,
+                Gravity::Top,
+                (0, -spec.gap),
+                ConstraintAdjustment::SlideX,
+                ConstraintAdjustment::FlipY,
+            ),
+            PopupSide::Below => (
+                Anchor::Bottom,
+                Gravity::Bottom,
+                (0, spec.gap),
+                ConstraintAdjustment::SlideX,
+                ConstraintAdjustment::FlipY,
+            ),
+            PopupSide::Left => (
+                Anchor::Left,
+                Gravity::Left,
+                (-spec.gap, 0),
+                ConstraintAdjustment::SlideY,
+                ConstraintAdjustment::FlipX,
+            ),
+            PopupSide::Right => (
+                Anchor::Right,
+                Gravity::Right,
+                (spec.gap, 0),
+                ConstraintAdjustment::SlideY,
+                ConstraintAdjustment::FlipX,
+            ),
+        };
+        positioner.set_anchor(anchor);
+        positioner.set_gravity(gravity);
+        positioner.set_offset(offset.0, offset.1);
+        positioner.set_constraint_adjustment(slide | flip);
+        let surface = self.compositor.create_surface(&self.qh);
+        let Ok(popup) = Popup::from_surface(None, &positioner, &self.qh, surface, xdg) else {
+            return;
+        };
+        parent.get_popup(popup.xdg_popup());
+        if let (Some(seat), Some(serial)) = (&self.seat, self.serial) {
+            popup.xdg_popup().grab(seat, serial);
+        }
+        popup.wl_surface().commit();
+        self.surfaces.insert(
+            id,
+            Surf {
+                layer: Role::Popup(popup),
+                wanted: spec.size,
+                size: None,
+                slots: Vec::new(),
+                last: None,
+                pending: Damage::default(),
+                frame_pending: false,
+            },
+        );
+    }
+
     fn create_layer(&mut self, id: SurfaceId, spec: &PanelSpec) {
         let Some(layer_shell) = &self.layer_shell else {
             return;
@@ -716,13 +942,18 @@ impl<A: App> Inner<A> {
         layer.set_anchor(anchor(spec.anchor));
         layer.set_size(spec.size.0, spec.size.1);
         layer.set_exclusive_zone(spec.exclusive_zone);
-        let m = |on: bool| if on { spec.margin } else { 0 };
-        layer.set_margin(
-            m(spec.anchor.top),
-            m(spec.anchor.right),
-            m(spec.anchor.bottom),
-            m(spec.anchor.left),
-        );
+        match spec.margins {
+            Some([top, right, bottom, left]) => layer.set_margin(top, right, bottom, left),
+            None => {
+                let m = |on: bool| if on { spec.margin } else { 0 };
+                layer.set_margin(
+                    m(spec.anchor.top),
+                    m(spec.anchor.right),
+                    m(spec.anchor.bottom),
+                    m(spec.anchor.left),
+                );
+            }
+        }
         layer.set_keyboard_interactivity(match spec.keyboard {
             Keyboard::None => wlr_layer::KeyboardInteractivity::None,
             Keyboard::OnDemand => wlr_layer::KeyboardInteractivity::OnDemand,
@@ -844,6 +1075,8 @@ impl<A: App> Inner<A> {
             Keysym::Escape => Key::Escape,
             Keysym::BackSpace => Key::Backspace,
             Keysym::Delete => Key::Delete,
+            Keysym::Menu => Key::Menu,
+            Keysym::F10 if self.shift => Key::Menu,
             _ => {
                 // Typed text (the launcher's search); control characters are dropped.
                 if let Some(text) = event.utf8.as_deref()
@@ -999,6 +1232,52 @@ impl<A: App> LayerShellHandler for Inner<A> {
     }
 }
 
+impl<A: App> PopupHandler for Inner<A> {
+    fn configure(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        popup: &Popup,
+        configure: PopupConfigure,
+    ) {
+        let Some(id) = self.id_of(popup.wl_surface()) else {
+            return;
+        };
+        let s = self.surfaces.get_mut(&id).expect("found");
+        let size = (
+            u32::try_from(configure.width).unwrap_or(0).max(1),
+            u32::try_from(configure.height).unwrap_or(0).max(1),
+        );
+        if s.size != Some(size) {
+            s.size = Some(size);
+            s.slots.clear();
+            s.last = None;
+            s.pending = Damage::full(Rect::sized(size.0 as i32, size.1 as i32));
+            self.tell(Event::Configured { surface: id, size });
+        }
+        if let Some(s) = self.surfaces.get_mut(&id)
+            && let Some((w, h)) = s.size
+            && s.pending.is_empty()
+        {
+            s.pending.add(Rect::sized(w as i32, h as i32));
+        }
+        self.draw_if_due(id);
+    }
+
+    fn done(&mut self, _: &Connection, _: &QueueHandle<Self>, popup: &Popup) {
+        if let Some(id) = self.id_of(popup.wl_surface()) {
+            self.surfaces.remove(&id);
+            if self.pointer_on == Some(id) {
+                self.pointer_on = None;
+            }
+            if self.keyboard_on == Some(id) {
+                self.keyboard_on = None;
+            }
+            self.tell(Event::Closed { surface: id });
+        }
+    }
+}
+
 impl<A: App> WindowHandler for Inner<A> {
     fn request_close(&mut self, _: &Connection, _: &QueueHandle<Self>, window: &Window) {
         if let Some(id) = self.id_of(window.wl_surface()) {
@@ -1096,8 +1375,9 @@ impl<A: App> PointerHandler for Inner<A> {
         _: &wl_pointer::WlPointer,
         events: &[PointerEvent],
     ) {
-        /// BTN_LEFT (linux/input-event-codes.h).
+        /// BTN_LEFT and BTN_RIGHT (linux/input-event-codes.h).
         const PRIMARY: u32 = 0x110;
+        const SECONDARY: u32 = 0x111;
         for event in events {
             let Some(surface) = self.id_of(&event.surface) else {
                 continue;
@@ -1118,6 +1398,11 @@ impl<A: App> PointerHandler for Inner<A> {
                 }
                 PointerEventKind::Release { button, .. } if button == PRIMARY => {
                     Pointer::Release { x, y }
+                }
+                PointerEventKind::Press { button, serial, .. } if button == SECONDARY => {
+                    // A context menu's popup grabs with this press's serial.
+                    self.serial = Some(serial);
+                    Pointer::Menu { x, y }
                 }
                 PointerEventKind::Axis { vertical, .. } if vertical.absolute != 0.0 => {
                     Pointer::Scroll {
@@ -1387,6 +1672,18 @@ impl<A: App> Dispatch<SashSettingsV1, ()> for Inner<A> {
             },
         };
         inner.tell(event);
+    }
+}
+
+impl<A: App> Dispatch<SashBlurV1, ()> for Inner<A> {
+    fn event(
+        _: &mut Self,
+        _: &SashBlurV1,
+        _: <SashBlurV1 as Proxy>::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
     }
 }
 

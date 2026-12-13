@@ -73,6 +73,11 @@ pub struct Popups {
     /// surface that got it: a grab must carry one of these serials.
     last_button: Option<(Serial, WlSurface)>,
     last_key: Option<(Serial, WlSurface)>,
+    /// A grab whose root is a layer surface (the dock's menu: the dock never holds the
+    /// keyboard): its root, and the keyboard focus when the grab began. The popup keeps
+    /// the keyboard until that focus moves (a keybind, a new window) or it is
+    /// dismissed (owner, 2026-12-12).
+    layer_grab: Option<(WlSurface, Option<WlSurface>)>,
 }
 
 impl Popups {
@@ -262,6 +267,7 @@ impl Sash {
 
     /// Dismisses the grabbed chain, innermost first, and gives focus back.
     pub fn dismiss_grab(&mut self) {
+        self.popups.layer_grab = None;
         if let Some(mut grab) = self.popups.grab.take() {
             grab.ungrab(PopupUngrabStrategy::All);
             record!(self, "grab_end", "grab" => "popup");
@@ -389,18 +395,43 @@ impl Sash {
     }
 
     /// Keyboard focus while a grab is active: the grab's topmost popup, as long as the
-    /// layout's focused window is the grab's toplevel; otherwise the grab ends.
+    /// layout's focused window (or the layer surface holding the keyboard) is the
+    /// grab's root; otherwise the grab ends. A grab rooted on a layer surface that does
+    /// not hold the keyboard (the dock's menu) lasts while keyboard focus stays where it
+    /// was when the grab began.
     pub fn popup_focus(&mut self, focused: Option<&WlSurface>) -> Option<WlSurface> {
-        let root = self.popups.grab_root()?;
-        if focused != Some(&root) {
-            self.dismiss_grab_quietly();
+        let Some(root) = self.popups.grab_root() else {
+            self.popups.layer_grab = None;
             return None;
+        };
+        if focused == Some(&root) {
+            return self.popups.grab_focus();
         }
-        self.popups.grab_focus()
+        let on_layer = self
+            .layers
+            .entries
+            .iter()
+            .any(|e| e.handle.wl_surface() == &root);
+        if on_layer {
+            match &self.popups.layer_grab {
+                Some((r, at)) if *r == root => {
+                    if at.as_ref() == focused {
+                        return self.popups.grab_focus();
+                    }
+                }
+                _ => {
+                    self.popups.layer_grab = Some((root, focused.cloned()));
+                    return self.popups.grab_focus();
+                }
+            }
+        }
+        self.dismiss_grab_quietly();
+        None
     }
 
     /// Ends the grab without touching keyboard focus (the caller sets it).
     fn dismiss_grab_quietly(&mut self) {
+        self.popups.layer_grab = None;
         if let Some(mut grab) = self.popups.grab.take() {
             grab.ungrab(PopupUngrabStrategy::All);
         }

@@ -16,3 +16,10 @@ publish = false
 # arithmetic for swash only (found by sash-text's property tests, M14).
 [profile.dev.package.swash]
 overflow-checks = false
+
+# Debug builds optimise every dependency (not the workspace's own crates, which keep
+# their debug builds): unoptimised tiny-skia, resvg and swash made the shell's CPU
+# drawing ~35x slower (the launcher took ~245 ms to draw, ~13 ms with this, ~7 ms in
+# release; measured on the hardware run, 2026-12-10). Debug-only tools are unchanged.
+[profile.dev.package."*"]
+opt-level = 2

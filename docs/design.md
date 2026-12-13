@@ -8,14 +8,14 @@ minus padding where nested (dock 34, padding 21, icons 13).
 Colours, dark: chrome/bar #15191C, unfocused bar #1B2024, page #1D2226,
 raised #22282C, card #23292E, hairline #2B3238, text white 92%, secondary
 white 62%, accent #5EC4BE, accent tile #163331, text on accent fill
-#14181B, close hover #FF453A, overlays white 5/8/12%, window outline white
+#0B1F1E, close hover #FF453A, overlays white 5/8/12%, window outline white
 8% (focused 14%), inactive dim black 14%.
 Colours, light: chrome #E5E9EC, unfocused bar #EEF1F3, page #FFFFFF,
 raised #F3F5F7, hairline #DCE0E5, text #1B2126, secondary #5A636A, accent
 #0B6E6E, accent tile #DCEFEE, text on accent fill #FFFFFF, overlays #1B2126
 at 5/8/12%, window outline black 10% (focused 18%), inactive dim black 4%.
-Default accent is teal (matches the browser); blue #0A84FF/#007AFF stays
-a preset.
+Default accent is teal (matches the browser); blue #6EA8FE/#007AFF stays
+a preset (dark value from the PANELS swatches; was #0A84FF).
 
 Type: Manrope. Ramp 13 (secondary, labels, titles), 17 (body, rows),
 21 (search, dialog titles), 34 (display). Weights 400/500/600. Section
@@ -46,6 +46,16 @@ tile 233 x 144. Cursor size: a setting (input group, per user): medium 24
 theme ships (24, 30, 36, 48, 72, 96; nothing below 24); bitmaps are never
 scaled; at output scales 1.25 to 2 the next shipped size up is used, so the
 apparent size holds.
+
+Motion (owner, 2026-12-10): durations from the Fibonacci scale: 89 ms
+for small direct feedback (keyboard move and resize steps, the snap
+preview, the launcher closing), 144 ms for things that appear and go
+(closing windows, focus cross-fades, the launcher opening, the dock's
+indicators, sash-ui's tween), 233 ms for things that travel (windows
+opening, tiling changes, floating and tiled, snap, maximize, restore,
+minimize). One curve: ease-out, cubic-bezier(0.2, 0, 0, 1); closing fades
+use ease-in on opacity. No springs, no overshoot. Opening grows from 95%;
+the launcher rises 13 px. Animations is an effect toggle (default on).
 
 Glass B (chosen): dark tint #15191C at 88%, blur 80, saturation 100%,
 edge white 10%, top highlight white 16%, fine monochrome grain, soft
@@ -82,3 +92,200 @@ separate light default. Cover-fit, never stretched.
 Open: dock-on-side details beyond the mirror; the browser draws its own
 tab strip under our 34 px bar (keep both for now); cursor size default 24,
 now a setting; light glass B; real icon set.
+
+PANELS (owner, 2026-12-12, from the mockups 08, 09, 11, 12, 13; these
+values supersede the lines above where they differ; all logical px at 1x)
+
+Glass (replaces Glass B; Glass A is the chosen look after all): tint
+#15191C at 82%, blur 55, saturation 110%; inner edge white 8%, outer edge
+black 8%, top highlight inset 1 px white 10%; shadow 0 1 2 black 20% +
+0 21 55 black 25%. Used by the dock, the launcher, quick settings, the
+calendar, and the Settings window (window glass: radius 13, outline white
+14% focused, the focused window shadow). Light glass: not drawn yet (tint
+#F3F5F7, same alpha and blur, to verify). Reduce transparency (glass
+effect off): the opaque chrome colour.
+
+Shared tokens added: tertiary text white 45% (hints, sidebar values and
+group headers, Settings notes); faint text white 38% (week numbers);
+divider white 12%; text on accent fill #0B1F1E (dark, replaces #14181B)
+with its secondary at 72%; accent presets (dark) #5EC4BE (default),
+#6EA8FE, #A78BFA, #F2879B, #E8B04B, #7BD389, #F0865C, #C9CFD4 (light
+values not drawn yet). Ramp addition: 11 (week numbers only). Chrome glyph
+stroke 1.8 at 24.
+
+Launcher (owner, 2026-12-12: smaller than the mockup, every part on the
+ramp; 2026-12-13: a little larger again, so it is wider than a dock with a few
+apps; 843, 712 and 97 are scaled or summed, not ramp values): 843 x 712,
+radius 34, padding 21, glass. Changed from the list below: cells 97 high
+(padding-top 8, icon 55, the 34 caption), width shared by 6 columns; the
+section gaps 21 (search to header, grid to "Recent files", rows to divider,
+divider to footer); rows 396 wide; the search field 801 wide (the width less
+the padding).
+The rest is unchanged. The mockup's values, kept for reference:
+Launcher: 987 x 885, radius 34, padding 34, glass.
+- Search: 919 x 55, radius 13, fill white 8%, padding 0 13 0 21, icon 21,
+  gap 13, placeholder "Search apps and files" 21/500 at 62%; hint chip
+  "Type to search" 29 high, radius 8, 1 px outline white 12%, padding
+  0 10, 13/400 at 62%.
+- Header row 34 below the search: 34 high, "Pinned" 13/600 inset 8;
+  "All apps" button 34 high, radius 8, fill 8%, padding 0 13, 13/400.
+- Pinned grid 8 below: 6 columns x 3 rows, cell 146.5 x 142, gap 8; cell
+  padding-top 12, icon 89 (radius 21), gap 10, label 13/400. Selected
+  cell: fill 8%, radius 21; unselected: no fill.
+- "Recent files" 21 below the grid: 21 high, 13/600 inset 8; rows 8 below:
+  2 x 2, 455.5 x 55, gap 8, fill 8%, radius 13, padding 0 13, gap 13; icon
+  box 34 radius 8 fill 8%, glyph 21; name 17/400; location · time 13/400
+  at 62%.
+- Divider 21 below the rows: 1 px white 12%. Footer 20 below it, 34 high:
+  avatar 34 (circle, accent at 20%, initials 13/600 in the accent), user
+  name 17/400, gap 13; on the right lock, sleep and power: 34 x 34,
+  radius 8, fill 8%, glyph 15, gap 8.
+- Bottom dock: centred, 21 above the dock (unchanged).
+
+Dock: hugs its content, centred, 13 from the screen edge; 97 high, radius
+34, padding 0 21, gap 8, glass. First tile: the launcher glyph (no plate),
+44 in the 55 tile (the mockups' four rounded squares, the last filled at
+45%; drawn with the chrome set's layout-grid).
+Icons 55. Indicators 8 below the icon: focused 21 x 5 radius 3 accent;
+running 5 x 5 radius 3 white 62%; idle none. Separator 1 x 34 white 12%,
+margin 0 9. Minimized: icon at 50%, badge 21 x 21 radius 6, fill #15191C,
+inset 1 px white 14%, offset -5 right and bottom; in it the mockup's
+window glyph white 85% (an 8 x 8 square, radius 1.8, stroke 1.5, in an 11
+box). Right zone, its items 25 apart (a 9 spacer in the dock's 8 gap):
+tray capsule (only with tray items) 34 high, radius 13, fill 8%, padding
+0 8, gap 8, icons 21; the network glyph 21; the volume glyph 21; the
+clock 72 wide, centred, 17/500 + 13/400 at 62%. The network and
+volume glyphs open quick settings; the clock opens the calendar.
+
+Dock popovers (quick settings, calendar): 377 wide, padding 21, radius 21,
+glass; 8 above the dock zone (118 from a bottom screen edge), centred on
+the control that opened them, kept 13 from the screen edges.
+
+Quick settings, top to bottom:
+- Tiles, 2 columns, gap 8: 55 high, radius 13, padding 0 13, gap 10,
+  glyph 21, title 13/600, state 13/400. On: accent fill, #0B1F1E text,
+  state at 72%. Off: fill 8%, title 92%, state 62%. Wi-Fi, Bluetooth,
+  Do not disturb, Dark mode, Microphone, Keep awake.
+- 13; volume: a 34 high bar, radius 13, fill 8%, accent fill to the level
+  (radius 13), glyph 20 at 10, 7; beside it a 34 x 34 radius 13 output
+  button (chevron 15). 8; brightness: the same bar with the sun glyph 20.
+- 13; (media card: not built, no media source).
+- 13; footer: "All settings" 34 high, radius 8, fill 8%, padding 0 13,
+  gap 8, glyph 15; on the right lock and power, 34 x 34 radius 8 fill 8%,
+  glyph 15, gap 8.
+
+Calendar:
+- Header: time 34/500 (line 1.1); date 13/400 at 62%, 4 below; on the
+  right "Week N" and the time zone city, 13/400 at 62%, right aligned.
+- 13; divider 1 px white 12%; 8; month row 34 high: month and year
+  17/600, previous and next glyphs 13 apart.
+- Grid of 8 columns (week number, Monday to Sunday), rows 34: weekday
+  initials 13 at 62%; week numbers 11 at 38%; days 13; today a 34 circle,
+  accent fill, #0B1F1E 13/600; a day with events a 4 x 4 accent dot 3
+  from the cell bottom.
+- 13; agenda card: radius 13, fill 8%, padding 8 13; "Today" 13/600; rows
+  55: accent bar 3 x 34 radius 2, gap 13, title 13/600, detail 13 at 62%,
+  time 13 at 62%.
+- 13; footer: "Open Calendar" 34 high radius 8 fill 8% padding 0 13 gap 8;
+  on the right "Date and time settings" 13 at 62%.
+
+Settings window: 1220 x 980 (bar 34 + content 946), radius 13, window
+glass; the bar is the window glass (no separate bar tone), title 13/500.
+- Sidebar 233 wide, padding 13 10 13 13, on the glass. Search 34 high,
+  radius 8, fill 8%, padding 0 10, gap 10, 13/400 at 62%, 8 below it the
+  account card: radius 13, fill 8%, padding 10, gap 10, avatar 34 (accent
+  at 22%), name 13/600, "Account and sync" 13/400 at 45%, chevron; 8.
+- Rows 34 high, radius 8, padding 0 10, gap 10, glyph, label 13/500 at
+  62%, trailing value 13/400 at 45%; selected: fill white 12%, label 92%.
+  Group headers padding 16 10 6, 13/600 at 45%. Order: Network, Bluetooth,
+  Displays, Sound; Personal: Appearance, Desktop and dock, Notifications,
+  Apps; System: Users, Privacy and security, Keyboard and mouse, Storage,
+  Updates, About.
+- Page card: margin 8 8 8 0, radius 10, page colour, 1 px hairline, shadow
+  0 1 2 black 25%; padding 29 34; content at most 780 wide, centred.
+  Title 21/600; description 13/400 at 62%, 2 below. Section header 13/600,
+  21 above and 10 below, with an optional note 13/400 at 45%, 8 after it.
+- Theme cards: three, gap 21; preview 131 high, radius 13, 1 px hairline,
+  selected 2 px accent; radio 17 (off: inset 1.5 px white 45%; on: accent
+  with a check), label 13/500 at 62% (selected 13/600 at 92%), 10 below,
+  gap 8.
+- Accent swatches: 29 circles, gap 13, padding 4; selected: a 2 px ring of
+  the page colour then 2 px of the accent, with a check.
+- Grouped rows: a card of radius 13, raised colour, 1 px hairline; rows 55,
+  padding 0 16, gap 13, hairline between rows; label 13/500, detail
+  13/400 at 62%. Toggle 44 x 25 radius 13 (on: accent; off: white 12%),
+  knob 21 white, inset 2, shadow 0 1 2 black 35%. Slider 233 wide: track 5
+  radius 3 white 12%, accent fill, knob 17 white shadow 0 1 3 black 40%,
+  value 42 wide right aligned 13 at 62%. Picker: the value 13 at 62% and a
+  chevron, gap 8.
+- PROPOSALS, not in the mockup (for the owner): the blur slider has five
+  stops, 13, 21, 34, 55 and 89 px (the mockup shows only "55 px" with the
+  knob at 55% of the track, which suggests 0 to 100); the interface font
+  offers Manrope at 13, 14 and 15 px. A picker row opens its choices in
+  place, below it (the mockup shows the closed row only). The theme cards
+  draw a small window in each appearance's tokens over the stand-in
+  wallpaper (the mockup's preview gradients are not in this spec).
+- Wallpaper thumbnails: 89 high, radius 13, gap 13, padding 4; selected:
+  2 px page ring then 2 px accent; others 1 px hairline.
+- PROPOSALS (B3, 2026-12-12; the mockups show only the connected device): the
+  quick settings Bluetooth tile's second line is the connected device's name,
+  "2 devices", "On" or "Off", and a press switches Bluetooth. The Settings
+  Bluetooth page uses the Network page's parts: a "Bluetooth" group (title,
+  status, the switch), a "Paired devices" group (the name at 13/500, "Connected"
+  or "Not connected" and the kind as a word at 13/400 secondary, a plain Connect
+  or Disconnect button), and a secondary line saying pairing is not built.
+- PROPOSALS (B2, 2026-12-12; the mockups show only the network in use): the
+  quick settings Wi-Fi tile's second line is the network's name, "Connecting…",
+  "Not connected" or "Off", and a press switches Wi-Fi. The Settings Network
+  page uses the existing page parts only: a "Wi-Fi" group (title, status, the
+  switch), a "Networks" group of grouped rows (the name at 13/500; "Connected",
+  "Saved", "Password", "Open" or "Not supported (enterprise or WEP)" and the
+  signal as strong (67% and up), good (34% to 66%) or weak at 13/400 in the
+  secondary token; a plain Connect or Disconnect button), at most 6 networks
+  with a line counting the rest; while the page shows, rows keep their places
+  and new networks come last; a password row under the chosen network (the compact text field drawn
+  as dots, an accent Join button, a plain Cancel); the last join's outcome as a
+  secondary line under the list.
+- PROPOSALS (B1, 2026-12-12): the volume bar, the brightness bar and the
+  Sound page's sliders move in 5% steps (21 stops); brightness never goes
+  below 5%. The level bar's glyph is drawn in the on-accent text colour
+  once the level covers it. A muted output shows the muted glyph.
+- PROPOSAL, not in the mockup (owner asked for it, 2026-12-12): the
+  wallpaper row ends in an Add tile (the thumbnail's size, the hover
+  overlay fill, hairline, the plus glyph 21 px over "Add", secondary). It
+  opens a gallery in place of the page: Back and the title, a secondary
+  line, thumbnails as above in 5 columns and 4 rows with the name under
+  each (small, secondary), rows 13 apart, Previous, Next and "Page n of
+  m" 21 below.
+- PROPOSALS (B4, notifications, 2026-12-12; the mockups draw none; the owner
+  accepted docs/notifications-investigation.md): a banner is a glass card 377
+  wide (the popover's glass, radius 21, padding 13), one top-layer surface per
+  banner, 13 from the top and right of the usable area, banners 8 apart,
+  newest at the top, at most 3 shown. Inside: a header row 21 high (the app's
+  icon 21, the app name and the time at 13/400 secondary, 8 apart; a close
+  button 21 x 21 on the right with the 15 px close glyph, radius 5, the hover
+  overlay), 8 below it the summary at 13/600, then the body at 13/400 in at
+  most two lines, the last cut with an ellipsis; actions 8 below as plain
+  buttons 34 high, 8 apart, at most 3 (an app's default action is the first,
+  "Open"). Lines are 21 apart. A picture an app sends (image-data) is kept at
+  most 89 x 89. A banner stays 5 s
+  (an app's own time if it gives one; never for critical or 0); the pointer
+  over it stops its time, and leaving gives it the full time again. It
+  appears and goes at once (sash-wm animates no layer surface; the Motion
+  values would apply if it did). Do not disturb shows critical banners
+  only. The Settings Notifications page: a "Notifications" group saying who
+  shows notifications (Sash, another program, or none: no session bus) and
+  where Do not disturb is (quick settings).
+- PROPOSALS (B4b, the list, 2026-12-13; the mockups draw none): in the
+  calendar popover, in the agenda card's place while no calendar source
+  exists (the agenda returns with one): the same card (radius 13, fill 8%,
+  padding 8 13). A header row 34 high: "Notifications" at 13/600 and a "Clear
+  all" button (the footer's text button: 34 high, radius 8, fill 8%, padding
+  0 13). Rows 55 high (the agenda's row), 13 apart inside: the app's icon 21
+  (the bell glyph when it sent none), the summary at 13/600 over one line of
+  the body at 13/400 secondary (the app's name when there is no body), the
+  time at 13/400 secondary, a close button 21 x 21 with the 15 px close glyph,
+  radius 5. Newest first, 3 to a page; past one page a row 34 high with "Page
+  n of m" at 13/400 secondary and the month's 34 x 34 arrows. Empty: "No
+  notifications" at 13/400 secondary. The card is one keyboard group (Tab
+  reaches it, the arrow keys move inside it).

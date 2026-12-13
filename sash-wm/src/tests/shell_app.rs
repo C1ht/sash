@@ -75,8 +75,8 @@ fn the_wallpaper_the_dock_and_its_tiles() {
     let stream = harness.server.state.privileged_connection_for_tests();
     let socket = harness.socket_path();
     harness.run_with_remote(move |server| {
-        let mut rt =
-            Runtime::connect(stream, Shell::new(apps()), |s, ctl| s.start(ctl)).expect("the shell");
+        let mut rt = Runtime::connect(stream, Shell::new(apps(), None), |s, ctl| s.start(ctl))
+            .expect("the shell");
         pump(&mut rt, "the wallpaper and the dock", |rt| {
             rt.size(1).is_some() && rt.size(2).is_some()
         });
@@ -97,7 +97,9 @@ fn the_wallpaper_the_dock_and_its_tiles() {
                 .expect("the dock")
                 .rect;
             assert_eq!(dock.bottom(), 600 - dock::MARGIN, "13 px above the edge");
-            assert_eq!(dock.x + dock.w / 2, 400, "centred");
+            // Centred (an odd width, from the clock's text, leaves the extra pixel on
+            // the right).
+            assert!((2 * dock.x + dock.w - 800).abs() <= 1, "centred: {dock:?}");
         });
 
         // A window of the pinned app: its tile shows the focused pill.
@@ -164,13 +166,13 @@ fn the_wallpaper_the_dock_and_its_tiles() {
 fn the_launcher_opens_searches_starts_and_closes() {
     use super::harness::keys::{ALT, ENTER, SPACE};
     let mut harness = Harness::new();
-    // An output larger than the launcher (987 x 610).
-    harness.server.state.set_layout_area((1600, 1000).into());
+    // An output larger than the launcher (843 x 712).
+    harness.server.state.set_layout_area((1600, 1100).into());
     let stream = harness.server.state.privileged_connection_for_tests();
     let socket = harness.socket_path();
     harness.run_with_remote(move |server| {
-        let mut rt =
-            Runtime::connect(stream, Shell::new(apps()), |s, ctl| s.start(ctl)).expect("the shell");
+        let mut rt = Runtime::connect(stream, Shell::new(apps(), None), |s, ctl| s.start(ctl))
+            .expect("the shell");
         pump(&mut rt, "the dock", |rt| rt.size(2).is_some());
         let open = |server: &super::harness::Remote| {
             server.on_server(|h| h.chord(&[ALT, SPACE]));
@@ -179,7 +181,7 @@ fn the_launcher_opens_searches_starts_and_closes() {
         pump(&mut rt, "the launcher open", |rt| {
             rt.app().launcher_open && rt.size(3).is_some()
         });
-        assert_eq!(rt.size(3), Some((987, 610)));
+        assert_eq!(rt.size(3), Some((843, 712)));
         server.on_server(|h| {
             let layout = &h.server.state;
             let launcher = layout
@@ -190,11 +192,11 @@ fn the_launcher_opens_searches_starts_and_closes() {
                 .expect("the launcher")
                 .rect;
             // Centred, 21 above the dock (13 + 97 + 21 from the bottom).
-            assert_eq!(launcher.bottom(), 1000 - 131);
-            assert_eq!(launcher.x, (1600 - 987) / 2, "centred");
+            assert_eq!(launcher.bottom(), 1100 - 131);
+            assert_eq!(launcher.x, (1600 - 843) / 2, "centred");
         });
         // The dock's launcher tile shows the pill while the launcher is open.
-        let (launcher_tile, _, _) = tile(&rt, &Item::Launcher, (1600, 1000));
+        let (launcher_tile, _, _) = tile(&rt, &Item::Launcher, (1600, 1100));
         assert_eq!(indicator(&rt, launcher_tile), Indicator::Pill);
         // Typing "oth" leaves the Other app; Enter starts it and closes the launcher.
         for key in [24u32, 20, 35] {
@@ -265,6 +267,50 @@ fn the_launcher_opens_searches_starts_and_closes() {
     });
 }
 
+/// The launcher opened and closed from the keyboard eight times stays open each time
+/// (owner, 2026-12-12: from the fifth time it closed at once, until a click). The
+/// shell destroys each launcher's dismiss grab with its surface, so sash-wm holds none
+/// once the launcher is closed.
+#[test]
+fn the_launcher_opens_every_time_from_the_keyboard() {
+    use super::harness::keys::{ALT, SPACE};
+    let mut harness = Harness::new();
+    harness.server.state.set_layout_area((1600, 1100).into());
+    let stream = harness.server.state.privileged_connection_for_tests();
+    harness.run_with_remote(move |server| {
+        let mut rt = Runtime::connect(stream, Shell::new(apps(), None), |s, ctl| s.start(ctl))
+            .expect("the shell");
+        pump(&mut rt, "the dock", |rt| rt.size(2).is_some());
+        for round in 0..8 {
+            server.on_server(|h| h.chord(&[ALT, SPACE]));
+            pump(&mut rt, "the launcher open", |rt| rt.app().launcher_open);
+            for _ in 0..10 {
+                rt.dispatch(Some(Duration::from_millis(5))).expect("shell");
+            }
+            assert!(rt.app().launcher_open, "round {round}: it stayed open");
+            server.on_server(move |h| {
+                assert!(
+                    h.server
+                        .state
+                        .layers
+                        .entries
+                        .iter()
+                        .any(|e| e.namespace == "launcher" && e.mapped.is_some()),
+                    "round {round}: mapped"
+                );
+            });
+            server.on_server(|h| h.chord(&[ALT, SPACE]));
+            pump(&mut rt, "the launcher closed", |rt| !rt.app().launcher_open);
+            for _ in 0..5 {
+                rt.dispatch(Some(Duration::from_millis(5))).expect("shell");
+            }
+            server.on_server(move |h| {
+                h.run_until("the grab destroyed", |h| h.server.state.grab_count() == 0);
+            });
+        }
+    });
+}
+
 /// Dead keys and compose in text fields (owner, M17): with the "us intl" layout, the
 /// dead acute and then "e" give "é" in the launcher's search field (the client
 /// composes through the locale's compose table, as smithay-client-toolkit does).
@@ -289,8 +335,8 @@ fn dead_keys_compose_in_the_search_field() {
                 )
                 .expect("us intl");
         });
-        let mut rt =
-            Runtime::connect(stream, Shell::new(apps()), |s, ctl| s.start(ctl)).expect("the shell");
+        let mut rt = Runtime::connect(stream, Shell::new(apps(), None), |s, ctl| s.start(ctl))
+            .expect("the shell");
         pump(&mut rt, "the dock", |rt| rt.size(2).is_some());
         server.on_server(|h| h.chord(&[ALT, SPACE]));
         pump(&mut rt, "the launcher", |rt| {
@@ -341,8 +387,8 @@ fn the_shell_follows_the_settings() {
         .privileged_connection_for_tests_as(Role::Settings);
     let path = png.to_string_lossy().into_owned();
     harness.run_with_remote(move |server| {
-        let mut rt =
-            Runtime::connect(stream, Shell::new(apps()), |s, ctl| s.start(ctl)).expect("the shell");
+        let mut rt = Runtime::connect(stream, Shell::new(apps(), None), |s, ctl| s.start(ctl))
+            .expect("the shell");
         pump(&mut rt, "the dock", |rt| rt.size(2).is_some());
         let mut app = TestClient::from_connection(
             wayland_client::Connection::from_socket(settings).expect("connection"),
@@ -389,4 +435,743 @@ fn the_shell_follows_the_settings() {
         });
     });
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Presses and releases `key` on the server.
+fn tap(server: &super::harness::Remote, key: u32) {
+    use smithay::backend::input::KeyState;
+    server.on_server(move |h| {
+        h.key(key, KeyState::Pressed);
+        h.key(key, KeyState::Released);
+    });
+}
+
+/// The menu's rows, once its popup is configured (the menu is surface `surface`).
+fn menu_rows(rt: &mut Runtime<Shell>, surface: u32) -> Vec<sash_shell::menu::Action> {
+    pump(rt, &format!("the menu's popup (surface {surface})"), |rt| {
+        rt.app().menu.is_some() && rt.size(surface).is_some()
+    });
+    for _ in 0..5 {
+        rt.dispatch(Some(Duration::from_millis(5))).expect("shell");
+    }
+    rt.app().menu.as_ref().unwrap().actions()
+}
+
+/// Activates row `index` of the open menu with the keyboard (it has the keyboard:
+/// Tab moves through the rows, Enter uses one).
+fn pick(server: &super::harness::Remote, index: usize) {
+    use super::harness::keys::{ENTER, TAB};
+    for _ in 0..=index {
+        tap(server, TAB);
+    }
+    tap(server, ENTER);
+}
+
+/// The dock's menus (owner, 2026-12-12): a right-click on an app's tile opens a popup
+/// next to it with the app's windows (a row brings that one forward), New window, Pin
+/// or Unpin, Move left or right for a pinned app, and Close all; the keyboard works in
+/// it; a press outside closes it and reaches nothing. Pins are kept in the state
+/// directory (mode 0600) and read back. A pinned tile dragged along the dock moves
+/// among the pinned tiles, and the release activates nothing. Each window's tile is
+/// reported to the compositor (set_icon_rect) for the minimize animation.
+#[test]
+fn the_dock_menu_pins_moves_and_handles_several_windows() {
+    use sash_shell::menu::Action;
+    use smithay::backend::input::ButtonState;
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("sash-shell-pins-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let state = dir.clone();
+    let mut harness = Harness::new();
+    // Eight menus, a drag and five clients: longer than one wait.
+    harness.timeout = Duration::from_secs(30);
+    let stream = harness.server.state.privileged_connection_for_tests();
+    let socket = harness.socket_path();
+    harness.run_with_remote(move |server| {
+        let mut rt = Runtime::connect(stream, Shell::new(apps(), Some(state.clone())), |s, ctl| {
+            s.start(ctl)
+        })
+        .expect("the shell");
+        pump(&mut rt, "the dock", |rt| rt.size(2).is_some());
+        let foot = rt.app().apps.pinned[0];
+        let other = 1 - foot;
+        // Two terminal windows (two clients, to tell their close requests apart) and
+        // one of the other app, which is not pinned.
+        let mut c1 = TestClient::connect(&socket);
+        let _w1 = c1.create_window_titled("one", "foot");
+        let mut c2 = TestClient::connect(&socket);
+        let _w2 = c2.create_window_titled("two", "foot");
+        let mut c3 = TestClient::connect(&socket);
+        let _w3 = c3.create_window_titled("three", "org.example.Other");
+        pump(&mut rt, "the three windows with their apps", |rt| {
+            rt.app()
+                .windows
+                .values()
+                .filter(|w| !w.app_id.is_empty())
+                .count()
+                == 3
+                && rt.app().dock.tile_rect(&Item::App(other)).is_some()
+        });
+        let id = |rt: &Runtime<Shell>, title: &str| {
+            rt.app()
+                .windows
+                .values()
+                .find(|w| w.title == sash_text::ClientText::from(title))
+                .map(|w| w.identifier.clone())
+                .expect("the window")
+        };
+        let (one, two, three) = (id(&rt, "one"), id(&rt, "two"), id(&rt, "three"));
+
+        // The compositor knows each window's tile: both terminals have the terminal's
+        // (once the dock has its new size).
+        for _ in 0..20 {
+            rt.dispatch(Some(Duration::from_millis(5))).expect("shell");
+        }
+        let (_, fx, fy) = tile(&rt, &Item::App(foot), (800, 600));
+        server.on_server(move |h| {
+            h.run_until("the tiles reported", |h| {
+                h.server.state.icon_rect(WindowId(1)).is_some_and(|r| {
+                    (f64::from(r.x + r.w / 2), f64::from(r.y + r.h / 2)) == (fx, fy)
+                }) && h.server.state.icon_rect(WindowId(3)).is_some()
+            });
+            let state = &h.server.state;
+            let r = state.icon_rect(WindowId(1)).unwrap();
+            assert_eq!((r.w, r.h), (dock::ICON, dock::ICON), "a 55 x 55 tile");
+            assert_eq!(
+                (f64::from(r.x + r.w / 2), f64::from(r.y + r.h / 2)),
+                (fx, fy),
+                "the terminal's tile"
+            );
+            assert_eq!(state.icon_rect(WindowId(2)), Some(r), "the same tile");
+            assert_ne!(state.icon_rect(WindowId(3)), Some(r), "the other app's");
+        });
+
+        // A right-click on the terminal: its two windows (the focused, newest first),
+        // New window, Unpin, Move right (the other app's tile follows), Close all.
+        // After the shell closed a menu, the compositor may not have seen the popup
+        // go yet: a press then only ends the old grab (as it should). Wait for it.
+        let right_click = |server: &super::harness::Remote, (x, y): (f64, f64)| {
+            server.on_server(move |h| {
+                h.run_until("the last menu's grab gone", |h| {
+                    h.server.state.popups.grab_root().is_none()
+                });
+                h.pointer_to(x, y);
+                h.button(crate::seat::BTN_RIGHT, ButtonState::Pressed);
+                h.button(crate::seat::BTN_RIGHT, ButtonState::Released);
+            });
+        };
+        right_click(&server, (fx, fy));
+        let rows = menu_rows(&mut rt, 3);
+        assert_eq!(
+            rows,
+            vec![
+                Action::Activate(three.clone()),
+                Action::Activate(two.clone()),
+                Action::Activate(one.clone()),
+                Action::Launch(foot),
+                Action::Unpin(foot),
+                Action::Move(foot, 1),
+                Action::Close(vec![two.clone(), one.clone()]),
+            ]
+            .into_iter()
+            .filter(|a| *a != Action::Activate(three.clone()))
+            .collect::<Vec<_>>(),
+        );
+        // The second row by keyboard brings window "one" forward; the menu closes.
+        pick(&server, 1);
+        pump(&mut rt, "the menu closed", |rt| rt.app().menu.is_none());
+        server.on_server(|h| {
+            h.run_until("window one focused", |h| {
+                h.server.state.windows.layout.focused() == Some(WindowId(1))
+            });
+        });
+
+        // The other app is running, not pinned, and moves too (owner, 2026-12-12, "like
+        // on Windows on the taskbar"): dragged in front of the terminal. Nothing is
+        // saved (the pins did not change).
+        let saved = state.join("pinned");
+        let (_, fx, fy) = tile(&rt, &Item::App(foot), (800, 600));
+        let (_, ox, _) = tile(&rt, &Item::App(other), (800, 600));
+        server.on_server(move |h| {
+            h.pointer_to(ox, fy);
+            h.button(BTN_LEFT, ButtonState::Pressed);
+            for k in 1..=10 {
+                h.pointer_to(ox + (fx - 10.0 - ox) * f64::from(k) / 10.0, fy);
+            }
+            h.button(BTN_LEFT, ButtonState::Released);
+        });
+        pump(&mut rt, "the other app moved first", |rt| {
+            rt.app().dock.app_tiles() == vec![Item::App(other), Item::App(foot)]
+        });
+        assert!(!saved.exists(), "an unpinned move saves nothing");
+        assert_eq!(rt.app().apps.pinned, vec![foot]);
+        // Its menu's Move right puts it back (fourth surface).
+        let (_, ox, oy) = tile(&rt, &Item::App(other), (800, 600));
+        right_click(&server, (ox, oy));
+        let rows = menu_rows(&mut rt, 4);
+        assert_eq!(
+            rows,
+            vec![
+                Action::Activate(three.clone()),
+                Action::Launch(other),
+                Action::Pin(other),
+                Action::Move(other, 1),
+                Action::Close(vec![three.clone()]),
+            ]
+        );
+        pick(&server, 3);
+        pump(&mut rt, "moved back", |rt| {
+            rt.app().dock.app_tiles() == vec![Item::App(foot), Item::App(other)]
+        });
+
+        // Pin it from its menu (fifth surface); it keeps its place.
+        let (_, ox, oy) = tile(&rt, &Item::App(other), (800, 600));
+        right_click(&server, (ox, oy));
+        let rows = menu_rows(&mut rt, 5);
+        assert_eq!(
+            rows,
+            vec![
+                Action::Activate(three.clone()),
+                Action::Launch(other),
+                Action::Pin(other),
+                Action::Move(other, -1),
+                Action::Close(vec![three.clone()]),
+            ]
+        );
+        pick(&server, 2);
+        pump(&mut rt, "pinned", |rt| {
+            rt.app().apps.pinned == vec![foot, other]
+        });
+        let text = std::fs::read_to_string(&saved).expect("saved");
+        assert_eq!(text, "foot.desktop\norg.example.Other.desktop\n");
+        let mode = std::fs::metadata(&saved).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+
+        // Drag the terminal past the other app: the order follows the pointer; the
+        // release activates nothing (no window minimized).
+        for _ in 0..5 {
+            rt.dispatch(Some(Duration::from_millis(5))).expect("shell");
+        }
+        let (_, fx, fy) = tile(&rt, &Item::App(foot), (800, 600));
+        let (_, ox, _) = tile(&rt, &Item::App(other), (800, 600));
+        server.on_server(move |h| {
+            h.pointer_to(fx, fy);
+            h.button(BTN_LEFT, ButtonState::Pressed);
+            for k in 1..=10 {
+                h.pointer_to(fx + (ox + 10.0 - fx) * f64::from(k) / 10.0, fy);
+            }
+            h.button(BTN_LEFT, ButtonState::Released);
+        });
+        pump(&mut rt, "the terminal moved after the other app", |rt| {
+            rt.app().apps.pinned == vec![other, foot]
+        });
+        for _ in 0..5 {
+            rt.dispatch(Some(Duration::from_millis(5))).expect("shell");
+        }
+        assert!(
+            rt.app()
+                .windows
+                .values()
+                .all(|w| w.state & dock::MINIMIZED == 0),
+            "the release did not activate the tile"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&saved).unwrap(),
+            "org.example.Other.desktop\nfoot.desktop\n"
+        );
+
+        // Move left from the terminal's menu puts it back first (sixth surface).
+        let (_, fx, fy) = tile(&rt, &Item::App(foot), (800, 600));
+        right_click(&server, (fx, fy));
+        let rows = menu_rows(&mut rt, 6);
+        let at = rows
+            .iter()
+            .position(|a| *a == Action::Move(foot, -1))
+            .expect("Move left");
+        assert!(!rows.contains(&Action::Move(foot, 1)), "already last");
+        pick(&server, at);
+        pump(&mut rt, "moved left", |rt| {
+            rt.app().apps.pinned == vec![foot, other]
+        });
+
+        // A press outside the menu closes it and reaches nothing (seventh surface).
+        let (_, fx, fy) = tile(&rt, &Item::App(foot), (800, 600));
+        right_click(&server, (fx, fy));
+        menu_rows(&mut rt, 7);
+        server.on_server(|h| {
+            h.pointer_to(20.0, 20.0);
+            h.button(BTN_LEFT, ButtonState::Pressed);
+            h.button(BTN_LEFT, ButtonState::Released);
+        });
+        pump(&mut rt, "dismissed by the press", |rt| {
+            rt.app().menu.is_none()
+        });
+        for c in [&mut c1, &mut c2, &mut c3] {
+            c.roundtrip();
+            assert!(
+                c.events.buttons_pressed.is_empty(),
+                "the press reached nothing"
+            );
+        }
+
+        // Escape closes it (eighth); Close all 2 windows asks both terminals (ninth).
+        right_click(&server, (fx, fy));
+        menu_rows(&mut rt, 8);
+        tap(&server, 1);
+        pump(&mut rt, "closed by Escape", |rt| rt.app().menu.is_none());
+        right_click(&server, (fx, fy));
+        let rows = menu_rows(&mut rt, 9);
+        assert!(matches!(rows.last(), Some(Action::Close(ids)) if ids.len() == 2));
+        pick(&server, rows.len() - 1);
+        pump(&mut rt, "the menu closed by Close all", |rt| {
+            rt.app().menu.is_none()
+        });
+        for _ in 0..5 {
+            rt.dispatch(Some(Duration::from_millis(5))).expect("shell");
+        }
+        c1.dispatch_until("close asked of one", |e| e.close_requested);
+        c2.dispatch_until("close asked of two", |e| e.close_requested);
+        c3.roundtrip();
+        assert!(!c3.events.close_requested, "not the other app's window");
+
+        // The pins are read back by a new shell.
+        let again = Shell::new(apps(), Some(state.clone()));
+        assert_eq!(again.apps.pinned, vec![foot, other]);
+    });
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The launcher's app menu (owner, 2026-12-12): the Menu key on an app in the pinned
+/// grid opens Open and Unpin from dock; Unpin takes the app off the dock and out of
+/// the grid; the launcher stays open.
+#[test]
+fn the_launcher_menu_unpins_an_app() {
+    use super::harness::keys::{ALT, SPACE, TAB};
+    use sash_shell::menu::Action;
+    const MENU_KEY: u32 = 127;
+    let mut harness = Harness::new();
+    harness.server.state.set_layout_area((1600, 1000).into());
+    let stream = harness.server.state.privileged_connection_for_tests();
+    harness.run_with_remote(move |server| {
+        let mut rt = Runtime::connect(stream, Shell::new(apps(), None), |s, ctl| s.start(ctl))
+            .expect("the shell");
+        pump(&mut rt, "the dock", |rt| rt.size(2).is_some());
+        let foot = rt.app().apps.pinned[0];
+        server.on_server(|h| h.chord(&[ALT, SPACE]));
+        pump(&mut rt, "the launcher", |rt| {
+            rt.app().launcher_open && rt.size(3).is_some()
+        });
+        for _ in 0..5 {
+            rt.dispatch(Some(Duration::from_millis(5))).expect("shell");
+        }
+        // From the search field, Tab reaches "All apps", then the first pinned app.
+        tap(&server, TAB);
+        tap(&server, TAB);
+        tap(&server, MENU_KEY);
+        let rows = menu_rows(&mut rt, 4);
+        assert_eq!(rows, vec![Action::Launch(foot), Action::Unpin(foot)]);
+        pick(&server, 1);
+        pump(&mut rt, "unpinned", |rt| rt.app().apps.pinned.is_empty());
+        assert!(rt.app().launcher_open, "the launcher stays open");
+        assert!(
+            rt.app().dock.tile_rect(&Item::App(foot)).is_none(),
+            "off the dock"
+        );
+    });
+}
+
+/// Settings as an app (owner, 2026-12-12: "like an actual installed app"): its window
+/// is an app tile on the dock (not a window tile), the launcher finds it by a keyword,
+/// and launching it while it is open brings its window forward (sash-wm starts it
+/// once; no activation token, no second Settings).
+#[test]
+fn settings_is_an_app_on_the_dock_and_in_the_launcher() {
+    use super::harness::keys::{ALT, ENTER, SPACE};
+    let mut harness = Harness::new();
+    harness.server.state.set_layout_area((1600, 1000).into());
+    let stream = harness.server.state.privileged_connection_for_tests();
+    let socket = harness.socket_path();
+    harness.run_with_remote(move |server| {
+        let mut apps = apps();
+        apps.add_settings();
+        let settings = apps.settings.expect("added");
+        let mut rt = Runtime::connect(stream, Shell::new(apps, None), |s, ctl| s.start(ctl))
+            .expect("the shell");
+        pump(&mut rt, "the dock", |rt| rt.size(2).is_some());
+        let mut s = TestClient::connect(&socket);
+        let _ws = s.create_window_titled("Settings", "sash-settings");
+        let mut o = TestClient::connect(&socket);
+        let _wo = o.create_window_titled("other", "org.example.Other");
+        pump(&mut rt, "both listed", |rt| rt.app().windows.len() == 2);
+        let tiles = rt.app().dock.app_tiles();
+        assert!(
+            tiles.contains(&Item::App(settings)),
+            "an app tile: {tiles:?}"
+        );
+        assert!(
+            !rt.app()
+                .dock
+                .items()
+                .iter()
+                .any(|i| matches!(i, Item::Window(_))),
+            "no window tile for it"
+        );
+        server.on_server(|h| {
+            h.run_until("the other window focused", |h| {
+                h.server.state.windows.layout.focused() == Some(WindowId(2))
+            });
+        });
+        // Alt+Space, "wallp" (a keyword of Settings only), Enter.
+        server.on_server(|h| h.chord(&[ALT, SPACE]));
+        pump(&mut rt, "the launcher open", |rt| {
+            rt.app().launcher_open && rt.size(3).is_some()
+        });
+        for key in [17u32, 30, 38, 38, 25] {
+            tap(&server, key);
+        }
+        tap(&server, ENTER);
+        pump(&mut rt, "Settings launched", |rt| {
+            !rt.app().launcher_open
+                && rt.app().recents.first().map(|r| r.id.as_str())
+                    == Some(sash_shell::apps::SETTINGS_ID)
+        });
+        server.on_server(|h| {
+            h.run_until("the Settings window brought forward", |h| {
+                h.server.state.windows.layout.focused() == Some(WindowId(1))
+            });
+            assert_eq!(
+                h.server.state.activation.tokens().count(),
+                0,
+                "no token: nothing new was started"
+            );
+        });
+    });
+}
+
+/// A notification as an app sends it (made-up content).
+fn notification(
+    summary: &str,
+    actions: &[&str],
+    expire_timeout: i32,
+) -> sash_shell::notifications::Request {
+    sash_shell::notifications::Request {
+        app_name: "Mail".into(),
+        app_icon: String::new(),
+        summary: summary.into(),
+        body: "Alex Doe: lunch at noon?".into(),
+        actions: actions.iter().map(|a| a.to_string()).collect(),
+        hints: Default::default(),
+        expire_timeout,
+    }
+}
+
+/// The banners' layer surfaces as the compositor placed them, top to bottom.
+fn banners(h: &mut Harness) -> Vec<crate::layout::Rect> {
+    let mut rects: Vec<_> = h
+        .server
+        .state
+        .layers
+        .entries
+        .iter()
+        .filter(|e| e.namespace == "notification" && e.mapped.is_some())
+        .map(|e| e.rect)
+        .collect();
+    rects.sort_by_key(|r| r.y);
+    rects
+}
+
+/// The banners once `done` holds for them: the shell and the compositor take turns
+/// (the shell draws and commits, the compositor maps and places).
+fn banners_when(
+    rt: &mut Runtime<Shell>,
+    server: &super::harness::Remote,
+    what: &str,
+    done: impl Fn(&[crate::layout::Rect]) -> bool,
+) -> Vec<crate::layout::Rect> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        for _ in 0..3 {
+            rt.dispatch(Some(Duration::from_millis(2))).expect("shell");
+        }
+        let out = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let kept = out.clone();
+        server.on_server(move |h| {
+            for _ in 0..3 {
+                h.step();
+            }
+            *kept.lock().unwrap() = banners(h);
+        });
+        let rects = out.lock().unwrap().clone();
+        if done(&rects) {
+            return rects;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for {what}: {rects:?}"
+        );
+    }
+}
+
+/// Notifications (B4a, CLAUDE.md "Notifications"): a banner per notification on the
+/// top layer, 13 from the top and right, 377 wide, newest at the top and the others
+/// moved down 8 apart; the close button dismisses (reason 2); an action sends an
+/// activation token, then the action, then closes (reason 2); the app's own close
+/// closes (reason 3); a banner whose time is up goes and stays in the list.
+#[test]
+fn notifications_show_as_banners_stack_and_close() {
+    use sash_shell::notifications::{Reason, Signal, server::Notifications};
+    let mut harness = Harness::new();
+    harness.server.state.set_layout_area((1600, 1100).into());
+    let stream = harness.server.state.privileged_connection_for_tests();
+    harness.run_with_remote(move |server| {
+        let (n, feed) = Notifications::for_tests();
+        let shell = Shell::new(apps(), None).with_notifications(Some(n));
+        let mut rt = Runtime::connect(stream, shell, |s, ctl| s.start(ctl)).expect("the shell");
+        pump(&mut rt, "the dock", |rt| rt.size(2).is_some());
+
+        let first = feed.notify(
+            0,
+            notification("Lunch", &["default", "Open", "reply", "Reply"], 0),
+        );
+        pump(&mut rt, "the first banner", |rt| {
+            rt.app().banner_surfaces().len() == 1
+        });
+        let first_rect = banners_when(&mut rt, &server, "the banner mapped", |r| r.len() == 1)[0];
+        assert_eq!(
+            (first_rect.x + first_rect.w, first_rect.y, first_rect.w),
+            (1600 - 13, 13, 377)
+        );
+
+        let second = feed.notify(0, notification("Build done", &[], 0));
+        pump(&mut rt, "two banners", |rt| {
+            rt.app().banner_surfaces().len() == 2
+        });
+        let rects = banners_when(&mut rt, &server, "the first moved down", |r| {
+            r.len() == 2 && r[1].y > 13
+        });
+        let (top, below) = (rects[0], rects[1]);
+        assert_eq!(top.y, 13, "the newest at the top");
+        assert_eq!(below.y, top.y + top.h + 8, "8 apart");
+        assert_eq!(below.h, first_rect.h, "the first one, moved");
+
+        // A replacement of the top banner that makes it taller (actions now): the one
+        // below moves down with it.
+        assert_eq!(
+            feed.notify(second, notification("Build done", &["log", "Show log"], 0)),
+            second
+        );
+        let rects = banners_when(&mut rt, &server, "the top banner taller", move |r| {
+            r.len() == 2 && r[0].h > top.h && r[1].y == 13 + r[0].h + 8
+        });
+        let top = rects[0];
+
+        // The close button of the top banner (21 x 21, 13 from its top right corner).
+        server.on_server(move |h| {
+            h.pointer_to(
+                f64::from(top.x + top.w - 13 - 10),
+                f64::from(top.y + 13 + 10),
+            );
+            h.button(BTN_LEFT, ButtonState::Pressed);
+            h.button(BTN_LEFT, ButtonState::Released);
+        });
+        pump(&mut rt, "the top banner dismissed", |rt| {
+            rt.app().banner_surfaces().len() == 1
+        });
+        let mut signals = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while signals.is_empty() && Instant::now() < deadline {
+            rt.dispatch(Some(Duration::from_millis(5))).expect("shell");
+            signals.extend(feed.signals());
+        }
+        assert_eq!(signals, vec![Signal::Closed(second, Reason::Dismissed)]);
+
+        // Reply: the second of two buttons sharing the row (Open, Reply), 34 high.
+        let rect = banners_when(&mut rt, &server, "one banner, back at the top", |r| {
+            r.len() == 1 && r[0].y == 13
+        })[0];
+        server.on_server(move |h| {
+            let half = (377 - 2 * 13 - 8) / 2;
+            h.pointer_to(
+                f64::from(rect.x + 13 + half + 8 + half / 2),
+                f64::from(rect.y + rect.h - 13 - 17),
+            );
+            h.button(BTN_LEFT, ButtonState::Pressed);
+            h.button(BTN_LEFT, ButtonState::Released);
+        });
+        let mut signals = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while signals.len() < 2 && Instant::now() < deadline {
+            rt.dispatch(Some(Duration::from_millis(5))).expect("shell");
+            signals.extend(feed.signals());
+        }
+        match &signals[..] {
+            [
+                Signal::Action { id, key, token },
+                Signal::Closed(closed, Reason::Dismissed),
+            ] => {
+                assert_eq!((*id, key.as_str(), *closed), (first, "reply", first));
+                assert!(!token.is_empty(), "an activation token from the compositor");
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(rt.app().banner_surfaces().is_empty());
+
+        // The app closes its own notification.
+        let third = feed.notify(0, notification("Call", &[], 0));
+        pump(&mut rt, "a banner", |rt| {
+            rt.app().banner_surfaces().len() == 1
+        });
+        assert!(feed.close(third));
+        pump(&mut rt, "closed by the app", |rt| {
+            rt.app().banner_surfaces().is_empty()
+        });
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut signals = Vec::new();
+        while signals.is_empty() && Instant::now() < deadline {
+            rt.dispatch(Some(Duration::from_millis(5))).expect("shell");
+            signals.extend(feed.signals());
+        }
+        assert_eq!(signals, vec![Signal::Closed(third, Reason::Closed)]);
+        assert!(!feed.close(third), "an unknown id");
+
+        // Its own short time: the banner goes, the notification stays (no signal).
+        let fourth = feed.notify(0, notification("Soon gone", &[], 200));
+        pump(&mut rt, "a banner", |rt| {
+            rt.app().banner_surfaces().len() == 1
+        });
+        pump(&mut rt, "its time up", |rt| {
+            rt.app().banner_surfaces().is_empty()
+        });
+        assert!(rt.app().center.note(fourth).is_some(), "kept for the list");
+        assert!(feed.signals().is_empty());
+        banners_when(&mut rt, &server, "no banner left", |r| r.is_empty());
+
+        // A banner made below another: the first one's time is up (kept), a newer one
+        // shows, then the first is replaced: it shows again in its place, under the
+        // newer one (its margin set before its first configure).
+        let older = feed.notify(0, notification("Older", &[], 200));
+        pump(&mut rt, "a banner", |rt| {
+            rt.app().banner_surfaces().len() == 1
+        });
+        pump(&mut rt, "its time up", |rt| {
+            rt.app().banner_surfaces().is_empty()
+        });
+        feed.notify(0, notification("Newer", &[], 0));
+        pump(&mut rt, "the newer banner", |rt| {
+            rt.app().banner_surfaces().len() == 1
+        });
+        assert_eq!(
+            feed.notify(older, notification("Older again", &[], 0)),
+            older
+        );
+        let rects = banners_when(&mut rt, &server, "the older one below", |r| {
+            r.len() == 2 && r[1].y == 13 + r[0].h + 8
+        });
+        assert_eq!(rects[0].y, 13);
+    });
+}
+
+/// The name of the popover's focused control (an own name, not client text).
+fn popover_focus(rt: &Runtime<Shell>) -> Option<String> {
+    let p = rt.app().popover.as_ref()?;
+    let focused = p.ui.focused()?;
+    p.ui.semantics()
+        .iter()
+        .find(|s| s.id == focused)
+        .and_then(|s| match &s.name {
+            Some(sash_ui::Text::Own(n)) => Some(n.to_string()),
+            _ => None,
+        })
+}
+
+/// Presses `key` until the popover's focus is `name` (a key sent before the popover
+/// holds the keyboard is sent again), at most 12 times.
+fn popover_reach(rt: &mut Runtime<Shell>, server: &super::harness::Remote, key: u32, name: &str) {
+    for _ in 0..12 {
+        if popover_focus(rt).as_deref() == Some(name) {
+            return;
+        }
+        let before = popover_focus(rt);
+        tap(server, key);
+        let t = Instant::now();
+        while popover_focus(rt) == before && t.elapsed() < Duration::from_millis(200) {
+            rt.dispatch(Some(Duration::from_millis(5))).expect("shell");
+        }
+    }
+    panic!("{name} not reached: {:?}", popover_focus(rt));
+}
+
+/// The calendar's list end to end (B4b): two notifications with banners; the clock
+/// opens the calendar, which lists both; its close button (reached by Tab) closes one
+/// (the app hears reason 2) and takes its banner away; Clear all closes the rest.
+#[test]
+fn the_calendar_lists_notifications_and_closes_them() {
+    use sash_shell::notifications::{Reason, Signal, server::Notifications};
+    let mut harness = Harness::new();
+    harness.server.state.set_layout_area((1600, 1100).into());
+    let stream = harness.server.state.privileged_connection_for_tests();
+    harness.run_with_remote(move |server| {
+        let (n, feed) = Notifications::for_tests();
+        let shell = Shell::new(apps(), None).with_notifications(Some(n));
+        let mut rt = Runtime::connect(stream, shell, |s, ctl| s.start(ctl)).expect("the shell");
+        pump(&mut rt, "the dock", |rt| rt.size(2).is_some());
+        let first = feed.notify(0, notification("Lunch", &[], 0));
+        let second = feed.notify(0, notification("Build done", &[], 0));
+        pump(&mut rt, "two banners", |rt| rt.app().banner_surfaces().len() == 2);
+
+        // The clock (found by its name) opens the calendar.
+        let (x, y) = {
+            let dock = &rt.app().dock.ui;
+            let clock = dock
+                .semantics()
+                .iter()
+                .find(|s| matches!(&s.name, Some(sash_ui::Text::Own(n)) if n == "Clock: calendar"))
+                .map(|s| s.id)
+                .expect("the clock");
+            let r = dock.tree().get(clock).unwrap().rect();
+            let width = dock.tree().get(dock.root()).unwrap().rect().w;
+            let left = (1600 - width) / 2;
+            let top = 1100 - dock::MARGIN - dock::HEIGHT;
+            (f64::from(left + r.x + r.w / 2), f64::from(top + r.y + r.h / 2))
+        };
+        server.on_server(move |h| {
+            h.pointer_to(x, y);
+            h.button(BTN_LEFT, ButtonState::Pressed);
+            h.button(BTN_LEFT, ButtonState::Released);
+        });
+        let closes = |rt: &Runtime<Shell>| {
+            rt.app().popover.as_ref().map_or(0, |p| {
+                p.ui.semantics()
+                    .iter()
+                    .filter(|s| matches!(&s.name, Some(sash_ui::Text::Own(n)) if n == "Close notification"))
+                    .count()
+            })
+        };
+        pump(&mut rt, "the calendar with two notifications", |rt| {
+            rt.app()
+                .popover
+                .as_ref()
+                .is_some_and(|p| p.kind == sash_shell::popover::Kind::Calendar)
+                && closes(rt) == 2
+        });
+
+        // Tab reaches the list (a group: Clear all first), Down its first close button
+        // (the newest's), Enter.
+        use super::harness::keys::{DOWN, ENTER, TAB};
+        popover_reach(&mut rt, &server, TAB, "Clear all");
+        popover_reach(&mut rt, &server, DOWN, "Close notification");
+        tap(&server, ENTER);
+        pump(&mut rt, "one left", |rt| {
+            closes(rt) == 1 && rt.app().banner_surfaces().len() == 1
+        });
+        assert_eq!(feed.signals(), vec![Signal::Closed(second, Reason::Dismissed)]);
+
+        popover_reach(&mut rt, &server, TAB, "Clear all");
+        tap(&server, ENTER);
+        pump(&mut rt, "none left", |rt| {
+            closes(rt) == 0 && rt.app().banner_surfaces().is_empty()
+        });
+        assert_eq!(feed.signals(), vec![Signal::Closed(first, Reason::Dismissed)]);
+        assert!(rt.app().popover.is_some(), "the calendar stays open");
+    });
 }

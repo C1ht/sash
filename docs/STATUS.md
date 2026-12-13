@@ -43,16 +43,36 @@ A Wayland desktop environment in Rust, targeting Debian 13 (trixie). Crates:
   log out, the launcher's dismiss grab); xdg-activation tokens; minimize.
 - **D3** sash-shell: the dock (pinned and running apps, indicators, minimized windows,
   the clock) and the wallpaper; sash-wm starts it and restarts it.
-- **D4** the launcher: search, pinned grid, all apps, Recent with Clear, Files and
-  Downloads, Settings, Power (with confirmation for power off and restart).
+- **D4** the launcher: search, pinned grid, all apps, Power (with confirmation for
+  power off and restart). Redrawn to the mockup 08 on 2026-12-12: recent files (the
+  standard recently-used list) in place of Recent, Files, Downloads and the Settings
+  pill; the account in the footer.
 - **D5/D6** the settings protocol `sash_settings_v1` and sash-wm's private state file;
   every setting sash-wm honours (appearance, accent, dim, dock position, wallpaper,
   default mode, focus follows the pointer, keyboard layout and repeat, cursor size,
-  pointer speed, natural scrolling, tap to click); PNG and SVG wallpapers decoded by
-  the shell, never by the compositor.
+  pointer speed, natural scrolling, tap to click); PNG and SVG wallpapers (JPEG too
+  since 2026-12-12) decoded by the shell, never by the compositor.
 - **D7** the Settings app: a page per group, a picker per setting, applied at once.
 - **D10** proof in a Debian 13 VM with the release builds: the desktop scenario passes
   7 of 7 and the full scenario 38 of 38; screenshots looked at.
+- **Panels from the mockups (2026-12-12, uncommitted):** the launcher, the dock, its
+  quick settings and calendar popovers and Settings drawn to the mockups 08, 09, 11,
+  12 and 13; real background blur in sash-wm (sash_blur_v1); the settings glass, blur
+  strength, icon theme and interface font; D-Bus pages and controls shown unavailable
+  (docs/plan.md, "Panels from the mockups"). Not run in the VM yet.
+- **B1 (2026-12-12, uncommitted):** volume, the microphone and the Sound page through
+  wpctl; brightness through logind on laptops; zbus 5.19 in sash-shell only
+  (docs/plan.md, "B1"). - **B2 (2026-12-12, uncommitted):** Wi-Fi through NetworkManager: the quick settings
+  tile, the Settings Network page (join with a password, saved for the user only).
+- **B3 (2026-12-12, uncommitted):** Bluetooth through BlueZ: the quick settings tile,
+  the Settings Bluetooth page (paired devices, connect, disconnect; no pairing yet).
+  B4a (notifications: the server, banners, Do not disturb, the Settings page) and
+  B4b (the list in the calendar popover): built (2026-12-13, uncommitted).
+- **Launcher (2026-12-13):** 843 x 712, wider than a dock with a few apps.
+- **Focus (2026-12-13):** apps started from the launcher by keyboard take focus
+  (the typing guard no longer counts key releases; Settings counts as a launch).
+- **Launcher (2026-12-12):** about 30% smaller (691 x 680).
+- **Launcher fix (2026-12-12):** it opens every time from the keyboard.
 - **Fixes found on the way:** renderer retries skipped under load; float-all letting a
   shrink-floated window return; a banded default wallpaper; launches failing when
   $HOME was missing; the VM image build hiding a failed build.
@@ -72,7 +92,8 @@ floor 2.39), check-clients and the similarity check pass. The fresh clone passed
    `cargo build -p sash-wm -p sash-shell -p sash-settings`, then from a text console
    `SASH_DEBUG_PROGRAM_DIR="$PWD/target/debug" tools/stage-c.sh 300 desktop1`. The
    launcher's Settings button needs `/usr/bin/sash-settings` (root-owned, sudo).
-2. **JPEG wallpapers** need a new crate (zune-jpeg): approve, or PNG and SVG only?
+2. **JPEG wallpapers**: approved 2026-12-12 (zune-jpeg, uncommitted); the side cap
+   (16384, 1 GiB decoded) is a proposal to lower (docs/plan.md, "Adding a wallpaper").
 3. **Screen readers** (AccessKit) bring a D-Bus stack: approve, or keep as a known
    limit? The accessibility tree and keyboard navigation already exist.
 4. **CLAUDE.md** does not record the usable-desktop decisions yet (needs approval).
@@ -86,12 +107,11 @@ floor 2.39), check-clients and the similarity check pass. The fresh clone passed
 
 - **D8** snapped groups in floating mode: snapped windows share edges like tiles
   (behaviour schematic, diagram 3); halves, thirds and quarters.
-- **D9** blur, shadows and grain: the glass dock and launcher of the design (opaque for
-  now); needs an investigation of how the shell asks for blur first.
+- **D9** shadows and grain (the blur is built: "Panels from the mockups").
 - **Packaging:** a .deb that installs the binaries root-owned in /usr/bin, the
   Wayland session file for display managers, the fonts' licences.
-- **Later shell features:** the tray, notifications, volume and network (zbus, after
-  its own investigation); workspaces; multi-monitor.
+- **Later shell features:** the tray, notifications, volume and network (the D-Bus
+  investigation is written, docs/dbus-investigation.md, waiting for the owner); workspaces; multi-monitor.
 - **Known limits:** automatic appearance means dark (no source yet); English day and
   month names in the clock; no IME; no transparency setting until blur exists; tiled
   windows show no title; real icons replace the stand-in plates when a designer makes

@@ -776,8 +776,21 @@ proptest! {
         for (w, before) in &plain {
             let after = layout.rect_of(*w).expect("still floating");
             prop_assert_eq!((after.w, after.h), (before.w, before.h), "size kept");
+            if reserved == 0 {
+                // The panel's reservation was refused (the usable area would go under
+                // the 640 x 360 cap): nothing changed, so nothing moves, not even a
+                // window a mouse drag left above the top (owner, 2026-12-10: only a
+                // real change of the usable area moves it back). Found by this test,
+                // 2026-12-12.
+                prop_assert_eq!(after, *before, "the area did not change");
+                moved.push((*w, after));
+                continue;
+            }
             prop_assert!(after.y >= usable.y, "{:?} above the usable area", after);
-            if before.y >= usable.y {
+            // A window a mouse drag left past the rule (under a panel, past a side) is
+            // moved back in by a change of the usable area (owner, 2026-12-10).
+            let inside = crate::layout::geometry::is_visible_enough(*before, area);
+            if before.y >= usable.y && inside {
                 prop_assert_eq!(after.y, before.y, "a window below the panel moved");
             } else {
                 prop_assert!(reserved > 0);

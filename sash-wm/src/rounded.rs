@@ -17,12 +17,13 @@
 use smithay::{
     backend::renderer::{
         element::{
-            Element, Id, Kind, RenderElement, UnderlyingStorage,
-            surface::WaylandSurfaceRenderElement,
+            Element, Id, Kind, RenderElement, UnderlyingStorage, render_elements,
+            surface::WaylandSurfaceRenderElement, texture::TextureRenderElement,
+            utils::RescaleRenderElement,
         },
         gles::{
-            GlesError, GlesFrame, GlesPixelProgram, GlesRenderer, GlesTexProgram, Uniform,
-            UniformName, UniformType, element::PixelShaderElement,
+            GlesError, GlesFrame, GlesPixelProgram, GlesRenderer, GlesTexProgram, GlesTexture,
+            Uniform, UniformName, UniformType, element::PixelShaderElement,
         },
         utils::{CommitCounter, DamageSet, OpaqueRegions},
     },
@@ -216,22 +217,36 @@ fn shape_uniforms(shape: &Shape, dx: f32, dy: f32) -> [Uniform<'static>; 2] {
     ]
 }
 
-/// A window's surface drawn through its shape (or plainly without one).
-#[derive(Debug)]
+render_elements! {
+    /// What a masked window shows: its live surfaces, or the textures kept of a closing
+    /// window's last frame (ghosts.rs).
+    pub Content<=GlesRenderer>;
+    Surface=WaylandSurfaceRenderElement<GlesRenderer>,
+    Texture=TextureRenderElement<GlesTexture>,
+}
+
+/// A window's surface drawn through its shape (or plainly without one), scaled about
+/// a point while the window moves and changes size (motion.rs; scale 1 otherwise).
 pub struct MaskedSurface {
-    inner: WaylandSurfaceRenderElement<GlesRenderer>,
+    inner: RescaleRenderElement<Content>,
     /// The mask program and the window's shape in output pixels.
     mask: Option<(GlesTexProgram, Shape)>,
 }
 
 impl MaskedSurface {
-    pub fn new(
-        inner: WaylandSurfaceRenderElement<GlesRenderer>,
+    /// `inner` scaled by `scale` about `origin` (output pixels). The mask's map is
+    /// taken from where the element is drawn, so the shape stays exact.
+    pub fn scaled(
+        inner: impl Into<Content>,
+        origin: Point<i32, Physical>,
+        scale: Scale<f64>,
         mask: Option<(GlesTexProgram, Shape)>,
     ) -> Self {
+        let inner: Content = inner.into();
         // Only buffers drawn untransformed are masked (the texture-to-pixel map below
         // assumes it); clients practically never set a buffer transform.
         let mask = mask.filter(|_| inner.transform() == Transform::Normal);
+        let inner = RescaleRenderElement::from_element(inner, origin, scale);
         Self { inner, mask }
     }
 }

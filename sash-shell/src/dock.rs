@@ -7,14 +7,27 @@
 //! a 21 x 5 accent pill (focused; the launcher while it is open). No tray glyphs until
 //! something feeds them (no dead controls).
 //!
+//! Pinned apps are kept in the shell's state (pins.rs). Every app tile, pinned or
+//! running, can be moved (owner, 2026-12-12, "like on Windows on the taskbar"): dragged
+//! along the dock it follows the pointer, drawn above the others, and takes its new
+//! place among the app tiles as the pointer passes them; the others glide out of its
+//! way and it glides into its place when let go (owner, 2026-12-12: "a bit more smooth
+//! and animated"; 233 ms, the design's travel time and curve). The menu's Move left
+//! and Move right do the same by keyboard, gliding too. Only the drawing glides: the
+//! order, hit-testing and focus are final at once; Animations off makes them jump. The order of app tiles is kept while each app is there (pinned, or with
+//! a window, minimized included); the pinned apps' order is saved, a running app's
+//! place is forgotten when its last window closes. New apps join at the end. A
+//! right-click (or the Menu key) opens a tile's menu (menu.rs).
+//!
 //! Opaque for now (the spec's reduce-transparency look: the chrome colour) until the
 //! compositor draws blur (docs/plan.md, "Usable desktop", decision 8).
 
-use std::{cell::RefCell, collections::HashMap, rc::Rc};
+use std::{cell::RefCell, collections::HashMap, rc::Rc, time::Duration};
 
 use sash_text::ClientText;
 use sash_ui::{
-    Align, Indicator, IndicatorSide, Insets, Node, NodeId, Size, TextStyle, Ui, UiEvent,
+    Align, Indicator, IndicatorSide, Insets, Node, NodeId, Rect, Size, TextStyle, Ui, UiEvent,
+    anim::TRAVEL,
     icon::{IconLoader, IconName, IconSource, Symbol, SymbolIcon, ThemedIcon},
     theme::{Surface, TextLevel, Theme},
 };
@@ -30,17 +43,39 @@ pub const MARGIN: i32 = 13;
 /// The first-party panel rule: the visible size plus the margin.
 pub const ZONE: i32 = HEIGHT + MARGIN;
 pub const RADIUS: f32 = 34.0;
-/// The separator's length.
+/// The separator's length, and its margin on each side (docs/design.md, "PANELS":
+/// 1 x 34, margin 0 9).
 const SEPARATOR: i32 = 34;
+const SEPARATOR_MARGIN: i32 = 9;
+/// The right zone: glyphs 21, the clock 72 wide; between its items a 9 px spacer in
+/// the dock's 8 px gap, so 25 between them (the mockup).
+const ZONE_GLYPH: i32 = 21;
+const ZONE_GAP: i32 = 25;
+const CLOCK_WIDTH: i32 = 72;
+/// A right-zone glyph's hit area: the glyph centred in a 34 square (34, the button
+/// height), drawn without a fill until hovered.
+const ZONE_BUTTON: i32 = 34;
 
 /// What a dock tile stands for.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Item {
     Launcher,
     /// An app (an index into `Apps::entries`).
     App(usize),
     /// A window shown on its own (minimized, or of no known app): its identifier.
     Window(String),
+}
+
+/// What the dock's tiles asked for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DockEvent {
+    Activated(Item),
+    /// A tile's menu, with the tile's rectangle (the dock surface's coordinates).
+    Menu(Item, Rect),
+    /// The network or the volume glyph: quick settings, over that control's rectangle.
+    QuickSettings(Rect),
+    /// The clock: the calendar, over the clock's rectangle.
+    Calendar(Rect),
 }
 
 /// A window as the dock knows it.
@@ -85,8 +120,20 @@ pub struct Dock {
     pub side: Side,
     row: NodeId,
     items: Vec<(NodeId, Item)>,
+    /// The app tiles' order (`Item::App` only): those shown, and running apps whose
+    /// windows are all minimized (they keep their place).
+    order: Vec<Item>,
+    /// Where the app tiles were drawn before a move, until `settle` starts their glides.
+    moved_from: Option<HashMap<Item, Rect>>,
+    /// The tile held by the pointer, and where its start edge is to be drawn along the
+    /// dock (logical).
+    held: Option<(Item, i32)>,
     time: Option<NodeId>,
     date: Option<NodeId>,
+    /// The right zone's controls.
+    network: Option<NodeId>,
+    volume: Option<NodeId>,
+    clock: Option<NodeId>,
     loader: Rc<RefCell<IconLoader>>,
 }
 
@@ -110,13 +157,22 @@ impl Dock {
             side,
             row,
             items: Vec::new(),
+            order: Vec::new(),
+            moved_from: None,
+            held: None,
             time: None,
             date: None,
+            network: None,
+            volume: None,
+            clock: None,
             loader,
         }
     }
 
     fn icon_for(&self, apps: &Apps, entry: Option<usize>) -> Rc<dyn IconSource> {
+        if entry.is_some() && entry == apps.settings {
+            return SymbolIcon::new(self.loader.clone(), Symbol::Settings);
+        }
         let named = entry
             .and_then(|i| apps.entries[i].icon.as_deref())
             .filter(|n| !n.starts_with('/'))
@@ -127,22 +183,44 @@ impl Dock {
         }
     }
 
-    /// The tiles the dock shows now, in order.
-    pub fn wanted(apps: &Apps, windows: &HashMap<u64, Win>) -> Vec<Item> {
-        let mut items = vec![Item::Launcher];
-        items.extend(apps.pinned.iter().map(|&i| Item::App(i)));
-        // Running apps that are not pinned, once each, in window order.
+    /// The tiles the dock shows now, in order; brings the app order up to date.
+    pub fn wanted(&mut self, apps: &Apps, windows: &HashMap<u64, Win>) -> Vec<Item> {
         let mut keys: Vec<&u64> = windows.keys().collect();
         keys.sort();
+        // Apps that are there: pinned (in pinned order), then running ones in window
+        // order; `shown` leaves out those whose windows are all minimized.
+        let mut there: Vec<usize> = apps.pinned.clone();
+        let mut shown: Vec<usize> = apps.pinned.clone();
         for key in &keys {
             let w = &windows[key];
-            if w.state & MINIMIZED != 0 {
-                continue;
+            if let Some(i) = apps.for_app_id(&w.app_id) {
+                if !there.contains(&i) {
+                    there.push(i);
+                }
+                if w.state & MINIMIZED == 0 && !shown.contains(&i) {
+                    shown.push(i);
+                }
             }
-            match apps.for_app_id(&w.app_id) {
-                Some(i) if !items.contains(&Item::App(i)) => items.push(Item::App(i)),
-                Some(_) => {}
-                None => items.push(Item::Window(w.identifier.clone())),
+        }
+        self.order
+            .retain(|item| matches!(item, Item::App(i) if there.contains(i)));
+        for i in there {
+            if !self.order.contains(&Item::App(i)) {
+                self.order.push(Item::App(i));
+            }
+        }
+        let mut items = vec![Item::Launcher];
+        items.extend(
+            self.order
+                .iter()
+                .filter(|item| matches!(item, Item::App(i) if shown.contains(i)))
+                .cloned(),
+        );
+        // Windows of no known app, then minimized windows, after the separator.
+        for key in &keys {
+            let w = &windows[key];
+            if w.state & MINIMIZED == 0 && apps.for_app_id(&w.app_id).is_none() {
+                items.push(Item::Window(w.identifier.clone()));
             }
         }
         for key in &keys {
@@ -163,7 +241,7 @@ impl Dock {
         launcher_open: bool,
         clock: Option<Local>,
     ) -> bool {
-        let wanted = Self::wanted(apps, windows);
+        let wanted = self.wanted(apps, windows);
         let current: Vec<Item> = self.items.iter().map(|(_, i)| i.clone()).collect();
         let rebuilt = wanted != current || self.time.is_none();
         if rebuilt {
@@ -183,28 +261,47 @@ impl Dock {
                 Side::Left => IndicatorSide::Left,
                 Side::Right => IndicatorSide::Right,
             };
-            let separator = || {
-                if self.side.vertical() {
-                    Node::separator(SEPARATOR)
-                        .width(Size::Fixed(SEPARATOR))
-                        .height(Size::Fixed(1))
+            let vertical = self.side.vertical();
+            let separator = |ui: &mut Ui, row: NodeId| {
+                let (line, margin) = if vertical {
+                    (
+                        Node::separator(SEPARATOR)
+                            .width(Size::Fixed(SEPARATOR))
+                            .height(Size::Fixed(1)),
+                        Insets {
+                            top: SEPARATOR_MARGIN,
+                            bottom: SEPARATOR_MARGIN,
+                            ..Insets::default()
+                        },
+                    )
                 } else {
-                    Node::separator(SEPARATOR)
-                }
+                    (
+                        Node::separator(SEPARATOR),
+                        Insets {
+                            left: SEPARATOR_MARGIN,
+                            right: SEPARATOR_MARGIN,
+                            ..Insets::default()
+                        },
+                    )
+                };
+                let wrap = ui.add(row, Node::stack().padding(margin).align(Align::Center));
+                ui.add(wrap, line);
             };
             for item in wanted {
                 if matches!(item, Item::Window(_)) && !separated {
                     // Minimized windows and window tiles follow the separator.
-                    self.ui.add(self.row, separator());
+                    separator(&mut self.ui, self.row);
                     separated = true;
                 }
                 let node = match &item {
+                    // The launcher's glyph, without a plate (docs/design.md, "PANELS").
                     Item::Launcher => Node::tile(
                         SymbolIcon::new(self.loader.clone(), Symbol::Apps),
                         "Launcher",
                         ICON,
                         false,
-                    ),
+                    )
+                    .bare(),
                     Item::App(i) => {
                         let e = &apps.entries[*i];
                         Node::tile(self.icon_for(apps, Some(*i)), e.name.clone(), ICON, false)
@@ -218,18 +315,93 @@ impl Dock {
                         } else {
                             name
                         };
+                        let minimized = w.is_some_and(|w| w.state & MINIMIZED != 0);
                         Node::tile(self.icon_for(apps, entry), name, ICON, false)
+                            .minimized(minimized)
                     }
                 };
                 let id = self.ui.add(self.row, node.indicator_side(side));
                 self.items.push((id, item));
             }
             if !separated {
-                self.ui.add(self.row, separator());
+                separator(&mut self.ui, self.row);
             }
-            let column = self
+            // The right zone (docs/design.md, "PANELS"): the network and volume glyphs
+            // (quick settings), then the clock (the calendar). No tray capsule until
+            // something feeds it (no dead controls). Its items are ZONE_GAP apart, the
+            // first one a 9 px spacer past the dock's gap.
+            let reach = (ZONE_BUTTON - ZONE_GLYPH) / 2;
+            let lead = ZONE_GAP - GAP - reach;
+            let between = ZONE_GAP - 2 * reach;
+            let zone = if vertical {
+                Node::column().padding(Insets {
+                    top: lead,
+                    ..Insets::default()
+                })
+            } else {
+                Node::row().padding(Insets {
+                    left: lead,
+                    ..Insets::default()
+                })
+            };
+            let zone = self
                 .ui
-                .add(self.row, Node::column().align(Align::Center).named("Clock"));
+                .add(self.row, zone.spacing(between).align(Align::Center));
+            let glyph_button = |ui: &mut Ui, symbol: Symbol, name: &'static str| {
+                let button = ui.add(
+                    zone,
+                    Node::stack()
+                        .width(Size::Fixed(ZONE_BUTTON))
+                        .height(Size::Fixed(ZONE_BUTTON))
+                        .align(Align::Center)
+                        .radius(8.0)
+                        .pressable(name),
+                );
+                ui.add(
+                    button,
+                    Node::icon(SymbolIcon::new(self.loader.clone(), symbol)).icon_size(ZONE_GLYPH),
+                );
+                button
+            };
+            self.network = Some(glyph_button(
+                &mut self.ui,
+                Symbol::Wifi,
+                "Network: quick settings",
+            ));
+            self.volume = Some(glyph_button(
+                &mut self.ui,
+                Symbol::Volume,
+                "Volume: quick settings",
+            ));
+            // The clock is ZONE_GAP from the volume glyph itself: the zone's spacing
+            // reaches the glyph's box, the clock's leading inset the rest.
+            let (width, inset) = if vertical {
+                (
+                    CLOCK_WIDTH,
+                    Insets {
+                        top: reach,
+                        ..Insets::default()
+                    },
+                )
+            } else {
+                (
+                    CLOCK_WIDTH + reach,
+                    Insets {
+                        left: reach,
+                        ..Insets::default()
+                    },
+                )
+            };
+            let column = self.ui.add(
+                zone,
+                Node::column()
+                    .align(Align::Center)
+                    .width(Size::Fixed(width))
+                    .padding(inset)
+                    .radius(8.0)
+                    .pressable("Clock: calendar"),
+            );
+            self.clock = Some(column);
             self.time = Some(
                 self.ui
                     .add(column, Node::label("").text_style(TextStyle::CLOCK)),
@@ -262,11 +434,16 @@ impl Dock {
                     ind
                 }
                 Item::Window(id) => {
-                    let focused = windows
+                    let state = windows
                         .values()
-                        .any(|w| &w.identifier == id && w.state & FOCUSED != 0);
-                    if focused {
+                        .find(|w| &w.identifier == id)
+                        .map_or(0, |w| w.state);
+                    if state & FOCUSED != 0 {
                         Indicator::Pill
+                    } else if state & MINIMIZED != 0 {
+                        // The badge says it (the mockup: no dot under a minimized
+                        // window).
+                        Indicator::None
                     } else {
                         Indicator::Dot
                     }
@@ -278,6 +455,9 @@ impl Dock {
             self.ui.set_text(t, c.time());
             self.ui.set_text(d, c.date());
         }
+        if rebuilt {
+            self.show_held();
+        }
         rebuilt
     }
 
@@ -287,15 +467,242 @@ impl Dock {
     }
 
     /// What the dock was asked to do since the last call.
-    pub fn take_activated(&mut self) -> Vec<Item> {
+    pub fn take_events(&mut self) -> Vec<DockEvent> {
         self.ui
             .take_events()
             .into_iter()
             .filter_map(|e| match e {
-                UiEvent::Activated(node) => self.item(node).cloned(),
+                UiEvent::Activated(node)
+                    if Some(node) == self.network || Some(node) == self.volume =>
+                {
+                    self.ui
+                        .tree()
+                        .get(node)
+                        .map(|n| DockEvent::QuickSettings(n.rect()))
+                }
+                UiEvent::Activated(node) if Some(node) == self.clock => self
+                    .ui
+                    .tree()
+                    .get(node)
+                    .map(|n| DockEvent::Calendar(n.rect())),
+                UiEvent::Activated(node) => self.item(node).cloned().map(DockEvent::Activated),
+                // The launcher's tile has no menu.
+                UiEvent::Menu(node) => self
+                    .item(node)
+                    .filter(|i| **i != Item::Launcher)
+                    .cloned()
+                    .zip(self.ui.tree().get(node).map(|n| n.rect()))
+                    .map(|(item, rect)| DockEvent::Menu(item, rect)),
                 _ => None,
             })
             .collect()
+    }
+
+    /// The rectangle of `item`'s tile (the dock surface's coordinates).
+    pub fn tile_rect(&self, item: &Item) -> Option<Rect> {
+        let node = self
+            .items
+            .iter()
+            .find(|(_, i)| i == item)
+            .map(|(n, _)| *n)?;
+        self.ui.tree().get(node).map(|n| n.rect())
+    }
+
+    /// The tile under (x, y), the dock surface's coordinates.
+    pub fn item_at(&self, x: f64, y: f64) -> Option<&Item> {
+        let (x, y) = (x.floor() as i32, y.floor() as i32);
+        self.items
+            .iter()
+            .find(|(n, _)| {
+                self.ui
+                    .tree()
+                    .get(*n)
+                    .is_some_and(|n| n.rect().contains(x, y))
+            })
+            .map(|(_, i)| i)
+    }
+
+    /// Every tile shown, in order.
+    pub fn items(&self) -> Vec<Item> {
+        self.items.iter().map(|(_, i)| i.clone()).collect()
+    }
+
+    /// The app tiles shown, in order: the ones that can be moved.
+    pub fn app_tiles(&self) -> Vec<Item> {
+        self.items
+            .iter()
+            .filter(|(_, i)| matches!(i, Item::App(_)))
+            .map(|(_, i)| i.clone())
+            .collect()
+    }
+
+    /// Where `item` is among the app tiles, and how many there are.
+    pub fn place(&self, item: &Item) -> Option<(usize, usize)> {
+        let tiles = self.app_tiles();
+        let at = tiles.iter().position(|i| i == item)?;
+        Some((at, tiles.len()))
+    }
+
+    /// Moves app tile `item` to place `to` among the app tiles shown (clamped); returns
+    /// whether it moved. The dock is rebuilt by the next `update`.
+    pub fn move_tile(&mut self, item: &Item, to: usize) -> bool {
+        let tiles = self.app_tiles();
+        let Some(from) = tiles.iter().position(|i| i == item) else {
+            return false;
+        };
+        let to = to.min(tiles.len() - 1);
+        if from == to {
+            return false;
+        }
+        // Placed before (moving back) or after (moving on) the tile now at `to`, in the
+        // full order (which also holds apps with every window minimized).
+        let target = tiles[to].clone();
+        if self.moved_from.is_none() {
+            let drawn: HashMap<Item, Rect> = self
+                .items
+                .iter()
+                .filter(|(_, i)| matches!(i, Item::App(_)))
+                .filter_map(|(n, i)| Some((i.clone(), self.ui.drawn_rect(*n)?)))
+                .collect();
+            self.moved_from = Some(drawn);
+        }
+        self.order.retain(|i| i != item);
+        let at = self
+            .order
+            .iter()
+            .position(|i| *i == target)
+            .unwrap_or(self.order.len());
+        let at = if to > from { at + 1 } else { at };
+        self.order.insert(at.min(self.order.len()), item.clone());
+        true
+    }
+
+    fn node_of(&self, item: &Item) -> Option<NodeId> {
+        self.items.iter().find(|(_, i)| i == item).map(|(n, _)| *n)
+    }
+
+    /// After a move and the `update` that showed it: the tiles that changed place
+    /// glide there from where they were drawn (`animate`), else they are there at once.
+    pub fn settle(&mut self, now: Duration, animate: bool) {
+        let Some(before) = self.moved_from.take() else {
+            return;
+        };
+        if !animate {
+            return;
+        }
+        let held = self.held.as_ref().map(|(i, _)| i.clone());
+        for (item, from) in before {
+            if Some(&item) == held.as_ref() {
+                continue;
+            }
+            let Some(node) = self.node_of(&item) else {
+                continue;
+            };
+            let place = self.ui.tree().get(node).map(|n| n.rect());
+            if place.is_some_and(|p| (p.x, p.y) != (from.x, from.y)) {
+                self.ui.slide_from(node, from, now, TRAVEL);
+            }
+        }
+    }
+
+    /// Holds app tile `item` with its start edge at `along` (logical, along the dock),
+    /// kept between the first and the last app tile's places.
+    pub fn hold(&mut self, item: &Item, along: i32) {
+        self.held = Some((item.clone(), along));
+        self.show_held();
+    }
+
+    /// Puts the held tile down: it glides from where it is drawn into its place
+    /// (`animate`), else it is there at once.
+    pub fn put_down(&mut self, now: Duration, animate: bool) {
+        let Some((item, _)) = self.held.take() else {
+            return;
+        };
+        let drawn = self.node_of(&item).and_then(|n| self.ui.drawn_rect(n));
+        self.ui.lift(None);
+        if animate && let (Some(node), Some(from)) = (self.node_of(&item), drawn) {
+            self.ui.slide_from(node, from, now, TRAVEL);
+        }
+    }
+
+    /// Draws the held tile where it is held (again after a rebuild: new nodes).
+    fn show_held(&mut self) {
+        let Some((item, along)) = self.held.clone() else {
+            return;
+        };
+        let Some(node) = self.node_of(&item) else {
+            self.held = None;
+            self.ui.lift(None);
+            return;
+        };
+        let vertical = self.side.vertical();
+        let start = |r: Rect| if vertical { r.y } else { r.x };
+        let places: Vec<i32> = self
+            .app_tiles()
+            .iter()
+            .filter_map(|i| self.tile_rect(i))
+            .map(start)
+            .collect();
+        let (Some(&first), Some(&last), Some(place)) = (
+            places.iter().min(),
+            places.iter().max(),
+            self.tile_rect(&item),
+        ) else {
+            return;
+        };
+        let d = (along.clamp(first, last) - start(place)) as f32;
+        let offset = if vertical { (0.0, d) } else { (d, 0.0) };
+        self.ui.lift(Some((node, offset)));
+    }
+
+    /// The pinned apps in dock order (what pins.rs saves).
+    pub fn pinned_order(&self, apps: &Apps) -> Vec<usize> {
+        let mut pinned: Vec<usize> = self
+            .order
+            .iter()
+            .filter_map(|item| match item {
+                Item::App(i) if apps.pinned.contains(i) => Some(*i),
+                _ => None,
+            })
+            .collect();
+        // Pinned since the last update: at the end, as `wanted` will put them.
+        let new: Vec<usize> = apps
+            .pinned
+            .iter()
+            .copied()
+            .filter(|i| !pinned.contains(i))
+            .collect();
+        pinned.extend(new);
+        pinned
+    }
+
+    /// Where a dragged app tile goes with the pointer at (x, y): the place among the
+    /// app tiles whose span along the dock holds the pointer (before the first one:
+    /// the first place; past the last one: the last).
+    pub fn slot_at(&self, x: f64, y: f64) -> Option<usize> {
+        let along = if self.side.vertical() { y } else { x };
+        let spans: Vec<(i32, i32)> = self
+            .app_tiles()
+            .iter()
+            .filter_map(|item| self.tile_rect(item))
+            .map(|r| {
+                if self.side.vertical() {
+                    (r.y, r.bottom())
+                } else {
+                    (r.x, r.right())
+                }
+            })
+            .collect();
+        if spans.is_empty() {
+            return None;
+        }
+        let at = along.floor() as i32;
+        // The gap between two tiles belongs to the nearer one.
+        let slot = spans
+            .iter()
+            .position(|&(_, end)| at < end + GAP / 2)
+            .unwrap_or(spans.len() - 1);
+        Some(slot)
     }
 
     /// The size the dock asks for: its content along its edge, 97 across.
@@ -311,5 +718,206 @@ impl Dock {
     /// The width the dock asks for (a bottom dock).
     pub fn width(&mut self) -> u32 {
         self.size().0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use sash_ui::View;
+
+    use super::*;
+    use crate::desktop;
+
+    fn apps() -> Apps {
+        let entry = |id: &str, name: &str| {
+            let text = format!("[Desktop Entry]\nType=Application\nName={name}\nExec=/bin/true\n");
+            desktop::parse(text.as_bytes(), id, "", None).expect("entry")
+        };
+        Apps::from_entries(vec![
+            entry("foot.desktop", "Terminal"),
+            entry("firefox.desktop", "Browser"),
+            entry("org.example.Other.desktop", "Other"),
+            entry("org.example.Fourth.desktop", "Fourth"),
+        ])
+    }
+
+    fn win(identifier: &str, app_id: &str, state: u32) -> Win {
+        Win {
+            identifier: identifier.into(),
+            title: ClientText::from(identifier),
+            app_id: app_id.into(),
+            state,
+            focused_at: 0,
+        }
+    }
+
+    fn dock() -> Dock {
+        let loader = Rc::new(RefCell::new(IconLoader::system()));
+        Dock::new(Theme::dark(), loader, Side::Bottom)
+    }
+
+    fn shown(dock: &mut Dock, apps: &Apps, windows: &HashMap<u64, Win>) -> Vec<Item> {
+        dock.update(apps, windows, false, None);
+        let size = dock.size();
+        View::configure(&mut dock.ui, size);
+        dock.app_tiles()
+    }
+
+    /// Owner, 2026-12-12: every app tile moves, pinned or running ("like on Windows on
+    /// the taskbar"); a running app's place lasts while it has a window, minimized
+    /// windows included; the pinned order follows the dock and is what is saved.
+    #[test]
+    fn every_app_tile_moves_and_keeps_its_place_while_it_is_there() {
+        let mut apps = apps();
+        let (foot, browser, other, fourth) = (0, 1, 2, 3);
+        apps.pinned = vec![foot, browser];
+        let mut dock = dock();
+        let mut windows = HashMap::new();
+        windows.insert(1, win("o", "org.example.Other", 0));
+        windows.insert(2, win("f", "org.example.Fourth", 0));
+        let app = Item::App;
+        assert_eq!(
+            shown(&mut dock, &apps, &windows),
+            vec![app(foot), app(browser), app(other), app(fourth)],
+            "pinned first, then running apps as they came"
+        );
+        // A running app moves in front of the pinned ones; the pinned order is unchanged.
+        assert!(dock.move_tile(&app(fourth), 0));
+        assert_eq!(
+            shown(&mut dock, &apps, &windows),
+            vec![app(fourth), app(foot), app(browser), app(other)]
+        );
+        assert_eq!(dock.pinned_order(&apps), vec![foot, browser]);
+        assert_eq!(dock.place(&app(browser)), Some((2, 4)));
+        // A pinned one moves past a running one: the saved order follows.
+        assert!(dock.move_tile(&app(foot), 3));
+        assert_eq!(
+            shown(&mut dock, &apps, &windows),
+            vec![app(fourth), app(browser), app(other), app(foot)]
+        );
+        assert_eq!(dock.pinned_order(&apps), vec![browser, foot]);
+        assert!(!dock.move_tile(&app(foot), 9), "clamped: already last");
+        // Every window of Fourth minimized: its tile goes, its place stays.
+        windows.get_mut(&2).unwrap().state = MINIMIZED;
+        assert_eq!(
+            shown(&mut dock, &apps, &windows),
+            vec![app(browser), app(other), app(foot)]
+        );
+        windows.get_mut(&2).unwrap().state = 0;
+        assert_eq!(
+            shown(&mut dock, &apps, &windows)[0],
+            app(fourth),
+            "restored where it was"
+        );
+        // Pinning a running app keeps its place; the saved order takes it there.
+        apps.pinned.push(other);
+        assert_eq!(dock.pinned_order(&apps), vec![browser, other, foot]);
+        // Its last window closed, an unpinned app's place is forgotten: it comes back
+        // at the end.
+        windows.remove(&2);
+        shown(&mut dock, &apps, &windows);
+        windows.insert(3, win("f2", "org.example.Fourth", 0));
+        assert_eq!(
+            shown(&mut dock, &apps, &windows),
+            vec![app(browser), app(other), app(foot), app(fourth)]
+        );
+    }
+
+    /// The tile under the pointer decides the place; gaps go to the nearer tile; past
+    /// the ends, the first or the last place.
+    #[test]
+    fn a_drag_takes_the_place_of_the_tile_under_the_pointer() {
+        let mut apps = apps();
+        apps.pinned = vec![0, 1];
+        let mut dock = dock();
+        let mut windows = HashMap::new();
+        windows.insert(1, win("o", "org.example.Other", 0));
+        let tiles = shown(&mut dock, &apps, &windows);
+        let centre = |dock: &Dock, item: &Item| {
+            let r = dock.tile_rect(item).unwrap();
+            (f64::from(r.x + r.w / 2), f64::from(r.y + r.h / 2))
+        };
+        for (at, item) in tiles.iter().enumerate() {
+            let (x, y) = centre(&dock, item);
+            assert_eq!(dock.slot_at(x, y), Some(at));
+        }
+        assert_eq!(dock.slot_at(-50.0, 40.0), Some(0));
+        assert_eq!(dock.slot_at(5000.0, 40.0), Some(2));
+    }
+
+    /// Rearranging glides (owner, 2026-12-12): after a move the tiles that changed
+    /// place are drawn from where they were and reach their places after 233 ms; the
+    /// held tile follows the pointer (kept within the app tiles) and glides into its
+    /// place when put down; with Animations off everything is at its place at once.
+    #[test]
+    fn rearranging_glides_and_the_held_tile_follows_the_pointer() {
+        use sash_ui::anim::TRAVEL;
+        let at = |ms: u64| Duration::from_millis(ms);
+        let mut apps = apps();
+        apps.pinned = vec![0, 1, 2];
+        let mut dock = dock();
+        let windows = HashMap::new();
+        shown(&mut dock, &apps, &windows);
+        let (a, b, c) = (Item::App(0), Item::App(1), Item::App(2));
+        let node = |dock: &Dock, item: &Item| dock.node_of(item).unwrap();
+        let drawn = |dock: &Dock, item: &Item| dock.ui.drawn_rect(node(dock, item)).unwrap();
+        let x0 = |dock: &Dock, item: &Item| dock.tile_rect(item).unwrap().x;
+        let (xa, xb) = (x0(&dock, &a), x0(&dock, &b));
+
+        // Move right from the menu: a and b swap; both glide.
+        assert!(dock.move_tile(&a, 1));
+        shown(&mut dock, &apps, &windows);
+        dock.settle(at(1000), true);
+        assert_eq!(dock.app_tiles(), vec![b.clone(), a.clone(), c.clone()]);
+        assert_eq!(x0(&dock, &a), xb, "its place is final at once");
+        assert_eq!(drawn(&dock, &a).x, xa, "drawn where it was");
+        assert_eq!(drawn(&dock, &b).x, xb);
+        assert!(dock.ui.animating());
+        View::frame(&mut dock.ui, at(1000) + TRAVEL / 2);
+        let mid = drawn(&dock, &a).x;
+        assert!(xa < mid && mid < xb, "on its way: {xa} < {mid} < {xb}");
+        View::frame(&mut dock.ui, at(1000) + TRAVEL);
+        assert_eq!(drawn(&dock, &a).x, xb);
+        assert_eq!(drawn(&dock, &b).x, xa);
+        assert!(!dock.ui.animating());
+
+        // Held: drawn at the pointer, never past the first or last app tile.
+        dock.hold(&c, xa + 7);
+        assert_eq!(drawn(&dock, &c).x, xa + 7);
+        assert_eq!(dock.ui.lifted(), Some(node(&dock, &c)));
+        dock.hold(&c, -500);
+        assert_eq!(drawn(&dock, &c).x, xa, "kept at the first tile");
+        // Moved to the front while held: the others glide, the held one stays put.
+        assert!(dock.move_tile(&c, 0));
+        shown(&mut dock, &apps, &windows);
+        dock.settle(at(2000), true);
+        assert_eq!(
+            drawn(&dock, &c).x,
+            xa,
+            "still under the pointer after the rebuild"
+        );
+        assert_eq!(dock.ui.lifted(), Some(node(&dock, &c)));
+        assert!(dock.ui.animating(), "the others make room");
+        // Put down 20 px away from its place: it glides in.
+        dock.hold(&c, xa + 20);
+        dock.put_down(at(2100), true);
+        assert_eq!(dock.ui.lifted(), None);
+        assert_eq!(drawn(&dock, &c).x, xa + 20);
+        View::frame(&mut dock.ui, at(2100) + TRAVEL);
+        assert_eq!(drawn(&dock, &c).x, xa);
+        assert!(!dock.ui.animating());
+
+        // Animations off: at the new places at once.
+        assert!(dock.move_tile(&c, 2));
+        shown(&mut dock, &apps, &windows);
+        dock.settle(at(3000), false);
+        assert!(!dock.ui.animating());
+        for item in dock.app_tiles() {
+            assert_eq!(drawn(&dock, &item), dock.tile_rect(&item).unwrap());
+        }
+        dock.hold(&c, xa);
+        dock.put_down(at(3100), false);
+        assert_eq!(drawn(&dock, &c), dock.tile_rect(&c).unwrap());
+        assert!(!dock.ui.animating());
     }
 }

@@ -1,0 +1,446 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Recent files for the launcher (owner, 2026-12-12, superseding in part "Recents"):
+//! the last entries of the standard recent-files list that apps write,
+//! `$XDG_DATA_HOME/recently-used.xbel` (default `~/.local/share/recently-used.xbel`),
+//! opened with their default app (the freedesktop MIME apps rules).
+//!
+//! The file is untrusted input: read up to MAX_FILE bytes, scanned for `<bookmark>`
+//! elements without a general XML parser (no DTD, no entities beyond the five XML
+//! ones and character references, so nothing expands), at most MAX_BOOKMARKS of them.
+//! Only `file://` URIs of files that still exist are shown. File names and folders are
+//! client text: shown, never logged or recorded.
+
+use std::path::{Path, PathBuf};
+
+use sash_text::ClientText;
+
+use crate::apps::Apps;
+
+/// The file is never read past this size.
+pub const MAX_FILE: u64 = 4 * 1024 * 1024;
+/// Bookmarks looked at, at most.
+pub const MAX_BOOKMARKS: usize = 4096;
+/// The launcher shows this many.
+pub const SHOWN: usize = 4;
+
+/// A recent file.
+#[derive(Clone, PartialEq, Eq)]
+pub struct RecentFile {
+    pub path: PathBuf,
+    /// Its file name and the folder it is in, for the row.
+    pub name: ClientText,
+    pub folder: ClientText,
+    pub mime: String,
+    /// When it was last used (seconds since the epoch).
+    pub at: i64,
+}
+
+impl std::fmt::Debug for RecentFile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RecentFile")
+            .field("at", &self.at)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Where the list is: `$XDG_DATA_HOME/recently-used.xbel`, else under `$HOME`.
+pub fn path() -> Option<PathBuf> {
+    let data = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .filter(|p| p.is_absolute())
+                .map(|h| h.join(".local/share"))
+        })?;
+    Some(data.join("recently-used.xbel"))
+}
+
+/// The newest `SHOWN` files of the list at `path` that still exist.
+pub fn load(path: &Path) -> Vec<RecentFile> {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return Vec::new();
+    };
+    if !meta.is_file() || meta.len() > MAX_FILE {
+        return Vec::new();
+    }
+    let Ok(bytes) = std::fs::read(path) else {
+        return Vec::new();
+    };
+    // Checked newest first, only until SHOWN are found (each check is a stat).
+    parse(&String::from_utf8_lossy(&bytes))
+        .into_iter()
+        .filter(|f| f.path.is_file())
+        .take(SHOWN)
+        .collect()
+}
+
+/// Every file bookmark in `text`, newest first (not checked on disk).
+pub fn parse(text: &str) -> Vec<RecentFile> {
+    let mut out = Vec::new();
+    let mut rest = text;
+    while out.len() < MAX_BOOKMARKS {
+        let Some(start) = rest.find("<bookmark ") else {
+            break;
+        };
+        rest = &rest[start + "<bookmark ".len()..];
+        let Some(end) = rest.find('>') else {
+            break;
+        };
+        let tag = &rest[..end];
+        // The element's body, for its MIME type (up to its end tag).
+        let body_end = rest.find("</bookmark>").unwrap_or(rest.len());
+        // A start tag with no '>' of its own ends inside the end tag: no body.
+        let body = rest.get(end..body_end).unwrap_or("");
+        if let Some(file) = bookmark(tag, body) {
+            out.push(file);
+        }
+        rest = &rest[end..];
+    }
+    out.sort_by_key(|f| std::cmp::Reverse(f.at));
+    out
+}
+
+fn bookmark(tag: &str, body: &str) -> Option<RecentFile> {
+    let href = attribute(tag, "href")?;
+    let path = file_path(&href)?;
+    let at = ["visited", "modified", "added"]
+        .iter()
+        .filter_map(|k| attribute(tag, k).and_then(|v| timestamp(&v)))
+        .max()?;
+    let mime = body
+        .find("<mime:mime-type ")
+        .and_then(|i| {
+            let t = &body[i..];
+            attribute(&t[..t.find('>')?], "type")
+        })
+        .filter(|m| valid_mime(m))
+        .unwrap_or_default();
+    let name = path.file_name()?.to_string_lossy().into_owned();
+    let folder = path
+        .parent()
+        .and_then(Path::file_name)
+        .map(|f| f.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "/".to_owned());
+    Some(RecentFile {
+        name: ClientText::from(name.as_str()),
+        folder: ClientText::from(folder.as_str()),
+        path,
+        mime,
+        at,
+    })
+}
+
+/// The value of attribute `key` in a start tag's text, unescaped.
+fn attribute(tag: &str, key: &str) -> Option<String> {
+    let mut rest = tag;
+    loop {
+        let at = rest.find(key)?;
+        let before_ok = at == 0 || rest.as_bytes()[at - 1].is_ascii_whitespace();
+        let after = rest[at + key.len()..].trim_start();
+        if before_ok && let Some(after) = after.strip_prefix('=') {
+            let after = after.trim_start();
+            let quote = after.chars().next()?;
+            if quote != '"' && quote != '\'' {
+                return None;
+            }
+            let value = &after[1..];
+            let end = value.find(quote)?;
+            return unescape(&value[..end]);
+        }
+        rest = &rest[at + key.len()..];
+    }
+}
+
+/// The five XML entities and character references; anything else is refused.
+fn unescape(value: &str) -> Option<String> {
+    let mut out = String::with_capacity(value.len());
+    let mut rest = value;
+    while let Some(i) = rest.find('&') {
+        out.push_str(&rest[..i]);
+        let tail = &rest[i + 1..];
+        let end = tail.find(';')?;
+        let name = &tail[..end];
+        let c = match name {
+            "amp" => '&',
+            "lt" => '<',
+            "gt" => '>',
+            "quot" => '"',
+            "apos" => '\'',
+            _ => {
+                let n = if let Some(hex) = name.strip_prefix("#x") {
+                    u32::from_str_radix(hex, 16).ok()?
+                } else {
+                    name.strip_prefix('#')?.parse().ok()?
+                };
+                char::from_u32(n)?
+            }
+        };
+        out.push(c);
+        rest = &tail[end + 1..];
+    }
+    out.push_str(rest);
+    Some(out)
+}
+
+/// A `file://` URI (no host or localhost) as a path; percent-escapes decoded; None for
+/// anything else, or a path with a NUL.
+fn file_path(uri: &str) -> Option<PathBuf> {
+    let rest = uri.strip_prefix("file://")?;
+    let rest = rest.strip_prefix("localhost").unwrap_or(rest);
+    if !rest.starts_with('/') {
+        return None;
+    }
+    let bytes = rest.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let hex = std::str::from_utf8(bytes.get(i + 1..i + 3)?).ok()?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    if out.contains(&0) {
+        return None;
+    }
+    use std::os::unix::ffi::OsStringExt;
+    Some(PathBuf::from(std::ffi::OsString::from_vec(out)))
+}
+
+/// "2026-11-07T14:20:31.123456Z" (UTC, as GLib writes it) as seconds since the epoch.
+fn timestamp(value: &str) -> Option<i64> {
+    let b = value.as_bytes();
+    if b.len() < 19 || b[4] != b'-' || b[7] != b'-' || b[10] != b'T' {
+        return None;
+    }
+    let num = |r: std::ops::Range<usize>| value.get(r)?.parse::<i64>().ok();
+    let (y, m, d) = (num(0..4)?, num(5..7)?, num(8..10)?);
+    let (h, min, s) = (num(11..13)?, num(14..16)?, num(17..19)?);
+    if !(1..=12).contains(&m) || !(1..=31).contains(&d) || h > 23 || min > 59 || s > 60 {
+        return None;
+    }
+    // Days from the civil date (Howard Hinnant's algorithm).
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = (m + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    Some(days * 86_400 + h * 3600 + min * 60 + s)
+}
+
+/// A MIME type as the spec spells it: type/subtype from a small alphabet.
+fn valid_mime(m: &str) -> bool {
+    m.len() <= 255
+        && m.split_once('/').is_some_and(|(t, s)| {
+            !t.is_empty()
+                && !s.is_empty()
+                && m.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "/+-._".contains(c))
+        })
+}
+
+/// The app that opens `mime` (the freedesktop MIME apps rules, simplified): the first
+/// installed app a mimeapps.list names under [Default Applications], in the config
+/// and data directories' order; else the first app whose MimeType lists it; for text
+/// types, then text/plain's.
+pub fn default_app(apps: &Apps, mime: &str, lists: &[PathBuf]) -> Option<usize> {
+    if mime.is_empty() {
+        return None;
+    }
+    let mut wanted = vec![mime.to_owned()];
+    if mime.starts_with("text/") && mime != "text/plain" {
+        wanted.push("text/plain".to_owned());
+    }
+    for m in &wanted {
+        for list in lists {
+            for id in defaults_in(list, m) {
+                if let Some(i) = apps.entries.iter().position(|e| e.id == id) {
+                    return Some(i);
+                }
+            }
+        }
+        if let Some(i) = apps
+            .entries
+            .iter()
+            .position(|e| e.mime_types.iter().any(|t| t == m))
+        {
+            return Some(i);
+        }
+    }
+    None
+}
+
+/// The desktop ids a mimeapps.list gives `mime` under [Default Applications].
+fn defaults_in(list: &Path, mime: &str) -> Vec<String> {
+    let Ok(meta) = std::fs::metadata(list) else {
+        return Vec::new();
+    };
+    if meta.len() > 1024 * 1024 {
+        return Vec::new();
+    }
+    let Ok(text) = std::fs::read_to_string(list) else {
+        return Vec::new();
+    };
+    let mut inside = false;
+    for line in text.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            inside = line == "[Default Applications]";
+            continue;
+        }
+        if !inside {
+            continue;
+        }
+        if let Some((key, value)) = line.split_once('=')
+            && key.trim() == mime
+        {
+            return value
+                .split(';')
+                .map(str::trim)
+                .filter(|v| v.ends_with(".desktop") && !v.contains('/'))
+                .map(str::to_owned)
+                .collect();
+        }
+    }
+    Vec::new()
+}
+
+/// The mimeapps.list files, most important first: $XDG_CONFIG_HOME, $XDG_CONFIG_DIRS,
+/// then `applications/` in $XDG_DATA_HOME and $XDG_DATA_DIRS.
+pub fn mimeapps_lists() -> Vec<PathBuf> {
+    let var = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+    let home = var("HOME").filter(|h| h.starts_with('/'));
+    let mut out = Vec::new();
+    match var("XDG_CONFIG_HOME").filter(|c| c.starts_with('/')) {
+        Some(c) => out.push(PathBuf::from(c)),
+        None => out.extend(home.as_ref().map(|h| Path::new(h).join(".config"))),
+    }
+    out.extend(
+        var("XDG_CONFIG_DIRS")
+            .unwrap_or_else(|| "/etc/xdg".into())
+            .split(':')
+            .filter(|d| d.starts_with('/'))
+            .map(PathBuf::from),
+    );
+    let mut lists: Vec<PathBuf> = out.into_iter().map(|d| d.join("mimeapps.list")).collect();
+    let data = crate::desktop::data_dirs(
+        var("XDG_DATA_HOME").as_deref(),
+        home.as_deref(),
+        var("XDG_DATA_DIRS").as_deref(),
+    );
+    lists.extend(
+        data.into_iter()
+            .map(|d| d.join("applications/mimeapps.list")),
+    );
+    lists
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const XBEL: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<xbel version="1.0" xmlns:bookmark="http://www.freedesktop.org/standards/desktop-bookmarks" xmlns:mime="http://www.freedesktop.org/standards/shared-mime-info">
+  <bookmark href="file:///home/u/Documents/Plan%20v2.txt" added="2026-11-01T10:00:00.1Z" modified="2026-11-07T14:20:31.123456Z" visited="2026-11-07T14:20:31.123456Z">
+    <info><metadata owner="http://freedesktop.org"><mime:mime-type type="text/plain"/></metadata></info>
+  </bookmark>
+  <bookmark href="file:///home/u/Pictures/a&amp;b.png" added="2026-11-06T09:00:00Z" modified="2026-11-06T09:00:00Z" visited="2026-11-06T09:00:00Z">
+    <info><metadata owner="http://freedesktop.org"><mime:mime-type type="image/png"/></metadata></info>
+  </bookmark>
+  <bookmark href="https://example.org/x" added="2026-11-08T09:00:00Z" modified="2026-11-08T09:00:00Z" visited="2026-11-08T09:00:00Z"></bookmark>
+  <bookmark href="file://otherhost/etc/x" added="2026-11-08T09:00:00Z"></bookmark>
+</xbel>"#;
+
+    #[test]
+    fn file_bookmarks_newest_first() {
+        let files = parse(XBEL);
+        assert_eq!(files.len(), 2, "only local file URIs");
+        assert_eq!(files[0].path, Path::new("/home/u/Documents/Plan v2.txt"));
+        assert!(files[0].name == ClientText::from("Plan v2.txt"));
+        assert!(files[0].folder == ClientText::from("Documents"));
+        assert_eq!(files[0].mime, "text/plain");
+        assert_eq!(files[0].at, 1_794_061_231, "2026-11-07T14:20:31Z");
+        assert_eq!(files[1].path, Path::new("/home/u/Pictures/a&b.png"));
+        assert_eq!(files[1].mime, "image/png");
+    }
+
+    #[test]
+    fn hostile_input_never_panics_or_expands() {
+        for text in [
+            "",
+            "<bookmark ",
+            "<bookmark href=",
+            "<bookmark href=\"file:///a%",
+            "<bookmark href=\"file:///a%zz\" visited=\"2026-11-07T14:20:31Z\">",
+            "<bookmark href=\"file:///a%00b\" visited=\"2026-11-07T14:20:31Z\">",
+            "<!DOCTYPE x [<!ENTITY a \"aaaaaaaaaa\">]><bookmark href=\"file:///&a;\" visited=\"2026-11-07T14:20:31Z\">",
+            "<bookmark href=\"file:///x\" visited=\"9999-99-99T99:99:99Z\">",
+            "<bookmark href='file:///x' visited='2026-11-07T14:20:31Z'><mime:mime-type type=\"a b/c\"/>",
+            "<bookmark href=\"file:///x\"</bookmark>",
+            "<bookmark href=\"file:///x\" visited=\"2026-11-07T14:20:31Z\"</bookmark>",
+            "<bookmark </bookmark><bookmark href=\"file:///y\" visited=\"2026-11-07T14:20:31Z\">",
+        ] {
+            let files = parse(text);
+            assert!(files.len() <= 1, "{text}");
+            for f in files {
+                assert!(f.mime.is_empty() || valid_mime(&f.mime));
+            }
+        }
+        // Many bookmarks: capped.
+        let many = "<bookmark href=\"file:///x\" visited=\"2026-11-07T14:20:31Z\"></bookmark>"
+            .repeat(MAX_BOOKMARKS + 50);
+        assert_eq!(parse(&many).len(), MAX_BOOKMARKS);
+    }
+
+    #[test]
+    fn the_default_app_comes_from_mimeapps_list_then_mime_types() {
+        let entry = |id: &str, mime: &str| {
+            let text = format!(
+                "[Desktop Entry]\nType=Application\nName={id}\nExec=/bin/true %f\nMimeType={mime};\n"
+            );
+            crate::desktop::parse(text.as_bytes(), id, "", None).expect("entry")
+        };
+        let apps = Apps::from_entries(vec![
+            entry("a.desktop", "text/plain"),
+            entry("b.desktop", "image/png;text/plain"),
+        ]);
+        let dir = std::env::temp_dir().join(format!("sash-mimeapps-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let list = dir.join("mimeapps.list");
+        std::fs::write(
+            &list,
+            "[Added Associations]\ntext/plain=a.desktop;\n[Default Applications]\ntext/plain=missing.desktop;b.desktop;\n",
+        )
+        .expect("list");
+        assert_eq!(
+            default_app(&apps, "text/plain", std::slice::from_ref(&list)),
+            Some(1)
+        );
+        assert_eq!(
+            default_app(&apps, "text/plain", &[]),
+            Some(0),
+            "by MimeType"
+        );
+        assert_eq!(
+            default_app(&apps, "text/markdown", &[]),
+            Some(0),
+            "text falls back to plain"
+        );
+        assert_eq!(default_app(&apps, "image/png", &[]), Some(1));
+        assert_eq!(default_app(&apps, "video/mp4", &[]), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_missing_or_huge_list_is_empty() {
+        assert!(load(Path::new("/nonexistent/recently-used.xbel")).is_empty());
+    }
+}

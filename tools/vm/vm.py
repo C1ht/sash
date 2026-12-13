@@ -127,6 +127,10 @@ class VM:
 
     def start(self):
         """Starts QEMU (detached; its PID goes to qemu.pid) and attaches to it."""
+        # Sockets left by an earlier QEMU would be found before the new one listens.
+        for path in (self.serial_path, self.qmp_path):
+            if os.path.exists(path):
+                os.remove(path)
         self.process = subprocess.Popen(self.args, stdout=subprocess.DEVNULL,
                                         stderr=open(os.path.join(self.workdir, "qemu.log"), "w"),
                                         start_new_session=True)

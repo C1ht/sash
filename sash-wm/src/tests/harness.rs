@@ -113,6 +113,9 @@ impl Harness {
         // the pointer and type freely; the focus tests (tests/focus.rs) turn both on.
         server.state.focus.follows_pointer = false;
         server.state.focus.typing_guard = std::time::Duration::ZERO;
+        // Likewise no window motion (owner, 2026-12-10): tests written before expect
+        // windows drawn at their rectangle at once; the motion tests turn it on.
+        server.state.motion.set_enabled(false);
         let output = output::create(&mut server.state, "headless", (800, 600).into());
         server.state.set_layout_area((800, 600).into());
 

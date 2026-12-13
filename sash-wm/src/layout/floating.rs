@@ -4,7 +4,7 @@
 
 use super::{
     InsertHint, Layout, Rect, WindowId,
-    geometry::{clamp_visible, initial_size},
+    geometry::{clamp_drag, clamp_visible, clamp_visible_keeping, initial_size},
 };
 
 /// Offset between cascaded new windows, on both axes (docs/design.md: 34).
@@ -13,6 +13,8 @@ pub const CASCADE_STEP: i32 = 34;
 #[derive(Clone, Debug, PartialEq)]
 pub struct FloatingLayout {
     area: Rect,
+    /// The whole output (mouse drags: `clamp_drag`).
+    output: Rect,
     /// Bottom first.
     stack: Vec<(WindowId, Rect)>,
     /// Cascade steps of the last cascaded window.
@@ -33,6 +35,7 @@ impl FloatingLayout {
     pub fn new(area: Rect) -> Self {
         Self {
             area,
+            output: area,
             stack: Vec::new(),
             cascade: 0,
         }
@@ -51,12 +54,29 @@ impl FloatingLayout {
         self.stack.push((window, clamp_visible(rect, self.area)));
     }
 
-    /// Moves or resizes a window; the visibility rule applies. Returns the result.
+    /// Moves or resizes a window; the visibility rule applies, and the top edge stops
+    /// at the top of the area, or where it is if a mouse drag left it higher (it is
+    /// never pushed down by this). Returns the result.
     pub fn set_rect(&mut self, window: WindowId, rect: Rect) -> Option<Rect> {
-        let area = self.area;
+        let (area, output) = (self.area, self.output);
         let entry = self.stack.iter_mut().find(|(w, _)| *w == window)?;
-        entry.1 = clamp_visible(rect, area);
+        entry.1 = clamp_visible_keeping(rect, area, output, entry.1);
         Some(entry.1)
+    }
+
+    /// A mouse drag moves or resizes a window: only the visibility rule applies, also
+    /// at the top, so the top edge may go above the area (owner, 2026-12-10). The
+    /// pointer cannot leave the output, so the grabbed point stays on it.
+    pub fn drag_rect(&mut self, window: WindowId, rect: Rect) -> Option<Rect> {
+        let (area, output) = (self.area, self.output);
+        let entry = self.stack.iter_mut().find(|(w, _)| *w == window)?;
+        entry.1 = clamp_drag(rect, area, output);
+        Some(entry.1)
+    }
+
+    /// The whole output (mouse drags may go past the usable area's sides and bottom).
+    pub fn set_output(&mut self, output: Rect) {
+        self.output = output;
     }
 
     /// Puts `window` on top of the stack.
@@ -107,8 +127,13 @@ impl FloatingLayout {
 }
 
 impl Layout for FloatingLayout {
-    /// Changing the area (an output resize) moves windows back by the visibility rule.
+    /// Changing the area (an output resize) moves windows back by the visibility rule
+    /// and the top-edge rule. The same area again changes nothing: a window a mouse
+    /// drag left above the top stays there (layer surfaces re-apply the area often).
     fn set_area(&mut self, area: Rect) {
+        if area == self.area {
+            return;
+        }
         self.area = area;
         for (_, rect) in &mut self.stack {
             *rect = clamp_visible(*rect, area);
@@ -259,6 +284,7 @@ mod tests {
     fn output_resize_clamps_windows_back() {
         let mut layout = FloatingLayout::new(Rect::new(0, 0, 1600, 1200));
         layout.insert_at(id(1), Rect::new(1400, 1000, 150, 150));
+        layout.set_output(AREA);
         layout.set_area(AREA);
         let rect = layout.rect_of(id(1)).expect("still there");
         assert_eq!(

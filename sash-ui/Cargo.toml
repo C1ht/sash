@@ -19,6 +19,9 @@ tiny-skia = { version = "=0.12.0", default-features = false, features = ["std", 
 resvg = { version = "=0.49.0", default-features = false }
 # PNG icons (owner, M17 E3).
 png = "0.18"
+# JPEG wallpapers (owner, 2026-12-12), decoded in the shell and Settings, never in
+# the compositor. No `log` feature (file names never reach a log).
+zune-jpeg = { version = "=0.5.15", default-features = false, features = ["std", "x86", "neon"] }
 # The native Sash protocols (protocols/*.xml): generated client code (owner,
 # 2026-12-02; both already in the tree, no new crate).
 wayland-scanner = "0.31"

@@ -132,6 +132,75 @@ impl TextStack {
         )
     }
 
+    /// Breaks `text` at spaces into at most `max_lines` lines of at most `width`
+    /// logical pixels in `style` (a notification's body). Greedy: each line takes as
+    /// many words as fit; the last line holds the rest, to be drawn cut to the width
+    /// with an ellipsis ([`TextStack::line`]); a word wider than the width stands on
+    /// a line of its own (cut when drawn). Empty or blank text gives no lines; a
+    /// width that is not a positive number gives everything on one line. The lines
+    /// stay client text (the last keeps the "was cut" mark).
+    pub fn wrap(
+        &mut self,
+        text: &ClientText,
+        style: Style,
+        width: f32,
+        max_lines: usize,
+    ) -> Vec<ClientText> {
+        let mut lines = Vec::new();
+        let mut rest = text.as_str().trim_start_matches(' ');
+        if max_lines == 0 || rest.trim().is_empty() {
+            return lines;
+        }
+        let style = style.sanitized();
+        let fits_width = width.is_finite() && width > 0.0;
+        while lines.len() + 1 < max_lines && fits_width {
+            // Ends of the words on this line, as byte offsets into `rest`.
+            let mut end = None;
+            for (at, _) in rest
+                .match_indices(' ')
+                .chain(std::iter::once((rest.len(), "")))
+            {
+                let candidate = rest[..at].trim_end_matches(' ');
+                if candidate.is_empty() {
+                    continue;
+                }
+                let line = shape::line(
+                    &mut self.fonts,
+                    &mut self.shaper,
+                    candidate,
+                    false,
+                    style,
+                    None,
+                );
+                if line.width() > width && end.is_some() {
+                    break;
+                }
+                end = Some(at);
+                if line.width() > width {
+                    // A single word wider than the line.
+                    break;
+                }
+            }
+            let Some(at) = end else { break };
+            if at >= rest.len() {
+                break;
+            }
+            lines.push(ClientText::from_parts(
+                rest[..at].trim_end_matches(' '),
+                false,
+            ));
+            rest = rest[at..].trim_start_matches(' ');
+            if rest.is_empty() {
+                return lines;
+            }
+        }
+        lines.push(ClientText::from_parts(
+            rest.trim_end_matches(' '),
+            text.was_cut(),
+        ));
+        lines
+    }
+
     /// Rasterises `line` at `scale` in `color` (RGBA, straight alpha) to a premultiplied
     /// ARGB8888 image of the line's measured size. Colour glyphs (emoji) keep their
     /// own colours.

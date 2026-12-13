@@ -51,22 +51,85 @@ pub fn initial_size(size: (i32, i32), limits: SizeLimits, area: Rect) -> (i32, i
 /// `area` on each axis, and its top edge is not above the top of `area`. The size is
 /// kept.
 pub fn clamp_visible(rect: Rect, area: Rect) -> Rect {
-    let highest = |len: i32, start: i32, area_len: i32| {
-        start + area_len - MIN_VISIBLE.min(len).min(area_len).max(0)
-    };
-    let x_highest = highest(rect.w, area.x, area.w);
-    let x_lowest = area.x + MIN_VISIBLE.min(rect.w).min(area.w).max(0) - rect.w;
-    let y_highest = highest(rect.h, area.y, area.h).max(area.y);
+    clamp_visible_up_to(rect, area, area.y)
+}
+
+/// As `clamp_visible`, but the top edge may stay as high as `top` (never lower than
+/// the top of `area`), as long as min(MIN_VISIBLE, height) pixels stay inside `area`.
+/// `i32::MIN` leaves only the visibility rule, as on the other edges: a mouse drag
+/// (owner, 2026-12-10).
+pub fn clamp_visible_up_to(rect: Rect, area: Rect, top: i32) -> Rect {
+    let keep = |len: i32, area_len: i32| MIN_VISIBLE.min(len).min(area_len).max(0);
+    let x_highest = area.x + area.w - keep(rect.w, area.w);
+    let x_lowest = area.x + keep(rect.w, area.w) - rect.w;
+    let y_highest = (area.y + area.h - keep(rect.h, area.h)).max(area.y);
+    let y_lowest = top.min(area.y).max(area.y + keep(rect.h, area.h) - rect.h);
     Rect::new(
         rect.x.clamp(x_lowest.min(x_highest), x_highest),
-        rect.y.clamp(area.y, y_highest),
+        rect.y.clamp(y_lowest.min(y_highest), y_highest),
         rect.w,
         rect.h,
     )
 }
 
-/// A resize that moves the top edge stops at the top of `area`: the window gets shorter
-/// instead (down to its min height; `clamp_visible` then moves what is left).
+/// The positions (lowest, highest) on one axis at which min(MIN_VISIBLE, len) pixels
+/// of a span of `len` stay inside the span `start..start + area_len`.
+fn visible_range(len: i32, start: i32, area_len: i32) -> (i32, i32) {
+    let keep = MIN_VISIBLE.min(len).min(area_len).max(0);
+    (start + keep - len, start + area_len - keep)
+}
+
+/// A mouse drag (move, or resize) of a floating window (owner, 2026-12-10, after the
+/// first hardware run of the desktop): min(MIN_VISIBLE, width) pixels stay inside the
+/// output on the left and right (a side panel does not stop it); the top edge may go
+/// above the usable area while min(MIN_VISIBLE, height) pixels stay inside it; the
+/// bottom is bounded by the pointer, which cannot leave the output and holds the
+/// grabbed point (a window goes under the dock until the pointer reaches the edge);
+/// the layout itself keeps the top edge on the output.
+pub fn clamp_drag(rect: Rect, area: Rect, output: Rect) -> Rect {
+    let (x_lowest, x_highest) = visible_range(rect.w, output.x, output.w);
+    let (y_lowest, _) = visible_range(rect.h, area.y, area.h);
+    let y_highest = output.bottom() - 1;
+    Rect::new(
+        rect.x.clamp(x_lowest.min(x_highest), x_highest),
+        rect.y.clamp(y_lowest.min(y_highest), y_highest),
+        rect.w,
+        rect.h,
+    )
+}
+
+/// Every other change of a floating window (keyboard moves and resizes, restores,
+/// client requests): the rules of `clamp_visible`, except that a window a mouse drag
+/// left beyond the usable area (`current`: above it, under a panel, past a side) is
+/// never pushed further out and never pulled back in by this; only a change of the
+/// usable area does that. min(MIN_VISIBLE, width) pixels stay inside the output on the
+/// sides, the top keeps the drag's visibility rule, and the top edge stays on the
+/// output.
+pub fn clamp_visible_keeping(rect: Rect, area: Rect, output: Rect, current: Rect) -> Rect {
+    let (x_lowest, x_highest) = visible_range(rect.w, area.x, area.w);
+    let (_, y_highest) = visible_range(rect.h, area.y, area.h);
+    // Widened to where the window is, then capped by the output (sides) and the top's
+    // visibility rule.
+    let (ox_lowest, ox_highest) = visible_range(rect.w, output.x, output.w);
+    let (top_lowest, _) = visible_range(rect.h, area.y, area.h);
+    let x_lowest = x_lowest.min(current.x).max(ox_lowest);
+    let x_highest = x_highest.max(current.x).min(ox_highest);
+    let y_lowest = area.y.min(current.y).max(top_lowest);
+    let y_highest = y_highest
+        .max(area.y)
+        .max(current.y.min(output.bottom() - 1));
+    Rect::new(
+        rect.x.clamp(x_lowest.min(x_highest), x_highest),
+        rect.y.clamp(y_lowest.min(y_highest), y_highest),
+        rect.w,
+        rect.h,
+    )
+}
+
+/// Tests only (replays of bundles recorded before 2026-12-10): the old rule, a resize
+/// that moves the top edge stops at the top of `area`; the window gets shorter instead
+/// (down to its min height; `clamp_visible` then moves what is left).
+#[cfg(test)]
 pub fn stop_top_edge(rect: Rect, edges: Edges, area: Rect, limits: SizeLimits) -> Rect {
     if !edges.top || edges.bottom || rect.y >= area.y {
         return rect;
@@ -75,10 +138,18 @@ pub fn stop_top_edge(rect: Rect, edges: Edges, area: Rect, limits: SizeLimits) -
     Rect::new(rect.x, rect.bottom() - h, rect.w, h)
 }
 
-/// True if `rect` satisfies the visibility rule in `area`.
+/// True if `rect` satisfies the visibility rule in `area` (min(MIN_VISIBLE, size)
+/// pixels inside on each axis; the top edge may be above the area after a mouse drag).
 #[cfg(test)]
 pub fn is_visible_enough(rect: Rect, area: Rect) -> bool {
-    clamp_visible(rect, area) == rect
+    clamp_visible_up_to(rect, area, i32::MIN) == rect
+}
+
+/// True if `rect` is where a mouse drag may leave a window (`clamp_drag`'s rules, the
+/// bottom bounded by the output: at least a pixel of it on the output).
+#[cfg(test)]
+pub fn is_reachable(rect: Rect, area: Rect, output: Rect) -> bool {
+    clamp_drag(rect, area, output) == rect && rect.y < output.bottom()
 }
 
 /// Which edges a resize moves.
@@ -313,7 +384,7 @@ mod tests {
             clamp_visible(Rect::new(-50, 590, 30, 20), AREA),
             Rect::new(0, 580, 30, 20)
         );
-        // Larger than the area: still only 64 px are required, except at the top.
+        // Larger than the area: still only 55 px are required, except at the top.
         assert!(is_visible_enough(Rect::new(-1900, 0, 2000, 2000), AREA));
         assert_eq!(
             clamp_visible(Rect::new(-1900, -1900, 2000, 2000), AREA),
@@ -329,6 +400,51 @@ mod tests {
             clamp_visible(Rect::new(-300, -300, 100, 100), tiny),
             Rect::new(-90, 0, 100, 100)
         );
+    }
+
+    #[test]
+    fn a_mouse_drag_may_take_the_top_edge_above_the_area() {
+        let r = Rect::new(100, -145, 200, 200);
+        // No top limit: only 55 px have to stay inside, as on the other edges.
+        assert_eq!(clamp_visible_up_to(r, AREA, i32::MIN), r);
+        assert_eq!(
+            clamp_visible_up_to(Rect::new(100, -5000, 200, 200), AREA, i32::MIN),
+            Rect::new(100, -145, 200, 200)
+        );
+        // A small window stays whole.
+        assert_eq!(
+            clamp_visible_up_to(Rect::new(0, -40, 30, 20), AREA, i32::MIN),
+            Rect::new(0, 0, 30, 20)
+        );
+        // A limit keeps the window where it is, never pushing it down to the area.
+        assert_eq!(
+            clamp_visible_up_to(Rect::new(100, -140, 200, 200), AREA, -100),
+            Rect::new(100, -100, 200, 200)
+        );
+        assert_eq!(
+            clamp_visible_up_to(Rect::new(100, -60, 200, 200), AREA, -100),
+            Rect::new(100, -60, 200, 200)
+        );
+        // A limit below the area's top counts as the area's top.
+        assert_eq!(
+            clamp_visible_up_to(Rect::new(100, -60, 200, 200), AREA, 50),
+            Rect::new(100, 0, 200, 200)
+        );
+        // Below a panel: 55 px stay inside the usable area.
+        let below_panel = Rect::new(0, 30, 800, 570);
+        assert_eq!(
+            clamp_visible_up_to(Rect::new(10, -200, 200, 200), below_panel, i32::MIN),
+            Rect::new(10, -115, 200, 200)
+        );
+        // With the area's top as the limit it is exactly clamp_visible.
+        for r in [
+            Rect::new(-5000, -5000, 200, 200),
+            Rect::new(5000, 5000, 200, 200),
+            Rect::new(-1900, -1900, 2000, 2000),
+            Rect::new(100, -1, 200, 200),
+        ] {
+            assert_eq!(clamp_visible_up_to(r, AREA, AREA.y), clamp_visible(r, AREA));
+        }
     }
 
     #[test]
@@ -400,44 +516,6 @@ mod tests {
             resize_rect(start, top, 999, -30, none),
             Rect::new(100, 70, 300, 230)
         );
-    }
-
-    #[test]
-    fn a_top_edge_resize_stops_at_the_top_of_the_area() {
-        let none = SizeLimits::default();
-        let top = Edges {
-            top: true,
-            ..Default::default()
-        };
-        let top_left = Edges {
-            left: true,
-            top: true,
-            ..Default::default()
-        };
-        // Pulled 50 px above the area: cut at the top, the bottom edge stays.
-        assert_eq!(
-            stop_top_edge(Rect::new(100, -50, 300, 250), top, AREA, none),
-            Rect::new(100, 0, 300, 200)
-        );
-        assert_eq!(
-            stop_top_edge(Rect::new(80, -50, 320, 250), top_left, AREA, none),
-            Rect::new(80, 0, 320, 200)
-        );
-        // Inside the area, a bottom resize, or a move: unchanged.
-        let inside = Rect::new(100, 10, 300, 250);
-        assert_eq!(stop_top_edge(inside, top, AREA, none), inside);
-        let above = Rect::new(100, -50, 300, 250);
-        assert_eq!(stop_top_edge(above, Edges::BOTTOM_RIGHT, AREA, none), above);
-        assert_eq!(stop_top_edge(above, Edges::ALL, AREA, none), above);
-        // A min height larger than what fits keeps the min height; clamp_visible then
-        // moves the window down.
-        let tall = SizeLimits {
-            min: (0, 280),
-            max: (0, 0),
-        };
-        let cut = stop_top_edge(Rect::new(100, -100, 300, 300), top, AREA, tall);
-        assert_eq!(cut, Rect::new(100, -80, 300, 280));
-        assert_eq!(clamp_visible(cut, AREA), Rect::new(100, 0, 300, 280));
     }
 
     #[test]

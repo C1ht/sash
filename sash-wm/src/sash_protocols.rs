@@ -45,3 +45,20 @@ pub mod shell {
 
     wayland_scanner::generate_server_code!("../protocols/sash-shell-v1.xml");
 }
+
+/// sash_blur_v1: background blur behind first-party surfaces (docs/design.md,
+/// "PANELS").
+pub mod blur {
+    use smithay::reexports::wayland_server;
+    use smithay::reexports::wayland_server::backend as wayland_backend;
+    use smithay::reexports::wayland_server::protocol::*;
+
+    pub mod __interfaces {
+        use smithay::reexports::wayland_server::backend as wayland_backend;
+        use smithay::reexports::wayland_server::protocol::__interfaces::*;
+        wayland_scanner::generate_interfaces!("../protocols/sash-blur-v1.xml");
+    }
+    use self::__interfaces::*;
+
+    wayland_scanner::generate_server_code!("../protocols/sash-blur-v1.xml");
+}

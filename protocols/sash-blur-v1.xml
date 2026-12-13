@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<protocol name="sash_blur_v1">
+  <copyright>
+    Copyright The Sash Authors. Licensed under the Apache License, Version 2.0.
+  </copyright>
+
+  <description summary="background blur behind first-party surfaces">
+    The glass of the dock, the launcher, the dock's popovers and the Settings window
+    (docs/design.md, "PANELS"): the compositor blurs what is drawn behind a rounded
+    rectangle of a surface, and the client draws its translucent tint over it. This
+    privileged protocol is offered only to the shell and to the Settings app, which
+    sash-wm starts itself; every other client neither sees nor can bind it. Version 1.
+    Changes are made by adding a new version.
+  </description>
+
+  <interface name="sash_blur_v1" version="1">
+    <description summary="say where to blur behind a surface"/>
+
+    <request name="destroy" type="destructor">
+      <description summary="stop using the protocol">
+        The regions already set stay until changed or until their surface is gone.
+      </description>
+    </request>
+
+    <request name="set_region">
+      <description summary="blur behind a rounded rectangle of a surface">
+        One region per surface, in surface-local logical pixels, with one corner
+        radius; it replaces the surface's earlier region and is used from the next
+        frame. A width or height of 0 or less removes it. The region is clipped to
+        the surface. On a toplevel with server-side decorations the blur covers the
+        whole window, its bar included, and the bar is drawn with the glass tint.
+        The blur ends with the surface.
+      </description>
+      <arg name="surface" type="object" interface="wl_surface"/>
+      <arg name="x" type="int"/>
+      <arg name="y" type="int"/>
+      <arg name="width" type="int"/>
+      <arg name="height" type="int"/>
+      <arg name="radius" type="uint" summary="corner radius, logical pixels"/>
+    </request>
+  </interface>
+</protocol>

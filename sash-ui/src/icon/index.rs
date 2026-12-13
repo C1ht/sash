@@ -16,7 +16,10 @@ use std::{
 };
 
 pub const MAX_INDEX_BYTES: usize = 256 * 1024;
-pub const MAX_DIRECTORIES: usize = 512;
+/// Directories kept per theme. 512 was too few (owner's hardware, 2026-12-12): an
+/// ordinary hicolor lists 649 and its `scalable/*` come last, so every app with only
+/// an SVG icon got the stand-in. The index's byte cap bounds the work anyway.
+pub const MAX_DIRECTORIES: usize = 4096;
 pub const MAX_INHERITS: usize = 16;
 /// Sizes and scales beyond these are refused (the directory is dropped).
 pub const MAX_DIR_SIZE: u32 = 4096;

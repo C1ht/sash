@@ -16,6 +16,8 @@ path = "src/main.rs"
 sash-text = { path = "../sash-text" }
 sash-theme = { path = "../sash-theme" }
 sash-ui = { path = "../sash-ui" }
+# The system module (volume; later D-Bus): CLAUDE.md, "Wallpapers and D-Bus".
+sash-shell = { path = "../sash-shell" }
 
 [dev-dependencies]
 png = "0.18"

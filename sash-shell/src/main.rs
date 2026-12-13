@@ -4,11 +4,33 @@
 //! through `log`, and names from icon files must not reach a log); a fatal error is one
 //! line on stderr and a non-zero exit, after which sash-wm restarts it.
 
-use sash_shell::{apps::Apps, shell::Shell};
+use sash_shell::{apps::Apps, launcher, recent_files, recents, shell::Shell};
 use sash_ui::app::Runtime;
 
 fn main() {
-    let shell = Shell::new(Apps::scan());
+    let shell = Shell::new(Apps::scan(), recents::state_dir())
+        .with_user(recent_files::path(), &launcher::account_name())
+        .with_audio(
+            sash_shell::system::audio::WpCtl::system()
+                .map(|w| Box::new(w) as Box<dyn sash_shell::system::audio::Backend>),
+        )
+        .with_bluetooth(Some(
+            Box::new(sash_shell::system::bluetooth::BlueZ::system())
+                as Box<dyn sash_shell::system::bluetooth::Bluetooth>,
+        ))
+        .with_wifi(
+            sash_shell::system::wifi::NetworkManager::system()
+                .map(|n| Box::new(n) as Box<dyn sash_shell::system::wifi::Wifi>),
+        )
+        // The session bus: Sash shows the session's notifications (CLAUDE.md,
+        // "Notifications"); only here, never in tests.
+        .with_notifications(Some(
+            sash_shell::notifications::server::Notifications::session(),
+        ))
+        .with_brightness(
+            sash_shell::system::brightness::Logind::system()
+                .map(|l| Box::new(l) as Box<dyn sash_shell::system::brightness::Brightness>),
+        );
     let result = Runtime::connect_env(shell, |shell, ctl| shell.start(ctl)).and_then(Runtime::run);
     if let Err(err) = result {
         eprintln!("sash-shell: {err}");

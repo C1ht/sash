@@ -59,6 +59,11 @@ impl<K: Hash + Eq + Clone> IconCache<K> {
         }
     }
 
+    /// Forgets every icon (icons in use stay alive with their users).
+    pub fn clear(&mut self) {
+        *self = Self::new(self.cap);
+    }
+
     pub fn bytes(&self) -> usize {
         self.bytes
     }

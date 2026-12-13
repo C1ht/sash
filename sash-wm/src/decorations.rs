@@ -37,6 +37,7 @@ use crate::{
     layout::{
         Edges, Rect, WindowId,
         decor::{BUTTONS, Button, Decoration, GLYPH, HOVER_RADIUS, HOVER_SQUARE, Part},
+        gaps::Frame,
         shape::Shape,
     },
     render::OutputElement,
@@ -58,6 +59,39 @@ pub struct Look {
     /// The inactive dim over the client area (owner, M18b): unfocused, not fullscreen,
     /// the effect on.
     pub dim: bool,
+    /// While focus moves (motion.rs, owner 2026-12-10): how focused the window is
+    /// drawn, 0 (not) to 255 (focused); the bar tone, glyphs, outline and dim are mixed
+    /// between the two looks. None: `focused` decides.
+    pub focus: Option<u8>,
+    /// A glass window (sash_blur_v1, the glass effect on): the bar is the glass tint
+    /// over the blur, not the bar tone (docs/design.md, "PANELS": Settings).
+    pub glass: bool,
+}
+
+impl Look {
+    /// How focused the window is drawn, 0 to 1.
+    fn focus_amount(&self) -> f32 {
+        self.focus
+            .map_or(if self.focused { 1.0 } else { 0.0 }, |f| {
+                f32::from(f) / 255.0
+            })
+    }
+}
+
+/// `a` at `t` = 0, `b` at `t` = 1, straight mixing in between (the two looks of a
+/// window during a focus cross-fade; exact tokens at both ends).
+fn mix(a: Color, b: Color, t: f32) -> Color {
+    if t <= 0.0 {
+        return a;
+    }
+    if t >= 1.0 {
+        return b;
+    }
+    let lerp = |x: u8, y: u8| (f32::from(x) + (f32::from(y) - f32::from(x)) * t).round() as u32;
+    Color {
+        rgb: (lerp(a.r(), b.r()) << 16) | (lerp(a.g(), b.g()) << 8) | lerp(a.b(), b.b()),
+        alpha: lerp(a.alpha, b.alpha) as u8,
+    }
 }
 
 /// One thing drawn for a window's decorations.
@@ -95,15 +129,21 @@ pub fn pieces(theme: &Theme, outer: Rect, decoration: Decoration, look: Look) ->
             Piece::Fill(rect, color)
         }
     };
-    if look.dim && !look.focused {
+    let focus = look.focus_amount();
+    if look.dim && focus < 1.0 {
         let inner = decoration.inner(outer);
         if inner.w > 0 && inner.h > 0 {
-            out.push(fill(inner, theme.dim));
+            out.push(fill(inner, mix(theme.dim, theme.dim.at(0), focus)));
         }
     }
     if let Some(bar) = decoration.bar_rect(outer) {
         let band = Rect::new(outer.x, outer.y, outer.w, bar.bottom() - outer.y);
-        out.push(fill(band, theme.bar(look.focused)));
+        let tone = if look.glass {
+            theme.glass
+        } else {
+            mix(theme.bar(false), theme.bar(true), focus)
+        };
+        out.push(fill(band, tone));
         for button in BUTTONS {
             let Some(area) = decoration.button_rect(outer, button) else {
                 continue;
@@ -126,7 +166,7 @@ pub fn pieces(theme: &Theme, outer: Rect, decoration: Decoration, look: Look) ->
                 let ink = if hovered {
                     theme.hovered_glyph()
                 } else {
-                    theme.bar_ink(look.focused)
+                    mix(theme.bar_ink(false), theme.bar_ink(true), focus)
                 };
                 out.push(Piece::Glyph(glyph, area, ink));
             }
@@ -136,7 +176,8 @@ pub fn pieces(theme: &Theme, outer: Rect, decoration: Decoration, look: Look) ->
     // The outline is a translucent token drawn on the window's own frame: over the bar
     // tone, made opaque, so the 1 px frame beside the client never shows what is behind
     // the window (in the bar the pixel is the same either way).
-    let outline = sash_theme::over(theme.outline(look.focused), theme.bar(look.focused));
+    let opaque = |focused: bool| sash_theme::over(theme.outline(focused), theme.bar(focused));
+    let outline = mix(opaque(false), opaque(true), focus);
     if edges != Edges::NONE && look.rounded {
         out.push(Piece::Ring(edges, outline));
     } else if edges != Edges::NONE {
@@ -307,31 +348,63 @@ impl Sash {
             maximized: layout.is_maximized(id),
             rounded,
             dim: self.dim && layout.fullscreen() != Some(id),
+            focus: None,
+            glass: self.glass_enabled()
+                && self
+                    .windows
+                    .by_id(id)
+                    .and_then(|m| m.window.toplevel())
+                    .is_some_and(|t| crate::blur::region_of(t.wl_surface()).is_some()),
         }
     }
+}
+
+/// One window's decorations as drawn this frame. `outer` is the rectangle drawn (the
+/// layout's, or where motion draws it); `frame` and `shape` the same rectangle at the
+/// output scale (`layout.frame` and `layout.shape` when still); `title` the bar's title
+/// image and where it goes; `fade` the window's opacity (1 except while it opens or
+/// closes). A closing window (ghosts.rs) passes what it looked like last.
+pub struct Drawing<'a> {
+    pub id: WindowId,
+    pub outer: Rect,
+    pub decoration: Decoration,
+    pub frame: Frame,
+    pub shape: Option<Shape>,
+    pub look: Look,
+    pub title: Option<(&'a crate::titles::Drawn, Rectangle<i32, Physical>)>,
+    /// During a focus cross-fade: the title as it looked before, where it goes, and how
+    /// far the fade is (the new title at that opacity, the old one at the rest).
+    pub old_title: Option<(&'a crate::titles::Drawn, Rectangle<i32, Physical>, f32)>,
+    pub fade: f32,
 }
 
 /// Render elements for one window's decorations, front to back.
 pub fn decoration_elements(
     state: &Sash,
     renderer: &mut GlesRenderer,
-    id: WindowId,
-    outer: Rect,
-    decoration: Decoration,
+    drawing: &Drawing<'_>,
     scale: Scale<f64>,
 ) -> Vec<OutputElement> {
-    let layout = &state.windows.layout;
+    let Drawing {
+        id,
+        outer,
+        decoration,
+        frame,
+        shape,
+        look,
+        title,
+        old_title,
+        fade,
+    } = *drawing;
     // The rounded shape (M15b step 2) clips the bar and the dim and carries the outline.
     let programs = crate::rounded::programs(renderer);
-    let shaped = layout
-        .shape(id, scale.x as f32)
-        .and_then(|shape| programs.as_ref().map(|p| (p.shape.clone(), shape)));
-    let look = state.decoration_look(id, shaped.is_some());
+    let shaped = shape.and_then(|shape| programs.as_ref().map(|p| (p.shape.clone(), shape)));
+    let look = Look {
+        rounded: shaped.is_some(),
+        ..look
+    };
     let pieces = pieces(state.theme(), outer, decoration, look);
     // Everything is placed by the window's frame, so it lines up with its edges.
-    let Some(frame) = layout.frame(id, scale.x) else {
-        return Vec::new();
-    };
     let decorations = &state.decorations;
     let mut fills = decorations.fills.borrow_mut();
     let mut shader_cache = decorations.shaders.borrow_mut();
@@ -343,7 +416,8 @@ pub fn decoration_elements(
                       program: &smithay::backend::renderer::gles::GlesPixelProgram,
                       paint: crate::rounded::Paint,
                       color: Color| {
-        let color = color.rgba_f32();
+        let mut color = color.rgba_f32();
+        color[3] *= fade;
         let key = ShaderKey::new(rect, clip, paint, color, shape, scale.x);
         let cached = shader_cache.remove(&(id, index));
         let element = match cached {
@@ -417,7 +491,7 @@ pub fn decoration_elements(
                             .entry((id, index))
                             .or_insert_with(|| Fill::new(area, color.rgba_f32()));
                         solid.update(area, color.rgba_f32());
-                        out.push(OutputElement::Solid(solid.element_at(square, 1.0)));
+                        out.push(OutputElement::Solid(solid.element_at(square, fade)));
                     }
                 }
             }
@@ -431,24 +505,33 @@ pub fn decoration_elements(
                     .entry((id, index))
                     .or_insert_with(|| Fill::new(rect, color.rgba_f32()));
                 solid.update(rect, color.rgba_f32());
-                out.push(OutputElement::Solid(solid.element_in(&frame, 1.0)));
+                out.push(OutputElement::Solid(solid.element_in(&frame, fade)));
             }
             (Piece::Ring(..), None) => {}
             (Piece::Glyph(glyph, area, ink), _) => {
                 let size = crate::glyphs::size_px(scale.x);
                 let at = centred_px(frame.map(area), size);
                 let buffer = decorations.glyph(glyph, scale.x, ink);
-                if let Some(element) = crate::render::Exact::new(renderer, &buffer, at) {
+                if let Some(element) = crate::render::Exact::new(renderer, &buffer, at, fade) {
                     out.push(OutputElement::Exact(element));
                 }
             }
         }
     }
-    // The title, above the bar's fill and below the outline (titles.rs).
-    if let Some((drawn, at)) = state.bar_title(id, outer, decoration, scale)
-        && let Some(element) = crate::render::Exact::new(renderer, &drawn.buffer, at)
-    {
-        out.insert(title_at.unwrap_or(out.len()), OutputElement::Exact(element));
+    // The title, above the bar's fill and below the outline (titles.rs); during a focus
+    // cross-fade the old one fades out under the new one.
+    let progress = old_title.map_or(1.0, |(_, _, t)| t);
+    let titles = [
+        old_title.map(|(drawn, at, t)| (drawn, at, 1.0 - t)),
+        title.map(|(drawn, at)| (drawn, at, progress)),
+    ];
+    for (drawn, at, alpha) in titles.into_iter().flatten() {
+        if alpha > 0.0
+            && let Some(element) =
+                crate::render::Exact::new(renderer, &drawn.buffer, at, fade * alpha)
+        {
+            out.insert(title_at.unwrap_or(out.len()), OutputElement::Exact(element));
+        }
     }
     // Front to back: the last piece is on top.
     out.reverse();
@@ -703,6 +786,48 @@ mod tests {
             dim: true,
             ..Look::default()
         }
+    }
+
+    /// A focus cross-fade (owner, 2026-12-10): the exact tokens at both ends, mixed in
+    /// between; the dim thins out as the window gains focus.
+    #[test]
+    fn focus_cross_fade_mixes_the_two_looks() {
+        let t = &Theme::DARK;
+        for (amount, focused) in [(Some(255), false), (Some(0), true)] {
+            let ends = pieces(
+                t,
+                OUTER,
+                Decoration::FULL,
+                Look {
+                    focus: amount,
+                    ..look(focused)
+                },
+            );
+            let plain = pieces(t, OUTER, Decoration::FULL, look(!focused));
+            assert_eq!(ends, plain, "an end of the fade is the plain look");
+        }
+        let half = pieces(
+            t,
+            OUTER,
+            Decoration::FULL,
+            Look {
+                focus: Some(128),
+                ..look(true)
+            },
+        );
+        let Piece::ShapeFill(_, dim) = half[0] else {
+            panic!("the dim first: {half:?}");
+        };
+        assert_eq!(dim.rgb, t.dim.rgb);
+        assert!(dim.alpha > 0 && dim.alpha < t.dim.alpha, "{dim:?}");
+        let Piece::ShapeFill(_, bar) = half[1] else {
+            panic!("the bar second: {half:?}");
+        };
+        let between = |x: u8, a: u8, b: u8| x >= a.min(b) && x <= a.max(b);
+        let (a, b) = (t.bar(false), t.bar(true));
+        assert!(bar != a && bar != b, "{bar:?}");
+        assert!(between(bar.r(), a.r(), b.r()) && between(bar.g(), a.g(), b.g()));
+        assert!(between(bar.b(), a.b(), b.b()));
     }
 
     /// Bottom to top: the dim (unfocused only), the bar, glyphs, the outline.

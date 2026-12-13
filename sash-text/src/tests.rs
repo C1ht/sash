@@ -208,3 +208,78 @@ fn a_panic_inside_swash_becomes_an_ellipsis() {
             .any(|b| *b != 0)
     );
 }
+
+fn words(lines: &[ClientText]) -> Vec<String> {
+    lines
+        .iter()
+        .flat_map(|l| l.as_str().split(' ').filter(|w| !w.is_empty()))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// A notification's body: two lines at most, every line but the last within the
+/// width, no word lost or split, the "was cut" mark on the last line only.
+#[test]
+fn wrap_breaks_at_spaces_into_at_most_the_lines_asked() {
+    let mut stack = TextStack::with_fonts(Fonts::with_fallback(&[]));
+    let style = Style::default();
+    let short = ClientText::from("Back at five");
+    let one = stack.wrap(&short, style, 300.0, 2);
+    assert_eq!(one.len(), 1);
+    assert!(one[0] == short);
+
+    let text = "The build finished and every test passed on the first try, so the \
+                release can go out today as planned";
+    let long = ClientText::from(text);
+    let two = stack.wrap(&long, style, 200.0, 2);
+    assert_eq!(two.len(), 2);
+    assert!(stack.line(&two[0], style, None).width() <= 200.0);
+    assert!(stack.line(&two[1], style, None).width() > 200.0, "the rest");
+    assert_eq!(words(&two), text.split(' ').collect::<Vec<_>>());
+
+    // A word wider than the line stands alone.
+    let wide = ClientText::from("Supercalifragilisticexpialidocious yes");
+    let lines = stack.wrap(&wide, style, 40.0, 2);
+    assert_eq!(lines.len(), 2);
+    assert_eq!(lines[0].as_str(), "Supercalifragilisticexpialidocious");
+
+    // Blank, zero lines, odd widths.
+    assert!(
+        stack
+            .wrap(&ClientText::from("   "), style, 100.0, 2)
+            .is_empty()
+    );
+    assert!(stack.wrap(&long, style, 100.0, 0).is_empty());
+    for width in [0.0, -5.0, f32::NAN, f32::INFINITY] {
+        let lines = stack.wrap(&long, style, width, 2);
+        assert_eq!(lines.len(), 1, "{width}");
+    }
+
+    // The cut mark stays on the last line.
+    let huge = ClientText::new("word ".repeat(400).as_bytes());
+    assert!(huge.was_cut());
+    let lines = stack.wrap(&huge, style, 200.0, 2);
+    assert_eq!(lines.len(), 2);
+    assert!(!lines[0].was_cut() && lines[1].was_cut());
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(200))]
+
+    /// Any text, any width, any line count: never a panic, never more lines than
+    /// asked, every word kept in order.
+    #[test]
+    fn wrap_never_loses_words(text in "[a-zæøå \\u{4e00}-\\u{4e10}]{0,120}", width in -10.0f32..400.0, max in 0usize..4) {
+        let mut stack = TextStack::with_fonts(Fonts::with_fallback(&[]));
+        let input = ClientText::from(text.as_str());
+        let lines = stack.wrap(&input, Style::default(), width, max);
+        prop_assert!(lines.len() <= max);
+        if max > 0 {
+            prop_assert_eq!(words(&lines), text.split(' ').filter(|w| !w.is_empty()).map(str::to_owned).collect::<Vec<_>>());
+        }
+        for line in &lines {
+            prop_assert!(!line.as_str().starts_with(' ') && !line.as_str().ends_with(' '));
+            prop_assert!(!line.is_empty());
+        }
+    }
+}

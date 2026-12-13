@@ -236,10 +236,10 @@ impl Sash {
                                 swallowed.swap_remove(index);
                                 FilterResult::Intercept(None)
                             }
-                            None => {
-                                state.focus.note_delivered(key.modified_sym());
-                                FilterResult::Forward
-                            }
+                            // A release is not a keystroke (owner, 2026-12-13): the
+                            // release of the Enter that launched an app must not
+                            // cancel the launch's exemption from the typing guard.
+                            None => FilterResult::Forward,
                         }
                     }
                 }
@@ -316,6 +316,8 @@ impl Sash {
                     .popups
                     .grab_root()
                     .and_then(|root| self.windows.by_surface(&root).map(|m| m.id));
+                // A grabbed chain on a window or a layer surface (the dock's menu).
+                let grabbed = self.popups.grab_root().is_some();
                 if modifier.held(&mods) {
                     // Every mod+click is kept from clients, bound or not.
                     self.windows.swallowed_buttons.push(button);
@@ -351,14 +353,12 @@ impl Sash {
                     return;
                 }
                 // A press on decorations is the compositor's (never delivered).
-                if grab_window.is_none()
-                    && let Some((window, part)) = self.decoration_at(location)
-                {
+                if !grabbed && let Some((window, part)) = self.decoration_at(location) {
                     self.windows.swallowed_buttons.push(button);
                     self.decoration_press(window, part, button, location, serial);
                     return;
                 }
-                if grab_window.is_some() {
+                if grabbed {
                     let in_chain = self
                         .surface_at(location)
                         .is_some_and(|(surface, _)| self.popups.in_grab_chain(&surface));

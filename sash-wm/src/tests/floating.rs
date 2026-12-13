@@ -376,7 +376,7 @@ fn client_resize_request_resizes_a_floating_window() {
 }
 
 #[test]
-fn the_top_edge_never_goes_above_the_output() {
+fn mouse_drags_may_go_above_the_top_and_nothing_else_does() {
     let mut harness = Harness::new();
     let socket = harness.socket_path();
     harness.run_with_remote(move |server| {
@@ -397,35 +397,54 @@ fn the_top_edge_never_goes_above_the_output() {
             h.pointer_to(150.0, 200.0);
             h.button(BTN_LEFT, ButtonState::Released);
             assert_eq!(h.rect_of(1), Some(Rect::new(50, 100, 400, 300)));
-            // Mouse move upwards past the top: the top edge stops at 0; the window
-            // follows the pointer back down from there.
+            // Mouse move upwards past the top (owner, 2026-12-10): the top edge goes
+            // above the output with the pointer; it stops only when the pointer reaches
+            // the top. The window follows the pointer back down.
             h.pointer_to(200.0, 200.0);
             h.button(BTN_LEFT, ButtonState::Pressed);
             h.pointer_to(220.0, 20.0);
-            assert_eq!(h.rect_of(1), Some(Rect::new(70, 0, 400, 300)));
+            assert_eq!(h.rect_of(1), Some(Rect::new(70, -80, 400, 300)));
             h.pointer_to(220.0, 0.0);
-            assert_eq!(h.rect_of(1), Some(Rect::new(70, 0, 400, 300)));
+            assert_eq!(h.rect_of(1), Some(Rect::new(70, -100, 400, 300)));
+            // Another layer change re-applies the same usable area: nothing moves.
+            h.server.state.set_layout_area((800, 600).into());
+            assert_eq!(h.rect_of(1), Some(Rect::new(70, -100, 400, 300)));
             h.pointer_to(220.0, 130.0);
             assert_eq!(h.rect_of(1), Some(Rect::new(70, 30, 400, 300)));
             h.button(BTN_LEFT, ButtonState::Released);
-            // Resize by the top edge (top-middle cell) past the top: the top edge stops
-            // at 0, the bottom edge stays.
+            // Resize by the top edge (top-middle cell) past the top: the top edge goes
+            // above the output too, the bottom edge stays.
             h.pointer_to(270.0, 40.0);
             h.button(BTN_RIGHT, ButtonState::Pressed);
             h.pointer_to(270.0, 0.0);
-            assert_eq!(h.rect_of(1), Some(Rect::new(70, 0, 400, 330)));
+            assert_eq!(h.rect_of(1), Some(Rect::new(70, -10, 400, 340)));
             h.button(BTN_RIGHT, ButtonState::Released);
             h.key(SHIFT, KeyState::Released);
             h.key(ALT, KeyState::Released);
-            // Keyboard move up (mod+Ctrl+K, 34 px): stays at 0.
+            // Keyboard moves keep the rule: down from above the top works, up stops at
+            // 0 (mod+Ctrl+K, 34 px).
             h.chord(&[ALT, CTRL, J]);
-            assert_eq!(h.rect_of(1), Some(Rect::new(70, 34, 400, 330)));
+            assert_eq!(h.rect_of(1), Some(Rect::new(70, 24, 400, 340)));
             h.chord(&[ALT, CTRL, K]);
             h.chord(&[ALT, CTRL, K]);
-            assert_eq!(h.rect_of(1), Some(Rect::new(70, 0, 400, 330)));
+            assert_eq!(h.rect_of(1), Some(Rect::new(70, 0, 400, 340)));
+            // A keyboard move up from above the top never takes it higher.
+            h.key(ALT, KeyState::Pressed);
+            h.key(SHIFT, KeyState::Pressed);
+            h.pointer_to(270.0, 100.0);
+            h.button(BTN_LEFT, ButtonState::Pressed);
+            h.pointer_to(270.0, 50.0);
+            h.button(BTN_LEFT, ButtonState::Released);
+            h.key(SHIFT, KeyState::Released);
+            h.key(ALT, KeyState::Released);
+            assert_eq!(h.rect_of(1), Some(Rect::new(70, -50, 400, 340)));
+            h.chord(&[ALT, CTRL, K]);
+            assert_eq!(h.rect_of(1), Some(Rect::new(70, -50, 400, 340)));
+            h.chord(&[ALT, CTRL, J]);
+            assert_eq!(h.rect_of(1), Some(Rect::new(70, -16, 400, 340)));
             // Restore from a snap by dragging out, grabbed near the bottom: the grab
-            // point keeps its horizontal position, the top clamps at 0, and the window
-            // then follows the pointer.
+            // point keeps its position, the window goes above the top with the pointer
+            // and then follows it.
             h.chord(&[ALT, LEFT]);
             assert_eq!(h.rect_of(1), Some(Rect::new(0, 0, 400, 600)));
             h.key(ALT, KeyState::Pressed);
@@ -433,9 +452,9 @@ fn the_top_edge_never_goes_above_the_output() {
             h.pointer_to(100.0, 540.0); // 25% across, 90% down
             h.button(BTN_LEFT, ButtonState::Pressed);
             h.pointer_to(300.0, 100.0);
-            assert_eq!(h.rect_of(1), Some(Rect::new(200, 0, 400, 330)));
-            h.pointer_to(310.0, 140.0);
-            assert_eq!(h.rect_of(1), Some(Rect::new(210, 40, 400, 330)));
+            assert_eq!(h.rect_of(1), Some(Rect::new(200, -206, 400, 340)));
+            h.pointer_to(310.0, 346.0);
+            assert_eq!(h.rect_of(1), Some(Rect::new(210, 40, 400, 340)));
             h.button(BTN_LEFT, ButtonState::Released);
             h.key(SHIFT, KeyState::Released);
             h.key(ALT, KeyState::Released);
@@ -443,25 +462,31 @@ fn the_top_edge_never_goes_above_the_output() {
             h.chord(&[ALT, UP]);
             assert_eq!(h.rect_of(1), Some(AREA));
             h.chord(&[ALT, DOWN]);
-            assert_eq!(h.rect_of(1), Some(Rect::new(210, 40, 400, 330)));
+            assert_eq!(h.rect_of(1), Some(Rect::new(210, 40, 400, 340)));
             // An output resize moves it up just enough for 55 px, never above the top.
             h.server.state.set_layout_area((800, 90).into());
-            assert_eq!(h.rect_of(1), Some(Rect::new(210, 35, 400, 330)));
+            assert_eq!(h.rect_of(1), Some(Rect::new(210, 35, 400, 340)));
             h.server.state.set_layout_area((800, 20).into());
-            assert_eq!(h.rect_of(1), Some(Rect::new(210, 0, 400, 330)));
+            assert_eq!(h.rect_of(1), Some(Rect::new(210, 0, 400, 340)));
             h.server.state.set_layout_area((800, 600).into());
             h.pointer_to(300.0, 100.0);
             h.button(BTN_LEFT, ButtonState::Pressed);
         });
-        // A client move request (a title-bar drag) upwards past the top.
+        // A client move request (the app's own title-bar drag: a mouse drag too)
+        // upwards past the top.
         c.roundtrip();
         c.request_move(&w);
         server.on_server(|h| {
             h.key(SHIFT, KeyState::Pressed);
             h.pointer_to(300.0, 10.0);
-            assert_eq!(h.rect_of(1).map(|r| r.y), Some(0));
+            assert_eq!(h.rect_of(1).map(|r| r.y), Some(-90));
             h.button(BTN_LEFT, ButtonState::Released);
             h.key(SHIFT, KeyState::Released);
+            // Restoring from maximize keeps the rule: back on the output.
+            h.chord(&[ALT, UP]);
+            assert_eq!(h.rect_of(1), Some(AREA));
+            h.chord(&[ALT, DOWN]);
+            assert_eq!(h.rect_of(1).map(|r| r.y), Some(0));
         });
     });
 }

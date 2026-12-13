@@ -40,6 +40,7 @@ pub struct Local {
     pub day: u32,
     /// 0 = January.
     pub month: u32,
+    pub year: i32,
 }
 
 /// The local time at `secs` since the epoch; None if the C library refuses.
@@ -71,6 +72,7 @@ pub fn local(secs: i64) -> Option<Local> {
         weekday: tm.tm_wday.clamp(0, 6) as u32,
         day: tm.tm_mday.clamp(1, 31) as u32,
         month: tm.tm_mon.clamp(0, 11) as u32,
+        year: tm.tm_year.saturating_add(1900),
     })
 }
 
@@ -78,6 +80,125 @@ pub fn local(secs: i64) -> Option<Local> {
 pub fn now() -> Option<Local> {
     let secs = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs() as i64;
     local(secs)
+}
+
+pub const MONTH_NAMES: [&str; 12] = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+];
+const DAY_NAMES: [&str; 7] = [
+    "Sunday",
+    "Monday",
+    "Tuesday",
+    "Wednesday",
+    "Thursday",
+    "Friday",
+    "Saturday",
+];
+
+pub fn is_leap(year: i32) -> bool {
+    (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
+}
+
+/// Days in `month` (0 = January) of `year`.
+pub fn days_in_month(year: i32, month: u32) -> u32 {
+    match month {
+        1 if is_leap(year) => 29,
+        1 => 28,
+        3 | 5 | 8 | 10 => 30,
+        _ => 31,
+    }
+}
+
+/// The weekday (0 = Sunday) of a date in the proleptic Gregorian calendar.
+pub fn weekday(year: i32, month: u32, day: u32) -> u32 {
+    // Sakamoto's method.
+    const T: [i32; 12] = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4];
+    let y = if month < 2 { year - 1 } else { year };
+    ((y + y.div_euclid(4) - y.div_euclid(100)
+        + y.div_euclid(400)
+        + T[month.min(11) as usize]
+        + day as i32)
+        .rem_euclid(7)) as u32
+}
+
+/// The day of the year, from 1.
+pub fn ordinal(year: i32, month: u32, day: u32) -> u32 {
+    (0..month.min(11))
+        .map(|m| days_in_month(year, m))
+        .sum::<u32>()
+        + day
+}
+
+/// The ISO 8601 week number of a date (weeks start on Monday; week 1 holds the
+/// year's first Thursday).
+pub fn iso_week(year: i32, month: u32, day: u32) -> u32 {
+    let monday_based = (weekday(year, month, day) + 6) % 7; // 0 = Monday
+    let week = (ordinal(year, month, day) as i32 - monday_based as i32 + 9) / 7;
+    if week < 1 {
+        return weeks_in_year(year - 1);
+    }
+    if week as u32 > weeks_in_year(year) {
+        return 1;
+    }
+    week as u32
+}
+
+/// 52 or 53: a year has 53 ISO weeks when it starts on a Thursday, or on a Wednesday
+/// in a leap year.
+pub fn weeks_in_year(year: i32) -> u32 {
+    let jan1 = weekday(year, 0, 1);
+    if jan1 == 4 || (jan1 == 3 && is_leap(year)) {
+        53
+    } else {
+        52
+    }
+}
+
+/// The time zone's city, for the calendar ("Copenhagen" from Europe/Copenhagen): from
+/// TZ if it names a zone, else /etc/localtime's link. None for UTC or an unknown zone.
+/// Shown only, never logged.
+pub fn zone_city() -> Option<String> {
+    let tz = std::env::var("TZ").ok().filter(|t| !t.is_empty());
+    let name = match tz {
+        Some(tz) => tz.trim_start_matches(':').to_owned(),
+        None => {
+            let link = std::fs::read_link("/etc/localtime").ok()?;
+            let link = link.to_string_lossy().into_owned();
+            let (_, zone) = link.split_once("zoneinfo/")?;
+            zone.to_owned()
+        }
+    };
+    city_of(&name)
+}
+
+/// "Europe/Copenhagen" -> "Copenhagen", "America/Argentina/Buenos_Aires" -> "Buenos
+/// Aires"; None for a name that is not Area/City (UTC, POSIX strings, paths).
+pub fn city_of(zone: &str) -> Option<String> {
+    let valid = !zone.is_empty()
+        && zone.len() <= 64
+        && zone
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '_' | '-' | '+'))
+        && !zone.starts_with('/');
+    if !valid {
+        return None;
+    }
+    let (area, city) = zone.rsplit_once('/')?;
+    if area.is_empty() || area.starts_with("Etc") || city.is_empty() {
+        return None;
+    }
+    Some(city.replace('_', " "))
 }
 
 const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
@@ -96,6 +217,14 @@ impl Local {
         format!(
             "{} {} {}",
             DAYS[self.weekday as usize], self.day, MONTHS[self.month as usize]
+        )
+    }
+
+    /// "Saturday, 7 November 2026".
+    pub fn long_date(&self) -> String {
+        format!(
+            "{}, {} {} {}",
+            DAY_NAMES[self.weekday as usize], self.day, MONTH_NAMES[self.month as usize], self.year
         )
     }
 
@@ -118,10 +247,47 @@ mod tests {
             weekday: 6,
             day: 7,
             month: 10,
+            year: 2026,
         };
         assert_eq!(t.time(), "04:07");
         assert_eq!(t.date(), "Sat 7 Nov");
         assert_eq!(t.until_next_minute(), Duration::from_secs(10));
+    }
+
+    #[test]
+    fn calendar_arithmetic() {
+        assert_eq!(weekday(2026, 10, 7), 6, "Saturday 7 November 2026");
+        assert_eq!(weekday(2000, 0, 1), 6);
+        assert_eq!(days_in_month(2024, 1), 29);
+        assert_eq!(days_in_month(2100, 1), 28);
+        assert_eq!(days_in_month(2026, 10), 30);
+        // ISO weeks at the year boundaries.
+        assert_eq!(iso_week(2026, 10, 7), 45);
+        assert_eq!(iso_week(2021, 0, 3), 53, "3 Jan 2021 is in 2020's week 53");
+        assert_eq!(iso_week(2024, 11, 30), 1, "30 Dec 2024 is in 2025's week 1");
+        assert_eq!(iso_week(2026, 0, 1), 1);
+        assert_eq!(weeks_in_year(2020), 53);
+        assert_eq!(weeks_in_year(2026), 53);
+        assert_eq!(weeks_in_year(2025), 52);
+    }
+
+    #[test]
+    fn the_zone_city() {
+        assert_eq!(city_of("Europe/Copenhagen").as_deref(), Some("Copenhagen"));
+        assert_eq!(
+            city_of("America/Argentina/Buenos_Aires").as_deref(),
+            Some("Buenos Aires")
+        );
+        for none in [
+            "UTC",
+            "Etc/GMT+1",
+            "/etc/zone",
+            "",
+            "CET-1CEST",
+            "Europe/../x",
+        ] {
+            assert_eq!(city_of(none), None, "{none}");
+        }
     }
 
     #[test]

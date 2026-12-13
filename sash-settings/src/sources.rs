@@ -12,7 +12,7 @@ const XKB_LIST: &str = "/usr/share/X11/xkb/rules/evdev.lst";
 /// The list is never read past this size.
 const MAX_LIST: u64 = 1024 * 1024;
 /// Wallpapers looked for at most, and how deep.
-const MAX_WALLPAPERS: usize = 48;
+const MAX_WALLPAPERS: usize = 96;
 const MAX_DEPTH: usize = 3;
 
 /// A keyboard layout: its xkb name and description.
@@ -68,28 +68,49 @@ pub struct Wallpaper {
     pub name: ClientText,
 }
 
-/// PNG and SVG files under /usr/share/backgrounds, /usr/share/wallpapers and
-/// ~/Pictures (at most MAX_WALLPAPERS, MAX_DEPTH deep, by path).
+/// The pictures a wallpaper can be (JPEG, PNG and SVG): first the user's own, in
+/// ~/Pictures and ~/Downloads, newest first; then the system's, in
+/// /usr/share/backgrounds and /usr/share/wallpapers, by path. At most MAX_WALLPAPERS,
+/// MAX_DEPTH deep; links are not followed.
 pub fn wallpapers() -> Vec<Wallpaper> {
-    let mut roots = vec![
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute());
+    let own: Vec<PathBuf> = home
+        .map(|h| vec![h.join("Pictures"), h.join("Downloads")])
+        .unwrap_or_default();
+    let system = [
         PathBuf::from("/usr/share/backgrounds"),
         PathBuf::from("/usr/share/wallpapers"),
     ];
-    if let Some(home) = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-    {
-        roots.push(home.join("Pictures"));
+    wallpapers_in(&own, &system)
+}
+
+/// `wallpapers` over the given folders (tests).
+pub fn wallpapers_in(own: &[PathBuf], system: &[PathBuf]) -> Vec<Wallpaper> {
+    let mut mine = Vec::new();
+    for root in own {
+        walk(root, 0, &mut mine);
     }
-    let mut found = Vec::new();
-    for root in roots {
-        walk(&root, 0, &mut found);
+    let modified = |p: &Path| {
+        std::fs::metadata(p)
+            .and_then(|m| m.modified())
+            .unwrap_or(std::time::UNIX_EPOCH)
+    };
+    let mut mine: Vec<(std::time::SystemTime, PathBuf)> =
+        mine.into_iter().map(|p| (modified(&p), p)).collect();
+    mine.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    let mut theirs = Vec::new();
+    for root in system {
+        walk(root, 0, &mut theirs);
     }
-    found.sort();
-    found.dedup();
+    theirs.sort();
+    let mut found: Vec<PathBuf> = mine.into_iter().map(|(_, p)| p).collect();
+    found.extend(theirs);
+    let mut seen = std::collections::HashSet::new();
+    found.retain(|p| seen.insert(p.clone()));
     found
         .into_iter()
-        .take(MAX_WALLPAPERS)
         .filter_map(|p| {
             let path = p.to_str()?.to_owned();
             // The settings protocol takes paths without control characters.
@@ -99,6 +120,7 @@ pub fn wallpapers() -> Vec<Wallpaper> {
             let name = ClientText::new(p.file_name()?.to_string_lossy().as_bytes());
             Some(Wallpaper { path, name })
         })
+        .take(MAX_WALLPAPERS)
         .collect()
 }
 
@@ -110,6 +132,7 @@ fn walk(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
         return;
     };
     for entry in entries.flatten() {
+        // file_type does not follow links: a link is neither a dir nor a file here.
         let Ok(kind) = entry.file_type() else {
             continue;
         };
@@ -118,7 +141,7 @@ fn walk(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
             walk(&path, depth + 1, out);
         } else if kind.is_file() {
             let lower = path.to_string_lossy().to_ascii_lowercase();
-            if lower.ends_with(".png") || lower.ends_with(".svg") {
+            if sash_ui::wallpaper::is_picture(&lower) {
                 out.push(path);
             }
         }
@@ -146,5 +169,50 @@ mod tests {
                 },
             ]
         );
+    }
+}
+
+#[cfg(test)]
+mod wallpaper_tests {
+    use super::*;
+
+    #[test]
+    fn own_pictures_first_newest_first_then_the_systems() {
+        let root = std::env::temp_dir().join(format!("sash-wallpapers-{}", std::process::id()));
+        let (pics, sys) = (root.join("Pictures"), root.join("system"));
+        std::fs::create_dir_all(pics.join("trip")).unwrap();
+        std::fs::create_dir_all(&sys).unwrap();
+        // Modification times set outright (a coarse-timestamp filesystem cannot swap
+        // the order).
+        let write = |p: PathBuf, secs: u64| {
+            std::fs::write(&p, b"x").unwrap();
+            std::fs::File::options()
+                .write(true)
+                .open(&p)
+                .unwrap()
+                .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs))
+                .unwrap();
+        };
+        write(sys.join("b.png"), 3_000);
+        write(sys.join("a.svg"), 1_000);
+        write(sys.join("notes.txt"), 1_000);
+        write(pics.join("old.JPG"), 1_000_000);
+        write(pics.join("trip").join("new.jpeg"), 2_000_000);
+        let found: Vec<String> =
+            wallpapers_in(std::slice::from_ref(&pics), std::slice::from_ref(&sys))
+                .into_iter()
+                .map(|w| w.path)
+                .collect();
+        let want: Vec<String> = [
+            pics.join("trip/new.jpeg"),
+            pics.join("old.JPG"),
+            sys.join("a.svg"),
+            sys.join("b.png"),
+        ]
+        .iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
+        assert_eq!(found, want);
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

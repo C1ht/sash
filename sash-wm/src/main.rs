@@ -32,6 +32,7 @@ macro_rules! record_context {
 
 mod activation;
 mod backend;
+mod blur;
 #[cfg(debug_assertions)]
 mod capture;
 mod clients;
@@ -41,12 +42,14 @@ mod data_device;
 mod decorations;
 mod dmabuf;
 mod focus;
+mod ghosts;
 mod glyphs;
 mod grab;
 mod keybinds;
 mod layer_shell;
 mod layout;
 mod limits;
+mod motion;
 mod output;
 mod popups;
 mod programs;

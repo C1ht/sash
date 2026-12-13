@@ -1,0 +1,510 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! The context menu of a dock tile or a launcher app (owner, 2026-12-12): a popup the
+//! compositor places next to the tile, with the keyboard while it is open (arrows,
+//! Enter, Escape); a press outside it closes it.
+//!
+//! An app's menu lists its windows by title, those on screen under "Windows" and the
+//! minimized ones under "Minimized" (a click brings that one forward), then New window
+//! (or Open), Pin to dock or Unpin from dock, Move left and Move right for a pinned app
+//! (up and down on a side dock), and Close window or Close all N windows.
+//!
+//! Only values already in docs/design.md (owner, 2026-12-12; a menu section is still
+//! to be designed): rows are sash-ui's flat buttons (34 high, 13 px text, padding 13,
+//! hover 5%, pressed 8%); headers 13/600 in the secondary token; the raised surface with
+//! a hairline edge; padding 8; radius by the spec's rule (the shorter side x 0.236, at
+//! most 21); width between 144 and 377 (the Fibonacci scale), titles cut with an
+//! ellipsis. Titles are untrusted (client text) and never logged.
+
+use sash_ui::{
+    Align, Insets, Node, NodeId, Size, TextStyle, Ui, UiEvent,
+    geometry::Rect,
+    theme::{Surface, TextLevel, Theme},
+    ui::radius,
+};
+
+use crate::{
+    apps::Apps,
+    dock::{FOCUSED, MINIMIZED, Win},
+};
+
+/// Padding around the rows.
+const PADDING: i32 = 8;
+/// The menu's width, at least and at most.
+pub const MIN_WIDTH: i32 = 144;
+pub const MAX_WIDTH: i32 = 377;
+/// The gap between the menu and its tile (the inner gap).
+pub const GAP: i32 = 8;
+/// Windows listed by title, at most (Close all still counts every one).
+pub const MAX_WINDOWS: usize = 13;
+
+/// What a row does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Action {
+    /// Restore (if minimized), focus and raise this window.
+    Activate(String),
+    /// Start the app (a new window).
+    Launch(usize),
+    Pin(usize),
+    Unpin(usize),
+    /// Move an app's dock tile one place towards the start (-1) or the end (+1).
+    Move(usize, i32),
+    /// Ask these windows to close.
+    Close(Vec<String>),
+}
+
+/// What the menu stands for (to find it again, and in tests).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Owner {
+    DockApp(usize),
+    DockWindow(String),
+    LauncherApp(usize),
+}
+
+pub struct Menu {
+    pub ui: Ui,
+    pub owner: Owner,
+    rows: Vec<(NodeId, Action)>,
+}
+
+/// What the menu reported.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Outcome {
+    pub actions: Vec<Action>,
+    /// Escape, or a row was used: the menu closes.
+    pub close: bool,
+}
+
+impl Menu {
+    fn new(theme: Theme, owner: Owner, name: &'static str) -> Self {
+        let root = Node::column()
+            .padding(Insets::all(PADDING))
+            .align(Align::Stretch)
+            .named(name);
+        Self {
+            ui: Ui::new(root, theme, Surface::Raised),
+            owner,
+            rows: Vec::new(),
+        }
+    }
+
+    fn row(&mut self, label: impl Into<sash_ui::Text>, action: Action) {
+        let root = self.ui.root();
+        let node = self.ui.add(root, Node::button(label).width(Size::Flex(1)));
+        self.rows.push((node, action));
+    }
+
+    fn header(&mut self, text: &'static str) {
+        let root = self.ui.root();
+        let row = self.ui.add(
+            root,
+            Node::row()
+                .height(Size::Fixed(sash_ui::tree::BUTTON_HEIGHT))
+                .padding(Insets {
+                    top: 0,
+                    right: sash_ui::tree::BUTTON_PADDING,
+                    bottom: 0,
+                    left: sash_ui::tree::BUTTON_PADDING,
+                })
+                .align(Align::Center),
+        );
+        self.ui.add(
+            row,
+            Node::label(text)
+                .text_style(TextStyle::HEADER)
+                .level(TextLevel::Secondary),
+        );
+    }
+
+    fn separator(&mut self) {
+        let root = self.ui.root();
+        let around = self.ui.add(
+            root,
+            Node::column().padding(Insets {
+                top: PADDING / 2,
+                right: 0,
+                bottom: PADDING / 2,
+                left: 0,
+            }),
+        );
+        self.ui.add(
+            around,
+            Node::separator(1)
+                .width(Size::Flex(1))
+                .height(Size::Fixed(1)),
+        );
+    }
+
+    fn title(win: &Win) -> sash_ui::Text {
+        if win.title.is_empty() {
+            "Untitled window".into()
+        } else {
+            sash_ui::Text::Client(win.title.clone())
+        }
+    }
+
+    /// The window rows: on screen under "Windows", minimized under "Minimized", the
+    /// most recently focused first.
+    fn windows(&mut self, sorted: &[&Win]) {
+        let sorted = sorted.to_vec();
+        let (shown, minimized): (Vec<&Win>, Vec<&Win>) =
+            sorted.into_iter().partition(|w| w.state & MINIMIZED == 0);
+        let mut listed = 0;
+        for (header, group) in [("Windows", shown), ("Minimized", minimized)] {
+            if group.is_empty() || listed >= MAX_WINDOWS {
+                continue;
+            }
+            self.header(header);
+            for w in group {
+                if listed >= MAX_WINDOWS {
+                    break;
+                }
+                self.row(Self::title(w), Action::Activate(w.identifier.clone()));
+                listed += 1;
+            }
+        }
+    }
+
+    fn close_row(&mut self, windows: &[&Win]) {
+        match windows.len() {
+            0 => {}
+            1 => self.row(
+                "Close window",
+                Action::Close(vec![windows[0].identifier.clone()]),
+            ),
+            n => self.row(
+                format!("Close all {n} windows"),
+                Action::Close(windows.iter().map(|w| w.identifier.clone()).collect()),
+            ),
+        }
+    }
+
+    fn pin_rows(&mut self, apps: &Apps, index: usize) {
+        if apps.pinned.contains(&index) {
+            self.row("Unpin from dock", Action::Unpin(index));
+        } else {
+            self.row("Pin to dock", Action::Pin(index));
+        }
+    }
+
+    /// Move rows for a dock tile at place `at` of `count` app tiles (pinned or not).
+    fn move_rows(&mut self, index: usize, (at, count): (usize, usize), vertical: bool) {
+        let (back, forward) = if vertical {
+            ("Move up", "Move down")
+        } else {
+            ("Move left", "Move right")
+        };
+        if at > 0 {
+            self.row(back, Action::Move(index, -1));
+        }
+        if at + 1 < count {
+            self.row(forward, Action::Move(index, 1));
+        }
+    }
+
+    /// The menu of an app's dock tile; `windows` are the app's windows; `place` is
+    /// the tile's place among the dock's app tiles and their number.
+    pub fn for_app(
+        theme: Theme,
+        apps: &Apps,
+        index: usize,
+        windows: &[&Win],
+        place: Option<(usize, usize)>,
+        vertical: bool,
+    ) -> Self {
+        // The focused window, then the most recently focused (rows and Close all).
+        let mut sorted: Vec<&Win> = windows.to_vec();
+        sorted.sort_by_key(|w| std::cmp::Reverse((w.state & FOCUSED != 0, w.focused_at)));
+        let windows = &sorted[..];
+        let mut menu = Self::new(theme, Owner::DockApp(index), "App menu");
+        menu.windows(windows);
+        if !windows.is_empty() {
+            menu.separator();
+        }
+        let start = if windows.is_empty() {
+            "Open"
+        } else {
+            "New window"
+        };
+        // Settings has one window: no New window once it is open.
+        if windows.is_empty() || apps.settings != Some(index) {
+            menu.row(start, Action::Launch(index));
+        }
+        menu.pin_rows(apps, index);
+        if let Some(place) = place {
+            menu.move_rows(index, place, vertical);
+        }
+        if !windows.is_empty() {
+            menu.separator();
+            menu.close_row(windows);
+        }
+        menu
+    }
+
+    /// The menu of a window's own tile (a minimized window, or one of no known app).
+    pub fn for_window(theme: Theme, apps: &Apps, win: &Win) -> Self {
+        let mut menu = Self::new(
+            theme,
+            Owner::DockWindow(win.identifier.clone()),
+            "Window menu",
+        );
+        menu.windows(&[win]);
+        if let Some(index) = apps.for_app_id(&win.app_id) {
+            menu.separator();
+            if apps.settings != Some(index) {
+                menu.row("New window", Action::Launch(index));
+            }
+            menu.pin_rows(apps, index);
+        }
+        menu.separator();
+        menu.close_row(&[win]);
+        menu
+    }
+
+    /// The menu of an app in the launcher.
+    pub fn for_launcher_app(theme: Theme, apps: &Apps, index: usize) -> Self {
+        let mut menu = Self::new(theme, Owner::LauncherApp(index), "App menu");
+        menu.row("Open", Action::Launch(index));
+        menu.pin_rows(apps, index);
+        menu
+    }
+
+    /// The size the menu asks for (logical): its rows, between the width limits.
+    pub fn size(&mut self) -> (u32, u32) {
+        let (w, h) = self.ui.natural_size();
+        let w = w.clamp(MIN_WIDTH, MAX_WIDTH);
+        // The panel's corners follow the spec's rule for this size.
+        self.ui.set_panel(radius(Rect::sized(w, h), 1.0));
+        (w as u32, h.max(1) as u32)
+    }
+
+    /// The rows in order, with what they do (tests).
+    pub fn actions(&self) -> Vec<Action> {
+        self.rows.iter().map(|(_, a)| a.clone()).collect()
+    }
+
+    /// The node of the row doing `action` (tests).
+    pub fn node_of(&self, action: &Action) -> Option<NodeId> {
+        self.rows.iter().find(|(_, a)| a == action).map(|(n, _)| *n)
+    }
+
+    /// What the rows were asked to do since the last call.
+    pub fn take(&mut self) -> Outcome {
+        let mut out = Outcome::default();
+        for event in self.ui.take_events() {
+            match event {
+                UiEvent::Activated(node) => {
+                    if let Some((_, action)) = self.rows.iter().find(|(n, _)| *n == node) {
+                        out.actions.push(action.clone());
+                        out.close = true;
+                    }
+                }
+                UiEvent::Escape => out.close = true,
+                UiEvent::Menu(_)
+                | UiEvent::Scroll(_)
+                | UiEvent::TextChanged(_)
+                | UiEvent::Changed(_) => {}
+            }
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use sash_text::ClientText;
+    use sash_ui::{Canvas, Pointer, View};
+
+    use super::*;
+    use crate::desktop;
+
+    fn apps() -> Apps {
+        let entry = |id: &str, name: &str| {
+            let text = format!("[Desktop Entry]\nType=Application\nName={name}\nExec=/bin/true\n");
+            desktop::parse(text.as_bytes(), id, "", None).expect("entry")
+        };
+        Apps::from_entries(vec![
+            entry("foot.desktop", "Terminal"),
+            entry("firefox.desktop", "Browser"),
+            entry("org.example.Other.desktop", "Other"),
+        ])
+    }
+
+    fn win(identifier: &str, title: &str, state: u32, focused_at: u64) -> Win {
+        Win {
+            identifier: identifier.into(),
+            title: ClientText::from(title),
+            app_id: "foot".into(),
+            state,
+            focused_at,
+        }
+    }
+
+    /// Draws the menu at its size; returns the pixels and the size.
+    pub(super) fn render(menu: &mut Menu) -> (Vec<u8>, u32, u32) {
+        let (w, h) = menu.size();
+        View::configure(&mut menu.ui, (w, h));
+        let mut pixels = vec![0; (w * h * 4) as usize];
+        let mut canvas =
+            Canvas::new(&mut pixels, w, h, Rect::sized(w as i32, h as i32)).expect("canvas");
+        canvas.clear();
+        menu.ui.draw(&mut canvas);
+        (pixels, w, h)
+    }
+
+    #[test]
+    fn an_apps_menu_lists_its_windows_then_its_actions() {
+        let apps = apps();
+        let (foot, browser) = (apps.pinned[0], apps.pinned[1]);
+        let a = win("a", "Logs", 0, 1);
+        let b = win("b", "Build", FOCUSED, 3);
+        let c = win("c", "", MINIMIZED, 2);
+        let menu = Menu::for_app(
+            Theme::dark(),
+            &apps,
+            foot,
+            &[&a, &b, &c],
+            Some((0, 2)),
+            false,
+        );
+        assert_eq!(
+            menu.actions(),
+            vec![
+                Action::Activate("b".into()),
+                Action::Activate("a".into()),
+                Action::Activate("c".into()),
+                Action::Launch(foot),
+                Action::Unpin(foot),
+                Action::Move(foot, 1),
+                Action::Close(vec!["b".into(), "c".into(), "a".into()]),
+            ]
+        );
+        assert_eq!(menu.ui.issues(), vec![], "every row has a name");
+        // The headers name the groups (read out in tree order).
+        let names: Vec<String> = menu
+            .ui
+            .semantics()
+            .iter()
+            .filter_map(|s| match s.name {
+                Some(sash_ui::Text::Own(n)) => Some(n.to_string()),
+                _ => None,
+            })
+            .collect();
+        for wanted in [
+            "Windows",
+            "Minimized",
+            "Untitled window",
+            "Close all 3 windows",
+        ] {
+            assert!(names.iter().any(|n| n == wanted), "{wanted} in {names:?}");
+        }
+        // The last pinned app moves left only; a side dock says up and down.
+        let menu = Menu::for_app(Theme::dark(), &apps, browser, &[], Some((1, 2)), true);
+        assert_eq!(
+            menu.actions(),
+            vec![
+                Action::Launch(browser),
+                Action::Unpin(browser),
+                Action::Move(browser, -1)
+            ]
+        );
+        assert!(names_of(&menu).contains(&"Move up".to_owned()));
+        assert!(
+            names_of(&menu).contains(&"Open".to_owned()),
+            "not running: Open"
+        );
+        // Not pinned but running, in the middle of three app tiles: it moves both ways.
+        let other = 2;
+        let o = win("o", "Other", 0, 1);
+        let menu = Menu::for_app(Theme::dark(), &apps, other, &[&o], Some((1, 3)), false);
+        assert_eq!(
+            menu.actions(),
+            vec![
+                Action::Activate("o".into()),
+                Action::Launch(other),
+                Action::Pin(other),
+                Action::Move(other, -1),
+                Action::Move(other, 1),
+                Action::Close(vec!["o".into()]),
+            ]
+        );
+        // The launcher's menu is Open and Pin.
+        let menu = Menu::for_launcher_app(Theme::dark(), &apps, other);
+        assert_eq!(
+            menu.actions(),
+            vec![Action::Launch(other), Action::Pin(other)]
+        );
+    }
+
+    fn names_of(menu: &Menu) -> Vec<String> {
+        menu.ui
+            .semantics()
+            .iter()
+            .filter_map(|s| match s.name {
+                Some(sash_ui::Text::Own(n)) => Some(n.to_string()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_width_stays_within_its_limits_and_the_corners_are_rounded() {
+        let apps = apps();
+        let foot = apps.pinned[0];
+        let mut short = Menu::for_launcher_app(Theme::dark(), &apps, foot);
+        assert_eq!(
+            short.size().0 as i32,
+            MIN_WIDTH.max(short.ui.natural_size().0)
+        );
+        let long = win("a", &"A very long window title ".repeat(20), 0, 1);
+        let mut menu = Menu::for_app(Theme::dark(), &apps, foot, &[&long], None, false);
+        let (w, h) = menu.size();
+        assert_eq!(
+            w as i32, MAX_WIDTH,
+            "a long title is cut, the menu is not wider"
+        );
+        assert!(h > 0);
+        let (pixels, w, h) = render(&mut menu);
+        let alpha = |x: u32, y: u32| pixels[((y * w + x) * 4 + 3) as usize];
+        assert_eq!(alpha(0, 0), 0, "rounded: the corner is outside");
+        assert_eq!(alpha(w - 1, h - 1), 0);
+        assert_eq!(alpha(w / 2, h / 2), 255, "the raised surface inside");
+    }
+
+    #[test]
+    fn a_click_on_a_row_reports_it_and_closes_escape_closes() {
+        let apps = apps();
+        let foot = apps.pinned[0];
+        let mut menu = Menu::for_launcher_app(Theme::dark(), &apps, foot);
+        render(&mut menu);
+        let node = menu.node_of(&Action::Unpin(foot)).expect("the row");
+        let r = menu.ui.tree().get(node).unwrap().rect();
+        let (x, y) = (f64::from(r.x + 5), f64::from(r.y + 5));
+        let now = std::time::Duration::ZERO;
+        View::input(
+            &mut menu.ui,
+            sash_ui::Input::Pointer(Pointer::Press { x, y }),
+            now,
+        );
+        View::input(
+            &mut menu.ui,
+            sash_ui::Input::Pointer(Pointer::Release { x, y }),
+            now,
+        );
+        assert_eq!(
+            menu.take(),
+            Outcome {
+                actions: vec![Action::Unpin(foot)],
+                close: true
+            }
+        );
+        View::input(&mut menu.ui, sash_ui::Input::Key(sash_ui::Key::Escape), now);
+        assert_eq!(
+            menu.take(),
+            Outcome {
+                actions: vec![],
+                close: true
+            }
+        );
+    }
+}

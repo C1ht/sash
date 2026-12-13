@@ -164,6 +164,10 @@ pub struct MonitorLayout {
     /// dragged tile stays floating where it is released).
     #[cfg(test)]
     no_drop_rule: bool,
+    /// Tests only: replays of bundles recorded before 2026-12-10 keep the old top-edge
+    /// rule for mouse drags (the top edge stops at the top of the usable area).
+    #[cfg(test)]
+    strict_top: bool,
 }
 
 impl MonitorLayout {
@@ -188,6 +192,8 @@ impl MonitorLayout {
             rule_a: false,
             #[cfg(test)]
             no_drop_rule: false,
+            #[cfg(test)]
+            strict_top: false,
         }
     }
 
@@ -202,6 +208,19 @@ impl MonitorLayout {
     #[cfg(all(test, feature = "debug-record"))]
     pub fn set_no_drop_rule(&mut self, on: bool) {
         self.no_drop_rule = on;
+    }
+
+    /// Tests only: mouse drags keep the old top-edge rule (replays of bundles recorded
+    /// before 2026-12-10).
+    #[cfg(all(test, feature = "debug-record"))]
+    pub fn set_strict_top(&mut self, on: bool) {
+        self.strict_top = on;
+    }
+
+    /// Tests only: whether mouse drags keep the old top-edge rule.
+    #[cfg(test)]
+    pub fn strict_top(&self) -> bool {
+        self.strict_top
     }
 
     #[cfg(any(test, feature = "debug-record"))]
@@ -321,6 +340,7 @@ impl MonitorLayout {
         let area = usable;
         self.area = area;
         self.tree.set_area(area);
+        self.floating.set_output(output);
         self.floating.set_area(area);
         // Snapped windows follow their zone.
         let snapped: Vec<(WindowId, ZoneId)> = self
@@ -1048,7 +1068,8 @@ impl MonitorLayout {
         let fraction = |pos: i32, start: i32, len: i32| (pos - start) as f64 / len.max(1) as f64;
         let x = pointer.0 - (fraction(grabbed.0, current.x, current.w) * w as f64).round() as i32;
         let y = pointer.1 - (fraction(grabbed.1, current.y, current.h) * h as f64).round() as i32;
-        self.set_floating_rect(window, Rect::new(x, y, w, h))
+        // A mouse drag: the grab point stays under the pointer, also above the top.
+        self.drag_floating_rect(window, Rect::new(x, y, w, h))
     }
 
     /// mod+Y/U/B/N: snaps straight to `zone` from any state (a tiled window floats
@@ -1660,6 +1681,16 @@ impl MonitorLayout {
     /// is clamped to the window's limits, the position by the visibility rule. A
     /// snapped window stops being snapped.
     pub fn set_floating_rect(&mut self, window: WindowId, rect: Rect) -> Option<Rect> {
+        self.place_floating(window, rect, false)
+    }
+
+    /// As `set_floating_rect`, for a mouse drag (move or resize): the top edge may go
+    /// above the usable area; only the visibility rule holds (owner, 2026-12-10).
+    pub fn drag_floating_rect(&mut self, window: WindowId, rect: Rect) -> Option<Rect> {
+        self.place_floating(window, rect, true)
+    }
+
+    fn place_floating(&mut self, window: WindowId, rect: Rect, dragged: bool) -> Option<Rect> {
         // A minimized window is left alone until it is restored.
         if self.is_minimized(window) {
             return None;
@@ -1670,8 +1701,14 @@ impl MonitorLayout {
         }
         let limits = state.outer_limits();
         let (w, h) = limits.clamp((rect.w, rect.h));
-        self.floating
-            .set_rect(window, Rect::new(rect.x, rect.y, w, h))
+        let rect = Rect::new(rect.x, rect.y, w, h);
+        #[cfg(test)]
+        let dragged = dragged && !self.strict_top;
+        if dragged {
+            self.floating.drag_rect(window, rect)
+        } else {
+            self.floating.set_rect(window, rect)
+        }
     }
 
     /// Keyboard move by (dx, dy). A tiled window is floated in place first.
@@ -1806,7 +1843,7 @@ impl MonitorLayout {
     /// stacking order, once each.
     #[cfg(test)]
     pub fn check_invariants(&self) {
-        use super::{bsp::tests::check_invariants as check_tree, geometry::is_visible_enough};
+        use super::{bsp::tests::check_invariants as check_tree, geometry::is_reachable};
         check_tree(&self.tree);
         let mut tree_windows = self.tree.windows();
         tree_windows.sort();
@@ -1852,13 +1889,11 @@ impl MonitorLayout {
                 "{window:?} in stack but not floating"
             );
             assert!(
-                is_visible_enough(rect, self.area),
+                is_reachable(rect, self.area, self.output),
                 "{window:?} at {rect:?} breaks the visibility rule"
             );
-            assert!(
-                rect.y >= self.area.y,
-                "{window:?} at {rect:?} has its top edge above the usable area"
-            );
+            // A mouse drag may leave a window above the usable area, past its sides
+            // (inside the output) or under a panel at the bottom (owner, 2026-12-10).
         }
         match self.focused {
             Some(f) => {
@@ -2678,13 +2713,14 @@ mod tests {
             .unsnap_for_drag(id(1), (100, 60), (300, 300))
             .expect("was snapped");
         assert_eq!(r, Rect::new(250, 290, 200, 100));
-        // Grabbed 90% down, pointer near the top: the top edge stops at 0; the grab
+        // Grabbed 90% down, pointer near the top: a mouse drag may take the top edge
+        // above the area (owner, 2026-12-10) until only 55 px stay inside; the grab
         // point keeps its horizontal position (25%).
         layout.snap(id(1), ZoneId::LEFT);
         let r = layout
             .unsnap_for_drag(id(1), (100, 540), (300, 20))
             .expect("was snapped");
-        assert_eq!(r, Rect::new(250, 0, 200, 100));
+        assert_eq!(r, Rect::new(250, -45, 200, 100));
         layout.check_invariants();
     }
 
@@ -3265,6 +3301,47 @@ mod tests {
             Rect::new(100, 30, 300, 200),
             "not moved back"
         );
+        layout.check_invariants();
+    }
+
+    #[test]
+    fn a_mouse_drag_goes_under_a_bottom_panel_and_nothing_else_pushes_it_further() {
+        // Owner, 2026-12-10 (the first hardware run of the desktop): a drag towards the
+        // dock stopped with 55 px above it while the pointer went on.
+        let mut layout = layout_with(1);
+        layout.toggle(id(1));
+        let above_panel = Rect::new(0, 0, 800, 490);
+        layout.set_geometry(AREA, above_panel);
+        layout.set_floating_rect(id(1), Rect::new(100, 100, 300, 200));
+        // The pointer bounds it: the drag goes under the panel to the output's edge.
+        layout.drag_floating_rect(id(1), Rect::new(100, 580, 300, 200));
+        assert_eq!(rect(&layout, 1), Rect::new(100, 580, 300, 200));
+        // The layout alone keeps its top edge on the output.
+        layout.drag_floating_rect(id(1), Rect::new(100, 900, 300, 200));
+        assert_eq!(rect(&layout, 1), Rect::new(100, 599, 300, 200));
+        layout.drag_floating_rect(id(1), Rect::new(100, 580, 300, 200));
+        layout.check_invariants();
+        // Keyboard steps: down does not push it further, up moves it (not pulled in).
+        layout.move_by(id(1), 0, 34);
+        assert_eq!(rect(&layout, 1), Rect::new(100, 580, 300, 200));
+        layout.move_by(id(1), 0, -34);
+        assert_eq!(rect(&layout, 1), Rect::new(100, 546, 300, 200));
+        layout.move_by(id(1), 0, -34);
+        assert_eq!(rect(&layout, 1), Rect::new(100, 512, 300, 200));
+        // The sides: 55 px stay inside the output (a side panel does not stop a drag).
+        let right_of_panel = Rect::new(110, 0, 690, 600);
+        layout.set_geometry(AREA, right_of_panel);
+        layout.drag_floating_rect(id(1), Rect::new(-400, 200, 300, 200));
+        assert_eq!(rect(&layout, 1), Rect::new(-245, 200, 300, 200));
+        // A keyboard step left keeps it, right moves it.
+        layout.move_by(id(1), -34, 0);
+        assert_eq!(rect(&layout, 1).x, -245);
+        layout.move_by(id(1), 34, 0);
+        assert_eq!(rect(&layout, 1).x, -211);
+        layout.check_invariants();
+        // A real change of the usable area moves it back inside (55 px in the area).
+        layout.set_geometry(AREA, Rect::new(110, 0, 690, 590));
+        assert_eq!(rect(&layout, 1), Rect::new(-135, 200, 300, 200));
         layout.check_invariants();
     }
 

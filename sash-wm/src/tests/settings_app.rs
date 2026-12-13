@@ -39,13 +39,17 @@ fn settings_opens_a_window_and_a_click_changes_a_setting() {
             .expect("Settings");
         pump(&mut rt, "the window", |rt| rt.size(1).is_some());
         for _ in 0..10 {
-            rt.dispatch(Some(Duration::from_millis(5))).expect("settings");
+            rt.dispatch(Some(Duration::from_millis(5)))
+                .expect("settings");
         }
         // Its values came from sash-wm.
-        assert_eq!(rt.app().values.get("appearance").map(String::as_str), Some("automatic"));
+        assert_eq!(
+            rt.app().values.get("appearance").map(String::as_str),
+            Some("automatic")
+        );
         // The window is mapped (tiled: the default mode).
         server.on_server(|h| assert!(h.server.state.windows.layout.contains(WindowId(1))));
-        // The "Light" button, in window coordinates, then on the output (a tile has no
+        // The "Light" theme card, in window coordinates, then on the output (a tile has no
         // bar: the client area starts inside the 1 px border).
         let node = rt
             .app()
@@ -54,12 +58,13 @@ fn settings_opens_a_window_and_a_click_changes_a_setting() {
             .order()
             .into_iter()
             .find(|n| {
-                matches!(
-                    rt.app().ui.tree().get(*n).map(|x| &x.kind),
-                    Some(sash_ui::tree::Kind::Button(b)) if b.label.as_ref().is_some_and(|l| matches!(l, sash_ui::Text::Own(s) if s == "Light"))
-                )
+                rt.app().ui.tree().get(*n).is_some_and(|x| {
+                    x.is_interactive()
+                        && x.name()
+                            .is_some_and(|l| matches!(l, sash_ui::Text::Own(s) if s == "Light"))
+                })
             })
-            .expect("the Light button");
+            .expect("the Light theme card");
         let r = rt.app().ui.tree().get(node).unwrap().rect();
         let inset = {
             let (tx, rx) = std::sync::mpsc::channel();
@@ -74,7 +79,8 @@ fn settings_opens_a_window_and_a_click_changes_a_setting() {
         let y = f64::from(inset.y + 1 + r.y + r.h / 2);
         server.on_server(move |h| h.pointer_to(x, y));
         for _ in 0..5 {
-            rt.dispatch(Some(Duration::from_millis(5))).expect("settings");
+            rt.dispatch(Some(Duration::from_millis(5)))
+                .expect("settings");
         }
         server.on_server(|h| {
             h.button(BTN_LEFT, ButtonState::Pressed);

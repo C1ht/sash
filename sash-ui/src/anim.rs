@@ -6,9 +6,14 @@
 
 use std::time::Duration;
 
-use crate::{geometry::Rect, theme::ANIMATION_MS};
+use crate::{
+    geometry::Rect,
+    theme::{ANIMATION_MS, TRAVEL_MS},
+};
 
 pub const ANIMATION: Duration = Duration::from_millis(ANIMATION_MS);
+/// Things that travel (docs/design.md, "Motion").
+pub const TRAVEL: Duration = Duration::from_millis(TRAVEL_MS);
 
 pub trait Lerp: Copy + PartialEq {
     fn lerp(a: Self, b: Self, t: f32) -> Self;
@@ -20,11 +25,48 @@ impl Lerp for f32 {
     }
 }
 
+/// An offset (logical pixels).
+impl Lerp for (f32, f32) {
+    fn lerp(a: (f32, f32), b: (f32, f32), t: f32) -> (f32, f32) {
+        (f32::lerp(a.0, b.0, t), f32::lerp(a.1, b.1, t))
+    }
+}
+
 impl Lerp for Rect {
     fn lerp(a: Rect, b: Rect, t: f32) -> Rect {
         let mix = |x: i32, y: i32| (x as f32 + (y - x) as f32 * t).round() as i32;
         Rect::new(mix(a.x, b.x), mix(a.y, b.y), mix(a.w, b.w), mix(a.h, b.h))
     }
+}
+
+/// The design's one curve (docs/design.md, "Motion"): ease-out,
+/// cubic-bezier(0.2, 0, 0, 1). For linear progress `t` the curve's parameter is found
+/// by bisection on x, and its y returned.
+pub fn ease(t: f32) -> f32 {
+    const X1: f32 = 0.2;
+    const Y1: f32 = 0.0;
+    const X2: f32 = 0.0;
+    const Y2: f32 = 1.0;
+    if t <= 0.0 {
+        return 0.0;
+    }
+    if t >= 1.0 {
+        return 1.0;
+    }
+    let point = |s: f32, a: f32, b: f32| {
+        let r = 1.0 - s;
+        3.0 * r * r * s * a + 3.0 * r * s * s * b + s * s * s
+    };
+    let (mut low, mut high) = (0.0f32, 1.0f32);
+    for _ in 0..30 {
+        let mid = (low + high) / 2.0;
+        if point(mid, X1, X2) < t {
+            low = mid;
+        } else {
+            high = mid;
+        }
+    }
+    point((low + high) / 2.0, Y1, Y2)
 }
 
 /// A value on its way from `from` to `to`, started at `start`.
@@ -33,6 +75,7 @@ pub struct Tween<T> {
     from: T,
     to: T,
     start: Duration,
+    duration: Duration,
 }
 
 impl<T: Lerp> Tween<T> {
@@ -42,17 +85,23 @@ impl<T: Lerp> Tween<T> {
             from: value,
             to: value,
             start: Duration::ZERO,
+            duration: ANIMATION,
         }
     }
 
-    /// Where it is drawn at `now` (ease-out cubic).
+    /// The same, taking `duration` for its changes (default [`ANIMATION`]).
+    pub fn lasting(mut self, duration: Duration) -> Self {
+        self.duration = duration;
+        self
+    }
+
+    /// Where it is drawn at `now` (the design's curve, `ease`).
     pub fn value(&self, now: Duration) -> T {
         let t = self.progress(now);
         if t >= 1.0 {
             return self.to;
         }
-        let eased = 1.0 - (1.0 - t).powi(3);
-        T::lerp(self.from, self.to, eased)
+        T::lerp(self.from, self.to, ease(t))
     }
 
     fn progress(&self, now: Duration) -> f32 {
@@ -60,7 +109,7 @@ impl<T: Lerp> Tween<T> {
             return 1.0;
         }
         let elapsed = now.saturating_sub(self.start);
-        (elapsed.as_secs_f32() / ANIMATION.as_secs_f32()).min(1.0)
+        (elapsed.as_secs_f32() / self.duration.as_secs_f32().max(f32::EPSILON)).min(1.0)
     }
 
     pub fn target(&self) -> T {
@@ -84,6 +133,25 @@ impl<T: Lerp> Tween<T> {
 
     /// At `to` at once, without animating.
     pub fn jump(&mut self, to: T) {
-        *self = Self::at(to);
+        *self = Self::at(to).lasting(self.duration);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ease;
+
+    #[test]
+    fn the_curve_starts_and_ends_exactly_rises_and_never_overshoots() {
+        assert_eq!(ease(0.0), 0.0);
+        assert!((ease(1.0) - 1.0).abs() < 1e-5);
+        let mut last = 0.0;
+        for i in 1..=100 {
+            let y = ease(i as f32 / 100.0);
+            assert!(y >= last && y <= 1.0 + 1e-5, "{i}: {y}");
+            last = y;
+        }
+        // Ease-out: well past half way at half time.
+        assert!(ease(0.5) > 0.8, "{}", ease(0.5));
     }
 }

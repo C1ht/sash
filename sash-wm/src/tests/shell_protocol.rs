@@ -229,6 +229,34 @@ fn the_dismiss_grab() {
     });
 }
 
+/// The launcher opened and closed from the keyboard many times (owner, 2026-12-12: the
+/// fifth opening closed at once): a closed launcher's grab never counts against the
+/// limit, even when the shell keeps the grab object, and no press is needed to clear
+/// it.
+#[test]
+fn closed_launchers_do_not_use_up_dismiss_grabs() {
+    let mut harness = Harness::new();
+    let shell = privileged(&mut harness, Role::Shell);
+    harness.run_with_remote(move |_server| {
+        let mut shell = client(shell);
+        let mut kept = Vec::new();
+        for _ in 0..8 {
+            let launcher = shell.map_layer(&LayerSpec::centered(
+                Layer::Overlay,
+                (200, 100),
+                KeyboardInteractivity::Exclusive,
+            ));
+            // The grab object is kept (the old sash-ui never destroyed it).
+            kept.push(shell.dismiss_grab(&launcher.surface));
+            shell.roundtrip();
+            assert_eq!(shell.events.shell.dismissed, 0, "the grab was taken");
+            launcher.layer.destroy();
+            launcher.surface.destroy();
+            shell.roundtrip();
+        }
+    });
+}
+
 /// xdg-activation: a token the shell issued activates a window of another client
 /// (focused and raised); used again it does nothing; one issued to an unfocused client
 /// is refused and the window needs attention, which the shell sees until the window
@@ -398,4 +426,172 @@ fn settings_are_read_by_the_shell_and_set_by_settings() {
         assert_eq!(mode, 0o600);
     });
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// set_icon_rect (version 2, owner 2026-12-12): only on a layer surface of the shell's
+/// own; a non-positive size forgets the tile; out-of-range values, unknown windows and
+/// other surfaces are refused without an error; random values never break sash-wm.
+#[test]
+fn set_icon_rect_is_checked() {
+    use crate::layout::Rect;
+    let mut harness = Harness::new();
+    let socket = harness.socket_path();
+    let shell = privileged(&mut harness, Role::Shell);
+    harness.run_with_remote(move |server| {
+        let mut shell = client(shell);
+        let mut c = TestClient::connect(&socket);
+        let w = c.create_window_titled("one", "org.example.One");
+        shell.dispatch_until("listed", |e| e.shell.identifier("one").is_some());
+        let one = shell.events.shell.identifier("one").unwrap();
+        // Centred on 800 x 600: (300, 250).
+        let dock = shell.map_layer(&LayerSpec::centered(
+            Layer::Top,
+            (200, 100),
+            KeyboardInteractivity::None,
+        ));
+        let icon = |server: &super::harness::Remote| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            server.on_server(move |h| {
+                tx.send(h.server.state.icon_rect(WindowId(1))).unwrap();
+            });
+            rx.recv().unwrap()
+        };
+        shell
+            .shell()
+            .set_icon_rect(one.clone(), &dock.surface, 10, 20, 55, 55);
+        shell.roundtrip();
+        assert_eq!(icon(&server), Some(Rect::new(310, 270, 55, 55)));
+        // A zero size forgets it.
+        shell
+            .shell()
+            .set_icon_rect(one.clone(), &dock.surface, 10, 20, 0, 55);
+        shell.roundtrip();
+        assert_eq!(icon(&server), None);
+        // A surface that is not a layer surface: refused (forgotten).
+        shell
+            .shell()
+            .set_icon_rect(one.clone(), &dock.surface, 10, 20, 55, 55);
+        shell.roundtrip();
+        assert!(icon(&server).is_some());
+        let qh = shell.qh();
+        let plain = shell
+            .events
+            .compositor
+            .as_ref()
+            .expect("wl_compositor")
+            .create_surface(&qh, ());
+        shell
+            .shell()
+            .set_icon_rect(one.clone(), &plain, 10, 20, 55, 55);
+        shell.roundtrip();
+        assert_eq!(icon(&server), None, "not a layer surface");
+        // Out-of-range values: refused.
+        for (x, y, width, height) in [
+            (i32::MAX, 0, 55, 55),
+            (0, i32::MIN, 55, 55),
+            (0, 0, i32::MAX, 1),
+            (-5, -5, -1, -1),
+        ] {
+            shell
+                .shell()
+                .set_icon_rect(one.clone(), &dock.surface, x, y, width, height);
+        }
+        shell
+            .shell()
+            .set_icon_rect("not a window".into(), &dock.surface, 0, 0, 55, 55);
+        shell.roundtrip();
+        assert_eq!(
+            icon(&server),
+            None,
+            "the last request was refused: forgotten"
+        );
+        // Random values: no panic, the shell stays connected.
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed as i32
+        };
+        for _ in 0..2000 {
+            let (x, y, width, height) = (next(), next(), next(), next());
+            shell
+                .shell()
+                .set_icon_rect(one.clone(), &dock.surface, x, y, width, height);
+        }
+        shell.roundtrip();
+        server.on_server(|h| {
+            let _ = h.server.state.icon_rect(WindowId(1));
+            h.step();
+        });
+        shell.roundtrip();
+        assert!(
+            shell.events.shell.identifier("one").is_some(),
+            "the shell is still connected"
+        );
+        c.roundtrip();
+        drop(w);
+        std::mem::forget((dock, c, plain));
+    });
+}
+
+/// A window the shell launched takes focus when it maps, whatever was typed (owner,
+/// 2026-12-13): keys typed before and after its token (the launcher's search and its
+/// Enter) do not keep it unfocused; a window with no token, right after typing, still
+/// maps unfocused (the typing guard).
+#[test]
+fn a_window_the_shell_launched_takes_focus_past_the_typing_guard() {
+    const KEY_A: u32 = 30;
+    let mut harness = Harness::new();
+    // A long guard, so the timing of the run cannot decide.
+    harness.server.state.focus.typing_guard = std::time::Duration::from_secs(60);
+    let socket = harness.socket_path();
+    let shell = privileged(&mut harness, Role::Shell);
+    harness.run_with_remote(move |server| {
+        let mut shell = client(shell);
+        let mut typed = TestClient::connect(&socket);
+        let _w1 = typed.map_window();
+        let type_a = |server: &super::harness::Remote| {
+            server.on_server(|h| {
+                h.key(KEY_A, KeyState::Pressed);
+                h.key(KEY_A, KeyState::Released);
+            });
+        };
+        type_a(&server);
+        // Without a token: guarded.
+        let mut other = TestClient::connect(&socket);
+        let _w2 = other.map_window();
+        other.roundtrip();
+        server.on_server(|h| {
+            assert_eq!(h.server.state.windows.layout.focused(), Some(WindowId(1)));
+        });
+        // A launch: the token, then the app's window activated before its first frame,
+        // with typing before and after.
+        type_a(&server);
+        let token = shell.activation_token(None);
+        let mut app = TestClient::connect(&socket);
+        let w3 = app.create_window();
+        let seen = app.events.configures;
+        app.dispatch_until("initial configure", |e| e.configures > seen);
+        app.activate(&token, &w3.surface);
+        type_a(&server);
+        app.ack_and_commit(&w3);
+        app.roundtrip();
+        server.on_server(|h| {
+            assert_eq!(
+                h.server.state.windows.layout.focused(),
+                Some(WindowId(3)),
+                "the launched window takes focus"
+            );
+            assert_eq!(h.keyboard_focus(), Some(3));
+        });
+        // Only the launched window: the next one after typing is guarded again.
+        type_a(&server);
+        let mut late = TestClient::connect(&socket);
+        let _w4 = late.map_window();
+        late.roundtrip();
+        server.on_server(|h| {
+            assert_eq!(h.server.state.windows.layout.focused(), Some(WindowId(3)));
+        });
+    });
 }
