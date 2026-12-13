@@ -76,7 +76,7 @@ class VM:
     PASSWORD = "sash"
 
     def __init__(self, workdir, image, iso, memory="4G", cpus=4, gpu="virtio-gpu-pci",
-                 cpu="kvm64", firmware="uefi", ssh_port=None):
+                 cpu="kvm64", firmware="uefi", ssh_port=None, extra_iso=None):
         self.workdir = workdir
         # Socket paths must be short (108 bytes): they live in $XDG_RUNTIME_DIR.
         sockets = os.path.join(os.environ["XDG_RUNTIME_DIR"], "sash-vm")
@@ -95,6 +95,8 @@ class VM:
             "-device", "virtio-mouse-pci",
             "-drive", f"file={overlay},if=virtio,format=qcow2",
             "-drive", f"file={iso},media=cdrom,readonly=on",
+            # A second disc for files a scenario brings (the guest's /dev/sr1).
+            *(["-drive", f"file={extra_iso},media=cdrom,readonly=on"] if extra_iso else []),
             # The guest's SSH port, if asked for, on the host's loopback only.
             "-netdev", "user,id=net0" + (f",hostfwd=tcp:127.0.0.1:{ssh_port}-:22"
                                           if ssh_port else ""),

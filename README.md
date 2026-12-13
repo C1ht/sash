@@ -13,7 +13,7 @@
   <a href="docs/design.md">Design</a>
 </p>
 
-![Three terminals tiled, with the dock at the bottom](docs/screenshots/readme-tiled.png)
+![The launcher open over the desktop, with the dock at the bottom](docs/screenshots/readme-desktop.png)
 
 ## About
 
@@ -63,11 +63,11 @@ from apps, such as window titles and notifications, is never logged.
 
 <table>
   <tr>
-    <td><img src="docs/screenshots/readme-launcher.png" alt="The launcher open over the terminals"></td>
+    <td><img src="docs/screenshots/readme-tiled.png" alt="Three terminals tiled"></td>
     <td><img src="docs/screenshots/readme-calendar.png" alt="The calendar with two notifications, and their banners"></td>
   </tr>
   <tr>
-    <td align="center">The launcher</td>
+    <td align="center">Tiling</td>
     <td align="center">The calendar and notifications</td>
   </tr>
   <tr>

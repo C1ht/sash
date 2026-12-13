@@ -5,17 +5,24 @@
 # sash-settings, as in desktop.py; made-up content only (notifications from "Alex
 # Doe"; terminals in the throwaway guest). Every picture is looked at before it is
 # kept (docs/screenshots/).
+#   readme-desktop.png    the launcher over the empty desktop
 #   readme-tiled.png      three foot windows tiled, the dock
-#   readme-launcher.png   the launcher over them
+#   readme-launcher.png   (not used in the README; the desktop shot shows the launcher)
 #   readme-quick.png      quick settings
 #   readme-calendar.png   the calendar with two notifications
 #   readme-settings.png   Settings
 #   readme-light.png      the light theme
+# With WALLPAPER (a .jpg or .png the owner chose), it is copied to the guest's
+# ~/Pictures on a second small disc and set as the wallpaper before the session
+# starts (the file is only copied; sash-shell decodes it in the guest).
 #
-# Usage: python3 -I tools/vm/showcase.py [OUTDIR]   (default ~/.cache/sash/vm/showcase)
+# Usage: python3 -I tools/vm/showcase.py [OUTDIR [WALLPAPER]]
+#        (default OUTDIR ~/.cache/sash/vm/showcase)
 
 import os
 import re
+import shutil
+import subprocess
 import sys
 import time
 
@@ -27,7 +34,21 @@ WORKDIR = os.path.join(vmlib.CACHE, "guest")
 OUT = sys.argv[1] if len(sys.argv) > 1 else os.path.join(vmlib.CACHE, "showcase")
 RELEASE = "/mnt/sash/sash-wm-release"
 STATE = "/home/sash/.local/state/sash"
+WALLPAPER = sys.argv[2] if len(sys.argv) > 2 else None
 os.makedirs(OUT, exist_ok=True)
+EXTRA = None
+if WALLPAPER:
+    ext = os.path.splitext(WALLPAPER)[1].lower()
+    if ext not in (".jpg", ".jpeg", ".png"):
+        sys.exit("the wallpaper must be a .jpg, .jpeg or .png")
+    disc = os.path.join(OUT, "disc")
+    shutil.rmtree(disc, ignore_errors=True)
+    os.makedirs(disc)
+    shutil.copyfile(WALLPAPER, os.path.join(disc, "wallpaper" + ext))
+    EXTRA = os.path.join(OUT, "wallpaper.iso")
+    subprocess.run(["xorriso", "-as", "mkisofs", "-quiet", "-R", "-J", "-o", EXTRA, disc],
+                   check=True)
+    shutil.rmtree(disc)
 
 
 def sh(vm, command, timeout=120):
@@ -40,8 +61,9 @@ def shot(vm, name):
 
 
 def dock_span(vm, w, h):
-    """The dock's left and right edges on its middle row (it differs from the
-    wallpaper there), from a PPM screendump."""
+    """The dock's left and right edges on its middle row, from a PPM screendump: from
+    the centre outwards while the pixels stay dark (the dark theme's dock; the
+    wallpaper around it is lighter)."""
     ppm = os.path.join(OUT, "probe.ppm")
     vm.screendump(ppm, fmt="ppm")
     with open(ppm, "rb") as f:
@@ -50,10 +72,23 @@ def dock_span(vm, w, h):
     pixels = data.split(maxsplit=4)[4]
     y = h - 13 - 97 // 2
     row = pixels[y * w * 3:(y + 1) * w * 3]
-    px = lambda x: row[x * 3:x * 3 + 3]
-    back = px(2)
-    differs = [x for x in range(w) if sum(abs(a - b) for a, b in zip(px(x), back)) > 24]
-    return (differs[0], differs[-1]) if differs else None
+    dark = lambda x: sum(row[x * 3:x * 3 + 3]) < 240
+    # The middle may be a glyph or a tile; start from the first dark pixel near it.
+    centre = next((w // 2 + d for d in range(0, 200) if dark(w // 2 + d)), None)
+    if centre is None:
+        return None
+    left, right = centre, centre
+    gap = 0
+    while right + 1 < w and gap < 40:
+        right += 1
+        gap = 0 if dark(right) else gap + 1
+    right -= gap
+    gap = 0
+    while left > 0 and gap < 40:
+        left -= 1
+        gap = 0 if dark(left) else gap + 1
+    left += gap
+    return (left, right)
 
 
 def click(vm, x, y, w, h):
@@ -73,7 +108,7 @@ def launch(vm, text):
     time.sleep(2.5)
 
 
-vm = VM(WORKDIR, vmlib.image_path(), os.path.join(vmlib.CACHE, "sash.iso"))
+vm = VM(WORKDIR, vmlib.image_path(), os.path.join(vmlib.CACHE, "sash.iso"), extra_iso=EXTRA)
 vm.start()
 try:
     vm.login()
@@ -82,11 +117,28 @@ try:
     sh(vm, f"rm -rf {STATE}")
     sh(vm, "DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends "
            "dbus-user-session libnotify-bin >/dev/null 2>&1; true", timeout=900)
+    if WALLPAPER:
+        name = "wallpaper" + os.path.splitext(WALLPAPER)[1].lower()
+        sh(vm, "mkdir -p /mnt/extra; mountpoint -q /mnt/extra || mount -o ro /dev/sr1 /mnt/extra")
+        sh(vm, f"install -d -o sash -g sash /home/sash/Pictures; install -o sash -g sash -m 0644 "
+               f"/mnt/extra/{name} /home/sash/Pictures/{name}; umount /mnt/extra")
+        sh(vm, f"install -d -o sash -g sash -m 0700 /home/sash/.local /home/sash/.local/state {STATE}")
+        sh(vm, f"echo wallpaper=/home/sash/Pictures/{name} > {STATE}/settings; "
+               f"chown sash:sash {STATE}/settings; chmod 0600 {STATE}/settings")
     sh(vm, "systemctl stop sash-session 2>/dev/null; chvt 1; sleep 1")
     sh(vm, f"/mnt/sash/start-session.sh {RELEASE}; sleep 5")
     mode = sh(vm, "sed 's/\\x1b\\[[0-9;]*m//g' /tmp/sash.log | grep -o 'mode=\"[0-9x@.]*\"' | tail -1")
     W, H = map(int, re.search(r"(\d+)x(\d+)@", mode).groups())
     print(f"output {W}x{H}", flush=True)
+
+    # The empty desktop with the launcher open: the wallpaper and the glass over it.
+    vm.pointer_abs(W - 40, 40, W, H)
+    time.sleep(0.6)
+    vm.keys("meta_l", "spc")
+    time.sleep(1.5)
+    shot(vm, "readme-desktop")
+    vm.keys("esc")
+    time.sleep(0.6)
 
     # Three terminals from the launcher: they tile (BSP) at the pointer.
     vm.pointer_abs(W // 2, H // 2, W, H)
@@ -145,6 +197,7 @@ try:
     shot(vm, "readme-light")
 
     sh(vm, "systemctl stop sash-session; chvt 1")
-    sh(vm, f"rm -rf {STATE}; rm -f /usr/bin/sash-shell /usr/bin/sash-settings")
+    sh(vm, f"rm -rf {STATE} /home/sash/Pictures/wallpaper.*; "
+           "rm -f /usr/bin/sash-shell /usr/bin/sash-settings")
 finally:
     vm.stop()
