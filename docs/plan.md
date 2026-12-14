@@ -2263,6 +2263,8 @@ next. Built:
 - **The card** (sash-shell/src/lockscreen.rs): values in docs/design.md; changed in
   place, rebuilt only for another track or player (the focus kept on the same button).
   The time moves once a second only while locked and playing.
+- **Clicks on the card** (owner, 2026-12-14): a click on the media card works it in the
+  idle view too, without bringing up the password view; keys and other clicks do.
 - **Short screens** (PROPOSAL, found while testing at 1280 x 800): the notification cards
   go first, then the media card, so the password view always fits.
 - **sash-ui:** `Ui::set_name`; `wallpaper::cover_bytes` (PNG or JPEG by their first bytes,

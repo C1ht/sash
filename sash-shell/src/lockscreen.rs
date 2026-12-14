@@ -1091,6 +1091,16 @@ impl LockScreen {
         }
     }
 
+    /// Whether (x, y) (logical px) is on a card that takes clicks itself, the media
+    /// card: a click there acts without bringing up the password view (owner,
+    /// 2026-12-14).
+    pub fn on_widget(&self, x: f64, y: f64) -> bool {
+        self.parts
+            .card
+            .and_then(|c| self.ui.drawn_rect(c))
+            .is_some_and(|r| r.contains(x.floor() as i32, y.floor() as i32))
+    }
+
     /// Shows `card` (None: no card) at `elapsed`. A change of track or player rebuilds
     /// the card; the rest (play or pause, what can be done, the time) changes in place.
     pub fn set_media(&mut self, card: Option<MediaCard>, elapsed: Duration) -> Redraw {

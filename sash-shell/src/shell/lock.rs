@@ -493,13 +493,13 @@ impl Shell {
         let (Some(surface), Some(screen)) = (self.lock.surface, &mut self.lock.screen) else {
             return;
         };
-        let wakes = matches!(
-            input,
-            Input::Key(_)
-                | Input::Text(_)
-                | Input::Shortcut(_)
-                | Input::Pointer(Pointer::Press { .. })
-        );
+        // A click on the media card works the card, in both views; only a click
+        // elsewhere or a key brings up the password view (owner, 2026-12-14).
+        let wakes = match &input {
+            Input::Key(_) | Input::Text(_) | Input::Shortcut(_) => true,
+            Input::Pointer(Pointer::Press { x, y }) => !screen.on_widget(*x, *y),
+            _ => false,
+        };
         if wakes {
             self.lock.last_input = Instant::now();
             ctl.timer(LOCK_IDLE_TIMER, IDLE_AFTER);

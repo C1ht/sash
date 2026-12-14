@@ -540,7 +540,8 @@ change this file without the owner's approval.
 - The lock screen lives in sash-shell; the password is checked through PAM (sash-shell's
   own small FFI, no crate; service `login` until packaging brings its own). It always
   locks before sleep. After 15 s with no input only the clock shows; any key or click
-  brings back the password field, the power buttons and the rest.
+  brings back the password field, the power buttons and the rest, except a click on the
+  media card, which works the card (owner, 2026-12-14).
 - Design: the mockup 18 (docs/design.md, "LOCK SCREEN"), in DM Sans (owner). It shows
   notifications: per app its name, icon and a count, never the text; none with Do not
   disturb. The password view is designed by Claude to match the theme (accepted by the

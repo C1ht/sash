@@ -789,3 +789,44 @@ fn a_short_screen_drops_cards_before_the_password_view() {
         "a short enough screen drops the media card"
     );
 }
+
+/// A click on the media card is the card's (play works in the idle view); elsewhere it
+/// is not.
+#[test]
+fn the_media_card_takes_its_own_clicks() {
+    let mut s = tall(Mode::Idle);
+    s.set_media(Some(media(true)), Duration::ZERO);
+    let play = rect_of(&s, node_named(&s, "Pause"));
+    let card = rect_of(&s, s.parts.card.unwrap());
+    let (x, y) = (
+        f64::from(play.x + play.w / 2),
+        f64::from(play.y + play.h / 2),
+    );
+    assert!(s.on_widget(x, y));
+    assert!(
+        s.on_widget(f64::from(card.x + 2), f64::from(card.y + 2)),
+        "the card's edge"
+    );
+    assert!(
+        !s.on_widget(f64::from(card.x - 5), f64::from(card.y)),
+        "beside it"
+    );
+    assert!(!s.on_widget(640.0, 200.0), "the clock");
+    View::input(
+        &mut s.ui,
+        sash_ui::Input::Pointer(sash_ui::Pointer::Press { x, y }),
+        Duration::ZERO,
+    );
+    View::input(
+        &mut s.ui,
+        sash_ui::Input::Pointer(sash_ui::Pointer::Release { x, y }),
+        Duration::ZERO,
+    );
+    assert_eq!(
+        s.handle(Duration::ZERO),
+        vec![Pressed::Media(MediaCall::PlayPause)]
+    );
+    assert_eq!(s.mode(), Mode::Idle, "still idle");
+    s.set_media(None, Duration::ZERO);
+    assert!(!s.on_widget(x, y), "no card, no widget");
+}

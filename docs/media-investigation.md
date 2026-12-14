@@ -104,7 +104,8 @@ Elisa, and Firefox and Chromium for audio and video in web pages ("watch somethi
 - The card (sash-shell/src/lockscreen.rs) changes in place; another track or player
   rebuilds it, keeping the focus on the same button. Its time moves once a second only
   while the lock screen shows something playing.
-- A click on the idle view only wakes it (as before), also on the card's buttons.
+- A click on the media card works the card, also in the idle view, and never brings up
+  the password view (owner, 2026-12-14); a key or a click elsewhere does.
 - Tests: a stand-in player on a private bus (found, followed, paused, sought, called,
   gone; two players; calls only where it can; hostile metadata; a player flooding 3000
   changes wakes the shell at most once per 77 ms); art from a PNG with no extension,

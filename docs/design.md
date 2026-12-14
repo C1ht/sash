@@ -576,6 +576,8 @@ and the rest hide, any key or click shows them again):
     1 px edge white 16%, shadow 0 8 21 black 35%, the initial 22/600 white 96%.
   - The user name 17/600, 10 below the avatar.
   - The hint 13/400 white 78%, 6 below the name: "Press any key to unlock".
+- A click on the media card works the card in both views and never brings up the
+  password view (owner, 2026-12-14); a key, or a click anywhere else, does.
 - The type is DM Sans (owner, 2026-12-14), bundled beside Manrope (sash-text/fonts,
   OFL), at the sizes and weights above; its optical-size axis follows the size.
   Tabular figures are not applied yet (sash-text has no feature switch): known limit.
