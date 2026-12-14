@@ -118,7 +118,8 @@ power buttons (power off while locked is an open question for the owner).
 - **L1, sash-wm:** the locked state and its rules (section 1), with tests. A report and a
   STOP.
 - **L2, the lock screen in sash-shell:** PAM, the screen, the triggers (section 5), the
-  Lock buttons made real. A report and a STOP.
+  Lock buttons made real. A report and a STOP. Built (docs/plan.md, "Session lock,
+  L2"); the focus keys went to mod+arrows (owner), not mod+W/A/S/D as proposed below.
 - Then idle and power (screen off, sleep), as planned.
 
 ## The owner's answers (2026-12-14)

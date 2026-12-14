@@ -143,7 +143,8 @@ fn the_shortcut_list() {
             _ => break,
         }
     }
-    assert_eq!(seen.len(), 38, "{seen:?}");
+    assert_eq!(seen.len(), 35, "{seen:?}");
+    assert!(seen.iter().any(|t| t == "Super+L"), "Lock");
     assert!(seen.iter().any(|t| t == "Super+Space"));
     assert!(app.ui.issues().is_empty(), "{:?}", app.ui.issues());
     let back = named(&app, "Back").expect("Back");

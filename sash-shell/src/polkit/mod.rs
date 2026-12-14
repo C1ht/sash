@@ -198,7 +198,7 @@ impl From<Vec<u8>> for Secret {
 }
 
 impl Secret {
-    fn bytes(&self) -> &[u8] {
+    pub(crate) fn bytes(&self) -> &[u8] {
         &self.0
     }
 

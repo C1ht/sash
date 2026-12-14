@@ -248,6 +248,14 @@ impl Local {
         )
     }
 
+    /// "Saturday 7 November" (the lock screen).
+    pub fn day_and_month(&self) -> String {
+        format!(
+            "{} {} {}",
+            DAY_NAMES[self.weekday as usize], self.day, MONTH_NAMES[self.month as usize]
+        )
+    }
+
     /// "Saturday, 7 November 2026".
     pub fn long_date(&self) -> String {
         format!(

@@ -84,6 +84,7 @@ impl Shell {
 
     /// Carries out what the center changed: signals, forgotten ids, banners.
     pub(super) fn apply_center(&mut self, ctl: &mut Ctl) {
+        self.refresh_lock(ctl);
         let outcome = self.center.take();
         if let Some(n) = &self.notifications {
             // Signals first: they are addressed by the sender of a live id.

@@ -18,6 +18,8 @@ pub(crate) struct Key {
     /// Pixel size in 1/64 px.
     pub size: u32,
     pub weight: u16,
+    /// The logical size in 1/4 px (the optical size axis follows it, not the pixels).
+    pub optical: u16,
 }
 
 /// A rasterised glyph: an alpha mask, or premultiplied RGBA for colour glyphs.

@@ -157,7 +157,9 @@ impl Harness {
             // What the backends do: a frame showing the locked scene confirms the lock.
             // The harness draws nothing, so the scene is what `output_elements` would
             // draw: marked the way it marks it.
-            if self.server.state.session_lock.active() {
+            if self.server.state.session_lock.active()
+                && self.server.state.lock_arrival() == crate::session_lock::Arrival::InPlace
+            {
                 self.server.state.lock_scene_drawn();
             }
             let locked = self.server.state.take_lock_drawn();
@@ -198,6 +200,17 @@ impl Harness {
             .all()
             .filter(|m| !m.mapped)
             .count()
+    }
+
+    /// What the bar's maximize button does for window `id` (a tiled window has no
+    /// maximize key since mod+Up moves focus on it: owner, 2026-12-14).
+    pub fn maximize_button(&mut self, id: u64) {
+        let window = crate::layout::WindowId(id);
+        let layout = &mut self.server.state.windows.layout;
+        let on = !layout.is_maximized(window);
+        if layout.set_maximized(window, on) {
+            self.server.state.arrange();
+        }
     }
 
     /// The tile of the n-th toplevel created in this harness (ids start at 1).
@@ -328,6 +341,7 @@ pub mod keys {
     pub const T: u32 = 20;
     pub const TAB: u32 = 15;
     pub const ENTER: u32 = 28;
+    pub const BACKSPACE: u32 = 14;
     pub const CTRL: u32 = 29;
     pub const UP: u32 = 103;
     pub const LEFT: u32 = 105;

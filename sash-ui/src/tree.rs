@@ -64,7 +64,7 @@ impl Text {
     }
 
     /// The text as sash-text takes it.
-    pub(crate) fn shaped(&self) -> ClientText {
+    pub fn shaped(&self) -> ClientText {
         match self {
             Text::Own(s) => ClientText::from(s.as_ref()),
             Text::Client(c) => c.clone(),
@@ -245,71 +245,68 @@ pub fn font_size() -> u32 {
 pub struct TextStyle {
     pub size: f32,
     pub weight: u16,
+    /// Manrope everywhere but the lock screen (DM Sans).
+    pub family: sash_text::Family,
+    /// Letter spacing in logical pixels (the lock screen's clock).
+    pub tracking: f32,
 }
 
 impl TextStyle {
+    /// Manrope at `size` and `weight`.
+    pub const fn new(size: f32, weight: u16) -> Self {
+        Self {
+            size,
+            weight,
+            family: sash_text::Family::Manrope,
+            tracking: 0.0,
+        }
+    }
+
+    /// The same step in DM Sans (the lock screen).
+    pub const fn dm_sans(self) -> Self {
+        Self {
+            family: sash_text::Family::DmSans,
+            ..self
+        }
+    }
+
+    /// The same step with letter spacing (logical pixels).
+    pub const fn tracking(self, tracking: f32) -> Self {
+        Self { tracking, ..self }
+    }
+
     /// Secondary text, labels, window titles, dates.
-    pub const SMALL: TextStyle = TextStyle {
-        size: 13.0,
-        weight: 400,
-    };
+    pub const SMALL: TextStyle = TextStyle::new(13.0, 400);
     /// Section headers ("Pinned", "Recent").
-    pub const HEADER: TextStyle = TextStyle {
-        size: 13.0,
-        weight: 600,
-    };
+    pub const HEADER: TextStyle = TextStyle::new(13.0, 600);
     /// Body and list rows, the default UI size.
-    pub const BODY: TextStyle = TextStyle {
-        size: 17.0,
-        weight: 400,
-    };
+    pub const BODY: TextStyle = TextStyle::new(17.0, 400);
     /// The clock.
-    pub const CLOCK: TextStyle = TextStyle {
-        size: 17.0,
-        weight: 500,
-    };
+    pub const CLOCK: TextStyle = TextStyle::new(17.0, 500);
     /// Search text, dialog titles.
-    pub const LARGE: TextStyle = TextStyle {
-        size: 21.0,
-        weight: 500,
-    };
+    pub const LARGE: TextStyle = TextStyle::new(21.0, 500);
     /// Display, empty states.
-    pub const DISPLAY: TextStyle = TextStyle {
-        size: 34.0,
-        weight: 600,
-    };
+    pub const DISPLAY: TextStyle = TextStyle::new(34.0, 600);
     /// The calendar's time (docs/design.md, "PANELS": 34/500).
-    pub const TIME: TextStyle = TextStyle {
-        size: 34.0,
-        weight: 500,
-    };
+    pub const TIME: TextStyle = TextStyle::new(34.0, 500);
     /// Settings' page titles (21/600).
-    pub const TITLE: TextStyle = TextStyle {
-        size: 21.0,
-        weight: 600,
-    };
+    pub const TITLE: TextStyle = TextStyle::new(21.0, 600);
     /// The calendar's month (17/600).
-    pub const SUBTITLE: TextStyle = TextStyle {
-        size: 17.0,
-        weight: 600,
-    };
+    pub const SUBTITLE: TextStyle = TextStyle::new(17.0, 600);
     /// Settings' labels and sidebar rows (13/500).
-    pub const LABEL: TextStyle = TextStyle {
-        size: 13.0,
-        weight: 500,
-    };
+    pub const LABEL: TextStyle = TextStyle::new(13.0, 500);
     /// Week numbers only (the ramp's 11).
-    pub const TINY: TextStyle = TextStyle {
-        size: 11.0,
-        weight: 400,
-    };
+    pub const TINY: TextStyle = TextStyle::new(11.0, 400);
 
     /// The style as drawn: the ramp scaled by the interface font size
     /// ([`set_font_size`]; 13 draws the ramp as it is).
     pub fn text(self) -> sash_text::Style {
+        let ratio = font_size() as f32 / BASE_FONT_SIZE as f32;
         sash_text::Style {
-            size: self.size * font_size() as f32 / BASE_FONT_SIZE as f32,
+            size: self.size * ratio,
             weight: self.weight,
+            family: self.family,
+            tracking: self.tracking * ratio,
         }
     }
 }
@@ -504,6 +501,9 @@ pub struct Node {
     pub width: Size,
     pub height: Size,
     pub disabled: bool,
+    /// Drawn, but nothing else: not focusable, not hit, not announced (a widget fading
+    /// out; `Ui::set_inert`).
+    pub(crate) inert: bool,
     pub(crate) parent: Option<NodeId>,
     pub(crate) children: Vec<NodeId>,
     /// Where layout put it, logical pixels.
@@ -541,6 +541,7 @@ impl Node {
             width,
             height,
             disabled: false,
+            inert: false,
             parent: None,
             children: Vec::new(),
             rect: Rect::default(),
@@ -988,6 +989,14 @@ impl Node {
         self
     }
 
+    /// A label's text and style (the lock screen draws their shadows).
+    pub fn label_text(&self) -> Option<(&Text, TextStyle)> {
+        match &self.kind {
+            Kind::Label(l) => Some((&l.text, l.style)),
+            _ => None,
+        }
+    }
+
     pub fn rect(&self) -> Rect {
         self.rect
     }
@@ -1194,9 +1203,23 @@ impl Tree {
         false
     }
 
-    /// Interactive and enabled.
+    /// Whether `id` or an ancestor is inert.
+    pub fn is_inert(&self, id: NodeId) -> bool {
+        let mut next = Some(id);
+        while let Some(n) = next.and_then(|i| self.get(i)) {
+            if n.inert {
+                return true;
+            }
+            next = n.parent;
+        }
+        false
+    }
+
+    /// Interactive, enabled and not inert.
     pub fn is_focusable(&self, id: NodeId) -> bool {
-        self.get(id).is_some_and(Node::is_interactive) && !self.is_disabled(id)
+        self.get(id).is_some_and(Node::is_interactive)
+            && !self.is_disabled(id)
+            && !self.is_inert(id)
     }
 
     /// The nearest group container holding `id`.

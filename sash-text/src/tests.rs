@@ -19,6 +19,7 @@ fn key(id: u16) -> Key {
         id,
         size: 13 * 64,
         weight: 400,
+        optical: 13 * 4,
     }
 }
 
@@ -39,6 +40,52 @@ fn the_embedded_manrope_parses_and_has_a_weight_axis() {
         .find(|v| v.tag() == swash::tag_from_bytes(b"wght"))
         .expect("a weight axis");
     assert_eq!((wght.min_value(), wght.max_value()), (200.0, 800.0));
+}
+
+#[test]
+fn the_embedded_dm_sans_parses_with_weight_and_optical_size_axes() {
+    let font = swash::FontRef::from_index(crate::fonts::DM_SANS, 0).expect("DM Sans parses");
+    let axis = |tag: &[u8; 4]| {
+        let v = font
+            .variations()
+            .find(|v| v.tag() == swash::tag_from_bytes(tag))
+            .expect("the axis");
+        (v.min_value(), v.max_value())
+    };
+    assert_eq!(axis(b"wght"), (100.0, 1000.0));
+    assert_eq!(axis(b"opsz"), (9.0, 40.0));
+}
+
+/// DM Sans is set in DM Sans, its optical size follows the text size (a 40 px line is
+/// not a 9 px line scaled up), and letter spacing moves every cluster.
+#[test]
+fn dm_sans_lines_use_their_optical_size_and_tracking() {
+    let mut stack = TextStack::new();
+    let text = ClientText::from("Thursday 14");
+    let dm = |size: f32| Style {
+        family: crate::Family::DmSans,
+        ..Style::new(size, 600)
+    };
+    let line = stack.line(&text, dm(40.0), None);
+    assert_eq!(line.fonts_used(), ["DM Sans"]);
+    let manrope = stack.line(&text, Style::new(40.0, 600), None);
+    assert_eq!(manrope.fonts_used(), ["Manrope"]);
+    // The same glyphs drawn at 40 px: from the 9 px design scaled (scale 40 / 9) and
+    // from the 40 px design differ.
+    let big = stack.draw(&line, 1.0, [0, 0, 0, 255]);
+    let nine = stack.line(&text, dm(9.0), None);
+    let small = stack.draw(&nine, 40.0 / 9.0, [0, 0, 0, 255]);
+    assert_ne!(big.pixels, small.pixels, "the optical size did nothing");
+    let tight = stack.line(
+        &text,
+        Style {
+            tracking: -2.0,
+            ..dm(40.0)
+        },
+        None,
+    );
+    let clusters = text.as_str().chars().count() as f32;
+    assert!((line.width() - tight.width() - 2.0 * clusters).abs() < 0.01);
 }
 
 #[test]
@@ -114,7 +161,7 @@ fn a_line_larger_than_the_cache_draws_the_same() {
 fn check_bounds(text: &str, size: f32, weight: u16, scale: f32) {
     let mut fonts = Fonts::with_fallback(&[]);
     let mut stack = TextStack::with_fonts(Fonts::with_fallback(&[]));
-    let line = stack.line(&ClientText::from(text), Style { size, weight }, None);
+    let line = stack.line(&ClientText::from(text), Style::new(size, weight), None);
     let image = stack.draw(&line, scale, [0, 0, 0, 255]);
     let scale = sanitize_scale(scale);
     let (w, h) = image_size(&line, scale);

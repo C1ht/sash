@@ -676,3 +676,135 @@ fn the_lock_surfaces_wl_surface_destroyed_first() {
     });
     assert_compositor_alive(&mut harness);
 }
+
+/// mod+L asks the shell to lock (sash_shell_v1.lock), also while an exclusive overlay
+/// (the launcher's kind) holds the keyboard; the key reaches no client.
+#[test]
+fn the_lock_key_asks_the_shell_to_lock() {
+    let mut harness = Harness::new();
+    let shell = harness.server.state.privileged_connection_for_tests();
+    let socket = harness.socket_path();
+    harness.run_with_remote(move |server| {
+        let mut window = TestClient::connect(&socket);
+        let _w = window.map_window();
+        let mut shell = client_on(shell);
+        server.on_server(|h| h.chord(&[ALT, L]));
+        shell.roundtrip();
+        assert_eq!(shell.events.shell.lock_asked, 1);
+        let _overlay = shell.map_layer(&LayerSpec::centered(
+            Layer::Overlay,
+            (200, 100),
+            KeyboardInteractivity::Exclusive,
+        ));
+        server.on_server(|h| h.chord(&[ALT, L]));
+        shell.roundtrip();
+        assert_eq!(
+            shell.events.shell.lock_asked, 2,
+            "while the overlay has the keyboard"
+        );
+        window.roundtrip();
+        // Alt alone reaches the focused window as modifiers do; the L never.
+        assert!(
+            !window.events.keys_pressed.contains(&L),
+            "the key reached a window"
+        );
+    });
+}
+
+/// A shell that binds while the session stays locked with no lock client (the old
+/// shell crashed) is asked to lock at once; one that binds while unlocked is not.
+#[test]
+fn a_shell_started_while_locked_is_asked_to_lock() {
+    let mut harness = Harness::new();
+    let first = harness.server.state.privileged_connection_for_tests();
+    let second = harness.server.state.privileged_connection_for_tests();
+    harness.run_with_remote(move |server| {
+        {
+            let mut locker = client_on(first);
+            assert_eq!(locker.events.shell.lock_asked, 0, "not while unlocked");
+            let lock = locker.lock();
+            locker.dispatch_until("locked", |e| e.lock.locked.values().any(|l| *l));
+            let _ = lock;
+        }
+        server.on_server(|h| {
+            h.step();
+            assert_eq!(state(h), "locked, no locker");
+        });
+        let mut shell = client_on(second);
+        shell.roundtrip();
+        assert_eq!(shell.events.shell.lock_asked, 1);
+    });
+}
+
+/// With animations on (owner, 2026-12-14): asked for, the session stays drawn until the
+/// lock surface has a picture; it then drops in, and `locked` is sent only after the
+/// drop ends (a frame with the lock in place). Input is the locker's from the request.
+#[test]
+fn the_lock_screen_drops_in_before_locked() {
+    use crate::{ghosts::LOCK_WAIT, motion::TRAVEL, session_lock::Arrival};
+    let mut harness = Harness::new();
+    let shell = harness.server.state.privileged_connection_for_tests();
+    let socket = harness.socket_path();
+    harness.run_with_remote(move |server| {
+        let mut window = TestClient::connect(&socket);
+        let w = window.map_window();
+        server.on_server(|h| {
+            h.pointer_to(400.0, 300.0);
+            h.server.state.motion.set_enabled(true);
+            h.server.state.motion.freeze_clock();
+        });
+        window.roundtrip();
+        let mut locker = client_on(shell);
+        let lock = locker.lock();
+        locker.roundtrip();
+        server.on_server(|h| {
+            for _ in 0..5 {
+                h.step();
+            }
+            assert_eq!(state(h), "pending");
+            assert_eq!(h.server.state.lock_arrival(), Arrival::Waiting);
+        });
+        window.roundtrip();
+        assert_eq!(
+            window.events.keyboard_focus, None,
+            "no input from the request"
+        );
+        assert!(!window.activated(&w));
+        let s = locker.lock_surface(&lock);
+        locker.dispatch_until("a configure", |e| !e.lock.configures.is_empty());
+        locker.draw_lock_surface(&s, None, LOCK_COLOR);
+        server.on_server(|h| {
+            h.run_until("the drop", |h| {
+                matches!(h.server.state.lock_arrival(), Arrival::Dropping(_))
+            });
+            for _ in 0..5 {
+                h.step();
+            }
+            assert_eq!(state(h), "pending", "not locked while it drops");
+            h.server.state.motion.advance(TRAVEL / 2);
+            h.step();
+            let Arrival::Dropping(mid) = h.server.state.lock_arrival() else {
+                panic!("still dropping");
+            };
+            assert!(mid > 0.0 && mid < 1.0, "{mid}");
+            h.server.state.motion.advance(TRAVEL);
+            h.run_until("locked", |h| state(h) == "locked");
+            assert_eq!(h.server.state.lock_arrival(), Arrival::InPlace);
+        });
+        locker.dispatch_until("locked", |e| e.lock.locked.values().any(|l| *l));
+        lock.unlock_and_destroy();
+        locker.roundtrip();
+        server.on_server(|h| assert_eq!(state(h), "unlocked", "unlocked at once"));
+        // A lock whose surface never draws: after the wait only the lock shows.
+        let lock = locker.lock();
+        locker.roundtrip();
+        server.on_server(|h| {
+            h.step();
+            assert_eq!(h.server.state.lock_arrival(), Arrival::Waiting);
+            h.server.state.motion.advance(LOCK_WAIT);
+            h.run_until("locked", |h| state(h) == "locked");
+        });
+        locker.dispatch_until("locked", |e| e.lock.locked.values().any(|l| *l));
+        let _ = lock;
+    });
+}

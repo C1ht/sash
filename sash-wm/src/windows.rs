@@ -1310,13 +1310,7 @@ impl Sash {
                     self.request_close(&managed.window.clone());
                 }
             }
-            Action::Focus(direction) => {
-                if let Some(next) =
-                    focused.and_then(|id| self.windows.layout.neighbour(id, direction))
-                {
-                    self.focus_window(next);
-                }
-            }
+            Action::Lock => self.ask_shell_to_lock(),
             Action::Swap(direction) => {
                 if self.windows.layout.swap_focused(direction) {
                     self.arrange();
@@ -1365,10 +1359,18 @@ impl Sash {
                     self.arrange();
                 }
             }
-            Action::Snap(direction) => {
-                if let Some(id) = focused
-                    && self.windows.layout.snap_key(id, direction)
-                {
+            Action::FocusOrSnap(direction) => {
+                let Some(id) = focused else {
+                    return;
+                };
+                let layout = &self.windows.layout;
+                // A tiled window moves focus; a maximized tiled window still snaps
+                // (mod+Down restores it), as floating ones do.
+                if layout.mode(id) == Some(Mode::Tiled) && !layout.is_maximized(id) {
+                    if let Some(next) = layout.neighbour(id, direction) {
+                        self.focus_window(next);
+                    }
+                } else if self.windows.layout.snap_key(id, direction) {
                     self.arrange();
                 }
             }

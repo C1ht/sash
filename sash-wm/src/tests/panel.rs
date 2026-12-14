@@ -40,10 +40,7 @@ impl TestPanel {
         let mut stack = TextStack::new();
         let line = stack.line(
             &ClientText::new(b"Sash test panel"),
-            Style {
-                size: sash_text::UI_SIZE,
-                weight: 400,
-            },
+            Style::new(sash_text::UI_SIZE, 400),
             None,
         );
         Self {

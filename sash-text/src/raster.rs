@@ -75,6 +75,7 @@ pub(crate) fn draw(
                 id: glyph.id,
                 size: (px * 64.0).round() as u32,
                 weight: line.style.weight,
+                optical: (line.style.size * 4.0).round() as u16,
             };
             let rendered = cache.get(key, || rasterise(fonts, scaler, key, px));
             let x = (glyph.x * scale).round() as i32 + rendered.left;
@@ -113,11 +114,13 @@ fn rasterise(fonts: &mut Fonts, scaler: &mut ScaleContext, key: Key, px: f32) ->
     let Some(font) = fonts.loaded(usize::from(key.font)) else {
         return GlyphImage::default();
     };
-    let mut builder = scaler.builder(font.font()).size(px).hint(true);
-    if font.variable {
-        builder = builder.variations(&[("wght", f32::from(key.weight))]);
-    }
-    let mut scaler = builder.build();
+    let variations = font.variations(f32::from(key.optical) / 4.0, key.weight);
+    let mut scaler = scaler
+        .builder(font.font())
+        .size(px)
+        .hint(true)
+        .variations(variations.iter().copied())
+        .build();
     // Fonts are trusted, glyph ids come from shaping; still, a panic inside swash
     // gives an empty glyph rather than taking the caller down.
     let rendered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {

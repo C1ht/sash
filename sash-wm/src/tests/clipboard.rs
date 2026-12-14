@@ -20,7 +20,7 @@ use super::{
     client::TestClient,
     harness::{
         Harness,
-        keys::{ALT, H, L},
+        keys::{ALT, LEFT, RIGHT},
     },
 };
 use crate::data_device::limits::{MAX_MIME_TYPES, MAX_OFFERS_PER_CLIENT};
@@ -97,8 +97,8 @@ fn copy_and_paste_follow_keyboard_focus() {
             "told 'none' while it had focus"
         );
         assert_eq!(paste_own(&mut c2, TEXT), b"hello");
-        // Focus to c1 (Alt+H): it gets the selection with its types and can paste.
-        server.on_server(|h| focus_key(h, H));
+        // Focus to c1 (Alt+Left): it gets the selection with its types and can paste.
+        server.on_server(|h| focus_key(h, LEFT));
         c1.roundtrip();
         let offer = c1.events.data.selection_offer().expect("offered on focus");
         assert_eq!(
@@ -106,9 +106,9 @@ fn copy_and_paste_follow_keyboard_focus() {
             [TEXT, "text/plain"]
         );
         assert_eq!(paste(&mut c1, &mut c2, TEXT), b"hello");
-        // Focus back to c2 (Alt+L): c2 gets it again; c1's offer reads nothing now.
+        // Focus back to c2 (Alt+Right): c2 gets it again; c1's offer reads nothing now.
         let before = c2.events.data.selection_events;
-        server.on_server(|h| focus_key(h, L));
+        server.on_server(|h| focus_key(h, RIGHT));
         c2.roundtrip();
         assert_eq!(c2.events.data.selection_events, before + 1, "offered again");
         let reader = c1.receive(&offer, TEXT);
@@ -168,7 +168,7 @@ fn a_10_mb_paste_does_not_block_the_event_loop() {
         let (mut c1, mut c2) = two_clients(&socket);
         let payload: Vec<u8> = (0..10 * 1024 * 1024).map(|i| (i % 251) as u8).collect();
         c2.copy(&["application/octet-stream"], payload.clone());
-        server.on_server(|h| focus_key(h, H));
+        server.on_server(|h| focus_key(h, LEFT));
         c1.roundtrip();
         let offer = c1.events.data.selection_offer().expect("offered");
         let reader = c1.receive(&offer, "application/octet-stream");
@@ -222,10 +222,10 @@ fn a_source_disconnecting_mid_transfer_ends_the_selection() {
         let (mut c1, mut c2) = two_clients(&socket);
         c1.copy(&[TEXT], b"never sent".to_vec()); // c1 has no focus: ignored
         // c2 copies a source whose payload is written by the test, half, by hand.
-        server.on_server(|h| focus_key(h, H)); // focus c1
+        server.on_server(|h| focus_key(h, LEFT)); // focus c1
         c1.roundtrip();
         c1.copy(&[TEXT], vec![b'x'; 4 * 1024 * 1024]);
-        server.on_server(|h| focus_key(h, L)); // focus c2, which reads
+        server.on_server(|h| focus_key(h, RIGHT)); // focus c2, which reads
         c2.roundtrip();
         let offer = c2.events.data.selection_offer().expect("offered");
         let reader = c2.receive(&offer, TEXT);
@@ -251,7 +251,7 @@ fn a_destination_disconnecting_mid_transfer_leaves_the_selection() {
     harness.run_with_remote(move |server| {
         let (mut c1, mut c2) = two_clients(&socket);
         c2.copy(&[TEXT], vec![b'y'; 2 * 1024 * 1024]);
-        server.on_server(|h| focus_key(h, H));
+        server.on_server(|h| focus_key(h, LEFT));
         c1.roundtrip();
         let offer = c1.events.data.selection_offer().expect("offered");
         let reader = c1.receive(&offer, TEXT);
@@ -320,8 +320,8 @@ fn mime_lists_and_offers_are_limited() {
         );
         // Every focus change to c1 offers it the selection; it never destroys offers.
         for _ in 0..MAX_OFFERS_PER_CLIENT + 4 {
-            server.on_server(|h| focus_key(h, H));
-            server.on_server(|h| focus_key(h, L));
+            server.on_server(|h| focus_key(h, LEFT));
+            server.on_server(|h| focus_key(h, RIGHT));
         }
         c1.roundtrip();
         assert_eq!(c1.events.data.offers.len(), MAX_OFFERS_PER_CLIENT);
@@ -330,7 +330,7 @@ fn mime_lists_and_offers_are_limited() {
             info.offer.destroy();
         }
         c1.roundtrip();
-        server.on_server(|h| focus_key(h, H));
+        server.on_server(|h| focus_key(h, LEFT));
         c1.roundtrip();
         assert_eq!(c1.events.data.offers.len(), MAX_OFFERS_PER_CLIENT + 1);
     });

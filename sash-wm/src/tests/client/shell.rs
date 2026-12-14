@@ -41,6 +41,8 @@ pub struct ShellEvents {
     /// The last state per identifier.
     pub states: HashMap<String, u32>,
     pub launcher_toggles: Vec<u32>,
+    /// sash_shell_v1.lock events received.
+    pub lock_asked: u32,
     pub dismissed: u32,
 }
 
@@ -143,6 +145,7 @@ impl Dispatch<SashShellV1, ()> for Events {
             sash_shell_v1::Event::ToggleLauncher { serial } => {
                 events.shell.launcher_toggles.push(serial);
             }
+            sash_shell_v1::Event::Lock => events.shell.lock_asked += 1,
         }
     }
 }

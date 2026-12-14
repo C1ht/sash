@@ -7,7 +7,7 @@ use super::{
     client::TestClient,
     harness::{
         Harness,
-        keys::{ALT, H, J, K, L, Q, SHIFT, T},
+        keys::{ALT, DOWN, H, J, K, L, LEFT, Q, RIGHT, SHIFT, T, UP},
         tile,
     },
 };
@@ -113,7 +113,7 @@ fn keybinds_move_focus_and_swap_without_reaching_clients() {
 
         // Focus is on 3 (bottom right). Alt+H: left to 1.
         server.on_server(|h| {
-            h.chord(&[ALT, H]);
+            h.chord(&[ALT, LEFT]);
             assert_eq!(h.keyboard_focus(), Some(1));
         });
         c1.roundtrip();
@@ -124,20 +124,20 @@ fn keybinds_move_focus_and_swap_without_reaching_clients() {
         // Alt+L from 1: 2 and 3 both touch 1's right edge; 3 was focused more recently.
         // Alt+K: up to 2. Alt+J: down to 3. Alt+L from 3: nothing to the right, no wrap.
         server.on_server(|h| {
-            h.chord(&[ALT, L]);
+            h.chord(&[ALT, RIGHT]);
             assert_eq!(h.keyboard_focus(), Some(3));
-            h.chord(&[ALT, K]);
+            h.chord(&[ALT, UP]);
             assert_eq!(h.keyboard_focus(), Some(2));
-            h.chord(&[ALT, J]);
+            h.chord(&[ALT, DOWN]);
             assert_eq!(h.keyboard_focus(), Some(3));
-            h.chord(&[ALT, L]);
+            h.chord(&[ALT, RIGHT]);
             assert_eq!(h.keyboard_focus(), Some(3), "no wrap-around");
         });
 
         // Alt+Shift+H on 3 swaps it with 1: positions and sizes change, structure stays,
         // and focus follows window 3.
         server.on_server(|h| {
-            h.chord(&[ALT, SHIFT, H]);
+            h.chord(&[ALT, SHIFT, LEFT]);
             assert_tiles(
                 h,
                 &[
@@ -198,7 +198,7 @@ fn layout_updates_while_the_output_is_hidden() {
     harness.run_with_remote(move |server| {
         let [mut c1, _c2, mut c3] = open_three(&socket, &server);
         assert_eq!(c3.events.toplevel_size, tile(400, 300));
-        server.on_server(|h| h.chord(&[ALT, SHIFT, H]));
+        server.on_server(|h| h.chord(&[ALT, SHIFT, LEFT]));
         c1.roundtrip();
         c3.roundtrip();
         assert_eq!(c3.events.toplevel_size, tile(400, 600));

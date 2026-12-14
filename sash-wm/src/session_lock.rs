@@ -45,6 +45,17 @@ use crate::state::Sash;
 
 const ROLE: &str = "ext_session_lock_surface_v1";
 
+/// How the lock screen is shown while the lock is active.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Arrival {
+    /// Asked for; its surface has no picture yet: the session stays drawn (no input).
+    Waiting,
+    /// Dropping down over the session: lifted by this part of the output's height.
+    Dropping(f64),
+    /// Only the lock (the drop ended, animations are off, or the output is dark).
+    InPlace,
+}
+
 /// The lock surface: the one surface drawn while locked.
 pub struct LockSurface {
     pub surface: WlSurface,
@@ -83,9 +94,19 @@ impl SessionLock {
         !matches!(self.state, State::Unlocked)
     }
 
+    /// Asked for, `locked` not sent yet.
+    pub fn pending(&self) -> bool {
+        matches!(self.state, State::Pending(_))
+    }
+
     /// `locked` was sent (or the locker went away after it).
     pub fn confirmed(&self) -> bool {
         matches!(self.state, State::Locked(_))
+    }
+
+    /// Locked, but its lock client went away: a shell that binds is asked to lock.
+    pub fn needs_locker(&self) -> bool {
+        matches!(self.state, State::Locked(None))
     }
 
     fn current(&self) -> Option<&ExtSessionLockV1> {
@@ -302,6 +323,12 @@ impl Sash {
                 record!(self, "session_lock", "event" => "lock");
                 self.session_lock.state = State::Pending(lock);
                 self.session_lock.drawn.set(false);
+                // The lock screen drops in once it has a picture (ghosts::LockMotion).
+                let now = self.motion.clock_now();
+                self.ghosts.get_mut().lock = crate::ghosts::LockMotion {
+                    asked: Some(now),
+                    ..Default::default()
+                };
                 self.begin_lock();
                 if self.session_lock.dark {
                     self.confirm_lock();
@@ -357,6 +384,18 @@ impl Sash {
         record!(self, "session_lock", "event" => "unlock");
         self.session_lock.state = State::Unlocked;
         self.session_lock.surface = None;
+        // Unlocked at once; its last picture rises off the top (ghosts::LockMotion).
+        let now = self.motion.clock_now();
+        let enabled = self.motion.enabled();
+        let lock = &mut self.ghosts.get_mut().lock;
+        let last = lock.last.take();
+        *lock = crate::ghosts::LockMotion::default();
+        if enabled && let Some(mut snap) = last {
+            for surface in &mut snap.surfaces {
+                surface.id = smithay::backend::renderer::element::Id::new();
+            }
+            lock.leaving = Some((snap, now));
+        }
         self.sync_keyboard_focus();
         self.refresh_pointer();
         self.request_redraw();
@@ -477,6 +516,35 @@ impl Sash {
             .surface
             .as_ref()
             .map(|s| s.surface.clone())
+    }
+
+    /// How the lock screen is shown now while the lock is active (render.rs draws by
+    /// it; only `InPlace` is the locked scene that confirms the lock).
+    pub fn lock_arrival(&self) -> Arrival {
+        if !self.motion.enabled() || !self.session_lock.pending() || self.session_lock.dark {
+            return Arrival::InPlace;
+        }
+        let now = self.motion.frame_time();
+        let mut ghosts = self.ghosts.borrow_mut();
+        let lock = &mut ghosts.lock;
+        if self.session_lock.surface_drawn().is_none() {
+            let waited = lock
+                .asked
+                .is_none_or(|a| now.saturating_duration_since(a) >= crate::ghosts::LOCK_WAIT);
+            return if waited || lock.dropping.is_some() {
+                Arrival::InPlace
+            } else {
+                Arrival::Waiting
+            };
+        }
+        let start = *lock.dropping.get_or_insert(now);
+        let lift = crate::ghosts::lock_lift(start, now, true);
+        if lift > 0.0 {
+            self.request_redraw();
+            Arrival::Dropping(lift)
+        } else {
+            Arrival::InPlace
+        }
     }
 
     /// Called by `render::output_elements` when it draws the locked scene.

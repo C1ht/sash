@@ -9,7 +9,7 @@ use super::{
     client::{TestClient, TestWindow},
     harness::{
         Harness,
-        keys::{ALT, DOWN, F, H, LEFT, RIGHT, SHIFT, T, UP},
+        keys::{ALT, DOWN, F, LEFT, RIGHT, SHIFT, T, UP},
     },
 };
 use crate::{
@@ -137,9 +137,9 @@ fn an_apps_maximize_is_ignored_on_a_tiled_window() {
             (config.size, config.maximized, config.tiled),
             (client(400, 600), false, true)
         );
-        // The keybind (mod+Up) maximizes it.
+        // The bar's button maximizes it.
         server.on_server(|h| {
-            h.chord(&[ALT, UP]);
+            h.maximize_button(2);
             assert!(h.server.state.windows.layout.is_maximized(WindowId(2)));
         });
         c2.roundtrip();
@@ -169,7 +169,7 @@ fn client_maximize_on_a_tiled_and_a_floating_window() {
         );
         server.on_server(|h| {
             h.server.state.windows.layout.focus(WindowId(1));
-            h.chord(&[ALT, UP]);
+            h.maximize_button(1);
             assert_eq!(
                 h.mode_of(1),
                 Some(crate::layout::Mode::Tiled),
@@ -312,7 +312,7 @@ fn fullscreen_ends_when_another_window_is_focused() {
         w2.toplevel.set_fullscreen(None);
         c2.roundtrip();
         server.on_server(|h| {
-            h.chord(&[ALT, H]); // focus the window to the left
+            h.chord(&[ALT, LEFT]); // focus the window to the left
             assert_eq!(h.keyboard_focus(), Some(1));
             assert_eq!(h.server.state.windows.layout.fullscreen(), None);
         });
@@ -334,7 +334,8 @@ fn tile_all_then_float_all_restores_snapped_zones() {
         let mut c2 = TestClient::connect(&socket);
         let _w2 = c2.map_window(); // 1 | 2, focus 2
         server.on_server(|h| {
-            h.chord(&[ALT, LEFT]); // 2 floats and snaps to the left half
+            h.chord(&[ALT, F]); // 2 floats
+            h.chord(&[ALT, LEFT]); // and snaps to the left half
             assert_eq!(zone_of(h, 2), Some(ZoneId::LEFT));
             h.chord(&[ALT, UP]); // top-left quarter
             assert_eq!(zone_of(h, 2), Some(ZoneId::TOP_LEFT));

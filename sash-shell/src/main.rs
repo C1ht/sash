@@ -36,6 +36,11 @@ fn main() {
         // only here, never in tests, and only when sash-wm runs the session itself
         // (nested, the session and its password prompts are another desktop's).
         .with_polkit_agent(std::env::var_os("SASH_OWN_SESSION").is_some_and(|v| v == "1"))
+        // The lock screen checks the password through the system's PAM service; only
+        // here. logind's lock-session and sleep (the system bus) only when sash-wm runs
+        // the session itself: nested, they are the host desktop's.
+        .with_lock_pam(Some(sash_shell::pam::Service::system()))
+        .with_logind(std::env::var_os("SASH_OWN_SESSION").is_some_and(|v| v == "1"))
         .with_brightness(
             sash_shell::system::brightness::Logind::system()
                 .map(|l| Box::new(l) as Box<dyn sash_shell::system::brightness::Brightness>),

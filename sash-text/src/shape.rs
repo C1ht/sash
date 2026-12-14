@@ -13,7 +13,7 @@ use swash::{
 
 use crate::{
     MAX_GLYPHS, Style,
-    fonts::{EMOJI, Fonts},
+    fonts::{EMOJI, Fonts, primary},
 };
 
 #[cfg(test)]
@@ -131,7 +131,8 @@ impl Line {
             .fonts
             .iter()
             .filter(|(index, _)| {
-                *index == 0 || glyphs.iter().any(|g| usize::from(g.font) == *index)
+                *index == primary(self.style.family)
+                    || glyphs.iter().any(|g| usize::from(g.font) == *index)
             })
             .map(|(_, name)| *name)
             .collect();
@@ -189,7 +190,7 @@ pub(crate) fn line(
             clusters: Vec::new(),
             pen: 0.0,
             capped: true,
-            used: vec![0],
+            used: vec![primary(style.family)],
         }
     });
     let (ellipsis, ellipsis_width) = ellipsis(fonts, shaper, style);
@@ -234,12 +235,13 @@ struct Runs {
 }
 
 fn shape_runs(fonts: &mut Fonts, shaper: &mut ShapeContext, text: &str, style: Style) -> Runs {
-    let segments = segments(fonts, text);
+    let first = primary(style.family);
+    let segments = segments(fonts, text, first);
     let mut glyphs: Vec<Placed> = Vec::new();
     let mut clusters: Vec<ClusterStart> = Vec::new();
     let mut pen = 0.0f32;
     let mut capped = false;
-    let mut used: Vec<usize> = vec![0];
+    let mut used: Vec<usize> = vec![first];
     for segment in &segments {
         let Some(font) = fonts.loaded(segment.font) else {
             continue;
@@ -247,14 +249,13 @@ fn shape_runs(fonts: &mut Fonts, shaper: &mut ShapeContext, text: &str, style: S
         if !used.contains(&segment.font) {
             used.push(segment.font);
         }
-        let mut builder = shaper
+        let variations = font.variations(style.size, style.weight);
+        let mut run = shaper
             .builder(font.font())
             .script(segment.script)
-            .size(style.size);
-        if font.variable {
-            builder = builder.variations(&[("wght", f32::from(style.weight))]);
-        }
-        let mut run = builder.build();
+            .size(style.size)
+            .variations(variations.iter().copied())
+            .build();
         run.add_str(&text[segment.start..segment.end]);
         run.shape_with(|cluster| {
             #[cfg(test)]
@@ -288,6 +289,7 @@ fn shape_runs(fonts: &mut Fonts, shaper: &mut ShapeContext, text: &str, style: S
                 });
                 pen += g.advance;
             }
+            pen += style.tracking;
         });
     }
     Runs {
@@ -299,12 +301,15 @@ fn shape_runs(fonts: &mut Fonts, shaper: &mut ShapeContext, text: &str, style: S
     }
 }
 
-/// The ellipsis in Manrope ("…", or "..." if it had none), placed from x = 0.
+/// The ellipsis in the line's first font ("…", or "..." if it had none), placed from
+/// x = 0.
 fn ellipsis(fonts: &mut Fonts, shaper: &mut ShapeContext, style: Style) -> (Vec<Placed>, f32) {
-    let Some(manrope) = fonts.loaded(0) else {
+    let index = primary(style.family);
+    let Some(data) = fonts.loaded(index) else {
         return (Vec::new(), 0.0);
     };
-    let font = manrope.font();
+    let variations = data.variations(style.size, style.weight);
+    let font = data.font();
     let text = if font.charmap().map('…') != 0 {
         "…"
     } else {
@@ -313,7 +318,7 @@ fn ellipsis(fonts: &mut Fonts, shaper: &mut ShapeContext, style: Style) -> (Vec<
     let mut run = shaper
         .builder(font)
         .size(style.size)
-        .variations(&[("wght", f32::from(style.weight))])
+        .variations(variations.iter().copied())
         .build();
     run.add_str(text);
     let mut out = Vec::new();
@@ -321,7 +326,7 @@ fn ellipsis(fonts: &mut Fonts, shaper: &mut ShapeContext, style: Style) -> (Vec<
     run.shape_with(|cluster| {
         for g in cluster.glyphs {
             out.push(Placed {
-                font: 0,
+                font: index as u8,
                 id: g.id,
                 x: pen + g.x,
                 y: -g.y,
@@ -334,7 +339,7 @@ fn ellipsis(fonts: &mut Fonts, shaper: &mut ShapeContext, style: Style) -> (Vec<
 
 /// Splits `text` into runs of one script and one font. Characters of no particular
 /// script (spaces, digits, punctuation, combining marks) join the run they are in.
-fn segments(fonts: &mut Fonts, text: &str) -> Vec<Segment> {
+fn segments(fonts: &mut Fonts, text: &str, first: usize) -> Vec<Segment> {
     let tokens: Vec<Token> = text
         .char_indices()
         .zip(analyze(text.chars()))
@@ -366,7 +371,7 @@ fn segments(fonts: &mut Fonts, text: &str) -> Vec<Segment> {
                 // Zero-width characters stay in the font before them: they never pull
                 // in a fallback font (which could give them width).
                 Some(last) if ignorable => last.font,
-                _ => font_for(fonts, &mut cluster),
+                _ => font_for(fonts, &mut cluster, first),
             };
             let range = cluster.range().to_range();
             match out.last_mut() {
@@ -401,16 +406,17 @@ fn run_script(tokens: &[Token]) -> Script {
         .unwrap_or(Script::Latin)
 }
 
-/// The first font that has every character of the cluster; else the one that has the
-/// most; else Manrope (its .notdef box). Emoji (not plain ASCII like digits) try Noto
-/// Color Emoji first.
-fn font_for(fonts: &mut Fonts, cluster: &mut CharCluster) -> usize {
+/// The first font that has every character of the cluster, starting with `first` (the
+/// family's font); else the one that has the most; else `first` (its .notdef box).
+/// Emoji (not plain ASCII like digits) try Noto Color Emoji first.
+fn font_for(fonts: &mut Fonts, cluster: &mut CharCluster, first: usize) -> usize {
     let emoji =
         cluster.info().is_emoji() && cluster.chars().first().is_some_and(|c| !c.ch.is_ascii());
     let order = std::iter::once(EMOJI)
         .filter(|_| emoji)
-        .chain((0..fonts.count()).filter(|i| !emoji || *i != EMOJI));
-    let mut best = 0;
+        .chain(std::iter::once(first))
+        .chain((0..fonts.count()).filter(|i| *i != first && (!emoji || *i != EMOJI)));
+    let mut best = first;
     for index in order {
         let Some(font) = fonts.get(index) else {
             continue;

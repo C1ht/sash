@@ -32,24 +32,8 @@ fn latin_danish_and_accents_at_three_scales() -> Outcome {
 /// both render, and differently.
 fn weights_400_and_500_both_render() -> Outcome {
     let mut stack = TextStack::new();
-    let regular = render(
-        &mut stack,
-        LATIN,
-        Style {
-            size: 13.0,
-            weight: 400,
-        },
-        1.0,
-    );
-    let medium = render(
-        &mut stack,
-        LATIN,
-        Style {
-            size: 13.0,
-            weight: 500,
-        },
-        1.0,
-    );
+    let regular = render(&mut stack, LATIN, Style::new(13.0, 400), 1.0);
+    let medium = render(&mut stack, LATIN, Style::new(13.0, 500), 1.0);
     let ink = |i: &sash_text::Image| i.pixels.chunks(4).map(|p| u64::from(p[3])).sum::<u64>();
     assert!(
         ink(&regular) > 0 && ink(&medium) > ink(&regular),

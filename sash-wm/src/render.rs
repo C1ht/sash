@@ -814,7 +814,6 @@ fn closing_launcher_elements(
     scale: Scale<f64>,
 ) -> Vec<OutputElement> {
     use crate::motion::{STEP, ease, ease_in, progress};
-    use smithay::backend::renderer::{Texture, element::texture::TextureRenderElement};
     let now = state.motion.frame_time();
     let context = smithay::backend::renderer::Renderer::context_id(renderer);
     let ghosts = state.ghosts.borrow();
@@ -830,6 +829,128 @@ fn closing_launcher_elements(
     let sink = LAUNCHER_RISE * ease(t) * scale.x;
     let offset =
         Point::<i32, Physical>::from(((dx * sink).round() as i32, (dy * sink).round() as i32));
+    snap_elements(snap, &context, offset, alpha)
+}
+
+/// The locked scene: the lock surface, if it has a buffer, and nothing else.
+fn locked_elements(
+    state: &Sash,
+    renderer: &mut GlesRenderer,
+    scale: Scale<f64>,
+) -> Vec<OutputElement> {
+    state.lock_scene_drawn();
+    let Some((surface, origin)) = state.session_lock.surface_drawn() else {
+        return Vec::new();
+    };
+    let surfaces: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
+        render_elements_from_surface_tree(
+            renderer,
+            &surface,
+            origin.to_physical_precise_round(scale),
+            scale,
+            1.0,
+            Kind::Unspecified,
+        );
+    // At rest: kept for its leaving when unlocked.
+    if state.motion.enabled() {
+        state.ghosts.borrow_mut().lock.last = Some(crate::ghosts::LauncherSnap {
+            surfaces: crate::ghosts::Ghost::surfaces_of(&surfaces, scale),
+            scale: scale.x,
+            context: smithay::backend::renderer::Renderer::context_id(renderer),
+        });
+    }
+    surfaces.into_iter().map(OutputElement::Window).collect()
+}
+
+/// Render elements for the output at the origin with the given scale, front to back
+/// (the first element is drawn on top). Order (layout::layers::STACKING): drag icon,
+/// overlay layer, a fullscreen window, top layer, the other windows (snap preview
+/// among them), bottom layer, background layer; each layer's popups above it.
+pub fn output_elements(
+    state: &Sash,
+    renderer: &mut GlesRenderer,
+    scale: f64,
+) -> Vec<OutputElement> {
+    let scale = Scale::from(scale);
+    // While the session lock is active (asked for or confirmed) nothing of the session
+    // is drawn but under the arriving lock screen: only the lock surface, on the clear
+    // colour (session_lock.rs; ghosts::LockMotion).
+    if state.session_lock.active() {
+        use crate::session_lock::Arrival;
+        return match state.lock_arrival() {
+            Arrival::Waiting => session_elements(state, renderer, scale),
+            Arrival::Dropping(lift) => {
+                let mut out = lock_surface_elements(state, renderer, scale, lift);
+                out.extend(session_elements(state, renderer, scale));
+                out
+            }
+            Arrival::InPlace => locked_elements(state, renderer, scale),
+        };
+    }
+    let mut out = leaving_lock_elements(state, renderer, scale);
+    out.extend(session_elements(state, renderer, scale));
+    out
+}
+
+/// The output's height in physical pixels times `lift`, upwards.
+fn lifted_by(state: &Sash, scale: Scale<f64>, lift: f64) -> Point<i32, Physical> {
+    let h = f64::from(state.windows.layout.output().h) * scale.y;
+    Point::from((0, -(h * lift).round() as i32))
+}
+
+/// The lock surface lifted by `lift` (dropping in).
+fn lock_surface_elements(
+    state: &Sash,
+    renderer: &mut GlesRenderer,
+    scale: Scale<f64>,
+    lift: f64,
+) -> Vec<OutputElement> {
+    let Some((surface, origin)) = state.session_lock.surface_drawn() else {
+        return Vec::new();
+    };
+    let surfaces: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
+        render_elements_from_surface_tree(
+            renderer,
+            &surface,
+            origin.to_physical_precise_round(scale) + lifted_by(state, scale, lift),
+            scale,
+            1.0,
+            Kind::Unspecified,
+        );
+    surfaces.into_iter().map(OutputElement::Window).collect()
+}
+
+/// After unlock: the lock screen's last picture rising off the top.
+fn leaving_lock_elements(
+    state: &Sash,
+    renderer: &mut GlesRenderer,
+    scale: Scale<f64>,
+) -> Vec<OutputElement> {
+    if !state.motion.enabled() {
+        return Vec::new();
+    }
+    let now = state.motion.frame_time();
+    let context = smithay::backend::renderer::Renderer::context_id(renderer);
+    let ghosts = state.ghosts.borrow();
+    let Some((snap, start)) = ghosts.lock.leaving.as_ref() else {
+        return Vec::new();
+    };
+    let lift = crate::ghosts::lock_lift(*start, now, false);
+    if lift >= 1.0 || snap.context != context || snap.scale != scale.x {
+        return Vec::new();
+    }
+    state.request_redraw();
+    snap_elements(snap, &context, lifted_by(state, scale, lift), 1.0)
+}
+
+/// A kept picture's surfaces moved by `offset`, at `alpha`.
+fn snap_elements(
+    snap: &crate::ghosts::LauncherSnap,
+    context: &smithay::backend::renderer::ContextId<smithay::backend::renderer::gles::GlesTexture>,
+    offset: Point<i32, Physical>,
+    alpha: f32,
+) -> Vec<OutputElement> {
+    use smithay::backend::renderer::{Texture, element::texture::TextureRenderElement};
     snap.surfaces
         .iter()
         .map(|surface| {
@@ -866,43 +987,12 @@ fn closing_launcher_elements(
         .collect()
 }
 
-/// The locked scene: the lock surface, if it has a buffer, and nothing else.
-fn locked_elements(
+/// Everything of the session, front to back (see `output_elements`).
+fn session_elements(
     state: &Sash,
     renderer: &mut GlesRenderer,
     scale: Scale<f64>,
 ) -> Vec<OutputElement> {
-    state.lock_scene_drawn();
-    let Some((surface, origin)) = state.session_lock.surface_drawn() else {
-        return Vec::new();
-    };
-    let surfaces: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
-        render_elements_from_surface_tree(
-            renderer,
-            &surface,
-            origin.to_physical_precise_round(scale),
-            scale,
-            1.0,
-            Kind::Unspecified,
-        );
-    surfaces.into_iter().map(OutputElement::Window).collect()
-}
-
-/// Render elements for the output at the origin with the given scale, front to back
-/// (the first element is drawn on top). Order (layout::layers::STACKING): drag icon,
-/// overlay layer, a fullscreen window, top layer, the other windows (snap preview
-/// among them), bottom layer, background layer; each layer's popups above it.
-pub fn output_elements(
-    state: &Sash,
-    renderer: &mut GlesRenderer,
-    scale: f64,
-) -> Vec<OutputElement> {
-    let scale = Scale::from(scale);
-    // While the session lock is active (asked for or confirmed) nothing of the session
-    // is drawn: only the lock surface, on the clear colour (session_lock.rs).
-    if state.session_lock.active() {
-        return locked_elements(state, renderer, scale);
-    }
     let dragged = state.dragged_window();
     let mut elements = Vec::new();
     // A drag-and-drop icon is above everything: windows, popups and overlays.

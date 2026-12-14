@@ -17,6 +17,7 @@ mod gpu;
 mod harness;
 mod layer_shell;
 mod limits;
+mod lock_screen;
 mod look;
 mod motion;
 mod night_light;

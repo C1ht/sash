@@ -14,7 +14,7 @@ use super::{
     client::{PopupSpec, TestClient, TestWindow},
     harness::{
         Harness,
-        keys::{ALT, CTRL, F, L, SHIFT},
+        keys::{ALT, CTRL, F, L, RIGHT, SHIFT},
     },
     protocol_error,
 };
@@ -334,7 +334,7 @@ fn a_focus_changing_keybind_dismisses_the_chain() {
         let menu = c1.open_popup(&w1.xdg_surface, PopupSpec::default(), Some(serial));
         let sub = c1.open_popup(&menu.xdg_surface, PopupSpec::default(), Some(serial));
         server.on_server(|h| {
-            h.chord(&[ALT, L]);
+            h.chord(&[ALT, RIGHT]);
             assert_eq!(h.keyboard_focus(), Some(2));
         });
         c1.roundtrip();

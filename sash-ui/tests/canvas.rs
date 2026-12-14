@@ -24,10 +24,7 @@ impl Scene {
         let mut stack = TextStack::new();
         let line = stack.line(
             &ClientText::new("Sash panel 13 px: æøå".as_bytes()),
-            Style {
-                size: sash_text::UI_SIZE,
-                weight: 400,
-            },
+            Style::new(sash_text::UI_SIZE, 400),
             None,
         );
         let text = stack.draw(&line, 1.0, Color::rgb(0xFFFFFF).with_alpha(0.92).rgba());
@@ -189,4 +186,29 @@ fn a_clip_through_a_rounded_shape_matches_a_full_draw() {
             assert!(part == full, "clip {clip:?}");
         }
     }
+}
+
+/// The blur keeps the total (a box blur spreads, never adds or loses ink), spreads a
+/// point by about its sigma, leaves a flat image flat, and never panics on edge sizes.
+#[test]
+fn blur_spreads_a_point_and_keeps_flat_colour() {
+    let (w, h) = (61u32, 61u32);
+    let mut img = vec![0u8; (w * h * 4) as usize];
+    let centre = ((30 * w + 30) * 4) as usize;
+    img[centre..centre + 4].copy_from_slice(&[255, 255, 255, 255]);
+    sash_ui::canvas::blur(&mut img, w, h, 4.0);
+    let alpha = |x: u32, y: u32| img[((y * w + x) * 4 + 3) as usize];
+    assert!(alpha(30, 30) < 20, "the point spread");
+    assert!(alpha(34, 30) > 0 && alpha(30, 34) > 0, "both ways");
+    assert_eq!(alpha(30, 30 + 20), 0, "not past a few sigma");
+    let mut flat = vec![100u8; 16 * 9 * 4];
+    sash_ui::canvas::blur(&mut flat, 16, 9, 6.0);
+    assert!(flat.iter().all(|&v| v == 100));
+    for (w, h) in [(1, 1), (1, 40), (40, 1)] {
+        let mut tiny = vec![50u8; w * h * 4];
+        sash_ui::canvas::blur(&mut tiny, w as u32, h as u32, 21.0);
+    }
+    let mut grey = vec![128u8; 4];
+    sash_ui::canvas::saturate(&mut grey, 1.4);
+    assert_eq!(grey, [128; 4], "grey has no saturation");
 }

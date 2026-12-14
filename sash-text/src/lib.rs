@@ -36,6 +36,7 @@ mod untrusted;
 
 pub use raster::Image;
 pub use shape::Line;
+
 pub use untrusted::ClientText;
 
 /// The glyph cache's size cap, over all sizes and scale factors (owner, after M14
@@ -54,26 +55,51 @@ pub const UI_SIZE: f32 = 13.0;
 pub const MAX_SIZE: f32 = 256.0;
 pub const MAX_SCALE: f32 = 4.0;
 
+/// The typeface a line is set in first (the fallback fonts follow either).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Family {
+    /// Manrope: every UI text.
+    #[default]
+    Manrope,
+    /// DM Sans: the lock screen (owner, 2026-12-14). Its optical size follows the
+    /// text size.
+    DmSans,
+}
+
+/// Letter spacing is clamped to this many logical pixels either way.
+pub const MAX_TRACKING: f32 = 8.0;
+
 /// How a line is set.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Style {
     /// Font size in logical pixels.
     pub size: f32,
-    /// Manrope's weight axis (200 to 800; 400 regular, 500 medium). The fallback
-    /// fonts are static and ignore it.
+    /// The weight axis (Manrope 200 to 800, DM Sans 100 to 1000; 400 regular, 500
+    /// medium). The fallback fonts are static and ignore it.
     pub weight: u16,
+    pub family: Family,
+    /// Extra space after each cluster, in logical pixels (negative: tighter), as CSS
+    /// letter-spacing.
+    pub tracking: f32,
 }
 
 impl Default for Style {
     fn default() -> Self {
-        Self {
-            size: UI_SIZE,
-            weight: 400,
-        }
+        Self::new(UI_SIZE, 400)
     }
 }
 
 impl Style {
+    /// Manrope at `size` and `weight`, no letter spacing.
+    pub const fn new(size: f32, weight: u16) -> Self {
+        Self {
+            size,
+            weight,
+            family: Family::Manrope,
+            tracking: 0.0,
+        }
+    }
+
     /// The size and weight, made finite and clamped (never NaN, never zero).
     fn sanitized(self) -> Self {
         let size = if self.size.is_finite() {
@@ -81,9 +107,20 @@ impl Style {
         } else {
             UI_SIZE
         };
+        let (low, high) = match self.family {
+            Family::Manrope => (200, 800),
+            Family::DmSans => (100, 1000),
+        };
+        let tracking = if self.tracking.is_finite() {
+            self.tracking.clamp(-MAX_TRACKING, MAX_TRACKING)
+        } else {
+            0.0
+        };
         Self {
             size,
-            weight: self.weight.clamp(200, 800),
+            weight: self.weight.clamp(low, high),
+            family: self.family,
+            tracking,
         }
     }
 }

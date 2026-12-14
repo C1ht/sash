@@ -18,7 +18,7 @@ use super::{
     client::{PopupSpec, TestClient, TestWindow, layer::LayerSpec},
     harness::{
         Harness, Remote,
-        keys::{ALT, H, L, SHIFT, TAB},
+        keys::{ALT, H, L, LEFT, RIGHT, SHIFT, TAB},
     },
 };
 use crate::{
@@ -85,7 +85,7 @@ fn a_window_sliding_under_a_still_pointer_never_takes_focus() {
         let (mut c1, w1, mut c2, w2) = two(&socket);
         assert_eq!(focus_at(&server, 100.0, 300.0), Some(1));
         // Swap: 1 goes right (focus follows it), 2 slides under the pointer.
-        server.on_server(|h| h.chord(&[ALT, SHIFT, L]));
+        server.on_server(|h| h.chord(&[ALT, SHIFT, RIGHT]));
         assert_eq!(focus(&server), Some(1));
         settle(&mut [&mut c1, &mut c2]);
         assert_eq!(c2.events.pointer_focus, Some(w2.surface.id()), "refreshed");
@@ -126,7 +126,7 @@ fn window_to_window_and_gap_to_window() {
         assert_eq!(focus_at(&server, 600.0, 100.0), Some(2));
         // A keyboard move, then out of 1 into the gap and back: entering 1 refocuses it.
         assert_eq!(focus_at(&server, 300.0, 300.0), Some(1));
-        server.on_server(|h| h.chord(&[ALT, L]));
+        server.on_server(|h| h.chord(&[ALT, RIGHT]));
         assert_eq!(focus(&server), Some(2));
         assert_eq!(focus_at(&server, 398.0, 300.0), Some(2));
         assert_eq!(focus_at(&server, 300.0, 300.0), Some(1));
@@ -166,7 +166,7 @@ fn a_keyboard_focus_move_stays_until_the_pointer_enters_another_window() {
     harness.run_with_remote(move |server| {
         let (_c1, _w1, _c2, _w2) = two(&socket);
         assert_eq!(focus_at(&server, 100.0, 300.0), Some(1));
-        server.on_server(|h| h.chord(&[ALT, L]));
+        server.on_server(|h| h.chord(&[ALT, RIGHT]));
         assert_eq!(focus(&server), Some(2));
         for (x, y) in [(150.0, 300.0), (10.0, 10.0), (399.0, 599.0)] {
             assert_eq!(focus_at(&server, x, y), Some(2), "inside 1 at {x},{y}");
@@ -396,7 +396,7 @@ fn closing_the_focused_window_uses_the_fallback_until_the_pointer_enters() {
         let mut c3 = TestClient::connect(&socket);
         let w3 = c3.map_window(); // 1 | (2 / 3)
         assert_eq!(focus_at(&server, 100.0, 300.0), Some(1));
-        server.on_server(|h| h.chord(&[ALT, L]));
+        server.on_server(|h| h.chord(&[ALT, RIGHT]));
         assert_eq!(focus(&server), Some(3), "the most recent neighbour");
         c3.destroy(w3);
         c3.roundtrip();
@@ -507,14 +507,14 @@ fn a_focus_chord_exempts_no_window_from_the_guard() {
         let _w1 = c1.map_window();
         server.on_server(|h| {
             type_a(h);
-            h.chord(&[ALT, L]);
+            h.chord(&[ALT, RIGHT]);
         });
         let mut c2 = TestClient::connect(&socket);
         let w2 = c2.map_window();
         c2.roundtrip();
         assert_eq!(focus(&server), Some(1), "no exemption from a focus chord");
         assert!(!c2.activated(&w2));
-        server.on_server(|h| h.chord(&[ALT, H]));
+        server.on_server(|h| h.chord(&[ALT, LEFT]));
         for _ in 0..10 {
             std::thread::sleep(Duration::from_millis(100));
             server.on_server(type_a);
@@ -650,9 +650,9 @@ fn the_activated_state_is_sent_and_cleared() {
         };
         step(&server, &mut c1, &mut c2, |h| h.pointer_to(100.0, 300.0));
         assert!(c1.activated(&w1) && !c2.activated(&w2), "pointer");
-        step(&server, &mut c1, &mut c2, |h| h.chord(&[ALT, L]));
+        step(&server, &mut c1, &mut c2, |h| h.chord(&[ALT, RIGHT]));
         assert!(!c1.activated(&w1) && c2.activated(&w2), "keyboard");
-        step(&server, &mut c1, &mut c2, |h| h.chord(&[ALT, H]));
+        step(&server, &mut c1, &mut c2, |h| h.chord(&[ALT, LEFT]));
         assert!(c1.activated(&w1) && !c2.activated(&w2));
         server.on_server(|h| h.server.state.focus.follows_pointer = false);
         step(&server, &mut c1, &mut c2, |h| {
@@ -692,7 +692,7 @@ fn a_click_without_motion_after_a_swap_reaches_the_new_surface() {
         });
         c1.roundtrip();
         let presses_1 = c1.events.buttons_pressed.len();
-        server.on_server(|h| h.chord(&[ALT, SHIFT, L])); // 1 right, 2 under the pointer
+        server.on_server(|h| h.chord(&[ALT, SHIFT, RIGHT])); // 1 right, 2 under the pointer
         settle(&mut [&mut c1, &mut c2]);
         server.on_server(|h| {
             h.button(BTN_LEFT, ButtonState::Pressed);

@@ -13,7 +13,7 @@ use super::{
     client::TestClient,
     harness::{
         Harness,
-        keys::{ALT, CTRL, F, L, SHIFT},
+        keys::{ALT, CTRL, F, L, LEFT, RIGHT, SHIFT},
     },
 };
 use crate::{
@@ -63,7 +63,7 @@ fn a_swap_glides_while_the_layout_and_configures_change_at_once() {
             assert_eq!(h.rect_of(1), Some(left));
             // Swap 1 with its right neighbour: the layout has it on the right at once.
             h.server.state.focus_window(WindowId(1));
-            h.chord(&[ALT, SHIFT, L]);
+            h.chord(&[ALT, SHIFT, RIGHT]);
             assert_eq!(h.rect_of(1), Some(right));
             assert_eq!(h.rect_of(2), Some(left));
             h.step();
@@ -234,12 +234,12 @@ fn motion_on_or_off_ends_in_the_same_layout() {
                 h.server.state.motion.set_enabled(on);
                 h.server.state.motion.freeze_clock();
                 for keys in [
-                    &[ALT, SHIFT, L][..],
+                    &[ALT, SHIFT, RIGHT][..],
                     &[ALT, F],
                     &[ALT, CTRL, L],
                     &[ALT, SHIFT, F],
                     &[ALT, SHIFT, crate::tests::harness::keys::T],
-                    &[ALT, crate::tests::harness::keys::H],
+                    &[ALT, LEFT],
                 ] {
                     h.chord(keys);
                     h.step();

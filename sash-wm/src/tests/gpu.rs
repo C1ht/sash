@@ -2645,10 +2645,9 @@ fn gpu_lock_shows_nothing_of_the_session() {
         "the window is drawn before the lock"
     );
     lock_tx.send(()).unwrap();
-    for _ in 0..30 {
-        harness.step();
-    }
-    assert!(harness.server.state.session_lock.active());
+    harness.run_until("the lock asked for", |h| {
+        h.server.state.session_lock.active()
+    });
     let pending = frame_with_cursor(&mut renderer, &harness.server.state);
     assert_eq!(
         count(&pending, [255, 0, 0]),
@@ -2661,10 +2660,10 @@ fn gpu_lock_shows_nothing_of_the_session() {
         "the overlay is drawn"
     );
     draw_tx.send(()).unwrap();
-    for _ in 0..30 {
-        harness.step();
-    }
+    // Served until the client is done (a fixed number of steps raced it).
+    harness.run_until("the client done", |_| client.is_finished());
     client.join().unwrap();
+    harness.run_until("locked", |h| h.server.state.lock_state_name() == "locked");
     let locked = frame_with_cursor(&mut renderer, &harness.server.state);
     assert_eq!(count(&locked, [255, 0, 0]), 0);
     assert_eq!(
@@ -2672,4 +2671,146 @@ fn gpu_lock_shows_nothing_of_the_session() {
         800 * 600,
         "the lock surface fills the output"
     );
+}
+
+/// With animations on (owner, 2026-12-14), through the real drawing: the session stays
+/// drawn while the lock screen has no picture; it drops in from the top (the session
+/// below it) and the frame of the drop does not count as the locked scene; in place
+/// only the lock shows; unlocked, its last picture rises off the top over the live
+/// session. `cargo test -p sash-wm -- --ignored gpu_lock`.
+#[test]
+#[ignore = "needs a GPU"]
+#[cfg(debug_assertions)]
+fn gpu_lock_drops_in_and_rises_off() {
+    use crate::motion::TRAVEL;
+    use crate::session_lock::Arrival;
+    const WINDOW: u32 = 0xff_ff_00_00;
+    const LOCK: u32 = 0xff_00_00_ff;
+    let mut harness = Harness::new();
+    let shell = harness.server.state.privileged_connection_for_tests();
+    let socket = harness.socket_path();
+    let (lock_tx, lock_rx) = std::sync::mpsc::channel::<()>();
+    let (draw_tx, draw_rx) = std::sync::mpsc::channel::<()>();
+    let (unlock_tx, unlock_rx) = std::sync::mpsc::channel::<()>();
+    let client = std::thread::spawn(move || {
+        let mut c = TestClient::connect(&socket);
+        let mut w = c.create_window_without_commit();
+        w.color = WINDOW;
+        w.surface.commit();
+        c.dispatch_until("configure", |e| e.configures >= 1);
+        c.ack_and_commit(&w);
+        let mut locker = TestClient::from_connection(
+            wayland_client::Connection::from_socket(shell).expect("connection"),
+        );
+        lock_rx.recv().unwrap();
+        let lock = locker.lock();
+        draw_rx.recv().unwrap();
+        let s = locker.lock_surface(&lock);
+        locker.dispatch_until("a configure", |e| !e.lock.configures.is_empty());
+        locker.draw_lock_surface(&s, None, LOCK);
+        locker.dispatch_until("locked", |e| e.lock.locked.values().any(|l| *l));
+        unlock_rx.recv().unwrap();
+        lock.unlock_and_destroy();
+        locker.roundtrip();
+        std::mem::forget((c, locker));
+    });
+    let steps = |h: &mut Harness| {
+        for _ in 0..30 {
+            h.step();
+        }
+    };
+    steps(&mut harness);
+    let mut renderer = renderer();
+    let count = |pixels: &[u8], rgb: [u8; 3]| {
+        pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|p| p[..3] == rgb)
+            .count()
+    };
+    // Rows (of 800) holding any of `rgb`.
+    let rows = |pixels: &[u8], rgb: [u8; 3]| {
+        (0..600)
+            .filter(|y| {
+                pixels[y * 800 * 4..(y + 1) * 800 * 4]
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .any(|p| p[..3] == rgb)
+            })
+            .collect::<Vec<usize>>()
+    };
+    let (red, blue) = ([255, 0, 0], [0, 0, 255]);
+    harness.run_until("the window", |h| h.rect_of(1).is_some());
+    steps(&mut harness);
+    // Motion on once the window is open (its own opening is not what is tested).
+    harness.server.state.motion.set_enabled(true);
+    harness.server.state.motion.freeze_clock();
+    lock_tx.send(()).unwrap();
+    harness.run_until("the lock asked for", |h| {
+        h.server.state.session_lock.active()
+    });
+    steps(&mut harness);
+    let state = &harness.server.state;
+    assert_eq!(state.lock_arrival(), Arrival::Waiting);
+    let waiting = frame_with_cursor(&mut renderer, state);
+    assert!(
+        count(&waiting, red) > 10_000,
+        "the session stays while waiting"
+    );
+    assert!(!state.take_lock_drawn(), "not the locked scene");
+
+    draw_tx.send(()).unwrap();
+    harness.run_until("the drop", |h| {
+        matches!(h.server.state.lock_arrival(), Arrival::Dropping(_))
+    });
+    harness.server.state.motion.advance(TRAVEL / 2);
+    harness.step();
+    let state = &harness.server.state;
+    let dropping = frame_with_cursor(&mut renderer, state);
+    let lock_rows = rows(&dropping, blue);
+    assert!(
+        !lock_rows.is_empty() && lock_rows[0] == 0 && lock_rows.len() < 600,
+        "the lock comes down from the top: {} rows",
+        lock_rows.len()
+    );
+    let window_rows = rows(&dropping, red);
+    assert!(
+        !window_rows.is_empty() && window_rows[0] > *lock_rows.last().unwrap(),
+        "the session under it"
+    );
+    assert!(!state.take_lock_drawn(), "a drop is not the locked scene");
+    assert_eq!(state.lock_state_name(), "pending");
+
+    harness.server.state.motion.advance(TRAVEL);
+    harness.run_until("locked", |h| h.server.state.lock_state_name() == "locked");
+    let state = &harness.server.state;
+    let locked = frame_with_cursor(&mut renderer, state);
+    assert_eq!(count(&locked, red), 0);
+    assert_eq!(count(&locked, blue), 800 * 600, "only the lock");
+
+    unlock_tx.send(()).unwrap();
+    harness.run_until("the client done", |_| client.is_finished());
+    client.join().unwrap();
+    harness.run_until("unlocked", |h| {
+        h.server.state.lock_state_name() == "unlocked"
+    });
+    harness.server.state.motion.advance(TRAVEL / 2);
+    harness.step();
+    let state = &harness.server.state;
+    let rising = frame_with_cursor(&mut renderer, state);
+    let lock_rows = rows(&rising, blue);
+    assert!(
+        !lock_rows.is_empty() && lock_rows[0] == 0 && lock_rows.len() < 600,
+        "the lock rises off the top: {} rows",
+        lock_rows.len()
+    );
+    assert!(count(&rising, red) > 0, "the session under it");
+    harness.server.state.motion.advance(TRAVEL);
+    harness.step();
+    let state = &harness.server.state;
+    let after = frame_with_cursor(&mut renderer, state);
+    assert_eq!(count(&after, blue), 0, "gone");
+    assert!(count(&after, red) > 10_000);
 }

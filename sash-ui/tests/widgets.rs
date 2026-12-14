@@ -830,3 +830,86 @@ fn a_filled_button_has_an_outline_of_at_least_3_to_1() {
         assert!(ratio >= 3.0, "{ratio}");
     }
 }
+
+/// An inert widget is drawn but cannot be focused, hit or announced; focus leaves it.
+#[test]
+fn an_inert_widget_is_drawn_and_nothing_else() {
+    let mut ui = Ui::new(
+        Node::column().width(Size::Flex(1)).height(Size::Flex(1)),
+        Theme::dark(),
+        Surface::Page,
+    );
+    let root = ui.root();
+    let group = ui.add(root, Node::row());
+    let a = ui.add(group, Node::button("A"));
+    let b = ui.add(root, Node::button("B"));
+    ui.resize(W, H);
+    ui.set_focus(Some(a));
+    ui.set_inert(group, true);
+    assert_ne!(ui.focused(), Some(a), "focus left it");
+    assert!(!ui.semantics().iter().any(|s| s.id == a || s.id == group));
+    let (x, y) = centre(&ui, a);
+    assert_eq!(ui.hit(x, y), None);
+    assert_eq!(ui.hit(centre(&ui, b).0, centre(&ui, b).1), Some(b));
+    let (pixels, _, _) = render(&mut ui, 1.0);
+    assert!(pixels.iter().any(|&p| p != 0), "still drawn");
+    ui.set_inert(group, false);
+    assert!(ui.semantics().iter().any(|s| s.id == a));
+}
+
+/// A fade draws a widget and its children at the opacity, from the opacity drawn now;
+/// at 0 nothing of it is drawn; the drawing is all that changes.
+#[test]
+fn a_fade_blends_a_whole_subtree() {
+    let mut ui = Ui::new(
+        Node::column().width(Size::Flex(1)).height(Size::Flex(1)),
+        Theme::dark(),
+        Surface::Page,
+    );
+    let root = ui.root();
+    let group = ui.add(
+        root,
+        Node::row()
+            .width(Size::Fixed(100))
+            .height(Size::Fixed(40))
+            .fill(sash_ui::Paint::Accent),
+    );
+    ui.resize(W, H);
+    let at = |pixels: &[u8], w: u32, x: u32, y: u32| {
+        let i = ((y * w + x) * 4) as usize;
+        [pixels[i], pixels[i + 1], pixels[i + 2]]
+    };
+    let (full, w, _) = render(&mut ui, 1.0);
+    let r = rect(&ui, group);
+    let (cx, cy) = ((r.x + r.w / 2) as u32, (r.y + r.h / 2) as u32);
+    let page = at(&full, w, (W - 2) as u32, (H - 2) as u32);
+    let accent = at(&full, w, cx, cy);
+    assert_ne!(page, accent);
+    ui.fade(group, 0.0, Duration::ZERO, ms(100));
+    assert!(ui.animating());
+    ui.advance(ms(50));
+    let half = ui.drawn_opacity(group);
+    assert!(half > 0.0 && half < 1.0, "{half}");
+    let (mid, _, _) = render(&mut ui, 1.0);
+    let m = at(&mid, w, cx, cy);
+    for i in 0..3 {
+        let expected = f32::from(page[i]) + (f32::from(accent[i]) - f32::from(page[i])) * half;
+        assert!(
+            (f32::from(m[i]) - expected).abs() <= 2.0,
+            "{m:?} {expected}"
+        );
+    }
+    ui.advance(ms(200));
+    assert!(!ui.animating());
+    let (gone, _, _) = render(&mut ui, 1.0);
+    assert_eq!(at(&gone, w, cx, cy), page, "nothing of it at 0");
+    assert_eq!(
+        ui.tree().get(group).unwrap().rect(),
+        r,
+        "its place is unchanged"
+    );
+    ui.fade(group, 1.0, ms(250), ms(100));
+    ui.advance(ms(400));
+    let (back, _, _) = render(&mut ui, 1.0);
+    assert_eq!(at(&back, w, cx, cy), accent);
+}

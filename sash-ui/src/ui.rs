@@ -81,6 +81,9 @@ pub struct Ui {
     /// Nothing is drawn behind the widgets (a full-screen overlay whose own fill
     /// dims what is under it: the authentication prompt).
     transparent: bool,
+    /// Draws the widgets over what the caller drew first (no background, nothing
+    /// cleared): the lock screen's wallpaper.
+    overlay: bool,
     scale: f32,
     /// Logical size.
     size: (i32, i32),
@@ -94,6 +97,8 @@ pub struct Ui {
     ring: Tween<Rect>,
     ring_shown: bool,
     fades: HashMap<NodeId, Tween<f32>>,
+    /// Widgets drawn with everything inside them at an opacity (`fade`).
+    opacity: HashMap<NodeId, Tween<f32>>,
     /// Widgets drawn away from their place, gliding back to it (logical offsets):
     /// their layout, hit-testing and focus are already final.
     slides: HashMap<NodeId, Tween<(f32, f32)>>,
@@ -128,6 +133,7 @@ impl Ui {
             panel_radius: None,
             glass: false,
             transparent: false,
+            overlay: false,
             scale: 1.0,
             size: (0, 0),
             text: TextStack::new(),
@@ -139,6 +145,7 @@ impl Ui {
             ring: Tween::at(Rect::default()),
             ring_shown: false,
             fades: HashMap::new(),
+            opacity: HashMap::new(),
             slides: HashMap::new(),
             lifted: None,
             now: Duration::ZERO,
@@ -233,6 +240,7 @@ impl Ui {
             self.texts.remove(&n);
             self.texts.remove(&detail_slot(n));
             self.fades.remove(&n);
+            self.opacity.remove(&n);
             if let Some(drawn) = self.drawn_rect(n) {
                 self.mark_moving(drawn);
             }
@@ -253,6 +261,105 @@ impl Ui {
         }
         self.keep_focus(&before);
         self.settle();
+    }
+
+    /// Changes a widget's height and lays the tree out again (at once: a caller that
+    /// wants the move drawn slides what moved, `slide_by`).
+    pub fn set_height(&mut self, id: NodeId, height: crate::tree::Size) {
+        let Some(node) = self.tree.get_mut(id) else {
+            return;
+        };
+        if node.height == height {
+            return;
+        }
+        node.height = height;
+        self.settle();
+    }
+
+    /// An inert widget (and everything inside it) is still drawn, but cannot be focused
+    /// or hit and is not announced: one that is fading out.
+    pub fn set_inert(&mut self, id: NodeId, inert: bool) {
+        let before = focus::focusables(&self.tree);
+        let Some(node) = self.tree.get_mut(id) else {
+            return;
+        };
+        if node.inert == inert {
+            return;
+        }
+        node.inert = inert;
+        if inert {
+            let inside: Vec<NodeId> = self
+                .tree
+                .order()
+                .into_iter()
+                .filter(|&n| self.is_within(n, id))
+                .collect();
+            if self.hover.is_some_and(|h| inside.contains(&h)) {
+                self.set_hover(None);
+            }
+            if self.pressed.is_some_and(|p| inside.contains(&p)) {
+                self.pressed = None;
+            }
+        }
+        self.keep_focus(&before);
+    }
+
+    /// `id` and everything inside it go to `to` (0 to 1) opacity over `duration`
+    /// from `now`, from the opacity drawn now (a zero duration: at once). Only the
+    /// drawing changes.
+    pub fn fade(&mut self, id: NodeId, to: f32, now: Duration, duration: Duration) {
+        self.advance(now);
+        let to = to.clamp(0.0, 1.0);
+        let from = self.opacity.get(&id).map_or(1.0, |t| t.value(self.now));
+        let mut tween = Tween::at(from).lasting(duration);
+        if duration.is_zero() {
+            tween.jump(to);
+        } else {
+            tween.retarget(to, now);
+        }
+        self.opacity.insert(id, tween);
+        if let Some(drawn) = self.drawn_rect(id) {
+            self.mark_moving(drawn);
+        }
+    }
+
+    /// The opacity `id` is drawn at now: its own and its ancestors' (`fade`).
+    pub fn drawn_opacity(&self, id: NodeId) -> f32 {
+        let mut alpha = 1.0;
+        let mut next = Some(id);
+        while let Some(n) = next {
+            if let Some(t) = self.opacity.get(&n) {
+                alpha *= t.value(self.now).clamp(0.0, 1.0);
+            }
+            next = self.tree.get(n).and_then(Node::parent);
+        }
+        alpha
+    }
+
+    /// `id` and every widget inside it glide from `offset` (logical) to their places
+    /// over `duration` from `now` (see `slide_from`), from where each is drawn now
+    /// (a slide still running goes on from its current offset).
+    pub fn slide_by(&mut self, id: NodeId, offset: (i32, i32), now: Duration, duration: Duration) {
+        self.advance(now);
+        let inside: Vec<NodeId> = self
+            .tree
+            .order()
+            .into_iter()
+            .filter(|&n| self.is_within(n, id))
+            .collect();
+        for n in inside {
+            let Some(r) = self.tree.get(n).map(Node::rect) else {
+                continue;
+            };
+            let (dx, dy) = self.offset(n);
+            let from = Rect::new(
+                r.x + offset.0 + dx.round() as i32,
+                r.y + offset.1 + dy.round() as i32,
+                r.w,
+                r.h,
+            );
+            self.slide_from(n, from, now, duration);
+        }
     }
 
     pub fn set_disabled(&mut self, id: NodeId, disabled: bool) {
@@ -311,6 +418,11 @@ impl Ui {
     }
 
     /// Draws no background: what is under the surface shows through.
+    /// Widgets only, over what the caller drew into the clip before `draw`.
+    pub fn set_overlay(&mut self) {
+        self.overlay = true;
+    }
+
     pub fn set_transparent(&mut self) {
         self.transparent = true;
         self.mark_all();
@@ -503,6 +615,11 @@ impl Ui {
     }
 
     /// Device pixels per logical pixel (1, 1.5, 2, ...).
+    /// The scale the tree is drawn at.
+    pub fn scale(&self) -> f32 {
+        self.scale
+    }
+
     pub fn set_scale(&mut self, scale: f32) {
         if scale.is_finite() && scale > 0.0 && scale != self.scale {
             self.scale = scale;
@@ -566,6 +683,7 @@ impl Ui {
         self.tree
             .order()
             .into_iter()
+            .filter(|&id| !self.tree.is_inert(id))
             .filter_map(|id| {
                 let node = self.tree.get(id)?;
                 Some(Semantics {
@@ -615,6 +733,7 @@ impl Ui {
     pub fn animating(&self) -> bool {
         (self.ring_shown && self.ring.running(self.now))
             || self.fades.values().any(|t| t.running(self.now))
+            || self.opacity.values().any(|t| t.running(self.now))
             || self.slides.values().any(|t| t.running(self.now))
     }
 
@@ -699,6 +818,17 @@ impl Ui {
                 self.mark(rect);
             }
         }
+        let fading: Vec<NodeId> = self
+            .opacity
+            .iter()
+            .filter(|(_, t)| t.running(then))
+            .map(|(&id, _)| id)
+            .collect();
+        for id in fading {
+            if let Some(drawn) = self.drawn_rect(id) {
+                self.mark_moving(drawn);
+            }
+        }
         let sliding: Vec<NodeId> = self
             .slides
             .iter()
@@ -712,6 +842,8 @@ impl Ui {
         }
         self.now = now;
         self.fades.retain(|_, t| t.running(now) || t.target() > 0.0);
+        self.opacity
+            .retain(|_, t| t.running(now) || t.target() < 1.0);
         self.slides.retain(|_, t| t.running(now));
         for id in self.slides.keys().copied().collect::<Vec<_>>() {
             if let Some(drawn) = self.drawn_rect(id) {
@@ -1049,6 +1181,12 @@ impl Ui {
         crate::layout::natural_size(&self.tree, &mut |_, node| measure(text, node))
     }
 
+    /// The size `id`'s content takes (logical pixels), whatever the surface's size.
+    pub fn natural_size_of(&mut self, id: NodeId) -> (i32, i32) {
+        let text = &mut self.text;
+        crate::layout::natural_size_of(&self.tree, id, &mut |_, node| measure(text, node))
+    }
+
     fn relayout(&mut self) {
         #[cfg(test)]
         {
@@ -1135,6 +1273,7 @@ impl Ui {
         let full = to_device(Rect::sized(self.size.0, self.size.1), s);
         let hairline = (s.round() as i32).max(1);
         match (self.panel_radius, self.glass) {
+            _ if self.overlay => {}
             _ if self.transparent => canvas.clear(),
             (None, false) => canvas.fill(clip, self.theme.surface_color(self.background)),
             (None, true) => {
@@ -1181,6 +1320,9 @@ impl Ui {
             .filter_map(|id| {
                 let node = self.tree.get(id)?;
                 let r = self.drawn_rect(id)?;
+                if self.drawn_opacity(id) <= 0.0 {
+                    return None;
+                }
                 // A tile's indicator lies outside its rectangle (below or beside).
                 let extra = match &node.kind {
                     Kind::Button(Button {
@@ -1200,14 +1342,37 @@ impl Ui {
         // A container's outline is drawn above its children (an outline is the box's
         // edge: a child reaching the edge, like the small window in a theme card, must
         // not hide it): held here until the drawing leaves the container's subtree.
-        let mut outlines: Vec<(NodeId, Rect, f32, i32, Color)> = Vec::new();
+        // A faded widget (`fade`) is drawn over a copy of what was under it, then
+        // blended back towards that copy once its subtree is drawn; both kinds of
+        // pending work are closed in order when the drawing leaves their subtree.
+        let mut open: Vec<Open> = Vec::new();
+        let close = |canvas: &mut Canvas, item: Open| match item {
+            Open::Outline(_, d, r, width, color) => canvas.ring(d, r, width, color),
+            Open::Group(_, d, saved, alpha) => canvas.blend_back(d, &saved, alpha),
+        };
         for (id, rect, kind) in visible {
-            while let Some(&(owner, d, r, width, color)) = outlines.last() {
+            while let Some(owner) = open.last().map(Open::owner) {
                 if self.is_within(id, owner) {
                     break;
                 }
-                canvas.ring(d, r, width, color);
-                outlines.pop();
+                let item = open.pop().expect("an open item");
+                close(canvas, item);
+            }
+            if let Some(alpha) = self
+                .opacity
+                .get(&id)
+                .map(|t| t.value(self.now).clamp(0.0, 1.0))
+                .filter(|a| *a < 1.0)
+            {
+                let grown = Rect::new(
+                    rect.x - out,
+                    rect.y - out,
+                    rect.w + 2 * out,
+                    rect.h + 2 * out,
+                );
+                let d = to_device(grown, s).intersect(&clip);
+                let saved = canvas.snapshot(d);
+                open.push(Open::Group(id, d, saved, alpha));
             }
             let disabled = self.tree.is_disabled(id);
             match kind {
@@ -1215,7 +1380,7 @@ impl Ui {
                     if let Some((d, r, width, color)) =
                         self.draw_container(canvas, id, &c, rect, disabled)
                     {
-                        outlines.push((id, d, r, width, color));
+                        open.push(Open::Outline(id, d, r, width, color));
                     }
                 }
                 Kind::Toggle(t) => self.draw_toggle(canvas, t.on, rect, disabled),
@@ -1245,11 +1410,21 @@ impl Ui {
                 Kind::Button(b) => self.draw_button(canvas, id, &b, rect, disabled),
             }
         }
-        while let Some((_, d, r, width, color)) = outlines.pop() {
-            canvas.ring(d, r, width, color);
+        while let Some(item) = open.pop() {
+            close(canvas, item);
         }
-        if self.ring_shown {
-            let r = to_device(self.ring.value(self.now), s);
+        let ring_alpha = self.focus.map_or(1.0, |f| self.drawn_opacity(f));
+        if self.ring_shown && ring_alpha > 0.0 {
+            // With its widget where that is drawn (a widget gliding to its place).
+            let (dx, dy) = self.focus.map_or((0.0, 0.0), |f| self.offset(f));
+            let at = self.ring.value(self.now);
+            let at = Rect::new(
+                at.x + dx.round() as i32,
+                at.y + dy.round() as i32,
+                at.w,
+                at.h,
+            );
+            let r = to_device(at, s);
             let width = ((RING_WIDTH as f32 * s).round() as i32).max(1);
             let outset = ((RING_GAP + RING_WIDTH) as f32 * s).round();
             // Concentric with the widget's corners: its radius (its own, when it has
@@ -1264,7 +1439,13 @@ impl Ui {
                     _ => None,
                 });
             let radius = own.map_or_else(|| radius(widget, s), |r| r * s) + outset;
-            canvas.ring(r, radius, width, self.theme.accent());
+            let accent = self.theme.accent();
+            canvas.ring(
+                r,
+                radius,
+                width,
+                accent.with_alpha(f32::from(accent.a) / 255.0 * ring_alpha),
+            );
         }
     }
 
@@ -2006,6 +2187,21 @@ impl View for Ui {
 /// pattern turned, never the id of a widget in the tree.
 fn detail_slot(id: NodeId) -> NodeId {
     NodeId(!id.0)
+}
+
+/// Drawing waiting for the end of a widget's subtree: a container's outline (drawn
+/// above its children), or a faded widget's copy of what was under it.
+enum Open {
+    Outline(NodeId, Rect, f32, i32, Color),
+    Group(NodeId, Rect, Vec<u8>, f32),
+}
+
+impl Open {
+    fn owner(&self) -> NodeId {
+        match self {
+            Open::Outline(id, ..) | Open::Group(id, ..) => *id,
+        }
+    }
 }
 
 #[cfg(test)]

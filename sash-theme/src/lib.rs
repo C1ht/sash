@@ -96,6 +96,26 @@ pub const BADGE_GLYPH: Color = WHITE.at(85);
 /// PROPOSAL): the whole output dimmed, black 55%, in both appearances.
 pub const SCRIM: Color = BLACK.at(55);
 
+/// The lock screen (docs/design.md, "LOCK SCREEN", from the owner's mockup 18), the same
+/// in both appearances: text straight on the wallpaper (no scrim, owner, 2026-12-14).
+/// The date (white 88%), the time (92%), the status items (96%).
+pub const LOCK_DATE: Color = WHITE.at(88);
+pub const LOCK_TIME: Color = WHITE.at(92);
+pub const LOCK_STATUS: Color = WHITE.at(96);
+/// The hint and a card's second line (white 78%), a card's time (62%).
+pub const LOCK_HINT: Color = WHITE.at(78);
+pub const LOCK_CARD_TIME: Color = WHITE.at(62);
+/// A card's glass: white 16% over the blurred wallpaper, an inner edge of white 20%.
+pub const LOCK_GLASS: Color = WHITE.at(16);
+pub const LOCK_GLASS_EDGE: Color = WHITE.at(20);
+/// The avatar: a gradient #2B3138 to #101316, an inner edge of white 16%; its initial
+/// white 96%.
+pub const LOCK_AVATAR_FROM: Color = Color::hex(0x2B3138);
+pub const LOCK_AVATAR_TO: Color = Color::hex(0x101316);
+pub const LOCK_AVATAR_EDGE: Color = WHITE.at(16);
+/// Text shadows (0 2 21) and the avatar's shadow (0 8 21): black 35%.
+pub const LOCK_SHADOW: Color = BLACK.at(35);
+
 /// The appearance setting (closed settings list: dark / light / auto).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Appearance {

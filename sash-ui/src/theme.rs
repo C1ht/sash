@@ -52,6 +52,8 @@ pub enum TextLevel {
     /// The accent itself: an avatar's initials and selection marks only, never body
     /// text.
     Accent,
+    /// A fixed token whatever the appearance: the lock screen's text on the wallpaper.
+    Fixed(sash_theme::Color),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -117,6 +119,7 @@ impl Theme {
             TextLevel::OnAccent => self.tokens.on_accent,
             TextLevel::OnAccentSecondary => self.tokens.on_accent_secondary,
             TextLevel::Accent => self.tokens.accent,
+            TextLevel::Fixed(c) => c,
         }
     }
 

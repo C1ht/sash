@@ -177,6 +177,46 @@ impl<'a> Canvas<'a> {
         (self.pixmap.width(), self.pixmap.height())
     }
 
+    /// A copy of the pixels of `rect` (inside the buffer), for `blend_back`.
+    pub fn snapshot(&mut self, rect: Rect) -> Vec<u8> {
+        let rect = rect.intersect(&Rect::sized(
+            self.pixmap.width() as i32,
+            self.pixmap.height() as i32,
+        ));
+        let stride = self.pixmap.width() as usize * 4;
+        let data = self.pixmap.data_mut();
+        let mut out = Vec::with_capacity((rect.w.max(0) * rect.h.max(0) * 4) as usize);
+        for y in rect.y..rect.bottom() {
+            let start = y as usize * stride + rect.x as usize * 4;
+            out.extend_from_slice(&data[start..start + rect.w as usize * 4]);
+        }
+        out
+    }
+
+    /// What was drawn in `rect` since `snapshot` gave `saved`, kept at `alpha`: the
+    /// pixels go `1 - alpha` of the way back to `saved` (the opacity of a group).
+    pub fn blend_back(&mut self, rect: Rect, saved: &[u8], alpha: f32) {
+        let rect = rect.intersect(&Rect::sized(
+            self.pixmap.width() as i32,
+            self.pixmap.height() as i32,
+        ));
+        if saved.len() != (rect.w.max(0) * rect.h.max(0) * 4) as usize {
+            return;
+        }
+        let a = (alpha.clamp(0.0, 1.0) * 256.0).round() as u32;
+        let stride = self.pixmap.width() as usize * 4;
+        let row = rect.w as usize * 4;
+        let data = self.pixmap.data_mut();
+        for (i, y) in (rect.y..rect.bottom()).enumerate() {
+            let start = y as usize * stride + rect.x as usize * 4;
+            let now = &mut data[start..start + row];
+            let was = &saved[i * row..(i + 1) * row];
+            for (n, w) in now.iter_mut().zip(was) {
+                *n = ((u32::from(*n) * a + u32::from(*w) * (256 - a) + 128) >> 8) as u8;
+            }
+        }
+    }
+
     /// Sets the clip to transparent.
     pub fn clear(&mut self) {
         let clip = self.clip;
@@ -572,6 +612,94 @@ impl<'a> Canvas<'a> {
                     data[d + i] = (u32::from(src) + (dst * keep + 127) / 255).min(255) as u8;
                 }
             }
+        }
+    }
+}
+
+/// Blurs premultiplied RGBA (`w` x `h`, rows without padding) in place: three box
+/// passes each way, close to a Gaussian of `sigma` pixels (CSS `blur()` takes the
+/// sigma; a text shadow's blur radius is twice it). Edges extend their last pixel.
+pub fn blur(rgba: &mut [u8], w: u32, h: u32, sigma: f32) {
+    let (w, h) = (w as usize, h as usize);
+    if w == 0 || h == 0 || rgba.len() < w * h * 4 || !(sigma.is_finite() && sigma >= 0.5) {
+        return;
+    }
+    let mut scratch = vec![0u8; w * h * 4];
+    for radius in box_radii(sigma) {
+        box_pass(rgba, &mut scratch, w, h, radius, true);
+        box_pass(&scratch, rgba, w, h, radius, false);
+    }
+}
+
+/// The radii of three box blurs whose sum is close to a Gaussian of `sigma`.
+fn box_radii(sigma: f32) -> [usize; 3] {
+    let ideal = (12.0 * sigma * sigma / 3.0 + 1.0).sqrt();
+    let mut low = ideal.floor() as usize;
+    if low.is_multiple_of(2) {
+        low = low.saturating_sub(1).max(1);
+    }
+    let high = low + 2;
+    let (l, hf) = (low as f32, high as f32);
+    let m = ((12.0 * sigma * sigma - 3.0 * l * l - 12.0 * l - 9.0) / (-4.0 * l - 4.0)).round();
+    let mut out = [0; 3];
+    for (i, r) in out.iter_mut().enumerate() {
+        let width = if (i as f32) < m { l } else { hf };
+        *r = ((width - 1.0) / 2.0) as usize;
+    }
+    out
+}
+
+/// One box blur of `radius` along rows (`horizontal`) or columns, `src` into `dst`.
+fn box_pass(src: &[u8], dst: &mut [u8], w: usize, h: usize, radius: usize, horizontal: bool) {
+    let (lines, len) = if horizontal { (h, w) } else { (w, h) };
+    let at = |line: usize, i: usize| {
+        if horizontal {
+            (line * w + i) * 4
+        } else {
+            (i * w + line) * 4
+        }
+    };
+    let span = (2 * radius + 1) as u32;
+    for line in 0..lines {
+        let mut sum = [0u32; 4];
+        // The window around position 0, its left part extending pixel 0.
+        for k in 0..=2 * radius {
+            let i = k.saturating_sub(radius).min(len - 1);
+            let p = at(line, i);
+            for c in 0..4 {
+                sum[c] += u32::from(src[p + c]);
+            }
+        }
+        for i in 0..len {
+            let p = at(line, i);
+            for c in 0..4 {
+                dst[p + c] = ((sum[c] + span / 2) / span) as u8;
+            }
+            let out = at(line, i.saturating_sub(radius));
+            let into = at(line, (i + radius + 1).min(len - 1));
+            for c in 0..4 {
+                sum[c] = sum[c] + u32::from(src[into + c]) - u32::from(src[out + c]);
+            }
+        }
+    }
+}
+
+/// Scales the saturation of premultiplied RGBA by `amount` (1 leaves it; CSS
+/// `saturate()`), with the CSS filter's matrix.
+pub fn saturate(rgba: &mut [u8], amount: f32) {
+    let s = amount.clamp(0.0, 4.0);
+    let m = [
+        [0.213 + 0.787 * s, 0.715 - 0.715 * s, 0.072 - 0.072 * s],
+        [0.213 - 0.213 * s, 0.715 + 0.285 * s, 0.072 - 0.072 * s],
+        [0.213 - 0.213 * s, 0.715 - 0.715 * s, 0.072 + 0.928 * s],
+    ];
+    for px in rgba.as_chunks_mut::<4>().0 {
+        let a = f32::from(px[3]);
+        let [r, g, b] = [f32::from(px[0]), f32::from(px[1]), f32::from(px[2])];
+        for (i, row) in m.iter().enumerate() {
+            let v = row[0] * r + row[1] * g + row[2] * b;
+            // Premultiplied: a channel never exceeds alpha.
+            px[i] = v.round().clamp(0.0, a) as u8;
         }
     }
 }

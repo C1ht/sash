@@ -8,16 +8,13 @@
 
 | Chord | Modifier set | Action | Builds |
 |---|---|---|---|
-| mod+H | mod | Focus the window to the left | all |
-| mod+J | mod | Focus the window below | all |
-| mod+K | mod | Focus the window above | all |
-| mod+L | mod | Focus the window to the right | all |
+| mod+L | mod | Lock the screen | all |
 | mod+Tab | mod | Cycle windows, most recent first (hold mod; release to choose) | all |
 | mod+Shift+Tab | mod+Shift | Cycle windows backwards (hold mod) | all |
-| mod+Shift+H | mod+Shift | Swap the tiled window with its neighbour to the left | all |
-| mod+Shift+J | mod+Shift | Swap the tiled window with its neighbour below | all |
-| mod+Shift+K | mod+Shift | Swap the tiled window with its neighbour above | all |
-| mod+Shift+L | mod+Shift | Swap the tiled window with its neighbour to the right | all |
+| mod+Shift+Left | mod+Shift | Swap the tiled window with its neighbour to the left | all |
+| mod+Shift+Down | mod+Shift | Swap the tiled window with its neighbour below | all |
+| mod+Shift+Up | mod+Shift | Swap the tiled window with its neighbour above | all |
+| mod+Shift+Right | mod+Shift | Swap the tiled window with its neighbour to the right | all |
 | mod+F | mod | Toggle floating for the focused window | all |
 | mod+M | mod | Minimize the focused window (the dock restores it) | all |
 | mod+XK_space | mod | Open or close the launcher | all |
@@ -31,10 +28,10 @@
 | mod+Ctrl+Shift+J | mod+Ctrl+Shift | Make the window 34 px taller (tiled: moves the split at its bottom edge) | all |
 | mod+Ctrl+Shift+K | mod+Ctrl+Shift | Make the window 34 px shorter (tiled: moves the split at its bottom edge) | all |
 | mod+Ctrl+Shift+L | mod+Ctrl+Shift | Make the window 34 px wider (tiled: moves the split at its right edge) | all |
-| mod+Left | mod | Snap: left half, then bottom-left (see the snap table) | all |
-| mod+Right | mod | Snap: right half, then bottom-right | all |
-| mod+Up | mod | Snap: maximize, or the top quarter of a half | all |
-| mod+Down | mod | Snap: quarter to half, then restore | all |
+| mod+Left | mod | Tiled: focus the window to the left. Floating: snap to the left half, then bottom-left (see the snap table) | all |
+| mod+Right | mod | Tiled: focus the window to the right. Floating: snap to the right half, then bottom-right | all |
+| mod+Up | mod | Tiled: focus the window above. Floating: maximize, or the top quarter of a half | all |
+| mod+Down | mod | Tiled: focus the window below. Floating: quarter to half, then restore | all |
 | mod+Y | mod | Snap to the top-left quarter (a tiled window floats first) | all |
 | mod+U | mod | Snap to the top-right quarter | all |
 | mod+B | mod | Snap to the bottom-left quarter | all |
@@ -58,4 +55,4 @@ The bar and border sash-wm draws (M11b) are used with the plain mouse. They add 
 | click on the maximize button | Maximize; on a maximized window, restore | mod+Up, mod+Down |
 | left drag on the bar | Move the window, with snap zones (as mod+left drag) | mod+Ctrl+H, mod+Ctrl+J, mod+Ctrl+K, mod+Ctrl+L, mod+left drag |
 | left drag on a resize zone (edges and corners) | Resize from that edge or corner; tiled: moves the split (as mod+right drag) | mod+Ctrl+Shift+H, mod+Ctrl+Shift+J, mod+Ctrl+Shift+K, mod+Ctrl+Shift+L, mod+right drag |
-| any press on the bar or border | Focus and raise the window (never delivered to it) | mod+H, mod+J, mod+K, mod+L, mod+Tab |
+| any press on the bar or border | Focus and raise the window (never delivered to it) | mod+Left, mod+Down, mod+Up, mod+Right, mod+Tab |

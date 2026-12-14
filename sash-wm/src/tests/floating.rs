@@ -357,7 +357,7 @@ fn client_resize_request_resizes_a_floating_window() {
         let mut c2 = TestClient::connect(&socket);
         let _w2 = c2.map_window();
         server.on_server(|h| {
-            h.chord(&[ALT, H]); // focus 1
+            h.chord(&[ALT, LEFT]); // focus 1
             h.chord(&[ALT, F]); // 1 | 2
             assert_eq!(h.rect_of(1), Some(Rect::new(0, 0, 400, 600)));
             // In the client's area (the tile's resize zones would start a resize).

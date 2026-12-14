@@ -20,7 +20,7 @@ use super::{
     client::TestClient,
     harness::{
         Harness, Remote,
-        keys::{ALT, CTRL, DOWN, H, L},
+        keys::{ALT, CTRL, DOWN, LEFT, RIGHT},
     },
 };
 use crate::{layout::WindowId, seat::BTN_LEFT, trust::Role};
@@ -94,8 +94,8 @@ fn a_file_copied_in_files_pastes_in_another_client() {
         // The keyboard to Files (the left tile), the file selected, Ctrl+C.
         let key = |k: u32, s: KeyState| server.on_server(move |h| h.key(k, s));
         key(ALT, KeyState::Pressed);
-        key(H, KeyState::Pressed);
-        key(H, KeyState::Released);
+        key(LEFT, KeyState::Pressed);
+        key(LEFT, KeyState::Released);
         key(ALT, KeyState::Released);
         settle(&mut rt);
         key(DOWN, KeyState::Pressed);
@@ -110,8 +110,8 @@ fn a_file_copied_in_files_pastes_in_another_client() {
         assert!(rt.app().clipboard().is_some());
         // The keyboard to the other client: it is offered the selection.
         key(ALT, KeyState::Pressed);
-        key(L, KeyState::Pressed);
-        key(L, KeyState::Released);
+        key(RIGHT, KeyState::Pressed);
+        key(RIGHT, KeyState::Released);
         key(ALT, KeyState::Released);
         settle(&mut rt);
         other.roundtrip();
@@ -348,14 +348,14 @@ fn a_cut_pasted_in_files_leaves_the_clipboard() {
     harness.run_with_remote(move |server| {
         let (mut rt, mut other, _w) = files_and_other(stream, &socket, home, docs.clone());
         // Files: the file (after the folder) cut with Ctrl+X.
-        chord(&server, &mut rt, &[ALT, H]);
+        chord(&server, &mut rt, &[ALT, LEFT]);
         chord(&server, &mut rt, &[DOWN]);
         chord(&server, &mut rt, &[DOWN]);
         assert_eq!(rt.app().item_name(1).as_deref(), Some("Notes 1.txt"));
         assert!(rt.app().selected.contains(&1));
         chord(&server, &mut rt, &[CTRL, X]);
         // The other client is offered it.
-        chord(&server, &mut rt, &[ALT, L]);
+        chord(&server, &mut rt, &[ALT, RIGHT]);
         other.roundtrip();
         assert!(
             other.events.data.selection_offer().is_some(),
@@ -363,7 +363,7 @@ fn a_cut_pasted_in_files_leaves_the_clipboard() {
         );
         // Back in Files, pasted into Letters: moved, and the clipboard is empty for
         // every client (a second paste anywhere cannot move it again).
-        chord(&server, &mut rt, &[ALT, H]);
+        chord(&server, &mut rt, &[ALT, LEFT]);
         rt.app_mut().go(Place::Folder(docs.join("Letters")));
         rt.app_mut().reload();
         settle(&mut rt);
@@ -375,7 +375,7 @@ fn a_cut_pasted_in_files_leaves_the_clipboard() {
         }
         assert!(!docs.join("Notes 1.txt").exists());
         settle(&mut rt);
-        chord(&server, &mut rt, &[ALT, L]);
+        chord(&server, &mut rt, &[ALT, RIGHT]);
         other.roundtrip();
         assert!(
             other.events.data.selection_offer().is_none(),

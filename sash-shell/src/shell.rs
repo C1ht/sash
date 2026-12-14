@@ -42,6 +42,8 @@ use crate::{
 };
 
 mod auth;
+mod lock;
+pub use lock::LockPhase;
 mod notify;
 mod tray;
 
@@ -140,6 +142,9 @@ pub struct Shell {
     auth: auth::AuthState,
     /// The prompt's surface size, once configured.
     auth_size: Option<(u32, u32)>,
+    lock: lock::LockState,
+    /// The display name the launcher and the lock screen show.
+    account: String,
     /// Activation tokens asked for by a pressed action: the notification and key.
     notify_actions: HashMap<u64, (u32, String)>,
     /// The deadline the banner timer is set for.
@@ -213,6 +218,7 @@ impl Shell {
     pub fn with_user(mut self, recent_files: Option<PathBuf>, account: &str) -> Self {
         self.recent_files = recent_files;
         self.launcher.set_account(account);
+        self.account = account.to_owned();
         self
     }
 
@@ -290,6 +296,8 @@ impl Shell {
             banners: Vec::new(),
             auth: auth::AuthState::default(),
             auth_size: None,
+            lock: lock::LockState::default(),
+            account: String::new(),
             notify_actions: HashMap::new(),
             notify_armed: None,
             listed: None,
@@ -364,6 +372,7 @@ impl Shell {
         self.start_notifications(ctl);
         self.start_tray(ctl);
         self.start_polkit(ctl);
+        self.start_logind(ctl);
     }
 
     fn tick(&mut self, ctl: &mut Ctl) {
@@ -373,6 +382,7 @@ impl Shell {
             p.set_today(now);
         }
         self.flush_popover(ctl);
+        self.refresh_lock(ctl);
         let wait = now.map_or(Duration::from_secs(60), |t| t.until_next_minute());
         ctl.timer(CLOCK_TIMER, wait);
     }
@@ -645,6 +655,10 @@ impl Shell {
     /// The settings the compositor sent, applied: the theme (appearance and accent),
     /// the dock's edge, the wallpaper.
     fn apply_settings(&mut self, ctl: &mut Ctl) {
+        let animated = self.animations();
+        if let Some(screen) = &mut self.lock.screen {
+            screen.set_animated(animated);
+        }
         let get = |k: &str| self.settings.get(k).map(String::as_str).unwrap_or("");
         // Automatic has no source yet: dark (a known limit, CLAUDE.md M18b).
         let mode = match get("appearance") {
@@ -1081,6 +1095,13 @@ impl Shell {
     fn power(&mut self, power: Power, ctl: &mut Ctl) {
         match power {
             Power::LogOut => ctl.exit_session(),
+            Power::Lock => self.lock_now(ctl),
+            // Always locked before sleep (owner, 2026-12-14): the machine sleeps once
+            // the lock is in place (logind's own sleep signal also locks first).
+            Power::Suspend if self.lock_phase() == lock::LockPhase::Unlocked && ctl.can_lock() => {
+                self.lock.suspend_after = true;
+                self.lock_now(ctl);
+            }
             Power::Suspend => {
                 crate::power::systemctl("suspend");
             }
@@ -1341,7 +1362,9 @@ impl Shell {
 
 impl App for Shell {
     fn draw(&mut self, surface: SurfaceId, canvas: &mut Canvas) {
-        if Some(surface) == self.dock_surface {
+        if Some(surface) == self.lock.surface {
+            self.lock_draw(canvas);
+        } else if Some(surface) == self.dock_surface {
             self.dock.ui.draw(canvas);
         } else if Some(surface) == self.launcher_surface {
             self.launcher.ui.draw(canvas);
@@ -1374,7 +1397,9 @@ impl App for Shell {
     fn event(&mut self, event: Event, ctl: &mut Ctl) {
         match event {
             Event::Configured { surface, size } => {
-                if Some(surface) == self.dock_surface {
+                if Some(surface) == self.lock.surface {
+                    self.lock_configured(size, ctl);
+                } else if Some(surface) == self.dock_surface {
                     View::configure(&mut self.dock.ui, size);
                     // The tiles moved with the new size.
                     self.report_icons(ctl);
@@ -1442,7 +1467,9 @@ impl App for Shell {
                 input,
                 now,
             } => {
-                if Some(surface) == self.dock_surface {
+                if Some(surface) == self.lock.surface {
+                    self.lock_input(input, now, ctl);
+                } else if Some(surface) == self.dock_surface {
                     let Some(input) = self.drag_input(input, now, ctl) else {
                         return;
                     };
@@ -1505,6 +1532,9 @@ impl App for Shell {
             Event::KeyboardFocus { .. } => {}
             Event::Shell(shell) => {
                 match shell {
+                    ShellEvent::LockAsked => self.lock_now(ctl),
+                    ShellEvent::Locked { .. } => self.lock_locked(ctl),
+                    ShellEvent::LockFinished => self.lock_finished(),
                     ShellEvent::WindowNew { window, identifier } => {
                         let state = self.early_states.remove(&identifier).unwrap_or(0);
                         self.windows.insert(
@@ -1594,6 +1624,9 @@ impl App for Shell {
                     self.token_waited(tag, ctl);
                     self.tray_token(tag, None);
                 }
+                if tag == lock::LOCK_IDLE_TIMER {
+                    self.lock_idle_timer(ctl);
+                }
                 if tag == KEEP_AWAKE_TIMER {
                     let quick = self.quick();
                     if let Some(p) = &mut self.popover {
@@ -1626,12 +1659,20 @@ impl App for Shell {
                 if tag == crate::polkit::POLKIT_WAKE {
                     self.polkit_arrived(ctl);
                 }
+                if tag == lock::PAM_WAKE {
+                    self.pam_arrived(ctl);
+                }
+                if tag == lock::SESSION_WAKE {
+                    self.session_arrived(ctl);
+                }
             }
         }
     }
 
     fn animating(&self, surface: SurfaceId) -> bool {
-        (Some(surface) == self.dock_surface && self.dock.ui.animating())
+        (Some(surface) == self.lock.surface
+            && self.lock.screen.as_ref().is_some_and(|l| l.animating()))
+            || (Some(surface) == self.dock_surface && self.dock.ui.animating())
             || (Some(surface) == self.launcher_surface && self.launcher.ui.animating())
             || (Some(surface) == self.menu_surface
                 && self.menu.as_ref().is_some_and(|m| m.ui.animating()))
@@ -1664,6 +1705,16 @@ impl App for Shell {
             &mut self.banners[i].banner.ui
         } else if let Some(s) = self.auth.surface.as_mut().filter(|s| s.surface == surface) {
             &mut s.prompt.ui
+        } else if Some(surface) == self.lock.surface
+            && let Some(screen) = &mut self.lock.screen
+        {
+            // What the tree marks, and the glass and shadows under it: where they were
+            // drawn and where they go.
+            let damage = screen.frame_damage(now);
+            for rect in damage {
+                ctl.damage(surface, rect);
+            }
+            return;
         } else {
             return;
         };

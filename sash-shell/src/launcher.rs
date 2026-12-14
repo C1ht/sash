@@ -8,7 +8,7 @@
 //! 97 high, icons 55), All apps a row at
 //! a time on the wheel, search results; "Recent files" (2 x 2 rows of 55: the last
 //! files of the standard recent-files list, opened with their default app); a divider
-//! and the footer: the account (avatar, name), Lock (unavailable), Sleep and Power.
+//! and the footer: the account (avatar, name), Lock, Sleep and Power.
 //! Power asks before power off and restart (and only then).
 //!
 //! A right-click (or the Menu key) on an app opens its menu: Open, Pin to dock or
@@ -81,6 +81,7 @@ pub enum Power {
     Restart,
     PowerOff,
     LogOut,
+    Lock,
 }
 
 /// What the launcher asks the shell to do.
@@ -659,7 +660,7 @@ impl Launcher {
         );
         self.ui
             .add(account, Node::label(name).text_style(TextStyle::BODY));
-        self.small_button(Symbol::Lock, "Lock (unavailable)", None);
+        self.small_button(Symbol::Lock, "Lock", Some(Target::Action(Power::Lock)));
         self.small_button(
             Symbol::Suspend,
             "Sleep",

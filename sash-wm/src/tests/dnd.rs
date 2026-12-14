@@ -19,7 +19,7 @@ use super::{
     client::{PopupSpec, TestClient, TestWindow, data::DragEvent},
     harness::{
         Harness, Remote,
-        keys::{ALT, L},
+        keys::{ALT, RIGHT},
     },
 };
 use crate::{layout::Mode, seat::BTN_LEFT};
@@ -281,8 +281,8 @@ fn a_focus_keybind_cancels_a_drag() {
         move_to(&server, 600.0, 300.0);
         server.on_server(|h| {
             h.key(ALT, KeyState::Pressed);
-            h.key(L, KeyState::Pressed);
-            h.key(L, KeyState::Released);
+            h.key(RIGHT, KeyState::Pressed);
+            h.key(RIGHT, KeyState::Released);
             h.key(ALT, KeyState::Released);
             assert!(h.server.state.clipboard.drag.is_none(), "cancelled");
             let focused = h.server.state.windows.layout.focused();

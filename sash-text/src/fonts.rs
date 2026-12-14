@@ -9,6 +9,10 @@ use swash::{CacheKey, FontRef};
 /// Manrope (SIL OFL 1.1, fonts/OFL.txt), a variable font with a weight axis.
 pub static MANROPE: &[u8] = include_bytes!("../fonts/Manrope[wght].ttf");
 
+/// DM Sans (SIL OFL 1.1, fonts/OFL-DMSans.txt), a variable font with optical size
+/// and weight axes: the lock screen's typeface (owner, 2026-12-14).
+pub static DM_SANS: &[u8] = include_bytes!("../fonts/DMSans[opsz,wght].ttf");
+
 /// The fallback fonts, in the order they are tried after Manrope (owner, after M14
 /// step 1): script fonts, CJK, colour emoji, then DejaVu Sans last. For an emoji
 /// cluster Noto Color Emoji is tried first. (name, Debian package path, face index).
@@ -57,6 +61,16 @@ const _: () = assert!(FALLBACK.len() <= MAX_FALLBACK);
 
 /// Index of Noto Color Emoji in the font list (Manrope is 0).
 pub(crate) const EMOJI: usize = 6;
+/// Index of DM Sans: after every fallback slot, so their indices never move.
+pub(crate) const DM_SANS_INDEX: usize = 1 + MAX_FALLBACK;
+
+/// The font a family starts with.
+pub(crate) fn primary(family: crate::Family) -> usize {
+    match family {
+        crate::Family::Manrope => 0,
+        crate::Family::DmSans => DM_SANS_INDEX,
+    }
+}
 /// A font file larger than this is not read (the largest, Noto Sans CJK, is 19.5 MB).
 const MAX_FONT_FILE: u64 = 64 * 1024 * 1024;
 
@@ -66,8 +80,10 @@ pub(crate) struct FontData {
     data: Data,
     offset: u32,
     key: CacheKey,
-    /// The font has a weight axis (Manrope).
+    /// The font has a weight axis (Manrope, DM Sans).
     pub variable: bool,
+    /// The font has an optical size axis (DM Sans): set from the text size.
+    pub optical: bool,
 }
 
 enum Data {
@@ -83,15 +99,18 @@ impl FontData {
         };
         let font = FontRef::from_index(bytes, index as usize)?;
         let (offset, key) = (font.offset, font.key);
-        let variable = font
-            .variations()
-            .any(|v| v.tag() == swash::tag_from_bytes(b"wght"));
+        let has = |tag: &[u8; 4]| {
+            font.variations()
+                .any(|v| v.tag() == swash::tag_from_bytes(tag))
+        };
+        let (variable, optical) = (has(b"wght"), has(b"opsz"));
         Some(Self {
             name,
             data,
             offset,
             key,
             variable,
+            optical,
         })
     }
 
@@ -106,6 +125,19 @@ impl FontData {
             key: self.key,
         }
     }
+
+    /// The axis values for `size` (logical px) and `weight`: only the axes it has.
+    pub fn variations(&self, size: f32, weight: u16) -> Vec<(&'static str, f32)> {
+        let mut out = Vec::with_capacity(2);
+        if self.variable {
+            out.push(("wght", f32::from(weight)));
+        }
+        if self.optical {
+            // DM Sans's axis runs from 9 to 40; a browser sets it to the size.
+            out.push(("opsz", size.clamp(9.0, 40.0)));
+        }
+        out
+    }
 }
 
 enum Slot {
@@ -114,9 +146,10 @@ enum Slot {
     Missing(&'static str),
 }
 
-/// Manrope and the fallback fonts.
+/// Manrope, DM Sans and the fallback fonts.
 pub(crate) struct Fonts {
     manrope: FontData,
+    dm_sans: FontData,
     fallback: Vec<Slot>,
 }
 
@@ -129,8 +162,11 @@ impl Fonts {
     pub fn with_fallback(list: &[(&'static str, &'static str, u32)]) -> Self {
         let manrope = FontData::new("Manrope", Data::Static(MANROPE), 0)
             .expect("the embedded Manrope parses (checked by a test)");
+        let dm_sans = FontData::new("DM Sans", Data::Static(DM_SANS), 0)
+            .expect("the embedded DM Sans parses (checked by a test)");
         Self {
             manrope,
+            dm_sans,
             fallback: list
                 .iter()
                 .take(MAX_FALLBACK)
@@ -139,7 +175,8 @@ impl Fonts {
         }
     }
 
-    /// Number of fonts: Manrope plus the fallback slots.
+    /// Number of fonts tried for a missing character: Manrope plus the fallback slots
+    /// (DM Sans, the other primary, has its own index past them).
     pub fn count(&self) -> usize {
         1 + self.fallback.len()
     }
@@ -149,6 +186,9 @@ impl Fonts {
     pub fn get(&mut self, index: usize) -> Option<&FontData> {
         if index == 0 {
             return Some(&self.manrope);
+        }
+        if index == DM_SANS_INDEX {
+            return Some(&self.dm_sans);
         }
         let slot = self.fallback.get_mut(index - 1)?;
         if let Slot::NotLoaded(name, path, face) = *slot {
@@ -168,6 +208,9 @@ impl Fonts {
         if index == 0 {
             return Some(&self.manrope);
         }
+        if index == DM_SANS_INDEX {
+            return Some(&self.dm_sans);
+        }
         match self.fallback.get(index - 1)? {
             Slot::Loaded(font) => Some(font),
             _ => None,
@@ -175,7 +218,8 @@ impl Fonts {
     }
 
     pub fn status(&self) -> Vec<(&'static str, bool)> {
-        std::iter::once(("Manrope", true))
+        [("Manrope", true), ("DM Sans", true)]
+            .into_iter()
             .chain(self.fallback.iter().map(|slot| match slot {
                 Slot::NotLoaded(name, ..) | Slot::Missing(name) => (*name, false),
                 Slot::Loaded(font) => (font.name, true),

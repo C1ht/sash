@@ -16,10 +16,10 @@
 
     Version 1. Changes are made by adding a new version; existing requests and
     events never change meaning. Version 2 adds set_icon_rect; version 3 adds
-    start_files; version 4 adds start_software.
+    start_files; version 4 adds start_software; version 5 adds lock.
   </description>
 
-  <interface name="sash_shell_v1" version="4">
+  <interface name="sash_shell_v1" version="5">
     <description summary="window state and actions for the shell">
       Bound once by the shell. Right after the bind, sash-wm sends window_state
       for every listed window. Unknown identifiers in requests are ignored.
@@ -130,6 +130,15 @@
         The serial is the key press's, for an activation token.
       </description>
       <arg name="serial" type="uint"/>
+    </event>
+
+    <event name="lock" since="5">
+      <description summary="lock the session now">
+        The lock keybind was pressed, or the shell bound this protocol while the
+        session is locked with no lock client (the shell that held the lock went
+        away). The shell locks the session with ext-session-lock-v1 and shows its
+        lock screen. Sent while the session is locked by this shell, it is ignored.
+      </description>
     </event>
   </interface>
 

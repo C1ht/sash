@@ -43,7 +43,7 @@ apt-get update -qq > /dev/null
 DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends build-essential \
     curl ca-certificates fonts-dejavu-core fonts-noto-core fonts-noto-cjk \
     fonts-noto-color-emoji pkg-config libxkbcommon-dev libwayland-client0 libseat-dev \
-    libinput-dev libudev-dev libgbm-dev > /dev/null 2>&1
+    libinput-dev libudev-dev libgbm-dev libpam0g-dev > /dev/null 2>&1
 [ -x /cache/cargo/bin/cargo ] || curl -sSf https://sh.rustup.rs |
     sh -s -- -y -q --default-toolchain none --profile minimal --no-modify-path > /dev/null 2>&1
 export PATH=/cache/cargo/bin:$PATH

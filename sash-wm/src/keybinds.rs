@@ -37,7 +37,8 @@ pub enum Action {
     /// recovery terminal, proposal A: every build, always available).
     SpawnTerminal,
     CloseFocused,
-    Focus(Direction),
+    /// Locks the session: sash_shell_v1.lock to the shell (owner, 2026-12-14). Global.
+    Lock,
     Swap(Direction),
     Quit,
     ToggleFloating,
@@ -48,8 +49,10 @@ pub enum Action {
     /// Resizes the focused window by STEP: Right wider, Left narrower, Down taller, Up
     /// shorter (floating: top-left corner fixed; tiled: the right or bottom split).
     Resize(Direction),
-    /// mod+arrow: snap by the state table (layout::snap_step).
-    Snap(Direction),
+    /// mod+arrow (owner, 2026-12-14): a tiled window (not maximized) moves focus to the
+    /// neighbouring window; a floating, maximized or snapped one snaps by the state
+    /// table (layout::snap_step).
+    FocusOrSnap(Direction),
     /// mod+Y/U/B/N: snap straight to a quarter zone, from any state but fullscreen.
     SnapQuarter(ZoneId),
     /// Steps through windows in most-recently-used order while the modifier is held.
@@ -79,7 +82,7 @@ impl Action {
     pub fn is_global(self) -> bool {
         matches!(
             self,
-            Action::Quit | Action::ToggleLauncher | Action::StartShell
+            Action::Quit | Action::ToggleLauncher | Action::StartShell | Action::Lock
         )
     }
 
@@ -87,7 +90,7 @@ impl Action {
     pub fn changes_focus(self) -> bool {
         matches!(
             self,
-            Action::Focus(_)
+            Action::FocusOrSnap(_)
                 | Action::CycleNext
                 | Action::CyclePrevious
                 | Action::CloseFocused
@@ -218,25 +221,7 @@ use Mods::{Mod, ModCtrl, ModCtrlShift, ModShift};
 
 /// The default keybind table.
 pub const TABLE: &[Binding] = &[
-    key(
-        Mod,
-        Keysym::h,
-        Action::Focus(Left),
-        "Focus the window to the left",
-    ),
-    key(
-        Mod,
-        Keysym::j,
-        Action::Focus(Down),
-        "Focus the window below",
-    ),
-    key(Mod, Keysym::k, Action::Focus(Up), "Focus the window above"),
-    key(
-        Mod,
-        Keysym::l,
-        Action::Focus(Right),
-        "Focus the window to the right",
-    ),
+    key(Mod, Keysym::l, Action::Lock, "Lock the screen"),
     key(
         Mod,
         Keysym::Tab,
@@ -251,25 +236,25 @@ pub const TABLE: &[Binding] = &[
     ),
     key(
         ModShift,
-        Keysym::h,
+        Keysym::Left,
         Action::Swap(Left),
         "Swap the tiled window with its neighbour to the left",
     ),
     key(
         ModShift,
-        Keysym::j,
+        Keysym::Down,
         Action::Swap(Down),
         "Swap the tiled window with its neighbour below",
     ),
     key(
         ModShift,
-        Keysym::k,
+        Keysym::Up,
         Action::Swap(Up),
         "Swap the tiled window with its neighbour above",
     ),
     key(
         ModShift,
-        Keysym::l,
+        Keysym::Right,
         Action::Swap(Right),
         "Swap the tiled window with its neighbour to the right",
     ),
@@ -354,26 +339,26 @@ pub const TABLE: &[Binding] = &[
     key(
         Mod,
         Keysym::Left,
-        Action::Snap(Left),
-        "Snap: left half, then bottom-left (see the snap table)",
+        Action::FocusOrSnap(Left),
+        "Tiled: focus the window to the left. Floating: snap to the left half, then bottom-left (see the snap table)",
     ),
     key(
         Mod,
         Keysym::Right,
-        Action::Snap(Right),
-        "Snap: right half, then bottom-right",
+        Action::FocusOrSnap(Right),
+        "Tiled: focus the window to the right. Floating: snap to the right half, then bottom-right",
     ),
     key(
         Mod,
         Keysym::Up,
-        Action::Snap(Up),
-        "Snap: maximize, or the top quarter of a half",
+        Action::FocusOrSnap(Up),
+        "Tiled: focus the window above. Floating: maximize, or the top quarter of a half",
     ),
     key(
         Mod,
         Keysym::Down,
-        Action::Snap(Down),
-        "Snap: quarter to half, then restore",
+        Action::FocusOrSnap(Down),
+        "Tiled: focus the window below. Floating: quarter to half, then restore",
     ),
     key(
         Mod,
@@ -594,7 +579,7 @@ const DECORATION_MOUSE: [(&str, &str, &[&str]); 5] = [
     (
         "any press on the bar or border",
         "Focus and raise the window (never delivered to it)",
-        &["mod+H", "mod+J", "mod+K", "mod+L", "mod+Tab"],
+        &["mod+Left", "mod+Down", "mod+Up", "mod+Right", "mod+Tab"],
     ),
 ];
 
@@ -646,8 +631,15 @@ mod tests {
         let alt_ctrl = mods(true, false, false, true);
         let alt_ctrl_shift = mods(true, false, true, true);
         let l = |m| lookup(Modifier::Alt, &m, Some(Keysym::h));
-        assert_eq!(l(alt), Some(Action::Focus(Direction::Left)));
-        assert_eq!(l(alt_shift), Some(Action::Swap(Direction::Left)));
+        assert_eq!(l(alt), None, "focus moved to the arrows");
+        assert_eq!(l(alt_shift), None, "swap moved to the arrows");
+        assert_eq!(
+            lookup(Modifier::Alt, &alt, Some(Keysym::l)),
+            Some(Action::Lock)
+        );
+        let arrow = |m| lookup(Modifier::Alt, &m, Some(Keysym::Left));
+        assert_eq!(arrow(alt), Some(Action::FocusOrSnap(Direction::Left)));
+        assert_eq!(arrow(alt_shift), Some(Action::Swap(Direction::Left)));
         assert_eq!(l(alt_ctrl), Some(Action::Move(Direction::Left)));
         assert_eq!(l(alt_ctrl_shift), Some(Action::Resize(Direction::Left)));
         assert_eq!(l(mods(false, false, false, false)), None);
@@ -703,12 +695,11 @@ mod tests {
         );
         assert_eq!(
             lookup(Modifier::Alt, &alt, Some(Keysym::Up)),
-            Some(Action::Snap(Direction::Up))
+            Some(Action::FocusOrSnap(Direction::Up))
         );
         assert_eq!(
             lookup(Modifier::Alt, &alt_shift, Some(Keysym::Up)),
-            None,
-            "no Shift+arrow binding"
+            Some(Action::Swap(Direction::Up))
         );
     }
 

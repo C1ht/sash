@@ -12,7 +12,7 @@
 //! (system/brightness.rs); Wi-Fi switches on and off and shows the network in use
 //! (system/wifi.rs; the networks are chosen in Settings); Bluetooth switches on and
 //! off and shows the connected device (system/bluetooth.rs; devices are connected in
-//! Settings). There is no media card. The footer: All settings, Lock (unavailable: there is no session lock yet)
+//! Settings). There is no media card. The footer: All settings, Lock
 //! and Power, which shows Sleep, Restart, Power off and Log out in its place (power off
 //! and restart ask first, as in the launcher).
 //!
@@ -767,7 +767,12 @@ impl Popover {
                     Size::Content,
                 );
                 self.ui.add(footer, Node::spacer().height(Size::Fixed(1)));
-                self.small_button(footer, Symbol::Lock, "Lock (unavailable)", None);
+                self.small_button(
+                    footer,
+                    Symbol::Lock,
+                    "Lock",
+                    Some(Target::Action(Power::Lock)),
+                );
                 self.small_button(footer, Symbol::Power, "Power", Some(Target::Power));
             }
             Footer::Power => self.power_row(footer),
@@ -1503,9 +1508,10 @@ mod tests {
                 "Dark mode",
                 "Keep awake",
                 "All settings",
+                "Lock",
                 "Power"
             ],
-            "Wi-Fi, Bluetooth, the microphone, volume, brightness and Lock are shown \
+            "Wi-Fi, Bluetooth, the microphone, volume and brightness are shown \
              unavailable, never focusable"
         );
         let (w, h) = p.size();

@@ -32,7 +32,7 @@ use smithay_client_toolkit::{
     output::{OutputHandler, OutputState},
     reexports::{
         calloop::{
-            EventLoop, LoopHandle, channel,
+            EventLoop, LoopHandle, RegistrationToken, channel,
             timer::{TimeoutAction, Timer},
         },
         calloop_wayland_source::WaylandSource,
@@ -62,6 +62,10 @@ use smithay_client_toolkit::{
         Capability, SeatHandler, SeatState,
         keyboard::{KeyEvent, KeyboardHandler, Keysym, Modifiers, RawModifiers},
         pointer::{PointerEvent, PointerEventKind, PointerHandler},
+    },
+    session_lock::{
+        SessionLock, SessionLockHandler, SessionLockState, SessionLockSurface,
+        SessionLockSurfaceConfigure,
     },
     shell::{
         WaylandSurface,
@@ -129,6 +133,17 @@ pub enum ShellEvent {
     Dismissed {
         surface: SurfaceId,
     },
+    /// sash-wm asks the shell to lock the session (the lock keybind, or a shell started
+    /// again while the session stayed locked).
+    LockAsked,
+    /// The session lock asked for with `Ctl::lock_session` is in place (sash-wm showed a
+    /// frame with nothing of the session): `surface` is its lock surface, made with the
+    /// request and drawn once configured (the output's size).
+    Locked {
+        surface: SurfaceId,
+    },
+    /// The compositor refused the lock, or ended it (the lock surface is gone).
+    LockFinished,
 }
 
 impl std::fmt::Debug for ShellEvent {
@@ -141,6 +156,9 @@ impl std::fmt::Debug for ShellEvent {
             ShellEvent::WindowState { state, .. } => write!(f, "WindowState({state})"),
             ShellEvent::ToggleLauncher { serial } => write!(f, "ToggleLauncher({serial})"),
             ShellEvent::Dismissed { surface } => write!(f, "Dismissed({surface})"),
+            ShellEvent::Locked { surface } => write!(f, "Locked({surface})"),
+            ShellEvent::LockFinished => write!(f, "LockFinished"),
+            ShellEvent::LockAsked => write!(f, "LockAsked"),
         }
     }
 }
@@ -256,6 +274,7 @@ pub struct PopupSpec {
 }
 
 enum Command {
+    StopRepeat,
     CreateLayer(SurfaceId, PanelSpec),
     CreateWindow(SurfaceId, WindowSpec),
     CreatePopup(SurfaceId, PopupSpec),
@@ -282,6 +301,8 @@ enum Command {
     StartDrag(SurfaceId, Transfer, (bool, bool)),
     AcceptDrops(Vec<String>),
     DropAction(Option<DropAction>),
+    LockSession(SurfaceId),
+    UnlockSession,
     Quit,
 }
 
@@ -292,7 +313,10 @@ pub struct Ctl {
     shell_bound: bool,
     settings_bound: bool,
     blur_bound: bool,
+    lock_bound: bool,
     waker: Waker,
+    /// The runtime's clock (what inputs, frames and timers carry as `now`).
+    epoch: Instant,
 }
 
 /// Wakes the app's loop from another thread: the app gets `Event::Woken` with the
@@ -308,6 +332,12 @@ impl Waker {
 }
 
 impl Ctl {
+    /// Now on the runtime's clock: the `now` inputs, frames and timers carry (an
+    /// animation started from a wake-up).
+    pub fn now(&self) -> Duration {
+        self.epoch.elapsed()
+    }
+
     /// A handle another thread wakes the loop with.
     pub fn waker(&self) -> Waker {
         self.waker.clone()
@@ -323,6 +353,26 @@ impl Ctl {
     /// Whether the compositor blurs (sash_blur_v1 bound): glass can be see-through.
     pub fn has_blur(&self) -> bool {
         self.blur_bound
+    }
+
+    /// Asks the compositor to lock the session (ext-session-lock-v1; the shell only).
+    /// `Event::Shell(ShellEvent::Locked)` brings the lock surface (the id returned),
+    /// `LockFinished` a refusal. Nothing happens without the protocol.
+    pub fn lock_session(&mut self) -> SurfaceId {
+        self.next_surface += 1;
+        let id = self.next_surface;
+        self.commands.push(Command::LockSession(id));
+        id
+    }
+
+    /// Ends the session lock (after the password was checked); the lock surface goes.
+    pub fn unlock_session(&mut self) {
+        self.commands.push(Command::UnlockSession);
+    }
+
+    /// Whether the compositor offers the session lock to this client.
+    pub fn can_lock(&self) -> bool {
+        self.lock_bound
     }
 
     /// Makes a layer surface; it is drawn once configured.
@@ -442,6 +492,12 @@ impl Ctl {
         self.settings_bound
     }
 
+    /// The key held now stops repeating until it is pressed again (a key that only
+    /// woke something).
+    pub fn stop_repeat(&mut self) {
+        self.commands.push(Command::StopRepeat);
+    }
+
     /// `Event::Timer` with `tag` after `after`.
     pub fn timer(&mut self, tag: u64, after: Duration) {
         self.commands.push(Command::Timer(tag, after));
@@ -518,6 +574,7 @@ enum Role {
     Layer(LayerSurface),
     Window(Window),
     Popup(Popup),
+    Lock(SessionLockSurface),
 }
 
 impl Role {
@@ -526,6 +583,7 @@ impl Role {
             Role::Layer(l) => l.wl_surface(),
             Role::Window(w) => w.wl_surface(),
             Role::Popup(p) => p.wl_surface(),
+            Role::Lock(l) => l.wl_surface(),
         }
     }
 
@@ -534,6 +592,7 @@ impl Role {
             Role::Layer(l) => l.commit(),
             Role::Window(w) => w.commit(),
             Role::Popup(p) => p.wl_surface().commit(),
+            Role::Lock(l) => l.wl_surface().commit(),
         }
     }
 }
@@ -569,6 +628,9 @@ struct Inner<A: App> {
     compositor: CompositorState,
     layer_shell: Option<LayerShell>,
     xdg: Option<XdgShell>,
+    session_lock: Option<SessionLockState>,
+    /// The lock asked for or held, and its surface's id.
+    lock: Option<(SessionLock, SurfaceId)>,
     qh: QueueHandle<Inner<A>>,
     handle: LoopHandle<'static, Inner<A>>,
     app: A,
@@ -586,6 +648,10 @@ struct Inner<A: App> {
     serial: Option<u32>,
     /// The latest primary press's serial (a drag starts with it).
     press_serial: Option<u32>,
+    /// The key pressed last (its raw code), and a held key that no longer repeats
+    /// (`Ctl::stop_repeat`) until it is pressed again.
+    held: Option<u32>,
+    no_repeat: Option<u32>,
     transfers: transfer::Transfers,
     epoch: Instant,
     shell: Option<SashShellV1>,
@@ -605,6 +671,17 @@ struct Inner<A: App> {
 pub struct Runtime<A: App> {
     event_loop: EventLoop<'static, Inner<A>>,
     inner: Inner<A>,
+    /// The connection's source in the loop, taken out on drop.
+    wayland: RegistrationToken,
+}
+
+impl<A: App> Drop for Runtime<A> {
+    /// The keyboard's repeat keeps a handle to the loop in the connection's object
+    /// data, and the loop holds the connection: without this a dropped runtime would
+    /// keep its connection open.
+    fn drop(&mut self) {
+        self.event_loop.handle().remove(self.wayland);
+    }
 }
 
 impl<A: App> Runtime<A> {
@@ -640,16 +717,25 @@ impl<A: App> Runtime<A> {
         // Layer-shell for the shell; xdg-shell windows for apps (Settings).
         let layer_shell = LayerShell::bind(&globals, &qh).ok();
         let xdg = XdgShell::bind(&globals, &qh).ok();
+        let session_lock = globals
+            .contents()
+            .with_list(|list| {
+                list.iter()
+                    .any(|g| g.interface == "ext_session_lock_manager_v1")
+            })
+            .then(|| SessionLockState::new(&globals, &qh));
+        let can_lock = session_lock.is_some();
         let shm = Shm::bind(&globals, &qh).map_err(|_| Error::Missing("wl_shm"))?;
         let pool = SlotPool::new(4096, &shm).map_err(|err| Error::Io(io::Error::other(err)))?;
-        // Version 2 adds set_icon_rect, 3 start_files and 4 start_software; an older
-        // compositor never gets them.
-        let shell = globals.bind::<SashShellV1, _, _>(&qh, 1..=4, ()).ok();
+        // Version 2 adds set_icon_rect, 3 start_files, 4 start_software and 5 the lock
+        // event; an older compositor never gets them.
+        let shell = globals.bind::<SashShellV1, _, _>(&qh, 1..=5, ()).ok();
         let list = bind_optional::<ExtForeignToplevelListV1, A>(&globals, &qh);
         let activation = bind_optional::<XdgActivationV1, A>(&globals, &qh);
         let settings = bind_optional::<SashSettingsV1, A>(&globals, &qh);
         let blur = bind_optional::<SashBlurV1, A>(&globals, &qh);
         let data_manager = transfer::Transfers::bind::<A>(&globals, &qh);
+        let epoch = Instant::now();
         let event_loop = EventLoop::try_new().map_err(|err| Error::Io(io::Error::other(err)))?;
         let (wake_tx, wake_rx) = channel::channel::<u64>();
         event_loop
@@ -679,15 +765,19 @@ impl<A: App> Runtime<A> {
             compositor,
             layer_shell,
             xdg,
+            session_lock,
+            lock: None,
             qh: qh.clone(),
             handle: event_loop.handle(),
             app,
             ctl: Ctl {
+                epoch,
                 commands: Vec::new(),
                 next_surface: 0,
                 shell_bound: shell.is_some(),
                 settings_bound: settings.is_some(),
                 blur_bound: blur.is_some(),
+                lock_bound: can_lock,
                 waker: Waker(wake_tx),
             },
             surfaces: HashMap::new(),
@@ -701,8 +791,10 @@ impl<A: App> Runtime<A> {
             modifiers: crate::input::Modifiers::default(),
             serial: None,
             press_serial: None,
+            held: None,
+            no_repeat: None,
             transfers: transfer::Transfers::new(data_manager, arrived_tx),
-            epoch: Instant::now(),
+            epoch,
             shell,
             settings,
             blur,
@@ -725,10 +817,14 @@ impl<A: App> Runtime<A> {
             .map_err(|err| Error::Connect(err.to_string()))?;
         start(&mut inner.app, &mut inner.ctl);
         inner.run_commands();
-        WaylandSource::new(conn, queue)
+        let wayland = WaylandSource::new(conn, queue)
             .insert(event_loop.handle())
             .map_err(|err| Error::Io(io::Error::other(err.error)))?;
-        Ok(Self { event_loop, inner })
+        Ok(Self {
+            event_loop,
+            inner,
+            wayland,
+        })
     }
 
     /// Handles events for up to `timeout` (None: until one arrives) and draws what is
@@ -805,6 +901,51 @@ impl<A: App> Inner<A> {
             Command::CreateLayer(id, spec) => self.create_layer(id, &spec),
             Command::CreateWindow(id, spec) => self.create_window(id, &spec),
             Command::CreatePopup(id, spec) => self.create_popup(id, &spec),
+            Command::LockSession(id) => {
+                if self.lock.is_some() {
+                    return;
+                }
+                let Some(lock) = self
+                    .session_lock
+                    .as_ref()
+                    .and_then(|s| s.lock(&self.qh).ok())
+                else {
+                    self.tell(Event::Shell(ShellEvent::LockFinished));
+                    return;
+                };
+                // The lock surface comes with the request, so the lock screen can be in
+                // the first locked frame (sash-wm draws nothing else from now on).
+                if let Some(output) = self.outputs.outputs().next() {
+                    let surface = self.compositor.create_surface(&self.qh);
+                    let lock_surface = lock.create_lock_surface(surface, &output, &self.qh);
+                    self.surfaces.insert(
+                        id,
+                        Surf {
+                            layer: Role::Lock(lock_surface),
+                            wanted: (0, 0),
+                            size: None,
+                            slots: Vec::new(),
+                            last: None,
+                            pending: Damage::default(),
+                            frame_pending: false,
+                        },
+                    );
+                }
+                self.lock = Some((lock, id));
+            }
+            Command::UnlockSession => {
+                if let Some((lock, id)) = self.lock.take() {
+                    self.surfaces.remove(&id);
+                    if self.pointer_on == Some(id) {
+                        self.pointer_on = None;
+                    }
+                    if self.keyboard_on == Some(id) {
+                        self.keyboard_on = None;
+                    }
+                    lock.unlock();
+                    let _ = self.conn.flush();
+                }
+            }
             Command::SetBlur(id, region) => {
                 if let (Some(blur), Some(s)) = (&self.blur, self.surfaces.get(&id)) {
                     let (rect, radius) = region.unwrap_or((Rect::new(0, 0, 0, 0), 0));
@@ -825,6 +966,8 @@ impl<A: App> Inner<A> {
                     );
                 }
             }
+            // The lock surface goes only with `unlock_session`.
+            Command::Destroy(id) if self.lock.as_ref().is_some_and(|(_, l)| *l == id) => {}
             Command::Destroy(id) => {
                 // Its dismiss grabs go with it (the compositor counts live grabs).
                 self.grabs.retain(|_, (grab, surface)| {
@@ -930,6 +1073,7 @@ impl<A: App> Inner<A> {
                     self.tokens.insert(token.id(), tag);
                 }
             }
+            Command::StopRepeat => self.no_repeat = self.held,
             Command::Timer(tag, after) => {
                 let _ =
                     self.handle
@@ -1195,6 +1339,46 @@ impl<A: App> Inner<A> {
         });
     }
 
+    /// A held key's repeat (owner, 2026-12-14: Backspace held deletes on): only keys
+    /// that edit or move repeat, and text; Enter, Space, Escape, Tab, the menu keys
+    /// and Ctrl shortcuts never do, so a held key cannot press a button again.
+    fn repeat(&mut self, event: &KeyEvent) {
+        if self.no_repeat == Some(event.raw_code) {
+            return;
+        }
+        let repeats = match event.keysym {
+            Keysym::Left
+            | Keysym::Right
+            | Keysym::Up
+            | Keysym::Down
+            | Keysym::BackSpace
+            | Keysym::Delete
+            | Keysym::Page_Up
+            | Keysym::Page_Down => true,
+            Keysym::Return
+            | Keysym::KP_Enter
+            | Keysym::space
+            | Keysym::Escape
+            | Keysym::Tab
+            | Keysym::ISO_Left_Tab
+            | Keysym::Home
+            | Keysym::End
+            | Keysym::F2
+            | Keysym::F10
+            | Keysym::Menu => false,
+            _ => {
+                !self.modifiers.ctrl
+                    && event
+                        .utf8
+                        .as_deref()
+                        .is_some_and(|t| !t.is_empty() && t.chars().all(|c| !c.is_control()))
+            }
+        };
+        if repeats {
+            self.key(event);
+        }
+    }
+
     fn key(&mut self, event: &KeyEvent) {
         let Some(surface) = self.keyboard_on else {
             return;
@@ -1385,6 +1569,46 @@ impl<A: App> LayerShellHandler for Inner<A> {
     }
 }
 
+impl<A: App> SessionLockHandler for Inner<A> {
+    fn locked(&mut self, _: &Connection, _: &QueueHandle<Self>, _: SessionLock) {
+        // One lock at a time: this is it (its surface was made with the request).
+        if let Some((_, id)) = &self.lock {
+            let id = *id;
+            self.tell(Event::Shell(ShellEvent::Locked { surface: id }));
+        }
+    }
+
+    fn finished(&mut self, _: &Connection, _: &QueueHandle<Self>, _: SessionLock) {
+        if let Some((_, id)) = self.lock.take() {
+            self.surfaces.remove(&id);
+        }
+        self.tell(Event::Shell(ShellEvent::LockFinished));
+    }
+
+    fn configure(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        surface: SessionLockSurface,
+        configure: SessionLockSurfaceConfigure,
+        _: u32,
+    ) {
+        let Some(id) = self.id_of(surface.wl_surface()) else {
+            return;
+        };
+        let size = (configure.new_size.0.max(1), configure.new_size.1.max(1));
+        let s = self.surfaces.get_mut(&id).expect("found");
+        if s.size != Some(size) {
+            s.size = Some(size);
+            s.slots.clear();
+            s.last = None;
+            s.pending = Damage::full(Rect::sized(size.0 as i32, size.1 as i32));
+            self.tell(Event::Configured { surface: id, size });
+        }
+        self.draw_if_due(id);
+    }
+}
+
 impl<A: App> PopupHandler for Inner<A> {
     fn configure(
         &mut self,
@@ -1491,7 +1715,18 @@ impl<A: App> SeatHandler for Inner<A> {
         capability: Capability,
     ) {
         if capability == Capability::Keyboard && self.keyboard.is_none() {
-            self.keyboard = self.seats.get_keyboard(qh, &seat, None).ok();
+            // Held keys repeat at the compositor's rate (wl_keyboard.repeat_info):
+            // Backspace held deletes, an arrow held moves on.
+            self.keyboard = self
+                .seats
+                .get_keyboard_with_repeat(
+                    qh,
+                    &seat,
+                    None,
+                    self.handle.clone(),
+                    Box::new(|inner: &mut Self, _, event| inner.repeat(&event)),
+                )
+                .ok();
         }
         if capability == Capability::Pointer && self.pointer.is_none() {
             self.pointer = self.seats.get_pointer(qh, &seat).ok();
@@ -1634,6 +1869,8 @@ impl<A: App> KeyboardHandler for Inner<A> {
         event: KeyEvent,
     ) {
         self.serial = Some(serial);
+        self.held = Some(event.raw_code);
+        self.no_repeat = None;
         self.key(&event);
     }
 
@@ -1645,7 +1882,7 @@ impl<A: App> KeyboardHandler for Inner<A> {
         _: u32,
         event: KeyEvent,
     ) {
-        self.key(&event);
+        self.repeat(&event);
     }
 
     fn release_key(
@@ -1654,8 +1891,14 @@ impl<A: App> KeyboardHandler for Inner<A> {
         _: &QueueHandle<Self>,
         _: &wl_keyboard::WlKeyboard,
         _: u32,
-        _: KeyEvent,
+        event: KeyEvent,
     ) {
+        if self.held == Some(event.raw_code) {
+            self.held = None;
+        }
+        if self.no_repeat == Some(event.raw_code) {
+            self.no_repeat = None;
+        }
     }
 
     fn update_modifiers(
@@ -1778,6 +2021,7 @@ impl<A: App> Dispatch<SashShellV1, ()> for Inner<A> {
                 inner.serial = Some(serial);
                 ShellEvent::ToggleLauncher { serial }
             }
+            sash_shell_v1::Event::Lock => ShellEvent::LockAsked,
         };
         inner.tell(Event::Shell(event));
     }

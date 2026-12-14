@@ -96,14 +96,7 @@ pub fn shape(stack: &mut TextStack, text: &ClientText, focused: bool) -> Line {
     } else {
         UNFOCUSED_WEIGHT
     };
-    stack.line(
-        text,
-        Style {
-            size: title_px(),
-            weight,
-        },
-        None,
-    )
+    stack.line(text, Style::new(title_px(), weight), None)
 }
 
 struct Shaped {

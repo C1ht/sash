@@ -114,6 +114,35 @@ pub struct LauncherMotion {
     pub closing: Option<(LauncherSnap, Instant)>,
 }
 
+/// The lock screen arriving and leaving (owner, 2026-12-14): asked for, the session
+/// stays drawn (it gets no input and no frame callbacks) until the lock surface has its
+/// first picture, at most `LOCK_WAIT`; then the lock surface drops down over it from the
+/// top in 233 ms. `locked` is sent only after a frame where it covers everything. On
+/// unlock the session is unlocked at once and the lock screen's last picture rises off
+/// the top in 233 ms.
+#[derive(Default)]
+pub struct LockMotion {
+    /// When the lock was asked for (the wait for its first picture is capped).
+    pub asked: Option<Instant>,
+    /// When the lock surface was first drawn (the drop starts).
+    pub dropping: Option<Instant>,
+    /// The lock surface as last drawn at rest (for its leaving).
+    pub last: Option<LauncherSnap>,
+    /// Unlocked: the last picture rising off the top since then.
+    pub leaving: Option<(LauncherSnap, Instant)>,
+}
+
+/// How long the session stays drawn while the lock surface has no picture yet; then
+/// the screen shows only the lock (as with animations off).
+pub const LOCK_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// Where the lock screen is drawn, as a part of the output's height above its place
+/// (0: in place; 1: just above the top).
+pub fn lock_lift(start: Instant, now: Instant, arriving: bool) -> f64 {
+    let t = ease(progress(start, now, TRAVEL));
+    if arriving { 1.0 - t } else { t }
+}
+
 /// A window leaving the screen: closing, or minimizing into its dock tile.
 pub struct Leaving {
     pub ghost: Ghost,
@@ -167,6 +196,7 @@ pub fn travel(from: Rect, to: Rect, t: f64) -> Rect {
 #[derive(Default)]
 pub struct Ghosts {
     pub launcher: LauncherMotion,
+    pub lock: LockMotion,
     /// Every window drawn in the last frame.
     last: HashMap<WindowId, Ghost>,
     /// Kept in the frame being drawn.
@@ -243,6 +273,14 @@ impl Ghosts {
     /// Drops ghosts whose motion has ended at `now`.
     pub fn retire(&mut self, now: Instant) {
         self.closing.retain(|l| l.progress(now) < 1.0);
+        if self
+            .lock
+            .leaving
+            .as_ref()
+            .is_some_and(|(_, start)| progress(*start, now, TRAVEL) >= 1.0)
+        {
+            self.lock.leaving = None;
+        }
     }
 
     /// The closing and minimizing windows, oldest first.
@@ -254,7 +292,18 @@ impl Ghosts {
     /// frame is wanted).
     pub fn active(&self, now: Instant) -> bool {
         let launcher = &self.launcher;
-        self.closing.iter().any(|l| l.progress(now) < 1.0)
+        let lock = &self.lock;
+        lock.leaving
+            .as_ref()
+            .is_some_and(|(_, start)| progress(*start, now, TRAVEL) < 1.0)
+            || lock
+                .dropping
+                .is_some_and(|start| progress(start, now, TRAVEL) < 1.0)
+            || (lock.dropping.is_none()
+                && lock
+                    .asked
+                    .is_some_and(|asked| now.saturating_duration_since(asked) < LOCK_WAIT))
+            || self.closing.iter().any(|l| l.progress(now) < 1.0)
             || launcher
                 .opened
                 .is_some_and(|start| launcher.drawn_last && progress(start, now, FADE) < 1.0)
@@ -270,6 +319,7 @@ impl Ghosts {
         self.closing.clear();
         self.titles.clear();
         self.launcher = LauncherMotion::default();
+        self.lock = LockMotion::default();
     }
 
     /// Window `id`'s focus moved: its title as last drawn fades out (if it had one).

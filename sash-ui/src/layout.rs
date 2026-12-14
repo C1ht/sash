@@ -21,6 +21,17 @@ use crate::{
 pub(crate) type Measure<'a> = dyn FnMut(NodeId, &Node) -> (i32, i32) + 'a;
 
 /// The root's natural size: what its content takes (logical pixels).
+/// The size `id`'s content takes, whatever the area (logical pixels).
+pub(crate) fn natural_size_of(tree: &Tree, id: NodeId, measure: &mut Measure) -> (i32, i32) {
+    let mut content = HashMap::new();
+    let (w, h) = content_size(tree, id, measure, &mut content);
+    let node = tree.get(id);
+    (
+        node.map_or(w, |n| fixed_or(n.width, w)),
+        node.map_or(h, |n| fixed_or(n.height, h)),
+    )
+}
+
 pub(crate) fn natural_size(tree: &Tree, measure: &mut Measure) -> (i32, i32) {
     let mut content = HashMap::new();
     let root = tree.root();

@@ -556,9 +556,8 @@ LOCK SCREEN (owner, 2026-12-14, from the mockup 18 "Lock screen (idle)", drawn a
 
 The idle state (the clock alone; owner: after 15 s with no input the password field
 and the rest hide, any key or click shows them again):
-- Background: the user's wallpaper, cover. Over it a vertical scrim of
-  rgb(8, 10, 14): 46% at the top, 10% at 26%, 0 at 46%, 18% at 68%, 62% at the
-  bottom.
+- Background: the user's wallpaper, cover, with no scrim (owner, 2026-12-14: the
+  mockup's top and bottom darkening is removed; the text shadows carry the contrast).
 - Date and time, centred, the block's top 110 from the top: the date 21/600 white 88%
   ("Saturday 7 November"); 5 below it the time 144/600, line height 1, letter spacing
   -2, white 92%, tabular figures (the clock setting decides 24 or 12 hours). Text
@@ -576,7 +575,40 @@ and the rest hide, any key or click shows them again):
     1 px edge white 16%, shadow 0 8 21 black 35%, the initial 22/600 white 96%.
   - The user name 17/600, 10 below the avatar.
   - The hint 13/400 white 78%, 6 below the name: "Press any key to unlock".
-- The mockup's type is DM Sans; Sash has one face. PROPOSAL: Manrope at the same sizes
-  and weights (Manrope's weight axis covers 600).
-- The active state (the password field, its messages and the power buttons) is not in
-  the mockup: to be designed, or a PROPOSAL from these values when built (L2).
+- The type is DM Sans (owner, 2026-12-14), bundled beside Manrope (sash-text/fonts,
+  OFL), at the sizes and weights above; its optical-size axis follows the size.
+  Tabular figures are not applied yet (sash-text has no feature switch): known limit.
+- Only notifications that arrived since the lock began, one card per app (at most 3,
+  the newest apps first), "N new notification(s)" and the newest's time; the icon only
+  by theme name, never a notification's own picture; no cards with Do not disturb.
+- Same in both appearances (white text on the wallpaper).
+
+The active state (PROPOSAL, L2, designed from the values above; any key or click on
+the idle state, back to idle after 15 s with no input, the field then emptied):
+- The hint is replaced, 13 below the name, by a row: the password field 233 wide
+  (the compact field: radius 8, glass under it as the cards'), 8 apart a round Unlock
+  button 34 (glass, a chevron glyph 19, white 96%). 8 below, the message line 13/400
+  white 78%, 18 high: empty, "Checking…", "That password didn't work. Try again.",
+  PAM's own words (pam_faillock's lockout), or "The password can't be checked here."
+- The power buttons in the band under the block (76 high), 34 from the right, 13
+  apart: Sleep, Restart, Power off; round 34 glass buttons with their glyphs 19.
+  Restart and Power off ask first in the same band ("Restart now? Open windows
+  close." with Cancel and the action, the accent button).
+- Escape empties the field, then goes back to idle; it also cancels a question.
+
+Motion of the lock screen (owner, 2026-12-14: "drops down when you lock, goes up when
+you log in", the password view never appears or vanishes at once; values PROPOSAL,
+from "Motion" above; with Animations off everything jumps):
+- Locking: the lock screen drops in from above over the session, 233 ms, the design's
+  curve (ease-out). sash-wm draws it; the session under it is frozen (no input, no
+  frame callbacks) and `locked` is sent only after it is in place. Until the lock
+  screen's first picture arrives the session stays shown, at most 500 ms; after that
+  only the lock shows (no drop).
+- Unlocking: the last picture of the lock screen rises off the top, 233 ms, ease-in,
+  over the session, which is live at once.
+- Idle to active and back: what leaves (the hint; the field, Unlock and message line;
+  the power buttons or the question) fades out in 144 ms and takes no input from the
+  start; what arrives fades in and rises 13 px in 233 ms. The view shown ends 76 from
+  the bottom, so the block (cards, avatar, name) glides by the difference in 233 ms:
+  up at once on waking; on going idle after the password view has faded out.
+- A question (Restart, Power off) opens with the focus on Cancel.

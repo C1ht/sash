@@ -80,7 +80,7 @@ pub struct WindowList {
 
 impl WindowList {
     pub fn new(display: &DisplayHandle) -> Self {
-        display.create_global::<Sash, SashShellV1, ()>(4, ());
+        display.create_global::<Sash, SashShellV1, ()>(5, ());
         Self {
             list: ForeignToplevelListState::new_with_filter::<Sash>(
                 display,
@@ -335,6 +335,18 @@ impl Sash {
         }
     }
 
+    /// The lock keybind: tells the shells to lock the session.
+    pub fn ask_shell_to_lock(&mut self) {
+        let mut told = false;
+        for shell in self.window_list.shells.iter().filter(|s| s.version() >= 5) {
+            shell.lock();
+            told = true;
+        }
+        if !told {
+            tracing::warn!("lock keybind: no shell to lock the session");
+        }
+    }
+
     /// sash_shell_v1.activate: restore, focus and raise.
     fn shell_activate(&mut self, id: WindowId) {
         if self.windows.layout.is_minimized(id) {
@@ -389,6 +401,10 @@ impl GlobalDispatch<SashShellV1, ()> for Sash {
             let s = state.shell_state(id);
             let identifier = state.window_list.listed[&id].handle.identifier();
             shell.window_state(identifier, s);
+        }
+        // A shell started again while the session stays locked locks it again first.
+        if state.session_lock.needs_locker() && shell.version() >= 5 {
+            shell.lock();
         }
         state.window_list.shells.push(shell);
     }

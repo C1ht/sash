@@ -2102,3 +2102,141 @@ session.
   could lose a job's last percentage. The worker saw flatpak exit before the thread
   reading flatpak's output had passed on its last lines; it now waits for that thread to
   reach the end of the output (at most 1 s) before ending the job.
+
+## Session lock, L2 (2026-12-14)
+
+The lock screen in sash-shell and the keys (the owner's answers in
+docs/lock-screen-investigation.md; the owner's go-ahead: mod+L locks, mod+arrows focus
+tiled windows and snap floating ones, mod+Shift+arrows swap, DM Sans, notifications on
+the lock screen, the password view designed to match the theme).
+
+- Keys (sash-wm/src/keybinds.rs, docs/keybinds.md regenerated): mod+L `Lock` (a global
+  action, so it works while the launcher holds the keyboard; nothing while locked, as
+  every keybind); mod+Left/Down/Up/Right `FocusOrSnap`: the focused window tiled (and
+  not maximized) moves focus to its neighbour, otherwise the M5 snap table;
+  mod+Shift+arrows swap. mod+H/J/K/L and mod+Shift+H/J/K/L are free now. The resize keys
+  (mod+Ctrl(+Shift)+H/J/K/L) are unchanged.
+- sash_shell_v1 version 5: a `lock` event. sash-wm sends it on mod+L, and when a shell
+  binds while the session is locked with no locker (the restarted shell locks again at
+  once; the investigation's `session.locked` key is not needed).
+- sash-ui: the session lock on the client side (SCTK's `session_lock`):
+  `Ctl::lock_session` makes the lock surface with the request (so the lock screen is in
+  the first locked frame), `Ctl::unlock_session` unlocks; `ShellEvent::{LockAsked,
+  Locked, LockFinished}`. `Ctl::destroy` never destroys the lock surface. Dropping the
+  lock without `unlock_session` sends `destroy`, which leaves sash-wm locked (fails
+  secure). `Ui::set_overlay` draws a tree over what the app drew first; `canvas::blur`
+  (three box passes each way) and `canvas::saturate` (the CSS matrix).
+- sash-text: a `Family` (Manrope, DM Sans) and `tracking` in `Style`; DM Sans
+  (variable, wght 100-1000 and opsz 9-40, OFL) embedded beside Manrope from google/fonts
+  (`ofl/dmsans`, commit 97b86ff6; hashes in sash-text/fonts/README.md, NOTICE). The
+  optical size follows the text size (a glyph cache key field).
+- The lock screen (sash-shell/src/lockscreen.rs; docs/design.md, "LOCK SCREEN"): the
+  mockup's idle view, and the active view (PROPOSAL): the field, Unlock, the message
+  line and Sleep, Restart, Power off (the last two ask first). The wallpaper, scrim,
+  text shadows, glass (the wallpaper blurred and saturated in the shell: nothing of the
+  session is behind a lock surface) and avatar are drawn under the tree, cached per
+  scale. Idle after 15 s with no input (the field emptied); the key or click that wakes
+  it is not typed. Cards: notifications since the lock began, per app, at most 3, no
+  text of theirs, the icon only by theme name; none with Do not disturb.
+- The password (sash-shell/src/pam.rs): sash-shell's own PAM FFI (libpam,
+  `pam_start_confdir`, `pam_authenticate`, `pam_setcred(PAM_REFRESH_CRED)`, `pam_end`),
+  service `login`, on a worker thread; the password is a `Secret` from the moment the
+  field gives it up. PAM's own messages (pam_faillock) show as client text. Only PAM's
+  yes unlocks. libpam0g-dev joins the trixie build packages.
+- Triggers: mod+L; Lock in the launcher and in quick settings (no longer unavailable);
+  Sleep (the launcher, quick settings) locks first and suspends once locked; logind
+  (sash-shell/src/system/session.rs, only with SASH_OWN_SESSION=1: nested, logind is the
+  host's): the session's `Lock` signal (`loginctl lock-session`) and `PrepareForSleep`
+  with a delay inhibitor, let go once locked and taken again on waking. logind's
+  `Unlock` is not followed.
+- Tests: the view (idle and active names, Enter, Escape, the questions, at most three
+  cards, both views drawn at 1, 1.5 and 2 from caches identically); PAM
+  through test services (never the owner's password or /etc/pam.d); logind through a
+  stand-in on a socket pair (only our session's Lock, the inhibitor's pipe closed on
+  release, a new one on waking); end to end in the harness
+  (`mod_l_locks_and_only_the_password_unlocks`: the real shell code, mod+L, the waking
+  key not typed, a wrong password stays locked, the right one unlocks); sash-wm's key
+  and lock tests; the shell's restart while locked asks it to lock.
+- Known limits: Caps Lock is not shown (sash-ui has no lock-key state); tabular figures
+  are not applied to the time; the avatar's gradient is vertical (the mockup's is at
+  160 degrees); the field's text is cleared but its old buffer is not wiped in
+  sash-ui; one output (sash-wm drives one). A restarted shell locks again with a new
+  start time, so the cards of notifications from before the restart are gone.
+- Renders (a made-up wallpaper, name and notifications): docs/screenshots/lock-idle-x1.png
+  and docs/screenshots/lock-active-x1.png (`SASH_LOCK_RENDER=<dir> cargo test -p
+  sash-shell lockscreen` writes them at 1, 1.5 and 2).
+- After a review: logind's delay inhibitor is let go only while a sleep waits (a lock
+  with no sleep keeps it for the next one; a lock that cannot happen or is refused lets
+  a waiting sleep go); PAM's yes before sash-wm confirmed the lock unlocks once it does;
+  the lock screen's animations get frames. Tests
+  `the_sleep_inhibitor_goes_only_when_a_sleep_waits` and
+  `a_restarted_shell_locks_again_and_unlocks` (the real shell dropped while locked:
+  "locked, no locker"; a new one locks at once with a sized lock surface and unlocks).
+
+### Session lock, L2: motion, no scrim, key repeat (owner, 2026-12-14)
+
+The owner asked for the lock screen without the dark top and bottom, animated in and
+out, a password view that does not appear and vanish at once, and Backspace that
+repeats when held.
+
+- The scrim is gone (the drawing, `LOCK_SCRIM` and `LOCK_SCRIM_STOPS` in sash-theme,
+  its test, docs/design.md). The text shadows remain.
+- Drop and rise, in sash-wm (sash-wm/src/session_lock.rs `lock_arrival`,
+  sash-wm/src/render.rs, sash-wm/src/ghosts.rs `LockMotion`): from the request, the
+  session stays drawn, frozen (no input, no frame callbacks; the lock surface alone
+  gets them), until the lock surface's first buffer, at most 500 ms (`LOCK_WAIT`);
+  then the lock surface drops from above over 233 ms, eased; `locked` is sent with the
+  first frame after it is in place. On unlock the lock surface's last textures rise
+  off the top over 233 ms (ease-in) over the session, which is live at once.
+  Animations off, an output that shows nothing, or no picture after the wait: as
+  before (only the lock, at once). This differs from the CLAUDE.md wording "From the
+  request on, nothing of the session is drawn": proposed wording is in the report.
+- The password view, in sash-shell (sash-shell/src/lockscreen.rs): both views are
+  always in the tree, in one place (a stack under the name, and one in the bottom
+  right for the power buttons and the question). What leaves fades out in 144 ms and
+  is inert at once (no focus, no hit, not announced); what arrives fades in and rises
+  13 px in 233 ms and takes input at once. The slot under the name is as tall as the
+  view shown, so the view ends 76 from the bottom as in the mockup and the block
+  glides by the difference (233 ms): at once on waking, after the fade on going idle
+  (sash-ui's layout cuts a child to its parent, so the slot keeps the password view's
+  height while it fades). A question opens on Cancel (Enter again never confirms). The glass and
+  text shadows under the tree follow the drawn place and opacity. Changes in place
+  (the clock, the message, the cards, the status) no longer rebuild the tree. The
+  glass is sampled from the wallpaper blurred once at a quarter of its size (per size
+  and scale), so a moving piece costs a bilinear sample, not a blur.
+- sash-ui: `Ui::set_inert`, `Ui::fade` and `drawn_opacity` (a widget and its subtree
+  drawn at an opacity: the pixels under it are kept and blended back), `Ui::slide_by`
+  (a subtree glides, a running glide goes on from where it is drawn), `Ui::set_height`,
+  `Ui::natural_size_of`, `Ui::scale`; the focus ring follows a gliding widget; `Canvas::snapshot` and `blend_back`, `Ctl::now`
+  (the runtime's clock, for animations started from a wake-up). A zero-length fade is
+  at once.
+- Key repeat: sash-ui's keyboard uses SCTK's client-side repeat on the loop
+  (`get_keyboard_with_repeat`) at the rate sash-wm sends (600 ms, 25 a second); every
+  sash-ui app gets it (the dock, the launcher, Settings, Files, Software). Only
+  arrows, Backspace, Delete, Page Up and Down, and text repeat; Enter, Space, Escape,
+  Tab, Home, End, the menu keys and Ctrl shortcuts never do (a held key never presses
+  a button again). `Ctl::stop_repeat` stops the held key until it is pressed again:
+  the key that wakes the lock screen, held, is not typed. The repeat keeps a loop handle in
+  the keyboard's data, so `Runtime` takes its connection out of the loop on drop (a
+  dropped runtime otherwise kept its connection open; found by
+  `a_restarted_shell_locks_again_and_unlocks`).
+- Tests: `the_lock_screen_drops_in_before_locked` (sash-wm, motion on, a frozen clock:
+  the wait, the drop, `locked` only after it, the 500 ms limit);
+  `gpu_lock_drops_in_and_rises_off` (ignored without a GPU, run by hand: the session
+  drawn while waiting, the drop from the top with the session under it and not counted
+  as the locked scene, only the lock in place, the rise off the top after unlock);
+  `the_views_fade_and_the_block_glides`, `frames_of_a_change_draw_only_what_changed`
+  (frames drawn only in their damage equal whole frames, both ways),
+  `a_question_opens_on_cancel` (sash-shell); `an_inert_widget_is_drawn_and_nothing_else`
+  and `a_fade_blends_a_whole_subtree` (sash-ui); in
+  `mod_l_locks_and_only_the_password_unlocks` the waking key held 900 ms is not typed
+  (it fails without `stop_repeat`) and Backspace held empties the field.
+- The GPU test `gpu_lock_shows_nothing_of_the_session` hung: it stepped the server a
+  fixed 30 times and then joined a client that still needed the server (a race in the
+  test, not in sash-wm). It now steps until the client is done.
+- `motion_area` (the lock screen's extra damage for its glass and shadows) is a
+  safeguard: the frames test passes without it, because what the tree marks already
+  covers those frames.
+- Frames halfway: docs/screenshots/lock-waking-x1.png and
+  docs/screenshots/lock-going-idle-x1.png.
+

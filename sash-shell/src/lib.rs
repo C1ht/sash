@@ -6,9 +6,11 @@
 pub mod authenticate;
 pub mod dock;
 pub mod launcher;
+pub mod lockscreen;
 pub mod login;
 pub mod menu;
 pub mod notifications;
+pub mod pam;
 pub mod pins;
 pub mod polkit;
 pub mod popover;

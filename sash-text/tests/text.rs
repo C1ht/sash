@@ -205,7 +205,7 @@ fn odd_sizes_and_scales_are_clamped() {
     let mut stack = TextStack::new();
     for size in [f32::NAN, f32::INFINITY, -5.0, 0.0, 1e9] {
         for scale in [f32::NAN, f32::NEG_INFINITY, 0.0, -1.0, 1e9] {
-            let line = stack.line(&"Ab".into(), Style { size, weight: 9999 }, Some(f32::NAN));
+            let line = stack.line(&"Ab".into(), Style::new(size, 9999), Some(f32::NAN));
             let image = stack.draw(&line, scale, common::INK);
             assert!(image.width <= 4096 && image.height <= 4096);
         }
@@ -230,7 +230,7 @@ fn arbitrary_text() -> impl Strategy<Value = Vec<u8>> {
 fn exercise(stack: &mut TextStack, bytes: &[u8], size: f32, scale: f32, max: Option<f32>) {
     let text = ClientText::new(bytes);
     assert!(text.len() <= MAX_TEXT_BYTES);
-    let line = stack.line(&text, Style { size, weight: 500 }, max);
+    let line = stack.line(&text, Style::new(size, 500), max);
     assert!(line.glyph_count() <= MAX_GLYPHS + 3);
     if let Some(max) = max {
         assert!(line.width() <= max + 0.01);

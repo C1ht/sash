@@ -15,6 +15,7 @@ pub mod bluetooth;
 pub mod brightness;
 pub mod host;
 pub mod pairing;
+pub mod session;
 pub mod wifi;
 
 use std::{
