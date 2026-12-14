@@ -7,8 +7,9 @@ only. No real privileged protocol exists yet; the tests use a stand-in.
 
 ## What is privileged
 
-Layer-shell, session lock, virtual keyboard, input method and screen capture (none of
-them built yet). Their globals are advertised only to privileged connections; every
+Layer-shell, session lock, virtual keyboard, input method and screen capture.
+Layer-shell (M13b) and the session lock (L1, 2026-12-14: ext-session-lock-v1, the
+shell's role only) are built; the rest are not. Their globals are advertised only to privileged connections; every
 other client does not see them in its registry, and a bind by a guessed name is a
 protocol error for that client only. Idle-inhibit is open to every client.
 

@@ -668,6 +668,15 @@ pub fn cursor_elements(
     let Some((surface, origin)) = state.cursor_surface() else {
         return Vec::new();
     };
+    // While the session lock is active only the locker's own cursor image is drawn.
+    if state.session_lock.active()
+        && !state.lock_keyboard_target().is_some_and(|lock| {
+            use smithay::reexports::wayland_server::Resource;
+            lock.id().same_client_as(&surface.id())
+        })
+    {
+        return Vec::new();
+    }
     let scale = Scale::from(scale);
     let surfaces: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
         render_elements_from_surface_tree(
@@ -857,6 +866,28 @@ fn closing_launcher_elements(
         .collect()
 }
 
+/// The locked scene: the lock surface, if it has a buffer, and nothing else.
+fn locked_elements(
+    state: &Sash,
+    renderer: &mut GlesRenderer,
+    scale: Scale<f64>,
+) -> Vec<OutputElement> {
+    state.lock_scene_drawn();
+    let Some((surface, origin)) = state.session_lock.surface_drawn() else {
+        return Vec::new();
+    };
+    let surfaces: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
+        render_elements_from_surface_tree(
+            renderer,
+            &surface,
+            origin.to_physical_precise_round(scale),
+            scale,
+            1.0,
+            Kind::Unspecified,
+        );
+    surfaces.into_iter().map(OutputElement::Window).collect()
+}
+
 /// Render elements for the output at the origin with the given scale, front to back
 /// (the first element is drawn on top). Order (layout::layers::STACKING): drag icon,
 /// overlay layer, a fullscreen window, top layer, the other windows (snap preview
@@ -867,6 +898,11 @@ pub fn output_elements(
     scale: f64,
 ) -> Vec<OutputElement> {
     let scale = Scale::from(scale);
+    // While the session lock is active (asked for or confirmed) nothing of the session
+    // is drawn: only the lock surface, on the clear colour (session_lock.rs).
+    if state.session_lock.active() {
+        return locked_elements(state, renderer, scale);
+    }
     let dragged = state.dragged_window();
     let mut elements = Vec::new();
     // A drag-and-drop icon is above everything: windows, popups and overlays.

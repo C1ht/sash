@@ -126,6 +126,8 @@ pub struct Sash {
     pub monitor: crate::display_mode::Monitor,
     /// Night light: the backend's ramp, the warmth wanted, the clock timer.
     pub night_light: crate::night_light::NightLight,
+    /// The session lock (session_lock.rs).
+    pub session_lock: crate::session_lock::SessionLock,
     /// Privileged connections (trust.rs).
     pub trust: crate::trust::Trust,
     /// The shell's window list and sash_shell_v1 (window_list.rs).
@@ -180,6 +182,7 @@ impl Sash {
         let window_list = crate::window_list::WindowList::new(&display_handle);
         crate::settings::SettingsState::advertise(&display_handle);
         crate::blur::advertise(&display_handle);
+        crate::session_lock::advertise(&display_handle);
         let activation =
             smithay::wayland::xdg_activation::XdgActivationState::new::<Sash>(&display_handle);
         let clipboard = crate::data_device::DataDevices::new(&display_handle);
@@ -218,6 +221,7 @@ impl Sash {
             input_settings: None,
             monitor: crate::display_mode::Monitor::default(),
             night_light: crate::night_light::NightLight::default(),
+            session_lock: Default::default(),
             trust: crate::trust::Trust::new(&loop_handle),
             window_list,
             activation,
@@ -303,6 +307,19 @@ impl Sash {
     /// presenting (for example a hidden nested window) they get none.
     pub fn frame_presented(&mut self, output: &Output) {
         let time = self.started.elapsed();
+        // While the session lock is active only the lock surface (and the locker's
+        // cursor image) is drawn, so only it gets frame callbacks.
+        if self.session_lock.active() {
+            let shown = self.lock_keyboard_target();
+            let cursor = self
+                .cursor_surface()
+                .map(|(s, _)| s)
+                .filter(|c| shown.as_ref().is_some_and(|l| same_client(l, c)));
+            for surface in shown.into_iter().chain(cursor) {
+                send_frames_surface_tree(&surface, output, time, None, |_, _| Some(output.clone()));
+            }
+            return;
+        }
         for window in self.space.elements() {
             window.send_frame(output, time, None, |_, _| Some(output.clone()));
         }
@@ -317,6 +334,14 @@ impl Sash {
         }
         self.space.refresh();
     }
+}
+
+fn same_client(
+    a: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
+    b: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
+) -> bool {
+    use smithay::reexports::wayland_server::Resource;
+    a.id().same_client_as(&b.id())
 }
 
 // What `delegate_presentation!` does, with binds counted (limits.rs).

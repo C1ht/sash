@@ -83,6 +83,13 @@ impl ShellProcess {
         Some(RESTART_DELAYS[index])
     }
 
+    /// The delay before the next restart. While the session is locked the shell is the
+    /// lock screen: no cap, the longest wait (owner, 2026-12-14).
+    pub fn restart_delay(&mut self, now: Instant, locked: bool) -> Option<Duration> {
+        self.next_delay(now)
+            .or_else(|| locked.then_some(RESTART_DELAYS[RESTART_DELAYS.len() - 1]))
+    }
+
     fn started(&mut self, pid: u32, now: Instant) {
         self.pid = Some(pid);
         self.starts.push_back(now);
@@ -123,7 +130,8 @@ impl Sash {
         if self.shell_process.pending || self.shell_process.gave_up {
             return;
         }
-        let Some(delay) = self.shell_process.next_delay(Instant::now()) else {
+        let locked = self.session_lock.active();
+        let Some(delay) = self.shell_process.restart_delay(Instant::now(), locked) else {
             self.shell_process.gave_up = true;
             tracing::error!(
                 starts = MAX_STARTS,
@@ -186,5 +194,19 @@ mod tests {
             p.next_delay(t0 + Duration::from_secs(4) + WINDOW + Duration::from_secs(1)),
             Some(Duration::from_millis(500))
         );
+    }
+
+    /// While locked the cap does not apply: the shell is the lock screen; the backoff
+    /// stays at its longest, so a shell that crashes at once does not spin.
+    #[test]
+    fn no_cap_while_locked() {
+        let mut p = ShellProcess::default();
+        let t0 = Instant::now();
+        for i in 0..MAX_STARTS * 3 {
+            p.started(1, t0 + Duration::from_secs(i as u64));
+        }
+        let now = t0 + Duration::from_secs(MAX_STARTS as u64 * 3);
+        assert_eq!(p.restart_delay(now, false), None);
+        assert_eq!(p.restart_delay(now, true), Some(Duration::from_secs(4)));
     }
 }

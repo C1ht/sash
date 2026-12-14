@@ -33,6 +33,8 @@ impl CompositorHandler for Sash {
     fn destroyed(&mut self, surface: &WlSurface) {
         // A layer surface's wl_surface gone before its layer_surface: unmapped.
         self.forget_layer(surface);
+        // The lock surface's wl_surface gone: the session stays locked.
+        self.lock_wl_surface_destroyed(surface);
     }
 
     fn commit(&mut self, surface: &WlSurface) {
@@ -53,6 +55,8 @@ impl CompositorHandler for Sash {
             // The drag icon: drawn at the pointer, redrawn.
         } else if self.layer_committed(&root) {
             // A layer surface (layer_shell.rs).
+        } else if self.lock_surface_committed(&root) {
+            // The lock surface (session_lock.rs).
         } else {
             self.root_committed(&root);
         }

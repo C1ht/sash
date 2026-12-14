@@ -2030,3 +2030,75 @@ GAMMA_LUT (1024), DEGAMMA_LUT and CTM on every CRTC; the AMD card 256 and GAMMA_
 - Known limits: a crash (not a clean exit) can leave the console warm until sash-wm
   starts again; no fade (an owner's question); captures (the debug offscreen capture)
   show the colours untinted, as the ramp is applied after them; one monitor only.
+
+## Session lock, L1 (2026-12-14)
+
+The first step of the lock screen (docs/lock-screen-investigation.md, the owner's answers
+there): sash-wm's locked state. No lock screen yet (L2), so nothing locks in a real
+session.
+
+- ext-session-lock-v1 served by sash-wm itself (session_lock.rs), not through Smithay
+  0.7's `SessionLockManagerState`: Smithay keeps one list of locked outputs for the
+  whole display, emptied only by a clean unlock, so a shell that crashed while locked
+  could never lock again (`duplicate_output`), and it calls `unlock` for a lock it never
+  confirmed. Read in Smithay 0.7.0's source, `session_lock/lock.rs`.
+- The global is the shell's role only (`trust::shell_only`); Settings, Files, Software
+  and ordinary clients do not see it, a guessed bind fails (tested).
+- One gate for drawing: `render::output_elements` returns only the lock surface while
+  the lock is active (asked for or confirmed). Every path draws through it: nested,
+  DRM, the debug capture; blur, the drag icon, popups, layer surfaces, the snap preview
+  and the fullscreen backdrop are inside it. A client's cursor image is drawn only if it
+  is the locker's; the arrow stays.
+- One gate for input: the keyboard goes to the lock surface only
+  (`sync_keyboard_focus`), the pointer hits only it (`pointer_hit`, which the motion,
+  the pointer refresh and sloppy focus use); no window is activated; every key but the
+  VT switch reaches the lock surface (no keybind, global ones too: quit, the launcher,
+  the shell restart, the terminal, the debug hotkey); a press does nothing but reach it
+  (no mouse binding, focus, raise or decoration). At the request, drags (window and
+  drag and drop), popup grabs and a mod+Tab cycle end and the cursor goes back to the
+  arrow. The clipboard is offered to nobody (the locker holds the keyboard; the M10
+  rule would offer it the selection).
+- `locked` is sent once a frame drawn locked has been presented (DRM: its page flip;
+  nested: its submission; a frame with no damage counts, the screen already shows it),
+  or at once while the output shows nothing (DRM: the session paused, the connector
+  lost), since the first frame after either is drawn locked. Nested with the host window
+  hidden, `locked` waits (development only).
+- Only `unlock_and_destroy` on the confirmed lock unlocks; on any other lock it is the
+  protocol's `invalid_unlock` (the client is cut off). A second lock while one is held
+  gets `finished`. A locker that goes away (crash, disconnect, destroy, or a protocol
+  error) leaves the session locked, the clear colour drawn; a new lock from the shell is
+  confirmed at once. While locked the shell is restarted with no cap, at the longest
+  backoff (4 s).
+- The lock surface gets the output's size, and a new configure when it changes; the
+  protocol's errors (commit before the first ack, a buffer of the wrong size, a null
+  buffer, a surface with a role, a second surface for the output) are posted.
+- Tests (harness, a test locker client): only the shell sees it; lock and unlock with
+  `locked` only after a frame; a dark output confirms at once; every key row of the
+  table does nothing while locked and its key reaches the lock surface, the mouse rows
+  start nothing; a new window, an exclusive overlay, pointer motion and a drag in
+  progress take nothing; the selection is not offered; a crashed locker leaves the
+  session locked and a new one takes over; a second lock is refused; an unconfirmed
+  unlock unlocks nothing; the protocol errors; the output size; the uncapped restart.
+  GPU (headless, by hand: `cargo test -p sash-wm -- --ignored gpu_lock`): a red window,
+  an overlay and the frame drawn while locking and once locked: no pixel of theirs. Five
+  mutation checks (each gate removed in turn) each fail a test.
+- After a review: a button held when the lock starts loses its grab (its motion and
+  release reach no window; a close button pressed then does nothing on release); no
+  decoration is hovered while locked (no resize cursor shows where a hidden window's
+  edge is); frame callbacks and presentation feedback go to the lock surface only (the
+  hidden windows get none); the lock surface's wl_surface destroyed first leaves the
+  session locked with nothing focused; keys typed while locked are not recorded at all
+  by the debug recorder (a test with full key names). Each has a test that fails with
+  the fix removed.
+- Not verified: DRM on hardware (a lock during a VT switch, a page flip's timing). On a
+  display disconnect the CRTC keeps the last frame; a monitor powered back on may show
+  it until the connector re-check redraws (to check on hardware).
+- Open: a lock asked for whose locker goes away before `locked` (a crash, or the
+  protocol's own `destroy` of an unconfirmed lock) leaves the session locked; nested
+  (no VT switch, quit off) a development run then needs the shell to lock again or a
+  kill from outside. The restarted shell learns that it must lock in L2 (the
+  `session.locked` key of the investigation, not built in L1).
+- Also fixed (found by tools/check-all.sh, a failure in one of three runs): Software
+  could lose a job's last percentage. The worker saw flatpak exit before the thread
+  reading flatpak's output had passed on its last lines; it now waits for that thread to
+  reach the end of the output (at most 1 s) before ending the job.

@@ -246,6 +246,9 @@ struct ResumeTrace {
 struct QueuedFrame {
     render_us: u64,
     input_since: Option<Instant>,
+    /// The frame shows the locked scene (session_lock.rs: `locked` once it is on
+    /// screen).
+    locked: bool,
 }
 
 /// Starts the DRM backend. Any error before the event loop runs drops what was opened
@@ -981,6 +984,7 @@ impl Drm {
         #[cfg(feature = "debug-record")]
         let cursor_shown = !elements.is_empty();
         elements.extend(render::output_elements(state, &mut self.renderer, 1.0));
+        let locked_drawn = state.take_lock_drawn();
         let result = self.compositor.render_frame(
             &mut self.renderer,
             &elements,
@@ -996,6 +1000,8 @@ impl Drm {
             (true, true) => "plane",
             (true, false) => "composited",
         };
+        // Nothing changed on screen: what is there already is this frame.
+        let unchanged = result.as_ref().is_ok_and(|f| f.is_empty);
         let outcome: Result<bool, Failure> = match result {
             Ok(frame) if frame.is_empty => Ok(false),
             Ok(_) => match self.injected_fault() {
@@ -1048,8 +1054,12 @@ impl Drm {
             self.queued = Some(QueuedFrame {
                 render_us: start.elapsed().as_micros() as u64,
                 input_since: state.windows.input_pending_since.take(),
+                locked: locked_drawn,
             });
         } else {
+            if unchanged && locked_drawn {
+                state.lock_frame_presented(true);
+            }
             self.idle_frame_callbacks(state);
         }
         if let Err(failure) = outcome {
@@ -1224,6 +1234,18 @@ impl Drm {
     /// Presentation-time feedback of every surface shown in this frame.
     fn presentation_feedback(&self, state: &Sash) -> OutputPresentationFeedback {
         let mut feedback = OutputPresentationFeedback::new(&self.output);
+        // While the session lock is active only the lock surface is shown.
+        if state.session_lock.active() {
+            if let Some(surface) = state.lock_keyboard_target() {
+                take_presentation_feedback_surface_tree(
+                    &surface,
+                    &mut feedback,
+                    surface_primary_scanout_output,
+                    |_, _| wp_presentation_feedback::Kind::Vsync,
+                );
+            }
+            return feedback;
+        }
         for window in state.space.elements() {
             if let Some(toplevel) = window.toplevel() {
                 take_presentation_feedback_surface_tree(
@@ -1281,6 +1303,9 @@ impl Drm {
         let flipped = self.queued.take();
         // Between flips: a ramp waiting for one goes on now.
         self.apply_gamma();
+        if let Some(frame) = &flipped {
+            state.lock_frame_presented(frame.locked);
+        }
         if let Some(frame) = flipped {
             // The frame is on screen now: from the input it shows to here is what the
             // user waited.
@@ -1431,6 +1456,7 @@ impl Drm {
                 tracing::info!("display disconnected: rendering stops, windows are kept");
                 self.pacer.set_connected(false);
                 self.queued = None;
+                state.set_output_dark(true);
             }
             (false, true) => {
                 self.offered = offered_modes(&info);
@@ -1467,6 +1493,8 @@ impl Drm {
                 );
                 self.modeset_pending = true;
                 self.gamma.reset();
+                // Still dark while the session is switched away.
+                state.set_output_dark(self.tracker.is_paused());
                 if self.pacer.set_connected(true) {
                     self.render(state);
                 }
@@ -1640,6 +1668,9 @@ impl Drm {
             Step::StopRendering => {
                 self.pacer.pause();
                 self.watchdog.reset();
+                // Nothing is shown while switched away: a lock asked for now is
+                // confirmed at once, and the first frame after the resume is locked.
+                state.set_output_dark(true);
             }
             Step::SuspendInput => self.libinput.suspend(),
             Step::PauseDrm => {
@@ -1683,6 +1714,8 @@ impl Drm {
                     state.set_monitor(modes, Some(mode_name_of(&self.mode)), recommended);
                 }
                 self.compositor.reset_buffers();
+                // Still dark if the display is gone.
+                state.set_output_dark(!self.pacer.is_connected());
                 if self.pacer.resume() {
                     self.render(state);
                 }

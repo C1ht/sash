@@ -551,6 +551,8 @@ impl Sash {
     pub fn set_layout_area(&mut self, size: Size<i32, Logical>) {
         let surfaces = self.windows.layer_surfaces.clone();
         self.set_output_and_layers(size, surfaces);
+        // The lock surface covers the output.
+        self.lock_output_changed(size);
     }
 
     /// Sets the output's layer surfaces and re-arranges.
@@ -707,8 +709,19 @@ impl Sash {
     /// nothing. While that window has a grabbed popup chain, its topmost popup gets
     /// it; a grab on any other window ends.
     pub fn sync_keyboard_focus(&mut self) {
-        // A layer surface holding the keyboard comes first (layer_shell.rs).
-        let focused = self.layer_keyboard_target().or_else(|| {
+        // While the session lock is active only the lock surface has the keyboard
+        // (session_lock.rs); else a layer surface holding the keyboard comes first
+        // (layer_shell.rs).
+        let locked = self.session_lock.active();
+        let focused = if locked {
+            self.lock_keyboard_target()
+        } else {
+            self.layer_keyboard_target()
+        };
+        let focused = focused.or_else(|| {
+            if locked {
+                return None;
+            }
             self.windows
                 .layout
                 .focused()
@@ -716,7 +729,11 @@ impl Sash {
                 .filter(|m| m.mapped)
                 .and_then(|m| m.window.toplevel().map(|t| t.wl_surface().clone()))
         });
-        let popup_target = self.popup_focus(focused.as_ref());
+        let popup_target = if locked {
+            None
+        } else {
+            self.popup_focus(focused.as_ref())
+        };
         #[cfg(feature = "debug-record")]
         let popup = popup_target.is_some();
         let target = popup_target.or(focused);

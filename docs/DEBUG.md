@@ -51,6 +51,8 @@ Compositor-level data only, kept in a 60-second ring buffer in memory:
   length), `layer_focus` (an on_demand click: id, namespace) and `keybind_blocked`
   (the action, while an exclusive surface holds the keyboard); never buffer contents
   (outline screenshots draw no layer surfaces);
+- the session lock (L1): `session_lock` with its event (lock, locked, surface, unlock,
+  locker_gone, relock); nothing else;
 - decorations (M11b): `decoration_mode` (window, what the client asked for; the answer
   is always server_side) and `decoration_button` (window, close or maximize);
 - every layout operation, with the layout before and after (with the inner gap in

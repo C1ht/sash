@@ -55,6 +55,7 @@ use wayland_protocols::xdg::shell::client::{
 
 pub mod data;
 pub mod layer;
+pub mod lock;
 pub mod shell;
 
 pub const WINDOW_SIZE: (i32, i32) = (100, 100);
@@ -144,6 +145,8 @@ pub struct Events {
     pub activation: shell::ActivationEvents,
     /// sash_settings_v1 (the shell and Settings only).
     pub settings: shell::SettingsEvents,
+    /// ext-session-lock-v1 (the shell only).
+    pub lock: lock::LockEvents,
 }
 
 /// What a test popup asks for (an xdg_positioner).
@@ -825,6 +828,9 @@ impl Dispatch<WlRegistry, ()> for Events {
             "zwlr_layer_shell_v1" => {
                 tracing::trace!("{}", layer::MARKER);
                 events.layers.shell = Some(registry.bind(name, version.min(4), qh, ()))
+            }
+            "ext_session_lock_manager_v1" => {
+                events.lock.manager = Some(registry.bind(name, 1, qh, ()))
             }
             "ext_foreign_toplevel_list_v1" => {
                 events.shell.list = Some(registry.bind(name, 1, qh, ()))

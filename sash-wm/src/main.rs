@@ -62,6 +62,7 @@ mod rounded;
 mod sash_protocols;
 pub mod seat;
 mod server;
+mod session_lock;
 mod settings;
 mod shell;
 mod shell_process;

@@ -30,6 +30,7 @@ mod reference;
 #[cfg(feature = "debug-record")]
 mod replay;
 mod sash_client;
+mod session_lock;
 mod settings_app;
 mod shell_app;
 mod shell_protocol;

@@ -548,3 +548,62 @@ fn notification_text_never_reaches_a_bundle() {
     }
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// Keys typed while the session is locked (a password) are not recorded at all, not
+/// even as "printable" with a time; with full key names on, still nothing.
+#[test]
+fn keys_typed_while_locked_are_not_recorded() {
+    let dir = record::tests::scratch_dir("locked-keys");
+    let mut harness = Harness::new();
+    let shell = harness.server.state.privileged_connection_for_tests();
+    let bundle_dir = dir.clone();
+    harness.run_with_remote(move |server| {
+        server.on_server(move |h| {
+            let config = Config {
+                dir: bundle_dir,
+                session: false,
+                keys_full: true,
+                screenshots_full: false,
+            };
+            h.server.state.recorder = Some(Recorder::new(config, Instant::now()).unwrap());
+        });
+        let mut locker = TestClient::from_connection(
+            wayland_client::Connection::from_socket(shell).expect("connection"),
+        );
+        let lock = locker.lock();
+        locker.dispatch_until("locked", |e| e.lock.locked.values().any(|l| *l));
+        server.on_server(|h| type_keys(h, &[KEY_H, KEY_U, KEY_N, KEY_T, KEY_E, KEY_R, KEY_2]));
+        lock.unlock_and_destroy();
+        locker.roundtrip();
+        server.on_server(|h| {
+            h.chord(&[KEY_ALT, KEY_F11]);
+            record::flush_bundle(&mut h.server.state);
+        });
+    });
+    let bundle = fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| {
+            p.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("bundle-")
+        })
+        .expect("a bundle");
+    let events = fs::read_to_string(bundle.join("events.jsonl")).unwrap();
+    assert!(
+        events.contains(r#""kind":"session_lock""#),
+        "the lock is recorded"
+    );
+    let keys: Vec<&str> = events
+        .lines()
+        .filter(|l| l.contains(r#""kind":"key""#))
+        .collect();
+    // The bundle is written at the F11 press: Alt and F11 pressed, nothing typed.
+    assert_eq!(keys.len(), 2, "only mod+F11: {keys:?}");
+    assert!(
+        keys.iter().all(|l| l.contains("Alt") || l.contains("F11")),
+        "{keys:?}"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}

@@ -542,7 +542,13 @@ impl Sash {
     /// The pointer moved (no grab): updates the hovered decoration and the cursor shape
     /// (a resize zone shows its resize shape; the bar, buttons and border the arrow).
     pub fn decoration_hover(&mut self, location: Point<f64, Logical>) {
-        let hover = self.decoration_at(location);
+        // While the session lock is active no decoration is under the pointer
+        // (session_lock.rs): no resize cursor tells where a hidden window is.
+        let hover = if self.session_lock.active() {
+            None
+        } else {
+            self.decoration_at(location)
+        };
         let before = std::mem::replace(&mut self.decorations.hover, hover);
         let button = |h: Option<(WindowId, Part)>| match h {
             Some((w, Part::Button(b))) => Some((w, b)),
@@ -607,7 +613,9 @@ impl Sash {
             return;
         }
         self.decorations.pressed = None;
-        if self.decoration_at(location) != Some((window, Part::Button(pressed))) {
+        if self.session_lock.active()
+            || self.decoration_at(location) != Some((window, Part::Button(pressed)))
+        {
             return;
         }
         record!(self, "decoration_button", "window" => window, "button" => format!("{pressed:?}"));

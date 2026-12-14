@@ -57,6 +57,8 @@ pub const MAX_STDERR: usize = 64 << 10;
 const MAX_LINE: usize = 4096;
 /// The job loop's poll interval (progress, exit, new requests).
 const POLL: Duration = Duration::from_millis(50);
+/// After flatpak exits, how long its last output lines may take to arrive.
+const LAST_PROGRESS: Duration = Duration::from_secs(1);
 
 /// What the UI asks for.
 #[derive(Clone, PartialEq, Eq)]
@@ -878,6 +880,26 @@ impl Worker {
             Ok(Some(status)) if status.success() => Outcome::Ok,
             _ => Outcome::Failed,
         };
+        // flatpak has exited, but the thread reading its output may not have passed on
+        // the last lines yet: wait for it to reach the end (bounded, in case a child of
+        // flatpak still holds the pipe), so the final percentage is not lost.
+        let deadline = Instant::now() + LAST_PROGRESS;
+        let mut last = None;
+        while let Some(left) = deadline.checked_duration_since(Instant::now()) {
+            match run.progress.recv_timeout(left) {
+                Ok(p) => last = Some(p),
+                Err(_) => break,
+            }
+        }
+        let final_progress = last
+            .filter(|p| run.last != Some(*p))
+            .map(|p| Reply::Progress {
+                id: run.id.clone(),
+                percent: Some(p),
+            });
+        if let Some(reply) = final_progress {
+            self.reply(reply);
+        }
         let run = self.running.take().expect("checked above");
         self.finished(run.id, outcome);
         self.after_job();

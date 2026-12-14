@@ -2583,3 +2583,93 @@ fn gpu_blur_cost() {
         }
     }
 }
+
+/// The session lock (session_lock.rs): a frame drawn while the lock is active shows the
+/// lock surface only. A red window, a green exclusive overlay and a client cursor image
+/// are on screen; after the lock request no pixel of theirs is left: before the lock
+/// surface draws (the clear colour), and after it (its colour everywhere). Run:
+/// `cargo test -p sash-wm -- --ignored gpu_lock`.
+#[test]
+#[ignore = "needs a GPU"]
+#[cfg(debug_assertions)]
+fn gpu_lock_shows_nothing_of_the_session() {
+    use crate::tests::client::layer::LayerSpec;
+    use wayland_protocols_wlr::layer_shell::v1::client::{
+        zwlr_layer_shell_v1::Layer, zwlr_layer_surface_v1::KeyboardInteractivity,
+    };
+    const WINDOW: u32 = 0xff_ff_00_00;
+    const LOCK: u32 = 0xff_00_00_ff;
+    let mut harness = Harness::new();
+    let shell = harness.server.state.privileged_connection_for_tests();
+    let socket = harness.socket_path();
+    let (lock_tx, lock_rx) = std::sync::mpsc::channel::<()>();
+    let (draw_tx, draw_rx) = std::sync::mpsc::channel::<()>();
+    let client = std::thread::spawn(move || {
+        let mut c = TestClient::connect(&socket);
+        let mut w = c.create_window_without_commit();
+        w.color = WINDOW;
+        w.surface.commit();
+        c.dispatch_until("configure", |e| e.configures >= 1);
+        c.ack_and_commit(&w);
+        let mut locker = TestClient::from_connection(
+            wayland_client::Connection::from_socket(shell).expect("connection"),
+        );
+        let _overlay = locker.map_layer(&LayerSpec::centered(
+            Layer::Overlay,
+            (200, 100),
+            KeyboardInteractivity::None,
+        ));
+        lock_rx.recv().unwrap();
+        let lock = locker.lock();
+        draw_rx.recv().unwrap();
+        let s = locker.lock_surface(&lock);
+        locker.dispatch_until("a configure", |e| !e.lock.configures.is_empty());
+        locker.draw_lock_surface(&s, None, LOCK);
+        std::mem::forget((c, locker));
+    });
+    for _ in 0..30 {
+        harness.step();
+    }
+    let mut renderer = renderer();
+    let count = |pixels: &[u8], rgb: [u8; 3]| {
+        pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|p| p[..3] == rgb)
+            .count()
+    };
+    let before = frame_with_cursor(&mut renderer, &harness.server.state);
+    assert!(
+        count(&before, [255, 0, 0]) > 10_000,
+        "the window is drawn before the lock"
+    );
+    lock_tx.send(()).unwrap();
+    for _ in 0..30 {
+        harness.step();
+    }
+    assert!(harness.server.state.session_lock.active());
+    let pending = frame_with_cursor(&mut renderer, &harness.server.state);
+    assert_eq!(
+        count(&pending, [255, 0, 0]),
+        0,
+        "the window is drawn while locking"
+    );
+    assert_eq!(
+        count(&pending, [0x20, 0x40, 0x60]),
+        0,
+        "the overlay is drawn"
+    );
+    draw_tx.send(()).unwrap();
+    for _ in 0..30 {
+        harness.step();
+    }
+    client.join().unwrap();
+    let locked = frame_with_cursor(&mut renderer, &harness.server.state);
+    assert_eq!(count(&locked, [255, 0, 0]), 0);
+    assert_eq!(
+        count(&locked, [0, 0, 255]),
+        800 * 600,
+        "the lock surface fills the output"
+    );
+}

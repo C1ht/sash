@@ -52,7 +52,9 @@ impl SeatHandler for Sash {
     }
 
     /// Keyboard focus moved: the selection is offered to the newly focused client only.
+    /// While the session lock is active the selection goes to nobody.
     fn focus_changed(&mut self, _seat: &Seat<Self>, focused: Option<&WlSurface>) {
+        let focused = focused.filter(|_| !self.session_lock.active());
         self.data_focus_changed(crate::data_device::client_of(focused));
     }
 }
@@ -163,6 +165,13 @@ impl Sash {
             serial,
             time_msec,
             |state, mods, key| {
+                // While the session lock is active (a password being typed) no key is
+                // recorded at all, not even as "printable" with its time.
+                #[cfg(feature = "debug-record")]
+                let recording = !state.session_lock.active();
+                #[cfg(not(feature = "debug-record"))]
+                let recording = false;
+                if recording {
                 record!(
                     state,
                     "key",
@@ -174,6 +183,7 @@ impl Sash {
                     ),
                     "mods" => crate::record::mods_json(mods),
                 );
+                }
                 match key_state {
                     KeyState::Pressed => {
                         // Ctrl+Alt+F1..F12 (the keymap's VT switch keys) go to the session
@@ -185,6 +195,11 @@ impl Sash {
                             return FilterResult::Intercept(Some(Intercepted::Vt(
                                 (sym - first + 1) as i32,
                             )));
+                        }
+                        // While the session lock is active every key but the VT
+                        // switch goes to the lock surface: no keybind, global or not.
+                        if state.session_lock.active() {
+                            return FilterResult::Forward;
                         }
                         // Escape cancels a drag and drop (never delivered).
                         if state.clipboard.drag.is_some() && key.modified_sym() == Keysym::Escape {
@@ -298,6 +313,9 @@ impl Sash {
             "y" => location.y,
         );
         match state {
+            // While the session lock is active a press goes to the lock surface, and
+            // nothing else happens (no mouse binding, no focus, no decoration).
+            ButtonState::Pressed if self.session_lock.active() => {}
             ButtonState::Pressed if !pointer.is_grabbed() => {
                 // The launcher's dismiss grab (sash_shell_v1): a press outside it closes
                 // it and reaches nothing.

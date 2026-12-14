@@ -317,6 +317,10 @@ impl Nested {
         }
         #[cfg(feature = "debug-record")]
         self.record_frame(state, &times);
+        // The frame drawn is on its way to the host: if it was the locked scene, the
+        // lock is confirmed (a hidden host window draws nothing, so it waits).
+        let locked = state.take_lock_drawn();
+        state.lock_frame_presented(locked);
         state.frame_presented(&self.output);
     }
 

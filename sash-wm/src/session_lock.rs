@@ -1,0 +1,524 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! The session lock (ext-session-lock-v1; docs/lock-screen-investigation.md, step L1).
+//!
+//! sash-wm serves the protocol itself rather than through Smithay 0.7's
+//! `SessionLockManagerState`, which keeps one list of locked outputs for the whole
+//! display that only a clean unlock empties (a shell that crashed while locked could
+//! never lock again: `duplicate_output`), and which calls `unlock` even for a lock it
+//! never confirmed. Here the state is sash-wm's own:
+//!
+//! - Only the shell may lock (`trust::shell_only`); one lock at a time, a second is
+//!   sent `finished`.
+//! - From the request on, nothing of the session is drawn or gets input: every frame
+//!   is the lock surface on the clear colour (`render::output_elements` asks
+//!   `scene_locked`), the keyboard and the pointer go to the lock surface only, every
+//!   keybind is off but the VT switch, grabs, drags, popup chains and mod+Tab end, and
+//!   the clipboard is offered to nobody.
+//! - `locked` is sent once a frame drawn that way has been presented (`presented`), or
+//!   at once while the output shows nothing (session paused, display gone: `dark`).
+//! - Unlocked only by `unlock_and_destroy` on the lock that was confirmed. A locker
+//!   that goes away (crash, disconnect, destroy) leaves the session locked: the clear
+//!   colour is drawn, the shell is restarted without its cap, and a new lock from it is
+//!   accepted and confirmed at once.
+
+use std::cell::Cell;
+
+use smithay::{
+    backend::renderer::utils::with_renderer_surface_state,
+    reexports::{
+        wayland_protocols::ext::session_lock::v1::server::{
+            ext_session_lock_manager_v1::{self, ExtSessionLockManagerV1},
+            ext_session_lock_surface_v1::{self, ExtSessionLockSurfaceV1},
+            ext_session_lock_v1::{self, ExtSessionLockV1},
+        },
+        wayland_server::{
+            Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource,
+            backend::ClientId, protocol::wl_surface::WlSurface,
+        },
+    },
+    utils::{Logical, Point, SERIAL_COUNTER, Size},
+    wayland::compositor,
+};
+
+use crate::state::Sash;
+
+const ROLE: &str = "ext_session_lock_surface_v1";
+
+/// The lock surface: the one surface drawn while locked.
+pub struct LockSurface {
+    pub surface: WlSurface,
+    resource: ExtSessionLockSurfaceV1,
+    /// Configures sent and not yet acknowledged: serial and size.
+    sent: Vec<(u32, Size<i32, Logical>)>,
+    /// The size of the last configure the client acknowledged.
+    acked: Option<Size<i32, Logical>>,
+}
+
+#[derive(Default)]
+enum State {
+    #[default]
+    Unlocked,
+    /// Asked for; `locked` not sent yet.
+    Pending(ExtSessionLockV1),
+    /// Confirmed. None: the locker went away (still locked).
+    Locked(Option<ExtSessionLockV1>),
+}
+
+#[derive(Default)]
+pub struct SessionLock {
+    state: State,
+    pub surface: Option<LockSurface>,
+    /// A frame showing only the locked scene was drawn and not yet presented.
+    drawn: Cell<bool>,
+    /// The output shows nothing: the session is paused or the display is gone (DRM).
+    dark: bool,
+    /// The output's size, as the layout last got it.
+    output_size: Option<Size<i32, Logical>>,
+}
+
+impl SessionLock {
+    /// Nothing of the session is drawn or gets input (locked, or asked for).
+    pub fn active(&self) -> bool {
+        !matches!(self.state, State::Unlocked)
+    }
+
+    /// `locked` was sent (or the locker went away after it).
+    pub fn confirmed(&self) -> bool {
+        matches!(self.state, State::Locked(_))
+    }
+
+    fn current(&self) -> Option<&ExtSessionLockV1> {
+        match &self.state {
+            State::Pending(lock) | State::Locked(Some(lock)) => Some(lock),
+            _ => None,
+        }
+    }
+
+    /// The lock surface and where it is drawn, if it has a buffer.
+    pub fn surface_drawn(&self) -> Option<(WlSurface, Point<i32, Logical>)> {
+        let surface = &self.surface.as_ref()?.surface;
+        let has_buffer =
+            with_renderer_surface_state(surface, |s| s.buffer().is_some()).unwrap_or(false);
+        has_buffer.then(|| (surface.clone(), Point::default()))
+    }
+}
+
+/// Per-lock data: refused locks get no lock surface and cannot unlock.
+pub struct LockData {
+    refused: bool,
+}
+
+pub fn advertise(display: &DisplayHandle) {
+    display.create_global::<Sash, ExtSessionLockManagerV1, ()>(1, ());
+}
+
+impl GlobalDispatch<ExtSessionLockManagerV1, ()> for Sash {
+    fn bind(
+        _state: &mut Self,
+        dh: &DisplayHandle,
+        client: &Client,
+        resource: New<ExtSessionLockManagerV1>,
+        _: &(),
+        data_init: &mut DataInit<'_, Self>,
+    ) {
+        data_init.init(resource, ());
+        crate::limits::count_bind(dh, client);
+    }
+
+    fn can_view(client: Client, _: &()) -> bool {
+        crate::trust::shell_only(&client)
+    }
+}
+
+impl Dispatch<ExtSessionLockManagerV1, ()> for Sash {
+    fn request(
+        state: &mut Self,
+        _client: &Client,
+        _resource: &ExtSessionLockManagerV1,
+        request: ext_session_lock_manager_v1::Request,
+        _: &(),
+        _dh: &DisplayHandle,
+        data_init: &mut DataInit<'_, Self>,
+    ) {
+        match request {
+            ext_session_lock_manager_v1::Request::Lock { id } => {
+                // One lock at a time: a second one is told `finished` at once.
+                let refused = matches!(
+                    state.session_lock.state,
+                    State::Pending(_) | State::Locked(Some(_))
+                );
+                let lock = data_init.init(id, LockData { refused });
+                if refused {
+                    tracing::debug!("a second session lock refused");
+                    lock.finished();
+                } else {
+                    state.lock_requested(lock);
+                }
+            }
+            ext_session_lock_manager_v1::Request::Destroy => {}
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<ExtSessionLockV1, LockData> for Sash {
+    fn request(
+        state: &mut Self,
+        _client: &Client,
+        lock: &ExtSessionLockV1,
+        request: ext_session_lock_v1::Request,
+        data: &LockData,
+        _dh: &DisplayHandle,
+        data_init: &mut DataInit<'_, Self>,
+    ) {
+        let current = state.session_lock.current() == Some(lock);
+        match request {
+            ext_session_lock_v1::Request::GetLockSurface {
+                id,
+                surface,
+                output: _,
+            } => {
+                if compositor::give_role(&surface, ROLE).is_err() {
+                    lock.post_error(ext_session_lock_v1::Error::Role, "surface has a role");
+                    return;
+                }
+                let attached = compositor::with_states(&surface, |states| {
+                    let mut attributes = states.cached_state.get::<compositor::SurfaceAttributes>();
+                    matches!(
+                        attributes.pending().buffer,
+                        Some(compositor::BufferAssignment::NewBuffer(_))
+                    ) || matches!(
+                        attributes.current().buffer,
+                        Some(compositor::BufferAssignment::NewBuffer(_))
+                    )
+                });
+                if attached {
+                    lock.post_error(
+                        ext_session_lock_v1::Error::AlreadyConstructed,
+                        "the surface has a buffer",
+                    );
+                    return;
+                }
+                // sash-wm drives one output: a second surface for this lock is a
+                // second surface for that output.
+                if current && state.session_lock.surface.is_some() {
+                    lock.post_error(
+                        ext_session_lock_v1::Error::DuplicateOutput,
+                        "the output has a lock surface",
+                    );
+                    return;
+                }
+                let resource = data_init.init(id, ());
+                // A refused or replaced lock's surface is never shown.
+                if !current || data.refused {
+                    return;
+                }
+                state.session_lock.surface = Some(LockSurface {
+                    surface,
+                    resource,
+                    sent: Vec::new(),
+                    acked: None,
+                });
+                state.configure_lock_surface();
+                state.sync_keyboard_focus();
+                record!(state, "session_lock", "event" => "surface");
+            }
+            ext_session_lock_v1::Request::UnlockAndDestroy => {
+                if current && state.session_lock.confirmed() {
+                    state.unlock();
+                } else {
+                    // Never unlocks: only the lock that was confirmed can.
+                    lock.post_error(
+                        ext_session_lock_v1::Error::InvalidUnlock,
+                        "the session was not locked by this lock",
+                    );
+                }
+            }
+            // `destroyed` below handles what the lock leaves behind.
+            ext_session_lock_v1::Request::Destroy if current && state.session_lock.confirmed() => {
+                lock.post_error(
+                    ext_session_lock_v1::Error::InvalidDestroy,
+                    "destroyed while locked: unlock_and_destroy unlocks",
+                );
+            }
+            _ => {}
+        }
+    }
+
+    fn destroyed(state: &mut Self, _client: ClientId, lock: &ExtSessionLockV1, _: &LockData) {
+        if state.session_lock.current() == Some(lock) {
+            state.locker_gone();
+        }
+    }
+}
+
+impl Dispatch<ExtSessionLockSurfaceV1, ()> for Sash {
+    fn request(
+        state: &mut Self,
+        _client: &Client,
+        resource: &ExtSessionLockSurfaceV1,
+        request: ext_session_lock_surface_v1::Request,
+        _: &(),
+        _dh: &DisplayHandle,
+        _data_init: &mut DataInit<'_, Self>,
+    ) {
+        match request {
+            ext_session_lock_surface_v1::Request::AckConfigure { serial } => {
+                let Some(lock_surface) = state
+                    .session_lock
+                    .surface
+                    .as_mut()
+                    .filter(|s| &s.resource == resource)
+                else {
+                    return;
+                };
+                match lock_surface.sent.iter().position(|(s, _)| *s == serial) {
+                    Some(index) => {
+                        lock_surface.acked = Some(lock_surface.sent[index].1);
+                        lock_surface.sent.drain(..=index);
+                    }
+                    None => resource.post_error(
+                        ext_session_lock_surface_v1::Error::InvalidSerial,
+                        "no configure with this serial",
+                    ),
+                }
+            }
+            ext_session_lock_surface_v1::Request::Destroy => {}
+            _ => {}
+        }
+    }
+
+    fn destroyed(state: &mut Self, _client: ClientId, resource: &ExtSessionLockSurfaceV1, _: &()) {
+        state.lock_surface_gone(|s| &s.resource == resource);
+    }
+}
+
+impl Sash {
+    fn lock_requested(&mut self, lock: ExtSessionLockV1) {
+        match &self.session_lock.state {
+            State::Unlocked => {
+                tracing::info!("session lock asked for");
+                record!(self, "session_lock", "event" => "lock");
+                self.session_lock.state = State::Pending(lock);
+                self.session_lock.drawn.set(false);
+                self.begin_lock();
+                if self.session_lock.dark {
+                    self.confirm_lock();
+                }
+            }
+            // A new locker for a session whose locker went away: already locked.
+            State::Locked(None) => {
+                tracing::info!("session lock taken over by a new locker");
+                record!(self, "session_lock", "event" => "relock");
+                self.session_lock.state = State::Locked(Some(lock.clone()));
+                lock.locked();
+            }
+            State::Pending(_) | State::Locked(Some(_)) => {}
+        }
+    }
+
+    /// From the request on: nothing of the session gets input.
+    fn begin_lock(&mut self) {
+        self.cancel_drag("session lock");
+        // Every pointer grab ends: a window drag, and the click grab of a button held
+        // now (its motion and release would go on to the window under it).
+        if let Some(pointer) = self.seat.get_pointer()
+            && pointer.is_grabbed()
+        {
+            pointer.unset_grab(self, SERIAL_COUNTER.next_serial(), 0);
+        }
+        // A decoration button pressed now does nothing when released
+        // (`decoration_release` checks the lock).
+        self.dismiss_grab();
+        if self.keybinds.cycle.is_some() {
+            self.commit_cycle();
+        }
+        // A client's cursor image is not drawn while locked: the arrow until the
+        // locker sets its own.
+        self.set_cursor(smithay::input::pointer::CursorImageStatus::default_named());
+        self.sync_keyboard_focus();
+        self.refresh_pointer();
+        self.request_redraw();
+    }
+
+    fn confirm_lock(&mut self) {
+        if let State::Pending(lock) = &self.session_lock.state {
+            let lock = lock.clone();
+            tracing::info!("session locked");
+            record!(self, "session_lock", "event" => "locked");
+            lock.locked();
+            self.session_lock.state = State::Locked(Some(lock));
+        }
+    }
+
+    fn unlock(&mut self) {
+        tracing::info!("session unlocked");
+        record!(self, "session_lock", "event" => "unlock");
+        self.session_lock.state = State::Unlocked;
+        self.session_lock.surface = None;
+        self.sync_keyboard_focus();
+        self.refresh_pointer();
+        self.request_redraw();
+    }
+
+    /// The locker went away. Locked stays locked; an unconfirmed lock was asked for,
+    /// so it is kept as well (the screen already shows nothing of the session).
+    fn locker_gone(&mut self) {
+        tracing::warn!("the session locker went away: the session stays locked");
+        record!(self, "session_lock", "event" => "locker_gone");
+        self.session_lock.state = State::Locked(None);
+        self.session_lock.surface = None;
+        self.sync_keyboard_focus();
+        self.request_redraw();
+    }
+
+    fn lock_surface_gone(&mut self, which: impl Fn(&LockSurface) -> bool) {
+        if self.session_lock.surface.as_ref().is_some_and(which) {
+            self.session_lock.surface = None;
+            self.sync_keyboard_focus();
+            self.request_redraw();
+        }
+    }
+
+    /// The lock surface gets the output's size.
+    fn configure_lock_surface(&mut self) {
+        let size = self.session_lock.output_size.or_else(|| {
+            self.output
+                .as_ref()
+                .and_then(|o| self.space.output_geometry(o))
+                .map(|g| g.size)
+        });
+        let (Some(size), Some(lock_surface)) = (size, self.session_lock.surface.as_mut()) else {
+            return;
+        };
+        if lock_surface
+            .sent
+            .last()
+            .map(|(_, s)| *s)
+            .or(lock_surface.acked)
+            == Some(size)
+        {
+            return;
+        }
+        let serial = u32::from(SERIAL_COUNTER.next_serial());
+        lock_surface.sent.push((serial, size));
+        lock_surface
+            .resource
+            .configure(serial, size.w as u32, size.h as u32);
+    }
+
+    /// The output changed size (`set_layout_area`): the lock surface follows.
+    pub fn lock_output_changed(&mut self, size: Size<i32, Logical>) {
+        self.session_lock.output_size = Some(size);
+        self.configure_lock_surface();
+    }
+
+    /// A commit on the lock surface: checked as the protocol says, then drawn. False if
+    /// `surface` is not the lock surface.
+    pub fn lock_surface_committed(&mut self, surface: &WlSurface) -> bool {
+        let Some(lock_surface) = self
+            .session_lock
+            .surface
+            .as_ref()
+            .filter(|s| &s.surface == surface)
+        else {
+            return compositor::get_role(surface) == Some(ROLE);
+        };
+        let size = with_renderer_surface_state(surface, |s| {
+            s.buffer().is_some().then(|| s.surface_size()).flatten()
+        })
+        .flatten();
+        let resource = lock_surface.resource.clone();
+        match (lock_surface.acked, size) {
+            (None, _) => resource.post_error(
+                ext_session_lock_surface_v1::Error::CommitBeforeFirstAck,
+                "committed before the first ack_configure",
+            ),
+            (Some(_), None) => {
+                let removed = compositor::with_states(surface, |states| {
+                    matches!(
+                        states
+                            .cached_state
+                            .get::<compositor::SurfaceAttributes>()
+                            .current()
+                            .buffer,
+                        Some(compositor::BufferAssignment::Removed)
+                    )
+                });
+                if removed {
+                    resource.post_error(
+                        ext_session_lock_surface_v1::Error::NullBuffer,
+                        "a null buffer",
+                    );
+                }
+            }
+            (Some(acked), Some(size)) if acked != size => resource.post_error(
+                ext_session_lock_surface_v1::Error::DimensionsMismatch,
+                "the buffer is not the size of the acknowledged configure",
+            ),
+            _ => {}
+        }
+        // Drawn now: the pointer may be over it.
+        self.refresh_pointer();
+        self.request_redraw();
+        true
+    }
+
+    /// A wl_surface was destroyed: if it was the lock surface, it is gone (the lock
+    /// stays).
+    pub fn lock_wl_surface_destroyed(&mut self, surface: &WlSurface) {
+        self.lock_surface_gone(|s| &s.surface == surface);
+    }
+
+    /// The keyboard target while the lock is active: the lock surface or nothing.
+    pub fn lock_keyboard_target(&self) -> Option<WlSurface> {
+        self.session_lock
+            .surface
+            .as_ref()
+            .map(|s| s.surface.clone())
+    }
+
+    /// Called by `render::output_elements` when it draws the locked scene.
+    pub fn lock_scene_drawn(&self) {
+        if matches!(self.session_lock.state, State::Pending(_)) {
+            self.session_lock.drawn.set(true);
+        }
+    }
+
+    /// A frame went on screen (the backends, after a real presentation): if it showed
+    /// the locked scene, the lock is confirmed.
+    pub fn lock_frame_presented(&mut self, frame_was_locked: bool) {
+        if frame_was_locked {
+            self.confirm_lock();
+        }
+    }
+
+    /// Whether the frame just drawn was the locked scene (taken, for the backend to
+    /// keep with the frame until it is presented).
+    pub fn take_lock_drawn(&self) -> bool {
+        self.session_lock.drawn.take()
+    }
+
+    /// The output stopped or started showing anything (DRM: session pause and
+    /// resume, the connector lost and back). While dark a lock is confirmed at once:
+    /// nothing is on screen, and the first frame after is drawn locked.
+    pub fn set_output_dark(&mut self, dark: bool) {
+        self.session_lock.dark = dark;
+        if dark {
+            self.confirm_lock();
+        }
+    }
+}
+
+#[cfg(test)]
+impl Sash {
+    pub fn lock_state_name(&self) -> &'static str {
+        match self.session_lock.state {
+            State::Unlocked => "unlocked",
+            State::Pending(_) => "pending",
+            State::Locked(Some(_)) => "locked",
+            State::Locked(None) => "locked, no locker",
+        }
+    }
+}

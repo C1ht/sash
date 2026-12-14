@@ -154,6 +154,14 @@ impl Harness {
             // What drawing does for the bars' titles (shaping, the rate limit).
             self.server.state.draw_bar_titles();
             self.frames += 1;
+            // What the backends do: a frame showing the locked scene confirms the lock.
+            // The harness draws nothing, so the scene is what `output_elements` would
+            // draw: marked the way it marks it.
+            if self.server.state.session_lock.active() {
+                self.server.state.lock_scene_drawn();
+            }
+            let locked = self.server.state.take_lock_drawn();
+            self.server.state.lock_frame_presented(locked);
             self.server.state.frame_presented(&self.output);
             // As the DRM backend does after each frame.
             self.server.state.schedule_cursor_animation();

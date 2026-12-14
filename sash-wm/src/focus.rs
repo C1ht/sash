@@ -163,6 +163,14 @@ impl Sash {
         &self,
         location: Point<f64, Logical>,
     ) -> (Option<WindowId>, Option<SurfaceHit>) {
+        // While the session lock is active only the lock surface is hit.
+        if self.session_lock.active() {
+            let hit = self
+                .session_lock
+                .surface_drawn()
+                .map(|(surface, origin)| (surface, origin.to_f64()));
+            return (None, hit);
+        }
         let (window, surface) = match self.layer_above(location) {
             Some((_, surface)) => (None, Some(surface)),
             None => match self.hit(location) {
@@ -257,7 +265,7 @@ impl Sash {
     /// The window that has keyboard focus (itself or one of its popups): the layout's
     /// focused window when no layer surface holds the keyboard.
     pub fn activated_window(&self) -> Option<WindowId> {
-        if self.layer_keyboard_target().is_some() {
+        if self.session_lock.active() || self.layer_keyboard_target().is_some() {
             return None;
         }
         self.windows

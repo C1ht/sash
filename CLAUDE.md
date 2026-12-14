@@ -522,6 +522,31 @@ change this file without the owner's approval.
 - Order: snapped groups (G2), then the token focus rule (G1); a report and a STOP
   after each.
 
+## Session lock and lock screen (owner, 2026-12-14)
+
+- docs/lock-screen-investigation.md, with the owner's answers. ext-session-lock-v1, the
+  shell's role only, served by sash-wm itself (not Smithay's session lock). From the
+  request on, nothing of the session is drawn, gets input or gets frame callbacks; every
+  keybind is off except the VT switch; the clipboard is offered to nobody; the debug
+  recorder records no key. `locked` after a frame showing only the lock surface was
+  presented (or at once while nothing is shown). Only the confirmed lock unlocks; a
+  locker that goes away leaves the session locked, and the shell is restarted with no
+  cap while locked.
+- The lock screen lives in sash-shell; the password is checked through PAM (sash-shell's
+  own small FFI, no crate; service `login` until packaging brings its own). It always
+  locks before sleep. After 15 s with no input only the clock shows; any key or click
+  brings back the password field, the power buttons and the rest.
+- Design: the mockup 18 (docs/design.md, "LOCK SCREEN"), in DM Sans (owner). It shows
+  notifications: per app its name, icon and a count, never the text; none with Do not
+  disturb. The password view is designed by Claude to match the theme, for the owner to
+  judge.
+- Keys (owner): mod+L locks. mod+arrows move focus while the focused window is tiled
+  and snap while it floats; mod+Shift+arrows swap tiled windows. Superseded: focus on
+  mod+H/J/K/L, swap on mod+Shift+H/J/K/L, and mod+arrows floating a tiled window to snap
+  it (M5, "mod+Left/Right on a tiled window floats it, then snaps").
+- Steps L1 (sash-wm's locked state, built) and L2 (the lock screen, the keys); a report
+  and a STOP after each.
+
 ## BSP tiling (M3)
 
 - The BSP tree is plain data in its own module, with no Smithay types,

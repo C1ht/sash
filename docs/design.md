@@ -550,3 +550,33 @@ Files; at least 720 x 480 (PROPOSAL, as Files).
   first start makes sure Flathub is there for the user and reads its catalogue
   ("Getting the list of apps…"); without /usr/bin/flatpak the page says "Flatpak is
   not installed"; with no network, "The list of apps could not be fetched".
+
+LOCK SCREEN (owner, 2026-12-14, from the mockup 18 "Lock screen (idle)", drawn at
+5120 x 1440; logical px at 1x)
+
+The idle state (the clock alone; owner: after 15 s with no input the password field
+and the rest hide, any key or click shows them again):
+- Background: the user's wallpaper, cover. Over it a vertical scrim of
+  rgb(8, 10, 14): 46% at the top, 10% at 26%, 0 at 46%, 18% at 68%, 62% at the
+  bottom.
+- Date and time, centred, the block's top 110 from the top: the date 21/600 white 88%
+  ("Saturday 7 November"); 5 below it the time 144/600, line height 1, letter spacing
+  -2, white 92%, tabular figures (the clock setting decides 24 or 12 hours). Text
+  shadow 0 2 21 black 35% on all text drawn straight on the wallpaper.
+- Top right, 34 from the right and 29 from the top, gap 21, white 96%: the keyboard
+  layout 13/600 ("EN"), then the Wi-Fi and volume glyphs 19 at a 1.8 stroke (status
+  only; nothing opens).
+- The bottom block, centred, 76 from the bottom: the notification cards, a 55 space,
+  the avatar, the name, the hint.
+  - A card: 377 x 55, radius 17, white 16% over blur 21 at saturation 140%, an inner
+    1 px edge white 20%; padding 0 16 0 10, gap 13; the app icon 34; two lines 13/600
+    (the app) and 13/400 white 78% (what is new); on the right the time 13 white 62%.
+    Cards 8 apart.
+  - The avatar 55, a circle with a 160-degree gradient #2B3138 to #101316, an inner
+    1 px edge white 16%, shadow 0 8 21 black 35%, the initial 22/600 white 96%.
+  - The user name 17/600, 10 below the avatar.
+  - The hint 13/400 white 78%, 6 below the name: "Press any key to unlock".
+- The mockup's type is DM Sans; Sash has one face. PROPOSAL: Manrope at the same sizes
+  and weights (Manrope's weight axis covers 600).
+- The active state (the password field, its messages and the power buttons) is not in
+  the mockup: to be designed, or a PROPOSAL from these values when built (L2).
