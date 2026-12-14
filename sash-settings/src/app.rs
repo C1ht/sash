@@ -190,8 +190,8 @@ const GROUPS: [(Option<&str>, &[PageInfo]); 3] = [
                 Page::Displays,
                 "Displays",
                 Symbol::Desktop,
-                "Resolution and refresh rate.",
-                "monitors resolution refresh rate hz scale screen",
+                "Resolution, refresh rate and night light.",
+                "monitors resolution refresh rate hz scale screen night light warm blue",
                 None,
             ),
             info(
@@ -417,6 +417,10 @@ enum Target {
     Open(&'static str),
     /// A page of the Displays page's resolution choices.
     SizesPage(usize),
+    /// A page of the night light's time choices (the Displays page).
+    TimesPage(usize),
+    /// Opens or closes the night light view.
+    NightLight(bool),
     /// Make this output or input (PipeWire's id) the default (the Sound page).
     UseDevice(u32),
     Blur,
@@ -497,6 +501,9 @@ enum FocusAfter {
     /// The shortcut list opened: Back; closed: its Show button.
     ShortcutsOpened,
     ShortcutsClosed,
+    /// The night light view opened: Back; closed: its Change button.
+    NightOpened,
+    NightClosed,
     /// A choice made in a picker that closed: the picker's row (never a button that
     /// appeared meanwhile, such as Keep on the Displays page).
     Opener(&'static str),
@@ -545,6 +552,8 @@ pub struct SettingsApp {
     pub gallery: Option<usize>,
     /// The shortcut list's page, while it is shown in place of the Keyboard page.
     pub shortcuts: Option<usize>,
+    /// The night light view is open in place of the Displays page.
+    pub night_view: bool,
     /// The gallery's Previous and Next buttons, when shown.
     gallery_nav: Option<(NodeId, NodeId)>,
     focus_after: Option<FocusAfter>,
@@ -621,6 +630,8 @@ pub struct SettingsApp {
     mode_refused: bool,
     /// The page of the Displays page's resolution choices.
     sizes_page: usize,
+    /// The page of the night light's times (None: the page with the chosen time).
+    times_page: Option<usize>,
     pub recent_note: Option<&'static str>,
     /// The Apps page: where it reads and writes, what it read, the startup search.
     apps_data: Option<AppsData>,
@@ -737,6 +748,7 @@ impl SettingsApp {
             glass: true,
             gallery: None,
             shortcuts: None,
+            night_view: false,
             gallery_nav: None,
             focus_after: None,
             audio_backend: None,
@@ -773,6 +785,7 @@ impl SettingsApp {
             recent_cleared: false,
             mode_refused: false,
             sizes_page: 0,
+            times_page: None,
             recent_note: None,
             apps_data: None,
             apps_state: apps::AppsState::default(),
@@ -1716,6 +1729,8 @@ impl SettingsApp {
                 (FocusAfter::ComputerName, _) => self.host.name_field,
                 (FocusAfter::ShortcutsOpened, _) => live(self, &Target::Shortcuts(None)),
                 (FocusAfter::ShortcutsClosed, _) => live(self, &Target::Shortcuts(Some(0))),
+                (FocusAfter::NightOpened, _) => live(self, &Target::NightLight(false)),
+                (FocusAfter::NightClosed, _) => live(self, &Target::NightLight(true)),
                 (FocusAfter::Opener(key), _) => {
                     return self.ui.refocus(live(self, &Target::Open(key)));
                 }
@@ -1891,6 +1906,10 @@ impl SettingsApp {
             && let Some(page) = self.shortcuts
         {
             self.build_shortcuts(column, page);
+            return;
+        }
+        if self.page == Page::Displays && self.night_view {
+            self.build_night_light(column);
             return;
         }
         self.ui
@@ -2823,6 +2842,27 @@ impl SettingsApp {
                         self.open = None;
                         self.gallery = None;
                         self.shortcuts = None;
+                        self.night_view = false;
+                        rebuild = true;
+                    }
+                    Some(Target::NightLight(open)) => {
+                        self.focus_after = Some(if open {
+                            FocusAfter::NightOpened
+                        } else {
+                            FocusAfter::NightClosed
+                        });
+                        self.night_view = open;
+                        self.open = None;
+                        self.times_page = None;
+                        rebuild = true;
+                    }
+                    Some(Target::TimesPage(page)) => {
+                        self.focus_after = Some(if self.times_page.is_some_and(|old| page < old) {
+                            FocusAfter::Previous
+                        } else {
+                            FocusAfter::Next
+                        });
+                        self.times_page = Some(page);
                         rebuild = true;
                     }
                     Some(Target::SizesPage(page)) => {
@@ -2910,6 +2950,7 @@ impl SettingsApp {
                         rebuild = true;
                     }
                     Some(Target::Open(key)) => {
+                        self.times_page = None;
                         self.open = if self.open == Some(key) {
                             None
                         } else {
@@ -3147,6 +3188,10 @@ impl SettingsApp {
                         rebuild = true;
                     } else if self.gallery.take().is_some() {
                         self.focus_after = Some(FocusAfter::Add);
+                        rebuild = true;
+                    } else if self.night_view {
+                        self.night_view = false;
+                        self.focus_after = Some(FocusAfter::NightClosed);
                         rebuild = true;
                     } else {
                         out.quit = true;

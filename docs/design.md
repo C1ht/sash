@@ -277,6 +277,22 @@ glass; the bar is the window glass (no separate bar tone), title 13/500.
   Sound page's sliders move in 5% steps (21 stops); brightness never goes
   below 5%. The level bar's glyph is drawn in the on-accent text colour
   once the level covers it. A muted output shows the muted glyph.
+- PROPOSAL (night light, 2026-12-14): the warmth stops Mild 4500 K, Medium
+  4000 K (default), Strong 3400 K; each channel of the gamma ramp scaled by
+  the black-body colour relative to 6500 K (red 1.00; green 0.86, 0.81,
+  0.75; blue 0.75, 0.66, 0.54). No fade: the change is at once. Settings'
+  Displays page: a "Night light" group with one row (the title and its
+  line, what is chosen in the secondary token, e.g. "20:00 to 07:00,
+  medium", and a Change button) that opens a view in place of the page,
+  as the shortcut list does (Back and the title, a secondary line, then one
+  group: Night light (Off, Always on, Scheduled), From, To and Warmth, each
+  a picker row). The times are half hours written as the clock setting
+  says, in pages of two lines of 84 px slots with Earlier, Later and
+  "Page n of m" (as the resolution picker), opening on the page with the
+  chosen time. When the display cannot be warmed, the view's secondary
+  line says so. The Displays page's "Not available yet" group became the
+  Display heading's note (tertiary), so the page fits its least size with a
+  mode on trial.
 - PROPOSAL (per-app volume, 2026-12-14): the Sound page ends in an "Apps"
   section, a group with one row per app playing sound (wpctl's stream
   name, client text, in the label style): the name, the same slider and

@@ -9,7 +9,8 @@
 //! inactive dim and window animations (effect toggles), the default mode, focus follows cursor, the dock's
 //! position and the wallpaper (the shell applies those two), and the input group:
 //! keyboard layout and variant, key repeat, cursor size, pointer speed, natural
-//! scrolling and tap-to-click (the last three on real devices, DRM).
+//! scrolling and tap-to-click (the last three on real devices, DRM), and night light
+//! (night_light.rs; DRM only).
 //!
 //! The state file: `$XDG_STATE_HOME/sash/settings` (default `~/.local/state/sash/`),
 //! "key=value" lines, mode 0600 in a 0700 directory, written through a temporary file
@@ -93,6 +94,12 @@ pub struct Settings {
     /// The kept monitor mode (display_mode.rs): "automatic" (the M9 rule) or
     /// "WxH@mHz". Changed only through a kept trial, never by a plain set.
     pub monitor_mode: String,
+    /// Night light (owner, 2026-12-14; night_light.rs): off, on or scheduled, the
+    /// schedule's ends in minutes after midnight, the warmth in kelvin.
+    pub night_light: crate::night_light::Mode,
+    pub night_light_from: u32,
+    pub night_light_to: u32,
+    pub night_light_warmth: u32,
 }
 
 impl Default for Settings {
@@ -120,13 +127,17 @@ impl Default for Settings {
             icon_theme: String::new(),
             font_size: 13,
             clock_24_hour: true,
+            night_light: crate::night_light::Mode::Off,
+            night_light_from: crate::night_light::DEFAULT_FROM,
+            night_light_to: crate::night_light::DEFAULT_TO,
+            night_light_warmth: crate::night_light::DEFAULT_WARMTH,
             monitor_mode: "automatic".into(),
         }
     }
 }
 
 /// Every key, in the order they are sent.
-pub const KEYS: [&str; 21] = [
+pub const KEYS: [&str; 25] = [
     "appearance",
     "accent",
     "effects.dim",
@@ -148,7 +159,16 @@ pub const KEYS: [&str; 21] = [
     "icon_theme",
     "font.size",
     "clock.24_hour",
+    "night_light",
+    "night_light.from",
+    "night_light.to",
+    "night_light.warmth",
 ];
+
+/// Tests: how many keys a bind receives (the stored settings, the monitor's keys and
+/// night_light.available).
+#[cfg(test)]
+pub const SENT_KEYS: usize = KEYS.len() + crate::display_mode::KEYS.len() + 1;
 
 fn on_off(on: bool) -> String {
     if on { "on" } else { "off" }.into()
@@ -233,6 +253,10 @@ impl Settings {
             "icon_theme" => self.icon_theme.clone(),
             "font.size" => self.font_size.to_string(),
             "clock.24_hour" => on_off(self.clock_24_hour),
+            "night_light" => self.night_light.key().into(),
+            "night_light.from" => crate::night_light::time_text(self.night_light_from),
+            "night_light.to" => crate::night_light::time_text(self.night_light_to),
+            "night_light.warmth" => self.night_light_warmth.to_string(),
             _ => return None,
         })
     }
@@ -317,6 +341,22 @@ impl Settings {
             }
             "icon_theme" if theme_name(value) => self.icon_theme = value.into(),
             "clock.24_hour" => self.clock_24_hour = parse_on_off(value).ok_or(invalid)?,
+            "night_light" => {
+                self.night_light = crate::night_light::Mode::parse(value).ok_or(invalid)?
+            }
+            "night_light.from" => {
+                self.night_light_from = crate::night_light::parse_time(value).ok_or(invalid)?
+            }
+            "night_light.to" => {
+                self.night_light_to = crate::night_light::parse_time(value).ok_or(invalid)?
+            }
+            "night_light.warmth" => {
+                let v: u32 = value.parse().map_err(|_| invalid)?;
+                if !crate::night_light::WARMTHS.contains(&v) {
+                    return Err(invalid);
+                }
+                self.night_light_warmth = v;
+            }
             "font.size" => {
                 let v: u32 = value.parse().map_err(|_| invalid)?;
                 if !FONT_SIZES.contains(&v) {
@@ -458,6 +498,11 @@ impl Sash {
                 }
             }
             "effects.glass" | "glass.blur" => self.request_redraw(),
+            "night_light" | "night_light.from" | "night_light.to" | "night_light.warmth" => {
+                // The ramp only: no frame is drawn for it.
+                self.update_night_light();
+                return;
+            }
             "font.size" => {
                 crate::titles::set_font_px(s.font_size);
                 self.titles.reshape_all();
@@ -499,6 +544,10 @@ impl Sash {
         for key in crate::display_mode::KEYS {
             to.setting(key.into(), self.monitor_value(key));
         }
+        to.setting(
+            crate::night_light::AVAILABLE_KEY.into(),
+            crate::night_light::available_text(self.night_light.available),
+        );
         to.done();
     }
 
@@ -645,6 +694,10 @@ mod tests {
             ("wallpaper", "/etc/shadow"),
             ("wallpaper", "/home/a/picture.jpg.txt"),
             ("keyboard.layout", "us;rm -rf"),
+            ("night_light", "auto"),
+            ("night_light.from", "20:15"),
+            ("night_light.to", "25:00"),
+            ("night_light.warmth", "2700"),
         ] {
             assert_eq!(s.set(key, bad), Err(Refusal::InvalidValue), "{key}={bad}");
         }

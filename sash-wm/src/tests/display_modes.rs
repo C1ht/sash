@@ -111,7 +111,7 @@ fn a_tried_mode_goes_back_unless_kept_and_only_a_kept_choice_is_saved() {
         shell.roundtrip();
         assert_eq!(
             settings.events.settings.values.len(),
-            crate::settings::KEYS.len() + crate::display_mode::KEYS.len()
+            crate::settings::SENT_KEYS
         );
         assert_eq!(
             value(&settings, "monitor.modes"),

@@ -1966,3 +1966,67 @@ left the order to Claude, who took it first as the smallest).
   made likelier by the new stand-in tests. sash-shell's tests now write stand-in
   scripts through `test_script::write`, which waits until the script runs (as the
   polkit and flatpak tests already did).
+
+## Night light (2026-12-14)
+
+Second of the remaining Settings pages. The hardware check the investigation asked for,
+done read-only with tools/drm-probe.py (now printing each CRTC's colour properties):
+the NVIDIA card (nvidia-drm) offers a legacy gamma size of 1024 and the atomic
+GAMMA_LUT (1024), DEGAMMA_LUT and CTM on every CRTC; the AMD card 256 and GAMMA_LUT
+4096. So the ramp, not a colour pass.
+
+- sash-wm `night_light.rs`: the settings `night_light` (off, on, scheduled),
+  `night_light.from` and `.to` ("HH:MM", half hours; default 20:00 and 07:00),
+  `night_light.warmth` (4500, 4000, 3400 K; default 4000); the schedule (a range may
+  cross midnight; equal times mean never; no local time means daylight); the
+  black-body factors (the curve fit Tanner Helland published for colour temperature
+  to RGB, written here from its formula: three logarithm fits, normalised to 6500 K);
+  the ramp (each channel's encoded value scaled; non-decreasing, 0 to 65535, sized
+  from the CRTC). Local time through the C library's localtime_r with tzset each read
+  (as sash-ui's clock; sash-wm never depends on sash-ui), so a new time zone is
+  followed. While scheduled, a 60 s timer reads the clock again (after a sleep, a clock
+  change or a zone change, within a minute); otherwise no timer. The timer's switches
+  draw no frame (tested by counting frames); a change made in Settings draws one, as
+  every setting change does.
+- `night_light.available` ("yes"/"no") is sent with the settings; it cannot be set
+  (a new read-only key, like the monitor's).
+- The DRM backend: the ramp through drm-rs `set_gamma` on the CRTC in use (the
+  kernel turns the legacy call into a GAMMA_LUT commit for atomic drivers). A pure
+  decision (`gamma_step`, unit-tested): nothing when the CRTC already has it or the
+  driver refused that value; wait while a page flip is pending, the session is paused
+  or the display is gone; else set. It is asked after every completed flip, so a
+  ramp waiting for a flip goes on then, and costs nothing when nothing changed. The
+  ramp size is read once per modeset. A refusal is logged once and that value is not
+  tried again until it changes, a resume or a modeset; Settings is told
+  "unavailable". Set again after a resume, a reconnect and every mode switch
+  (Smithay's state resets leave GAMMA_LUT alone, so sash-wm also sets daylight at
+  startup, clearing a ramp another program left). Daylight is attempted at a session
+  pause (DRM master is often already gone then: logged at debug level, the console
+  may stay warm while switched away) and set when sash-wm exits: the backend's drop,
+  which runs on a normal quit, SIGTERM, SIGINT and SIGHUP (they end the event loop) and
+  after giving up on the renderer; no Rc cycle keeps the backend alive. Nested: no CRTC,
+  "unavailable".
+- Settings: the Displays page gets a Night light row (what is chosen, Change) that
+  opens its own view (docs/design.md, PROPOSAL): the page does not scroll, and with
+  the four pickers inline the lower rows were cut off at the window's least size. The
+  "Not available yet" group became the Display heading's note. Search finds "night
+  light".
+- Tests: the schedule (each end, across midnight, equal, no clock), the factors, the
+  ramp at sizes 2 to 4096, time parsing, the ramp decision; harness tests with a
+  stand-in ramp (each change reaches it, the schedule around the real local time, the
+  timer only while scheduled, refusals, the shell may not set it; the clock's tick
+  changes the ramp with no frame, mutation: a redraw in the tick fails it) and nested
+  (unavailable, still kept); Settings: the summary on both clocks, the view opens and
+  closes (Back, Escape) with the keyboard where it was, the pickers send the keys,
+  every half hour reachable, everything inside the window at 1220 x 980 and 720 x 480
+  (the Displays page with a mode on trial; the view with all pickers closed, and with
+  either time picker open, on both clocks), the unavailable line; goldens.
+- Not verified: setting the ramp on real hardware. Nothing runs on the real display
+  here and the VM runs are off (virtio-gpu has no ramp anyway). The owner's check on
+  the console: Night light "Always on" (the screen warms at once), each warmth,
+  Scheduled around now and not; a VT switch away and back (warm again on return); a
+  monitor power-off and on; quit with mod+Shift+E (the console in daylight); the
+  log's "gamma ramp" lines.
+- Known limits: a crash (not a clean exit) can leave the console warm until sash-wm
+  starts again; no fade (an owner's question); captures (the debug offscreen capture)
+  show the colours untinted, as the ramp is applied after them; one monitor only.

@@ -84,6 +84,7 @@ for name, res in [("drmModeGetResources", Res), ("drmModeGetConnectorCurrent", C
     getattr(drm, name).restype = C.POINTER(res)
 
 OBJECT_PLANE = 0xEEEEEEEE
+OBJECT_CRTC = 0xCCCCCCCC
 CONNECTOR_TYPES = {0: "Unknown", 1: "VGA", 2: "DVI-I", 3: "DVI-D", 4: "DVI-A", 5: "Composite",
                    6: "SVIDEO", 7: "LVDS", 8: "Component", 9: "DIN", 10: "DP", 11: "HDMI-A",
                    12: "HDMI-B", 13: "TV", 14: "eDP", 15: "Virtual", 16: "DSI", 17: "DPI",
@@ -175,7 +176,16 @@ def probe(path):
         for i in range(r.count_crtcs):
             crtc = drm.drmModeGetCrtc(fd, r.crtcs[i]).contents
             mode = mode_str(crtc.mode) if crtc.mode_valid else "off"
-            print(f"crtc {crtc.crtc_id} (index {i}): {mode}")
+            # Colour management (night light): the legacy gamma size, and the atomic
+            # GAMMA_LUT (with its size), DEGAMMA_LUT and CTM properties if offered.
+            cprops = props_of(fd, crtc.crtc_id, OBJECT_CRTC)
+            colour = [f"gamma_size={crtc.gamma_size}"]
+            for name in ("GAMMA_LUT", "DEGAMMA_LUT", "CTM"):
+                colour.append(f"{name}={'yes' if name in cprops else 'no'}")
+            for name in ("GAMMA_LUT_SIZE", "DEGAMMA_LUT_SIZE"):
+                if name in cprops:
+                    colour.append(f"{name}={cprops[name][0]}")
+            print(f"crtc {crtc.crtc_id} (index {i}): {mode}; {', '.join(colour)}")
         planes = drm.drmModeGetPlaneResources(fd)
         if planes:
             pr = planes.contents

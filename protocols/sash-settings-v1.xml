@@ -23,6 +23,12 @@
     (a mode or "automatic"): validated first, refused if it does not pass, then on
     trial until Settings sets monitor.trial to "keep", or sash-wm goes back by itself
     after 15 s or when monitor.trial is set to "revert".
+
+    Night light (sash-wm's night_light.rs) is four settings: night_light ("off",
+    "on", "scheduled"), night_light.from and night_light.to ("HH:MM" in 30-minute
+    steps) and night_light.warmth (kelvin: "4500", "4000" or "3400"). sash-wm also
+    sends night_light.available ("yes" or "no": whether this output can be warmed),
+    which cannot be set.
   </description>
 
   <interface name="sash_settings_v1" version="1">

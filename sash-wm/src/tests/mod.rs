@@ -19,6 +19,7 @@ mod layer_shell;
 mod limits;
 mod look;
 mod motion;
+mod night_light;
 mod panel;
 mod placement;
 mod popups;

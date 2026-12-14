@@ -168,11 +168,71 @@ struct Drm {
     /// Debug builds: injected renderer faults (SASH_DEBUG_FAIL_SWAPS and friends).
     #[cfg(debug_assertions)]
     render_faults: Faults,
+    /// Night light (night_light.rs): the CRTC's gamma ramp.
+    gamma: Gamma,
     /// For timers that call back into the backend.
     this: Weak<RefCell<Drm>>,
     /// Debug builds: test commits made to fail (fault injection).
     #[cfg(debug_assertions)]
     faults: mode::ModeFaults,
+}
+
+/// Night light on the CRTC's gamma ramp. Smithay's commits never touch the ramp, so it
+/// stays until set again: sash-wm sets its own at startup (daylight clears one an
+/// earlier program left), after a resume and after every modeset, and daylight again
+/// when the session pauses and when sash-wm exits. A ramp is set only between page
+/// flips (deferred to the next completed flip while one is pending) and never draws a
+/// frame.
+#[derive(Default)]
+struct Gamma {
+    /// The temperature wanted (None: daylight).
+    wanted: Option<u32>,
+    /// What the CRTC holds (None: not known; set at the next chance).
+    applied: Option<Option<u32>>,
+    /// The CRTC's ramp size, read once per modeset (None: not read yet).
+    size: Option<usize>,
+    /// The driver refused this value: not tried again until the value changes, a
+    /// resume or a modeset.
+    refused: Option<Option<u32>>,
+}
+
+impl Gamma {
+    /// After a resume or a modeset: the ramp is unknown, read and set again.
+    fn reset(&mut self) {
+        self.applied = None;
+        self.size = None;
+        self.refused = None;
+    }
+}
+
+/// What to do about the ramp.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GammaStep {
+    /// The CRTC has it, or the driver refused it: nothing.
+    Nothing,
+    /// A page flip is pending, the session is paused or the display is gone: later.
+    Wait,
+    Set,
+}
+
+fn gamma_step(gamma: &Gamma, busy: bool) -> GammaStep {
+    if gamma.applied == Some(gamma.wanted) || gamma.refused == Some(gamma.wanted) {
+        GammaStep::Nothing
+    } else if busy {
+        GammaStep::Wait
+    } else {
+        GammaStep::Set
+    }
+}
+
+impl Drop for Drm {
+    /// sash-wm exits (also after giving up on the renderer): daylight back on the CRTC
+    /// while sash-wm still holds the device.
+    fn drop(&mut self) {
+        if !self.tracker.is_paused() {
+            self.restore_gamma();
+        }
+    }
 }
 
 /// The firsts after a resume, for timing points (recorder and debug log only).
@@ -369,6 +429,7 @@ pub fn start(
             egl_display: display.clone(),
             #[cfg(debug_assertions)]
             render_faults: Faults::from_env(|name| std::env::var(name).ok()),
+            gamma: Gamma::default(),
             this: this.clone(),
             #[cfg(debug_assertions)]
             faults,
@@ -389,6 +450,16 @@ pub fn start(
         let drm = drm_for_modes.upgrade()?;
         let mut drm = drm.borrow_mut();
         drm.change_mode(change, state)
+    }));
+    // Night light (night_light.rs): the warmth goes on the CRTC's ramp.
+    let drm_for_gamma = Rc::downgrade(&drm);
+    state.night_light.set = Some(Box::new(move |wanted| {
+        let Some(drm) = drm_for_gamma.upgrade() else {
+            return false;
+        };
+        let mut drm = drm.borrow_mut();
+        drm.gamma.wanted = wanted;
+        drm.apply_gamma()
     }));
     // The pointer settings (settings.rs) reach every libinput device.
     let drm_for_settings = Rc::downgrade(&drm);
@@ -445,8 +516,9 @@ pub fn start(
         Err(err) => tracing::warn!(%err, "no udev monitor; a disconnect is not noticed"),
     }
 
-    // The first frame.
+    // The first frame; the ramp follows its page flip.
     drm.borrow_mut().render(state);
+    state.update_night_light();
     Ok(())
 }
 
@@ -1206,7 +1278,10 @@ impl Drm {
             Ok(_) => {}
             Err(err) => tracing::warn!(%err, "page flip completion failed"),
         }
-        if let Some(frame) = self.queued.take() {
+        let flipped = self.queued.take();
+        // Between flips: a ramp waiting for one goes on now.
+        self.apply_gamma();
+        if let Some(frame) = flipped {
             // The frame is on screen now: from the input it shows to here is what the
             // user waited.
             let input_to_frame_us = frame.input_since.map(|t| t.elapsed().as_micros() as u64);
@@ -1391,6 +1466,7 @@ impl Drm {
                     "display connected again: full modeset"
                 );
                 self.modeset_pending = true;
+                self.gamma.reset();
                 if self.pacer.set_connected(true) {
                     self.render(state);
                 }
@@ -1403,6 +1479,79 @@ impl Drm {
     /// from the next frame on; the compositor, the output clients see, the layout area
     /// (the normal output-resize path) and the pacing follow. Returns false if none
     /// passes (the display stays dark).
+    /// The CRTC's ramp size, read once per modeset (0: none, or not readable).
+    fn gamma_size(&mut self) -> usize {
+        if let Some(size) = self.gamma.size {
+            return size;
+        }
+        let size = match self.device.get_crtc(self.compositor.crtc()) {
+            Ok(info) => info.gamma_length() as usize,
+            Err(err) => {
+                tracing::debug!(%err, "CRTC not read for night light");
+                0
+            }
+        };
+        self.gamma.size = Some(size);
+        size
+    }
+
+    /// The ramp for the warmth wanted, if it is not on the CRTC yet and no page flip is
+    /// pending (else at the next completed flip; called after every flip, so it does
+    /// nothing at all when nothing changed). True if this output can be warmed.
+    fn apply_gamma(&mut self) -> bool {
+        let busy = self.queued.is_some() || self.tracker.is_paused() || !self.pacer.is_connected();
+        match gamma_step(&self.gamma, busy) {
+            GammaStep::Nothing => return self.gamma.refused.is_none(),
+            GammaStep::Wait => return self.gamma.refused.is_none() && self.gamma_size() >= 2,
+            GammaStep::Set => {}
+        }
+        let size = self.gamma_size();
+        let Some([red, green, blue]) = crate::night_light::ramp(size, self.gamma.wanted) else {
+            // No ramp on this CRTC: nothing to set, ever (until a modeset).
+            self.gamma.refused = Some(self.gamma.wanted);
+            return false;
+        };
+        match self
+            .device
+            .set_gamma(self.compositor.crtc(), &red, &green, &blue)
+        {
+            Ok(()) => {
+                self.gamma.applied = Some(self.gamma.wanted);
+                self.gamma.refused = None;
+                tracing::info!(kelvin = self.gamma.wanted, size, "gamma ramp set");
+                true
+            }
+            // Master already gone (the session pausing): set again after the resume.
+            Err(err) if master_gone(&err) => true,
+            Err(err) => {
+                tracing::warn!(%err, "the gamma ramp was refused: no night light");
+                self.gamma.refused = Some(self.gamma.wanted);
+                false
+            }
+        }
+    }
+
+    /// Daylight on the CRTC, if a warm ramp is on it (attempted at a session pause, when
+    /// DRM master is often already gone, and at exit).
+    fn restore_gamma(&mut self) {
+        if matches!(self.gamma.applied, Some(Some(_))) {
+            let size = self.gamma_size();
+            if let Some([red, green, blue]) = crate::night_light::ramp(size, None) {
+                match self
+                    .device
+                    .set_gamma(self.compositor.crtc(), &red, &green, &blue)
+                {
+                    Ok(()) => tracing::info!("gamma ramp back to daylight"),
+                    Err(err) if master_gone(&err) => {
+                        tracing::debug!(%err, "gamma ramp not reset: DRM master already gone")
+                    }
+                    Err(err) => tracing::warn!(%err, "the gamma ramp was not reset"),
+                }
+            }
+        }
+        self.gamma.applied = None;
+    }
+
     fn switch_mode(&mut self, candidates: &[Mode], state: &mut Sash, why: &str) -> bool {
         tracing::info!(
             candidates = ?candidates.iter().map(mode_name).collect::<Vec<_>>(),
@@ -1426,6 +1575,8 @@ impl Drm {
         output::set_mode(&self.output, mode.into());
         let (width, height) = mode.size();
         state.set_layout_area((width as i32, height as i32).into());
+        // A modeset: the ramp is read and set again after the next flip.
+        self.gamma.reset();
         true
     }
 
@@ -1491,7 +1642,11 @@ impl Drm {
                 self.watchdog.reset();
             }
             Step::SuspendInput => self.libinput.suspend(),
-            Step::PauseDrm => self.device.pause(),
+            Step::PauseDrm => {
+                // The console (or another session) gets daylight back.
+                self.restore_gamma();
+                self.device.pause();
+            }
             Step::ActivateDrm => {
                 if let Err(err) = self.device.activate(true) {
                     tracing::error!(%err, "could not take the DRM device back");
@@ -1501,6 +1656,8 @@ impl Drm {
                 if let Err(err) = self.compositor.reset_state() {
                     tracing::warn!(%err, "DRM state reset failed");
                 }
+                // Read and set again after the next flip.
+                self.gamma.reset();
             }
             Step::ResumeInput => {
                 if self.libinput.resume().is_err() {
@@ -1536,7 +1693,53 @@ impl Drm {
 
 #[cfg(test)]
 mod tests {
-    use super::{master_gone, validate};
+    use super::{Gamma, GammaStep, gamma_step, master_gone, validate};
+
+    /// Night light's ramp: set once per change, between flips; nothing after it is on
+    /// the CRTC (every flip asks); a refused value is not tried again until the value
+    /// changes or a reset (resume, modeset); a reset sets it again.
+    #[test]
+    fn the_ramp_is_set_once_per_change_and_never_retried_after_a_refusal() {
+        let mut g = Gamma::default();
+        assert_eq!(gamma_step(&g, false), GammaStep::Set, "daylight at startup");
+        assert_eq!(
+            gamma_step(&g, true),
+            GammaStep::Wait,
+            "not while a flip is pending"
+        );
+        g.applied = Some(None);
+        assert_eq!(
+            gamma_step(&g, false),
+            GammaStep::Nothing,
+            "every later flip"
+        );
+        g.wanted = Some(4000);
+        assert_eq!(gamma_step(&g, true), GammaStep::Wait);
+        assert_eq!(gamma_step(&g, false), GammaStep::Set);
+        g.refused = Some(Some(4000));
+        assert_eq!(
+            gamma_step(&g, false),
+            GammaStep::Nothing,
+            "refused: not again"
+        );
+        g.wanted = Some(3400);
+        assert_eq!(
+            gamma_step(&g, false),
+            GammaStep::Set,
+            "a new value is tried"
+        );
+        g.applied = Some(Some(3400));
+        g.refused = None;
+        assert_eq!(gamma_step(&g, false), GammaStep::Nothing);
+        g.size = Some(1024);
+        g.reset();
+        assert_eq!((g.applied, g.size, g.refused), (None, None, None));
+        assert_eq!(
+            gamma_step(&g, false),
+            GammaStep::Set,
+            "after a resume or modeset"
+        );
+    }
 
     /// The race at a session pause (stage C run 4): "Permission denied (os error 13)"
     /// is the expected refusal; other errors are not.

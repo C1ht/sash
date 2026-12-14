@@ -51,6 +51,7 @@ mod layer_shell;
 mod layout;
 mod limits;
 mod motion;
+mod night_light;
 mod output;
 mod popups;
 mod programs;

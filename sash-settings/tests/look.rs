@@ -83,6 +83,11 @@ fn defaults() -> SettingsApp {
         ("pointer.natural_scrolling", "off"),
         ("pointer.tap_to_click", "on"),
         ("cursor.size", "24"),
+        ("night_light", "off"),
+        ("night_light.from", "20:00"),
+        ("night_light.to", "07:00"),
+        ("night_light.warmth", "4000"),
+        ("night_light.available", "yes"),
     ] {
         app.values.insert(k.into(), v.into());
     }
@@ -2125,4 +2130,197 @@ fn each_apps_volume() {
     assert!(away.contains(&Request::WatchStreams(false)), "{away:?}");
     let back = press_named(&mut app, "Sound").audio;
     assert!(back.contains(&Request::WatchStreams(true)), "{back:?}");
+}
+
+/// Every named control in `names` lies inside the window, at full height.
+fn inside(app: &SettingsApp, (w, h): (u32, u32), names: &[&str], what: &str) {
+    assert!(app.ui.issues().is_empty(), "{what}: {:?}", app.ui.issues());
+    for t in names {
+        let node = named(app, t).unwrap_or_else(|| panic!("{what}: {t} missing"));
+        let r = app.ui.tree().get(node).unwrap().rect();
+        assert!(
+            r.h >= 30 && r.x >= 0 && r.y >= 0 && r.x + r.w <= w as i32 && r.y + r.h <= h as i32,
+            "{what}: {t} at {r:?}"
+        );
+    }
+}
+
+fn at_size(app: &mut SettingsApp, (w, h): (u32, u32)) {
+    app.set_width(w);
+    app.rebuild();
+    View::configure(&mut app.ui, (w, h));
+    let mut pixels = vec![0u8; (w * h * 4) as usize];
+    let mut canvas =
+        Canvas::new(&mut pixels, w, h, Rect::new(0, 0, w as i32, h as i32)).expect("canvas");
+    app.ui.draw(&mut canvas);
+}
+
+/// Night light: a row on the Displays page (what is chosen, and Change) opens its own
+/// view (the page does not scroll): the mode, the two times (half hours in pages,
+/// written as the clock setting says) and the warmth, each a picker that sends
+/// sash-wm's key. Everything fits the window at its least size and its usual size,
+/// with a mode on trial, with either time picker open, on both clocks. Back and Escape
+/// close the view; a display that cannot be warmed says so.
+#[test]
+fn displays_night_light() {
+    let mut app = defaults();
+    for (k, v) in [
+        (
+            "monitor.modes",
+            "5120x1440@239761,5120x1440@119986,3840x1080@119974,1920x1080@60000",
+        ),
+        ("monitor.current", "5120x1440@239761"),
+        ("monitor.recommended", "5120x1440@239761"),
+        ("monitor.trial", "on"),
+        ("monitor.mode", "automatic"),
+    ] {
+        app.values.insert(k.into(), v.into());
+    }
+    app.page = Page::Displays;
+    for size in [WINDOW, (720, 480)] {
+        at_size(&mut app, size);
+        inside(
+            &app,
+            size,
+            &[
+                "Keep the new display settings",
+                "Go back to the previous display settings",
+                "Resolution",
+                "Refresh rate",
+                "Change night light",
+            ],
+            &format!("Displays {size:?}"),
+        );
+    }
+    app.values.insert("monitor.trial".into(), "off".into());
+    // The summary.
+    for (mode, clock, text) in [
+        ("off", "on", "Off"),
+        ("on", "on", "Always on, medium"),
+        ("scheduled", "on", "20:00 to 07:00, medium"),
+        ("scheduled", "off", "8:00 PM to 7:00 AM, medium"),
+    ] {
+        app.values.insert("night_light".into(), mode.into());
+        app.values.insert("clock.24_hour".into(), clock.into());
+        app.rebuild();
+        let _ = draw(&mut app);
+        assert!(
+            texts(&app).iter().any(|t| t == text),
+            "{text}: {:?}",
+            texts(&app)
+        );
+    }
+    app.values.insert("night_light".into(), "off".into());
+    app.values.insert("clock.24_hour".into(), "on".into());
+    at_size(&mut app, WINDOW);
+    // Open: Back has the keyboard.
+    let _ = press_named(&mut app, "Change night light");
+    let _ = draw(&mut app);
+    assert!(app.night_view);
+    assert_eq!(app.ui.focused(), named(&app, "Back"));
+    let rows = ["Back", "Night light", "From", "To", "Warmth"];
+    for clock in ["on", "off"] {
+        app.values.insert("clock.24_hour".into(), clock.into());
+        for size in [WINDOW, (720, 480)] {
+            at_size(&mut app, size);
+            inside(
+                &app,
+                size,
+                &rows,
+                &format!("closed, clock {clock}, {size:?}"),
+            );
+            // Each half hour as its button says it on this clock.
+            let label = |n: u32| {
+                let (h, m) = (n / 2, n % 2 * 30);
+                if clock == "on" {
+                    format!("{h:02}:{m:02}")
+                } else {
+                    let h12 = if h % 12 == 0 { 12 } else { h % 12 };
+                    format!("{h12}:{m:02} {}", if h < 12 { "AM" } else { "PM" })
+                }
+            };
+            for (key, chosen) in [("From", label(40)), ("To", label(14))] {
+                let _ = press_named(&mut app, key);
+                at_size(&mut app, size);
+                let what = format!("{key} open, clock {clock}, {size:?}");
+                let times: Vec<String> = (0..48)
+                    .map(label)
+                    .filter(|t| named(&app, t).is_some())
+                    .collect();
+                assert!(times.contains(&chosen), "{what}: the chosen time's page");
+                assert!(
+                    times.len() >= 4 && times.len() < 48,
+                    "{what}: paged, {times:?}"
+                );
+                let mut names: Vec<&str> = times.iter().map(String::as_str).collect();
+                names.extend(["Earlier times", "Later times", key]);
+                inside(&app, size, &names, &what);
+                let _ = press_named(&mut app, key);
+            }
+        }
+    }
+    app.values.insert("clock.24_hour".into(), "on".into());
+    at_size(&mut app, WINDOW);
+    let _ = press_named(&mut app, "Night light");
+    let out = press_named(&mut app, "Scheduled");
+    assert_eq!(out.settings, [("night_light", "scheduled".to_owned())]);
+    let _ = press_named(&mut app, "Warmth");
+    let out = press_named(&mut app, "Strong");
+    assert_eq!(out.settings, [("night_light.warmth", "3400".to_owned())]);
+    let _ = press_named(&mut app, "From");
+    let _ = draw(&mut app);
+    app.ui.advance(std::time::Duration::from_secs(5));
+    let (w, h) = WINDOW;
+    golden("settings-night-light-from-dark-x1", &draw(&mut app), w, h);
+    let out = press_named(&mut app, "21:30");
+    assert_eq!(out.settings, [("night_light.from", "21:30".to_owned())]);
+    // Every half hour is reachable, from the first page to the last.
+    app.values.insert("night_light.from".into(), "00:00".into());
+    app.rebuild();
+    let _ = draw(&mut app);
+    if named(&app, "Later times").is_none() {
+        let _ = press_named(&mut app, "From");
+        let _ = draw(&mut app);
+    }
+    assert!(named(&app, "00:00").is_some() && named(&app, "23:30").is_none());
+    let mut seen = std::collections::BTreeSet::new();
+    for _ in 0..48 {
+        for n in 0..48 {
+            let t = format!("{:02}:{:02}", n / 2, n % 2 * 30);
+            if named(&app, &t).is_some() {
+                seen.insert(t);
+            }
+        }
+        let later = named(&app, "Later times").expect("Later");
+        if app.ui.tree().is_disabled(later) {
+            break;
+        }
+        let _ = press(&mut app, later);
+        let _ = draw(&mut app);
+    }
+    assert_eq!(seen.len(), 48, "every half hour on some page");
+    // Cannot be warmed: said, the choices stay.
+    app.values
+        .insert("night_light.available".into(), "no".into());
+    app.rebuild();
+    let _ = draw(&mut app);
+    assert!(
+        texts(&app)
+            .iter()
+            .any(|s| s.starts_with("This display cannot be warmed"))
+    );
+    assert!(named(&app, "Night light").is_some());
+    assert!(app.ui.issues().is_empty(), "{:?}", app.ui.issues());
+    // Escape closes the view (an open picker first); the keyboard is on Change.
+    app.ui.key(sash_ui::Key::Escape, std::time::Duration::ZERO);
+    let _ = app.react();
+    app.ui.key(sash_ui::Key::Escape, std::time::Duration::ZERO);
+    let out = app.react();
+    assert!(!out.quit && !app.night_view);
+    let _ = draw(&mut app);
+    assert_eq!(app.ui.focused(), named(&app, "Change night light"));
+    // Back too.
+    let _ = press_named(&mut app, "Change night light");
+    let _ = press_named(&mut app, "Back");
+    assert!(!app.night_view);
 }
