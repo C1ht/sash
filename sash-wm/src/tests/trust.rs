@@ -41,6 +41,15 @@ fn helper(mode: &str, out: &Path, harness: &Harness) -> Command {
     command
 }
 
+/// A harness for tests that start real processes (each starts this test binary, twice
+/// with a child): 30 s, as the other real-process tests, since the full parallel run
+/// can hold a process start past the default (seen in the check runs of P2 and W2).
+fn process_harness() -> Harness {
+    let mut harness = Harness::new();
+    harness.timeout = std::time::Duration::from_secs(30);
+    harness
+}
+
 /// A fresh directory under the system temp directory, removed when dropped.
 struct Scratch(PathBuf);
 
@@ -212,7 +221,7 @@ fn a_normal_client_sees_no_privileged_global_and_a_guessed_bind_fails() {
 #[test]
 fn a_spawned_client_sees_it_and_loses_it_when_its_connection_closes() {
     let dir = Scratch::new();
-    let mut harness = Harness::new();
+    let mut harness = process_harness();
     let out = dir.file("spawned");
     let command = helper("spawned", &out, &harness);
     let pid = harness
@@ -247,7 +256,7 @@ fn a_spawned_client_sees_it_and_loses_it_when_its_connection_closes() {
 #[test]
 fn a_spawned_clients_child_is_unprivileged() {
     let dir = Scratch::new();
-    let mut harness = Harness::new();
+    let mut harness = process_harness();
     let out = dir.file("fork");
     let command = helper("fork", &out, &harness);
     harness
@@ -281,7 +290,7 @@ fn software_started_for_real_reads_settings_and_its_apps_get_nothing() {
 
 fn first_party_app_for_real(role: crate::trust::Role, name: &str) {
     let dir = Scratch::new();
-    let mut harness = Harness::new();
+    let mut harness = process_harness();
     let out = dir.file(name);
     let command = helper("fork", &out, &harness);
     harness
@@ -327,7 +336,7 @@ fn first_party_app_for_real(role: crate::trust::Role, name: &str) {
 #[test]
 fn claims_and_paths_give_no_privilege() {
     let dir = Scratch::new();
-    let mut harness = Harness::new();
+    let mut harness = process_harness();
     let out = dir.file("public");
     let mut command = helper("child", &out, &harness);
     command.env("WAYLAND_DISPLAY", &harness.server.socket_name);
@@ -355,7 +364,7 @@ fn claims_and_paths_give_no_privilege() {
 #[test]
 fn the_server_survives_every_failure() {
     let dir = Scratch::new();
-    let mut harness = Harness::new();
+    let mut harness = process_harness();
     let missing = Command::new("/nonexistent/sash-first-party-client");
     assert!(
         harness
@@ -391,7 +400,7 @@ fn the_server_survives_every_failure() {
 #[test]
 fn a_privileged_clients_own_descriptor_never_becomes_a_connection() {
     let dir = Scratch::new();
-    let mut harness = Harness::new();
+    let mut harness = process_harness();
     let out = dir.file("shm");
     let command = helper("own-fd-shm", &out, &harness);
     harness
@@ -495,7 +504,7 @@ fn the_real_shell_starts_the_autostart_entries_at_login_unprivileged() {
     let shell = shell_binary();
     let exe = std::env::current_exe().expect("the test binary");
     let dir = Scratch::new();
-    let mut harness = Harness::new();
+    let mut harness = process_harness();
     let out = dir.file("started");
     let user = dir.file("config/autostart");
     let system = dir.file("etc/autostart");
@@ -618,7 +627,7 @@ fn the_real_shell_gets_privilege_and_the_apps_it_starts_do_not() {
     let exe = std::env::current_exe().expect("the test binary");
 
     let dir = Scratch::new();
-    let mut harness = Harness::new();
+    let mut harness = process_harness();
     let out = dir.file("child");
     // The terminal entry runs a script that starts this binary's helper in "child"
     // mode (the shell gives apps a clean environment, so the script sets the helper's

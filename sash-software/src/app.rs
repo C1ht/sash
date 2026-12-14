@@ -393,11 +393,7 @@ impl SoftwareApp {
             (Some(id), Some(text)) => Some((id, text)),
             _ => None,
         };
-        // What is installed and can be updated changed.
-        if let Some(w) = &self.worker {
-            w.send(Request::Installed);
-            w.send(Request::Updates);
-        }
+        // The worker reads what is installed and can be updated after each job.
         self.rebuild();
     }
 

@@ -1880,3 +1880,54 @@ running after the window closes. Steps W1 and W2 (CLAUDE.md, "Software").
 - Known limits: FLATPAK_USER_DIR and extra system installations
   (/etc/flatpak/installations.d) are not read; whether flatpak hands the activation
   token to the sandboxed app depends on flatpak (not verified here).
+
+## Settings: the remaining pages, investigation (2026-12-14)
+
+docs/settings-pages-investigation.md: per-app volume (small, no setting), night light
+(the CRTC gamma ramp or a final colour pass; new settings proposed), a lock screen
+before idle and power (screen off and sleep would otherwise leave the session open;
+new settings proposed), app permissions (toggles on Software's app page, Settings
+linking there; or a crate question), editing keybinds (large), then scale and
+arrangement as milestones. Waiting for the owner.
+
+## Software: a real run of the worker (2026-12-14)
+
+Software's flatpak worker (the code the window uses) driven by a scratch program in a
+throwaway debian:trixie container against flatpak 1.16.6 and Flathub (nothing on the
+owner's machine): Prepare added Flathub and fetched the catalogue (3397 apps, loaded
+in 264 ms); permissions read before and after installing (files: home, network,
+graphics for OpenTTD), a made-up id gives PermissionsUnknown; an install cancelled at
+its first progress ends Cancelled with nothing installed; OpenTTD installed with its
+runtime in 27 s, progress rising from 0 to 100 % across both (the per-step sums
+hold); the exported desktop file found (`/usr/bin/flatpak run --branch=stable
+--arch=x86_64 --command=openttd org.openttd.OpenTTD`); update one and update all Ok;
+remove Ok, a second remove Failed; with no network at all Prepare reports Offline;
+without flatpak, NoFlatpak. Found: the window asked for the installed and update
+lists after each job, which the worker already does (removed). Not run: the window
+itself (it needs a display), and focus of an app opened from it.
+
+## Window manager requirements: what is left (2026-12-14)
+
+Built: decisions 1 to 4 (gaps and edges, M18a; the two settings; sloppy focus, M19a;
+placement at the pointer, M19b and M19c), minimize (the window keeps its leaf as a
+placeholder) and needs-attention. Left:
+
+- **G1, decision 5: only windows the user started take focus.** Today a window with
+  no token still takes focus when it maps unless the typing guard holds it back
+  (M19a, "interim until E5"). G1: a window takes focus and the pointer placement only
+  with a valid token from sash-shell (single use, 34 s); any other opens unfocused in
+  the default spot with needs-attention in the dock; the typing guard goes. Blocked on
+  open question a (apps started from a terminal have no token: with G1 as written
+  they would never get focus).
+- **G2, decision 6: snapped groups.** Snapped windows on a monitor form a tree of
+  zones built with the tiling rectangle code; dragging a shared edge moves the
+  neighbours (mouse and keyboard), an outer-edge resize or a move unsnaps, minimum
+  sizes stop the edge, overlapping floating windows are not members; zones limited to
+  halves, thirds and quarters (thirds are new). No open question blocks it.
+- Open questions, as recorded: a (terminal apps: a new window whose process descends
+  from the focused window's process counts as user-started), b (minimize in tiling:
+  the proposal releases the tile, which differs from what was built in E5, where the
+  leaf stays as a placeholder), c (raise on focus in floating mode: proposed no), and
+  whether resize zones return on screen edges now that those edges have their border.
+
+Proposed order: G2 first (decided, unblocked), then G1 once question a is answered.

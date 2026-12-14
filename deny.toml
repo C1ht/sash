@@ -4,10 +4,10 @@
 all-features = true
 
 [advisories]
-ignore = [
-    # cgmath is unmaintained. Pulled in by smithay 0.7.0; remove when Smithay drops cgmath.
-    "RUSTSEC-2026-0196",
-]
+# cgmath 0.18.0 (through smithay 0.7.0) has two informational advisories: unmaintained
+# (RUSTSEC-2026-0196) and an unsound Matrix*::swap_columns (RUSTSEC-2026-0197), which
+# Sash never calls. cargo-deny 0.22.3 with this configuration encounters neither
+# (checked 2026-12-14), so the old ignore of 0196 matched nothing and was removed.
 
 [licenses]
 allow = [
