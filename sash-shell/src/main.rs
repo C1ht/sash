@@ -41,6 +41,9 @@ fn main() {
         // the session itself: nested, they are the host desktop's.
         .with_lock_pam(Some(sash_shell::pam::Service::system()))
         .with_logind(std::env::var_os("SASH_OWN_SESSION").is_some_and(|v| v == "1"))
+        // What plays, for the lock screen's media card (MPRIS on the session bus,
+        // CLAUDE.md, "The media card"); only here, never in tests.
+        .with_media(Some(sash_shell::system::media::Media::session()))
         .with_brightness(
             sash_shell::system::brightness::Logind::system()
                 .map(|l| Box::new(l) as Box<dyn sash_shell::system::brightness::Brightness>),

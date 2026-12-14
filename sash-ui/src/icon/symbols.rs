@@ -67,10 +67,15 @@ pub enum Symbol {
     Eject,
     ArrowUp,
     ArrowDown,
+    /// Media controls (the lock screen's media card): Tabler's filled variants.
+    SkipBack,
+    Play,
+    Pause,
+    SkipForward,
 }
 
 impl Symbol {
-    pub const ALL: [Symbol; 60] = [
+    pub const ALL: [Symbol; 64] = [
         Symbol::Power,
         Symbol::Restart,
         Symbol::Suspend,
@@ -131,6 +136,10 @@ impl Symbol {
         Symbol::Eject,
         Symbol::ArrowUp,
         Symbol::ArrowDown,
+        Symbol::SkipBack,
+        Symbol::Play,
+        Symbol::Pause,
+        Symbol::SkipForward,
     ];
 
     /// The Tabler file name (without ".svg").
@@ -196,6 +205,10 @@ impl Symbol {
             Symbol::Eject => "player-eject",
             Symbol::ArrowUp => "arrow-up",
             Symbol::ArrowDown => "arrow-down",
+            Symbol::SkipBack => "player-skip-back-filled",
+            Symbol::Play => "player-play-filled",
+            Symbol::Pause => "player-pause-filled",
+            Symbol::SkipForward => "player-skip-forward-filled",
         }
     }
 
@@ -262,6 +275,10 @@ impl Symbol {
             Symbol::Eject => "Eject",
             Symbol::ArrowUp => "Ascending",
             Symbol::ArrowDown => "Descending",
+            Symbol::SkipBack => "Previous",
+            Symbol::Play => "Play",
+            Symbol::Pause => "Pause",
+            Symbol::SkipForward => "Next",
         }
     }
 
@@ -327,6 +344,12 @@ impl Symbol {
             Symbol::Eject => include_bytes!("../../icons/tabler/player-eject.svg"),
             Symbol::ArrowUp => include_bytes!("../../icons/tabler/arrow-up.svg"),
             Symbol::ArrowDown => include_bytes!("../../icons/tabler/arrow-down.svg"),
+            Symbol::SkipBack => include_bytes!("../../icons/tabler/player-skip-back-filled.svg"),
+            Symbol::Play => include_bytes!("../../icons/tabler/player-play-filled.svg"),
+            Symbol::Pause => include_bytes!("../../icons/tabler/player-pause-filled.svg"),
+            Symbol::SkipForward => {
+                include_bytes!("../../icons/tabler/player-skip-forward-filled.svg")
+            }
         }
     }
 }

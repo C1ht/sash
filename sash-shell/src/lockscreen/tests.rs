@@ -47,7 +47,15 @@ fn shown() -> Shown {
 fn screen(mode: Mode) -> LockScreen {
     let mut s = LockScreen::new(loader(), shown());
     s.set_mode(mode, Duration::ZERO);
-    View::configure(&mut s.ui, (1280, 800));
+    s.configure((1280, 800));
+    s
+}
+
+/// Room for the notification cards and the media card (1280 x 1000).
+fn tall(mode: Mode) -> LockScreen {
+    let mut s = LockScreen::new(loader(), shown());
+    s.set_mode(mode, Duration::ZERO);
+    s.configure((1280, 1000));
     s
 }
 
@@ -269,14 +277,24 @@ fn wallpaper(w: u32, h: u32) -> Vec<u8> {
 }
 
 fn render(mode: Mode, scale: f32, logical: (u32, u32)) -> (Vec<u8>, u32, u32) {
+    render_with(mode, scale, logical, None)
+}
+
+fn render_with(
+    mode: Mode,
+    scale: f32,
+    logical: (u32, u32),
+    media: Option<MediaCard>,
+) -> (Vec<u8>, u32, u32) {
     let (w, h) = (
         (logical.0 as f32 * scale) as u32,
         (logical.1 as f32 * scale) as u32,
     );
     let mut s = LockScreen::new(loader(), shown());
     s.set_mode(mode, Duration::ZERO);
+    s.set_media(media, Duration::from_secs(84));
     s.ui.set_scale(scale);
-    View::configure(&mut s.ui, (w, h));
+    s.configure((w, h));
     let paper = wallpaper(w, h);
     let mut pixels = vec![0u8; (w * h * 4) as usize];
     let mut canvas = Canvas::new(&mut pixels, w, h, Rect::new(0, 0, w as i32, h as i32))
@@ -489,4 +507,285 @@ fn frames_of_a_change_draw_only_what_changed() {
         }
         assert!(!s.animating(), "{mode:?}: done");
     }
+}
+
+/// A made-up cover: a teal-to-gold field with a pale disc (no picture of anything).
+fn art() -> Arc<Art> {
+    let side = crate::system::media::ART_KEPT;
+    let mut rgba = Vec::with_capacity((side * side * 4) as usize);
+    for y in 0..side {
+        for x in 0..side {
+            let t = (x + y) as f32 / (2 * side) as f32;
+            let (dx, dy) = (x as f32 - side as f32 * 0.6, y as f32 - side as f32 * 0.3);
+            let disc = (dx * dx + dy * dy).sqrt() < side as f32 * 0.17;
+            let c = if disc {
+                [194.0, 169.0, 75.0]
+            } else {
+                [27.0 + 30.0 * t, 74.0 + 40.0 * t, 87.0 - 10.0 * t]
+            };
+            rgba.extend_from_slice(&[c[0] as u8, c[1] as u8, c[2] as u8, 255]);
+        }
+    }
+    Arc::new(Art { rgba, side })
+}
+
+fn media(playing: bool) -> MediaCard {
+    MediaCard {
+        key: 1,
+        title: ClientText::from("Night Route"),
+        artist: ClientText::from("Halden Quartet"),
+        player: ClientText::from("Player"),
+        icon: None,
+        art: Some(art()),
+        length: Some(Duration::from_secs(222)),
+        playing,
+        can_previous: true,
+        can_next: true,
+        can_play_pause: true,
+    }
+}
+
+fn node_named(s: &LockScreen, name: &str) -> NodeId {
+    s.ui.semantics()
+        .iter()
+        .find(|x| matches!(x.name, Some(Text::Own(n)) if n == name))
+        .map(|x| x.id)
+        .unwrap_or_else(|| panic!("{name}"))
+}
+
+fn rect_of(s: &LockScreen, id: NodeId) -> Rect {
+    s.ui.tree().get(id).unwrap().rect()
+}
+
+/// The card sits 8 under the notification cards, 377 wide, the avatar 55 under it; its
+/// buttons are one tab stop (named), play/pause 44 between two 34s, centred.
+#[test]
+fn the_media_card_sits_under_the_cards() {
+    let mut s = tall(Mode::Active);
+    let avatar_before = rect_of(&s, s.parts.avatar.unwrap());
+    let redraw = s.set_media(Some(media(true)), Duration::from_secs(84));
+    assert_eq!(redraw, Redraw::All, "the block grew");
+    assert_eq!(s.ui.issues(), vec![]);
+    let card = rect_of(&s, s.parts.card.unwrap());
+    assert_eq!(card.w, MEDIA_WIDTH);
+    assert_eq!(
+        card.h,
+        13 + 55 + 13 + 17 + 6 + 44 + 8,
+        "the mockup's height"
+    );
+    let cards = rect_of(&s, s.parts.cards.unwrap());
+    assert_eq!(card.y - (cards.y + cards.h), CARDS_APART);
+    let avatar = rect_of(&s, s.parts.avatar.unwrap());
+    assert_eq!(avatar.y - (card.y + card.h), CARDS_TO_AVATAR);
+    // The block keeps its bottom: everything above the avatar moved up.
+    assert_eq!(
+        avatar.y, avatar_before.y,
+        "the view still ends 76 from the bottom"
+    );
+    let [prev, play, next] = ["Previous", "Pause", "Next"].map(|n| rect_of(&s, node_named(&s, n)));
+    assert_eq!((prev.w, play.w, next.w), (34, 44, 34));
+    assert_eq!(play.x - (prev.x + prev.w), CONTROLS_GAP);
+    let centre = card.x + card.w / 2;
+    assert!((play.x + play.w / 2 - centre).abs() <= 1, "centred");
+    let art = rect_of(&s, s.parts.art.unwrap());
+    assert_eq!((art.x - card.x, art.y - card.y, art.w), (13, 13, 55));
+    // One tab stop for the three (arrows inside), after the password view's.
+    let stops = names(&s);
+    assert!(stops.iter().any(|n| n == "Previous"), "{stops:?}");
+    // Gone: the block as it was.
+    assert_eq!(s.set_media(None, Duration::ZERO), Redraw::All);
+    assert_eq!(rect_of(&s, s.parts.avatar.unwrap()), avatar_before);
+    assert!(!labels(&s).iter().any(|l| l == "Previous"));
+}
+
+/// No notification cards: the media card alone, 55 above the avatar.
+#[test]
+fn the_media_card_alone() {
+    let mut s = LockScreen::new(
+        loader(),
+        Shown {
+            notes: Vec::new(),
+            ..shown()
+        },
+    );
+    s.set_media(Some(media(true)), Duration::ZERO);
+    s.configure((1280, 1000));
+    let card = rect_of(&s, s.parts.card.unwrap());
+    let cards = rect_of(&s, s.parts.cards.unwrap());
+    assert_eq!(card.y, cards.y + cards.h, "no space above it");
+    let avatar = rect_of(&s, s.parts.avatar.unwrap());
+    assert_eq!(avatar.y - (card.y + card.h), CARDS_TO_AVATAR);
+}
+
+/// The buttons ask; play becomes pause in place (the same node, the focus kept); what
+/// the player cannot do is unavailable.
+#[test]
+fn the_buttons_ask_and_change_in_place() {
+    let mut s = tall(Mode::Active);
+    let card = media(true);
+    s.set_media(Some(card.clone()), Duration::from_secs(84));
+    assert_eq!(
+        press(&mut s, "Pause"),
+        vec![Pressed::Media(MediaCall::PlayPause)]
+    );
+    assert_eq!(press(&mut s, "Next"), vec![Pressed::Media(MediaCall::Next)]);
+    assert_eq!(
+        press(&mut s, "Previous"),
+        vec![Pressed::Media(MediaCall::Previous)]
+    );
+    let play = node_named(&s, "Pause");
+    s.ui.set_focus(Some(play));
+    let paused = MediaCard {
+        playing: false,
+        ..card.clone()
+    };
+    let redraw = s.set_media(Some(paused.clone()), Duration::from_secs(84));
+    assert!(matches!(redraw, Redraw::Rects(_)), "only the card");
+    assert_eq!(node_named(&s, "Play"), play, "the same button");
+    assert_eq!(s.ui.focused(), Some(play), "the focus stays");
+    let mut cannot = paused.clone();
+    cannot.can_next = false;
+    s.set_media(Some(cannot), Duration::from_secs(84));
+    assert!(!names(&s).iter().any(|n| n == "Next"), "unavailable");
+    // Another track: rebuilt, the focus on the same button of the new card.
+    let mut other = paused.clone();
+    other.title = ClientText::from("Harbour Lights");
+    let redraw = s.set_media(Some(other), Duration::ZERO);
+    assert!(
+        matches!(redraw, Redraw::Rects(_)),
+        "the same size in the same place"
+    );
+    assert_eq!(
+        s.ui.focused(),
+        Some(node_named(&s, "Play")),
+        "the new card's play"
+    );
+}
+
+/// The time moves only the progress row, once per shown second; no length, no bar.
+#[test]
+fn the_time_moves_only_the_progress_row() {
+    let mut s = tall(Mode::Idle);
+    let card = media(true);
+    s.set_media(Some(card.clone()), Duration::from_secs(84));
+    assert!(labels(&s).iter().any(|l| l == "1:24"));
+    assert!(labels(&s).iter().any(|l| l == "3:42"));
+    let Redraw::Rects(rects) = s.set_elapsed(Duration::from_millis(85_000)) else {
+        panic!("a new second draws");
+    };
+    let row = rect_of(&s, s.parts.bar.unwrap());
+    for r in &rects {
+        assert!(r.h <= 19 && (r.y - row.y).abs() <= 8, "the row only: {r:?}");
+    }
+    assert!(labels(&s).iter().any(|l| l == "1:25"));
+    assert_eq!(
+        s.set_elapsed(Duration::from_millis(85_010)),
+        Redraw::Nothing,
+        "the same second, the same bar"
+    );
+    // Past the end: held at the length.
+    s.set_elapsed(Duration::from_secs(900));
+    assert!(labels(&s).iter().filter(|l| *l == "3:42").count() == 2);
+    // No length: no time, no bar; an hour-long one shows hours.
+    let mut live = card.clone();
+    live.length = None;
+    s.set_media(Some(live), Duration::from_secs(5));
+    assert!(s.parts.bar.is_none());
+    assert!(
+        !labels(&s)
+            .iter()
+            .any(|l| l.contains(':') && l != "14:32" && !l.starts_with("14:"))
+    );
+    assert_eq!(clock_time(Duration::from_secs(3723)), "1:02:03");
+}
+
+/// The card draws at every scale in both views: the art (cut to its radius, its shadow
+/// under it) and the bar; with no art the player's icon on its plate. The views also go
+/// to SASH_LOCK_RENDER (looked at before keeping).
+#[test]
+fn the_media_card_draws_at_every_scale() {
+    for scale in [1.0, 1.5, 2.0] {
+        for mode in [Mode::Idle, Mode::Active] {
+            let (pixels, w, h) = render_with(mode, scale, (1280, 800), Some(media(true)));
+            assert!(pixels.chunks(4).all(|p| p[3] == 255), "opaque");
+            // The art's gold disc shows somewhere.
+            let gold = pixels
+                .chunks(4)
+                .filter(|p| p[0] > 170 && p[1] > 150 && p[2] < 110 && p[0] > p[2] + 60)
+                .count();
+            assert!(
+                gold > (40.0 * scale * scale) as usize,
+                "{mode:?} x{scale}: {gold}"
+            );
+            if let Some(dir) = std::env::var_os("SASH_LOCK_RENDER") {
+                let name = format!(
+                    "lock-media-{}-x{}.png",
+                    if mode == Mode::Idle { "idle" } else { "active" },
+                    scale
+                );
+                let file = std::fs::File::create(std::path::Path::new(&dir).join(name))
+                    .expect("render file");
+                let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), w, h);
+                encoder.set_color(png::ColorType::Rgba);
+                encoder.set_depth(png::BitDepth::Eight);
+                let mut writer = encoder.write_header().expect("png header");
+                writer.write_image_data(&pixels).expect("png data");
+            }
+        }
+    }
+    let mut bare = media(false);
+    bare.art = None;
+    let (pixels, _, _) = render_with(Mode::Idle, 1.0, (1280, 800), Some(bare));
+    assert!(pixels.chunks(4).all(|p| p[3] == 255));
+}
+
+/// A short screen: the notification cards go first (the oldest app's first), then the
+/// media card; the password view always fits, also measured while idle.
+#[test]
+fn a_short_screen_drops_cards_before_the_password_view() {
+    let three = Shown {
+        notes: vec![
+            note("Messages", 2, "14:20"),
+            note("Calendar", 1, "14:05"),
+            note("Mail", 4, "13:50"),
+        ],
+        ..shown()
+    };
+    let mut dropped_media_at = None;
+    for height in (560..=1200).rev().step_by(20) {
+        for mode in [Mode::Idle, Mode::Active] {
+            let mut s = LockScreen::new(loader(), three.clone());
+            s.set_mode(mode, Duration::ZERO);
+            s.configure((1280, height));
+            s.set_media(Some(media(true)), Duration::ZERO);
+            let shown_cards: Vec<String> = labels(&s)
+                .into_iter()
+                .filter(|l| l.contains("new notification"))
+                .collect();
+            let card = s.parts.card.is_some();
+            if height == 1200 {
+                assert_eq!((shown_cards.len(), card), (3, true), "room for all");
+            }
+            // The media card goes only after every notification card.
+            if !card {
+                assert!(shown_cards.is_empty(), "{height}: cards before media");
+                dropped_media_at.get_or_insert(height);
+            }
+            if !shown_cards.is_empty() {
+                assert_eq!(shown_cards[0], "2 new notifications", "the newest app kept");
+            }
+            // The password view inside the screen, above the power band.
+            s.set_mode(Mode::Active, Duration::ZERO);
+            s.configure((1280, height));
+            let field = rect_of(&s, s.field().unwrap());
+            assert!(
+                field.y + field.h <= height as i32 - BOTTOM,
+                "{height}: {field:?}"
+            );
+        }
+    }
+    assert!(
+        dropped_media_at.is_some(),
+        "a short enough screen drops the media card"
+    );
 }

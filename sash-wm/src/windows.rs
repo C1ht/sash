@@ -1364,9 +1364,9 @@ impl Sash {
                     return;
                 };
                 let layout = &self.windows.layout;
-                // A tiled window moves focus; a maximized tiled window still snaps
-                // (mod+Down restores it), as floating ones do.
-                if layout.mode(id) == Some(Mode::Tiled) && !layout.is_maximized(id) {
+                // A tiled window moves focus, maximized or not (owner, after L2); a
+                // floating one snaps.
+                if layout.mode(id) == Some(Mode::Tiled) {
                     if let Some(next) = layout.neighbour(id, direction) {
                         self.focus_window(next);
                     }

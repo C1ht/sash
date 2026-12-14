@@ -2240,3 +2240,40 @@ repeats when held.
 - Frames halfway: docs/screenshots/lock-waking-x1.png and
   docs/screenshots/lock-going-idle-x1.png.
 
+
+## The media card on the lock screen (2026-12-14)
+
+docs/media-investigation.md, accepted ("yes on all"); the rules are in CLAUDE.md, "The
+media card". The owner's mockup 18, sent again, has a media card under the notification
+cards: art, title, artist, the player's icon, a progress bar, and previous, play/pause,
+next. Built:
+- **The watcher** (sash-shell/src/system/media.rs): MPRIS 2 on the session bus through
+  the existing zbus, started only in sash-shell's main (`with_media`).
+  - Players are found at start (ListNames, so a shell restarted while locked finds them)
+    and followed through NameOwnerChanged, PropertiesChanged and Seeked.
+  - Shown: the player playing (the latest to start), else the paused one that played
+    last; Stopped or none, no card. Calls only PlayPause, Previous and Next, only when
+    the player says it can.
+  - The readers never block (a full queue drops a signal and the worker reads everything
+    again). The flood test found the deadlock the blocking version had: zbus's reader
+    waited on a full match-rule queue while the worker waited for a reply only that
+    reader could deliver.
+  - Limits: 16 players; a snapshot to the UI at most every 77 ms; art 8 MiB and 1024 px a
+    side (the notifications' image cap), kept at 220 px.
+- **The card** (sash-shell/src/lockscreen.rs): values in docs/design.md; changed in
+  place, rebuilt only for another track or player (the focus kept on the same button).
+  The time moves once a second only while locked and playing.
+- **Short screens** (PROPOSAL, found while testing at 1280 x 800): the notification cards
+  go first, then the media card, so the password view always fits.
+- **sash-ui:** `Ui::set_name`; `wallpaper::cover_bytes` (PNG or JPEG by their first bytes,
+  a side cap) and `cover_pixels`.
+- **Tabler:** 4 filled player glyphs (64 in all), unmodified from the 3.50.0 npm package
+  (sha1 checked). They are filled, not the 2 px stroke of the others (the mockup draws
+  them filled); the glyph test checks either.
+- **The glass** of the cards, the field and the round buttons is now rgba(21, 25, 28,
+  0.5) over blur 34, edge white 14% (owner).
+- **Also, owner's answers after L2:** no key maximizes a tiled window; a maximized tiled
+  window moves focus on mod+arrows like any tiled window (the window focused may be
+  hidden under the maximized one); the password view and the CLAUDE.md lock section are
+  accepted. Open: mod+arrows on a floating window (the answer "nothing" is read as
+  "leave it as built" until the owner says otherwise).

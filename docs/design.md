@@ -567,8 +567,9 @@ and the rest hide, any key or click shows them again):
   only; nothing opens).
 - The bottom block, centred, 76 from the bottom: the notification cards, a 55 space,
   the avatar, the name, the hint.
-  - A card: 377 x 55, radius 17, white 16% over blur 21 at saturation 140%, an inner
-    1 px edge white 20%; padding 0 16 0 10, gap 13; the app icon 34; two lines 13/600
+  - A card: 377 x 55, radius 17, rgba(21, 25, 28, 0.5) over blur 34 at saturation
+    140%, an inner 1 px edge white 14% (owner, 2026-12-14: the export with the media
+    card; was white 16% over blur 21, edge 20%); padding 0 16 0 10, gap 13; the app icon 34; two lines 13/600
     (the app) and 13/400 white 78% (what is new); on the right the time 13 white 62%.
     Cards 8 apart.
   - The avatar 55, a circle with a 160-degree gradient #2B3138 to #101316, an inner
@@ -582,11 +583,32 @@ and the rest hide, any key or click shows them again):
   the newest apps first), "N new notification(s)" and the newest's time; the icon only
   by theme name, never a notification's own picture; no cards with Do not disturb.
 - Same in both appearances (white text on the wallpaper).
+- The media card (owner, 2026-12-14, the export with the media card; CLAUDE.md, "The
+  media card"), 8 under the notification cards (or alone), the 55 space under it, in
+  both views:
+  - 377 wide, radius 21, padding 13 16 8 13, the cards' glass.
+  - The top row 55 high, gap 13, centred: the art 55 x 55, radius 13, shadow 0 4 13
+    black 35%; the title 17/600 white 92%, one line, ellipsis; the artist 13/400 white
+    78%; at the top right the player's app icon 21.
+  - 13 below, the time row 17 high, gap 10: the elapsed time and the length 13/400
+    white 78% (tabular figures: the same known limit as the clock); between them the
+    bar, 5 high, radius 3, the track white 22%, the part played white 92%. No length:
+    no time row.
+  - 6 below, centred, gap 21: previous (box 34, glyph 21), play or pause (box 44,
+    glyph 28), next (box 34, glyph 21), white 96%, bare (sash-ui's hover and press);
+    Tabler's filled player glyphs (the mockup draws a filled triangle and a stroked
+    bar). A button the player cannot do is unavailable.
+  - No art (none, or not a local file): the player's icon 34 centred in the art's place
+    on a plate of white 8%, and none at the top right (PROPOSAL).
+- A short screen (PROPOSAL): when the bottom block does not fit, the notification cards
+  go first (the oldest app first), then the media card; the clock, the avatar, the name
+  and the password view always fit, measured with the password view while idle.
 
 The active state (PROPOSAL, L2, designed from the values above; any key or click on
 the idle state, back to idle after 15 s with no input, the field then emptied):
 - The hint is replaced, 13 below the name, by a row: the password field 233 wide
-  (the compact field: radius 8, glass under it as the cards'), 8 apart a round Unlock
+  (the compact field: radius 8, glass under it as the cards', so it took the export's
+  glass too), 8 apart a round Unlock
   button 34 (glass, a chevron glyph 19, white 96%). 8 below, the message line 13/400
   white 78%, 18 high: empty, "Checking…", "That password didn't work. Try again.",
   PAM's own words (pam_faillock's lockout), or "The password can't be checked here."

@@ -14,6 +14,7 @@ pub mod audio;
 pub mod bluetooth;
 pub mod brightness;
 pub mod host;
+pub mod media;
 pub mod pairing;
 pub mod session;
 pub mod wifi;

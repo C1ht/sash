@@ -105,9 +105,16 @@ pub const LOCK_STATUS: Color = WHITE.at(96);
 /// The hint and a card's second line (white 78%), a card's time (62%).
 pub const LOCK_HINT: Color = WHITE.at(78);
 pub const LOCK_CARD_TIME: Color = WHITE.at(62);
-/// A card's glass: white 16% over the blurred wallpaper, an inner edge of white 20%.
-pub const LOCK_GLASS: Color = WHITE.at(16);
-pub const LOCK_GLASS_EDGE: Color = WHITE.at(20);
+/// A card's glass: rgba(21, 25, 28, 0.5) over the blurred wallpaper, an inner edge of
+/// white 14% (owner, 2026-12-14: the export with the media card). The field and the
+/// round buttons have the same glass.
+pub const LOCK_GLASS: Color = Color::hex(0x15191C).at(50);
+pub const LOCK_GLASS_EDGE: Color = WHITE.at(14);
+/// The media card's bar: the track white 22%, the part played white 92%.
+pub const LOCK_BAR_TRACK: Color = WHITE.at(22);
+pub const LOCK_BAR_FILL: Color = WHITE.at(92);
+/// With no art, the plate under the player's icon: white 8% (PROPOSAL).
+pub const LOCK_ART_PLATE: Color = WHITE.at(8);
 /// The avatar: a gradient #2B3138 to #101316, an inner edge of white 16%; its initial
 /// white 96%.
 pub const LOCK_AVATAR_FROM: Color = Color::hex(0x2B3138);

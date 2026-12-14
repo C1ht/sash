@@ -373,6 +373,7 @@ impl Shell {
         self.start_tray(ctl);
         self.start_polkit(ctl);
         self.start_logind(ctl);
+        self.start_media(ctl);
     }
 
     fn tick(&mut self, ctl: &mut Ctl) {
@@ -1627,6 +1628,9 @@ impl App for Shell {
                 if tag == lock::LOCK_IDLE_TIMER {
                     self.lock_idle_timer(ctl);
                 }
+                if tag == lock::MEDIA_TIMER {
+                    self.media_tick(ctl);
+                }
                 if tag == KEEP_AWAKE_TIMER {
                     let quick = self.quick();
                     if let Some(p) = &mut self.popover {
@@ -1664,6 +1668,9 @@ impl App for Shell {
                 }
                 if tag == lock::SESSION_WAKE {
                     self.session_arrived(ctl);
+                }
+                if tag == lock::MEDIA_WAKE {
+                    self.media_arrived(ctl);
                 }
             }
         }

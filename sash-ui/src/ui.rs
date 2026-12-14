@@ -479,6 +479,20 @@ impl Ui {
         self.mark(r);
     }
 
+    /// Changes a pressable's, a button's or an icon's accessible name (a play button
+    /// that becomes pause keeps its focus and press).
+    pub fn set_name(&mut self, id: NodeId, name: impl Into<Text>) {
+        let Some(node) = self.tree.get_mut(id) else {
+            return;
+        };
+        match &mut node.kind {
+            Kind::Container(c) => c.name = Some(name.into()),
+            Kind::Button(b) => b.name = Some(name.into()),
+            Kind::Icon(i) => i.name = Some(name.into()),
+            _ => {}
+        }
+    }
+
     /// A toggle's state, or a pressable's chosen state.
     pub fn is_on(&self, id: NodeId) -> Option<bool> {
         match &self.tree.get(id)?.kind {

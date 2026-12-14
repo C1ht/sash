@@ -48,26 +48,14 @@ pub fn load(path: &Path, size: (u32, u32)) -> Result<Vec<u8>, WallpaperError> {
     let name = path.to_string_lossy().to_ascii_lowercase();
     let mut out = Pixmap::new(size.0.max(1), size.1.max(1)).ok_or(WallpaperError::BadSize)?;
     let raster = if name.ends_with(".png") {
-        Some(decode_png(&bytes)?)
+        Some(decode_png(&bytes, MAX_SIDE)?)
     } else if is_jpeg(&name) {
-        Some(decode_jpeg(&bytes)?)
+        Some(decode_jpeg(&bytes, MAX_SIDE)?)
     } else {
         None
     };
     if let Some(image) = raster {
-        let (sx, sy) = cover((image.width(), image.height()), size);
-        let paint = PixmapPaint {
-            quality: FilterQuality::Bicubic,
-            ..PixmapPaint::default()
-        };
-        out.draw_pixmap(
-            0,
-            0,
-            image.as_ref(),
-            &paint,
-            Transform::from_row(sx.0, 0.0, 0.0, sx.0, sx.1, sy),
-            None,
-        );
+        draw_cover(&image, &mut out, size);
     } else if name.ends_with(".svg") {
         let started = Instant::now();
         let tree = crate::icon::svg::parse(&bytes, MAX_FILE as usize, GUARD)
@@ -91,6 +79,52 @@ pub fn load(path: &Path, size: (u32, u32)) -> Result<Vec<u8>, WallpaperError> {
     Ok(out.take())
 }
 
+/// A PNG or JPEG in `bytes`, told apart by its first bytes (never by a name: players
+/// keep cover art in files with none), each side at most `max_side`, cover-fitted to
+/// `size`: premultiplied RGBA. No SVG. The caller caps and reads the bytes (the lock
+/// screen's media card: CLAUDE.md, "The media card").
+pub fn cover_bytes(
+    bytes: &[u8],
+    size: (u32, u32),
+    max_side: u32,
+) -> Result<Vec<u8>, WallpaperError> {
+    let image = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        decode_png(bytes, max_side)?
+    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        decode_jpeg(bytes, max_side)?
+    } else {
+        return Err(WallpaperError::Kind);
+    };
+    let mut out = Pixmap::new(size.0.max(1), size.1.max(1)).ok_or(WallpaperError::BadSize)?;
+    draw_cover(&image, &mut out, size);
+    Ok(out.take())
+}
+
+/// Premultiplied RGBA of `from` pixels cover-fitted to `size` (a kept cover drawn at the
+/// output's scale). None if the pixels do not match `from`.
+pub fn cover_pixels(rgba: &[u8], from: (u32, u32), size: (u32, u32)) -> Option<Vec<u8>> {
+    let image = Pixmap::from_vec(rgba.to_vec(), IntSize::from_wh(from.0, from.1)?)?;
+    let mut out = Pixmap::new(size.0.max(1), size.1.max(1))?;
+    draw_cover(&image, &mut out, size);
+    Some(out.take())
+}
+
+fn draw_cover(image: &Pixmap, out: &mut Pixmap, size: (u32, u32)) {
+    let (sx, sy) = cover((image.width(), image.height()), size);
+    let paint = PixmapPaint {
+        quality: FilterQuality::Bicubic,
+        ..PixmapPaint::default()
+    };
+    out.draw_pixmap(
+        0,
+        0,
+        image.as_ref(),
+        &paint,
+        Transform::from_row(sx.0, 0.0, 0.0, sx.0, sx.1, sy),
+        None,
+    );
+}
+
 /// The scale and offsets that make an image of `image` pixels cover `target`, centred:
 /// ((scale, x offset), y offset).
 fn cover(image: (u32, u32), target: (u32, u32)) -> ((f32, f32), f32) {
@@ -110,11 +144,11 @@ pub fn is_picture(name: &str) -> bool {
     name.ends_with(".png") || name.ends_with(".svg") || is_jpeg(name)
 }
 
-fn decode_jpeg(bytes: &[u8]) -> Result<Pixmap, WallpaperError> {
+fn decode_jpeg(bytes: &[u8], max_side: u32) -> Result<Pixmap, WallpaperError> {
     use zune_jpeg::zune_core::{colorspace::ColorSpace, options::DecoderOptions};
     let options = DecoderOptions::new_safe()
-        .set_max_width(MAX_SIDE as usize)
-        .set_max_height(MAX_SIDE as usize)
+        .set_max_width(max_side as usize)
+        .set_max_height(max_side as usize)
         .jpeg_set_out_colorspace(ColorSpace::RGBA);
     let mut decoder =
         zune_jpeg::JpegDecoder::new_with_options(std::io::Cursor::new(bytes), options);
@@ -123,7 +157,7 @@ fn decode_jpeg(bytes: &[u8]) -> Result<Pixmap, WallpaperError> {
         .map_err(|_| WallpaperError::Decode)?;
     let (w, h) = decoder.dimensions().ok_or(WallpaperError::Decode)?;
     let (w, h) = (w as u32, h as u32);
-    if w == 0 || h == 0 || w > MAX_SIDE || h > MAX_SIDE {
+    if w == 0 || h == 0 || w > max_side || h > max_side {
         return Err(WallpaperError::BadSize);
     }
     let rgba = decoder.decode().map_err(|_| WallpaperError::Decode)?;
@@ -135,15 +169,15 @@ fn decode_jpeg(bytes: &[u8]) -> Result<Pixmap, WallpaperError> {
         .ok_or(WallpaperError::BadSize)
 }
 
-fn decode_png(bytes: &[u8]) -> Result<Pixmap, WallpaperError> {
+fn decode_png(bytes: &[u8], max_side: u32) -> Result<Pixmap, WallpaperError> {
     let limits = png::Limits {
-        bytes: (MAX_SIDE as usize) * (MAX_SIDE as usize) * 4,
+        bytes: (max_side as usize) * (max_side as usize) * 4,
     };
     let mut decoder = png::Decoder::new_with_limits(std::io::Cursor::new(bytes), limits);
     decoder.set_transformations(png::Transformations::normalize_to_color8());
     let mut reader = decoder.read_info().map_err(|_| WallpaperError::Decode)?;
     let (w, h) = (reader.info().width, reader.info().height);
-    if w == 0 || h == 0 || w > MAX_SIDE || h > MAX_SIDE {
+    if w == 0 || h == 0 || w > max_side || h > max_side {
         return Err(WallpaperError::BadSize);
     }
     let mut buf = vec![0; reader.output_buffer_size().ok_or(WallpaperError::BadSize)?];

@@ -836,10 +836,16 @@ fn every_tabler_glyph_renders_on_its_grid() {
             svg.contains(r#"viewBox="0 0 24 24""#),
             "{symbol:?}: the 24 px grid"
         );
-        assert!(
-            svg.contains(r#"stroke-width="2""#),
-            "{symbol:?}: the 2 px stroke"
-        );
+        // The outline set has the 2 px stroke; the media controls are Tabler's filled
+        // variant (the mockup 18 draws them filled), filled with the tint.
+        if symbol.file().ends_with("-filled") {
+            assert!(svg.contains(r#"fill="currentColor""#), "{symbol:?}: filled");
+        } else {
+            assert!(
+                svg.contains(r#"stroke-width="2""#),
+                "{symbol:?}: the 2 px stroke"
+            );
+        }
         for px in [24, 48] {
             let raster = l.symbol(symbol, px);
             let IconRaster::Mask(alpha) = &*raster else {

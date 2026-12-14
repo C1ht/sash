@@ -526,8 +526,13 @@ change this file without the owner's approval.
 
 - docs/lock-screen-investigation.md, with the owner's answers. ext-session-lock-v1, the
   shell's role only, served by sash-wm itself (not Smithay's session lock). From the
-  request on, nothing of the session is drawn, gets input or gets frame callbacks; every
-  keybind is off except the VT switch; the clipboard is offered to nobody; the debug
+  request on, nothing of the session gets input or frame callbacks; with Animations
+  on, the session stays drawn under the lock screen while it drops in (at most 500 ms
+  waiting for its first picture, then 233 ms), and `locked` is sent only after a frame
+  showing only the lock surface; with Animations off, or when the output shows
+  nothing, nothing of the session is drawn from the request on (owner, after L2).
+  Unlocking, the lock screen's last picture rises off the top over the live session.
+  Every keybind is off except the VT switch; the clipboard is offered to nobody; the debug
   recorder records no key. `locked` after a frame showing only the lock surface was
   presented (or at once while nothing is shown). Only the confirmed lock unlocks; a
   locker that goes away leaves the session locked, and the shell is restarted with no
@@ -538,14 +543,39 @@ change this file without the owner's approval.
   brings back the password field, the power buttons and the rest.
 - Design: the mockup 18 (docs/design.md, "LOCK SCREEN"), in DM Sans (owner). It shows
   notifications: per app its name, icon and a count, never the text; none with Do not
-  disturb. The password view is designed by Claude to match the theme, for the owner to
-  judge.
+  disturb. The password view is designed by Claude to match the theme (accepted by the
+  owner after L2). No scrim (owner, 2026-12-14). The views change by fading, the
+  block gliding (docs/design.md, "Motion of the lock screen").
 - Keys (owner): mod+L locks. mod+arrows move focus while the focused window is tiled
-  and snap while it floats; mod+Shift+arrows swap tiled windows. Superseded: focus on
+  (also when it is maximized; owner, after L2) and snap while it floats;
+  mod+Shift+arrows swap tiled windows. No key maximizes a tiled window (the bar's
+  button does; owner, after L2). Superseded: focus on
   mod+H/J/K/L, swap on mod+Shift+H/J/K/L, and mod+arrows floating a tiled window to snap
   it (M5, "mod+Left/Right on a tiled window floats it, then snaps").
 - Steps L1 (sash-wm's locked state, built) and L2 (the lock screen, the keys); a report
   and a STOP after each.
+- Key repeat in sash-ui (owner asked, 2026-12-14): held keys repeat at sash-wm's rate;
+  only arrows, Backspace, Delete, Page Up and Down, and text; never Enter, Space,
+  Escape, Tab or shortcuts. The key that wakes the lock screen is never typed.
+
+## The media card (owner, 2026-12-14)
+
+- docs/media-investigation.md accepted ("yes on all"). A card under the lock screen's
+  notification cards, to the mockup 18 export with the media card (values in
+  docs/design.md), in both views; the lock screen only (quick settings keeps "no media
+  card").
+- MPRIS 2 over the session bus through sash-shell's zbus thread (no new crate): the
+  player playing, else the last one that played while it is Paused; none or Stopped,
+  no card. Previous, play/pause and next work while locked (D-Bus calls to the player,
+  never input to a window); the bar only shows.
+- Title, artist and the player's name show on the locked screen (owner); they are
+  client text, never logged or recorded. The icon comes from the player's
+  DesktopEntry through the existing app lookup.
+- Art only from `file://` URLs to regular files, with size and pixel caps; never
+  fetched over the network (no https covers: the player's icon instead).
+- The notification cards take the export's glass too: rgba(21, 25, 28, 0.5) over blur
+  34 at saturation 140%, an inner edge white 14% (owner).
+- Tests use a stand-in player on a private bus, never the owner's session bus.
 
 ## BSP tiling (M3)
 

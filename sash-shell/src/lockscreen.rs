@@ -11,6 +11,11 @@
 //! buttons show at the bottom right. After 15 s with no input it goes back to idle and
 //! the field is emptied.
 //!
+//! Under the notification cards, the media card (CLAUDE.md, "The media card"): what
+//! plays now (crate::system::media), its art, the time and previous, play/pause, next.
+//! It is changed in place (the time each second, the glyph) and rebuilt only for
+//! another track or player, so a press or the focus on it is never lost.
+//!
 //! The views change by fading (owner, 2026-12-14): what leaves fades out in 144 ms and
 //! takes no input from the start; what arrives fades in and rises 13 px in 233 ms. Both
 //! views' parts are always in the tree, in the same place, so nothing else moves.
@@ -21,7 +26,7 @@
 //! surface, so there is nothing for the compositor to blur) and the avatar. The
 //! password goes out of the field the moment it is sent and is never kept here.
 
-use std::{cell::RefCell, collections::HashMap, rc::Rc, time::Duration};
+use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc, time::Duration};
 
 use sash_text::{ClientText, TextStack};
 use sash_theme as tokens;
@@ -34,7 +39,10 @@ use sash_ui::{
     theme::{Surface, TextLevel, Theme, color},
 };
 
-use crate::launcher::Power;
+use crate::{
+    launcher::Power,
+    system::media::{Art, MediaCall},
+};
 
 /// Idle after this long with no input (owner, 2026-12-14).
 pub const IDLE_AFTER: Duration = Duration::from_secs(15);
@@ -64,7 +72,8 @@ const AVATAR: i32 = 55;
 const AVATAR_TO_NAME: i32 = 10;
 const NAME_TO_HINT: i32 = 6;
 /// The glass's blur (CSS sigma) and saturation; text shadows blur 21 (sigma 10.5).
-const GLASS_BLUR: f32 = 21.0;
+/// Blur 34 (owner, 2026-12-14: the export with the media card).
+const GLASS_BLUR: f32 = 34.0;
 const GLASS_SATURATION: f32 = 1.4;
 /// The wallpaper is blurred once at this fraction of its size for the glass.
 const GLASS_DOWNSCALE: u32 = 4;
@@ -73,6 +82,36 @@ const SHADOW_Y: f32 = 2.0;
 const AVATAR_SHADOW_Y: f32 = 8.0;
 /// At most this many cards (as many banners as show at once).
 pub const MAX_CARDS: usize = 3;
+
+// The media card (docs/design.md, "LOCK SCREEN", the export with the media card).
+const MEDIA_WIDTH: i32 = 377;
+const MEDIA_RADIUS: f32 = 21.0;
+const MEDIA_PADDING: Insets = Insets {
+    top: 13,
+    right: 16,
+    bottom: 8,
+    left: 13,
+};
+const ART: i32 = 55;
+const ART_RADIUS: f32 = 13.0;
+const ART_GAP: i32 = 13;
+/// The art's shadow 0 4 13, black 35%.
+const ART_SHADOW_SIGMA: f32 = 6.5;
+const ART_SHADOW_Y: f32 = 4.0;
+/// With no art, the player's icon in the art's place (PROPOSAL).
+const ART_ICON: i32 = 34;
+const PLAYER_ICON: i32 = 21;
+const PROGRESS_TOP: i32 = 13;
+const PROGRESS_HEIGHT: i32 = 17;
+const PROGRESS_GAP: i32 = 10;
+const BAR_HEIGHT: i32 = 5;
+const BAR_RADIUS: f32 = 3.0;
+const CONTROLS_TOP: i32 = 6;
+const CONTROLS_GAP: i32 = 21;
+const STEP_BOX: i32 = 34;
+const STEP_GLYPH: i32 = 21;
+const PLAY_BOX: i32 = 44;
+const PLAY_GLYPH: i32 = 28;
 
 // The active view (PROPOSAL, docs/design.md): from the mockup's own values.
 const NAME_TO_FIELD: i32 = 13;
@@ -97,6 +136,7 @@ const CARD_LINE: TextStyle = TextStyle::new(13.0, 400).dm_sans();
 const INITIAL: TextStyle = TextStyle::new(22.0, 600).dm_sans();
 const NAME: TextStyle = TextStyle::new(17.0, 600).dm_sans();
 const HINT: TextStyle = TextStyle::new(13.0, 400).dm_sans();
+const MEDIA_TITLE: TextStyle = TextStyle::new(17.0, 600).dm_sans();
 
 /// An app with notifications that arrived while locked.
 #[derive(Clone)]
@@ -143,12 +183,66 @@ pub struct Shown {
     pub message: Option<Message>,
 }
 
+/// What the media card shows: the player shown now (crate::system::media).
+#[derive(Clone)]
+pub struct MediaCard {
+    /// Another player is another card.
+    pub key: u64,
+    pub title: ClientText,
+    pub artist: ClientText,
+    /// The player's name (the card's accessible name).
+    pub player: ClientText,
+    /// The player's app icon (its desktop entry), if known.
+    pub icon: Option<Rc<dyn IconSource>>,
+    pub art: Option<Arc<Art>>,
+    /// None: no bar.
+    pub length: Option<Duration>,
+    pub playing: bool,
+    pub can_previous: bool,
+    pub can_next: bool,
+    pub can_play_pause: bool,
+}
+
+impl MediaCard {
+    /// What a rebuild is needed for (the rest changes in place).
+    fn same_build(&self, o: &MediaCard) -> bool {
+        let art = match (&self.art, &o.art) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        let icon = match (&self.icon, &o.icon) {
+            (Some(a), Some(b)) => Rc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        art && icon
+            && self.key == o.key
+            && self.title == o.title
+            && self.artist == o.artist
+            && self.player == o.player
+            && self.length.is_some() == o.length.is_some()
+    }
+}
+
+/// What a change needs drawn again.
+#[derive(Debug, PartialEq)]
+pub enum Redraw {
+    Nothing,
+    /// These device rectangles.
+    Rects(Vec<Rect>),
+    /// Everything (the block moved).
+    All,
+}
+
 /// What a press asks for.
 #[derive(Clone, PartialEq, Eq)]
 pub enum Pressed {
     /// The field's text, taken out of the field (the caller wipes it after use).
     Unlock(String),
     Power(Power),
+    /// Previous, play/pause or next on the media card.
+    Media(MediaCall),
 }
 
 impl std::fmt::Debug for Pressed {
@@ -156,6 +250,7 @@ impl std::fmt::Debug for Pressed {
         match self {
             Pressed::Unlock(_) => f.write_str("Unlock"),
             Pressed::Power(p) => write!(f, "Power({p:?})"),
+            Pressed::Media(m) => write!(f, "Media({m:?})"),
         }
     }
 }
@@ -174,6 +269,7 @@ enum Target {
     Power(Power),
     Confirm(Power),
     Cancel,
+    Media(MediaCall),
 }
 
 /// The parts that change, by node.
@@ -183,6 +279,20 @@ struct Parts {
     time: Option<NodeId>,
     status: Option<NodeId>,
     cards: Option<NodeId>,
+    /// The media card's place (under the cards), and the space between them and the
+    /// avatar (55 when either shows).
+    media: Option<NodeId>,
+    gap: Option<NodeId>,
+    /// The media card's parts that change in place.
+    card: Option<NodeId>,
+    art: Option<NodeId>,
+    bar: Option<NodeId>,
+    elapsed: Option<NodeId>,
+    total: Option<NodeId>,
+    previous: Option<NodeId>,
+    play: Option<NodeId>,
+    play_icon: Option<NodeId>,
+    next: Option<NodeId>,
     avatar: Option<NodeId>,
     initial: Option<NodeId>,
     /// The bottom block, and the slot under the name both views share: as tall as the
@@ -225,6 +335,16 @@ pub struct LockScreen {
     blurred: Option<((u32, u32, u32), Layer)>,
     /// Glass pieces as sampled, by device rectangle (cleared when it grows).
     glass: HashMap<(i32, i32, i32, i32), Vec<u8>>,
+    /// The media card's state, where it is (elapsed) and the bar's filled part.
+    media: Option<MediaCard>,
+    elapsed: Duration,
+    /// The art at its device size, and its shadow, for the art and side they were made.
+    art_drawn: Option<(usize, u32, Vec<u8>)>,
+    art_shadow: Option<(u32, Layer)>,
+    /// How many notification cards fit, and whether the media card does (a short
+    /// screen: the clock, the avatar, the name and the password view always keep theirs).
+    card_room: usize,
+    media_room: bool,
 }
 
 /// A premultiplied RGBA image and where its top-left corner goes (device px).
@@ -260,6 +380,12 @@ impl LockScreen {
             avatar_shadow: None,
             blurred: None,
             glass: HashMap::new(),
+            media: None,
+            elapsed: Duration::ZERO,
+            art_drawn: None,
+            art_shadow: None,
+            card_room: MAX_CARDS,
+            media_room: true,
         };
         screen.build();
         // Only the idle view shows.
@@ -324,6 +450,62 @@ impl LockScreen {
         self.ui.set_height(slot, Size::Fixed(h));
     }
 
+    /// A new size (buffer px): laid out again, the cards fitted to the height.
+    pub fn configure(&mut self, size: (u32, u32)) {
+        View::configure(&mut self.ui, size);
+        self.fit();
+    }
+
+    /// Fits the bottom block in the screen's height: when everything does not fit, the
+    /// notification cards go first (the oldest app first), then the media card (PROPOSAL).
+    /// Measured with the password view, also while idle, so waking never pushes it off.
+    fn fit(&mut self) {
+        let root = self.ui.root();
+        let h = self.ui.tree().get(root).map_or(0, |n| n.rect().h);
+        if h <= 0 {
+            return;
+        }
+        let notes = self.shown.notes.len().min(MAX_CARDS);
+        if self.card_room != notes {
+            self.card_room = notes;
+            self.refill_cards();
+        }
+        if !self.media_room && self.media.is_some() {
+            self.media_room = true;
+            self.fill_media();
+        }
+        loop {
+            let reserve = self.view_reserve();
+            if self.ui.natural_size_of(root).1 + reserve <= h {
+                break;
+            }
+            if self.card_room > 0 {
+                self.card_room -= 1;
+                self.refill_cards();
+            } else if self.media_room && self.media.is_some() {
+                self.media_room = false;
+                self.fill_media();
+            } else {
+                break;
+            }
+        }
+    }
+
+    /// How much taller the password view is than the view shown.
+    fn view_reserve(&mut self) -> i32 {
+        let (Some(slot), Some(active)) = (self.parts.slot, self.parts.active) else {
+            return 0;
+        };
+        let shown = self.ui.natural_size_of(slot).1;
+        (self.ui.natural_size_of(active).1 - shown).max(0)
+    }
+
+    fn refill_cards(&mut self) {
+        if let Some(cards) = self.parts.cards {
+            self.fill_cards(cards);
+        }
+    }
+
     /// Whether changes of view are animated (off at first).
     pub fn set_animated(&mut self, on: bool) {
         self.animated = on;
@@ -379,9 +561,8 @@ impl LockScreen {
         {
             self.fill_status(status);
         }
-        if let Some(cards) = self.parts.cards {
-            self.fill_cards(cards);
-        }
+        self.refill_cards();
+        self.fit();
         self.show_busy();
     }
 
@@ -578,6 +759,10 @@ impl LockScreen {
         );
         let cards = self.ui.add(block, Node::column().align(Align::Center));
         self.parts.cards = Some(cards);
+        let media = self.ui.add(block, Node::column().align(Align::Center));
+        self.parts.media = Some(media);
+        let gap = self.ui.add(block, Node::spacer().height(Size::Fixed(0)));
+        self.parts.gap = Some(gap);
         self.fill_cards(cards);
         let avatar = self.ui.add(
             block,
@@ -823,7 +1008,14 @@ impl LockScreen {
 
     fn fill_cards(&mut self, column: NodeId) {
         self.clear(column);
-        let notes: Vec<AppNotes> = self.shown.notes.iter().take(MAX_CARDS).cloned().collect();
+        let notes: Vec<AppNotes> = self
+            .shown
+            .notes
+            .iter()
+            .take(MAX_CARDS.min(self.card_room))
+            .cloned()
+            .collect();
+        self.fit_gap();
         if notes.is_empty() {
             return;
         }
@@ -877,8 +1069,365 @@ impl LockScreen {
                     .level(TextLevel::Fixed(tokens::LOCK_CARD_TIME)),
             );
         }
+    }
+
+    /// The space under the cards and the media card: 55 when either shows, the media
+    /// card 8 under the notification cards.
+    fn fit_gap(&mut self) {
+        let notes = !self.shown.notes.is_empty() && self.card_room > 0;
+        let media = self.media.is_some() && self.media_room;
+        if let Some(gap) = self.parts.gap {
+            let h = if notes || media { CARDS_TO_AVATAR } else { 0 };
+            self.ui.set_height(gap, Size::Fixed(h));
+        }
+        if let Some(spacer) = self
+            .parts
+            .media
+            .and_then(|m| self.ui.tree().get(m))
+            .and_then(|m| m.children().first().copied())
+        {
+            let h = if notes && media { CARDS_APART } else { 0 };
+            self.ui.set_height(spacer, Size::Fixed(h));
+        }
+    }
+
+    /// Shows `card` (None: no card) at `elapsed`. A change of track or player rebuilds
+    /// the card; the rest (play or pause, what can be done, the time) changes in place.
+    pub fn set_media(&mut self, card: Option<MediaCard>, elapsed: Duration) -> Redraw {
+        let rebuild = match (&self.media, &card) {
+            (Some(old), Some(new)) => !old.same_build(new),
+            (None, None) => false,
+            _ => true,
+        };
+        let before = self.card_area();
+        if rebuild {
+            // A button of the old card with the focus: the same button of the new one.
+            let focused = self.ui.focused();
+            let had = [
+                (self.parts.previous, MediaCall::Previous),
+                (self.parts.play, MediaCall::PlayPause),
+                (self.parts.next, MediaCall::Next),
+            ]
+            .into_iter()
+            .find(|(n, _)| n.is_some() && *n == focused)
+            .map(|(_, c)| c);
+            let height = self.card_height();
+            self.media = card;
+            self.elapsed = elapsed;
+            self.art_drawn = None;
+            self.fill_media();
+            self.fit();
+            let again = match had {
+                Some(MediaCall::Previous) => self.parts.previous,
+                Some(MediaCall::Next) => self.parts.next,
+                Some(_) => self.parts.play,
+                None => None,
+            };
+            if again.is_some() {
+                self.ui.set_focus(again);
+            }
+            // Same size in the same place: only the card; else the block moved.
+            if self.card_height() == height && height.is_some() {
+                return Redraw::Rects(self.card_area());
+            }
+            return Redraw::All;
+        }
+        let Some(new) = card else {
+            return Redraw::Nothing;
+        };
+        let old = self.media.replace(new.clone());
+        let mut changed = self.show_elapsed(elapsed);
+        if let Some(old) = old {
+            if old.playing != new.playing
+                && let (Some(play), Some(icon)) = (self.parts.play, self.parts.play_icon)
+            {
+                let (symbol, name) = play_glyph(new.playing);
+                self.ui.set_icon(icon, self.symbol(symbol));
+                self.ui.set_name(play, name);
+                changed = true;
+            }
+            let can = [
+                (self.parts.previous, old.can_previous, new.can_previous),
+                (self.parts.play, old.can_play_pause, new.can_play_pause),
+                (self.parts.next, old.can_next, new.can_next),
+            ];
+            for (id, was, is) in can {
+                if was != is
+                    && let Some(id) = id
+                {
+                    self.ui.set_disabled(id, !is);
+                    changed = true;
+                }
+            }
+            if old.length != new.length
+                && let (Some(total), Some(length)) = (self.parts.total, new.length)
+            {
+                self.ui.set_text(total, clock_time(length));
+                changed = true;
+            }
+        }
+        if changed {
+            let mut rects = before;
+            rects.extend(self.card_area());
+            Redraw::Rects(rects)
+        } else {
+            Redraw::Nothing
+        }
+    }
+
+    /// Moves the card's time and bar to `elapsed`; what to draw again (the progress row).
+    pub fn set_elapsed(&mut self, elapsed: Duration) -> Redraw {
+        if self.media.is_none() || !self.show_elapsed(elapsed) {
+            return Redraw::Nothing;
+        }
+        let scale = self.ui.scale();
+        let rects = [self.parts.elapsed, self.parts.bar, self.parts.total]
+            .into_iter()
+            .flatten()
+            .filter_map(|id| self.ui.drawn_rect(id))
+            .map(|r| to_device(Rect::new(r.x - 1, r.y - 1, r.w + 2, r.h + 2), scale))
+            .collect();
+        Redraw::Rects(rects)
+    }
+
+    /// Sets the time label and the bar; whether anything shown changed.
+    fn show_elapsed(&mut self, elapsed: Duration) -> bool {
+        let Some(card) = &self.media else {
+            return false;
+        };
+        let elapsed = card.length.map_or(elapsed, |l| elapsed.min(l));
+        let length = card.length;
+        let old = std::mem::replace(&mut self.elapsed, elapsed);
+        let text_changed = old.as_secs() != elapsed.as_secs();
+        if text_changed && let Some(label) = self.parts.elapsed {
+            self.ui.set_text(label, clock_time(elapsed));
+        }
+        let bar_changed = length.is_some_and(|l| {
+            let w = self
+                .parts
+                .bar
+                .and_then(|b| self.ui.tree().get(b))
+                .map_or(0, |b| b.rect().w);
+            let at = |e: Duration| bar_fill(e, l, w);
+            at(old) != at(elapsed)
+        });
+        text_changed || bar_changed
+    }
+
+    /// Where the media card is drawn (device px, with its art's shadow), if it shows.
+    fn card_area(&self) -> Vec<Rect> {
+        let scale = self.ui.scale();
+        let reach = (3.0 * ART_SHADOW_SIGMA + ART_SHADOW_Y).ceil() as i32 + 1;
+        self.parts
+            .card
+            .and_then(|c| self.ui.drawn_rect(c))
+            .map(|r| {
+                to_device(
+                    Rect::new(r.x - reach, r.y - reach, r.w + 2 * reach, r.h + 2 * reach),
+                    scale,
+                )
+            })
+            .into_iter()
+            .collect()
+    }
+
+    fn card_height(&mut self) -> Option<i32> {
+        let card = self.parts.card?;
+        Some(self.ui.natural_size_of(card).1)
+    }
+
+    /// The card under the notification cards: art, title, artist, the player's icon;
+    /// the time and the bar; previous, play/pause, next.
+    fn fill_media(&mut self) {
+        let Some(holder) = self.parts.media else {
+            return;
+        };
+        self.clear(holder);
+        for part in [
+            &mut self.parts.card,
+            &mut self.parts.art,
+            &mut self.parts.bar,
+            &mut self.parts.elapsed,
+            &mut self.parts.total,
+            &mut self.parts.previous,
+            &mut self.parts.play,
+            &mut self.parts.play_icon,
+            &mut self.parts.next,
+        ] {
+            *part = None;
+        }
+        // The space above it (8 under the notification cards; fit_gap sets it).
+        self.ui.add(holder, Node::spacer().height(Size::Fixed(0)));
+        self.fit_gap();
+        let Some(m) = self.media.clone().filter(|_| self.media_room) else {
+            return;
+        };
+        let fixed = TextLevel::Fixed;
+        let card = self.ui.add(
+            holder,
+            Node::column()
+                .width(Size::Fixed(MEDIA_WIDTH))
+                .padding(MEDIA_PADDING)
+                .align(Align::Center)
+                .named(Text::Client(m.player.clone())),
+        );
+        self.parts.card = Some(card);
+        self.parts.glass.push((card, MEDIA_RADIUS));
+        let top = self.ui.add(
+            card,
+            Node::row()
+                .width(Size::Flex(1))
+                .height(Size::Fixed(ART))
+                .spacing(ART_GAP)
+                .align(Align::Center),
+        );
+        // The art, or the player's icon in its place.
+        let art = self.ui.add(
+            top,
+            Node::stack()
+                .width(Size::Fixed(ART))
+                .height(Size::Fixed(ART))
+                .align(Align::Center),
+        );
+        self.parts.art = Some(art);
+        let corner_icon = if m.art.is_none() {
+            let icon = m.icon.clone().unwrap_or_else(|| self.symbol(Symbol::App));
+            self.ui.add(art, Node::icon(icon).icon_size(ART_ICON));
+            None
+        } else {
+            m.icon.clone()
+        };
+        let lines = self.ui.add(top, Node::column().width(Size::Flex(1)));
+        self.ui.add(
+            lines,
+            Node::label(Text::Client(m.title.clone()))
+                .text_style(MEDIA_TITLE)
+                .level(fixed(tokens::LOCK_TIME))
+                .width(Size::Flex(1)),
+        );
+        if !m.artist.is_empty() {
+            self.ui.add(
+                lines,
+                Node::label(Text::Client(m.artist.clone()))
+                    .text_style(CARD_LINE)
+                    .level(fixed(tokens::LOCK_HINT))
+                    .width(Size::Flex(1)),
+            );
+        }
+        if let Some(icon) = corner_icon {
+            let corner = self.ui.add(
+                top,
+                Node::column()
+                    .width(Size::Fixed(PLAYER_ICON))
+                    .height(Size::Fixed(ART))
+                    .align(Align::Start),
+            );
+            self.ui.add(corner, Node::icon(icon).icon_size(PLAYER_ICON));
+            self.ui.add(corner, Node::spacer().height(Size::Flex(1)));
+        }
+        // The time and the bar (only with a length).
+        if let Some(length) = m.length {
+            self.ui
+                .add(card, Node::spacer().height(Size::Fixed(PROGRESS_TOP)));
+            let row = self.ui.add(
+                card,
+                Node::row()
+                    .width(Size::Flex(1))
+                    .height(Size::Fixed(PROGRESS_HEIGHT))
+                    .spacing(PROGRESS_GAP)
+                    .align(Align::Center),
+            );
+            self.parts.elapsed = Some(
+                self.ui.add(
+                    row,
+                    Node::label(clock_time(self.elapsed.min(length)))
+                        .text_style(CARD_LINE)
+                        .level(fixed(tokens::LOCK_HINT)),
+                ),
+            );
+            self.parts.bar = Some(
+                self.ui.add(
+                    row,
+                    Node::spacer()
+                        .width(Size::Flex(1))
+                        .height(Size::Fixed(BAR_HEIGHT)),
+                ),
+            );
+            self.parts.total = Some(
+                self.ui.add(
+                    row,
+                    Node::label(clock_time(length))
+                        .text_style(CARD_LINE)
+                        .level(fixed(tokens::LOCK_HINT)),
+                ),
+            );
+        }
+        // Previous, play/pause, next: one tab stop, arrows between them.
         self.ui
-            .add(column, Node::spacer().height(Size::Fixed(CARDS_TO_AVATAR)));
+            .add(card, Node::spacer().height(Size::Fixed(CONTROLS_TOP)));
+        let controls = self.ui.add(
+            card,
+            Node::row()
+                .spacing(CONTROLS_GAP)
+                .align(Align::Center)
+                .group()
+                .named("Media controls"),
+        );
+        let (play_symbol, play_name) = play_glyph(m.playing);
+        let buttons = [
+            (
+                Symbol::SkipBack,
+                "Previous",
+                STEP_BOX,
+                STEP_GLYPH,
+                MediaCall::Previous,
+                m.can_previous,
+            ),
+            (
+                play_symbol,
+                play_name,
+                PLAY_BOX,
+                PLAY_GLYPH,
+                MediaCall::PlayPause,
+                m.can_play_pause,
+            ),
+            (
+                Symbol::SkipForward,
+                "Next",
+                STEP_BOX,
+                STEP_GLYPH,
+                MediaCall::Next,
+                m.can_next,
+            ),
+        ];
+        for (symbol, name, size, glyph, call, can) in buttons {
+            let button = self.ui.add(
+                controls,
+                Node::stack()
+                    .width(Size::Fixed(size))
+                    .height(Size::Fixed(size))
+                    .align(Align::Center)
+                    // Bare, as in the mockup: sash-ui draws the hover and the press.
+                    .radius(size as f32 / 2.0)
+                    .pressable(name),
+            );
+            let icon = self.ui.add(
+                button,
+                Node::icon(self.symbol(symbol))
+                    .icon_size(glyph)
+                    .level(fixed(tokens::LOCK_STATUS)),
+            );
+            self.ui.set_disabled(button, !can);
+            self.targets.push((button, Target::Media(call)));
+            match call {
+                MediaCall::Previous => self.parts.previous = Some(button),
+                MediaCall::Next => self.parts.next = Some(button),
+                _ => {
+                    self.parts.play = Some(button);
+                    self.parts.play_icon = Some(icon);
+                }
+            }
+        }
     }
 
     /// A round glass button with a glyph.
@@ -980,6 +1529,7 @@ impl LockScreen {
                 Some(Target::Power(power)) => self.set_mode(Mode::Confirm(power), now),
                 Some(Target::Confirm(power)) => out.push(Pressed::Power(power)),
                 Some(Target::Cancel) => self.set_mode(Mode::Active, now),
+                Some(Target::Media(call)) => out.push(Pressed::Media(call)),
                 _ => {}
             }
         }
@@ -1043,6 +1593,7 @@ impl LockScreen {
                 canvas.blend_back(shown, &saved, alpha);
             }
         }
+        self.draw_media(canvas, s);
         // The avatar: its shadow, the gradient, the inner edge.
         if let Some(r) = self.parts.avatar.and_then(|a| self.ui.drawn_rect(a)) {
             let d = to_device(r, s);
@@ -1077,6 +1628,71 @@ impl LockScreen {
             self.draw_shadow(canvas, node, s);
         }
         self.ui.draw(canvas);
+    }
+
+    /// The media card's art (with its shadow, cut to its radius) and its bar.
+    fn draw_media(&mut self, canvas: &mut Canvas, s: f32) {
+        let Some(card) = self.media.clone() else {
+            return;
+        };
+        if let (Some(art), Some(r)) = (
+            card.art.as_ref(),
+            self.parts.art.and_then(|a| self.ui.drawn_rect(a)),
+        ) {
+            let d = to_device(r, s);
+            let side = d.w.max(1) as u32;
+            let key = Arc::as_ptr(art) as usize;
+            if self
+                .art_drawn
+                .as_ref()
+                .is_none_or(|(k, w, _)| *k != key || *w != side)
+            {
+                let scaled =
+                    sash_ui::wallpaper::cover_pixels(&art.rgba, (art.side, art.side), (side, side))
+                        .unwrap_or_default();
+                self.art_drawn = Some((key, side, scaled));
+            }
+            if self.art_shadow.as_ref().is_none_or(|(w, _)| *w != side) {
+                self.art_shadow = Some((
+                    side,
+                    rounded_shadow(side, ART_RADIUS * s, ART_SHADOW_SIGMA * s),
+                ));
+            }
+            let (_, layer) = self.art_shadow.as_ref().expect("made");
+            canvas.pixels_rounded(
+                &layer.rgba,
+                layer.w,
+                layer.h,
+                d.x + layer.x,
+                d.y + layer.y + (ART_SHADOW_Y * s).round() as i32,
+                0.0,
+            );
+            if let Some((_, _, pixels)) = &self.art_drawn {
+                canvas.pixels_rounded(pixels, side, side, d.x, d.y, ART_RADIUS * s);
+            }
+        } else if let Some(r) = self.parts.art.and_then(|a| self.ui.drawn_rect(a)) {
+            // No art: the icon on a plate of the overlay's 8%.
+            canvas.fill_rounded(
+                to_device(r, s),
+                ART_RADIUS * s,
+                color(tokens::LOCK_ART_PLATE),
+            );
+        }
+        if let (Some(length), Some(r)) = (
+            card.length,
+            self.parts.bar.and_then(|b| self.ui.drawn_rect(b)),
+        ) {
+            let d = to_device(r, s);
+            canvas.fill_rounded(d, BAR_RADIUS * s, color(tokens::LOCK_BAR_TRACK));
+            let filled = bar_fill(self.elapsed, length, d.w);
+            if filled > 0 {
+                canvas.fill_rounded(
+                    Rect::new(d.x, d.y, filled.max(d.h), d.h),
+                    BAR_RADIUS * s,
+                    color(tokens::LOCK_BAR_FILL),
+                );
+            }
+        }
     }
 
     fn draw_shadow(&mut self, canvas: &mut Canvas, node: NodeId, s: f32) {
@@ -1217,16 +1833,28 @@ fn sample(low: &Layer, d: Rect) -> Vec<u8> {
 /// A blurred black 35% disc of diameter `size` (the avatar's shadow), offset so that
 /// (x, y) is relative to the disc's top-left corner.
 fn circle_shadow(size: u32, sigma: f32) -> Layer {
+    rounded_shadow(size, size as f32 / 2.0, sigma)
+}
+
+/// A blurred black 35% square of side `size` with corners of `radius` (device px): the
+/// avatar's and the art's shadows.
+fn rounded_shadow(size: u32, radius: f32, sigma: f32) -> Layer {
     let pad = (3.0 * sigma).ceil() as u32 + 1;
     let side = size + 2 * pad;
     let mut rgba = vec![0u8; (side * side * 4) as usize];
     let a = color(tokens::LOCK_SHADOW).a;
-    let r = size as f32 / 2.0;
-    let c = pad as f32 + r;
+    let half = size as f32 / 2.0;
+    let r = radius.min(half);
+    let c = pad as f32 + half;
     for y in 0..side {
         for x in 0..side {
-            let (dx, dy) = (x as f32 + 0.5 - c, y as f32 + 0.5 - c);
-            let k = (r - (dx * dx + dy * dy).sqrt() + 0.5).clamp(0.0, 1.0);
+            // The signed distance to the rounded square, then a 1 px edge.
+            let (dx, dy) = (
+                (x as f32 + 0.5 - c).abs() - (half - r),
+                (y as f32 + 0.5 - c).abs() - (half - r),
+            );
+            let outside = (dx.max(0.0).powi(2) + dy.max(0.0).powi(2)).sqrt() + dx.max(dy).min(0.0);
+            let k = (r - outside + 0.5).clamp(0.0, 1.0);
             rgba[((y * side + x) * 4 + 3) as usize] = (f32::from(a) * k).round() as u8;
         }
     }
@@ -1238,6 +1866,34 @@ fn circle_shadow(size: u32, sigma: f32) -> Layer {
         x: -(pad as i32),
         y: -(pad as i32),
     }
+}
+
+/// The play button's glyph and name: pause while playing.
+fn play_glyph(playing: bool) -> (Symbol, &'static str) {
+    if playing {
+        (Symbol::Pause, "Pause")
+    } else {
+        (Symbol::Play, "Play")
+    }
+}
+
+/// A time as the card shows it: 1:24, 1:02:03.
+fn clock_time(t: Duration) -> String {
+    let s = t.as_secs();
+    if s >= 3600 {
+        format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+    } else {
+        format!("{}:{:02}", s / 60, s % 60)
+    }
+}
+
+/// The bar's filled width (device px) at `at` of `length`, in a bar `w` wide.
+fn bar_fill(at: Duration, length: Duration, w: i32) -> i32 {
+    if length.is_zero() {
+        return 0;
+    }
+    let f = (at.as_secs_f64() / length.as_secs_f64()).clamp(0.0, 1.0);
+    (f * f64::from(w.max(0))).round() as i32
 }
 
 /// sash-text's image (premultiplied BGRA) as premultiplied RGBA with `pad` transparent

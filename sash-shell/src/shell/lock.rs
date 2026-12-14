@@ -6,29 +6,36 @@
 //! the lock screen (crate::lockscreen) drawn on it; the password goes to PAM on a
 //! worker thread the moment it is sent (crate::pam), and only PAM's yes unlocks. The
 //! password, PAM's messages and the notifications' apps are never logged.
+//!
+//! The media card (CLAUDE.md, "The media card") shows what crate::system::media says
+//! plays; its time moves once a second only while the lock screen shows and something
+//! plays, and its buttons are calls to the player (never input to a window).
 
 use std::{
+    rc::Rc,
     sync::mpsc::{Receiver, channel},
     time::{Duration, Instant},
 };
 
 use sash_text::ClientText;
 use sash_ui::{
-    Input, Pointer, View,
+    IconSource, Input, Pointer, View,
     app::{Ctl, SurfaceId},
+    icon::{IconName, ThemedIcon},
 };
 
 use super::Shell;
 use crate::{
     launcher::Power,
     lockscreen::{
-        AppNotes, IDLE_AFTER, LockScreen, MAX_CARDS, Message, Mode, Pressed, Shown, Status,
-        Wallpaper,
+        AppNotes, IDLE_AFTER, LockScreen, MAX_CARDS, MediaCard, Message, Mode, Pressed, Redraw,
+        Shown, Status, Wallpaper,
     },
     notifications::NoteIcon,
     pam::{self, Answer, Service},
     polkit::Secret,
     system::{
+        media::{Media, MediaCall, NowPlaying},
         session::{Session, SessionEvent},
         wifi::Link,
     },
@@ -38,6 +45,8 @@ use crate::{
 pub(super) const LOCK_IDLE_TIMER: u64 = 8;
 pub(super) const PAM_WAKE: u64 = 9;
 pub(super) const SESSION_WAKE: u64 = 10;
+pub(super) const MEDIA_WAKE: u64 = 11;
+pub(super) const MEDIA_TIMER: u64 = 12;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LockPhase {
@@ -70,6 +79,11 @@ pub(super) struct LockState {
     pub session: Option<Session>,
     /// main.rs asked for logind on the system bus.
     pub logind: bool,
+    /// What plays (main.rs: the session bus), and the player shown now.
+    pub media: Option<Media>,
+    pub playing: Option<NowPlaying>,
+    /// The player's icon, by its desktop entry id (the same icon keeps the card).
+    pub player_icon: Option<(String, Option<Rc<dyn IconSource>>)>,
 }
 
 impl Default for LockState {
@@ -89,6 +103,9 @@ impl Default for LockState {
             unlock_when_locked: false,
             session: None,
             logind: false,
+            media: None,
+            playing: None,
+            player_icon: None,
         }
     }
 }
@@ -110,6 +127,129 @@ impl Shell {
     pub fn with_logind(mut self, on: bool) -> Self {
         self.lock.logind = on;
         self
+    }
+
+    /// The players on the session bus (main.rs only, never tests: they use a stand-in).
+    pub fn with_media(mut self, media: Option<Media>) -> Self {
+        self.lock.media = media;
+        self
+    }
+
+    pub(super) fn start_media(&mut self, ctl: &mut Ctl) {
+        if let Some(media) = &self.lock.media {
+            let waker = ctl.waker();
+            media.set_wake(move || waker.wake(MEDIA_WAKE));
+        }
+    }
+
+    /// What plays changed.
+    pub(super) fn media_arrived(&mut self, ctl: &mut Ctl) {
+        let Some(now) = self.lock.media.as_ref().and_then(Media::take) else {
+            return;
+        };
+        self.lock.playing = now;
+        self.show_media(ctl);
+    }
+
+    /// The card's time, once a second while it plays.
+    pub(super) fn media_tick(&mut self, ctl: &mut Ctl) {
+        let (Some(screen), Some(now)) = (&mut self.lock.screen, &self.lock.playing) else {
+            return;
+        };
+        let redraw = screen.set_elapsed(now.elapsed(Instant::now()));
+        self.redraw_lock(redraw, ctl);
+        self.next_media_tick(ctl);
+    }
+
+    /// The next tick when the shown second changes (only while the lock screen shows
+    /// something playing with a length).
+    fn next_media_tick(&self, ctl: &mut Ctl) {
+        let Some(now) = self
+            .lock
+            .playing
+            .as_ref()
+            .filter(|n| n.playing && n.length.is_some() && n.rate > 0.0)
+        else {
+            return;
+        };
+        if self.lock.screen.is_none() {
+            return;
+        }
+        let into = now.elapsed(Instant::now()).subsec_nanos();
+        let left = Duration::from_nanos(u64::from(1_000_000_000 - into));
+        let wait = Duration::from_secs_f64(left.as_secs_f64() / now.rate.min(1000.0));
+        ctl.timer(MEDIA_TIMER, wait.max(Duration::from_millis(50)));
+    }
+
+    /// The card for what plays now, on the lock screen if it shows.
+    fn show_media(&mut self, ctl: &mut Ctl) {
+        let card = self.media_card();
+        let elapsed = self
+            .lock
+            .playing
+            .as_ref()
+            .map_or(Duration::ZERO, |n| n.elapsed(Instant::now()));
+        let Some(screen) = &mut self.lock.screen else {
+            return;
+        };
+        let redraw = screen.set_media(card, elapsed);
+        self.redraw_lock(redraw, ctl);
+        self.next_media_tick(ctl);
+    }
+
+    fn media_card(&mut self) -> Option<MediaCard> {
+        let now = self.lock.playing.clone()?;
+        let icon = self.player_icon(now.desktop.as_deref());
+        Some(MediaCard {
+            key: now.key,
+            title: now.title,
+            artist: now.artist,
+            player: now.player,
+            icon,
+            art: now.art,
+            length: now.length,
+            playing: now.playing,
+            can_previous: now.can_previous,
+            can_next: now.can_next,
+            can_play_pause: now.can_play_pause,
+        })
+    }
+
+    /// The icon of the app with desktop entry `id` ("firefox": firefox.desktop), by its
+    /// theme name; kept while the id stays.
+    fn player_icon(&mut self, id: Option<&str>) -> Option<Rc<dyn IconSource>> {
+        let id = id?;
+        if let Some((kept, icon)) = &self.lock.player_icon
+            && kept == id
+        {
+            return icon.clone();
+        }
+        let entry = self
+            .apps
+            .by_id(&format!("{id}.desktop"))
+            .or_else(|| self.apps.by_id(id));
+        let icon = entry
+            .and_then(|i| self.apps.entries[i].icon.as_deref())
+            .filter(|n| !n.starts_with('/'))
+            .and_then(|n| IconName::parse(n.as_bytes()).ok())
+            .map(|name| ThemedIcon::new(self.loader.clone(), name) as Rc<dyn IconSource>);
+        self.lock.player_icon = Some((id.to_owned(), icon.clone()));
+        icon
+    }
+
+    fn redraw_lock(&self, redraw: Redraw, ctl: &mut Ctl) {
+        let (Some(surface), Some(_)) = (self.lock.surface, self.lock.size) else {
+            return;
+        };
+        match redraw {
+            Redraw::Nothing => {}
+            Redraw::Rects(rects) => {
+                for r in rects {
+                    ctl.damage(surface, r);
+                }
+            }
+            Redraw::All => ctl.damage_all(surface),
+        }
     }
 
     /// Where the lock stands (tests).
@@ -159,6 +299,10 @@ impl Shell {
                     }
                 }
                 SessionEvent::Woke => {
+                    // The positions moved while asleep.
+                    if let Some(media) = &self.lock.media {
+                        media.call(MediaCall::Refresh);
+                    }
                     // Back from sleep: the password view, ready to type.
                     if let Some(screen) = &mut self.lock.screen {
                         screen.set_mode(Mode::Active, ctl.now());
@@ -204,6 +348,10 @@ impl Shell {
         screen.set_animated(self.animations());
         self.lock.screen = Some(screen);
         self.lock.surface = Some(ctl.lock_session());
+        self.show_media(ctl);
+        if let Some(media) = &self.lock.media {
+            media.call(MediaCall::Refresh);
+        }
     }
 
     /// What the lock screen shows now.
@@ -296,7 +444,7 @@ impl Shell {
     pub(super) fn lock_configured(&mut self, size: (u32, u32), ctl: &mut Ctl) {
         self.lock.size = Some(size);
         if let Some(screen) = &mut self.lock.screen {
-            View::configure(&mut screen.ui, size);
+            screen.configure(size);
         }
         self.damage_lock(ctl);
     }
@@ -381,6 +529,11 @@ impl Shell {
                     crate::power::systemctl("suspend");
                 }
                 Pressed::Power(power) => self.power(power, ctl),
+                Pressed::Media(call) => {
+                    if let Some(media) = &self.lock.media {
+                        media.call(call);
+                    }
+                }
             }
         }
     }

@@ -868,3 +868,27 @@ fn bench_pointer_focus() {
         });
     }
 }
+
+/// A maximized tiled window moves focus on mod+arrows like any tiled window (owner,
+/// after L2); it stays maximized and the floating snap table is not used.
+#[test]
+fn a_maximized_tiled_window_moves_focus_on_arrows() {
+    let mut harness = Harness::new();
+    let socket = harness.socket_path();
+    harness.run_with_remote(move |server| {
+        let (_c1, _w1, _c2, _w2) = two(&socket);
+        server.on_server(|h| {
+            h.server.state.focus_window(WindowId(1));
+            let layout = &mut h.server.state.windows.layout;
+            assert!(layout.set_maximized(WindowId(1), true));
+            h.server.state.arrange();
+        });
+        server.on_server(|h| h.chord(&[ALT, RIGHT]));
+        assert_eq!(focus(&server), Some(2), "focus moved");
+        server.on_server(|h| {
+            let layout = &h.server.state.windows.layout;
+            assert!(layout.is_maximized(WindowId(1)), "still maximized");
+            assert_eq!(layout.mode(WindowId(1)), Some(crate::layout::Mode::Tiled));
+        });
+    });
+}
