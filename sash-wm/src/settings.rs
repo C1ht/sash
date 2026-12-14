@@ -100,6 +100,10 @@ pub struct Settings {
     pub night_light_from: u32,
     pub night_light_to: u32,
     pub night_light_warmth: u32,
+    /// Software's ratings, reviews and screenshots (owner, 2026-12-14: key
+    /// `software.online`, on or off, default on). Software applies it; sash-wm only
+    /// keeps it.
+    pub software_online: bool,
 }
 
 impl Default for Settings {
@@ -132,12 +136,13 @@ impl Default for Settings {
             night_light_to: crate::night_light::DEFAULT_TO,
             night_light_warmth: crate::night_light::DEFAULT_WARMTH,
             monitor_mode: "automatic".into(),
+            software_online: true,
         }
     }
 }
 
 /// Every key, in the order they are sent.
-pub const KEYS: [&str; 25] = [
+pub const KEYS: [&str; 26] = [
     "appearance",
     "accent",
     "effects.dim",
@@ -163,6 +168,7 @@ pub const KEYS: [&str; 25] = [
     "night_light.from",
     "night_light.to",
     "night_light.warmth",
+    "software.online",
 ];
 
 /// Tests: how many keys a bind receives (the stored settings, the monitor's keys and
@@ -257,6 +263,7 @@ impl Settings {
             "night_light.from" => crate::night_light::time_text(self.night_light_from),
             "night_light.to" => crate::night_light::time_text(self.night_light_to),
             "night_light.warmth" => self.night_light_warmth.to_string(),
+            "software.online" => on_off(self.software_online),
             _ => return None,
         })
     }
@@ -341,6 +348,7 @@ impl Settings {
             }
             "icon_theme" if theme_name(value) => self.icon_theme = value.into(),
             "clock.24_hour" => self.clock_24_hour = parse_on_off(value).ok_or(invalid)?,
+            "software.online" => self.software_online = parse_on_off(value).ok_or(invalid)?,
             "night_light" => {
                 self.night_light = crate::night_light::Mode::parse(value).ok_or(invalid)?
             }
@@ -698,6 +706,8 @@ mod tests {
             ("night_light.from", "20:15"),
             ("night_light.to", "25:00"),
             ("night_light.warmth", "2700"),
+            ("software.online", "1"),
+            ("software.online", ""),
         ] {
             assert_eq!(s.set(key, bad), Err(Refusal::InvalidValue), "{key}={bad}");
         }

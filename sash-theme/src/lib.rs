@@ -261,6 +261,9 @@ pub struct Theme {
     pub faint: Color,
     /// Secondary text on an accent fill (the on-accent colour at 72%).
     pub on_accent_secondary: Color,
+    /// Software's rating stars and bars (mockup 16: the amber swatch #E8B04B; light
+    /// #9A6700, a PROPOSAL that keeps 3:1 on the light surfaces).
+    pub star: Color,
 }
 
 impl Theme {
@@ -286,6 +289,7 @@ impl Theme {
         tertiary: WHITE.at(45),
         faint: WHITE.at(38),
         on_accent_secondary: Color::hex(0x0B1F1E).at(72),
+        star: Accent::Amber.color(Mode::Dark),
     };
 
     pub const LIGHT: Theme = Theme {
@@ -316,6 +320,7 @@ impl Theme {
         tertiary: Color::hex(0x5A636A),
         faint: Color::hex(0x5A636A),
         on_accent_secondary: WHITE.at(72),
+        star: Color::hex(0x9A6700),
     };
 
     pub const fn of(mode: Mode) -> &'static Theme {
@@ -573,6 +578,14 @@ pub fn pairs() -> Vec<Pair> {
                 format!("{state} window: hovered glyph on the close square"),
                 theme.hovered_glyph(),
                 theme.close_hover,
+                NON_TEXT_CONTRAST,
+            );
+        }
+        for (surface, bg) in [("page", theme.page), ("raised", theme.raised)] {
+            push(
+                format!("rating star on {surface}"),
+                theme.star,
+                bg,
                 NON_TEXT_CONTRAST,
             );
         }

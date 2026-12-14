@@ -448,8 +448,14 @@ change this file without the owner's approval.
   polkit, nothing system-wide changes); the store makes sure the user has the Flathub
   remote (added for the user when it is missing). The `flatpak` CLI by absolute path
   (/usr/bin/flatpak) on a worker thread; no libflatpak.
-- No network besides flatpak's own: no Flathub web API, no ratings or reviews, no
-  screenshots, no account. Discover is filled from the local AppStream catalogue.
+- Superseded (owner, 2026-12-14, docs/software-online-investigation.md): Software may
+  use the network when it enhances the experience, provided all of it can be turned
+  off completely in Settings. Built that way: star ratings and written reviews (read
+  only) from odrs.gnome.org, screenshots from dl.flathub.org only (other hosts
+  skipped). One setting, `software.online` (on by default), on the closed list and in
+  Settings > Privacy: off, nothing is fetched or shown and the cache is deleted. HTTP
+  through the crates ureq and rustls; JSON through serde_json (approved). No account,
+  no writing reviews. Discover is still filled from the local AppStream catalogue.
 - The catalogue (AppStream XML, gzip) is untrusted: parsed with roxmltree and flate2
   (approved as direct dependencies), with size and node caps. Everything in a listing
   is client text: never logged or recorded; markup shown as plain text; links never
@@ -2168,6 +2174,8 @@ change this file without the owner's approval.
   - effect toggles include animations (default on; owner, 2026-12-10)
   - effect toggles include the glass effect; blur strength, icon theme
     and interface font (owner, 2026-12-12, "Panels from the mockups")
+  - Software's online information, `software.online` (ratings, reviews and
+    screenshots; default on; owner, 2026-12-14)
 - Input (owner decision after M8, the "middle ground"): fixed defaults
   for now. The keyboard keymap honours XKB_DEFAULT_LAYOUT,
   XKB_DEFAULT_VARIANT, XKB_DEFAULT_OPTIONS and the other XKB_DEFAULT_*

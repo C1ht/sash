@@ -44,6 +44,14 @@ pub const MAX_PARAGRAPH_BYTES: usize = 1000;
 const MAX_GATHER: usize = 4096;
 /// Keywords kept per app, each at most KEYWORD_BYTES.
 pub const MAX_KEYWORDS: usize = 32;
+/// Screenshots kept per app, and the widest thumbnail used (Flathub makes 224, 624,
+/// 752 and 1248 wide).
+pub const MAX_SCREENSHOTS: usize = 6;
+pub const MAX_SHOT_WIDTH: u32 = 1248;
+/// Only screenshots on Flathub's own server are fetched (owner, 2026-12-14: other
+/// hosts skipped).
+pub const SHOT_PREFIX: &str = "https://dl.flathub.org/";
+const MAX_URL: usize = 2048;
 const KEYWORD_BYTES: usize = 64;
 /// Categories read per app.
 const MAX_CATEGORY_TAGS: usize = 32;
@@ -204,6 +212,13 @@ pub struct Listing {
     pub updated: Option<u64>,
     /// Flathub's `flathub::verification::verified` is `true`.
     pub verified: bool,
+    /// The catalogue's `<id>` (what the ratings service knows the app by), if it is a
+    /// plain id.
+    pub component_id: Option<String>,
+    /// One thumbnail link per screenshot (the widest up to MAX_SHOT_WIDTH), only on
+    /// SHOT_PREFIX, at most MAX_SCREENSHOTS, the default first. Fetched only while
+    /// `software.online` is on.
+    pub screenshots: Vec<String>,
     /// Lowercased name, for search ranking (never shown or printed).
     name_key: String,
     /// Lowercased summary, keywords and id, for search.
@@ -735,6 +750,51 @@ pub fn is_free_license(expression: &str) -> bool {
     any
 }
 
+/// An id as the ratings service keys it: letters, digits, `.`, `_`, `-`, at most 255.
+pub fn plain_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 255
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+/// A screenshot link that may be fetched: on SHOT_PREFIX, short, no spaces, controls,
+/// backslashes or `..`.
+pub fn shot_allowed(url: &str) -> bool {
+    url.len() <= MAX_URL
+        && url.starts_with(SHOT_PREFIX)
+        && !url.contains("..")
+        && url.bytes().all(|b| b.is_ascii_graphic() && b != b'\\')
+}
+
+fn screenshots(component: Node) -> Vec<String> {
+    let Some(list) = component.children().find(|c| c.has_tag_name("screenshots")) else {
+        return Vec::new();
+    };
+    let mut shots: Vec<(bool, String)> = list
+        .children()
+        .filter(|c| c.has_tag_name("screenshot"))
+        .take(MAX_GATHER)
+        .filter_map(|shot| {
+            let best = shot
+                .children()
+                .filter(|i| i.has_tag_name("image") && i.attribute("type") == Some("thumbnail"))
+                .filter_map(|i| {
+                    let width: u32 = i.attribute("width")?.parse().ok()?;
+                    let url = i.text()?.trim();
+                    (width <= MAX_SHOT_WIDTH && shot_allowed(url)).then_some((width, url))
+                })
+                .max_by_key(|(width, _)| *width)?;
+            Some((shot.attribute("type") == Some("default"), best.1.to_owned()))
+        })
+        .take(MAX_SCREENSHOTS)
+        .collect();
+    // The default first; the rest keep their order.
+    shots.sort_by_key(|(default, _)| !*default);
+    shots.into_iter().map(|(_, url)| url).collect()
+}
+
 fn listing(component: Node, icons: Option<&Path>) -> Option<Listing> {
     if !matches!(
         component.attribute("type"),
@@ -773,6 +833,8 @@ fn listing(component: Node, icons: Option<&Path>) -> Option<Listing> {
         icon: icon(component, icons),
         updated: updated(component),
         verified: verified(component),
+        component_id: text_of(component, "id").filter(|i| plain_id(i)),
+        screenshots: screenshots(component),
         name_key: name.to_lowercase(),
         text_key,
         id,

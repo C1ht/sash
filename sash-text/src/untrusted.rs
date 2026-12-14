@@ -82,6 +82,12 @@ impl ClientText {
         ClientText::new(format!("{own} {}", self.text).as_bytes())
     }
 
+    /// The text followed by our own `own` (a review's author and its date); cut like
+    /// any client text.
+    pub fn suffixed(&self, own: &str) -> ClientText {
+        ClientText::new(format!("{}{own}", self.text).as_bytes())
+    }
+
     /// Whether `query` occurs in the text, ignoring case (the launcher's search);
     /// gives no content back. An empty query matches everything.
     pub fn contains_caseless(&self, query: &str) -> bool {

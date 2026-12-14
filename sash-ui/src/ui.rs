@@ -1950,6 +1950,15 @@ impl Ui {
             x += icon.size + gap;
         }
         let slot = Rect::new(x, rect.y, (rect.right() - x - right).max(0), rect.h);
+        // The caret: 2 wide, the middle 40% of the field, the accent; at the start of an
+        // empty field (over the placeholder) so a focused field shows it is ready.
+        let caret = |at: i32| {
+            to_device(
+                Rect::new(at, rect.y + rect.h * 3 / 10, 2, rect.h * 4 / 10),
+                s,
+            )
+        };
+        let focused = self.focus == Some(id);
         if f.text.is_empty() {
             let placeholder = f.placeholder.clone();
             self.draw_text(
@@ -1960,6 +1969,9 @@ impl Ui {
                 theme.text(TextLevel::Secondary),
                 style,
             );
+            if focused {
+                canvas.fill(caret(slot.x - 1), theme.accent());
+            }
         } else {
             // What the user typed is their own text (not a client's): shaped as such;
             // a password only as dots.
@@ -1982,17 +1994,8 @@ impl Ui {
                 .line(&typed.shaped(), style.text(), Some(slot.w as f32))
                 .width()
                 .ceil() as i32;
-            if self.focus == Some(id) {
-                let caret = to_device(
-                    Rect::new(
-                        slot.x + width + 1,
-                        rect.y + rect.h * 3 / 10,
-                        2,
-                        rect.h * 4 / 10,
-                    ),
-                    s,
-                );
-                canvas.fill(caret, theme.accent());
+            if focused {
+                canvas.fill(caret(slot.x + width + 1), theme.accent());
             }
         }
     }

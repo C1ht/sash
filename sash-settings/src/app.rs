@@ -256,8 +256,8 @@ const GROUPS: [(Option<&str>, &[PageInfo]); 3] = [
                 Page::Privacy,
                 "Privacy and security",
                 Symbol::Privacy,
-                "Recent files.",
-                "recent files history clear lock permissions",
+                "What Software fetches, and recent files.",
+                "recent files history clear lock permissions software ratings reviews screenshots online network",
                 None,
             ),
             info(
@@ -626,6 +626,9 @@ pub struct SettingsApp {
     /// the last Clear or Undo says.
     recent_list: Option<std::path::PathBuf>,
     pub recent_cleared: bool,
+    /// Software's cache (ratings and screenshots), deleted when `software.online` is
+    /// turned off (CLAUDE.md, "Software").
+    software_cache: Option<std::path::PathBuf>,
     /// sash-wm refused the last tried display mode (the Displays page says so).
     mode_refused: bool,
     /// The page of the Displays page's resolution choices.
@@ -782,6 +785,7 @@ impl SettingsApp {
             about: None,
             reads_system: false,
             recent_list: None,
+            software_cache: None,
             recent_cleared: false,
             mode_refused: false,
             sizes_page: 0,
@@ -2931,6 +2935,9 @@ impl SettingsApp {
                     }
                     Some(Target::Toggle(key)) => {
                         let value = if self.on(key) { "off" } else { "on" };
+                        if key == system::SOFTWARE_ONLINE.key && value == "off" {
+                            self.forget_software_cache();
+                        }
                         self.set(key, value.to_owned(), &mut out);
                         rebuild = true;
                     }
@@ -3491,6 +3498,7 @@ pub fn system() -> SettingsApp {
     let mut app = SettingsApp::new(sources::layouts(), sources::wallpapers())
         .read_system_on_open()
         .with_recent_files(sash_ui::recent_files::path())
+        .with_software_cache(sash_ui::desktop::session_software_cache())
         .with_apps(AppsData::session());
     app.account = account_name();
     app.rebuild();

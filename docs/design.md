@@ -128,6 +128,10 @@ Launcher: 987 x 885, radius 34, padding 34, glass.
   gap 13, placeholder "Search apps and files" 21/500 at 62%; hint chip
   "Type to search" 29 high, radius 8, 1 px outline white 12%, padding
   0 10, 13/400 at 62%.
+  - Every text field, focused (PROPOSAL, 2026-12-14): the caret, 2 wide and the
+    middle 40% of the field's height, in the accent, after the text; in an empty
+    field at the start, over the placeholder, so a focused field shows before
+    anything is typed.
 - Header row 34 below the search: 34 high, "Pinned" 13/600 inset 8;
   "All apps" button 34 high, radius 8, fill 8%, padding 0 13, 13/400.
 - Pinned grid 8 below: 6 columns x 3 rows, cell 146.5 x 142, gap 8; cell
@@ -505,8 +509,8 @@ Files; at least 720 x 480 (PROPOSAL, as Files).
   62%). "System packages" is not shown (later, its own question).
 - Content: the page colour with a hairline on its left, padding 29 34, at most 1226
   wide, centred.
-- Discover (built from the catalogue only; no featured apps, picks, ranks or ratings,
-  which need Flathub's web API):
+- Discover (built from the catalogue; no featured apps, picks or ranks, which need
+  Flathub's web API; the ratings while `software.online` is on, see "Online" below):
   - PROPOSAL: the banner (280 high, radius 21, padding 0 118 0 34, gap 34) shows the
     newest release in the catalogue on the accent at 16% with a hairline ring (the
     mockup's gradient and rings are not tokens); "Recently updated" 13/600 at 62% in
@@ -516,8 +520,9 @@ Files; at least 720 x 480 (PROPOSAL, as Files).
   - "New and updated" (17/600, 29 above, 13 below; PROPOSAL for "Editors' picks",
     no "See all"): four cards, the raised surface (#22282C), a hairline ring, radius
     13, padding 16, gap 13: icon 55, the name 17/600, the first category 13/400 at
-    62%, the summary on two lines at 62% (39 high), "Verified" at the tertiary
-    token where the catalogue says so (in place of the rating), and the pill
+    62%, the summary on two lines at 62% (39 high), the rating (a star 13 in the
+    star colour, gap 4, the average 13/400 at 62%; online) or else "Verified" at the
+    tertiary token where the catalogue says so, and the pill
     button 29 high, radius 15, padding 0 16, 13/600: Install (accent fill, text on
     accent), Open (white 8%), Update (accent 20%, accent text), or the progress
     ("40%", "Waiting", white 8%, 62%).
@@ -542,8 +547,48 @@ Files; at least 720 x 480 (PROPOSAL, as Files).
   13/400 at 62%, value 21/600, note at the tertiary token. "About" (17/600): the
   description at 17/400, 62%, wrapped, at most 9 lines (PROPOSAL; markup shown as
   plain text). "Permissions" (17/600): chips as above, read from the sandbox's
-  metadata before installing ("Reading…" until then). No rating, no screenshots, no
-  ratings card, no "Write a review".
+  metadata before installing ("Reading…" until then). No "Write a review" (no
+  account, no writing).
+- Online (owner, 2026-12-14; only while `software.online` is on, and only after the
+  settings have said so; off, none of this is drawn):
+  - The star colour: dark #E8B04B (the mockup's, the amber swatch); light #9A6700
+    (PROPOSAL: the amber darkened to keep 3:1 on the light page and raised
+    surfaces). Empty stars and the bars' track: the overlay at 12%. The star glyph:
+    Tabler's filled star.
+  - Rows of a list: the rating (as on the cards) before the pill, 13 apart.
+  - The facts row starts with Rating (mockup): the average 21/600 and a star 13, gap
+    6; the note "80 ratings" at the tertiary token ("…" and "from odrs.gnome.org"
+    while waiting, "None yet", "Not known" when it could not be fetched).
+  - Screenshots (mockup): 29 above, 390 x 244, radius 13, the raised surface with a
+    1 px ring of white 8%, 13 apart, as many as fit in one row. A screenshot is
+    fitted inside its plate, not cropped (PROPOSAL: screenshots come in every
+    shape). A press opens it large (PROPOSAL): a row 29 above and 13 below with
+    "Back to details", "2 of 5" at the tertiary token, Previous and Next; the
+    screenshot as wide as the page and as tall as the window allows (at most 10:16
+    of the width). Waiting: the empty plate; failed: "Not available" at the
+    tertiary token.
+  - The ratings card (mockup), 320 wide, 34 right of About and Permissions, 29
+    below the screenshots: the raised surface, a hairline ring, radius 13, padding
+    21; "Ratings" 17/600 and "80 ratings" 13/400 at the tertiary token; 13 below, the
+    average 34/600 over five stars 13 (gap 2, 5 below the average), 21 to the left of
+    five bar rows 19 high (gap 8: the number 13/400 at 62%, 8 wide; the bar 5 high,
+    radius 3, the star colour on the track). 16 below, in the place of "Write a
+    review", a button 34 high, radius 8, white 8%, 13/500: "Read 3 reviews" ("No
+    reviews yet", "Reading reviews…" and "Reviews could not be fetched" disabled).
+  - Reviews (PROPOSAL, not in the mockup): in the page under the facts, like a large
+    screenshot: "Back to details", "1 to 3 of 5", Previous and Next; per review five
+    stars 13 and the summary 13/600, the text 13/400 at 62% on at most 3 lines, the
+    author and the date ("A tester · 6 Dec 2025") at the tertiary token, 21 apart;
+    under them "Reviews from odrs.gnome.org, written by people who use the app." at
+    the tertiary token.
+  - A short window (PROPOSAL): the screenshots shrink to no less than 144 high (the
+    width keeps 390:244) so the card fits; when even that does not fit, the row is
+    left out and the card is compact: "Ratings" with the average 17/600 and the
+    stars on its line, then the buttons side by side, "3 screenshots" (opens the
+    first large) and "Read 3 reviews".
+  - Settings > Privacy: a "Software" group with the switch "Ratings, reviews and
+    screenshots" and its line "Software fetches them from odrs.gnome.org and
+    dl.flathub.org. Off: nothing is fetched and what was kept is deleted."
 - Light theme: not drawn (PROPOSAL: the same layout with the light tokens).
 - Behaviour (all PROPOSAL, W1): installs, updates and removals queue and run one at a
   time; the window may close while one runs (the process ends after the last); the

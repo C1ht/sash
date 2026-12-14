@@ -2279,3 +2279,74 @@ next. Built:
   hidden under the maximized one); the password view and the CLAUDE.md lock section are
   accepted. Open: mod+arrows on a floating window (the answer "nothing" is read as
   "leave it as built" until the owner says otherwise).
+
+## Software online: ratings, reviews and screenshots (2026-12-14)
+
+The owner's answers to docs/software-online-investigation.md: the network is fine as
+long as all of it can be turned off; the setting starts on; HTTP through crates (not
+curl); serde_json; screenshots on other hosts skipped; CLAUDE.md "Software" now says
+Software may use the network when it enhances the experience, provided it can be
+turned off completely in Settings.
+
+- **The setting** `software.online` (on, off; default on), on the closed list. sash-wm
+  only keeps it (settings.rs, 26 keys). Settings > Privacy has a "Software" group with
+  the switch; turning it off also deletes Software's cache
+  (`$XDG_CACHE_HOME/sash/software`, sash-ui's `session_software_cache`). Software
+  fetches only after its settings arrive and say `on`: started as an ordinary client
+  (no settings) it fetches nothing. Said `off` (also at start) it stops its worker,
+  drops everything fetched, ignores late answers and deletes the cache; the worker
+  deletes it again when it stops, and never writes after being stopped.
+- **The worker** (sash-software/src/online.rs): its own thread (a slow picture never
+  holds up an install). ureq 3.6 with rustls 0.23 (the ring provider) and the system's
+  certificates through rustls-native-certs (no bundled roots: webpki-roots and
+  rustls-platform-verifier pull in CDLA-Permissive-2.0, which deny.toml does not
+  allow); HTTPS only, no redirects, 20 s per request, a generic user agent
+  (`sash-software`), the proxy from the environment as ureq reads it. Caps: the
+  ratings file 8 MiB (2 MB today), a reviews answer 256 KiB, a screenshot 4 MiB and
+  1600 px a side; 100 000 rated apps, 5 reviews. The ratings file is fetched at most
+  once a day (the old one is used when the service is down); each reviews request has
+  a new random 40-hex id. The cache: 0700, files 0600 through a temporary file and a
+  rename, screenshots named by a hash of their link, least recently used deleted past
+  64 MiB, only pictures that decode are kept, reviews never on disk.
+- **The catalogue** keeps, per app, its `<id>` (the ratings are keyed by it; tried
+  before the install id and `<id>.desktop`) and up to 6 screenshot links: per
+  screenshot the widest thumbnail up to 1248, only on `https://dl.flathub.org/`, the
+  default first.
+- **The window**: the rating on Discover's cards (in place of "Verified") and in list
+  rows; on the app page the Rating fact, the screenshots row, the ratings card with a
+  "Read 3 reviews" button where the mockup has "Write a review", a large screenshot
+  view and a reviews view (both PROPOSAL); on a short window the screenshots shrink to
+  144 high, then give way to a compact card with a "3 screenshots" button
+  (docs/design.md, "SOFTWARE", "Online"). The star colour is a new token in sash-theme
+  (`star`: dark #E8B04B, light #9A6700 PROPOSAL; 3:1 on page and raised in both,
+  tested); Tabler's filled star joins the icon set (65 icons). sash-ui gains
+  `wallpaper::decode_bytes`, `wallpaper::contain_pixels` and `desktop::cache_home`;
+  sash-text gains `ClientText::suffixed`.
+- **New crates in Cargo.lock** (sash-software only; licences checked by cargo deny):
+  ureq 3.6.0, ureq-proto 0.7.2, rustls 0.23.49, rustls-webpki 0.103.17,
+  rustls-pki-types 1.16.0, rustls-native-certs 0.8.5, openssl-probe 0.2.2, ring
+  0.17.14 (builds C and assembly with cc), untrusted 0.9.0, subtle 2.6.1, zeroize
+  1.9.2, serde_json 1.0.157, zmij 1.0.23, itoa 1.0.19, http 1.6.0, httparse 1.10.1,
+  base64 0.23.1, utf8-zero 0.8.1, a second getrandom (0.2.17). Listed in Cargo.lock
+  but never built on Linux: core-foundation, security-framework(-sys), schannel, wasi.
+  MSRV at most 1.85 (ureq, zeroize); the toolchain is newer.
+- **Known**: rustls 0.23.48 marks ring's provider deprecated (no post-quantum key
+  exchange); the only other provider, aws-lc-rs, needs cmake and carries the OpenSSL
+  licence, so ring stays (the warning is allowed with a comment). Not tested
+  automatically: TLS itself (the stand-in server is plain HTTP on 127.0.0.1); checked
+  once by hand through the built code: the ratings file (10 803 apps, 0.4 s) and a
+  Flathub screenshot (224 x 363) fetched and decoded, a link on another host refused.
+  Right-to-left review text is drawn without the bidi algorithm (as everywhere).
+- **Tests**: online.rs (a stand-in HTTP server: hostile JSON, caps, no redirects, the
+  cache's modes and eviction, a new id per reviews request, turning it off mid-request
+  deletes the cache); the window (nothing before the settings say on, off deletes the
+  cache and drops everything, goldens dark and light, the large views, the page fits
+  36 window sizes from 720 x 480 to 1500 x 1200); Settings (the switch sends the
+  setting and deletes the cache); sash-theme (the star's contrast).
+- **Found on the owner's machine (same day):** no ratings and no screenshots. sash-ui
+  delivers the first settings during its first round trips, before the app's `start`;
+  Software saw `on` before it could be woken, did not start its worker, and never
+  tried again. Fixed: `start` passes the wake to `connect_online`, which starts the
+  worker when the settings already said on; nothing is marked asked without a worker;
+  answers are kept for the app shown. Test: `settings_before_the_window_still_start_the_worker`
+  (fails without the fix, checked).

@@ -109,6 +109,50 @@ pub fn cover_pixels(rgba: &[u8], from: (u32, u32), size: (u32, u32)) -> Option<V
     Some(out.take())
 }
 
+/// A PNG or JPEG (sniffed by its first bytes; no SVG) as premultiplied RGBA at its own
+/// size, no side over `max_side`: a screenshot kept to be drawn at several sizes.
+pub fn decode_bytes(bytes: &[u8], max_side: u32) -> Result<(Vec<u8>, (u32, u32)), WallpaperError> {
+    let image = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        decode_png(bytes, max_side)?
+    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        decode_jpeg(bytes, max_side)?
+    } else {
+        return Err(WallpaperError::Kind);
+    };
+    let size = (image.width(), image.height());
+    Ok((image.take(), size))
+}
+
+/// Premultiplied RGBA of `from` pixels fitted inside `size`, centred, transparent
+/// around it (a screenshot on its plate). None if the pixels do not match `from`.
+pub fn contain_pixels(rgba: &[u8], from: (u32, u32), size: (u32, u32)) -> Option<Vec<u8>> {
+    let image = Pixmap::from_vec(rgba.to_vec(), IntSize::from_wh(from.0, from.1)?)?;
+    let mut out = Pixmap::new(size.0.max(1), size.1.max(1))?;
+    let (iw, ih) = (from.0.max(1) as f32, from.1.max(1) as f32);
+    let (tw, th) = (size.0 as f32, size.1 as f32);
+    let scale = (tw / iw).min(th / ih);
+    let paint = PixmapPaint {
+        quality: FilterQuality::Bicubic,
+        ..PixmapPaint::default()
+    };
+    out.draw_pixmap(
+        0,
+        0,
+        image.as_ref(),
+        &paint,
+        Transform::from_row(
+            scale,
+            0.0,
+            0.0,
+            scale,
+            ((tw - iw * scale) / 2.0).round(),
+            ((th - ih * scale) / 2.0).round(),
+        ),
+        None,
+    );
+    Some(out.take())
+}
+
 fn draw_cover(image: &Pixmap, out: &mut Pixmap, size: (u32, u32)) {
     let (sx, sy) = cover((image.width(), image.height()), size);
     let paint = PixmapPaint {

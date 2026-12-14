@@ -72,10 +72,12 @@ pub enum Symbol {
     Play,
     Pause,
     SkipForward,
+    /// A rating star (filled; tinted with the star token).
+    Star,
 }
 
 impl Symbol {
-    pub const ALL: [Symbol; 64] = [
+    pub const ALL: [Symbol; 65] = [
         Symbol::Power,
         Symbol::Restart,
         Symbol::Suspend,
@@ -140,6 +142,7 @@ impl Symbol {
         Symbol::Play,
         Symbol::Pause,
         Symbol::SkipForward,
+        Symbol::Star,
     ];
 
     /// The Tabler file name (without ".svg").
@@ -209,6 +212,7 @@ impl Symbol {
             Symbol::Play => "player-play-filled",
             Symbol::Pause => "player-pause-filled",
             Symbol::SkipForward => "player-skip-forward-filled",
+            Symbol::Star => "star-filled",
         }
     }
 
@@ -279,6 +283,7 @@ impl Symbol {
             Symbol::Play => "Play",
             Symbol::Pause => "Pause",
             Symbol::SkipForward => "Next",
+            Symbol::Star => "Star",
         }
     }
 
@@ -350,6 +355,7 @@ impl Symbol {
             Symbol::SkipForward => {
                 include_bytes!("../../icons/tabler/player-skip-forward-filled.svg")
             }
+            Symbol::Star => include_bytes!("../../icons/tabler/star-filled.svg"),
         }
     }
 }

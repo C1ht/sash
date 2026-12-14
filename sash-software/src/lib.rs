@@ -8,3 +8,4 @@
 pub mod app;
 pub mod catalog;
 pub mod flatpak;
+pub mod online;

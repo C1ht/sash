@@ -58,6 +58,27 @@ pub fn data_home(xdg_data_home: Option<&str>, home: Option<&str>) -> Option<Path
     }
 }
 
+/// `$XDG_CACHE_HOME`, else `~/.cache`; only absolute paths count (as [`data_home`]).
+pub fn cache_home(xdg_cache_home: Option<&str>, home: Option<&str>) -> Option<PathBuf> {
+    let absolute = |s: &&str| s.starts_with('/');
+    match xdg_cache_home.filter(|s| !s.is_empty()) {
+        Some(h) => Some(h).filter(absolute).map(PathBuf::from),
+        None => home.filter(absolute).map(|h| Path::new(h).join(".cache")),
+    }
+}
+
+/// Where Software keeps what it fetched (ratings and screenshots): Settings deletes it
+/// when `software.online` is turned off, Software when it starts with it off.
+pub fn software_cache(cache_home: &Path) -> PathBuf {
+    cache_home.join("sash/software")
+}
+
+/// The session's [`software_cache`], from the environment.
+pub fn session_software_cache() -> Option<PathBuf> {
+    let var = |k: &str| std::env::var(k).ok();
+    cache_home(var("XDG_CACHE_HOME").as_deref(), var("HOME").as_deref()).map(|c| software_cache(&c))
+}
+
 /// `dirs` followed by the two Flatpak export folders (the user's, then the system's),
 /// each once: where installed Flatpak apps put their desktop files and icons. Last, so
 /// an app from Flatpak never hides a desktop file of the same id from the system.

@@ -5,8 +5,10 @@
 //! SASH_UI_BLESS=1 writes them, each looked at before it is kept), every control
 //! named, browsing (categories, search, back and forward), the install, remove and
 //! update flow driven by made-up worker replies, the states without a catalogue, and
-//! hostile catalogue text. Everything runs on a made-up catalogue with made-up icons
-//! under the temporary directory; nothing reads the machine's apps or runs flatpak.
+//! hostile catalogue text, and the online parts (ratings, reviews, screenshots) from
+//! made-up replies, only while `software.online` is on. Everything runs on a made-up
+//! catalogue with made-up icons under the temporary directory; nothing reads the
+//! machine's apps, runs flatpak or reaches the network.
 
 use std::{
     collections::HashMap,
@@ -18,6 +20,7 @@ use sash_software::{
     app::{Page, SoftwareApp, Status},
     catalog::{Catalog, Category},
     flatpak::{Devices, Files, Outcome, Permissions, Reply},
+    online::{self, Ratings, Review, Shot, Stars},
 };
 use sash_text::ClientText;
 use sash_ui::{Canvas, Input, Pointer, Rect, View, icon::IconLoader};
@@ -540,4 +543,357 @@ fn hostile_catalogue_text_draws() {
     app.go(Page::Category(Category::Games));
     let _ = render(&mut app, 1.0);
     assert!(app.ui.issues().is_empty());
+}
+
+/// An app with screenshots on Flathub's server (never fetched here), and a catalogue id
+/// that differs from its install id (the ratings are keyed by the catalogue id).
+const PICTURES: &str = "<component type=\"desktop-application\"><id>org.example.pictures_app</id>\
+    <name>Pictures</name><summary>Look at made-up pictures</summary>\
+    <developer><name>Made-up Studio</name></developer>\
+    <project_license>MIT</project_license>\
+    <description><p>Pictures is a made-up app with screenshots, so the online parts \
+    have something to show. It wraps over a few lines.</p></description>\
+    <categories><category>Graphics</category></categories>\
+    <screenshots>\
+    <screenshot><image type=\"thumbnail\" width=\"624\" height=\"351\">https://dl.flathub.org/media/a-624.png</image>\
+      <image type=\"thumbnail\" width=\"752\" height=\"423\">https://dl.flathub.org/media/a-752.png</image>\
+      <image type=\"thumbnail\" width=\"1504\" height=\"846\">https://dl.flathub.org/media/a-1504.png</image></screenshot>\
+    <screenshot type=\"default\"><image type=\"thumbnail\" width=\"752\" height=\"423\">https://dl.flathub.org/media/b.png</image></screenshot>\
+    <screenshot><image type=\"thumbnail\" width=\"752\" height=\"423\">https://elsewhere.example/c.png</image></screenshot>\
+    <screenshot><image type=\"thumbnail\" width=\"300\" height=\"600\">https://dl.flathub.org/media/d.png</image></screenshot>\
+    </screenshots>\
+    <releases><release timestamp=\"1700000000\" version=\"2.0\"/></releases>\
+    <bundle type=\"flatpak\">app/org.example.Pictures/x86_64/stable</bundle></component>\n";
+
+/// A made-up screenshot: bands of colour, opaque.
+fn shot(w: u32, h: u32, seed: u8) -> Shot {
+    let mut pixels = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            let band = ((x * 4 / w) as u8).wrapping_add(seed) % 4;
+            pixels.extend_from_slice(&[
+                40 + band * 50,
+                90 + (y * 100 / h) as u8,
+                160 - band * 30,
+                255,
+            ]);
+        }
+    }
+    Shot {
+        pixels,
+        size: (w, h),
+    }
+}
+
+fn ratings() -> Ratings {
+    [
+        ("org.example.pictures_app", [3, 1, 4, 20, 52]),
+        ("org.example.Stripes", [0, 0, 1, 2, 9]),
+        ("org.example.Ledger.desktop", [5, 5, 5, 5, 5]),
+    ]
+    .into_iter()
+    .map(|(id, counts)| (id.to_owned(), Stars { counts }))
+    .collect()
+}
+
+fn review(stars: u8, summary: &str, text: &str, author: Option<&str>) -> Review {
+    Review {
+        stars,
+        summary: ClientText::from(summary),
+        text: ClientText::from(text),
+        author: author.map(ClientText::from),
+        date: Some(1_765_000_000),
+    }
+}
+
+fn names(app: &SoftwareApp) -> Vec<String> {
+    app.ui
+        .semantics()
+        .into_iter()
+        .filter_map(|s| match s.name? {
+            sash_ui::Text::Own(o) => Some(o.to_string()),
+            sash_ui::Text::Client(_) => None,
+        })
+        .collect()
+}
+
+/// A scratch cache with a file in it, as an earlier run would have left it.
+fn cache_with_a_file(root: &Path) -> PathBuf {
+    let cache = root.join("cache/sash/software");
+    std::fs::create_dir_all(&cache).unwrap();
+    std::fs::write(cache.join("ratings.json"), "{}").unwrap();
+    cache
+}
+
+fn online_app(root: &Path, cache: &Path) -> SoftwareApp {
+    // No window is opened, so no worker ever starts: replies are given by hand.
+    let mut app = SoftwareApp::new(None)
+        .with_loader(loader(root))
+        .without_launching()
+        .with_online(online::Config::real(Some(cache.to_path_buf())));
+    app.set_size(SIZE);
+    app.set_catalog(catalog(root, PICTURES));
+    app
+}
+
+#[test]
+fn the_catalogue_keeps_only_flathub_screenshots() {
+    let s = Scratch::new("shots");
+    let catalog = catalog(&s.0, PICTURES);
+    let pictures = catalog
+        .apps()
+        .iter()
+        .find(|l| l.id == "org.example.Pictures")
+        .expect("listed");
+    assert_eq!(
+        pictures.component_id.as_deref(),
+        Some("org.example.pictures_app")
+    );
+    assert_eq!(
+        pictures.screenshots,
+        [
+            "https://dl.flathub.org/media/b.png",
+            "https://dl.flathub.org/media/a-752.png",
+            "https://dl.flathub.org/media/d.png",
+        ],
+        "the default first; the widest up to 1248; other hosts skipped"
+    );
+}
+
+#[test]
+fn nothing_online_until_the_settings_say_on() {
+    let s = Scratch::new("unsaid");
+    let cache = cache_with_a_file(&s.0);
+    let mut app = online_app(&s.0, &cache);
+    // No settings (an ordinary client): nothing shown, replies ignored, cache kept
+    // (nobody has said it is off either).
+    app.online_reply(online::Reply::Ratings(Some(ratings())));
+    app.go(Page::App("org.example.Pictures".to_owned()));
+    assert!(!app.online_shown());
+    assert!(
+        !names(&app)
+            .iter()
+            .any(|n| n.contains("stars") || n.starts_with("Screenshot"))
+    );
+    assert!(cache.exists());
+    // Said off: the cache an earlier run left is deleted.
+    app.set_value_for_tests("software.online", "off");
+    assert!(!cache.exists(), "off at start deletes the cache");
+    assert!(!app.online_shown());
+}
+
+#[test]
+fn ratings_reviews_and_screenshots_while_on_and_gone_when_off() {
+    let s = Scratch::new("online");
+    for light in [false, true] {
+        let cache = cache_with_a_file(&s.0);
+        let mut app = online_app(&s.0, &cache);
+        let theme = if light { "light" } else { "dark" };
+        if light {
+            app.set_value_for_tests("appearance", "light");
+        }
+        app.set_value_for_tests("software.online", "on");
+        assert!(app.online_shown());
+        app.online_reply(online::Reply::Ratings(Some(ratings())));
+        let shown = names(&app);
+        assert!(
+            shown.contains(&"3.0 out of 5 stars, 25 ratings".to_owned()),
+            "the .desktop key: {shown:?}"
+        );
+        let (pixels, w, h) = render(&mut app, 1.0);
+        golden(
+            &format!("software-online-discover-{theme}-x1"),
+            &pixels,
+            w,
+            h,
+        );
+        app.go(Page::Category(Category::Create));
+        let shown = names(&app);
+        assert!(
+            shown.contains(&"4.7 out of 5 stars, 12 ratings".to_owned()),
+            "{shown:?}"
+        );
+        assert!(
+            shown.contains(&"4.5 out of 5 stars, 80 ratings".to_owned()),
+            "the catalogue's id"
+        );
+
+        app.go(Page::App("org.example.Pictures".to_owned()));
+        app.set_permissions("org.example.Pictures", Some(permissions()));
+        // Before the answers: the waiting states.
+        let shown = names(&app);
+        assert!(shown.contains(&"Screenshot 1 of 3".to_owned()));
+        assert!(shown.contains(&"Screenshot 2 of 3".to_owned()));
+        assert!(!shown.contains(&"Screenshot 3 of 3".to_owned()), "two fit");
+        app.online_reply(online::Reply::Shot {
+            url: "https://dl.flathub.org/media/b.png".into(),
+            shot: Some(shot(752, 423, 0)),
+        });
+        app.online_reply(online::Reply::Shot {
+            url: "https://dl.flathub.org/media/a-752.png".into(),
+            shot: None,
+        });
+        app.online_reply(online::Reply::Shot {
+            url: "https://dl.flathub.org/media/d.png".into(),
+            shot: Some(shot(300, 600, 2)),
+        });
+        // A reply for something not asked for is dropped.
+        app.online_reply(online::Reply::Shot {
+            url: "https://dl.flathub.org/media/never-asked.png".into(),
+            shot: Some(shot(10, 10, 1)),
+        });
+        app.online_reply(online::Reply::Reviews {
+            key: "org.example.Pictures".into(),
+            reviews: Some(vec![
+                review(
+                    5,
+                    "Lovely",
+                    "Does what it says and nothing more, which is exactly right for a \
+                     made-up app. The pictures load quickly and the window stays out of \
+                     the way. This sentence is here so the text runs past three lines.",
+                    Some("A tester"),
+                ),
+                review(2, "", "\u{202E}txet tfel-ot-thgir", None),
+                review(
+                    4,
+                    "Not shown",
+                    "A third review is not shown.",
+                    Some("Third"),
+                ),
+            ]),
+        });
+        let shown = names(&app);
+        assert!(
+            shown.contains(&"4.5 out of 5 stars, 80 ratings".to_owned()),
+            "{shown:?}"
+        );
+        assert!(shown.contains(&"Read reviews".to_owned()));
+        let (pixels, w, h) = render(&mut app, 1.0);
+        golden(&format!("software-online-app-{theme}-x1"), &pixels, w, h);
+        if !light {
+            let (pixels, w, h) = render(&mut app, 2.0);
+            golden("software-online-app-dark-x2", &pixels, w, h);
+            app.set_scale(1.0);
+        }
+
+        // The reviews, in the page.
+        click(&mut app, "Read reviews");
+        let shown = names(&app);
+        for stars in ["5 out of 5 stars", "2 out of 5 stars", "4 out of 5 stars"] {
+            assert!(shown.contains(&stars.to_owned()), "{stars}: {shown:?}");
+        }
+        assert!(!shown.iter().any(|n| n.starts_with("Screenshot")));
+        if !light {
+            let (pixels, w, h) = render(&mut app, 1.0);
+            golden("software-online-reviews-dark-x1", &pixels, w, h);
+        }
+        click(&mut app, "Back to details");
+        assert!(names(&app).contains(&"Screenshot 1 of 3".to_owned()));
+
+        // The large view: Previous, Next, Back.
+        click(&mut app, "Screenshot 1 of 3");
+        let shown = names(&app);
+        assert!(shown.contains(&"Back to details".to_owned()));
+        assert!(
+            !shown
+                .iter()
+                .any(|n| n.contains("out of 5 stars") || n == "Permissions"),
+            "the view replaces the card, About and Permissions"
+        );
+        click(&mut app, "Next screenshot");
+        click(&mut app, "Next screenshot");
+        if !light {
+            let (pixels, w, h) = render(&mut app, 1.0);
+            golden("software-online-viewer-dark-x1", &pixels, w, h);
+        }
+        click(&mut app, "Back to details");
+        assert!(names(&app).contains(&"Screenshot 1 of 3".to_owned()));
+
+        // Off: nothing shown, the cache gone, late answers ignored.
+        app.set_value_for_tests("software.online", "off");
+        assert!(!cache.exists(), "turning it off deletes the cache");
+        app.online_reply(online::Reply::Ratings(Some(ratings())));
+        let shown = names(&app);
+        assert!(
+            !shown
+                .iter()
+                .any(|n| n.contains("stars") || n.starts_with("Screenshot")),
+            "{shown:?}"
+        );
+        // On again: asked afresh (the earlier answers were dropped).
+        app.set_value_for_tests("software.online", "on");
+        assert!(!names(&app).iter().any(|n| n.contains("out of 5 stars")));
+    }
+}
+
+/// Where a named control is drawn.
+fn rect_of(app: &SoftwareApp, name: &str) -> Rect {
+    let node = app
+        .control(name)
+        .unwrap_or_else(|| panic!("a control named {name}"));
+    app.ui.tree().get(node).expect("node").rect()
+}
+
+#[test]
+fn the_app_page_fits_every_window_height() {
+    let s = Scratch::new("fits");
+    let cache = s.0.join("cache");
+    for height in [480, 560, 640, 720, 800, 900, 966, 1080, 1200] {
+        for width in [720, 1024, 1280, 1500] {
+            let mut app = online_app(&s.0, &cache);
+            app.set_size((width, height));
+            app.set_value_for_tests("software.online", "on");
+            app.online_reply(online::Reply::Ratings(Some(ratings())));
+            app.go(Page::App("org.example.Pictures".to_owned()));
+            app.online_reply(online::Reply::Reviews {
+                key: "org.example.Pictures".into(),
+                reviews: Some(
+                    (0..5)
+                        .map(|n| review(5, "Fine", &"words ".repeat(60), Some(&format!("P{n}"))))
+                        .collect(),
+                ),
+            });
+            let bottom = height - 29;
+            let button = rect_of(&app, "Read reviews");
+            assert!(
+                button.y + button.h <= bottom - 21,
+                "{width}x{height}: the card's button ends at {} (page ends {bottom})",
+                button.y + button.h
+            );
+            // The row, or on a short window the card's button; never neither.
+            match app.control("Screenshot 1 of 3") {
+                Some(_) => {
+                    let shot = rect_of(&app, "Screenshot 1 of 3");
+                    assert!(
+                        shot.h >= 144 && shot.h <= 244,
+                        "{width}x{height}: {}",
+                        shot.h
+                    );
+                    assert!(app.control("Show screenshots").is_none());
+                }
+                None => {
+                    let show = rect_of(&app, "Show screenshots");
+                    assert!(show.y + show.h <= bottom - 21, "{width}x{height}");
+                }
+            }
+            let tall = app.control("Screenshot 1 of 3").is_some();
+            assert_eq!(tall, height >= 800, "{width}x{height}: when the row shows");
+            click(&mut app, "Read reviews");
+            let back = rect_of(&app, "Back to details");
+            assert!(back.y > 0);
+            let last = app
+                .ui
+                .semantics()
+                .into_iter()
+                .filter(|n| matches!(&n.name, Some(sash_ui::Text::Own(o)) if o.contains("out of 5 stars")))
+                .map(|n| app.ui.tree().get(n.id).expect("node").rect())
+                .max_by_key(|r| r.y)
+                .expect("a review");
+            assert!(
+                last.y + last.h <= bottom,
+                "{width}x{height}: a review at {}",
+                last.y
+            );
+        }
+    }
 }

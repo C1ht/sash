@@ -74,6 +74,7 @@ fn defaults() -> SettingsApp {
         ("icon_theme", ""),
         ("font.size", "13"),
         ("focus_follows_cursor", "on"),
+        ("software.online", "on"),
         ("default_mode", "tiled"),
         ("dock_position", "bottom"),
         ("keyboard.layout", "us"),
@@ -2324,4 +2325,32 @@ fn displays_night_light() {
     let _ = press_named(&mut app, "Change night light");
     let _ = press_named(&mut app, "Back");
     assert!(!app.night_view);
+}
+
+/// Software's online switch on the Privacy page: off sends the setting and deletes
+/// Software's cache; on deletes nothing.
+#[test]
+fn software_online_switch_deletes_the_cache_when_turned_off() {
+    let dir = std::env::temp_dir().join(format!("sash-software-cache-{}", std::process::id()));
+    let cache = dir.join("sash/software");
+    std::fs::create_dir_all(&cache).unwrap();
+    std::fs::write(cache.join("ratings.json"), "{}").unwrap();
+    let mut app = defaults().with_software_cache(Some(cache.clone()));
+    app.values.insert("software.online".into(), "on".into());
+    app.page = Page::Privacy;
+    app.rebuild();
+    let _ = draw(&mut app);
+    assert!(app.ui.issues().is_empty(), "{:?}", app.ui.issues());
+    let out = press_named(&mut app, "Ratings, reviews and screenshots");
+    assert_eq!(out.settings, [("software.online", "off".to_owned())]);
+    assert!(!cache.exists(), "off deletes Software's cache");
+    // sash-wm echoes the change; on again deletes nothing and sends on.
+    app.values.insert("software.online".into(), "off".into());
+    app.rebuild();
+    let _ = draw(&mut app);
+    std::fs::create_dir_all(&cache).unwrap();
+    let out = press_named(&mut app, "Ratings, reviews and screenshots");
+    assert_eq!(out.settings, [("software.online", "on".to_owned())]);
+    assert!(cache.exists());
+    std::fs::remove_dir_all(&dir).unwrap();
 }

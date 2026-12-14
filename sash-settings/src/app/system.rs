@@ -2,7 +2,8 @@
 
 //! The pages that show this computer (docs/settings-investigation.md, S1): Storage
 //! (each drive's free space), About (name, system, processor, memory, graphics,
-//! kernel), Privacy (clearing the recent-files list, with Undo), Updates (where they
+//! kernel), Privacy (Software's online information, `software.online`; clearing the
+//! recent-files list, with Undo), Updates (where they
 //! come from) and the Keyboard page's shortcut list (generated from sash-wm's keybind
 //! table, `shortcuts.rs`).
 //!
@@ -15,7 +16,15 @@ use std::path::{Path, PathBuf};
 
 use sash_ui::{Node, NodeId, Size, TextLevel};
 
-use super::{SettingsApp, Target, hairline, shortcuts::SHORTCUTS};
+use super::{SettingsApp, Switch, Target, hairline, shortcuts::SHORTCUTS};
+
+/// Software's ratings, reviews and screenshots (owner, 2026-12-14): off, Software
+/// fetches and shows nothing, and what it kept is deleted.
+pub(super) const SOFTWARE_ONLINE: Switch = Switch {
+    key: "software.online",
+    title: "Ratings, reviews and screenshots",
+    detail: "Software fetches them from odrs.gnome.org and dl.flathub.org. Off: nothing is fetched and what was kept is deleted.",
+};
 
 /// Shortcuts shown a page (what fits the window's least height with Back and the page
 /// buttons).
@@ -32,6 +41,18 @@ fn aside(list: &Path) -> PathBuf {
 impl SettingsApp {
     /// The recent-files list (main.rs: sash-ui's recent_files::path); a list cleared
     /// by an earlier run that ended before it was deleted is deleted now.
+    pub fn with_software_cache(mut self, dir: Option<PathBuf>) -> Self {
+        self.software_cache = dir;
+        self
+    }
+
+    /// Software's ratings and screenshots are deleted (`software.online` turned off).
+    pub(super) fn forget_software_cache(&mut self) {
+        if let Some(dir) = &self.software_cache {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
     pub fn with_recent_files(mut self, list: Option<PathBuf>) -> Self {
         if let Some(l) = &list {
             let _ = std::fs::remove_file(aside(l));
@@ -161,6 +182,10 @@ impl SettingsApp {
     }
 
     pub(super) fn privacy_page(&mut self, column: NodeId) {
+        self.section(column, "Software", None);
+        let group = self.group(column);
+        self.switch(group, &SOFTWARE_ONLINE);
+
         self.section(column, "Recent files", None);
         let group = self.group(column);
         let row = self.ui.add(group, self.row_node());

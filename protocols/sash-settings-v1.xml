@@ -29,6 +29,10 @@
     steps) and night_light.warmth (kelvin: "4500", "4000" or "3400"). sash-wm also
     sends night_light.available ("yes" or "no": whether this output can be warmed),
     which cannot be set.
+
+    software.online ("on" or "off") says whether Software may fetch ratings, reviews
+    and screenshots; Software (which may read the settings, never change them) fetches
+    nothing until it has read "on".
   </description>
 
   <interface name="sash_settings_v1" version="1">
