@@ -37,6 +37,57 @@ pub fn data_dirs(
     out
 }
 
+/// The system's Flatpak installation (root-owned; owner, 2026-12-14, CLAUDE.md
+/// "Software").
+pub const FLATPAK_SYSTEM: &str = "/var/lib/flatpak";
+
+/// The user's Flatpak installation, `<data home>/flatpak` (the user's own files).
+pub fn flatpak_user(data_home: &Path) -> PathBuf {
+    data_home.join("flatpak")
+}
+
+/// The data home as the Base Directory spec defines it: `$XDG_DATA_HOME` when absolute,
+/// else `~/.local/share`.
+pub fn data_home(xdg_data_home: Option<&str>, home: Option<&str>) -> Option<PathBuf> {
+    let absolute = |s: &&str| s.starts_with('/');
+    match xdg_data_home.filter(|s| !s.is_empty()) {
+        Some(h) => Some(h).filter(absolute).map(PathBuf::from),
+        None => home
+            .filter(absolute)
+            .map(|h| Path::new(h).join(".local/share")),
+    }
+}
+
+/// `dirs` followed by the two Flatpak export folders (the user's, then the system's),
+/// each once: where installed Flatpak apps put their desktop files and icons. Last, so
+/// an app from Flatpak never hides a desktop file of the same id from the system.
+pub fn with_flatpak(mut dirs: Vec<PathBuf>, data_home: Option<&Path>) -> Vec<PathBuf> {
+    let exports = data_home
+        .map(flatpak_user)
+        .into_iter()
+        .chain([PathBuf::from(FLATPAK_SYSTEM)])
+        .map(|install| install.join("exports/share"));
+    for dir in exports {
+        if !dirs.contains(&dir) {
+            dirs.push(dir);
+        }
+    }
+    dirs
+}
+
+/// When each `<dir>/applications` last changed (None: missing): a rescan is needed when
+/// this differs (an app installed or removed adds or removes a file there; changes in
+/// its subfolders only are not seen, a known limit).
+pub fn stamp(dirs: &[PathBuf]) -> Vec<Option<std::time::SystemTime>> {
+    dirs.iter()
+        .map(|d| {
+            fs::metadata(d.join("applications"))
+                .and_then(|m| m.modified())
+                .ok()
+        })
+        .collect()
+}
+
 struct Scanner<'a> {
     locale: Locale,
     desktop: &'a [&'a str],
@@ -307,5 +358,78 @@ mod tests {
             names(&scan(std::slice::from_ref(&t.0), "C", &[])),
             [pair("ok.desktop", "Ok")]
         );
+    }
+
+    #[test]
+    fn flatpak_folders_come_last_once() {
+        let p = |l: &[&str]| l.iter().map(PathBuf::from).collect::<Vec<_>>();
+        let dirs = p(&["/home/u/.local/share", "/usr/share"]);
+        assert_eq!(
+            with_flatpak(dirs.clone(), Some(Path::new("/home/u/.local/share"))),
+            p(&[
+                "/home/u/.local/share",
+                "/usr/share",
+                "/home/u/.local/share/flatpak/exports/share",
+                "/var/lib/flatpak/exports/share",
+            ])
+        );
+        // Already listed (flatpak's own profile script sets XDG_DATA_DIRS): kept where
+        // the session put them, never twice.
+        let session = p(&[
+            "/home/u/.local/share",
+            "/home/u/.local/share/flatpak/exports/share",
+            "/var/lib/flatpak/exports/share",
+            "/usr/share",
+        ]);
+        assert_eq!(
+            with_flatpak(session.clone(), Some(Path::new("/home/u/.local/share"))),
+            session
+        );
+        assert_eq!(
+            with_flatpak(dirs, None),
+            p(&[
+                "/home/u/.local/share",
+                "/usr/share",
+                "/var/lib/flatpak/exports/share"
+            ]),
+            "no home: the system's only"
+        );
+    }
+
+    #[test]
+    fn the_data_home() {
+        assert_eq!(
+            data_home(None, Some("/home/u")),
+            Some(PathBuf::from("/home/u/.local/share"))
+        );
+        assert_eq!(
+            data_home(Some("/d"), Some("/home/u")),
+            Some(PathBuf::from("/d"))
+        );
+        assert_eq!(
+            data_home(Some(""), Some("/home/u")),
+            Some(PathBuf::from("/home/u/.local/share"))
+        );
+        assert_eq!(data_home(Some("rel"), Some("/home/u")), None);
+        assert_eq!(data_home(None, Some("rel")), None);
+        assert_eq!(data_home(None, None), None);
+    }
+
+    #[test]
+    fn the_stamp_changes_with_the_applications_folder() {
+        let t = Temp::new();
+        let missing = t.0.join("none");
+        let dirs = vec![t.0.clone(), missing];
+        assert_eq!(stamp(&dirs)[1], None, "a missing folder");
+        t.write("a.desktop", &app("A", ""));
+        let before = stamp(&dirs);
+        assert!(before[0].is_some());
+        t.write("b.desktop", &app("B", ""));
+        // Set apart explicitly: the file system's clock is coarse.
+        let folder = fs::File::open(t.0.join("applications")).unwrap();
+        folder
+            .set_modified(before[0].unwrap() + std::time::Duration::from_secs(1))
+            .unwrap();
+        assert_ne!(stamp(&dirs), before);
     }
 }

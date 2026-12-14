@@ -233,12 +233,19 @@ fn desktop_entries_of_installed_apps() {
     )
     .unwrap();
     std::fs::write(apps.join("org.example.Big.desktop"), vec![b'#'; 65 << 10]).unwrap();
-    let entry = desktop_entry(&dir.home(), "org.example.Alpha").expect("an entry");
+    let entry =
+        desktop_entry(&dir.home().join(".local/share"), "org.example.Alpha").expect("an entry");
     assert_eq!(entry.id, "org.example.Alpha.desktop");
-    assert!(desktop_entry(&dir.home(), "org.example.Missing").is_none());
-    assert!(desktop_entry(&dir.home(), "org.example.Big").is_none());
-    assert!(desktop_entry(&dir.home(), "../../../../etc/passwd").is_none());
-    assert!(desktop_entry(&dir.home(), "org.example.Alpha/../Alpha").is_none());
+    assert!(desktop_entry(&dir.home().join(".local/share"), "org.example.Missing").is_none());
+    assert!(desktop_entry(&dir.home().join(".local/share"), "org.example.Big").is_none());
+    assert!(desktop_entry(&dir.home().join(".local/share"), "../../../../etc/passwd").is_none());
+    assert!(
+        desktop_entry(
+            &dir.home().join(".local/share"),
+            "org.example.Alpha/../Alpha"
+        )
+        .is_none()
+    );
 }
 
 #[test]

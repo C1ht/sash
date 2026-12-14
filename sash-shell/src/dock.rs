@@ -276,6 +276,25 @@ impl Dock {
 
     /// Rebuilds the tiles if the set changed, then sets the indicators. Returns
     /// whether the size may have changed.
+    /// The app list was read again: app tiles keep their order under their new
+    /// indexes (`map`, by desktop file id); apps that are gone drop out.
+    pub fn remap(&mut self, map: impl Fn(usize) -> Option<usize>) {
+        let remap = |item: Item| match item {
+            Item::App(i) => map(i).map(Item::App),
+            other => Some(other),
+        };
+        self.order = std::mem::take(&mut self.order)
+            .into_iter()
+            .filter_map(remap)
+            .collect();
+        self.items = std::mem::take(&mut self.items)
+            .into_iter()
+            .filter_map(|(node, item)| remap(item).map(|item| (node, item)))
+            .collect();
+        self.moved_from = None;
+        self.held = None;
+    }
+
     pub fn update(
         &mut self,
         apps: &Apps,
@@ -939,6 +958,40 @@ mod tests {
         let size = dock.size();
         View::configure(&mut dock.ui, size);
         dock.app_tiles()
+    }
+
+    /// The app list read again with a new app sorted in front (CLAUDE.md, "Software"):
+    /// the tiles keep their order under their new indexes; a removed app drops out.
+    #[test]
+    fn a_rescanned_list_keeps_the_tile_order() {
+        let mut apps = apps();
+        let (foot, browser, fourth) = (0, 1, 3);
+        apps.pinned = vec![foot, browser];
+        let mut dock = dock();
+        let mut windows = HashMap::new();
+        windows.insert(1, win("o", "org.example.Other", 0));
+        windows.insert(2, win("f", "org.example.Fourth", 0));
+        let app = Item::App;
+        let _ = shown(&mut dock, &apps, &windows);
+        assert!(dock.move_tile(&app(fourth), 0));
+        // Read again: a new app, the others under new indexes, the browser gone.
+        let entry = |id: &str| {
+            let text = format!("[Desktop Entry]\nType=Application\nName={id}\nExec=/bin/true\n");
+            desktop::parse(text.as_bytes(), id, "", None).expect("entry")
+        };
+        let mut new = Apps::from_entries(vec![
+            entry("foot.desktop"),
+            entry("org.example.New.desktop"),
+            entry("org.example.Fourth.desktop"),
+            entry("org.example.Other.desktop"),
+        ]);
+        new.set_pinned_ids(&apps.pinned_ids());
+        dock.remap(|i| new.by_id(&apps.entries[i].id));
+        let (foot, fourth, other) = (0, 2, 3);
+        assert_eq!(
+            shown(&mut dock, &new, &windows),
+            vec![app(fourth), app(foot), app(other)]
+        );
     }
 
     /// Owner, 2026-12-12: every app tile moves, pinned or running ("like on Windows on

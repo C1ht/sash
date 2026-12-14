@@ -21,7 +21,7 @@ use sash_ui::{
     Canvas, IconLoader, IconName, IconRaster, Node, Rect, Size, Surface, Symbol, Theme, Ui,
     canvas::to_device,
     icon::{
-        IconPath, SymbolIcon, ThemedIcon,
+        IconPath, Owner, SymbolIcon, ThemedIcon,
         cache::IconCache,
         index::{self, DirType, Directory},
         lookup::{self, Themes},
@@ -453,6 +453,90 @@ fn an_app_file_outside_the_theme_roots_is_drawn_only_through_app_file() {
     );
     let _ = fs::remove_dir_all(themes);
     let _ = fs::remove_dir_all(own);
+}
+
+/// Flatpak's exported icons (CLAUDE.md, "Software"): the export tree holds links into
+/// the installation's app folders, so a file is read when the installation is trusted
+/// with the right owner; the export tree alone, the wrong owner, or a link out of the
+/// installation give the fallback.
+#[test]
+fn flatpak_exported_icons_are_read_inside_their_installation_only() {
+    let root = scratch();
+    let system = root.join("usr-icons");
+    theme(&system, "hicolor", "", &[("64x64/apps", 64, "Fixed", "")]);
+    let install = root.join("flatpak");
+    let exported = install.join("exports/share/icons");
+    let real =
+        install.join("app/org.example.A/current/active/export/share/icons/hicolor/64x64/apps");
+    write(
+        &real.join("org.example.A.png"),
+        png_bytes(64, 64, [200, 40, 40, 255]),
+    );
+    fs::create_dir_all(exported.join("hicolor/64x64/apps")).expect("dirs");
+    std::os::unix::fs::symlink(
+        real.join("org.example.A.png"),
+        exported.join("hicolor/64x64/apps/org.example.A.png"),
+    )
+    .expect("link");
+    let outside = scratch();
+    write(
+        &outside.join("secret.png"),
+        png_bytes(64, 64, [0, 0, 0, 255]),
+    );
+    std::os::unix::fs::symlink(
+        outside.join("secret.png"),
+        exported.join("hicolor/64x64/apps/org.example.Out.png"),
+    )
+    .expect("link");
+    let with = |trusted: Vec<(PathBuf, Owner)>| {
+        IconLoader::with_trusted(
+            vec![system.clone(), exported.clone()],
+            Vec::new(),
+            "hicolor",
+            trusted,
+        )
+    };
+    let drawn = |l: &mut IconLoader, id: &str| {
+        let raster = l.named(&name(id), 64, 1.0);
+        !is_fallback(l, &raster, 64)
+    };
+    let mut mine = with(vec![
+        (system.clone(), Owner::Anyone),
+        (install.clone(), Owner::Me),
+    ]);
+    assert!(
+        drawn(&mut mine, "org.example.A"),
+        "the user's own installation"
+    );
+    assert!(!drawn(&mut mine, "org.example.Out"), "a link out of it");
+    let mut exports_only = with(vec![
+        (system.clone(), Owner::Anyone),
+        (exported.clone(), Owner::Me),
+    ]);
+    assert!(
+        !drawn(&mut exports_only, "org.example.A"),
+        "the link leaves the export tree"
+    );
+    let mut roots = with(vec![
+        (system.clone(), Owner::Anyone),
+        (install.clone(), Owner::Root),
+    ]);
+    assert!(
+        !drawn(&mut roots, "org.example.A"),
+        "test files are not root's"
+    );
+    // The system loader looks in both export trees.
+    let l = IconLoader::system_with(Some(Path::new("/home/someone/.local/share")));
+    let listed = l.roots();
+    for want in [
+        "/usr/share/icons",
+        "/var/lib/flatpak/exports/share/icons",
+        "/home/someone/.local/share/flatpak/exports/share/icons",
+    ] {
+        assert!(listed.iter().any(|r| r == Path::new(want)), "{want}");
+    }
+    let _ = fs::remove_dir_all(root);
+    let _ = fs::remove_dir_all(outside);
 }
 
 #[test]

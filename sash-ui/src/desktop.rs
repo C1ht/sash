@@ -19,7 +19,7 @@ use sash_text::ClientText;
 
 pub use exec::Exec;
 pub use ini::Locale;
-pub use scan::{data_dirs, scan};
+pub use scan::{FLATPAK_SYSTEM, data_dirs, data_home, flatpak_user, scan, stamp, with_flatpak};
 
 use ini::{Group, parse_groups};
 

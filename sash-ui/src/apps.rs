@@ -169,25 +169,85 @@ pub struct Apps {
     /// A calendar app (the freedesktop "Calendar" category), for the calendar's Open
     /// Calendar.
     pub calendar: Option<usize>,
+    /// What `scan` read, to tell when a rescan is needed (empty: built from entries).
+    scanned: Option<Scanned>,
+}
+
+/// The folders and locale a scan read, and when their applications folders changed.
+#[derive(Clone)]
+struct Scanned {
+    dirs: Vec<PathBuf>,
+    locale: String,
+    path: Option<String>,
+    stamp: Vec<Option<std::time::SystemTime>>,
 }
 
 impl Apps {
-    /// Scans the XDG data directories for the session's locale.
+    /// Scans the XDG data directories, then Flatpak's export folders (owner,
+    /// 2026-12-14, CLAUDE.md "Software"), for the session's locale.
     pub fn scan() -> Self {
         let var = |k: &str| std::env::var(k).ok();
-        let dirs = desktop::data_dirs(
-            var("XDG_DATA_HOME").as_deref(),
-            var("HOME").as_deref(),
-            var("XDG_DATA_DIRS").as_deref(),
+        let (data_home, home) = (var("XDG_DATA_HOME"), var("HOME"));
+        let dirs = desktop::with_flatpak(
+            desktop::data_dirs(
+                data_home.as_deref(),
+                home.as_deref(),
+                var("XDG_DATA_DIRS").as_deref(),
+            ),
+            desktop::data_home(data_home.as_deref(), home.as_deref()).as_deref(),
         );
         let locale = ["LC_ALL", "LC_MESSAGES", "LANG"]
             .iter()
             .find_map(|k| var(k).filter(|v| !v.is_empty()))
             .unwrap_or_default();
+        Self::scan_in(dirs, locale, var("PATH"))
+    }
+
+    /// Scans `dirs` (tests: made-up folders).
+    pub fn scan_in(dirs: Vec<PathBuf>, locale: String, path: Option<String>) -> Self {
+        let stamp = desktop::stamp(&dirs);
         let mut entries = desktop::scan(&dirs, &locale, &["Sash"]);
-        let path = var("PATH");
         entries.retain(|e| e.try_exec_ok(path.as_deref()));
-        Self::from_entries(entries)
+        let mut apps = Self::from_entries(entries);
+        apps.scanned = Some(Scanned {
+            dirs,
+            locale,
+            path,
+            stamp,
+        });
+        apps
+    }
+
+    /// A new scan of the same folders when one of their applications folders changed
+    /// (an app installed or removed), with the same built-in apps and pins; None when
+    /// nothing changed or the list was not scanned. Indexes into the old list do not
+    /// hold for the new one: map them by desktop file id.
+    pub fn rescanned(&self) -> Option<Self> {
+        let scanned = self.scanned.as_ref()?;
+        if desktop::stamp(&scanned.dirs) == scanned.stamp {
+            return None;
+        }
+        let mut apps = Self::scan_in(
+            scanned.dirs.clone(),
+            scanned.locale.clone(),
+            scanned.path.clone(),
+        );
+        if self.settings.is_some() {
+            apps.add_settings();
+        }
+        if self.files_app.is_some() {
+            apps.add_files();
+        }
+        if self.software.is_some() {
+            apps.add_software();
+        }
+        apps.set_pinned_ids(&self.pinned_ids());
+        Some(apps)
+    }
+
+    /// The index of the entry with desktop file id `id`.
+    pub fn by_id(&self, id: &str) -> Option<usize> {
+        self.entries.iter().position(|e| e.id == id)
     }
 
     pub fn from_entries(entries: Vec<DesktopEntry>) -> Self {
@@ -209,6 +269,7 @@ impl Apps {
             files_app: None,
             software: None,
             calendar,
+            scanned: None,
         }
     }
 
@@ -430,6 +491,63 @@ mod tests {
         assert_eq!(entry.categories, ["System", "PackageManager"]);
         assert!(apps.is_built_in(0));
         assert_eq!(apps.for_app_id("sash-software"), Some(0));
+    }
+
+    /// An app installed while the shell runs (Software puts its desktop file in the
+    /// Flatpak export folder): the rescan finds it, keeps the pins and the built-in
+    /// apps; with nothing changed there is no rescan.
+    #[test]
+    fn a_rescan_finds_a_new_flatpak_app_and_keeps_the_pins() {
+        let root = std::env::temp_dir().join(format!("sash-ui-rescan-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let share = root.join("share");
+        let exports = root.join("flatpak/exports/share");
+        std::fs::create_dir_all(share.join("applications")).unwrap();
+        std::fs::create_dir_all(exports.join("applications")).unwrap();
+        let entry = |name: &str| {
+            format!("[Desktop Entry]\nType=Application\nName={name}\nExec=/usr/bin/true\n")
+        };
+        std::fs::write(
+            share.join("applications/org.example.Old.desktop"),
+            entry("Old"),
+        )
+        .unwrap();
+        let mut apps = Apps::scan_in(
+            vec![share.clone(), exports.clone()],
+            "C".into(),
+            Some("/usr/bin".into()),
+        );
+        apps.add_software();
+        let old = apps.by_id("org.example.Old.desktop").unwrap();
+        let software = apps.software.unwrap();
+        apps.set_pinned_ids(&[SOFTWARE_ID.to_owned(), "org.example.Old.desktop".to_owned()]);
+        assert_eq!(apps.pinned, vec![software, old]);
+        assert!(apps.rescanned().is_none(), "nothing changed");
+
+        let folder = exports.join("applications");
+        let before = std::fs::metadata(&folder).unwrap().modified().unwrap();
+        std::fs::write(folder.join("org.example.New.desktop"), entry("New")).unwrap();
+        std::fs::File::open(&folder)
+            .unwrap()
+            .set_modified(before + std::time::Duration::from_secs(1))
+            .unwrap();
+        let new = apps.rescanned().expect("the export folder changed");
+        assert!(new.by_id("org.example.New.desktop").is_some());
+        assert_eq!(
+            new.for_app_id("org.example.New"),
+            new.by_id("org.example.New.desktop")
+        );
+        assert_eq!(
+            new.pinned_ids(),
+            vec![SOFTWARE_ID.to_owned(), "org.example.Old.desktop".to_owned()]
+        );
+        assert!(new.software.is_some_and(|s| new.is_built_in(s)));
+        assert!(new.rescanned().is_none(), "the new list is up to date");
+        assert!(
+            Apps::from_entries(Vec::new()).rescanned().is_none(),
+            "not scanned: never"
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

@@ -348,16 +348,16 @@ pub fn parse_progress(line: &str) -> Option<u8> {
 }
 
 /// The exported .desktop file of an installed app of the user's installation
-/// (`~/.local/share/flatpak/exports/share/applications/<id>.desktop`), parsed. None:
+/// (`<data home>/flatpak/exports/share/applications/<id>.desktop`), parsed. None:
 /// an invalid id, no such file, or not an application.
-pub fn desktop_entry(home: &Path, id: &str) -> Option<sash_ui::desktop::DesktopEntry> {
+pub fn desktop_entry(data_home: &Path, id: &str) -> Option<sash_ui::desktop::DesktopEntry> {
     const MAX_DESKTOP_FILE: u64 = 64 << 10;
     if !valid_app_id(id) {
         return None;
     }
     let file_id = format!("{id}.desktop");
-    let path = home
-        .join(".local/share/flatpak/exports/share/applications")
+    let path = sash_ui::desktop::flatpak_user(data_home)
+        .join("exports/share/applications")
         .join(&file_id);
     // The export is a symlink into the app's own tree: follow it, but read a file.
     let meta = std::fs::metadata(&path).ok()?;

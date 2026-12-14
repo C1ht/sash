@@ -5,9 +5,11 @@
 //! large, hostile or over its work budget) gives the fallback icon and is remembered,
 //! so it is not tried again in the session.
 //!
-//! The system loader reads /usr/share/icons and /usr/share/pixmaps only (owner, M17
-//! E3), starting from Adwaita; files are read only if, with links resolved, they lie
-//! inside those roots.
+//! The system loader reads /usr/share/icons and /usr/share/pixmaps (owner, M17 E3),
+//! starting from Adwaita, and Flatpak's exported icons (owner, 2026-12-14, CLAUDE.md
+//! "Software"): the system installation's (root's files) and the user's own (the
+//! user's files). A file is read only if, with links resolved, it lies inside one of
+//! those folders and belongs to whom that folder requires.
 
 use std::{
     cell::RefCell,
@@ -53,10 +55,23 @@ pub struct Stats {
     pub fallbacks: u64,
 }
 
+/// Whose files a trusted folder's icons must be.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Owner {
+    /// Tests' made-up folders.
+    Anyone,
+    Root,
+    /// The user running the app (the user's own Flatpak installation).
+    Me,
+}
+
 pub struct IconLoader {
     themes: Themes,
     theme: String,
-    require_root: bool,
+    /// The folders a file may lie in once links are resolved, and whose it must be.
+    trusted: Vec<(PathBuf, Owner)>,
+    /// This process's user id (for `Owner::Me`).
+    me: u32,
     budget: Duration,
     cache: IconCache<(Source, u32)>,
     failed: HashSet<(Source, u32)>,
@@ -64,13 +79,40 @@ pub struct IconLoader {
 }
 
 impl IconLoader {
-    /// /usr/share/icons and /usr/share/pixmaps, Adwaita first, root-owned files only.
+    /// /usr/share/icons and /usr/share/pixmaps, then Flatpak's exported icons (the
+    /// system's, then the user's under the session's data home), Adwaita first.
     pub fn system() -> Self {
-        Self::new(
-            vec![PathBuf::from(SYSTEM_ICONS)],
+        let var = |k: &str| std::env::var(k).ok();
+        Self::system_with(
+            crate::desktop::data_home(var("XDG_DATA_HOME").as_deref(), var("HOME").as_deref())
+                .as_deref(),
+        )
+    }
+
+    /// The system loader with the user's Flatpak installation under `data_home`
+    /// (None: the system's folders only).
+    pub fn system_with(data_home: Option<&Path>) -> Self {
+        let flatpak_system = PathBuf::from(crate::desktop::FLATPAK_SYSTEM);
+        let flatpak_user = data_home.map(crate::desktop::flatpak_user);
+        let mut icons = vec![
+            PathBuf::from(SYSTEM_ICONS),
+            flatpak_system.join("exports/share/icons"),
+        ];
+        let mut trusted = vec![
+            (PathBuf::from(SYSTEM_ICONS), Owner::Root),
+            (PathBuf::from(SYSTEM_PIXMAPS), Owner::Root),
+            // Exported icons are links into the installation's app folders.
+            (flatpak_system, Owner::Root),
+        ];
+        if let Some(user) = flatpak_user {
+            icons.push(user.join("exports/share/icons"));
+            trusted.push((user, Owner::Me));
+        }
+        Self::with_trusted(
+            icons,
             vec![PathBuf::from(SYSTEM_PIXMAPS)],
             SYSTEM_THEME,
-            true,
+            trusted,
         )
     }
 
@@ -81,10 +123,33 @@ impl IconLoader {
         theme: &str,
         require_root: bool,
     ) -> Self {
+        let owner = if require_root {
+            Owner::Root
+        } else {
+            Owner::Anyone
+        };
+        let trusted = icons
+            .iter()
+            .chain(&pixmaps)
+            .map(|r| (r.clone(), owner))
+            .collect();
+        Self::with_trusted(icons, pixmaps, theme, trusted)
+    }
+
+    /// Icon and pixmap roots, and the folders files may lie in with their owners.
+    pub fn with_trusted(
+        icons: Vec<PathBuf>,
+        pixmaps: Vec<PathBuf>,
+        theme: &str,
+        trusted: Vec<(PathBuf, Owner)>,
+    ) -> Self {
+        use std::os::unix::fs::MetadataExt;
+        let me = std::fs::metadata("/proc/self").map_or(u32::MAX, |m| m.uid());
         Self {
             themes: Themes::new(icons, pixmaps),
             theme: theme.to_string(),
-            require_root,
+            trusted,
+            me,
             budget: GUARD,
             cache: IconCache::new(CACHE_BYTES),
             failed: HashSet::new(),
@@ -243,21 +308,21 @@ impl IconLoader {
     }
 
     fn file(&self, file: &Path, px: u32, symbolic: bool) -> Option<IconRaster> {
-        // With links resolved, the file must still be inside a root.
+        use std::os::unix::fs::MetadataExt;
+        // With links resolved, the file must still be inside a trusted folder, and
+        // belong to whom that folder requires.
         let real = file.canonicalize().ok()?;
-        let inside = self
-            .themes
-            .roots()
-            .filter_map(|r| r.canonicalize().ok())
-            .any(|r| real.starts_with(r));
-        if !inside {
+        let uid = std::fs::metadata(&real).ok()?.uid();
+        let allowed = self.trusted.iter().any(|(dir, owner)| {
+            dir.canonicalize().is_ok_and(|d| real.starts_with(d))
+                && match owner {
+                    Owner::Anyone => true,
+                    Owner::Root => uid == 0,
+                    Owner::Me => uid == self.me,
+                }
+        });
+        if !allowed {
             return None;
-        }
-        if self.require_root {
-            use std::os::unix::fs::MetadataExt;
-            if std::fs::metadata(&real).ok()?.uid() != 0 {
-                return None;
-            }
         }
         self.raster_of(&real, px, symbolic)
     }

@@ -20,7 +20,7 @@ pub mod png;
 pub mod svg;
 pub mod symbols;
 
-pub use loader::{IconLoader, SymbolIcon, ThemedIcon};
+pub use loader::{IconLoader, Owner, SymbolIcon, ThemedIcon};
 pub use name::{IconName, IconPath};
 pub use symbols::Symbol;
 

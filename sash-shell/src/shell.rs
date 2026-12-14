@@ -1107,6 +1107,7 @@ impl Shell {
             return;
         }
         self.close_popover(ctl);
+        self.rescan_apps(ctl);
         // The recent files and their default apps, read now (the list changes while
         // the launcher is closed).
         let files = self
@@ -1147,6 +1148,31 @@ impl Shell {
             launcher::RADIUS as u32,
             ctl,
         );
+        self.refresh_dock(ctl);
+    }
+
+    /// Reads the desktop files again when an applications folder changed (an app
+    /// installed or removed, from Software or a package manager; owner, 2026-12-14,
+    /// CLAUDE.md "Software"): when the launcher opens, and when a window of an app
+    /// with no entry appears. Indexes into the old list (the dock's order, an app's
+    /// menu) are mapped by desktop file id; not during a dock drag.
+    fn rescan_apps(&mut self, ctl: &mut Ctl) {
+        if self.drag.is_some() {
+            return;
+        }
+        let Some(apps) = self.apps.rescanned() else {
+            return;
+        };
+        if matches!(
+            self.menu.as_ref().map(|m| &m.owner),
+            Some(Owner::DockApp(_) | Owner::LauncherApp(_))
+        ) {
+            self.close_menu(ctl);
+        }
+        let old = std::mem::replace(&mut self.apps, apps);
+        let new = &self.apps;
+        self.dock
+            .remap(|i| old.entries.get(i).and_then(|e| new.by_id(&e.id)));
         self.refresh_dock(ctl);
     }
 
@@ -1497,9 +1523,19 @@ impl App for Shell {
                         title,
                         app_id,
                     } => {
+                        let unknown = !app_id.is_empty()
+                            && self.apps.for_app_id(&app_id).is_none()
+                            && self
+                                .windows
+                                .get(&window)
+                                .is_some_and(|w| w.app_id != app_id);
                         if let Some(w) = self.windows.get_mut(&window) {
                             w.title = title;
                             w.app_id = app_id;
+                        }
+                        // An app just installed (opened from Software): its tile.
+                        if unknown && !self.launcher_open {
+                            self.rescan_apps(ctl);
                         }
                     }
                     ShellEvent::WindowClosed { window } => {

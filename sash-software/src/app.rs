@@ -174,7 +174,9 @@ pub struct SoftwareApp {
     /// Opened apps (tests: no launching).
     pub opened: Vec<String>,
     launch: bool,
-    home: Option<PathBuf>,
+    /// The data home (`$XDG_DATA_HOME`, else ~/.local/share): where the user's
+    /// Flatpak installation exports desktop files.
+    data_home: Option<PathBuf>,
 }
 
 fn insets(top: i32, right: i32, bottom: i32, left: i32) -> Insets {
@@ -207,7 +209,7 @@ fn space(height: i32) -> Node {
 }
 
 impl SoftwareApp {
-    pub fn new(home: Option<PathBuf>) -> Self {
+    pub fn new(data_home: Option<PathBuf>) -> Self {
         let theme = Theme::dark();
         let ui = Ui::new(Node::column().named("Software"), theme, Surface::Chrome);
         let mut app = Self {
@@ -244,7 +246,7 @@ impl SoftwareApp {
             opening: None,
             opened: Vec::new(),
             launch: true,
-            home,
+            data_home,
         };
         app.rebuild();
         app
@@ -1583,7 +1585,7 @@ impl SoftwareApp {
             return;
         }
         if let Some(entry) = self
-            .home
+            .data_home
             .as_deref()
             .and_then(|h| flatpak::desktop_entry(h, &id))
         {
@@ -1726,8 +1728,9 @@ impl App for SoftwareApp {
 
 /// The app as main.rs starts it.
 pub fn system() -> SoftwareApp {
-    let home = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute());
-    SoftwareApp::new(home)
+    let var = |k: &str| std::env::var(k).ok();
+    SoftwareApp::new(sash_ui::desktop::data_home(
+        var("XDG_DATA_HOME").as_deref(),
+        var("HOME").as_deref(),
+    ))
 }

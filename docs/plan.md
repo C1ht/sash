@@ -1843,3 +1843,40 @@ running after the window closes. Steps W1 and W2 (CLAUDE.md, "Software").
   reads the `stable` branch; Open finds the desktop file under ~/.local/share
   (not XDG_DATA_HOME); Discover does not scroll (it shows the list rows that fit);
   installed apps reach the launcher and dock only with W2.
+
+## Software W2, as built (2026-12-14): Flatpak apps in the launcher and dock
+
+- Desktop files: `Apps::scan` reads the XDG data folders, then Flatpak's two export
+  folders (`<data home>/flatpak/exports/share`, then `/var/lib/flatpak/exports/share`),
+  each once (flatpak's own profile script may have put them in XDG_DATA_DIRS already:
+  they stay where the session put them), last so an app from Flatpak never hides a
+  system desktop file of the same id. Exec lines are flatpak's own
+  (`/usr/bin/flatpak run … @@u %U @@`), started like every app.
+- Rescans: `Apps::rescanned` reads the same folders again when one of their
+  `applications` folders changed (its modification time; changes only inside
+  subfolders are not seen), keeping the pins and the built-in apps. The shell rescans
+  when the launcher opens and when a window appears whose app has no entry (an app
+  opened from Software right after installing it), never during a dock drag; an
+  open menu of an app is closed first; the dock's tile order is mapped by desktop
+  file id (`Dock::remap`).
+- Icons: the system loader also looks in both export icon trees (after
+  /usr/share/icons, the system's first). The trust check is per folder: a file is read
+  only if, with links resolved, it lies inside /usr/share/icons or /usr/share/pixmaps
+  (root's files), /var/lib/flatpak (root's) or the user's `<data home>/flatpak` (the
+  user's own files); the exported icons are links into the installation's app
+  folders, so the installations are the folders, never just their export trees. The
+  SVG and PNG caps are unchanged. This lifts the Flatpak part of the E3 known limit;
+  ~/.icons and ~/.local/share/icons still give the fallback.
+- Software's Open finds the exported desktop file under the data home
+  (`$XDG_DATA_HOME`, else ~/.local/share), as the scan does.
+- Tests: `flatpak_folders_come_last_once`, `the_data_home`,
+  `the_stamp_changes_with_the_applications_folder`,
+  `a_rescan_finds_a_new_flatpak_app_and_keeps_the_pins` (sash-ui);
+  `flatpak_exported_icons_are_read_inside_their_installation_only` (a made-up
+  installation with an export link; mutation-checked: dropping the inside-the-folder
+  check fails it; the owner rule for the user's folder cannot be mutation-checked
+  without a file of another user, which a test cannot make);
+  `a_rescanned_list_keeps_the_tile_order` (sash-shell; mutation-checked).
+- Known limits: FLATPAK_USER_DIR and extra system installations
+  (/etc/flatpak/installations.d) are not read; whether flatpak hands the activation
+  token to the sandboxed app depends on flatpak (not verified here).
