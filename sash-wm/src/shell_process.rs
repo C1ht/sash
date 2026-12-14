@@ -41,6 +41,10 @@ pub const MAX_STARTS: usize = 5;
 pub const WINDOW: Duration = Duration::from_secs(60);
 /// Set to 1 for the shell's login start only.
 pub const LOGIN_VARIABLE: &str = "SASH_LOGIN";
+/// Set to 1 on every start while sash-wm runs its own session (DRM): the shell then
+/// registers the session's polkit agent. Never nested, where the session is another
+/// desktop's (docs/polkit-investigation.md).
+pub const OWN_SESSION_VARIABLE: &str = "SASH_OWN_SESSION";
 
 #[derive(Default)]
 pub struct ShellProcess {
@@ -54,6 +58,8 @@ pub struct ShellProcess {
     pub gave_up: bool,
     /// The next start is the session's login start (main.rs: DRM only); taken by it.
     pub login: bool,
+    /// sash-wm runs the session (main.rs: DRM only); kept for every start.
+    pub own_session: bool,
 }
 
 impl ShellProcess {
@@ -98,6 +104,9 @@ impl Sash {
         clean_environment(&mut command);
         if std::mem::take(&mut self.shell_process.login) {
             command.env(LOGIN_VARIABLE, "1");
+        }
+        if self.shell_process.own_session {
+            command.env(OWN_SESSION_VARIABLE, "1");
         }
         match self.spawn_privileged(command, Role::Shell) {
             Ok(pid) => self.shell_process.started(pid, Instant::now()),

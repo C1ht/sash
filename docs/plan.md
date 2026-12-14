@@ -1696,3 +1696,41 @@ limit with mitigations; both helper modes (setuid on trixie's 126, socket-activa
 without setuid from 127; the host's 128 is socket-only). Open: the socket's framing.
 Steps P1 (agent and prompt) and P2 (Date and time, computer name, Wi-Fi for everyone).
 Waiting for the owner.
+
+## P1: the polkit agent and its prompt (2026-12-14)
+
+- sash-shell/src/polkit/: org.freedesktop.PolicyKit1.AuthenticationAgent on the system
+  bus, registered for the session (XDG_SESSION_ID) with the locale; one worker thread,
+  every BeginAuthentication its own zbus task (a waiting one never blocks a cancel). At
+  most 8 pending; a cookie empty, over 4096 bytes or with a line break, a duplicate, or
+  no listed identity with a name is answered Failed at once. Identities: groups expanded
+  from /etc/passwd and /etc/group, each user once, the current user first, at most 16.
+  The requester is /proc/<polkit.subject-pid>/comm (64 bytes).
+- The helper: /run/polkit/agent-helper.socket when it exists (polkit 127 on, written
+  `user\n` then `cookie\n`), else /usr/lib/polkit-1/polkit-agent-helper-1 <user> (trixie's
+  126, setuid) with an empty environment, then `cookie\n`. Lines capped at 4096 bytes.
+  SUCCESS answers Begin; FAILURE after an answer shows "That did not work" and starts a new
+  conversation for the same person (the user answers again: the agent never re-sends a
+  password; this refines the investigation's "never retries by itself"); FAILURE or no
+  helper before any answer ends the request (no loop). Cancel closes the helper (the
+  socket shut, or our child killed by its handle) and answers Cancelled.
+- The password: a `Secret` (no Debug, Display or Clone, zeroed on drop), written as two
+  writes; the field is emptied when it is sent. sash-ui's text field keeps a plain
+  String while typing (known limit). Nothing in the agent, the prompt or the shell's side
+  logs anything.
+- Registered only when sash-wm runs its own session (DRM): sash-wm passes
+  SASH_OWN_SESSION=1 to every shell start there. A nested run never registers, so it
+  never answers for the host's session.
+- The prompt (sash-shell/src/authenticate.rs, shell/auth.rs): a full-screen overlay with
+  exclusive keyboard, the scrim black 55% (sash-theme SCRIM, PROPOSAL), the card of
+  docs/design.md "Authentication prompt" (PROPOSAL). One request at a time, the rest wait
+  in order. Enter authenticates, Escape cancels; a surface the compositor closes cancels
+  the request. sash-ui gained `Ui::set_transparent` (no background drawn).
+- Tests: 18 in polkit (p2p connections, a stand-in helper socket and a /bin/sh stand-in
+  helper, a private dbus-daemon for registration), the prompt's goldens dark and light at
+  1, dark at 1.5 and 2, and its behaviour (Enter sends once and empties the field, busy
+  sends nothing, Escape cancels, Debug never shows the password). Made-up names only.
+- Not verified: nothing has run against real polkitd 126 or 128 (no VM run). The shell's
+  wiring (shell/auth.rs) has no test of its own (the test helper modes are unit-test
+  only). Users only in LDAP or systemd-homed are not offered. polkitd restarting is not
+  followed (no re-registration).

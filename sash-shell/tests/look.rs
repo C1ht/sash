@@ -662,3 +662,86 @@ fn a_tray_menu() {
         golden(name, &pixels, w, h);
     }
 }
+
+/// The polkit agent's prompt (step P1, docs/polkit-investigation.md): the dimmed
+/// overlay with its card, made-up text; two people may answer; a wrong password's
+/// message. Dark and light at scale 1, dark at 1.5 and 2. The field shows dots only;
+/// Enter sends the text and empties the field; Escape cancels.
+#[test]
+fn the_authentication_prompt() {
+    use sash_shell::authenticate::{Pressed, Prompt, Shown};
+    use sash_text::ClientText;
+    let shown = Shown {
+        message: ClientText::from("Authentication is required to mount Made-up Disk 2000"),
+        requester: Some(ClientText::from("made-up-files")),
+        identities: vec![
+            (1000, ClientText::from("alex")),
+            (0, ClientText::from("root")),
+        ],
+        chosen: 1000,
+        prompt: Some(ClientText::from("Password: ")),
+        echo: false,
+        note: Some((
+            ClientText::from("Sorry, that didn't work. Please try again."),
+            true,
+        )),
+        busy: false,
+    };
+    let mut prompt = Prompt::new(Theme::dark(), shown.clone());
+    let (w, h) = (900u32, 600u32);
+    let draw = |prompt: &mut Prompt, scale: f32| {
+        let (pw, ph) = ((w as f32 * scale) as u32, (h as f32 * scale) as u32);
+        prompt.ui.set_scale(scale);
+        View::configure(&mut prompt.ui, (pw, ph));
+        let mut pixels = vec![0u8; (pw * ph * 4) as usize];
+        let mut canvas = Canvas::new(&mut pixels, pw, ph, Rect::new(0, 0, pw as i32, ph as i32))
+            .expect("canvas")
+            .with_scale(scale);
+        prompt.ui.draw(&mut canvas);
+        (pixels, pw, ph)
+    };
+    // Typed: dots only.
+    prompt
+        .ui
+        .type_text("made-up-secret", std::time::Duration::ZERO);
+    let (pixels, pw, ph) = draw(&mut prompt, 1.0);
+    assert!(prompt.ui.issues().is_empty(), "{:?}", prompt.ui.issues());
+    golden("authentication-dark-x1", &pixels, pw, ph);
+    for (scale, name) in [
+        (1.5, "authentication-dark-x1_5"),
+        (2.0, "authentication-dark-x2"),
+    ] {
+        let (pixels, pw, ph) = draw(&mut prompt, scale);
+        golden(name, &pixels, pw, ph);
+    }
+    prompt.ui.set_theme(Theme::light());
+    let (pixels, pw, ph) = draw(&mut prompt, 1.0);
+    golden("authentication-light-x1", &pixels, pw, ph);
+
+    // Enter sends the typed text once and empties the field.
+    prompt
+        .ui
+        .key(sash_ui::Key::Enter, std::time::Duration::ZERO);
+    assert_eq!(
+        prompt.handle(),
+        [Pressed::Authenticate("made-up-secret".into())]
+    );
+    let field = prompt.ui.focused().expect("the field keeps the keyboard");
+    assert_eq!(prompt.ui.field_text(field), Some(""));
+    // Debug never shows the password.
+    assert!(!format!("{:?}", Pressed::Authenticate("made-up-secret".into())).contains("secret"));
+    // Busy: nothing more is sent; Escape still cancels.
+    prompt.update(Shown {
+        busy: true,
+        ..shown.clone()
+    });
+    prompt.ui.type_text("x", std::time::Duration::ZERO);
+    prompt
+        .ui
+        .key(sash_ui::Key::Enter, std::time::Duration::ZERO);
+    assert_eq!(prompt.handle(), []);
+    prompt
+        .ui
+        .key(sash_ui::Key::Escape, std::time::Duration::ZERO);
+    assert_eq!(prompt.handle(), [Pressed::Cancel]);
+}

@@ -78,6 +78,9 @@ pub struct Ui {
     /// The panel is glass (docs/design.md, "PANELS"): the tint over the compositor's
     /// blur, an inner edge and a top highlight; else the opaque background.
     glass: bool,
+    /// Nothing is drawn behind the widgets (a full-screen overlay whose own fill
+    /// dims what is under it: the authentication prompt).
+    transparent: bool,
     scale: f32,
     /// Logical size.
     size: (i32, i32),
@@ -124,6 +127,7 @@ impl Ui {
             background,
             panel_radius: None,
             glass: false,
+            transparent: false,
             scale: 1.0,
             size: (0, 0),
             text: TextStack::new(),
@@ -304,6 +308,12 @@ impl Ui {
             self.glass = glass;
             self.mark_all();
         }
+    }
+
+    /// Draws no background: what is under the surface shows through.
+    pub fn set_transparent(&mut self) {
+        self.transparent = true;
+        self.mark_all();
     }
 
     pub fn glass(&self) -> bool {
@@ -1125,6 +1135,7 @@ impl Ui {
         let full = to_device(Rect::sized(self.size.0, self.size.1), s);
         let hairline = (s.round() as i32).max(1);
         match (self.panel_radius, self.glass) {
+            _ if self.transparent => canvas.clear(),
             (None, false) => canvas.fill(clip, self.theme.surface_color(self.background)),
             (None, true) => {
                 // A glass window's content (Settings): the tint, under the window's own

@@ -41,6 +41,7 @@ use crate::{
     wallpaper,
 };
 
+mod auth;
 mod notify;
 mod tray;
 
@@ -134,6 +135,10 @@ pub struct Shell {
     pub center: Center,
     /// The banners' surfaces, top to bottom.
     banners: Vec<BannerSurface>,
+    /// The polkit agent and its prompt (auth.rs).
+    auth: auth::AuthState,
+    /// The prompt's surface size, once configured.
+    auth_size: Option<(u32, u32)>,
     /// Activation tokens asked for by a pressed action: the notification and key.
     notify_actions: HashMap<u64, (u32, String)>,
     /// The deadline the banner timer is set for.
@@ -279,6 +284,8 @@ impl Shell {
             tray_menu: None,
             center: Center::default(),
             banners: Vec::new(),
+            auth: auth::AuthState::default(),
+            auth_size: None,
             notify_actions: HashMap::new(),
             notify_armed: None,
             listed: None,
@@ -352,6 +359,7 @@ impl Shell {
         self.tick(ctl);
         self.start_notifications(ctl);
         self.start_tray(ctl);
+        self.start_polkit(ctl);
     }
 
     fn tick(&mut self, ctl: &mut Ctl) {
@@ -720,6 +728,7 @@ impl Shell {
             }
         }
         self.restyle_banners(ctl);
+        self.restyle_auth(ctl);
         if side != self.dock.side {
             // A new dock on the new edge (its layout turns with it).
             self.close_menu(ctl);
@@ -1284,6 +1293,8 @@ impl App for Shell {
             }
         } else if let Some(i) = self.banner_index(surface) {
             self.banners[i].banner.ui.draw(canvas);
+        } else if let Some(s) = self.auth.surface.as_mut().filter(|s| s.surface == surface) {
+            s.prompt.ui.draw(canvas);
         } else if Some(surface) == self.wallpaper_surface {
             match &self.wallpaper_pixels {
                 Some(pixels) => {
@@ -1321,6 +1332,11 @@ impl App for Shell {
                 } else if let Some(i) = self.banner_index(surface) {
                     self.banners[i].pixels = size;
                     View::configure(&mut self.banners[i].banner.ui, size);
+                } else if Some(surface) == self.auth_surface() {
+                    self.auth_size = Some(size);
+                    if let Some(s) = &mut self.auth.surface {
+                        View::configure(&mut s.prompt.ui, size);
+                    }
                 } else if Some(surface) == self.wallpaper_surface {
                     self.wallpaper_size = size;
                     self.load_wallpaper();
@@ -1337,6 +1353,9 @@ impl App for Shell {
                 }
                 if let Some(i) = self.banner_index(surface) {
                     self.banner_closed(i, ctl);
+                }
+                if Some(surface) == self.auth_surface() {
+                    self.auth_closed(ctl);
                 }
                 if Some(surface) == self.launcher_surface {
                     self.launcher_surface = None;
@@ -1410,6 +1429,8 @@ impl App for Shell {
                     self.popover_requests(requests, ctl);
                 } else if let Some(i) = self.banner_index(surface) {
                     self.banner_input(i, input, now, ctl);
+                } else if Some(surface) == self.auth_surface() {
+                    self.auth_input(input, now, ctl);
                 } else if Some(surface) == self.launcher_surface {
                     let damage = View::input(&mut self.launcher.ui, input, now);
                     for rect in damage.rects() {
@@ -1530,6 +1551,9 @@ impl App for Shell {
                 if tag == TRAY_WAKE {
                     self.tray_arrived(ctl);
                 }
+                if tag == crate::polkit::POLKIT_WAKE {
+                    self.polkit_arrived(ctl);
+                }
             }
         }
     }
@@ -1544,6 +1568,11 @@ impl App for Shell {
             || self
                 .banner_index(surface)
                 .is_some_and(|i| self.banners[i].banner.ui.animating())
+            || self
+                .auth
+                .surface
+                .as_ref()
+                .is_some_and(|s| s.surface == surface && s.prompt.ui.animating())
     }
 
     fn frame(&mut self, surface: SurfaceId, now: Duration, ctl: &mut Ctl) {
@@ -1561,6 +1590,8 @@ impl App for Shell {
             &mut p.ui
         } else if let Some(i) = self.banner_index(surface) {
             &mut self.banners[i].banner.ui
+        } else if let Some(s) = self.auth.surface.as_mut().filter(|s| s.surface == surface) {
+            &mut s.prompt.ui
         } else {
             return;
         };

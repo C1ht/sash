@@ -32,6 +32,10 @@ fn main() {
         // Other apps' light or dark through xdg-desktop-portal (owner, 2026-12-13);
         // only here.
         .with_portal(Some(sash_shell::portal::Portal::session()))
+        // The session's polkit agent (docs/polkit-investigation.md): the system bus,
+        // only here, never in tests, and only when sash-wm runs the session itself
+        // (nested, the session and its password prompts are another desktop's).
+        .with_polkit_agent(std::env::var_os("SASH_OWN_SESSION").is_some_and(|v| v == "1"))
         .with_brightness(
             sash_shell::system::brightness::Logind::system()
                 .map(|l| Box::new(l) as Box<dyn sash_shell::system::brightness::Brightness>),

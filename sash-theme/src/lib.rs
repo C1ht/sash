@@ -92,6 +92,9 @@ pub const KNOB: Color = WHITE;
 pub const BADGE_FILL: Color = Color::hex(0x15191C);
 pub const BADGE_EDGE: Color = WHITE.at(14);
 pub const BADGE_GLYPH: Color = WHITE.at(85);
+/// Behind the authentication prompt (docs/design.md, "Authentication prompt",
+/// PROPOSAL): the whole output dimmed, black 55%, in both appearances.
+pub const SCRIM: Color = BLACK.at(55);
 
 /// The appearance setting (closed settings list: dark / light / auto).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -640,6 +643,7 @@ mod tests {
         assert_eq!(GLASS_EDGE, WHITE.at(8));
         assert_eq!(GLASS_HIGHLIGHT, WHITE.at(10));
         assert_eq!(BADGE_FILL, Color::hex(0x15191C));
+        assert_eq!(SCRIM, BLACK.at(55));
         assert_eq!(BADGE_EDGE, WHITE.at(14));
         assert_eq!(BADGE_GLYPH, WHITE.at(85));
         let swatches = Accent::ALL

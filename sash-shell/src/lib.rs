@@ -3,12 +3,14 @@
 //! sash-shell: the dock, the launcher and the wallpaper in one process, started by
 //! sash-wm with the shell's privileged connection (owner, after M16).
 
+pub mod authenticate;
 pub mod dock;
 pub mod launcher;
 pub mod login;
 pub mod menu;
 pub mod notifications;
 pub mod pins;
+pub mod polkit;
 pub mod popover;
 pub mod portal;
 pub mod power;

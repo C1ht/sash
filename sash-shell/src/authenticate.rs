@@ -1,0 +1,303 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! The password prompt of the polkit agent (step P1, docs/polkit-investigation.md):
+//! a full-screen overlay surface that takes the keyboard exclusively and dims the
+//! whole output, with a card in the middle. No window, popup or fullscreen app draws
+//! over the overlay layer, and only clients sash-wm started can make one (M13a), so
+//! the real prompt always covers the dock, which a normal window cannot.
+//!
+//! Shown: "Authentication required", what polkit says is asked (client text), which
+//! program asked (client text), whose password (a choice when several may answer),
+//! the helper's prompt and its messages, a password field (dots), Cancel and
+//! Authenticate. Everything here except the fixed words is client text; the
+//! password is never logged and the field is emptied as soon as it is sent.
+
+use sash_text::ClientText;
+use sash_ui::{
+    Align, Edges, Insets, Keyboard, Layer, Node, NodeId, Paint, PanelSpec, Size, Text, TextStyle,
+    Ui, UiEvent,
+    theme::{Surface, TextLevel, Theme},
+};
+
+/// The card (docs/design.md, "Authentication prompt", PROPOSAL).
+pub const WIDTH: i32 = 377;
+const PADDING: i32 = 21;
+const RADIUS: f32 = 21.0;
+const SPACE: i32 = 13;
+const MESSAGE_LINES: usize = 3;
+
+/// The overlay: every edge, the whole output, the keyboard taken.
+pub fn spec() -> PanelSpec {
+    PanelSpec {
+        layer: Layer::Overlay,
+        anchor: Edges {
+            top: true,
+            bottom: true,
+            left: true,
+            right: true,
+        },
+        size: (0, 0),
+        exclusive_zone: -1,
+        margin: 0,
+        margins: None,
+        namespace: "authentication".into(),
+        keyboard: Keyboard::Exclusive,
+    }
+}
+
+/// What the prompt shows (from the agent's request and its helper's messages).
+#[derive(Clone, Default)]
+pub struct Shown {
+    pub message: ClientText,
+    pub requester: Option<ClientText>,
+    /// Who may answer: uid and user name.
+    pub identities: Vec<(u32, ClientText)>,
+    pub chosen: u32,
+    /// The helper's prompt ("Password: "); None until it asks.
+    pub prompt: Option<ClientText>,
+    /// The helper asked for visible text (rare: a user name).
+    pub echo: bool,
+    /// The last message: its text, and whether it is an error.
+    pub note: Option<(ClientText, bool)>,
+    /// Sent, waiting for the helper's answer.
+    pub busy: bool,
+}
+
+/// What a press asks for.
+#[derive(Clone, PartialEq, Eq)]
+pub enum Pressed {
+    /// The field's text, taken out of the field (the caller wipes it after use).
+    Authenticate(String),
+    Cancel,
+    Choose(u32),
+}
+
+impl std::fmt::Debug for Pressed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Pressed::Authenticate(_) => f.write_str("Authenticate"),
+            Pressed::Cancel => f.write_str("Cancel"),
+            Pressed::Choose(uid) => write!(f, "Choose({uid})"),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Target {
+    Authenticate,
+    Cancel,
+    Choose(u32),
+}
+
+pub struct Prompt {
+    pub ui: Ui,
+    field: Option<NodeId>,
+    targets: Vec<(NodeId, Target)>,
+    shown: Shown,
+}
+
+impl Prompt {
+    pub fn new(theme: Theme, shown: Shown) -> Self {
+        let root = Node::stack()
+            .width(Size::Flex(1))
+            .height(Size::Flex(1))
+            .align(Align::Center)
+            .radius(0.0)
+            .fill(Paint::Token(sash_theme::SCRIM));
+        let mut ui = Ui::new(root, theme, Surface::Page);
+        ui.set_transparent();
+        let mut prompt = Self {
+            ui,
+            field: None,
+            targets: Vec::new(),
+            shown,
+        };
+        prompt.build();
+        prompt
+    }
+
+    /// Shows a changed state; the typed text and the focus stay when the field does.
+    pub fn update(&mut self, shown: Shown) {
+        let typed = self
+            .field
+            .and_then(|f| self.ui.field_text(f))
+            .map(str::to_owned);
+        let focused = self.ui.focused();
+        let field_focused = focused.is_some() && focused == self.field;
+        let target = focused.and_then(|n| self.target(n));
+        self.shown = shown;
+        let root = self.ui.root();
+        for child in self
+            .ui
+            .tree()
+            .get(root)
+            .map(|n| n.children().to_vec())
+            .unwrap_or_default()
+        {
+            self.ui.remove(child);
+        }
+        self.targets.clear();
+        self.field = None;
+        self.build();
+        if let (Some(f), Some(text)) = (self.field, typed) {
+            self.ui.set_field_text(f, &text);
+        }
+        let again = if field_focused {
+            self.field
+        } else {
+            target.and_then(|t| self.targets.iter().find(|(_, x)| *x == t).map(|(n, _)| *n))
+        };
+        self.ui.set_focus(again.or(self.field));
+    }
+
+    fn target(&self, node: NodeId) -> Option<Target> {
+        self.targets
+            .iter()
+            .find(|(n, _)| *n == node)
+            .map(|(_, t)| *t)
+    }
+
+    fn build(&mut self) {
+        let root = self.ui.root();
+        let card = self.ui.add(
+            root,
+            Node::column()
+                .width(Size::Fixed(WIDTH))
+                .padding(Insets::all(PADDING))
+                .spacing(SPACE)
+                .fill(Paint::Surface(Surface::Chrome))
+                .radius(RADIUS)
+                .group()
+                .named("Authentication required"),
+        );
+        self.ui.add(
+            card,
+            Node::label("Authentication required").text_style(TextStyle::TITLE),
+        );
+        let width = WIDTH - 2 * PADDING;
+        let message = self.shown.message.clone();
+        let lines = self.ui.add(card, Node::column().width(Size::Flex(1)));
+        for line in self
+            .ui
+            .wrap(&message, TextStyle::LABEL, width, MESSAGE_LINES)
+        {
+            self.ui.add(
+                lines,
+                Node::label(line)
+                    .text_style(TextStyle::LABEL)
+                    .width(Size::Flex(1)),
+            );
+        }
+        if let Some(who) = self.shown.requester.clone() {
+            self.ui.add(
+                card,
+                Node::label(who.prefixed("Asked by"))
+                    .text_style(TextStyle::SMALL)
+                    .level(TextLevel::Secondary)
+                    .width(Size::Flex(1)),
+            );
+        }
+        let identities = self.shown.identities.clone();
+        if identities.len() > 1 {
+            self.ui.add(
+                card,
+                Node::label("Whose password")
+                    .text_style(TextStyle::SMALL)
+                    .level(TextLevel::Secondary),
+            );
+            let row = self
+                .ui
+                .add(card, Node::row().spacing(8).group().named("Whose password"));
+            for (uid, name) in identities.iter().take(4) {
+                let mut button = Node::button(Text::Client(name.clone()))
+                    .disabled(self.shown.busy)
+                    .checked(*uid == self.shown.chosen);
+                if *uid == self.shown.chosen {
+                    button = button.accent();
+                }
+                let id = self.ui.add(row, button);
+                self.targets.push((id, Target::Choose(*uid)));
+            }
+        } else if let Some((_, name)) = identities.first() {
+            self.ui.add(
+                card,
+                Node::label(name.prefixed("Password for"))
+                    .text_style(TextStyle::SMALL)
+                    .level(TextLevel::Secondary)
+                    .width(Size::Flex(1)),
+            );
+        }
+        if let Some(prompt) = self.shown.prompt.clone() {
+            let mut field = Node::text_field(Text::Client(prompt), None)
+                .disabled(self.shown.busy)
+                .named("Password");
+            if !self.shown.echo {
+                field = field.masked();
+            }
+            self.field = Some(self.ui.add(card, field));
+        }
+        if let Some((text, error)) = self.shown.note.clone() {
+            self.ui.add(
+                card,
+                Node::label(text)
+                    .text_style(TextStyle::SMALL)
+                    .level(if error {
+                        TextLevel::Primary
+                    } else {
+                        TextLevel::Secondary
+                    })
+                    .width(Size::Flex(1)),
+            );
+        }
+        let buttons = self.ui.add(
+            card,
+            Node::row()
+                .width(Size::Flex(1))
+                .spacing(8)
+                .align(Align::Center),
+        );
+        self.ui.add(buttons, Node::spacer().height(Size::Fixed(1)));
+        let cancel = self.ui.add(buttons, Node::button("Cancel"));
+        self.targets.push((cancel, Target::Cancel));
+        let go = self.ui.add(
+            buttons,
+            Node::button("Authenticate")
+                .accent()
+                .disabled(self.shown.busy || self.field.is_none()),
+        );
+        self.targets.push((go, Target::Authenticate));
+        // The keyboard starts in the field.
+        if self.ui.focused().is_none() {
+            self.ui.set_focus(self.field);
+        }
+    }
+
+    /// What was asked since the last call. Enter in the field authenticates; Escape
+    /// cancels.
+    pub fn handle(&mut self) -> Vec<Pressed> {
+        let mut out = Vec::new();
+        for event in self.ui.take_events() {
+            let target = match event {
+                UiEvent::Escape => Some(Target::Cancel),
+                UiEvent::Activated(n) if Some(n) == self.field => Some(Target::Authenticate),
+                UiEvent::Activated(n) => self.target(n),
+                _ => None,
+            };
+            match target {
+                Some(Target::Cancel) => out.push(Pressed::Cancel),
+                Some(Target::Choose(uid)) if uid != self.shown.chosen && !self.shown.busy => {
+                    out.push(Pressed::Choose(uid))
+                }
+                Some(Target::Authenticate) if !self.shown.busy => {
+                    if let Some(f) = self.field {
+                        let text = self.ui.field_text(f).unwrap_or_default().to_owned();
+                        self.ui.set_field_text(f, "");
+                        out.push(Pressed::Authenticate(text));
+                    }
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+}

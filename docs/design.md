@@ -214,6 +214,13 @@ glass; the bar is the window glass (no separate bar tone), title 13/500.
   0 1 2 black 25%; padding 29 34; content at most 780 wide, centred.
   Title 21/600; description 13/400 at 62%, 2 below. Section header 13/600,
   21 above and 10 below, with an optional note 13/400 at 45%, 8 after it.
+- Authentication prompt (polkit P1), PROPOSAL: a full-screen overlay dimmed with
+  black 55% (sash-theme SCRIM, both appearances); a card 377 wide, radius 21,
+  padding 21, rows 13 apart, the chrome surface; title 21/600 "Authentication
+  required"; the message 13/500 in at most 3 lines; "Asked by", "Whose password" and
+  "Password for" 13/400 secondary; whose password as buttons (the chosen one accent,
+  at most 4); the password field with dots; the helper's messages 13/400; Cancel and
+  Authenticate (accent) at the end of the last row.
 - Displays as built (S3): the existing rows, pickers and buttons; the trial notice is
   a group row with Go back and Keep (accent). PROPOSAL: the resolution choices are
   paged, 2 lines a page, as many 110 px slots a line as fit the content width, with
