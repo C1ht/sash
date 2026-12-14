@@ -80,7 +80,7 @@ pub struct WindowList {
 
 impl WindowList {
     pub fn new(display: &DisplayHandle) -> Self {
-        display.create_global::<Sash, SashShellV1, ()>(3, ());
+        display.create_global::<Sash, SashShellV1, ()>(4, ());
         Self {
             list: ForeignToplevelListState::new_with_filter::<Sash>(
                 display,
@@ -462,6 +462,7 @@ impl Dispatch<SashShellV1, ()> for Sash {
             }
             Request::StartSettings => state.start_settings(),
             Request::StartFiles => state.start_files(),
+            Request::StartSoftware => state.start_software(),
             Request::ExitSession => {
                 tracing::info!("the shell ended the session");
                 state.loop_signal.stop();

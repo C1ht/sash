@@ -270,14 +270,24 @@ fn a_spawned_clients_child_is_unprivileged() {
 /// layer-shell, no window list, no shell protocol); an app it starts sees neither.
 #[test]
 fn files_started_for_real_reads_settings_and_its_apps_get_nothing() {
+    first_party_app_for_real(crate::trust::Role::Files, "files");
+}
+
+/// Software as a real process (CLAUDE.md, "Software"): the same small role as Files.
+#[test]
+fn software_started_for_real_reads_settings_and_its_apps_get_nothing() {
+    first_party_app_for_real(crate::trust::Role::Software, "software");
+}
+
+fn first_party_app_for_real(role: crate::trust::Role, name: &str) {
     let dir = Scratch::new();
     let mut harness = Harness::new();
-    let out = dir.file("files");
+    let out = dir.file(name);
     let command = helper("fork", &out, &harness);
     harness
         .server
         .state
-        .spawn_privileged(command, crate::trust::Role::Files)
+        .spawn_privileged(command, role)
         .expect("spawn");
     let files = wait_for_list(&mut harness, &out);
     let app = wait_for_list(&mut harness, &out.with_extension("child"));
@@ -307,7 +317,7 @@ fn files_started_for_real_reads_settings_and_its_apps_get_nothing() {
         );
     }
     assert!(!app.is_empty(), "the app is a normal client");
-    harness.run_until("Files' connection closes", |h| {
+    harness.run_until("the app's connection closes", |h| {
         h.server.state.trust.open == 0
     });
 }

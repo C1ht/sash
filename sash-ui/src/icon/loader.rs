@@ -40,6 +40,9 @@ enum Source {
     Symbol(Symbol),
     Name(IconName, u32),
     Path(IconPath),
+    /// An app's own folder ([`IconLoader::app_file`]): kept apart from `Path`, whose
+    /// theme-root check may refuse the same file.
+    AppFile(IconPath),
 }
 
 /// Counters, for tests and measurements.
@@ -183,6 +186,18 @@ impl IconLoader {
         })
     }
 
+    /// An app's own icon from a folder the app chose (Software: the icons of the
+    /// user's Flatpak catalogue, owner 2026-12-14, CLAUDE.md "Software"): `path` was
+    /// confined to that folder by [`IconPath::check`] (links resolved, no ".."), so it
+    /// is neither looked up in the theme roots nor required to be root's; the same
+    /// size caps, budget and cache apply.
+    pub fn app_file(&mut self, path: &IconPath, px: u32) -> Rc<IconRaster> {
+        let file = path.path().to_path_buf();
+        self.get(Source::AppFile(path.clone()), px, move |loader, px| {
+            loader.raster_of(&file.canonicalize().ok()?, px, false)
+        })
+    }
+
     /// The icon shown when an icon cannot be found or drawn.
     pub fn fallback(&mut self, px: u32) -> Rc<IconRaster> {
         self.stats.fallbacks += 1;
@@ -244,9 +259,17 @@ impl IconLoader {
                 return None;
             }
         }
+        self.raster_of(&real, px, symbolic)
+    }
+
+    /// Draws a resolved .svg or .png file at `px` (the caps apply).
+    fn raster_of(&self, real: &Path, px: u32, symbolic: bool) -> Option<IconRaster> {
+        if !std::fs::metadata(real).is_ok_and(|m| m.is_file()) {
+            return None;
+        }
         let pixmap = match real.extension().and_then(|e| e.to_str()) {
-            Some("svg") => self.svg(&read_capped(&real, MAX_SVG_BYTES)?, px)?,
-            Some("png") => png::render(&read_capped(&real, MAX_PNG_BYTES)?, px).ok()?,
+            Some("svg") => self.svg(&read_capped(real, MAX_SVG_BYTES)?, px)?,
+            Some("png") => png::render(&read_capped(real, MAX_PNG_BYTES)?, px).ok()?,
             _ => return None,
         };
         Some(if symbolic {

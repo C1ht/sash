@@ -20,6 +20,8 @@ pub enum Program {
     Settings,
     /// Files (privileged: the files role).
     Files,
+    /// Software (privileged: the software role, the same as Files').
+    Software,
     /// A terminal for recovery (unprivileged).
     #[cfg_attr(test, expect(dead_code, reason = "tests start no terminal"))]
     Terminal,
@@ -31,6 +33,7 @@ fn candidates(program: Program) -> &'static [&'static str] {
         Program::Shell => &["/usr/bin/sash-shell"],
         Program::Settings => &["/usr/bin/sash-settings"],
         Program::Files => &["/usr/bin/sash-files"],
+        Program::Software => &["/usr/bin/sash-software"],
         // Debian's alternatives link is checked after it is resolved.
         Program::Terminal => &["/usr/bin/foot", "/usr/bin/x-terminal-emulator"],
     }

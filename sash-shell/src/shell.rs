@@ -62,8 +62,9 @@ struct DockDrag {
     moving: bool,
 }
 
-/// Whether a program sash-wm starts (sash-settings, sash-files) is installed where it
-/// starts it from (no dead controls: its tile and pill are shown only then).
+/// Whether a program sash-wm starts (sash-settings, sash-files, sash-software) is
+/// installed where it starts it from (no dead controls: its tile and pill are shown
+/// only then).
 fn installed(program: &str) -> bool {
     // Debug builds only: sash-wm looks programs up in SASH_DEBUG_PROGRAM_DIR instead
     // (sash-wm/src/programs.rs) and passes it on; the button follows the same rule.
@@ -257,6 +258,9 @@ impl Shell {
         }
         if installed("sash-files") {
             apps.add_files();
+        }
+        if installed("sash-software") {
+            apps.add_software();
         }
         if let Some(ids) = state_dir
             .as_deref()
@@ -1168,6 +1172,8 @@ impl Shell {
         if self.apps.is_built_in(index) {
             if self.apps.settings == Some(index) {
                 self.open_settings(ctl);
+            } else if self.apps.software == Some(index) {
+                self.open_software(ctl);
             } else {
                 self.open_files(ctl);
             }
@@ -1216,6 +1222,24 @@ impl Shell {
         match open {
             Some(identifier) => ctl.activate(&identifier),
             None => ctl.start_files(),
+        }
+    }
+
+    /// Brings the Software window forward, or asks sash-wm to start Software (one
+    /// window).
+    fn open_software(&mut self, ctl: &mut Ctl) {
+        let open = self
+            .windows
+            .values()
+            .filter(|w| {
+                self.apps.software.is_some()
+                    && self.apps.for_app_id(&w.app_id) == self.apps.software
+            })
+            .max_by_key(|w| w.focused_at)
+            .map(|w| w.identifier.clone());
+        match open {
+            Some(identifier) => ctl.activate(&identifier),
+            None => ctl.start_software(),
         }
     }
 

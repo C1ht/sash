@@ -64,6 +64,18 @@ const FILES_ENTRY: &str = "[Desktop Entry]\nType=Application\nName=Files\n\
     Keywords=Folders;Documents;Downloads;File manager;Explorer;\n\
     Categories=System;FileTools;FileManager;\nExec=sash-files\n";
 
+/// The Software app's desktop file id; its window's app id is "sash-software".
+pub const SOFTWARE_ID: &str = "sash-software.desktop";
+
+/// Software as an app (owner, 2026-12-14): built in like Files, because sash-wm
+/// starts it (it may read the settings and ask for blur). Its icon is the theme's
+/// (the app fallback when the theme has none).
+const SOFTWARE_ENTRY: &str = "[Desktop Entry]\nType=Application\nName=Software\n\
+    Comment=Find, install and update apps\n\
+    Keywords=Apps;Install;Update;Store;Flatpak;Flathub;Packages;\n\
+    Icon=system-software-install\n\
+    Categories=System;PackageManager;\nExec=sash-software\n";
+
 /// Terminals for Terminal=true entries (root-owned paths only, as sash-wm's list).
 const TERMINALS: &[&str] = &["/usr/bin/foot", "/usr/bin/x-terminal-emulator"];
 
@@ -152,6 +164,8 @@ pub struct Apps {
     pub settings: Option<usize>,
     /// The Files app's entry, once added (`add_files`).
     pub files_app: Option<usize>,
+    /// The Software app's entry, once added (`add_software`).
+    pub software: Option<usize>,
     /// A calendar app (the freedesktop "Calendar" category), for the calendar's Open
     /// Calendar.
     pub calendar: Option<usize>,
@@ -193,6 +207,7 @@ impl Apps {
             files,
             settings: None,
             files_app: None,
+            software: None,
             calendar,
         }
     }
@@ -212,9 +227,19 @@ impl Apps {
         }
     }
 
-    /// Whether `index` is an app sash-wm starts (Settings, Files): one window each.
+    /// Adds Software (when it is installed), as `add_settings`.
+    pub fn add_software(&mut self) {
+        if self.software.is_none() {
+            self.software = self.add_built_in(SOFTWARE_ENTRY, SOFTWARE_ID);
+        }
+    }
+
+    /// Whether `index` is an app sash-wm starts (Settings, Files, Software): one
+    /// window each.
     pub fn is_built_in(&self, index: usize) -> bool {
-        self.settings == Some(index) || self.files_app == Some(index)
+        self.settings == Some(index)
+            || self.files_app == Some(index)
+            || self.software == Some(index)
     }
 
     fn add_built_in(&mut self, text: &str, id: &str) -> Option<usize> {
@@ -381,6 +406,30 @@ mod tests {
             .iter()
             .map(|(k, v)| ((*k).into(), (*v).into()))
             .collect()
+    }
+
+    /// Software is built in like Files: its entry replaces a file claiming its id, has
+    /// the theme's icon name and its categories, and is started by sash-wm.
+    #[test]
+    fn software_is_a_built_in_entry() {
+        let claimed = desktop::parse(
+            b"[Desktop Entry]\nType=Application\nName=Fake\nExec=/tmp/fake\n",
+            SOFTWARE_ID,
+            "",
+            None,
+        )
+        .unwrap();
+        let mut apps = Apps::from_entries(vec![claimed]);
+        apps.add_software();
+        apps.add_software();
+        assert_eq!(apps.software, Some(0), "the file's entry is replaced, once");
+        assert_eq!(apps.entries.len(), 1);
+        let entry = &apps.entries[0];
+        assert_eq!(entry.id, SOFTWARE_ID);
+        assert_eq!(entry.icon.as_deref(), Some("system-software-install"));
+        assert_eq!(entry.categories, ["System", "PackageManager"]);
+        assert!(apps.is_built_in(0));
+        assert_eq!(apps.for_app_id("sash-software"), Some(0));
     }
 
     #[test]

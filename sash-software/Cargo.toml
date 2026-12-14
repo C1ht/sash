@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: Apache-2.0
+
+[package]
+name = "sash-software"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Software: the desktop's app store for Flatpak (started by sash-wm)"
+
+[[bin]]
+name = "sash-software"
+path = "src/main.rs"
+
+[dependencies]
+sash-text = { path = "../sash-text" }
+sash-theme = { path = "../sash-theme" }
+sash-ui = { path = "../sash-ui" }
+# The AppStream catalogue (CLAUDE.md, "Software": approved as direct dependencies;
+# both already in the tree through resvg and png).
+roxmltree = "0.21"
+flate2 = "1.1"
+
+[dev-dependencies]
+png = "0.18"

@@ -65,33 +65,45 @@ fn only_the_shell_sees_the_list_and_the_protocol() {
 /// privileged; it may read every setting and change none.
 #[test]
 fn files_reads_the_settings_and_blurs_and_nothing_more() {
+    reads_the_settings_and_blurs_and_nothing_more(Role::Files, "Files");
+}
+
+/// The Software role (owner, 2026-12-14): the same small role as Files.
+#[test]
+fn software_reads_the_settings_and_blurs_and_nothing_more() {
+    reads_the_settings_and_blurs_and_nothing_more(Role::Software, "Software");
+}
+
+/// A role that sees the settings and blur and nothing else privileged, and may read
+/// every setting and change none.
+fn reads_the_settings_and_blurs_and_nothing_more(role: Role, app: &'static str) {
     const READ_ONLY: u32 = 2;
     let mut harness = Harness::new();
-    let files = privileged(&mut harness, Role::Files);
+    let connection = privileged(&mut harness, role);
     harness.run_with_remote(move |server| {
-        let mut files = client(files);
+        let mut app_client = client(connection);
         let sees = |c: &TestClient, name: &str| c.events.globals.iter().any(|(_, i)| i == name);
         for name in ["sash_settings_v1", "sash_blur_v1"] {
-            assert!(sees(&files, name), "Files sees {name}");
+            assert!(sees(&app_client, name), "{app} sees {name}");
         }
         for name in [
             "ext_foreign_toplevel_list_v1",
             "sash_shell_v1",
             "zwlr_layer_shell_v1",
         ] {
-            assert!(!sees(&files, name), "Files does not see {name}");
+            assert!(!sees(&app_client, name), "{app} does not see {name}");
         }
-        files.roundtrip();
+        app_client.roundtrip();
         assert_eq!(
-            files.events.settings.values.len(),
+            app_client.events.settings.values.len(),
             crate::settings::KEYS.len() + crate::display_mode::KEYS.len()
         );
-        let object = files.events.settings.object.clone().unwrap();
+        let object = app_client.events.settings.object.clone().unwrap();
         object.set("effects.dim".into(), "off".into());
         object.set("appearance".into(), "light".into());
-        files.roundtrip();
+        app_client.roundtrip();
         assert_eq!(
-            files.events.settings.refused,
+            app_client.events.settings.refused,
             vec![
                 ("effects.dim".into(), READ_ONLY),
                 ("appearance".into(), READ_ONLY)
@@ -425,6 +437,56 @@ fn start_files_starts_nothing_when_files_is_missing_or_running() {
             h.server.state.trust.running.push((u32::MAX, Role::Files));
         });
         shell.shell().start_files();
+        shell.roundtrip();
+        server.on_server(move |h| {
+            let before = *counts.lock().unwrap();
+            assert_eq!(h.server.state.trust.running.len(), before.1 + 1);
+            h.server.state.trust.running.pop();
+        });
+    });
+}
+
+/// start_software (version 4) with no Software installed where sash-wm looks: a warning, no
+/// connection, no process, and the shell stays connected; while Software runs, a second
+/// request starts nothing.
+#[test]
+fn start_software_starts_nothing_when_software_is_missing_or_running() {
+    if crate::programs::find(crate::programs::Program::Software).is_some() {
+        eprintln!("skipped: Software is installed on this machine");
+        return;
+    }
+    let mut harness = Harness::new();
+    let shell = privileged(&mut harness, Role::Shell);
+    harness.run_with_remote(move |server| {
+        let mut shell = client(shell);
+        shell.roundtrip();
+        let counts = std::sync::Arc::new(std::sync::Mutex::new((0, 0)));
+        let c = counts.clone();
+        server.on_server(move |h| {
+            *c.lock().unwrap() = (
+                h.server.state.trust.open,
+                h.server.state.trust.running.len(),
+            );
+        });
+        shell.shell().start_software();
+        shell.shell().start_software();
+        shell.roundtrip();
+        let c = counts.clone();
+        server.on_server(move |h| {
+            let before = *c.lock().unwrap();
+            let now = (
+                h.server.state.trust.open,
+                h.server.state.trust.running.len(),
+            );
+            assert_eq!(before, now, "nothing started");
+            // As if Software were running: still nothing.
+            h.server
+                .state
+                .trust
+                .running
+                .push((u32::MAX, Role::Software));
+        });
+        shell.shell().start_software();
         shell.roundtrip();
         server.on_server(move |h| {
             let before = *counts.lock().unwrap();

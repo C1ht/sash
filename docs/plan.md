@@ -1786,3 +1786,60 @@ docs/app-store-investigation.md (mockup 16). Proposed: a crate `sash-store` show
 (no featured, picks, top charts, ratings, reviews or screenshots); A2 icons and
 XDG_DATA_DIRS for Flatpak apps; system installs, PackageKit and web data later.
 Waiting for the owner.
+
+Answered (owner, 2026-12-14): "Software" (`sash-software`); started like Files; Flatpak
+always; no network besides flatpak's; Flathub ensured for the user; installs keep
+running after the window closes. Steps W1 and W2 (CLAUDE.md, "Software").
+
+## Software W1, as built (2026-12-14)
+
+- sash-wm: `Role::Software` (trust.rs) with Files' privileges (sash_settings_v1 and
+  sash_blur_v1 only; `Set` refused); `/usr/bin/sash-software` on the fixed list
+  (`Program::Software`); sash_shell_v1 version 4 adds `start_software` (no arguments,
+  one instance). Tests: `software_reads_the_settings_and_blurs_and_nothing_more`,
+  `start_software_starts_nothing_when_software_is_missing_or_running`, the real-process
+  `software_started_for_real_reads_settings_and_its_apps_get_nothing` (shared with
+  Files').
+- sash-ui: `Command::StartSoftware` / `Ctl::start_software` (only on version 4); a
+  built-in "Software" entry (`sash-software.desktop`, icon `system-software-install`);
+  `IconLoader::app_file`: an icon file an app confined to a folder of its own with
+  `IconPath::check`, without the theme-root and owner checks, with the same caps and
+  its own cache key (the catalogue's icons live in the user's
+  ~/.local/share/flatpak). Test:
+  `an_app_file_outside_the_theme_roots_is_drawn_only_through_app_file`.
+- sash-shell: the entry when /usr/bin/sash-software exists; activating it raises an
+  open Software window or asks sash-wm to start it.
+- sash-software:
+  - `catalog`: the user's Flathub AppStream file (gzip) with roxmltree and flate2;
+    caps 32 MiB compressed, 128 MiB XML, 5 000 000 nodes, 16 384 components, 8
+    paragraphs of at most 1000 bytes, 4 KiB per element, 32 keywords; the app id from
+    the `<bundle>` ref (143 of Flathub's 3399 differ from `<id>`), checked (starts with
+    a letter, no empty parts: never an option); English text only; icons by plain name
+    from `icons/128x128` (64 as fallback), regular files only. Flathub's real file
+    (measured 2026-12-14: 11.6 MB, 53.4 MB XML, 1.91 M nodes, 4873 components) loads
+    in 262 ms in release at a peak of about 225 MiB, so the window loads it on a thread
+    of its own.
+  - `flatpak`: a worker thread running /usr/bin/flatpak with a clean environment
+    (HOME, XDG_DATA_HOME, XDG_RUNTIME_DIR, the session bus address, PATH=/usr/bin:/bin,
+    LANG=C.UTF-8), always `--user`: Prepare (Flathub added with `remote-add --user
+    --if-not-exists` when missing, then `update --appstream`), Installed, Updates,
+    Permissions (`remote-info --show-metadata`, or `info` once installed), Install,
+    Remove, Update (one app or all), Cancel (kills the running job). Jobs run with
+    `-y` (flatpak 1.16 prints percentages only then), one at a time; their stderr is
+    discarded, queries keep at most 64 KiB of it to tell "offline" apart (a
+    heuristic: only "Could not resolve hostname" was seen).
+  - The window (docs/design.md, "SOFTWARE"): Discover from the newest releases,
+    categories, search, Installed, Updates with the count, the app page (facts,
+    About, the sandbox's permissions as chips), Install, Open (with an activation
+    token, from the exported desktop file), Remove, progress, Cancel. Closing it
+    while a job runs keeps the process until the queue is done.
+  - Tests: 25 unit tests (parsing, caps, hostile XML, the stand-in flatpak: argument
+    lists, progress, cancel, the environment); window tests on a made-up catalogue
+    (goldens of Discover at 1, 1.5 and 2 and of an app page and Updates, dark and
+    light; names; browsing; the job flow; the states without a catalogue; hostile
+    text). Nothing runs the real flatpak.
+- Known limits: progress of `update -y` and of installs pulling a runtime is not
+  verified against real output; the offline test is a heuristic; `remote-info`
+  reads the `stable` branch; Open finds the desktop file under ~/.local/share
+  (not XDG_DATA_HOME); Discover does not scroll (it shows the list rows that fit);
+  installed apps reach the launcher and dock only with W2.

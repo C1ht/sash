@@ -1,0 +1,1008 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! The flatpak worker (CLAUDE.md, "Software"): one thread, "sash-software-flatpak",
+//! that runs `/usr/bin/flatpak` by absolute path for the user's installation
+//! (`--user`: no polkit, nothing system-wide). Requests come over a channel, replies go
+//! back over another, and the UI is woken after each reply.
+//!
+//! Every command: no shell, arguments as separate strings, stdin null, the working
+//! directory `/`, and a clean environment (HOME, XDG_DATA_HOME, XDG_RUNTIME_DIR and
+//! DBUS_SESSION_BUS_ADDRESS when set; PATH=/usr/bin:/bin; LANG=C.UTF-8 so the output
+//! and the errors are the untranslated ones). stderr is read (capped) only to tell "no
+//! network" from other failures and is never logged; every app id is checked by
+//! [`valid_app_id`] before it reaches a command line.
+//!
+//! Installs, removals and updates are jobs: one at a time, in order. They run with
+//! `-y` rather than `--noninteractive`: flatpak 1.16 prints per-operation percentages
+//! ("Installing 2/3… ████  45%") when its stdout is not a terminal only without
+//! `--noninteractive`, which prints just "Installing app/<ref>" (both checked with
+//! trixie's flatpak 1.16.6 in a container, 2026-12-14). `Cancel` kills the running
+//! job by the `Child` this worker started (never by name) and waits for it. After each
+//! job the installed list and the updates are read again and sent.
+//!
+//! Everything from flatpak's output (versions, metadata, errors) is client text: never
+//! logged or printed. `Reply`'s `Debug` shows no app ids.
+
+use std::{
+    collections::{HashSet, VecDeque},
+    ffi::OsString,
+    io::{BufRead, BufReader, Read},
+    path::{Path, PathBuf},
+    process::{Child, Command, ExitStatus, Stdio},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+        mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel},
+    },
+    time::{Duration, Instant},
+};
+
+use sash_text::ClientText;
+
+use crate::catalog::{REMOTE, catalog_in, flatpak_arch, valid_app_id};
+
+/// The only program this worker runs.
+pub const FLATPAK: &str = "/usr/bin/flatpak";
+/// Flathub's remote description, added for the user when the remote is missing.
+pub const FLATHUB_URL: &str = "https://dl.flathub.org/repo/flathub.flatpakrepo";
+/// Reading lists and metadata gives up after this (remote-ls fetches the summary).
+pub const QUERY_TIMEOUT: Duration = Duration::from_secs(120);
+/// Adding Flathub and fetching its catalogue (about 12 MB) give up after this.
+pub const FETCH_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+/// stdout kept from a query, at most (an installed list of 1000 apps is ~60 KB).
+pub const MAX_STDOUT: usize = 4 << 20;
+/// stderr kept from a query (only searched for network errors), at most.
+pub const MAX_STDERR: usize = 64 << 10;
+/// A progress line longer than this is skipped.
+const MAX_LINE: usize = 4096;
+/// The job loop's poll interval (progress, exit, new requests).
+const POLL: Duration = Duration::from_millis(50);
+
+/// What the UI asks for.
+#[derive(Clone, PartialEq, Eq)]
+pub enum Request {
+    /// Makes sure the user has the Flathub remote and its catalogue; replies `Ready`
+    /// (then `Installed` and `Updates`), `NoFlatpak`, `Offline` or `Failed`.
+    Prepare,
+    /// Fetches the catalogue again (`update --appstream`); the same replies.
+    RefreshCatalogue,
+    /// Replies `Installed`.
+    Installed,
+    /// Replies `Updates`.
+    Updates,
+    /// An app's sandbox; replies `Permissions` or `PermissionsUnknown`.
+    Permissions(String),
+    Install(String),
+    Remove(String),
+    /// One app, or everything (None).
+    Update(Option<String>),
+    /// Stops the running job (queued jobs stay queued).
+    Cancel,
+}
+
+/// How a job ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Ok,
+    /// flatpak failed, the id was invalid, or flatpak is missing.
+    Failed,
+    Cancelled,
+}
+
+/// What the worker says.
+#[derive(Clone, PartialEq)]
+pub enum Reply {
+    /// The user's Flathub catalogue, ready to load.
+    Ready(PathBuf),
+    /// /usr/bin/flatpak is not installed.
+    NoFlatpak,
+    /// Flathub could not be reached (judged from flatpak's error: a heuristic).
+    Offline,
+    /// Anything else went wrong (no home directory, flatpak failed).
+    Failed,
+    /// Installed apps: id and version.
+    Installed(Vec<(String, ClientText)>),
+    /// Ids of the installed apps with an update.
+    Updates(Vec<String>),
+    Permissions(String, Permissions),
+    /// The app's sandbox could not be read (invalid id, offline, no such ref).
+    PermissionsUnknown(String),
+    /// A job runs: its app (None: update everything) and how far (None: unknown).
+    Progress {
+        id: Option<String>,
+        percent: Option<u8>,
+    },
+    Done {
+        id: Option<String>,
+        outcome: Outcome,
+    },
+}
+
+impl std::fmt::Debug for Reply {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Reply::Ready(_) => f.write_str("Ready"),
+            Reply::NoFlatpak => f.write_str("NoFlatpak"),
+            Reply::Offline => f.write_str("Offline"),
+            Reply::Failed => f.write_str("Failed"),
+            Reply::Installed(list) => write!(f, "Installed({} apps)", list.len()),
+            Reply::Updates(list) => write!(f, "Updates({} apps)", list.len()),
+            Reply::Permissions(_, p) => write!(f, "Permissions({p:?})"),
+            Reply::PermissionsUnknown(_) => f.write_str("PermissionsUnknown"),
+            Reply::Progress { id, percent } => write!(
+                f,
+                "Progress {{ app: {}, percent: {percent:?} }}",
+                id.is_some()
+            ),
+            Reply::Done { id, outcome } => {
+                write!(f, "Done {{ app: {}, outcome: {outcome:?} }}", id.is_some())
+            }
+        }
+    }
+}
+
+/// Which files an app may reach (the strongest grant wins).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Files {
+    #[default]
+    None,
+    /// Some folders only.
+    Folders(Vec<Folder>),
+    /// The home folder.
+    Home,
+    /// Every file (`host`, `host-os`, `host-etc`, `/`).
+    Host,
+}
+
+/// A folder an app may reach.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Folder {
+    Desktop,
+    Documents,
+    Downloads,
+    Music,
+    Pictures,
+    Videos,
+    /// Anything else (a path, a folder inside home, app data, runtime sockets).
+    Other,
+}
+
+impl Folder {
+    fn title(self) -> &'static str {
+        match self {
+            Folder::Desktop => "Desktop",
+            Folder::Documents => "Documents",
+            Folder::Downloads => "Downloads",
+            Folder::Music => "Music",
+            Folder::Pictures => "Pictures",
+            Folder::Videos => "Videos",
+            Folder::Other => "other folders",
+        }
+    }
+}
+
+/// Which devices an app may use.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Devices {
+    #[default]
+    None,
+    /// Graphics acceleration only (`dri`).
+    Graphics,
+    /// Some other devices (`input`, `usb`, `kvm`), perhaps with graphics.
+    Some,
+    /// Every device (`all`).
+    All,
+}
+
+/// An app's sandbox, from the `[Context]` group of its metadata.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Permissions {
+    pub files: Files,
+    /// `shared=network`.
+    pub network: bool,
+    pub devices: Devices,
+}
+
+impl Permissions {
+    /// No network permission.
+    pub fn works_offline(&self) -> bool {
+        !self.network
+    }
+
+    /// The chips' texts, in the order files, network, devices.
+    pub fn describe(&self) -> Vec<String> {
+        let files = match &self.files {
+            Files::None => "Files: none".to_owned(),
+            Files::Home => "Files: your home folder".to_owned(),
+            Files::Host => "Files: all files".to_owned(),
+            Files::Folders(folders) => {
+                let names: Vec<&str> = folders.iter().map(|f| f.title()).collect();
+                format!("Files: {}", names.join(", "))
+            }
+        };
+        let network = if self.network {
+            "Network: yes"
+        } else {
+            "Network: none"
+        };
+        let devices = match self.devices {
+            Devices::None => "Devices: none",
+            Devices::Graphics => "Devices: graphics",
+            Devices::Some => "Devices: some",
+            Devices::All => "Devices: all",
+        };
+        vec![files, network.to_owned(), devices.to_owned()]
+    }
+}
+
+/// Parses flatpak metadata (a key file) for its `[Context]` group. Unknown entries
+/// are ignored; `!` negations remove nothing here (they only occur in overrides).
+pub fn parse_metadata(text: &str) -> Permissions {
+    let mut permissions = Permissions::default();
+    let mut in_context = false;
+    let mut folders: Vec<Folder> = Vec::new();
+    let (mut home, mut host) = (false, false);
+    let (mut dri, mut other_devices, mut all_devices) = (false, false, false);
+    for line in text.lines().take(10_000) {
+        let line = line.trim();
+        if line.starts_with('[') {
+            in_context = line == "[Context]";
+            continue;
+        }
+        if !in_context {
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let values = value
+            .split(';')
+            .map(str::trim)
+            .filter(|v| !v.is_empty() && !v.starts_with('!'));
+        match key.trim() {
+            "shared" => permissions.network |= values.clone().any(|v| v == "network"),
+            "devices" => {
+                for v in values {
+                    match v {
+                        "all" => all_devices = true,
+                        "dri" => dri = true,
+                        "shm" => {}
+                        _ => other_devices = true,
+                    }
+                }
+            }
+            "filesystems" => {
+                for v in values {
+                    // ":ro", ":rw" and ":create" change how, not what.
+                    let place = v.rsplit_once(':').map_or(v, |(p, _)| p);
+                    match place {
+                        "host" | "host-os" | "host-etc" | "/" => host = true,
+                        "home" | "~" | "~/" => home = true,
+                        _ => {
+                            let base = place.split('/').next().unwrap_or("");
+                            folders.push(match base {
+                                "xdg-desktop" => Folder::Desktop,
+                                "xdg-documents" => Folder::Documents,
+                                "xdg-download" => Folder::Downloads,
+                                "xdg-music" => Folder::Music,
+                                "xdg-pictures" => Folder::Pictures,
+                                "xdg-videos" => Folder::Videos,
+                                _ => Folder::Other,
+                            });
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    folders.sort();
+    folders.dedup();
+    permissions.files = if host {
+        Files::Host
+    } else if home {
+        Files::Home
+    } else if !folders.is_empty() {
+        Files::Folders(folders)
+    } else {
+        Files::None
+    };
+    permissions.devices = if all_devices {
+        Devices::All
+    } else if other_devices {
+        Devices::Some
+    } else if dri {
+        Devices::Graphics
+    } else {
+        Devices::None
+    };
+    permissions
+}
+
+/// The overall percentage in one line of flatpak 1.16's progress output for a
+/// non-terminal (`Installing 2/3… ████  45%  1.2 MB/s`): `((k - 1) * 100 + p) / n`,
+/// so a job with several operations never goes backwards. None: no number in it.
+pub fn parse_progress(line: &str) -> Option<u8> {
+    let mut step: Option<(u32, u32)> = None;
+    let mut percent: Option<u32> = None;
+    for token in line.split(|c: char| c.is_whitespace() || c == '…') {
+        if let Some((k, n)) = token.split_once('/')
+            && let (Ok(k), Ok(n)) = (k.parse::<u32>(), n.parse::<u32>())
+            && (1..=n).contains(&k)
+            && step.is_none()
+        {
+            step = Some((k, n));
+        } else if let Some(p) = token.strip_suffix('%')
+            && let Ok(p) = p.parse::<u32>()
+            && p <= 100
+        {
+            percent = Some(p);
+        }
+    }
+    let overall = match (step, percent) {
+        (Some((k, n)), p) => ((k - 1) * 100 + p.unwrap_or(0)) / n,
+        (None, Some(p)) => p,
+        (None, None) => return None,
+    };
+    u8::try_from(overall.min(100)).ok()
+}
+
+/// The exported .desktop file of an installed app of the user's installation
+/// (`~/.local/share/flatpak/exports/share/applications/<id>.desktop`), parsed. None:
+/// an invalid id, no such file, or not an application.
+pub fn desktop_entry(home: &Path, id: &str) -> Option<sash_ui::desktop::DesktopEntry> {
+    const MAX_DESKTOP_FILE: u64 = 64 << 10;
+    if !valid_app_id(id) {
+        return None;
+    }
+    let file_id = format!("{id}.desktop");
+    let path = home
+        .join(".local/share/flatpak/exports/share/applications")
+        .join(&file_id);
+    // The export is a symlink into the app's own tree: follow it, but read a file.
+    let meta = std::fs::metadata(&path).ok()?;
+    if !meta.is_file() || meta.len() > MAX_DESKTOP_FILE {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    std::fs::File::open(&path)
+        .ok()?
+        .take(MAX_DESKTOP_FILE + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    let locale = std::env::var("LANG").unwrap_or_else(|_| "C".to_owned());
+    sash_ui::desktop::parse(&bytes, &file_id, &locale, Some(&path)).ok()
+}
+
+/// What the worker runs and with which environment.
+#[derive(Clone)]
+pub(crate) struct Setup {
+    program: PathBuf,
+    env: Vec<(&'static str, OsString)>,
+    /// The user's data directory (XDG_DATA_HOME, else ~/.local/share); None: no home.
+    data_home: Option<PathBuf>,
+}
+
+impl Setup {
+    /// /usr/bin/flatpak with this process's environment, cleaned.
+    fn system() -> Setup {
+        Setup::with(PathBuf::from(FLATPAK), |name| std::env::var_os(name))
+    }
+
+    /// `program` with the environment `var` gives (tests: made-up values).
+    pub(crate) fn with(program: PathBuf, var: impl Fn(&str) -> Option<OsString>) -> Setup {
+        let mut env = Vec::new();
+        for name in [
+            "HOME",
+            "XDG_DATA_HOME",
+            "XDG_RUNTIME_DIR",
+            "DBUS_SESSION_BUS_ADDRESS",
+        ] {
+            if let Some(value) = var(name).filter(|v| !v.is_empty()) {
+                env.push((name, value));
+            }
+        }
+        env.push(("PATH", "/usr/bin:/bin".into()));
+        env.push(("LANG", "C.UTF-8".into()));
+        let absolute = |v: OsString| Some(PathBuf::from(v)).filter(|p| p.is_absolute());
+        let data_home = var("XDG_DATA_HOME").and_then(absolute).or_else(|| {
+            var("HOME")
+                .and_then(absolute)
+                .map(|h| h.join(".local/share"))
+        });
+        Setup {
+            program,
+            env,
+            data_home,
+        }
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(&self.program);
+        command
+            .args(args)
+            .env_clear()
+            .envs(self.env.iter().map(|(k, v)| (k, v)))
+            .current_dir("/")
+            .stdin(Stdio::null());
+        command
+    }
+}
+
+/// The handle the UI keeps. Dropping it lets the thread finish the queued jobs, then
+/// end.
+pub struct Flatpak {
+    requests: Sender<Request>,
+    replies: Receiver<Reply>,
+    /// Jobs queued or running (counted here when sent, so it is never late).
+    busy: Arc<AtomicUsize>,
+}
+
+impl Flatpak {
+    /// Starts the worker for /usr/bin/flatpak; `wake` is called after each reply.
+    pub fn system(wake: impl Fn() + Send + Sync + 'static) -> Flatpak {
+        Flatpak::start(Setup::system(), wake)
+    }
+
+    pub(crate) fn start(setup: Setup, wake: impl Fn() + Send + Sync + 'static) -> Flatpak {
+        let (requests, inbox) = channel();
+        let (outbox, replies) = channel();
+        let busy = Arc::new(AtomicUsize::new(0));
+        let worker = Worker {
+            setup,
+            inbox,
+            inbox_open: true,
+            outbox,
+            wake: Box::new(wake),
+            busy: busy.clone(),
+            queue: VecDeque::new(),
+            running: None,
+            installed: None,
+        };
+        if let Err(err) = std::thread::Builder::new()
+            .name("sash-software-flatpak".into())
+            .spawn(move || worker.run())
+        {
+            eprintln!("sash-software: the flatpak thread did not start: {err}");
+        }
+        Flatpak {
+            requests,
+            replies,
+            busy,
+        }
+    }
+
+    pub fn send(&self, request: Request) {
+        let job = matches!(
+            request,
+            Request::Install(_) | Request::Remove(_) | Request::Update(_)
+        );
+        if job {
+            self.busy.fetch_add(1, Ordering::SeqCst);
+        }
+        if self.requests.send(request).is_err() && job {
+            self.busy.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+
+    /// The replies that arrived (call when woken).
+    pub fn replies(&self) -> Vec<Reply> {
+        self.replies.try_iter().collect()
+    }
+
+    /// A job is queued or running (keep the process alive after the window closes).
+    pub fn is_busy(&self) -> bool {
+        self.busy.load(Ordering::SeqCst) > 0
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Install,
+    Remove,
+    Update,
+}
+
+struct Job {
+    kind: Kind,
+    id: Option<String>,
+}
+
+struct Running {
+    id: Option<String>,
+    child: Child,
+    progress: Receiver<u8>,
+    last: Option<u8>,
+}
+
+/// A failed command, by what the caller does about it.
+enum Failure {
+    /// The program is not there.
+    Missing,
+    /// The error looks like no network.
+    Offline,
+    Other,
+}
+
+struct Output {
+    status: ExitStatus,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+}
+
+struct Worker {
+    setup: Setup,
+    inbox: Receiver<Request>,
+    inbox_open: bool,
+    outbox: Sender<Reply>,
+    wake: Box<dyn Fn() + Send + Sync>,
+    busy: Arc<AtomicUsize>,
+    queue: VecDeque<Job>,
+    running: Option<Running>,
+    /// The last installed list read (decides info or remote-info).
+    installed: Option<HashSet<String>>,
+}
+
+impl Worker {
+    fn run(mut self) {
+        loop {
+            if self.running.is_some() {
+                self.watch();
+                self.take_requests();
+            } else if let Some(job) = self.queue.pop_front() {
+                self.begin(job);
+            } else if !self.inbox_open {
+                return;
+            } else {
+                match self.inbox.recv() {
+                    Ok(request) => self.handle(request),
+                    Err(_) => self.inbox_open = false,
+                }
+            }
+        }
+    }
+
+    fn reply(&self, reply: Reply) {
+        if self.outbox.send(reply).is_ok() {
+            (self.wake)();
+        }
+    }
+
+    fn take_requests(&mut self) {
+        while self.inbox_open {
+            match self.inbox.try_recv() {
+                Ok(request) => self.handle(request),
+                Err(TryRecvError::Empty) => return,
+                Err(TryRecvError::Disconnected) => self.inbox_open = false,
+            }
+        }
+    }
+
+    fn handle(&mut self, request: Request) {
+        match request {
+            Request::Prepare => self.prepare(),
+            Request::RefreshCatalogue => {
+                self.fetch_catalogue();
+            }
+            Request::Installed => self.read_installed(),
+            Request::Updates => self.read_updates(),
+            Request::Permissions(id) => self.permissions(id),
+            Request::Install(id) => self.queue.push_back(Job {
+                kind: Kind::Install,
+                id: Some(id),
+            }),
+            Request::Remove(id) => self.queue.push_back(Job {
+                kind: Kind::Remove,
+                id: Some(id),
+            }),
+            Request::Update(id) => self.queue.push_back(Job {
+                kind: Kind::Update,
+                id,
+            }),
+            Request::Cancel => self.cancel(),
+        }
+    }
+
+    // ---- Queries -------------------------------------------------------------------
+
+    /// Runs flatpak with `args` to the end (killed after `timeout`), stdout and stderr
+    /// read with caps.
+    fn query(&self, args: &[&str], timeout: Duration) -> Result<Output, Failure> {
+        let mut child = self
+            .setup
+            .command(args)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| match e.kind() {
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied => {
+                    Failure::Missing
+                }
+                _ => Failure::Other,
+            })?;
+        let stdout = drain(child.stdout.take(), MAX_STDOUT);
+        let stderr = drain(child.stderr.take(), MAX_STDERR);
+        let deadline = Instant::now() + timeout;
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break status,
+                Ok(None) if Instant::now() < deadline => std::thread::sleep(POLL / 5),
+                _ => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(Failure::Other);
+                }
+            }
+        };
+        // A grandchild still holding a pipe must not hold the worker.
+        let grace = Duration::from_secs(2);
+        let stdout = stdout.recv_timeout(grace).unwrap_or_default();
+        let stderr = stderr.recv_timeout(grace).unwrap_or_default();
+        Ok(Output {
+            status,
+            stdout,
+            stderr,
+        })
+    }
+
+    /// `query`, Ok only when flatpak succeeded.
+    fn query_ok(&self, args: &[&str], timeout: Duration) -> Result<Vec<u8>, Failure> {
+        let out = self.query(args, timeout)?;
+        if out.status.success() {
+            Ok(out.stdout)
+        } else if looks_offline(&out.stderr) {
+            Err(Failure::Offline)
+        } else {
+            Err(Failure::Other)
+        }
+    }
+
+    fn fail(&self, failure: Failure) {
+        self.reply(match failure {
+            Failure::Missing => Reply::NoFlatpak,
+            Failure::Offline => Reply::Offline,
+            Failure::Other => Reply::Failed,
+        });
+    }
+
+    fn prepare(&mut self) {
+        let remotes =
+            match self.query_ok(&["remote-list", "--user", "--columns=name"], QUERY_TIMEOUT) {
+                Ok(out) => out,
+                Err(failure) => return self.fail(failure),
+            };
+        let has_flathub = String::from_utf8_lossy(&remotes)
+            .lines()
+            .any(|line| line.trim() == REMOTE);
+        if !has_flathub
+            && let Err(failure) = self.query_ok(
+                &[
+                    "remote-add",
+                    "--user",
+                    "--if-not-exists",
+                    REMOTE,
+                    FLATHUB_URL,
+                ],
+                FETCH_TIMEOUT,
+            )
+        {
+            return self.fail(failure);
+        }
+        match self.catalogue_path() {
+            Some(path) if path.is_file() => self.reply(Reply::Ready(path)),
+            Some(_) => {
+                if !self.fetch_catalogue() {
+                    return;
+                }
+            }
+            None => return self.reply(Reply::Failed),
+        }
+        // Ready: what is installed and what can be updated.
+        self.read_installed();
+        self.read_updates();
+    }
+
+    fn catalogue_path(&self) -> Option<PathBuf> {
+        self.setup.data_home.as_deref().map(catalog_in)
+    }
+
+    /// Fetches the catalogue; replies `Ready` (true) or why not (false).
+    fn fetch_catalogue(&mut self) -> bool {
+        let Some(path) = self.catalogue_path() else {
+            self.reply(Reply::Failed);
+            return false;
+        };
+        match self.query_ok(
+            &[
+                "update",
+                "--user",
+                "--noninteractive",
+                "--appstream",
+                REMOTE,
+            ],
+            FETCH_TIMEOUT,
+        ) {
+            Ok(_) if path.is_file() => {
+                self.reply(Reply::Ready(path));
+                return true;
+            }
+            Ok(_) => self.reply(Reply::Failed),
+            Err(failure) => self.fail(failure),
+        }
+        false
+    }
+
+    fn read_installed(&mut self) {
+        let Ok(out) = self.query_ok(
+            &[
+                "list",
+                "--user",
+                "--app",
+                "--columns=application,version,origin",
+            ],
+            QUERY_TIMEOUT,
+        ) else {
+            return;
+        };
+        let list = parse_installed(&out);
+        self.installed = Some(list.iter().map(|(id, _)| id.clone()).collect());
+        self.reply(Reply::Installed(list));
+    }
+
+    fn read_updates(&mut self) {
+        if let Ok(out) = self.query_ok(
+            &[
+                "remote-ls",
+                "--user",
+                "--updates",
+                "--app",
+                "--columns=application,version",
+            ],
+            QUERY_TIMEOUT,
+        ) {
+            self.reply(Reply::Updates(parse_updates(&out)));
+        }
+    }
+
+    fn permissions(&mut self, id: String) {
+        if !valid_app_id(&id) {
+            return self.reply(Reply::PermissionsUnknown(id));
+        }
+        if self.installed.is_none() {
+            self.read_installed();
+        }
+        let installed = self.installed.as_ref().is_some_and(|set| set.contains(&id));
+        let full_ref;
+        let args: Vec<&str> = if installed {
+            vec!["info", "--user", "--show-metadata", &id]
+        } else {
+            full_ref = format!("app/{id}/{}/stable", flatpak_arch());
+            vec![
+                "remote-info",
+                "--user",
+                "--show-metadata",
+                REMOTE,
+                &full_ref,
+            ]
+        };
+        match self.query_ok(&args, QUERY_TIMEOUT) {
+            Ok(out) => {
+                let permissions = parse_metadata(&String::from_utf8_lossy(&out));
+                self.reply(Reply::Permissions(id, permissions));
+            }
+            Err(_) => self.reply(Reply::PermissionsUnknown(id)),
+        }
+    }
+
+    // ---- Jobs ----------------------------------------------------------------------
+
+    fn finished(&mut self, id: Option<String>, outcome: Outcome) {
+        self.busy.fetch_sub(1, Ordering::SeqCst);
+        self.reply(Reply::Done { id, outcome });
+    }
+
+    fn begin(&mut self, job: Job) {
+        if let Some(id) = &job.id
+            && !valid_app_id(id)
+        {
+            return self.finished(job.id, Outcome::Failed);
+        }
+        let id = job.id.as_deref();
+        let args: Vec<&str> = match (job.kind, id) {
+            (Kind::Install, Some(id)) => vec!["install", "--user", "-y", "--app", REMOTE, id],
+            (Kind::Remove, Some(id)) => vec!["uninstall", "--user", "-y", "--app", id],
+            (Kind::Update, Some(id)) => vec!["update", "--user", "-y", "--app", id],
+            (Kind::Update, None) => vec!["update", "--user", "-y"],
+            (Kind::Install | Kind::Remove, None) => {
+                return self.finished(job.id, Outcome::Failed);
+            }
+        };
+        let spawned = self
+            .setup
+            .command(&args)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn();
+        let Ok(mut child) = spawned else {
+            return self.finished(job.id, Outcome::Failed);
+        };
+        let (tx, progress) = channel();
+        if let Some(stdout) = child.stdout.take() {
+            let spawned = std::thread::Builder::new()
+                .name("sash-software-progress".into())
+                .spawn(move || read_progress(stdout, &tx));
+            if spawned.is_err() {
+                eprintln!("sash-software: the progress thread did not start");
+            }
+        }
+        self.reply(Reply::Progress {
+            id: job.id.clone(),
+            percent: None,
+        });
+        self.running = Some(Running {
+            id: job.id,
+            child,
+            progress,
+            last: None,
+        });
+    }
+
+    /// Waits a little for progress, forwards it, and ends the job when flatpak exits.
+    fn watch(&mut self) {
+        let Some(run) = self.running.as_mut() else {
+            return;
+        };
+        let mut newest = None;
+        match run.progress.recv_timeout(POLL) {
+            Ok(p) => newest = Some(p),
+            Err(RecvTimeoutError::Timeout) => {}
+            // stdout closed: wait for the exit without spinning.
+            Err(RecvTimeoutError::Disconnected) => std::thread::sleep(POLL),
+        }
+        newest = run.progress.try_iter().last().or(newest);
+        if let Some(p) = newest
+            && run.last != Some(p)
+        {
+            run.last = Some(p);
+            let reply = Reply::Progress {
+                id: run.id.clone(),
+                percent: Some(p),
+            };
+            self.reply(reply);
+        }
+        let Some(run) = self.running.as_mut() else {
+            return;
+        };
+        let outcome = match run.child.try_wait() {
+            Ok(None) => return,
+            Ok(Some(status)) if status.success() => Outcome::Ok,
+            _ => Outcome::Failed,
+        };
+        let run = self.running.take().expect("checked above");
+        self.finished(run.id, outcome);
+        self.after_job();
+    }
+
+    fn cancel(&mut self) {
+        let Some(mut run) = self.running.take() else {
+            return;
+        };
+        let _ = run.child.kill();
+        let _ = run.child.wait();
+        self.finished(run.id, Outcome::Cancelled);
+        self.after_job();
+    }
+
+    fn after_job(&mut self) {
+        self.read_installed();
+        self.read_updates();
+    }
+}
+
+/// Reads a pipe to its end on its own thread, keeping at most `cap` bytes; the bytes
+/// arrive on the returned channel at end of file.
+fn drain(pipe: Option<impl Read + Send + 'static>, cap: usize) -> Receiver<Vec<u8>> {
+    let (tx, rx) = channel();
+    let Some(mut pipe) = pipe else {
+        let _ = tx.send(Vec::new());
+        return rx;
+    };
+    let spawned = std::thread::Builder::new()
+        .name("sash-software-pipe".into())
+        .spawn(move || {
+            let mut kept = Vec::new();
+            let mut buf = [0u8; 8192];
+            loop {
+                match pipe.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        let room = cap.saturating_sub(kept.len());
+                        kept.extend_from_slice(&buf[..n.min(room)]);
+                    }
+                }
+            }
+            let _ = tx.send(kept);
+        });
+    if spawned.is_err() {
+        eprintln!("sash-software: a pipe thread did not start");
+    }
+    rx
+}
+
+/// Splits flatpak's job output into lines (`\n` or `\r`) and sends each percentage.
+fn read_progress(stdout: impl Read, tx: &Sender<u8>) {
+    let mut reader = BufReader::new(stdout);
+    let mut line = Vec::new();
+    loop {
+        let buf = match reader.fill_buf() {
+            Ok([]) | Err(_) => break,
+            Ok(buf) => buf,
+        };
+        let n = buf.len();
+        for &b in buf {
+            if b == b'\n' || b == b'\r' {
+                if let Some(p) = parse_progress(&String::from_utf8_lossy(&line))
+                    && tx.send(p).is_err()
+                {
+                    return;
+                }
+                line.clear();
+            } else if line.len() < MAX_LINE {
+                line.push(b);
+            }
+        }
+        reader.consume(n);
+    }
+    if let Some(p) = parse_progress(&String::from_utf8_lossy(&line)) {
+        let _ = tx.send(p);
+    }
+}
+
+/// Whether flatpak's error says the network is not there (flatpak and libcurl
+/// messages in the C locale, e.g. "[6] Could not resolve hostname").
+fn looks_offline(stderr: &[u8]) -> bool {
+    const SIGNS: [&str; 7] = [
+        "Could not resolve",
+        "Couldn't resolve",
+        "Network is unreachable",
+        "Could not connect",
+        "Couldn't connect",
+        "Timeout was reached",
+        "Connection refused",
+    ];
+    let text = String::from_utf8_lossy(stderr);
+    SIGNS.iter().any(|sign| text.contains(sign))
+}
+
+/// `list --columns=application,version,origin`: tab-separated, the version may be
+/// empty. Lines with an invalid id are skipped.
+fn parse_installed(out: &[u8]) -> Vec<(String, ClientText)> {
+    let text = String::from_utf8_lossy(out);
+    let mut list: Vec<(String, ClientText)> = Vec::new();
+    for line in text.lines().take(10_000) {
+        let mut columns = line.split('\t');
+        let id = columns.next().unwrap_or("").trim();
+        if !valid_app_id(id) || list.iter().any(|(seen, _)| seen == id) {
+            continue;
+        }
+        let version = columns.next().unwrap_or("").trim();
+        list.push((id.to_owned(), ClientText::new(version.as_bytes())));
+    }
+    list
+}
+
+/// `remote-ls --updates --columns=application,version`: the ids.
+fn parse_updates(out: &[u8]) -> Vec<String> {
+    let text = String::from_utf8_lossy(out);
+    let mut ids: Vec<String> = Vec::new();
+    for line in text.lines().take(10_000) {
+        let id = line.split('\t').next().unwrap_or("").trim();
+        if valid_app_id(id) && !ids.iter().any(|seen| seen == id) {
+            ids.push(id.to_owned());
+        }
+    }
+    ids
+}
+
+#[cfg(test)]
+mod tests;

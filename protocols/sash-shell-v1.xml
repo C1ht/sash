@@ -16,10 +16,10 @@
 
     Version 1. Changes are made by adding a new version; existing requests and
     events never change meaning. Version 2 adds set_icon_rect; version 3 adds
-    start_files.
+    start_files; version 4 adds start_software.
   </description>
 
-  <interface name="sash_shell_v1" version="3">
+  <interface name="sash_shell_v1" version="4">
     <description summary="window state and actions for the shell">
       Bound once by the shell. Right after the bind, sash-wm sends window_state
       for every listed window. Unknown identifiers in requests are ignored.
@@ -106,6 +106,15 @@
         privileged connection (it may read the settings and ask for blur, nothing
         else): a child of the shell gets no privilege. If Files is already running,
         nothing is started. No path is passed: Files opens the home folder.
+      </description>
+    </request>
+
+    <request name="start_software" since="4">
+      <description summary="start the Software app">
+        sash-wm starts Software itself from its fixed list of programs, with its own
+        privileged connection (it may read the settings and ask for blur, nothing
+        else): a child of the shell gets no privilege. If Software is already
+        running, nothing is started. No argument is passed.
       </description>
     </request>
 

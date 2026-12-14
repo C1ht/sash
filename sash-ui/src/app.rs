@@ -270,6 +270,7 @@ enum Command {
     Minimize(String),
     StartSettings,
     StartFiles,
+    StartSoftware,
     ExitSession,
     DismissGrab(SurfaceId),
     Token(u64, Option<SurfaceId>),
@@ -407,6 +408,12 @@ impl Ctl {
     /// compositor).
     pub fn start_files(&mut self) {
         self.commands.push(Command::StartFiles);
+    }
+
+    /// Asks sash-wm to start Software (sash_shell_v1 version 4; nothing on an older
+    /// compositor).
+    pub fn start_software(&mut self) {
+        self.commands.push(Command::StartSoftware);
     }
 
     pub fn exit_session(&mut self) {
@@ -635,9 +642,9 @@ impl<A: App> Runtime<A> {
         let xdg = XdgShell::bind(&globals, &qh).ok();
         let shm = Shm::bind(&globals, &qh).map_err(|_| Error::Missing("wl_shm"))?;
         let pool = SlotPool::new(4096, &shm).map_err(|err| Error::Io(io::Error::other(err)))?;
-        // Version 2 adds set_icon_rect and 3 start_files; an older compositor never
-        // gets them.
-        let shell = globals.bind::<SashShellV1, _, _>(&qh, 1..=3, ()).ok();
+        // Version 2 adds set_icon_rect, 3 start_files and 4 start_software; an older
+        // compositor never gets them.
+        let shell = globals.bind::<SashShellV1, _, _>(&qh, 1..=4, ()).ok();
         let list = bind_optional::<ExtForeignToplevelListV1, A>(&globals, &qh);
         let activation = bind_optional::<XdgActivationV1, A>(&globals, &qh);
         let settings = bind_optional::<SashSettingsV1, A>(&globals, &qh);
@@ -890,6 +897,13 @@ impl<A: App> Inner<A> {
                     && shell.version() >= 3
                 {
                     shell.start_files();
+                }
+            }
+            Command::StartSoftware => {
+                if let Some(shell) = &self.shell
+                    && shell.version() >= 4
+                {
+                    shell.start_software();
                 }
             }
             Command::ExitSession => {

@@ -422,6 +422,39 @@ fn absolute_icon_paths_are_checked_separately() {
     let _ = fs::remove_dir_all(outside);
 }
 
+/// An app's own icon folder (Software's catalogue icons): `app_file` draws a file the
+/// app confined to that folder, which the theme roots never hold; `path` refuses it.
+#[test]
+fn an_app_file_outside_the_theme_roots_is_drawn_only_through_app_file() {
+    let themes = scratch();
+    let own = scratch();
+    write(&own.join("app.png"), png_bytes(8, 8, [10, 200, 30, 255]));
+    let path = IconPath::check(
+        own.join("app.png").as_os_str().as_encoded_bytes(),
+        std::slice::from_ref(&own),
+        false,
+    )
+    .expect("inside its folder");
+    let mut l = loader(&themes, &themes.join("none"), "hicolor");
+    let refused = l.path(&path, 16);
+    assert!(is_fallback(&mut l, &refused, 16), "not in a theme root");
+    let drawn = l.app_file(&path, 16);
+    assert!(
+        !is_fallback(&mut l, &drawn, 16),
+        "drawn from its own folder"
+    );
+    // Gone after the check: the fallback, never a panic.
+    fs::remove_file(own.join("app.png")).expect("remove");
+    let mut fresh = loader(&themes, &themes.join("none"), "hicolor");
+    let gone = fresh.app_file(&path, 16);
+    assert!(
+        is_fallback(&mut fresh, &gone, 16),
+        "a missing file falls back"
+    );
+    let _ = fs::remove_dir_all(themes);
+    let _ = fs::remove_dir_all(own);
+}
+
 #[test]
 fn a_theme_file_linking_out_of_the_roots_is_not_read() {
     let root = scratch();

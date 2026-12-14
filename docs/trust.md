@@ -48,7 +48,8 @@ Therefore:
   Dark mode, owner 2026-12-13), blur), /usr/bin/sash-settings (Settings: the settings
   protocol, the only one that may change any setting, blur),
   /usr/bin/sash-files (Files, owner 2026-12-13: reading the settings and blur, nothing
-  else), and a terminal for recovery (/usr/bin/foot or x-terminal-emulator,
+  else), /usr/bin/sash-software (Software, owner 2026-12-14: the same role as Files),
+  and a terminal for recovery (/usr/bin/foot or x-terminal-emulator,
   unprivileged).
 - sash-wm never turns a descriptor it receives in a request into a connection. A
   privileged client that passes its own connection's descriptor to a request taking

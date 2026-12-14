@@ -461,3 +461,70 @@ with tabs (F3).
   - The clipboard holds the selection as text/uri-list (file:// URIs) and
     x-special/gnome-copied-files ("copy" or "cut", for other file managers); a paste
     takes local file:// URIs only.
+
+SOFTWARE (owner, 2026-12-14, from the mockup 16; logical px at 1x)
+
+The window: the mockup draws 1500 x 1000 with its own 55-high top row holding the
+window buttons, back, forward, the search and Updates. Sash keeps its server-side bar
+(owner: option A), so the window is 1500 x 1000 with the bar 34 and the content 966;
+the top row stays inside as a toolbar without the window buttons. Window glass as
+Files; at least 720 x 480 (PROPOSAL, as Files).
+- Toolbar 55 high, padding 0 13, gap 8, a hairline below. Back and forward 34 x 34,
+  radius 8, white 8%, glyph 17 (62% with nowhere to go). The search field in the
+  middle, 420 wide, 34 high (the compact field), "Search apps and games". Updates: 34
+  high, radius 8, white 8%, padding 0 10, gap 8, glyph 17, label 13/500, and its
+  count on an accent badge 19 high, radius 10, padding 0 5, text on accent 13/600
+  (the mockup's #0B1F1E is drawn with the text-on-accent token). No account disc
+  (nothing behind it).
+- Sidebar as Files (233 wide, rows 34, radius 8, glyph 17, label 13/500, a trailing
+  count 13/400 at the tertiary token): Discover, Updates (the count), Installed (the
+  count); "Categories" (13/600, padding 16 10 6): Create, Work, Games, Develop,
+  Internet, Audio and video, Utilities; at the bottom "Sources": Flathub (13/400 at
+  62%). "System packages" is not shown (later, its own question).
+- Content: the page colour with a hairline on its left, padding 29 34, at most 1226
+  wide, centred.
+- Discover (built from the catalogue only; no featured apps, picks, ranks or ratings,
+  which need Flathub's web API):
+  - PROPOSAL: the banner (280 high, radius 21, padding 0 118 0 34, gap 34) shows the
+    newest release in the catalogue on the accent at 16% with a hairline ring (the
+    mockup's gradient and rings are not tokens); "Recently updated" 13/600 at 62% in
+    place of "Featured this week"; the name 34/600; the summary 17/400 at 62%;
+    Install 44 high, radius 22, padding 0 29, 17/600, and "See details" (white 12%,
+    17/500); the icon 144 on the right (no drop shadow, no page dots).
+  - "New and updated" (17/600, 29 above, 13 below; PROPOSAL for "Editors' picks",
+    no "See all"): four cards, the raised surface (#22282C), a hairline ring, radius
+    13, padding 16, gap 13: icon 55, the name 17/600, the first category 13/400 at
+    62%, the summary on two lines at 62% (39 high), "Verified" at the tertiary
+    token where the catalogue says so (in place of the rating), and the pill
+    button 29 high, radius 15, padding 0 16, 13/600: Install (accent fill, text on
+    accent), Open (white 8%), Update (accent 20%, accent text), or the progress
+    ("40%", "Waiting", white 8%, 62%).
+  - "More new releases" (PROPOSAL for "Popular this week", no ranks, no "Top
+    charts"): two columns 34 apart of rows 55 high, radius 13, padding 0 8, gap 13,
+    5 apart: icon 44, the name 13/600, the summary 13/400 at 62%, the pill button.
+- A category, search results, Installed and Updates: the title 21/600 in a 34-high
+  row, 13 below it the rows of "More new releases" in one column; as many rows as
+  fit, the wheel moves three rows; "1 to 12 of 340" at the tertiary token under a
+  longer list. Updates has "Update all" (a button in the accent style) and, while it
+  runs, "Updating… 40%" and Cancel. Empty: "Everything is up to date.", "No apps
+  installed from Flathub yet.", "Type to search.", "Nothing found." (13/400 at 62%).
+- The app page: icon 89, gap 21; the name 34/600, the developer 17/400 at 62%; chips
+  25 high, radius 13, padding 0 10, gap 8, 8 above: "Verified" (accent 20%, accent
+  text), the category and "Free and open source" (white 8%, 62%). On the right:
+  Remove (a plain button, when installed) and the 44-high pill; under it, 13/400 at
+  the tertiary token, "For you only, from Flathub", "Installed, version 1.2", or the
+  last job's failure ("That did not work. Try again later.", "Stopped."). A row of
+  three facts, 29 above, divided by hairlines, padding 0 21: Licence (its SPDX
+  expression, "open source" when free), Source "Flathub" ("sandboxed"), Works offline
+  Yes or No ("from its permissions": No when the sandbox has network access); label
+  13/400 at 62%, value 21/600, note at the tertiary token. "About" (17/600): the
+  description at 17/400, 62%, wrapped, at most 9 lines (PROPOSAL; markup shown as
+  plain text). "Permissions" (17/600): chips as above, read from the sandbox's
+  metadata before installing ("Reading…" until then). No rating, no screenshots, no
+  ratings card, no "Write a review".
+- Light theme: not drawn (PROPOSAL: the same layout with the light tokens).
+- Behaviour (all PROPOSAL, W1): installs, updates and removals queue and run one at a
+  time; the window may close while one runs (the process ends after the last); the
+  first start makes sure Flathub is there for the user and reads its catalogue
+  ("Getting the list of apps…"); without /usr/bin/flatpak the page says "Flatpak is
+  not installed"; with no network, "The list of apps could not be fetched".

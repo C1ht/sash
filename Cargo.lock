@@ -1981,6 +1981,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "sash-software"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "png",
+ "roxmltree",
+ "sash-text",
+ "sash-theme",
+ "sash-ui",
+]
+
+[[package]]
 name = "sash-text"
 version = "0.1.0"
 dependencies = [

@@ -51,6 +51,9 @@ pub enum Role {
     /// The Files app (owner, 2026-12-13): reads the settings (never changes one) and
     /// asks for blur; nothing else privileged.
     Files,
+    /// The Software app (owner, 2026-12-14): the same small role as Files (reads the
+    /// settings, never changes one, asks for blur; nothing else privileged).
+    Software,
 }
 
 /// What sash-wm knows about a privileged connection.
@@ -121,7 +124,7 @@ pub fn first_party(client: &Client) -> bool {
     // Every role by name: a new role gets neither until it is added here.
     matches!(
         role_of(client),
-        Some(Role::Shell | Role::Settings | Role::Files)
+        Some(Role::Shell | Role::Settings | Role::Files | Role::Software)
     )
 }
 
@@ -211,6 +214,27 @@ impl Sash {
             // Started by the user through the shell, as Settings.
             Ok(_) => self.focus.note_spawn(),
             Err(err) => tracing::warn!(%err, "could not start Files"),
+        }
+    }
+
+    /// sash_shell_v1.start_software: starts Software from the fixed list with its own
+    /// privileged connection (the software role, the same as Files'), unless it runs
+    /// already.
+    pub fn start_software(&mut self) {
+        if self.trust.running.iter().any(|(_, r)| *r == Role::Software) {
+            tracing::debug!("Software is running already");
+            return;
+        }
+        let Some(path) = crate::programs::find(crate::programs::Program::Software) else {
+            tracing::warn!("Software is not installed (or not root-owned)");
+            return;
+        };
+        let mut command = Command::new(path);
+        clean_environment(&mut command);
+        match self.spawn_privileged(command, Role::Software) {
+            // Started by the user through the shell, as Settings.
+            Ok(_) => self.focus.note_spawn(),
+            Err(err) => tracing::warn!(%err, "could not start Software"),
         }
     }
 
