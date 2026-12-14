@@ -1686,3 +1686,13 @@ setting" lifted under "monitors").
   before the 15 s revert. Proposal: while a mode is on trial, a renderer failure or the
   flip watchdog reverts the mode first and does not count as a recovery failure (the
   revert done inside the DRM backend). Not built: the recovery rules are the owner's.
+
+## The polkit agent: investigation (2026-12-13)
+
+docs/polkit-investigation.md. An agent needs no new crate (zbus and std: a D-Bus object
+plus polkit-agent-helper-1's line protocol); proposed in sash-shell with the prompt as an
+overlay layer surface with exclusive keyboard; the fake-prompt problem stays a known
+limit with mitigations; both helper modes (setuid on trixie's 126, socket-activated
+without setuid from 127; the host's 128 is socket-only). Open: the socket's framing.
+Steps P1 (agent and prompt) and P2 (Date and time, computer name, Wi-Fi for everyone).
+Waiting for the owner.
