@@ -6,9 +6,11 @@
 //! `get-volume`, `set-volume` and `set-mute` on the two default targets, and for
 //! choosing the default device (docs/settings-investigation.md, S1) `status` (its
 //! "Audio" section only: the outputs and inputs with their ids, names and which is the
-//! default) and `set-default` with an id from it. Device names are client text, never
-//! logged; nothing else of `status` (programs, the user and host in its first line) is
-//! kept. `inspect` is never run. The output is parsed strictly and read up to
+//! default) and `set-default` with an id from it; for each app's volume (owner,
+//! 2026-12-14) the "Streams" of that section that play to an output, and `get-volume`,
+//! `set-volume` and `set-mute` on a stream id `status` lists. Device and app names are
+//! client text, never logged; nothing else of `status` (the user and host in its first
+//! line) is kept. `inspect` is never run. The output is parsed strictly and read up to
 //! OUTPUT_CAP bytes (STATUS_CAP for `status`); a run longer than TIMEOUT is killed (our
 //! own child, by its handle) and reaped. Runs only on the system thread, never the UI
 //! thread.
@@ -31,6 +33,8 @@ const OUTPUT_CAP: u64 = 256;
 const STATUS_CAP: u64 = 64 * 1024;
 /// Devices kept per direction.
 pub const ENDPOINTS: usize = 32;
+/// Apps playing sound kept (each costs one `get-volume` run, about 5 ms, per read).
+pub const STREAMS: usize = 16;
 
 /// The default output (speakers, headphones) or input (the microphone).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -88,11 +92,31 @@ impl std::fmt::Debug for Endpoint {
     }
 }
 
-/// The outputs and the inputs, in wpctl's order.
+/// An app playing sound (a PipeWire stream with a port to an output).
+#[derive(Clone, PartialEq)]
+pub struct Stream {
+    /// PipeWire's object id (what `get-volume`, `set-volume` and `set-mute` take).
+    pub id: u32,
+    pub name: sash_text::ClientText,
+    /// Its volume (None: not read, or wpctl did not answer).
+    pub level: Option<Level>,
+}
+
+impl std::fmt::Debug for Stream {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Stream")
+            .field("id", &self.id)
+            .field("level", &self.level)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The outputs, the inputs and the apps playing sound, in wpctl's order.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Endpoints {
     pub outputs: Vec<Endpoint>,
     pub inputs: Vec<Endpoint>,
+    pub streams: Vec<Stream>,
 }
 
 impl Endpoints {
@@ -118,18 +142,38 @@ pub trait Backend: Send {
     fn set_default(&mut self, _id: u32) -> bool {
         false
     }
+    /// Sets an app's volume (a stream id from `endpoints`); false if it failed.
+    fn set_stream_volume(&mut self, _id: u32, _percent: u8) -> bool {
+        false
+    }
+    fn set_stream_mute(&mut self, _id: u32, _muted: bool) -> bool {
+        false
+    }
 }
 
 /// The "Audio" section of `wpctl status`: its "Sinks" (outputs) and "Sources"
-/// (inputs). An entry is `[box] [*] <id>. <name> [vol: <v>[ MUTED]]`; the name may hold
-/// brackets of its own, so only the last ` [vol:` ends it. Nothing outside the section
-/// is read. None when there is no Audio section.
+/// (inputs), and its "Streams" that play to an output. A device is `[box] [*] <id>.
+/// <name> [vol: <v>[ MUTED]]`; the name may hold brackets of its own, so only the last
+/// ` [vol:` ends it. A stream is `<id>. <name>`, followed by its ports, indented
+/// further: `<id>. <port> > <target> [<state>]` for a port to an output (` < ` from an
+/// input); only streams with a ` > ` port are kept. Nothing outside the section is
+/// read. None when there is no Audio section.
 pub fn parse_status(output: &[u8]) -> Option<Endpoints> {
     let text = String::from_utf8_lossy(output);
     let mut lines = text.lines();
     lines.find(|l| l.trim_end() == "Audio")?;
     let mut found = Endpoints::default();
     let mut into: Option<Device> = None;
+    let mut in_streams = false;
+    // The stream being read: its indent, and whether a port plays to an output.
+    let mut stream: Option<(usize, Stream, bool)> = None;
+    let keep = |found: &mut Endpoints, stream: Option<(usize, Stream, bool)>| {
+        if let Some((_, s, true)) = stream
+            && found.streams.len() < STREAMS
+        {
+            found.streams.push(s);
+        }
+    };
     for line in lines {
         // The section ends at the next top-level heading.
         if !line.is_empty() && !line.starts_with(' ') {
@@ -143,6 +187,45 @@ pub fn parse_status(output: &[u8]) -> Option<Endpoints> {
                 "Sources" => Some(Device::Input),
                 _ => None,
             };
+            in_streams = heading == "Streams";
+            continue;
+        }
+        if in_streams {
+            let indent = line.chars().take_while(|c| *c == ' ').count();
+            let parsed = rest
+                .trim_end()
+                .split_once(". ")
+                .and_then(|(id, name)| Some((id.parse::<u32>().ok()?, name)));
+            let Some((id, name)) = parsed else {
+                // A line at stream level that is not a stream ends the one being read.
+                if stream.as_ref().is_some_and(|(at, ..)| indent <= *at) {
+                    keep(&mut found, stream.take());
+                }
+                continue;
+            };
+            match &mut stream {
+                // A port of the stream being read.
+                Some((at, _, plays)) if indent > *at => {
+                    if name.contains(" > ") {
+                        *plays = true;
+                    }
+                }
+                _ => {
+                    keep(&mut found, stream.take());
+                    let name = name.trim();
+                    if !name.is_empty() {
+                        stream = Some((
+                            indent,
+                            Stream {
+                                id,
+                                name: sash_text::ClientText::new(name.as_bytes()),
+                                level: None,
+                            },
+                            false,
+                        ));
+                    }
+                }
+            }
             continue;
         }
         let Some(device) = into else { continue };
@@ -173,6 +256,7 @@ pub fn parse_status(output: &[u8]) -> Option<Endpoints> {
             });
         }
     }
+    keep(&mut found, stream);
     Some(found)
 }
 
@@ -261,6 +345,14 @@ impl WpCtl {
     }
 }
 
+impl WpCtl {
+    fn is_stream(&self, id: u32) -> bool {
+        self.run_capped(&["status"], STATUS_CAP)
+            .and_then(|out| parse_status(&out))
+            .is_some_and(|e| e.streams.iter().any(|s| s.id == id))
+    }
+}
+
 impl Backend for WpCtl {
     fn get(&mut self, device: Device) -> Option<Level> {
         parse(&self.run(&["get-volume", device.target()])?)
@@ -277,7 +369,24 @@ impl Backend for WpCtl {
     }
 
     fn endpoints(&mut self) -> Option<Endpoints> {
-        parse_status(&self.run_capped(&["status"], STATUS_CAP)?)
+        let mut found = parse_status(&self.run_capped(&["status"], STATUS_CAP)?)?;
+        for stream in &mut found.streams {
+            stream.level = self
+                .run(&["get-volume", &stream.id.to_string()])
+                .and_then(|out| parse(&out));
+        }
+        Some(found)
+    }
+
+    /// Only a stream id `status` lists now.
+    fn set_stream_volume(&mut self, id: u32, percent: u8) -> bool {
+        let value = format!("{:.2}", f64::from(percent.min(100)) / 100.0);
+        self.is_stream(id) && self.run(&["set-volume", &id.to_string(), &value]).is_some()
+    }
+
+    fn set_stream_mute(&mut self, id: u32, muted: bool) -> bool {
+        let value = if muted { "1" } else { "0" };
+        self.is_stream(id) && self.run(&["set-mute", &id.to_string(), value]).is_some()
     }
 
     /// Only an id `status` lists now.
@@ -338,20 +447,17 @@ mod tests {
     /// gives nothing. The machine's own audio is never touched.
     #[test]
     fn wpctl_runs_with_its_arguments_and_a_bare_environment() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("sash-wpctl-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let log = dir.join("log");
         let script = dir.join("wpctl");
-        std::fs::write(
+        crate::test_script::write(
             &script,
-            format!(
+            &format!(
                 "#!/bin/sh\necho \"$*|$(env | grep -v '^PWD=\\|^SHLVL=\\|^_=' | sort | tr '\\n' ' ')\" >> {}\ncase \"$1\" in get-volume) echo 'Volume: 0.25 [MUTED]';; esac\n",
                 log.display()
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+        );
         let mut w = WpCtl::with_program(script.clone(), "/run/user/test".into());
         assert_eq!(
             w.get(Device::Output),
@@ -374,8 +480,7 @@ mod tests {
         );
         // A hung wpctl.
         let hang = dir.join("hang");
-        std::fs::write(&hang, "#!/bin/sh\nexec sleep 30\n").unwrap();
-        std::fs::set_permissions(&hang, std::fs::Permissions::from_mode(0o700)).unwrap();
+        crate::test_script::write(&hang, "#!/bin/sh\nexec sleep 30\n");
         let started = Instant::now();
         assert_eq!(
             WpCtl::with_program(hang, "/run/user/test".into()).get(Device::Output),
@@ -448,5 +553,92 @@ Video
         // Garbage inside the section is skipped, never a panic.
         let odd = "Audio\n \u{251c}\u{2500} Sinks:\n \u{2502}  * x. y [vol: 1]\n \u{2502} 7. [vol: 1]\n \u{2502} 8. ok\n";
         assert_eq!(parse_status(odd.as_bytes()), Some(Endpoints::default()));
+    }
+
+    /// The Streams block as WirePlumber prints it (made-up names): a player with two
+    /// ports to an output, a recorder (` < `, from an input) and a stream with no ports
+    /// are told apart; padding, states and odd lines do not confuse it.
+    #[test]
+    fn status_gives_the_apps_playing_sound() {
+        let status = "Audio
+ \u{251c}\u{2500} Sinks:
+ \u{2502}  *   40. Desk Speakers                        [vol: 0.50]
+ \u{2502}  
+ \u{251c}\u{2500} Filters:
+ \u{2502}    - loopback-1-18
+ \u{2502}  *   41. some filter                          [Audio/Source]
+ \u{2502}  
+ \u{2514}\u{2500} Streams:
+        80. Tune Box                                        
+             81. output_FL       > Desk Speakers:playback_FL\t[active]
+             82. output_FR       > Desk Speakers:playback_FR\t[active]
+        90. Voice Notes
+             91. input_MONO      < Desk Mic:capture_MONO\t[active]
+        95. Idle Thing
+        x7. not a stream
+             97. output_FL       > Desk Speakers:playback_FL\t[init]
+       100. Film [HD] Player
+            101. output_FL       > Desk Speakers:playback_FL\t[init]
+
+Video
+";
+        let e = parse_status(status.as_bytes()).expect("an Audio section");
+        let ids: Vec<u32> = e.streams.iter().map(|s| s.id).collect();
+        assert_eq!(ids, [80, 100], "only streams that play to an output");
+        assert!(e.streams[0].name == sash_text::ClientText::from("Tune Box"));
+        assert!(e.streams[1].name == sash_text::ClientText::from("Film [HD] Player"));
+        assert!(
+            e.streams.iter().all(|s| s.level.is_none()),
+            "levels are read apart"
+        );
+        assert!(!format!("{e:?}").contains("Tune"), "names never print");
+        // At most STREAMS kept.
+        let mut many = String::from("Audio\n \u{2514}\u{2500} Streams:\n");
+        for n in 0..40 {
+            many += &format!(
+                "        {}. App\n             {}. out > Spk:p\t[active]\n",
+                1000 + 2 * n,
+                1001 + 2 * n
+            );
+        }
+        assert_eq!(
+            parse_status(many.as_bytes()).unwrap().streams.len(),
+            STREAMS
+        );
+    }
+
+    /// An app's volume and mute go only to a stream `status` lists now; each listed
+    /// stream's level is read with `get-volume <id>`.
+    #[test]
+    fn stream_levels_are_read_and_set_by_listed_id_only() {
+        let dir = std::env::temp_dir().join(format!("sash-wpctl-streams-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("log");
+        let script = dir.join("wpctl");
+        crate::test_script::write(
+            &script,
+            &format!(
+                "#!/bin/sh\necho \"$*\" >> {}\ncase \"$1\" in\n status) printf 'Audio\\n \\342\\224\\224\\342\\224\\200 Streams:\\n        80. Tune Box\\n             81. out > Spk:p\\t[active]\\n';;\n get-volume) echo 'Volume: 0.35';;\nesac\n",
+                log.display()
+            ),
+        );
+        let mut w = WpCtl::with_program(script, "/run/user/test".into());
+        let e = w.endpoints().expect("a list");
+        assert_eq!(e.streams.len(), 1);
+        assert_eq!(
+            e.streams[0].level,
+            Some(Level {
+                percent: 35,
+                muted: false
+            })
+        );
+        assert!(w.set_stream_volume(80, 60));
+        assert!(w.set_stream_mute(80, true));
+        assert!(!w.set_stream_volume(81, 60), "a port, not a listed stream");
+        assert!(!w.set_stream_mute(5, true), "not listed");
+        let lines = std::fs::read_to_string(&log).unwrap();
+        let sets: Vec<&str> = lines.lines().filter(|l| l.starts_with("set-")).collect();
+        assert_eq!(sets, ["set-volume 80 0.60", "set-mute 80 1"]);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

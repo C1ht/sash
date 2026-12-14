@@ -19,6 +19,8 @@ pub mod shell;
 pub mod system;
 #[cfg(test)]
 mod test_bus;
+#[cfg(test)]
+mod test_script;
 pub mod tray;
 pub mod wallpaper;
 

@@ -425,6 +425,9 @@ enum Target {
     /// A device's volume slider and its mute switch (the Sound page).
     Level(Device),
     Mute(Device),
+    /// An app's volume and mute (a stream id).
+    StreamLevel(u32),
+    StreamMute(u32),
     /// The Network page: Wi-Fi on or off; a listed network (by a number given to its
     /// name while the page shows, never the name itself); the password row's Join and
     /// Cancel; Disconnect.
@@ -557,6 +560,10 @@ pub struct SettingsApp {
     level_set: Option<std::time::Instant>,
     /// The Sound page's sliders and their value labels, by device.
     level_nodes: HashMap<Device, (NodeId, NodeId)>,
+    /// Each app's slider and value label on the Sound page (stream id).
+    stream_nodes: HashMap<u32, (NodeId, NodeId)>,
+    /// When an app's level was last changed here (the list read meanwhile may be older).
+    stream_set: Option<std::time::Instant>,
     /// The Wi-Fi backend main.rs gave (until `start`); whether one was given.
     wifi_backend: Option<Box<dyn Wifi>>,
     pub wifi_offered: bool,
@@ -739,6 +746,8 @@ impl SettingsApp {
             endpoints: None,
             level_set: None,
             level_nodes: HashMap::new(),
+            stream_nodes: HashMap::new(),
+            stream_set: None,
             wifi_backend: None,
             wifi_offered: false,
             wifi: None,
@@ -814,6 +823,9 @@ impl SettingsApp {
             }
             if self.page == Page::Bluetooth {
                 system.send(SystemRequest::Bluetooth(BluetoothRequest::Watch(true)));
+            }
+            if self.page == Page::Sound && self.sound {
+                system.send(SystemRequest::WatchStreams(true));
             }
             self.system = Some(system);
         }
@@ -1078,6 +1090,7 @@ impl SettingsApp {
             let id = self.ui.add(row, Node::toggle(level.muted).named(mute_name));
             self.targets.push((id, Target::Mute(device)));
         }
+        self.apps_volume(column);
     }
 
     /// The output or input chooser (when PipeWire lists any device); true if drawn.
@@ -1112,13 +1125,125 @@ impl SettingsApp {
     }
 
     /// A new list of outputs and inputs (from the system thread; tests call it).
+    /// An app's level read back within LEVEL_HOLD of a change here keeps the value
+    /// shown (the read may predate the change). Only levels changed (the same devices,
+    /// apps and mutes): the sliders move in place, so a drag is never cut off.
     pub fn set_endpoints(&mut self, endpoints: Option<Endpoints>) {
+        let mut endpoints = endpoints;
+        let held = self.stream_set.is_some_and(|t| t.elapsed() < LEVEL_HOLD);
+        if let (true, Some(new), Some(old)) = (held, endpoints.as_mut(), self.endpoints.as_ref()) {
+            for stream in &mut new.streams {
+                if let Some(was) = old.streams.iter().find(|s| s.id == stream.id) {
+                    stream.level = was.level;
+                }
+            }
+        }
         if endpoints == self.endpoints {
             return;
         }
+        // The list without the app volumes: equal means only volumes changed.
+        let shape = |e: &Option<Endpoints>| {
+            e.as_ref().map(|e| {
+                let mut e = e.clone();
+                for s in &mut e.streams {
+                    s.level = s.level.map(|l| audio::Level { percent: 0, ..l });
+                }
+                e
+            })
+        };
+        let same = shape(&endpoints) == shape(&self.endpoints);
         self.endpoints = endpoints;
-        if self.page == Page::Sound {
+        if self.page != Page::Sound {
+            return;
+        }
+        if !same {
             self.rebuild();
+            return;
+        }
+        let streams = self
+            .endpoints
+            .as_ref()
+            .map(|e| e.streams.clone())
+            .unwrap_or_default();
+        for stream in streams {
+            if let (Some((slider, label)), Some(level)) =
+                (self.stream_nodes.get(&stream.id).copied(), stream.level)
+            {
+                let stop = audio::stop(level.percent);
+                self.ui.set_slider_value(slider, stop);
+                self.ui
+                    .set_text(label, format!("{}%", audio::percent(stop)));
+            }
+        }
+    }
+
+    /// The Sound page's Apps section: each app playing sound with its own volume
+    /// (5% steps) and mute. App names are client text.
+    fn apps_volume(&mut self, column: NodeId) {
+        let Some(streams) = self.endpoints.as_ref().map(|e| e.streams.clone()) else {
+            return;
+        };
+        self.section(column, "Apps", None);
+        let group = self.group(column);
+        if streams.is_empty() {
+            let row = self.ui.add(group, self.row_node());
+            self.ui.add(
+                row,
+                Node::label("No app is playing sound.").level(TextLevel::Secondary),
+            );
+            return;
+        }
+        for (n, stream) in streams.iter().enumerate() {
+            if n > 0 {
+                self.ui.add(group, hairline());
+            }
+            let row = self.ui.add(group, self.row_node());
+            self.ui.add(
+                row,
+                Node::label(Text::Client(stream.name.clone()))
+                    .text_style(TextStyle::LABEL)
+                    .width(Size::Flex(1)),
+            );
+            let Some(level) = stream.level else {
+                self.ui.add(
+                    row,
+                    Node::label("Volume not known").level(TextLevel::Secondary),
+                );
+                continue;
+            };
+            let slider_box = self.ui.add(
+                row,
+                Node::row()
+                    .width(Size::Fixed(SLIDER_WIDTH))
+                    .spacing(10)
+                    .align(Align::Center),
+            );
+            let stop = audio::stop(level.percent);
+            let slider = self.ui.add(
+                slider_box,
+                Node::slider(stop, audio::STOPS)
+                    .width(Size::Flex(1))
+                    .named(Text::Client(stream.name.prefixed("Volume of"))),
+            );
+            self.targets.push((slider, Target::StreamLevel(stream.id)));
+            let value_box = self.ui.add(
+                slider_box,
+                Node::row()
+                    .width(Size::Fixed(VALUE_WIDTH))
+                    .align(Align::Center),
+            );
+            self.ui
+                .add(value_box, Node::spacer().height(Size::Fixed(1)));
+            let label = self.ui.add(
+                value_box,
+                Node::label(format!("{}%", audio::percent(stop))).level(TextLevel::Secondary),
+            );
+            self.stream_nodes.insert(stream.id, (slider, label));
+            let id = self.ui.add(
+                row,
+                Node::toggle(level.muted).named(Text::Client(stream.name.prefixed("Mute"))),
+            );
+            self.targets.push((id, Target::StreamMute(stream.id)));
         }
     }
 
@@ -1556,6 +1681,7 @@ impl SettingsApp {
         self.blur_label = None;
         self.gallery_nav = None;
         self.level_nodes.clear();
+        self.stream_nodes.clear();
         self.clear(self.nav);
         self.clear(self.card);
         self.build_sidebar();
@@ -2650,6 +2776,12 @@ impl SettingsApp {
                             out.audio.push(SystemRequest::ReadAudio);
                             out.audio.push(SystemRequest::ReadEndpoints);
                         }
+                        // The apps playing sound are read every few seconds only while
+                        // the Sound page shows.
+                        if self.sound && (page == Page::Sound) != (self.page == Page::Sound) {
+                            out.audio
+                                .push(SystemRequest::WatchStreams(page == Page::Sound));
+                        }
                         // Wi-Fi is read every few seconds only while its page shows;
                         // opening it asks for a fresh list.
                         if self.wifi_offered
@@ -2783,6 +2915,19 @@ impl SettingsApp {
                         } else {
                             Some(key)
                         };
+                        rebuild = true;
+                    }
+                    Some(Target::StreamMute(id)) => {
+                        if let Some(stream) = self
+                            .endpoints
+                            .as_mut()
+                            .and_then(|e| e.streams.iter_mut().find(|s| s.id == id))
+                            && let Some(l) = &mut stream.level
+                        {
+                            l.muted = !l.muted;
+                            out.audio.push(SystemRequest::SetStreamMute(id, l.muted));
+                            self.stream_set = Some(std::time::Instant::now());
+                        }
                         rebuild = true;
                     }
                     Some(Target::Mute(device)) => {
@@ -2927,8 +3072,34 @@ impl SettingsApp {
                     Some(Target::Disconnect) => {
                         out.audio.push(SystemRequest::Wifi(WifiRequest::Disconnect));
                     }
-                    Some(Target::Blur) | Some(Target::Level(_)) | None => {}
+                    Some(Target::Blur)
+                    | Some(Target::Level(_))
+                    | Some(Target::StreamLevel(_))
+                    | None => {}
                 },
+                UiEvent::Changed(node)
+                    if matches!(self.target(node), Some(Target::StreamLevel(_))) =>
+                {
+                    // In place, like the device sliders.
+                    if let (Some(Target::StreamLevel(id)), Some(stop)) =
+                        (self.target(node), self.ui.slider_value(node))
+                    {
+                        let percent = audio::percent(stop);
+                        out.audio.push(SystemRequest::SetStreamVolume(id, percent));
+                        if let Some(l) = self
+                            .endpoints
+                            .as_mut()
+                            .and_then(|e| e.streams.iter_mut().find(|s| s.id == id))
+                            .and_then(|s| s.level.as_mut())
+                        {
+                            l.percent = percent;
+                        }
+                        self.stream_set = Some(std::time::Instant::now());
+                        if let Some((_, label)) = self.stream_nodes.get(&id).copied() {
+                            self.ui.set_text(label, format!("{percent}%"));
+                        }
+                    }
+                }
                 UiEvent::Changed(node) if matches!(self.target(node), Some(Target::Level(_))) => {
                     // In place, like the blur slider.
                     if let (Some(Target::Level(device)), Some(stop)) =

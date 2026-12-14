@@ -138,6 +138,12 @@ pub enum Request {
     ReadEndpoints,
     /// Make this device (an id from `Reply::Endpoints`) the default of its direction.
     SetDefault(u32),
+    /// An app's volume and mute (a stream id from `Reply::Endpoints`).
+    SetStreamVolume(u32, u8),
+    SetStreamMute(u32, bool),
+    /// Read the list again every STREAMS_POLL while on (Settings' Sound page shows):
+    /// apps start and stop playing. A reply only when it changed.
+    WatchStreams(bool),
     ReadBrightness,
     SetBrightness(u8),
     Wifi(WifiRequest),
@@ -337,6 +343,9 @@ impl System {
     }
 }
 
+/// How often the list of apps playing sound is read while it is watched.
+pub const STREAMS_POLL: std::time::Duration = std::time::Duration::from_secs(2);
+
 fn worker(
     mut audio: Option<Box<dyn Backend>>,
     mut brightness: Option<Box<dyn Brightness>>,
@@ -344,19 +353,52 @@ fn worker(
     outbox: Sender<Reply>,
     wake: impl Fn(),
 ) {
-    while let Ok(first) = inbox.recv() {
+    let mut watching = false;
+    // The list last sent, so a poll that finds nothing new sends nothing.
+    let mut last: Option<Option<Endpoints>> = None;
+    loop {
+        let first = if watching {
+            match inbox.recv_timeout(STREAMS_POLL) {
+                Ok(r) => Some(r),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => None,
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
+            }
+        } else {
+            match inbox.recv() {
+                Ok(r) => Some(r),
+                Err(_) => return,
+            }
+        };
+        let timed_out = first.is_none();
         // Everything queued meanwhile, merged.
         let mut read = false;
         let mut light: Option<Option<u8>> = None;
         let mut volume: HashMap<Device, u8> = HashMap::new();
         let mut mute: HashMap<Device, bool> = HashMap::new();
-        let mut endpoints = false;
+        let mut endpoints = timed_out;
+        // Anything asked (else a poll: the list, sent only if it changed).
+        let mut asked = false;
         let mut default: Option<u32> = None;
-        for request in std::iter::once(first).chain(inbox.try_iter()) {
+        let mut stream_volume: HashMap<u32, u8> = HashMap::new();
+        let mut stream_mute: HashMap<u32, bool> = HashMap::new();
+        for request in first.into_iter().chain(inbox.try_iter()) {
+            asked = asked || !matches!(request, Request::WatchStreams(false));
             match request {
                 Request::ReadAudio => read = true,
                 Request::ReadEndpoints => endpoints = true,
                 Request::SetDefault(id) => default = Some(id),
+                Request::SetStreamVolume(id, p) => {
+                    stream_volume.insert(id, p);
+                }
+                Request::SetStreamMute(id, m) => {
+                    stream_mute.insert(id, m);
+                }
+                Request::WatchStreams(on) => {
+                    watching = on;
+                    if on {
+                        endpoints = true;
+                    }
+                }
                 Request::SetVolume(d, p) => {
                     volume.insert(d, p);
                 }
@@ -382,26 +424,49 @@ fn worker(
                 return;
             }
             wake();
-            if !read && volume.is_empty() && mute.is_empty() && !endpoints && default.is_none() {
+            if !read
+                && volume.is_empty()
+                && mute.is_empty()
+                && !endpoints
+                && default.is_none()
+                && stream_volume.is_empty()
+                && stream_mute.is_empty()
+            {
                 continue;
             }
         }
-        // A new default: its list and levels are read back.
+        // A new default or an app's new level: the list and levels are read back.
+        let changes = default.is_some() || !stream_volume.is_empty() || !stream_mute.is_empty();
         let listed = match audio.as_mut() {
-            Some(a) if endpoints || default.is_some() => {
+            Some(a) if endpoints || changes => {
                 if let Some(id) = default {
                     a.set_default(id);
                 }
+                for (id, p) in &stream_volume {
+                    a.set_stream_volume(*id, *p);
+                }
+                for (id, m) in &stream_mute {
+                    a.set_stream_mute(*id, *m);
+                }
                 Some(a.endpoints())
             }
-            None if endpoints || default.is_some() => Some(None),
+            None if endpoints || changes => Some(None),
             _ => None,
         };
+        let poll = !asked;
         if let Some(list) = listed {
-            if outbox.send(Reply::Endpoints(list)).is_err() {
-                return;
+            let new = last.as_ref() != Some(&list);
+            if !poll || new {
+                last = Some(list.clone());
+                if outbox.send(Reply::Endpoints(list)).is_err() {
+                    return;
+                }
+                wake();
             }
-            wake();
+        }
+        // A poll sends only the list (above), never the levels.
+        if poll {
+            continue;
         }
         let reply = match audio.as_mut() {
             Some(a) => {
@@ -649,6 +714,8 @@ mod tests {
     struct Fake {
         log: Arc<Mutex<Vec<String>>>,
         levels: HashMap<Device, Level>,
+        /// The one app playing sound (id 9), if any; tests change it from outside.
+        stream: Arc<Mutex<Option<Level>>>,
     }
 
     impl Backend for Fake {
@@ -691,13 +758,46 @@ mod tests {
                 name: sash_text::ClientText::from("Speakers"),
                 default: on,
             };
+            let streams = self
+                .stream
+                .lock()
+                .unwrap()
+                .map(|level| audio::Stream {
+                    id: 9,
+                    name: sash_text::ClientText::from("Player"),
+                    level: Some(level),
+                })
+                .into_iter()
+                .collect();
+            self.log.lock().unwrap().push("list".to_owned());
             Some(Endpoints {
                 outputs: vec![one(5, !default), one(7, default)],
                 inputs: Vec::new(),
+                streams,
             })
         }
         fn set_default(&mut self, id: u32) -> bool {
             self.log.lock().unwrap().push(format!("default {id}"));
+            true
+        }
+        fn set_stream_volume(&mut self, id: u32, percent: u8) -> bool {
+            self.log
+                .lock()
+                .unwrap()
+                .push(format!("stream {id} {percent}"));
+            if let Some(l) = self.stream.lock().unwrap().as_mut() {
+                l.percent = percent;
+            }
+            true
+        }
+        fn set_stream_mute(&mut self, id: u32, muted: bool) -> bool {
+            self.log
+                .lock()
+                .unwrap()
+                .push(format!("stream {id} mute {muted}"));
+            if let Some(l) = self.stream.lock().unwrap().as_mut() {
+                l.muted = muted;
+            }
             true
         }
     }
@@ -709,6 +809,7 @@ mod tests {
         let fake = Fake {
             log: log.clone(),
             levels: HashMap::new(),
+            stream: Arc::default(),
         };
         let system = System::start(Some(Box::new(fake)), None, || {});
         system.send(Request::SetDefault(7));
@@ -720,7 +821,14 @@ mod tests {
                 break;
             }
         }
-        assert_eq!(*log.lock().unwrap(), vec!["default 7"]);
+        let asked: Vec<String> = log
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|l| *l != "list")
+            .cloned()
+            .collect();
+        assert_eq!(asked, vec!["default 7"]);
         let Some(Reply::Endpoints(Some(e))) = got.first() else {
             panic!("the list first: {got:?}");
         };
@@ -744,6 +852,7 @@ mod tests {
                     muted: true,
                 },
             )]),
+            stream: Arc::default(),
         };
         let system = System::start(Some(Box::new(fake)), None, move || *w.lock().unwrap() += 1);
         for p in 0..=50u8 {
@@ -1065,5 +1174,77 @@ mod tests {
             vec![true, false, true, false],
             "the view closed"
         );
+    }
+
+    /// An app's new volume and mute are set and the list read back; while the Sound
+    /// page watches, the list is read every STREAMS_POLL but sent only when it changed
+    /// (an app starting to play), and never after the watch ends.
+    #[test]
+    fn the_apps_list_is_watched_and_sent_on_change_only() {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let stream = Arc::new(Mutex::new(Some(Level {
+            percent: 40,
+            muted: false,
+        })));
+        let fake = Fake {
+            log: log.clone(),
+            levels: HashMap::new(),
+            stream: stream.clone(),
+        };
+        let system = System::start(Some(Box::new(fake)), None, || {});
+        let lists = |got: &[Reply]| -> Vec<Vec<(u32, Option<Level>)>> {
+            got.iter()
+                .filter_map(|r| match r {
+                    Reply::Endpoints(Some(e)) => {
+                        Some(e.streams.iter().map(|s| (s.id, s.level)).collect())
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+        let wait = |n: usize, ms: u64| {
+            let mut got = Vec::new();
+            let end = std::time::Instant::now() + Duration::from_millis(ms);
+            while std::time::Instant::now() < end && lists(&got).len() < n {
+                std::thread::sleep(Duration::from_millis(10));
+                got.extend(system.replies());
+            }
+            got
+        };
+        system.send(Request::SetStreamVolume(9, 75));
+        system.send(Request::SetStreamMute(9, true));
+        let got = wait(1, 2000);
+        let level = Some(Level {
+            percent: 75,
+            muted: true,
+        });
+        assert_eq!(lists(&got), [vec![(9, level)]]);
+        assert!(
+            log.lock()
+                .unwrap()
+                .starts_with(&["stream 9 75".to_owned(), "stream 9 mute true".to_owned()])
+        );
+        // Watching: the list at once, then nothing while it stays the same.
+        system.send(Request::WatchStreams(true));
+        assert_eq!(
+            lists(&wait(1, 2000)).len(),
+            1,
+            "the list when the watch starts"
+        );
+        let polls = || log.lock().unwrap().iter().filter(|l| *l == "list").count();
+        let before = polls();
+        let quiet = wait(1, STREAMS_POLL.as_millis() as u64 * 2 + 500);
+        assert!(lists(&quiet).is_empty(), "unchanged: nothing sent");
+        assert!(polls() > before, "but it was read");
+        // The app stops playing: sent at the next poll.
+        *stream.lock().unwrap() = None;
+        let got = wait(1, STREAMS_POLL.as_millis() as u64 + 1500);
+        assert_eq!(lists(&got), [Vec::<(u32, Option<Level>)>::new()]);
+        // The watch ends: no more reads.
+        system.send(Request::WatchStreams(false));
+        std::thread::sleep(Duration::from_millis(200));
+        let after = polls();
+        std::thread::sleep(STREAMS_POLL + Duration::from_millis(500));
+        assert_eq!(polls(), after, "no reads after the watch ends");
     }
 }

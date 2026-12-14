@@ -1931,3 +1931,38 @@ placeholder) and needs-attention. Left:
   whether resize zones return on screen edges now that those edges have their border.
 
 Proposed order: G2 first (decided, unblocked), then G1 once question a is answered.
+
+## Per-app volume (2026-12-14)
+
+First of the remaining Settings pages (docs/settings-pages-investigation.md; the owner
+left the order to Claude, who took it first as the smallest).
+
+- sash-shell `system::audio`: `parse_status` also reads the "Streams" block of `wpctl
+  status` (a stream with a port to an output, ` > `; capture streams, streams with no
+  port and odd lines are skipped), at most `STREAMS` = 16; each stream's level by
+  `wpctl get-volume <id>`; `set_stream_volume` and `set_stream_mute` only on an id
+  `status` lists at that moment. Stream names are client text (never printed).
+- The system thread: `SetStreamVolume`, `SetStreamMute` (merged like the device
+  levels, the list read back after) and `WatchStreams(on)`: while on, the list is read
+  every `STREAMS_POLL` = 2 s and sent only when it changed. Measured on the host
+  (read-only runs): `wpctl status` 5.4 ms p50, `get-volume` 4.9 ms p50; a poll is
+  about 5 ms + 5 ms per app (at most about 85 ms at 16 apps), on the system thread,
+  never the UI thread. Quick settings never asks for the list.
+- Settings' Sound page: the Apps section (docs/design.md, PROPOSAL); the watch starts
+  when the page opens (also at startup on it) and stops when it is left; a level change
+  is shown at once and a read-back within 1 s of it keeps the shown value; a read that
+  only changes levels moves the sliders in place (a drag is never cut off); a change
+  in the apps or mutes makes the page again. Accessible names "Volume of <app>" and
+  "Mute <app>" (client text).
+- Tests: the Streams parser (made-up names, the real layout), a stand-in wpctl for
+  stream reads and sets (never the machine's audio), the watch sends on change only
+  (mutation: sending every poll fails it), the Settings page (in place, the hold, an
+  app leaving, none, the watch on page change; mutation: always rebuilding fails it),
+  a golden.
+- Not done: a stream's app icon (wpctl gives none without `inspect`, which is never
+  run); recording streams (microphone per app).
+- Found by the check run: "Text file busy" in sash-shell's keep-awake test (a stand-in
+  script run while another test thread had forked with it still open for writing),
+  made likelier by the new stand-in tests. sash-shell's tests now write stand-in
+  scripts through `test_script::write`, which waits until the script runs (as the
+  polkit and flatpak tests already did).

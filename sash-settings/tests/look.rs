@@ -639,6 +639,7 @@ fn choosing_the_default_output() {
             one(120, "Travel Headphones", false),
         ],
         inputs: vec![one(46, "Built-in Microphone", true)],
+        streams: Vec::new(),
     }));
     let _ = draw(&mut app);
     assert!(texts(&app).iter().any(|t| t == "Output device"));
@@ -2043,4 +2044,85 @@ fn joining_a_network_for_everyone() {
         app.wifi_note,
         Some("Not saved for everyone: it needs an administrator's password.")
     );
+}
+
+/// Each app playing sound (made-up apps) has its own volume and mute: the slider sends
+/// 5% steps in place, the switch mutes, a new level from the system moves the slider
+/// without making the page again (a drag is never cut off), an app that stops playing
+/// leaves the list, and none shows a note. Opening and leaving the page start and stop
+/// the watch. Names never print.
+#[test]
+fn each_apps_volume() {
+    use sash_shell::system::{
+        Request,
+        audio::{Endpoints, Level, Stream},
+    };
+    use sash_ui::Key;
+    let stream = |id, name: &str, percent, muted| Stream {
+        id,
+        name: sash_text::ClientText::from(name),
+        level: Some(Level { percent, muted }),
+    };
+    let list = |streams| {
+        Some(Endpoints {
+            outputs: Vec::new(),
+            inputs: Vec::new(),
+            streams,
+        })
+    };
+    let mut app = sound_app();
+    app.set_endpoints(list(vec![
+        stream(80, "Tune Box", 70, false),
+        stream(100, "Film Player", 25, true),
+    ]));
+    let (w, h) = WINDOW;
+    golden("settings-sound-apps-dark-x1", &draw(&mut app), w, h);
+    let tune = named(&app, "Volume of Tune Box").expect("a slider per app");
+    app.ui.set_focus(Some(tune));
+    app.ui.key(Key::Right, std::time::Duration::ZERO);
+    assert_eq!(app.react().audio, vec![Request::SetStreamVolume(80, 75)]);
+    assert_eq!(named(&app, "Volume of Tune Box"), Some(tune), "not rebuilt");
+    // A read from before the change arrives at once: the value shown is kept.
+    app.set_endpoints(list(vec![
+        stream(80, "Tune Box", 70, false),
+        stream(100, "Film Player", 25, true),
+    ]));
+    assert_eq!(app.ui.slider_value(tune), Some(15), "75% kept");
+    assert_eq!(
+        press_named(&mut app, "Mute Film Player").audio,
+        vec![Request::SetStreamMute(100, false)]
+    );
+    // Well after the hold: a new level moves the slider in place.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    let _ = draw(&mut app);
+    let tune = named(&app, "Volume of Tune Box").expect("slider");
+    app.set_endpoints(list(vec![
+        stream(80, "Tune Box", 40, false),
+        stream(100, "Film Player", 25, false),
+    ]));
+    let _ = draw(&mut app);
+    assert_eq!(named(&app, "Volume of Tune Box"), Some(tune), "in place");
+    assert_eq!(app.ui.slider_value(tune), Some(8));
+    assert!(texts(&app).iter().any(|t| t == "40%"));
+    // An app stops playing; then none.
+    app.set_endpoints(list(vec![stream(100, "Film Player", 25, false)]));
+    let _ = draw(&mut app);
+    assert!(named(&app, "Volume of Tune Box").is_none());
+    assert!(named(&app, "Volume of Film Player").is_some());
+    app.set_endpoints(list(Vec::new()));
+    let _ = draw(&mut app);
+    assert!(texts(&app).iter().any(|t| t == "No app is playing sound."));
+    assert!(app.ui.issues().is_empty(), "{:?}", app.ui.issues());
+    let printed = format!(
+        "{:?} {:?} {:?}",
+        app.ui.tree(),
+        app.ui.semantics(),
+        app.endpoints
+    );
+    assert!(!printed.contains("Tune") && !printed.contains("Film"));
+    // Leaving the page ends the watch; coming back starts it.
+    let away = press_named(&mut app, "Appearance").audio;
+    assert!(away.contains(&Request::WatchStreams(false)), "{away:?}");
+    let back = press_named(&mut app, "Sound").audio;
+    assert!(back.contains(&Request::WatchStreams(true)), "{back:?}");
 }

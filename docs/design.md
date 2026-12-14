@@ -277,6 +277,12 @@ glass; the bar is the window glass (no separate bar tone), title 13/500.
   Sound page's sliders move in 5% steps (21 stops); brightness never goes
   below 5%. The level bar's glyph is drawn in the on-accent text colour
   once the level covers it. A muted output shows the muted glyph.
+- PROPOSAL (per-app volume, 2026-12-14): the Sound page ends in an "Apps"
+  section, a group with one row per app playing sound (wpctl's stream
+  name, client text, in the label style): the name, the same slider and
+  value as the device rows (5% steps), and a mute switch; hairlines
+  between rows; with none, "No app is playing sound." (secondary). The list
+  is read every 2 s while the page shows; at most 16 apps.
 - PROPOSAL, not in the mockup (owner asked for it, 2026-12-12): the
   wallpaper row ends in an Add tile (the thumbnail's size, the hover
   overlay fill, hairline, the plus glyph 21 px over "Add", secondary). It

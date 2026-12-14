@@ -494,6 +494,34 @@ change this file without the owner's approval.
   client text, never logged or recorded; tests never reach the owner's buses;
   destructive actions that cannot be undone (forget a device or a network) ask first.
 
+## The remaining Settings pages (owner, 2026-12-14)
+
+- docs/settings-pages-investigation.md accepted. Order: per-app volume, night light, a
+  lock screen then idle and power, app permissions, editing keybinds, then scale and
+  arrangement (each its own milestone). A report and a STOP after each.
+- New settings on the closed list: `night_light` (off, on, scheduled),
+  `night_light.from` and `night_light.to` (30-minute steps; default 20:00 and 07:00),
+  `night_light.warmth` (3 to 5 stops, proposed when built); `power.screen_off` (never,
+  1, 2, 5, 10, 15, 30 min; default 10), `power.sleep` (never, 15, 30, 60, 120 min;
+  default never). Screen off and sleep come only after the lock screen.
+- App permissions: the toggles on Software's app page; Settings' Privacy page lists
+  the apps and opens Software at each.
+- Editing keybinds: the VT switch, quit and the recovery terminal stay fixed (and
+  mod+F11 in debug builds).
+
+## Window manager answers (owner, 2026-12-14)
+
+- Apps started from a terminal: a new window whose process descends from the focused
+  window's process counts as user-started (open question a).
+- Minimize in tiling stays as built: the window keeps its leaf as a placeholder
+  (open question b).
+- No raise on focus in floating mode: a click raises (open question c).
+- Resize zones on screen edges stay as built (left to Claude): a tiled window has
+  none on an edge on the usable area's boundary; snapped and maximized windows keep
+  theirs, and a resize from one unsnaps.
+- Order: snapped groups (G2), then the token focus rule (G1); a report and a STOP
+  after each.
+
 ## BSP tiling (M3)
 
 - The BSP tree is plain data in its own module, with no Smithay types,

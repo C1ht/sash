@@ -105,13 +105,10 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("sash-keep-awake-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("dir");
         let inhibit = dir.join("inhibit");
-        std::fs::write(
+        crate::test_script::write(
             &inhibit,
             "#!/bin/sh\nfor last; do :; done\nexec \"$last\"\n",
-        )
-        .expect("script");
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&inhibit, std::fs::Permissions::from_mode(0o700)).expect("mode");
+        );
         let mut keep =
             KeepAwake::start_with(inhibit.to_str().expect("path"), "/bin/cat").expect("started");
         assert!(keep.alive(), "holds while the pipe is open");
