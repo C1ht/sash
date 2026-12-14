@@ -20,18 +20,16 @@ const MAX_FILE: u64 = 4096;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Remembered {
     pub grid: bool,
-    pub compact: bool,
     pub details: bool,
     pub sort: SortBy,
     pub ascending: bool,
 }
 
-/// The mockup's first window: the grid, normal density, the details pane, by name.
+/// The mockup's first window: the grid, the details pane, by name.
 impl Default for Remembered {
     fn default() -> Self {
         Self {
             grid: true,
-            compact: false,
             details: true,
             sort: SortBy::Name,
             ascending: true,
@@ -77,7 +75,6 @@ impl Remembered {
             };
             match (key, on) {
                 ("view", _) if value == "grid" || value == "list" => out.grid = value == "grid",
-                ("compact", Some(on)) => out.compact = on,
                 ("details", Some(on)) => out.details = on,
                 ("ascending", Some(on)) => out.ascending = on,
                 ("sort", _) => out.sort = SortBy::from_key(value).unwrap_or(out.sort),
@@ -90,9 +87,8 @@ impl Remembered {
     pub fn text(&self) -> String {
         let on = |b: bool| if b { "on" } else { "off" };
         format!(
-            "view={}\ncompact={}\ndetails={}\nsort={}\nascending={}\n",
+            "view={}\ndetails={}\nsort={}\nascending={}\n",
             if self.grid { "grid" } else { "list" },
-            on(self.compact),
             on(self.details),
             self.sort.key(),
             on(self.ascending)
@@ -131,7 +127,6 @@ mod tests {
         assert_eq!(Remembered::load(&path), Remembered::default());
         let r = Remembered {
             grid: false,
-            compact: true,
             details: false,
             sort: SortBy::Size,
             ascending: false,

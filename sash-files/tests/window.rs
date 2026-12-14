@@ -371,7 +371,6 @@ fn every_control_is_named() {
         "Search",
         "List view",
         "Grid view",
-        "Compact",
         "Details pane",
         "Folder actions",
         "Home",
@@ -505,12 +504,12 @@ fn the_view_is_remembered_in_a_private_file() {
     .with_mime(mime)
     .with_loader(loader);
     app.set_size(SIZE);
-    for name in ["List view", "Compact", "Details pane"] {
+    for name in ["List view", "Details pane"] {
         let node = app.control(name).unwrap();
         click(&mut app, node, Duration::ZERO);
     }
     let r = Remembered::load(&state);
-    assert!(!r.grid && r.compact && !r.details);
+    assert!(!r.grid && !r.details);
     let mode = std::fs::metadata(&state).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode, 0o600);
     let text = std::fs::read_to_string(&state).unwrap();

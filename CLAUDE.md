@@ -18,6 +18,8 @@ change this file without the owner's approval.
     created later, not before).
   - `sash-files` — the Files app (approved by the owner, 2026-12-13; see
     "Files").
+  - `sash-software` — the Software app, an app store for Flatpak
+    (approved by the owner, 2026-12-14; see "Software").
   - `sash-theme` — the theme tokens of docs/design.md (dark and light),
     the appearance choice and the contrast maths, with no dependencies
     (approved by the owner in M18b). sash-wm and sash-ui both take every
@@ -39,7 +41,7 @@ change this file without the owner's approval.
 ## Names
 
 - Use only: sash, sash-wm, sash-ui, sash-text, sash-theme, sash-shell,
-  sash-settings, sash-files.
+  sash-settings, sash-files, sash-software.
 - Binary names are sash-<role> (owner, after M16); what the user sees is
   the plain name (the dock, the launcher, Settings).
 - First-party apps get plain, unbranded names: Settings, Files,
@@ -433,6 +435,39 @@ change this file without the owner's approval.
 - File names and paths are untrusted text (client text): never logged or recorded.
 - Steps F1 (browsing), F2 (file operations, Trash with Undo, drag and drop), F3 (tabs
   and drives); a report and a STOP after each.
+
+## Software (owner, 2026-12-14)
+
+- docs/app-store-investigation.md, with the owner's answers. The crate and binary
+  sash-software, shown as "Software", to mockup 16 (values in docs/design.md).
+- Started by sash-wm like Files: /usr/bin/sash-software on the fixed list, with the
+  same small role as Files (read the settings, ask for blur); one instance; the shell
+  asks sash-wm to start it. Sash's server-side bar (option A); the search, Updates and
+  the sidebar inside the window.
+- Flatpak is always supported: installs go to the user's installation (`--user`: no
+  polkit, nothing system-wide changes); the store makes sure the user has the Flathub
+  remote (added for the user when it is missing). The `flatpak` CLI by absolute path
+  (/usr/bin/flatpak) on a worker thread; no libflatpak.
+- No network besides flatpak's own: no Flathub web API, no ratings or reviews, no
+  screenshots, no account. Discover is filled from the local AppStream catalogue.
+- The catalogue (AppStream XML, gzip) is untrusted: parsed with roxmltree and flate2
+  (approved as direct dependencies), with size and node caps. Everything in a listing
+  is client text: never logged or recorded; markup shown as plain text; links never
+  followed by themselves. The store never adds other remotes, bundles or untrusted
+  packages.
+- An install, update or removal keeps running when the window closes (the worker
+  finishes it, then the process exits).
+- Flatpak apps in the shell (owner left it to Claude, 2026-12-14): the icon loader
+  may also read icons from Flatpak's exported icon trees (the root-owned
+  /var/lib/flatpak/exports/share/icons, and the user's own
+  ~/.local/share/flatpak/exports/share/icons, owned by the user) and the catalogue's
+  icons; .desktop files are also found in both exports/share/applications
+  directories. The existing SVG and PNG caps apply.
+- System installations and PackageKit (system packages) are later, each its own
+  question.
+- Steps W1 (the catalogue, Discover, categories, search, the app page, install and
+  remove with progress, Installed, Updates), W2 (Flatpak apps in the launcher and
+  dock: .desktop files and icons); a report and a STOP after each.
 
 ## A comprehensive Settings (owner, 2026-12-13)
 

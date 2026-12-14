@@ -1771,3 +1771,18 @@ Waiting for the owner.
   its own limits on the service side). A join for everyone holds Settings' Wi-Fi
   thread while the prompt shows. Setting the date and time by hand is not offered
   (automatic time only); the time zone list is English names from tzdata.
+
+## Files: no Compact (owner, 2026-12-14)
+
+The "Compact" button and the compact view are removed from Files (a remembered
+compact=on is ignored). Goldens re-blessed for the toolbar.
+
+## The App store: investigation (2026-12-14)
+
+docs/app-store-investigation.md (mockup 16). Proposed: a crate `sash-store` shown as
+"App store"; step A1 Flatpak from Flathub with user installations (no polkit), the
+`flatpak` CLI on a worker thread, the catalogue from the local AppStream file
+(roxmltree and flate2, already in the tree, as direct dependencies), no web data
+(no featured, picks, top charts, ratings, reviews or screenshots); A2 icons and
+XDG_DATA_DIRS for Flatpak apps; system installs, PackageKit and web data later.
+Waiting for the owner.

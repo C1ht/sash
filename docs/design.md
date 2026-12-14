@@ -340,7 +340,6 @@ with tabs (F3).
   radius 8, white 8%, glyph 17 (24 grid, stroke 1.8): back (92%), forward (62%
   when it has nowhere to go), search, the list view and grid view (the chosen one
   white 12% with a 1 px inner outline white 14%, glyph 92%; the other glyph 62%),
-  "Compact" (a text button: 34 high, radius 8, white 8%, padding 0 13, 13/500),
   the details pane (chosen as the view buttons), the menu. The path: a field
   filling the rest, 34 high, radius 8, white 8%, padding 0 13, gap 8; parents
   13/400 at 62%, a chevron 13 (stroke 2.2) at 58% between, the current folder
@@ -363,8 +362,8 @@ with tabs (F3).
     hairline below and 5 under it; Name (with the sort arrow, glyph 13), Modified
     170 wide, Size 90 wide right-aligned. Rows 34 high, radius 8, padding 0 13,
     gap 13, icon 21, the name 13/500, the date and size 13/400 at 62%.
-  - "Compact": the grid's cells at least 97 wide with icons 34 (PROPOSAL: the
-    mockup shows only the button), the list's rows unchanged.
+  - No "Compact" button (removed by the owner, 2026-12-14; a remembered
+    compact=on is ignored).
   - Selected item: white 12% (PROPOSAL, as the sidebar; the mockup's selected
     cell styles are not in its markup).
 - Details pane 280 wide, padding 21, a hairline on its left. The preview 212 high,
@@ -433,7 +432,8 @@ with tabs (F3).
     name.
   - The status bar is the message row (34 high, padding 0 21, as the status bar):
     - after an operation, "Moved 3 items to the Trash" (13/400 at 92%) and an
-      "Undo" text button on the right (the "Compact" button's style); it stays until
+      "Undo" text button on the right (a text button: 34 high, radius 8, white 8%,
+      padding 0 13, 13/500); it stays until
       the next operation (no timer);
     - a long operation (over 0.5 s): "Copying 3 items" and a bar 233 wide, 3 high,
       radius 2 (the drive's usage bar: track white 12%, done part the accent), then

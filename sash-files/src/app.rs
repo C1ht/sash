@@ -64,9 +64,7 @@ const PREVIEW: i32 = 212;
 const PREVIEW_ICON: i32 = 89;
 const GAP: i32 = 8;
 const CELL_MIN: i32 = 134;
-const CELL_MIN_COMPACT: i32 = 97;
 const CELL_ICON: i32 = 64;
-const CELL_ICON_COMPACT: i32 = 34;
 const CELL_RADIUS: f32 = 13.0;
 const CELL_PADDING: (i32, i32, i32) = (13, 8, 10);
 const NAME_LINE: i32 = 17;
@@ -107,7 +105,6 @@ enum Target {
     SearchField,
     Grid,
     List,
-    Compact,
     Details,
     Menu,
     Go(Place),
@@ -636,19 +633,11 @@ impl FilesApp {
     }
 
     fn cell_min(&self) -> i32 {
-        if self.remembered.compact {
-            CELL_MIN_COMPACT
-        } else {
-            CELL_MIN
-        }
+        CELL_MIN
     }
 
     fn cell_icon(&self) -> i32 {
-        if self.remembered.compact {
-            CELL_ICON_COMPACT
-        } else {
-            CELL_ICON
-        }
+        CELL_ICON
     }
 
     /// The grid's columns and each cell's width.
@@ -1251,24 +1240,6 @@ impl FilesApp {
         let grid = self.remembered.grid;
         self.tool_button(bar, Symbol::List, "List view", Target::List, !grid, true);
         self.tool_button(bar, Symbol::Apps, "Grid view", Target::Grid, grid, true);
-        let compact = self.ui.add(
-            bar,
-            Node::row()
-                .height(Size::Fixed(BUTTON))
-                .padding(insets(0, 13, 0, 13))
-                .align(Align::Center)
-                .radius(RADIUS)
-                .fill(Paint::Overlay(if self.remembered.compact {
-                    Overlay::Strong
-                } else {
-                    Overlay::Pressed
-                }))
-                .pressable("Compact")
-                .checked(self.remembered.compact),
-        );
-        self.ui
-            .add(compact, Node::label("Compact").text_style(TextStyle::LABEL));
-        self.targets.push((compact, Target::Compact));
         let details = self.remembered.details;
         self.tool_button(
             bar,
@@ -1662,7 +1633,7 @@ impl FilesApp {
             }
             let id = self.ui.add(row, cell);
             self.targets.push((id, Target::Item(index)));
-            let picture = (io::has_thumbnail(&item.mime) && !self.remembered.compact)
+            let picture = io::has_thumbnail(&item.mime)
                 .then(|| self.thumb(&item.path, THUMB))
                 .flatten();
             match picture {
@@ -2117,7 +2088,7 @@ impl FilesApp {
         true
     }
 
-    /// A text button in the "Compact" button's style.
+    /// A text button (34 high, radius 8, white 8%, padding 0 13, 13/500).
     fn text_button(&mut self, parent: NodeId, label: &'static str, target: Target, on: bool) {
         let id = self.ui.add(
             parent,
@@ -2335,14 +2306,6 @@ impl FilesApp {
                             self.top = 0;
                             self.reveal();
                             self.focus_after = Some(target);
-                            self.rebuild();
-                        }
-                        Target::Compact => {
-                            self.remembered.compact = !self.remembered.compact;
-                            self.save_view();
-                            self.clamp_top();
-                            self.reveal();
-                            self.focus_after = Some(Target::Compact);
                             self.rebuild();
                         }
                         Target::Details => {
