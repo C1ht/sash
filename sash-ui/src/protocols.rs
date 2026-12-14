@@ -44,6 +44,22 @@ pub mod settings {
     wayland_scanner::generate_client_code!("../protocols/sash-settings-v1.xml");
 }
 
+/// sash_text_editor_v1: opening files in the Text Editor (CLAUDE.md, "Text Editor").
+pub mod text_editor {
+    use smithay_client_toolkit::reexports::client as wayland_client;
+    use smithay_client_toolkit::reexports::client::backend as wayland_backend;
+    use smithay_client_toolkit::reexports::client::protocol::*;
+
+    pub mod __interfaces {
+        use smithay_client_toolkit::reexports::client::backend as wayland_backend;
+        use smithay_client_toolkit::reexports::client::protocol::__interfaces::*;
+        wayland_scanner::generate_interfaces!("../protocols/sash-text-editor-v1.xml");
+    }
+    use self::__interfaces::*;
+
+    wayland_scanner::generate_client_code!("../protocols/sash-text-editor-v1.xml");
+}
+
 /// sash_blur_v1: background blur behind the shell's and Settings' glass.
 pub mod blur {
     use smithay_client_toolkit::reexports::client as wayland_client;

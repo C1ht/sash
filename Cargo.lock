@@ -2122,6 +2122,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "sash-text-editor"
+version = "0.1.0"
+dependencies = [
+ "nix",
+ "png",
+ "proptest",
+ "sash-text",
+ "sash-theme",
+ "sash-ui",
+]
+
+[[package]]
 name = "sash-theme"
 version = "0.1.0"
 
@@ -2154,6 +2166,7 @@ dependencies = [
  "sash-settings",
  "sash-shell",
  "sash-text",
+ "sash-text-editor",
  "sash-theme",
  "sash-ui",
  "smithay",

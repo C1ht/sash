@@ -2350,3 +2350,37 @@ turned off completely in Settings.
   worker when the settings already said on; nothing is marked asked without a worker;
   answers are kept for the app shown. Test: `settings_before_the_window_still_start_the_worker`
   (fails without the fix, checked).
+
+## Text Editor X1, as built (2026-12-14)
+
+CLAUDE.md "Text Editor"; docs/text-editor-investigation.md; the values in docs/design.md
+("TEXT EDITOR").
+
+- The crate and binary sash-text-editor, shown as "Text Editor". sash-wm starts it from
+  /usr/bin/sash-text-editor (Role::TextEditor: Files' small role plus the events of
+  sash_text_editor_v1). One process; one window per file (tabs are X2). A path from the
+  shell or Files: `sash_text_editor_v1.open(path)`; sash-wm checks only that it is
+  absolute and at most 4096 bytes, keeps at most 16 waiting while the editor starts,
+  relays them, and never opens, logs or records them (a recorder test with a marker
+  path, and a mutation that logs the path fails it).
+- The top row is the editor's own (55 px): sash-wm answers its ClientSide request with
+  the integrated state (no bar; the outline, rounding, dim and resize zones kept), and
+  lets it move, maximize and minimize itself through xdg_toplevel. Other clients'
+  minimize requests stay ignored.
+- Text: JetBrains Mono 14 px (bundled, OFL; the advance is exactly 8.4 px, ligatures
+  keep the cell width and stay on), 23 px lines, a 55 px gutter. Clusters by sash-text's
+  `cluster_ends` (swash, flags joined); CJK and emoji take two cells; tabs go to the
+  next stop (4, or the file's detected indent).
+- Editing: words, smart Home, word moves and deletes, indent and outdent, undo and redo
+  grouped by kind (10 000 steps), the clipboard through sash-wm's data device.
+- Files: UTF-8 up to 16 MiB; a FIFO, a device, binary (NUL) or invalid UTF-8 is not
+  opened (a message says why). Line ends (LF, CRLF), a BOM and the last line end are
+  kept. Saving writes a temporary file beside it (0600), sets the old mode (0644 for a
+  new file), syncs, renames, syncs the folder; a symbolic link is written through. A
+  file changed on disk since it was opened asks before it is overwritten.
+- Highlighting: Markdown (with fenced blocks in the other languages), TOML, INI,
+  JSON, shell; one state per line, at most 4096 bytes of a line highlighted.
+- Find and replace: smart case, at most 10 000 matches, replace all is one undo step.
+- Known limits: right-to-left paragraphs (no bidi); no autoscroll while drag-selecting;
+  a save by rename gives a hard-linked file its own copy and the owner of whoever saves
+  it; no IME.

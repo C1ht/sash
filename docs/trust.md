@@ -50,6 +50,8 @@ Therefore:
   protocol, the only one that may change any setting, blur),
   /usr/bin/sash-files (Files, owner 2026-12-13: reading the settings and blur, nothing
   else), /usr/bin/sash-software (Software, owner 2026-12-14: the same role as Files),
+  /usr/bin/sash-text-editor (Text Editor, owner 2026-12-14: the same role as Files; it
+  also gets sash_text_editor_v1's events, the paths the shell and Files send),
   and a terminal for recovery (/usr/bin/foot or x-terminal-emulator,
   unprivileged).
 - sash-wm never turns a descriptor it receives in a request into a connection. A

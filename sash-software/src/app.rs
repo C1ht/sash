@@ -357,6 +357,7 @@ impl SoftwareApp {
             app_id: "sash-software".into(),
             size: WINDOW,
             min_size: MIN_WINDOW,
+            own_bar: false,
         }));
         self.blur = ctl.has_blur();
         self.apply_theme();

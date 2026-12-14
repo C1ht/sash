@@ -173,6 +173,19 @@ impl<'a> Canvas<'a> {
         self.clip
     }
 
+    /// Narrows the clip to `rect` (device pixels) and returns the clip it had, for
+    /// `restore_clip` (an app's painter keeps inside its container).
+    pub fn narrow_clip(&mut self, rect: Rect) -> Rect {
+        let before = self.clip;
+        self.clip = self.clip.intersect(&rect);
+        before
+    }
+
+    /// Puts back a clip `narrow_clip` returned.
+    pub fn restore_clip(&mut self, clip: Rect) {
+        self.clip = clip;
+    }
+
     pub fn size(&self) -> (u32, u32) {
         (self.pixmap.width(), self.pixmap.height())
     }

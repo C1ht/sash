@@ -132,6 +132,8 @@ pub struct Sash {
     pub trust: crate::trust::Trust,
     /// The shell's window list and sash_shell_v1 (window_list.rs).
     pub window_list: crate::window_list::WindowList,
+    /// The Text Editor's bindings and the files waiting for it (text_editor.rs).
+    pub text_editor: crate::text_editor::Relay,
     /// sash-shell's process (shell_process.rs).
     pub shell_process: crate::shell_process::ShellProcess,
     /// xdg-activation tokens (activation.rs).
@@ -182,6 +184,7 @@ impl Sash {
         let window_list = crate::window_list::WindowList::new(&display_handle);
         crate::settings::SettingsState::advertise(&display_handle);
         crate::blur::advertise(&display_handle);
+        crate::text_editor::advertise(&display_handle);
         crate::session_lock::advertise(&display_handle);
         let activation =
             smithay::wayland::xdg_activation::XdgActivationState::new::<Sash>(&display_handle);
@@ -224,6 +227,7 @@ impl Sash {
             session_lock: Default::default(),
             trust: crate::trust::Trust::new(&loop_handle),
             window_list,
+            text_editor: crate::text_editor::Relay::default(),
             activation,
             shell_process: Default::default(),
             keybinds: Keybinds::new(modifier, socket_name),

@@ -254,8 +254,9 @@ fn valid_mime(m: &str) -> bool {
 
 /// The app that opens `mime` (the freedesktop MIME apps rules, simplified): the first
 /// installed app a mimeapps.list names under [Default Applications], in the config
-/// and data directories' order; else the first app whose MimeType lists it; for text
-/// types, then text/plain's.
+/// and data directories' order; else the Text Editor when it is added and lists it
+/// (owner, 2026-12-14: Sash's own editor before other installed ones); else the first
+/// app whose MimeType lists it; for text types, then text/plain's.
 pub fn default_app(apps: &Apps, mime: &str, lists: &[PathBuf]) -> Option<usize> {
     if mime.is_empty() {
         return None;
@@ -271,6 +272,10 @@ pub fn default_app(apps: &Apps, mime: &str, lists: &[PathBuf]) -> Option<usize> 
                     return Some(i);
                 }
             }
+        }
+        let lists_it = |i: &usize| apps.entries[*i].mime_types.iter().any(|t| t == m);
+        if let Some(i) = apps.text_editor.filter(lists_it) {
+            return Some(i);
         }
         if let Some(i) = apps
             .entries

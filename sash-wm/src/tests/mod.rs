@@ -36,6 +36,7 @@ mod settings_app;
 mod shell_app;
 mod shell_protocol;
 mod snapping;
+mod text_editor;
 mod tiled_resize;
 mod tiling;
 mod titles;

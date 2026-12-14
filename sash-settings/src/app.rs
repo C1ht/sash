@@ -815,6 +815,7 @@ impl SettingsApp {
             app_id: "sash-settings".into(),
             size: WINDOW,
             min_size: (720, 480),
+            own_bar: false,
         }));
         let backends = Backends {
             audio: self.audio_backend.take(),

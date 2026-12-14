@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: Apache-2.0
+
+[package]
+name = "sash-text-editor"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Text Editor: the desktop's text editor (started by sash-wm)"
+
+[[bin]]
+name = "sash-text-editor"
+path = "src/main.rs"
+
+[dependencies]
+sash-text = { path = "../sash-text" }
+sash-theme = { path = "../sash-theme" }
+sash-ui = { path = "../sash-ui" }
+# Opening only regular files without blocking on a FIFO (O_NONBLOCK); the crate and
+# feature sash-wm and Files already use.
+nix = { version = "0.31", default-features = false, features = ["fs"] }
+
+[dev-dependencies]
+png = "0.18"
+proptest = "1"

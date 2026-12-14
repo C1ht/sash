@@ -16,7 +16,14 @@ It is licensed under the SIL Open Font License, Version 1.1; the license text is
 sash-text/fonts/OFL-DMSans.txt, next to the font, and is installed with it. The font
 is not sold on its own.
 
-This product bundles 65 icons from Tabler Icons 3.50.0 (sash-ui/icons/tabler/*.svg,
+This product bundles the JetBrains Mono typeface
+(sash-text/fonts/JetBrainsMono[wght].ttf): Copyright 2020 The JetBrains Mono Project
+Authors (https://github.com/JetBrains/JetBrainsMono). It is licensed under the SIL
+Open Font License, Version 1.1; the license text is in
+sash-text/fonts/OFL-JetBrainsMono.txt, next to the font, and is installed with it.
+The font is not sold on its own.
+
+This product bundles 67 icons from Tabler Icons 3.50.0 (sash-ui/icons/tabler/*.svg,
 unmodified, https://github.com/tabler/tabler-icons). Their license, quoted from the
 upstream LICENSE file (also kept as sash-ui/icons/tabler/LICENSE):
 

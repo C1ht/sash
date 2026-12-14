@@ -74,10 +74,14 @@ pub enum Symbol {
     SkipForward,
     /// A rating star (filled; tinted with the star token).
     Star,
+    /// Three lines: an app's menu (the Text Editor).
+    Menu,
+    /// A dash: minimize (an app's own top row, the Text Editor).
+    Minimize,
 }
 
 impl Symbol {
-    pub const ALL: [Symbol; 65] = [
+    pub const ALL: [Symbol; 67] = [
         Symbol::Power,
         Symbol::Restart,
         Symbol::Suspend,
@@ -143,6 +147,8 @@ impl Symbol {
         Symbol::Pause,
         Symbol::SkipForward,
         Symbol::Star,
+        Symbol::Menu,
+        Symbol::Minimize,
     ];
 
     /// The Tabler file name (without ".svg").
@@ -213,6 +219,8 @@ impl Symbol {
             Symbol::Pause => "player-pause-filled",
             Symbol::SkipForward => "player-skip-forward-filled",
             Symbol::Star => "star-filled",
+            Symbol::Menu => "menu-2",
+            Symbol::Minimize => "minus",
         }
     }
 
@@ -284,6 +292,8 @@ impl Symbol {
             Symbol::Pause => "Pause",
             Symbol::SkipForward => "Next",
             Symbol::Star => "Star",
+            Symbol::Menu => "Menu",
+            Symbol::Minimize => "Minimize",
         }
     }
 
@@ -356,6 +366,8 @@ impl Symbol {
                 include_bytes!("../../icons/tabler/player-skip-forward-filled.svg")
             }
             Symbol::Star => include_bytes!("../../icons/tabler/star-filled.svg"),
+            Symbol::Menu => include_bytes!("../../icons/tabler/menu-2.svg"),
+            Symbol::Minimize => include_bytes!("../../icons/tabler/minus.svg"),
         }
     }
 }

@@ -13,6 +13,10 @@ pub static MANROPE: &[u8] = include_bytes!("../fonts/Manrope[wght].ttf");
 /// and weight axes: the lock screen's typeface (owner, 2026-12-14).
 pub static DM_SANS: &[u8] = include_bytes!("../fonts/DMSans[opsz,wght].ttf");
 
+/// JetBrains Mono (SIL OFL 1.1, fonts/OFL-JetBrainsMono.txt), a variable monospaced
+/// font with a weight axis (100 to 800): the Text Editor's text (owner, 2026-12-14).
+pub static JETBRAINS_MONO: &[u8] = include_bytes!("../fonts/JetBrainsMono[wght].ttf");
+
 /// The fallback fonts, in the order they are tried after Manrope (owner, after M14
 /// step 1): script fonts, CJK, colour emoji, then DejaVu Sans last. For an emoji
 /// cluster Noto Color Emoji is tried first. (name, Debian package path, face index).
@@ -63,12 +67,15 @@ const _: () = assert!(FALLBACK.len() <= MAX_FALLBACK);
 pub(crate) const EMOJI: usize = 6;
 /// Index of DM Sans: after every fallback slot, so their indices never move.
 pub(crate) const DM_SANS_INDEX: usize = 1 + MAX_FALLBACK;
+/// Index of JetBrains Mono: after DM Sans.
+pub(crate) const MONO_INDEX: usize = DM_SANS_INDEX + 1;
 
 /// The font a family starts with.
 pub(crate) fn primary(family: crate::Family) -> usize {
     match family {
         crate::Family::Manrope => 0,
         crate::Family::DmSans => DM_SANS_INDEX,
+        crate::Family::JetBrainsMono => MONO_INDEX,
     }
 }
 /// A font file larger than this is not read (the largest, Noto Sans CJK, is 19.5 MB).
@@ -146,10 +153,11 @@ enum Slot {
     Missing(&'static str),
 }
 
-/// Manrope, DM Sans and the fallback fonts.
+/// Manrope, DM Sans, JetBrains Mono and the fallback fonts.
 pub(crate) struct Fonts {
     manrope: FontData,
     dm_sans: FontData,
+    mono: FontData,
     fallback: Vec<Slot>,
 }
 
@@ -164,9 +172,12 @@ impl Fonts {
             .expect("the embedded Manrope parses (checked by a test)");
         let dm_sans = FontData::new("DM Sans", Data::Static(DM_SANS), 0)
             .expect("the embedded DM Sans parses (checked by a test)");
+        let mono = FontData::new("JetBrains Mono", Data::Static(JETBRAINS_MONO), 0)
+            .expect("the embedded JetBrains Mono parses (checked by a test)");
         Self {
             manrope,
             dm_sans,
+            mono,
             fallback: list
                 .iter()
                 .take(MAX_FALLBACK)
@@ -190,6 +201,9 @@ impl Fonts {
         if index == DM_SANS_INDEX {
             return Some(&self.dm_sans);
         }
+        if index == MONO_INDEX {
+            return Some(&self.mono);
+        }
         let slot = self.fallback.get_mut(index - 1)?;
         if let Slot::NotLoaded(name, path, face) = *slot {
             *slot = match load(name, path, face) {
@@ -211,6 +225,9 @@ impl Fonts {
         if index == DM_SANS_INDEX {
             return Some(&self.dm_sans);
         }
+        if index == MONO_INDEX {
+            return Some(&self.mono);
+        }
         match self.fallback.get(index - 1)? {
             Slot::Loaded(font) => Some(font),
             _ => None,
@@ -218,13 +235,17 @@ impl Fonts {
     }
 
     pub fn status(&self) -> Vec<(&'static str, bool)> {
-        [("Manrope", true), ("DM Sans", true)]
-            .into_iter()
-            .chain(self.fallback.iter().map(|slot| match slot {
-                Slot::NotLoaded(name, ..) | Slot::Missing(name) => (*name, false),
-                Slot::Loaded(font) => (font.name, true),
-            }))
-            .collect()
+        [
+            ("Manrope", true),
+            ("DM Sans", true),
+            ("JetBrains Mono", true),
+        ]
+        .into_iter()
+        .chain(self.fallback.iter().map(|slot| match slot {
+            Slot::NotLoaded(name, ..) | Slot::Missing(name) => (*name, false),
+            Slot::Loaded(font) => (font.name, true),
+        }))
+        .collect()
     }
 }
 

@@ -54,6 +54,9 @@ pub enum Role {
     /// The Software app (owner, 2026-12-14): the same small role as Files (reads the
     /// settings, never changes one, asks for blur; nothing else privileged).
     Software,
+    /// The Text Editor (owner, 2026-12-14): Files' small role, and it gets the files
+    /// the shell and Files open in it (sash_text_editor_v1).
+    TextEditor,
 }
 
 /// What sash-wm knows about a privileged connection.
@@ -124,7 +127,7 @@ pub fn first_party(client: &Client) -> bool {
     // Every role by name: a new role gets neither until it is added here.
     matches!(
         role_of(client),
-        Some(Role::Shell | Role::Settings | Role::Files | Role::Software)
+        Some(Role::Shell | Role::Settings | Role::Files | Role::Software | Role::TextEditor)
     )
 }
 
@@ -238,9 +241,47 @@ impl Sash {
         }
     }
 
+    /// sash_text_editor_v1 (the shell or Files opened something in it): starts the
+    /// Text Editor from the fixed list with its own privileged connection (its role,
+    /// the same as Files'), unless it runs already.
+    pub fn start_text_editor(&mut self) {
+        if self
+            .trust
+            .running
+            .iter()
+            .any(|(_, r)| *r == Role::TextEditor)
+        {
+            tracing::debug!("the Text Editor is running already");
+            return;
+        }
+        let Some(path) = crate::programs::find(crate::programs::Program::TextEditor) else {
+            tracing::warn!("the Text Editor is not installed (or not root-owned)");
+            self.text_editor_gone();
+            return;
+        };
+        let mut command = Command::new(path);
+        clean_environment(&mut command);
+        match self.spawn_privileged(command, Role::TextEditor) {
+            // Started by the user through the shell or Files, as Settings.
+            Ok(_) => self.focus.note_spawn(),
+            Err(err) => {
+                tracing::warn!(%err, "could not start the Text Editor");
+                self.text_editor_gone();
+            }
+        }
+    }
+
     /// A privileged connection closed: its privilege is gone with it.
     fn privileged_closed(&mut self, program: &str, pid: u32) {
         self.trust.open = self.trust.open.saturating_sub(1);
+        if self
+            .trust
+            .running
+            .iter()
+            .any(|(p, r)| *p == pid && *r == Role::TextEditor)
+        {
+            self.text_editor_gone();
+        }
         self.trust.running.retain(|(p, _)| *p != pid);
         self.shell_closed(pid);
         tracing::info!(program, pid, "privileged connection closed");

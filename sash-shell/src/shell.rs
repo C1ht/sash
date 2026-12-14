@@ -64,17 +64,9 @@ struct DockDrag {
     moving: bool,
 }
 
-/// Whether a program sash-wm starts (sash-settings, sash-files, sash-software) is
-/// installed where it starts it from (no dead controls: its tile and pill are shown
-/// only then).
+/// Whether a program sash-wm starts is installed (sash-ui's rule).
 fn installed(program: &str) -> bool {
-    // Debug builds only: sash-wm looks programs up in SASH_DEBUG_PROGRAM_DIR instead
-    // (sash-wm/src/programs.rs) and passes it on; the button follows the same rule.
-    #[cfg(debug_assertions)]
-    if let Some(dir) = std::env::var_os("SASH_DEBUG_PROGRAM_DIR").filter(|d| !d.is_empty()) {
-        return std::path::Path::new(&dir).join(program).is_file();
-    }
-    std::path::Path::new("/usr/bin").join(program).exists()
+    apps::built_in_installed(program)
 }
 
 /// Timer tags.
@@ -267,6 +259,9 @@ impl Shell {
         }
         if installed("sash-software") {
             apps.add_software();
+        }
+        if installed("sash-text-editor") {
+            apps.add_text_editor();
         }
         if let Some(ids) = state_dir
             .as_deref()
@@ -640,7 +635,7 @@ impl Shell {
                     self.flush_dock(ctl);
                 }
             }
-            Pointer::Scroll { .. } => {}
+            Pointer::Scroll { .. } | Pointer::ScrollSideways { .. } => {}
         }
         Some(Input::Pointer(pointer))
     }
@@ -1222,6 +1217,8 @@ impl Shell {
                 self.open_settings(ctl);
             } else if self.apps.software == Some(index) {
                 self.open_software(ctl);
+            } else if self.apps.text_editor == Some(index) {
+                self.open_text_editor(ctl);
             } else {
                 self.open_files(ctl);
             }
@@ -1291,6 +1288,24 @@ impl Shell {
         }
     }
 
+    /// Brings the Text Editor's window forward, or asks sash-wm to start it (one
+    /// instance).
+    fn open_text_editor(&mut self, ctl: &mut Ctl) {
+        let open = self
+            .windows
+            .values()
+            .filter(|w| {
+                self.apps.text_editor.is_some()
+                    && self.apps.for_app_id(&w.app_id) == self.apps.text_editor
+            })
+            .max_by_key(|w| w.focused_at)
+            .map(|w| w.identifier.clone());
+        match open {
+            Some(identifier) => ctl.activate(&identifier),
+            None => ctl.start_text_editor(),
+        }
+    }
+
     fn save_recents(&self) {
         if let Some(dir) = &self.state_dir
             && let Err(err) = recents::save(&dir.join("recents"), &self.recents)
@@ -1308,9 +1323,14 @@ impl Shell {
                     self.close_launcher(ctl);
                 }
                 Request::OpenFile(path, app) => {
-                    // A path that is not UTF-8 cannot go through the Exec field codes.
+                    // A path that is not UTF-8 cannot go through the Exec field codes
+                    // (nor through sash-wm to the Text Editor).
                     if let Some(path) = path.to_str() {
-                        apps::launch_with(&self.apps.entries[app], &[path], None);
+                        if self.apps.text_editor == Some(app) && ctl.has_text_editor() {
+                            ctl.open_in_text_editor(path);
+                        } else {
+                            apps::launch_with(&self.apps.entries[app], &[path], None);
+                        }
                     }
                     self.close_launcher(ctl);
                 }
@@ -1603,6 +1623,8 @@ impl App for Shell {
                 }
                 self.refresh_dock(ctl);
             }
+            // For the Text Editor and apps that draw their own top row.
+            Event::Editor(_) | Event::WindowLook { .. } => {}
             Event::Token { tag, token } => {
                 if self.banner_token(tag, token.clone(), ctl) {
                     return;

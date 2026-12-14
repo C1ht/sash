@@ -583,6 +583,12 @@ impl Ui {
         self.mark(Rect::new(r.x - m, r.y - m, r.w + 2 * m, r.h + 2 * m));
     }
 
+    /// Marks `rect` (logical pixels) to be drawn again: an app's painter changed
+    /// what it shows there.
+    pub fn repaint(&mut self, rect: Rect) {
+        self.mark(rect);
+    }
+
     /// Changes a tile's or an icon's picture.
     pub fn set_icon(&mut self, id: NodeId, source: std::rc::Rc<dyn crate::icon::IconSource>) {
         let Some(node) = self.tree.get_mut(id) else {
@@ -919,7 +925,7 @@ impl Ui {
             }
             // Apps act on these themselves (Files: Delete moves to the Trash in F2, the
             // page keys move the selection a page).
-            Key::Delete | Key::F2 | Key::PageUp | Key::PageDown => {}
+            Key::Delete | Key::F2 | Key::F3 | Key::PageUp | Key::PageDown => {}
         }
     }
 
@@ -1015,6 +1021,8 @@ impl Ui {
                 }
             }
             Pointer::Scroll { dy } => self.events.push(UiEvent::Scroll(dy.round() as i32)),
+            // Apps act on it themselves (the Text Editor's long lines).
+            Pointer::ScrollSideways { .. } => {}
             Pointer::Menu { x, y } => {
                 let hit = self.hit(x, y);
                 self.set_hover(hit);
@@ -1104,6 +1112,10 @@ impl Ui {
     }
 
     fn ring_rect(&self, id: NodeId) -> Option<Rect> {
+        let node = self.tree.get(id)?;
+        if matches!(&node.kind, Kind::Container(c) if c.editable) {
+            return None;
+        }
         let r = self.tree.get(self.state_part(id))?.rect;
         let out = RING_GAP + RING_WIDTH;
         Some(Rect::new(
@@ -1492,6 +1504,13 @@ impl Ui {
         {
             canvas.pixels_rounded(&pixels, d.w as u32, d.h as u32, d.x, d.y, r);
         }
+        if let Some(painter) = &c.painter
+            && !d.intersect(&canvas.clip()).is_empty()
+        {
+            let before = canvas.narrow_clip(d);
+            painter.0.paint(canvas, d);
+            canvas.restore_clip(before);
+        }
         let outline = c
             .decor
             .ring
@@ -1504,7 +1523,7 @@ impl Ui {
                         Some(Kind::Container(k)) if k.pressable)
                     && !self.tree.is_disabled(p)
             })
-        } else if c.pressable && !off && self.state_part(id) == id {
+        } else if c.pressable && !c.editable && !off && self.state_part(id) == id {
             Some(id)
         } else {
             None

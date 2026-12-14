@@ -68,7 +68,7 @@ if grep -q '^sash-wm@' <<< "$ui_all"; then
 fi
 # D-Bus (CLAUDE.md, "Wallpapers and D-Bus"): only sash-shell and sash-settings connect;
 # sash-wm's normal and build tree holds neither them nor zbus or its runtime.
-for crate in sash-shell sash-settings sash-files sash-software zbus zbus_names zvariant async-io async-executor; do
+for crate in sash-shell sash-settings sash-files sash-software sash-text-editor zbus zbus_names zvariant async-io async-executor; do
     if grep -q "^$crate@" <<< "$wm"; then
         echo "FAIL: sash-wm's normal or build tree contains $crate"
         failed=1
@@ -87,11 +87,11 @@ fi
 # The shipped binaries (the trixie build) are each built with -p and one package (the
 # shell and Settings since the usable desktop step, Files since F1, Software since W1): sash-wm with -p sash-wm, the
 # configuration this check covers; a workspace build would unify features with sash-ui's.
-if grep -E '^cargo build' tools/vm/build-iso.sh | grep -vqE -- '-p (sash-wm|sash-shell|sash-settings|sash-files|sash-software)( |$)'; then
+if grep -E '^cargo build' tools/vm/build-iso.sh | grep -vqE -- '-p (sash-wm|sash-shell|sash-settings|sash-files|sash-software|sash-text-editor)( |$)'; then
     echo "FAIL: tools/vm/build-iso.sh has a cargo build that is not -p of one package"
     failed=1
 fi
 if [ "$failed" -ne 0 ]; then
     exit 1
 fi
-echo "ok: sash-wm's normal and build tree holds no sash-ui and none of its ${#CLIENT_ONLY[@]} client-only crates, no sash-shell, no sash-files, no sash-software and no zbus; sash-ui does not depend on sash-wm"
+echo "ok: sash-wm's normal and build tree holds no sash-ui and none of its ${#CLIENT_ONLY[@]} client-only crates, no sash-shell, no sash-files, no sash-software, no sash-text-editor and no zbus; sash-ui does not depend on sash-wm"

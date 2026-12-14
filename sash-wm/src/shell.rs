@@ -109,6 +109,21 @@ impl XdgShellHandler for Sash {
         self.client_state_request(surface.wl_surface(), StateRequest::Maximize(false));
     }
 
+    /// Only a first-party app that draws its own top row minimizes itself (its
+    /// minimize button: what the bar's does); any other app's request is ignored, as
+    /// before.
+    fn minimize_request(&mut self, surface: ToplevelSurface) {
+        let Some(id) = self
+            .windows
+            .by_surface(surface.wl_surface())
+            .filter(|m| m.integrated && m.mapped)
+            .map(|m| m.id)
+        else {
+            return;
+        };
+        self.minimize_window(id);
+    }
+
     fn fullscreen_request(&mut self, surface: ToplevelSurface, _output: Option<WlOutput>) {
         // One output so far: fullscreen is always on it.
         self.client_state_request(surface.wl_surface(), StateRequest::Fullscreen(true));

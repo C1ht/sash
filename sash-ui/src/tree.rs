@@ -176,6 +176,24 @@ pub trait PictureSource {
     fn raster(&self, width: u32, height: u32) -> Option<Rc<Vec<u8>>>;
 }
 
+/// What an app paints itself in a container, in the tree's order (the Text Editor's
+/// text: under the find bar and the messages above it). `rect` is the container in
+/// device pixels; the canvas is clipped to it and carries the scale.
+pub trait Painter {
+    fn paint(&self, canvas: &mut crate::Canvas, rect: crate::Rect);
+}
+
+/// A container's painter (drawn over its fill and picture, under its ring and
+/// children).
+#[derive(Clone)]
+pub struct Painted(pub Rc<dyn Painter>);
+
+impl fmt::Debug for Painted {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Painted")
+    }
+}
+
 /// A container's picture, cover-filling it under its children, cut to its radius.
 #[derive(Clone)]
 pub struct Picture(pub Rc<dyn PictureSource>);
@@ -201,6 +219,8 @@ pub struct Container {
     pub checked: Option<bool>,
     /// Drawn over the fill, under the ring.
     pub picture: Option<Picture>,
+    /// Painted by the app over the picture, under the ring and the children.
+    pub painter: Option<Painted>,
     pub spacing: i32,
     pub padding: Insets,
     pub align: Align,
@@ -209,6 +229,10 @@ pub struct Container {
     /// A direct child of a pressable that shows the pressable's hover, press and focus
     /// ring in its place (a theme card's preview: the label under it gets no box).
     pub shows_state: bool,
+    /// An area the app edits itself (the Text Editor's text): it takes focus and a
+    /// place in the tab order like a pressable, is announced as a text field, and draws
+    /// no hover, press or focus ring (its caret shows focus).
+    pub editable: bool,
     pub name: Option<Text>,
 }
 
@@ -557,11 +581,13 @@ impl Node {
                 pressable: false,
                 checked: None,
                 picture: None,
+                painter: None,
                 spacing: 0,
                 padding: Insets::default(),
                 align: Align::Start,
                 group: false,
                 shows_state: false,
+                editable: false,
                 name: None,
             }),
             Size::Content,
@@ -868,6 +894,15 @@ impl Node {
         self
     }
 
+    /// What the app paints in the container (over its picture, under its ring and
+    /// children).
+    pub fn painter(mut self, painter: Rc<dyn Painter>) -> Self {
+        if let Kind::Container(c) = &mut self.kind {
+            c.painter = Some(Painted(painter));
+        }
+        self
+    }
+
     /// A ring of `width` logical pixels inside the container's edge.
     /// A picture filling the container (under its ring and children).
     pub fn picture(mut self, source: Rc<dyn PictureSource>) -> Self {
@@ -888,6 +923,16 @@ impl Node {
     pub fn pressable(mut self, name: impl Into<Text>) -> Self {
         if let Kind::Container(c) = &mut self.kind {
             c.pressable = true;
+            c.name = Some(name.into());
+        }
+        self
+    }
+
+    /// An area the app edits itself, named `name` (see `Container::editable`).
+    pub fn editable(mut self, name: impl Into<Text>) -> Self {
+        if let Kind::Container(c) = &mut self.kind {
+            c.pressable = true;
+            c.editable = true;
             c.name = Some(name.into());
         }
         self
@@ -1020,6 +1065,7 @@ impl Node {
 
     pub fn role(&self) -> Option<Role> {
         match &self.kind {
+            Kind::Container(c) if c.editable => Some(Role::TextField),
             Kind::Container(c) if c.pressable => Some(Role::Button),
             Kind::Container(c) => (c.group || c.name.is_some()).then_some(Role::Group),
             Kind::Toggle(_) => Some(Role::Switch),

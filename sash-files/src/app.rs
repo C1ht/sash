@@ -432,6 +432,7 @@ impl FilesApp {
             app_id: "sash-files".into(),
             size: WINDOW,
             min_size: MIN_WINDOW,
+            own_bar: false,
         }));
         ctl.accept_drops(&[crate::uri::URI_LIST]);
         let waker = ctl.waker();
@@ -937,12 +938,35 @@ impl FilesApp {
             self.go(Place::Folder(item.path));
             return;
         }
+        // A file the Text Editor opens goes to it through sash-wm (CLAUDE.md, "Text
+        // Editor"): it is started there, with its own role, and brought forward.
+        let can = ctl.as_deref().is_some_and(Ctl::has_text_editor);
+        if can
+            && let Some(path) = item.path.to_str()
+            && self.editor_opens(&item.mime)
+            && let Some(ctl) = ctl
+        {
+            ctl.open_in_text_editor(path);
+            return;
+        }
         self.next_tag += 1;
         self.opening.insert(self.next_tag, index);
         match ctl {
             Some(ctl) => ctl.token(self.next_tag, self.surface),
             None => self.opened.push((item.path, None)),
         }
+    }
+
+    /// Whether the default app for `mime` is the Text Editor (added to the apps when it
+    /// is installed).
+    fn editor_opens(&mut self, mime: &str) -> bool {
+        let apps = self.apps.get_or_insert_with(sash_ui::apps::Apps::scan);
+        if sash_ui::apps::built_in_installed("sash-text-editor") {
+            apps.add_text_editor();
+        }
+        let lists = sash_ui::recent_files::mimeapps_lists();
+        apps.text_editor.is_some()
+            && sash_ui::recent_files::default_app(apps, mime, &lists) == apps.text_editor
     }
 
     /// The token for an open arrived: starts the app.

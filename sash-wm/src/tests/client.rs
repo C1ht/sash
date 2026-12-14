@@ -147,6 +147,8 @@ pub struct Events {
     pub settings: shell::SettingsEvents,
     /// ext-session-lock-v1 (the shell only).
     pub lock: lock::LockEvents,
+    /// sash_text_editor_v1 (the shell, Files and the Text Editor only).
+    pub text_editor: shell::EditorEvents,
 }
 
 /// What a test popup asks for (an xdg_positioner).
@@ -841,6 +843,9 @@ impl Dispatch<WlRegistry, ()> for Events {
             }
             "xdg_activation_v1" => events.activation.manager = Some(registry.bind(name, 1, qh, ())),
             "sash_settings_v1" => events.settings.object = Some(registry.bind(name, 1, qh, ())),
+            "sash_text_editor_v1" => {
+                events.text_editor.object = Some(registry.bind(name, 1, qh, ()))
+            }
             _ => {}
         }
     }

@@ -596,6 +596,93 @@ Files; at least 720 x 480 (PROPOSAL, as Files).
   ("Getting the list of apps…"); without /usr/bin/flatpak the page says "Flatpak is
   not installed"; with no network, "The list of apps could not be fetched".
 
+TEXT EDITOR (owner, 2026-12-14, from the design 17 "Text editor (Markdown and
+config)"; logical px at 1x)
+
+- The window: 1500 x 960 (the compositor fits it to the output), the glass (as
+  Settings: tint #15191C at 82%, blur 55, saturation 110%), radius 13 and the outline
+  (sash-wm's; the app draws its own top row, CLAUDE.md "Text Editor").
+- The top row, 55 high, padding 0 13 0 3, gap 5, a hairline (the hairline token)
+  under it:
+  - The window buttons: three 34 x 34 slots 2 apart (close, maximize, minimize; 5 to
+    the tabs), glyphs 15 at a 1.6 stroke in the text token (focused) or secondary
+    (not), the shapes of sash-wm's bar (an x, a square of radius 2, a dash); hovered,
+    a 21 square of radius 5 behind (close #FF453A, the others the overlay at 12%),
+    as sash-wm's bar. Shown only while the app draws its own top row; a press on the
+    row elsewhere moves the window.
+  - A tab: 34 high, radius 8, padding 0 13 (0 8 0 13 with the dot), gap 8, a file
+    glyph 15 (stroke 1.8), the name 13/500; the current tab white 12% (the overlay
+    at 12%) with the text token, the others no fill and secondary. Unsaved: an accent
+    dot 8 (radius 4) in a 19 slot after the name. X1 has one tab (the window's file;
+    "Untitled" for a new one).
+  - The right buttons, 34 x 34, radius 8, 8 apart, glyph 17 (stroke 1.8): Find (a
+    magnifier), the sidebar (a panel; X2) and the menu (three lines); the overlay at
+    8% with a secondary glyph; on (Find open, the sidebar shown): the overlay at 12%,
+    an inner ring white 14% and the text token. "+" (34 x 34, the overlay at 8%,
+    glyph 17 at 62%) after the tabs comes with tabs (X2).
+- The text, on the page token, a hairline on its left (when the sidebar shows):
+  - JetBrains Mono 14 px (weight 400; bold 700), lines 23 high, 16 above the first
+    line; the gutter 55 wide, the numbers right-aligned 16 before the text, 13 px in
+    the tertiary token (the design's 58%, drawn at the tertiary token as in Files,
+    PROPOSAL); the caret's line number in the text token and the caret's line the
+    overlay at 8%.
+  - The caret: 2 x 17, the accent, centred on the line.
+  - A selection: the accent at 35%.
+  - A tab stop is 4 columns (or what the file uses); a character wider than a cell
+    (CJK, emoji) takes two cells (PROPOSAL).
+  - Lines are not wrapped: a line longer than the view scrolls sideways (PROPOSAL; a
+    scroll bar is not drawn, the wheel with Shift scrolls sideways).
+- Highlighting (the design's colours; light PROPOSAL, sash-theme's `code`):
+  - Markdown: heading marks (`#`, `##`) in the accent and the heading bold (700);
+    list marks (`-`, `*`, `1.`) in the accent; `**` marks at the tertiary token with
+    the text between bold; `[ ]` in amber, `[x]` in green; inline code in amber on
+    white 8% (radius 4, padding 1 4); a link's text in the accent, underlined, its
+    brackets and target at the tertiary token; a fenced code block's lines on white
+    4% (the design's 3.5%; whole percent) across the line, its fences at the
+    tertiary token, the block highlighted as its language when named (TOML, JSON,
+    INI, shell).
+  - TOML and INI-like files: comments at the tertiary token; table headers in purple
+    #A78BFA, bold; keys in blue #6EA8FE; strings in green #7BD389; numbers and
+    booleans in amber #E8B04B. JSON: keys blue, strings green, numbers and
+    true/false/null amber. Shell: comments, strings green, variables blue, keywords
+    purple (PROPOSAL).
+  - Light (PROPOSAL): purple #6D28D9, blue #0550AE, green #116329, amber #7D4E00 (darker than the star's #9A6700, which is under 4.5:1 on the current line),
+    the accent; the current match's text white.
+- Find (Ctrl+F or the Find button): a bar at the text's top right (21 from the right,
+  13 from the top), 44 high, radius 13, the raised token, a ring white 14% and a
+  shadow 0 8 21 black 35% (drawn as the ring only, no shadows yet): a magnifier 15
+  at 62%, 5 to the query field (170 wide, 13 px, its caret 1 x 15 in the text token),
+  "2 of 3" 13 px at 62% (5 before the divider), a divider 1 x 21 in the hairline
+  token, previous and next (28 x 28, radius 6, chevrons 15 at a 2 stroke at 62%), and
+  "Replace" (28 high, radius 6, the overlay at 8%, padding 0 10, 13 px at 62%).
+  Every match on amber 32% with a 1 px edge of amber 60% (radius 3); the current
+  match solid amber with dark text #1A1200. Replace (PROPOSAL, not in the design):
+  a second row under the first in the same bar: the replacement field, "Replace" and
+  "All".
+- The status bar, 34 high, a hairline above, padding 0 21, 13 px at 62% (secondary),
+  gap 21: on the left "Ln 16, Col 58" and "128 words" ("7 selected" while text is
+  selected); on the right the language ("Markdown", "TOML", "JSON", "INI", "Shell",
+  "Plain text"), "UTF-8", "LF" or "CRLF", and "Spaces: 4" or "Tabs".
+- The menu (PROPOSAL: the design shows its button only): New window, Open…, Save,
+  Save as…, Close; in sash-ui's menu style.
+- Messages and asking (PROPOSAL, in the page as Files and Software do): "Save
+  changes to shell.md?" with Save, Don't save and Cancel; a file that is not opened
+  ("shell.md is not text", "shell.md is larger than 16 MB", "shell.md could not be
+  read"); a file changed on disk before saving ("shell.md changed on disk since it
+  was opened. Save over it?" with Save over and Cancel); Save as and Open: a name
+  field over the page (there is no file picker yet).
+- X2 (built later): the sidebar 233 wide, padding 5 10 13 13: "Folder" (13/600 at the
+  tertiary token, padding 8 10 6) and the folder's tree (rows 29 high, radius 8,
+  padding 0 10 0 5, gap 8, a chevron 13 at a 2.2 stroke, folder and file glyphs 15,
+  names 13/500 at 62%; the open file the overlay at 12% and the text token; children
+  16 further in); "Outline" (padding 16 10 6) and the Markdown headings (rows 29,
+  13 px, gap 10, a 3 x 15 bar of radius 2, the accent for the caret's heading in
+  600 at the text token, the others 400 at 62%; level 2 13 further in). The minimap
+  89 wide, a hairline on its left, padding 16 13: a bar 2 high and 3 apart per line,
+  as long as the line, white 34%; the lines in view under the overlay at 8%. A colour
+  written as a hex string gets a swatch 11 x 11 (radius 3, ring white 30%) 5 before
+  it.
+
 LOCK SCREEN (owner, 2026-12-14, from the mockup 18 "Lock screen (idle)", drawn at
 5120 x 1440; logical px at 1x)
 

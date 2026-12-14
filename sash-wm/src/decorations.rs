@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Server-side decorations (M11b): the xdg-decoration protocol (every client that
-//! negotiates is answered server_side), the pointer on the bar, buttons and resize
-//! zones, and what is drawn for them. The geometry is in `layout::decor`.
+//! negotiates is answered server_side, except a first-party app that asks to draw its
+//! own top row: the Text Editor, owner 2026-12-14), the pointer on the bar, buttons and
+//! resize zones, and what is drawn for them. The geometry is in `layout::decor`.
 
 use std::{cell::RefCell, collections::HashMap};
 
@@ -645,12 +646,16 @@ impl Sash {
         self.windows.by_surface(toplevel.wl_surface()).map(|m| m.id)
     }
 
-    /// The client negotiated xdg-decoration (or destroyed its decoration object).
-    fn set_server_side(&mut self, toplevel: &ToplevelSurface, server_side: bool) {
+    /// The client negotiated xdg-decoration (or destroyed its decoration object);
+    /// `integrated`: a first-party app draws its own top row.
+    fn set_server_side(&mut self, toplevel: &ToplevelSurface, server_side: bool, integrated: bool) {
         let Some(id) = self.windows.by_surface(toplevel.wl_surface()).map(|m| m.id) else {
             return;
         };
-        if server_side {
+        let integrated = server_side && integrated;
+        if integrated {
+            tracing::debug!(window = id.0, "decorations negotiated: its own top row");
+        } else if server_side {
             tracing::debug!(window = id.0, "decorations negotiated: server_side");
         } else {
             tracing::debug!(
@@ -658,8 +663,9 @@ impl Sash {
                 "decoration object destroyed: client-side again"
             );
         }
-        self.windows.set_server_side(id, server_side);
+        self.windows.set_server_side(id, server_side, integrated);
         self.windows.layout.set_server_side(id, server_side);
+        self.windows.layout.set_integrated(id, integrated);
         if toplevel.is_initial_configure_sent() {
             self.windows.reply_due(id);
             self.arrange();
@@ -670,13 +676,23 @@ impl Sash {
 impl XdgDecorationHandler for Sash {
     fn new_decoration(&mut self, toplevel: ToplevelSurface) {
         record!(self, "decoration_mode", "window" => self.window_of(&toplevel), "requested" => "none");
-        self.set_server_side(&toplevel, true);
+        self.set_server_side(&toplevel, true, false);
     }
 
     /// Every request is answered server_side, also one for client_side (logged and
-    /// recorded).
+    /// recorded), except client_side from a first-party app (a role sash-wm gave when
+    /// it started it): that app draws its own top row and sash-wm the rest of the frame
+    /// (owner, 2026-12-14).
     fn request_mode(&mut self, toplevel: ToplevelSurface, mode: DecorationMode) {
-        if mode == DecorationMode::ClientSide {
+        let first_party = {
+            use smithay::reexports::wayland_server::Resource;
+            toplevel
+                .wl_surface()
+                .client()
+                .is_some_and(|c| crate::trust::first_party(&c))
+        };
+        let integrated = mode == DecorationMode::ClientSide && first_party;
+        if mode == DecorationMode::ClientSide && !first_party {
             let window = self
                 .windows
                 .by_surface(toplevel.wl_surface())
@@ -692,12 +708,12 @@ impl XdgDecorationHandler for Sash {
             "window" => self.window_of(&toplevel),
             "requested" => format!("{mode:?}"),
         );
-        self.set_server_side(&toplevel, true);
+        self.set_server_side(&toplevel, true, integrated);
     }
 
     fn unset_mode(&mut self, toplevel: ToplevelSurface) {
         record!(self, "decoration_mode", "window" => self.window_of(&toplevel), "requested" => "unset");
-        self.set_server_side(&toplevel, true);
+        self.set_server_side(&toplevel, true, false);
     }
 }
 
@@ -723,7 +739,7 @@ impl Dispatch<ZxdgToplevelDecorationV1, ToplevelSurface> for Sash {
         );
         if destroy {
             data.with_pending_state(|pending| pending.decoration_mode = None);
-            state.set_server_side(data, false);
+            state.set_server_side(data, false, false);
         }
     }
 

@@ -108,6 +108,10 @@ pub struct Managed {
     pub mapped: bool,
     /// The client negotiated xdg-decoration (always answered server-side).
     pub server_side: bool,
+    /// A first-party app that draws its own top row (owner, 2026-12-14: the Text
+    /// Editor): the outline, rounding, dim and resize zones are sash-wm's, the bar is
+    /// the app's. Answered client_side.
+    pub integrated: bool,
     sent: Option<Sent>,
     /// Send a configure even if nothing changed (a client request needs an answer).
     reply_due: bool,
@@ -224,10 +228,12 @@ impl Windows {
         self.list.iter_mut().find(|m| m.id == id)
     }
 
-    /// Notes whether the client negotiated server-side decorations.
-    pub fn set_server_side(&mut self, id: WindowId, server_side: bool) {
+    /// Notes whether the client negotiated server-side decorations, and whether it
+    /// draws its own top row (`Managed::integrated`).
+    pub fn set_server_side(&mut self, id: WindowId, server_side: bool, integrated: bool) {
         if let Some(managed) = self.by_id_mut(id) {
             managed.server_side = server_side;
+            managed.integrated = server_side && integrated;
         }
     }
 
@@ -314,6 +320,7 @@ impl Sash {
             window,
             mapped: false,
             server_side: false,
+            integrated: false,
             sent: None,
             reply_due: false,
             resize_sent_at: None,
@@ -336,11 +343,12 @@ impl Sash {
         let Some(managed) = self.windows.by_surface(surface) else {
             return;
         };
-        let (id, window, mapped, server_side) = (
+        let (id, window, mapped, server_side, integrated) = (
             managed.id,
             managed.window.clone(),
             managed.mapped,
             managed.server_side,
+            managed.integrated,
         );
         window.on_commit();
         record!(
@@ -378,6 +386,7 @@ impl Sash {
                 parent,
                 limits,
                 server_side,
+                integrated,
                 pointer,
             };
             record_context!(self, "open window");
@@ -618,12 +627,18 @@ impl Sash {
                     managed.resize_sent_at.get_or_insert_with(Instant::now);
                 }
                 managed.sent = Some(want);
-                let server_side = managed.server_side;
+                let (server_side, integrated) = (managed.server_side, managed.integrated);
                 toplevel.with_pending_state(|state| {
                     state.size = presentation.size.map(Into::into);
-                    // Every client that negotiates gets server-side decorations; the
-                    // mode goes out with the size in the same configure.
-                    state.decoration_mode = server_side.then_some(DecorationMode::ServerSide);
+                    // Every client that negotiates gets server-side decorations, except
+                    // a first-party app that draws its own top row (client_side; sash-wm
+                    // still draws its outline); the mode goes out with the size in the
+                    // same configure.
+                    state.decoration_mode = server_side.then_some(if integrated {
+                        DecorationMode::ClientSide
+                    } else {
+                        DecorationMode::ServerSide
+                    });
                     let tiled = presentation.tiled;
                     for (on, tiled_state) in [tiled.left, tiled.right, tiled.top, tiled.bottom]
                         .into_iter()
@@ -1253,16 +1268,23 @@ impl Sash {
     /// they start (kitty: about 0.2 s after its first frame) and covered the tiles. The
     /// window stays in its tile and is told it is not maximized. The keybind and the
     /// bar's button still maximize a tiled window; a floating window still obeys its
-    /// app; un-maximize and fullscreen requests are unchanged.
+    /// app; un-maximize and fullscreen requests are unchanged. A first-party app that
+    /// draws its own top row (`Managed::integrated`) asks only from its own maximize
+    /// button, so its request is the bar's button (owner, 2026-12-14).
     pub fn client_state_request(&mut self, surface: &WlSurface, request: StateRequest) {
-        let Some((id, mapped)) = self.windows.by_surface(surface).map(|m| (m.id, m.mapped)) else {
+        let Some((id, mapped, integrated)) = self
+            .windows
+            .by_surface(surface)
+            .map(|m| (m.id, m.mapped, m.integrated))
+        else {
             return;
         };
         record_context!(self, format!("client request {request:?}"));
         let layout = &mut self.windows.layout;
         match request {
             StateRequest::Maximize(true)
-                if !mapped || layout.mode(id) == Some(crate::layout::Mode::Tiled) =>
+                if !mapped
+                    || (!integrated && layout.mode(id) == Some(crate::layout::Mode::Tiled)) =>
             {
                 let reason = if mapped { "tiled" } else { "before map" };
                 tracing::debug!(window = id.0, reason, "an app's maximize: ignored");

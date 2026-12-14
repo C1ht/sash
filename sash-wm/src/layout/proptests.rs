@@ -335,6 +335,7 @@ fn apply(layout: &mut MonitorLayout, world: &mut World, op: &Op) {
                 parent: parent.and_then(|p| pick(layout, p)),
                 limits,
                 server_side,
+                integrated: false,
                 pointer,
             };
             // Placement (owner, M19b): a new tiled window splits the tile under the

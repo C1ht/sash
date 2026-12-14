@@ -32,6 +32,9 @@ struct WindowState {
     /// The client negotiated server-side decorations (xdg-decoration): it gets a bar
     /// while floating.
     server_side: bool,
+    /// A first-party app drawing its own top row (owner, 2026-12-14): never a bar of
+    /// ours, but the outline, rounding and dim as any server-side window.
+    integrated: bool,
     parent: Option<WindowId>,
     /// Where the window was the last time it floated.
     last_floating: Option<Rect>,
@@ -99,7 +102,7 @@ impl WindowState {
     /// The decorations while floating: a bar and border, or only the border for a
     /// client that draws its own.
     fn floating_decoration(&self) -> Decoration {
-        if self.server_side {
+        if self.server_side && !self.integrated {
             Decoration::FULL
         } else {
             Decoration::BORDER
@@ -128,6 +131,8 @@ pub struct NewWindow {
     pub limits: SizeLimits,
     /// Server-side decorations negotiated.
     pub server_side: bool,
+    /// The app draws its own top row (no bar of ours).
+    pub integrated: bool,
     /// Where the pointer is (rule A: a new tiled window splits the tile under it).
     pub pointer: Option<(i32, i32)>,
 }
@@ -444,6 +449,23 @@ impl MonitorLayout {
         changed
     }
 
+    /// Whether the window draws its own top row (no bar of ours; the outline, the
+    /// rounding and the dim stay). Returns true if that changed.
+    pub fn set_integrated(&mut self, window: WindowId, integrated: bool) -> bool {
+        let Some(state) = self.windows.get_mut(&window) else {
+            return false;
+        };
+        let changed = state.integrated != integrated;
+        state.integrated = integrated;
+        changed
+    }
+
+    /// Whether the window draws its own top row.
+    #[cfg(test)]
+    pub fn is_integrated(&self, window: WindowId) -> bool {
+        self.windows.get(&window).is_some_and(|s| s.integrated)
+    }
+
     /// How the window is decorated now: nothing while fullscreen; the border only
     /// while tiled; bar and border while floating, snapped or maximized (the border
     /// only for a client that draws its own decorations). Every edge has its border
@@ -538,6 +560,7 @@ impl MonitorLayout {
             forced: new.forced,
             limits: new.limits,
             server_side: new.server_side,
+            integrated: new.integrated,
             parent: new.parent.filter(|p| self.contains(*p)),
             last_floating: None,
             snap: None,

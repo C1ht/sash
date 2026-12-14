@@ -277,3 +277,30 @@ impl Dispatch<SashSettingsV1, ()> for Events {
         }
     }
 }
+
+// sash_text_editor_v1, as the shell, Files and the Text Editor use it.
+
+use crate::tests::sash_client::text_editor::sash_text_editor_v1::{self, SashTextEditorV1};
+
+/// What the editor was told: None a new document, Some(path) a file.
+#[derive(Default)]
+pub struct EditorEvents {
+    pub object: Option<SashTextEditorV1>,
+    pub got: Vec<Option<String>>,
+}
+
+impl Dispatch<SashTextEditorV1, ()> for Events {
+    fn event(
+        events: &mut Self,
+        _: &SashTextEditorV1,
+        event: sash_text_editor_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            sash_text_editor_v1::Event::NewDocument => events.text_editor.got.push(None),
+            sash_text_editor_v1::Event::Open { path } => events.text_editor.got.push(Some(path)),
+        }
+    }
+}

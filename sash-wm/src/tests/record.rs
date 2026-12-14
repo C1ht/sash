@@ -607,3 +607,83 @@ fn keys_typed_while_locked_are_not_recorded() {
     );
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// A path sent to the Text Editor through sash-wm (CLAUDE.md "Text Editor": never
+/// opened, logged or recorded) reaches no bundle file or log line, waiting or relayed.
+#[test]
+fn text_editor_paths_never_reach_a_bundle() {
+    use crate::trust::Role;
+    use wayland_client::Connection;
+    static LOG: std::sync::Once = std::sync::Once::new();
+    LOG.call_once(|| {
+        let _ = tracing_subscriber::fmt()
+            .with_env_filter("sash_wm=trace,smithay=debug")
+            .with_writer(record::LogWriter::default)
+            .try_init();
+    });
+    let dir = record::tests::scratch_dir("editor-marker");
+    let mut harness = Harness::new();
+    harness.server.state.recorder = Some(
+        Recorder::new(
+            Config {
+                dir: dir.clone(),
+                session: false,
+                keys_full: false,
+                screenshots_full: false,
+            },
+            Instant::now(),
+        )
+        .unwrap(),
+    );
+    let shell = harness
+        .server
+        .state
+        .privileged_connection_for_tests_as(Role::Shell);
+    let editor = harness
+        .server
+        .state
+        .privileged_connection_for_tests_as(Role::TextEditor);
+    harness
+        .server
+        .state
+        .trust
+        .running
+        .push((u32::MAX, Role::TextEditor));
+    harness.run_with_remote(move |server| {
+        let mut shell =
+            TestClient::from_connection(Connection::from_socket(shell).expect("connection"));
+        shell.roundtrip();
+        let object = shell.events.text_editor.object.clone().expect("bound");
+        object.open("/home/someone/PATH-EDITOR-MARKER-91c4/notes.md".into());
+        object.open("relative/PATH-EDITOR-MARKER-91c4".into());
+        shell.roundtrip();
+        let mut editor =
+            TestClient::from_connection(Connection::from_socket(editor).expect("connection"));
+        editor.roundtrip();
+        editor.roundtrip();
+        object.open("/tmp/PATH-EDITOR-MARKER-91c4/b.txt".into());
+        shell.roundtrip();
+        editor.roundtrip();
+        assert_eq!(editor.events.text_editor.got.len(), 2, "relayed");
+        server.on_server(|h| {
+            h.chord(&[KEY_ALT, KEY_F11]);
+            record::flush_bundle(&mut h.server.state);
+        });
+    });
+    let mut files = Vec::new();
+    files_under(&dir, &mut files);
+    assert!(
+        files.iter().any(|f| f.ends_with("log.txt")),
+        "the log was written"
+    );
+    for file in &files {
+        let bytes = fs::read(file).unwrap();
+        let marker = b"EDITOR-MARKER";
+        assert!(
+            !bytes.windows(marker.len()).any(|w| w == marker),
+            "{} contains the path",
+            file.display()
+        );
+    }
+    let _ = fs::remove_dir_all(&dir);
+}

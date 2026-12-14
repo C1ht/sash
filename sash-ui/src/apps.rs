@@ -76,6 +76,34 @@ const SOFTWARE_ENTRY: &str = "[Desktop Entry]\nType=Application\nName=Software\n
     Icon=system-software-install\n\
     Categories=System;PackageManager;\nExec=sash-software\n";
 
+/// The Text Editor's desktop file id; its window's app id is "sash-text-editor".
+pub const TEXT_EDITOR_ID: &str = "sash-text-editor.desktop";
+
+/// The Text Editor as an app (owner, 2026-12-14): built in like Files, because sash-wm
+/// starts it. The text types it opens; without a choice in mimeapps.list it opens them
+/// before any other app (`recent_files::default_app`).
+const TEXT_EDITOR_ENTRY: &str = "[Desktop Entry]\nType=Application\nName=Text Editor\n\
+    Comment=Edit text, Markdown and configuration files\n\
+    Keywords=Text;Editor;Notes;Markdown;Plain text;Code;Config;\n\
+    Icon=accessories-text-editor\n\
+    MimeType=text/plain;text/markdown;text/x-markdown;application/toml;text/x-toml;\
+    application/json;text/x-ini;text/x-shellscript;application/x-shellscript;\
+    application/x-desktop;text/x-systemd-unit;\n\
+    Categories=Utility;TextEditor;\nExec=sash-text-editor\n";
+
+/// Whether a program sash-wm starts (sash-settings, sash-files, sash-software,
+/// sash-text-editor) is installed where it starts it from: its entry is shown only
+/// then (no dead controls).
+pub fn built_in_installed(program: &str) -> bool {
+    // Debug builds only: sash-wm looks programs up in SASH_DEBUG_PROGRAM_DIR instead
+    // (sash-wm/src/programs.rs) and passes it on; the entries follow the same rule.
+    #[cfg(debug_assertions)]
+    if let Some(dir) = std::env::var_os("SASH_DEBUG_PROGRAM_DIR").filter(|d| !d.is_empty()) {
+        return Path::new(&dir).join(program).is_file();
+    }
+    Path::new("/usr/bin").join(program).exists()
+}
+
 /// Terminals for Terminal=true entries (root-owned paths only, as sash-wm's list).
 const TERMINALS: &[&str] = &["/usr/bin/foot", "/usr/bin/x-terminal-emulator"];
 
@@ -166,6 +194,8 @@ pub struct Apps {
     pub files_app: Option<usize>,
     /// The Software app's entry, once added (`add_software`).
     pub software: Option<usize>,
+    /// The Text Editor's entry, once added (`add_text_editor`).
+    pub text_editor: Option<usize>,
     /// A calendar app (the freedesktop "Calendar" category), for the calendar's Open
     /// Calendar.
     pub calendar: Option<usize>,
@@ -241,6 +271,9 @@ impl Apps {
         if self.software.is_some() {
             apps.add_software();
         }
+        if self.text_editor.is_some() {
+            apps.add_text_editor();
+        }
         apps.set_pinned_ids(&self.pinned_ids());
         Some(apps)
     }
@@ -268,6 +301,7 @@ impl Apps {
             settings: None,
             files_app: None,
             software: None,
+            text_editor: None,
             calendar,
             scanned: None,
         }
@@ -295,12 +329,20 @@ impl Apps {
         }
     }
 
-    /// Whether `index` is an app sash-wm starts (Settings, Files, Software): one
-    /// window each.
+    /// Adds the Text Editor (when it is installed), as `add_settings`.
+    pub fn add_text_editor(&mut self) {
+        if self.text_editor.is_none() {
+            self.text_editor = self.add_built_in(TEXT_EDITOR_ENTRY, TEXT_EDITOR_ID);
+        }
+    }
+
+    /// Whether `index` is an app sash-wm starts (Settings, Files, Software, the Text
+    /// Editor): one instance each.
     pub fn is_built_in(&self, index: usize) -> bool {
         self.settings == Some(index)
             || self.files_app == Some(index)
             || self.software == Some(index)
+            || self.text_editor == Some(index)
     }
 
     fn add_built_in(&mut self, text: &str, id: &str) -> Option<usize> {

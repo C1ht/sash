@@ -20,6 +20,8 @@ change this file without the owner's approval.
     "Files").
   - `sash-software` — the Software app, an app store for Flatpak
     (approved by the owner, 2026-12-14; see "Software").
+  - `sash-text-editor` — the Text Editor (approved by the owner,
+    2026-12-14; see "Text Editor").
   - `sash-theme` — the theme tokens of docs/design.md (dark and light),
     the appearance choice and the contrast maths, with no dependencies
     (approved by the owner in M18b). sash-wm and sash-ui both take every
@@ -41,7 +43,7 @@ change this file without the owner's approval.
 ## Names
 
 - Use only: sash, sash-wm, sash-ui, sash-text, sash-theme, sash-shell,
-  sash-settings, sash-files, sash-software.
+  sash-settings, sash-files, sash-software, sash-text-editor.
 - Binary names are sash-<role> (owner, after M16); what the user sees is
   the plain name (the dock, the launcher, Settings).
 - First-party apps get plain, unbranded names: Settings, Files,
@@ -474,6 +476,36 @@ change this file without the owner's approval.
 - Steps W1 (the catalogue, Discover, categories, search, the app page, install and
   remove with progress, Installed, Updates), W2 (Flatpak apps in the launcher and
   dock: .desktop files and icons); a report and a STOP after each.
+
+## Text Editor (owner, 2026-12-14)
+
+- docs/text-editor-investigation.md, with the owner's answers. The crate and binary
+  sash-text-editor, shown as "Text Editor", to the design 17 (values in
+  docs/design.md).
+- Started by sash-wm like Files (option b): /usr/bin/sash-text-editor on the fixed
+  list, with Files' small role (read the settings, ask for blur); one instance. Opening
+  a file goes through sash-wm: a privileged request carrying the file's path, sent only
+  by the shell and Files; sash-wm relays it to the editor (starting it when it is not
+  running) and never opens, logs or records the path. A text file opened any other way
+  starts an ordinary copy (the default dark theme, no blur).
+- The top row as the design has it: the editor draws its own window buttons and tabs
+  in one 55 px row (the owner wants the other apps changed the same way later, not
+  now). sash-wm still draws the outline, the rounding and the dim, and keeps its
+  resize zones; it draws no bar for it.
+- JetBrains Mono (SIL OFL 1.1) is bundled for the text, like Manrope and DM Sans: the
+  licence beside the font, listed in NOTICE.
+- Unsaved changes when a window or tab closes: ask "Save changes?" (Save, Don't save,
+  Cancel).
+- Right-to-left paragraphs stay a known limit (no bidi algorithm yet).
+- Files: UTF-8 text up to a size cap; others are not opened (a message says why).
+  Contents and file names are the user's text: never logged or recorded. Saving is
+  atomic and keeps the file's mode.
+- Highlighting by Sash's own small highlighters (no crate).
+- Steps X1 (one file per window: the text area, open and save, editing, the
+  clipboard, undo, line numbers, highlighting, find and replace, the status bar,
+  opening from Files and the launcher) and X2 (tabs, the folder sidebar and the
+  outline, the minimap, the colour swatches, the menu); a report and a STOP after
+  each.
 
 ## A comprehensive Settings (owner, 2026-12-13)
 

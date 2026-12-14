@@ -330,3 +330,60 @@ proptest! {
         }
     }
 }
+
+/// JetBrains Mono (the Text Editor, owner 2026-12-14) parses with its weight axis, a
+/// line is set in it, and it is monospaced: every printable ASCII character, bold or
+/// regular, has the same advance, so the editor can place the caret by column.
+#[test]
+fn jetbrains_mono_is_embedded_and_monospaced() {
+    let font =
+        swash::FontRef::from_index(crate::fonts::JETBRAINS_MONO, 0).expect("JetBrains Mono parses");
+    let wght = font
+        .variations()
+        .find(|v| v.tag() == swash::tag_from_bytes(b"wght"))
+        .expect("a weight axis");
+    assert_eq!((wght.min_value(), wght.max_value()), (100.0, 800.0));
+    let mut stack = TextStack::new();
+    let mono = |weight: u16| Style {
+        family: crate::Family::JetBrainsMono,
+        ..Style::new(14.0, weight)
+    };
+    let one = stack.line(&ClientText::from("m"), mono(400), None).width();
+    assert!(one > 7.0 && one < 10.0, "a 14 px cell is {one}");
+    for weight in [400, 700] {
+        let ascii: String = (0x21u8..0x7f).map(char::from).collect();
+        let line = stack.line(&ClientText::from(ascii.as_str()), mono(weight), None);
+        assert_eq!(line.fonts_used(), ["JetBrains Mono"]);
+        let expected = one * ascii.len() as f32;
+        assert!(
+            (line.width() - expected).abs() < 0.01,
+            "weight {weight}: {} for {} cells of {one}",
+            line.width(),
+            ascii.len()
+        );
+    }
+}
+
+/// Grapheme clusters for the editor's caret: a letter with a combining accent, a
+/// family emoji (joined by ZWJ), a flag and Hangul syllables are one each; ASCII is one
+/// per byte.
+#[test]
+fn clusters_group_what_the_reader_sees_as_one_character() {
+    assert!(crate::cluster_ends("").is_empty());
+    assert_eq!(crate::cluster_ends("abc"), vec![1, 2, 3]);
+    let accent = "e\u{301}x";
+    assert_eq!(crate::cluster_ends(accent), vec![3, 4]);
+    let family = "👨\u{200d}👩\u{200d}👧";
+    assert_eq!(crate::cluster_ends(family), vec![family.len()]);
+    let flag = "🇩🇰";
+    assert_eq!(crate::cluster_ends(flag), vec![flag.len()]);
+    assert_eq!(crate::cluster_ends("한국"), vec![3, 6]);
+    let mixed = "a😀b";
+    assert_eq!(crate::cluster_ends(mixed), vec![1, 5, 6]);
+    // Every result ends on a character boundary, also for text with every script.
+    let all = "Ωmega שלום مرحبا नमस्ते 日本 e\u{301}";
+    let ends = crate::cluster_ends(all);
+    assert_eq!(ends.last(), Some(&all.len()));
+    assert!(ends.windows(2).all(|w| w[0] < w[1]));
+    assert!(ends.iter().all(|e| all.is_char_boundary(*e)));
+}

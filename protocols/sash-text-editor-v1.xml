@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<protocol name="sash_text_editor_v1">
+  <copyright>
+    Copyright The Sash Authors. Licensed under the Apache License, Version 2.0.
+  </copyright>
+
+  <description summary="open files in the Text Editor">
+    The Text Editor is started by the compositor with a small privileged role (it reads
+    the settings and asks for blur), and there is one of it (CLAUDE.md, "Text Editor").
+    The shell and Files open a file in it through the compositor: they send the path,
+    the compositor starts the editor when it is not running and passes the path on.
+    This privileged protocol is offered only to the shell, Files and the Text Editor;
+    every other client neither sees nor can bind it. Version 1. Changes are made by
+    adding a new version.
+
+    A path is the user's own data: the compositor never opens, logs or records it, and
+    passes it on unchanged.
+  </description>
+
+  <interface name="sash_text_editor_v1" version="1">
+    <description summary="open files in the Text Editor"/>
+
+    <request name="destroy" type="destructor">
+      <description summary="stop using the protocol"/>
+    </request>
+
+    <request name="start">
+      <description summary="start the Text Editor">
+        Sent by the shell or Files: starts the Text Editor with an empty document, or,
+        when it is running, gives it a new empty document. Ignored from the Text Editor
+        itself.
+      </description>
+    </request>
+
+    <request name="open">
+      <description summary="open a file in the Text Editor">
+        Sent by the shell or Files: the absolute path of a file to open, at most 4096
+        bytes. The Text Editor is started when it is not running; the path waits for it
+        (at most 16 paths wait; more are dropped). A path that is empty, relative or
+        longer is ignored. Ignored from the Text Editor itself.
+      </description>
+      <arg name="path" type="string"/>
+    </request>
+
+    <event name="new_document">
+      <description summary="open an empty document">
+        Sent to the Text Editor only: the user asked for a new document.
+      </description>
+    </event>
+
+    <event name="open">
+      <description summary="open a file">
+        Sent to the Text Editor only: open this file (an absolute path, as the shell or
+        Files sent it).
+      </description>
+      <arg name="path" type="string"/>
+    </event>
+  </interface>
+</protocol>

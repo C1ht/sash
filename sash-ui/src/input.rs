@@ -22,6 +22,8 @@ pub enum Key {
     Delete,
     /// F2 (rename in Files).
     F2,
+    /// F3 (the next match in the Text Editor; with Shift the previous).
+    F3,
     Menu,
     PageUp,
     PageDown,
@@ -61,6 +63,10 @@ pub enum Pointer {
     /// The wheel or a touchpad: logical pixels, positive down.
     Scroll {
         dy: f64,
+    },
+    /// A sideways wheel or touchpad motion: logical pixels, positive right.
+    ScrollSideways {
+        dx: f64,
     },
 }
 

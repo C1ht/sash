@@ -72,6 +72,7 @@ mod surface;
 mod synthetic;
 #[cfg(test)]
 mod tests;
+mod text_editor;
 mod titles;
 mod trust;
 mod window_list;

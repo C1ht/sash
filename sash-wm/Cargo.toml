@@ -42,6 +42,7 @@ sash-ui = { path = "../sash-ui" }
 sash-shell = { path = "../sash-shell" }
 sash-settings = { path = "../sash-settings" }
 sash-files = { path = "../sash-files" }
+sash-text-editor = { path = "../sash-text-editor" }
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
 # The layer-shell test client (tests only; already in the tree through Smithay).

@@ -463,3 +463,67 @@ fn default_ignorable(ch: char) -> bool {
             | 0xE0000..=0xE0FFF
     )
 }
+
+/// The byte offsets where `text`'s user-perceived characters (grapheme clusters, as
+/// the shaper groups them) end, in order; the last is `text.len()`. Empty text has
+/// none. Clusters never cross a change of script (the shaper's runs).
+pub(crate) fn cluster_ends(text: &str) -> Vec<usize> {
+    let tokens: Vec<Token> = text
+        .char_indices()
+        .zip(analyze(text.chars()))
+        .map(|((offset, ch), (properties, boundary))| Token {
+            ch,
+            offset: offset as u32,
+            len: ch.len_utf8() as u8,
+            info: CharInfo::new(properties, boundary),
+            data: 0,
+        })
+        .collect();
+    let mut ends = Vec::with_capacity(tokens.len());
+    let mut start = 0;
+    while start < tokens.len() {
+        let script = run_script(&tokens[start..]);
+        let mut end = start + 1;
+        while end < tokens.len() {
+            let s = tokens[end].ch.script();
+            if !neutral(s) && s != script {
+                break;
+            }
+            end += 1;
+        }
+        let mut parser = Parser::new(script, tokens[start..end].iter().copied());
+        let mut cluster = CharCluster::new();
+        while parser.next(&mut cluster) {
+            ends.push(cluster.range().to_range().end);
+        }
+        start = end;
+    }
+    // Whatever the parser left (it never should) ends at the text's end.
+    if ends.last() != Some(&text.len()) && !text.is_empty() {
+        ends.push(text.len());
+    }
+    pair_flags(text, ends)
+}
+
+/// A flag is two regional indicators; the parser gives one cluster each, so they are
+/// joined in pairs from the start of each run of them.
+fn pair_flags(text: &str, ends: Vec<usize>) -> Vec<usize> {
+    let regional = |c: char| ('\u{1F1E6}'..='\u{1F1FF}').contains(&c);
+    let mut out = Vec::with_capacity(ends.len());
+    let mut start = 0;
+    let mut pending = false;
+    for end in ends {
+        let lone = text[start..end].chars().count() == 1
+            && text[start..end].chars().next().is_some_and(regional);
+        if lone && pending {
+            out.pop();
+            out.push(end);
+            pending = false;
+        } else {
+            out.push(end);
+            pending = lone;
+        }
+        start = end;
+    }
+    out
+}

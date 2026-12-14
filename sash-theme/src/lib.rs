@@ -453,6 +453,75 @@ impl Theme {
     }
 }
 
+/// The Text Editor's colours (owner, 2026-12-14; docs/design.md, "TEXT EDITOR", from
+/// the design 17). Dark: the design's (the accent presets' swatches); light: PROPOSAL,
+/// darkened to keep 4.5:1 on the light page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Code {
+    /// Markdown's heading and list marks, a link's text: the accent.
+    pub mark: Color,
+    /// TOML and INI section headers.
+    pub table: Color,
+    /// Keys.
+    pub key: Color,
+    /// Strings, and a done task box `[x]`.
+    pub string: Color,
+    /// Numbers and booleans, inline code, and an open task box `[ ]`.
+    pub number: Color,
+    /// Comments and Markdown's quiet marks (`**`, a link's brackets, code fences).
+    pub comment: Color,
+    /// A fenced code block's line fill (the design's 3.5%, in whole percent: 4%).
+    pub block: Color,
+    /// The selection: the accent at 35%.
+    pub selection: Color,
+    /// Every find match: amber at 32%, with an edge of amber at 60%.
+    pub found: Color,
+    pub found_edge: Color,
+    /// The current match: amber, with its text in `on_current`.
+    pub current: Color,
+    pub on_current: Color,
+}
+
+impl Theme {
+    /// The Text Editor's colours for this appearance and accent.
+    pub const fn code(&self) -> Code {
+        let dark = matches!(self.mode, Mode::Dark);
+        let (table, key, string, number, on_current, block) = if dark {
+            (
+                Accent::Purple.color(Mode::Dark),
+                Color::hex(0x6EA8FE),
+                Accent::Green.color(Mode::Dark),
+                Accent::Amber.color(Mode::Dark),
+                Color::hex(0x1A1200),
+                WHITE.at(4),
+            )
+        } else {
+            (
+                Color::hex(0x6D28D9),
+                Color::hex(0x0550AE),
+                Color::hex(0x116329),
+                Color::hex(0x7D4E00),
+                WHITE,
+                Color::hex(0x1B2126).at(4),
+            )
+        };
+        Code {
+            mark: self.accent,
+            table,
+            key,
+            string,
+            number,
+            comment: self.tertiary,
+            block,
+            selection: self.accent.at(35),
+            found: number.at(32),
+            found_edge: number.at(60),
+            current: number,
+            on_current,
+        }
+    }
+}
+
 /// The overlay levels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Overlay {
@@ -620,6 +689,67 @@ mod tests {
             .split(", ")
             .map(str::to_string)
             .collect()
+    }
+
+    /// The Text Editor's colours (design 17): the dark ones are the design's; every
+    /// syntax colour keeps 4.5:1 on the editor's page in both appearances, also inside
+    /// a code block and on the current line; the current match's text keeps 4.5:1 on
+    /// it. Comments use the tertiary token (reported, as everywhere it is used).
+    #[test]
+    fn the_code_colours_are_the_design_and_readable() {
+        let dark = Theme::DARK.code();
+        assert_eq!(dark.mark, Color::hex(0x5EC4BE));
+        assert_eq!(dark.table, Color::hex(0xA78BFA));
+        assert_eq!(dark.key, Color::hex(0x6EA8FE));
+        assert_eq!(dark.string, Color::hex(0x7BD389));
+        assert_eq!(dark.number, Color::hex(0xE8B04B));
+        assert_eq!(dark.on_current, Color::hex(0x1A1200));
+        assert_eq!(dark.selection, Color::hex(0x5EC4BE).at(35));
+        assert_eq!(dark.found, Color::hex(0xE8B04B).at(32));
+        assert_eq!(dark.found_edge, Color::hex(0xE8B04B).at(60));
+        let spec = SPEC.split_whitespace().collect::<Vec<_>>().join(" ");
+        for text in [
+            "headers in purple #A78BFA",
+            "keys in blue #6EA8FE",
+            "strings in green #7BD389",
+            "numbers and booleans in amber #E8B04B",
+            "dark text #1A1200",
+        ] {
+            assert!(spec.contains(text), "{text}");
+        }
+        for theme in [Theme::DARK, Theme::LIGHT] {
+            let code = theme.code();
+            let page = theme.page;
+            let block = over(code.block, page);
+            let line = over(theme.overlays[1], page);
+            for (name, ink) in [
+                ("mark", code.mark),
+                ("table", code.table),
+                ("key", code.key),
+                ("string", code.string),
+                ("number", code.number),
+            ] {
+                for (on, bg) in [("page", page), ("block", block), ("line", line)] {
+                    let ratio = contrast(ink, bg);
+                    assert!(
+                        ratio >= TEXT_CONTRAST,
+                        "{:?} {name} on {on}: {ratio:.2}",
+                        theme.mode
+                    );
+                }
+            }
+            let ratio = contrast(code.on_current, over(code.current, page));
+            assert!(
+                ratio >= TEXT_CONTRAST,
+                "{:?} current match: {ratio:.2}",
+                theme.mode
+            );
+            println!(
+                "{:?}: comment (tertiary) on the page {:.2}",
+                theme.mode,
+                contrast(code.comment, page)
+            );
+        }
     }
 
     #[test]

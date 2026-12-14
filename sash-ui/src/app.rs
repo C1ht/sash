@@ -82,6 +82,8 @@ use smithay_client_toolkit::{
     },
 };
 
+use std::path::PathBuf;
+
 use crate::{
     canvas::Canvas,
     damage::Damage,
@@ -95,6 +97,7 @@ use crate::{
             sash_dismiss_grab_v1::{self, SashDismissGrabV1},
             sash_shell_v1::{self, SashShellV1},
         },
+        text_editor::sash_text_editor_v1::{self, SashTextEditorV1},
     },
 };
 
@@ -166,6 +169,35 @@ impl std::fmt::Debug for ShellEvent {
 mod transfer;
 pub use transfer::{DropAction, Received, Transfer};
 
+/// What sash-wm passes to the Text Editor (sash_text_editor_v1). A path is the user's
+/// own data: no Debug output of it.
+pub enum EditorEvent {
+    /// The user asked for an empty document.
+    NewDocument,
+    /// Open this file (an absolute path).
+    Open(PathBuf),
+}
+
+impl std::fmt::Debug for EditorEvent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            EditorEvent::NewDocument => write!(f, "NewDocument"),
+            EditorEvent::Open(_) => write!(f, "Open"),
+        }
+    }
+}
+
+/// How the compositor shows a window (from its configure).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WindowLook {
+    pub maximized: bool,
+    /// The window has the keyboard focus (xdg's activated state).
+    pub focused: bool,
+    /// The window draws its own top row (asked with `WindowSpec::own_bar` and granted:
+    /// client-side decorations); false when the compositor draws a bar.
+    pub own_bar: bool,
+}
+
 /// What the app is told.
 #[derive(Debug)]
 pub enum Event {
@@ -189,6 +221,13 @@ pub enum Event {
         focused: bool,
     },
     Shell(ShellEvent),
+    /// sash_text_editor_v1, to the Text Editor.
+    Editor(EditorEvent),
+    /// A window's look changed (maximized, focused, its own top row granted).
+    WindowLook {
+        surface: SurfaceId,
+        look: WindowLook,
+    },
     /// An activation token asked for with `Ctl::token`.
     Token {
         tag: u64,
@@ -277,6 +316,7 @@ enum Command {
     StopRepeat,
     CreateLayer(SurfaceId, PanelSpec),
     CreateWindow(SurfaceId, WindowSpec),
+    SetTitle(SurfaceId, String),
     CreatePopup(SurfaceId, PopupSpec),
     SetIconRect(String, SurfaceId, Rect),
     SetBlur(SurfaceId, Option<(Rect, u32)>),
@@ -290,6 +330,11 @@ enum Command {
     StartSettings,
     StartFiles,
     StartSoftware,
+    StartTextEditor,
+    OpenInTextEditor(String),
+    MoveWindow(SurfaceId),
+    SetMaximized(SurfaceId, bool),
+    MinimizeWindow(SurfaceId),
     ExitSession,
     DismissGrab(SurfaceId),
     Token(u64, Option<SurfaceId>),
@@ -314,6 +359,7 @@ pub struct Ctl {
     settings_bound: bool,
     blur_bound: bool,
     lock_bound: bool,
+    text_editor_bound: bool,
     waker: Waker,
     /// The runtime's clock (what inputs, frames and timers carry as `now`).
     epoch: Instant,
@@ -466,6 +512,45 @@ impl Ctl {
         self.commands.push(Command::StartSoftware);
     }
 
+    /// Whether files can be opened in the Text Editor through sash-wm
+    /// (sash_text_editor_v1 bound: the shell and Files).
+    pub fn has_text_editor(&self) -> bool {
+        self.text_editor_bound
+    }
+
+    /// Asks sash-wm to start the Text Editor (a new empty document when it runs).
+    pub fn start_text_editor(&mut self) {
+        self.commands.push(Command::StartTextEditor);
+    }
+
+    /// Asks sash-wm to open `path` (absolute, UTF-8) in the Text Editor.
+    pub fn open_in_text_editor(&mut self, path: &str) {
+        self.commands
+            .push(Command::OpenInTextEditor(path.to_owned()));
+    }
+
+    /// Starts moving the window `surface` with the pointer (its own top row: a press
+    /// on it). Uses the latest pointer press.
+    pub fn move_window(&mut self, surface: SurfaceId) {
+        self.commands.push(Command::MoveWindow(surface));
+    }
+
+    /// Maximizes the window `surface` or makes it normal again (its own button).
+    pub fn set_maximized(&mut self, surface: SurfaceId, on: bool) {
+        self.commands.push(Command::SetMaximized(surface, on));
+    }
+
+    /// Minimizes the window `surface` (its own button).
+    pub fn minimize_window(&mut self, surface: SurfaceId) {
+        self.commands.push(Command::MinimizeWindow(surface));
+    }
+
+    /// Changes the title of the window `surface` (the Text Editor's file name).
+    pub fn set_title(&mut self, surface: SurfaceId, title: &str) {
+        self.commands
+            .push(Command::SetTitle(surface, title.to_owned()));
+    }
+
     pub fn exit_session(&mut self) {
         self.commands.push(Command::ExitSession);
     }
@@ -606,6 +691,9 @@ pub struct WindowSpec {
     /// The size it opens at (logical), when the compositor lets it choose.
     pub size: (u32, u32),
     pub min_size: (u32, u32),
+    /// The window draws its own top row (the Text Editor): it asks for client-side
+    /// decorations; `Event::WindowLook` says whether it got them.
+    pub own_bar: bool,
 }
 
 struct Surf {
@@ -617,6 +705,8 @@ struct Surf {
     last: Option<usize>,
     pending: Damage,
     frame_pending: bool,
+    /// A window's look as last told to the app.
+    look: Option<WindowLook>,
 }
 
 struct Inner<A: App> {
@@ -657,6 +747,7 @@ struct Inner<A: App> {
     shell: Option<SashShellV1>,
     settings: Option<SashSettingsV1>,
     blur: Option<SashBlurV1>,
+    text_editor: Option<SashTextEditorV1>,
     activation: Option<XdgActivationV1>,
     _list: Option<ExtForeignToplevelListV1>,
     /// Window list handles: their key and what they said since the last `done`.
@@ -734,6 +825,7 @@ impl<A: App> Runtime<A> {
         let activation = bind_optional::<XdgActivationV1, A>(&globals, &qh);
         let settings = bind_optional::<SashSettingsV1, A>(&globals, &qh);
         let blur = bind_optional::<SashBlurV1, A>(&globals, &qh);
+        let text_editor = bind_optional::<SashTextEditorV1, A>(&globals, &qh);
         let data_manager = transfer::Transfers::bind::<A>(&globals, &qh);
         let epoch = Instant::now();
         let event_loop = EventLoop::try_new().map_err(|err| Error::Io(io::Error::other(err)))?;
@@ -778,6 +870,7 @@ impl<A: App> Runtime<A> {
                 settings_bound: settings.is_some(),
                 blur_bound: blur.is_some(),
                 lock_bound: can_lock,
+                text_editor_bound: text_editor.is_some(),
                 waker: Waker(wake_tx),
             },
             surfaces: HashMap::new(),
@@ -798,6 +891,7 @@ impl<A: App> Runtime<A> {
             shell,
             settings,
             blur,
+            text_editor,
             activation,
             _list: list,
             windows: HashMap::new(),
@@ -928,6 +1022,7 @@ impl<A: App> Inner<A> {
                             last: None,
                             pending: Damage::default(),
                             frame_pending: false,
+                            look: None,
                         },
                     );
                 }
@@ -1049,6 +1144,60 @@ impl<A: App> Inner<A> {
                     shell.start_software();
                 }
             }
+            Command::StartTextEditor => {
+                if let Some(editor) = &self.text_editor {
+                    editor.start();
+                }
+            }
+            Command::OpenInTextEditor(path) => {
+                if let Some(editor) = &self.text_editor {
+                    editor.open(path);
+                }
+            }
+            Command::SetTitle(id, title) => {
+                if let Some(Surf {
+                    layer: Role::Window(window),
+                    ..
+                }) = self.surfaces.get(&id)
+                {
+                    window.set_title(title);
+                }
+            }
+            Command::MoveWindow(id) => {
+                if let (
+                    Some(Surf {
+                        layer: Role::Window(window),
+                        ..
+                    }),
+                    Some(seat),
+                    Some(serial),
+                ) = (self.surfaces.get(&id), &self.seat, self.press_serial)
+                {
+                    window.move_(seat, serial);
+                }
+            }
+            Command::SetMaximized(id, on) => {
+                if let Some(Surf {
+                    layer: Role::Window(window),
+                    ..
+                }) = self.surfaces.get(&id)
+                {
+                    if on {
+                        window.set_maximized();
+                    } else {
+                        window.unset_maximized();
+                    }
+                }
+            }
+            Command::MinimizeWindow(id) => {
+                if let Some(Surf {
+                    layer: Role::Window(window),
+                    ..
+                }) = self.surfaces.get(&id)
+                {
+                    window.set_minimized();
+                }
+            }
             Command::ExitSession => {
                 if let Some(shell) = &self.shell {
                     shell.exit_session();
@@ -1105,7 +1254,12 @@ impl<A: App> Inner<A> {
             return;
         };
         let surface = self.compositor.create_surface(&self.qh);
-        let window = xdg.create_window(surface, WindowDecorations::RequestServer, &self.qh);
+        let decorations = if spec.own_bar {
+            WindowDecorations::RequestClient
+        } else {
+            WindowDecorations::RequestServer
+        };
+        let window = xdg.create_window(surface, decorations, &self.qh);
         window.set_title(spec.title.clone());
         window.set_app_id(spec.app_id.clone());
         window.set_min_size(Some(spec.min_size));
@@ -1120,6 +1274,7 @@ impl<A: App> Inner<A> {
                 last: None,
                 pending: Damage::default(),
                 frame_pending: false,
+                look: None,
             },
         );
     }
@@ -1201,6 +1356,7 @@ impl<A: App> Inner<A> {
                 last: None,
                 pending: Damage::default(),
                 frame_pending: false,
+                look: None,
             },
         );
     }
@@ -1253,6 +1409,7 @@ impl<A: App> Inner<A> {
                 last: None,
                 pending: Damage::default(),
                 frame_pending: false,
+                look: None,
             },
         );
     }
@@ -1364,6 +1521,7 @@ impl<A: App> Inner<A> {
             | Keysym::Home
             | Keysym::End
             | Keysym::F2
+            | Keysym::F3
             | Keysym::F10
             | Keysym::Menu => false,
             _ => {
@@ -1399,6 +1557,7 @@ impl<A: App> Inner<A> {
             Keysym::BackSpace => Key::Backspace,
             Keysym::Delete => Key::Delete,
             Keysym::F2 => Key::F2,
+            Keysym::F3 => Key::F3,
             Keysym::Menu => Key::Menu,
             Keysym::F10 if self.shift => Key::Menu,
             Keysym::Page_Up => Key::PageUp,
@@ -1673,6 +1832,17 @@ impl<A: App> WindowHandler for Inner<A> {
         let Some(id) = self.id_of(window.wl_surface()) else {
             return;
         };
+        let look = WindowLook {
+            maximized: configure.is_maximized(),
+            focused: configure.is_activated(),
+            own_bar: configure.decoration_mode
+                == smithay_client_toolkit::shell::xdg::window::DecorationMode::Client,
+        };
+        let s = self.surfaces.get_mut(&id).expect("found");
+        if s.look != Some(look) {
+            s.look = Some(look);
+            self.tell(Event::WindowLook { surface: id, look });
+        }
         let s = self.surfaces.get_mut(&id).expect("found");
         // The compositor's size, else the one the window asked for.
         let size = (
@@ -1798,6 +1968,11 @@ impl<A: App> PointerHandler for Inner<A> {
                 PointerEventKind::Axis { vertical, .. } if vertical.absolute != 0.0 => {
                     Pointer::Scroll {
                         dy: vertical.absolute,
+                    }
+                }
+                PointerEventKind::Axis { horizontal, .. } if horizontal.absolute != 0.0 => {
+                    Pointer::ScrollSideways {
+                        dx: horizontal.absolute,
                     }
                 }
                 _ => continue,
@@ -2095,6 +2270,23 @@ impl<A: App> Dispatch<SashSettingsV1, ()> for Inner<A> {
             },
         };
         inner.tell(event);
+    }
+}
+
+impl<A: App> Dispatch<SashTextEditorV1, ()> for Inner<A> {
+    fn event(
+        inner: &mut Self,
+        _: &SashTextEditorV1,
+        event: sash_text_editor_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let event = match event {
+            sash_text_editor_v1::Event::NewDocument => EditorEvent::NewDocument,
+            sash_text_editor_v1::Event::Open { path } => EditorEvent::Open(PathBuf::from(path)),
+        };
+        inner.tell(Event::Editor(event));
     }
 }
 

@@ -39,6 +39,17 @@ pub use shape::Line;
 
 pub use untrusted::ClientText;
 
+/// The byte offsets where the user-perceived characters (grapheme clusters, as the
+/// shaper groups them: a letter with its accents, an emoji sequence) of `text` end, in
+/// order; the last is `text.len()`. For the Text Editor's caret (owner, 2026-12-14).
+/// Never panics; empty text has none.
+pub fn cluster_ends(text: &str) -> Vec<usize> {
+    std::panic::catch_unwind(|| shape::cluster_ends(text)).unwrap_or_else(|_| {
+        // Whatever happens inside swash: one cluster per character.
+        text.char_indices().map(|(i, c)| i + c.len_utf8()).collect()
+    })
+}
+
 /// The glyph cache's size cap, over all sizes and scale factors (owner, after M14
 /// step 1).
 pub const CACHE_BYTES: usize = 4 * 1024 * 1024;
@@ -64,6 +75,8 @@ pub enum Family {
     /// DM Sans: the lock screen (owner, 2026-12-14). Its optical size follows the
     /// text size.
     DmSans,
+    /// JetBrains Mono: the Text Editor's text (owner, 2026-12-14), monospaced.
+    JetBrainsMono,
 }
 
 /// Letter spacing is clamped to this many logical pixels either way.
@@ -110,6 +123,7 @@ impl Style {
         let (low, high) = match self.family {
             Family::Manrope => (200, 800),
             Family::DmSans => (100, 1000),
+            Family::JetBrainsMono => (100, 800),
         };
         let tracking = if self.tracking.is_finite() {
             self.tracking.clamp(-MAX_TRACKING, MAX_TRACKING)
