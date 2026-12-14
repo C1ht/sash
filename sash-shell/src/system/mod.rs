@@ -13,6 +13,7 @@
 pub mod audio;
 pub mod bluetooth;
 pub mod brightness;
+pub mod host;
 pub mod pairing;
 pub mod wifi;
 
@@ -28,6 +29,7 @@ use std::{
 use audio::{Backend, Device, Endpoints, Level};
 use bluetooth::{Bluetooth, BluetoothState, DeviceId};
 use brightness::Brightness;
+use host::{Host, HostReply, HostRequest};
 use wifi::{Join, Progress, Refused, Secret, Ssid, Wifi, WifiState};
 
 /// While a Wi-Fi view is open, the state is read again this often.
@@ -60,7 +62,12 @@ pub enum WifiRequest {
     /// Ask the device for a fresh list of networks.
     Scan,
     Enable(bool),
+    /// Join a network; a new one is saved for this user only.
     Join(Ssid, Option<Secret>),
+    /// Join a network; a new one is saved for every user of the computer
+    /// (NetworkManager asks polkit for `settings.modify.system`: a password prompt).
+    /// A network already saved keeps whom it is saved for.
+    JoinForEveryone(Ssid, Option<Secret>),
     Disconnect,
     /// Delete the saved network with this SSID.
     Forget(Ssid),
@@ -75,6 +82,9 @@ pub enum Joined {
     /// 802.1X or WEP (known limit).
     Unsupported,
     Failed,
+    /// Saving it for every user was refused (polkit said no, or the password prompt
+    /// was cancelled).
+    NotAllowed,
 }
 
 /// Bluetooth requests (their own thread: BlueZ answers Connect only when done).
@@ -132,6 +142,9 @@ pub enum Request {
     SetBrightness(u8),
     Wifi(WifiRequest),
     Bluetooth(BluetoothRequest),
+    /// The time zone, automatic time, the computer name (`System::with_host`; the
+    /// replies come from `System::host_replies`).
+    Host(HostRequest),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -170,6 +183,11 @@ pub struct System {
     bluetooth: Option<Sender<BluetoothRequest>>,
     prompts: Option<pairing::Prompts>,
     replies: Receiver<Reply>,
+    /// The host thread (`with_host`), its replies, and the wake it calls.
+    host: Option<Sender<HostRequest>>,
+    host_replies: Receiver<HostReply>,
+    host_outbox: Sender<HostReply>,
+    wake: Arc<dyn Fn() + Send + Sync>,
 }
 
 impl System {
@@ -199,8 +217,9 @@ impl System {
             wifi,
             bluetooth,
         } = backends;
-        let wake = Arc::new(wake);
+        let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(wake);
         let (requests, inbox) = channel::<Request>();
+        let (host_outbox, host_replies) = channel::<HostReply>();
         let (outbox, replies) = channel::<Reply>();
         let wifi = wifi.and_then(|backend| {
             let (tx, rx) = channel::<WifiRequest>();
@@ -234,9 +253,10 @@ impl System {
                 .ok()
                 .map(|_| tx)
         });
+        let w = wake.clone();
         let spawned = std::thread::Builder::new()
             .name("sash-system".into())
-            .spawn(move || worker(audio, brightness, inbox, outbox, move || wake()));
+            .spawn(move || worker(audio, brightness, inbox, outbox, move || w()));
         if let Err(err) = spawned {
             eprintln!("sash-shell: the system thread did not start: {err}");
         }
@@ -246,7 +266,36 @@ impl System {
             bluetooth,
             prompts,
             replies,
+            host: None,
+            host_replies,
+            host_outbox,
+            wake,
         }
+    }
+
+    /// Starts the host thread ("sash-host": timedated and hostnamed, whose changes
+    /// wait for a password) with `backend`. Its replies come from `host_replies`, with
+    /// the same wake as the others.
+    pub fn with_host(mut self, backend: Box<dyn Host>) -> Self {
+        let (tx, rx) = channel::<HostRequest>();
+        let (out, w) = (self.host_outbox.clone(), self.wake.clone());
+        self.host = std::thread::Builder::new()
+            .name("sash-host".into())
+            .spawn(move || host::worker(backend, rx, out, move || w()))
+            .map_err(|err| eprintln!("sash-shell: the host thread did not start: {err}"))
+            .ok()
+            .map(|_| tx);
+        self
+    }
+
+    /// Whether the host thread runs (timedated or hostnamed may still be missing).
+    pub fn has_host(&self) -> bool {
+        self.host.is_some()
+    }
+
+    /// The host replies that arrived (call on `Event::Woken`, with `replies`).
+    pub fn host_replies(&self) -> Vec<HostReply> {
+        self.host_replies.try_iter().collect()
     }
 
     /// Whether Wi-Fi has a backend (NetworkManager may still be missing).
@@ -269,6 +318,11 @@ impl System {
             Request::Bluetooth(r) => {
                 if let Some(bluetooth) = &self.bluetooth {
                     let _ = bluetooth.send(r);
+                }
+            }
+            Request::Host(r) => {
+                if let Some(host) = &self.host {
+                    let _ = host.send(r);
                 }
             }
             r => {
@@ -314,7 +368,7 @@ fn worker(
                 }
                 Request::SetBrightness(p) => light = Some(Some(p)),
                 // Routed to their threads by `send`.
-                Request::Wifi(_) | Request::Bluetooth(_) => {}
+                Request::Wifi(_) | Request::Bluetooth(_) | Request::Host(_) => {}
             }
         }
         if let Some(set) = light {
@@ -425,18 +479,12 @@ fn wifi_worker(
                     backend.set_enabled(on);
                 }
                 WifiRequest::Join(ssid, password) => {
-                    let had = password.is_some();
-                    match backend.connect(&ssid.0, password.as_ref()) {
-                        Ok(join) => joining = Some((ssid, join, Instant::now(), had)),
-                        Err(why) => sent.push(Reply::Joined(
-                            ssid,
-                            match why {
-                                Refused::NeedsPassword => Joined::NeedsPassword,
-                                Refused::Unsupported => Joined::Unsupported,
-                                Refused::Failed => Joined::Failed,
-                            },
-                        )),
-                    }
+                    let started = backend.connect(&ssid.0, password.as_ref());
+                    start_join(started, ssid, password.is_some(), &mut joining, &mut sent);
+                }
+                WifiRequest::JoinForEveryone(ssid, password) => {
+                    let started = backend.connect_for_everyone(&ssid.0, password.as_ref());
+                    start_join(started, ssid, password.is_some(), &mut joining, &mut sent);
                 }
                 WifiRequest::Disconnect => {
                     backend.disconnect();
@@ -483,6 +531,28 @@ fn wifi_worker(
             }
         }
         wake();
+    }
+}
+
+/// A join that started is watched; one that was refused is answered at once.
+fn start_join(
+    started: Result<Join, Refused>,
+    ssid: Ssid,
+    had: bool,
+    joining: &mut Option<(Ssid, Join, Instant, bool)>,
+    sent: &mut Vec<Reply>,
+) {
+    match started {
+        Ok(join) => *joining = Some((ssid, join, Instant::now(), had)),
+        Err(why) => sent.push(Reply::Joined(
+            ssid,
+            match why {
+                Refused::NeedsPassword => Joined::NeedsPassword,
+                Refused::Unsupported => Joined::Unsupported,
+                Refused::Failed => Joined::Failed,
+                Refused::NotAllowed => Joined::NotAllowed,
+            },
+        )),
     }
 }
 
@@ -786,6 +856,9 @@ mod tests {
         fn connect(&mut self, _: &[u8], _: Option<&Secret>) -> Result<Join, Refused> {
             Ok(Join::for_tests())
         }
+        fn connect_for_everyone(&mut self, _: &[u8], _: Option<&Secret>) -> Result<Join, Refused> {
+            Err(Refused::NotAllowed)
+        }
         fn progress(&mut self, _: &Join) -> Progress {
             Progress::Activating
         }
@@ -860,6 +933,23 @@ mod tests {
         };
         assert_eq!(outcome, Joined::NeedsPassword);
         assert_eq!(*log.lock().unwrap(), vec!["cancel"]);
+    }
+
+    /// A join for every user that polkit refused is said as NotAllowed (not as a
+    /// wrong password), and the state is read back.
+    #[test]
+    fn a_refused_join_for_everyone() {
+        let (tx, replies) = run_wifi(Slow::default());
+        tx.send(WifiRequest::JoinForEveryone(
+            wifi::Ssid(b"Library".to_vec()),
+            Some(Secret::new("password1".into())),
+        ))
+        .unwrap();
+        assert_eq!(
+            next_wifi(&replies),
+            Reply::Joined(wifi::Ssid(b"Library".to_vec()), Joined::NotAllowed)
+        );
+        assert!(matches!(next_wifi(&replies), Reply::Wifi(Some(_))));
     }
 
     /// A stand-in adapter: powered as asked; connecting the mouse fails.

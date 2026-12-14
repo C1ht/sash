@@ -10,8 +10,11 @@
 //! What NetworkManager's default polkit rules let the active session do without a
 //! password prompt, and nothing else: `enable-disable-wifi`, `wifi.scan`,
 //! `network-control`, `settings.modify.own`. A new network is saved for this user only
-//! (`connection.permissions` = `user:<login>`), never for all users (that needs an
-//! administrator). Enterprise (802.1X) and WEP networks are shown but not joined.
+//! (`connection.permissions` = `user:<login>`), unless Settings asks for every user
+//! (`connect_for_everyone`: empty permissions, which needs `settings.modify.system`,
+//! `auth_admin_keep`: polkit asks sash-shell's agent for a password, so those calls
+//! wait up to `host::ASK_TIMEOUT` on their own connection). Enterprise (802.1X) and WEP
+//! networks are shown but not joined.
 //!
 //! Network names (SSIDs: bytes, not always UTF-8) are client text, never logged or
 //! recorded; a password is a `Secret` (no Debug, no Display), passed to
@@ -229,11 +232,14 @@ pub fn arrange(mut networks: Vec<Network>) -> Vec<Network> {
     out
 }
 
-/// The settings of a new connection for `ssid`, saved for `user` only; the
-/// password, when given, as a WPA-PSK (or SAE) key NetworkManager keeps.
+/// The settings of a new connection for `ssid`, saved for `user` only (None: for every
+/// user, empty permissions); the password, when given, as a WPA-PSK (or SAE) key
+/// NetworkManager keeps (psk-flags 0, NM_SETTING_SECRET_FLAG_NONE: stored by
+/// NetworkManager in its own root-only file, which is also what a connection for every
+/// user needs; agent-owned secrets would need a secret agent, and Sash has none).
 pub fn new_connection(
     ssid: &[u8],
-    user: &str,
+    user: Option<&str>,
     password: Option<&Secret>,
     sae_only: bool,
 ) -> HashMap<&'static str, HashMap<&'static str, OwnedValue>> {
@@ -249,8 +255,11 @@ pub fn new_connection(
             ),
             (
                 "permissions",
-                // The documented form "[type]:[id]:[reserved]" (nm-settings-dbus(5)).
-                value(Value::from(vec![format!("user:{user}:")])),
+                // The documented form "[type]:[id]:[reserved]" (nm-settings-dbus(5));
+                // an empty list: every user.
+                value(Value::from(
+                    user.map(|u| vec![format!("user:{u}:")]).unwrap_or_default(),
+                )),
             ),
         ]),
     );
@@ -293,6 +302,8 @@ pub fn valid_user(user: &str) -> bool {
 pub struct Join {
     active: String,
     created: Option<String>,
+    /// The connection made is for every user (deleting it may ask for a password).
+    everyone: bool,
 }
 
 impl Join {
@@ -301,6 +312,7 @@ impl Join {
         Self {
             active: "/".into(),
             created: None,
+            everyone: false,
         }
     }
 }
@@ -314,6 +326,9 @@ pub enum Refused {
     Unsupported,
     /// NetworkManager refused or did not answer.
     Failed,
+    /// Saving for every user was refused (polkit said no, or the prompt was
+    /// cancelled).
+    NotAllowed,
 }
 
 /// How a join is going.
@@ -331,6 +346,15 @@ pub trait Wifi: Send {
     fn set_enabled(&mut self, on: bool) -> bool;
     fn scan(&mut self) -> bool;
     fn connect(&mut self, ssid: &[u8], password: Option<&Secret>) -> Result<Join, Refused>;
+    /// As `connect`, but a new network is saved for every user (an administrator's
+    /// password is asked for). Backends that cannot do it refuse.
+    fn connect_for_everyone(
+        &mut self,
+        _ssid: &[u8],
+        _password: Option<&Secret>,
+    ) -> Result<Join, Refused> {
+        Err(Refused::Failed)
+    }
     /// Where `join` is; a failed join of a new network deletes its connection.
     fn progress(&mut self, join: &Join) -> Progress;
     /// Gives up on `join` (too slow): it is stopped, and a new network's connection
@@ -395,6 +419,8 @@ struct Snapshot {
 /// NetworkManager over the system bus (opened on first use).
 pub struct NetworkManager {
     connection: Option<Connection>,
+    /// For calls that may wait for a password (host::ASK_TIMEOUT), opened on first use.
+    asks: Option<Connection>,
     user: String,
     /// Whether to open the system bus (false with a given test connection).
     system: bool,
@@ -409,6 +435,7 @@ impl NetworkManager {
             .find(|u| valid_user(u))?;
         Some(Self {
             connection: None,
+            asks: None,
             user,
             system: true,
         })
@@ -417,9 +444,49 @@ impl NetworkManager {
     /// Over a connection already made (tests: a stand-in NetworkManager).
     pub fn with_connection(connection: Connection, user: &str) -> Self {
         Self {
+            asks: Some(connection.clone()),
             connection: Some(connection),
             user: user.to_owned(),
             system: false,
+        }
+    }
+
+    /// Over connections already made: one for reads, one for calls that wait for a
+    /// password (tests).
+    pub fn with_connections(reads: Connection, asks: Connection, user: &str) -> Self {
+        Self {
+            connection: Some(reads),
+            asks: Some(asks),
+            user: user.to_owned(),
+            system: false,
+        }
+    }
+
+    /// A call that may wait for a password prompt, on its own connection.
+    fn ask<B, R>(&mut self, path: &str, iface: &str, method: &str, body: &B) -> zbus::Result<R>
+    where
+        B: zbus::export::serde::Serialize + zbus::zvariant::DynamicType,
+        R: for<'d> zbus::export::serde::Deserialize<'d> + zbus::zvariant::Type,
+    {
+        if self.asks.is_none() && self.system {
+            self.asks = zbus::blocking::connection::Builder::system()
+                .and_then(|b| b.method_timeout(super::host::ASK_TIMEOUT).build())
+                .ok();
+        }
+        let bus = self.asks.clone().ok_or(zbus::Error::InterfaceNotFound)?;
+        let reply = bus.call_method(Some(NM), path, Some(iface), method, body)?;
+        reply.body().deserialize::<R>()
+    }
+
+    /// Deletes a connection made for a join (one for every user on the asking
+    /// connection).
+    fn delete_created(&mut self, join: &Join) {
+        if let Some(created) = &join.created {
+            if join.everyone {
+                let _ = self.ask::<_, ()>(created, CONNECTION, "Delete", &());
+            } else {
+                let _ = self.call::<_, ()>(created, CONNECTION, "Delete", &());
+            }
         }
     }
 
@@ -549,7 +616,111 @@ impl NetworkManager {
         Ok(Join {
             active: active.to_string(),
             created: None,
+            everyone: false,
         })
+    }
+
+    /// `connect`, for this user only or (`everyone`) for every user.
+    fn join(
+        &mut self,
+        ssid: &[u8],
+        password: Option<&Secret>,
+        everyone: bool,
+    ) -> Result<Join, Refused> {
+        if ssid.is_empty() || ssid.len() > SSID_MAX {
+            return Err(Refused::Unsupported);
+        }
+        let snap = self.snapshot().map_err(|_| Refused::Failed)?;
+        let device = snap.device.clone().ok_or(Refused::Failed)?;
+        let ap = snap
+            .aps
+            .iter()
+            .filter(|a| a.ssid == ssid)
+            .max_by_key(|a| a.strength)
+            .ok_or(Refused::Unsupported)?;
+        let (ap_path, security, sae_only) = (ap.path.clone(), ap.security, ap.sae_only);
+        let password = match (security, password) {
+            (Security::Unsupported, _) => return Err(Refused::Unsupported),
+            (Security::Open, _) => None,
+            (Security::Personal, Some(p)) if !p.valid() => return Err(Refused::NeedsPassword),
+            (Security::Personal, p) => p,
+        };
+        let saved = snap
+            .saved
+            .iter()
+            .find(|(_, s)| s == ssid)
+            .map(|(p, _)| p.clone());
+        // A refusal on the asking connection is told apart from other failures.
+        let asked = |e: zbus::Error| {
+            if super::host::refused(&e) {
+                Refused::NotAllowed
+            } else {
+                Refused::Failed
+            }
+        };
+        match (saved, password) {
+            // Saved, no new password: as it is.
+            (Some(path), None) => self.activate(&path, &device, &ap_path),
+            // Saved, a new password: its secret replaced, then used.
+            (Some(path), Some(password)) => {
+                let mut s: Settings = self
+                    .call(path.as_str(), CONNECTION, "GetSettings", &())
+                    .map_err(|_| Refused::Failed)?;
+                let value = |v: Value<'_>| OwnedValue::try_from(v).expect("a plain value");
+                let sec = s.entry("802-11-wireless-security".into()).or_default();
+                sec.insert("psk".into(), value(Value::from(password.0.clone())));
+                sec.insert("psk-flags".into(), value(Value::from(0u32)));
+                sec.entry("key-mgmt".into()).or_insert_with(|| {
+                    value(Value::from(if sae_only { "sae" } else { "wpa-psk" }))
+                });
+                if everyone {
+                    // It may be saved for every user: the change may ask.
+                    self.ask::<_, ()>(path.as_str(), CONNECTION, "Update", &(s,))
+                        .map_err(asked)?;
+                } else {
+                    self.call::<_, ()>(path.as_str(), CONNECTION, "Update", &(s,))
+                        .map_err(|_| Refused::Failed)?;
+                }
+                self.activate(&path, &device, &ap_path)
+            }
+            // A Personal network never saved, without a password: ask for one.
+            (None, None) if security == Security::Personal => Err(Refused::NeedsPassword),
+            // New: saved for every user (asks for a password)...
+            (None, password) if everyone => {
+                let settings = new_connection(ssid, None, password, sae_only);
+                let (created, active): (OwnedObjectPath, OwnedObjectPath) = self
+                    .ask(
+                        NM_PATH,
+                        NM,
+                        "AddAndActivateConnection",
+                        &(settings, &device, &ap_path),
+                    )
+                    .map_err(asked)?;
+                Ok(Join {
+                    active: active.to_string(),
+                    created: Some(created.to_string()),
+                    everyone: true,
+                })
+            }
+            // ...or for this user only.
+            (None, password) => {
+                let user = self.user.clone();
+                let settings = new_connection(ssid, Some(&user), password, sae_only);
+                let (created, active): (OwnedObjectPath, OwnedObjectPath) = self
+                    .call(
+                        NM_PATH,
+                        NM,
+                        "AddAndActivateConnection",
+                        &(settings, &device, &ap_path),
+                    )
+                    .map_err(|_| Refused::Failed)?;
+                Ok(Join {
+                    active: active.to_string(),
+                    created: Some(created.to_string()),
+                    everyone: false,
+                })
+            }
+        }
     }
 }
 
@@ -604,68 +775,15 @@ impl Wifi for NetworkManager {
     }
 
     fn connect(&mut self, ssid: &[u8], password: Option<&Secret>) -> Result<Join, Refused> {
-        if ssid.is_empty() || ssid.len() > SSID_MAX {
-            return Err(Refused::Unsupported);
-        }
-        let snap = self.snapshot().map_err(|_| Refused::Failed)?;
-        let device = snap.device.clone().ok_or(Refused::Failed)?;
-        let ap = snap
-            .aps
-            .iter()
-            .filter(|a| a.ssid == ssid)
-            .max_by_key(|a| a.strength)
-            .ok_or(Refused::Unsupported)?;
-        let (ap_path, security, sae_only) = (ap.path.clone(), ap.security, ap.sae_only);
-        let password = match (security, password) {
-            (Security::Unsupported, _) => return Err(Refused::Unsupported),
-            (Security::Open, _) => None,
-            (Security::Personal, Some(p)) if !p.valid() => return Err(Refused::NeedsPassword),
-            (Security::Personal, p) => p,
-        };
-        let saved = snap
-            .saved
-            .iter()
-            .find(|(_, s)| s == ssid)
-            .map(|(p, _)| p.clone());
-        match (saved, password) {
-            // Saved, no new password: as it is.
-            (Some(path), None) => self.activate(&path, &device, &ap_path),
-            // Saved, a new password: its secret replaced, then used.
-            (Some(path), Some(password)) => {
-                let mut s: Settings = self
-                    .call(path.as_str(), CONNECTION, "GetSettings", &())
-                    .map_err(|_| Refused::Failed)?;
-                let value = |v: Value<'_>| OwnedValue::try_from(v).expect("a plain value");
-                let sec = s.entry("802-11-wireless-security".into()).or_default();
-                sec.insert("psk".into(), value(Value::from(password.0.clone())));
-                sec.insert("psk-flags".into(), value(Value::from(0u32)));
-                sec.entry("key-mgmt".into()).or_insert_with(|| {
-                    value(Value::from(if sae_only { "sae" } else { "wpa-psk" }))
-                });
-                self.call::<_, ()>(path.as_str(), CONNECTION, "Update", &(s,))
-                    .map_err(|_| Refused::Failed)?;
-                self.activate(&path, &device, &ap_path)
-            }
-            // A Personal network never saved, without a password: ask for one.
-            (None, None) if security == Security::Personal => Err(Refused::NeedsPassword),
-            // New: saved for this user only.
-            (None, password) => {
-                let user = self.user.clone();
-                let settings = new_connection(ssid, &user, password, sae_only);
-                let (created, active): (OwnedObjectPath, OwnedObjectPath) = self
-                    .call(
-                        NM_PATH,
-                        NM,
-                        "AddAndActivateConnection",
-                        &(settings, &device, &ap_path),
-                    )
-                    .map_err(|_| Refused::Failed)?;
-                Ok(Join {
-                    active: active.to_string(),
-                    created: Some(created.to_string()),
-                })
-            }
-        }
+        self.join(ssid, password, false)
+    }
+
+    fn connect_for_everyone(
+        &mut self,
+        ssid: &[u8],
+        password: Option<&Secret>,
+    ) -> Result<Join, Refused> {
+        self.join(ssid, password, true)
     }
 
     fn progress(&mut self, join: &Join) -> Progress {
@@ -681,12 +799,10 @@ impl Wifi for NetworkManager {
             // Deactivating, deactivated, or gone (NetworkManager drops it on failure).
             _ => Progress::Failed,
         };
-        if progress == Progress::Failed
-            && let Some(created) = &join.created
-        {
+        if progress == Progress::Failed {
             // A new network that did not work is not kept (a wrong password would
             // otherwise be retried as a saved network).
-            let _ = self.call::<_, ()>(created, CONNECTION, "Delete", &());
+            self.delete_created(join);
         }
         progress
     }
@@ -695,9 +811,7 @@ impl Wifi for NetworkManager {
         if let Ok(active) = OwnedObjectPath::try_from(join.active.clone()) {
             let _ = self.call::<_, ()>(NM_PATH, NM, "DeactivateConnection", &(active,));
         }
-        if let Some(created) = &join.created {
-            let _ = self.call::<_, ()>(created, CONNECTION, "Delete", &());
-        }
+        self.delete_created(join);
     }
 
     fn disconnect(&mut self) -> bool {
@@ -816,7 +930,7 @@ mod tests {
     fn a_new_connection_is_for_this_user_only() {
         let s = new_connection(
             b"Home",
-            "alex",
+            Some("alex"),
             Some(&Secret::new("password1".into())),
             false,
         );
@@ -832,8 +946,34 @@ mod tests {
             .unwrap(),
             "wpa-psk"
         );
-        let open = new_connection(b"Cafe", "alex", None, false);
+        let open = new_connection(b"Cafe", Some("alex"), None, false);
         assert!(!open.contains_key("802-11-wireless-security"));
+        // For every user: no permissions at all (not even an empty string), and the
+        // secret kept by NetworkManager, as for one user.
+        let all = new_connection(b"Home", None, Some(&Secret::new("password1".into())), true);
+        let perms =
+            Vec::<String>::try_from(all["connection"]["permissions"].try_clone().unwrap()).unwrap();
+        assert!(perms.is_empty());
+        let sec = &all["802-11-wireless-security"];
+        assert_eq!(
+            u32::try_from(sec["psk-flags"].try_clone().unwrap()).unwrap(),
+            0
+        );
+        assert_eq!(
+            String::try_from(sec["key-mgmt"].try_clone().unwrap()).unwrap(),
+            "sae"
+        );
+        assert_eq!(
+            String::try_from(sec["psk"].try_clone().unwrap()).unwrap(),
+            "password1"
+        );
+        assert_eq!(
+            s["802-11-wireless-security"]["psk-flags"]
+                .try_clone()
+                .map(|v| u32::try_from(v).unwrap())
+                .unwrap(),
+            0
+        );
         for bad in ["", "a b", "a:b", "../x", "é"] {
             assert!(!valid_user(bad), "{bad}");
         }
@@ -879,6 +1019,21 @@ mod stand_in {
         log: Log,
         enabled: bool,
     }
+
+    /// NetworkManager's refusal when polkit says no.
+    #[derive(zbus::DBusError, Debug)]
+    #[zbus(prefix = "org.freedesktop.NetworkManager")]
+    enum NmError {
+        #[zbus(error)]
+        ZBus(zbus::Error),
+        PermissionDenied(String),
+    }
+
+    /// A made-up password the stand-in's polkit refuses for every user.
+    const REFUSED: &str = "polkit says no";
+    /// How long a change for every user takes (the password prompt).
+    const TYPING: Duration = Duration::from_millis(600);
+
     #[zbus::interface(name = "org.freedesktop.NetworkManager")]
     impl Manager {
         #[zbus(property)]
@@ -919,7 +1074,7 @@ mod stand_in {
             settings: HashMap<String, HashMap<String, OwnedValue>>,
             device: OwnedObjectPath,
             ap: OwnedObjectPath,
-        ) -> (OwnedObjectPath, OwnedObjectPath) {
+        ) -> Result<(OwnedObjectPath, OwnedObjectPath), NmError> {
             let get = |g: &str, k: &str| {
                 settings
                     .get(g)
@@ -940,10 +1095,17 @@ mod stand_in {
                 device.as_str(),
                 ap.as_str()
             ));
-            (
+            if perms.is_empty() {
+                // For every user: polkit asks for a password first.
+                std::thread::sleep(TYPING);
+                if psk.as_deref() == Some(REFUSED) {
+                    return Err(NmError::PermissionDenied("not allowed".into()));
+                }
+            }
+            Ok((
                 path("/org/freedesktop/NetworkManager/Settings/9"),
                 path(ACTIVE),
-            )
+            ))
         }
     }
 
@@ -979,7 +1141,7 @@ mod stand_in {
     impl Wireless {
         #[zbus(property)]
         fn access_points(&self) -> Vec<OwnedObjectPath> {
-            (1..=4).map(|i| path(&format!("{AP}{i}"))).collect()
+            (1..=5).map(|i| path(&format!("{AP}{i}"))).collect()
         }
         #[zbus(property)]
         fn active_access_point(&self) -> OwnedObjectPath {
@@ -1087,6 +1249,103 @@ mod stand_in {
         }
     }
 
+    /// The stand-in's side of a socket pair.
+    fn stand_in(
+        a: std::os::unix::net::UnixStream,
+        l: Log,
+        st: Arc<Mutex<u32>>,
+    ) -> zbus::blocking::Connection {
+        let guid = zbus::Guid::generate();
+        let point = |ssid, strength, flags, rsn| Point {
+            ssid,
+            strength,
+            flags,
+            rsn,
+        };
+        zbus::blocking::connection::Builder::async_io_unix_stream(a)
+            .server(guid)
+            .unwrap()
+            .p2p()
+            .serve_at("/org/freedesktop", zbus::fdo::ObjectManager)
+            .unwrap()
+            .serve_at(
+                "/org/freedesktop/NetworkManager",
+                Manager {
+                    log: l.clone(),
+                    enabled: true,
+                },
+            )
+            .unwrap()
+            .serve_at(
+                DEV,
+                Device {
+                    log: l.clone(),
+                    kind: 2,
+                    state: 100,
+                    ip: IP4,
+                },
+            )
+            .unwrap()
+            .serve_at(IP4, Ip4)
+            .unwrap()
+            .serve_at(
+                WIRED,
+                Device {
+                    log: l.clone(),
+                    kind: 1,
+                    state: 30,
+                    ip: "/",
+                },
+            )
+            .unwrap()
+            .serve_at(DEV, Wireless { log: l.clone() })
+            .unwrap()
+            .serve_at(format!("{AP}1"), point("Alex Home", 80, 1, 0x188))
+            .unwrap()
+            .serve_at(format!("{AP}2"), point("Corner Cafe", 60, 0, 0))
+            .unwrap()
+            .serve_at(format!("{AP}3"), point("Campus", 70, 1, 0x388))
+            .unwrap()
+            .serve_at(format!("{AP}4"), point("Alex Home", 30, 1, 0x188))
+            .unwrap()
+            .serve_at(format!("{AP}5"), point("Library", 50, 1, 0x188))
+            .unwrap()
+            .serve_at(
+                SAVED,
+                Saved {
+                    log: l.clone(),
+                    ssid: "Alex Home",
+                },
+            )
+            .unwrap()
+            .serve_at(
+                "/org/freedesktop/NetworkManager/Settings/9",
+                Created { log: l.clone() },
+            )
+            .unwrap()
+            .serve_at(ACTIVE, Active { state: st })
+            .unwrap()
+            .build()
+            .unwrap()
+    }
+
+    /// A client of the stand-in with `timeout`, and the stand-in's connection.
+    fn client(
+        log: &Log,
+        state: &Arc<Mutex<u32>>,
+        timeout: Duration,
+    ) -> (zbus::blocking::Connection, zbus::blocking::Connection) {
+        let (a, b) = std::os::unix::net::UnixStream::pair().unwrap();
+        let (l, st) = (log.clone(), state.clone());
+        let server = std::thread::spawn(move || stand_in(a, l, st));
+        let client = zbus::blocking::connection::Builder::async_io_unix_stream(b)
+            .p2p()
+            .method_timeout(timeout)
+            .build()
+            .unwrap();
+        (client, server.join().unwrap())
+    }
+
     /// The stand-in, and the backend talking to it.
     fn serve() -> (
         NetworkManager,
@@ -1096,86 +1355,7 @@ mod stand_in {
     ) {
         let log: Log = Arc::default();
         let state = Arc::new(Mutex::new(1));
-        let (a, b) = std::os::unix::net::UnixStream::pair().unwrap();
-        let guid = zbus::Guid::generate();
-        let (l, st) = (log.clone(), state.clone());
-        let server = std::thread::spawn(move || {
-            let point = |ssid, strength, flags, rsn| Point {
-                ssid,
-                strength,
-                flags,
-                rsn,
-            };
-            zbus::blocking::connection::Builder::async_io_unix_stream(a)
-                .server(guid)
-                .unwrap()
-                .p2p()
-                .serve_at("/org/freedesktop", zbus::fdo::ObjectManager)
-                .unwrap()
-                .serve_at(
-                    "/org/freedesktop/NetworkManager",
-                    Manager {
-                        log: l.clone(),
-                        enabled: true,
-                    },
-                )
-                .unwrap()
-                .serve_at(
-                    DEV,
-                    Device {
-                        log: l.clone(),
-                        kind: 2,
-                        state: 100,
-                        ip: IP4,
-                    },
-                )
-                .unwrap()
-                .serve_at(IP4, Ip4)
-                .unwrap()
-                .serve_at(
-                    WIRED,
-                    Device {
-                        log: l.clone(),
-                        kind: 1,
-                        state: 30,
-                        ip: "/",
-                    },
-                )
-                .unwrap()
-                .serve_at(DEV, Wireless { log: l.clone() })
-                .unwrap()
-                .serve_at(format!("{AP}1"), point("Alex Home", 80, 1, 0x188))
-                .unwrap()
-                .serve_at(format!("{AP}2"), point("Corner Cafe", 60, 0, 0))
-                .unwrap()
-                .serve_at(format!("{AP}3"), point("Campus", 70, 1, 0x388))
-                .unwrap()
-                .serve_at(format!("{AP}4"), point("Alex Home", 30, 1, 0x188))
-                .unwrap()
-                .serve_at(
-                    SAVED,
-                    Saved {
-                        log: l.clone(),
-                        ssid: "Alex Home",
-                    },
-                )
-                .unwrap()
-                .serve_at(
-                    "/org/freedesktop/NetworkManager/Settings/9",
-                    Created { log: l.clone() },
-                )
-                .unwrap()
-                .serve_at(ACTIVE, Active { state: st })
-                .unwrap()
-                .build()
-                .unwrap()
-        });
-        let client = zbus::blocking::connection::Builder::async_io_unix_stream(b)
-            .p2p()
-            .method_timeout(super::super::brightness::TIMEOUT)
-            .build()
-            .unwrap();
-        let server = server.join().unwrap();
+        let (client, server) = client(&log, &state, super::super::brightness::TIMEOUT);
         (
             NetworkManager::with_connection(client, "alex"),
             log,
@@ -1213,6 +1393,7 @@ mod stand_in {
                 ("Alex Home".into(), 80, Security::Personal, true, true),
                 ("Campus".into(), 70, Security::Unsupported, false, false),
                 ("Corner Cafe".into(), 60, Security::Open, false, false),
+                ("Library".into(), 50, Security::Personal, false, false),
             ]
         );
     }
@@ -1307,6 +1488,90 @@ mod stand_in {
             Err(Refused::NeedsPassword)
         );
         assert!(take(&log).is_empty());
+    }
+
+    /// Saved for every user: empty permissions, the secret kept by NetworkManager
+    /// (psk-flags 0), sent on the asking connection, which may wait for the password
+    /// longer than a read may; polkit's no is told apart from a failure; a saved
+    /// network is joined as it is.
+    #[test]
+    fn joining_for_every_user() {
+        const SHORT: Duration = Duration::from_millis(250);
+        let log: Log = Arc::default();
+        let state = Arc::new(Mutex::new(1));
+        let (reads, _s1) = client(&log, &state, SHORT);
+        let (asks, _s2) = client(&log, &state, super::super::host::ASK_TIMEOUT);
+        let mut nm = NetworkManager::with_connections(reads, asks, "alex");
+        let t = Instant::now();
+        let join = nm
+            .connect_for_everyone(b"Library", Some(&Secret::new("password1".into())))
+            .unwrap();
+        assert!(t.elapsed() >= TYPING);
+        assert_eq!(
+            take(&log),
+            vec![format!(
+                "add Library [] Some(\"wpa-psk\") Some(\"password1\") {DEV} {AP}5"
+            )]
+        );
+        // A failed join of it deletes the connection made (on the asking connection).
+        *state.lock().unwrap() = 4;
+        assert_eq!(nm.progress(&join), Progress::Failed);
+        assert_eq!(take(&log), vec!["delete created"]);
+        assert_eq!(
+            nm.connect_for_everyone(b"Library", Some(&Secret::new(REFUSED.into()))),
+            Err(Refused::NotAllowed)
+        );
+        take(&log);
+        // Open and new: for every user too.
+        nm.connect_for_everyone(b"Corner Cafe", None).unwrap();
+        assert_eq!(
+            take(&log),
+            vec![format!("add Corner Cafe [] None None {DEV} {AP}2")]
+        );
+        // Saved already: activated as it is.
+        nm.connect_for_everyone(b"Alex Home", None).unwrap();
+        assert_eq!(take(&log), vec![format!("activate {SAVED} {DEV} {AP}1")]);
+        // The same request for this user only: its permissions name the user, and it
+        // is answered at once (no prompt).
+        nm.connect(b"Library", Some(&Secret::new("password1".into())))
+            .unwrap();
+        assert_eq!(
+            take(&log),
+            vec![format!(
+                "add Library [\"user:alex:\"] Some(\"wpa-psk\") Some(\"password1\") {DEV} {AP}5"
+            )]
+        );
+    }
+
+    /// A backend without `connect_for_everyone` refuses it.
+    #[test]
+    fn everyone_is_refused_by_default() {
+        struct Plain;
+        impl Wifi for Plain {
+            fn state(&mut self) -> Option<WifiState> {
+                None
+            }
+            fn set_enabled(&mut self, _: bool) -> bool {
+                false
+            }
+            fn scan(&mut self) -> bool {
+                false
+            }
+            fn connect(&mut self, _: &[u8], _: Option<&Secret>) -> Result<Join, Refused> {
+                Ok(Join::for_tests())
+            }
+            fn progress(&mut self, _: &Join) -> Progress {
+                Progress::Failed
+            }
+            fn cancel(&mut self, _: &Join) {}
+            fn disconnect(&mut self) -> bool {
+                false
+            }
+        }
+        assert_eq!(
+            Plain.connect_for_everyone(b"Library", None),
+            Err(Refused::Failed)
+        );
     }
 
     #[test]

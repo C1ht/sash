@@ -1858,3 +1858,189 @@ fn displays_with_many_modes_fit() {
         }
     }
 }
+
+/// The Date and time page (step P2): the 24-hour clock switch sends its setting;
+/// automatic time and a time zone go to the host thread (the polkit prompt asks for
+/// the password meanwhile, and that is said); a refusal is said; regions list their
+/// zones, paged. Made-up zones only.
+#[test]
+fn date_and_time() {
+    use sash_settings::app::made_up_state;
+    use sash_shell::system::{
+        Request,
+        host::{Change, HostRequest, Outcome},
+    };
+    let mut app = defaults();
+    app.values.insert("clock.24_hour".into(), "on".into());
+    app.page = Page::DateTime;
+    app.rebuild();
+    let _ = draw(&mut app);
+    assert!(named(&app, "24-hour clock").is_some());
+    assert!(
+        named(&app, "Set the time automatically").is_none(),
+        "not read yet"
+    );
+    let mut zones = vec![
+        "Europe/Copenhagen",
+        "Europe/Berlin",
+        "America/New_York",
+        "UTC",
+    ];
+    let many: Vec<String> = (0..40).map(|i| format!("Europe/Made_Up_{i:02}")).collect();
+    zones.extend(many.iter().map(String::as_str));
+    zones.sort_unstable();
+    app.set_host(Some(made_up_state(
+        "Europe/Copenhagen",
+        &zones,
+        true,
+        "made-up-desk",
+    )));
+    let (w, h) = WINDOW;
+    golden("settings-date-time-dark-x1", &draw(&mut app), w, h);
+    assert!(app.ui.issues().is_empty(), "{:?}", app.ui.issues());
+    let shown = texts(&app);
+    assert!(
+        shown.iter().any(|t| t == "Europe / Copenhagen"),
+        "{shown:?}"
+    );
+
+    let out = press_named(&mut app, "24-hour clock");
+    assert_eq!(out.settings, [("clock.24_hour", "off".to_owned())]);
+    let out = press_named(&mut app, "Set the time automatically");
+    assert_eq!(
+        out.audio,
+        [Request::Host(HostRequest::SetAutomaticTime(false))]
+    );
+    let _ = draw(&mut app);
+    assert!(
+        texts(&app)
+            .iter()
+            .any(|t| t == "Waiting for an administrator's password\u{2026}")
+    );
+    app.host_changed(Change::AutomaticTime, Outcome::Refused);
+    let _ = draw(&mut app);
+    assert!(
+        texts(&app)
+            .iter()
+            .any(|t| t == "Not changed: it needs an administrator's password.")
+    );
+
+    // The zones of Europe, paged; another region lists its own.
+    let _ = press_named(&mut app, "Time zone");
+    let _ = draw(&mut app);
+    app.ui.advance(std::time::Duration::from_secs(5));
+    golden("settings-date-time-zones-dark-x1", &draw(&mut app), w, h);
+    assert!(named(&app, "Berlin").is_some());
+    assert!(named(&app, "New York").is_none());
+    assert!(named(&app, "More time zones").is_some(), "paged");
+    // Every zone button keeps its full height (nothing squeezed off the page).
+    for n in app.ui.tree().order() {
+        if let Some(node) = app.ui.tree().get(n)
+            && node.is_interactive()
+            && node.name().is_some_and(|l| match l {
+                sash_ui::Text::Own(s) => {
+                    s.starts_with("Made Up") || s.ends_with("time zones") || *s == "Berlin"
+                }
+                _ => false,
+            })
+        {
+            let r = node.rect();
+            assert!(r.h >= 30 && r.y + r.h <= h as i32, "{r:?}");
+        }
+    }
+    let out = press_named(&mut app, "Berlin");
+    assert_eq!(
+        out.audio,
+        [Request::Host(HostRequest::SetTimezone(
+            "Europe/Berlin".into()
+        ))]
+    );
+    app.host_changed(Change::Timezone, Outcome::Done);
+    let _ = press_named(&mut app, "Region");
+    let _ = press_named(&mut app, "America");
+    let _ = draw(&mut app);
+    assert!(named(&app, "New York").is_some());
+    assert!(named(&app, "Berlin").is_none());
+}
+
+/// The computer name on About: Rename opens an empty field; a name that is not a
+/// host name is said and not sent; a good one goes to the host thread.
+#[test]
+fn renaming_the_computer() {
+    use sash_settings::app::made_up_state;
+    use sash_shell::system::{
+        Request,
+        host::{Change, ComputerName, HostRequest, Outcome},
+    };
+    let mut app = defaults();
+    app.page = Page::About;
+    app.set_host(Some(made_up_state("UTC", &["UTC"], true, "made-up-desk")));
+    let _ = draw(&mut app);
+    let name = sash_text::ClientText::new(b"made-up-desk");
+    let shows_name = |app: &SettingsApp| {
+        let tree = app.ui.tree();
+        tree.order().into_iter().any(|n| {
+            matches!(&tree.get(n).map(|x| &x.kind),
+                Some(sash_ui::tree::Kind::Label(l)) if l.text == sash_ui::Text::Client(name.clone()))
+        })
+    };
+    assert!(shows_name(&app));
+    let _ = press_named(&mut app, "Rename");
+    let _ = draw(&mut app);
+    let field = app.ui.focused().expect("the name field");
+    assert_eq!(named(&app, "Computer name"), Some(field));
+    app.ui.type_text("Not A Name!", std::time::Duration::ZERO);
+    app.ui.key(sash_ui::Key::Enter, std::time::Duration::ZERO);
+    assert!(app.react().audio.is_empty());
+    let _ = draw(&mut app);
+    assert!(
+        texts(&app)
+            .iter()
+            .any(|t| t == "Use lowercase letters a to z, digits and hyphens, at most 63.")
+    );
+    let field = named(&app, "Computer name").expect("field");
+    app.ui.set_focus(Some(field));
+    app.ui.set_field_text(field, "made-up-laptop");
+    let out = press_named(&mut app, "Save");
+    assert_eq!(
+        out.audio,
+        [Request::Host(HostRequest::SetComputerName(
+            ComputerName::new("made-up-laptop".into())
+        ))]
+    );
+    app.host_changed(Change::ComputerName, Outcome::Done);
+    let _ = draw(&mut app);
+    assert!(named(&app, "Computer name").is_none(), "closed");
+    assert!(named(&app, "Rename").is_some());
+}
+
+/// A new network saved for everyone: the password row's switch sends the join for
+/// everyone; a refusal says so.
+#[test]
+fn joining_a_network_for_everyone() {
+    use sash_shell::system::{
+        Joined, Request, WifiRequest,
+        wifi::{Secret, Ssid},
+    };
+    let mut app = network_app();
+    let _ = draw(&mut app);
+    let neighbour = named(&app, "Connect to Neighbour 5G").expect("Neighbour");
+    let _ = press(&mut app, neighbour);
+    let _ = press_named(&mut app, "Save for everyone on this computer");
+    let field = named(&app, "Password").expect("field");
+    app.ui.set_focus(Some(field));
+    app.ui.set_field_text(field, "correct horse");
+    let out = press_named(&mut app, "Join");
+    assert_eq!(
+        out.audio,
+        vec![Request::Wifi(WifiRequest::JoinForEveryone(
+            Ssid(b"Neighbour 5G".to_vec()),
+            Some(Secret::new("correct horse".into()))
+        ))]
+    );
+    app.joined(Ssid(b"Neighbour 5G".to_vec()), Joined::NotAllowed);
+    assert_eq!(
+        app.wifi_note,
+        Some("Not saved for everyone: it needs an administrator's password.")
+    );
+}

@@ -668,6 +668,11 @@ impl Shell {
             let before = loader.theme().to_owned();
             loader.set_theme(&icon_theme) && loader.theme() != before
         };
+        // The clock: 24-hour unless the setting says off; the dock and the open
+        // popover show it at once.
+        let hours = get("clock.24_hour") != "off";
+        let hours_new = hours != sash_ui::clock::is_24_hour();
+        sash_ui::clock::set_24_hour(hours);
         let font_new = font != sash_ui::tree::font_size();
         if font_new {
             sash_ui::tree::set_font_size(font);
@@ -688,6 +693,13 @@ impl Shell {
                     p.ui.icons_changed();
                 }
             }
+        }
+        if hours_new {
+            self.refresh_dock(ctl);
+            if let Some(p) = &mut self.popover {
+                p.set_today(clock::now());
+            }
+            self.flush_popover(ctl);
         }
         let glass = self.glass();
         self.dock.ui.set_glass(glass);

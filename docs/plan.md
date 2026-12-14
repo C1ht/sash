@@ -1734,3 +1734,40 @@ Waiting for the owner.
   wiring (shell/auth.rs) has no test of its own (the test helper modes are unit-test
   only). Users only in LDAP or systemd-homed are not offered. polkitd restarting is not
   followed (no re-registration).
+
+## P2: the pages that need an administrator (2026-12-14)
+
+- New setting `clock.24_hour` (on or off, default on: the clock as it was), on the
+  closed list by the owner's approval (2026-12-13; the key proposed here). sash-ui's
+  `clock::set_24_hour` sets how `Local::time` writes times ("14:30" or "2:30 PM"); the
+  shell applies it to the dock, the banners, the launcher and the calendar.
+- sash-shell/src/system/host.rs: systemd-timedated (the time zone, automatic time,
+  ListTimezones, at most 1024 zones of `[A-Za-z0-9_+-/]`, 64 bytes) and
+  systemd-hostnamed (the static name, checked as 1 to 63 of `[a-z0-9-]`, no hyphen at
+  either end, before it is sent), on its own thread. Changes are sent with
+  interactive = true on a connection with a 300 s limit (the polkit prompt waits for
+  the person); reads have 5 s. zbus 5.19 has no default method timeout. Refusals
+  (polkit's errors, AccessDenied, InteractiveAuthorizationRequired) are told apart
+  from failures.
+- Wi-Fi for everyone: `WifiRequest::JoinForEveryone`; the new connection has empty
+  `connection.permissions` (psk-flags 0: NetworkManager keeps the password in its own
+  root-only file); NetworkManager asks polkit for settings.modify.system. A refusal is
+  `Joined::NotAllowed`. A network already saved keeps whom it is saved for.
+- Settings: a Date and time page (System, after Keyboard and mouse): the 24-hour
+  clock; automatic time; a region picker, then that region's zones, paged. About gains
+  a Computer name card with Rename (the field starts empty: the current name is client
+  text, never read back). The Network page's password row gains "Save for everyone on
+  this computer". While a change waits for the password, "Waiting for an
+  administrator's password..." shows; a refusal says it needs one.
+- Tests: host (validators, zone filtering, the thread with a fake, stand-in timedate1
+  and hostname1 on p2p connections checking the exact arguments, interactive = true,
+  a change slower than the read limit, refusals), Wi-Fi for everyone (the dictionary,
+  a refusal), Settings (the page, its goldens, zones paged and in their region, the
+  rename checked and sent, the join for everyone). Every Settings golden re-blessed for
+  the new sidebar row (checked: only the sidebar changed, and the Network page's new
+  row).
+- Not verified: nothing ran against the real services (no VM run). Whether
+  timedated, hostnamed or NetworkManager give up before the person types (sd-bus has
+  its own limits on the service side). A join for everyone holds Settings' Wi-Fi
+  thread while the prompt shows. Setting the date and time by hand is not offered
+  (automatic time only); the time zone list is English names from tzdata.

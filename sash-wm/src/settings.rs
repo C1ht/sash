@@ -87,6 +87,9 @@ pub struct Settings {
     /// (Adwaita, then hicolor).
     pub icon_theme: String,
     pub font_size: u32,
+    /// The clock shows 24-hour time (owner, 2026-12-13: a new setting on the closed
+    /// list; key `clock.24_hour`, on or off, default on: the clock as it was).
+    pub clock_24_hour: bool,
     /// The kept monitor mode (display_mode.rs): "automatic" (the M9 rule) or
     /// "WxH@mHz". Changed only through a kept trial, never by a plain set.
     pub monitor_mode: String,
@@ -116,13 +119,14 @@ impl Default for Settings {
             blur: crate::blur::BLUR as u32,
             icon_theme: String::new(),
             font_size: 13,
+            clock_24_hour: true,
             monitor_mode: "automatic".into(),
         }
     }
 }
 
 /// Every key, in the order they are sent.
-pub const KEYS: [&str; 20] = [
+pub const KEYS: [&str; 21] = [
     "appearance",
     "accent",
     "effects.dim",
@@ -143,6 +147,7 @@ pub const KEYS: [&str; 20] = [
     "glass.blur",
     "icon_theme",
     "font.size",
+    "clock.24_hour",
 ];
 
 fn on_off(on: bool) -> String {
@@ -227,6 +232,7 @@ impl Settings {
             "glass.blur" => self.blur.to_string(),
             "icon_theme" => self.icon_theme.clone(),
             "font.size" => self.font_size.to_string(),
+            "clock.24_hour" => on_off(self.clock_24_hour),
             _ => return None,
         })
     }
@@ -310,6 +316,7 @@ impl Settings {
                 self.blur = v;
             }
             "icon_theme" if theme_name(value) => self.icon_theme = value.into(),
+            "clock.24_hour" => self.clock_24_hour = parse_on_off(value).ok_or(invalid)?,
             "font.size" => {
                 let v: u32 = value.parse().map_err(|_| invalid)?;
                 if !FONT_SIZES.contains(&v) {

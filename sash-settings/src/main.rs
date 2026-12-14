@@ -20,6 +20,9 @@ fn main() {
             .with_notifications(Some(std::sync::Arc::new(
                 sash_shell::notifications::server::who_serves_session,
             )))
+            // The time zone, automatic time and the computer name (systemd).
+            .with_host(Some(Box::new(sash_shell::system::host::Systemd::system())
+                as Box<dyn sash_shell::system::host::Host>))
             .with_wifi(
                 sash_shell::system::wifi::NetworkManager::system()
                     .map(|n| Box::new(n) as Box<dyn sash_shell::system::wifi::Wifi>),

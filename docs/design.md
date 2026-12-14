@@ -214,6 +214,13 @@ glass; the bar is the window glass (no separate bar tone), title 13/500.
   0 1 2 black 25%; padding 29 34; content at most 780 wide, centred.
   Title 21/600; description 13/400 at 62%, 2 below. Section header 13/600,
   21 above and 10 below, with an optional note 13/400 at 45%, 8 after it.
+- Date and time page (polkit P2), PROPOSAL: the existing rows, pickers and switches;
+  the sidebar entry under System after Keyboard and mouse, the Clock symbol; time
+  zones a picker of 150-wide slots, 4 lines a page with Previous and More (as the
+  Displays sizes); notes 13/400 secondary 10 below the card. About's "Computer name"
+  card: the name with Rename, or a small field with Save (accent) and Cancel. The
+  Network page's password row is followed by a "Save for everyone on this computer"
+  switch row.
 - Authentication prompt (polkit P1), PROPOSAL: a full-screen overlay dimmed with
   black 55% (sash-theme SCRIM, both appearances); a card 377 wide, radius 21,
   padding 21, rows 13 apart, the chrome surface; title 21/600 "Authentication

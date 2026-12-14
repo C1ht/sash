@@ -131,12 +131,13 @@ impl SettingsApp {
         );
     }
 
-    pub(super) fn about_details(&mut self, column: NodeId) {
+    /// `named`: the name shows in its own section (datetime.rs) and is left out here.
+    pub(super) fn about_details(&mut self, column: NodeId, named: bool) {
         let Some(a) = self.about.clone() else { return };
         self.section(column, "This computer", None);
         let group = self.group(column);
         let mut first = true;
-        if let Some(v) = a.name {
+        if let Some(v) = a.name.filter(|_| !named) {
             self.fact(group, &mut first, "Name", v);
         }
         if let Some(v) = a.system {

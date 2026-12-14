@@ -6,7 +6,22 @@
 //! library has no local time). English day and month names: localisation is a known
 //! limit.
 
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::{
+    sync::atomic::{AtomicBool, Ordering},
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+/// The clock setting (`clock.24_hour`, sash-wm's settings): on by default.
+static TWENTY_FOUR_HOUR: AtomicBool = AtomicBool::new(true);
+
+/// Sets how times are written: "14:32" (24-hour) or "2:32 PM".
+pub fn set_24_hour(on: bool) {
+    TWENTY_FOUR_HOUR.store(on, Ordering::Relaxed);
+}
+
+pub fn is_24_hour() -> bool {
+    TWENTY_FOUR_HOUR.load(Ordering::Relaxed)
+}
 
 /// glibc's `struct tm` (Linux, 64-bit): nine ints, then the offset and the zone name.
 #[repr(C)]
@@ -207,9 +222,22 @@ const MONTHS: [&str; 12] = [
 ];
 
 impl Local {
-    /// "14:32" (24-hour).
+    /// "14:32", or "2:32 PM" when the 24-hour clock is off (`set_24_hour`).
     pub fn time(&self) -> String {
-        format!("{:02}:{:02}", self.hour, self.minute)
+        self.time_as(is_24_hour())
+    }
+
+    /// "14:32" (24-hour) or "2:32 PM".
+    pub fn time_as(&self, twenty_four_hour: bool) -> String {
+        if twenty_four_hour {
+            return format!("{:02}:{:02}", self.hour, self.minute);
+        }
+        let hour = match self.hour % 12 {
+            0 => 12,
+            h => h,
+        };
+        let half = if self.hour < 12 { "AM" } else { "PM" };
+        format!("{hour}:{:02} {half}", self.minute)
     }
 
     /// "Sat 7 Nov".
@@ -249,7 +277,12 @@ mod tests {
             month: 10,
             year: 2026,
         };
-        assert_eq!(t.time(), "04:07");
+        assert_eq!(t.time_as(true), "04:07");
+        assert_eq!(t.time_as(false), "4:07 AM");
+        let at = |hour| Local { hour, ..t };
+        assert_eq!(at(0).time_as(false), "12:07 AM");
+        assert_eq!(at(12).time_as(false), "12:07 PM");
+        assert_eq!(at(23).time_as(false), "11:07 PM");
         assert_eq!(t.date(), "Sat 7 Nov");
         assert_eq!(t.until_next_minute(), Duration::from_secs(10));
     }

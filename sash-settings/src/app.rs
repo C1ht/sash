@@ -29,9 +29,11 @@ use sash_ui::{
 
 mod apps;
 mod bluetooth;
+mod datetime;
 mod displays;
 mod network;
 pub use apps::AppsData;
+pub use datetime::made_up_state;
 mod shortcuts;
 mod system;
 
@@ -41,6 +43,7 @@ use sash_shell::system::{
     Backends, BluetoothRequest, Joined, Reply, Request as SystemRequest, System, WifiRequest,
     audio::{self, Backend, Device, Endpoints, Level},
     bluetooth::{Bluetooth, BluetoothState, DeviceId},
+    host::HostRequest,
     wifi::{Network, Secret, Security, Ssid, Wifi, WifiState},
 };
 
@@ -102,13 +105,14 @@ pub enum Page {
     Users,
     Privacy,
     Keyboard,
+    DateTime,
     Storage,
     Updates,
     About,
 }
 
 /// Every page, in sidebar order.
-pub const PAGES: [Page; 14] = [
+pub const PAGES: [Page; 15] = [
     Page::Network,
     Page::Bluetooth,
     Page::Displays,
@@ -120,6 +124,7 @@ pub const PAGES: [Page; 14] = [
     Page::Users,
     Page::Privacy,
     Page::Keyboard,
+    Page::DateTime,
     Page::Storage,
     Page::Updates,
     Page::About,
@@ -261,6 +266,14 @@ const GROUPS: [(Option<&str>, &[PageInfo]); 3] = [
                 Symbol::Keyboard,
                 "Layout, key repeat, the pointer, the touchpad and shortcuts.",
                 "layout repeat pointer touchpad scrolling cursor tap shortcuts keybinds",
+                None,
+            ),
+            info(
+                Page::DateTime,
+                "Date and time",
+                Symbol::Clock,
+                "The time zone, automatic time and the clock.",
+                "clock time zone timezone ntp 24-hour hours",
                 None,
             ),
             info(
@@ -418,6 +431,15 @@ enum Target {
     WifiSwitch,
     Connect(usize),
     JoinWithPassword,
+    /// The password row's "for everyone on this computer" switch.
+    EveryoneSwitch,
+    /// The Date and time page and the name on About (datetime.rs).
+    AutomaticTime(bool),
+    ZoneRegion(String),
+    ZonesPage(usize),
+    SetZone(String),
+    Rename(bool),
+    SaveName,
     CancelJoin,
     Disconnect,
     /// Forget a saved network (asks first), and the question's two answers.
@@ -475,6 +497,8 @@ enum FocusAfter {
     /// A choice made in a picker that closed: the picker's row (never a button that
     /// appeared meanwhile, such as Keep on the Displays page).
     Opener(&'static str),
+    /// Rename on About: the name field.
+    ComputerName,
 }
 
 /// What `react` did: the settings to send, and whether the app quits (Escape).
@@ -552,6 +576,11 @@ pub struct SettingsApp {
     pub wifi_note: Option<&'static str>,
     /// The join in progress was given a password.
     with_password: bool,
+    /// The network being joined is saved for everyone on this computer (an
+    /// administrator's password, through the polkit prompt).
+    for_everyone: bool,
+    /// The Date and time page and the computer name (datetime.rs).
+    host: datetime::HostView,
     password_field: Option<NodeId>,
     /// The Bluetooth backend main.rs gave (until `start`); whether one was given.
     bluetooth_backend: Option<Box<dyn Bluetooth>>,
@@ -720,6 +749,8 @@ impl SettingsApp {
             joining: None,
             wifi_note: None,
             with_password: false,
+            for_everyone: false,
+            host: Default::default(),
             password_field: None,
             pair_busy: None,
             pair_ask: sash_shell::system::pairing::Ask::None,
@@ -765,9 +796,14 @@ impl SettingsApp {
             bluetooth: self.bluetooth_backend.take(),
             brightness: None,
         };
-        if backends.any() {
+        let host = self.host.backend.take();
+        if backends.any() || host.is_some() {
             let waker = ctl.waker();
-            let system = System::start_with(backends, move || waker.wake(SYSTEM_WAKE));
+            let mut system = System::start_with(backends, move || waker.wake(SYSTEM_WAKE));
+            if let Some(host) = host {
+                system = system.with_host(host);
+                system.send(SystemRequest::Host(HostRequest::Read));
+            }
             system.send(SystemRequest::ReadAudio);
             system.send(SystemRequest::ReadEndpoints);
             system.send(SystemRequest::Wifi(WifiRequest::Read));
@@ -909,6 +945,9 @@ impl SettingsApp {
                 self.asking = Some(ssid.0);
                 self.focus_after = Some(FocusAfter::Password);
                 Some("Could not connect. If the network's password changed, enter it again.")
+            }
+            Joined::NotAllowed => {
+                Some("Not saved for everyone: it needs an administrator's password.")
             }
             Joined::Failed => Some("Could not connect to the network."),
         };
@@ -1240,6 +1279,20 @@ impl SettingsApp {
                 self.targets.push((join, Target::JoinWithPassword));
                 let cancel = self.ui.add(row, Node::button("Cancel"));
                 self.targets.push((cancel, Target::CancelJoin));
+                // Saved for this user unless switched (the polkit prompt asks for an
+                // administrator's password then).
+                self.ui.add(group, hairline());
+                let row = self.ui.add(group, self.row_node());
+                self.text_pair(
+                    row,
+                    "Save for everyone on this computer",
+                    Some("Needs an administrator's password"),
+                );
+                let everyone = self.ui.add(
+                    row,
+                    Node::toggle(self.for_everyone).named("Save for everyone on this computer"),
+                );
+                self.targets.push((everyone, Target::EveryoneSwitch));
             }
         }
         if hidden > 0 {
@@ -1492,7 +1545,10 @@ impl SettingsApp {
             .and_then(|f| self.ui.field_text(f))
             .map(str::to_owned);
         let pin_focused = focused.is_some() && focused == self.pin_field;
+        let name = self.name_text();
+        let name_focused = focused.is_some() && focused == self.host.name_field;
         self.targets.clear();
+        self.host.name_field = None;
         self.layout_field = None;
         self.startup_field = None;
         self.password_field = None;
@@ -1510,6 +1566,7 @@ impl SettingsApp {
         if let (Some(field), Some(text)) = (self.pin_field, pin.as_deref()) {
             self.ui.set_field_text(field, text);
         }
+        self.restore_name(name);
         // The keyboard stays on the same control when it is still there (and can
         // act); a gallery step says where it goes instead.
         let live = |app: &Self, t: &Target| {
@@ -1530,6 +1587,7 @@ impl SettingsApp {
                 (FocusAfter::Add, _) => live(self, &Target::Gallery(Some(0))),
                 (FocusAfter::Password, _) => self.password_field,
                 (FocusAfter::Pin, _) => self.pin_field,
+                (FocusAfter::ComputerName, _) => self.host.name_field,
                 (FocusAfter::ShortcutsOpened, _) => live(self, &Target::Shortcuts(None)),
                 (FocusAfter::ShortcutsClosed, _) => live(self, &Target::Shortcuts(Some(0))),
                 (FocusAfter::Opener(key), _) => {
@@ -1552,6 +1610,8 @@ impl SettingsApp {
             self.ui.refocus(self.password_field);
         } else if pin_focused {
             self.ui.refocus(self.pin_field);
+        } else if name_focused {
+            self.ui.refocus(self.host.name_field);
         } else if layout_focused {
             self.ui.refocus(self.layout_field);
         } else if startup_focused {
@@ -1771,6 +1831,7 @@ impl SettingsApp {
             Page::Network => self.network_page(column),
             Page::Bluetooth => self.bluetooth_page(column),
             Page::Notifications => self.notifications_page(column),
+            Page::DateTime => self.date_time_page(column),
             Page::About => {
                 self.section(column, "Sash", None);
                 let group = self.group(column);
@@ -1780,7 +1841,8 @@ impl SettingsApp {
                     concat!("Sash ", env!("CARGO_PKG_VERSION")),
                     Some("A Wayland desktop. Licensed under Apache-2.0."),
                 );
-                self.about_details(column);
+                let named = self.computer_name(column);
+                self.about_details(column, named);
             }
             _ => {}
         }
@@ -2617,6 +2679,13 @@ impl SettingsApp {
                             self.bluetooth_note = None;
                             self.forget_asking = None;
                         }
+                        if matches!(page, Page::DateTime | Page::About) && self.page != page {
+                            self.host_opened(&mut out);
+                            self.host.renaming = false;
+                            self.host.note = None;
+                            self.host.name_note = None;
+                            self.host.region = None;
+                        }
                         self.opened(page);
                         self.page = page;
                         self.open = None;
@@ -2693,6 +2762,21 @@ impl SettingsApp {
                         self.set(key, value.to_owned(), &mut out);
                         rebuild = true;
                     }
+                    Some(
+                        ref t @ (Target::AutomaticTime(_)
+                        | Target::ZoneRegion(_)
+                        | Target::ZonesPage(_)
+                        | Target::SetZone(_)
+                        | Target::Rename(_)
+                        | Target::SaveName),
+                    ) => {
+                        self.host_target(t, &mut out);
+                        rebuild = true;
+                    }
+                    Some(Target::EveryoneSwitch) => {
+                        self.for_everyone = !self.for_everyone;
+                        rebuild = true;
+                    }
                     Some(Target::Open(key)) => {
                         self.open = if self.open == Some(key) {
                             None
@@ -2757,10 +2841,11 @@ impl SettingsApp {
                                 self.with_password = true;
                                 self.joining = Some(ssid.clone());
                                 self.wifi_note = None;
-                                out.audio.push(SystemRequest::Wifi(WifiRequest::Join(
-                                    Ssid(ssid),
-                                    Some(secret),
-                                )));
+                                out.audio.push(SystemRequest::Wifi(if self.for_everyone {
+                                    WifiRequest::JoinForEveryone(Ssid(ssid), Some(secret))
+                                } else {
+                                    WifiRequest::Join(Ssid(ssid), Some(secret))
+                                }));
                             }
                             _ => {
                                 self.wifi_note = Some("A Wi-Fi password has 8 to 63 characters.");
@@ -2771,6 +2856,7 @@ impl SettingsApp {
                     }
                     Some(Target::CancelJoin) => {
                         self.asking = None;
+                        self.for_everyone = false;
                         self.wifi_note = None;
                         rebuild = true;
                     }
@@ -3143,6 +3229,12 @@ impl App for SettingsApp {
                         Reply::Brightness(_) => {}
                     }
                 }
+                let host = self
+                    .system
+                    .as_ref()
+                    .map(System::host_replies)
+                    .unwrap_or_default();
+                self.host_replies(host);
                 self.flush(ctl);
             }
             Event::SettingsDone => {
