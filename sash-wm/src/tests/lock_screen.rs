@@ -210,3 +210,40 @@ fn a_restarted_shell_locks_again_and_unlocks() {
         });
     });
 }
+
+/// mod+L to the lock screen moving (owner, 2026-12-15: "it takes like half a sec
+/// before anything happens"): with Animations on, the drop starts as soon as the
+/// shell's first picture arrives, never after sash-wm's 500 ms wait for it.
+#[test]
+fn mod_l_starts_the_drop_at_once() {
+    use crate::session_lock::Arrival;
+    let mut harness = Harness::new();
+    let stream = harness.server.state.privileged_connection_for_tests();
+    harness.run_with_remote(move |server| {
+        let shell = Shell::new(Apps::from_entries(Vec::new()), None).with_lock_pam(None);
+        let mut rt = Runtime::connect(stream, shell, |s, ctl| s.start(ctl)).expect("the shell");
+        pump(&mut rt, "the dock", |rt| rt.size(2).is_some());
+        server.on_server(|h| h.server.state.motion.set_enabled(true));
+        let pressed = Instant::now();
+        server.on_server(|h| h.chord(&[ALT, L]));
+        let slot = std::sync::Arc::new(std::sync::Mutex::new(None::<&'static str>));
+        let deadline = pressed + Duration::from_secs(3);
+        while slot.lock().unwrap().is_none() && Instant::now() < deadline {
+            rt.dispatch(Some(Duration::from_millis(1))).expect("shell");
+            let slot = slot.clone();
+            server.on_server(move |h| {
+                h.step();
+                *slot.lock().unwrap() = match h.server.state.lock_arrival() {
+                    Arrival::Dropping(_) => Some("dropping"),
+                    Arrival::InPlace => Some("in place without a drop"),
+                    Arrival::Waiting => None,
+                };
+            });
+        }
+        let seen = *slot.lock().unwrap();
+        let took = pressed.elapsed();
+        eprintln!("mod+L to {seen:?}: {took:?}");
+        assert_eq!(seen, Some("dropping"));
+        assert!(took < Duration::from_millis(200), "{took:?}");
+    });
+}

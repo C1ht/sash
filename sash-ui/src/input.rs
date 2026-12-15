@@ -24,6 +24,8 @@ pub enum Key {
     F2,
     /// F3 (the next match in the Text Editor; with Shift the previous).
     F3,
+    /// F6 (the Text Editor: the keyboard focus to the next area, PROPOSAL).
+    F6,
     Menu,
     PageUp,
     PageDown,

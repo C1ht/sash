@@ -35,8 +35,28 @@ const CURVE: (f64, f64, f64, f64) = (0.2, 0.0, 0.0, 1.0);
 /// The eased progress for linear progress `t` (0..=1) on the cubic Bézier through
 /// (0, 0), (x1, y1), (x2, y2), (1, 1): x(s) = t is solved for s, then y(s) returned.
 pub fn ease(t: f64) -> f64 {
+    bezier_ease(CURVE, t)
+}
+
+/// The lock screen's slide (owner, 2026-12-15: "the speed has like a curve", then "it
+/// doesn't feel responsive"): cubic-bezier(0.16, 1, 0.3, 1), a strong ease-out: it
+/// moves at full speed on the first frame and slows clearly into place (PROPOSAL). An
+/// ease-in-out felt late, its first third barely moving.
+const LOCK_CURVE: (f64, f64, f64, f64) = (0.16, 1.0, 0.3, 1.0);
+
+/// The lock screen dropping in and rising off: 233 ms, as everything that travels
+/// (owner, 2026-12-15: 377 ms was too slow).
+pub const LOCK_SLIDE: Duration = Duration::from_millis(233);
+
+/// `t` on the lock screen's curve.
+pub fn lock_ease(t: f64) -> f64 {
+    bezier_ease(LOCK_CURVE, t)
+}
+
+/// `t` (0..=1) on the cubic Bézier through (0, 0), (x1, y1), (x2, y2), (1, 1).
+fn bezier_ease(curve: (f64, f64, f64, f64), t: f64) -> f64 {
     let t = t.clamp(0.0, 1.0);
-    let (x1, y1, x2, y2) = CURVE;
+    let (x1, y1, x2, y2) = curve;
     let bezier = |s: f64, p1: f64, p2: f64| {
         let r = 1.0 - s;
         3.0 * r * r * s * p1 + 3.0 * r * s * s * p2 + s * s * s
@@ -501,6 +521,27 @@ mod tests {
     use super::*;
 
     const OUT: Rect = Rect::new(0, 0, 1000, 800);
+
+    /// The lock screen's curve: it moves at once (fastest at the start, much faster
+    /// than the windows' ease-out), keeps slowing, and settles gently.
+    #[test]
+    fn the_lock_curve_starts_at_once_and_settles() {
+        assert_eq!(lock_ease(0.0), 0.0);
+        assert!((lock_ease(1.0) - 1.0).abs() < 1e-9);
+        let speed = |f: fn(f64) -> f64, t: f64| (f(t + 0.01) - f(t)) / 0.01;
+        assert!(speed(lock_ease, 0.0) > 3.0, "{}", speed(lock_ease, 0.0));
+        assert!(speed(lock_ease, 0.0) > speed(ease, 0.0));
+        // A third of the way in time it is most of the way there.
+        assert!(lock_ease(1.0 / 3.0) > 0.75, "{}", lock_ease(1.0 / 3.0));
+        for k in 0..98 {
+            let t = f64::from(k) / 100.0;
+            assert!(
+                speed(lock_ease, t + 0.01) <= speed(lock_ease, t) + 1e-6,
+                "slows at {t}"
+            );
+        }
+        assert!(speed(lock_ease, 0.98) < 0.2);
+    }
 
     fn seen(id: u64, outer: Rect) -> Seen {
         Seen {

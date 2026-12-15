@@ -78,10 +78,11 @@ pub enum Symbol {
     Menu,
     /// A dash: minimize (an app's own top row, the Text Editor).
     Minimize,
+    Sidebar,
 }
 
 impl Symbol {
-    pub const ALL: [Symbol; 67] = [
+    pub const ALL: [Symbol; 68] = [
         Symbol::Power,
         Symbol::Restart,
         Symbol::Suspend,
@@ -149,6 +150,7 @@ impl Symbol {
         Symbol::Star,
         Symbol::Menu,
         Symbol::Minimize,
+        Symbol::Sidebar,
     ];
 
     /// The Tabler file name (without ".svg").
@@ -221,6 +223,7 @@ impl Symbol {
             Symbol::Star => "star-filled",
             Symbol::Menu => "menu-2",
             Symbol::Minimize => "minus",
+            Symbol::Sidebar => "layout-sidebar",
         }
     }
 
@@ -294,6 +297,7 @@ impl Symbol {
             Symbol::Star => "Star",
             Symbol::Menu => "Menu",
             Symbol::Minimize => "Minimize",
+            Symbol::Sidebar => "Sidebar",
         }
     }
 
@@ -368,6 +372,7 @@ impl Symbol {
             Symbol::Star => include_bytes!("../../icons/tabler/star-filled.svg"),
             Symbol::Menu => include_bytes!("../../icons/tabler/menu-2.svg"),
             Symbol::Minimize => include_bytes!("../../icons/tabler/minus.svg"),
+            Symbol::Sidebar => include_bytes!("../../icons/tabler/layout-sidebar.svg"),
         }
     }
 }

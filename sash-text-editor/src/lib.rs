@@ -9,5 +9,7 @@ pub mod buffer;
 pub mod doc;
 pub mod file;
 pub mod find;
+pub mod folder;
 pub mod highlight;
+pub mod outline;
 pub mod view;

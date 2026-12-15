@@ -741,7 +741,7 @@ fn a_shell_started_while_locked_is_asked_to_lock() {
 /// drop ends (a frame with the lock in place). Input is the locker's from the request.
 #[test]
 fn the_lock_screen_drops_in_before_locked() {
-    use crate::{ghosts::LOCK_WAIT, motion::TRAVEL, session_lock::Arrival};
+    use crate::{ghosts::LOCK_WAIT, motion::LOCK_SLIDE, session_lock::Arrival};
     let mut harness = Harness::new();
     let shell = harness.server.state.privileged_connection_for_tests();
     let socket = harness.socket_path();
@@ -781,13 +781,13 @@ fn the_lock_screen_drops_in_before_locked() {
                 h.step();
             }
             assert_eq!(state(h), "pending", "not locked while it drops");
-            h.server.state.motion.advance(TRAVEL / 2);
+            h.server.state.motion.advance(LOCK_SLIDE / 2);
             h.step();
             let Arrival::Dropping(mid) = h.server.state.lock_arrival() else {
                 panic!("still dropping");
             };
             assert!(mid > 0.0 && mid < 1.0, "{mid}");
-            h.server.state.motion.advance(TRAVEL);
+            h.server.state.motion.advance(LOCK_SLIDE);
             h.run_until("locked", |h| state(h) == "locked");
             assert_eq!(h.server.state.lock_arrival(), Arrival::InPlace);
         });

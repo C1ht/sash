@@ -67,9 +67,9 @@ const CARD_PADDING: Insets = Insets {
 const CARD_INNER_GAP: i32 = 13;
 const CARD_ICON: i32 = 34;
 const CARDS_APART: i32 = 8;
-const CARDS_TO_AVATAR: i32 = 55;
+const CARDS_TO_VIEW: i32 = 55;
 const AVATAR: i32 = 55;
-const AVATAR_TO_NAME: i32 = 10;
+/// Above the hint (it was under the name, which the lock screen no longer shows).
 const NAME_TO_HINT: i32 = 6;
 /// The glass's blur (CSS sigma) and saturation; text shadows blur 21 (sigma 10.5).
 /// Blur 34 (owner, 2026-12-14: the export with the media card).
@@ -83,8 +83,46 @@ const AVATAR_SHADOW_Y: f32 = 8.0;
 /// At most this many cards (as many banners as show at once).
 pub const MAX_CARDS: usize = 3;
 
+// The widget row (docs/lock-screen-customization-investigation.md; owner, 2026-12-15):
+// 6 cells where the media card was; a 2 x 1 widget is the media card's 377.
+const CELL_WIDTH: i32 = 182;
+const CELL_GAP: i32 = 13;
+/// Every widget is the full media card's height.
+const WIDGET_HEIGHT: i32 = 156;
+/// A 1 x 1 music widget's art (PROPOSAL) and its buttons' gap.
+const SMALL_ART: i32 = 44;
+const SMALL_CONTROLS_GAP: i32 = 8;
+const SMALL_ART_GAP: i32 = 8;
+
+/// The widgets that fit in `room` (logical px; 0 or less: unknown, all), dropping
+/// from the right; the first always stays.
+fn fit_row(
+    mut widgets: Vec<crate::lock_presets::Widget>,
+    room: i32,
+) -> Vec<crate::lock_presets::Widget> {
+    let span = |ws: &[crate::lock_presets::Widget]| {
+        let first = ws.iter().map(|w| w.cell).min().unwrap_or(0);
+        let end = ws.iter().map(|w| w.cell + w.size).max().unwrap_or(0);
+        widget_width(end.saturating_sub(first))
+    };
+    if room > 0 {
+        while widgets.len() > 1 && span(&widgets) > room {
+            widgets.pop();
+        }
+    }
+    widgets
+}
+
+/// A widget's width for `size` cells.
+pub fn widget_width(size: u8) -> i32 {
+    let n = i32::from(size);
+    if n == 0 {
+        return 0;
+    }
+    n * CELL_WIDTH + (n - 1) * CELL_GAP
+}
+
 // The media card (docs/design.md, "LOCK SCREEN", the export with the media card).
-const MEDIA_WIDTH: i32 = 377;
 const MEDIA_RADIUS: f32 = 21.0;
 const MEDIA_PADDING: Insets = Insets {
     top: 13,
@@ -134,7 +172,6 @@ const STATUS: TextStyle = TextStyle::new(13.0, 600).dm_sans();
 const CARD_APP: TextStyle = TextStyle::new(13.0, 600).dm_sans();
 const CARD_LINE: TextStyle = TextStyle::new(13.0, 400).dm_sans();
 const INITIAL: TextStyle = TextStyle::new(22.0, 600).dm_sans();
-const NAME: TextStyle = TextStyle::new(17.0, 600).dm_sans();
 const HINT: TextStyle = TextStyle::new(13.0, 400).dm_sans();
 const MEDIA_TITLE: TextStyle = TextStyle::new(17.0, 600).dm_sans();
 
@@ -177,8 +214,8 @@ pub struct Shown {
     pub time: String,
     pub status: Status,
     pub notes: Vec<AppNotes>,
-    /// The display name, and its initial for the avatar.
-    pub name: ClientText,
+    /// The account's initial for the avatar (the name itself is never shown: owner,
+    /// 2026-12-15).
     pub initial: String,
     pub message: Option<Message>,
 }
@@ -279,8 +316,8 @@ struct Parts {
     time: Option<NodeId>,
     status: Option<NodeId>,
     cards: Option<NodeId>,
-    /// The media card's place (under the cards), and the space between them and the
-    /// avatar (55 when either shows).
+    /// The widget row's place (under the cards), and the space between them and the
+    /// hint (55 when either shows).
     media: Option<NodeId>,
     gap: Option<NodeId>,
     /// The media card's parts that change in place.
@@ -293,13 +330,13 @@ struct Parts {
     play: Option<NodeId>,
     play_icon: Option<NodeId>,
     next: Option<NodeId>,
+    /// The avatar, bottom left (owner, 2026-12-15; the name is not shown).
     avatar: Option<NodeId>,
     initial: Option<NodeId>,
     /// The bottom block, and the slot under the name both views share: as tall as the
     /// view shown, so the block's bottom stays 76 from the bottom (the mockup).
     block: Option<NodeId>,
     slot: Option<NodeId>,
-    name: Option<NodeId>,
     /// The idle view's hint, and the active view's field, Unlock and message.
     hint: Option<NodeId>,
     active: Option<NodeId>,
@@ -332,7 +369,7 @@ pub struct LockScreen {
     avatar_shadow: Option<(u32, Layer)>,
     /// The wallpaper blurred and saturated, at 1/GLASS_DOWNSCALE of its size, for the
     /// size and scale it was made for.
-    blurred: Option<((u32, u32, u32), Layer)>,
+    blurred: Option<std::sync::Arc<Glass>>,
     /// Glass pieces as sampled, by device rectangle (cleared when it grows).
     glass: HashMap<(i32, i32, i32, i32), Vec<u8>>,
     /// The media card's state, where it is (elapsed) and the bar's filled part.
@@ -345,6 +382,13 @@ pub struct LockScreen {
     /// screen: the clock, the avatar, the name and the password view always keep theirs).
     card_room: usize,
     media_room: bool,
+    /// The widgets of the preset in use (the music card in the middle when none is
+    /// given: today's lock screen).
+    widgets: Vec<crate::lock_presets::Widget>,
+    /// Settings' editor: the whole row shows, its empty cells as plates (the grid).
+    grid: bool,
+    /// The empty cells' spacers (drawn as plates with the grid).
+    empty_cells: Vec<NodeId>,
 }
 
 /// A premultiplied RGBA image and where its top-left corner goes (device px).
@@ -386,6 +430,13 @@ impl LockScreen {
             art_shadow: None,
             card_room: MAX_CARDS,
             media_room: true,
+            widgets: vec![crate::lock_presets::Widget {
+                kind: crate::lock_presets::Kind::Music,
+                size: 2,
+                cell: 2,
+            }],
+            grid: false,
+            empty_cells: Vec::new(),
         };
         screen.build();
         // Only the idle view shows.
@@ -410,7 +461,7 @@ impl LockScreen {
     fn refit(&mut self, now: Duration) {
         let top = |s: &Self| {
             s.parts
-                .name
+                .slot
                 .and_then(|n| s.ui.tree().get(n))
                 .map_or(0, |n| n.rect().y)
         };
@@ -470,7 +521,7 @@ impl LockScreen {
             self.card_room = notes;
             self.refill_cards();
         }
-        if !self.media_room && self.media.is_some() {
+        if !self.media_room && !self.shown_widgets().is_empty() {
             self.media_room = true;
             self.fill_media();
         }
@@ -482,7 +533,7 @@ impl LockScreen {
             if self.card_room > 0 {
                 self.card_room -= 1;
                 self.refill_cards();
-            } else if self.media_room && self.media.is_some() {
+            } else if self.media_room && !self.shown_widgets().is_empty() {
                 self.media_room = false;
                 self.fill_media();
             } else {
@@ -504,6 +555,36 @@ impl LockScreen {
         if let Some(cards) = self.parts.cards {
             self.fill_cards(cards);
         }
+    }
+
+    /// The preset's widgets (left to right). Only Music exists so far (K1); it shows
+    /// while something plays, like the media card did, and only the first one.
+    pub fn set_widgets(&mut self, widgets: Vec<crate::lock_presets::Widget>) {
+        if widgets != self.widgets {
+            self.widgets = widgets;
+            self.art_drawn = None;
+            self.fill_media();
+            self.fit();
+        }
+    }
+
+    /// The widgets shown now, left to right: Music only while something plays (and
+    /// only the first); on a narrow screen the row loses widgets from the right until
+    /// it fits inside the side margins (PROPOSAL).
+    fn shown_widgets(&self) -> Vec<crate::lock_presets::Widget> {
+        let mut music = false;
+        let shown: Vec<_> = self
+            .widgets
+            .iter()
+            .filter(|w| match w.kind {
+                crate::lock_presets::Kind::Music => {
+                    self.media.is_some() && !std::mem::replace(&mut music, true)
+                }
+            })
+            .copied()
+            .collect();
+        let room = self.ui.tree().get(self.ui.root()).map_or(0, |n| n.rect().w) - 2 * STATUS_RIGHT;
+        fit_row(shown, room)
     }
 
     /// Whether changes of view are animated (off at first).
@@ -549,11 +630,6 @@ impl LockScreen {
                 self.shown.initial.clone().into(),
             );
         }
-        set(
-            &mut self.ui,
-            self.parts.name,
-            Text::Client(self.shown.name.clone()),
-        );
         let message = self.message_text();
         set(&mut self.ui, self.parts.message, message);
         if old.status != self.shown.status
@@ -764,32 +840,6 @@ impl LockScreen {
         let gap = self.ui.add(block, Node::spacer().height(Size::Fixed(0)));
         self.parts.gap = Some(gap);
         self.fill_cards(cards);
-        let avatar = self.ui.add(
-            block,
-            Node::stack()
-                .width(Size::Fixed(AVATAR))
-                .height(Size::Fixed(AVATAR))
-                .align(Align::Center),
-        );
-        self.parts.initial = Some(
-            self.ui.add(
-                avatar,
-                Node::label(self.shown.initial.clone())
-                    .text_style(INITIAL)
-                    .level(fixed(tokens::LOCK_STATUS)),
-            ),
-        );
-        self.parts.avatar = Some(avatar);
-        self.ui
-            .add(block, Node::spacer().height(Size::Fixed(AVATAR_TO_NAME)));
-        let name = self.ui.add(
-            block,
-            Node::label(Text::Client(self.shown.name.clone()))
-                .text_style(NAME)
-                .level(fixed(tokens::LOCK_TIME)),
-        );
-        self.parts.name = Some(name);
-        self.parts.shadowed.push(name);
         // Both views in one place (a stack): nothing moves when they change.
         let slot = self.ui.add(
             block,
@@ -826,6 +876,23 @@ impl LockScreen {
                 })
                 .align(Align::Center),
         );
+        // The avatar, bottom left (owner, 2026-12-15), level with the power buttons.
+        let avatar = self.ui.add(
+            band,
+            Node::stack()
+                .width(Size::Fixed(AVATAR))
+                .height(Size::Fixed(AVATAR))
+                .align(Align::Center),
+        );
+        self.parts.initial = Some(
+            self.ui.add(
+                avatar,
+                Node::label(self.shown.initial.clone())
+                    .text_style(INITIAL)
+                    .level(fixed(tokens::LOCK_STATUS)),
+            ),
+        );
+        self.parts.avatar = Some(avatar);
         self.ui.add(
             band,
             Node::spacer().width(Size::Flex(1)).height(Size::Fixed(1)),
@@ -1075,9 +1142,9 @@ impl LockScreen {
     /// card 8 under the notification cards.
     fn fit_gap(&mut self) {
         let notes = !self.shown.notes.is_empty() && self.card_room > 0;
-        let media = self.media.is_some() && self.media_room;
+        let media = self.media_room && (self.grid || !self.shown_widgets().is_empty());
         if let Some(gap) = self.parts.gap {
-            let h = if notes || media { CARDS_TO_AVATAR } else { 0 };
+            let h = if notes || media { CARDS_TO_VIEW } else { 0 };
             self.ui.set_height(gap, Size::Fixed(h));
         }
         if let Some(spacer) = self
@@ -1246,8 +1313,8 @@ impl LockScreen {
         Some(self.ui.natural_size_of(card).1)
     }
 
-    /// The card under the notification cards: art, title, artist, the player's icon;
-    /// the time and the bar; previous, play/pause, next.
+    /// The widget row under the notification cards: the preset's widgets in their
+    /// cells, centred on the cells they use (an empty cell between two keeps its place).
     fn fill_media(&mut self) {
         let Some(holder) = self.parts.media else {
             return;
@@ -1269,14 +1336,67 @@ impl LockScreen {
         // The space above it (8 under the notification cards; fit_gap sets it).
         self.ui.add(holder, Node::spacer().height(Size::Fixed(0)));
         self.fit_gap();
-        let Some(m) = self.media.clone().filter(|_| self.media_room) else {
+        self.empty_cells.clear();
+        let widgets = self.shown_widgets();
+        if !self.media_room || (widgets.is_empty() && !self.grid) {
+            return;
+        }
+        let (first, end) = if self.grid {
+            (0, crate::lock_presets::CELLS)
+        } else {
+            (
+                widgets.iter().map(|w| w.cell).min().unwrap_or(0),
+                widgets.iter().map(|w| w.cell + w.size).max().unwrap_or(0),
+            )
+        };
+        let row = self.ui.add(
+            holder,
+            Node::row()
+                .height(Size::Fixed(WIDGET_HEIGHT))
+                .spacing(CELL_GAP)
+                .align(Align::Start)
+                .named("Widgets"),
+        );
+        let mut cell = first;
+        while cell < end {
+            match widgets.iter().find(|w| w.cell == cell) {
+                Some(w) => {
+                    match w.kind {
+                        crate::lock_presets::Kind::Music => self.add_music(row, w.size),
+                    }
+                    cell += w.size;
+                }
+                None => {
+                    let h = if self.grid { WIDGET_HEIGHT } else { 1 };
+                    let spacer = self.ui.add(
+                        row,
+                        Node::spacer()
+                            .width(Size::Fixed(CELL_WIDTH))
+                            .height(Size::Fixed(h)),
+                    );
+                    self.empty_cells.push(spacer);
+                    cell += 1;
+                }
+            }
+        }
+    }
+
+    /// The music widget: the media card (2 x 1, and 3 x 1 wider), or a small one
+    /// (1 x 1: the art, the title and artist, the three buttons; no time).
+    fn add_music(&mut self, holder: NodeId, size: u8) {
+        let Some(m) = self.media.clone() else {
             return;
         };
+        if size == 1 {
+            self.add_small_music(holder, &m);
+            return;
+        }
         let fixed = TextLevel::Fixed;
         let card = self.ui.add(
             holder,
             Node::column()
-                .width(Size::Fixed(MEDIA_WIDTH))
+                .width(Size::Fixed(widget_width(size)))
+                .height(Size::Fixed(WIDGET_HEIGHT))
                 .padding(MEDIA_PADDING)
                 .align(Align::Center)
                 .named(Text::Client(m.player.clone())),
@@ -1372,13 +1492,83 @@ impl LockScreen {
                 ),
             );
         }
-        // Previous, play/pause, next: one tab stop, arrows between them.
+        // Previous, play/pause, next: one tab stop, arrows between them; at the
+        // widget's bottom when there is no time row.
+        let top = if m.length.is_some() {
+            Size::Fixed(CONTROLS_TOP)
+        } else {
+            Size::Flex(1)
+        };
+        self.ui.add(card, Node::spacer().height(top));
+        self.add_controls(card, &m, CONTROLS_GAP, PLAY_BOX, STEP_BOX);
+    }
+
+    /// The 1 x 1 music widget (PROPOSAL): the art 44 and the player's icon, 8 below
+    /// the title (13/600) and the artist, the buttons at the bottom.
+    fn add_small_music(&mut self, holder: NodeId, m: &MediaCard) {
+        let fixed = TextLevel::Fixed;
+        let card = self.ui.add(
+            holder,
+            Node::column()
+                .width(Size::Fixed(widget_width(1)))
+                .height(Size::Fixed(WIDGET_HEIGHT))
+                .padding(MEDIA_PADDING)
+                .align(Align::Center)
+                .named(Text::Client(m.player.clone())),
+        );
+        self.parts.card = Some(card);
+        self.parts.glass.push((card, MEDIA_RADIUS));
+        let top = self.ui.add(
+            card,
+            Node::row()
+                .width(Size::Flex(1))
+                .height(Size::Fixed(SMALL_ART))
+                .align(Align::Start),
+        );
+        let art = self.ui.add(
+            top,
+            Node::stack()
+                .width(Size::Fixed(SMALL_ART))
+                .height(Size::Fixed(SMALL_ART))
+                .align(Align::Center),
+        );
+        self.parts.art = Some(art);
+        self.ui.add(top, Node::spacer().width(Size::Flex(1)));
+        if m.art.is_none() {
+            let icon = m.icon.clone().unwrap_or_else(|| self.symbol(Symbol::App));
+            self.ui.add(art, Node::icon(icon).icon_size(PLAYER_ICON));
+        } else if let Some(icon) = m.icon.clone() {
+            self.ui.add(top, Node::icon(icon).icon_size(PLAYER_ICON));
+        }
         self.ui
-            .add(card, Node::spacer().height(Size::Fixed(CONTROLS_TOP)));
+            .add(card, Node::spacer().height(Size::Fixed(SMALL_ART_GAP)));
+        self.ui.add(
+            card,
+            Node::label(Text::Client(m.title.clone()))
+                .text_style(CARD_APP)
+                .level(fixed(tokens::LOCK_TIME))
+                .width(Size::Flex(1)),
+        );
+        if !m.artist.is_empty() {
+            self.ui.add(
+                card,
+                Node::label(Text::Client(m.artist.clone()))
+                    .text_style(CARD_LINE)
+                    .level(fixed(tokens::LOCK_HINT))
+                    .width(Size::Flex(1)),
+            );
+        }
+        self.ui.add(card, Node::spacer().height(Size::Flex(1)));
+        self.add_controls(card, m, SMALL_CONTROLS_GAP, PLAY_BOX, STEP_BOX);
+    }
+
+    /// Previous, play/pause and next in a row (one tab stop, arrows between them).
+    fn add_controls(&mut self, card: NodeId, m: &MediaCard, gap: i32, play: i32, step: i32) {
+        let fixed = TextLevel::Fixed;
         let controls = self.ui.add(
             card,
             Node::row()
-                .spacing(CONTROLS_GAP)
+                .spacing(gap)
                 .align(Align::Center)
                 .group()
                 .named("Media controls"),
@@ -1388,7 +1578,7 @@ impl LockScreen {
             (
                 Symbol::SkipBack,
                 "Previous",
-                STEP_BOX,
+                step,
                 STEP_GLYPH,
                 MediaCall::Previous,
                 m.can_previous,
@@ -1396,7 +1586,7 @@ impl LockScreen {
             (
                 play_symbol,
                 play_name,
-                PLAY_BOX,
+                play,
                 PLAY_GLYPH,
                 MediaCall::PlayPause,
                 m.can_play_pause,
@@ -1404,7 +1594,7 @@ impl LockScreen {
             (
                 Symbol::SkipForward,
                 "Next",
-                STEP_BOX,
+                step,
                 STEP_GLYPH,
                 MediaCall::Next,
                 m.can_next,
@@ -1567,12 +1757,14 @@ impl LockScreen {
                 None
             }
         };
-        // The glass: the blurred wallpaper under it, then the tint and the edge.
+        // The glass: the blurred wallpaper under it, then the tint and the edge. The
+        // shell usually hands it over made in advance (`set_glass`); made here only
+        // when it did not (it is the first picture's largest cost).
         let key = (w, h, s.to_bits());
         if let Some(p) = pixels
-            && self.blurred.as_ref().is_none_or(|(k, _)| *k != key)
+            && self.blurred.as_ref().is_none_or(|g| g.key != key)
         {
-            self.blurred = Some((key, blurred_wallpaper(p, (w, h), GLASS_BLUR * s)));
+            self.blurred = Some(std::sync::Arc::new(Glass::prepare(p, (w, h), s)));
             self.glass.clear();
         }
         for (node, radius) in self.parts.glass.clone() {
@@ -1587,7 +1779,7 @@ impl LockScreen {
             }
             let radius = radius * s;
             let saved = (alpha < 1.0).then(|| canvas.snapshot(shown));
-            if let Some((_, low)) = pixels.and(self.blurred.as_ref()) {
+            if let Some(low) = pixels.and(self.blurred.as_ref()).map(|g| &g.layer) {
                 if self.glass.len() > 64 {
                     self.glass.clear();
                 }
@@ -1604,6 +1796,18 @@ impl LockScreen {
             }
         }
         self.draw_media(canvas, s);
+        // The grid (Settings' editor): an empty cell is a plate of the overlay's 8%.
+        for &cell in &self.empty_cells {
+            if self.grid
+                && let Some(r) = self.ui.drawn_rect(cell)
+            {
+                canvas.fill_rounded(
+                    to_device(r, s),
+                    MEDIA_RADIUS * s,
+                    color(tokens::LOCK_ART_PLATE),
+                );
+            }
+        }
         // The avatar: its shadow, the gradient, the inner edge.
         if let Some(r) = self.parts.avatar.and_then(|a| self.ui.drawn_rect(a)) {
             let d = to_device(r, s);
@@ -1770,6 +1974,53 @@ fn shadow_pad(s: f32) -> i32 {
     (3.0 * SHADOW_SIGMA * s).ceil() as i32 + 1
 }
 
+/// The glass's picture: the wallpaper blurred and saturated for a surface size and
+/// scale. The shell makes it on a worker thread when the wallpaper loads, so locking
+/// never waits for it (owner, 2026-12-15: mod+L felt half a second late; the blur was
+/// 330 ms of it in a debug build, 30 ms in release).
+pub struct Glass {
+    key: (u32, u32, u32),
+    layer: Layer,
+}
+
+impl Glass {
+    /// The glass for `pixels` (the wallpaper at `size`, device px) at `scale`.
+    pub fn prepare(pixels: &[u8], size: (u32, u32), scale: f32) -> Self {
+        Self {
+            key: (size.0, size.1, scale.to_bits()),
+            layer: blurred_wallpaper(pixels, size, GLASS_BLUR * scale),
+        }
+    }
+}
+
+impl LockScreen {
+    /// The glass made in advance; used when it matches the surface drawn.
+    pub fn set_glass(&mut self, glass: std::sync::Arc<Glass>) {
+        if self.blurred.as_ref().is_none_or(|g| g.key != glass.key) {
+            self.blurred = Some(glass);
+            self.glass.clear();
+        }
+    }
+
+    /// The preset's widgets (tests).
+    pub fn widgets_for_tests(&self) -> Vec<crate::lock_presets::Widget> {
+        self.widgets.clone()
+    }
+
+    /// Forgets the glass (the picture under the lock screen changed).
+    pub fn forget_glass(&mut self) {
+        self.blurred = None;
+        self.glass.clear();
+    }
+
+    /// Whether the glass is ready for a surface of `size` at `scale` (tests).
+    pub fn glass_ready(&self, size: (u32, u32), scale: f32) -> bool {
+        self.blurred
+            .as_ref()
+            .is_some_and(|g| g.key == (size.0, size.1, scale.to_bits()))
+    }
+}
+
 /// The wallpaper at 1/GLASS_DOWNSCALE of its size (box averages), blurred by `sigma`
 /// (device px) and saturated: the glass samples it.
 fn blurred_wallpaper(pixels: &[u8], size: (u32, u32), sigma: f32) -> Layer {
@@ -1929,3 +2180,56 @@ fn padded(image: &sash_text::Image, pad: u32) -> (Vec<u8>, u32, u32) {
 
 #[cfg(test)]
 mod tests;
+
+/// A small picture of the lock screen for Settings' presets (owner, 2026-12-15: live
+/// previews): the idle view at the clock's (time, date), the preset's `widgets` (a music
+/// widget shows a stand-in card, so its place shows while nothing plays), over
+/// `wallpaper` (RGBA at `size`), drawn into `size` device px as a screen of `logical`
+/// px. No notifications, status or account initial: only what the preset decides.
+pub fn preview(
+    loader: Rc<RefCell<IconLoader>>,
+    widgets: Vec<crate::lock_presets::Widget>,
+    grid: bool,
+    wallpaper: Wallpaper<'_>,
+    size: (u32, u32),
+    logical: (u32, u32),
+    (time, date): (String, String),
+) -> Vec<u8> {
+    let (w, h) = (size.0.max(1), size.1.max(1));
+    let scale = w as f32 / logical.0.max(1) as f32;
+    let shown = Shown {
+        date,
+        time,
+        status: Status::default(),
+        notes: Vec::new(),
+        initial: String::new(),
+        message: None,
+    };
+    let mut screen = LockScreen::new(loader, shown);
+    screen.grid = grid;
+    screen.set_widgets(widgets);
+    screen.set_media(
+        Some(MediaCard {
+            key: 0,
+            title: ClientText::from("Music"),
+            artist: ClientText::from("Plays here"),
+            player: ClientText::from("Music"),
+            icon: None,
+            art: None,
+            length: None,
+            playing: false,
+            can_previous: true,
+            can_next: true,
+            can_play_pause: true,
+        }),
+        Duration::ZERO,
+    );
+    screen.ui.set_scale(scale);
+    screen.configure((w, h));
+    let mut pixels = vec![0u8; (w * h * 4) as usize];
+    if let Some(canvas) = Canvas::new(&mut pixels, w, h, Rect::new(0, 0, w as i32, h as i32)) {
+        let mut canvas = canvas.with_scale(scale);
+        screen.draw(&mut canvas, wallpaper);
+    }
+    pixels
+}

@@ -31,6 +31,7 @@ mod apps;
 mod bluetooth;
 mod datetime;
 mod displays;
+mod lock;
 mod network;
 pub use apps::AppsData;
 pub use datetime::made_up_state;
@@ -99,6 +100,7 @@ pub enum Page {
     Displays,
     Sound,
     Appearance,
+    LockScreen,
     Desktop,
     Notifications,
     Apps,
@@ -112,12 +114,13 @@ pub enum Page {
 }
 
 /// Every page, in sidebar order.
-pub const PAGES: [Page; 15] = [
+pub const PAGES: [Page; 16] = [
     Page::Network,
     Page::Bluetooth,
     Page::Displays,
     Page::Sound,
     Page::Appearance,
+    Page::LockScreen,
     Page::Desktop,
     Page::Notifications,
     Page::Apps,
@@ -213,6 +216,14 @@ const GROUPS: [(Option<&str>, &[PageInfo]); 3] = [
                 Symbol::Palette,
                 "Theme, colours and the glass effect for the whole desktop.",
                 "theme dark light accent colour glass blur icon font wallpaper",
+                None,
+            ),
+            info(
+                Page::LockScreen,
+                "Lock screen",
+                Symbol::Lock,
+                "Presets of the lock screen's wallpaper and widgets.",
+                "lock screen widgets music preset wallpaper",
                 None,
             ),
             info(
@@ -481,6 +492,23 @@ enum Target {
     Pair(usize),
     PairAnswer(bool),
     PairCode,
+    /// The Lock screen page (lock.rs), by slot (1 to 8): pick a preset in the list, use
+    /// it, open its editor (None: back), make one, delete one (and Undo); in the editor,
+    /// its picture ("" the desktop's) and the gallery's page (None: back), "Also the
+    /// desktop wallpaper", and its widgets: add (a kind's index), size, move, remove.
+    LockPick(usize),
+    LockUse(usize),
+    LockCustomize(Option<usize>),
+    LockNew,
+    LockDelete(usize),
+    LockUndo,
+    LockGallery(Option<usize>),
+    LockWallpaper(usize, String),
+    LockDesktop(usize),
+    LockAdd(usize, usize),
+    LockSize(usize, usize, u8),
+    LockMove(usize, usize, i8),
+    LockRemove(usize, usize),
 }
 
 /// Where the keyboard goes after a gallery step (the gallery reuses targets, so the
@@ -556,6 +584,8 @@ pub struct SettingsApp {
     pub night_view: bool,
     /// The gallery's Previous and Next buttons, when shown.
     gallery_nav: Option<(NodeId, NodeId)>,
+    /// The Lock screen page: the picked preset, the editor, Undo (lock.rs).
+    lock: lock::LockPage,
     focus_after: Option<FocusAfter>,
     /// The volume backend main.rs gave (until `start`), and the system thread.
     audio_backend: Option<Box<dyn Backend>>,
@@ -753,6 +783,7 @@ impl SettingsApp {
             shortcuts: None,
             night_view: false,
             gallery_nav: None,
+            lock: lock::LockPage::default(),
             focus_after: None,
             audio_backend: None,
             system: None,
@@ -1728,7 +1759,8 @@ impl SettingsApp {
                 (FocusAfter::Previous, Some((previous, next))) => {
                     enabled(self, previous).or_else(|| enabled(self, next))
                 }
-                (FocusAfter::Add, _) => live(self, &Target::Gallery(Some(0))),
+                (FocusAfter::Add, _) => live(self, &Target::Gallery(Some(0)))
+                    .or_else(|| live(self, &Target::LockGallery(Some(0)))),
                 (FocusAfter::Password, _) => self.password_field,
                 (FocusAfter::Pin, _) => self.pin_field,
                 (FocusAfter::ComputerName, _) => self.host.name_field,
@@ -1746,10 +1778,13 @@ impl SettingsApp {
                 self.targets
                     .iter()
                     .find(|(_, t)| {
-                        matches!(t, Target::Set("wallpaper", _)) && self.gallery.is_some()
+                        (matches!(t, Target::Set("wallpaper", _)) && self.gallery.is_some())
+                            || (matches!(t, Target::LockWallpaper(..))
+                                && self.lock.gallery.is_some())
                     })
                     .map(|(n, _)| *n)
                     .or_else(|| live(self, &Target::Gallery(None)))
+                    .or_else(|| live(self, &Target::LockGallery(None)))
             });
             self.ui.refocus(node);
         } else if password_focused {
@@ -1904,7 +1939,11 @@ impl SettingsApp {
         if self.page == Page::Appearance
             && let Some(page) = self.gallery
         {
-            self.build_gallery(column, page);
+            self.build_gallery(column, page, None);
+            return;
+        }
+        if self.page == Page::LockScreen && self.lock.editing.is_some() {
+            self.lock_page(column);
             return;
         }
         if self.page == Page::Keyboard
@@ -1941,6 +1980,7 @@ impl SettingsApp {
         }
         match self.page {
             Page::Appearance => self.appearance(column),
+            Page::LockScreen => self.lock_page(column),
             Page::Desktop => {
                 self.section(column, "Dock", None);
                 let group = self.group(column);
@@ -2411,7 +2451,8 @@ impl SettingsApp {
 
     /// The wallpaper gallery, in place of the Appearance page: every picture found
     /// (the user's own first, newest first), GALLERY_COLUMNS x GALLERY_ROWS a page.
-    fn build_gallery(&mut self, column: NodeId, page: usize) {
+    /// For a lock preset (`lock`: its slot) the pictures choose its picture instead.
+    fn build_gallery(&mut self, column: NodeId, page: usize, lock: Option<usize>) {
         let per_page = GALLERY_COLUMNS * GALLERY_ROWS;
         let pages = self.wallpapers.len().div_ceil(per_page).max(1);
         let page = page.min(pages - 1);
@@ -2427,7 +2468,11 @@ impl SettingsApp {
             Node::button("Back")
                 .with_icon(SymbolIcon::new(self.loader.clone(), Symbol::ChevronLeft)),
         );
-        self.targets.push((back, Target::Gallery(None)));
+        let page_target = |p: Option<usize>| match lock {
+            Some(_) => Target::LockGallery(p),
+            None => Target::Gallery(p),
+        };
+        self.targets.push((back, page_target(None)));
         self.ui.add(
             top,
             Node::label("Choose a wallpaper").text_style(TextStyle::TITLE),
@@ -2454,7 +2499,13 @@ impl SettingsApp {
             );
             return;
         }
-        let chosen = self.value("wallpaper").to_owned();
+        let chosen = match lock {
+            Some(slot) => self.presets()[slot - 1]
+                .as_ref()
+                .map(|p| p.wallpaper.clone())
+                .unwrap_or_default(),
+            None => self.value("wallpaper").to_owned(),
+        };
         let grid = self.ui.add(
             column,
             Node::column()
@@ -2507,8 +2558,13 @@ impl SettingsApp {
                         .text_style(TextStyle::SMALL)
                         .width(Size::Flex(1)),
                 );
-                self.targets
-                    .push((id, Target::Set("wallpaper", path.clone())));
+                self.targets.push((
+                    id,
+                    match lock {
+                        Some(slot) => Target::LockWallpaper(slot, path.clone()),
+                        None => Target::Set("wallpaper", path.clone()),
+                    },
+                ));
             }
             for _ in chunk.len()..GALLERY_COLUMNS {
                 self.ui
@@ -2528,13 +2584,13 @@ impl SettingsApp {
                 .ui
                 .add(nav, Node::button("Previous").disabled(page == 0));
             self.targets
-                .push((previous, Target::Gallery(Some(page.saturating_sub(1)))));
+                .push((previous, page_target(Some(page.saturating_sub(1)))));
             let next = self
                 .ui
                 .add(nav, Node::button("Next").disabled(page + 1 == pages));
             self.gallery_nav = Some((previous, next));
             self.targets
-                .push((next, Target::Gallery(Some((page + 1).min(pages - 1)))));
+                .push((next, page_target(Some((page + 1).min(pages - 1)))));
             self.ui.add(
                 nav,
                 Node::label(format!("Page {} of {}", page + 1, pages)).level(TextLevel::Secondary),
@@ -2796,6 +2852,9 @@ impl SettingsApp {
             match event {
                 UiEvent::Activated(node) => match self.target(node) {
                     Some(Target::Page(page)) => {
+                        if page != self.page {
+                            self.leave_lock_page();
+                        }
                         if page == Page::Sound && self.sound {
                             out.audio.push(SystemRequest::ReadAudio);
                             out.audio.push(SystemRequest::ReadEndpoints);
@@ -2889,6 +2948,25 @@ impl SettingsApp {
                         self.shortcuts = page;
                         self.open = None;
                         rebuild = true;
+                    }
+                    Some(
+                        t @ (Target::LockPick(_)
+                        | Target::LockUse(_)
+                        | Target::LockCustomize(_)
+                        | Target::LockNew
+                        | Target::LockDelete(_)
+                        | Target::LockUndo
+                        | Target::LockGallery(_)
+                        | Target::LockWallpaper(..)
+                        | Target::LockDesktop(_)
+                        | Target::LockAdd(..)
+                        | Target::LockSize(..)
+                        | Target::LockMove(..)
+                        | Target::LockRemove(..)),
+                    ) => {
+                        if self.lock_target(t, &mut out) {
+                            rebuild = true;
+                        }
                     }
                     Some(Target::Gallery(page)) => {
                         self.focus_after = Some(match (self.gallery, page) {
@@ -3280,6 +3358,11 @@ impl SettingsApp {
     }
 
     /// Applies the values as sash-wm's settings_done would (tests).
+    /// The time and date the lock screen previews show (tests: goldens stay the same).
+    pub fn set_preview_clock(&mut self, time: &str, date: &str) {
+        self.lock.clock = Some((time.to_owned(), date.to_owned()));
+    }
+
     pub fn apply_settings_for_tests(&mut self) {
         self.apply_theme();
         self.rebuild();

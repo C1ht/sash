@@ -141,8 +141,8 @@ fn only_the_shell_files_and_the_editor_see_the_protocol() {
     });
 }
 
-/// Paths from the shell and Files wait for the editor (at most 16, a new document only
-/// once) and reach it, in order, when it binds; then they go straight to it. A relative
+/// Paths from the shell and Files wait for the editor (at most 16; a new document never
+/// waits, the editor opens one when it starts) and reach it, in order, when it binds; then they go straight to it. A relative
 /// path is refused; the editor's own requests do nothing. (A path over the cap cannot
 /// be sent at all: a Wayland message is at most 4096 bytes.)
 #[test]
@@ -174,7 +174,7 @@ fn paths_wait_for_the_editor_and_are_passed_on() {
         files.roundtrip();
         to_shell.open("/etc/hosts".into());
         shell.roundtrip();
-        server.on_server(|h| assert_eq!(h.server.state.text_editor.waiting(), 3));
+        server.on_server(|h| assert_eq!(h.server.state.text_editor.waiting(), 2));
         // The editor binds: everything that waited, in order.
         let mut editor = client(editor);
         editor.roundtrip();
@@ -182,7 +182,6 @@ fn paths_wait_for_the_editor_and_are_passed_on() {
         assert_eq!(
             editor.events.text_editor.got,
             [
-                None,
                 Some("/home/someone/notes.md".to_owned()),
                 Some("/etc/hosts".to_owned())
             ]
@@ -202,7 +201,7 @@ fn paths_wait_for_the_editor_and_are_passed_on() {
         own.start();
         editor.roundtrip();
         editor.roundtrip();
-        assert_eq!(editor.events.text_editor.got.len(), 4);
+        assert_eq!(editor.events.text_editor.got.len(), 3);
     });
 }
 
@@ -444,4 +443,77 @@ fn the_real_editor_draws_its_own_top_row_and_opens_what_the_shell_sends() {
     let _ = std::fs::remove_dir_all(
         std::env::temp_dir().join(format!("sash-wm-editor-{}", std::process::id())),
     );
+}
+
+/// Starting the editor from the shell opens one window, not two (the owner saw two,
+/// 2026-12-15: the start was kept as a new document and opened a second window when
+/// the editor bound). A file from Files while it starts goes into that window.
+#[test]
+fn starting_the_editor_opens_one_window() {
+    use std::time::{Duration, Instant};
+
+    use sash_text_editor::app::EditorApp;
+    use sash_ui::app::Runtime;
+
+    let dir = std::env::temp_dir().join(format!("sash-wm-editor-one-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("todo.txt");
+    std::fs::write(&file, "milk\n").unwrap();
+    for with_file in [false, true] {
+        let mut harness = Harness::new();
+        let shell = privileged(&mut harness, Role::Shell);
+        let files = privileged(&mut harness, Role::Files);
+        let editor = privileged(&mut harness, Role::TextEditor);
+        harness
+            .server
+            .state
+            .trust
+            .running
+            .push((u32::MAX, Role::TextEditor));
+        let path = file.to_string_lossy().into_owned();
+        let home = dir.clone();
+        harness.run_with_remote(move |server| {
+            let mut shell = client(shell);
+            shell.roundtrip();
+            // The dock's click: sash-wm starts the editor and keeps nothing for it.
+            shell
+                .events
+                .text_editor
+                .object
+                .clone()
+                .expect("bound")
+                .start();
+            shell.roundtrip();
+            server.on_server(|h| assert_eq!(h.server.state.text_editor.waiting(), 0));
+            if with_file {
+                let mut files = client(files);
+                files.roundtrip();
+                files
+                    .events
+                    .text_editor
+                    .object
+                    .clone()
+                    .expect("bound")
+                    .open(path);
+                files.roundtrip();
+            }
+            // The editor starts and binds.
+            let app = EditorApp::new(Vec::new(), Some(home));
+            let mut rt = Runtime::connect(editor, app, |a, ctl| a.start(ctl)).expect("the editor");
+            let deadline = Instant::now() + Duration::from_millis(400);
+            while Instant::now() < deadline {
+                rt.dispatch(Some(Duration::from_millis(5)))
+                    .expect("the editor");
+            }
+            let texts = rt.app().texts_for_tests();
+            if with_file {
+                assert_eq!(texts, ["milk\n"], "the file in the one window");
+            } else {
+                assert_eq!(texts, [""], "one empty window");
+            }
+            assert!(rt.size(2).is_none(), "no second window");
+        });
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }

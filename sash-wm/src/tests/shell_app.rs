@@ -386,6 +386,10 @@ fn the_shell_follows_the_settings() {
         .state
         .privileged_connection_for_tests_as(Role::Settings);
     let path = png.to_string_lossy().into_owned();
+    // The lock preset's own picture: another 4 x 2 PNG.
+    let lock_png = dir.join("lock.png");
+    std::fs::copy(&png, &lock_png).unwrap();
+    let lock_path = lock_png.to_string_lossy().into_owned();
     harness.run_with_remote(move |server| {
         let mut rt = Runtime::connect(stream, Shell::new(apps(), None), |s, ctl| s.start(ctl))
             .expect("the shell");
@@ -433,6 +437,46 @@ fn the_shell_follows_the_settings() {
             );
             assert_eq!(area.h, 600, "nothing reserved at the bottom any more");
         });
+        // The lock screen's glass is made in the background once the wallpaper is
+        // drawn, and a lock starts with it (its first picture does not wait for the
+        // blur; owner, 2026-12-15).
+        pump(&mut rt, "the lock glass", |rt| {
+            rt.app_mut().lock_glass_ready()
+        });
+        // A lock preset with its own picture and a 1 x 1 music widget (owner,
+        // 2026-12-15): the picture is decoded and its glass made before any lock.
+        object.set(
+            "lock.preset.2".into(),
+            format!("widgets=music:1:4|desktop=off|wallpaper={lock_path}"),
+        );
+        object.set("lock.preset".into(), "2".into());
+        app.roundtrip();
+        let music = sash_shell::lock_presets::Widget {
+            kind: sash_shell::lock_presets::Kind::Music,
+            size: 1,
+            cell: 4,
+        };
+        pump(&mut rt, "the preset's picture and glass", |rt| {
+            rt.app().lock_preset_widgets() == Some(&[music][..])
+                && rt.app_mut().lock_glass_ready()
+                && rt.app().lock_picture_loaded()
+        });
+        let size = rt.size(1).expect("the wallpaper's size");
+        server.on_server(|h| h.chord(&[super::harness::keys::ALT, super::harness::keys::L]));
+        pump(&mut rt, "the lock screen", |rt| {
+            rt.app_mut().lock_screen().is_some()
+        });
+        assert!(
+            rt.app_mut()
+                .lock_screen()
+                .is_some_and(|s| s.glass_ready(size, 1.0)),
+            "the glass is there before the first picture"
+        );
+        assert_eq!(
+            rt.app_mut().lock_screen().map(|s| s.widgets_for_tests()),
+            Some(vec![music]),
+            "the preset's widgets"
+        );
     });
     let _ = std::fs::remove_dir_all(&dir);
 }

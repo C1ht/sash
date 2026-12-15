@@ -480,6 +480,12 @@ pub struct Code {
     /// The current match: amber, with its text in `on_current`.
     pub current: Color,
     pub on_current: Color,
+    /// The minimap's line bars: white 34% (dark); the text token at 34% (light,
+    /// PROPOSAL: white bars vanish on the light page).
+    pub minimap: Color,
+    /// A colour swatch's ring: white 30% (dark); the text token at 30% (light,
+    /// PROPOSAL).
+    pub swatch_ring: Color,
 }
 
 impl Theme {
@@ -518,6 +524,8 @@ impl Theme {
             found_edge: number.at(60),
             current: number,
             on_current,
+            minimap: if dark { WHITE.at(34) } else { self.text.at(34) },
+            swatch_ring: if dark { WHITE.at(30) } else { self.text.at(30) },
         }
     }
 }
@@ -707,6 +715,8 @@ mod tests {
         assert_eq!(dark.selection, Color::hex(0x5EC4BE).at(35));
         assert_eq!(dark.found, Color::hex(0xE8B04B).at(32));
         assert_eq!(dark.found_edge, Color::hex(0xE8B04B).at(60));
+        assert_eq!(dark.minimap, WHITE.at(34));
+        assert_eq!(dark.swatch_ring, WHITE.at(30));
         let spec = SPEC.split_whitespace().collect::<Vec<_>>().join(" ");
         for text in [
             "headers in purple #A78BFA",

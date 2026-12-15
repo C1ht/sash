@@ -31,7 +31,7 @@ use smithay::{
 use crate::{
     decorations::Look,
     layout::{Rect, WindowId, decor::Decoration},
-    motion::{FADE, TRAVEL, ease, progress},
+    motion::{FADE, LOCK_SLIDE, TRAVEL, ease, lock_ease, progress},
     titles::Drawn,
 };
 
@@ -117,9 +117,9 @@ pub struct LauncherMotion {
 /// The lock screen arriving and leaving (owner, 2026-12-14): asked for, the session
 /// stays drawn (it gets no input and no frame callbacks) until the lock surface has its
 /// first picture, at most `LOCK_WAIT`; then the lock surface drops down over it from the
-/// top in 233 ms. `locked` is sent only after a frame where it covers everything. On
-/// unlock the session is unlocked at once and the lock screen's last picture rises off
-/// the top in 233 ms.
+/// top in `LOCK_SLIDE`, on a strong ease-out curve. `locked` is sent only after a frame
+/// where it covers everything. On unlock the session is unlocked at once and the lock
+/// screen's last picture rises off the top the same way.
 #[derive(Default)]
 pub struct LockMotion {
     /// When the lock was asked for (the wait for its first picture is capped).
@@ -139,7 +139,7 @@ pub const LOCK_WAIT: std::time::Duration = std::time::Duration::from_millis(500)
 /// Where the lock screen is drawn, as a part of the output's height above its place
 /// (0: in place; 1: just above the top).
 pub fn lock_lift(start: Instant, now: Instant, arriving: bool) -> f64 {
-    let t = ease(progress(start, now, TRAVEL));
+    let t = lock_ease(progress(start, now, LOCK_SLIDE));
     if arriving { 1.0 - t } else { t }
 }
 
@@ -277,7 +277,7 @@ impl Ghosts {
             .lock
             .leaving
             .as_ref()
-            .is_some_and(|(_, start)| progress(*start, now, TRAVEL) >= 1.0)
+            .is_some_and(|(_, start)| progress(*start, now, LOCK_SLIDE) >= 1.0)
         {
             self.lock.leaving = None;
         }
@@ -295,10 +295,10 @@ impl Ghosts {
         let lock = &self.lock;
         lock.leaving
             .as_ref()
-            .is_some_and(|(_, start)| progress(*start, now, TRAVEL) < 1.0)
+            .is_some_and(|(_, start)| progress(*start, now, LOCK_SLIDE) < 1.0)
             || lock
                 .dropping
-                .is_some_and(|start| progress(start, now, TRAVEL) < 1.0)
+                .is_some_and(|start| progress(start, now, LOCK_SLIDE) < 1.0)
             || (lock.dropping.is_none()
                 && lock
                     .asked

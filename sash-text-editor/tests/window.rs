@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The Text Editor's window as drawn and driven (CPU, no compositor): goldens of a
-//! Markdown file and a TOML file with the find bar (dark and light, scales 1, 1.5 and
-//! 2; SASH_UI_BLESS=1 writes them, each looked at before it is kept), every control
-//! named, typing and saving through the window, the unsaved question, find and
-//! replace through the window, and that no file name or text reaches stderr. Files
-//! live under the temporary directory only.
+//! Markdown file with three tabs, the sidebar and the minimap, and of a TOML file with
+//! the find bar and a colour swatch (dark and light, scales 1, 1.5 and 2;
+//! SASH_UI_BLESS=1 writes them, each looked at before it is kept), every control
+//! named, typing and saving through the window, the unsaved question for one tab and
+//! for a window of tabs, find and replace, the folder tree and the outline, and the
+//! wheel going where the pointer is, and that the library prints nothing (no file
+//! name or text can reach stderr). Files live under the temporary directory only.
 
 use std::path::PathBuf;
 
@@ -41,6 +43,8 @@ const TOML: &str = "# Settings for the dock
 position = \"bottom\"
 size = 55
 pinned = [\"files\", \"text-editor\", \"settings\"]
+
+accent = \"#5EC4BE\"
 
 [launcher]
 recent = 4
@@ -133,6 +137,35 @@ fn window(scratch: &Scratch, name: &str, text: &str, scale: f32, light: bool) ->
     app
 }
 
+/// The design's folder: notes, a folder of sketches, a TOML file and a list.
+fn notes(scratch: &Scratch) -> PathBuf {
+    let dir = scratch.0.join("sash-notes");
+    std::fs::create_dir_all(dir.join("sketches")).unwrap();
+    std::fs::write(dir.join("sketches/dock.md"), "# Dock\n").unwrap();
+    std::fs::write(dir.join("shell.md"), MARKDOWN).unwrap();
+    std::fs::write(dir.join("wm.md"), "# Window manager\n").unwrap();
+    std::fs::write(dir.join("apps.md"), "# Apps\n").unwrap();
+    std::fs::write(dir.join("sash.toml"), TOML).unwrap();
+    std::fs::write(dir.join("todo.txt"), "milk\n").unwrap();
+    std::fs::write(dir.join(".hidden"), "x").unwrap();
+    dir
+}
+
+/// The design's window: shell.md shown, sash.toml and todo.txt in tabs beside it.
+fn design_window(scratch: &Scratch, scale: f32, light: bool) -> EditorApp {
+    let dir = notes(scratch);
+    let mut app = EditorApp::new(Vec::new(), Some(scratch.0.clone()));
+    if light {
+        app.set_value_for_tests("appearance", "light");
+    }
+    app.window_for_tests(1, Some(dir.join("shell.md")), MARKDOWN, SIZE, scale);
+    app.look_for_tests(1, focused());
+    app.tab_for_tests(1, Some(dir.join("sash.toml")), TOML);
+    app.tab_for_tests(1, Some(dir.join("todo.txt")), "milk\n");
+    app.show_tab_for_tests(1, 0);
+    app
+}
+
 #[test]
 fn markdown_goldens() {
     let scratch = Scratch::new("md");
@@ -141,7 +174,7 @@ fn markdown_goldens() {
             if light && scale != 1.0 {
                 continue;
             }
-            let mut app = window(&scratch, "shell.md", MARKDOWN, scale, light);
+            let mut app = design_window(&scratch, scale, light);
             // The caret on line 7, a selection on line 3.
             app.with_doc_for_tests(1, |d| {
                 d.set_caret(sash_text_editor::buffer::Pos::new(2, 10), false);
@@ -159,6 +192,8 @@ fn toml_with_find_and_unsaved_goldens() {
     let scratch = Scratch::new("toml");
     for (scale, tag) in [(1.0, "x1"), (2.0, "x2")] {
         let mut app = window(&scratch, "dock.toml", TOML, scale, false);
+        // Without the sidebar; the swatch on line 7.
+        app.sidebar_for_tests(1, false);
         app.with_doc_for_tests(1, |d| {
             d.set_caret(sash_text_editor::buffer::Pos::new(3, 10), false);
             d.type_text("5");
@@ -219,7 +254,7 @@ fn status_bar_and_find_count() {
     });
     let status = app.status_for_tests(1);
     assert_eq!(status[0], "Ln 3, Col 5");
-    assert_eq!(status[1], "24 words");
+    assert_eq!(status[1], "27 words");
     app.find_for_tests(1, "dock", None);
     let status = app.status_for_tests(1);
     // "Settings for the dock" and "[dock]", both before the caret: find wraps to the
@@ -273,4 +308,405 @@ fn replace_all_through_the_window_is_one_undo() {
     assert!(!app.text_for_tests(1).contains("dock"));
     app.with_doc_for_tests(1, |d| d.undo());
     assert_eq!(app.text_for_tests(1), TOML);
+}
+
+#[test]
+fn tabs_open_switch_and_close_one_at_a_time() {
+    let scratch = Scratch::new("tabs");
+    let mut app = design_window(&scratch, 1.0, false);
+    let names = |app: &EditorApp| -> Vec<(String, bool, bool)> { app.tabs_for_tests(1) };
+    assert_eq!(
+        names(&app),
+        [
+            ("shell.md".to_owned(), false, true),
+            ("sash.toml".to_owned(), false, false),
+            ("todo.txt".to_owned(), false, false)
+        ]
+    );
+    // Changes in two tabs; the window's close asks for each in turn.
+    app.with_doc_for_tests(1, |d| d.type_text("A"));
+    app.show_tab_for_tests(1, 2);
+    app.with_doc_for_tests(1, |d| d.type_text("B"));
+    assert!(names(&app).iter().map(|t| t.1).eq([true, false, true]));
+    app.close_window_for_tests(1);
+    assert!(app.asking_for_tests(1));
+    assert_eq!(
+        names(&app)[0],
+        ("shell.md".to_owned(), true, true),
+        "the first asks first"
+    );
+    // Cancel stops the whole close.
+    app.answer_for_tests(1, "Cancel");
+    assert!(!app.asking_for_tests(1));
+    assert_eq!(app.windows_for_tests(), 1);
+    assert_eq!(names(&app).len(), 3);
+    // Again: don't save the first, then the next with changes asks.
+    app.close_window_for_tests(1);
+    app.answer_for_tests(1, "Don't save");
+    assert_eq!(app.windows_for_tests(), 1);
+    assert!(app.asking_for_tests(1));
+    assert_eq!(names(&app).len(), 2);
+    assert_eq!(names(&app)[1], ("todo.txt".to_owned(), true, true));
+    // Saving it closes it; the tab with no changes goes without asking, and the
+    // window with it.
+    app.answer_for_tests(1, "Save");
+    assert_eq!(app.windows_for_tests(), 0);
+    assert_eq!(
+        std::fs::read_to_string(scratch.0.join("sash-notes/todo.txt")).unwrap(),
+        "Bmilk\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(scratch.0.join("sash-notes/shell.md")).unwrap(),
+        MARKDOWN,
+        "not saved"
+    );
+}
+
+#[test]
+fn the_folder_tree_and_the_outline() {
+    let scratch = Scratch::new("side");
+    let mut app = design_window(&scratch, 1.0, false);
+    // The root opened, folders first, hidden files left out, then the outline.
+    assert_eq!(
+        app.sidebar_rows_for_tests(1),
+        [
+            "sash-notes",
+            "sketches",
+            "apps.md",
+            "sash.toml",
+            "shell.md",
+            "todo.txt",
+            "wm.md",
+            "Shell notes",
+            "Tasks"
+        ]
+    );
+    // A folder opens and closes.
+    assert!(app.press_row_for_tests(1, "sketches"));
+    assert!(
+        app.sidebar_rows_for_tests(1)
+            .contains(&"dock.md".to_owned())
+    );
+    assert!(app.press_row_for_tests(1, "sketches"));
+    assert!(
+        !app.sidebar_rows_for_tests(1)
+            .contains(&"dock.md".to_owned())
+    );
+    // A heading moves the caret; the outline follows it.
+    assert!(app.press_row_for_tests(1, "Tasks"));
+    assert_eq!(app.status_for_tests(1)[0], "Ln 5, Col 1");
+    assert_eq!(app.outline_for_tests(1).1, Some(1));
+    // A heading typed in shows; one inside a fence does not.
+    app.with_doc_for_tests(1, |d| {
+        d.doc_end(false);
+        d.type_text("\n## Later\n```\n# not\n```\n");
+    });
+    let (outline, _) = app.outline_for_tests(1);
+    assert_eq!(
+        outline,
+        [
+            (1, "Shell notes".to_owned()),
+            (2, "Tasks".to_owned()),
+            (2, "Later".to_owned())
+        ]
+    );
+    // A file opens in a new tab; opening it again shows that tab.
+    assert!(app.press_row_for_tests(1, "wm.md"));
+    assert_eq!(app.tabs_for_tests(1).len(), 4);
+    assert_eq!(app.tabs_for_tests(1)[1], ("wm.md".to_owned(), false, true));
+    app.show_tab_for_tests(1, 0);
+    assert!(app.press_row_for_tests(1, "wm.md"));
+    assert_eq!(app.tabs_for_tests(1).len(), 4);
+    assert!(app.tabs_for_tests(1)[1].2);
+    // TOML: its tables.
+    app.show_tab_for_tests(1, 2);
+    assert_eq!(
+        app.outline_for_tests(1).0,
+        [(1, "dock".to_owned()), (1, "launcher".to_owned())]
+    );
+}
+
+#[test]
+fn the_wheel_goes_where_the_pointer_is() {
+    let scratch = Scratch::new("wheel");
+    let long: String = (0..400).map(|k| format!("# Heading {k}\n")).collect();
+    let dir = notes(&scratch);
+    let path = dir.join("long.md");
+    std::fs::write(&path, &long).unwrap();
+    let mut app = EditorApp::new(Vec::new(), Some(scratch.0.clone()));
+    app.window_for_tests(1, Some(path), &long, SIZE, 1.0);
+    let before = app.sidebar_rows_for_tests(1);
+    // Over the outline (the sidebar's lower half): the outline scrolls, the text not.
+    app.wheel_for_tests(1, 100.0, 600.0, 3.0 * 29.0);
+    assert_eq!(app.scroll_for_tests(1), (0.0, 0.0));
+    let after = app.sidebar_rows_for_tests(1);
+    assert_ne!(before, after, "the outline moved");
+    assert!(after.contains(&"Heading 3".to_owned()));
+    assert!(!after.contains(&"Heading 0".to_owned()));
+    // Over the text: the text scrolls.
+    app.wheel_for_tests(1, 600.0, 300.0, 69.0);
+    assert_eq!(app.scroll_for_tests(1), (0.0, 69.0));
+}
+
+/// Many tabs: names are cut, then the row scrolls (the wheel over it, its arrows) and
+/// Ctrl+Tab brings the next tab into view, as a browser's tab strip; the top row keeps
+/// room to move the window.
+#[test]
+fn many_tabs_scroll_like_a_browser() {
+    use sash_ui::input::{Key, Pointer};
+    let scratch = Scratch::new("many");
+    let mut app = window(
+        &scratch,
+        "a-long-file-name-for-the-first-tab.md",
+        "x\n",
+        1.0,
+        false,
+    );
+    for k in 0..12 {
+        app.tab_for_tests(1, None, &format!("tab {k}\n"));
+    }
+    assert_eq!(app.tabs_for_tests(1).len(), 13);
+    let (w, h, px) = app.render_for_tests(1);
+    golden("editor-many-tabs-dark-x1", &px, w, h);
+    assert_eq!(app.issues_for_tests(1), 0);
+    // The last tab is shown and drawn; the first is scrolled away.
+    assert!(app.tab_rect_for_tests(1, 12).is_some());
+    assert!(app.tab_rect_for_tests(1, 0).is_none());
+    // Ctrl+Tab goes round to the first and brings it into view.
+    app.ctrl_key_for_tests(1, Key::Tab, false);
+    app.render_for_tests(1);
+    assert!(app.tabs_for_tests(1)[0].2);
+    assert!(app.tab_rect_for_tests(1, 0).is_some());
+    assert!(app.tab_rect_for_tests(1, 12).is_none());
+    // The wheel over the tabs moves them a tab a notch; the text does not scroll.
+    let (x0, _, _, _) = app.tab_rect_for_tests(1, 1).unwrap();
+    for _ in 0..3 {
+        app.wheel_for_tests(1, 400.0, 27.0, 29.0);
+    }
+    app.render_for_tests(1);
+    assert!(app.tab_rect_for_tests(1, 0).is_none());
+    assert!(app.tab_rect_for_tests(1, 2).is_none());
+    let (x3, _, _, _) = app.tab_rect_for_tests(1, 3).unwrap();
+    assert!(x3 <= x0 + 1, "tab 4 where tab 2 was: {x3} {x0}");
+    assert_eq!(app.scroll_for_tests(1), (0.0, 0.0));
+    // The shown tab stays shown while the row scrolls.
+    assert!(app.tabs_for_tests(1)[0].2);
+    // The arrow at the start moves back a tab.
+    let p = |x: f64, y: f64| {
+        (
+            Pointer::Motion { x, y },
+            Pointer::Press { x, y },
+            Pointer::Release { x, y },
+        )
+    };
+    let (m, pr, rl) = p(130.0, 27.0);
+    for e in [m, pr, rl] {
+        app.pointer_for_tests(1, e);
+    }
+    app.render_for_tests(1);
+    assert!(app.tab_rect_for_tests(1, 2).is_some(), "back a tab");
+}
+
+/// The pointer over a tab shows a close button in it; a press closes that tab and the
+/// shown tab stays shown. Nothing moves when it appears.
+#[test]
+fn a_hovered_tab_shows_its_close_button() {
+    use sash_ui::input::Pointer;
+    let scratch = Scratch::new("hover");
+    let mut app = design_window(&scratch, 1.0, false);
+    app.render_for_tests(1);
+    assert_eq!(app.tab_close_rect_for_tests(1), None);
+    let before = app.tab_rect_for_tests(1, 1).unwrap();
+    let (x, y, w, h) = before;
+    app.pointer_for_tests(
+        1,
+        Pointer::Motion {
+            x: f64::from(x + 20),
+            y: f64::from(y + h / 2),
+        },
+    );
+    let (px_w, px_h, px) = app.render_for_tests(1);
+    golden("editor-tab-hover-dark-x1", &px, px_w, px_h);
+    assert_eq!(
+        app.tab_rect_for_tests(1, 1),
+        Some(before),
+        "the tab keeps its place"
+    );
+    let (cx, cy, cw, ch) = app.tab_close_rect_for_tests(1).expect("a close button");
+    assert!(cx > x && cx + cw <= x + w, "inside the tab");
+    // On the button, then a press: sash.toml closes, shell.md stays shown.
+    let (bx, by) = (f64::from(cx + cw / 2), f64::from(cy + ch / 2));
+    app.pointer_for_tests(1, Pointer::Motion { x: bx, y: by });
+    app.render_for_tests(1);
+    app.pointer_for_tests(1, Pointer::Press { x: bx, y: by });
+    app.pointer_for_tests(1, Pointer::Release { x: bx, y: by });
+    let tabs = app.tabs_for_tests(1);
+    assert_eq!(tabs.len(), 2);
+    assert_eq!(tabs[0], ("shell.md".to_owned(), false, true));
+    assert_eq!(tabs[1].0, "todo.txt");
+    // Away from the tabs: no button.
+    app.pointer_for_tests(1, Pointer::Motion { x: 600.0, y: 300.0 });
+    app.render_for_tests(1);
+    assert_eq!(app.tab_close_rect_for_tests(1), None);
+    // A tab with changes asks first, shown for the question.
+    app.show_tab_for_tests(1, 1);
+    app.with_doc_for_tests(1, |d| d.type_text("x"));
+    app.show_tab_for_tests(1, 0);
+    app.render_for_tests(1);
+    let (x, y, _, h) = app.tab_rect_for_tests(1, 1).unwrap();
+    app.pointer_for_tests(
+        1,
+        Pointer::Motion {
+            x: f64::from(x + 20),
+            y: f64::from(y + h / 2),
+        },
+    );
+    app.render_for_tests(1);
+    let (cx, cy, cw, ch) = app.tab_close_rect_for_tests(1).unwrap();
+    let (bx, by) = (f64::from(cx + cw / 2), f64::from(cy + ch / 2));
+    app.pointer_for_tests(1, Pointer::Motion { x: bx, y: by });
+    app.render_for_tests(1);
+    app.pointer_for_tests(1, Pointer::Press { x: bx, y: by });
+    app.pointer_for_tests(1, Pointer::Release { x: bx, y: by });
+    assert!(app.asking_for_tests(1));
+    assert!(
+        app.tabs_for_tests(1)[1].2,
+        "todo.txt shown for the question"
+    );
+}
+
+#[test]
+fn closing_a_tab_with_changes_asks_and_leaves_the_rest() {
+    let scratch = Scratch::new("closetab");
+    let mut app = design_window(&scratch, 1.0, false);
+    app.show_tab_for_tests(1, 1);
+    app.with_doc_for_tests(1, |d| d.type_text("x"));
+    app.close_tab_for_tests(1);
+    assert!(app.asking_for_tests(1));
+    app.answer_for_tests(1, "Don't save");
+    assert!(!app.asking_for_tests(1));
+    let tabs = app.tabs_for_tests(1);
+    assert_eq!(tabs.len(), 2);
+    assert_eq!(
+        tabs[1],
+        ("todo.txt".to_owned(), false, true),
+        "the next one shows"
+    );
+    assert_eq!(
+        std::fs::read_to_string(scratch.0.join("sash-notes/sash.toml")).unwrap(),
+        TOML
+    );
+    // A tab without changes closes without asking.
+    app.close_tab_for_tests(1);
+    assert!(!app.asking_for_tests(1));
+    assert_eq!(app.tabs_for_tests(1).len(), 1);
+}
+
+/// While "Save changes?" is up, nothing shows another tab under it: tabs, "+", the
+/// sidebar and Ctrl+Tab wait; a file sent from outside calls the question off first.
+#[test]
+fn the_question_stays_with_its_tab() {
+    let scratch = Scratch::new("stays");
+    let mut app = design_window(&scratch, 1.0, false);
+    app.show_tab_for_tests(1, 2);
+    app.with_doc_for_tests(1, |d| d.type_text("B"));
+    app.show_tab_for_tests(1, 0);
+    app.with_doc_for_tests(1, |d| d.type_text("A"));
+    app.close_tab_for_tests(1);
+    assert!(app.asking_for_tests(1));
+    // The sidebar's todo.txt (open, with changes, in tab 3) does not take its place.
+    assert!(app.press_row_for_tests(1, "todo.txt"));
+    app.show_tab_for_tests(1, 2);
+    app.tab_for_tests(1, None, "");
+    assert_eq!(app.tabs_for_tests(1).len(), 3);
+    assert!(app.tabs_for_tests(1)[0].2, "shell.md still shown");
+    // Don't save drops shell.md's change only.
+    app.answer_for_tests(1, "Don't save");
+    let tabs = app.tabs_for_tests(1);
+    assert_eq!(tabs.len(), 2);
+    assert_eq!(tabs[1].0, "todo.txt");
+    assert!(tabs[1].1, "todo.txt keeps its change");
+    // A file from outside: the question goes, the file's tab shows.
+    app.close_tab_for_tests(1);
+    assert!(!app.asking_for_tests(1), "sash.toml had no change");
+    app.show_tab_for_tests(1, 0);
+    app.close_tab_for_tests(1);
+    assert!(app.asking_for_tests(1));
+    app.open_for_tests(scratch.0.join("sash-notes/wm.md"));
+    assert!(!app.asking_for_tests(1));
+    assert_eq!(app.tabs_for_tests(1).last().unwrap().0, "wm.md");
+    assert!(app.tabs_for_tests(1).last().unwrap().2);
+}
+
+/// A paste goes into the tab it was asked from, never into one shown since.
+#[test]
+fn a_paste_lands_only_in_its_tab() {
+    let scratch = Scratch::new("paste");
+    let mut app = design_window(&scratch, 1.0, false);
+    app.show_tab_for_tests(1, 2);
+    let tag = app.paste_tag_for_tests(1);
+    app.show_tab_for_tests(1, 0);
+    app.pasted_for_tests(tag, "PASTED");
+    assert!(app.texts_for_tests().iter().all(|t| !t.contains("PASTED")));
+    app.show_tab_for_tests(1, 2);
+    app.pasted_for_tests(tag, "PASTED");
+    assert!(app.text_for_tests(1).contains("PASTED"));
+}
+
+/// The keyboard reaches rows the sidebar has not built yet: Down past the last
+/// heading shown scrolls the outline a row.
+#[test]
+fn the_keyboard_reaches_every_sidebar_row() {
+    use sash_ui::input::Key;
+    let scratch = Scratch::new("keys");
+    let long: String = (0..60).map(|k| format!("# Heading {k}\n")).collect();
+    let dir = notes(&scratch);
+    let path = dir.join("long.md");
+    std::fs::write(&path, &long).unwrap();
+    let mut app = EditorApp::new(Vec::new(), Some(scratch.0.clone()));
+    app.window_for_tests(1, Some(path), &long, SIZE, 1.0);
+    let rows = app.sidebar_rows_for_tests(1);
+    let last = rows.last().unwrap().clone();
+    assert_ne!(last, "Heading 59");
+    app.focus_row_for_tests(1, &last);
+    for _ in 0..80 {
+        app.key_for_tests(1, Key::Down);
+    }
+    assert_eq!(app.focused_row_for_tests(1).as_deref(), Some("Heading 59"));
+    for _ in 0..80 {
+        app.key_for_tests(1, Key::Up);
+    }
+    assert!(
+        app.sidebar_rows_for_tests(1)
+            .contains(&"Heading 0".to_owned())
+    );
+}
+
+/// The library writes nothing to stdout or stderr and logs nothing: file names, paths
+/// and text never leave the window (main.rs prints only a panic's location and a
+/// connection error).
+#[test]
+fn the_library_prints_nothing() {
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut checked = 0;
+    for entry in std::fs::read_dir(&src).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_none_or(|e| e != "rs") || path.ends_with("main.rs") {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path).unwrap();
+        for bad in [
+            "println!",
+            "eprintln!",
+            "print!",
+            "eprint!",
+            "dbg!",
+            "log::",
+            "tracing::",
+        ] {
+            assert!(!text.contains(bad), "{} uses {bad}", path.display());
+        }
+        checked += 1;
+    }
+    assert!(checked >= 8, "only {checked} files checked");
 }

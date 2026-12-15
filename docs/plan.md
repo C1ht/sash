@@ -2384,3 +2384,96 @@ CLAUDE.md "Text Editor"; docs/text-editor-investigation.md; the values in docs/d
 - Known limits: right-to-left paragraphs (no bidi); no autoscroll while drag-selecting;
   a save by rename gives a hard-linked file its own copy and the owner of whoever saves
   it; no IME.
+
+## Text Editor X2, as built (2026-12-15)
+
+The values and the PROPOSALs in docs/design.md ("TEXT EDITOR", "X2 as built").
+
+- Tabs: each window holds its tabs; one shaper and glyph cache for the whole app. A
+  paste lands only in the tab it was asked from (the tab's id travels in the paste's
+  tag). Open tabs are not remembered across sessions (owner, 2026-12-15: not wanted).
+- The sidebar: the folder tree is read when a folder opens (on the UI thread, capped at
+  500 entries a folder, depth 8, 4000 rows) and read again when the sidebar is shown
+  again or a file is saved; rows are built only for what fits; the wheel or an arrow
+  past the first or last row shown scrolls the section, so the keyboard reaches every
+  row (tested). The outline (outline.rs) comes from
+  the highlighter's line states, so a `#` in a fence is no heading.
+- The minimap and the swatches are drawn by the text's own painter code (view.rs); the
+  swatches move the cells after them, and every caret and click position goes through
+  the same `vis_cells` and `pos_at` (a round-trip test over swatches, tabs and wide
+  characters).
+- A question ("Save changes?") stays with its tab: switching and adding tabs refuse
+  while one is up; a file from outside calls it off first (tested, with a mutation).
+- Many tabs (owner, 2026-12-15): the row scrolls by tabs (the wheel, an arrow at each
+  end) and Ctrl+Tab brings the next tab into view. A tab shows a close button while the
+  pointer is over it (owner); it sits in the slot every tab keeps, so nothing moves.
+- The lock screen's slide (owner, 2026-12-15, "the speed has like a curve"): 233 ms on
+  cubic-bezier(0.16, 1, 0.3, 1) both ways (the curve PROPOSAL), in sash-wm (motion.rs
+  `lock_ease`, `LOCK_SLIDE`). Tried: the design's ease-out looked like one speed across
+  a whole screen; 377 ms was too slow; an ease-in-out felt unresponsive (owner).
+- New in sash-ui: the Tabler icon `layout-sidebar` (68 icons now; NOTICE updated); the
+  F6 key; `Ctl::detached()` for apps' tests. sash-theme's `code` gains `minimap` and
+  `swatch_ring`.
+- Fixed (owner, 2026-12-15): starting the editor opened two windows. sash-wm kept the
+  shell's "new document" request while the editor started, and the editor opens an
+  empty window by itself, so it opened a second one when it bound; a file sent from Files
+  during start-up did the same. sash-wm no longer keeps a "new document" (paths are still
+  kept), and the editor opens its empty window only when nothing arrived. Test:
+  `starting_the_editor_opens_one_window` (the real editor in sash-wm's harness, with and
+  without a file; it fails with the old queueing).
+
+- mod+L felt half a second late (owner, 2026-12-15). Measured: the shell's first lock
+  picture at 5120 x 1440 takes 33-40 ms (release; `first_picture_time_at_5120x1440`,
+  ignored, run by hand); mod+L to the drop starting with the real shell in the harness
+  takes 37 ms (`mod_l_starts_the_drop_at_once`, a test now, under 200 ms). Nothing in
+  the code waits; the cause is on real hardware only. sash-wm now logs one line per
+  lock (info, no data): "lock timing (ms after the key): asked, first picture, drop
+  started at" (or "shown without its picture at" when the 500 ms wait ran out).
+  Found from the owner's run (2026-12-15, the debug build that tools/stage-c.sh runs):
+  "asked 6 ms, first picture 357-369 ms, drop started +0.1 ms". The shell's first
+  lock picture was 350 ms in a debug build, 330 ms of it the glass's blurred wallpaper
+  (30 of 40 ms in release). Fixed: the shell makes the glass (lockscreen::Glass) on a
+  worker thread once the wallpaper is drawn and hands it to each lock screen; the
+  first picture is now 21 ms in debug. Tests: the same pixels with it made in advance;
+  the real shell has it before the first picture (a mutation that drops it fails).
+
+## Lock screen customization (investigation, 2026-12-15)
+
+docs/lock-screen-customization-investigation.md: presets (wallpaper, widgets) edited
+in a new Settings page, a 6 x 1 widget grid under the clock, first widgets (Music,
+Calendar, World clock, Battery), new settings keys `lock.preset` and
+`lock.preset.1`-`8`. The owner's answers (2026-12-15) are in the investigation and
+CLAUDE.md: as many widgets as fit, the row where the media card was, sizes 1 to 3 x 1, a
+new preset empty, Weather added but able to be turned off (K4, provider reported
+first), the clock's style later, switching only in Settings, the keys approved; no
+account name and the avatar bottom left.
+
+K1 as built:
+- sash-wm: `lock.preset` (1 to 8, default 1) and `lock.preset.1` to `8` on the closed
+  list (KEYS 35). A value is empty or `widgets=kind:size:cell,...|desktop=on|off|
+  wallpaper=<path>`, fields in that order (the path last, so it may hold any character
+  the `wallpaper` key allows), at most 2048 bytes (one settings event stays well under
+  a Wayland message's 4096). Widgets: a known kind (only `music` in K1), sizes 1 to 3,
+  inside the 6 cells, not overlapping. The default slot 1 is today's lock screen
+  (`widgets=music:2:2|desktop=on`). Values are never logged (only the key); a recorder
+  test puts a marker in preset paths, valid and refused.
+- sash-shell: `lock_presets` reads and writes the form (a sash-wm test proves the two
+  readers agree). The lock screen draws the preset's widgets in the row (182 x 156
+  cells, 13 apart), Music at 1, 2 or 3 x 1; the name is gone (also from `Shown`), the
+  avatar is in the bottom left corner. A preset's own picture is decoded and its glass
+  made on the "lock-glass" worker when settings arrive (locking never waits; the test
+  locks right after and finds the glass ready); a picture that does not load shows the
+  desktop's. A narrow screen drops widgets from the right (PROPOSAL).
+- Settings: a Lock screen page (Personal, after Appearance): live previews drawn by
+  `sash_shell::lockscreen::preview` (synchronously, as the wallpaper thumbnails are,
+  cached per size; the editor's with the 6-cell grid), Use, Customize, New (empty),
+  Delete with Undo; the editor with the picture (found pictures and the gallery), "Also
+  the desktop wallpaper" (the desktop's `wallpaper` follows when the preset is used or
+  its picture changes while in use) and the widgets (add, size, move, remove).
+- Known limits: one music widget per preset (there is one player); K1 has no other
+  widget kinds, so the row shows at most one widget until K2; a preset's picture is
+  checked by sash-wm only as a path (Settings offers only found pictures); previews are
+  drawn on Settings' thread, cached per size (measured, `preview_time`, stand-in
+  wallpaper, median of 11: release 2.2 ms for 182 x 89 and 3.7 ms for the editor's
+  779 x 233; debug 5.4 and 14.1 ms; a picture's decode comes on top, as for the
+  wallpaper thumbnails).

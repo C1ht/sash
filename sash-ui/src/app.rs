@@ -378,6 +378,23 @@ impl Waker {
 }
 
 impl Ctl {
+    /// A Ctl with no compositor behind it: what it is asked is dropped (apps' tests
+    /// drive their own state with it, as the runtime would).
+    pub fn detached() -> Self {
+        let (tx, _rx) = channel::channel::<u64>();
+        Self {
+            commands: Vec::new(),
+            next_surface: 1,
+            shell_bound: false,
+            settings_bound: false,
+            blur_bound: false,
+            lock_bound: false,
+            text_editor_bound: false,
+            waker: Waker(tx),
+            epoch: Instant::now(),
+        }
+    }
+
     /// Now on the runtime's clock: the `now` inputs, frames and timers carry (an
     /// animation started from a wake-up).
     pub fn now(&self) -> Duration {
@@ -1522,6 +1539,7 @@ impl<A: App> Inner<A> {
             | Keysym::End
             | Keysym::F2
             | Keysym::F3
+            | Keysym::F6
             | Keysym::F10
             | Keysym::Menu => false,
             _ => {
@@ -1558,6 +1576,7 @@ impl<A: App> Inner<A> {
             Keysym::Delete => Key::Delete,
             Keysym::F2 => Key::F2,
             Keysym::F3 => Key::F3,
+            Keysym::F6 => Key::F6,
             Keysym::Menu => Key::Menu,
             Keysym::F10 if self.shift => Key::Menu,
             Keysym::Page_Up => Key::PageUp,

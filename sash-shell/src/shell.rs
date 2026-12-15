@@ -79,6 +79,12 @@ const SYSTEM_WAKE: u64 = 3;
 /// A level the user just set wins over replies this long (older reads in flight).
 const LEVEL_HOLD: Duration = Duration::from_secs(1);
 
+/// The lock screen's glass job: what it is for (the picture's source, size, scale).
+type GlassKey = (String, u32, u32, u32);
+/// What the job made: the preset's own picture decoded (None for the desktop's), and
+/// the glass (None when the picture did not load).
+type GlassMade = (Option<Vec<u8>>, Option<crate::lockscreen::Glass>);
+
 pub struct Shell {
     pub apps: Apps,
     theme: Theme,
@@ -105,6 +111,21 @@ pub struct Shell {
     /// The chosen wallpaper and its picture at the surface's size.
     wallpaper_path: String,
     wallpaper_pixels: Option<Vec<u8>>,
+    /// The lock preset's own picture (`lock.preset.N`'s wallpaper; empty: the
+    /// desktop's), and that picture decoded at the surface's size, by path.
+    lock_wallpaper: String,
+    /// The preset's widgets (None until the compositor sent the presets: the lock
+    /// screen's own default, the music card in the middle).
+    pub(super) lock_widgets: Option<Vec<crate::lock_presets::Widget>>,
+    lock_pixels: Option<(String, Vec<u8>)>,
+    /// The lock screen's glass made in advance (crate::lockscreen::Glass), by the
+    /// picture it was made from ("" for the desktop's), and the job making it: (picture,
+    /// size, scale) it is for, and its result (the picture decoded when it is the
+    /// preset's own, and the glass; nothing when that picture did not load).
+    lock_glass: Option<(String, std::sync::Arc<crate::lockscreen::Glass>)>,
+    glass_job: Option<(GlassKey, std::sync::mpsc::Receiver<GlassMade>)>,
+    /// The scale the wallpaper was last drawn at (the glass is made for it).
+    lock_scale: f32,
     /// Where recents and pins are kept (None: nothing is read or written; tests).
     state_dir: Option<PathBuf>,
     /// The recent-files list the launcher shows (`with_user`; None: none, as in
@@ -316,6 +337,12 @@ impl Shell {
             settings: HashMap::new(),
             wallpaper_path: String::new(),
             wallpaper_pixels: None,
+            lock_wallpaper: String::new(),
+            lock_widgets: None,
+            lock_pixels: None,
+            lock_glass: None,
+            glass_job: None,
+            lock_scale: 1.0,
             launcher_surface: None,
             recents,
             dock_surface: None,
@@ -784,11 +811,125 @@ impl Shell {
                 ctl.damage_all(surface);
             }
         }
+        // The lock preset in use: its widgets and its picture (made ready at once, so
+        // locking never waits for it). No preset: no widgets, the desktop's picture.
+        let preset =
+            crate::lock_presets::in_use(|k| self.settings.get(k).cloned()).unwrap_or_default();
+        if self.settings.contains_key("lock.preset") {
+            if let Some(screen) = &mut self.lock.screen {
+                screen.set_widgets(preset.widgets.clone());
+            }
+            self.lock_widgets = Some(preset.widgets);
+        }
+        if preset.wallpaper != self.lock_wallpaper {
+            self.lock_wallpaper = preset.wallpaper;
+            self.lock_pixels = None;
+            let scale = self.lock_scale;
+            self.prepare_lock_glass(scale);
+            self.damage_lock(ctl);
+        }
     }
 
     /// The theme in use (tests).
     pub fn theme(&self) -> Theme {
         self.theme
+    }
+
+    /// The picture the lock screen shows: "" for the desktop's, else the preset's own
+    /// (a path).
+    pub(super) fn lock_source(&self) -> String {
+        if self.lock_wallpaper == self.wallpaper_path {
+            String::new()
+        } else {
+            self.lock_wallpaper.clone()
+        }
+    }
+
+    /// Starts making the lock screen's glass (and decoding the preset's own picture)
+    /// at `scale` on a worker thread, unless it is made or being made already: locking
+    /// never waits for either (the first picture would take a third of a second).
+    fn prepare_lock_glass(&mut self, scale: f32) {
+        self.lock_scale = scale;
+        let (w, h) = self.wallpaper_size;
+        if w == 0 || h == 0 {
+            return;
+        }
+        let source = self.lock_source();
+        let key = (source.clone(), w, h, scale.to_bits());
+        if self.glass_job.as_ref().is_some_and(|(k, _)| *k == key) {
+            return;
+        }
+        let job: Box<dyn FnOnce() -> GlassMade + Send> = if source.is_empty() {
+            let Some(pixels) = self.wallpaper_pixels.clone() else {
+                return;
+            };
+            Box::new(move || {
+                let glass = crate::lockscreen::Glass::prepare(&pixels, (w, h), scale);
+                (None, Some(glass))
+            })
+        } else {
+            let path = source.clone();
+            Box::new(
+                move || match sash_ui::wallpaper::load(std::path::Path::new(&path), (w, h)) {
+                    Ok(pixels) => {
+                        let glass = crate::lockscreen::Glass::prepare(&pixels, (w, h), scale);
+                        (Some(pixels), Some(glass))
+                    }
+                    Err(_) => (None, None),
+                },
+            )
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        let spawned = std::thread::Builder::new()
+            .name("lock-glass".into())
+            .spawn(move || {
+                let _ = tx.send(job());
+            });
+        if spawned.is_ok() {
+            self.glass_job = Some((key, rx));
+        }
+    }
+
+    /// The lock screen's glass for the picture it shows if it is ready (never waits for
+    /// the job): (the picture's source, the glass).
+    pub(super) fn ready_lock_glass(
+        &mut self,
+    ) -> Option<(String, std::sync::Arc<crate::lockscreen::Glass>)> {
+        if let Some(((source, ..), rx)) = &self.glass_job
+            && let Ok((pixels, glass)) = rx.try_recv()
+        {
+            let source = source.clone();
+            if !source.is_empty() {
+                match pixels {
+                    Some(pixels) => self.lock_pixels = Some((source.clone(), pixels)),
+                    None => eprintln!(
+                        "sash-shell: the lock screen's picture did not load; the desktop's shows"
+                    ),
+                }
+            }
+            if let Some(glass) = glass {
+                self.lock_glass = Some((source, std::sync::Arc::new(glass)));
+            }
+        }
+        self.lock_glass.clone()
+    }
+
+    /// Whether the lock screen's glass is made for the wallpaper (tests).
+    pub fn lock_glass_ready(&mut self) -> bool {
+        let source = self.lock_source();
+        self.ready_lock_glass().is_some_and(|(s, _)| s == source)
+    }
+
+    /// The lock preset's widgets as the compositor sent them (tests).
+    pub fn lock_preset_widgets(&self) -> Option<&[crate::lock_presets::Widget]> {
+        self.lock_widgets.as_deref()
+    }
+
+    /// Whether the lock preset's own picture is decoded (tests; false for the
+    /// desktop's).
+    pub fn lock_picture_loaded(&self) -> bool {
+        let source = self.lock_source();
+        !source.is_empty() && self.lock_pixels.as_ref().is_some_and(|(p, _)| *p == source)
     }
 
     /// Whether a chosen wallpaper picture is shown (not the stand-in).
@@ -800,6 +941,9 @@ impl Shell {
     /// leaves the stand-in (one line on stderr, never the path).
     fn load_wallpaper(&mut self) {
         self.wallpaper_pixels = None;
+        self.lock_glass = None;
+        self.lock_pixels = None;
+        self.glass_job = None;
         if self.wallpaper_path.is_empty() || self.wallpaper_size.0 == 0 {
             return;
         }
@@ -1412,6 +1556,7 @@ impl App for Shell {
                     wallpaper::draw_gradient(canvas, self.wallpaper_size, from, to);
                 }
             }
+            self.prepare_lock_glass(canvas.scale());
         }
     }
 

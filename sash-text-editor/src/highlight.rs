@@ -181,6 +181,52 @@ impl Highlighter {
         self.run(buf.line(i), self.states[i]).0
     }
 
+    /// Whether line `i` is a heading for the outline, and its level (1 the highest)
+    /// and text: a Markdown heading outside a fenced block, a TOML or INI section
+    /// header (`[name]` level 1, `[[name]]` level 2) outside a multi-line string.
+    pub fn heading<'a>(&mut self, buf: &'a Buffer, i: usize) -> Option<(u8, &'a str)> {
+        if !matches!(self.lang, Lang::Markdown | Lang::Toml | Lang::Ini) {
+            return None;
+        }
+        if self.states.is_empty() {
+            self.states.push(State::Normal);
+        }
+        while self.states.len() <= i {
+            let n = self.states.len() - 1;
+            let (_, next) = self.run(buf.line(n), self.states[n]);
+            self.states.push(next);
+        }
+        if self.states[i] != State::Normal {
+            return None;
+        }
+        let text = buf.line(i);
+        let trimmed = text.trim();
+        match self.lang {
+            Lang::Markdown => {
+                let hashes = trimmed.bytes().take_while(|b| *b == b'#').count();
+                let rest = &trimmed[hashes..];
+                if !(1..=6).contains(&hashes) || !(rest.is_empty() || rest.starts_with(' ')) {
+                    return None;
+                }
+                let title = rest.trim().trim_end_matches('#').trim_end();
+                Some((hashes as u8, title))
+            }
+            _ => {
+                let code = trimmed
+                    .split_once([';', '#'])
+                    .map_or(trimmed, |(a, _)| a)
+                    .trim_end();
+                let (level, inner) = if let Some(r) = code.strip_prefix("[[") {
+                    (2, r.strip_suffix("]]")?)
+                } else {
+                    (1, code.strip_prefix('[')?.strip_suffix(']')?)
+                };
+                let inner = inner.trim();
+                (!inner.is_empty()).then_some((level, inner))
+            }
+        }
+    }
+
     fn run(&self, text: &str, state: State) -> (Line, State) {
         let mut cut = text.len().min(MAX_HIGHLIGHT);
         while !text.is_char_boundary(cut) {
@@ -651,6 +697,82 @@ fn shell(text: &str, spans: &mut Vec<Span>) {
     }
 }
 
+/// A colour written in the text, shown by a swatch before it (docs/design.md, "TEXT
+/// EDITOR"): `#rgb`, `#rgba`, `#rrggbb` or `#rrggbbaa` inside a string or inline
+/// code. `col` is where the swatch goes: before the string's opening quote when the
+/// colour starts the string, else before the `#`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Swatch {
+    pub col: usize,
+    pub rgba: [u8; 4],
+}
+
+/// At most this many swatches on one line.
+pub const MAX_SWATCHES: usize = 32;
+
+/// The swatches of `text`, highlighted as `line`, in order.
+pub fn swatches(text: &str, line: &Line) -> Vec<Swatch> {
+    let mut out = Vec::new();
+    for (range, kind) in &line.spans {
+        if !matches!(kind, Kind::Str | Kind::Code) {
+            continue;
+        }
+        let Some(piece) = text.get(range.clone()) else {
+            continue;
+        };
+        let bytes = piece.as_bytes();
+        let mut k = 0;
+        while k < bytes.len() {
+            if bytes[k] != b'#'
+                || (k > 0 && (bytes[k - 1].is_ascii_alphanumeric() || bytes[k - 1] == b'#'))
+            {
+                k += 1;
+                continue;
+            }
+            let digits = bytes[k + 1..]
+                .iter()
+                .take_while(|b| b.is_ascii_hexdigit())
+                .count();
+            let after = bytes.get(k + 1 + digits);
+            if matches!(digits, 3 | 4 | 6 | 8)
+                && !after.is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_')
+                && let Some(rgba) = parse_hex(&piece[k + 1..k + 1 + digits])
+            {
+                let quoted = k == 1 && matches!(bytes[0], b'"' | b'\'' | b'`');
+                let col = range.start + if quoted { 0 } else { k };
+                out.push(Swatch { col, rgba });
+                if out.len() == MAX_SWATCHES {
+                    return out;
+                }
+            }
+            k += 1 + digits;
+        }
+    }
+    out
+}
+
+fn parse_hex(digits: &str) -> Option<[u8; 4]> {
+    let v = |s: &str| u8::from_str_radix(s, 16).ok();
+    let short = |c: &str| v(c).map(|n| n * 17);
+    match digits.len() {
+        3 | 4 => {
+            let mut c = [255u8; 4];
+            for (k, slot) in c.iter_mut().enumerate().take(digits.len()) {
+                *slot = short(digits.get(k..k + 1)?)?;
+            }
+            Some(c)
+        }
+        6 | 8 => {
+            let mut c = [255u8; 4];
+            for (k, slot) in c.iter_mut().enumerate().take(digits.len() / 2) {
+                *slot = v(digits.get(2 * k..2 * k + 2)?)?;
+            }
+            Some(c)
+        }
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -790,5 +912,75 @@ mod tests {
         let mut h = Highlighter::new(Lang::Toml);
         let line = h.line(&buf, 0);
         assert!(line.spans.iter().all(|(r, _)| r.end <= MAX_HIGHLIGHT));
+    }
+
+    #[test]
+    fn headings_skip_fences_and_strings() {
+        let buf = Buffer::from_text(
+            "# Title\n\n## Dock\n```sh\n# not a heading\n```\n### Deep ###\n#nospace\n####### seven",
+        );
+        let mut h = Highlighter::new(Lang::Markdown);
+        let got: Vec<_> = (0..buf.line_count())
+            .filter_map(|i| h.heading(&buf, i).map(|(l, t)| (i, l, t.to_owned())))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (0, 1, "Title".to_owned()),
+                (2, 2, "Dock".to_owned()),
+                (6, 3, "Deep".to_owned())
+            ]
+        );
+        let buf = Buffer::from_text("[dock]\ns = \"\"\"\n[not]\n\"\"\"\n[[apps]] # list\n[]\n");
+        let mut h = Highlighter::new(Lang::Toml);
+        let got: Vec<_> = (0..buf.line_count())
+            .filter_map(|i| h.heading(&buf, i).map(|(l, t)| (i, l, t.to_owned())))
+            .collect();
+        assert_eq!(got, [(0, 1, "dock".to_owned()), (4, 2, "apps".to_owned())]);
+        let buf = Buffer::from_text("# shell comment\n");
+        assert_eq!(Highlighter::new(Lang::Shell).heading(&buf, 0), None);
+    }
+
+    #[test]
+    fn swatches_in_strings_and_code_only() {
+        let swatches_of = |lang: Lang, text: &str| {
+            let buf = Buffer::from_text(text);
+            let mut h = Highlighter::new(lang);
+            let line = h.line(&buf, 0);
+            swatches(buf.line(0), &line)
+        };
+        // The design's line: before the opening quote.
+        assert_eq!(
+            swatches_of(Lang::Toml, "accent = \"#5EC4BE\""),
+            [Swatch {
+                col: 9,
+                rgba: [0x5E, 0xC4, 0xBE, 255]
+            }]
+        );
+        // Inside a longer string: before the #; short and alpha forms.
+        assert_eq!(
+            swatches_of(Lang::Json, "{\"c\": \"a #fff b #11223380\"}"),
+            [
+                Swatch {
+                    col: 9,
+                    rgba: [255, 255, 255, 255]
+                },
+                Swatch {
+                    col: 16,
+                    rgba: [0x11, 0x22, 0x33, 0x80]
+                }
+            ]
+        );
+        assert_eq!(swatches_of(Lang::Markdown, "Use `#0A84FF` here")[0].col, 4);
+        // Not a colour: a comment, a heading, the wrong length, a word, a key.
+        assert!(swatches_of(Lang::Toml, "# #fff comment").is_empty());
+        assert!(swatches_of(Lang::Markdown, "#bad heading").is_empty());
+        assert!(swatches_of(Lang::Toml, "a = \"#12345\"").is_empty());
+        assert!(swatches_of(Lang::Toml, "a = \"x#fff\"").is_empty());
+        assert!(swatches_of(Lang::Toml, "a = \"#fffx\"").is_empty());
+        assert!(swatches_of(Lang::Plain, "\"#fff\"").is_empty());
+        // Capped.
+        let many = format!("a = \"{}\"", "#fff ".repeat(100));
+        assert_eq!(swatches_of(Lang::Toml, &many).len(), MAX_SWATCHES);
     }
 }

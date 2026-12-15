@@ -687,3 +687,82 @@ fn text_editor_paths_never_reach_a_bundle() {
     }
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// Lock screen presets carry a picture's path (owner, 2026-12-15): set, refused and
+/// sent back to the shell, it reaches no bundle file or log line.
+#[test]
+fn lock_preset_paths_never_reach_a_bundle() {
+    use crate::trust::Role;
+    use wayland_client::Connection;
+    static LOG: std::sync::Once = std::sync::Once::new();
+    LOG.call_once(|| {
+        let _ = tracing_subscriber::fmt()
+            .with_env_filter("sash_wm=trace,smithay=debug")
+            .with_writer(record::LogWriter::default)
+            .try_init();
+    });
+    let dir = record::tests::scratch_dir("lock-preset-marker");
+    let mut harness = Harness::new();
+    harness.server.state.recorder = Some(
+        Recorder::new(
+            Config {
+                dir: dir.clone(),
+                session: false,
+                keys_full: false,
+                screenshots_full: false,
+            },
+            Instant::now(),
+        )
+        .unwrap(),
+    );
+    let settings = harness
+        .server
+        .state
+        .privileged_connection_for_tests_as(Role::Settings);
+    harness.run_with_remote(move |server| {
+        let mut app =
+            TestClient::from_connection(Connection::from_socket(settings).expect("connection"));
+        app.roundtrip();
+        let object = app.events.settings.object.clone().expect("bound");
+        object.set(
+            "lock.preset.2".into(),
+            "widgets=music:1:0|desktop=off|wallpaper=/home/a/PRESET-MARKER-91c4/x.png".into(),
+        );
+        // Refused (a relative path): the value is not in the refusal or the log either.
+        object.set(
+            "lock.preset.3".into(),
+            "wallpaper=PRESET-MARKER-91c4.png".into(),
+        );
+        object.set("lock.preset".into(), "2".into());
+        app.roundtrip();
+        app.roundtrip();
+        server.on_server(|h| {
+            assert!(
+                h.server.state.settings.values.lock_presets[1].contains("PRESET-MARKER"),
+                "kept"
+            );
+            assert!(
+                h.server.state.settings.values.lock_presets[2].is_empty(),
+                "refused"
+            );
+            h.chord(&[KEY_ALT, KEY_F11]);
+            record::flush_bundle(&mut h.server.state);
+        });
+    });
+    let mut files = Vec::new();
+    files_under(&dir, &mut files);
+    assert!(
+        files.iter().any(|f| f.ends_with("log.txt")),
+        "the log was written"
+    );
+    for file in &files {
+        let bytes = fs::read(file).unwrap();
+        let marker = b"PRESET-MARKER";
+        assert!(
+            !bytes.windows(marker.len()).any(|w| w == marker),
+            "{} contains the path",
+            file.display()
+        );
+    }
+    let _ = fs::remove_dir_all(&dir);
+}

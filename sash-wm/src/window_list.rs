@@ -337,6 +337,9 @@ impl Sash {
 
     /// The lock keybind: tells the shells to lock the session.
     pub fn ask_shell_to_lock(&mut self) {
+        let mut timing = self.session_lock.timing.get();
+        timing.key = Some(std::time::Instant::now());
+        self.session_lock.timing.set(timing);
         let mut told = false;
         for shell in self.window_list.shells.iter().filter(|s| s.version() >= 5) {
             shell.lock();

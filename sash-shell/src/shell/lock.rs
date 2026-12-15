@@ -17,7 +17,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-use sash_text::ClientText;
 use sash_ui::{
     IconSource, Input, Pointer, View,
     app::{Ctl, SurfaceId},
@@ -84,6 +83,9 @@ pub(super) struct LockState {
     pub playing: Option<NowPlaying>,
     /// The player's icon, by its desktop entry id (the same icon keeps the card).
     pub player_icon: Option<(String, Option<Rc<dyn IconSource>>)>,
+    /// The picture the lock screen draws: "" for the desktop's, else the preset's own
+    /// (its glass is forgotten when it changes).
+    pub drawn: String,
 }
 
 impl Default for LockState {
@@ -98,6 +100,7 @@ impl Default for LockState {
             pam: None,
             answers: None,
             message: None,
+            drawn: String::new(),
             suspend_after: false,
             sleep_waiting: false,
             unlock_when_locked: false,
@@ -346,6 +349,18 @@ impl Shell {
         let shown = self.lock_shown();
         let mut screen = LockScreen::new(self.loader.clone(), shown);
         screen.set_animated(self.animations());
+        if let Some(widgets) = self.lock_widgets.clone() {
+            screen.set_widgets(widgets);
+        }
+        // The glass made in advance: the first picture does not wait for the blur.
+        let source = self.lock_source();
+        if let Some((made_for, glass)) = self.ready_lock_glass()
+            && made_for == source
+            && (source.is_empty() || self.lock_pixels.as_ref().is_some_and(|(p, _)| *p == source))
+        {
+            screen.set_glass(glass);
+        }
+        self.lock.drawn = source;
         self.lock.screen = Some(screen);
         self.lock.surface = Some(ctl.lock_session());
         self.show_media(ctl);
@@ -380,7 +395,6 @@ impl Shell {
                 muted: self.audio.0.map(|l| l.muted),
             },
             notes: self.lock_notes(),
-            name: ClientText::from(name.as_str()),
             initial,
             message: self.lock.message.clone(),
         }
@@ -435,7 +449,7 @@ impl Shell {
         self.damage_lock(ctl);
     }
 
-    fn damage_lock(&self, ctl: &mut Ctl) {
+    pub(super) fn damage_lock(&self, ctl: &mut Ctl) {
         if let (Some(surface), Some(_)) = (self.lock.surface, self.lock.size) {
             ctl.damage_all(surface);
         }
@@ -451,10 +465,32 @@ impl Shell {
 
     pub(super) fn lock_draw(&mut self, canvas: &mut sash_ui::Canvas) {
         let stand_in = crate::wallpaper::stand_in(self.theme.tokens);
+        if self.lock.screen.is_none() {
+            return;
+        }
+        // The preset's own picture once it is decoded, else the desktop's; the glass
+        // made in advance for the same picture, else the lock screen makes its own.
+        let ready = self.ready_lock_glass();
+        let source = self.lock_source();
+        let own = self
+            .lock_pixels
+            .as_ref()
+            .filter(|(p, _)| !source.is_empty() && *p == source)
+            .map(|(_, px)| px);
+        let drawn = if own.is_some() { source } else { String::new() };
         let Some(screen) = &mut self.lock.screen else {
             return;
         };
-        let wallpaper = match &self.wallpaper_pixels {
+        if drawn != self.lock.drawn {
+            screen.forget_glass();
+            self.lock.drawn = drawn.clone();
+        }
+        if let Some((made_for, glass)) = ready
+            && made_for == drawn
+        {
+            screen.set_glass(glass);
+        }
+        let wallpaper = match own.or(self.wallpaper_pixels.as_ref()) {
             Some(pixels) => Wallpaper::Pixels(pixels, self.wallpaper_size),
             None => Wallpaper::StandIn(stand_in.0, stand_in.1),
         };

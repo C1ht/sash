@@ -80,8 +80,9 @@ impl Sash {
             tracing::debug!("a file for the Text Editor dropped: too many waiting");
             return;
         }
-        // An empty document is what the editor shows when it starts with nothing.
-        if !(ask == Ask::New && !self.text_editor.waiting.is_empty()) {
+        // The editor opens an empty window when it starts, so a New is never kept: kept,
+        // it opened a second window as soon as the editor bound (owner, 2026-12-15).
+        if ask != Ask::New {
             self.text_editor.waiting.push(ask);
         }
         self.start_text_editor();

@@ -86,6 +86,45 @@ pub struct SessionLock {
     dark: bool,
     /// The output's size, as the layout last got it.
     output_size: Option<Size<i32, Logical>>,
+    /// When the steps of the last lock happened (wall clock), logged once the lock
+    /// screen moves (owner, 2026-12-15: mod+L felt half a second late).
+    pub timing: Cell<LockTiming>,
+}
+
+/// The steps from mod+L to the lock screen moving, for one log line (no data).
+#[derive(Clone, Copy, Default)]
+pub struct LockTiming {
+    pub key: Option<std::time::Instant>,
+    pub asked: Option<std::time::Instant>,
+    pub picture: Option<std::time::Instant>,
+    pub logged: bool,
+}
+
+impl LockTiming {
+    /// The log line: each step in ms after mod+L (or after the request, when the lock
+    /// came another way).
+    fn line(&self, now: std::time::Instant, how: &str) -> String {
+        let from = self.key.or(self.asked).unwrap_or(now);
+        let ms = |t: Option<std::time::Instant>| {
+            t.map_or("-".to_owned(), |t| {
+                format!(
+                    "{:.1}",
+                    t.saturating_duration_since(from).as_secs_f64() * 1000.0
+                )
+            })
+        };
+        format!(
+            "lock timing (ms after {}): asked {}, first picture {}, {how} {}",
+            if self.key.is_some() {
+                "the key"
+            } else {
+                "the request"
+            },
+            ms(self.asked),
+            ms(self.picture),
+            ms(Some(now)),
+        )
+    }
 }
 
 impl SessionLock {
@@ -323,6 +362,15 @@ impl Sash {
                 record!(self, "session_lock", "event" => "lock");
                 self.session_lock.state = State::Pending(lock);
                 self.session_lock.drawn.set(false);
+                let mut timing = self.session_lock.timing.get();
+                // A key more than 2 s ago did not ask for this lock.
+                timing.key = timing
+                    .key
+                    .filter(|k| k.elapsed() < std::time::Duration::from_secs(2));
+                timing.asked = Some(std::time::Instant::now());
+                timing.picture = None;
+                timing.logged = false;
+                self.session_lock.timing.set(timing);
                 // The lock screen drops in once it has a picture (ghosts::LockMotion).
                 let now = self.motion.clock_now();
                 self.ghosts.get_mut().lock = crate::ghosts::LockMotion {
@@ -498,10 +546,26 @@ impl Sash {
             ),
             _ => {}
         }
+        if self.session_lock.pending() && size.is_some() {
+            let mut timing = self.session_lock.timing.get();
+            timing.picture.get_or_insert_with(std::time::Instant::now);
+            self.session_lock.timing.set(timing);
+        }
         // Drawn now: the pointer may be over it.
         self.refresh_pointer();
         self.request_redraw();
         true
+    }
+
+    /// Logs the lock's timing once, when the lock screen first shows.
+    fn log_lock_timing(&self, how: &str) {
+        let mut timing = self.session_lock.timing.get();
+        if timing.logged || timing.asked.is_none() {
+            return;
+        }
+        timing.logged = true;
+        self.session_lock.timing.set(timing);
+        tracing::info!("{}", timing.line(std::time::Instant::now(), how));
     }
 
     /// A wl_surface was destroyed: if it was the lock surface, it is gone (the lock
@@ -532,10 +596,15 @@ impl Sash {
                 .asked
                 .is_none_or(|a| now.saturating_duration_since(a) >= crate::ghosts::LOCK_WAIT);
             return if waited || lock.dropping.is_some() {
+                drop(ghosts);
+                self.log_lock_timing("shown without its picture at");
                 Arrival::InPlace
             } else {
                 Arrival::Waiting
             };
+        }
+        if lock.dropping.is_none() {
+            self.log_lock_timing("drop started at");
         }
         let start = *lock.dropping.get_or_insert(now);
         let lift = crate::ghosts::lock_lift(start, now, true);

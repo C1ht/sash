@@ -104,6 +104,12 @@ pub struct Settings {
     /// `software.online`, on or off, default on). Software applies it; sash-wm only
     /// keeps it.
     pub software_online: bool,
+    /// The lock screen preset in use (1 to LOCK_PRESETS) and the presets
+    /// (docs/lock-screen-customization-investigation.md; owner, 2026-12-15): each an
+    /// empty value (no preset) or `lock_preset_value`'s form. The shell shows them,
+    /// Settings writes them; sash-wm only checks them and never opens a path.
+    pub lock_preset: u8,
+    pub lock_presets: [String; LOCK_PRESETS],
 }
 
 impl Default for Settings {
@@ -137,12 +143,22 @@ impl Default for Settings {
             night_light_warmth: crate::night_light::DEFAULT_WARMTH,
             monitor_mode: "automatic".into(),
             software_online: true,
+            lock_preset: 1,
+            lock_presets: std::array::from_fn(|i| {
+                // The first preset is today's lock screen: the music card in the middle
+                // of the row, the desktop's wallpaper.
+                if i == 0 {
+                    "widgets=music:2:2|desktop=on".into()
+                } else {
+                    String::new()
+                }
+            }),
         }
     }
 }
 
 /// Every key, in the order they are sent.
-pub const KEYS: [&str; 26] = [
+pub const KEYS: [&str; 35] = [
     "appearance",
     "accent",
     "effects.dim",
@@ -169,7 +185,110 @@ pub const KEYS: [&str; 26] = [
     "night_light.to",
     "night_light.warmth",
     "software.online",
+    "lock.preset",
+    "lock.preset.1",
+    "lock.preset.2",
+    "lock.preset.3",
+    "lock.preset.4",
+    "lock.preset.5",
+    "lock.preset.6",
+    "lock.preset.7",
+    "lock.preset.8",
 ];
+
+/// A preset's value at most (a wallpaper path and the widgets; one settings event must
+/// stay well under a Wayland message's 4096 bytes).
+pub const LOCK_PRESET_BYTES: usize = 2048;
+/// How many lock screen presets there are room for.
+pub const LOCK_PRESETS: usize = 8;
+/// The lock screen's widget row: cells, and a widget's sizes in cells.
+pub const LOCK_CELLS: u8 = 6;
+pub const LOCK_SIZES: std::ops::RangeInclusive<u8> = 1..=3;
+/// The widget kinds a preset may hold (more come with their steps: K2 to K4).
+pub const LOCK_WIDGETS: [&str; 1] = ["music"];
+
+/// A lock preset's value: empty, or fields `name=value` joined by `|`, each at most
+/// once, in this order: `widgets` (`kind:size:cell` joined by `,`, the cells inside
+/// the row and not overlapping), `desktop` (`on` or `off`: the preset also sets the
+/// desktop wallpaper), then `wallpaper` (a wallpaper value; it takes the rest of the
+/// line, so a path may hold any character `wallpaper` allows). Later fields (the
+/// clock's style) go before `wallpaper`.
+pub fn lock_preset_value(value: &str) -> bool {
+    if value.is_empty() {
+        return true;
+    }
+    if value.len() > LOCK_PRESET_BYTES || value.chars().any(char::is_control) {
+        return false;
+    }
+    let (head, wallpaper) = match value.find("wallpaper=") {
+        Some(0) => ("", Some(&value["wallpaper=".len()..])),
+        Some(i) if value[..i].ends_with('|') => {
+            (&value[..i - 1], Some(&value[i + "wallpaper=".len()..]))
+        }
+        Some(_) => return false,
+        None => (value, None),
+    };
+    if wallpaper.is_some_and(|w| w.is_empty() || !wallpaper_value(w)) {
+        return false;
+    }
+    let mut order = 0;
+    for field in head.split('|').filter(|f| !f.is_empty() || head.is_empty()) {
+        if field.is_empty() {
+            continue;
+        }
+        let Some((name, v)) = field.split_once('=') else {
+            return false;
+        };
+        let at = match name {
+            "widgets" => 1,
+            "desktop" => 2,
+            _ => return false,
+        };
+        if at <= order {
+            return false;
+        }
+        order = at;
+        let ok = match name {
+            "widgets" => lock_widgets(v),
+            _ => parse_on_off(v).is_some(),
+        };
+        if !ok {
+            return false;
+        }
+    }
+    true
+}
+
+/// `kind:size:cell` widgets joined by `,` (empty: none).
+fn lock_widgets(value: &str) -> bool {
+    if value.is_empty() {
+        return true;
+    }
+    let mut taken = [false; LOCK_CELLS as usize];
+    for widget in value.split(',') {
+        let mut parts = widget.split(':');
+        let (Some(kind), Some(size), Some(cell), None) =
+            (parts.next(), parts.next(), parts.next(), parts.next())
+        else {
+            return false;
+        };
+        let (Ok(size), Ok(cell)) = (size.parse::<u8>(), cell.parse::<u8>()) else {
+            return false;
+        };
+        if !LOCK_WIDGETS.contains(&kind)
+            || !LOCK_SIZES.contains(&size)
+            || cell.checked_add(size).is_none_or(|end| end > LOCK_CELLS)
+        {
+            return false;
+        }
+        for c in cell..cell + size {
+            if std::mem::replace(&mut taken[c as usize], true) {
+                return false;
+            }
+        }
+    }
+    true
+}
 
 /// Tests: how many keys a bind receives (the stored settings, the monitor's keys and
 /// night_light.available).
@@ -264,6 +383,11 @@ impl Settings {
             "night_light.to" => crate::night_light::time_text(self.night_light_to),
             "night_light.warmth" => self.night_light_warmth.to_string(),
             "software.online" => on_off(self.software_online),
+            "lock.preset" => self.lock_preset.to_string(),
+            k if k.starts_with("lock.preset.") => {
+                let n: usize = k["lock.preset.".len()..].parse().ok()?;
+                self.lock_presets.get(n.checked_sub(1)?)?.clone()
+            }
             _ => return None,
         })
     }
@@ -349,6 +473,24 @@ impl Settings {
             "icon_theme" if theme_name(value) => self.icon_theme = value.into(),
             "clock.24_hour" => self.clock_24_hour = parse_on_off(value).ok_or(invalid)?,
             "software.online" => self.software_online = parse_on_off(value).ok_or(invalid)?,
+            "lock.preset" => {
+                let v: u8 = value.parse().map_err(|_| invalid)?;
+                if !(1..=LOCK_PRESETS as u8).contains(&v) {
+                    return Err(invalid);
+                }
+                self.lock_preset = v;
+            }
+            k if k.starts_with("lock.preset.") => {
+                let slot = k["lock.preset.".len()..]
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|n| (1..=LOCK_PRESETS).contains(n))
+                    .ok_or(Refusal::UnknownKey)?;
+                if !lock_preset_value(value) {
+                    return Err(invalid);
+                }
+                self.lock_presets[slot - 1] = value.into();
+            }
             "night_light" => {
                 self.night_light = crate::night_light::Mode::parse(value).ok_or(invalid)?
             }
@@ -682,6 +824,93 @@ const SHELL_KEYS: [&str; 1] = ["appearance"];
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lock_presets_are_checked() {
+        for good in [
+            "",
+            "widgets=music:2:2|desktop=on",
+            "widgets=|desktop=off",
+            "widgets=music:1:0,music:2:1,music:3:3",
+            "desktop=on|wallpaper=/home/a/Pictures/a|b;c.jpg",
+            "wallpaper=/usr/share/backgrounds/x.png",
+            "widgets=music:1:5",
+        ] {
+            assert!(lock_preset_value(good), "{good}");
+        }
+        for bad in [
+            "widgets=music:2:5",
+            "widgets=music:4:0",
+            "widgets=music:0:0",
+            "widgets=music:2:0,music:1:1",
+            "widgets=weather:1:0",
+            "widgets=music:1",
+            "widgets=music:1:0:9",
+            "desktop=on|widgets=music:1:0",
+            "desktop=maybe",
+            "clock=bold",
+            "widgets=music:1:0|wallpaper=relative.png",
+            "widgets=music:1:0|wallpaper=",
+            "widgets=music:1:0xwallpaper=/a.png",
+            "widgets=music:1:0|desktop=on|desktop=off",
+            "widgets=music:1:0\n",
+        ] {
+            let bad = bad.replace("\\n", "\n");
+            assert!(!lock_preset_value(&bad), "{bad:?}");
+        }
+        let mut s = Settings::default();
+        assert_eq!(s.set("lock.preset", "9"), Err(Refusal::InvalidValue));
+        assert_eq!(s.set("lock.preset", "0"), Err(Refusal::InvalidValue));
+        assert_eq!(s.set("lock.preset", "3"), Ok(()));
+        assert_eq!(s.set("lock.preset.9", ""), Err(Refusal::UnknownKey));
+        assert_eq!(s.set("lock.preset.0", ""), Err(Refusal::UnknownKey));
+        assert_eq!(s.set("lock.preset.8", "widgets=music:3:3"), Ok(()));
+        let long = format!("wallpaper=/{}.png", "a".repeat(LOCK_PRESET_BYTES));
+        assert!(!lock_preset_value(&long), "over the cap");
+        let again = Settings::parse(&s.serialize());
+        assert_eq!(
+            again.get("lock.preset.8").as_deref(),
+            Some("widgets=music:3:3")
+        );
+        assert_eq!(again.get("lock.preset").as_deref(), Some("3"));
+    }
+
+    /// The shell's reading of a preset (sash_shell::lock_presets) and sash-wm's agree:
+    /// whatever the shell writes is accepted, and whatever sash-wm accepts reads.
+    #[test]
+    fn lock_presets_read_the_same_in_the_shell() {
+        use sash_shell::lock_presets::{Kind, Preset};
+        let mut p = Preset::empty();
+        assert!(lock_preset_value(&p.value()));
+        for size in [3, 2, 1] {
+            let mut q = p.clone();
+            assert!(q.add(Kind::Music, size));
+            assert!(lock_preset_value(&q.value()), "{}", q.value());
+        }
+        assert!(p.add(Kind::Music, 3));
+        p.desktop = false;
+        p.wallpaper = "/home/a/Pictures/x|y,z:w=1.jpeg".into();
+        assert!(lock_preset_value(&p.value()));
+        assert_eq!(Preset::parse(&p.value()).as_ref(), Some(&p));
+        for value in [
+            "widgets=music:2:2|desktop=on",
+            "widgets=|desktop=off|wallpaper=/a.svg",
+            "wallpaper=/b.PNG",
+            "desktop=off",
+            "widgets=music:1:0,music:1:1,music:1:2,music:1:3,music:1:4,music:1:5",
+        ] {
+            assert!(lock_preset_value(value), "{value}");
+            assert!(Preset::parse(value).is_some(), "{value}");
+        }
+        for value in [
+            "widgets=music:1:255",
+            "widgets=music:255:1",
+            "widgets=music:2:5",
+        ] {
+            assert!(!lock_preset_value(value), "{value}");
+            assert!(Preset::parse(value).is_none(), "{value}");
+        }
+    }
 
     #[test]
     fn every_key_round_trips_and_bad_values_are_refused() {

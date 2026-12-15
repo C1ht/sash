@@ -925,7 +925,7 @@ impl Ui {
             }
             // Apps act on these themselves (Files: Delete moves to the Trash in F2, the
             // page keys move the selection a page).
-            Key::Delete | Key::F2 | Key::F3 | Key::PageUp | Key::PageDown => {}
+            Key::Delete | Key::F2 | Key::F3 | Key::F6 | Key::PageUp | Key::PageDown => {}
         }
     }
 

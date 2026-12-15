@@ -2354,3 +2354,232 @@ fn software_online_switch_deletes_the_cache_when_turned_off() {
     assert!(cache.exists());
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// The lock screen's presets (owner, 2026-12-15) as sash-wm sends them by default: the
+/// first is today's lock screen.
+fn lock_app() -> SettingsApp {
+    let mut app = defaults();
+    app.values.insert("lock.preset".into(), "1".into());
+    app.values.insert(
+        "lock.preset.1".into(),
+        "widgets=music:2:2|desktop=on".into(),
+    );
+    for n in 2..=8 {
+        app.values.insert(format!("lock.preset.{n}"), String::new());
+    }
+    app.page = Page::LockScreen;
+    app.set_preview_clock("14:32", "Saturday 7 November");
+    app.rebuild();
+    app
+}
+
+/// Applies what Settings sent as sash-wm would (it echoes them back).
+fn echo(app: &mut SettingsApp, r: &sash_settings::app::Reaction) {
+    for (k, v) in &r.settings {
+        app.values.insert((*k).to_owned(), v.clone());
+    }
+    app.rebuild();
+}
+
+/// The page: the presets as previews (the one in use said), New, and Use, Customize and
+/// Delete for the picked one; every control named.
+#[test]
+fn the_lock_screen_page() {
+    let mut app = lock_app();
+    let (w, h) = WINDOW;
+    let pixels = draw(&mut app);
+    assert!(app.ui.issues().is_empty(), "{:?}", app.ui.issues());
+    assert!(named(&app, "Preset 1").is_some());
+    assert!(texts(&app).iter().any(|t| t == "Preset 1, in use"));
+    assert!(named(&app, "New preset").is_some());
+    let disabled = |app: &SettingsApp, n| app.ui.tree().is_disabled(named(app, n).unwrap());
+    assert!(disabled(&app, "Use"), "already in use");
+    assert!(disabled(&app, "Delete"), "the only preset stays");
+    golden("settings-lock-dark-x1", &pixels, w, h);
+}
+
+/// New makes an empty preset (owner: it starts empty) and opens its editor; a widget is
+/// added, sized, moved and removed, each change sent at once; Back returns to the list.
+#[test]
+fn a_new_preset_is_built_in_the_editor() {
+    let mut app = lock_app();
+    let r = press_named(&mut app, "New preset");
+    assert_eq!(
+        r.settings,
+        vec![("lock.preset.2", "widgets=|desktop=on".to_owned())]
+    );
+    echo(&mut app, &r);
+    let _ = draw(&mut app);
+    assert!(app.ui.issues().is_empty(), "{:?}", app.ui.issues());
+    assert!(texts(&app).iter().any(|t| t == "Customize preset 2"));
+    assert!(
+        texts(&app)
+            .iter()
+            .any(|t| t == "No widgets. Add one below.")
+    );
+    let r = press_named(&mut app, "Add Music");
+    assert_eq!(
+        r.settings,
+        vec![("lock.preset.2", "widgets=music:2:0|desktop=on".to_owned())]
+    );
+    echo(&mut app, &r);
+    let _ = draw(&mut app);
+    assert!(
+        app.ui.tree().is_disabled(named(&app, "Add Music").unwrap()),
+        "one music widget"
+    );
+    let r = press_named(&mut app, "Music 3 \u{d7} 1");
+    assert_eq!(r.settings[0].1, "widgets=music:3:0|desktop=on");
+    echo(&mut app, &r);
+    let _ = draw(&mut app);
+    assert!(app.ui.tree().is_disabled(named(&app, "Move left").unwrap()));
+    let r = press_named(&mut app, "Move right");
+    assert_eq!(r.settings[0].1, "widgets=music:3:1|desktop=on");
+    echo(&mut app, &r);
+    for _ in 0..2 {
+        let r = press_named(&mut app, "Move right");
+        echo(&mut app, &r);
+    }
+    let _ = draw(&mut app);
+    assert_eq!(app.values["lock.preset.2"], "widgets=music:3:3|desktop=on");
+    assert!(
+        app.ui
+            .tree()
+            .is_disabled(named(&app, "Move right").unwrap()),
+        "at the end of the row"
+    );
+    let r = press_named(&mut app, "Remove Music");
+    assert_eq!(r.settings[0].1, "widgets=|desktop=on");
+    echo(&mut app, &r);
+    assert!(press_named(&mut app, "Back").settings.is_empty());
+    let _ = draw(&mut app);
+    assert!(named(&app, "Preset 2").is_some());
+}
+
+/// Use sends the preset in use; with "Also the desktop wallpaper" and its own picture,
+/// the desktop's picture too. Delete moves the use to another preset and offers Undo,
+/// which puts both back.
+#[test]
+fn using_and_deleting_a_preset() {
+    let (dir, found) = pictures("lock", 3);
+    let mut app = SettingsApp::new(Vec::new(), found);
+    app.values = lock_app().values.clone();
+    let picture = dir.join("picture-01.svg").to_string_lossy().into_owned();
+    app.values.insert(
+        "lock.preset.3".into(),
+        format!("widgets=music:1:0|desktop=on|wallpaper={picture}"),
+    );
+    app.page = Page::LockScreen;
+    app.rebuild();
+    assert!(press_named(&mut app, "Preset 3").settings.is_empty());
+    let r = press_named(&mut app, "Use");
+    assert_eq!(
+        r.settings,
+        vec![
+            ("lock.preset", "3".to_owned()),
+            ("wallpaper", picture.clone())
+        ]
+    );
+    echo(&mut app, &r);
+    let r = press_named(&mut app, "Delete");
+    assert_eq!(
+        r.settings,
+        vec![
+            ("lock.preset.3", String::new()),
+            ("lock.preset", "1".to_owned())
+        ]
+    );
+    echo(&mut app, &r);
+    let _ = draw(&mut app);
+    assert!(named(&app, "Preset 3").is_none());
+    assert!(texts(&app).iter().any(|t| t == "Preset 3 deleted"));
+    let r = press_named(&mut app, "Undo");
+    assert_eq!(
+        r.settings,
+        vec![
+            (
+                "lock.preset.3",
+                format!("widgets=music:1:0|desktop=on|wallpaper={picture}")
+            ),
+            ("lock.preset", "3".to_owned())
+        ]
+    );
+    echo(&mut app, &r);
+    let _ = draw(&mut app);
+    assert!(named(&app, "Undo").is_none());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The editor's picture: a found picture or one from the gallery (the same gallery as
+/// Appearance) is the preset's own; "The desktop's" takes it away. The desktop's
+/// wallpaper follows only while the switch is on and the preset is in use.
+#[test]
+fn a_preset_picture_from_the_gallery() {
+    let (dir, found) = pictures("lockpick", 25);
+    let mut app = SettingsApp::new(Vec::new(), found);
+    app.values = lock_app().values.clone();
+    app.page = Page::LockScreen;
+    app.rebuild();
+    let r = press_named(&mut app, "Customize");
+    assert!(r.settings.is_empty());
+    let _ = draw(&mut app);
+    assert!(
+        app.ui
+            .tree()
+            .is_disabled(named(&app, "Also the desktop wallpaper").unwrap()),
+        "nothing to follow with the desktop's own picture"
+    );
+    assert!(press_named(&mut app, "Add wallpaper").settings.is_empty());
+    let _ = draw(&mut app);
+    assert!(app.ui.issues().is_empty(), "{:?}", app.ui.issues());
+    assert!(texts(&app).iter().any(|t| t == "Choose a wallpaper"));
+    assert!(press_named(&mut app, "Next").settings.is_empty());
+    let picture = dir.join("picture-21.svg").to_string_lossy().into_owned();
+    let r = press_named(&mut app, "picture-21.svg");
+    assert_eq!(
+        r.settings,
+        vec![
+            (
+                "lock.preset.1",
+                format!("widgets=music:2:2|desktop=on|wallpaper={picture}")
+            ),
+            ("wallpaper", picture.clone())
+        ],
+        "in use, with the switch on: the desktop follows"
+    );
+    echo(&mut app, &r);
+    let r = press_named(&mut app, "Also the desktop wallpaper");
+    assert_eq!(
+        r.settings,
+        vec![(
+            "lock.preset.1",
+            format!("widgets=music:2:2|desktop=off|wallpaper={picture}")
+        )]
+    );
+    echo(&mut app, &r);
+    let r = press_named(&mut app, "The desktop's");
+    assert_eq!(
+        r.settings,
+        vec![("lock.preset.1", "widgets=music:2:2|desktop=off".to_owned())]
+    );
+    echo(&mut app, &r);
+    // Leaving the page closes the editor.
+    let _ = press_named(&mut app, "Appearance");
+    assert_eq!(app.page, Page::Appearance);
+    app.page = Page::LockScreen;
+    app.rebuild();
+    let _ = draw(&mut app);
+    assert!(named(&app, "Customize").is_some(), "the list again");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The editor drawn (dark, x1): the large preview, the pictures, the widgets.
+#[test]
+fn the_lock_preset_editor() {
+    let mut app = lock_app();
+    let _ = press_named(&mut app, "Customize");
+    let (w, h) = WINDOW;
+    let pixels = draw(&mut app);
+    assert!(app.ui.issues().is_empty(), "{:?}", app.ui.issues());
+    golden("settings-lock-editor-dark-x1", &pixels, w, h);
+}

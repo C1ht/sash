@@ -258,6 +258,19 @@ glass; the bar is the window glass (no separate bar tone), title 13/500.
   wallpaper (the mockup's preview gradients are not in this spec).
 - Wallpaper thumbnails: 89 high, radius 13, gap 13, padding 4; selected:
   2 px page ring then 2 px accent; others 1 px hairline.
+- Lock screen page (owner, 2026-12-15; PROPOSAL, from the parts above): "Presets" with
+  "N of 8"; the presets as previews in the wallpaper thumbnails' style (89 high, 4 a
+  line, gap 13), each the lock screen drawn small as a screen 720 high (the picture's
+  shape decides its width), a stand-in music card where the music widget is; the
+  picked one has the accent ring; under each "Preset N" (", in use") 12/400 secondary;
+  a New tile like the Add tile. Under them Use, Customize and Delete (with Undo after
+  it: "Preset N deleted" and Undo). The editor replaces the page (Back, "Customize
+  preset N"): the preview 233 high with the grid of 6 cells; "Wallpaper" with "The
+  desktop's", the found pictures and Add (the same gallery); a row "Also the desktop
+  wallpaper" with its switch (off while the picture is the desktop's); "Widgets" ("N of
+  6 cells used"), a row per widget (its name, its cells; size chips 1 x 1, 2 x 1, 3 x 1
+  34 high, radius 8, the chosen with a 2 px accent ring and a check; move left and
+  right; Remove); "Add a widget", a row per kind with Add.
 - PROPOSALS (B3, 2026-12-12; the mockups show only the connected device): the
   quick settings Bluetooth tile's second line is the connected device's name,
   "2 devices", "On" or "Off", and a press switches Bluetooth. The Settings
@@ -613,13 +626,24 @@ config)"; logical px at 1x)
   - A tab: 34 high, radius 8, padding 0 13 (0 8 0 13 with the dot), gap 8, a file
     glyph 15 (stroke 1.8), the name 13/500; the current tab white 12% (the overlay
     at 12%) with the text token, the others no fill and secondary. Unsaved: an accent
-    dot 8 (radius 4) in a 19 slot after the name. X1 has one tab (the window's file;
-    "Untitled" for a new one).
+    dot 8 (radius 4) in a 19 slot after the name; "Untitled" for a new text. Every
+    tab keeps that slot (padding 0 8 0 13), so nothing moves when the close button
+    shows. The close button (owner, 2026-12-15: shown while the pointer is over the
+    tab; PROPOSAL values): in the slot, 19 x 19, radius 5, the close glyph 13 in the
+    tab's text level, over the dot; the overlay at 12% and the text token while the
+    pointer is on it. Closing another tab keeps the shown one; a tab with changes
+    asks first. Ctrl+W and the menu close the shown tab. Many tabs (owner,
+    2026-12-15: they scroll, as in a browser): the names are cut with an ellipsis, all
+    to the same width, down to 34; below that the row scrolls by tabs, with an arrow
+    at each end (21 x 34, radius 8, chevrons 15 at 62%, 45% when there is nothing
+    more that way; PROPOSAL); the wheel over the row moves it a tab a notch, and
+    Ctrl+Tab brings the tab it shows into view. At least 55 of the row stays empty
+    to move the window by.
   - The right buttons, 34 x 34, radius 8, 8 apart, glyph 17 (stroke 1.8): Find (a
     magnifier), the sidebar (a panel; X2) and the menu (three lines); the overlay at
     8% with a secondary glyph; on (Find open, the sidebar shown): the overlay at 12%,
     an inner ring white 14% and the text token. "+" (34 x 34, the overlay at 8%,
-    glyph 17 at 62%) after the tabs comes with tabs (X2).
+    glyph 17 at 62%) after the tabs opens a new tab.
 - The text, on the page token, a hairline on its left (when the sidebar shows):
   - JetBrains Mono 14 px (weight 400; bold 700), lines 23 high, 16 above the first
     line; the gutter 55 wide, the numbers right-aligned 16 before the text, 13 px in
@@ -663,15 +687,16 @@ config)"; logical px at 1x)
   gap 21: on the left "Ln 16, Col 58" and "128 words" ("7 selected" while text is
   selected); on the right the language ("Markdown", "TOML", "JSON", "INI", "Shell",
   "Plain text"), "UTF-8", "LF" or "CRLF", and "Spaces: 4" or "Tabs".
-- The menu (PROPOSAL: the design shows its button only): New window, Open…, Save,
-  Save as…, Close; in sash-ui's menu style.
+- The menu (PROPOSAL: the design shows its button only): New tab, New window, Open…,
+  Save, Save as…, Show sidebar or Hide sidebar, Close tab, Close window; in sash-ui's
+  menu style.
 - Messages and asking (PROPOSAL, in the page as Files and Software do): "Save
   changes to shell.md?" with Save, Don't save and Cancel; a file that is not opened
   ("shell.md is not text", "shell.md is larger than 16 MB", "shell.md could not be
   read"); a file changed on disk before saving ("shell.md changed on disk since it
   was opened. Save over it?" with Save over and Cancel); Save as and Open: a name
   field over the page (there is no file picker yet).
-- X2 (built later): the sidebar 233 wide, padding 5 10 13 13: "Folder" (13/600 at the
+- X2 (built 2026-12-15): the sidebar 233 wide, padding 5 10 13 13: "Folder" (13/600 at the
   tertiary token, padding 8 10 6) and the folder's tree (rows 29 high, radius 8,
   padding 0 10 0 5, gap 8, a chevron 13 at a 2.2 stroke, folder and file glyphs 15,
   names 13/500 at 62%; the open file the overlay at 12% and the text token; children
@@ -682,6 +707,38 @@ config)"; logical px at 1x)
   as long as the line, white 34%; the lines in view under the overlay at 8%. A colour
   written as a hex string gets a swatch 11 x 11 (radius 3, ring white 30%) 5 before
   it.
+- X2 as built, the choices the design leaves open (all PROPOSAL):
+  - The sidebar shows in a new window; Ctrl+B or its button hides it. The tree starts
+    at the shown file's folder (the home folder for a new text), opened one level;
+    hidden files are left out, folders first, names sorted without case; at most 500
+    entries a folder and 4000 rows. Each section scrolls by rows with the wheel over
+    it, and with the arrows past its first or last row shown; each section is one Tab
+    stop with the arrows inside. When both do not fit, the outline gets at least half
+    the rows.
+  - The outline: Markdown headings of levels 1 to 3 (level 3 26 further in), never
+    inside a fenced block; TOML and INI tables (`[x]` level 1, `[[x]]` level 2). At
+    most 1000 headings, kept up to date while typing in files up to 512 KiB (larger:
+    at opening and saving).
+  - The minimap: a bar's length is the line's cells / 80 x 63 (the inner width),
+    at most 63; the overlay over the lines in view padded 8 above and below; a long
+    file moves with the scroll so the view's lines stay on it. A press or a drag
+    centres the text on the line there. Not drawn when the text would keep less than
+    480. Light: the text token at 34%; the swatch ring the text token at 30%.
+  - A swatch takes two cells, before a string that starts with the colour (`"#5EC4BE"`)
+    or before the colour (in code); 3, 4, 6 or 8 hex digits; at most 32 a line. The
+    caret and clicks skip it (a click on it goes before it).
+  - Keys: Ctrl+T new tab, Ctrl+W close tab, Ctrl+Shift+W close window, Ctrl+Tab and
+    Ctrl+Page Down next tab, Ctrl+Shift+Tab and Ctrl+Page Up previous (from anywhere
+    in the window, as Files), Ctrl+B the sidebar, F6 moves the keyboard between the
+    text, the top row and the sidebar. (X1's "Ctrl+Tab leaves the text" is replaced
+    by F6.)
+  - Closing a window with unsaved tabs asks for each in turn (Save, Don't save,
+    Cancel); Cancel keeps the window and every tab left. While a question is up no
+    other tab shows (tabs, "+", the sidebar and the tab keys wait); a file sent from
+    the shell or Files calls the question off (as Cancel) and shows.
+  - A file opened from the shell, Files or the sidebar opens in a new tab of the
+    window last used, in the shown tab when that is an empty text never touched, or
+    shows its tab when it is open already. New window (Ctrl+N) is a window.
 
 LOCK SCREEN (owner, 2026-12-14, from the mockup 18 "Lock screen (idle)", drawn at
 5120 x 1440; logical px at 1x)
@@ -697,17 +754,35 @@ and the rest hide, any key or click shows them again):
 - Top right, 34 from the right and 29 from the top, gap 21, white 96%: the keyboard
   layout 13/600 ("EN"), then the Wi-Fi and volume glyphs 19 at a 1.8 stroke (status
   only; nothing opens).
-- The bottom block, centred, 76 from the bottom: the notification cards, a 55 space,
-  the avatar, the name, the hint.
+- The bottom block, centred, 76 from the bottom: the notification cards, the widget
+  row, a 55 space, the hint. (Owner, 2026-12-15: no account name; the avatar moved to
+  the bottom left corner, below.)
   - A card: 377 x 55, radius 17, rgba(21, 25, 28, 0.5) over blur 34 at saturation
     140%, an inner 1 px edge white 14% (owner, 2026-12-14: the export with the media
     card; was white 16% over blur 21, edge 20%); padding 0 16 0 10, gap 13; the app icon 34; two lines 13/600
     (the app) and 13/400 white 78% (what is new); on the right the time 13 white 62%.
     Cards 8 apart.
   - The avatar 55, a circle with a 160-degree gradient #2B3138 to #101316, an inner
-    1 px edge white 16%, shadow 0 8 21 black 35%, the initial 22/600 white 96%.
-  - The user name 17/600, 10 below the avatar.
-  - The hint 13/400 white 78%, 6 below the name: "Press any key to unlock".
+    1 px edge white 16%, shadow 0 8 21 black 35%, the initial 22/600 white 96%. Owner,
+    2026-12-15: it sits in the bottom left corner, in the band under the block (76
+    high), 34 from the left, level with the power buttons (PROPOSAL: the place);
+    in both views.
+  - The user name: not shown (owner, 2026-12-15).
+  - The hint 13/400 white 78%, 6 below the 55 space: "Press any key to unlock".
+- The widget row (owner, 2026-12-15; docs/lock-screen-customization-investigation.md),
+  where the media card was: 6 cells of 182 x 156, 13 apart (a 2 x 1 widget is 377, the
+  media card's width; 3 x 1 is 572; the row 1157); a widget is 1, 2 or 3 cells wide,
+  156 high (the full media card's height). The row is centred on the cells its widgets
+  use; an empty cell between two keeps its place. The widgets come from the lock preset
+  in use (Settings). A screen too narrow for the row (inside 34 margins) drops widgets
+  from the right; the first always shows (PROPOSAL). Values PROPOSAL except the 2 x 1.
+  - Music (MPRIS, the media card): 2 x 1 is the media card; 3 x 1 the same, wider; a
+    card with no time row keeps the 156 height, the buttons at the bottom. 1 x 1
+    (PROPOSAL): padding as the card's, the art 44 (radius 13) and the player's icon 21
+    at the right, 8 below the title 13/600 and the artist 13/400 white 78%, the buttons
+    at the bottom (gap 8). It shows while something plays; one per preset.
+  - Settings' editor draws the row's empty cells as plates of white 8%, radius 21 (the
+    grid; PROPOSAL); the lock screen itself never shows empty cells.
 - A click on the media card works the card in both views and never brings up the
   password view (owner, 2026-12-14); a key, or a click anywhere else, does.
 - The type is DM Sans (owner, 2026-12-14), bundled beside Manrope (sash-text/fonts,
@@ -735,8 +810,8 @@ and the rest hide, any key or click shows them again):
   - No art (none, or not a local file): the player's icon 34 centred in the art's place
     on a plate of white 8%, and none at the top right (PROPOSAL).
 - A short screen (PROPOSAL): when the bottom block does not fit, the notification cards
-  go first (the oldest app first), then the media card; the clock, the avatar, the name
-  and the password view always fit, measured with the password view while idle.
+  go first (the oldest app first), then the widget row; the clock and the password
+  view always fit, measured with the password view while idle.
 
 The active state (PROPOSAL, L2, designed from the values above; any key or click on
 the idle state, back to idle after 15 s with no input, the field then emptied):
@@ -755,16 +830,19 @@ the idle state, back to idle after 15 s with no input, the field then emptied):
 Motion of the lock screen (owner, 2026-12-14: "drops down when you lock, goes up when
 you log in", the password view never appears or vanishes at once; values PROPOSAL,
 from "Motion" above; with Animations off everything jumps):
-- Locking: the lock screen drops in from above over the session, 233 ms, the design's
-  curve (ease-out). sash-wm draws it; the session under it is frozen (no input, no
+- Locking: the lock screen drops in from above over the session, 233 ms, on a strong
+  ease-out, cubic-bezier(0.16, 1, 0.3, 1): full speed on the first frame, then slowing
+  clearly into place (owner, 2026-12-15: "the speed has like a curve", then "more
+  responsive"; the curve PROPOSAL. Tried: the design's ease-out looked like one speed,
+  377 ms was too slow, an ease-in-out felt late). sash-wm draws it; the session under it is frozen (no input, no
   frame callbacks) and `locked` is sent only after it is in place. Until the lock
   screen's first picture arrives the session stays shown, at most 500 ms; after that
   only the lock shows (no drop).
-- Unlocking: the last picture of the lock screen rises off the top, 233 ms, ease-in,
-  over the session, which is live at once.
+- Unlocking: the last picture of the lock screen rises off the top, 233 ms, the same
+  curve (it leaves at once), over the session, which is live at once.
 - Idle to active and back: what leaves (the hint; the field, Unlock and message line;
   the power buttons or the question) fades out in 144 ms and takes no input from the
   start; what arrives fades in and rises 13 px in 233 ms. The view shown ends 76 from
-  the bottom, so the block (cards, avatar, name) glides by the difference in 233 ms:
+  the bottom, so the block (cards, widgets) glides by the difference in 233 ms:
   up at once on waking; on going idle after the password view has faded out.
 - A question (Restart, Power off) opens with the focus on Cancel.

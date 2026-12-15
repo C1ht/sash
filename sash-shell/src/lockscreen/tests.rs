@@ -38,7 +38,6 @@ fn shown() -> Shown {
             muted: Some(false),
         },
         notes: vec![note("Messages", 2, "14:20"), note("Calendar", 1, "14:05")],
-        name: ClientText::from("Alex Doe"),
         initial: "A".into(),
         message: None,
     }
@@ -354,7 +353,10 @@ fn the_views_fade_and_the_block_glides() {
     let mut s = screen(Mode::Idle);
     s.set_animated(true);
     let rect = |s: &LockScreen, id| s.ui.tree().get(id).unwrap().rect();
-    let name = s.parts.name.expect("the name");
+    let name = s
+        .parts
+        .cards
+        .expect("the cards (they glide with the block)");
     let field = s.field().expect("the field");
     let hint = s.parts.hint.expect("the hint");
     let active = s.parts.active.expect("the active view");
@@ -562,12 +564,12 @@ fn rect_of(s: &LockScreen, id: NodeId) -> Rect {
 #[test]
 fn the_media_card_sits_under_the_cards() {
     let mut s = tall(Mode::Active);
-    let avatar_before = rect_of(&s, s.parts.avatar.unwrap());
+    let avatar_before = rect_of(&s, s.parts.slot.unwrap());
     let redraw = s.set_media(Some(media(true)), Duration::from_secs(84));
     assert_eq!(redraw, Redraw::All, "the block grew");
     assert_eq!(s.ui.issues(), vec![]);
     let card = rect_of(&s, s.parts.card.unwrap());
-    assert_eq!(card.w, MEDIA_WIDTH);
+    assert_eq!(card.w, widget_width(2));
     assert_eq!(
         card.h,
         13 + 55 + 13 + 17 + 6 + 44 + 8,
@@ -575,8 +577,8 @@ fn the_media_card_sits_under_the_cards() {
     );
     let cards = rect_of(&s, s.parts.cards.unwrap());
     assert_eq!(card.y - (cards.y + cards.h), CARDS_APART);
-    let avatar = rect_of(&s, s.parts.avatar.unwrap());
-    assert_eq!(avatar.y - (card.y + card.h), CARDS_TO_AVATAR);
+    let avatar = rect_of(&s, s.parts.slot.unwrap());
+    assert_eq!(avatar.y - (card.y + card.h), CARDS_TO_VIEW);
     // The block keeps its bottom: everything above the avatar moved up.
     assert_eq!(
         avatar.y, avatar_before.y,
@@ -594,7 +596,7 @@ fn the_media_card_sits_under_the_cards() {
     assert!(stops.iter().any(|n| n == "Previous"), "{stops:?}");
     // Gone: the block as it was.
     assert_eq!(s.set_media(None, Duration::ZERO), Redraw::All);
-    assert_eq!(rect_of(&s, s.parts.avatar.unwrap()), avatar_before);
+    assert_eq!(rect_of(&s, s.parts.slot.unwrap()), avatar_before);
     assert!(!labels(&s).iter().any(|l| l == "Previous"));
 }
 
@@ -613,8 +615,8 @@ fn the_media_card_alone() {
     let card = rect_of(&s, s.parts.card.unwrap());
     let cards = rect_of(&s, s.parts.cards.unwrap());
     assert_eq!(card.y, cards.y + cards.h, "no space above it");
-    let avatar = rect_of(&s, s.parts.avatar.unwrap());
-    assert_eq!(avatar.y - (card.y + card.h), CARDS_TO_AVATAR);
+    let avatar = rect_of(&s, s.parts.slot.unwrap());
+    assert_eq!(avatar.y - (card.y + card.h), CARDS_TO_VIEW);
 }
 
 /// The buttons ask; play becomes pause in place (the same node, the focus kept); what
@@ -829,4 +831,225 @@ fn the_media_card_takes_its_own_clicks() {
     assert_eq!(s.mode(), Mode::Idle, "still idle");
     s.set_media(None, Duration::ZERO);
     assert!(!s.on_widget(x, y), "no card, no widget");
+}
+
+/// Timing (run by hand, release): the first and a second full draw of the lock screen
+/// at 5120 x 1440, the first picture's cost before sash-wm can drop it in.
+#[test]
+#[ignore]
+fn first_picture_time_at_5120x1440() {
+    let (w, h) = (5120u32, 1440u32);
+    let paper = wallpaper(w, h);
+    for round in 0..3 {
+        let t0 = std::time::Instant::now();
+        let mut s = LockScreen::new(loader(), shown());
+        s.set_mode(Mode::Idle, Duration::ZERO);
+        s.configure((w, h));
+        let made = t0.elapsed();
+        // Rounds after the first get the glass made in advance, as the shell does.
+        if round > 0 {
+            s.set_glass(std::sync::Arc::new(Glass::prepare(&paper, (w, h), 1.0)));
+        }
+        let mut pixels = vec![0u8; (w * h * 4) as usize];
+        let mut canvas =
+            Canvas::new(&mut pixels, w, h, Rect::new(0, 0, w as i32, h as i32)).expect("canvas");
+        let t1 = std::time::Instant::now();
+        s.draw(&mut canvas, Wallpaper::Pixels(&paper, (w, h)));
+        let first = t1.elapsed();
+        let t2 = std::time::Instant::now();
+        let mut canvas =
+            Canvas::new(&mut pixels, w, h, Rect::new(0, 0, w as i32, h as i32)).expect("canvas");
+        s.draw(&mut canvas, Wallpaper::Pixels(&paper, (w, h)));
+        let second = t2.elapsed();
+        eprintln!("round {round}: made {made:?}, first draw {first:?}, second draw {second:?}");
+    }
+}
+
+/// Timing (run by hand): the glass's blurred wallpaper alone at 5120 x 1440.
+#[test]
+#[ignore]
+fn blurred_wallpaper_time_at_5120x1440() {
+    let (w, h) = (5120u32, 1440u32);
+    let paper = wallpaper(w, h);
+    for _ in 0..3 {
+        let t = std::time::Instant::now();
+        let _ = blurred_wallpaper(&paper, (w, h), GLASS_BLUR);
+        eprintln!("blurred wallpaper {:?}", t.elapsed());
+    }
+}
+
+/// The glass made in advance (the shell's worker) draws exactly what the lock screen
+/// would have made itself; a glass for another size is not used.
+#[test]
+fn glass_made_in_advance_draws_the_same() {
+    let (w, h) = (1280u32, 800u32);
+    let paper = wallpaper(w, h);
+    let draw = |glass: Option<Glass>| {
+        let mut s = LockScreen::new(loader(), shown());
+        s.set_mode(Mode::Active, Duration::ZERO);
+        s.configure((w, h));
+        if let Some(g) = glass {
+            s.set_glass(std::sync::Arc::new(g));
+        }
+        let ready = s.glass_ready((w, h), 1.0);
+        let mut pixels = vec![0u8; (w * h * 4) as usize];
+        let mut canvas =
+            Canvas::new(&mut pixels, w, h, Rect::new(0, 0, w as i32, h as i32)).expect("canvas");
+        s.draw(&mut canvas, Wallpaper::Pixels(&paper, (w, h)));
+        (ready, pixels)
+    };
+    let (ready_none, own) = draw(None);
+    assert!(!ready_none);
+    let (ready, given) = draw(Some(Glass::prepare(&paper, (w, h), 1.0)));
+    assert!(ready, "used before the first draw");
+    assert!(own == given, "the same picture");
+    // Made for another size: not used, made again at the right one.
+    let (ready_other, other) = draw(Some(Glass::prepare(&wallpaper(640, 400), (640, 400), 1.0)));
+    assert!(!ready_other);
+    assert!(own == other);
+}
+
+fn music(size: u8, cell: u8) -> crate::lock_presets::Widget {
+    crate::lock_presets::Widget {
+        kind: crate::lock_presets::Kind::Music,
+        size,
+        cell,
+    }
+}
+
+/// The avatar sits in the bottom left corner, level with the power buttons, and no
+/// account name is shown (owner, 2026-12-15).
+#[test]
+fn the_avatar_sits_bottom_left_and_no_name_shows() {
+    let s = screen(Mode::Active);
+    let avatar = rect_of(&s, s.parts.avatar.unwrap());
+    assert_eq!(avatar.x, STATUS_RIGHT);
+    let sleep = rect_of(&s, node_named(&s, "Sleep"));
+    let centre = |r: Rect| 2 * r.y + r.h;
+    assert!(
+        (centre(avatar) - centre(sleep)).abs() <= 1,
+        "level with the power buttons"
+    );
+    assert!(avatar.y + avatar.h <= 800);
+    let all: Vec<String> =
+        s.ui.semantics()
+            .iter()
+            .filter_map(|x| x.name.as_ref().map(|n| format!("{n:?}")))
+            .collect();
+    assert!(!all.iter().any(|n| n.contains("Alex")), "{all:?}");
+}
+
+/// The row: widgets in their cells (182 each, 13 apart), centred on the cells in use;
+/// an empty cell between two keeps its place.
+#[test]
+fn widgets_take_their_cells() {
+    for (size, width) in [(1, 182), (2, 377), (3, 572)] {
+        let mut s = tall(Mode::Idle);
+        s.set_widgets(vec![music(size, 0)]);
+        s.set_media(Some(media(true)), Duration::ZERO);
+        assert_eq!(s.ui.issues(), vec![]);
+        let card = rect_of(&s, s.parts.card.unwrap());
+        assert_eq!((card.w, card.h), (width, WIDGET_HEIGHT), "{size} x 1");
+        assert!(((card.x + card.w / 2) - 640).abs() <= 1, "centred");
+        assert!(node_named(&s, "Next") != node_named(&s, "Previous"));
+    }
+    // 1 x 1: the buttons inside the cell, a click there works the card.
+    let mut s = tall(Mode::Idle);
+    s.set_widgets(vec![music(1, 4)]);
+    s.set_media(Some(media(true)), Duration::ZERO);
+    let card = rect_of(&s, s.parts.card.unwrap());
+    for n in ["Previous", "Pause", "Next"] {
+        let b = rect_of(&s, node_named(&s, n));
+        assert!(b.x >= card.x && b.x + b.w <= card.x + card.w, "{n} inside");
+    }
+    assert!(s.on_widget(f64::from(card.x + 5), f64::from(card.y + 5)));
+}
+
+/// A preset without the music widget shows no card and no gap while music plays.
+#[test]
+fn no_music_widget_no_card() {
+    let mut s = tall(Mode::Idle);
+    let slot_before = rect_of(&s, s.parts.slot.unwrap());
+    s.set_widgets(Vec::new());
+    s.set_media(Some(media(true)), Duration::ZERO);
+    assert!(s.parts.card.is_none());
+    assert_eq!(
+        rect_of(&s, s.parts.slot.unwrap()),
+        slot_before,
+        "nothing moved"
+    );
+    let mut s = LockScreen::new(
+        loader(),
+        Shown {
+            notes: Vec::new(),
+            ..shown()
+        },
+    );
+    s.set_widgets(Vec::new());
+    s.set_media(Some(media(true)), Duration::ZERO);
+    s.configure((1280, 1000));
+    let gap = rect_of(&s, s.parts.gap.unwrap());
+    assert_eq!(gap.h, 0, "no gap above the view");
+}
+
+/// A screen narrower than the row: widgets go from the right until it fits inside the
+/// side margins (34 each); the first always shows.
+#[test]
+fn a_narrow_screen_keeps_what_fits() {
+    let mut s = LockScreen::new(loader(), shown());
+    s.set_widgets(vec![music(3, 3)]);
+    s.set_media(Some(media(true)), Duration::ZERO);
+    s.configure((600, 1000));
+    let card = rect_of(&s, s.parts.card.unwrap());
+    assert_eq!(card.w, 572, "one widget always shows");
+    s.configure((500, 1000));
+    assert!(s.parts.card.is_some());
+    // The rule with several widgets (the kinds of K2 and later): from the right.
+    let row = vec![music(1, 0), music(2, 2), music(1, 5)];
+    let cells = |room| {
+        fit_row(row.clone(), room)
+            .iter()
+            .map(|w| w.cell)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(cells(1157), [0, 2, 5], "all six cells");
+    assert_eq!(cells(1156), [0, 2]);
+    assert_eq!(cells(767), [0, 2], "four cells");
+    assert_eq!(cells(766), [0]);
+    assert_eq!(cells(100), [0], "the first stays");
+    assert_eq!(cells(0), [0, 2, 5], "unknown width: all");
+}
+
+/// How long a Settings preview takes (ignored: a measurement): the list's 182 x 89 and
+/// the editor's 779 x 233, with the stand-in wallpaper.
+#[test]
+#[ignore]
+fn preview_time() {
+    for size in [(182u32, 89u32), (779, 233)] {
+        let mut times = Vec::new();
+        for _ in 0..11 {
+            let t = std::time::Instant::now();
+            let logical = (720 * size.0 / size.1, 720);
+            let px = preview(
+                loader(),
+                vec![music(2, 2)],
+                size == (779, 233),
+                {
+                    let (a, b) =
+                        crate::wallpaper::stand_in(sash_theme::Theme::of(sash_theme::Mode::Dark));
+                    Wallpaper::StandIn(a, b)
+                },
+                size,
+                logical,
+                ("14:32".into(), "Saturday 7 November".into()),
+            );
+            times.push(t.elapsed());
+            assert_eq!(px.len() as u32, size.0 * size.1 * 4);
+        }
+        times.sort();
+        eprintln!(
+            "preview {size:?}: median {:?}, max {:?}",
+            times[5], times[10]
+        );
+    }
 }

@@ -6,6 +6,7 @@
 pub mod authenticate;
 pub mod dock;
 pub mod launcher;
+pub mod lock_presets;
 pub mod lockscreen;
 pub mod login;
 pub mod menu;

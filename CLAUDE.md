@@ -547,6 +547,21 @@ change this file without the owner's approval.
 - Editing keybinds: the VT switch, quit and the recovery terminal stay fixed (and
   mod+F11 in debug builds).
 
+## Lock screen customization (owner, 2026-12-15)
+
+- docs/lock-screen-customization-investigation.md, with the owner's answers. Presets
+  (a lock wallpaper, "also the desktop wallpaper", widgets) are made, edited, used and
+  deleted only in Settings (a Lock screen page with live previews); a new preset
+  starts empty; at most 8.
+- The widgets sit in one row of 6 cells where the media card was (the bottom block);
+  sizes 1 x 1, 2 x 1 and 3 x 1, as many as fit. Only the music widget takes input
+  while locked. The preset format leaves room for the clock's style later.
+- New keys on the closed settings list: `lock.preset` and `lock.preset.1` to
+  `lock.preset.8` (validated by sash-wm, which never opens their paths).
+- The lock screen shows no account name; the avatar sits in the bottom left corner.
+- Weather is a widget that can be turned off completely; its provider is investigated
+  and reported first (K4). Steps K1 to K4, a report and a STOP after each.
+
 ## Window manager answers (owner, 2026-12-14)
 
 - Apps started from a terminal: a new window whose process descends from the focused
@@ -2208,6 +2223,8 @@ change this file without the owner's approval.
     and interface font (owner, 2026-12-12, "Panels from the mockups")
   - Software's online information, `software.online` (ratings, reviews and
     screenshots; default on; owner, 2026-12-14)
+  - the lock screen presets, `lock.preset` and `lock.preset.1` to `lock.preset.8`
+    (owner, 2026-12-15)
 - Input (owner decision after M8, the "middle ground"): fixed defaults
   for now. The keyboard keymap honours XKB_DEFAULT_LAYOUT,
   XKB_DEFAULT_VARIANT, XKB_DEFAULT_OPTIONS and the other XKB_DEFAULT_*
