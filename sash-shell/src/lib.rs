@@ -11,6 +11,7 @@ pub mod lockscreen;
 pub mod login;
 pub mod menu;
 pub mod notifications;
+pub mod osd;
 pub mod pam;
 pub mod pins;
 pub mod polkit;

@@ -873,3 +873,29 @@ from "Motion" above; with Animations off everything jumps):
   view only fade, in the same place; the power buttons or the question also rise
   13 px.
 - A question (Restart, Power off) opens with the focus on Cancel.
+
+VOLUME AND BRIGHTNESS INDICATOR (owner, 2026-12-15, from the mockup 23 "Volume OSD
+close-up with dimensions"; logical px at 1x)
+
+- Shown when a volume or brightness key is used. 377 x 55, radius 21, padding 0 16
+  0 10, gap 13: the bar (takes the rest, 304 wide) and the value.
+- Glass "as the dock" with the mockup's own values: dark: tint #15191C at 62%, inner
+  edge white 8%, top highlight white 10%, track white 8%, muted fill white 22%;
+  light: tint #E8ECF1 at 62%, inner edge white 38%, top highlight white 55%, track
+  white 34%, muted fill #12161A at 16%. Blur 55, saturation 135% (the compositor's
+  blur has one saturation: 110%, as the dock). Shadow 0 1 2 black 20% + 0 21 55
+  black 25% (not drawn: no surface has shadows yet).
+- The bar: 34 high, radius 13; the fill the accent, never narrower than 40:
+  fill = 40 + level x (bar - 40). The glyph 20 at 10 from the bar's edge, on the
+  on-accent text colour. Volume: two waves from 50 up, one below 50, none at 0;
+  muted: the speaker with a cross in the text colour, the fill the muted fill, the
+  value at 50%. Brightness: the sun.
+- The value: 17/600, right-aligned in 34, the text colour (tabular figures in the
+  mockup; sash-text has none).
+- Place: centred on the screen, on the top layer; 8 above a bottom dock, 34 above
+  the bottom edge with the dock on the left or the right. Never takes the keyboard.
+- Comes in fading and rising 8 px in 120 ms; leaves 1.5 s after the last change,
+  fading in 200 ms. With Animations off it appears and leaves at once.
+- A scroll or a drag on the bar changes the level. With quick settings open its own
+  slider moves and no indicator shows.
+- Every volume key unmutes (mute toggles).

@@ -2535,10 +2535,47 @@ As built:
 - sash-shell: volume and brightness through the system worker, 5% a press (the
   sliders' step): wpctl's own relative step `set-volume -l 1.0 @DEFAULT_AUDIO_SINK@
   5%+` and `set-mute ... toggle`, so presses never race a read; queued presses add up
-  (two mute presses cancel). Volume up also unmutes; volume stops at 100%, brightness
-  at the bar's 5%. Play or pause, next and previous go to the player the lock screen
+  (two mute presses cancel). Every volume key unmutes (the mockup 23); volume stops at
+  100%, brightness at the bar's 5%. Play or pause, next and previous go to the player the lock screen
   follows (MPRIS), when it can do them.
-- Known limits: a held key acts once (sash-wm's keybinds do not repeat); no on-screen
-  indicator (none is designed; quick settings shows the new levels when opened);
+- Known limits: a held key acts once (sash-wm's keybinds do not repeat);
   XF86AudioStop and keyboard backlight keys are not bound; no media keys while locked
   (a CLAUDE.md rule; the owner may want volume and playback there).
+
+## The volume and brightness indicator (owner, 2026-12-15, mockup 23)
+
+Built to the mockup (docs/design.md, "VOLUME AND BRIGHTNESS INDICATOR"):
+- sash-shell's osd module: a top-layer surface 377 x 63 (the card and its 8 px rise),
+  anchored to the bottom, exclusive zone -1 so it is centred on the screen; its card
+  118 above the bottom edge with a bottom dock (8 above the dock's 110), 34 with a
+  side dock; keyboard none. Blur behind the card.
+- A volume, mute or brightness key asks the worker for the change; the indicator
+  shows the level the worker reads back (never a guess). Mic mute and playback keys
+  show none. None while quick settings is open (its slider moves), none when the
+  level is unavailable, none while locked (it is closed when the lock starts).
+- It comes in fading and rising 8 px in 120 ms, stays 1.5 s after the last change,
+  fades out in 200 ms; with Animations off it appears and leaves at once. Idle: no
+  frames. A change of theme or dock side closes it (the next key makes it again).
+- A scroll on the bar steps the level by 5% (up louder); a press or drag sets it,
+  measured from the 40 px least fill. sash-ui's level bar gained the indicator's look
+  (BarLook: its track, the 40 px floor, the muted fill); quick settings' bar is
+  unchanged. Ui::set_name now names sliders and toggles too.
+- Differences from the mockup (for the owner):
+  - Saturation: the compositor's blur has one saturation (110%, the dock's); the
+    mockup says 135%.
+  - No outer shadow (no surface draws shadows yet).
+  - The value has no tabular figures (sash-text has no OpenType features).
+  - At 0 the glyph is Tabler's one-wave speaker (Tabler has no speaker without
+    waves; another icon set is not mixed in).
+  - The light theme's text is the theme's #1B2126 at the text alpha, not the mockup's
+    rgba(18, 22, 26, 0.92).
+  - The whole card takes pointer input (sash-ui has no input regions yet); a click on
+    the glass does nothing.
+  - "1 with Shift held" and "knob 2 per notch": not built. The key event carries no
+    modifiers, and a volume knob sends the same keys as volume buttons.
+  - "Lock screen: same OSD, same place": not built; every keybind is off while
+    locked (a CLAUDE.md rule only the owner changes).
+- Tests: goldens of every state in the mockup (dark: 62, 18, 0, 100, muted, brightness
+  80; light: 62, muted) and 62 dark at scales 1.5 and 2; fake-time tests of coming
+  in, staying, leaving and coming back while fading; Animations off; muted; the
+  scroll and drag; where it sits.

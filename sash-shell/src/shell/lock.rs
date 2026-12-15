@@ -342,6 +342,8 @@ impl Shell {
         self.close_launcher(ctl);
         self.close_popover(ctl);
         self.close_menu(ctl);
+        self.close_osd(ctl);
+        self.osd_wanted = None;
         self.lock.phase = LockPhase::Asked;
         self.lock.since = epoch_secs();
         self.lock.message = None;

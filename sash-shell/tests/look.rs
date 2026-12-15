@@ -745,3 +745,60 @@ fn the_authentication_prompt() {
         .key(sash_ui::Key::Escape, std::time::Duration::ZERO);
     assert_eq!(prompt.handle(), [Pressed::Cancel]);
 }
+
+/// The volume and brightness indicator (the owner's mockup 23): its states stacked in
+/// one sheet per appearance, as the mockup lists them (dark: 62, 18, 0, 100, muted at
+/// 62, brightness 80; light: 62 and muted), and 62 dark at scales 1.5 and 2. The card
+/// is drawn over nothing (its glass is see-through).
+#[test]
+fn the_volume_indicator() {
+    use sash_shell::osd::{Kind, Osd};
+    use std::time::Duration;
+    let loader = Rc::new(RefCell::new(IconLoader::system()));
+    let (w, h) = Osd::size();
+    let sheet = |theme: Theme, states: &[(Kind, u8, bool)], scale: f32| {
+        let (pw, ph) = (
+            (w as f32 * scale).round() as u32,
+            (h as f32 * scale).round() as u32,
+        );
+        let mut sheet = Vec::new();
+        for &(kind, percent, muted) in states {
+            let mut osd = Osd::new(theme, true, loader.clone(), kind);
+            osd.show(kind, percent, muted, true, Duration::ZERO, false);
+            assert!(osd.ui.issues().is_empty(), "every control is named");
+            osd.ui.set_scale(scale);
+            View::configure(&mut osd.ui, (pw, ph));
+            let mut pixels = vec![0u8; (pw * ph * 4) as usize];
+            let mut canvas =
+                Canvas::new(&mut pixels, pw, ph, Rect::new(0, 0, pw as i32, ph as i32))
+                    .expect("canvas")
+                    .with_scale(scale);
+            osd.ui.draw(&mut canvas);
+            sheet.extend(pixels);
+        }
+        (sheet, pw, ph * states.len() as u32)
+    };
+    let (dark, sw, sh) = sheet(
+        Theme::dark(),
+        &[
+            (Kind::Volume, 62, false),
+            (Kind::Volume, 18, false),
+            (Kind::Volume, 0, false),
+            (Kind::Volume, 100, false),
+            (Kind::Volume, 62, true),
+            (Kind::Brightness, 80, false),
+        ],
+        1.0,
+    );
+    golden("osd-dark-x1", &dark, sw, sh);
+    let (light, sw, sh) = sheet(
+        Theme::light(),
+        &[(Kind::Volume, 62, false), (Kind::Volume, 62, true)],
+        1.0,
+    );
+    golden("osd-light-x1", &light, sw, sh);
+    for (scale, name) in [(1.5, "osd-dark-x1_5"), (2.0, "osd-dark-x2")] {
+        let (pixels, sw, sh) = sheet(Theme::dark(), &[(Kind::Volume, 62, false)], scale);
+        golden(name, &pixels, sw, sh);
+    }
+}

@@ -489,6 +489,8 @@ impl Ui {
             Kind::Container(c) => c.name = Some(name.into()),
             Kind::Button(b) => b.name = Some(name.into()),
             Kind::Icon(i) => i.name = Some(name.into()),
+            Kind::Toggle(t) => t.name = Some(name.into()),
+            Kind::Slider(s) => s.name = Some(name.into()),
             _ => {}
         }
     }
@@ -548,6 +550,28 @@ impl Ui {
         self.move_slider(id, value, false);
     }
 
+    /// Changes level bar `id`'s glyph and look (the indicator: volume or brightness,
+    /// muted or not).
+    pub fn set_bar(
+        &mut self,
+        id: NodeId,
+        glyph: std::rc::Rc<dyn crate::icon::IconSource>,
+        look: crate::tree::BarLook,
+    ) {
+        let Some(node) = self.tree.get_mut(id) else {
+            return;
+        };
+        let Kind::Slider(s) = &mut node.kind else {
+            return;
+        };
+        s.bar = Some(crate::tree::BarGlyph(glyph));
+        s.look = Some(look);
+        let r = node.rect;
+        // The glyph's raster is cached under the bar's node.
+        self.icons.retain(|(n, _), _| *n != id);
+        self.mark(r);
+    }
+
     /// The stop under x (logical) on slider `id`.
     fn slider_stop(&self, id: NodeId, x: f64) -> Option<u16> {
         let node = self.tree.get(id)?;
@@ -555,14 +579,18 @@ impl Ui {
             return None;
         };
         let r = node.rect;
-        // A level bar is all track; a slider's ends are half a knob in.
-        let half = if s.bar.is_some() {
-            0.0
-        } else {
-            f64::from(crate::tree::SLIDER_KNOB) / 2.0
+        // A level bar is all track (the indicator's from its least fill); a slider's
+        // ends are half a knob in.
+        let (from, to) = match (&s.bar, &s.look) {
+            (Some(_), Some(look)) => (f64::from(look.floor.clamp(0, r.w)), 0.0),
+            (Some(_), None) => (0.0, 0.0),
+            (None, _) => {
+                let half = f64::from(crate::tree::SLIDER_KNOB) / 2.0;
+                (half, half)
+            }
         };
-        let span = (f64::from(r.w) - 2.0 * half).max(1.0);
-        let k = ((x - f64::from(r.x) - half) / span).clamp(0.0, 1.0);
+        let span = (f64::from(r.w) - from - to).max(1.0);
+        let k = ((x - f64::from(r.x) - from) / span).clamp(0.0, 1.0);
         Some((k * f64::from(s.stops - 1)).round() as u16)
     }
 
@@ -2111,19 +2139,33 @@ impl Ui {
         canvas.fill_rounded(
             to_device(rect, s),
             radius * s,
-            theme.overlay(Overlay::Pressed),
+            match &sl.look {
+                Some(look) => crate::theme::color(look.track),
+                None => theme.overlay(Overlay::Pressed),
+            },
         );
-        let level =
-            (i64::from(rect.w) * i64::from(sl.value) / i64::from(sl.stops.max(2) - 1)) as i32;
+        let last = i64::from(sl.stops.max(2) - 1);
+        let level = match &sl.look {
+            // The indicator: never narrower than its floor, even at 0.
+            Some(look) => {
+                let floor = look.floor.clamp(0, rect.w);
+                floor + (i64::from(rect.w - floor) * i64::from(sl.value) / last) as i32
+            }
+            None => (i64::from(rect.w) * i64::from(sl.value) / last) as i32,
+        };
+        let muted = sl.look.is_some_and(|l| l.muted);
         if level > 0 && !off {
             let w = level.max((radius * 2.0) as i32).min(rect.w);
             canvas.fill_rounded(
                 to_device(Rect::new(rect.x, rect.y, w, rect.h), s),
                 radius * s,
-                theme.accent(),
+                match &sl.look {
+                    Some(look) if look.muted => crate::theme::color(look.muted_fill),
+                    _ => theme.accent(),
+                },
             );
         }
-        let covered = !off && level >= LEVEL_BAR_INSET + LEVEL_BAR_GLYPH;
+        let covered = !off && !muted && level >= LEVEL_BAR_INSET + LEVEL_BAR_GLYPH;
         let colour = theme.text(if off {
             TextLevel::Secondary
         } else if covered {

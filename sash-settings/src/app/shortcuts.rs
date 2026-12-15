@@ -42,7 +42,7 @@ pub(super) const SHORTCUTS: &[(&str, &str)] = &[
     ("Super+right drag", "Resize from the pointer's cell of a 3x3 grid; tiled: moves splits (keyboard: Super+Ctrl+Shift+H/J/K/L)"),
     ("click", "Focus and raise the window; the click is delivered (keyboard: Super+H/J/K/L, Super+Tab)"),
     ("Volume Up", "Volume up 5% (unmutes)"),
-    ("Volume Down", "Volume down 5%"),
+    ("Volume Down", "Volume down 5% (unmutes)"),
     ("Mute", "Mute or unmute the sound"),
     ("Mic Mute", "Mute or unmute the microphone"),
     ("Play", "Play or pause what plays"),

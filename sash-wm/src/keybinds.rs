@@ -474,7 +474,7 @@ pub const TABLE: &[Binding] = &[
     media(
         Keysym::XF86_AudioLowerVolume,
         MediaKey::VolumeDown,
-        "Volume down 5%",
+        "Volume down 5% (unmutes)",
     ),
     media(
         Keysym::XF86_AudioMute,

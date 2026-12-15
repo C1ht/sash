@@ -430,6 +430,21 @@ pub struct Slider {
     pub name: Option<Text>,
     /// Drawn as a level bar (quick settings' volume and brightness) with this glyph.
     pub bar: Option<BarGlyph>,
+    /// The volume and brightness indicator's look of a level bar (none: quick
+    /// settings').
+    pub look: Option<BarLook>,
+}
+
+/// A level bar as the volume and brightness indicator draws it (docs/design.md,
+/// "VOLUME AND BRIGHTNESS INDICATOR"): its own track, a fill never narrower than
+/// `floor` (fill = floor + level x (bar - floor)), and a muted state (the muted fill,
+/// the glyph in the text colour).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BarLook {
+    pub floor: i32,
+    pub track: sash_theme::Color,
+    pub muted_fill: sash_theme::Color,
+    pub muted: bool,
 }
 
 /// A level bar's glyph.
@@ -863,6 +878,7 @@ impl Node {
                 stops,
                 name: None,
                 bar: None,
+                look: None,
             }),
             Size::Content,
             Size::Fixed(SLIDER_KNOB),
@@ -875,6 +891,14 @@ impl Node {
         if let Kind::Slider(s) = &mut self.kind {
             s.bar = Some(BarGlyph(glyph));
             self.height = Size::Fixed(LEVEL_BAR_HEIGHT);
+        }
+        self
+    }
+
+    /// A level bar drawn with the indicator's `look`.
+    pub fn bar_look(mut self, look: BarLook) -> Self {
+        if let Kind::Slider(s) = &mut self.kind {
+            s.look = Some(look);
         }
         self
     }

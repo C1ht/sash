@@ -528,6 +528,41 @@ impl Theme {
             swatch_ring: if dark { WHITE.at(30) } else { self.text.at(30) },
         }
     }
+
+    /// The volume and brightness indicator (docs/design.md, "VOLUME AND BRIGHTNESS
+    /// INDICATOR", the owner's mockup 23).
+    pub const fn osd(&self) -> Osd {
+        match self.mode {
+            Mode::Dark => Osd {
+                tint: Color::hex(0x15191C).at(62),
+                edge: WHITE.at(8),
+                highlight: WHITE.at(10),
+                track: WHITE.at(8),
+                muted: WHITE.at(22),
+            },
+            Mode::Light => Osd {
+                tint: Color::hex(0xE8ECF1).at(62),
+                edge: WHITE.at(38),
+                highlight: WHITE.at(55),
+                track: WHITE.at(34),
+                muted: Color::hex(0x12161A).at(16),
+            },
+        }
+    }
+}
+
+/// The volume and brightness indicator's own colours; the fill is the accent, the
+/// glyph on it the on-accent text, the number the text token.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Osd {
+    /// The glass tint over the blur.
+    pub tint: Color,
+    /// The inner edge and the top highlight (1 px).
+    pub edge: Color,
+    pub highlight: Color,
+    /// The bar's track, and its fill while muted.
+    pub track: Color,
+    pub muted: Color,
 }
 
 /// The overlay levels.
@@ -760,6 +795,47 @@ mod tests {
                 contrast(code.comment, page)
             );
         }
+    }
+
+    /// The indicator's colours are the mockup's (docs/design.md quotes them).
+    #[test]
+    fn the_indicator_colours_are_the_design() {
+        let spec = SPEC.split_whitespace().collect::<Vec<_>>().join(" ");
+        for (theme, text) in [
+            (
+                Theme::DARK,
+                "dark: tint #15191C at 62%, inner edge white 8%, top highlight white 10%, track white 8%, muted fill white 22%",
+            ),
+            (
+                Theme::LIGHT,
+                "light: tint #E8ECF1 at 62%, inner edge white 38%, top highlight white 55%, track white 34%, muted fill #12161A at 16%",
+            ),
+        ] {
+            assert!(spec.contains(text), "{text}");
+            let o = theme.osd();
+            let line = format!(
+                "tint {} at {}%, inner edge white {}%, top highlight white {}%, track white {}%, muted fill {}",
+                hex(o.tint),
+                percent(o.tint),
+                percent(o.edge),
+                percent(o.highlight),
+                percent(o.track),
+                if o.muted.rgb == WHITE.rgb {
+                    format!("white {}%", percent(o.muted))
+                } else {
+                    format!("{} at {}%", hex(o.muted), percent(o.muted))
+                },
+            );
+            assert!(text.contains(&line), "{line}");
+        }
+    }
+
+    fn hex(c: Color) -> String {
+        format!("#{:06X}", c.rgb)
+    }
+
+    fn percent(c: Color) -> u8 {
+        c.alpha
     }
 
     #[test]

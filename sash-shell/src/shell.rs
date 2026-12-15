@@ -45,9 +45,11 @@ mod auth;
 mod lock;
 pub use lock::LockPhase;
 mod notify;
+mod osd;
 mod tray;
 
 use notify::{BannerSurface, NOTIFY_TIMER, NOTIFY_WAKE};
+use osd::{OSD_TIMER, OsdSurface};
 use tray::TRAY_WAKE;
 
 /// How far an app tile is dragged before it moves (logical pixels; the spec's 8, as
@@ -199,6 +201,10 @@ pub struct Shell {
     pub audio: (Option<Level>, Option<Level>),
     /// When the user last set a level.
     level_set: Option<Instant>,
+    /// The volume and brightness indicator while shown, and the kind a key asked for
+    /// until the worker reads the level back.
+    osd: Option<OsdSurface>,
+    osd_wanted: Option<crate::osd::Kind>,
 }
 
 /// The dock's layer surface on `side`: anchored to that edge only (centred along it),
@@ -331,6 +337,8 @@ impl Shell {
             system: None,
             audio: (None, None),
             level_set: None,
+            osd: None,
+            osd_wanted: None,
             apps,
             theme,
             dock: Dock::new(theme, loader.clone(), dock::Side::Bottom),
@@ -772,6 +780,10 @@ impl Shell {
             p.set_quick(quick);
         }
         self.flush_popover(ctl);
+        if theme != self.theme || side != self.dock.side {
+            // Made again by the next key, in the new look or place.
+            self.close_osd(ctl);
+        }
         if theme != self.theme {
             self.theme = theme;
             self.dock.ui.set_theme(theme);
@@ -1021,6 +1033,7 @@ impl Shell {
             return;
         };
         let held = self.level_set.is_some_and(|t| t.elapsed() < LEVEL_HOLD);
+        let (mut read_audio, mut read_brightness) = (false, false);
         for reply in system.replies() {
             match reply {
                 Reply::Wifi(state) => self.wifi = state,
@@ -1035,11 +1048,13 @@ impl Shell {
                 // The shell starts no joins (Settings does).
                 Reply::Joined(..) => {}
                 Reply::Brightness(percent) => {
+                    read_brightness = true;
                     if !held || self.brightness.is_none() {
                         self.brightness = percent;
                     }
                 }
                 Reply::Audio { output, input } => {
+                    read_audio = true;
                     if held {
                         // Just set by the user: a read from before it does not
                         // move the bar back.
@@ -1056,12 +1071,12 @@ impl Shell {
             p.set_quick(quick);
         }
         self.flush_popover(ctl);
+        self.osd_replied(read_audio, read_brightness, ctl);
     }
 
-    /// Opens the popover of `kind` over `control` (the dock's coordinates), or closes
-    /// it if it is the one open.
     /// A media or level key from sash-wm (owner, 2026-12-15): playback to the player
-    /// through MPRIS, the levels through the system worker.
+    /// through MPRIS, the levels through the system worker; a volume or brightness
+    /// key shows the indicator with the level the worker reads back.
     pub fn media_key(&mut self, key: sash_ui::app::MediaKey) {
         let (call, requests) = media_key_requests(key);
         if let (Some(call), Some(media)) = (call, &self.lock.media) {
@@ -1071,9 +1086,14 @@ impl Shell {
             for request in requests {
                 system.send(request);
             }
+            if let Some(kind) = osd_kind(key) {
+                self.osd_wanted(kind);
+            }
         }
     }
 
+    /// Opens the popover of `kind` over `control` (the dock's coordinates), or closes
+    /// it if it is the one open.
     pub fn toggle_popover(&mut self, kind: popover::Kind, control: Rect, ctl: &mut Ctl) {
         let same = self.popover.as_ref().is_some_and(|p| p.kind == kind);
         self.close_popover(ctl);
@@ -1562,6 +1582,8 @@ impl App for Shell {
             }
         } else if let Some(i) = self.banner_index(surface) {
             self.banners[i].banner.ui.draw(canvas);
+        } else if let Some(s) = self.osd.as_mut().filter(|s| s.surface == surface) {
+            s.osd.ui.draw(canvas);
         } else if let Some(s) = self.auth.surface.as_mut().filter(|s| s.surface == surface) {
             s.prompt.ui.draw(canvas);
         } else if Some(surface) == self.wallpaper_surface {
@@ -1604,6 +1626,8 @@ impl App for Shell {
                 } else if let Some(i) = self.banner_index(surface) {
                     self.banners[i].pixels = size;
                     View::configure(&mut self.banners[i].banner.ui, size);
+                } else if let Some(s) = self.osd.as_mut().filter(|s| s.surface == surface) {
+                    View::configure(&mut s.osd.ui, size);
                 } else if Some(surface) == self.auth_surface() {
                     self.auth_size = Some(size);
                     if let Some(s) = &mut self.auth.surface {
@@ -1625,6 +1649,9 @@ impl App for Shell {
                 }
                 if let Some(i) = self.banner_index(surface) {
                     self.banner_closed(i, ctl);
+                }
+                if Some(surface) == self.osd_surface() {
+                    self.osd = None;
                 }
                 if Some(surface) == self.auth_surface() {
                     self.auth_closed(ctl);
@@ -1703,6 +1730,8 @@ impl App for Shell {
                     self.popover_requests(requests, ctl);
                 } else if let Some(i) = self.banner_index(surface) {
                     self.banner_input(i, input, now, ctl);
+                } else if Some(surface) == self.osd_surface() {
+                    self.osd_input(input, now, ctl);
                 } else if Some(surface) == self.auth_surface() {
                     self.auth_input(input, now, ctl);
                 } else if Some(surface) == self.launcher_surface {
@@ -1808,6 +1837,9 @@ impl App for Shell {
                 if tag == NOTIFY_TIMER {
                     self.notify_timer(ctl);
                 }
+                if tag == OSD_TIMER {
+                    self.osd_timer(ctl);
+                }
                 if tag >= 100 {
                     self.token_waited(tag, ctl);
                     self.tray_token(tag, None);
@@ -1876,6 +1908,10 @@ impl App for Shell {
                 .banner_index(surface)
                 .is_some_and(|i| self.banners[i].banner.ui.animating())
             || self
+                .osd
+                .as_ref()
+                .is_some_and(|s| s.surface == surface && s.osd.ui.animating())
+            || self
                 .auth
                 .surface
                 .as_ref()
@@ -1897,6 +1933,8 @@ impl App for Shell {
             &mut p.ui
         } else if let Some(i) = self.banner_index(surface) {
             &mut self.banners[i].banner.ui
+        } else if let Some(s) = self.osd.as_mut().filter(|s| s.surface == surface) {
+            &mut s.osd.ui
         } else if let Some(s) = self.auth.surface.as_mut().filter(|s| s.surface == surface) {
             &mut s.prompt.ui
         } else if Some(surface) == self.lock.surface
@@ -1919,9 +1957,19 @@ impl App for Shell {
     }
 }
 
+/// Which indicator a key shows (the microphone and playback have none).
+fn osd_kind(key: sash_ui::app::MediaKey) -> Option<crate::osd::Kind> {
+    use sash_ui::app::MediaKey as K;
+    match key {
+        K::VolumeUp | K::VolumeDown | K::Mute => Some(crate::osd::Kind::Volume),
+        K::BrightnessUp | K::BrightnessDown => Some(crate::osd::Kind::Brightness),
+        K::MicMute | K::PlayPause | K::Next | K::Previous => None,
+    }
+}
+
 /// What a media key does: a call to the player, or requests to the system worker (5%
-/// a press, the sliders' step; volume up also unmutes; brightness stops at the bar's
-/// 5%, never off).
+/// a press, the sliders' step; every volume key unmutes, the mockup 23; brightness
+/// stops at the bar's 5%, never off).
 fn media_key_requests(
     key: sash_ui::app::MediaKey,
 ) -> (Option<crate::system::media::MediaCall>, Vec<SystemRequest>) {
@@ -1939,7 +1987,13 @@ fn media_key_requests(
                 SystemRequest::StepVolume(Device::Output, step),
             ],
         ),
-        K::VolumeDown => (None, vec![SystemRequest::StepVolume(Device::Output, -step)]),
+        K::VolumeDown => (
+            None,
+            vec![
+                SystemRequest::SetMute(Device::Output, false),
+                SystemRequest::StepVolume(Device::Output, -step),
+            ],
+        ),
         K::Mute => (None, vec![SystemRequest::ToggleMute(Device::Output)]),
         K::MicMute => (None, vec![SystemRequest::ToggleMute(Device::Input)]),
         K::BrightnessUp => (None, vec![SystemRequest::StepBrightness(step)]),
@@ -1974,7 +2028,10 @@ mod media_key_tests {
         );
         assert_eq!(
             media_key_requests(K::VolumeDown).1,
-            [SystemRequest::StepVolume(Device::Output, -5)]
+            [
+                SystemRequest::SetMute(Device::Output, false),
+                SystemRequest::StepVolume(Device::Output, -5),
+            ]
         );
         assert_eq!(
             media_key_requests(K::Mute).1,
