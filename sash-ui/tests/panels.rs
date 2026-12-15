@@ -298,7 +298,8 @@ fn glass_is_see_through_and_opaque_without_it() {
     let at = |pixels: &[u8], x: u32, y: u32| pixels[((y * w + x) * 4 + 3) as usize];
     let (x, y) = (W as u32 - 8, H as u32 / 2);
     let alpha = at(&glass, x, y);
-    assert!((200..=215).contains(&alpha), "the 82% tint: {alpha}");
+    // 62% (owner, 2026-12-15; was 82%).
+    assert!((150..=166).contains(&alpha), "the 62% tint: {alpha}");
     p.ui.set_glass(false);
     let (opaque, _, _) = render(&mut p.ui, 1.0);
     assert_eq!(at(&opaque, x, y), 255);

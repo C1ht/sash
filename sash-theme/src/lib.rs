@@ -285,7 +285,7 @@ impl Theme {
         outline: WHITE.at(8),
         outline_focused: WHITE.at(14),
         dim: BLACK.at(14),
-        glass: Color::hex(0x15191C).at(82),
+        glass: Color::hex(0x15191C).at(62),
         tertiary: WHITE.at(45),
         faint: WHITE.at(38),
         on_accent_secondary: Color::hex(0x0B1F1E).at(72),
@@ -316,7 +316,7 @@ impl Theme {
         outline: BLACK.at(10),
         outline_focused: BLACK.at(18),
         dim: BLACK.at(4),
-        glass: Color::hex(0xF3F5F7).at(82),
+        glass: Color::hex(0xE8ECF1).at(62),
         tertiary: Color::hex(0x5A636A),
         faint: Color::hex(0x5A636A),
         on_accent_secondary: WHITE.at(72),
@@ -359,6 +359,53 @@ impl Theme {
             Mode::Light => 1,
         };
         &Theme::ALL[m][accent as usize]
+    }
+
+    /// The tokens as they are on glass (owner, 2026-12-15): dark: secondary text
+    /// white 72%, tertiary (hints, notification times) white 55%; light: secondary
+    /// text the text colour at 80%, fills white (hover 20%, pressed and selected 34%,
+    /// strong 46%), lines white 50%. Plain surfaces and window bars keep the others.
+    pub const fn on_glass(self) -> Theme {
+        match self.mode {
+            Mode::Dark => Theme {
+                secondary: WHITE.at(72),
+                tertiary: WHITE.at(55),
+                ..self
+            },
+            Mode::Light => Theme {
+                secondary: Color::hex(0x1B2126).at(80),
+                overlays: [WHITE.at(20), WHITE.at(34), WHITE.at(46)],
+                hairline: WHITE.at(50),
+                ..self
+            },
+        }
+    }
+
+    /// Every theme of `ALL` on glass.
+    const GLASS: [[Theme; 8]; 2] = {
+        let mut all = Theme::ALL;
+        let mut m = 0;
+        while m < 2 {
+            let mut i = 0;
+            while i < 8 {
+                all[m][i] = all[m][i].on_glass();
+                i += 1;
+            }
+            m += 1;
+        }
+        all
+    };
+
+    /// This theme on glass (itself when it is not one of the presets).
+    pub fn glassed(&'static self) -> &'static Theme {
+        for m in 0..2 {
+            for i in 0..8 {
+                if Theme::ALL[m][i] == *self {
+                    return &Theme::GLASS[m][i];
+                }
+            }
+        }
+        self
     }
 
     /// The bar's tone: focus shows by it (owner, M18b).
@@ -830,6 +877,30 @@ mod tests {
         }
     }
 
+    /// On glass (owner, 2026-12-15): the new tints, and the text, fills and lines the
+    /// owner gave; every preset has its glass version, plain themes are untouched.
+    #[test]
+    fn glass_has_its_own_tokens() {
+        assert_eq!(Theme::DARK.glass, Color::hex(0x15191C).at(62));
+        assert_eq!(Theme::LIGHT.glass, Color::hex(0xE8ECF1).at(62));
+        let dark = Theme::DARK.glassed();
+        assert_eq!(dark.secondary, WHITE.at(72));
+        assert_eq!(dark.tertiary, WHITE.at(55));
+        assert_eq!(dark.overlays, Theme::DARK.overlays);
+        let light = Theme::LIGHT.glassed();
+        assert_eq!(light.secondary, Color::hex(0x1B2126).at(80));
+        assert_eq!(light.overlays[1], WHITE.at(34));
+        assert_eq!(light.hairline, WHITE.at(50));
+        assert_eq!(Theme::DARK.secondary, WHITE.at(62), "plain stays");
+        for mode in [Mode::Dark, Mode::Light] {
+            for accent in Accent::ALL {
+                let t = Theme::with_accent(mode, accent);
+                assert_eq!(t.glassed().accent, t.accent);
+                assert_ne!(t.glassed(), t);
+            }
+        }
+    }
+
     fn hex(c: Color) -> String {
         format!("#{:06X}", c.rgb)
     }
@@ -882,7 +953,7 @@ mod tests {
         ] {
             assert!(spec.contains(text), "{text}");
         }
-        assert_eq!(Theme::DARK.glass, Color::hex(0x15191C).at(82));
+        assert_eq!(Theme::DARK.glass, Color::hex(0x15191C).at(62));
         assert_eq!(Theme::DARK.tertiary, WHITE.at(45));
         assert_eq!(Theme::DARK.faint, WHITE.at(38));
         assert_eq!(Theme::DARK.on_accent_secondary, Color::hex(0x0B1F1E).at(72));

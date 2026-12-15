@@ -106,6 +106,16 @@ calendar, and the Settings window (window glass: radius 13, outline white
 #F3F5F7, same alpha and blur, to verify). Reduce transparency (glass
 effect off): the opaque chrome colour.
 
+Glass, changed (owner, 2026-12-15; supersedes the tint and saturation above, the
+earlier values kept here to go back to: dark tint #15191C at 82%, light tint
+#F3F5F7 at 82%, saturation 110%, and on glass the plain tokens): tint #15191C at 62%
+(dark) and #E8ECF1 at 62% (light), saturation 135%. On glass surfaces only (the
+dock, the launcher, the popovers, banners, the glass app windows): dark: secondary
+text white 72%, tertiary (hints, notification times) white 55%; light: secondary
+text #1B2126 at 80%, fills white (pressed and selected 34%, the owner's value; hover
+20% and strong 46%, PROPOSAL), lines white 50%. Plain surfaces and window bars keep
+their tokens.
+
 Shared tokens added: tertiary text white 45% (hints, sidebar values and
 group headers, Settings notes); faint text white 38% (week numbers);
 divider white 12%; text on accent fill #0B1F1E (dark, replaces #14181B)

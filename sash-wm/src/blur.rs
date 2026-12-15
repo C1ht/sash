@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Background blur, the glass of the first-party panels (owner, 2026-12-12, "Panels
-//! from the mockups"; docs/design.md, "PANELS": blur 55, saturation 110%).
+//! from the mockups"; docs/design.md, "PANELS": blur 55, saturation 135%, owner
+//! 2026-12-15).
 //!
 //! A privileged client (the shell, Settings) names one rounded rectangle of a surface
 //! (sash_blur_v1). While drawing, the surface's elements are followed by a blur slot;
@@ -54,8 +55,8 @@ use crate::{
 /// The blur's default standard deviation in logical pixels (docs/design.md, "PANELS":
 /// the mockups' CSS blur(55px)); the setting glass.blur changes it.
 pub const BLUR: f32 = 55.0;
-/// Saturation of what shows through (110%).
-pub const SATURATION: f32 = 1.10;
+/// Saturation of what shows through (135%; owner, 2026-12-15, was 110%).
+pub const SATURATION: f32 = 1.35;
 /// How far around the rectangle the content below is drawn, in standard deviations:
 /// the passes read that far, so the edges blur like the middle.
 const MARGIN_SIGMAS: f32 = 2.0;

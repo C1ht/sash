@@ -70,7 +70,10 @@ struct CachedText {
 
 pub struct Ui {
     tree: Tree,
+    /// The theme as the app gave it.
     theme: Theme,
+    /// The tokens drawn with: `theme`, or its glass version on a glass surface.
+    drawn: Theme,
     background: Surface,
     /// A panel shape: the background is a rounded rectangle of this radius with a
     /// hairline edge, transparent outside (the dock, the launcher); None fills all.
@@ -129,6 +132,7 @@ impl Ui {
         let ui = Self {
             tree: Tree::new(root),
             theme,
+            drawn: theme,
             background,
             panel_radius: None,
             glass: false,
@@ -171,8 +175,20 @@ impl Ui {
         self.tree.root()
     }
 
+    /// The theme the app gave (not its glass version).
     pub fn theme(&self) -> &Theme {
         &self.theme
+    }
+
+    /// The tokens as drawn: on a glass surface, their glass version.
+    fn drawn_theme(&self) -> Theme {
+        if self.glass {
+            Theme {
+                tokens: self.theme.tokens.glassed(),
+            }
+        } else {
+            self.theme
+        }
     }
 
     /// Adds `node` as the last child of `parent`.
@@ -396,6 +412,7 @@ impl Ui {
     pub fn set_theme(&mut self, theme: Theme) {
         if self.theme != theme {
             self.theme = theme;
+            self.drawn = self.drawn_theme();
             self.texts.clear();
             self.mark_all();
         }
@@ -413,6 +430,8 @@ impl Ui {
     pub fn set_glass(&mut self, glass: bool) {
         if self.glass != glass {
             self.glass = glass;
+            self.drawn = self.drawn_theme();
+            self.texts.clear();
             self.mark_all();
         }
     }
@@ -435,7 +454,7 @@ impl Ui {
     /// A paint as the canvas's colour.
     pub fn paint(&self, paint: crate::tree::Paint) -> Color {
         use crate::tree::Paint;
-        let theme = self.theme;
+        let theme = self.drawn;
         match paint {
             Paint::Surface(s) => theme.surface_color(s),
             Paint::Overlay(o) => theme.overlay(o),
@@ -1329,24 +1348,24 @@ impl Ui {
         match (self.panel_radius, self.glass) {
             _ if self.overlay => {}
             _ if self.transparent => canvas.clear(),
-            (None, false) => canvas.fill(clip, self.theme.surface_color(self.background)),
+            (None, false) => canvas.fill(clip, self.drawn.surface_color(self.background)),
             (None, true) => {
                 // A glass window's content (Settings): the tint, under the window's own
                 // outline (the compositor draws it).
                 canvas.clear();
-                canvas.fill(clip, crate::theme::color(self.theme.tokens.glass));
+                canvas.fill(clip, crate::theme::color(self.drawn.tokens.glass));
             }
             (Some(radius), false) => {
                 let r = radius * s;
-                canvas.fill_rounded(full, r, self.theme.surface_color(self.background));
-                canvas.ring(full, r, hairline, self.theme.hairline());
+                canvas.fill_rounded(full, r, self.drawn.surface_color(self.background));
+                canvas.ring(full, r, hairline, self.drawn.hairline());
             }
             (Some(radius), true) => {
                 // The tint over the blur, an inner edge of white 8%, a top highlight
                 // of white 10% (docs/design.md, "PANELS").
                 let r = radius * s;
                 canvas.clear();
-                canvas.fill_rounded(full, r, crate::theme::color(self.theme.tokens.glass));
+                canvas.fill_rounded(full, r, crate::theme::color(self.drawn.tokens.glass));
                 canvas.ring(
                     full,
                     r,
@@ -1441,7 +1460,7 @@ impl Ui {
                 Kind::Slider(sl) => self.draw_slider(canvas, id, &sl, rect, disabled),
                 Kind::TextField(f) => self.draw_field(canvas, id, &f, rect),
                 Kind::Separator => {
-                    canvas.fill(to_device(rect, s), self.theme.hairline());
+                    canvas.fill(to_device(rect, s), self.drawn.hairline());
                 }
                 Kind::Label(l) => {
                     let level = if disabled {
@@ -1449,7 +1468,7 @@ impl Ui {
                     } else {
                         l.level
                     };
-                    let color = self.theme.text(level);
+                    let color = self.drawn.text(level);
                     self.draw_text(canvas, id, &l.text, rect, color, l.style);
                 }
                 Kind::Icon(i) => {
@@ -1458,7 +1477,7 @@ impl Ui {
                     } else {
                         i.level.unwrap_or(TextLevel::Primary)
                     };
-                    let color = self.theme.text(level);
+                    let color = self.drawn.text(level);
                     self.draw_icon(canvas, id, &i, rect, color);
                 }
                 Kind::Button(b) => self.draw_button(canvas, id, &b, rect, disabled),
@@ -1493,7 +1512,7 @@ impl Ui {
                     _ => None,
                 });
             let radius = own.map_or_else(|| radius(widget, s), |r| r * s) + outset;
-            let accent = self.theme.accent();
+            let accent = self.drawn.accent();
             canvas.ring(
                 r,
                 radius,
@@ -1519,7 +1538,7 @@ impl Ui {
         let d = to_device(rect, s);
         let px = |v: f32| ((v * s).round() as i32).max(1);
         if c.plate {
-            canvas.fill_rounded(d, radius(d, s), self.theme.surface_color(Surface::Raised));
+            canvas.fill_rounded(d, radius(d, s), self.drawn.surface_color(Surface::Raised));
         }
         let r = c.decor.radius.map_or_else(|| radius(d, s), |r| r * s);
         if let Some(fill) = c.decor.fill {
@@ -1559,7 +1578,7 @@ impl Ui {
         let Some(owner) = owner else {
             return outline;
         };
-        let theme = self.theme;
+        let theme = self.drawn;
         let hover = self.drawn_hover(owner);
         if self.pressed == Some(owner) {
             let inset = px(1.0);
@@ -1584,7 +1603,7 @@ impl Ui {
         let track = Rect::new(rect.x, rect.y + (rect.h - h) / 2, w, h);
         let d = to_device(track, s);
         let r = h as f32 / 2.0 * s;
-        let theme = self.theme;
+        let theme = self.drawn;
         if off {
             canvas.ring(
                 d,
@@ -1628,7 +1647,7 @@ impl Ui {
             return;
         }
         let s = canvas.scale();
-        let theme = self.theme;
+        let theme = self.drawn;
         let k = crate::tree::SLIDER_KNOB;
         let t = crate::tree::SLIDER_TRACK;
         let span = (rect.w - k).max(0);
@@ -1668,7 +1687,7 @@ impl Ui {
         let inset = |r: Rect, d: i32| Rect::new(r.x + d, r.y + d, r.w - 2 * d, r.h - 2 * d);
         let hover = self.drawn_hover(id);
         let pressed = self.pressed == Some(id);
-        let theme = self.theme;
+        let theme = self.drawn;
         // A colour at `k` (0..1) of its own alpha: hover fades in and out.
         let faded = |c: crate::canvas::Color, k: f32| {
             c.with_alpha(f32::from(c.a) / 255.0 * k.clamp(0.0, 1.0))
@@ -1750,7 +1769,7 @@ impl Ui {
         off: bool,
     ) {
         let s = canvas.scale();
-        let theme = self.theme;
+        let theme = self.drawn;
         let px = |v: i32| ((v as f32 * s).round() as i32).max(1);
         let hover = self.drawn_hover(id);
         let pressed = self.pressed == Some(id);
@@ -1924,7 +1943,7 @@ impl Ui {
     /// a glyph), the label in 17 px, the detail under it in 13 px secondary.
     fn draw_row(&mut self, canvas: &mut Canvas, id: NodeId, b: &Button, rect: Rect, off: bool) {
         let s = canvas.scale();
-        let theme = self.theme;
+        let theme = self.drawn;
         let px = |v: i32| ((v as f32 * s).round() as i32).max(1);
         let r = to_device(rect, s);
         let rad = radius(r, s);
@@ -1980,7 +1999,7 @@ impl Ui {
         rect: Rect,
     ) {
         let s = canvas.scale();
-        let theme = self.theme;
+        let theme = self.drawn;
         let r = to_device(rect, s);
         // docs/design.md, "PANELS": fill white 8%, radius 13, padding 0 13 0 21, gap 13;
         // the compact field radius 8, padding 0 10, gap 10, 13 px text.
@@ -2134,7 +2153,7 @@ impl Ui {
     ) {
         use crate::tree::{LEVEL_BAR_GLYPH, LEVEL_BAR_INSET, LEVEL_BAR_RADIUS};
         let s = canvas.scale();
-        let theme = self.theme;
+        let theme = self.drawn;
         let radius = LEVEL_BAR_RADIUS.min(rect.h as f32 / 2.0);
         canvas.fill_rounded(
             to_device(rect, s),
