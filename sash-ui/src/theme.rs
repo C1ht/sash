@@ -61,6 +61,36 @@ pub struct Theme {
     pub tokens: &'static sash_theme::Theme,
 }
 
+/// The glass's transparency for the whole process (the setting `transparency`); the
+/// app draws again after a change ([`crate::ui::Ui::redraw_all`]).
+static TRANSPARENCY: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(1);
+
+pub fn set_transparency(t: sash_theme::Transparency) {
+    let i = sash_theme::Transparency::ALL
+        .iter()
+        .position(|x| *x == t)
+        .unwrap_or(1) as u8;
+    TRANSPARENCY.store(i, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn transparency() -> sash_theme::Transparency {
+    let i = TRANSPARENCY.load(std::sync::atomic::Ordering::Relaxed) as usize;
+    sash_theme::Transparency::ALL[i.min(2)]
+}
+
+/// Applies the setting's value (an unknown one is medium); true when it changed.
+pub fn apply_transparency(value: &str) -> bool {
+    let t = sash_theme::Transparency::parse(value).unwrap_or_default();
+    let changed = t != transparency();
+    set_transparency(t);
+    changed
+}
+
+/// `tint` (a glass tint token) at the process's transparency.
+pub fn glass_tint(tint: sash_theme::Color) -> Color {
+    color(transparency().tint(tint))
+}
+
 /// A token as the canvas's colour (straight alpha, 8 bits).
 pub fn color(c: sash_theme::Color) -> Color {
     let [r, g, b, a] = c.rgba8();

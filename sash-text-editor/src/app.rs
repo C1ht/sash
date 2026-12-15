@@ -498,9 +498,13 @@ impl EditorApp {
         if font_changed {
             sash_ui::tree::set_font_size(font);
         }
+        let tint_changed = sash_ui::theme::apply_transparency(self.value("transparency"));
         for w in &mut self.windows {
             w.ui.set_theme(self.theme);
             w.ui.set_glass(self.glass);
+            if tint_changed {
+                w.ui.redraw_all();
+            }
             w.ed.borrow_mut().theme = self.theme;
             for t in w.tabs.iter().flatten() {
                 t.ed.borrow_mut().theme = self.theme;

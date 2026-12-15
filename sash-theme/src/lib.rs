@@ -612,6 +612,47 @@ pub struct Osd {
     pub muted: Color,
 }
 
+/// How see-through the glass is (the setting `transparency`, on the closed list;
+/// owner, 2026-12-15: three choices): the glass tint's alpha. Medium is the tint of
+/// docs/design.md (62%); low and high are a PROPOSAL.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Transparency {
+    Low,
+    #[default]
+    Medium,
+    High,
+}
+
+impl Transparency {
+    pub const ALL: [Transparency; 3] = [Self::Low, Self::Medium, Self::High];
+
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|t| t.key() == value)
+    }
+
+    /// The tint's alpha in percent: less transparency, more tint.
+    pub const fn tint_alpha(self) -> u8 {
+        match self {
+            Self::Low => 82,
+            Self::Medium => 62,
+            Self::High => 42,
+        }
+    }
+
+    /// `tint` (a glass tint) at this transparency.
+    pub const fn tint(self, tint: Color) -> Color {
+        tint.at(self.tint_alpha())
+    }
+}
+
 /// The overlay levels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Overlay {
@@ -899,6 +940,26 @@ mod tests {
                 assert_ne!(t.glassed(), t);
             }
         }
+    }
+
+    /// Medium is the design's tint; less transparency is more tint.
+    #[test]
+    fn transparency_sets_the_tint() {
+        assert_eq!(Transparency::default(), Transparency::Medium);
+        assert_eq!(
+            Transparency::Medium.tint(Theme::DARK.glass),
+            Theme::DARK.glass
+        );
+        assert_eq!(
+            Transparency::Medium.tint(Theme::LIGHT.glass),
+            Theme::LIGHT.glass
+        );
+        assert_eq!(Transparency::Low.tint(Theme::DARK.glass).alpha, 82);
+        assert_eq!(Transparency::High.tint(Theme::DARK.glass).alpha, 42);
+        for t in Transparency::ALL {
+            assert_eq!(Transparency::parse(t.key()), Some(t));
+        }
+        assert_eq!(Transparency::parse("60"), None);
     }
 
     fn hex(c: Color) -> String {

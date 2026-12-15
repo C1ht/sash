@@ -65,8 +65,9 @@ pub struct Look {
     /// between the two looks. None: `focused` decides.
     pub focus: Option<u8>,
     /// A glass window (sash_blur_v1, the glass effect on): the bar is the glass tint
-    /// over the blur, not the bar tone (docs/design.md, "PANELS": Settings).
-    pub glass: bool,
+    /// over the blur, not the bar tone (docs/design.md, "PANELS": Settings), at this
+    /// transparency (the setting).
+    pub glass: Option<sash_theme::Transparency>,
 }
 
 impl Look {
@@ -139,10 +140,9 @@ pub fn pieces(theme: &Theme, outer: Rect, decoration: Decoration, look: Look) ->
     }
     if let Some(bar) = decoration.bar_rect(outer) {
         let band = Rect::new(outer.x, outer.y, outer.w, bar.bottom() - outer.y);
-        let tone = if look.glass {
-            theme.glass
-        } else {
-            mix(theme.bar(false), theme.bar(true), focus)
+        let tone = match look.glass {
+            Some(t) => t.tint(theme.glass),
+            None => mix(theme.bar(false), theme.bar(true), focus),
         };
         out.push(fill(band, tone));
         for button in BUTTONS {
@@ -350,12 +350,13 @@ impl Sash {
             rounded,
             dim: self.dim && layout.fullscreen() != Some(id),
             focus: None,
-            glass: self.glass_enabled()
+            glass: (self.glass_enabled()
                 && self
                     .windows
                     .by_id(id)
                     .and_then(|m| m.window.toplevel())
-                    .is_some_and(|t| crate::blur::region_of(t.wl_surface()).is_some()),
+                    .is_some_and(|t| crate::blur::region_of(t.wl_surface()).is_some()))
+            .then_some(self.settings.values.transparency),
         }
     }
 }

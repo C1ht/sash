@@ -11,6 +11,7 @@
 
 use std::rc::Rc;
 
+pub mod app_icons;
 pub mod cache;
 pub mod index;
 pub mod loader;
@@ -20,6 +21,7 @@ pub mod png;
 pub mod svg;
 pub mod symbols;
 
+pub use app_icons::AppIcon;
 pub use loader::{IconLoader, Owner, SymbolIcon, ThemedIcon};
 pub use name::{IconName, IconPath};
 pub use symbols::Symbol;

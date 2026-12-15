@@ -84,6 +84,9 @@ pub struct Settings {
     /// opaque.
     pub glass: bool,
     pub blur: u32,
+    /// How see-through the glass is (`transparency`: low, medium, high; owner,
+    /// 2026-12-15).
+    pub transparency: sash_theme::Transparency,
     /// An icon theme's directory name under /usr/share/icons; empty: the system's
     /// (Adwaita, then hicolor).
     pub icon_theme: String,
@@ -134,6 +137,7 @@ impl Default for Settings {
             tap_to_click: true,
             glass: true,
             blur: crate::blur::BLUR as u32,
+            transparency: sash_theme::Transparency::Medium,
             icon_theme: String::new(),
             font_size: 13,
             clock_24_hour: true,
@@ -158,7 +162,7 @@ impl Default for Settings {
 }
 
 /// Every key, in the order they are sent.
-pub const KEYS: [&str; 35] = [
+pub const KEYS: [&str; 36] = [
     "appearance",
     "accent",
     "effects.dim",
@@ -177,6 +181,7 @@ pub const KEYS: [&str; 35] = [
     "pointer.tap_to_click",
     "effects.glass",
     "glass.blur",
+    "transparency",
     "icon_theme",
     "font.size",
     "clock.24_hour",
@@ -400,6 +405,7 @@ impl Settings {
             "pointer.tap_to_click" => on_off(self.tap_to_click),
             "effects.glass" => on_off(self.glass),
             "glass.blur" => self.blur.to_string(),
+            "transparency" => self.transparency.key().to_owned(),
             "icon_theme" => self.icon_theme.clone(),
             "font.size" => self.font_size.to_string(),
             "clock.24_hour" => on_off(self.clock_24_hour),
@@ -494,6 +500,9 @@ impl Settings {
                     return Err(invalid);
                 }
                 self.blur = v;
+            }
+            "transparency" => {
+                self.transparency = sash_theme::Transparency::parse(value).ok_or(invalid)?
             }
             "icon_theme" if theme_name(value) => self.icon_theme = value.into(),
             "clock.24_hour" => self.clock_24_hour = parse_on_off(value).ok_or(invalid)?,
@@ -672,7 +681,7 @@ impl Sash {
                     apply(&crate::settings::InputSettings::from(&s));
                 }
             }
-            "effects.glass" | "glass.blur" => self.request_redraw(),
+            "effects.glass" | "glass.blur" | "transparency" => self.request_redraw(),
             "night_light" | "night_light.from" | "night_light.to" | "night_light.warmth" => {
                 // The ramp only: no frame is drawn for it.
                 self.update_night_light();
@@ -849,6 +858,24 @@ const SHELL_KEYS: [&str; 1] = ["appearance"];
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Transparency (owner, 2026-12-15): low, medium or high, medium by default.
+    #[test]
+    fn transparency_is_one_of_three() {
+        let mut s = Settings::default();
+        assert_eq!(s.get("transparency").as_deref(), Some("medium"));
+        for good in ["low", "medium", "high"] {
+            assert_eq!(s.set("transparency", good), Ok(()));
+            assert_eq!(s.get("transparency").as_deref(), Some(good));
+        }
+        for bad in ["", "60", "Medium", "none", "high\n"] {
+            assert_eq!(
+                s.set("transparency", bad),
+                Err(Refusal::InvalidValue),
+                "{bad:?}"
+            );
+        }
+    }
 
     #[test]
     fn lock_presets_are_checked() {

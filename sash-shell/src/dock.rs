@@ -209,11 +209,9 @@ impl Dock {
     }
 
     fn icon_for(&self, apps: &Apps, entry: Option<usize>) -> Rc<dyn IconSource> {
-        if entry.is_some() && entry == apps.settings {
-            return SymbolIcon::new(self.loader.clone(), Symbol::Settings);
-        }
-        if entry.is_some() && entry == apps.files_app {
-            return SymbolIcon::new(self.loader.clone(), Symbol::Folder);
+        // Sash's own apps have their own icons (owner, 2026-12-15).
+        if let Some(icon) = entry.and_then(|i| sash_ui::icon::AppIcon::of(apps, i)) {
+            return icon.source();
         }
         let named = entry
             .and_then(|i| apps.entries[i].icon.as_deref())

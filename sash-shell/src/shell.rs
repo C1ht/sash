@@ -780,9 +780,34 @@ impl Shell {
             p.set_quick(quick);
         }
         self.flush_popover(ctl);
-        if theme != self.theme || side != self.dock.side {
+        let tint_changed = sash_ui::theme::apply_transparency(
+            self.settings.get("transparency").map_or("", String::as_str),
+        );
+        if theme != self.theme || side != self.dock.side || tint_changed {
             // Made again by the next key, in the new look or place.
             self.close_osd(ctl);
+        }
+        if tint_changed {
+            // The glass tint: every glass surface is drawn again.
+            self.dock.ui.redraw_all();
+            self.launcher.ui.redraw_all();
+            if let Some(p) = &mut self.popover {
+                p.ui.redraw_all();
+            }
+            for b in &mut self.banners {
+                b.banner.ui.redraw_all();
+            }
+            for surface in [
+                self.dock_surface,
+                self.launcher_surface,
+                self.popover_surface,
+            ]
+            .into_iter()
+            .flatten()
+            .chain(self.banners.iter().map(|b| b.surface))
+            {
+                ctl.damage_all(surface);
+            }
         }
         if theme != self.theme {
             self.theme = theme;

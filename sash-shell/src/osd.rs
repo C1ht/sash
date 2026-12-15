@@ -110,9 +110,11 @@ impl Osd {
             .align(Align::Center)
             .radius(RADIUS);
         card = if glass {
-            card.fill(Paint::Token(colours.tint))
-                .ring(Paint::Token(colours.edge), 1.0)
-                .painter(Rc::new(Highlight(colours.highlight)))
+            card.fill(Paint::Token(
+                sash_ui::theme::transparency().tint(colours.tint),
+            ))
+            .ring(Paint::Token(colours.edge), 1.0)
+            .painter(Rc::new(Highlight(colours.highlight)))
         } else {
             // Glass off: the opaque chrome colour, as the dock.
             card.fill(Paint::Surface(Surface::Chrome))

@@ -802,3 +802,33 @@ fn the_volume_indicator() {
         golden(name, &pixels, sw, sh);
     }
 }
+
+/// Sash's own apps in the dock with their own icons (owner, 2026-12-15): Files,
+/// Software, the Text Editor and Settings, full colour, no stand-in plate.
+#[test]
+fn the_dock_with_sash_apps() {
+    let mut apps = Apps::from_entries(Vec::new());
+    apps.add_files();
+    apps.add_software();
+    apps.add_text_editor();
+    apps.add_settings();
+    apps.set_pinned_ids(&[
+        "sash-files.desktop".into(),
+        "sash-software.desktop".into(),
+        "sash-text-editor.desktop".into(),
+        "sash-settings.desktop".into(),
+    ]);
+    let loader = Rc::new(RefCell::new(IconLoader::system()));
+    let mut dock = Dock::new(Theme::dark(), loader, dock::Side::Bottom);
+    let mut windows = HashMap::new();
+    windows.insert(1, win("s", "sash-settings", dock::FOCUSED));
+    dock.update(&apps, &windows, false, None);
+    let w = dock.width();
+    let h = dock::HEIGHT as u32;
+    View::configure(&mut dock.ui, (w, h));
+    let mut pixels = vec![0u8; (w * h * 4) as usize];
+    let mut canvas =
+        Canvas::new(&mut pixels, w, h, Rect::new(0, 0, w as i32, h as i32)).expect("canvas");
+    dock.ui.draw(&mut canvas);
+    golden("dock-sash-apps-dark-x1", &pixels, w, h);
+}

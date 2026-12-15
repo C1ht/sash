@@ -116,6 +116,19 @@ text #1B2126 at 80%, fills white (pressed and selected 34%, the owner's value; h
 20% and strong 46%, PROPOSAL), lines white 50%. Plain surfaces and window bars keep
 their tokens.
 
+Glass settings (owner, 2026-12-15: three choices each, not sliders; in Settings >
+Appearance, Transparency under Blur strength): Transparency (the closed list's
+"transparency", key `transparency`): Low, Medium (default), High, the tint at 82%,
+62% (the tint above) and 42%; it changes the tint of every glass surface, the glass
+windows' bars and the volume indicator. Blur strength (`glass.blur`): Soft 34,
+Medium 55 (default), Strong 89. Low, High, Soft and Strong are a PROPOSAL.
+
+App icons (owner, 2026-12-15, from sash-app-icons.zip; they replace the stand-ins
+for Sash's own apps): Files, Software (store), Text Editor and Settings, full colour
+with their own rounded background, drawn as given (no plate, no tint) in the dock
+and the launcher. The zip's terminal, calendar, calculator, photos and system
+monitor icons have no Sash app and are not bundled.
+
 Shared tokens added: tertiary text white 45% (hints, sidebar values and
 group headers, Settings notes); faint text white 38% (week numbers);
 divider white 12%; text on accent fill #0B1F1E (dark, replaces #14181B)

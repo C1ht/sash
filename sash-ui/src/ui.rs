@@ -442,6 +442,11 @@ impl Ui {
         self.overlay = true;
     }
 
+    /// Everything is drawn again (a process-wide look changed: the transparency).
+    pub fn redraw_all(&mut self) {
+        self.mark_all();
+    }
+
     pub fn set_transparent(&mut self) {
         self.transparent = true;
         self.mark_all();
@@ -1353,7 +1358,7 @@ impl Ui {
                 // A glass window's content (Settings): the tint, under the window's own
                 // outline (the compositor draws it).
                 canvas.clear();
-                canvas.fill(clip, crate::theme::color(self.drawn.tokens.glass));
+                canvas.fill(clip, crate::theme::glass_tint(self.drawn.tokens.glass));
             }
             (Some(radius), false) => {
                 let r = radius * s;
@@ -1365,7 +1370,7 @@ impl Ui {
                 // of white 10% (docs/design.md, "PANELS").
                 let r = radius * s;
                 canvas.clear();
-                canvas.fill_rounded(full, r, crate::theme::color(self.drawn.tokens.glass));
+                canvas.fill_rounded(full, r, crate::theme::glass_tint(self.drawn.tokens.glass));
                 canvas.ring(
                     full,
                     r,

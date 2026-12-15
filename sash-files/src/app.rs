@@ -1031,6 +1031,9 @@ impl FilesApp {
         } else if icons_new {
             self.ui.icons_changed();
         }
+        if sash_ui::theme::apply_transparency(self.value("transparency")) {
+            self.ui.redraw_all();
+        }
     }
 
     /// Sets a setting as sash-wm would send it (tests: the light theme).

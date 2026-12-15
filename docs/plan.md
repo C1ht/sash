@@ -2579,3 +2579,24 @@ Built to the mockup (docs/design.md, "VOLUME AND BRIGHTNESS INDICATOR"):
   80; light: 62, muted) and 62 dark at scales 1.5 and 2; fake-time tests of coming
   in, staying, leaving and coming back while fading; Animations off; muted; the
   scroll and drag; where it sits.
+
+## Glass settings and app icons (owner, 2026-12-15)
+
+- Transparency: the closed list's "transparency" built as the key `transparency`
+  (low, medium, high; default medium), validated by sash-wm and sent to every
+  client. sash-theme's Transparency gives the tint's alpha (82, 62, 42); sash-wm
+  tints the glass windows' bars with it, sash-ui every glass panel
+  (`theme::apply_transparency`, process-wide like the font size), the shell its
+  volume indicator. A change redraws every glass surface.
+- Blur strength: three choices (Soft 34, Medium 55, Strong 89) instead of the
+  five-stop slider. sash-wm still accepts the old 13 and 21, so a value saved before
+  stays valid; Settings then shows the number until a choice is made.
+- The two are Choice rows (the picker of Dock position), Transparency under Blur
+  strength. The blur names are not Light and Dark: "Light" is the theme card's name.
+- App icons: the owner's four SVGs for Files, Software, Text Editor and Settings in
+  sash-ui/icons/apps (AppIcon, full colour, drawn through the SVG caps, each size
+  kept). The dock and the launcher use them; the launcher's footer glyphs (Files,
+  Settings) stay chrome glyphs. Treated as Sash's own work (Apache-2.0), not listed
+  in NOTICE: for the owner to confirm. Five icons of the zip (terminal, calendar,
+  calculator, photos, system monitor) have no Sash app and are not bundled.
+

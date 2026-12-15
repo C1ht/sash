@@ -283,12 +283,9 @@ impl Launcher {
     }
 
     fn icon(&self, apps: &Apps, index: usize) -> Rc<dyn IconSource> {
-        // Settings and Files have the chrome's gear and folder, not theme icons.
-        if apps.settings == Some(index) {
-            return self.symbol(Symbol::Settings);
-        }
-        if apps.files_app == Some(index) {
-            return self.symbol(Symbol::Folder);
+        // Sash's own apps have their own icons (owner, 2026-12-15).
+        if let Some(icon) = sash_ui::icon::AppIcon::of(apps, index) {
+            return icon.source();
         }
         match apps.entries[index]
             .icon

@@ -78,9 +78,6 @@ const VALUE_WIDTH: i32 = 42;
 const GLYPH: i32 = 15;
 /// The larger glyph (docs/design.md: 21 for search and the footer): the Add tile's.
 const SEARCH_GLYPH: i32 = 21;
-/// The blur strengths the slider offers (sash-wm's glass.blur; a proposal, the
-/// mockup shows 55 px at 55%).
-pub const BLUR_STOPS: [u32; 5] = [13, 21, 34, 55, 89];
 /// The interface font sizes (sash-wm's font.size).
 pub const FONT_SIZES: [u32; 3] = [13, 14, 15];
 /// Wallpapers shown in the Appearance row besides the default (then the Add tile).
@@ -344,6 +341,20 @@ const DOCK: Choice = Choice {
     detail: "The edge the dock sits on",
     options: &[("bottom", "Bottom"), ("left", "Left"), ("right", "Right")],
 };
+/// The blur strengths (sash-wm's glass.blur; owner, 2026-12-15: three choices, not a
+/// slider; medium is the mockups' 55 px, soft and strong a PROPOSAL).
+const BLUR: Choice = Choice {
+    key: "glass.blur",
+    title: "Blur strength",
+    detail: "How much the glass blurs what is behind it",
+    options: &[("34", "Soft"), ("55", "Medium"), ("89", "Strong")],
+};
+const TRANSPARENCY: Choice = Choice {
+    key: "transparency",
+    title: "Transparency",
+    detail: "How much shows through the glass",
+    options: &[("low", "Low"), ("medium", "Medium"), ("high", "High")],
+};
 const NEW_WINDOWS: Choice = Choice {
     key: "default_mode",
     title: "New windows",
@@ -434,7 +445,6 @@ enum Target {
     NightLight(bool),
     /// Make this output or input (PipeWire's id) the default (the Sound page).
     UseDevice(u32),
-    Blur,
     /// Opens the wallpaper gallery at a page, or closes it (None).
     Gallery(Option<usize>),
     /// A device's volume slider and its mute switch (the Sound page).
@@ -573,7 +583,6 @@ pub struct SettingsApp {
     thumbs: HashMap<String, Rc<Thumb>>,
     layout_field: Option<NodeId>,
     /// The blur slider's value label (changed in place during a drag).
-    blur_label: Option<NodeId>,
     /// The picker row whose choices are open.
     open: Option<&'static str>,
     loader: Rc<RefCell<IconLoader>>,
@@ -779,7 +788,6 @@ impl SettingsApp {
             wallpapers,
             thumbs: HashMap::new(),
             layout_field: None,
-            blur_label: None,
             open: None,
             loader,
             icon_themes,
@@ -1735,7 +1743,6 @@ impl SettingsApp {
         self.startup_field = None;
         self.password_field = None;
         self.pin_field = None;
-        self.blur_label = None;
         self.gallery_nav = None;
         self.level_nodes.clear();
         self.stream_nodes.clear();
@@ -2289,41 +2296,9 @@ impl SettingsApp {
         };
         self.switch(group, &glass);
         self.ui.add(group, hairline());
-        let row = self.ui.add(group, self.row_node());
-        self.text_pair(row, "Blur strength", None);
-        let blur = self.value("glass.blur").parse::<u32>().unwrap_or(55);
-        let stop = BLUR_STOPS
-            .iter()
-            .position(|&b| b >= blur)
-            .unwrap_or(BLUR_STOPS.len() - 1);
-        let slider_box = self.ui.add(
-            row,
-            Node::row()
-                .width(Size::Fixed(SLIDER_WIDTH))
-                .spacing(10)
-                .align(Align::Center),
-        );
-        let slider = self.ui.add(
-            slider_box,
-            Node::slider(stop as u16, BLUR_STOPS.len() as u16)
-                .width(Size::Flex(1))
-                .named("Blur strength")
-                .disabled(!self.on("effects.glass")),
-        );
-        self.targets.push((slider, Target::Blur));
-        let value_box = self.ui.add(
-            slider_box,
-            Node::row()
-                .width(Size::Fixed(VALUE_WIDTH))
-                .align(Align::Center),
-        );
-        self.ui
-            .add(value_box, Node::spacer().height(Size::Fixed(1)));
-        let label = self.ui.add(
-            value_box,
-            Node::label(format!("{} px", BLUR_STOPS[stop])).level(TextLevel::Secondary),
-        );
-        self.blur_label = Some(label);
+        self.choice(group, &BLUR);
+        self.ui.add(group, hairline());
+        self.choice(group, &TRANSPARENCY);
         self.ui.add(group, hairline());
         let theme_name = self.value("icon_theme").to_owned();
         let current: Text = if theme_name.is_empty() {
@@ -3212,10 +3187,7 @@ impl SettingsApp {
                     Some(Target::Disconnect) => {
                         out.audio.push(SystemRequest::Wifi(WifiRequest::Disconnect));
                     }
-                    Some(Target::Blur)
-                    | Some(Target::Level(_))
-                    | Some(Target::StreamLevel(_))
-                    | None => {}
+                    Some(Target::Level(_)) | Some(Target::StreamLevel(_)) | None => {}
                 },
                 UiEvent::Changed(node)
                     if matches!(self.target(node), Some(Target::StreamLevel(_))) =>
@@ -3262,19 +3234,8 @@ impl SettingsApp {
                         }
                     }
                 }
-                UiEvent::Changed(node) => {
-                    // Not rebuilt: the slider keeps its node through a drag; only its
-                    // value label changes.
-                    if self.target(node) == Some(Target::Blur)
-                        && let Some(stop) = self.ui.slider_value(node)
-                    {
-                        let blur = BLUR_STOPS[usize::from(stop).min(BLUR_STOPS.len() - 1)];
-                        self.set("glass.blur", blur.to_string(), &mut out);
-                        if let Some(label) = self.blur_label {
-                            self.ui.set_text(label, format!("{blur} px"));
-                        }
-                    }
-                }
+                // The page's sliders send their levels on release (above).
+                UiEvent::Changed(_) => {}
                 UiEvent::TextChanged(node) => {
                     if Some(node) == self.startup_field {
                         self.apps_state.query =
@@ -3353,6 +3314,9 @@ impl SettingsApp {
             self.ui.text_changed();
         } else if icons_new {
             self.ui.icons_changed();
+        }
+        if sash_ui::theme::apply_transparency(self.value("transparency")) {
+            self.ui.redraw_all();
         }
     }
 

@@ -71,6 +71,7 @@ fn defaults() -> SettingsApp {
         ("effects.animations", "on"),
         ("effects.glass", "on"),
         ("glass.blur", "55"),
+        ("transparency", "medium"),
         ("icon_theme", ""),
         ("font.size", "13"),
         ("focus_follows_cursor", "on"),
@@ -213,79 +214,34 @@ fn every_control_has_a_name() {
 }
 
 /// The slider's node and centre row, and its track's ends (window coordinates).
-fn slider(app: &SettingsApp) -> (sash_ui::NodeId, f64, f64, f64) {
-    let tree = app.ui.tree();
-    let id = tree
-        .order()
-        .into_iter()
-        .find(|n| {
-            matches!(
-                tree.get(*n).map(|x| &x.kind),
-                Some(sash_ui::tree::Kind::Slider(_))
-            )
-        })
-        .expect("the blur slider");
-    let r = tree.get(id).unwrap().rect();
-    (
-        id,
-        f64::from(r.y + r.h / 2),
-        f64::from(r.x),
-        f64::from(r.x + r.w),
-    )
-}
-
-/// A drag across the blur slider (owner, 2026-12-12): the slider keeps its node the
-/// whole way (nothing is rebuilt under the pointer), each stop it passes is sent, it
-/// ends on the last stop, and the label shows it.
+/// Blur strength and transparency are three choices each (owner, 2026-12-15): a row
+/// opens its choices, a choice sends the setting's value; the row shows the chosen
+/// one's name.
 #[test]
-fn the_blur_slider_follows_a_drag() {
-    use sash_ui::{Input, Pointer};
-    use std::time::Duration;
+fn blur_and_transparency_are_three_choices() {
     let mut app = defaults();
     app.rebuild();
-    let _ = draw(&mut app);
-    let (id, y, left, right) = slider(&app);
-    let t = Duration::from_millis(16);
-    let mut sent = Vec::new();
-    View::input(
-        &mut app.ui,
-        Input::Pointer(Pointer::Press { x: left + 1.0, y }),
-        t,
-    );
-    sent.extend(app.react().settings);
-    for step in 1..=20 {
-        let x = left + (right - left) * f64::from(step) / 20.0;
-        View::input(&mut app.ui, Input::Pointer(Pointer::Motion { x, y }), t);
-        sent.extend(app.react().settings);
+    for (row, choice, key, value) in [
+        ("Blur strength", "Strong", "glass.blur", "89"),
+        ("Blur strength", "Soft", "glass.blur", "34"),
+        ("Transparency", "High", "transparency", "high"),
+        ("Transparency", "Low", "transparency", "low"),
+    ] {
+        let _ = press_named(&mut app, row);
+        let sent = press_named(&mut app, choice).settings;
         assert_eq!(
-            slider(&app).0,
-            id,
-            "the slider is not rebuilt during a drag"
+            sent.last().map(|(k, v)| (*k, v.as_str())),
+            Some((key, value)),
+            "{row}: {choice}"
         );
+        assert_eq!(app.values.get(key).map(String::as_str), Some(value));
     }
-    View::input(
-        &mut app.ui,
-        Input::Pointer(Pointer::Release { x: right, y }),
-        t,
-    );
-    sent.extend(app.react().settings);
-    let blurs: Vec<&str> = sent
-        .iter()
-        .filter(|(k, _)| *k == "glass.blur")
-        .map(|(_, v)| v.as_str())
-        .collect();
-    assert_eq!(blurs.first(), Some(&"13"), "{blurs:?}");
-    assert_eq!(blurs.last(), Some(&"89"), "{blurs:?}");
-    for stop in ["21", "34", "55"] {
-        assert!(blurs.contains(&stop), "{stop} passed: {blurs:?}");
-    }
-    assert_eq!(app.values.get("glass.blur").map(String::as_str), Some("89"));
-    let shown = app.ui.semantics().into_iter().any(|s| {
-        s.name
-            .as_ref()
-            .is_some_and(|n| matches!(n, sash_ui::Text::Own(t) if t == "89 px"))
-    });
-    assert!(shown, "the label shows 89 px");
+    // No slider is left on the page.
+    let tree = app.ui.tree();
+    assert!(!tree.order().into_iter().any(|n| matches!(
+        tree.get(n).map(|x| &x.kind),
+        Some(sash_ui::tree::Kind::Slider(_))
+    )));
 }
 
 /// Choosing through the controls: the Light theme card, a switch, a page, a picker
