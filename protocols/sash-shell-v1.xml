@@ -16,10 +16,11 @@
 
     Version 1. Changes are made by adding a new version; existing requests and
     events never change meaning. Version 2 adds set_icon_rect; version 3 adds
-    start_files; version 4 adds start_software; version 5 adds lock.
+    start_files; version 4 adds start_software; version 5 adds lock; version 6 adds
+    media_key.
   </description>
 
-  <interface name="sash_shell_v1" version="5">
+  <interface name="sash_shell_v1" version="6">
     <description summary="window state and actions for the shell">
       Bound once by the shell. Right after the bind, sash-wm sends window_state
       for every listed window. Unknown identifiers in requests are ignored.
@@ -132,6 +133,19 @@
       <arg name="serial" type="uint"/>
     </event>
 
+    <enum name="media_key" since="6">
+      <description summary="a keyboard's media and level keys"/>
+      <entry name="volume_up" value="1"/>
+      <entry name="volume_down" value="2"/>
+      <entry name="mute" value="3" summary="the output's mute, toggled"/>
+      <entry name="mic_mute" value="4" summary="the input's mute, toggled"/>
+      <entry name="play_pause" value="5" summary="the play and the pause keys both"/>
+      <entry name="next" value="6"/>
+      <entry name="previous" value="7"/>
+      <entry name="brightness_up" value="8"/>
+      <entry name="brightness_down" value="9"/>
+    </enum>
+
     <event name="lock" since="5">
       <description summary="lock the session now">
         The lock keybind was pressed, or the shell bound this protocol while the
@@ -139,6 +153,16 @@
         away). The shell locks the session with ext-session-lock-v1 and shows its
         lock screen. Sent while the session is locked by this shell, it is ignored.
       </description>
+    </event>
+
+    <event name="media_key" since="6">
+      <description summary="a media or level key was pressed">
+        Sent on the press of a keyboard's volume, mute, playback or brightness key
+        while the session is not locked, whatever holds the keyboard; the key is not
+        passed to any client. The shell changes the level or tells the player. One
+        event per press (a held key does not repeat).
+      </description>
+      <arg name="key" type="uint" enum="media_key"/>
     </event>
   </interface>
 

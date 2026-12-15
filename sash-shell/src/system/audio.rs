@@ -134,6 +134,22 @@ pub trait Backend: Send {
     /// Sets the volume (0 to 100 percent); false if it failed.
     fn set_volume(&mut self, device: Device, percent: u8) -> bool;
     fn set_mute(&mut self, device: Device, muted: bool) -> bool;
+    /// Up or down by `by` percent, kept within 0 to 100 (a key; the level is read
+    /// and set unless the backend steps by itself).
+    fn step_volume(&mut self, device: Device, by: i8) -> bool {
+        let Some(level) = self.get(device) else {
+            return false;
+        };
+        let to = (i16::from(level.percent) + i16::from(by)).clamp(0, 100) as u8;
+        self.set_volume(device, to)
+    }
+    /// Muted becomes unmuted and back.
+    fn toggle_mute(&mut self, device: Device) -> bool {
+        match self.get(device) {
+            Some(level) => self.set_mute(device, !level.muted),
+            None => false,
+        }
+    }
     /// The devices to choose from (None: not known).
     fn endpoints(&mut self) -> Option<Endpoints> {
         None
@@ -285,6 +301,18 @@ pub fn parse(output: &[u8]) -> Option<Level> {
     Some(Level { percent, muted })
 }
 
+/// wpctl's arguments for a step: `set-volume -l 1.0 <target> 5%+` (or `5%-`).
+fn step_args(device: Device, by: i8) -> [String; 5] {
+    let value = format!("{}%{}", by.unsigned_abs(), if by < 0 { '-' } else { '+' });
+    [
+        "set-volume".into(),
+        "-l".into(),
+        "1.0".into(),
+        device.target().into(),
+        value,
+    ]
+}
+
 /// wpctl, run by absolute path.
 pub struct WpCtl {
     program: PathBuf,
@@ -368,6 +396,17 @@ impl Backend for WpCtl {
         self.run(&["set-mute", device.target(), value]).is_some()
     }
 
+    /// wpctl's own step, limited to 100%: no read first, so presses never race.
+    fn step_volume(&mut self, device: Device, by: i8) -> bool {
+        let args = step_args(device, by);
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        self.run(&args).is_some()
+    }
+
+    fn toggle_mute(&mut self, device: Device) -> bool {
+        self.run(&["set-mute", device.target(), "toggle"]).is_some()
+    }
+
     fn endpoints(&mut self) -> Option<Endpoints> {
         let mut found = parse_status(&self.run_capped(&["status"], STATUS_CAP)?)?;
         for stream in &mut found.streams {
@@ -403,6 +442,19 @@ impl Backend for WpCtl {
 
 #[cfg(test)]
 mod tests {
+
+    /// A key's step: wpctl's relative form, limited to 100%, on the default device.
+    #[test]
+    fn step_arguments() {
+        assert_eq!(
+            step_args(Device::Output, 5),
+            ["set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SINK@", "5%+"]
+        );
+        assert_eq!(
+            step_args(Device::Input, -5)[3..],
+            ["@DEFAULT_AUDIO_SOURCE@", "5%-"]
+        );
+    }
     use super::*;
 
     #[test]

@@ -8,7 +8,7 @@ use swash::{
 };
 
 use crate::{
-    MAX_SCALE,
+    MAX_SCALE, MIN_SCALE,
     cache::{GlyphCache, GlyphImage, Key},
     fonts::Fonts,
     shape::Line,
@@ -46,7 +46,7 @@ pub(crate) fn image_size(line: &Line, scale: f32) -> (u32, u32) {
 
 pub(crate) fn sanitize_scale(scale: f32) -> f32 {
     if scale.is_finite() {
-        scale.clamp(0.25, MAX_SCALE)
+        scale.clamp(MIN_SCALE, MAX_SCALE)
     } else {
         1.0
     }

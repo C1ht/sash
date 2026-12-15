@@ -1060,6 +1060,20 @@ impl Shell {
 
     /// Opens the popover of `kind` over `control` (the dock's coordinates), or closes
     /// it if it is the one open.
+    /// A media or level key from sash-wm (owner, 2026-12-15): playback to the player
+    /// through MPRIS, the levels through the system worker.
+    pub fn media_key(&mut self, key: sash_ui::app::MediaKey) {
+        let (call, requests) = media_key_requests(key);
+        if let (Some(call), Some(media)) = (call, &self.lock.media) {
+            media.call(call);
+        }
+        if let Some(system) = &self.system {
+            for request in requests {
+                system.send(request);
+            }
+        }
+    }
+
     pub fn toggle_popover(&mut self, kind: popover::Kind, control: Rect, ctl: &mut Ctl) {
         let same = self.popover.as_ref().is_some_and(|p| p.kind == kind);
         self.close_popover(ctl);
@@ -1704,6 +1718,7 @@ impl App for Shell {
             Event::Shell(shell) => {
                 match shell {
                     ShellEvent::LockAsked => self.lock_now(ctl),
+                    ShellEvent::MediaKey(key) => self.media_key(key),
                     ShellEvent::Locked { .. } => self.lock_locked(ctl),
                     ShellEvent::LockFinished => self.lock_finished(),
                     ShellEvent::WindowNew { window, identifier } => {
@@ -1901,5 +1916,77 @@ impl App for Shell {
         for rect in damage.rects() {
             ctl.damage(surface, *rect);
         }
+    }
+}
+
+/// What a media key does: a call to the player, or requests to the system worker (5%
+/// a press, the sliders' step; volume up also unmutes; brightness stops at the bar's
+/// 5%, never off).
+fn media_key_requests(
+    key: sash_ui::app::MediaKey,
+) -> (Option<crate::system::media::MediaCall>, Vec<SystemRequest>) {
+    use crate::system::media::MediaCall;
+    use sash_ui::app::MediaKey as K;
+    let step = crate::system::audio::STEP as i8;
+    match key {
+        K::PlayPause => (Some(MediaCall::PlayPause), Vec::new()),
+        K::Next => (Some(MediaCall::Next), Vec::new()),
+        K::Previous => (Some(MediaCall::Previous), Vec::new()),
+        K::VolumeUp => (
+            None,
+            vec![
+                SystemRequest::SetMute(Device::Output, false),
+                SystemRequest::StepVolume(Device::Output, step),
+            ],
+        ),
+        K::VolumeDown => (None, vec![SystemRequest::StepVolume(Device::Output, -step)]),
+        K::Mute => (None, vec![SystemRequest::ToggleMute(Device::Output)]),
+        K::MicMute => (None, vec![SystemRequest::ToggleMute(Device::Input)]),
+        K::BrightnessUp => (None, vec![SystemRequest::StepBrightness(step)]),
+        K::BrightnessDown => (None, vec![SystemRequest::StepBrightness(-step)]),
+    }
+}
+
+#[cfg(test)]
+mod media_key_tests {
+    use super::*;
+    use crate::system::media::MediaCall;
+    use sash_ui::app::MediaKey as K;
+
+    /// Each key: one player call or the worker's requests, never both.
+    #[test]
+    fn each_key_does_one_thing() {
+        assert_eq!(
+            media_key_requests(K::PlayPause),
+            (Some(MediaCall::PlayPause), vec![])
+        );
+        assert_eq!(media_key_requests(K::Next).0, Some(MediaCall::Next));
+        assert_eq!(media_key_requests(K::Previous).0, Some(MediaCall::Previous));
+        assert_eq!(
+            media_key_requests(K::VolumeUp),
+            (
+                None,
+                vec![
+                    SystemRequest::SetMute(Device::Output, false),
+                    SystemRequest::StepVolume(Device::Output, 5),
+                ]
+            )
+        );
+        assert_eq!(
+            media_key_requests(K::VolumeDown).1,
+            [SystemRequest::StepVolume(Device::Output, -5)]
+        );
+        assert_eq!(
+            media_key_requests(K::Mute).1,
+            [SystemRequest::ToggleMute(Device::Output)]
+        );
+        assert_eq!(
+            media_key_requests(K::MicMute).1,
+            [SystemRequest::ToggleMute(Device::Input)]
+        );
+        assert_eq!(
+            media_key_requests(K::BrightnessDown).1,
+            [SystemRequest::StepBrightness(-5)]
+        );
     }
 }

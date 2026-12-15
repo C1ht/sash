@@ -258,9 +258,14 @@ fn window_keybinds_do_nothing_while_an_exclusive_surface_holds_the_keyboard() {
         TABLE.iter().all(|b| b.action.is_global()
             == matches!(
                 b.action,
-                Action::Quit | Action::ToggleLauncher | Action::StartShell | Action::Lock
+                Action::Quit
+                    | Action::ToggleLauncher
+                    | Action::StartShell
+                    | Action::Lock
+                    | Action::Media(_)
             )),
-        "quit, the launcher, the shell restart and lock are the only global table actions"
+        "quit, the launcher, the shell restart, lock and the media keys are the only global \
+         table actions"
     );
     let mut harness = Harness::new();
     let stream = privileged(&mut harness);

@@ -205,6 +205,16 @@ fn code_of(sym: smithay::input::keyboard::Keysym) -> u32 {
         K::Right => RIGHT,
         K::Up => UP,
         K::Down => DOWN,
+        K::XF86_AudioMute => MUTE,
+        K::XF86_AudioLowerVolume => VOLUME_DOWN,
+        K::XF86_AudioRaiseVolume => VOLUME_UP,
+        K::XF86_AudioNext => NEXT_SONG,
+        K::XF86_AudioPrev => PREVIOUS_SONG,
+        K::XF86_AudioPlay => PLAY,
+        K::XF86_AudioPause => PAUSE,
+        K::XF86_MonBrightnessDown => BRIGHTNESS_DOWN,
+        K::XF86_MonBrightnessUp => BRIGHTNESS_UP,
+        K::XF86_AudioMicMute => MIC_MUTE,
         other => panic!("no evdev code for {other:?} in this test"),
     }
 }
@@ -707,6 +717,68 @@ fn the_lock_key_asks_the_shell_to_lock() {
         assert!(
             !window.events.keys_pressed.contains(&L),
             "the key reached a window"
+        );
+    });
+}
+
+/// The media keys go to the shell (sash_shell_v1.media_key), with or without a
+/// modifier held and while an exclusive overlay holds the keyboard; no window gets
+/// them, and the focused window's popups and focus stay. While locked they do nothing
+/// (`every_keybind_is_off_while_locked`).
+#[test]
+fn the_media_keys_go_to_the_shell() {
+    use crate::tests::sash_client::shell::sash_shell_v1::MediaKey as P;
+    let mut harness = Harness::new();
+    let shell = harness.server.state.privileged_connection_for_tests();
+    let socket = harness.socket_path();
+    harness.run_with_remote(move |server| {
+        let mut window = TestClient::connect(&socket);
+        let _w = window.map_window();
+        let mut shell = client_on(shell);
+        let before = server_snapshot(&server);
+        let all = [
+            (VOLUME_UP, P::VolumeUp),
+            (VOLUME_DOWN, P::VolumeDown),
+            (MUTE, P::Mute),
+            (MIC_MUTE, P::MicMute),
+            (PLAY, P::PlayPause),
+            (PAUSE, P::PlayPause),
+            (NEXT_SONG, P::Next),
+            (PREVIOUS_SONG, P::Previous),
+            (BRIGHTNESS_UP, P::BrightnessUp),
+            (BRIGHTNESS_DOWN, P::BrightnessDown),
+        ];
+        for (code, _) in all {
+            server.on_server(move |h| h.chord(&[code]));
+        }
+        shell.roundtrip();
+        let want: Vec<P> = all.iter().map(|(_, k)| *k).collect();
+        assert_eq!(shell.events.shell.media_keys, want);
+        // With Ctrl or Alt held, and under an exclusive overlay.
+        server.on_server(|h| h.chord(&[CTRL, VOLUME_UP]));
+        server.on_server(|h| h.chord(&[ALT, MUTE]));
+        let _overlay = shell.map_layer(&LayerSpec::centered(
+            Layer::Overlay,
+            (200, 100),
+            KeyboardInteractivity::Exclusive,
+        ));
+        server.on_server(|h| h.chord(&[NEXT_SONG]));
+        shell.roundtrip();
+        assert_eq!(
+            &shell.events.shell.media_keys[all.len()..],
+            &[P::VolumeUp, P::Mute, P::Next]
+        );
+        window.roundtrip();
+        for (code, _) in all {
+            assert!(
+                !window.events.keys_pressed.contains(&code),
+                "{code} reached a window"
+            );
+        }
+        assert_eq!(
+            server_snapshot(&server),
+            before,
+            "layout and focus unchanged"
         );
     });
 }

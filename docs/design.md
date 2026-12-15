@@ -298,7 +298,10 @@ glass; the bar is the window glass (no separate bar tone), title 13/500.
   secondary line under the list.
 - PROPOSALS (B1, 2026-12-12): the volume bar, the brightness bar and the
   Sound page's sliders move in 5% steps (21 stops); brightness never goes
-  below 5%. The level bar's glyph is drawn in the on-accent text colour
+  below 5%. The keyboard's volume and brightness keys move by the same 5% (volume
+  up unmutes; volume stops at 100%, brightness at 5%; owner asked for the keys,
+  2026-12-15; the step PROPOSAL); no on-screen indicator yet. The level bar's glyph
+  is drawn in the on-accent text colour
   once the level covers it. A muted output shows the muted glyph.
 - PROPOSAL (night light, 2026-12-14): the warmth stops Mild 4500 K, Medium
   4000 K (default), Strong 3400 K; each channel of the gamma ramp scaled by

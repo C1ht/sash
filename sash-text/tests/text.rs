@@ -248,7 +248,7 @@ proptest! {
     fn any_input_is_safe(
         bytes in arbitrary_text(),
         size in 1.0f32..64.0,
-        scale in 0.25f32..4.0,
+        scale in 0.1f32..4.0,
         max in prop::option::of(0.0f32..2000.0),
     ) {
         let mut stack = TextStack::new();
@@ -280,7 +280,7 @@ fn long_run_any_input_is_safe() {
     let strategy = (
         arbitrary_text(),
         1.0f32..64.0,
-        0.25f32..4.0,
+        0.1f32..4.0,
         prop::option::of(0.0f32..2000.0),
     );
     let mut cases = 0u64;

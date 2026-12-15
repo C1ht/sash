@@ -1319,9 +1319,12 @@ impl Sash {
         record_context!(self, format!("keybind {action:?}"));
         let focused = self.windows.layout.focused();
         // Every action first dismisses the focused window's popups, except a resize
-        // (they follow it) and the default-mode toggle (nothing on screen changes).
-        if !matches!(action, Action::Resize(_) | Action::ToggleDefaultMode)
-            && let Some(id) = focused
+        // (they follow it), the default-mode toggle (nothing on screen changes) and a
+        // media key (it acts on no window).
+        if !matches!(
+            action,
+            Action::Resize(_) | Action::ToggleDefaultMode | Action::Media(_)
+        ) && let Some(id) = focused
         {
             self.dismiss_popups(id);
         }
@@ -1333,6 +1336,7 @@ impl Sash {
                 }
             }
             Action::Lock => self.ask_shell_to_lock(),
+            Action::Media(key) => self.send_media_key(key),
             Action::Swap(direction) => {
                 if self.windows.layout.swap_focused(direction) {
                     self.arrange();

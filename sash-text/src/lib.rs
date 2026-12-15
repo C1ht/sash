@@ -65,6 +65,9 @@ pub const UI_SIZE: f32 = 13.0;
 /// largest image).
 pub const MAX_SIZE: f32 = 256.0;
 pub const MAX_SCALE: f32 = 4.0;
+/// The least scale: Settings draws lock screen previews 720 logical pixels high into
+/// 89 (0.124 at scale 1); a higher floor drew their text bigger than its place.
+pub const MIN_SCALE: f32 = 0.1;
 
 /// The typeface a line is set in first (the fallback fonts follow either).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]

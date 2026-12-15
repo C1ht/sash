@@ -353,4 +353,17 @@ pub mod keys {
     pub const N: u32 = 49;
     pub const M: u32 = 50;
     pub const SPACE: u32 = 57;
+    // Media and level keys (evdev: KEY_MUTE, KEY_VOLUMEDOWN, KEY_VOLUMEUP,
+    // KEY_NEXTSONG, KEY_PREVIOUSSONG, KEY_PLAYCD, KEY_PAUSECD, KEY_BRIGHTNESSDOWN,
+    // KEY_BRIGHTNESSUP, KEY_MICMUTE).
+    pub const MUTE: u32 = 113;
+    pub const VOLUME_DOWN: u32 = 114;
+    pub const VOLUME_UP: u32 = 115;
+    pub const NEXT_SONG: u32 = 163;
+    pub const PREVIOUS_SONG: u32 = 165;
+    pub const PLAY: u32 = 200;
+    pub const PAUSE: u32 = 201;
+    pub const BRIGHTNESS_DOWN: u32 = 224;
+    pub const BRIGHTNESS_UP: u32 = 225;
+    pub const MIC_MUTE: u32 = 248;
 }

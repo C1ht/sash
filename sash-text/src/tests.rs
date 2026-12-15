@@ -387,3 +387,13 @@ fn clusters_group_what_the_reader_sees_as_one_character() {
     assert!(ends.windows(2).all(|w| w[0] < w[1]));
     assert!(ends.iter().all(|e| all.is_char_boundary(*e)));
 }
+
+/// The lock screen thumbnails in Settings draw at 89 / 720 (0.124) and at twice that
+/// at scale 2: text keeps that scale, so it fits the place laid out for it.
+#[test]
+fn thumbnail_scales_are_kept() {
+    for scale in [0.124f32, 0.185, 0.247] {
+        assert_eq!(sanitize_scale(scale), scale);
+    }
+    assert_eq!(sanitize_scale(0.01), crate::MIN_SCALE);
+}

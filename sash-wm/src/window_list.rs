@@ -80,7 +80,7 @@ pub struct WindowList {
 
 impl WindowList {
     pub fn new(display: &DisplayHandle) -> Self {
-        display.create_global::<Sash, SashShellV1, ()>(5, ());
+        display.create_global::<Sash, SashShellV1, ()>(6, ());
         Self {
             list: ForeignToplevelListState::new_with_filter::<Sash>(
                 display,
@@ -347,6 +347,32 @@ impl Sash {
         }
         if !told {
             tracing::warn!("lock keybind: no shell to lock the session");
+        }
+    }
+
+    /// A media or level key: to the shell (version 6), which changes the level or tells
+    /// the player. Nothing happens without one.
+    pub fn send_media_key(&mut self, key: crate::keybinds::MediaKey) {
+        use crate::keybinds::MediaKey as K;
+        use sash_shell_v1::MediaKey as P;
+        let sent = match key {
+            K::VolumeUp => P::VolumeUp,
+            K::VolumeDown => P::VolumeDown,
+            K::Mute => P::Mute,
+            K::MicMute => P::MicMute,
+            K::PlayPause => P::PlayPause,
+            K::Next => P::Next,
+            K::Previous => P::Previous,
+            K::BrightnessUp => P::BrightnessUp,
+            K::BrightnessDown => P::BrightnessDown,
+        };
+        let mut told = false;
+        for shell in self.window_list.shells.iter().filter(|s| s.version() >= 6) {
+            shell.media_key(sent);
+            told = true;
+        }
+        if !told {
+            tracing::debug!(?key, "media key: no shell to take it");
         }
     }
 

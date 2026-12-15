@@ -147,6 +147,22 @@ pub enum ShellEvent {
     },
     /// The compositor refused the lock, or ended it (the lock surface is gone).
     LockFinished,
+    /// A media or level key (sash_shell_v1.media_key).
+    MediaKey(MediaKey),
+}
+
+/// A keyboard's media and level keys, as sash-wm passes them to the shell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MediaKey {
+    VolumeUp,
+    VolumeDown,
+    Mute,
+    MicMute,
+    PlayPause,
+    Next,
+    Previous,
+    BrightnessUp,
+    BrightnessDown,
 }
 
 impl std::fmt::Debug for ShellEvent {
@@ -162,6 +178,7 @@ impl std::fmt::Debug for ShellEvent {
             ShellEvent::Locked { surface } => write!(f, "Locked({surface})"),
             ShellEvent::LockFinished => write!(f, "LockFinished"),
             ShellEvent::LockAsked => write!(f, "LockAsked"),
+            ShellEvent::MediaKey(key) => write!(f, "MediaKey({key:?})"),
         }
     }
 }
@@ -837,7 +854,7 @@ impl<A: App> Runtime<A> {
         let pool = SlotPool::new(4096, &shm).map_err(|err| Error::Io(io::Error::other(err)))?;
         // Version 2 adds set_icon_rect, 3 start_files, 4 start_software and 5 the lock
         // event; an older compositor never gets them.
-        let shell = globals.bind::<SashShellV1, _, _>(&qh, 1..=5, ()).ok();
+        let shell = globals.bind::<SashShellV1, _, _>(&qh, 1..=6, ()).ok();
         let list = bind_optional::<ExtForeignToplevelListV1, A>(&globals, &qh);
         let activation = bind_optional::<XdgActivationV1, A>(&globals, &qh);
         let settings = bind_optional::<SashSettingsV1, A>(&globals, &qh);
@@ -2216,6 +2233,23 @@ impl<A: App> Dispatch<SashShellV1, ()> for Inner<A> {
                 ShellEvent::ToggleLauncher { serial }
             }
             sash_shell_v1::Event::Lock => ShellEvent::LockAsked,
+            sash_shell_v1::Event::MediaKey { key } => {
+                use sash_shell_v1::MediaKey as P;
+                let smithay_client_toolkit::reexports::client::WEnum::Value(key) = key else {
+                    return;
+                };
+                ShellEvent::MediaKey(match key {
+                    P::VolumeUp => MediaKey::VolumeUp,
+                    P::VolumeDown => MediaKey::VolumeDown,
+                    P::Mute => MediaKey::Mute,
+                    P::MicMute => MediaKey::MicMute,
+                    P::PlayPause => MediaKey::PlayPause,
+                    P::Next => MediaKey::Next,
+                    P::Previous => MediaKey::Previous,
+                    P::BrightnessUp => MediaKey::BrightnessUp,
+                    P::BrightnessDown => MediaKey::BrightnessDown,
+                })
+            }
         };
         inner.tell(Event::Shell(event));
     }

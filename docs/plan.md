@@ -2519,3 +2519,26 @@ K2 as built (the Calendar and World clock widgets):
   list it when packaging resumes.
 - Settings' previews show the widgets at the real time (the large clock is the
   test's fixed one), so no golden draws a calendar or a clock.
+
+## Media keys (owner, 2026-12-15)
+
+The owner asked for the keyboard's media keys ("volume, mute, next, previous etc").
+As built:
+- sash-wm: ten rows of the keybind table with the modifier set "any" (they act
+  whatever is held): XF86AudioRaiseVolume, XF86AudioLowerVolume, XF86AudioMute,
+  XF86AudioMicMute, XF86AudioPlay and XF86AudioPause (both play or pause),
+  XF86AudioNext, XF86AudioPrev, XF86MonBrightnessUp, XF86MonBrightnessDown. Global
+  (they work while the launcher holds the keyboard), they move no focus and close no
+  popup, and the key reaches no client. sash-wm sends sash_shell_v1.media_key
+  (version 6); nothing happens without a shell. While locked they do nothing, like
+  every keybind (the lock screen ignores them too).
+- sash-shell: volume and brightness through the system worker, 5% a press (the
+  sliders' step): wpctl's own relative step `set-volume -l 1.0 @DEFAULT_AUDIO_SINK@
+  5%+` and `set-mute ... toggle`, so presses never race a read; queued presses add up
+  (two mute presses cancel). Volume up also unmutes; volume stops at 100%, brightness
+  at the bar's 5%. Play or pause, next and previous go to the player the lock screen
+  follows (MPRIS), when it can do them.
+- Known limits: a held key acts once (sash-wm's keybinds do not repeat); no on-screen
+  indicator (none is designed; quick settings shows the new levels when opened);
+  XF86AudioStop and keyboard backlight keys are not bound; no media keys while locked
+  (a CLAUDE.md rule; the owner may want volume and playback there).

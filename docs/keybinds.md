@@ -44,6 +44,16 @@
 | mod+left drag | mod | Move the window; a tiled window floats and is tiled again where it is let go, or stays floating with Shift held at the release (keyboard: mod+Ctrl+H/J/K/L, mod+arrows) | all |
 | mod+right drag | mod | Resize from the pointer's cell of a 3x3 grid; tiled: moves splits (keyboard: mod+Ctrl+Shift+H/J/K/L) | all |
 | click | no mod | Focus and raise the window; the click is delivered (keyboard: mod+H/J/K/L, mod+Tab) | all |
+| Volume Up | any | Volume up 5% (unmutes) | all |
+| Volume Down | any | Volume down 5% | all |
+| Mute | any | Mute or unmute the sound | all |
+| Mic Mute | any | Mute or unmute the microphone | all |
+| Play | any | Play or pause what plays | all |
+| Pause | any | Play or pause what plays | all |
+| Next | any | Next track | all |
+| Previous | any | Previous track | all |
+| Brightness Up | any | Screen brightness up 5% | all |
+| Brightness Down | any | Screen brightness down 5% (not below 5%) | all |
 
 ## Window decorations
 

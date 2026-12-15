@@ -31,6 +31,21 @@ impl Modifier {
     }
 }
 
+/// A keyboard's media and level keys (owner, 2026-12-15): sash-wm passes them to the
+/// shell (sash_shell_v1.media_key), which changes the level or tells the player.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MediaKey {
+    VolumeUp,
+    VolumeDown,
+    Mute,
+    MicMute,
+    PlayPause,
+    Next,
+    Previous,
+    BrightnessUp,
+    BrightnessDown,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     /// Starts a terminal from the fixed program list, unprivileged (the approved
@@ -67,6 +82,9 @@ pub enum Action {
     /// Opens or closes the launcher (sash_shell_v1.toggle_launcher). Global: it also
     /// closes the launcher while that holds the keyboard.
     ToggleLauncher,
+    /// A media or level key, to the shell. Global: it works whatever holds the
+    /// keyboard and touches no window.
+    Media(MediaKey),
     /// Pointer: drag to move the window under the pointer.
     MoveDrag,
     /// Pointer: drag to resize the window under the pointer (3x3 grid).
@@ -82,7 +100,11 @@ impl Action {
     pub fn is_global(self) -> bool {
         matches!(
             self,
-            Action::Quit | Action::ToggleLauncher | Action::StartShell | Action::Lock
+            Action::Quit
+                | Action::ToggleLauncher
+                | Action::StartShell
+                | Action::Lock
+                | Action::Media(_)
         )
     }
 
@@ -109,6 +131,8 @@ pub enum Mods {
     ModShift,
     ModCtrl,
     ModCtrlShift,
+    /// Whatever is held (the media keys: Fn layers and held modifiers vary).
+    Any,
 }
 
 impl Mods {
@@ -120,6 +144,7 @@ impl Mods {
             Mods::ModShift => "mod+Shift+",
             Mods::ModCtrl => "mod+Ctrl+",
             Mods::ModCtrlShift => "mod+Ctrl+Shift+",
+            Mods::Any => "",
         }
     }
 
@@ -159,6 +184,16 @@ impl Trigger {
                 Keysym::Right => "Right".into(),
                 Keysym::Up => "Up".into(),
                 Keysym::Down => "Down".into(),
+                Keysym::XF86_AudioRaiseVolume => "Volume Up".into(),
+                Keysym::XF86_AudioLowerVolume => "Volume Down".into(),
+                Keysym::XF86_AudioMute => "Mute".into(),
+                Keysym::XF86_AudioMicMute => "Mic Mute".into(),
+                Keysym::XF86_AudioPlay => "Play".into(),
+                Keysym::XF86_AudioPause => "Pause".into(),
+                Keysym::XF86_AudioNext => "Next".into(),
+                Keysym::XF86_AudioPrev => "Previous".into(),
+                Keysym::XF86_MonBrightnessUp => "Brightness Up".into(),
+                Keysym::XF86_MonBrightnessDown => "Brightness Down".into(),
                 other => char::from_u32(other.raw())
                     .filter(char::is_ascii_lowercase)
                     .map(|c| c.to_ascii_uppercase().to_string())
@@ -218,6 +253,10 @@ const fn pointer(
 
 use Direction::{Down, Left, Right, Up};
 use Mods::{Mod, ModCtrl, ModCtrlShift, ModShift};
+
+const fn media(k: Keysym, m: MediaKey, description: &'static str) -> Binding {
+    key(Mods::Any, k, Action::Media(m), description)
+}
 
 /// The default keybind table.
 pub const TABLE: &[Binding] = &[
@@ -427,6 +466,48 @@ pub const TABLE: &[Binding] = &[
         Action::ClickFocus,
         "Focus and raise the window; the click is delivered (keyboard: mod+H/J/K/L, mod+Tab)",
     ),
+    media(
+        Keysym::XF86_AudioRaiseVolume,
+        MediaKey::VolumeUp,
+        "Volume up 5% (unmutes)",
+    ),
+    media(
+        Keysym::XF86_AudioLowerVolume,
+        MediaKey::VolumeDown,
+        "Volume down 5%",
+    ),
+    media(
+        Keysym::XF86_AudioMute,
+        MediaKey::Mute,
+        "Mute or unmute the sound",
+    ),
+    media(
+        Keysym::XF86_AudioMicMute,
+        MediaKey::MicMute,
+        "Mute or unmute the microphone",
+    ),
+    media(
+        Keysym::XF86_AudioPlay,
+        MediaKey::PlayPause,
+        "Play or pause what plays",
+    ),
+    media(
+        Keysym::XF86_AudioPause,
+        MediaKey::PlayPause,
+        "Play or pause what plays",
+    ),
+    media(Keysym::XF86_AudioNext, MediaKey::Next, "Next track"),
+    media(Keysym::XF86_AudioPrev, MediaKey::Previous, "Previous track"),
+    media(
+        Keysym::XF86_MonBrightnessUp,
+        MediaKey::BrightnessUp,
+        "Screen brightness up 5%",
+    ),
+    media(
+        Keysym::XF86_MonBrightnessDown,
+        MediaKey::BrightnessDown,
+        "Screen brightness down 5% (not below 5%)",
+    ),
 ];
 
 const DEBUG_BUILD: bool = cfg!(debug_assertions);
@@ -443,7 +524,7 @@ pub fn lookup(modifier: Modifier, mods: &ModifiersState, key: Option<Keysym>) ->
     TABLE
         .iter()
         .filter(active)
-        .find(|b| b.mods == held && b.trigger == Trigger::Key(key))
+        .find(|b| (b.mods == held || b.mods == Mods::Any) && b.trigger == Trigger::Key(key))
         .map(|b| b.action)
 }
 
@@ -485,6 +566,7 @@ fn markdown() -> String {
             Mods::ModShift => "mod+Shift",
             Mods::ModCtrl => "mod+Ctrl",
             Mods::ModCtrlShift => "mod+Ctrl+Shift",
+            Mods::Any => "any",
         };
         let builds = if b.debug_only { "debug only" } else { "all" };
         let _ = writeln!(
@@ -739,6 +821,41 @@ mod tests {
         );
     }
 
+    /// Two sets meet when they are equal, or one is Any (it matches every set).
+    fn same_set(a: Mods, b: Mods) -> bool {
+        a == b || a == Mods::Any || b == Mods::Any
+    }
+
+    /// The media keys act with any modifiers held (or none), and nothing else in the
+    /// table uses their keys.
+    #[test]
+    fn media_keys_whatever_is_held() {
+        let sets = [
+            mods(false, false, false, false),
+            mods(true, false, false, false),
+            mods(false, true, false, false),
+            mods(false, false, true, true),
+        ];
+        for m in sets {
+            assert_eq!(
+                lookup(Modifier::Super, &m, Some(Keysym::XF86_AudioRaiseVolume)),
+                Some(Action::Media(MediaKey::VolumeUp))
+            );
+            assert_eq!(
+                lookup(Modifier::Super, &m, Some(Keysym::XF86_AudioPause)),
+                Some(Action::Media(MediaKey::PlayPause))
+            );
+            assert_eq!(
+                lookup(Modifier::Super, &m, Some(Keysym::XF86_MonBrightnessDown)),
+                Some(Action::Media(MediaKey::BrightnessDown))
+            );
+        }
+        assert!(Action::Media(MediaKey::Mute).is_global());
+        assert!(!Action::Media(MediaKey::Mute).changes_focus());
+        // A plain letter with no modifier is still typed, not a binding.
+        assert_eq!(lookup(Modifier::Super, &sets[0], Some(Keysym::a)), None);
+    }
+
     #[test]
     fn no_duplicate_chords() {
         for (i, a) in TABLE.iter().enumerate() {
@@ -750,7 +867,7 @@ mod tests {
                             | (Trigger::Button(_), Trigger::AnyButton)
                     );
                 assert!(
-                    !(a.mods == b.mods && overlap),
+                    !(same_set(a.mods, b.mods) && overlap),
                     "duplicate chord {}{}: {:?} and {:?}",
                     a.mods.label(),
                     a.trigger.label(),

@@ -43,6 +43,8 @@ pub struct ShellEvents {
     pub launcher_toggles: Vec<u32>,
     /// sash_shell_v1.lock events received.
     pub lock_asked: u32,
+    /// media_key events, in order.
+    pub media_keys: Vec<sash_shell_v1::MediaKey>,
     pub dismissed: u32,
 }
 
@@ -146,6 +148,11 @@ impl Dispatch<SashShellV1, ()> for Events {
                 events.shell.launcher_toggles.push(serial);
             }
             sash_shell_v1::Event::Lock => events.shell.lock_asked += 1,
+            sash_shell_v1::Event::MediaKey { key } => {
+                if let wayland_client::WEnum::Value(k) = key {
+                    events.shell.media_keys.push(k);
+                }
+            }
         }
     }
 }

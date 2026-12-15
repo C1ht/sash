@@ -136,6 +136,11 @@ pub enum Request {
     ReadAudio,
     SetVolume(Device, u8),
     SetMute(Device, bool),
+    /// A volume key: up or down by this many percent, kept within 0 to 100 (steps
+    /// queued together add up).
+    StepVolume(Device, i8),
+    /// A mute key: muted becomes unmuted and back (two queued together cancel).
+    ToggleMute(Device),
     /// Read the outputs and inputs to choose from.
     ReadEndpoints,
     /// Make this device (an id from `Reply::Endpoints`) the default of its direction.
@@ -148,6 +153,9 @@ pub enum Request {
     WatchStreams(bool),
     ReadBrightness,
     SetBrightness(u8),
+    /// A brightness key: up or down by this many percent, never below the bar's
+    /// least (`brightness::MIN_PERCENT`, never off).
+    StepBrightness(i8),
     Wifi(WifiRequest),
     Bluetooth(BluetoothRequest),
     /// The time zone, automatic time, the computer name (`System::with_host`; the
@@ -377,6 +385,9 @@ fn worker(
         let mut light: Option<Option<u8>> = None;
         let mut volume: HashMap<Device, u8> = HashMap::new();
         let mut mute: HashMap<Device, bool> = HashMap::new();
+        let mut steps: HashMap<Device, i16> = HashMap::new();
+        let mut toggles: HashMap<Device, u32> = HashMap::new();
+        let mut light_step: i16 = 0;
         let mut endpoints = timed_out;
         // Anything asked (else a poll: the list, sent only if it changed).
         let mut asked = false;
@@ -407,6 +418,16 @@ fn worker(
                 Request::SetMute(d, m) => {
                     mute.insert(d, m);
                 }
+                Request::StepVolume(d, by) => {
+                    *steps.entry(d).or_default() += i16::from(by);
+                }
+                Request::ToggleMute(d) => {
+                    *toggles.entry(d).or_default() += 1;
+                }
+                Request::StepBrightness(by) => {
+                    light_step += i16::from(by);
+                    light.get_or_insert(None);
+                }
                 Request::ReadBrightness => {
                     light.get_or_insert(None);
                 }
@@ -420,6 +441,12 @@ fn worker(
                 if let Some(p) = set {
                     b.set(p);
                 }
+                if light_step != 0
+                    && let Some(p) = b.get()
+                {
+                    let least = i16::from(brightness::MIN_PERCENT);
+                    b.set((i16::from(p) + light_step).clamp(least, 100) as u8);
+                }
                 b.get()
             });
             if outbox.send(Reply::Brightness(now)).is_err() {
@@ -429,6 +456,8 @@ fn worker(
             if !read
                 && volume.is_empty()
                 && mute.is_empty()
+                && steps.is_empty()
+                && toggles.is_empty()
                 && !endpoints
                 && default.is_none()
                 && stream_volume.is_empty()
@@ -478,6 +507,12 @@ fn worker(
                     }
                     if let Some(m) = mute.get(&device) {
                         a.set_mute(device, *m);
+                    }
+                    if let Some(by) = steps.get(&device).filter(|by| **by != 0) {
+                        a.step_volume(device, (*by).clamp(-100, 100) as i8);
+                    }
+                    if toggles.get(&device).is_some_and(|n| n % 2 == 1) {
+                        a.toggle_mute(device);
                     }
                 }
                 Reply::Audio {
@@ -1248,5 +1283,82 @@ mod tests {
         let after = polls();
         std::thread::sleep(STREAMS_POLL + Duration::from_millis(500));
         assert_eq!(polls(), after, "no reads after the watch ends");
+    }
+
+    /// The media keys' requests: steps add up and stay within 0 to 100, an even
+    /// number of mute presses changes nothing, brightness never goes below 5%.
+    #[test]
+    fn keys_step_and_toggle() {
+        struct Panel(Arc<Mutex<u8>>);
+        impl Brightness for Panel {
+            fn get(&mut self) -> Option<u8> {
+                Some(*self.0.lock().unwrap())
+            }
+            fn set(&mut self, percent: u8) -> bool {
+                *self.0.lock().unwrap() = percent;
+                true
+            }
+        }
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let level = |percent, muted| Level { percent, muted };
+        let fake = Fake {
+            log: log.clone(),
+            levels: HashMap::from([
+                (Device::Output, level(90, false)),
+                (Device::Input, level(50, false)),
+            ]),
+            stream: Arc::default(),
+        };
+        let panel = Arc::new(Mutex::new(8u8));
+        let system = System::start(
+            Some(Box::new(fake)),
+            Some(Box::new(Panel(panel.clone()))),
+            || {},
+        );
+        let audio = |system: &System| {
+            for _ in 0..300 {
+                std::thread::sleep(Duration::from_millis(10));
+                if let Some(Reply::Audio { output, input }) = system
+                    .replies()
+                    .into_iter()
+                    .rfind(|r| matches!(r, Reply::Audio { .. }))
+                {
+                    return (output, input);
+                }
+            }
+            panic!("no levels");
+        };
+        // Three presses up from 90: 100, not 105.
+        for _ in 0..3 {
+            system.send(Request::StepVolume(Device::Output, 5));
+        }
+        let (output, _) = audio(&system);
+        assert_eq!(output, Some(level(100, false)));
+        system.send(Request::StepVolume(Device::Output, -5));
+        assert_eq!(audio(&system).0, Some(level(95, false)));
+        // Mute, then twice more queued together: muted once in all.
+        system.send(Request::ToggleMute(Device::Input));
+        assert_eq!(audio(&system).1, Some(level(50, true)));
+        system.send(Request::ToggleMute(Device::Input));
+        system.send(Request::ToggleMute(Device::Input));
+        assert_eq!(audio(&system).1, Some(level(50, true)));
+        // Down from 8% twice: 5% at the least (the bar's), never off.
+        system.send(Request::StepBrightness(-5));
+        system.send(Request::StepBrightness(-5));
+        for _ in 0..300 {
+            std::thread::sleep(Duration::from_millis(10));
+            if *panel.lock().unwrap() == 5 {
+                break;
+            }
+        }
+        assert_eq!(*panel.lock().unwrap(), 5);
+        system.send(Request::StepBrightness(5));
+        for _ in 0..300 {
+            std::thread::sleep(Duration::from_millis(10));
+            if *panel.lock().unwrap() == 10 {
+                break;
+            }
+        }
+        assert_eq!(*panel.lock().unwrap(), 10);
     }
 }
