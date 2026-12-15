@@ -9,7 +9,7 @@ use std::ffi::OsString;
 use smithay::input::keyboard::{Keycode, Keysym, ModifiersState};
 
 use crate::{
-    layout::{Direction, WindowId, ZoneId},
+    layout::{Direction, ZoneId},
     seat::{BTN_LEFT, BTN_RIGHT},
 };
 
@@ -70,9 +70,10 @@ pub enum Action {
     FocusOrSnap(Direction),
     /// mod+Y/U/B/N: snap straight to a quarter zone, from any state but fullscreen.
     SnapQuarter(ZoneId),
-    /// Steps through windows in most-recently-used order while the modifier is held.
-    CycleNext,
-    CyclePrevious,
+    /// Alt+Tab: opens the window switcher (switcher.rs) on the previous window, or
+    /// moves it on; Alt+Shift+Tab moves back. Letting go of Alt switches.
+    SwitchNext,
+    SwitchPrevious,
     /// Flips the monitor's default mode. Debug builds only.
     ToggleDefaultMode,
     /// Minimizes the focused window (owner, 2026-12-02; the dock restores it).
@@ -85,6 +86,15 @@ pub enum Action {
     /// A media or level key, to the shell. Global: it works whatever holds the
     /// keyboard and touches no window.
     Media(MediaKey),
+    /// Gives the desktop (the shell's wallpaper surface and the desktop folder's items
+    /// on it) the keyboard (owner, 2026-12-15, docs/desktop-investigation.md). Not
+    /// global: it does nothing while the launcher or another exclusive surface holds
+    /// the keyboard.
+    FocusDesktop,
+    /// Starts the System monitor, or brings its window forward (owner, 2026-12-15).
+    /// Global: it works whatever holds the keyboard (an app that froze) and touches no
+    /// window.
+    StartSystemMonitor,
     /// Pointer: drag to move the window under the pointer.
     MoveDrag,
     /// Pointer: drag to resize the window under the pointer (3x3 grid).
@@ -105,6 +115,7 @@ impl Action {
                 | Action::StartShell
                 | Action::Lock
                 | Action::Media(_)
+                | Action::StartSystemMonitor
         )
     }
 
@@ -113,11 +124,12 @@ impl Action {
         matches!(
             self,
             Action::FocusOrSnap(_)
-                | Action::CycleNext
-                | Action::CyclePrevious
+                | Action::SwitchNext
+                | Action::SwitchPrevious
                 | Action::CloseFocused
                 | Action::Swap(_)
                 | Action::Quit
+                | Action::FocusDesktop
         )
     }
 }
@@ -133,6 +145,14 @@ pub enum Mods {
     ModCtrlShift,
     /// Whatever is held (the media keys: Fn layers and held modifiers vary).
     Any,
+    /// Ctrl and Shift without the keybind modifier, Alt or Super (the System monitor's
+    /// Ctrl+Shift+Escape, the common chord for it).
+    CtrlShift,
+    /// Alt (with or without Shift) and neither Ctrl nor Super, on both backends: the
+    /// window switcher's Alt+Tab (owner, 2026-12-15). Nested, Alt is also the keybind
+    /// modifier, so no mod+Tab row may exist.
+    Alt,
+    AltShift,
 }
 
 impl Mods {
@@ -145,6 +165,9 @@ impl Mods {
             Mods::ModCtrl => "mod+Ctrl+",
             Mods::ModCtrlShift => "mod+Ctrl+Shift+",
             Mods::Any => "",
+            Mods::CtrlShift => "Ctrl+Shift+",
+            Mods::Alt => "Alt+",
+            Mods::AltShift => "Alt+Shift+",
         }
     }
 
@@ -152,6 +175,10 @@ impl Mods {
     /// held (only plain clicks use None).
     fn held(modifier: Modifier, mods: &ModifiersState) -> Mods {
         if !modifier.held(mods) {
+            // Neither Alt nor Super, whichever is the keybind modifier.
+            if mods.ctrl && mods.shift && !mods.alt && !mods.logo {
+                return Mods::CtrlShift;
+            }
             return Mods::None;
         }
         match (mods.ctrl, mods.shift) {
@@ -179,6 +206,7 @@ impl Trigger {
         match self {
             Trigger::Key(key) => match key {
                 Keysym::Return => "Return".into(),
+                Keysym::Escape => "Escape".into(),
                 Keysym::Tab => "Tab".into(),
                 Keysym::Left => "Left".into(),
                 Keysym::Right => "Right".into(),
@@ -252,7 +280,7 @@ const fn pointer(
 }
 
 use Direction::{Down, Left, Right, Up};
-use Mods::{Mod, ModCtrl, ModCtrlShift, ModShift};
+use Mods::{Alt, AltShift, Mod, ModCtrl, ModCtrlShift, ModShift};
 
 const fn media(k: Keysym, m: MediaKey, description: &'static str) -> Binding {
     key(Mods::Any, k, Action::Media(m), description)
@@ -262,16 +290,16 @@ const fn media(k: Keysym, m: MediaKey, description: &'static str) -> Binding {
 pub const TABLE: &[Binding] = &[
     key(Mod, Keysym::l, Action::Lock, "Lock the screen"),
     key(
-        Mod,
+        Alt,
         Keysym::Tab,
-        Action::CycleNext,
-        "Cycle windows, most recent first (hold mod; release to choose)",
+        Action::SwitchNext,
+        "Window switcher: open it, or the next window (hold Alt; let go to switch)",
     ),
     key(
-        ModShift,
+        AltShift,
         Keysym::Tab,
-        Action::CyclePrevious,
-        "Cycle windows backwards (hold mod)",
+        Action::SwitchPrevious,
+        "Window switcher: the window before (hold Alt)",
     ),
     key(
         ModShift,
@@ -314,6 +342,12 @@ pub const TABLE: &[Binding] = &[
         Keysym::space,
         Action::ToggleLauncher,
         "Open or close the launcher",
+    ),
+    key(
+        Mod,
+        Keysym::d,
+        Action::FocusDesktop,
+        "Give the desktop the keyboard (its items: arrows, Enter, Delete, F2, the menu key)",
     ),
     key(
         ModShift,
@@ -425,11 +459,17 @@ pub const TABLE: &[Binding] = &[
     ),
     key(
         Mod,
-        Keysym::q,
+        Keysym::c,
         Action::CloseFocused,
         "Close the focused window",
     ),
     key(ModShift, Keysym::e, Action::Quit, "Quit sash-wm"),
+    key(
+        Mods::CtrlShift,
+        Keysym::Escape,
+        Action::StartSystemMonitor,
+        "Open the System monitor (from anywhere, also when an app has frozen the pointer)",
+    ),
     key(
         Mod,
         Keysym::Return,
@@ -464,7 +504,7 @@ pub const TABLE: &[Binding] = &[
         Mods::None,
         Trigger::AnyButton,
         Action::ClickFocus,
-        "Focus and raise the window; the click is delivered (keyboard: mod+H/J/K/L, mod+Tab)",
+        "Focus and raise the window; the click is delivered (keyboard: mod+arrows, Alt+Tab)",
     ),
     media(
         Keysym::XF86_AudioRaiseVolume,
@@ -521,10 +561,18 @@ fn active(binding: &&Binding) -> bool {
 pub fn lookup(modifier: Modifier, mods: &ModifiersState, key: Option<Keysym>) -> Option<Action> {
     let key = key?;
     let held = Mods::held(modifier, mods);
+    let alt = (mods.alt && !mods.ctrl && !mods.logo).then_some(if mods.shift {
+        Mods::AltShift
+    } else {
+        Mods::Alt
+    });
     TABLE
         .iter()
         .filter(active)
-        .find(|b| (b.mods == held || b.mods == Mods::Any) && b.trigger == Trigger::Key(key))
+        .find(|b| {
+            (b.mods == held || b.mods == Mods::Any || Some(b.mods) == alt)
+                && b.trigger == Trigger::Key(key)
+        })
         .map(|b| b.action)
 }
 
@@ -567,6 +615,9 @@ fn markdown() -> String {
             Mods::ModCtrl => "mod+Ctrl",
             Mods::ModCtrlShift => "mod+Ctrl+Shift",
             Mods::Any => "any",
+            Mods::CtrlShift => "Ctrl+Shift, no mod",
+            Mods::Alt => "Alt, no Ctrl or Super",
+            Mods::AltShift => "Alt+Shift, no Ctrl or Super",
         };
         let builds = if b.debug_only { "debug only" } else { "all" };
         let _ = writeln!(
@@ -630,7 +681,7 @@ fn settings_table() -> String {
 /// checks they are rows of the table).
 #[cfg(test)]
 const DECORATION_MOUSE: [(&str, &str, &[&str]); 5] = [
-    ("click on the close button", "Close the window", &["mod+Q"]),
+    ("click on the close button", "Close the window", &["mod+C"]),
     (
         "click on the maximize button",
         "Maximize; on a maximized window, restore",
@@ -661,15 +712,9 @@ const DECORATION_MOUSE: [(&str, &str, &[&str]); 5] = [
     (
         "any press on the bar or border",
         "Focus and raise the window (never delivered to it)",
-        &["mod+Left", "mod+Down", "mod+Up", "mod+Right", "mod+Tab"],
+        &["mod+Left", "mod+Down", "mod+Up", "mod+Right", "Alt+Tab"],
     ),
 ];
-
-/// A mod+Tab cycle in progress: a frozen most-recently-used order and the position in it.
-pub struct Cycle {
-    pub order: Vec<WindowId>,
-    pub index: usize,
-}
 
 /// Keybind state of the compositor.
 pub struct Keybinds {
@@ -678,7 +723,6 @@ pub struct Keybinds {
     pub(crate) swallowed: Vec<Keycode>,
     /// WAYLAND_DISPLAY for spawned clients.
     pub(crate) display_name: OsString,
-    pub(crate) cycle: Option<Cycle>,
 }
 
 impl Keybinds {
@@ -687,7 +731,6 @@ impl Keybinds {
             modifier,
             swallowed: Vec::new(),
             display_name,
-            cycle: None,
         }
     }
 }
@@ -736,7 +779,7 @@ mod tests {
             "quit needs Shift"
         );
         assert_eq!(
-            lookup(Modifier::Alt, &alt_ctrl, Some(Keysym::q)),
+            lookup(Modifier::Alt, &alt_ctrl, Some(Keysym::c)),
             None,
             "close has no Ctrl"
         );
@@ -744,7 +787,7 @@ mod tests {
             lookup(
                 Modifier::Super,
                 &mods(false, true, false, false),
-                Some(Keysym::q)
+                Some(Keysym::c)
             ),
             Some(Action::CloseFocused)
         );
@@ -769,11 +812,11 @@ mod tests {
         );
         assert_eq!(
             lookup(Modifier::Alt, &alt, Some(Keysym::Tab)),
-            Some(Action::CycleNext)
+            Some(Action::SwitchNext)
         );
         assert_eq!(
             lookup(Modifier::Alt, &alt_shift, Some(Keysym::Tab)),
-            Some(Action::CyclePrevious)
+            Some(Action::SwitchPrevious)
         );
         assert_eq!(
             lookup(Modifier::Alt, &alt, Some(Keysym::Up)),
@@ -819,6 +862,35 @@ mod tests {
             b(mods(false, false, false, true), 0x112),
             Some(Action::ClickFocus)
         );
+    }
+
+    /// Ctrl+Shift+Escape opens the System monitor on both backends, with neither Alt
+    /// nor Super held; Escape alone, with Shift or Ctrl alone, or with the keybind
+    /// modifier added is not it, and Ctrl+Shift+click is still a plain click.
+    #[test]
+    fn ctrl_shift_escape_opens_the_system_monitor() {
+        let esc = |modifier, m: ModifiersState| lookup(modifier, &m, Some(Keysym::Escape));
+        for modifier in [Modifier::Alt, Modifier::Super] {
+            assert_eq!(
+                esc(modifier, mods(false, false, true, true)),
+                Some(Action::StartSystemMonitor)
+            );
+            for m in [
+                mods(false, false, false, false),
+                mods(false, false, true, false),
+                mods(false, false, false, true),
+                mods(true, false, true, true),
+                mods(false, true, true, true),
+            ] {
+                assert_eq!(esc(modifier, m), None, "{m:?}");
+            }
+            assert_eq!(
+                lookup_button(modifier, &mods(false, false, true, true), BTN_LEFT),
+                Some(Action::ClickFocus)
+            );
+        }
+        assert!(Action::StartSystemMonitor.is_global());
+        assert!(!Action::StartSystemMonitor.changes_focus());
     }
 
     /// Two sets meet when they are equal, or one is Any (it matches every set).

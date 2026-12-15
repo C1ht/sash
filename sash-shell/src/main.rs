@@ -7,8 +7,24 @@
 use sash_shell::{apps::Apps, launcher, recent_files, recents, shell::Shell};
 use sash_ui::app::Runtime;
 
+/// The desktop folder (XDG_DESKTOP_DIR, else ~/Desktop), where its items' places are
+/// kept, and the user's data folder (the Trash); only here, never in tests.
+fn desktop_dirs() -> Option<(
+    std::path::PathBuf,
+    Option<std::path::PathBuf>,
+    Option<std::path::PathBuf>,
+)> {
+    use sash_files::places;
+    let home = places::home()?;
+    let text = places::user_dirs_text(&home);
+    let folder = places::user_dir(text.as_deref(), &home, "XDG_DESKTOP_DIR", "Desktop")?;
+    let positions =
+        recents::state_dir().map(|d| d.join(sash_shell::desktop_items::positions::FILE));
+    Some((folder, positions, Some(places::data_home(&home))))
+}
+
 fn main() {
-    let shell = Shell::new(Apps::scan(), recents::state_dir())
+    let mut shell = Shell::new(Apps::scan(), recents::state_dir())
         .with_user(recent_files::path(), &launcher::account_name())
         .with_audio(
             sash_shell::system::audio::WpCtl::system()
@@ -48,6 +64,10 @@ fn main() {
             sash_shell::system::brightness::Logind::system()
                 .map(|l| Box::new(l) as Box<dyn sash_shell::system::brightness::Brightness>),
         );
+    // The desktop folder's items on the wallpaper (owner, 2026-12-15).
+    if let Some((folder, positions, data_home)) = desktop_dirs() {
+        shell = shell.with_desktop(folder, positions, data_home);
+    }
     // The startup apps, at the session's login start only (sash_shell::login).
     sash_shell::login::start_autostart(sash_shell::login::is_login());
     let result = Runtime::connect_env(shell, |shell, ctl| shell.start(ctl)).and_then(Runtime::run);

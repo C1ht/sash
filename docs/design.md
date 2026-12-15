@@ -126,8 +126,9 @@ Medium 55 (default), Strong 89. Low, High, Soft and Strong are a PROPOSAL.
 App icons (owner, 2026-12-15, from sash-app-icons.zip; they replace the stand-ins
 for Sash's own apps): Files, Software (store), Text Editor and Settings, full colour
 with their own rounded background, drawn as given (no plate, no tint) in the dock
-and the launcher. The zip's terminal, calendar, calculator, photos and system
-monitor icons have no Sash app and are not bundled.
+and the launcher. The zip's terminal and calendar icons have no Sash app and are not
+bundled; its photos, system monitor and calculator icons came with Gallery, the System
+monitor and the Calculator (sash-ui/icons/apps).
 
 Shared tokens added: tertiary text white 45% (hints, sidebar values and
 group headers, Settings notes); faint text white 38% (week numbers);
@@ -525,6 +526,15 @@ with tabs (F3).
     background) it moves within one file system and copies across file systems;
     Ctrl at the drop copies, Shift moves. A folder under the drag shows the selected
     style (white 12%). Cut and paste does every move a drag does.
+  - The drag picture (PROPOSAL, 2026-12-15): what follows the pointer is the pressed
+    item's grid picture (its thumbnail 64 x 46 radius 4, else its type's icon 64, as
+    the grid draws it) on nothing (transparent), in a 72 x 72 picture: the item's
+    picture at the bottom left, 8 (the grid's gap) left free above and to its right.
+    Two or more items: the count on Software's accent badge (19 high, radius 10,
+    padding 0 5, text on accent 13/600) whose top right is the picture's top right
+    corner. The pointer stays on the spot of the item's picture it pressed (scaled
+    to 64; the picture's middle when the press was off it, on the name or a list row's
+    text).
   - Keys: F2 renames, Delete moves to the Trash (in the Trash: asks to delete for
     good), Shift+Delete asks to delete for good, Ctrl+C copies, Ctrl+X cuts, Ctrl+V
     pastes, Ctrl+Z undoes, Ctrl+Shift+N makes a new folder, Escape cancels a drag,
@@ -922,3 +932,423 @@ close-up with dimensions"; logical px at 1x)
 - A scroll or a drag on the bar changes the level. With quick settings open its own
   slider moves and no indicator shows.
 - Every volume key unmutes (mute toggles).
+
+WINDOW SWITCHER (owner, 2026-12-15, from the mockup 31 "Window and workspace
+switchers close-up with dimensions"; logical px at 1x)
+
+- Alt+Tab opens it on the previous window (most recently used first; minimized
+  windows included, PROPOSAL); Tab or Right forward, Shift+Tab or Left back; letting go of Alt
+  switches. Let go within 120 ms: it switches without showing. Q closes the selected
+  window and keeps the switcher open; Esc cancels. Pointing selects, a click
+  switches; a click off the panel does nothing (PROPOSAL). No other key reaches an app while it
+  is open.
+- The panel: padding 21, radius 34, 322 high, as wide as its windows; glass as the
+  dock (the indicator's tokens: tint at 62%, inner edge, top highlight; blur 55).
+  Centred in the screen in use, on the overlay layer, never the keyboard; at least
+  55 from the screen's sides (PROPOSAL).
+- Each window: 8 apart, padding 8, radius 21. The preview box 233 high; the preview
+  in the window's shape, at most 377 wide (wider windows are 377 wide, lower, centred
+  in the box); radius 8; live, drawn by sash-wm into the rectangle the shell reports.
+  Selected: white 12% behind, a 2 px accent ring outside the preview. Not selected: a
+  1 px outline (the focused-window outline token, PROPOSAL for the mockup's white 14%).
+- The label 10 under the box, 21 high: the app's icon 21, 8, the title DM Sans 13/500
+  (the text token selected, the secondary token not), at most the window's width
+  less 40, cut with an ellipsis; centred.
+- Too many to fit: previews drop to 144 high (the width cap 232), then the row
+  scrolls to keep the selected one shown.
+- Not built (waits for workspaces): the 1 x 233 divider after this workspace's
+  windows, the other workspaces' windows with a 21 square number (and the setting to
+  turn them off).
+
+WORKSPACE SWITCHER (owner, 2026-12-15, from the mockup 31; NOT BUILT: saved for when
+workspaces are built, each value then checked again with the owner)
+
+- Super+Tab opens it (hold Super, Tab moves, let go to switch); Super+1 to 9 goes
+  straight to a workspace and shows it for 600 ms; Super and the scroll wheel, or a
+  three-finger swipe, move between them. Super+Tab does nothing until then.
+- One card per workspace, 8 apart, in an item with padding 8, radius 21 (selected:
+  white 12% behind and a 2 px accent ring: where letting go takes you); a white chip
+  marks where you are now. The panel: padding 21, radius 34, glass as the dock,
+  centred in the screen in use.
+- The card: 377 wide in the shape of the screen (106 high on 5120 x 1440), radius 8;
+  inside it each window is a tile (radius 3) with its icon, in its real place.
+- The label 10 under the card, 21 high: the number chip (21 square), 8, then the
+  apps there ("Thunderbird, Files and 3 more"), cut off at the card edge.
+- One empty workspace always waits at the end ("New workspace"); using it adds
+  another; emptied workspaces close.
+- Sending a window: Super+Shift+1 to 9, or dragging its tile onto another card.
+
+QUICK SETTINGS CLOSE-UP (owner, 2026-12-15, mockup 11c; supersedes mockup 12's
+quick settings where they differ). Panel 377 wide, padding 21, radius 21, as tall as
+its content: 490 shut, each app row adds 34 (678 with five apps and Now playing).
+Glass as the dock. Gaps: 8 inside a group, 13 between groups. Order: the six tiles
+(two columns, 55 high, radius 13), 8, the Layout card, 13, the volume bar and its
+arrow, [8, the app list], 8, brightness, 13, [Now playing, 13], the bottom row.
+- Layout card: 55 high, radius 13, white 8%, padding 0 10 0 13, the glyph, "Layout"
+  13/600, then the switch: a 34-high track, white 8%, radius 10, padding 3, 2 between
+  segments; segments 28 high, radius 7, 10 either side of the word; the chosen one
+  the accent with the on-accent text at 600, the other the secondary text at 500.
+  Tiled is tile all, Floating float all, on this monitor (the default stays in
+  Settings).
+- Volume arrow: 34 square, radius 13, 8 from the bar; right while shut, down while
+  open (open: the overlay at 12%; the mockup's 14% inner edge is not drawn, known).
+- App list: one card, white 8%, radius 13, padding 5 above and below, 10 left, 13
+  right; rows 34 high, 10 apart inside: icon 21 (a click mutes), name 13/500 in a
+  fixed 96, a compact bar 21 high radius 8 (track as the indicator's, the accent to
+  the level), the level right-aligned in 26. Muted: the name secondary, the fill the
+  indicator's muted fill, a crossed speaker for the number. Newest first, at most six
+  rows; more scroll inside (the wheel, or Previous and More apps under the rows).
+  "System sounds" (the mockup's last row) is not shown: wpctl lists no such stream.
+- Now playing: 55 high, radius 13, white 8%, padding 0 13 0 10; cover 34 (the
+  player's icon without one), title 13/600 over artist 13 secondary, then previous
+  17, play or pause 21, next 17, 10 apart. Only while something plays or is paused.
+- Not built: the 160 ms list opening and the panel growing upward as one motion
+  (the panel takes its new height at once).
+
+GALLERY (owner, 2026-12-15, from the mockup 25 "Photos app": Library, Viewer, Video,
+Edit; the app is called Gallery; logical px at 1x)
+
+The window: 1500 x 1000 under Sash's server-side bar (option A, as Software); the
+mockup's top row stays inside as a toolbar without the window buttons. Window glass as
+Files; at least 720 x 480 (PROPOSAL, as Software).
+- Colours (sash-theme `Theme::gallery`; the page, hairline, overlays, text levels and
+  the accent are the theme's tokens):
+  - dark: stage #0F1215, plate #111111, badge black 55% with white text, round buttons
+    #15191C at 62% with an edge of white 12%, crop shade #0A0C0E at 62%, crop edge white
+    90%, thirds white 35%, histogram white 34%, dial marks white 62% and white 30%
+  - light: stage #E3E7EA, plate #D5DADE, badge black 55% with white text, round buttons #15191C at
+    62% with an edge of white 12%, crop shade #0A0C0E at 62%, crop edge white 90%,
+    thirds white 35%, histogram #1B2126 at 34%, dial marks #1B2126 at 62% and #1B2126 at
+    30% (PROPOSAL; what is drawn over a picture keeps the dark values)
+- Toolbar 55 high, padding 0 13, gap 8, a hairline below; buttons 34 high, radius 8,
+  white 8% (the overlay at 8%), glyphs 17, labels 13/500; a toggle that is on: the
+  overlay at 12% with a 1 px edge of white 14% (the outline token of a focused window).
+Library
+- The toolbar: the search field (the compact field) in the middle, 420 wide, "Search by
+  date, folder or file name" (a name, a folder or a date: "november", "2025"). The
+  thumbnail size: a pill 34 high, padding 0 10, gap 8, white 8%, a zoom-out glyph 17, a
+  slider 76 wide, a zoom-in glyph 17; five sizes, row heights 89, 120, 150, 190 and 233
+  (PROPOSAL; the mockup's rows are about 150, the middle size). Select (13/500,
+  padding 0 13); while selecting, "Add N to Favourites" (the heart glyph) and Done
+  (PROPOSAL: the one action on a selection).
+- The sidebar 233, padding 13 10 13 13: rows 34, radius 8, padding 0 10, gap 10, glyph
+  17, label 13/500 (secondary; the selected row the overlay at 12% and the text
+  token), the count after it in the tertiary token. Timeline (the photo glyph),
+  Favourites (the heart), the header "Folders" (13/600 tertiary, padding 16 10 6), each
+  watched folder (~/Pictures with the folder glyph, ~/Videos with the film glyph) and
+  under it its folders by name (no glyph, padding-left 37; at most 8, PROPOSAL). At the
+  bottom (padding 8 10 0, tertiary): "Watching N folders", then "Up to date" or
+  "Looking for pictures..." while indexing. No "Add a folder": there is no folder picker
+  (known limit).
+- The page (the page token, a hairline on its left): padding 16 at the top and 34 on the
+  left; the scrubber column 55 wide, 8 from the right edge, 21 from the top and bottom.
+  - A day: a heading row 34 high, gap 10: the title 21/600 ("Today", "Yesterday", a
+    weekday within the week, else "30 October", with the year before this year), the
+    date 13 secondary ("Saturday 7 November"; a weekday alone for older days), and at
+    the right "8 photos, 1 video" 13 tertiary; 8 below it; 21 after the day's last row.
+  - Thumbnails in justified rows: 5 apart, radius 8, the plate under each until its
+    picture is drawn (and for a video, which has none); each row filled at about the row
+    height and scaled to the page's width exactly; a day's last row keeps the height
+    (it is not stretched); no row is higher than half again the height.
+  - On a thumbnail: a favourite's filled heart 17 in white, 8 from the top right; a
+    video's badge 8 from the bottom left: 21 high, radius 11, padding 0 8 0 5, gap 4,
+    the badge colour, a film glyph 13 and "Video" 13/500 in white (the mockup shows the
+    length; Gallery cannot read it yet). A selected thumbnail (while selecting) a 2 px
+    accent ring.
+  - The scrubber: this year's months by name ("Nov") then the years before ("2025"),
+    newest first, spread over the column's height (every n-th when they do not fit);
+    each 21 high, padding 0 8, radius 11, 13 tertiary; the one at the top of the page
+    the overlay at 12%, 13/600 in the text token. A press goes to it.
+  - Empty: "No pictures yet" 21/600 and "Pictures and videos in your Pictures and
+    Videos folders show here." 13 secondary, 55 from the top (PROPOSAL); "Nothing
+    matches" for a search; "No favourites yet" on Favourites.
+Viewer (also a picture opened from Files: its folder's pictures around it)
+- The toolbar: back (the arrow glyph), the name 13/600 over the time 13 secondary
+  ("Today, 01:12", "Friday 30 October, 17:46"), padding-left 5; at the right
+  Favourite (the heart; filled and on when it is one), Edit (the sliders glyph and
+  "Edit", padding 0 13 0 10; a video cannot be edited) and Details (the pane glyph, a
+  toggle, on at first). No share, delete or menu buttons (nothing behind them yet).
+- The stage, the stage colour: the picture fitted inside it inset 21 at the sides and 42
+  at the top and bottom, radius 3; the thumbnail until the whole picture is decoded.
+  Previous and next: round buttons 44 (radius 22), the round button colour and edge,
+  chevrons 17 in white, 34 from the stage's sides, centred; not shown before the first
+  and after the last. A video: a 16:9 plate of the plate colour, radius 3, a film glyph
+  34 and "Videos cannot play yet" 17/600 in white (known limit).
+- The strip 89 high, the page token, a hairline above, padding 0 13 0 21, gap 13: "3 of
+  2,481" 13 secondary in a 150 column; the neighbours' thumbnails 55 x 55, radius 5, 8
+  apart, centred on the current one, the others at 62%, the current one with a 2 px
+  accent ring (a video: the film glyph 13 in white, 3 from the bottom left); at the
+  right in a 150 column, 5 apart: zoom out (34 x 34), Fit (padding 0 13), zoom in.
+  Zoom steps over the fitted size: 1, 1.5, 2, 3 and 4 (PROPOSAL); a drag pans, as do
+  Ctrl and the arrows (55 a press, PROPOSAL). Left and right step through the pictures.
+- The details pane 300, the page token, a hairline on its left, padding 21: the name
+  17/600; "JPEG image, 8.4 MB" 13 secondary, 3 below it and 16 above the rows; rows 34
+  with a hairline above each, the label 13 secondary at the left, the value 13 at the
+  right: Taken (Modified when the file has no camera time), Folder (~ for the home),
+  Dimensions ("5120 x 3413"); after a hairline and 13: Focal length, Aperture, Shutter,
+  ISO (those the camera wrote). Then a hairline, 16, "Brightness" 13 secondary, 8, the
+  histogram 64 high, radius 8, the overlay at 8% under 64 bars of the histogram colour.
+  At the bottom "Set as wallpaper" 34 high, radius 8, the overlay at 8%, 13/500 centred
+  (unavailable unless sash-wm started Gallery, and for a video); a note above it after
+  an action ("Set as the wallpaper", "Saved as ...") 13 secondary, 8 above the button.
+  No "Show in Files" (Files cannot be asked to show a file yet: known limit).
+Edit
+- The toolbar: Cancel (padding 0 13), "Edit" 13/600 over the name 13 secondary
+  (padding-left 5); at the right Reset and "Save a copy": the accent fill, padding 0 16,
+  13/600 in the text-on-accent token (the mockup's #0B1F1E); both unavailable while
+  nothing is changed. Saving makes "<name> (edited).png" next to the original, then
+  "(edited 2)" and on; never over a file (PNG: docs/plan.md "Gallery").
+- The stage as the viewer's (inset 21 and 42, no radius): the edited picture, and the
+  crop: the shade outside it, a 1 px edge of the crop edge colour, the thirds 1 px, and
+  white corner handles 21 long and 3 thick just outside each corner. A corner is dragged
+  within 21 of it; on the keyboard the crop takes the focus and the arrows move its
+  bottom right corner, with Shift the top left (1% of the picture a press, PROPOSAL).
+- The strip 89 high, the page token, a hairline above, centred, gap 21: Rotate (34 x 34,
+  a quarter turn clockwise), the straighten dial, Flip (34 x 34, a mirror left to
+  right). The dial 420 x 55: the angle 13/600 at the top ("-1.5 deg", "0 deg"); 41 marks
+  1 wide across the width 8 above the bottom, one a degree from -20 to +20, every fifth
+  13 high in the first dial mark colour, the rest 8 high in the second; the needle 2 x
+  21, radius 1, the accent, 6 above the bottom at the angle. Half-degree steps; a drag
+  or the arrow keys.
+- The side pane 300, padding 21: "Crop" 13/600 tertiary, 13 below; the ratios Free,
+  Original, 1:1, 3:2, 16:9: chips 29 high, radius 8, padding 0 9, 5 apart, 13/500
+  secondary on the overlay at 8%, the chosen one the overlay at 12% with an edge of
+  white 14% in the text token; 26 below. "Light": Exposure, Contrast, Highlights,
+  Shadows; 10 below; "Colour": Saturation, Warmth. Each: the name 13 and the value 13
+  secondary ("+12", "-24", "0") on a row, 10 below it the slider, 16 after it. At the
+  bottom "Saving makes a copy next to the original." 13 secondary (two lines).
+- The centred slider (sash-ui `Node::centred`): the track 3 high, radius 2, the
+  overlay at 12%; the accent from the middle to the knob; a mark 1 x 9 in the secondary
+  token at the middle; the knob 13, white. -100 to +100, a step a press.
+SYSTEM MONITOR (owner, 2026-12-15, from the mockups 26 "System monitor (processes,
+details, CPU, memory)", 27 "System monitor disks, network, graphics, startup" and 28
+"System monitor menus, warnings, search and alerts"; logical px at 1x)
+
+- The window: 1500 x 1000 when it opens, at least 720 x 480 (PROPOSAL, as Software);
+  radius 13; glass as Software. Under Sash's own bar (option A): the mockup's 55 row
+  without its window buttons is the toolbar inside the window.
+- Colours (sash-theme's `monitor`): CPU teal #5EC4BE, memory purple #A78BFA, disks
+  amber #E8B04B, network blue #6EA8FE, graphics green #7BD389 (the accent presets'
+  swatches); danger pink #F2879B with text #3A0E18 (End task, Force quit, the
+  warning's button); "Not responding" in amber; the warning's scrim #080A0C at 50%.
+  light (PROPOSAL): CPU the light accent, memory #6D28D9, disks #7D4E00, network
+  #0550AE, graphics #116329, danger #B42345 with white text, warning #7D4E00, scrim
+  #080A0C at 30%. The mockup's 58% text is drawn at the tertiary token (as in the
+  Text Editor).
+- Toolbar: 55 high, padding 0 13, gap 8, a hairline below. The search field 420 x 34
+  (radius 8, white 8%, the magnifier 15, 13 px, "Search processes") centred in the
+  room left; the filter, a segmented control 34 high (white 8%, radius 8, padding
+  0 3, gap 2; segments 28 high, radius 6, padding 0 10, 13/500 at the secondary
+  token; the chosen one white 12% with a ring white 14% and the text token): All,
+  Apps, Background; End task 34 high (radius 8, padding 0 13, gap 8, the danger hue
+  at 14% with a ring of it at 30%, its text 13/600 in the danger hue, a cross 17);
+  the details pane's button 34 x 34 (white 8%, radius 8, glyph 17).
+- Sidebar 233 wide, padding 13 10 13 13: rows 34 (radius 8, padding 0 10, gap 10,
+  glyph 17, 13/500; the chosen row white 12% and the text token, the others the
+  secondary token), each with its figure at the tertiary token (13/400); headers
+  13/600 at the tertiary token, padding 16 10 6: Processes; "Performance": CPU,
+  Memory, Disks, Network, Graphics; "System": Startup apps. At the bottom "Up 3
+  days, 4 hours" and "Updated every second" (13, line 1.5, the tertiary token,
+  padding 8 10 0).
+- The content: the page token with a hairline on its left.
+- Processes: a head 62 high (align bottom, padding 0 0 8 21, a hairline below):
+  "Name" (13, secondary), then a column 124 wide per resource (padding 0 16, right
+  aligned): the system total 17/600 above its name 13 (the sorted column's name in
+  the text token with a chevron 13, the others secondary). Groups: "Apps" and
+  "Background" 34 high (align bottom, padding 0 0 6 21), the name 13/600 and the
+  count 13 tertiary, gap 8. Rows 34 with 1 between, 13 from the left, padding-left 8
+  (a child row 31), the left corners radius 8: a chevron space 13, the icon 21 (an
+  app's own; a background process the chip glyph 14 on a 21 tile of white 8%, radius
+  5), gap 10, the name 13/500 in the text token (a background process: its friendly
+  name, then its program name 13/400 tertiary). Each cell 124 x 34, padding 0 16,
+  right aligned: its column's hue at an alpha of 40% x the square root of the value's
+  share of the column's largest; zero shows "0" at the tertiary token. The selected
+  row: the accent at 14% with a ring of it at 45%. "Show 77 more" 34 high, 55 from
+  the left, 13 in the accent. Not responding: "Not responding" 13 in amber after the
+  name, its cells empty.
+- The details pane 340 wide, the page token, a hairline on its left, padding 21: the
+  icon 55, gap 13, the name 17/600 and its state 13 (amber when not responding, else
+  secondary) 2 below; a note 13, line 1.5, secondary, margin 16 0 13; Keep waiting
+  and Force quit (flex, 34 high, radius 8, gap 8, 13/600: white 8%, and the danger
+  fill) 21 above the charts; two chart cards (flex, gap 8, radius 8, white 8%,
+  padding 10 13 0: the name 13 secondary, the figure 13/600, a chart 55 high across
+  the card) 16 above the facts; facts 34 high with a hairline on top (name 13
+  secondary, value 13): Process ID, User, Started, Threads, Installed from,
+  Command; Priority (13 secondary, 8 above a segmented control Low, Normal, High);
+  at the bottom Show in Files (34 high, white 8%, radius 8, 13/500).
+- Resource pages: padding 26 34; the title 21/600 and a note 13 secondary (gap 10,
+  16 below). The history card: radius 13, the raised token, a hairline ring: a head
+  62 high (padding 16 21 0) with the figure 34/600 and a note 13 secondary 10 after
+  it; the chart (CPU 280, memory 250, the others 200 high) under a line, with a line
+  at half height (both the hairline token, PROPOSAL: the mockup's white 7% is not a
+  token) and "100%" (5 from the top) and "50%" 13 at
+  the tertiary token, 13 from the right; the line 2 wide in the hue, the area under it
+  the hue at 34% fading to nothing at the bottom; a foot "60 seconds ago" and "Now"
+  (13 tertiary, padding 8 21 10, a hairline on top). A minute of readings fills the
+  width; fewer are drawn from the right edge, one step per second (PROPOSAL).
+- CPU: "Cores" 13/600 (margin 21 0 8); a tile per core 193 x 70 (radius 8, raised, a
+  hairline ring, gap 8, wrapping): its number 13 secondary at 10, 7, its figure
+  13/600 right 10, a chart 40 high at the bottom (line 1.5, the hue at 30%). Then the
+  figures row (margin 21 0): Speed, Temperature, Load, Processes, Threads, each a name
+  13 secondary over a figure 21/600 with its unit 13 secondary 5 after it, divided by
+  hairlines with 21 before each. Then "Using the most CPU" (13/600) with "All
+  processes" (13, the accent) and five rows 34: the icon 21, the name 150 wide 13/500,
+  a bar 5 high (radius 3, track white 8%, the hue), the figure 76 wide right aligned.
+- Memory: the card (padding 16 21) holds the figure "13.1 GB" 34/600 and "of 32 GB in
+  use"; a bar 21 high (radius 6, gap 2 between parts): apps (the hue), system (the hue
+  at 55%), cache (the hue at 22%), free (white 8%); a legend (gap 34) of dots 9
+  (radius 3), the name secondary and the figure 13/600. Then the history card (250),
+  "Swap" (13/600, 55 wide) with a bar 5 and "0.3 GB of 8 GB" secondary (margin-top
+  21, gap 16), the figures row (Available, Cache, Swap in use, Pressure) and "Using
+  the most memory".
+- Disks: the history card (being written, the hue; read, the hue at 55%) and
+  "Drives": a card per drive (radius 13, raised, padding 16 21, gap 13): the name
+  17/600, its kind 13 secondary; a bar 8 high (radius 4, the hue; margin 16 0 8);
+  "288 GB of 500 GB used" and "212 GB free" (secondary); under a hairline (margin-top
+  16, padding-top 13) Writing and Reading (13 secondary over 13/600). Then "Using the
+  disks most".
+- Network: the history card (in, the hue; out, the hue at 55%) and "Connections": a
+  card per interface (as a drive): its name, "Connected" or "No cable plugged in.",
+  and In, Out, Address. Per-process figures are not readable without privileges:
+  the page says so (13, tertiary, line 1.5).
+- Graphics: the history card; "Video memory" (17/600, "1.9 GB of 12 GB in use"
+  secondary, a bar 8 in the hue) in a card (margin-top 13); the figures row
+  (Temperature, Power, Screens); "Using graphics most" where the driver reports it;
+  the note "Figures for each app come from the graphics driver, and some drivers do
+  not report them." (13, tertiary, line 1.5). A card that reports nothing: its
+  figures "Unavailable".
+- Startup apps: a card (radius 13, raised, padding 8 21 5): a head 34 ("App" and
+  "Opens at login", 13 secondary) and rows 55 with a hairline on top: the icon 34
+  (gap 13), the name 13/600 over "Set by the app" or "Added by you" (13 secondary),
+  the switch 44 x 25 at the right.
+- The menu (a right click on a row, or the Menu key). Owner, 2026-12-15: it matches
+  the other apps' menus (Files, the dock) instead of the mockup's 250 wide, padding 5,
+  radius 13, glass: the raised surface with its hairline, opaque; padding 8; as wide
+  as its content within 144 to 377; the radius by the spec rule; rows 34 (radius 8,
+  padding 0 13, 13 regular) with their key at the tertiary token, 21 apart from the
+  label (PROPOSAL: the content-fitted width left 8); dividers as Files' (the separator,
+  margin 4 0). It opens with its top-left corner at the pointer, flipped then slid
+  near the screen's edges, and from the Menu key under the selected row at its
+  content's left edge. Rows: End task (Delete), Force quit (Shift+Delete, in the
+  danger hue), a divider, Pause or Continue, Priority (a submenu: Low, Normal, High),
+  a divider, Show in Files, Copy details (Ctrl+C), a divider, Details (Enter).
+- The warning before ending something the desktop needs: the scrim over the window,
+  a card 440 wide 190 from the top (padding 26, radius 21, the raised token, a ring
+  white 14%): the chip glyph 29 on a tile 44 (radius 10, white 8%), the title 21/600
+  16 below, the text 13 (line 1.5, secondary, margin 8 0 21), Cancel (white 8%, the
+  focus ring) and the danger button (gap 10, 34 high, 13/600). Cancel has the focus
+  (its ring shows once the keyboard is used, as everywhere in sash-ui).
+- Search: "3 of 398 processes match. The totals above are for the whole system."
+  (13, tertiary, padding 13 21). No match: the magnifier 26 on a tile, "Nothing is
+  running under that name" 21/600 (21 below), the text 13 (line 1.5, secondary, at
+  most 400 wide, 8 below) and Clear the search (34, white 8%, radius 8, 13/600,
+  padding 0 16, 21 below), centred.
+
+CALCULATOR (owner, 2026-12-15, from the mockup 32 "Calculator (basic, scientific,
+history, convert)"; logical px at 1x)
+
+- The window: Basic 377 x 518, Scientific 610 x 518 (its grid 220 and a gap 13 more),
+  the History pane 233 more; at least 377 x 518; radius 13; glass as Software. Under
+  Sash's own bar (option A): the mockup's 55 row without its window buttons is the
+  first row inside the window. A floating window takes its mode's width when the mode
+  or the pane changes (PROPOSAL); a tiled, snapped or maximized one keeps its size and
+  the keypad's columns flex (Flex 220 : 335).
+- Type: DM Sans throughout.
+- The top row: 55 high, padding 0 13. The mode menu centred: 34 high, radius 8,
+  padding 0 8 0 12, gap 5, 13/600, a chevron 15 (stroke 2) at the secondary token. The
+  History button 34 x 34, radius 8, the glyph 17 (stroke 1.8) at the secondary token;
+  open: white 12% (the mockup's 13%) with a ring white 14% and the glyph at the text
+  token. Convert has no History button.
+- The display: the space left, padding 21, right aligned: the sum 17/400 (line 21) at
+  the secondary token, after "=" ending " ="; the result 55/400 (line 64) 8 below,
+  shrinking to 44, 34, 28 and 21 while it does not fit (PROPOSAL); a sum or result too
+  long even then shows its end after "…". An error says why in 26/500 ("Can't divide
+  by zero"). Scientific: the angle chip in the result's line on the left: 28 high,
+  radius 7, white 8%, padding 0 10, "Deg" or "Rad" 13/600.
+- The keypad: padding 0 21 21, the grids 13 apart; keys 55 high, radius 13, 8 apart,
+  four columns (335). Digits and the point: white 8%, 21/500. AC (C while there is an
+  entry or an error), ( ), % and the operators: white 12% (the mockup's 13%), 17/600;
+  the operator glyphs 23 at stroke 1.9. Backspace: white 8%, its glyph 23 at stroke
+  1.7. "=": the accent with the on-accent token. Basic: AC ( ) % ÷ / 7 8 9 × / 4 5 6 −
+  / 1 2 3 + / 0 . ⌫ =.
+- Scientific: three columns (220) before it: white 5%, 17/500 at the text token (the
+  mockup's 86%; PROPOSAL): 2nd, π (glyph 21), e / sin, cos, tan / ln, log, √ (glyph 21)
+  / x², xʸ, 1/x / |x|, x!, EE. 2nd on (white 12%, a ring white 14%): sin⁻¹, cos⁻¹,
+  tan⁻¹, eˣ, 10ˣ, ³√, x³. Raised parts (ʸ, ˣ, ⁻¹, which DM Sans does not have) are
+  drawn as 11/500 labels (PROPOSAL); in the sum the inverse functions read asin, acos,
+  atan, "⁻¹" reads "^−1" and the cube root "³√".
+- The History pane: 233 wide, a line white 8% on its left, the History pane black 16%
+  over the glass (light (PROPOSAL): the History pane black 4%). A head 55 (padding 0 13
+  0 21): "History" 13/600 and Clear (34 high, radius 8, padding 0 8, 13/500 at the
+  secondary token). The list (padding 0 13), newest first, grouped Today, Yesterday,
+  Earlier (13/600 at the tertiary token, the mockup's 58%; padding 8 8 2); entries
+  padding 8, radius 8, right aligned: the sum 13 at the secondary token and the result
+  17/600 2 below; groups 13 apart. "No sums yet" (13, tertiary) when empty. A window
+  narrower than its mode and the pane together (a tile) shows the pane alone under the
+  top row, full width (PROPOSAL); Page Up and Page Down move the list by five entries
+  (PROPOSAL).
+- Convert: padding 13 21 21. The kind picker: 34 high, radius 8, white 8%, padding 0 8
+  0 12, gap 5, 13/500, the chevron 15; at the right "Rates from Fri 6 Nov" (13, the
+  tertiary token). 13 below, two rows 55 high (radius 13, white 8%, 8 apart, padding
+  0 16 0 13): the unit's code 13/600 with a chevron 13 (stroke 2.2) 3 after it, its
+  name 13 at the secondary token beneath; the value right aligned 21/500. The unit
+  picker and the value are each a control 43 high (the row less 12; the picker padded
+  4 on each side, radius 8), the value cut to the row's room less 80 for the picker,
+  at least 40 (PROPOSAL). With no rates the currency code shows "—" and both pickers
+  are disabled; the note reads "Getting rates…" or "Offline: no rates yet" (PROPOSAL).
+  Convert opens on Currency (EUR to DKK) once rates are there, unless another kind was
+  chosen (PROPOSAL: the pair). The row
+  typed into has a ring of the accent, 2 wide. Then the keypad, four by four: 7 8 9 ⌫
+  / 4 5 6 AC / 1 2 3 swap (glyph 21) / ± 0 . copy (glyph 21); ⌫, AC, swap and copy
+  white 12%.
+- Menus: 196 wide, padding 5, radius 13, the raised token (as every menu): rows 34
+  high (radius 8, gap 8, padding 0 10 0 8, 13/500): a check column 15 (the check 15 at
+  stroke 2.1) and the shortcut at the tertiary token ("Ctrl 1", "Ctrl 2", "Ctrl 3").
+  The kind menu lists Currency only while `calculator.online` is on; a unit menu shows
+  the code 13/600 and the name at the secondary token; the currencies (31) in a grid
+  of four columns of codes, cells 34 high, 2 apart (PROPOSAL).
+- Glyphs: the mockup's own shapes (divide, times, minus, plus, equals, backspace, pi,
+  square root, history, swap, copy, the chevrons, the check), drawn as masks in the
+  text levels.
+- Numbers: at most 10 significant digits with no binary noise, thousands separated by
+  commas, the minus sign "−"; very large or small numbers as 1.5E20. Money to the cent
+  (PROPOSAL).
+
+DESKTOP (owner, 2026-12-15; docs/desktop-investigation.md; logical px at 1x)
+
+The desktop folder's items on the wallpaper's own surface (the background layer), no
+surface of their own. No mockup: every value below not taken from another section is
+a PROPOSAL.
+- The grid: fixed cells 89 x 110 (PROPOSAL: the Fibonacci scale), 8 apart (the inner
+  gap), from the top-left of the usable area: the dock's zone (13 + 97) taken off the
+  dock's edge, then the outer gap 13 on every side. Filled top to bottom, then left to
+  right; as many whole cells as fit.
+- A cell: radius 13 (Files' cells), padding 8 5 5 (PROPOSAL); the icon 55 (PROPOSAL;
+  an app shortcut's app icon, a picture's thumbnail fitted to 55 x 40 at radius 4,
+  else the type icon as Files draws it); 5 below it (PROPOSAL) the name, 13/500 in the
+  text token, centred, at most two lines of 17 (PROPOSAL), cut with an ellipsis. An app
+  shortcut shows the app's name.
+- Hover: the overlay 5%; pressed 8% (sash-ui's states). Selected, and a folder that a
+  drop would go into: white 12% (Files' drop-target style; light: the light overlay
+  12%). The keyboard's item: the focus ring (2 px accent, 3 off).
+- The selection box (drawn on empty desktop): the snap preview's style, the accent at
+  12% with a 1 px accent edge at 60%, square corners (PROPOSAL).
+- The flashlight while something is dragged over the desktop: each cell within 2.5
+  cells (PROPOSAL) of the cell under the pointer is a squircle (the superellipse with
+  n = 4) filling the cell in the overlay 12%, at alpha 1 - distance / 2.5 (distance in
+  cells between the centres: full at the pointer's cell, gone 2.5 cells away). The cell
+  the held item would land in: the accent at 12% (the snap preview's fill). Over a
+  folder there is no landing cell; the folder shows selected.
+- Motion: pointer motion is never animated. At a drop on the desktop the items glide
+  from where they were let go into their cells: 233 ms, the design's curve (things
+  that travel); with Animations off they jump.
+- The drag picture: Files' (the icon, here 55, and for two or more the count on an
+  accent badge 19 high, radius 10, padding 0 5, 13/600 in the text-on-accent token, its
+  top right corner 8 outside the icon).
+- The menus: the shared menu style (an overlay surface with the keyboard, closed by a
+  press outside). An item: Open, Open with (the apps that take the type, at most 5,
+  by name under a header), Rename, Move to Trash, Copy, Cut, Show in Files. The empty
+  desktop: New folder, Paste, then Arrange, Open the desktop folder in Files, then
+  Wallpaper… (Settings).
+- Rename: in place, the cell's name replaced by sash-ui's small text field.
+- Changes to the folder within 144 ms (PROPOSAL) are read as one.

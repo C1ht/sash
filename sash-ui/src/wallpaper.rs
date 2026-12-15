@@ -79,6 +79,63 @@ pub fn load(path: &Path, size: (u32, u32)) -> Result<Vec<u8>, WallpaperError> {
     Ok(out.take())
 }
 
+/// The picture at `path` at its own shape, scaled down (never up) so neither side is
+/// over `max_side`: premultiplied RGBA and its size. Decoded once and kept, it is
+/// cover-fitted to each size asked for with `cover_pixels`, so a thumbnail that changes
+/// size (a window being resized) never reads and decodes the file again.
+pub fn load_fitted(path: &Path, max_side: u32) -> Result<(Vec<u8>, (u32, u32)), WallpaperError> {
+    let name = path.to_string_lossy().to_ascii_lowercase();
+    let own = if name.ends_with(".svg") {
+        let bytes = std::fs::read(path).map_err(|_| WallpaperError::Read)?;
+        if bytes.len() as u64 > MAX_FILE {
+            return Err(WallpaperError::TooLarge);
+        }
+        let tree = crate::icon::svg::parse(&bytes, MAX_FILE as usize, GUARD)
+            .map_err(|_| WallpaperError::Decode)?;
+        let s = tree.size();
+        (s.width().ceil() as u32, s.height().ceil() as u32)
+    } else if name.ends_with(".png") || is_jpeg(&name) {
+        let file = std::fs::File::open(path).map_err(|_| WallpaperError::Read)?;
+        let len = file.metadata().map_err(|_| WallpaperError::Read)?.len();
+        if len > MAX_FILE {
+            return Err(WallpaperError::TooLarge);
+        }
+        let mut bytes = Vec::with_capacity(len as usize);
+        file.take(MAX_FILE)
+            .read_to_end(&mut bytes)
+            .map_err(|_| WallpaperError::Read)?;
+        let image = if name.ends_with(".png") {
+            decode_png(&bytes, MAX_SIDE)?
+        } else {
+            decode_jpeg(&bytes, MAX_SIDE)?
+        };
+        let size = fitted((image.width(), image.height()), max_side);
+        let mut out = Pixmap::new(size.0, size.1).ok_or(WallpaperError::BadSize)?;
+        draw_cover(&image, &mut out, size);
+        return Ok((out.take(), size));
+    } else {
+        return Err(WallpaperError::Kind);
+    };
+    // SVG: drawn at the fitted size of its own shape (cover-fitting to its own shape
+    // is the whole picture).
+    let size = fitted(own, max_side);
+    Ok((load(path, size)?, size))
+}
+
+/// `size` scaled down (never up) to fit `max_side` on both sides, keeping its shape.
+fn fitted(size: (u32, u32), max_side: u32) -> (u32, u32) {
+    let (w, h) = (size.0.max(1), size.1.max(1));
+    let longest = w.max(h);
+    if longest <= max_side {
+        return (w, h);
+    }
+    let k = max_side as f64 / longest as f64;
+    (
+        ((w as f64 * k).round() as u32).max(1),
+        ((h as f64 * k).round() as u32).max(1),
+    )
+}
+
 /// A PNG or JPEG in `bytes`, told apart by its first bytes (never by a name: players
 /// keep cover art in files with none), each side at most `max_side`, cover-fitted to
 /// `size`: premultiplied RGBA. No SVG. The caller caps and reads the bytes (the lock
@@ -284,6 +341,66 @@ mod tests {
         assert_eq!(load(&txt, (10, 10)), Err(WallpaperError::Kind));
         assert_eq!(
             load(&dir.join("missing.png"), (10, 10)),
+            Err(WallpaperError::Read)
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn fitted_only_scales_down_and_keeps_the_shape() {
+        assert_eq!(fitted((800, 600), 1024), (800, 600));
+        assert_eq!(fitted((5120, 1440), 1024), (1024, 288));
+        assert_eq!(fitted((1440, 5120), 1024), (288, 1024));
+        assert_eq!(fitted((0, 0), 1024), (1, 1));
+        assert_eq!(fitted((100_000, 1), 1024), (1024, 1));
+    }
+
+    /// Decoded once at a fitted size, then cover-fitted to any size without the file:
+    /// the same picture as loading it at that size (a two-colour PNG, left red, right
+    /// blue), and the file can be gone.
+    #[test]
+    fn a_fitted_picture_covers_any_size_without_the_file() {
+        let dir = std::env::temp_dir().join(format!("sash-fitted-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("two.png");
+        let (w, h) = (2400u32, 1200u32);
+        let mut data = Vec::with_capacity((w * h * 3) as usize);
+        for _ in 0..h {
+            for x in 0..w {
+                data.extend_from_slice(if x < w / 2 {
+                    &[255, 0, 0]
+                } else {
+                    &[0, 0, 255]
+                });
+            }
+        }
+        let file = std::fs::File::create(&path).unwrap();
+        let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), w, h);
+        encoder.set_color(png::ColorType::Rgb);
+        encoder
+            .write_header()
+            .unwrap()
+            .write_image_data(&data)
+            .unwrap();
+        let (pixels, size) = load_fitted(&path, 1024).unwrap();
+        assert_eq!(size, (1024, 512));
+        assert_eq!(pixels.len(), 1024 * 512 * 4);
+        std::fs::remove_file(&path).unwrap();
+        for target in [(200, 89), (120, 89), (89, 89)] {
+            let out = cover_pixels(&pixels, size, target).unwrap();
+            let at = |x: u32, y: u32| {
+                let i = ((y * target.0 + x) * 4) as usize;
+                [out[i], out[i + 1], out[i + 2], out[i + 3]]
+            };
+            assert_eq!(at(2, target.1 / 2), [255, 0, 0, 255], "{target:?}");
+            assert_eq!(
+                at(target.0 - 3, target.1 / 2),
+                [0, 0, 255, 255],
+                "{target:?}"
+            );
+        }
+        assert_eq!(
+            load_fitted(&dir.join("missing.png"), 1024),
             Err(WallpaperError::Read)
         );
         std::fs::remove_dir_all(&dir).unwrap();

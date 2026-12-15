@@ -61,21 +61,21 @@ pub struct Theme {
     pub tokens: &'static sash_theme::Theme,
 }
 
-/// The glass's transparency for the whole process (the setting `transparency`); the
-/// app draws again after a change ([`crate::ui::Ui::redraw_all`]).
-static TRANSPARENCY: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(1);
+// The glass's transparency for this thread (the setting `transparency`); the
+// app draws again after a change ([`crate::ui::Ui::redraw_all`]).
+thread_local! {
+    // Per thread, not per process: an app draws on one thread, and tests that run
+    // side by side in one process never see each other's level.
+    static TRANSPARENCY: std::cell::Cell<sash_theme::Transparency> =
+        const { std::cell::Cell::new(sash_theme::Transparency::Medium) };
+}
 
 pub fn set_transparency(t: sash_theme::Transparency) {
-    let i = sash_theme::Transparency::ALL
-        .iter()
-        .position(|x| *x == t)
-        .unwrap_or(1) as u8;
-    TRANSPARENCY.store(i, std::sync::atomic::Ordering::Relaxed);
+    TRANSPARENCY.with(|c| c.set(t));
 }
 
 pub fn transparency() -> sash_theme::Transparency {
-    let i = TRANSPARENCY.load(std::sync::atomic::Ordering::Relaxed) as usize;
-    sash_theme::Transparency::ALL[i.min(2)]
+    TRANSPARENCY.with(std::cell::Cell::get)
 }
 
 /// Applies the setting's value (an unknown one is medium); true when it changed.

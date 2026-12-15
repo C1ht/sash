@@ -1,0 +1,3138 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Gallery's window (owner, 2026-12-15; mockup 25, docs/design.md "GALLERY"): the
+//! library (a toolbar with the search, the thumbnail size and Select; the sidebar with
+//! the timeline, the favourites and the folders; the days of pictures in justified
+//! rows, a month scrubber), the viewer (the picture on its stage, previous and next,
+//! the strip, the details pane) and the editor (crop, straighten, turn, mirror, light
+//! and colour; saved as a copy). Under Sash's own bar (option A, as Software).
+//!
+//! Started by sash-wm it reads the settings (the theme, the glass), asks for blur and
+//! may set the wallpaper (its one setting). File names, paths, pictures and the
+//! camera's details are the user's data: shown as client text, never logged.
+
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, BTreeSet, HashMap},
+    path::{Path, PathBuf},
+    rc::Rc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    time::Duration,
+};
+
+use sash_text::ClientText;
+use sash_ui::{
+    Canvas, IconSource, Input, Key, Pointer, Rect, Symbol, Text, Ui, UiEvent, View,
+    app::{App, Ctl, Event, SurfaceId, WindowSpec},
+    canvas::Color,
+    icon::{IconLoader, loader::SymbolIcon},
+    input::Modifiers,
+    theme::{Overlay, Surface, TextLevel, Theme},
+    tree::{Align, Insets, Node, NodeId, Paint, Painter, PictureSource, Size, TextStyle},
+};
+use tiny_skia::{FilterQuality, PixmapMut, PixmapPaint, PixmapRef, Transform};
+
+use crate::{
+    dates::{self, Civil},
+    edit::{self, Adjust, Crop, Edit, Ratio},
+    library::{self, Day, Item, Kind, Shelf},
+    meta,
+    picture::{self, Image},
+    store::{self, Store},
+    thumbs::{self, Loader},
+};
+
+/// docs/design.md, "GALLERY" (logical px).
+pub const WINDOW: (u32, u32) = (1500, 1000);
+pub const MIN_WINDOW: (u32, u32) = (720, 480);
+const WINDOW_RADIUS: u32 = 13;
+const TOOLBAR: i32 = 55;
+const BUTTON: i32 = 34;
+const RADIUS: f32 = 8.0;
+const GLYPH: i32 = 17;
+const SIDEBAR: i32 = 233;
+const ROW: i32 = 34;
+const SUB_INDENT: i32 = 37;
+const SEARCH_WIDTH: i32 = 420;
+const ZOOM_SLIDER: i32 = 76;
+/// The page: its padding (left, top), the scrubber's column and margin on the right.
+const PAGE_LEFT: i32 = 34;
+const PAGE_TOP: i32 = 16;
+const SCRUBBER: i32 = 55;
+const SCRUBBER_MARGIN: (i32, i32) = (8, 21);
+const PAGE_RIGHT: i32 = SCRUBBER + SCRUBBER_MARGIN.0 + 12;
+const SCRUB_ROW: i32 = 21;
+const DAY_HEAD: i32 = 34;
+const DAY_HEAD_GAP: i32 = 8;
+const DAY_GAP: i32 = 21;
+const THUMB_GAP: i32 = 5;
+const THUMB_RADIUS: f32 = 8.0;
+const BADGE: i32 = 21;
+const BADGE_INSET: i32 = 8;
+/// Thumbnail row heights for the size slider (PROPOSAL; the mockup's rows are about
+/// 150, the middle stop).
+const ROW_HEIGHTS: [i32; 5] = [89, 120, 150, 190, 233];
+/// The viewer.
+const STAGE_INSET: (i32, i32) = (21, 42);
+const PICTURE_RADIUS: f32 = 3.0;
+const ROUND_BUTTON: i32 = 44;
+const ROUND_INSET: i32 = 34;
+const STRIP: i32 = 89;
+const STRIP_SIDE: i32 = 150;
+const STRIP_THUMB: i32 = 55;
+const STRIP_RADIUS: f32 = 5.0;
+const STRIP_FADE: f32 = 0.62;
+const PANE: i32 = 300;
+const PANE_PADDING: i32 = 21;
+const HISTOGRAM: i32 = 64;
+const HISTOGRAM_BINS: usize = 64;
+/// The viewer's zoom steps over the fitted size (PROPOSAL), and the keyboard's pan.
+const ZOOMS: [f32; 5] = [1.0, 1.5, 2.0, 3.0, 4.0];
+const PAN_STEP: f32 = 55.0;
+/// The editor.
+const CHIP: i32 = 29;
+const DIAL: (i32, i32) = (420, 55);
+const DIAL_MARKS: i32 = 41;
+const DIAL_MAJOR: i32 = 13;
+const DIAL_MINOR: i32 = 8;
+const DIAL_BOTTOM: i32 = 8;
+const DIAL_NEEDLE: (i32, i32) = (2, 21);
+const DIAL_NEEDLE_BOTTOM: i32 = 6;
+const HANDLE: (i32, i32) = (21, 3);
+/// A press this close to a crop corner (logical px) takes it.
+const HANDLE_REACH: f32 = 21.0;
+/// The keyboard moves a crop corner by this share of the picture.
+const CROP_STEP: f32 = 0.01;
+/// The slider's stops: -100 to +100.
+const SLIDER_STOPS: u16 = 2 * edit::RANGE as u16 + 1;
+/// A preview of the editor is made from the picture at most this size.
+const EDIT_PREVIEW: u32 = 1600;
+/// Wheel travel that moves the timeline by one line.
+const SCROLL_LINE: i32 = 40;
+
+/// Wake tags.
+const INDEX_WAKE: u64 = 1;
+const DECODE_WAKE: u64 = 2;
+const SAVE_WAKE: u64 = 3;
+const FOLDER_WAKE: u64 = 4;
+
+/// What a control does.
+#[derive(Clone, Debug, PartialEq)]
+enum Target {
+    Shelf(Shelf),
+    Search,
+    ZoomSlider,
+    ZoomOut,
+    ZoomIn,
+    Select,
+    FavouriteSelected,
+    Month(usize),
+    Tile(usize),
+    Back,
+    Previous,
+    Next,
+    Favourite,
+    Edit,
+    Info,
+    Strip(usize),
+    ViewZoomOut,
+    ViewFit,
+    ViewZoomIn,
+    Wallpaper,
+    Cancel,
+    Reset,
+    Save,
+    Rotate,
+    Dial,
+    Flip,
+    Crop,
+    Ratio(Ratio),
+    Slider(usize),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Screen {
+    Library,
+    Viewer,
+    Edit,
+}
+
+/// A line of the timeline: a day's heading or one of its rows.
+#[derive(Clone, Debug)]
+enum Line {
+    Heading(usize),
+    Row(usize, library::Row, bool),
+}
+
+/// What a pointer drag in the stage moves.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Drag {
+    /// The crop corner (0 top left, clockwise) and where the pointer was.
+    Corner(u8, f64, f64),
+    Dial,
+    Pan(f64, f64),
+}
+
+/// The editor's six sliders: their names and fields.
+const SLIDERS: [&str; 6] = [
+    "Exposure",
+    "Contrast",
+    "Highlights",
+    "Shadows",
+    "Saturation",
+    "Warmth",
+];
+
+fn slider_value(a: &Adjust, i: usize) -> i16 {
+    [
+        a.exposure,
+        a.contrast,
+        a.highlights,
+        a.shadows,
+        a.saturation,
+        a.warmth,
+    ][i]
+}
+
+fn set_slider(a: &mut Adjust, i: usize, v: i16) {
+    let v = v.clamp(-edit::RANGE, edit::RANGE);
+    match i {
+        0 => a.exposure = v,
+        1 => a.contrast = v,
+        2 => a.highlights = v,
+        3 => a.shadows = v,
+        4 => a.saturation = v,
+        _ => a.warmth = v,
+    }
+}
+
+fn insets(top: i32, right: i32, bottom: i32, left: i32) -> Insets {
+    Insets {
+        top,
+        right,
+        bottom,
+        left,
+    }
+}
+
+fn hairline() -> Node {
+    Node::row()
+        .height(Size::Fixed(1))
+        .width(Size::Flex(1))
+        .fill(Paint::Hairline)
+}
+
+fn vline() -> Node {
+    Node::row()
+        .width(Size::Fixed(1))
+        .height(Size::Flex(1))
+        .fill(Paint::Hairline)
+}
+
+fn space(height: i32) -> Node {
+    Node::row()
+        .height(Size::Fixed(height))
+        .width(Size::Fixed(1))
+}
+
+fn client(text: &str) -> Text {
+    Text::Client(ClientText::new(text.as_bytes()))
+}
+
+fn color(c: sash_theme::Color) -> Color {
+    let [r, g, b] = [(c.rgb >> 16) as u8, (c.rgb >> 8) as u8, c.rgb as u8];
+    Color { r, g, b, a: 255 }.with_alpha(f32::from(c.alpha) / 100.0)
+}
+
+/// The largest rectangle of `size`'s proportions inside `area` inset by `inset`,
+/// centred (logical or device px alike).
+fn fit_in(area: (f32, f32, f32, f32), inset: (f32, f32), size: (u32, u32)) -> (f32, f32, f32, f32) {
+    let (ax, ay, aw, ah) = area;
+    let (iw, ih) = ((aw - 2.0 * inset.0).max(1.0), (ah - 2.0 * inset.1).max(1.0));
+    let (sw, sh) = (size.0.max(1) as f32, size.1.max(1) as f32);
+    let k = (iw / sw).min(ih / sh);
+    let (w, h) = (sw * k, sh * k);
+    (ax + (aw - w) / 2.0, ay + (ah - h) / 2.0, w, h)
+}
+
+/// A thumbnail cover-fitted to its tile (and faded in the strip).
+struct Thumb {
+    loader: Rc<Loader>,
+    path: PathBuf,
+    orientation: u16,
+    alpha: f32,
+}
+
+impl PictureSource for Thumb {
+    fn raster(&self, width: u32, height: u32) -> Option<Rc<Vec<u8>>> {
+        let image = self
+            .loader
+            .get(&self.path, self.orientation, thumbs::Size::Thumb)?;
+        let pixels = picture::cover(&image, (width, height))?;
+        Some(Rc::new(if self.alpha < 1.0 {
+            picture::faded(&pixels, self.alpha)
+        } else {
+            pixels
+        }))
+    }
+}
+
+/// Draws `image` scaled to `dest` (device px), the part inside `clip`, rounded.
+fn draw_scaled(
+    canvas: &mut Canvas,
+    image: &Image,
+    dest: (f32, f32, f32, f32),
+    clip: Rect,
+    radius: f32,
+) {
+    let (dx, dy, dw, dh) = dest;
+    let x0 = (dx.round() as i32).max(clip.x);
+    let y0 = (dy.round() as i32).max(clip.y);
+    let x1 = ((dx + dw).round() as i32).min(clip.right());
+    let y1 = ((dy + dh).round() as i32).min(clip.bottom());
+    if x1 <= x0 || y1 <= y0 || image.width == 0 || image.height == 0 {
+        return;
+    }
+    let (vw, vh) = ((x1 - x0) as u32, (y1 - y0) as u32);
+    let mut out = vec![0u8; (vw * vh * 4) as usize];
+    let Some(src) = PixmapRef::from_bytes(&image.pixels, image.width, image.height) else {
+        return;
+    };
+    let Some(mut pm) = PixmapMut::from_bytes(&mut out, vw, vh) else {
+        return;
+    };
+    let quality = if dw < image.width as f32 * 0.75 {
+        FilterQuality::Bilinear
+    } else {
+        FilterQuality::Bicubic
+    };
+    let t = Transform::from_scale(dw / image.width as f32, dh / image.height as f32)
+        .post_translate(dx - x0 as f32, dy - y0 as f32);
+    pm.draw_pixmap(
+        0,
+        0,
+        src,
+        &PixmapPaint {
+            quality,
+            ..PixmapPaint::default()
+        },
+        t,
+        None,
+    );
+    canvas.pixels_rounded(&out, vw, vh, x0, y0, radius);
+}
+
+/// A picture shrunk once to about the size it is shown (a large picture scaled down
+/// in one step skips pixels). Kept across rebuilds by the window.
+type Prepared = Rc<RefCell<Option<(PathBuf, (u32, u32), Rc<Image>)>>>;
+
+fn prepared(cache: &Prepared, path: &Path, image: &Image, size: (u32, u32)) -> Rc<Image> {
+    if let Some((p, s, i)) = &*cache.borrow()
+        && p == path
+        && *s == size
+    {
+        return i.clone();
+    }
+    let out = if image.width > size.0 * 2 {
+        Rc::new(picture::scaled(image, size).unwrap_or_else(|| image.clone()))
+    } else {
+        Rc::new(image.clone())
+    };
+    *cache.borrow_mut() = Some((path.to_path_buf(), size, out.clone()));
+    out
+}
+
+/// The viewer's stage: the picture fitted, zoomed and panned (the thumbnail until the
+/// picture is decoded), or a video's plate.
+struct Stage {
+    loader: Rc<Loader>,
+    item: Item,
+    zoom: f32,
+    pan: (f32, f32),
+    cache: Prepared,
+    plate: Color,
+}
+
+impl Painter for Stage {
+    fn paint(&self, canvas: &mut Canvas, rect: Rect) {
+        let s = canvas.scale();
+        let area = (rect.x as f32, rect.y as f32, rect.w as f32, rect.h as f32);
+        let inset = (STAGE_INSET.0 as f32 * s, STAGE_INSET.1 as f32 * s);
+        if self.item.is_video() {
+            let (x, y, w, h) = fit_in(area, inset, (16, 9));
+            canvas.fill_rounded(
+                Rect::new(x as i32, y as i32, w as i32, h as i32),
+                PICTURE_RADIUS * s,
+                self.plate,
+            );
+            return;
+        }
+        let o = self.item.camera.orientation;
+        let image = self
+            .loader
+            .get(&self.item.path, o, thumbs::Size::Full)
+            .or_else(|| self.loader.get(&self.item.path, o, thumbs::Size::Thumb));
+        let Some(image) = image else {
+            return;
+        };
+        let size = if self.item.size.0 > 0 {
+            self.item.size
+        } else {
+            image.size()
+        };
+        let (x, y, w, h) = fit_in(area, inset, size);
+        let (zw, zh) = (w * self.zoom, h * self.zoom);
+        let dest = (
+            x + (w - zw) / 2.0 + self.pan.0 * s,
+            y + (h - zh) / 2.0 + self.pan.1 * s,
+            zw,
+            zh,
+        );
+        let shown = prepared(
+            &self.cache,
+            &self.item.path,
+            &image,
+            (zw.round().max(1.0) as u32, zh.round().max(1.0) as u32),
+        );
+        draw_scaled(canvas, &shown, dest, rect, PICTURE_RADIUS * s);
+    }
+}
+
+/// The details pane's brightness histogram.
+struct Histogram {
+    bins: Rc<Vec<f32>>,
+    color: Color,
+}
+
+impl Painter for Histogram {
+    fn paint(&self, canvas: &mut Canvas, rect: Rect) {
+        let n = self.bins.len().max(1) as i32;
+        for (i, v) in self.bins.iter().enumerate() {
+            let i = i as i32;
+            let x0 = rect.x + i * rect.w / n;
+            let x1 = rect.x + (i + 1) * rect.w / n;
+            let h = (v * rect.h as f32).round() as i32;
+            if h > 0 {
+                canvas.fill(Rect::new(x0, rect.bottom() - h, x1 - x0, h), self.color);
+            }
+        }
+    }
+}
+
+/// The editor's last preview and what it was made from.
+type EditCache = Rc<RefCell<Option<(String, Rc<Image>)>>>;
+
+/// The editor's stage: the edited picture fitted, the crop over it.
+struct EditStage {
+    base: Rc<Image>,
+    path: PathBuf,
+    /// Shared with the window: a slider moved redraws without building again.
+    edit: Rc<std::cell::Cell<Edit>>,
+    cache: EditCache,
+    colours: sash_theme::Gallery,
+}
+
+impl Painter for EditStage {
+    fn paint(&self, canvas: &mut Canvas, rect: Rect) {
+        let s = canvas.scale();
+        let area = (rect.x as f32, rect.y as f32, rect.w as f32, rect.h as f32);
+        let inset = (STAGE_INSET.0 as f32 * s, STAGE_INSET.1 as f32 * s);
+        let edit = self.edit.get();
+        let turned = edit.turned_size(self.base.size());
+        let (x, y, w, h) = fit_in(area, inset, turned);
+        let size = (w.round().max(1.0) as u32, h.round().max(1.0) as u32);
+        let key = format!(
+            "{:?} {} {} {} {:?} {:?}",
+            self.path, edit.turns, edit.flipped, edit.angle, edit.adjust, size
+        );
+        let cached = self
+            .cache
+            .borrow()
+            .as_ref()
+            .filter(|(k, _)| *k == key)
+            .map(|(_, i)| i.clone());
+        let shown = match cached {
+            Some(i) => i,
+            None => {
+                let Some(t) = edit::transformed(
+                    &self.base,
+                    &Edit {
+                        crop: Crop::WHOLE,
+                        ..edit
+                    },
+                ) else {
+                    return;
+                };
+                let Some(mut i) = picture::scaled(&t, size) else {
+                    return;
+                };
+                edit::apply(&mut i.pixels, &edit.adjust);
+                let i = Rc::new(i);
+                *self.cache.borrow_mut() = Some((key, i.clone()));
+                i
+            }
+        };
+        let (px, py) = (x.round() as i32, y.round() as i32);
+        canvas.pixels(&shown.pixels, shown.width, shown.height, px, py);
+        // The crop: the shade outside, the thirds, the edge and the corners.
+        let c = edit.crop;
+        let (pw, ph) = (shown.width as f32, shown.height as f32);
+        let cx0 = px + (c.x * pw).round() as i32;
+        let cy0 = py + (c.y * ph).round() as i32;
+        let cx1 = px + ((c.x + c.w) * pw).round() as i32;
+        let cy1 = py + ((c.y + c.h) * ph).round() as i32;
+        let (pr, pb) = (px + shown.width as i32, py + shown.height as i32);
+        let shade = color(self.colours.shade);
+        canvas.fill(Rect::new(px, py, shown.width as i32, cy0 - py), shade);
+        canvas.fill(Rect::new(px, cy1, shown.width as i32, pb - cy1), shade);
+        canvas.fill(Rect::new(px, cy0, cx0 - px, cy1 - cy0), shade);
+        canvas.fill(Rect::new(cx1, cy0, pr - cx1, cy1 - cy0), shade);
+        let line = (s.round() as i32).max(1);
+        let grid = color(self.colours.crop_grid);
+        for k in 1..3 {
+            let gx = cx0 + (cx1 - cx0) * k / 3;
+            let gy = cy0 + (cy1 - cy0) * k / 3;
+            canvas.fill(Rect::new(gx, cy0, line, cy1 - cy0), grid);
+            canvas.fill(Rect::new(cx0, gy, cx1 - cx0, line), grid);
+        }
+        let edge = Rect::new(cx0, cy0, cx1 - cx0, cy1 - cy0);
+        canvas.ring(edge, 0.0, line, color(self.colours.crop_edge));
+        let (hl, ht) = (
+            (HANDLE.0 as f32 * s).round() as i32,
+            (HANDLE.1 as f32 * s).round() as i32,
+        );
+        let white = color(self.colours.on_picture);
+        for (hx, hy, right, bottom) in [
+            (cx0, cy0, false, false),
+            (cx1, cy0, true, false),
+            (cx1, cy1, true, true),
+            (cx0, cy1, false, true),
+        ] {
+            let x = if right { hx - hl + ht } else { hx - ht };
+            let y = if bottom { hy } else { hy - ht };
+            canvas.fill(Rect::new(x, y, hl, ht), white);
+            let x = if right { hx } else { hx - ht };
+            let y = if bottom { hy - hl + ht } else { hy - ht };
+            canvas.fill(Rect::new(x, y, ht, hl), white);
+        }
+    }
+}
+
+/// The straighten dial's marks and needle.
+struct Dial {
+    angle: i16,
+    tick: Color,
+    tick_minor: Color,
+    needle: Color,
+}
+
+impl Painter for Dial {
+    fn paint(&self, canvas: &mut Canvas, rect: Rect) {
+        let s = canvas.scale();
+        let px = |v: i32| ((v as f32 * s).round() as i32).max(1);
+        let bottom = rect.bottom() - px(DIAL_BOTTOM);
+        let span = (rect.w - 1) as f32;
+        for i in 0..DIAL_MARKS {
+            let x = rect.x + (span * i as f32 / (DIAL_MARKS - 1) as f32).round() as i32;
+            let major = i % 5 == 0;
+            let h = px(if major { DIAL_MAJOR } else { DIAL_MINOR });
+            let c = if major { self.tick } else { self.tick_minor };
+            canvas.fill(Rect::new(x, bottom - h, px(1), h), c);
+        }
+        let per_degree = span / (DIAL_MARKS - 1) as f32;
+        let centre = rect.x as f32 + span / 2.0;
+        let x = centre + f32::from(self.angle) / 10.0 * per_degree;
+        let (nw, nh) = (px(DIAL_NEEDLE.0), px(DIAL_NEEDLE.1));
+        canvas.fill_rounded(
+            Rect::new(
+                (x - nw as f32 / 2.0).round() as i32,
+                rect.bottom() - px(DIAL_NEEDLE_BOTTOM) - nh,
+                nw,
+                nh,
+            ),
+            s,
+            self.needle,
+        );
+    }
+}
+
+/// Where things are on the machine (tests: a temporary directory).
+#[derive(Clone, Debug, Default)]
+pub struct Places {
+    pub home: Option<PathBuf>,
+    /// The watched folders.
+    pub roots: Vec<PathBuf>,
+    /// The favourites' file; None keeps them for this run only.
+    pub store: Option<PathBuf>,
+}
+
+impl Places {
+    pub fn system() -> Self {
+        let home = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .filter(|h| h.is_absolute());
+        let state = std::env::var_os("XDG_STATE_HOME")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .or_else(|| home.as_ref().map(|h| h.join(".local/state")));
+        Self {
+            roots: home.as_deref().map(library::watched).unwrap_or_default(),
+            store: state.map(|s| s.join("sash").join(store::FILE)),
+            home,
+        }
+    }
+}
+
+pub struct GalleryApp {
+    pub ui: Ui,
+    surface: Option<SurfaceId>,
+    icons: Rc<RefCell<IconLoader>>,
+    theme: Theme,
+    values: HashMap<String, String>,
+    glass: bool,
+    blur: bool,
+    pub scale: f32,
+    size: (i32, i32),
+    places: Places,
+    pub items: Rc<Vec<Item>>,
+    /// The first index is running (or waiting for a window).
+    pub indexing: bool,
+    index_rx: Option<mpsc::Receiver<Vec<Item>>>,
+    folder_rx: Option<mpsc::Receiver<(PathBuf, Vec<Item>)>>,
+    stop: Arc<AtomicBool>,
+    waker: Option<sash_ui::app::Waker>,
+    store: Store,
+    loader: Rc<Loader>,
+    today: Civil,
+    pub screen: Screen,
+    shelf: Shelf,
+    search: String,
+    search_field: Option<NodeId>,
+    zoom: usize,
+    top: usize,
+    scroll: i32,
+    selecting: bool,
+    selected: BTreeSet<PathBuf>,
+    /// The viewer: its list (indices into `v_items`) and where it is.
+    v_items: Rc<Vec<Item>>,
+    v_list: Vec<usize>,
+    at: usize,
+    info: bool,
+    view_zoom: usize,
+    pan: (f32, f32),
+    view_cache: Prepared,
+    histograms: RefCell<HashMap<PathBuf, Rc<Vec<f32>>>>,
+    /// The editor: the picture (shrunk for the preview), the edit.
+    edit: Edit,
+    edit_base: Option<Rc<Image>>,
+    edit_cache: EditCache,
+    saving: Option<mpsc::Receiver<Option<PathBuf>>>,
+    can_wallpaper: bool,
+    /// A line under the details (saved, wallpaper set or refused).
+    pub note: Option<Text>,
+    drag: Option<Drag>,
+    modifiers: Modifiers,
+    stage: Option<NodeId>,
+    dial: Option<NodeId>,
+    sliders: Vec<NodeId>,
+    zoom_slider: Option<NodeId>,
+    /// The editor's edit as its stage draws it, the sliders' value labels, Reset and
+    /// Save (changed in place while a slider is dragged).
+    edit_live: Rc<std::cell::Cell<Edit>>,
+    /// The window closed while a copy was being saved: quit after it.
+    closing: bool,
+    value_labels: Vec<NodeId>,
+    edit_buttons: Vec<(NodeId, bool)>,
+    /// The library's body (the sidebar and the page), built again alone when the
+    /// thumbnail size changes (the size slider is being dragged).
+    body: Option<NodeId>,
+    targets: Vec<(NodeId, Target)>,
+    focus_after: Option<Target>,
+}
+
+impl GalleryApp {
+    pub fn new(places: Places) -> Self {
+        let theme = Theme::dark();
+        let ui = Ui::new(Node::column().named("Gallery"), theme, Surface::Chrome);
+        let store = places.store.as_deref().map(Store::load).unwrap_or_default();
+        let now = sash_ui::clock::epoch_now();
+        let mut app = Self {
+            ui,
+            surface: None,
+            icons: Rc::new(RefCell::new(IconLoader::system())),
+            theme,
+            values: HashMap::new(),
+            glass: false,
+            blur: false,
+            scale: 1.0,
+            size: (WINDOW.0 as i32, WINDOW.1 as i32),
+            places,
+            items: Rc::new(Vec::new()),
+            indexing: true,
+            index_rx: None,
+            folder_rx: None,
+            stop: Arc::new(AtomicBool::new(false)),
+            waker: None,
+            store,
+            loader: Rc::new(Loader::inline()),
+            today: Civil::from_unix(now).unwrap_or_default(),
+            screen: Screen::Library,
+            shelf: Shelf::Timeline,
+            search: String::new(),
+            search_field: None,
+            zoom: 2,
+            top: 0,
+            scroll: 0,
+            selecting: false,
+            selected: BTreeSet::new(),
+            v_items: Rc::new(Vec::new()),
+            v_list: Vec::new(),
+            at: 0,
+            info: true,
+            view_zoom: 0,
+            pan: (0.0, 0.0),
+            view_cache: Rc::new(RefCell::new(None)),
+            histograms: RefCell::new(HashMap::new()),
+            edit: Edit::default(),
+            edit_base: None,
+            edit_cache: Rc::new(RefCell::new(None)),
+            saving: None,
+            can_wallpaper: false,
+            note: None,
+            drag: None,
+            modifiers: Modifiers::default(),
+            stage: None,
+            dial: None,
+            sliders: Vec::new(),
+            zoom_slider: None,
+            edit_live: Rc::new(std::cell::Cell::new(Edit::default())),
+            closing: false,
+            value_labels: Vec::new(),
+            edit_buttons: Vec::new(),
+            body: None,
+            targets: Vec::new(),
+            focus_after: None,
+        };
+        app.rebuild();
+        app
+    }
+
+    /// Another icon loader (tests: no machine icons in goldens).
+    pub fn with_icons(mut self, icons: IconLoader) -> Self {
+        self.icons = Rc::new(RefCell::new(icons));
+        self.rebuild();
+        self
+    }
+
+    /// The day the timeline counts from (tests).
+    pub fn with_today(mut self, today: Civil) -> Self {
+        self.today = today;
+        self.rebuild();
+        self
+    }
+
+    /// Opens the window, starts the decoders and the index.
+    pub fn start(&mut self, ctl: &mut Ctl) {
+        self.surface = Some(ctl.create_window(WindowSpec {
+            title: "Gallery".into(),
+            app_id: "sash-gallery".into(),
+            size: WINDOW,
+            min_size: MIN_WINDOW,
+            own_bar: false,
+        }));
+        self.blur = ctl.has_blur();
+        self.can_wallpaper = ctl.has_settings();
+        self.apply_theme();
+        let waker = ctl.waker();
+        self.waker = Some(waker.clone());
+        let wake = waker.clone();
+        self.loader = Rc::new(Loader::threaded(Arc::new(move || wake.wake(DECODE_WAKE))));
+        self.start_index();
+        self.rebuild();
+    }
+
+    /// Indexes the watched folders on a thread; without a window (tests) at once.
+    pub fn start_index(&mut self) {
+        let roots = self.places.roots.clone();
+        let Some(waker) = self.waker.clone() else {
+            let items = library::scan(&roots, &|| false);
+            self.set_items(items);
+            return;
+        };
+        let (send, receive) = mpsc::channel();
+        let stop = self.stop.clone();
+        self.indexing = true;
+        let spawned = std::thread::Builder::new()
+            .name("gallery-index".into())
+            .spawn(move || {
+                let items = library::scan(&roots, &|| stop.load(Ordering::Relaxed));
+                if send.send(items).is_ok() {
+                    waker.wake(INDEX_WAKE);
+                }
+            });
+        if spawned.is_ok() {
+            self.index_rx = Some(receive);
+        } else {
+            self.indexing = false;
+        }
+    }
+
+    /// The library's items (from the index; tests call it directly).
+    pub fn set_items(&mut self, items: Vec<Item>) {
+        self.items = Rc::new(items);
+        self.indexing = false;
+        self.loader.forget_failures();
+        let max = self.lines().len().saturating_sub(1);
+        self.top = self.top.min(max);
+        self.rebuild();
+    }
+
+    /// Opens a picture given by path (from Files, the launcher or the command line):
+    /// the viewer at once, then its folder's other pictures.
+    pub fn open_path(&mut self, path: &Path) {
+        if !path.is_absolute() {
+            return;
+        }
+        let Some(item) = library::item(path, 0, None) else {
+            return;
+        };
+        self.v_items = Rc::new(vec![item]);
+        self.v_list = vec![0];
+        self.at = 0;
+        self.show_viewer();
+        let Some(dir) = path.parent().map(Path::to_path_buf) else {
+            return;
+        };
+        let wanted = path.to_path_buf();
+        match self.waker.clone() {
+            None => {
+                let items = library::scan_folder(&dir);
+                self.folder_scanned(wanted, items);
+            }
+            Some(waker) => {
+                let (send, receive) = mpsc::channel();
+                let spawned = std::thread::Builder::new()
+                    .name("gallery-folder".into())
+                    .spawn(move || {
+                        let items = library::scan_folder(&dir);
+                        if send.send((wanted, items)).is_ok() {
+                            waker.wake(FOLDER_WAKE);
+                        }
+                    });
+                if spawned.is_ok() {
+                    self.folder_rx = Some(receive);
+                }
+            }
+        }
+    }
+
+    fn folder_scanned(&mut self, wanted: PathBuf, items: Vec<Item>) {
+        // Still showing what was opened?
+        if self.screen == Screen::Library || self.current().is_none_or(|i| i.path != wanted) {
+            return;
+        }
+        let Some(at) = items.iter().position(|i| i.path == wanted) else {
+            return;
+        };
+        self.v_list = (0..items.len()).collect();
+        self.v_items = Rc::new(items);
+        self.at = at;
+        self.rebuild();
+    }
+
+    // ---- What is shown -------------------------------------------------------------
+
+    fn is_favourite(&self, item: &Item) -> bool {
+        self.store.favourites.contains(&item.path)
+    }
+
+    /// The library's items on the shelf and matching the search (indices).
+    fn shown(&self) -> Vec<usize> {
+        self.items
+            .iter()
+            .enumerate()
+            .filter(|(_, it)| self.shelf.holds(it, self.is_favourite(it)))
+            .filter(|(_, it)| library::matches(it, &self.search))
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    fn page_width(&self) -> i32 {
+        (self.size.0 - SIDEBAR - 1 - PAGE_LEFT - PAGE_RIGHT).max(1)
+    }
+
+    /// The days and the timeline's lines for the page's width.
+    fn days_and_lines(&self, shown: &[usize]) -> (Vec<Day>, Vec<Line>) {
+        let refs: Vec<&Item> = shown.iter().map(|&i| &self.items[i]).collect();
+        let days = library::days(&refs);
+        let mut lines = Vec::new();
+        let width = self.page_width();
+        let target = ROW_HEIGHTS[self.zoom.min(ROW_HEIGHTS.len() - 1)];
+        for (d, day) in days.iter().enumerate() {
+            lines.push(Line::Heading(d));
+            let aspects: Vec<f32> = day.items.iter().map(|&i| refs[i].aspect()).collect();
+            let rows = library::justify(&aspects, width, target, THUMB_GAP);
+            let n = rows.len();
+            for (r, row) in rows.into_iter().enumerate() {
+                lines.push(Line::Row(d, row, r + 1 == n));
+            }
+        }
+        (days, lines)
+    }
+
+    fn lines(&self) -> Vec<Line> {
+        self.days_and_lines(&self.shown()).1
+    }
+
+    fn current(&self) -> Option<&Item> {
+        self.v_list.get(self.at).and_then(|&i| self.v_items.get(i))
+    }
+
+    // ---- Settings ------------------------------------------------------------------
+
+    fn value(&self, key: &str) -> &str {
+        self.values.get(key).map(String::as_str).unwrap_or("")
+    }
+
+    fn apply_theme(&mut self) {
+        let mode = match self.value("appearance") {
+            "light" => sash_theme::Mode::Light,
+            _ => sash_theme::Mode::Dark,
+        };
+        let accent = sash_theme::Accent::from_key(self.value("accent")).unwrap_or_default();
+        let theme = Theme::with(mode, accent);
+        if theme != self.theme {
+            self.theme = theme;
+            self.ui.set_theme(theme);
+        }
+        self.glass = self.blur && self.value("effects.glass") != "off";
+        self.ui.set_glass(self.glass);
+        let icon_theme = self.value("icon_theme").to_owned();
+        let icons_new = {
+            let mut loader = self.icons.borrow_mut();
+            let before = loader.theme().to_owned();
+            loader.set_theme(&icon_theme) && loader.theme() != before
+        };
+        let font = self
+            .value("font.size")
+            .parse::<u32>()
+            .unwrap_or(sash_ui::tree::BASE_FONT_SIZE);
+        if font != sash_ui::tree::font_size() {
+            sash_ui::tree::set_font_size(font);
+            self.ui.text_changed();
+        } else if icons_new {
+            self.ui.icons_changed();
+        }
+        if sash_ui::theme::apply_transparency(self.value("transparency")) {
+            self.ui.redraw_all();
+        }
+    }
+
+    /// Sets a setting as sash-wm would send it, then its "done" (tests: the light
+    /// theme).
+    pub fn set_value_for_tests(&mut self, key: &str, value: &str) {
+        self.values.insert(key.to_owned(), value.to_owned());
+        self.apply_theme();
+        self.rebuild();
+    }
+
+    /// Whether "Set as wallpaper" works (sash-wm started Gallery; tests).
+    pub fn set_can_wallpaper(&mut self, on: bool) {
+        self.can_wallpaper = on;
+        self.rebuild();
+    }
+
+    fn apply_blur(&mut self, ctl: &mut Ctl) {
+        let Some(surface) = self.surface else {
+            return;
+        };
+        if !ctl.has_blur() {
+            return;
+        }
+        let (w, h) = (
+            (self.size.0 as f32 * self.scale) as i32,
+            (self.size.1 as f32 * self.scale) as i32,
+        );
+        let region = self.glass.then(|| (Rect::new(0, 0, w, h), WINDOW_RADIUS));
+        ctl.set_blur(surface, region);
+    }
+
+    pub fn set_size(&mut self, size: (i32, i32)) {
+        self.size = size;
+        self.ui.resize(size.0, size.1);
+        self.rebuild();
+    }
+
+    pub fn set_scale(&mut self, scale: f32) {
+        self.scale = scale;
+        self.ui.set_scale(scale);
+        self.rebuild();
+    }
+
+    // ---- Building ------------------------------------------------------------------
+
+    fn symbol(&self, symbol: Symbol) -> Rc<dyn IconSource> {
+        SymbolIcon::new(self.icons.clone(), symbol)
+    }
+
+    fn gallery(&self) -> sash_theme::Gallery {
+        self.theme.tokens.gallery()
+    }
+
+    fn target(&self, node: NodeId) -> Option<Target> {
+        self.targets
+            .iter()
+            .find(|(n, _)| *n == node)
+            .map(|(_, t)| t.clone())
+    }
+
+    fn node_of(&self, target: &Target) -> Option<NodeId> {
+        self.targets
+            .iter()
+            .find(|(_, t)| t == target)
+            .map(|(n, _)| *n)
+    }
+
+    pub fn rebuild(&mut self) {
+        self.ui.begin_batch();
+        self.rebuild_now();
+        self.ui.end_batch();
+    }
+
+    fn rebuild_now(&mut self) {
+        let focused = self.ui.focused();
+        let focused_target = focused.and_then(|f| self.target(f));
+        let search_focused = focused.is_some() && focused == self.search_field;
+        self.targets.clear();
+        self.search_field = None;
+        self.stage = None;
+        self.dial = None;
+        self.sliders.clear();
+        self.value_labels.clear();
+        self.edit_buttons.clear();
+        self.body = None;
+        self.edit_live.set(self.edit);
+        self.zoom_slider = None;
+        let root = self.ui.root();
+        let children = self
+            .ui
+            .tree()
+            .get(root)
+            .map(|n| n.children().to_vec())
+            .unwrap_or_default();
+        for c in children {
+            self.ui.remove(c);
+        }
+        match self.screen {
+            Screen::Library => self.build_library(root),
+            Screen::Viewer => self.build_viewer(root),
+            Screen::Edit => self.build_edit(root),
+        }
+        let want = self.focus_after.take().or(if search_focused {
+            Some(Target::Search)
+        } else {
+            focused_target
+        });
+        if let Some(t) = want {
+            let node = match t {
+                Target::Search => self.search_field,
+                t => self.node_of(&t),
+            };
+            self.ui.refocus(node);
+        }
+    }
+
+    fn toolbar(&mut self, root: NodeId) -> NodeId {
+        let bar = self.ui.add(
+            root,
+            Node::row()
+                .width(Size::Flex(1))
+                .height(Size::Fixed(TOOLBAR))
+                .padding(insets(0, 13, 0, 13))
+                .spacing(8)
+                .align(Align::Center),
+        );
+        self.ui.add(root, hairline());
+        bar
+    }
+
+    /// A 34 x 34 button with a glyph; `on` shows a toggle that is on.
+    fn icon_button(
+        &mut self,
+        parent: NodeId,
+        symbol: Symbol,
+        name: &str,
+        target: Target,
+        enabled: bool,
+        on: Option<bool>,
+    ) {
+        let mut node = Node::stack()
+            .width(Size::Fixed(BUTTON))
+            .height(Size::Fixed(BUTTON))
+            .align(Align::Center)
+            .radius(RADIUS)
+            .pressable(name.to_owned())
+            .disabled(!enabled);
+        node = match on {
+            Some(true) => node
+                .fill(Paint::Overlay(Overlay::Strong))
+                .ring(Paint::Token(self.theme.tokens.outline_focused), 1.0)
+                .checked(true),
+            Some(false) => node.fill(Paint::Overlay(Overlay::Pressed)).checked(false),
+            None => node.fill(Paint::Overlay(Overlay::Pressed)),
+        };
+        let id = self.ui.add(parent, node);
+        let level = if enabled {
+            TextLevel::Primary
+        } else {
+            TextLevel::Secondary
+        };
+        self.ui.add(
+            id,
+            Node::icon(self.symbol(symbol))
+                .icon_size(GLYPH)
+                .level(level),
+        );
+        self.targets.push((id, target));
+    }
+
+    /// A 34 high button with text (and a glyph).
+    fn text_button(
+        &mut self,
+        parent: NodeId,
+        symbol: Option<Symbol>,
+        label: &str,
+        target: Target,
+        enabled: bool,
+        accent: bool,
+    ) -> NodeId {
+        let pad = if symbol.is_some() { 10 } else { 13 };
+        let mut node = Node::row()
+            .height(Size::Fixed(BUTTON))
+            .padding(insets(0, 13, 0, pad))
+            .spacing(8)
+            .align(Align::Center)
+            .radius(RADIUS)
+            .pressable(label.to_owned())
+            .disabled(!enabled);
+        node = if accent {
+            node.fill(Paint::Accent).padding(insets(0, 16, 0, 16))
+        } else {
+            node.fill(Paint::Overlay(Overlay::Pressed))
+        };
+        let id = self.ui.add(parent, node);
+        let level = match (accent, enabled) {
+            (true, _) => TextLevel::OnAccent,
+            (false, true) => TextLevel::Primary,
+            (false, false) => TextLevel::Secondary,
+        };
+        if let Some(symbol) = symbol {
+            self.ui.add(
+                id,
+                Node::icon(self.symbol(symbol))
+                    .icon_size(GLYPH)
+                    .level(level),
+            );
+        }
+        let style = if accent {
+            TextStyle::HEADER
+        } else {
+            TextStyle::LABEL
+        };
+        self.ui.add(
+            id,
+            Node::label(label.to_owned()).text_style(style).level(level),
+        );
+        self.targets.push((id, target));
+        id
+    }
+
+    /// Two lines: a title and the line under it.
+    fn title(&mut self, parent: NodeId, title: Text, line: Text) {
+        let col = self.ui.add(
+            parent,
+            Node::column()
+                .padding(insets(0, 0, 0, 5))
+                .spacing(2)
+                .width(Size::Flex(1)),
+        );
+        self.ui
+            .add(col, Node::label(title).text_style(TextStyle::HEADER));
+        self.ui
+            .add(col, Node::label(line).level(TextLevel::Secondary));
+    }
+
+    // ---- The library ---------------------------------------------------------------
+
+    fn build_library(&mut self, root: NodeId) {
+        let bar = self.toolbar(root);
+        let middle = self.ui.add(
+            bar,
+            Node::row()
+                .width(Size::Flex(1))
+                .align(Align::Center)
+                .padding(insets(0, 0, 0, BUTTON + 8)),
+        );
+        let centre = self.ui.add(
+            middle,
+            Node::row().width(Size::Flex(1)).align(Align::Center),
+        );
+        let _ = centre;
+        let field = self.ui.add(
+            middle,
+            Node::text_field(
+                "Search by date, folder or file name",
+                Some(self.symbol(Symbol::Search)),
+            )
+            .small()
+            .width(Size::Fixed(SEARCH_WIDTH)),
+        );
+        self.ui.add(
+            middle,
+            Node::row().width(Size::Flex(1)).align(Align::Center),
+        );
+        self.search_field = Some(field);
+        if !self.search.is_empty() {
+            let text = self.search.clone();
+            self.ui.set_field_text(field, &text);
+        }
+        // The thumbnail size.
+        let pill = self.ui.add(
+            bar,
+            Node::row()
+                .height(Size::Fixed(BUTTON))
+                .padding(insets(0, 10, 0, 10))
+                .spacing(8)
+                .align(Align::Center)
+                .radius(RADIUS)
+                .fill(Paint::Overlay(Overlay::Pressed))
+                .named("Thumbnail size")
+                .group(),
+        );
+        for (symbol, name, target, enabled) in [
+            (
+                Symbol::ZoomOut,
+                "Smaller thumbnails",
+                Target::ZoomOut,
+                self.zoom > 0,
+            ),
+            (
+                Symbol::ZoomIn,
+                "Larger thumbnails",
+                Target::ZoomIn,
+                self.zoom + 1 < ROW_HEIGHTS.len(),
+            ),
+        ] {
+            if target == Target::ZoomIn {
+                let slider = self.ui.add(
+                    pill,
+                    Node::slider(self.zoom as u16, ROW_HEIGHTS.len() as u16)
+                        .named("Thumbnail size")
+                        .width(Size::Fixed(ZOOM_SLIDER)),
+                );
+                self.zoom_slider = Some(slider);
+                self.targets.push((slider, Target::ZoomSlider));
+            }
+            let id = self.ui.add(
+                pill,
+                Node::stack()
+                    .width(Size::Fixed(GLYPH))
+                    .height(Size::Fixed(GLYPH))
+                    .align(Align::Center)
+                    .pressable(name)
+                    .disabled(!enabled),
+            );
+            self.ui.add(
+                id,
+                Node::icon(self.symbol(symbol))
+                    .icon_size(GLYPH)
+                    .level(if enabled {
+                        TextLevel::Primary
+                    } else {
+                        TextLevel::Secondary
+                    }),
+            );
+            self.targets.push((id, target));
+        }
+        if self.selecting {
+            let n = self.selected.len();
+            if n > 0 {
+                self.text_button(
+                    bar,
+                    Some(Symbol::Heart),
+                    &format!("Add {} to Favourites", library::thousands(n)),
+                    Target::FavouriteSelected,
+                    true,
+                    false,
+                );
+            }
+            self.text_button(bar, None, "Done", Target::Select, true, false);
+        } else {
+            let any = !self.items.is_empty();
+            self.text_button(bar, None, "Select", Target::Select, any, false);
+        }
+        let body = self
+            .ui
+            .add(root, Node::row().width(Size::Flex(1)).height(Size::Flex(1)));
+        self.body = Some(body);
+        self.build_body(body);
+    }
+
+    fn build_body(&mut self, body: NodeId) {
+        self.build_sidebar(body);
+        self.ui.add(body, vline());
+        self.build_timeline(body);
+    }
+
+    /// Builds the library's sidebar and page again, keeping the toolbar (the size
+    /// slider under the pointer); the zoom buttons follow the size.
+    fn rebuild_body(&mut self) {
+        let Some(body) = self.body.filter(|_| self.screen == Screen::Library) else {
+            return self.rebuild();
+        };
+        self.ui.begin_batch();
+        let children = self
+            .ui
+            .tree()
+            .get(body)
+            .map(|n| n.children().to_vec())
+            .unwrap_or_default();
+        for c in children {
+            self.ui.remove(c);
+        }
+        let tree = self.ui.tree();
+        let live: Vec<(NodeId, Target)> = self
+            .targets
+            .drain(..)
+            .filter(|(n, _)| tree.get(*n).is_some())
+            .collect();
+        self.targets = live;
+        self.build_body(body);
+        for (target, enabled) in [
+            (Target::ZoomOut, self.zoom > 0),
+            (Target::ZoomIn, self.zoom + 1 < ROW_HEIGHTS.len()),
+        ] {
+            if let Some(id) = self.node_of(&target) {
+                self.ui.set_disabled(id, !enabled);
+                let glyph = self
+                    .ui
+                    .tree()
+                    .get(id)
+                    .and_then(|n| n.children().first().copied());
+                if let Some(glyph) = glyph {
+                    self.ui.set_level(
+                        glyph,
+                        if enabled {
+                            TextLevel::Primary
+                        } else {
+                            TextLevel::Secondary
+                        },
+                    );
+                }
+            }
+        }
+        if let Some(slider) = self.zoom_slider {
+            self.ui.set_slider_value(slider, self.zoom as u16);
+        }
+        self.ui.end_batch();
+    }
+
+    fn side_row(
+        &mut self,
+        parent: NodeId,
+        symbol: Option<Symbol>,
+        label: Text,
+        count: usize,
+        shelf: Shelf,
+    ) {
+        let selected = self.shelf == shelf;
+        let indent = if symbol.is_some() { 10 } else { SUB_INDENT };
+        let name = match &label {
+            Text::Own(o) => Text::Own(o.clone()),
+            Text::Client(c) => Text::Client(c.clone()),
+        };
+        let mut row = Node::row()
+            .width(Size::Flex(1))
+            .height(Size::Fixed(ROW))
+            .padding(insets(0, 10, 0, indent))
+            .spacing(10)
+            .align(Align::Center)
+            .radius(RADIUS)
+            .pressable(name)
+            .checked(selected);
+        if selected {
+            row = row.fill(Paint::Overlay(Overlay::Strong));
+        }
+        let id = self.ui.add(parent, row);
+        let level = if selected {
+            TextLevel::Primary
+        } else {
+            TextLevel::Secondary
+        };
+        if let Some(symbol) = symbol {
+            self.ui.add(
+                id,
+                Node::icon(self.symbol(symbol))
+                    .icon_size(GLYPH)
+                    .level(level),
+            );
+        }
+        self.ui.add(
+            id,
+            Node::label(label)
+                .text_style(TextStyle::LABEL)
+                .level(level)
+                .width(Size::Flex(1)),
+        );
+        self.ui.add(
+            id,
+            Node::label(library::thousands(count)).level(TextLevel::Tertiary),
+        );
+        self.targets.push((id, Target::Shelf(shelf)));
+    }
+
+    fn build_sidebar(&mut self, body: NodeId) {
+        let side = self.ui.add(
+            body,
+            Node::column()
+                .width(Size::Fixed(SIDEBAR))
+                .height(Size::Flex(1))
+                .padding(insets(13, 10, 13, 13))
+                .named("Library")
+                .group(),
+        );
+        let favourites = self.items.iter().filter(|i| self.is_favourite(i)).count();
+        self.side_row(
+            side,
+            Some(Symbol::Photo),
+            "Timeline".into(),
+            self.items.len(),
+            Shelf::Timeline,
+        );
+        self.side_row(
+            side,
+            Some(Symbol::Heart),
+            "Favourites".into(),
+            favourites,
+            Shelf::Favourites,
+        );
+        let header = self
+            .ui
+            .add(side, Node::row().padding(insets(16, 10, 6, 10)));
+        self.ui.add(
+            header,
+            Node::label("Folders")
+                .text_style(TextStyle::HEADER)
+                .level(TextLevel::Tertiary),
+        );
+        // Each watched folder, and the folders in it (by name).
+        let roots = self.places.roots.clone();
+        for (r, root) in roots.iter().enumerate() {
+            let mut subs: BTreeMap<std::ffi::OsString, usize> = BTreeMap::new();
+            let mut count = 0;
+            for it in self.items.iter().filter(|i| i.root == r) {
+                count += 1;
+                if let Some(s) = &it.sub {
+                    *subs.entry(s.clone()).or_default() += 1;
+                }
+            }
+            if count == 0 && !root.is_dir() {
+                continue;
+            }
+            let name = root
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let symbol = if r == 1 {
+                Symbol::Movie
+            } else {
+                Symbol::Folder
+            };
+            self.side_row(side, Some(symbol), client(&name), count, Shelf::Root(r));
+            for (sub, n) in subs.into_iter().take(MAX_SUBFOLDERS) {
+                let label = client(&sub.to_string_lossy());
+                self.side_row(side, None, label, n, Shelf::Sub(r, sub));
+            }
+        }
+        self.ui.add(side, Node::spacer());
+        let status = self.ui.add(
+            side,
+            Node::column().padding(insets(8, 10, 0, 10)).spacing(3),
+        );
+        let watching = match roots.iter().filter(|r| r.is_dir()).count() {
+            1 => "Watching 1 folder".to_owned(),
+            n => format!("Watching {n} folders"),
+        };
+        self.ui
+            .add(status, Node::label(watching).level(TextLevel::Tertiary));
+        let state = if self.indexing {
+            "Looking for pictures\u{2026}"
+        } else {
+            "Up to date"
+        };
+        self.ui
+            .add(status, Node::label(state).level(TextLevel::Tertiary));
+    }
+
+    fn build_timeline(&mut self, body: NodeId) {
+        let page = self.ui.add(
+            body,
+            Node::row()
+                .width(Size::Flex(1))
+                .height(Size::Flex(1))
+                .fill(Paint::Surface(Surface::Page))
+                .radius(0.0)
+                .padding(insets(PAGE_TOP, SCRUBBER_MARGIN.0, 0, PAGE_LEFT))
+                .spacing(PAGE_RIGHT - SCRUBBER - SCRUBBER_MARGIN.0),
+        );
+        let column = self.ui.add(
+            page,
+            Node::column()
+                .width(Size::Fixed(self.page_width()))
+                .height(Size::Flex(1))
+                .named("Pictures")
+                .group(),
+        );
+        let shown = self.shown();
+        if shown.is_empty() {
+            let (title, line) = if self.indexing {
+                ("Looking for pictures\u{2026}", "")
+            } else if !self.search.is_empty() {
+                ("Nothing matches", "Try a date, a folder or part of a name.")
+            } else if self.shelf == Shelf::Favourites {
+                (
+                    "No favourites yet",
+                    "Mark a picture with the heart in the viewer.",
+                )
+            } else {
+                (
+                    "No pictures yet",
+                    "Pictures and videos in your Pictures and Videos folders show here.",
+                )
+            };
+            self.ui.add(column, space(55));
+            self.ui
+                .add(column, Node::label(title).text_style(TextStyle::TITLE));
+            self.ui.add(column, space(8));
+            self.ui
+                .add(column, Node::label(line).level(TextLevel::Secondary));
+            return;
+        }
+        let (days, lines) = self.days_and_lines(&shown);
+        self.top = self.top.min(lines.len().saturating_sub(1));
+        let room = self.size.1 - TOOLBAR - 1 - PAGE_TOP;
+        let mut used = 0;
+        let g = self.gallery();
+        for line in &lines[self.top..] {
+            if used >= room {
+                break;
+            }
+            match line {
+                Line::Heading(d) => {
+                    let day = &days[*d];
+                    let (title, date) = library::heading(day, self.today);
+                    let (photos, videos) = day.items.iter().fold((0, 0), |(p, v), &i| {
+                        if self.items[shown[i]].is_video() {
+                            (p, v + 1)
+                        } else {
+                            (p + 1, v)
+                        }
+                    });
+                    let head = self.ui.add(
+                        column,
+                        Node::row()
+                            .width(Size::Flex(1))
+                            .height(Size::Fixed(DAY_HEAD))
+                            .spacing(10)
+                            .align(Align::Center),
+                    );
+                    self.ui
+                        .add(head, Node::label(title).text_style(TextStyle::TITLE));
+                    self.ui
+                        .add(head, Node::label(date).level(TextLevel::Secondary));
+                    self.ui.add(head, Node::spacer());
+                    self.ui.add(
+                        head,
+                        Node::label(library::count_text(photos, videos)).level(TextLevel::Tertiary),
+                    );
+                    self.ui.add(column, space(DAY_HEAD_GAP));
+                    used += DAY_HEAD + DAY_HEAD_GAP;
+                }
+                Line::Row(d, row, last) => {
+                    let r = self.ui.add(
+                        column,
+                        Node::row()
+                            .height(Size::Fixed(row.height))
+                            .spacing(THUMB_GAP),
+                    );
+                    for (k, &i) in row.items.iter().enumerate() {
+                        let index = shown[days[*d].items[i]];
+                        self.tile(r, index, row.widths[k], row.height, &g);
+                    }
+                    let gap = if *last { DAY_GAP } else { THUMB_GAP };
+                    self.ui.add(column, space(gap));
+                    used += row.height + gap;
+                }
+            }
+        }
+        self.build_scrubber(page, &days, &lines);
+    }
+
+    fn tile(&mut self, parent: NodeId, index: usize, w: i32, h: i32, g: &sash_theme::Gallery) {
+        let item = self.items[index].clone();
+        let selected = self.selecting && self.selected.contains(&item.path);
+        let mut name = item.name();
+        if item.is_video() {
+            name.push_str(", video");
+        }
+        let mut node = Node::stack()
+            .width(Size::Fixed(w))
+            .height(Size::Fixed(h))
+            .radius(THUMB_RADIUS)
+            .fill(Paint::Token(g.plate))
+            .pressable(client(&name));
+        if self.selecting {
+            node = node.checked(selected);
+        }
+        if selected {
+            node = node.ring(Paint::Accent, 2.0);
+        }
+        if !item.is_video() {
+            node = node.picture(Rc::new(Thumb {
+                loader: self.loader.clone(),
+                path: item.path.clone(),
+                orientation: item.camera.orientation,
+                alpha: 1.0,
+            }));
+        }
+        let id = self.ui.add(parent, node);
+        self.targets.push((id, Target::Tile(index)));
+        let on = TextLevel::Fixed(g.on_picture);
+        if self.is_favourite(&item) {
+            let corner = self.ui.add(
+                id,
+                Node::row()
+                    .width(Size::Flex(1))
+                    .height(Size::Flex(1))
+                    .padding(insets(BADGE_INSET, BADGE_INSET, 0, 0)),
+            );
+            self.ui.add(corner, Node::spacer());
+            self.ui.add(
+                corner,
+                Node::icon(self.symbol(Symbol::HeartFilled))
+                    .icon_size(GLYPH)
+                    .level(on),
+            );
+        }
+        if item.is_video() {
+            let corner = self.ui.add(
+                id,
+                Node::column()
+                    .width(Size::Flex(1))
+                    .height(Size::Flex(1))
+                    .padding(insets(0, 0, BADGE_INSET, BADGE_INSET)),
+            );
+            self.ui.add(corner, Node::spacer());
+            let badge = self.ui.add(
+                corner,
+                Node::row()
+                    .height(Size::Fixed(BADGE))
+                    .padding(insets(0, 8, 0, 5))
+                    .spacing(4)
+                    .align(Align::Center)
+                    .radius(BADGE as f32 / 2.0)
+                    .fill(Paint::Token(g.badge)),
+            );
+            self.ui.add(
+                badge,
+                Node::icon(self.symbol(Symbol::Movie))
+                    .icon_size(13)
+                    .level(on),
+            );
+            self.ui.add(
+                badge,
+                Node::label("Video").text_style(TextStyle::LABEL).level(on),
+            );
+        }
+    }
+
+    /// The months of this year and the years before, newest first; the one at the top
+    /// of the page is marked.
+    fn build_scrubber(&mut self, page: NodeId, days: &[Day], lines: &[Line]) {
+        let column = self.ui.add(
+            page,
+            Node::column()
+                .width(Size::Fixed(SCRUBBER))
+                .height(Size::Flex(1))
+                .padding(insets(
+                    SCRUBBER_MARGIN.1 - PAGE_TOP,
+                    0,
+                    SCRUBBER_MARGIN.1,
+                    0,
+                ))
+                .align(Align::End)
+                .named("Dates")
+                .group(),
+        );
+        let label = |d: &Day| {
+            if d.date.year == self.today.year {
+                d.date.short_month().to_owned()
+            } else {
+                d.date.year.to_string()
+            }
+        };
+        let mut marks: Vec<(String, usize)> = Vec::new();
+        for (l, line) in lines.iter().enumerate() {
+            if let Line::Heading(d) = line {
+                let text = label(&days[*d]);
+                if marks.last().is_none_or(|(t, _)| *t != text) {
+                    marks.push((text, l));
+                }
+            }
+        }
+        let room = (self.size.1 - TOOLBAR - 1 - 2 * SCRUBBER_MARGIN.1) / SCRUB_ROW;
+        let room = room.max(1) as usize;
+        if marks.len() > room {
+            // Every n-th, the first always.
+            let step = marks.len().div_ceil(room);
+            marks = marks.into_iter().step_by(step).collect();
+        }
+        let current = marks.iter().rposition(|(_, l)| *l <= self.top).unwrap_or(0);
+        let n = marks.len();
+        for (k, (text, line)) in marks.into_iter().enumerate() {
+            let on = k == current;
+            let mut node = Node::row()
+                .height(Size::Fixed(SCRUB_ROW))
+                .padding(insets(0, 8, 0, 8))
+                .align(Align::Center)
+                .radius(SCRUB_ROW as f32 / 2.0)
+                .pressable(text.clone())
+                .checked(on);
+            if on {
+                node = node.fill(Paint::Overlay(Overlay::Strong));
+            }
+            let id = self.ui.add(column, node);
+            let style = if on {
+                TextStyle::HEADER
+            } else {
+                TextStyle::SMALL
+            };
+            let level = if on {
+                TextLevel::Primary
+            } else {
+                TextLevel::Tertiary
+            };
+            self.ui
+                .add(id, Node::label(text).text_style(style).level(level));
+            self.targets.push((id, Target::Month(line)));
+            if k + 1 < n {
+                self.ui.add(column, Node::spacer());
+            }
+        }
+    }
+
+    // ---- The viewer ----------------------------------------------------------------
+
+    fn histogram_of(&self, item: &Item) -> Option<Rc<Vec<f32>>> {
+        if let Some(h) = self.histograms.borrow().get(&item.path) {
+            return Some(h.clone());
+        }
+        let o = item.camera.orientation;
+        let image = self
+            .loader
+            .get(&item.path, o, thumbs::Size::Full)
+            .or_else(|| self.loader.get(&item.path, o, thumbs::Size::Thumb))?;
+        let bins = Rc::new(edit::histogram(&image.pixels, HISTOGRAM_BINS));
+        let mut h = self.histograms.borrow_mut();
+        if h.len() > 64 {
+            h.clear();
+        }
+        h.insert(item.path.clone(), bins.clone());
+        Some(bins)
+    }
+
+    fn build_viewer(&mut self, root: NodeId) {
+        let Some(item) = self.current().cloned() else {
+            self.screen = Screen::Library;
+            return self.build_library(root);
+        };
+        let g = self.gallery();
+        let bar = self.toolbar(root);
+        self.icon_button(
+            bar,
+            Symbol::Back,
+            "Back to the library",
+            Target::Back,
+            true,
+            None,
+        );
+        let when = dates::when(item.taken, self.today);
+        self.title(bar, client(&item.name()), when.into());
+        let fav = self.is_favourite(&item);
+        self.icon_button(
+            bar,
+            if fav {
+                Symbol::HeartFilled
+            } else {
+                Symbol::Heart
+            },
+            "Favourite",
+            Target::Favourite,
+            true,
+            Some(fav),
+        );
+        self.text_button(
+            bar,
+            Some(Symbol::Sliders),
+            "Edit",
+            Target::Edit,
+            !item.is_video(),
+            false,
+        );
+        self.icon_button(
+            bar,
+            Symbol::DetailsPane,
+            "Details",
+            Target::Info,
+            true,
+            Some(self.info),
+        );
+        let body = self
+            .ui
+            .add(root, Node::row().width(Size::Flex(1)).height(Size::Flex(1)));
+        let left = self.ui.add(
+            body,
+            Node::column().width(Size::Flex(1)).height(Size::Flex(1)),
+        );
+        let stage = self.ui.add(
+            left,
+            Node::stack()
+                .width(Size::Flex(1))
+                .height(Size::Flex(1))
+                .fill(Paint::Token(g.stage))
+                .radius(0.0)
+                .painter(Rc::new(Stage {
+                    loader: self.loader.clone(),
+                    item: item.clone(),
+                    zoom: ZOOMS[self.view_zoom],
+                    pan: self.pan,
+                    cache: self.view_cache.clone(),
+                    plate: color(g.plate),
+                }))
+                .named(client(&item.name())),
+        );
+        self.stage = Some(stage);
+        if item.is_video() {
+            let note = self.ui.add(
+                stage,
+                Node::column()
+                    .width(Size::Flex(1))
+                    .height(Size::Flex(1))
+                    .align(Align::Center)
+                    .spacing(8),
+            );
+            self.ui.add(note, Node::spacer());
+            self.ui.add(
+                note,
+                Node::icon(self.symbol(Symbol::Movie))
+                    .icon_size(34)
+                    .level(TextLevel::Fixed(g.on_picture)),
+            );
+            self.ui.add(
+                note,
+                Node::label("Videos cannot play yet")
+                    .text_style(TextStyle::SUBTITLE)
+                    .level(TextLevel::Fixed(g.on_picture)),
+            );
+            self.ui.add(note, Node::spacer());
+        }
+        let arrows = self.ui.add(
+            stage,
+            Node::row()
+                .width(Size::Flex(1))
+                .height(Size::Flex(1))
+                .padding(insets(0, ROUND_INSET, 0, ROUND_INSET))
+                .align(Align::Center),
+        );
+        let n = self.v_list.len();
+        self.round_button(
+            arrows,
+            Symbol::ChevronLeft,
+            "Previous",
+            Target::Previous,
+            self.at > 0,
+        );
+        self.ui.add(arrows, Node::spacer());
+        self.round_button(
+            arrows,
+            Symbol::ChevronRight,
+            "Next",
+            Target::Next,
+            self.at + 1 < n,
+        );
+        self.ui.add(left, hairline());
+        self.build_strip(left, n);
+        if self.info {
+            self.ui.add(body, vline());
+            self.build_details(body, &item);
+        }
+    }
+
+    fn round_button(
+        &mut self,
+        parent: NodeId,
+        symbol: Symbol,
+        name: &str,
+        target: Target,
+        enabled: bool,
+    ) {
+        let g = self.gallery();
+        if !enabled {
+            // Kept in place, not shown (nothing before the first or after the last).
+            self.ui.add(
+                parent,
+                Node::row()
+                    .width(Size::Fixed(ROUND_BUTTON))
+                    .height(Size::Fixed(ROUND_BUTTON)),
+            );
+            return;
+        }
+        let id = self.ui.add(
+            parent,
+            Node::stack()
+                .width(Size::Fixed(ROUND_BUTTON))
+                .height(Size::Fixed(ROUND_BUTTON))
+                .align(Align::Center)
+                .radius(ROUND_BUTTON as f32 / 2.0)
+                .fill(Paint::Token(g.button))
+                .ring(Paint::Token(g.button_edge), 1.0)
+                .pressable(name.to_owned()),
+        );
+        self.ui.add(
+            id,
+            Node::icon(self.symbol(symbol))
+                .icon_size(GLYPH)
+                .level(TextLevel::Fixed(g.on_picture)),
+        );
+        self.targets.push((id, target));
+    }
+
+    fn build_strip(&mut self, parent: NodeId, n: usize) {
+        let g = self.gallery();
+        let strip = self.ui.add(
+            parent,
+            Node::row()
+                .width(Size::Flex(1))
+                .height(Size::Fixed(STRIP))
+                .padding(insets(0, 13, 0, 21))
+                .spacing(13)
+                .align(Align::Center)
+                .fill(Paint::Surface(Surface::Page))
+                .radius(0.0),
+        );
+        let count = self
+            .ui
+            .add(strip, Node::row().width(Size::Fixed(STRIP_SIDE)));
+        self.ui.add(
+            count,
+            Node::label(format!(
+                "{} of {}",
+                library::thousands(self.at + 1),
+                library::thousands(n)
+            ))
+            .level(TextLevel::Secondary),
+        );
+        let thumbs = self.ui.add(
+            strip,
+            Node::row()
+                .width(Size::Flex(1))
+                .spacing(8)
+                .align(Align::Center)
+                .named("Pictures")
+                .group(),
+        );
+        self.ui.add(thumbs, Node::spacer());
+        let pane = if self.info { PANE + 1 } else { 0 };
+        let room = self.size.0 - pane - 21 - 13 - 2 * STRIP_SIDE - 2 * 13;
+        let fit = ((room + 8) / (STRIP_THUMB + 8)).max(1) as usize;
+        let first = self.at.saturating_sub(fit / 2).min(n.saturating_sub(fit));
+        for k in first..(first + fit).min(n) {
+            let item = self.v_items[self.v_list[k]].clone();
+            let current = k == self.at;
+            let mut node = Node::stack()
+                .width(Size::Fixed(STRIP_THUMB))
+                .height(Size::Fixed(STRIP_THUMB))
+                .radius(STRIP_RADIUS)
+                .fill(Paint::Token(g.plate))
+                .pressable(client(&item.name()))
+                .checked(current);
+            if current {
+                node = node.ring(Paint::Accent, 2.0);
+            }
+            if !item.is_video() {
+                node = node.picture(Rc::new(Thumb {
+                    loader: self.loader.clone(),
+                    path: item.path.clone(),
+                    orientation: item.camera.orientation,
+                    alpha: if current { 1.0 } else { STRIP_FADE },
+                }));
+            }
+            let id = self.ui.add(thumbs, node);
+            if item.is_video() {
+                let corner = self.ui.add(
+                    id,
+                    Node::column()
+                        .width(Size::Flex(1))
+                        .height(Size::Flex(1))
+                        .padding(insets(0, 0, 3, 3)),
+                );
+                self.ui.add(corner, Node::spacer());
+                self.ui.add(
+                    corner,
+                    Node::icon(self.symbol(Symbol::Movie))
+                        .icon_size(13)
+                        .level(TextLevel::Fixed(g.on_picture)),
+                );
+            }
+            self.targets.push((id, Target::Strip(k)));
+        }
+        self.ui.add(thumbs, Node::spacer());
+        let tools = self.ui.add(
+            strip,
+            Node::row()
+                .width(Size::Fixed(STRIP_SIDE))
+                .spacing(5)
+                .align(Align::Center),
+        );
+        self.ui.add(tools, Node::spacer());
+        let picture = self.current().is_some_and(|i| !i.is_video());
+        self.icon_button(
+            tools,
+            Symbol::ZoomOut,
+            "Zoom out",
+            Target::ViewZoomOut,
+            picture && self.view_zoom > 0,
+            None,
+        );
+        self.text_button(tools, None, "Fit", Target::ViewFit, picture, false);
+        self.icon_button(
+            tools,
+            Symbol::ZoomIn,
+            "Zoom in",
+            Target::ViewZoomIn,
+            picture && self.view_zoom + 1 < ZOOMS.len(),
+            None,
+        );
+    }
+
+    fn detail_row(&mut self, pane: NodeId, label: &'static str, value: Text) {
+        self.ui.add(pane, hairline());
+        let row = self.ui.add(
+            pane,
+            Node::row()
+                .width(Size::Flex(1))
+                .height(Size::Fixed(ROW))
+                .spacing(13)
+                .align(Align::Center),
+        );
+        self.ui
+            .add(row, Node::label(label).level(TextLevel::Secondary));
+        self.ui.add(row, Node::spacer());
+        self.ui.add(row, Node::label(value));
+    }
+
+    fn build_details(&mut self, body: NodeId, item: &Item) {
+        let g = self.gallery();
+        let pane = self.ui.add(
+            body,
+            Node::column()
+                .width(Size::Fixed(PANE))
+                .height(Size::Flex(1))
+                .padding(insets(
+                    PANE_PADDING,
+                    PANE_PADDING,
+                    PANE_PADDING,
+                    PANE_PADDING,
+                ))
+                .fill(Paint::Surface(Surface::Page))
+                .radius(0.0)
+                .named("Details")
+                .group(),
+        );
+        self.ui.add(
+            pane,
+            Node::label(client(&item.name())).text_style(TextStyle::SUBTITLE),
+        );
+        self.ui.add(pane, space(3));
+        let kind = match item.kind {
+            Kind::Picture(f) => f.describe(),
+            Kind::Video => "Video",
+        };
+        self.ui.add(
+            pane,
+            Node::label(format!("{kind}, {}", meta::file_size(item.bytes)))
+                .level(TextLevel::Secondary),
+        );
+        self.ui.add(pane, space(16));
+        let taken = if item.camera.taken.is_some() {
+            "Taken"
+        } else {
+            "Modified"
+        };
+        self.detail_row(pane, taken, item.taken.short().into());
+        let folder = library::folder_text(&item.path, self.places.home.as_deref());
+        self.detail_row(pane, "Folder", client(&folder));
+        if item.size.0 > 0 {
+            self.detail_row(
+                pane,
+                "Dimensions",
+                format!("{} x {}", item.size.0, item.size.1).into(),
+            );
+        }
+        let c = &item.camera;
+        let facts: Vec<(&'static str, String)> = [
+            ("Focal length", c.focal_length.clone()),
+            ("Aperture", c.aperture.clone()),
+            ("Shutter", c.shutter.clone()),
+            ("ISO", c.iso.clone()),
+        ]
+        .into_iter()
+        .filter_map(|(l, v)| v.map(|v| (l, v)))
+        .collect();
+        if !facts.is_empty() {
+            self.ui.add(pane, hairline());
+            self.ui.add(pane, space(13));
+            for (l, v) in facts {
+                self.detail_row(pane, l, v.into());
+            }
+        }
+        if !item.is_video() {
+            self.ui.add(pane, hairline());
+            self.ui.add(pane, space(16));
+            self.ui
+                .add(pane, Node::label("Brightness").level(TextLevel::Secondary));
+            self.ui.add(pane, space(8));
+            let mut node = Node::row()
+                .width(Size::Flex(1))
+                .height(Size::Fixed(HISTOGRAM))
+                .radius(RADIUS)
+                .fill(Paint::Overlay(Overlay::Pressed));
+            if let Some(bins) = self.histogram_of(item) {
+                node = node.painter(Rc::new(Histogram {
+                    bins,
+                    color: color(g.histogram),
+                }));
+            }
+            self.ui.add(pane, node);
+        }
+        self.ui.add(pane, Node::spacer());
+        if let Some(note) = &self.note {
+            let note = match note {
+                Text::Own(o) => Text::Own(o.clone()),
+                Text::Client(c) => Text::Client(c.clone()),
+            };
+            self.ui
+                .add(pane, Node::label(note).level(TextLevel::Secondary));
+            self.ui.add(pane, space(8));
+        }
+        let wallpaper = self.can_wallpaper
+            && !item.is_video()
+            && item
+                .path
+                .to_str()
+                .is_some_and(|p| !p.chars().any(char::is_control));
+        let id = self.ui.add(
+            pane,
+            Node::row()
+                .width(Size::Flex(1))
+                .height(Size::Fixed(BUTTON))
+                .align(Align::Center)
+                .radius(RADIUS)
+                .fill(Paint::Overlay(Overlay::Pressed))
+                .pressable("Set as wallpaper")
+                .disabled(!wallpaper),
+        );
+        self.ui.add(id, Node::spacer());
+        self.ui.add(
+            id,
+            Node::label("Set as wallpaper")
+                .text_style(TextStyle::LABEL)
+                .level(if wallpaper {
+                    TextLevel::Primary
+                } else {
+                    TextLevel::Secondary
+                }),
+        );
+        self.ui.add(id, Node::spacer());
+        self.targets.push((id, Target::Wallpaper));
+    }
+
+    // ---- The editor ----------------------------------------------------------------
+
+    fn build_edit(&mut self, root: NodeId) {
+        let (Some(item), Some(base)) = (self.current().cloned(), self.edit_base.clone()) else {
+            self.screen = Screen::Viewer;
+            return self.build_viewer(root);
+        };
+        let g = self.gallery();
+        let bar = self.toolbar(root);
+        self.text_button(bar, None, "Cancel", Target::Cancel, true, false);
+        self.title(bar, "Edit".into(), client(&item.name()));
+        let changed = !self.edit.is_identity();
+        let reset = self.text_button(bar, None, "Reset", Target::Reset, changed, false);
+        self.edit_buttons.push((reset, false));
+        let saving = self.saving.is_some();
+        let save = self.text_button(
+            bar,
+            None,
+            if saving {
+                "Saving\u{2026}"
+            } else {
+                "Save a copy"
+            },
+            Target::Save,
+            changed && !saving,
+            true,
+        );
+        self.edit_buttons.push((save, true));
+        let body = self
+            .ui
+            .add(root, Node::row().width(Size::Flex(1)).height(Size::Flex(1)));
+        let left = self.ui.add(
+            body,
+            Node::column().width(Size::Flex(1)).height(Size::Flex(1)),
+        );
+        let stage = self.ui.add(
+            left,
+            Node::stack()
+                .width(Size::Flex(1))
+                .height(Size::Flex(1))
+                .fill(Paint::Token(g.stage))
+                .radius(0.0)
+                .painter(Rc::new(EditStage {
+                    base,
+                    path: item.path.clone(),
+                    edit: self.edit_live.clone(),
+                    cache: self.edit_cache.clone(),
+                    colours: g,
+                }))
+                .pressable("Crop"),
+        );
+        self.stage = Some(stage);
+        self.targets.push((stage, Target::Crop));
+        self.ui.add(left, hairline());
+        let strip = self.ui.add(
+            left,
+            Node::row()
+                .width(Size::Flex(1))
+                .height(Size::Fixed(STRIP))
+                .spacing(21)
+                .align(Align::Center)
+                .fill(Paint::Surface(Surface::Page))
+                .radius(0.0),
+        );
+        self.ui.add(strip, Node::spacer());
+        self.icon_button(
+            strip,
+            Symbol::RotateRight,
+            "Rotate",
+            Target::Rotate,
+            true,
+            None,
+        );
+        let dial = self.ui.add(
+            strip,
+            Node::column()
+                .width(Size::Fixed(DIAL.0))
+                .height(Size::Fixed(DIAL.1))
+                .align(Align::Center)
+                .pressable(format!("Straighten, {}", edit::angle_text(self.edit.angle))),
+        );
+        self.ui.add(
+            dial,
+            Node::label(edit::angle_text(self.edit.angle)).text_style(TextStyle::HEADER),
+        );
+        self.ui.add(
+            dial,
+            Node::row()
+                .width(Size::Flex(1))
+                .height(Size::Flex(1))
+                .painter(Rc::new(Dial {
+                    angle: self.edit.angle,
+                    tick: color(g.tick),
+                    tick_minor: color(g.tick_minor),
+                    needle: color(self.theme.tokens.accent),
+                })),
+        );
+        self.dial = Some(dial);
+        self.targets.push((dial, Target::Dial));
+        self.icon_button(strip, Symbol::Flip, "Flip", Target::Flip, true, None);
+        self.ui.add(strip, Node::spacer());
+        self.ui.add(body, vline());
+        let pane = self.ui.add(
+            body,
+            Node::column()
+                .width(Size::Fixed(PANE))
+                .height(Size::Flex(1))
+                .padding(insets(
+                    PANE_PADDING,
+                    PANE_PADDING,
+                    PANE_PADDING,
+                    PANE_PADDING,
+                ))
+                .fill(Paint::Surface(Surface::Page))
+                .radius(0.0)
+                .named("Adjustments")
+                .group(),
+        );
+        self.pane_header(pane, "Crop");
+        let chips = self
+            .ui
+            .add(pane, Node::row().spacing(5).named("Crop").group());
+        for ratio in Ratio::ALL {
+            let on = self.edit.ratio == ratio;
+            let mut node = Node::row()
+                .height(Size::Fixed(CHIP))
+                .padding(insets(0, 9, 0, 9))
+                .align(Align::Center)
+                .radius(RADIUS)
+                .pressable(ratio.label())
+                .checked(on);
+            node = if on {
+                node.fill(Paint::Overlay(Overlay::Strong))
+                    .ring(Paint::Token(self.theme.tokens.outline_focused), 1.0)
+            } else {
+                node.fill(Paint::Overlay(Overlay::Pressed))
+            };
+            let id = self.ui.add(chips, node);
+            self.ui.add(
+                id,
+                Node::label(ratio.label())
+                    .text_style(TextStyle::LABEL)
+                    .level(if on {
+                        TextLevel::Primary
+                    } else {
+                        TextLevel::Secondary
+                    }),
+            );
+            self.targets.push((id, Target::Ratio(ratio)));
+        }
+        self.ui.add(pane, space(26));
+        self.pane_header(pane, "Light");
+        for i in 0..4 {
+            self.slider_group(pane, i);
+        }
+        self.ui.add(pane, space(10));
+        self.pane_header(pane, "Colour");
+        for i in 4..6 {
+            self.slider_group(pane, i);
+        }
+        self.ui.add(pane, Node::spacer());
+        for line in ["Saving makes a copy", "next to the original."] {
+            self.ui
+                .add(pane, Node::label(line).level(TextLevel::Secondary));
+        }
+    }
+
+    /// A slider moved: its value, Reset and Save, and the stage change in place (the
+    /// slider is not built again under the pointer).
+    fn edit_changed_in_place(&mut self, slider: usize) {
+        self.edit_live.set(self.edit);
+        if let Some(&label) = self.value_labels.get(slider) {
+            let v = slider_value(&self.edit.adjust, slider);
+            self.ui.set_text(label, edit::value_text(v));
+        }
+        let changed = !self.edit.is_identity();
+        let saving = self.saving.is_some();
+        for (id, accent) in self.edit_buttons.clone() {
+            let enabled = changed && !(accent && saving);
+            self.ui.set_disabled(id, !enabled);
+            if !accent {
+                let label = self
+                    .ui
+                    .tree()
+                    .get(id)
+                    .and_then(|n| n.children().last().copied());
+                if let Some(label) = label {
+                    self.ui.set_level(
+                        label,
+                        if enabled {
+                            TextLevel::Primary
+                        } else {
+                            TextLevel::Secondary
+                        },
+                    );
+                }
+            }
+        }
+        // The stage draws the edit again.
+        self.ui.redraw_all();
+    }
+
+    fn pane_header(&mut self, pane: NodeId, text: &'static str) {
+        self.ui.add(
+            pane,
+            Node::label(text)
+                .text_style(TextStyle::HEADER)
+                .level(TextLevel::Tertiary),
+        );
+        self.ui.add(pane, space(13));
+    }
+
+    fn slider_group(&mut self, pane: NodeId, i: usize) {
+        let v = slider_value(&self.edit.adjust, i);
+        let row = self
+            .ui
+            .add(pane, Node::row().width(Size::Flex(1)).align(Align::Center));
+        self.ui.add(row, Node::label(SLIDERS[i]));
+        self.ui.add(row, Node::spacer());
+        let label = self.ui.add(
+            row,
+            Node::label(edit::value_text(v)).level(TextLevel::Secondary),
+        );
+        self.value_labels.push(label);
+        self.ui.add(pane, space(10));
+        let id = self.ui.add(
+            pane,
+            Node::slider((v + edit::RANGE) as u16, SLIDER_STOPS)
+                .centred()
+                .named(SLIDERS[i])
+                .width(Size::Flex(1)),
+        );
+        self.sliders.push(id);
+        self.targets.push((id, Target::Slider(i)));
+        self.ui.add(pane, space(16));
+    }
+
+    // ---- Actions -------------------------------------------------------------------
+
+    fn show_viewer(&mut self) {
+        self.screen = Screen::Viewer;
+        self.view_zoom = 0;
+        self.pan = (0.0, 0.0);
+        self.note = None;
+        self.rebuild();
+    }
+
+    /// Opens the viewer at the library's `index`, with the shelf's pictures around it.
+    pub fn open_index(&mut self, index: usize) {
+        let shown = self.shown();
+        let Some(at) = shown.iter().position(|&i| i == index) else {
+            return;
+        };
+        self.v_items = self.items.clone();
+        self.v_list = shown;
+        self.at = at;
+        self.show_viewer();
+    }
+
+    fn step(&mut self, by: isize) {
+        let n = self.v_list.len() as isize;
+        let at = (self.at as isize + by).clamp(0, (n - 1).max(0)) as usize;
+        if at != self.at {
+            self.at = at;
+            self.view_zoom = 0;
+            self.pan = (0.0, 0.0);
+            self.note = None;
+            self.rebuild();
+        }
+    }
+
+    fn toggle_favourite(&mut self, paths: Vec<PathBuf>, on: bool) {
+        for p in &paths {
+            self.store.set_favourite(p, on);
+        }
+        if let Some(file) = &self.places.store {
+            // Failing to keep them is not shown: they stay for this run.
+            let _ = self.store.save(file);
+        }
+        self.rebuild();
+    }
+
+    /// Opens the editor on the viewer's picture.
+    pub fn start_edit(&mut self) {
+        let Some(item) = self.current().cloned() else {
+            return;
+        };
+        if item.is_video() {
+            return;
+        }
+        // The decoded picture, shrunk for the preview (decoded here when the viewer
+        // has not got it yet).
+        let o = item.camera.orientation;
+        let full = self
+            .loader
+            .get(&item.path, o, thumbs::Size::Full)
+            .or_else(|| picture::load(&item.path, o).ok().map(Rc::new));
+        let Some(full) = full else {
+            self.note = Some("This picture could not be opened".into());
+            self.rebuild();
+            return;
+        };
+        let base = picture::shrunk_to_fit(&full, (EDIT_PREVIEW, EDIT_PREVIEW))
+            .map(Rc::new)
+            .unwrap_or(full);
+        self.edit_base = Some(base);
+        self.edit = Edit::default();
+        self.screen = Screen::Edit;
+        self.focus_after = Some(Target::Cancel);
+        self.rebuild();
+    }
+
+    fn leave_edit(&mut self) {
+        self.screen = Screen::Viewer;
+        self.edit_base = None;
+        *self.edit_cache.borrow_mut() = None;
+        self.focus_after = Some(Target::Edit);
+        self.rebuild();
+    }
+
+    /// The edit's picture size after the turns (the crop's ratios count from it).
+    fn edit_size(&self) -> (u32, u32) {
+        let base = self.edit_base.as_ref().map_or((1, 1), |b| b.size());
+        self.edit.turned_size(base)
+    }
+
+    fn set_ratio(&mut self, ratio: Ratio) {
+        self.edit.ratio = ratio;
+        self.edit.crop = Crop::centred(ratio, self.edit_size());
+        self.rebuild();
+    }
+
+    /// Saves the edit as a copy (the whole picture, decoded again) on a thread.
+    pub fn save(&mut self) {
+        let Some(item) = self.current().cloned() else {
+            return;
+        };
+        if self.saving.is_some() || self.edit.is_identity() {
+            return;
+        }
+        let edit = self.edit;
+        let (send, receive) = mpsc::channel();
+        let waker = self.waker.clone();
+        let work = move || {
+            let saved = picture::load(&item.path, item.camera.orientation)
+                .ok()
+                .and_then(|image| edit::render(&image, &edit))
+                .and_then(|out| edit::save_copy(&out, &item.path).ok());
+            let _ = send.send(saved);
+            if let Some(w) = waker {
+                w.wake(SAVE_WAKE);
+            }
+        };
+        if self.waker.is_some() {
+            if std::thread::Builder::new()
+                .name("gallery-save".into())
+                .spawn(work)
+                .is_err()
+            {
+                return;
+            }
+            self.saving = Some(receive);
+            self.rebuild();
+        } else {
+            work();
+            self.saving = Some(receive);
+            self.saved();
+        }
+    }
+
+    fn saved(&mut self) {
+        let Some(rx) = &self.saving else {
+            return;
+        };
+        let Ok(result) = rx.try_recv() else {
+            return;
+        };
+        self.saving = None;
+        match result {
+            Some(path) => {
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                self.leave_edit();
+                self.note = Some(client(&format!("Saved as {name}")));
+                // The copy joins the library on the next index.
+                if self.waker.is_some() {
+                    self.start_index();
+                }
+            }
+            None => {
+                self.note = Some("The copy could not be saved".into());
+                self.leave_edit();
+            }
+        }
+        self.rebuild();
+    }
+
+    // ---- Input ---------------------------------------------------------------------
+
+    /// The stage's picture rectangle in logical px (the editor's crop counts from it).
+    pub fn edit_picture_rect(&self) -> Option<(f32, f32, f32, f32)> {
+        let r = self.ui.tree().get(self.stage?)?.rect();
+        Some(fit_in(
+            (r.x as f32, r.y as f32, r.w as f32, r.h as f32),
+            (STAGE_INSET.0 as f32, STAGE_INSET.1 as f32),
+            self.edit_size(),
+        ))
+    }
+
+    fn dial_angle(&self, x: f64) -> Option<i16> {
+        let r = self.ui.tree().get(self.dial?)?.rect();
+        let per_degree = (r.w - 1) as f64 / f64::from(DIAL_MARKS - 1);
+        let centre = f64::from(r.x) + (r.w - 1) as f64 / 2.0;
+        let tenths = ((x - centre) / per_degree * 10.0) as i16;
+        let snapped = (tenths as f32 / edit::ANGLE_STEP as f32).round() as i16 * edit::ANGLE_STEP;
+        Some(snapped.clamp(-edit::MAX_ANGLE, edit::MAX_ANGLE))
+    }
+
+    fn set_angle(&mut self, angle: i16) {
+        let angle = angle.clamp(-edit::MAX_ANGLE, edit::MAX_ANGLE);
+        if angle != self.edit.angle {
+            self.edit.angle = angle;
+            self.rebuild();
+        }
+    }
+
+    fn move_corner(&mut self, corner: u8, dx: f32, dy: f32) {
+        let size = self.edit_size();
+        self.edit.crop = self.edit.crop.drag(corner, dx, dy, self.edit.ratio, size);
+        self.rebuild();
+    }
+
+    /// Input for the window: the stage's drags and the screens' keys are Gallery's
+    /// own; the rest goes to the widgets. Returns whether the widgets should see it.
+    pub fn input(&mut self, input: &Input) -> bool {
+        if let Input::Modifiers(m) = input {
+            self.modifiers = *m;
+            return true;
+        }
+        let focused = self.ui.focused().and_then(|f| self.target(f));
+        match (self.screen, input) {
+            (_, Input::Pointer(Pointer::Release { .. })) if self.drag.is_some() => {
+                self.drag = None;
+                return false;
+            }
+            (_, Input::Pointer(Pointer::Motion { x, y })) if self.drag.is_some() => {
+                match self.drag {
+                    Some(Drag::Corner(c, px, py)) => {
+                        if let Some((_, _, w, h)) = self.edit_picture_rect() {
+                            let dx = ((x - px) / f64::from(w.max(1.0))) as f32;
+                            let dy = ((y - py) / f64::from(h.max(1.0))) as f32;
+                            self.drag = Some(Drag::Corner(c, *x, *y));
+                            self.move_corner(c, dx, dy);
+                        }
+                    }
+                    Some(Drag::Dial) => {
+                        if let Some(a) = self.dial_angle(*x) {
+                            self.set_angle(a);
+                        }
+                    }
+                    Some(Drag::Pan(px, py)) => {
+                        self.pan.0 += (x - px) as f32;
+                        self.pan.1 += (y - py) as f32;
+                        self.drag = Some(Drag::Pan(*x, *y));
+                        self.rebuild();
+                    }
+                    None => {}
+                }
+                return false;
+            }
+            (Screen::Edit, Input::Pointer(Pointer::Press { x, y })) => {
+                if let Some(dial) = self.dial
+                    && self
+                        .ui
+                        .tree()
+                        .get(dial)
+                        .is_some_and(|n| n.rect().contains(*x as i32, *y as i32))
+                {
+                    self.drag = Some(Drag::Dial);
+                    if let Some(a) = self.dial_angle(*x) {
+                        self.set_angle(a);
+                    }
+                    self.ui.refocus(self.node_of(&Target::Dial));
+                    return false;
+                }
+                if let Some((px, py, w, h)) = self.edit_picture_rect() {
+                    let c = self.edit.crop;
+                    let corners = [
+                        (px + c.x * w, py + c.y * h),
+                        (px + (c.x + c.w) * w, py + c.y * h),
+                        (px + (c.x + c.w) * w, py + (c.y + c.h) * h),
+                        (px + c.x * w, py + (c.y + c.h) * h),
+                    ];
+                    let near = corners.iter().position(|(cx, cy)| {
+                        (*x as f32 - cx).abs() <= HANDLE_REACH
+                            && (*y as f32 - cy).abs() <= HANDLE_REACH
+                    });
+                    if let Some(k) = near {
+                        self.drag = Some(Drag::Corner(k as u8, *x, *y));
+                        self.ui.refocus(self.node_of(&Target::Crop));
+                        return false;
+                    }
+                }
+            }
+            (Screen::Viewer, Input::Pointer(Pointer::Press { x, y }))
+                if self.view_zoom > 0
+                    && self.ui.hit(*x, *y).is_none()
+                    && self
+                        .stage
+                        .and_then(|s| self.ui.tree().get(s))
+                        .is_some_and(|n| n.rect().contains(*x as i32, *y as i32)) =>
+            {
+                self.drag = Some(Drag::Pan(*x, *y));
+                return false;
+            }
+            (Screen::Edit, Input::Key(k)) => {
+                let (dx, dy) = match k {
+                    Key::Left => (-1.0, 0.0),
+                    Key::Right => (1.0, 0.0),
+                    Key::Up => (0.0, -1.0),
+                    Key::Down => (0.0, 1.0),
+                    _ => (0.0, 0.0),
+                };
+                if (dx, dy) != (0.0, 0.0) {
+                    match focused {
+                        Some(Target::Dial) => {
+                            let step = if dx != 0.0 { dx } else { -dy };
+                            self.set_angle(self.edit.angle + step as i16 * edit::ANGLE_STEP);
+                            return false;
+                        }
+                        // Arrows move the bottom right corner; with Shift the top left.
+                        Some(Target::Crop) => {
+                            let corner = if self.modifiers.shift { 0 } else { 2 };
+                            self.move_corner(corner, dx * CROP_STEP, dy * CROP_STEP);
+                            return false;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            (Screen::Viewer, Input::Key(k @ (Key::Left | Key::Right | Key::Up | Key::Down))) => {
+                if self.modifiers.ctrl && self.view_zoom > 0 {
+                    let (dx, dy) = match k {
+                        Key::Left => (PAN_STEP, 0.0),
+                        Key::Right => (-PAN_STEP, 0.0),
+                        Key::Up => (0.0, PAN_STEP),
+                        _ => (0.0, -PAN_STEP),
+                    };
+                    self.pan.0 += dx;
+                    self.pan.1 += dy;
+                    self.rebuild();
+                    return false;
+                }
+                // The strip's thumbnails and the buttons keep their arrows (focus
+                // moves); elsewhere Left and Right step through the pictures.
+                if matches!(k, Key::Left | Key::Right) && !matches!(focused, Some(Target::Strip(_)))
+                {
+                    self.step(if *k == Key::Left { -1 } else { 1 });
+                    return false;
+                }
+            }
+            (Screen::Library, Input::Key(Key::PageDown)) => {
+                self.scroll_lines(5);
+                return false;
+            }
+            (Screen::Library, Input::Key(Key::PageUp)) => {
+                self.scroll_lines(-5);
+                return false;
+            }
+            _ => {}
+        }
+        true
+    }
+
+    fn scroll_lines(&mut self, by: isize) {
+        let max = self.lines().len().saturating_sub(1) as isize;
+        let top = (self.top as isize + by).clamp(0, max.max(0)) as usize;
+        if top != self.top {
+            self.top = top;
+            self.rebuild();
+        }
+    }
+
+    /// The widgets' events.
+    pub fn react(&mut self, mut ctl: Option<&mut Ctl>) {
+        for event in self.ui.take_events() {
+            match event {
+                UiEvent::Activated(node) => {
+                    let Some(target) = self.target(node) else {
+                        continue;
+                    };
+                    self.focus_after = Some(target.clone());
+                    self.activate(target, ctl.as_deref_mut());
+                }
+                UiEvent::TextChanged(node) if Some(node) == self.search_field => {
+                    let text: String = self
+                        .ui
+                        .field_text(node)
+                        .unwrap_or_default()
+                        .chars()
+                        .take(128)
+                        .collect();
+                    if text == self.search {
+                        continue;
+                    }
+                    self.search = text;
+                    self.top = 0;
+                    self.rebuild();
+                }
+                UiEvent::Changed(node) => match self.target(node) {
+                    Some(Target::ZoomSlider) => {
+                        let v = self.ui.slider_value(node).unwrap_or(2) as usize;
+                        self.set_zoom(v);
+                    }
+                    Some(Target::Slider(i)) => {
+                        let v = self.ui.slider_value(node).unwrap_or(100) as i16 - edit::RANGE;
+                        set_slider(&mut self.edit.adjust, i, v);
+                        self.edit_changed_in_place(i);
+                    }
+                    _ => {}
+                },
+                UiEvent::Scroll(dy) if self.screen == Screen::Library => {
+                    self.scroll += dy;
+                    let lines = self.scroll / SCROLL_LINE;
+                    if lines != 0 {
+                        self.scroll -= lines * SCROLL_LINE;
+                        self.scroll_lines(lines as isize);
+                    }
+                }
+                UiEvent::Escape => match self.screen {
+                    Screen::Edit => self.leave_edit(),
+                    Screen::Viewer => self.back_to_library(),
+                    Screen::Library if self.selecting => {
+                        self.selecting = false;
+                        self.selected.clear();
+                        self.rebuild();
+                    }
+                    Screen::Library => {}
+                },
+                _ => {}
+            }
+        }
+    }
+
+    fn set_zoom(&mut self, zoom: usize) {
+        let zoom = zoom.min(ROW_HEIGHTS.len() - 1);
+        if zoom != self.zoom {
+            // Keep the day at the top in view.
+            let lines = self.lines();
+            let day = lines[..=self.top.min(lines.len().saturating_sub(1))]
+                .iter()
+                .rev()
+                .find_map(|l| match l {
+                    Line::Heading(d) => Some(*d),
+                    _ => None,
+                });
+            self.zoom = zoom;
+            if let Some(d) = day {
+                self.top = self
+                    .lines()
+                    .iter()
+                    .position(|l| matches!(l, Line::Heading(x) if *x == d))
+                    .unwrap_or(0);
+            }
+            self.rebuild_body();
+        }
+    }
+
+    fn back_to_library(&mut self) {
+        self.screen = Screen::Library;
+        self.note = None;
+        // From a picture opened from Files with no library yet, the library shows
+        // what is indexed (or is being indexed).
+        let path = self.current().map(|i| i.path.clone());
+        self.focus_after = path
+            .and_then(|p| self.items.iter().position(|i| i.path == p))
+            .map(Target::Tile);
+        self.rebuild();
+    }
+
+    fn activate(&mut self, target: Target, ctl: Option<&mut Ctl>) {
+        match target {
+            Target::Shelf(shelf) => {
+                self.shelf = shelf;
+                self.top = 0;
+                self.rebuild();
+            }
+            Target::Search | Target::ZoomSlider | Target::Slider(_) | Target::Crop => {}
+            Target::ZoomOut => self.set_zoom(self.zoom.saturating_sub(1)),
+            Target::ZoomIn => self.set_zoom(self.zoom + 1),
+            Target::Select => {
+                self.selecting = !self.selecting;
+                self.selected.clear();
+                self.rebuild();
+            }
+            Target::FavouriteSelected => {
+                let paths: Vec<PathBuf> = std::mem::take(&mut self.selected).into_iter().collect();
+                self.selecting = false;
+                self.focus_after = Some(Target::Select);
+                self.toggle_favourite(paths, true);
+            }
+            Target::Month(line) => {
+                self.top = line;
+                self.rebuild();
+            }
+            Target::Tile(i) => {
+                if self.selecting {
+                    let p = self.items[i].path.clone();
+                    if !self.selected.remove(&p) {
+                        self.selected.insert(p);
+                    }
+                    self.rebuild();
+                } else {
+                    self.focus_after = Some(Target::Back);
+                    self.open_index(i);
+                }
+            }
+            Target::Back => self.back_to_library(),
+            Target::Previous => self.step(-1),
+            Target::Next => self.step(1),
+            Target::Favourite => {
+                if let Some(item) = self.current().cloned() {
+                    let on = !self.is_favourite(&item);
+                    self.toggle_favourite(vec![item.path], on);
+                }
+            }
+            Target::Edit => self.start_edit(),
+            Target::Info => {
+                self.info = !self.info;
+                self.rebuild();
+            }
+            Target::Strip(k) => {
+                self.at = k.min(self.v_list.len().saturating_sub(1));
+                self.view_zoom = 0;
+                self.pan = (0.0, 0.0);
+                self.note = None;
+                self.rebuild();
+            }
+            Target::ViewZoomOut => {
+                self.view_zoom = self.view_zoom.saturating_sub(1);
+                if self.view_zoom == 0 {
+                    self.pan = (0.0, 0.0);
+                }
+                self.rebuild();
+            }
+            Target::ViewFit => {
+                self.view_zoom = 0;
+                self.pan = (0.0, 0.0);
+                self.rebuild();
+            }
+            Target::ViewZoomIn => {
+                self.view_zoom = (self.view_zoom + 1).min(ZOOMS.len() - 1);
+                self.rebuild();
+            }
+            Target::Wallpaper => {
+                let Some(path) = self
+                    .current()
+                    .and_then(|i| i.path.to_str().map(str::to_owned))
+                else {
+                    return;
+                };
+                if let Some(ctl) = ctl {
+                    ctl.set_setting("wallpaper", &path);
+                }
+                self.note = Some("Set as the wallpaper".into());
+                self.rebuild();
+            }
+            Target::Cancel => self.leave_edit(),
+            Target::Reset => {
+                self.edit = Edit::default();
+                self.focus_after = Some(Target::Cancel);
+                self.rebuild();
+            }
+            Target::Save => self.save(),
+            Target::Rotate => {
+                self.edit.turns = (self.edit.turns + 1) % 4;
+                self.edit.crop = Crop::centred(self.edit.ratio, self.edit_size());
+                self.rebuild();
+            }
+            Target::Flip => {
+                self.edit.flipped = !self.edit.flipped;
+                let c = self.edit.crop;
+                self.edit.crop.x = 1.0 - c.x - c.w;
+                self.rebuild();
+            }
+            Target::Dial => {}
+            Target::Ratio(r) => self.set_ratio(r),
+        }
+    }
+
+    // ---- Tests ---------------------------------------------------------------------
+
+    /// A control by its accessible name (tests).
+    pub fn control(&self, name: &str) -> Option<NodeId> {
+        self.ui
+            .semantics()
+            .into_iter()
+            .find(|s| {
+                s.name.is_some_and(|n| match n {
+                    Text::Own(o) => o == name,
+                    Text::Client(c) => *c == ClientText::new(name.as_bytes()),
+                })
+            })
+            .map(|s| s.id)
+    }
+
+    /// The editor's slider called `name` (tests: its label has the same name).
+    pub fn slider(&self, name: &str) -> Option<NodeId> {
+        let i = SLIDERS.iter().position(|s| *s == name)?;
+        self.sliders.get(i).copied()
+    }
+
+    /// The thumbnail size slider and the size chosen (tests).
+    pub fn zoom_slider(&self) -> Option<NodeId> {
+        self.zoom_slider
+    }
+
+    pub fn zoom(&self) -> usize {
+        self.zoom
+    }
+
+    /// The edit being made (tests).
+    pub fn edit(&self) -> Edit {
+        self.edit
+    }
+
+    /// The favourites (tests).
+    pub fn favourites(&self) -> &BTreeSet<PathBuf> {
+        &self.store.favourites
+    }
+
+    /// The viewer's position and list length (tests).
+    pub fn viewer_at(&self) -> (usize, usize) {
+        (self.at, self.v_list.len())
+    }
+
+    fn flush(&mut self, ctl: &mut Ctl) {
+        if let Some(surface) = self.surface {
+            for rect in self.ui.take_damage().rects() {
+                ctl.damage(surface, *rect);
+            }
+        }
+    }
+}
+
+/// Folders shown under each watched folder at most (PROPOSAL).
+const MAX_SUBFOLDERS: usize = 8;
+
+impl App for GalleryApp {
+    fn draw(&mut self, _surface: SurfaceId, canvas: &mut Canvas) {
+        self.ui.draw(canvas);
+    }
+
+    fn event(&mut self, event: Event, ctl: &mut Ctl) {
+        match event {
+            Event::Configured { size, .. } => {
+                self.size = (
+                    (size.0 as f32 / self.scale) as i32,
+                    (size.1 as f32 / self.scale) as i32,
+                );
+                View::configure(&mut self.ui, size);
+                self.rebuild();
+                self.apply_blur(ctl);
+                self.ui.take_damage();
+            }
+            Event::Closed { surface } if Some(surface) == self.surface => {
+                self.stop.store(true, Ordering::Relaxed);
+                // A copy being saved is finished first; the process ends after it.
+                if self.saving.is_some() {
+                    self.closing = true;
+                    ctl.destroy(surface);
+                    self.surface = None;
+                } else {
+                    ctl.quit();
+                }
+            }
+            Event::Input { input, now, .. } => {
+                if self.surface.is_none() {
+                    return;
+                }
+                if self.input(&input) {
+                    let damage = View::input(&mut self.ui, input, now);
+                    if let Some(surface) = self.surface {
+                        for rect in damage.rects() {
+                            ctl.damage(surface, *rect);
+                        }
+                    }
+                }
+                self.react(Some(ctl));
+                self.flush(ctl);
+            }
+            Event::Woken { tag } => {
+                if tag == INDEX_WAKE
+                    && let Some(items) = self.index_rx.as_ref().and_then(|r| r.try_recv().ok())
+                {
+                    self.index_rx = None;
+                    self.set_items(items);
+                }
+                if tag == FOLDER_WAKE
+                    && let Some((path, items)) =
+                        self.folder_rx.as_ref().and_then(|r| r.try_recv().ok())
+                {
+                    self.folder_rx = None;
+                    self.folder_scanned(path, items);
+                }
+                if tag == SAVE_WAKE {
+                    self.saved();
+                    if self.closing && self.saving.is_none() {
+                        ctl.quit();
+                        return;
+                    }
+                }
+                if tag == DECODE_WAKE && self.loader.drain() {
+                    // A picture arrived: draw again what shows pictures.
+                    self.histograms.borrow_mut().clear();
+                    self.rebuild();
+                    self.ui.redraw_all();
+                }
+                self.flush(ctl);
+            }
+            Event::Gallery(open) => {
+                self.open_path(&open.0);
+                self.flush(ctl);
+            }
+            Event::Setting { key, value } => {
+                self.values.insert(key, value);
+            }
+            Event::SettingRefused { key, .. } if key == "wallpaper" => {
+                self.note = Some("The wallpaper could not be set".into());
+                self.rebuild();
+                self.flush(ctl);
+            }
+            Event::SettingsDone => {
+                let glass = self.glass;
+                self.apply_theme();
+                self.rebuild();
+                if glass != self.glass {
+                    self.apply_blur(ctl);
+                }
+                if let Some(surface) = self.surface {
+                    ctl.damage_all(surface);
+                }
+                self.flush(ctl);
+            }
+            _ => {}
+        }
+    }
+
+    fn animating(&self, _surface: SurfaceId) -> bool {
+        self.ui.animating()
+    }
+
+    fn frame(&mut self, surface: SurfaceId, now: Duration, ctl: &mut Ctl) {
+        for rect in View::frame(&mut self.ui, now).rects() {
+            ctl.damage(surface, *rect);
+        }
+    }
+}
+
+/// The app as main.rs starts it.
+pub fn system() -> GalleryApp {
+    GalleryApp::new(Places::system())
+}

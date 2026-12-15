@@ -23,7 +23,7 @@
 //! installed.
 //! "Date and time settings" is shown unavailable: Settings has no such page yet.
 
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 use sash_text::ClientText;
 use sash_ui::{
@@ -38,7 +38,7 @@ use crate::{
     dock::Side,
     launcher::Power,
     notifications::{NoteIcon, banner::note_icon},
-    system::audio::{self, Level},
+    system::audio::{self, Level, Stream},
 };
 
 /// Metrics (docs/design.md, "PANELS").
@@ -56,6 +56,25 @@ const BAR_HEIGHT: i32 = 34;
 const SMALL_BUTTON: i32 = 34;
 const SMALL_RADIUS: f32 = 8.0;
 const GAP: i32 = 8;
+/// Apps' volume rows shown at once; more scroll inside (mockup 11c: six).
+pub const APP_ROWS: usize = 6;
+/// An app row (mockup 11c): 34 high, icon 21, the name in 96, the level in 26, 10
+/// apart; the list's card pads 5 above and below, 10 left and 13 right.
+const APP_ROW: i32 = 34;
+const APP_ICON: i32 = 21;
+const APP_NAME: i32 = 96;
+const APP_LEVEL: i32 = 26;
+const APP_GAP: i32 = 10;
+/// The Layout card (mockup 11c): 55 high, padding 0 10 0 13; its switch a 34 track of
+/// radius 10 with 3 of padding and 2 between segments of 28, radius 7, 10 aside.
+const SWITCH_RADIUS: f32 = 10.0;
+const SWITCH_PAD: i32 = 3;
+const SEGMENT: i32 = 28;
+const SEGMENT_RADIUS: f32 = 7.0;
+/// The Now playing card's cover and its controls (17, 21, 17; 10 apart).
+const COVER: i32 = 34;
+const CONTROL: i32 = 17;
+const PLAY: i32 = 21;
 const SECTION: i32 = 13;
 const GLYPH: i32 = 21;
 const FOOTER_GLYPH: i32 = 15;
@@ -198,6 +217,8 @@ pub struct Quick {
     pub wifi: Option<QuickWifi>,
     /// Bluetooth (None: unavailable).
     pub bluetooth: Option<QuickBluetooth>,
+    /// New windows float (the setting default_mode); false: they tile.
+    pub floating: bool,
 }
 
 impl Quick {
@@ -225,6 +246,16 @@ pub enum Request {
     Close,
     /// The output volume, in percent.
     Volume(u8),
+    /// Follow the apps playing sound (the list is open) or stop.
+    WatchStreams(bool),
+    /// An app's volume (its PipeWire stream id), in percent.
+    StreamVolume(u32, u8),
+    /// Mute (true) or unmute an app.
+    StreamMute(u32, bool),
+    /// Previous, play or pause, next on the player shown.
+    Media(crate::system::media::MediaCall),
+    /// New windows float (true) or tile.
+    Floating(bool),
     /// The panel's brightness, in percent.
     Brightness(u8),
     /// Mute (true) or unmute the microphone.
@@ -268,6 +299,15 @@ enum Target {
     ClearAll,
     NotesPrevious,
     NotesNext,
+    /// Opens or closes the apps' volumes.
+    SoundApps,
+    StreamLevel(u32),
+    StreamMute(u32),
+    Media(crate::system::media::MediaCall),
+    StreamsUp,
+    StreamsDown,
+    /// New windows: floating (true) or tiled.
+    Floating(bool),
 }
 
 pub struct Popover {
@@ -288,6 +328,67 @@ pub struct Popover {
     /// The volume and brightness bars, when shown (values change in place).
     volume: Option<NodeId>,
     brightness: Option<NodeId>,
+    /// The apps' volumes: open or not, the apps playing sound (None: not read yet),
+    /// the first row shown, and each app's slider (values change in place).
+    apps_open: bool,
+    streams: Option<Vec<Stream>>,
+    streams_from: usize,
+    stream_nodes: HashMap<u32, NodeId>,
+    /// Each app's icon (by stream id), as the shell found it.
+    stream_icons: HashMap<u32, Rc<dyn sash_ui::IconSource>>,
+    /// What plays (the Now playing card), if anything.
+    media: Option<QuickMedia>,
+}
+
+/// The Now playing card (mockup 11c): only while something plays or is paused.
+#[derive(Clone)]
+pub struct QuickMedia {
+    pub key: u64,
+    pub title: ClientText,
+    pub artist: ClientText,
+    pub player: ClientText,
+    /// The player's icon (shown when there is no cover).
+    pub icon: Option<Rc<dyn sash_ui::IconSource>>,
+    pub art: Option<std::sync::Arc<crate::system::media::Art>>,
+    pub playing: bool,
+    pub can_previous: bool,
+    pub can_next: bool,
+    pub can_play_pause: bool,
+}
+
+impl QuickMedia {
+    fn same(&self, o: &Self) -> bool {
+        let art = match (&self.art, &o.art) {
+            (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        let icon = match (&self.icon, &o.icon) {
+            (Some(a), Some(b)) => Rc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        art && icon
+            && self.key == o.key
+            && self.title == o.title
+            && self.artist == o.artist
+            && self.player == o.player
+            && self.playing == o.playing
+            && self.can_previous == o.can_previous
+            && self.can_next == o.can_next
+            && self.can_play_pause == o.can_play_pause
+    }
+}
+
+/// A cover as a full-colour icon, scaled to fill its square.
+struct Cover(std::sync::Arc<crate::system::media::Art>);
+
+impl sash_ui::IconSource for Cover {
+    fn raster(&self, px: u32, _scale: f32) -> Option<Rc<sash_ui::icon::IconRaster>> {
+        let art = &self.0;
+        sash_ui::wallpaper::cover_pixels(&art.rgba, (art.side, art.side), (px, px))
+            .map(|p| Rc::new(sash_ui::icon::IconRaster::Color(p)))
+    }
 }
 
 /// A quick settings tile: its glyph, title, state (None: unavailable) and action.
@@ -366,6 +467,12 @@ impl Popover {
             loader,
             volume: None,
             brightness: None,
+            apps_open: false,
+            streams: None,
+            streams_from: 0,
+            stream_nodes: HashMap::new(),
+            stream_icons: HashMap::new(),
+            media: None,
         }
     }
 
@@ -392,6 +499,80 @@ impl Popover {
         } else {
             self.rebuild();
         }
+    }
+
+    /// The apps playing sound, as the worker read them (client text). The same apps:
+    /// their sliders move in place (a drag goes on); others: the list is made again.
+    pub fn set_streams(
+        &mut self,
+        mut streams: Vec<Stream>,
+        icons: HashMap<u32, Rc<dyn sash_ui::IconSource>>,
+    ) {
+        // Newest first (PipeWire's ids grow).
+        streams.sort_by_key(|s| std::cmp::Reverse(s.id));
+        if self.kind != Kind::QuickSettings || self.streams.as_ref() == Some(&streams) {
+            return;
+        }
+        self.stream_icons = icons;
+        let ids = |s: &[Stream]| {
+            s.iter()
+                .map(|s| (s.id, s.level.map(|l| l.muted)))
+                .collect::<Vec<_>>()
+        };
+        let same = self
+            .streams
+            .as_deref()
+            .is_some_and(|old| ids(old) == ids(&streams));
+        let last = streams.len().saturating_sub(APP_ROWS);
+        self.streams_from = self.streams_from.min(last);
+        self.streams = Some(streams);
+        if !self.apps_open {
+            return;
+        }
+        if same {
+            for s in self.streams.iter().flatten() {
+                if let (Some(&node), Some(level)) = (self.stream_nodes.get(&s.id), s.level) {
+                    self.ui.set_slider_value(node, audio::stop(level.percent));
+                }
+            }
+        } else {
+            self.rebuild();
+        }
+    }
+
+    /// Moves the apps shown by one row (`by` is -1 or 1); true if they moved.
+    fn scroll_apps(&mut self, by: i32) -> bool {
+        let count = self.streams.as_ref().map_or(0, Vec::len);
+        let last = count.saturating_sub(APP_ROWS);
+        let next = if by > 0 {
+            (self.streams_from + 1).min(last)
+        } else {
+            self.streams_from.saturating_sub(1)
+        };
+        let moved = next != self.streams_from;
+        self.streams_from = next;
+        moved
+    }
+
+    /// What plays now (None: nothing; the card goes).
+    pub fn set_media(&mut self, media: Option<QuickMedia>) {
+        if self.kind != Kind::QuickSettings {
+            return;
+        }
+        let same = match (&self.media, &media) {
+            (Some(a), Some(b)) => a.same(b),
+            (None, None) => true,
+            _ => false,
+        };
+        if !same {
+            self.media = media;
+            self.rebuild();
+        }
+    }
+
+    /// Whether the apps' volumes are open (the shell follows the apps while they are).
+    pub fn apps_open(&self) -> bool {
+        self.apps_open
     }
 
     /// A new minute (the calendar's time).
@@ -443,6 +624,7 @@ impl Popover {
         self.targets.clear();
         self.volume = None;
         self.brightness = None;
+        self.stream_nodes.clear();
         match self.kind {
             Kind::QuickSettings => self.build_quick(root),
             Kind::Calendar => self.build_calendar(root),
@@ -700,6 +882,9 @@ impl Popover {
                 self.tile(row, symbol, title, state, target, detail);
             }
         }
+        // Layout (mockup 11c): tile all or float all on this monitor.
+        self.ui.add(root, space(GAP));
+        self.layout_row(root);
         self.ui.add(root, space(SECTION));
         let volume = self
             .ui
@@ -727,12 +912,40 @@ impl Popover {
             }
             None => self.unavailable_bar(volume, Symbol::Volume, "Volume (unavailable)"),
         }
-        self.small_button(
-            volume,
-            Symbol::ChevronRight,
-            "Sound output (unavailable)",
-            None,
+        // The arrow (34 square, radius 13) opens the apps playing sound under the bar:
+        // it points right while shut and down while open, and is stronger while open.
+        let open = self.apps_open;
+        let mut arrow = Node::stack()
+            .width(Size::Fixed(SMALL_BUTTON))
+            .height(Size::Fixed(SMALL_BUTTON))
+            .align(Align::Center)
+            .fill(Paint::Overlay(if open {
+                Overlay::Strong
+            } else {
+                Overlay::Pressed
+            }))
+            .radius(TILE_RADIUS);
+        arrow = if q.output.is_some() {
+            arrow.pressable("Apps' volume").checked(open)
+        } else {
+            arrow.disabled(true).named("Apps' volume (unavailable)")
+        };
+        let button = self.ui.add(volume, arrow);
+        let glyph = if open {
+            Symbol::ChevronDown
+        } else {
+            Symbol::ChevronRight
+        };
+        self.ui.add(
+            button,
+            Node::icon(self.symbol(glyph)).icon_size(FOOTER_GLYPH),
         );
+        if q.output.is_some() {
+            self.targets.push((button, Target::SoundApps));
+            if open {
+                self.build_apps(root);
+            }
+        }
         self.ui.add(root, space(GAP));
         match q.brightness {
             Some(percent) => {
@@ -749,6 +962,10 @@ impl Popover {
             None => self.unavailable_bar(root, Symbol::Sun, "Brightness (unavailable)"),
         }
         self.ui.add(root, space(SECTION));
+        if self.media.is_some() {
+            self.media_card(root);
+            self.ui.add(root, space(SECTION));
+        }
         let footer = self.ui.add(
             root,
             Node::row()
@@ -777,6 +994,358 @@ impl Popover {
             }
             Footer::Power => self.power_row(footer),
             Footer::Confirm(action) => self.confirm_row(footer, action),
+        }
+    }
+
+    /// The apps playing sound (mockup 11c), newest first, in one card: each row its
+    /// icon (a click mutes it), its name, its level as a compact bar and the number
+    /// (a crossed speaker while muted). Six at a time; more move with the wheel or
+    /// with Previous and More apps under them.
+    fn build_apps(&mut self, root: NodeId) {
+        self.ui.add(root, space(GAP));
+        let list = self.ui.add(
+            root,
+            Node::column()
+                .width(Size::Flex(1))
+                .padding(Insets {
+                    top: 5,
+                    right: 13,
+                    bottom: 5,
+                    left: 10,
+                })
+                .fill(Paint::Overlay(Overlay::Pressed))
+                .radius(TILE_RADIUS)
+                .group()
+                .named("Apps' volume"),
+        );
+        let message = |p: &mut Self, text: &'static str| {
+            let row = p.ui.add(
+                list,
+                Node::row()
+                    .width(Size::Flex(1))
+                    .height(Size::Fixed(APP_ROW))
+                    .align(Align::Center),
+            );
+            p.ui.add(row, Node::label(text).level(TextLevel::Secondary));
+        };
+        let Some(streams) = self.streams.clone() else {
+            message(self, "Looking for apps\u{2026}");
+            return;
+        };
+        if streams.is_empty() {
+            message(self, "No app is playing sound.");
+            return;
+        }
+        let osd = self.ui.theme().tokens.osd();
+        let from = self
+            .streams_from
+            .min(streams.len().saturating_sub(APP_ROWS));
+        for stream in streams.iter().skip(from).take(APP_ROWS) {
+            let row = self.ui.add(
+                list,
+                Node::row()
+                    .spacing(APP_GAP)
+                    .width(Size::Flex(1))
+                    .height(Size::Fixed(APP_ROW))
+                    .align(Align::Center),
+            );
+            let muted = stream.level.is_some_and(|l| l.muted);
+            let icon = self
+                .stream_icons
+                .get(&stream.id)
+                .cloned()
+                .unwrap_or_else(|| self.symbol(Symbol::App));
+            let mut plate = Node::stack()
+                .width(Size::Fixed(APP_ICON))
+                .height(Size::Fixed(APP_ICON))
+                .align(Align::Center);
+            plate = if stream.level.is_some() {
+                plate
+                    .pressable(Text::Client(stream.name.prefixed(if muted {
+                        "Unmute"
+                    } else {
+                        "Mute"
+                    })))
+                    .checked(muted)
+            } else {
+                plate
+            };
+            let plate = self.ui.add(row, plate);
+            self.ui.add(plate, Node::icon(icon).icon_size(APP_ICON));
+            if stream.level.is_some() {
+                self.targets.push((plate, Target::StreamMute(stream.id)));
+            }
+            self.ui.add(
+                row,
+                Node::label(Text::Client(stream.name.clone()))
+                    .text_style(TextStyle::LABEL)
+                    .level(if muted {
+                        TextLevel::Secondary
+                    } else {
+                        TextLevel::Primary
+                    })
+                    .width(Size::Fixed(APP_NAME)),
+            );
+            let Some(level) = stream.level else {
+                self.ui.add(
+                    row,
+                    Node::label("Volume not known")
+                        .level(TextLevel::Secondary)
+                        .width(Size::Flex(1)),
+                );
+                continue;
+            };
+            let stop = audio::stop(level.percent);
+            let slider = self.ui.add(
+                row,
+                Node::slider(stop, audio::STOPS)
+                    .compact_bar()
+                    .bar_look(sash_ui::tree::BarLook {
+                        floor: 0,
+                        track: osd.track,
+                        muted_fill: osd.muted,
+                        muted,
+                    })
+                    .width(Size::Flex(1))
+                    .named(Text::Client(stream.name.prefixed("Volume of"))),
+            );
+            self.targets.push((slider, Target::StreamLevel(stream.id)));
+            self.stream_nodes.insert(stream.id, slider);
+            let value = self.ui.add(
+                row,
+                Node::row()
+                    .width(Size::Fixed(APP_LEVEL))
+                    .align(Align::Center),
+            );
+            self.ui.add(value, Node::spacer().height(Size::Fixed(1)));
+            if muted {
+                self.ui.add(
+                    value,
+                    Node::icon(self.symbol(Symbol::Muted))
+                        .icon_size(FOOTER_GLYPH)
+                        .level(TextLevel::Secondary),
+                );
+            } else {
+                self.ui.add(
+                    value,
+                    Node::label(audio::percent(stop).to_string()).level(TextLevel::Secondary),
+                );
+            }
+        }
+        if streams.len() <= APP_ROWS {
+            return;
+        }
+        let nav = self.ui.add(
+            list,
+            Node::row()
+                .width(Size::Flex(1))
+                .height(Size::Fixed(APP_ROW))
+                .align(Align::Center),
+        );
+        let to = (from + APP_ROWS).min(streams.len());
+        self.ui.add(
+            nav,
+            Node::label(format!("{}\u{2013}{} of {}", from + 1, to, streams.len()))
+                .level(TextLevel::Secondary)
+                .width(Size::Flex(1)),
+        );
+        for (symbol, name, target, off) in [
+            (
+                Symbol::ChevronUp,
+                "Previous apps",
+                Target::StreamsUp,
+                from == 0,
+            ),
+            (
+                Symbol::ChevronDown,
+                "More apps",
+                Target::StreamsDown,
+                to == streams.len(),
+            ),
+        ] {
+            let node = Node::stack()
+                .width(Size::Fixed(CELL))
+                .height(Size::Fixed(CELL))
+                .align(Align::Center)
+                .radius(SMALL_RADIUS);
+            let node = if off {
+                node.disabled(true).named(name)
+            } else {
+                node.pressable(name)
+            };
+            let button = self.ui.add(nav, node);
+            self.ui.add(
+                button,
+                Node::icon(self.symbol(symbol)).icon_size(FOOTER_GLYPH),
+            );
+            if !off {
+                self.targets.push((button, target));
+            }
+        }
+    }
+
+    /// The Layout card (mockup 11c): the glyph, "Layout", and a two-segment switch
+    /// (Tiled, Floating), the chosen segment in the accent.
+    fn layout_row(&mut self, root: NodeId) {
+        let card = self.ui.add(
+            root,
+            Node::row()
+                .height(Size::Fixed(TILE_HEIGHT))
+                .width(Size::Flex(1))
+                .padding(Insets {
+                    top: 0,
+                    right: 10,
+                    bottom: 0,
+                    left: 13,
+                })
+                .spacing(10)
+                .align(Align::Center)
+                .fill(Paint::Overlay(Overlay::Pressed))
+                .radius(TILE_RADIUS),
+        );
+        self.ui
+            .add(card, Node::icon(self.symbol(Symbol::Apps)).icon_size(GLYPH));
+        self.ui.add(
+            card,
+            Node::label("Layout")
+                .text_style(TextStyle::HEADER)
+                .width(Size::Flex(1)),
+        );
+        let switch = self.ui.add(
+            card,
+            Node::row()
+                .padding(Insets::all(SWITCH_PAD))
+                .spacing(2)
+                .align(Align::Center)
+                .fill(Paint::Overlay(Overlay::Pressed))
+                .radius(SWITCH_RADIUS)
+                .group()
+                .named("Layout"),
+        );
+        for (label, floating) in [("Tiled", false), ("Floating", true)] {
+            let chosen = self.quick.floating == floating;
+            let mut segment = Node::row()
+                .height(Size::Fixed(SEGMENT))
+                .padding(symmetric(0, 10))
+                .align(Align::Center)
+                .radius(SEGMENT_RADIUS)
+                .pressable(label)
+                .checked(chosen);
+            if chosen {
+                segment = segment.fill(Paint::Accent);
+            }
+            let id = self.ui.add(switch, segment);
+            self.ui.add(
+                id,
+                Node::label(label)
+                    .text_style(if chosen {
+                        TextStyle::HEADER
+                    } else {
+                        TextStyle::LABEL
+                    })
+                    .level(if chosen {
+                        TextLevel::OnAccent
+                    } else {
+                        TextLevel::Secondary
+                    }),
+            );
+            self.targets.push((id, Target::Floating(floating)));
+        }
+    }
+
+    /// The Now playing card (mockup 11c): 55 high, the cover (or the player's icon) at
+    /// 34, the title over the artist, then previous, play or pause and next.
+    fn media_card(&mut self, root: NodeId) {
+        let Some(m) = self.media.clone() else {
+            return;
+        };
+        let card = self.ui.add(
+            root,
+            Node::row()
+                .height(Size::Fixed(TILE_HEIGHT))
+                .width(Size::Flex(1))
+                .padding(Insets {
+                    top: 0,
+                    right: 13,
+                    bottom: 0,
+                    left: 10,
+                })
+                .spacing(10)
+                .align(Align::Center)
+                .fill(Paint::Overlay(Overlay::Pressed))
+                .radius(TILE_RADIUS)
+                .group()
+                .named(Text::Client(m.player.clone())),
+        );
+        let cover: Rc<dyn sash_ui::IconSource> = match &m.art {
+            Some(art) => Rc::new(Cover(art.clone())),
+            None => m.icon.clone().unwrap_or_else(|| self.symbol(Symbol::App)),
+        };
+        self.ui.add(card, Node::icon(cover).icon_size(COVER));
+        let text = self.ui.add(card, Node::column().width(Size::Flex(1)));
+        self.ui.add(
+            text,
+            Node::label(Text::Client(m.title.clone())).text_style(TextStyle::HEADER),
+        );
+        self.ui.add(
+            text,
+            Node::label(Text::Client(m.artist.clone())).level(TextLevel::Secondary),
+        );
+        let controls = self
+            .ui
+            .add(card, Node::row().spacing(10).align(Align::Center));
+        use crate::system::media::MediaCall;
+        let (play_glyph, play_name) = if m.playing {
+            (Symbol::Pause, "Pause")
+        } else {
+            (Symbol::Play, "Play")
+        };
+        for (symbol, name, size, call, can) in [
+            (
+                Symbol::SkipBack,
+                "Previous",
+                CONTROL,
+                MediaCall::Previous,
+                m.can_previous,
+            ),
+            (
+                play_glyph,
+                play_name,
+                PLAY,
+                MediaCall::PlayPause,
+                m.can_play_pause,
+            ),
+            (
+                Symbol::SkipForward,
+                "Next",
+                CONTROL,
+                MediaCall::Next,
+                m.can_next,
+            ),
+        ] {
+            let node = Node::stack()
+                .width(Size::Fixed(size))
+                .height(Size::Fixed(SMALL_BUTTON))
+                .align(Align::Center);
+            let node = if can {
+                node.pressable(name)
+            } else {
+                node.disabled(true).named(name)
+            };
+            let button = self.ui.add(controls, node);
+            self.ui.add(
+                button,
+                Node::icon(self.symbol(symbol))
+                    .icon_size(size)
+                    .level(if can {
+                        TextLevel::Primary
+                    } else {
+                        TextLevel::Secondary
+                    }),
+            );
+            if can {
+                self.targets.push((button, Target::Media(call)));
+            }
         }
     }
 
@@ -1246,14 +1815,64 @@ impl Popover {
                         self.notes_page += 1;
                         rebuild = true;
                     }
+                    Some(Target::SoundApps) => {
+                        self.apps_open = !self.apps_open;
+                        out.push(Request::WatchStreams(self.apps_open));
+                        rebuild = true;
+                    }
+                    Some(Target::StreamsUp) => rebuild |= self.scroll_apps(-1),
+                    Some(Target::StreamsDown) => rebuild |= self.scroll_apps(1),
+                    Some(Target::Floating(floating)) => {
+                        if floating != self.quick.floating {
+                            self.quick.floating = floating;
+                            out.push(Request::Floating(floating));
+                            rebuild = true;
+                        }
+                    }
+                    Some(Target::StreamLevel(_)) => {}
+                    Some(Target::StreamMute(id)) => {
+                        let mut muted = None;
+                        for st in self.streams.iter_mut().flatten() {
+                            if st.id == id
+                                && let Some(level) = &mut st.level
+                            {
+                                level.muted = !level.muted;
+                                muted = Some(level.muted);
+                            }
+                        }
+                        if let Some(m) = muted {
+                            out.push(Request::StreamMute(id, m));
+                            rebuild = true;
+                        }
+                    }
+                    Some(Target::Media(call)) => out.push(Request::Media(call)),
                     None => {}
                 },
-                UiEvent::TextChanged(_) | UiEvent::Scroll(_) | UiEvent::Menu(_) => {}
+                UiEvent::Scroll(dy) => {
+                    if self.apps_open {
+                        rebuild |= self.scroll_apps(dy.signum());
+                    }
+                }
+                UiEvent::TextChanged(_) | UiEvent::Menu(_) => {}
                 UiEvent::Changed(node) => {
                     if self.target(node) == Some(Target::Volume)
                         && let Some(stop) = self.ui.slider_value(node)
                     {
                         out.push(Request::Volume(audio::percent(stop)));
+                    }
+                    if let Some(Target::StreamLevel(id)) = self.target(node)
+                        && let Some(stop) = self.ui.slider_value(node)
+                    {
+                        let percent = audio::percent(stop);
+                        // Kept, so a reply that crosses the drag does not move it back.
+                        for s in self.streams.iter_mut().flatten() {
+                            if s.id == id
+                                && let Some(level) = &mut s.level
+                            {
+                                level.percent = percent;
+                            }
+                        }
+                        out.push(Request::StreamVolume(id, percent));
                     }
                     if self.target(node) == Some(Target::Brightness)
                         && let Some(stop) = self.ui.slider_value(node)
@@ -1489,6 +2108,204 @@ mod tests {
         assert!(p.ui.drawn_ring().is_some(), "Tab shows the ring");
     }
 
+    fn streams(n: u32) -> Vec<Stream> {
+        (1..=n)
+            .map(|id| Stream {
+                id,
+                name: ClientText::from(format!("App {id}").as_str()),
+                level: Some(Level {
+                    percent: 50,
+                    muted: false,
+                }),
+            })
+            .collect()
+    }
+
+    fn with_sound() -> Popover {
+        Popover::quick_settings(
+            Theme::dark(),
+            true,
+            loader(),
+            Quick {
+                output: Some(Level {
+                    percent: 40,
+                    muted: false,
+                }),
+                ..Quick::default()
+            },
+        )
+    }
+
+    /// Names of the apps' sliders shown (client text).
+    fn app_sliders(p: &Popover) -> Vec<u32> {
+        let mut ids: Vec<u32> = p.stream_nodes.keys().copied().collect();
+        ids.sort();
+        ids
+    }
+
+    /// The arrow by the volume opens the apps' volumes (mockup 11c): the shell is
+    /// asked to follow the apps while they are open, and to stop after.
+    #[test]
+    fn the_arrow_opens_the_apps_volumes() {
+        let mut p = with_sound();
+        let closed = p.size().1;
+        assert_eq!(press(&mut p, "Apps' volume"), [Request::WatchStreams(true)]);
+        assert!(p.apps_open());
+        // Nothing read yet, then nobody playing.
+        assert!(p.size().1 > closed);
+        p.set_streams(Vec::new(), HashMap::new());
+        assert_eq!(app_sliders(&p), Vec::<u32>::new());
+        p.set_streams(streams(2), HashMap::new());
+        assert_eq!(app_sliders(&p), [1, 2]);
+        assert_eq!(p.ui.issues(), vec![]);
+        assert_eq!(
+            press(&mut p, "Apps' volume"),
+            [Request::WatchStreams(false)]
+        );
+        assert!(!p.apps_open());
+        assert_eq!(p.size().1, closed);
+        // Unavailable without sound.
+        let mut p = Popover::quick_settings(Theme::dark(), true, loader(), Quick::default());
+        assert!(!names(&p.ui).iter().any(|n| n == "Apps' volume"));
+        assert!(p.handle().is_empty());
+    }
+
+    /// Every app adds 34 (mockup 11c: 490 shut, 678 with five apps) up to six; more
+    /// scroll inside with the wheel or Previous and More apps, newest first, and apps
+    /// going away pull the window back.
+    #[test]
+    fn more_than_six_apps_scroll() {
+        let mut p = with_sound();
+        let shut = p.size().1;
+        press(&mut p, "Apps' volume");
+        p.set_streams(streams(5), HashMap::new());
+        let five = p.size().1;
+        assert_eq!(
+            five - shut,
+            5 * 34 + 10 + 8,
+            "five rows, the card's padding, a gap"
+        );
+        p.set_streams(streams(6), HashMap::new());
+        assert_eq!(p.size().1, five + 34);
+        assert!(!names(&p.ui).iter().any(|n| n == "More apps"), "six fit");
+        p.set_streams(streams(8), HashMap::new());
+        // Newest (highest id) first: 8 down to 3.
+        assert_eq!(app_sliders(&p), [3, 4, 5, 6, 7, 8]);
+        assert!(press(&mut p, "More apps").is_empty());
+        assert_eq!(app_sliders(&p), [2, 3, 4, 5, 6, 7]);
+        press(&mut p, "More apps");
+        assert_eq!(app_sliders(&p), [1, 2, 3, 4, 5, 6]);
+        assert!(
+            !names(&p.ui).iter().any(|n| n == "More apps"),
+            "the last row"
+        );
+        p.ui.pointer(
+            sash_ui::Pointer::Scroll { dy: -1.0 },
+            std::time::Duration::ZERO,
+        );
+        p.handle();
+        assert_eq!(app_sliders(&p), [2, 3, 4, 5, 6, 7]);
+        p.ui.pointer(
+            sash_ui::Pointer::Scroll { dy: 5.0 },
+            std::time::Duration::ZERO,
+        );
+        p.handle();
+        assert_eq!(app_sliders(&p), [1, 2, 3, 4, 5, 6]);
+        // Two apps stop playing: the window moves back.
+        // (7 down to 1, the window at its last place: 6 down to 1.)
+        p.set_streams(streams(7), HashMap::new());
+        assert_eq!(app_sliders(&p), [1, 2, 3, 4, 5, 6]);
+        assert_eq!(p.streams_from, 1);
+        p.set_streams(streams(2), HashMap::new());
+        assert_eq!(app_sliders(&p), [1, 2]);
+    }
+
+    /// An app's slider sets its volume, a click on its icon mutes it (and again
+    /// unmutes), and a new reading with the same apps moves the sliders in place.
+    #[test]
+    fn an_apps_slider_and_icon() {
+        let mut p = with_sound();
+        press(&mut p, "Apps' volume");
+        p.set_streams(streams(2), HashMap::new());
+        let (w, h) = p.size();
+        p.ui.resize(w as i32, h as i32);
+        let node = p.stream_nodes[&2];
+        p.ui.set_focus(Some(node));
+        p.ui.key(sash_ui::Key::Right, std::time::Duration::ZERO);
+        assert_eq!(p.handle(), [Request::StreamVolume(2, 55)]);
+        let mut louder = streams(2);
+        louder[1].level = Some(Level {
+            percent: 80,
+            muted: false,
+        });
+        p.set_streams(louder, HashMap::new());
+        assert_eq!(p.stream_nodes[&2], node, "moved in place");
+        assert_eq!(p.ui.slider_value(p.stream_nodes[&2]), Some(audio::stop(80)));
+        let mute = |p: &mut Popover, name: &str| {
+            let (w, h) = p.size();
+            p.ui.resize(w as i32, h as i32);
+            let id =
+                p.ui.semantics()
+                    .iter()
+                    .find(|s| {
+                        matches!(&s.name, Some(sash_ui::Text::Client(_)))
+                            && s.focusable
+                            && p.target(s.id) == Some(Target::StreamMute(1))
+                    })
+                    .map(|s| s.id)
+                    .unwrap_or_else(|| panic!("{name}"));
+            p.ui.set_focus(Some(id));
+            p.ui.key(sash_ui::Key::Enter, std::time::Duration::ZERO);
+            p.handle()
+        };
+        assert_eq!(mute(&mut p, "mute"), [Request::StreamMute(1, true)]);
+        assert_eq!(mute(&mut p, "unmute"), [Request::StreamMute(1, false)]);
+    }
+
+    /// The Layout switch (mockup 11c): Tiled or Floating, tile all or float all on
+    /// this monitor; the chosen segment is checked, and choosing it again sends
+    /// nothing.
+    #[test]
+    fn the_layout_switch() {
+        let mut p = with_sound();
+        assert!(press(&mut p, "Tiled").is_empty());
+        assert_eq!(press(&mut p, "Floating"), [Request::Floating(true)]);
+        assert!(press(&mut p, "Floating").is_empty());
+        assert_eq!(press(&mut p, "Tiled"), [Request::Floating(false)]);
+    }
+
+    /// The Now playing card only while something plays (mockup 11c); its buttons
+    /// call the player, and what cannot be done is shown unavailable.
+    #[test]
+    fn the_now_playing_card() {
+        use crate::system::media::MediaCall;
+        let mut p = with_sound();
+        let without = p.size().1;
+        assert!(!names(&p.ui).iter().any(|n| n == "Pause"));
+        p.set_media(Some(QuickMedia {
+            key: 1,
+            title: ClientText::from("Night Drive"),
+            artist: ClientText::from("Low Tide"),
+            player: ClientText::from("Music"),
+            icon: None,
+            art: None,
+            playing: true,
+            can_previous: false,
+            can_next: true,
+            can_play_pause: true,
+        }));
+        assert_eq!(p.size().1, without + 55 + 13);
+        assert_eq!(p.ui.issues(), vec![]);
+        assert!(!names(&p.ui).iter().any(|n| n == "Previous"), "unavailable");
+        assert_eq!(
+            press(&mut p, "Pause"),
+            [Request::Media(MediaCall::PlayPause)]
+        );
+        assert_eq!(press(&mut p, "Next"), [Request::Media(MediaCall::Next)]);
+        p.set_media(None);
+        assert_eq!(p.size().1, without);
+    }
+
     #[test]
     fn quick_settings_offers_only_what_works() {
         let mut p = Popover::quick_settings(
@@ -1507,6 +2324,8 @@ mod tests {
                 "Do not disturb",
                 "Dark mode",
                 "Keep awake",
+                "Tiled",
+                "Floating",
                 "All settings",
                 "Lock",
                 "Power"

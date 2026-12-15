@@ -6,7 +6,8 @@
 #
 # - Prints the escape instructions first and waits for Enter.
 # - Runs the debug build with --exit-after SECONDS, inside `timeout` (SIGTERM 5 s after
-#   that, SIGKILL 5 s after the SIGTERM).
+#   that, SIGKILL 5 s after the SIGTERM). SECONDS 0 (owner, 2026-12-15): no watchdog,
+#   sash-wm runs until it is quit (Super+Shift+E) or killed by its PID.
 # - Writes everything sash-wm logs to ${XDG_CACHE_HOME:-~/.cache}/sash/stage-c/
 #   <timestamp>-<name>.log, fsynced line by line, so a hang or a power cycle keeps it.
 # - Records sash-wm's PID for the escape steps.
@@ -25,6 +26,7 @@
 #
 # Usage: tools/stage-c.sh SECONDS NAME [--mode WxH@R] [--portal] [--firefox | -- CLIENT ARGS...]
 #   e.g. tools/stage-c.sh 20 run1 --mode 5120x1440@60
+#        tools/stage-c.sh 0 daily        (no watchdog: runs until Super+Shift+E)
 #        tools/stage-c.sh 120 run3 -- kitty --config NONE
 #        tools/stage-c.sh 120 run6 --firefox
 #        tools/stage-c.sh 300 run7 --portal
@@ -69,7 +71,8 @@ fail() {
 case "$SECONDS_ARG" in
     '' | *[!0-9]*) fail "usage: tools/stage-c.sh SECONDS NAME [--mode WxH@R] [--portal] [--firefox | -- CLIENT ARGS...]" ;;
 esac
-[ "$SECONDS_ARG" -ge 5 ] && [ "$SECONDS_ARG" -le 600 ] || fail "SECONDS must be 5..600"
+[ "$SECONDS_ARG" -eq 0 ] || { [ "$SECONDS_ARG" -ge 5 ] && [ "$SECONDS_ARG" -le 600 ]; } ||
+    fail "SECONDS must be 0 (no watchdog) or 5..600"
 case "$NAME" in
     '' | *[!A-Za-z0-9_-]*) fail "NAME: letters, digits, - and _ only (e.g. run1)" ;;
 esac
@@ -100,15 +103,25 @@ PIDFILE="$DIR/sash-wm.pid"
 FIFO="$DIR/.log-fifo-$$"
 TTY=$(tty)
 
+if [ "$SECONDS_ARG" -eq 0 ]; then
+    LENGTH="no watchdog"
+    QUITS="There is NO watchdog: it runs until you quit it with Super+Shift+E."
+    WAIT_STEP="  1. (No watchdog to wait for.)"
+else
+    LENGTH="$SECONDS_ARG seconds"
+    QUITS="It quits by itself after $SECONDS_ARG s; if it does not,
+SIGTERM follows 5 s later and SIGKILL 5 s after that."
+    WAIT_STEP="  1. Wait $((SECONDS_ARG + 10)) seconds (the two watchdogs)."
+fi
 cat << EOF
 
-=== sash-wm stage C: $NAME, $SECONDS_ARG seconds, mode: ${MODE[1]:-the selection rule} ===
+=== sash-wm stage C: $NAME, $LENGTH, mode: ${MODE[1]:-the selection rule} ===
 
-The screen will belong to sash-wm. It quits by itself after $SECONDS_ARG s; if it does not,
-SIGTERM follows 5 s later and SIGKILL 5 s after that. If the screen stays black or frozen,
-in this order, waiting a few seconds between the steps:
+The screen will belong to sash-wm. $QUITS
+If the screen stays black or frozen, in this order, waiting a few seconds between the
+steps:
 
-  1. Wait $((SECONDS_ARG + 10)) seconds (the two watchdogs).
+$WAIT_STEP
   2. Super+Shift+E (quit), or Ctrl+Alt+F1 (Hyprland) / Ctrl+Alt+F3.
   3. Ctrl+Alt+F4, log in, then:   kill \$(cat $PIDFILE)
      still there after 5 s:       kill -9 \$(cat $PIDFILE)
@@ -147,7 +160,7 @@ WRITER=$!
 exec 3> "$FIFO"
 rm -f "$FIFO"
 {
-    echo "== stage C $NAME: $(date -Is), $SECONDS_ARG s, $TTY"
+    echo "== stage C $NAME: $(date -Is), $LENGTH, $TTY"
     echo "== $(uname -r); sash $(git -C "$ROOT" describe --always --dirty 2> /dev/null)"
     CLIENT_NAME=${CLIENT[*]:-none}
     [ -n "$FIREFOX" ] && CLIENT_NAME="firefox (start_firefox, about:blank)"
@@ -169,16 +182,23 @@ set_portal_desktop() {
 export SASH_DEBUG_PROGRAM_DIR="${SASH_DEBUG_PROGRAM_DIR:-$ROOT/target/debug}"
 echo "== programs from $SASH_DEBUG_PROGRAM_DIR" >&3
 
-RUST_LOG=${RUST_LOG:-sash_wm=debug} timeout -k 5 -s TERM $((SECONDS_ARG + 5)) \
-    "$BIN" --backend drm --exit-after "$SECONDS_ARG" "${MODE[@]}" >&3 2>&3 &
-TIMEOUT_PID=$!
-# sash-wm is the child of timeout: its PID is the one to signal.
 SASH_PID=""
-for _ in $(seq 50); do
-    SASH_PID=$(ps -o pid= --ppid "$TIMEOUT_PID" | tr -d ' ')
-    [ -n "$SASH_PID" ] && break
-    sleep 0.1
-done
+if [ "$SECONDS_ARG" -eq 0 ]; then
+    # No watchdog: sash-wm itself is the process waited for.
+    RUST_LOG=${RUST_LOG:-sash_wm=debug} "$BIN" --backend drm "${MODE[@]}" >&3 2>&3 &
+    TIMEOUT_PID=$!
+    SASH_PID=$TIMEOUT_PID
+else
+    RUST_LOG=${RUST_LOG:-sash_wm=debug} timeout -k 5 -s TERM $((SECONDS_ARG + 5)) \
+        "$BIN" --backend drm --exit-after "$SECONDS_ARG" "${MODE[@]}" >&3 2>&3 &
+    TIMEOUT_PID=$!
+    # sash-wm is the child of timeout: its PID is the one to signal.
+    for _ in $(seq 50); do
+        SASH_PID=$(ps -o pid= --ppid "$TIMEOUT_PID" | tr -d ' ')
+        [ -n "$SASH_PID" ] && break
+        sleep 0.1
+    done
+fi
 echo "${SASH_PID:-$TIMEOUT_PID}" > "$PIDFILE"
 echo "== sash-wm pid ${SASH_PID:-unknown}, timeout pid $TIMEOUT_PID" >&3
 

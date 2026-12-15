@@ -79,6 +79,20 @@ pub fn session_software_cache() -> Option<PathBuf> {
     cache_home(var("XDG_CACHE_HOME").as_deref(), var("HOME").as_deref()).map(|c| software_cache(&c))
 }
 
+/// Where the Calculator keeps the currency rates it fetched (owner, 2026-12-15):
+/// Settings deletes it when `calculator.online` is turned off, the Calculator when it
+/// starts with it off.
+pub fn calculator_cache(cache_home: &Path) -> PathBuf {
+    cache_home.join("sash/calculator")
+}
+
+/// The session's [`calculator_cache`], from the environment.
+pub fn session_calculator_cache() -> Option<PathBuf> {
+    let var = |k: &str| std::env::var(k).ok();
+    cache_home(var("XDG_CACHE_HOME").as_deref(), var("HOME").as_deref())
+        .map(|c| calculator_cache(&c))
+}
+
 /// `dirs` followed by the two Flatpak export folders (the user's, then the system's),
 /// each once: where installed Flatpak apps put their desktop files and icons. Last, so
 /// an app from Flatpak never hides a desktop file of the same id from the system.

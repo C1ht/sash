@@ -97,7 +97,7 @@ pub struct Layers {
 }
 
 impl Layers {
-    fn by_surface(&self, surface: &WlSurface) -> Option<usize> {
+    pub(crate) fn by_surface(&self, surface: &WlSurface) -> Option<usize> {
         self.entries
             .iter()
             .position(|e| e.handle.wl_surface() == surface)
@@ -466,6 +466,32 @@ impl Sash {
             record!(self, "layer_focus", "layer" => id.0, "namespace" => _namespace);
             self.sync_keyboard_focus();
         }
+    }
+
+    /// mod+D (owner, 2026-12-15): the desktop takes the keyboard, as a click on it
+    /// would. The desktop is the shell's mapped background-layer surface named
+    /// "wallpaper" that takes the keyboard (the shell asks for on_demand only while
+    /// `desktop.icons` is on); another client's surface of that name never counts.
+    /// Returns whether it took the keyboard.
+    pub fn focus_desktop(&mut self) -> bool {
+        if !self.settings.values.desktop_icons {
+            return false;
+        }
+        let found = self.layers.entries.iter().find(|e| {
+            e.namespace == "wallpaper"
+                && e.mapped.is_some()
+                && level(cached(&e.handle).layer) == Level::Background
+                && interactivity(e) != KeyboardInteractivity::None
+                && e.handle
+                    .wl_surface()
+                    .client()
+                    .is_some_and(|c| crate::trust::role_of(&c) == Some(crate::trust::Role::Shell))
+        });
+        let Some(id) = found.map(|e| e.id) else {
+            return false;
+        };
+        self.layer_clicked(id);
+        self.layers.on_demand == Some(id)
     }
 
     /// A window was focused (click or keybind): an on_demand surface loses the

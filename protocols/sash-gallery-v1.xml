@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<protocol name="sash_gallery_v1">
+  <copyright>
+    Copyright The Sash Authors. Licensed under the Apache License, Version 2.0.
+  </copyright>
+
+  <description summary="open pictures in Gallery">
+    Gallery is started by the compositor with a small privileged role (it reads the
+    settings, asks for blur and may set the wallpaper), and there is one of it
+    (CLAUDE.md, "Gallery"). The shell and Files open a picture in it through the
+    compositor: they send the path, the compositor starts Gallery when it is not
+    running and passes the path on. This privileged protocol is offered only to the
+    shell, Files and Gallery; every other client neither sees nor can bind it.
+    Version 1. Changes are made by adding a new version.
+
+    A path is the user's own data: the compositor never opens, logs or records it, and
+    passes it on unchanged.
+  </description>
+
+  <interface name="sash_gallery_v1" version="1">
+    <description summary="open pictures in Gallery"/>
+
+    <request name="destroy" type="destructor">
+      <description summary="stop using the protocol"/>
+    </request>
+
+    <request name="open">
+      <description summary="open a picture in Gallery">
+        Sent by the shell or Files: the absolute path of a picture to show, at most
+        4096 bytes. Gallery is started when it is not running; the path waits for it
+        (at most 16 paths wait; more are dropped). A path that is empty, relative or
+        longer is ignored. Ignored from Gallery itself.
+      </description>
+      <arg name="path" type="string"/>
+    </request>
+
+    <event name="open">
+      <description summary="show a picture">
+        Sent to Gallery only: show this picture (an absolute path, as the shell or
+        Files sent it).
+      </description>
+      <arg name="path" type="string"/>
+    </event>
+  </interface>
+</protocol>

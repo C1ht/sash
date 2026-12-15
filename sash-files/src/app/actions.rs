@@ -346,7 +346,14 @@ impl FilesApp {
         if paths.is_empty() || self.in_trash() {
             return;
         }
-        ctl.start_drag(surface, Self::clip_transfer(&paths, false), true, true);
+        let icon = self.drag_picture(item, (px, py), paths.len());
+        ctl.start_drag(
+            surface,
+            Self::clip_transfer(&paths, false),
+            true,
+            true,
+            icon,
+        );
         self.dragging = Some(paths);
     }
 

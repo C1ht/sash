@@ -2,16 +2,19 @@
 
 //! End-to-end tests: a real wayland-client talks to sash-wm over a socket.
 
+mod calculator;
 mod client;
 mod clipboard;
 mod clipboard_props;
 mod decorations;
+mod desktop_items;
 mod display_modes;
 mod dmabuf;
 mod dnd;
 mod files_app;
 mod floating;
 mod focus;
+mod gallery;
 mod gaps;
 mod gpu;
 mod harness;
@@ -36,6 +39,8 @@ mod settings_app;
 mod shell_app;
 mod shell_protocol;
 mod snapping;
+mod switcher;
+mod system_monitor;
 mod text_editor;
 mod tiled_resize;
 mod tiling;
@@ -43,6 +48,7 @@ mod titles;
 mod trust;
 mod usable_area;
 mod widgets;
+mod window_size;
 
 use std::{sync::mpsc, thread};
 

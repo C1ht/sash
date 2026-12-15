@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<protocol name="sash_system_monitor_v1">
+  <copyright>
+    Copyright The Sash Authors. Licensed under the Apache License, Version 2.0.
+  </copyright>
+
+  <description summary="which windows do not answer">
+    The System monitor is started by the compositor with a small privileged role (it
+    reads the settings and asks for blur), and there is one of it (CLAUDE.md, "System
+    monitor"). This protocol tells it which apps have windows that stopped answering,
+    so it can say "Not responding" and offer to force them to quit. It is offered only
+    to the System monitor's connection; every other client neither sees nor can bind
+    it. Version 1. Changes are made by adding a new version.
+
+    While at least one System monitor binding exists, the compositor pings every client
+    that has a mapped window (xdg_wm_base.ping) every 2 seconds; a client that has not
+    answered a ping for 5 seconds is not responding. With no binding nothing is pinged.
+    A client is named by its process id only: never by a title, an app id or a path.
+    The compositor never disconnects a client for not answering.
+  </description>
+
+  <interface name="sash_system_monitor_v1" version="1">
+    <description summary="which windows do not answer"/>
+
+    <request name="destroy" type="destructor">
+      <description summary="stop being told"/>
+    </request>
+
+    <event name="not_responding">
+      <description summary="an app stopped answering">
+        The client with process id pid has a window and has not answered a ping for
+        silent milliseconds (at least 5000). Sent once when it is first judged silent,
+        and once after the bind for every client silent then. A pid the compositor
+        cannot learn is never sent.
+      </description>
+      <arg name="pid" type="uint"/>
+      <arg name="silent" type="uint" summary="milliseconds since the unanswered ping"/>
+    </event>
+
+    <event name="responding">
+      <description summary="an app answers again, or is gone">
+        The client with process id pid, earlier sent in not_responding, answered its
+        ping, closed its last window or disconnected.
+      </description>
+      <arg name="pid" type="uint"/>
+    </event>
+  </interface>
+</protocol>

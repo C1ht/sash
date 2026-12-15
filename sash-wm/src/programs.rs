@@ -24,6 +24,12 @@ pub enum Program {
     Software,
     /// The Text Editor (privileged: its own role, the same as Files').
     TextEditor,
+    /// Gallery (privileged: its own role, Files' and the wallpaper).
+    Gallery,
+    /// The System monitor (privileged: Files' role and sash_system_monitor_v1).
+    SystemMonitor,
+    /// The Calculator (privileged: Files' role).
+    Calculator,
     /// A terminal for recovery (unprivileged).
     #[cfg_attr(test, expect(dead_code, reason = "tests start no terminal"))]
     Terminal,
@@ -37,6 +43,9 @@ fn candidates(program: Program) -> &'static [&'static str] {
         Program::Files => &["/usr/bin/sash-files"],
         Program::Software => &["/usr/bin/sash-software"],
         Program::TextEditor => &["/usr/bin/sash-text-editor"],
+        Program::Gallery => &["/usr/bin/sash-gallery"],
+        Program::SystemMonitor => &["/usr/bin/sash-system-monitor"],
+        Program::Calculator => &["/usr/bin/sash-calculator"],
         // Debian's alternatives link is checked after it is resolved.
         Program::Terminal => &["/usr/bin/foot", "/usr/bin/x-terminal-emulator"],
     }

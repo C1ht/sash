@@ -288,6 +288,26 @@ fn software_started_for_real_reads_settings_and_its_apps_get_nothing() {
     first_party_app_for_real(crate::trust::Role::Software, "software");
 }
 
+/// Gallery as a real process (CLAUDE.md, "Gallery"): Files' small role (it may set the
+/// wallpaper too: tests/gallery.rs).
+#[test]
+fn gallery_started_for_real_reads_settings_and_its_apps_get_nothing() {
+    first_party_app_for_real(crate::trust::Role::Gallery, "gallery");
+}
+
+/// The System monitor as a real process (CLAUDE.md, "System monitor"): Files' small
+/// role, and its own sash_system_monitor_v1, which its apps do not get.
+#[test]
+fn the_system_monitor_started_for_real_reads_settings_and_its_apps_get_nothing() {
+    first_party_app_for_real(crate::trust::Role::SystemMonitor, "system-monitor");
+}
+
+/// The Calculator as a real process (owner, 2026-12-15): Files' small role.
+#[test]
+fn the_calculator_started_for_real_reads_settings_and_its_apps_get_nothing() {
+    first_party_app_for_real(crate::trust::Role::Calculator, "calculator");
+}
+
 fn first_party_app_for_real(role: crate::trust::Role, name: &str) {
     let dir = Scratch::new();
     let mut harness = process_harness();
@@ -325,6 +345,13 @@ fn first_party_app_for_real(role: crate::trust::Role, name: &str) {
             "its app: {refused}: {app:?}"
         );
     }
+    let monitor = "sash_system_monitor_v1";
+    assert_eq!(
+        files.iter().any(|i| i == monitor),
+        role == crate::trust::Role::SystemMonitor,
+        "{monitor}: {files:?}"
+    );
+    assert!(app.iter().all(|i| i != monitor), "its app: {app:?}");
     assert!(!app.is_empty(), "the app is a normal client");
     harness.run_until("the app's connection closes", |h| {
         h.server.state.trust.open == 0

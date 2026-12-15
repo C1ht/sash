@@ -208,7 +208,7 @@ impl Dock {
         }
     }
 
-    fn icon_for(&self, apps: &Apps, entry: Option<usize>) -> Rc<dyn IconSource> {
+    pub(crate) fn icon_for(&self, apps: &Apps, entry: Option<usize>) -> Rc<dyn IconSource> {
         // Sash's own apps have their own icons (owner, 2026-12-15).
         if let Some(icon) = entry.and_then(|i| sash_ui::icon::AppIcon::of(apps, i)) {
             return icon.source();

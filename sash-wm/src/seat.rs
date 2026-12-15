@@ -36,6 +36,19 @@ enum Intercepted {
     DebugMark,
     /// Escape during a drag and drop: cancel it.
     CancelDrag,
+    /// A key for the open window switcher.
+    Switcher(SwitcherKey),
+}
+
+/// What a key does while the window switcher is open (docs/design.md, "WINDOW
+/// SWITCHER").
+#[derive(Clone, Copy, Debug)]
+enum SwitcherKey {
+    Step(isize),
+    Close,
+    Cancel,
+    /// Any other key: nothing (and it reaches no app).
+    Nothing,
 }
 
 impl SeatHandler for Sash {
@@ -201,6 +214,24 @@ impl Sash {
                         if state.session_lock.active() {
                             return FilterResult::Forward;
                         }
+                        // The open window switcher takes Tab, the arrows, Q and Esc; any
+                        // other key does nothing. Modifiers still reach the app.
+                        if state.switcher.is_open() {
+                            if key.modified_sym().is_modifier_key() {
+                                return FilterResult::Forward;
+                            }
+                            let back = if mods.shift { -1 } else { 1 };
+                            let op = match key.raw_latin_sym_or_raw_current_sym() {
+                                Some(Keysym::Tab) => SwitcherKey::Step(back),
+                                Some(Keysym::Right) => SwitcherKey::Step(1),
+                                Some(Keysym::Left) => SwitcherKey::Step(-1),
+                                Some(Keysym::q) => SwitcherKey::Close,
+                                Some(Keysym::Escape) => SwitcherKey::Cancel,
+                                _ => SwitcherKey::Nothing,
+                            };
+                            state.keybinds.swallowed.push(code);
+                            return FilterResult::Intercept(Some(Intercepted::Switcher(op)));
+                        }
                         // Escape cancels a drag and drop (never delivered).
                         if state.clipboard.drag.is_some() && key.modified_sym() == Keysym::Escape {
                             state.keybinds.swallowed.push(code);
@@ -270,6 +301,12 @@ impl Sash {
                 self.run_action(action)
             }
             Some(Intercepted::CancelDrag) => self.cancel_drag("Escape"),
+            Some(Intercepted::Switcher(op)) => match op {
+                SwitcherKey::Step(step) => self.switcher_step(step),
+                SwitcherKey::Close => self.switcher_close_selected(),
+                SwitcherKey::Cancel => self.switcher_cancel(),
+                SwitcherKey::Nothing => {}
+            },
             #[cfg(feature = "debug-record")]
             Some(Intercepted::DebugMark) => crate::record::mark(self),
             Some(Intercepted::Vt(vt)) => {
@@ -280,9 +317,9 @@ impl Sash {
             }
             None => {}
         }
-        // Releasing the modifier ends a mod+Tab cycle.
-        if self.keybinds.cycle.is_some() && !modifier.held(&keyboard.modifier_state()) {
-            self.commit_cycle();
+        // Letting go of Alt switches to the selected window.
+        if self.switcher.is_open() && !keyboard.modifier_state().alt {
+            self.switcher_commit();
         }
     }
 
@@ -316,6 +353,14 @@ impl Sash {
             // While the session lock is active a press goes to the lock surface, and
             // nothing else happens (no mouse binding, no focus, no decoration).
             ButtonState::Pressed if self.session_lock.active() => {}
+            // While the window switcher shows, a press on its panel is the shell's (no
+            // binding, no focus); any other press reaches nothing.
+            ButtonState::Pressed if self.switcher.shown() => {
+                if !self.on_switcher(location) {
+                    self.windows.swallowed_buttons.push(button);
+                    return;
+                }
+            }
             ButtonState::Pressed if !pointer.is_grabbed() => {
                 // The launcher's dismiss grab (sash_shell_v1): a press outside it closes
                 // it and reaches nothing.
@@ -387,6 +432,19 @@ impl Sash {
                         self.windows.swallowed_buttons.push(button);
                         return;
                     }
+                } else if under.is_none()
+                    && self.layer_above(location).is_none()
+                    && self
+                        .windows
+                        .layout
+                        .gap_owner(location.x.floor() as i32, location.y.floor() as i32)
+                        .is_some()
+                {
+                    // A gap belongs to nothing (M15b): a press there focuses nothing and
+                    // reaches no client, not even the wallpaper under it (the desktop's
+                    // items hidden by the tile).
+                    self.windows.swallowed_buttons.push(button);
+                    return;
                 } else if keybinds::lookup_button(modifier, &mods, button)
                     == Some(Action::ClickFocus)
                 {

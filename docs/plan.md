@@ -1429,7 +1429,33 @@ each.
     links, removing through links, no selection set, no answer to a drag, no drag
     started, no Trash filter, the selection collapsed at the press, a Job's Debug
     showing paths, the session clipboard not cleared (each fails its test).
-  - Known limits: no drag icon; Ctrl and Shift at a drop count only while Files has
+  - As fixed (owner's report, 2026-12-15: "pressing a file and moving the pointer
+    shows nothing; no drag happens"): in sash-wm's test harness with the real Files
+    the drag did start (past 8 px of motion, with the press's serial; a press, small
+    motions across the window and a release on a folder moved the file into it; the
+    same tiled, floating, in the list view and with no pause after the pointer came
+    in). The stage-C logs hold no "start_drag refused", but an accepted drag logs
+    nothing either, so they cannot tell "accepted" from "never asked for"; not
+    reproduced: a drag that never starts. What was certainly missing was anything to
+    see (and a drop back into the folder the file came from is refused by design, so
+    press, move and release there did nothing visible at all): no drag icon, so nothing followed the pointer. sash-ui's
+    `Ctl::start_drag` now takes a `DragIcon` (pixels drawn by sash-ui, a buffer
+    scale, a hotspot): a wl_surface given to start_drag, its buffer attached after
+    it, the hotspot set once with wl_surface.offset (attach x, y before version 5),
+    destroyed when the drag ends (cancelled or finished) or when the next drag
+    starts (a refused drag tells nothing back). Files draws it as docs/design.md
+    "FILES" says (the item's grid picture, the count badge for two or more). Tests:
+    sash-wm tests/files_app.rs `a_file_dragged_onto_a_folder_in_files_moves_into_it`
+    (small motions, no drag under 8 px, the icon has the dnd_icon role and a 72 x 72
+    buffer with the pointer on the spot pressed, the folder drawn chosen, moved, the
+    icon gone), `two_files_dragged_from_files_carry_one_picture` (both paths in
+    another client's uri-list, the icon gone at the drop before the target reads)
+    and `a_drag_refused_for_a_late_start_leaves_nothing_behind` (press, motions and
+    release before Files reads them: no drag, no icon, the next drag works); sash-files tests/window.rs `the_drag_picture` (four goldens,
+    one and three items at scales 1 and 2, looked at; the hotspot; the badge only for
+    two or more; a press off the picture, on the name or a list row's text, puts the
+    pointer on the picture's middle). Not verified on hardware yet.
+  - Known limits: Ctrl and Shift at a drop count only while Files has
     the keyboard (modifiers go to the focused client), so a drag from another app
     uses the default (copy), and a drop's action is worked out again on motion only
     (Ctrl pressed over a still pointer counts from the next motion); in the Trash the details pane shows the Trash location,
@@ -2600,3 +2626,416 @@ Built to the mockup (docs/design.md, "VOLUME AND BRIGHTNESS INDICATOR"):
   in NOTICE: for the owner to confirm. Five icons of the zip (terminal, calendar,
   calculator, photos, system monitor) have no Sash app and are not bundled.
 
+## Quick settings to mockup 11c (owner, 2026-12-15)
+
+- Layout: sash_shell_v1 version 7 adds set_layout (tile all or float all on the
+  monitor, as the keybinds; the shell's monitor is the one output) and the layout
+  event (after the bind and on every change: floating when every window that can
+  tile floats; with none, the last set_layout, else the default mode). The default
+  mode stays in Settings; the shell changes no setting for it.
+- The apps' volumes: wpctl's streams while the list is open (WatchStreams), newest
+  first, six rows, more scroll inside (wheel or buttons: every mouse action has a
+  key). A click on an app's icon mutes it (SetStreamMute). Icons: the app whose
+  name, desktop id or StartupWMClass is the stream's name (case ignored), else a
+  generic glyph. Replies are held still for LEVEL_HOLD after a change.
+- Now playing: the lock screen's MPRIS state (the same Media), the card only while a
+  player is shown; its buttons call the player.
+
+## Gallery, as built (owner, 2026-12-15, mockup 25)
+
+- The crate and binary sash-gallery, shown as "Gallery": the library (a timeline of
+  ~/Pictures and ~/Videos by day, newest first, justified rows, five thumbnail sizes,
+  a month scrubber, Favourites, the watched folders and their folders, search by name,
+  folder or date, Select with "Add to Favourites"), the viewer (fit, zoom and pan, the
+  strip, the details pane with the camera's details and a brightness histogram, Set as
+  wallpaper) and the editor (crop with Free, Original, 1:1, 3:2 and 16:9, quarter
+  turns, a mirror, straighten in half degrees to 20 either way, exposure, contrast,
+  highlights, shadows, saturation and warmth; saved as a copy). Values: docs/design.md
+  "GALLERY".
+- Started by sash-wm like Software: /usr/bin/sash-gallery on the fixed list, Files'
+  role (read the settings, ask for blur), one instance; the shell asks through
+  sash_shell_v1 version 8's `start_gallery`. The role may also set exactly one
+  setting, `wallpaper` (docs/trust.md; tested). Started any other way (the .desktop
+  entry's `sash-gallery %f`) it is an ordinary client: the default dark theme, no
+  blur, "Set as wallpaper" unavailable.
+- Opening from Files and the launcher's recent files: relayed through sash-wm as the
+  Text Editor's are (sash_gallery_v1: `open(path)` from the shell and Files only, an
+  absolute path of at most 4096 bytes, at most 16 waiting while Gallery starts; the
+  event goes to Gallery only). Files sends a picture when Gallery is the default app
+  for its type; the built-in desktop entry claims image/jpeg and image/png only (not
+  videos, which it cannot play). A picture opened this way shows with its folder's
+  other pictures around it.
+- The index runs on a thread (no indexer process): caps of depth 8, 400 000 entries
+  and 100 000 items; links are never followed (the watched folder itself may be one),
+  hidden files and folders are skipped, only regular files are opened (O_NONBLOCK,
+  then checked). A picture's date is the camera's (EXIF DateTimeOriginal, else
+  DateTimeDigitized, else DateTime) or the file's modification time.
+- Decoding: PNG and JPEG through sash-ui's wallpaper decoder (png, zune-jpeg), told
+  apart by their first bytes, with caps: 64 MiB a file, 16 384 a side and 64
+  megapixels, checked on the header before anything is decoded. EXIF through
+  kamadak-exif (approved), the orientation applied everywhere (thumbnails, the viewer,
+  the editor and the saved copy). Thumbnails (640 on the longer side) and the viewer's
+  picture (5120) are decoded on two threads, newest request first; thumbnails are
+  kept in memory only (192 MiB, least recently used out); nothing is cached on disk,
+  so ~/.cache/sash/gallery is not made.
+- What is kept (PROPOSAL, for the owner): the favourites, as paths, in
+  ~/.local/state/sash/gallery (the directory 0700, the file 0600, written through a
+  temporary file and a rename), as Files keeps its view.
+- Licence stops (the owner's instruction: stop and report, never widen deny.toml):
+  - Video (gstreamer-rs, approved): every gstreamer `-sys` crate builds through
+    system-deps, whose cfg-expr needs its `targets` feature, which pulls target-lexicon
+    "Apache-2.0 WITH LLVM-exception" (every version; cfg-expr 0.20.11 is under the
+    same licence, 0.20.10 is MIT OR Apache-2.0 but still needs target-lexicon). Not
+    used: videos are listed with a badge and say "Videos cannot play yet"; the
+    playback test is ignored with that reason. The trixie apt lists are unchanged (no
+    libgstreamer1.0-dev or libgstreamer-plugins-base1.0-dev). For the owner: allow the
+    LLVM exception in deny.toml (it only widens Apache-2.0), or no video.
+  - jpeg-encoder (approved): "(MIT OR Apache-2.0) AND IJG" from 0.6.1; 0.6.0 says MIT
+    OR Apache-2.0 but already carries the IJG-derived DCT, so pinning it would only hide
+    the licence. Not used: copies are saved as PNG ("<name> (edited).png", then
+    "(edited 2)" and on; created with create_new, so nothing is ever overwritten). For
+    the owner: allow IJG, or keep PNG copies.
+- Known limits: no video playback (above); no folder picker, so only ~/Pictures and
+  ~/Videos are watched (no "Add a folder"); no live watching (a new picture shows at
+  the next start, or after a copy is saved); no Show in Files, no share, no delete, no
+  "Replace the original" (the mockup's menu); XDG user folders (localised Pictures
+  names) are not read; the timeline scrolls by rows, not pixels; tiles beyond the page
+  are not in the tab order until scrolled to; HEIC, WebP, RAW and GIF are not listed;
+  a video's length is not shown; the light theme's stage and plate colours are a
+  PROPOSAL.
+  calculator, photos, system monitor) have no Sash app and are not bundled. (The
+  system monitor's was added with System monitor, below.)
+
+
+## System monitor, as built (owner, 2026-12-15, mockups 26 to 28)
+
+- The crate and binary sash-system-monitor, shown as "System monitor", with the owner's
+  icon (sash-ui/icons/apps/system-monitor.svg). sash-wm starts /usr/bin/sash-system-monitor
+  (Program::SystemMonitor) with Files' small role plus sash_system_monitor_v1; one
+  instance. The shell asks for it with `start_system_monitor` (sash_shell_v1 version 9);
+  the dock and launcher list it when it is installed. Started any other way it is an
+  ordinary client (no Not responding, the default theme, no blur).
+- Keybind: Ctrl+Shift+Escape (Action::StartSystemMonitor, a global row: it works while
+  an exclusive layer surface holds the keyboard, and like every keybind it is off while
+  the session is locked). docs/keybinds.md and Settings' list regenerated.
+- Not responding: while the monitor is bound, sash-wm pings (xdg_wm_base.ping) every
+  client with a mapped toplevel every 2 s; a client whose oldest ping is 5 s unanswered
+  is sent as `not_responding(pid, ms)`, then `responding(pid)` when it answers. Process
+  ids only, never titles or app ids; a silent client is never disconnected. No binding:
+  no timer, nothing pinged. The row shows "Not responding" and the pane offers Keep
+  waiting (hides the note for that episode) and Force quit (SIGKILL).
+- Readings: /proc (stat, status, statm, io, cmdline, cgroup), /proc/stat, meminfo,
+  loadavg, uptime, diskstats, net/dev, pressure/memory, mounts with statvfs, getifaddrs,
+  /sys/class/net, /sys/class/drm (gpu_busy_percent, VRAM, hwmon temperature and power,
+  connected screens) and DRM fdinfo of the user's own processes (per-app graphics, the
+  fds rescanned every 10 readings). NVIDIA: /usr/bin/nvidia-smi on a worker thread every
+  2 s (clean environment, 3 s timeout, only its own child killed), only while the window
+  is drawn. Every file read is capped at 64 KiB. CPU % = the process's tick delta over
+  the machine's total tick delta x 100 (a whole machine is 100%).
+- Once a second, only while visible: after a reading that changed the window, the next
+  waits until the window was drawn (a frame callback came); a hidden window is not read.
+- Rows: apps (a .desktop match by executable, TryExec, StartupWMClass or Flatpak id;
+  child processes join their nearest matched ancestor) and background processes with
+  friendly names (a fixed table). Only the user's own processes and system services
+  (uid < 1000) are listed: "Everyone" is left out (it needs polkit). Search by name (an app's
+  name, a friendly name, a program name or a member process's name; never the command
+  line); filters All, Apps, Background; sort by CPU, memory, disk, graphics. On the
+  other pages, typing a search or choosing a filter opens Processes, and End task is
+  disabled (it acts only on a row that is shown).
+- Actions only on the user's own processes: End task (SIGTERM), Force quit (SIGKILL),
+  Pause and Continue (SIGSTOP and SIGCONT), Priority Low, Normal, High (nice 10, 0, -5;
+  High only when RLIMIT_NICE allows it, else disabled). Each action names a process by
+  pid and start time and checks both, and the owner, just before it is sent (a reused
+  pid is refused); pid 1 and below never. Ending what the desktop needs (sash-wm,
+  sash-shell, Xwayland, PipeWire, WirePlumber, systemd, D-Bus, the portal) asks first
+  with the mockup's warning (Cancel has the focus).
+- Show in Files: through the default file manager (apps.files) with an xdg-activation
+  token; Sash's Files opens no path yet, so with only Files installed the button is
+  disabled. Copy details: name, pid, user and command on the clipboard (only on that
+  click).
+- Startup apps: the XDG autostart entries (~/.config/autostart over /etc/xdg/autostart),
+  switched through Settings' code (sash_ui::autostart: the user's copy with Hidden=true
+  or false, written atomically).
+- Process names, command lines, user names, file names and device names are client
+  text: never logged or recorded.
+- Measured (release, this machine, 138 own processes, NVIDIA): one reading 24 ms wall
+  (p95 40 ms, mostly waiting on sysfs and hwmon) and about 7 ms of CPU; a whole-window
+  draw at 1500 x 1000 2.0 ms (p95 2.6 ms). In all 260 ms of CPU for 30 readings with
+  full redraws: under 1% of one core at one reading a second (the nvidia-smi child not
+  counted). The reading runs on the UI thread (a known cost: input waits up to ~40 ms
+  once a second).
+- Known limits: no "Everyone"; per-process network use is not readable without
+  privileges (blank cells, a note on the Network page); NVIDIA gives no per-app
+  graphics, and Intel's busy figure needs privileges ("Unavailable"); no SSID or link
+  speed (no D-Bus here), no disk health, no "Slows login", no alerts and no force quit
+  from the dock; the mockup's menu button is left out (every action has a control or a
+  key); no Tabler cpu or memory glyph (existing glyphs reused); the chart grid uses the
+  hairline token, not white 7%; the selected row's fill is rounded on all corners;
+  resource pages scroll by sections.
+- Tests: /proc parsing fixtures (names with spaces and parentheses, kernel threads,
+  status, statm, io, stat, meminfo, diskstats, net/dev, Flatpak cgroups, DRM fdinfo);
+  CPU % maths on a fake /proc; sorting, grouping and search; the needs-the-desktop
+  table; signals and priorities only against children the test spawned; refusal of a
+  made-up other user's pid and of a reused pid; the protocol in sash-wm's harness; the
+  keybind table; goldens at 1x (processes dark and light, Not responding, CPU, Memory,
+  Disks, Graphics, the warning, no match).
+
+## The window switcher, as built (owner, 2026-12-15, mockup 31)
+
+The owner asked for the window switcher on Alt+Tab and for the workspace switcher to
+be saved, not built (docs/design.md, "WINDOW SWITCHER" and "WORKSPACE SWITCHER").
+Answers: sash-wm draws the live previews into the shell's panel; Super+Tab does
+nothing until workspaces.
+
+- sash-wm (src/switcher.rs) owns the switcher: the order (most recently used,
+  minimized windows included), the selection, the keys while Alt is held, the 120 ms
+  quick tap (a timer; let go before it and nothing is shown) and the commit (restore,
+  focus, raise). The old mod+Tab cycle is gone; while the switcher is open, pointer
+  focus is held as it was for mod+Tab (M19a), and only modifier keys reach apps.
+- sash_shell_v1 version 10: `switcher_window` (identifier, width, height) for each
+  window then `switcher_show` (the selected index); `switcher_select`;
+  `switcher_hide`. Requests: `set_switcher_previews` (the shell's own layer surface
+  and one x, y, w, h quad per window, an empty one for a window scrolled out of
+  view), `switcher_point` and `switcher_choose`. A closed window leaves the list at
+  once and the shell gets the shorter list.
+- sash-shell (src/switcher.rs, src/shell/switcher.rs) draws the panel on the overlay
+  layer (zone 0: centred in the usable area, never the keyboard): glass, the items,
+  the ring, icons and titles. sash-wm draws each window's surface tree scaled into
+  its quad, clipped and rounded (radius 8) by the window mask, just above the
+  shell's surface. The previews are live: a window that draws while the switcher
+  shows is drawn again.
+- With no shell the keys still work (nothing is shown).
+- Known: the panel's width cap uses the output's width less the dock's zone at a
+  side (a top panel from another client is not counted); a click off the panel is
+  swallowed and the switcher stays open; the workspace divider and numbers wait for
+  workspaces.
+
+## Calculator, as built (owner, 2026-12-15, mockup 32)
+
+The owner's decisions (2026-12-15): a new crate and binary `sash-calculator`, shown as
+"Calculator", started by sash-wm like Gallery and the System monitor; Sash's own bar
+(option A, the mode menu inside the window); its own parser and evaluator; History kept
+across sessions; unit conversion; currency rates online, all of which can be turned off.
+
+- The crate and binary sash-calculator, with the owner's icon from sash-app-icons.zip
+  (sash-ui/icons/apps/calculator.svg, `AppIcon::Calculator`). sash-wm starts
+  /usr/bin/sash-calculator (`Program::Calculator`) with Files' small role
+  (`Role::Calculator`: it reads the settings and asks for blur, nothing else); one
+  instance, a second start brings its window forward. The shell asks with
+  `start_calculator` (sash_shell_v1 version 11, no argument; sash-ui's
+  `Ctl::start_calculator`, sent only to a version 11 compositor); the dock and the
+  launcher list it when it is installed (`Apps::add_calculator`, kept on a rescan).
+  Started any other way it is an ordinary client: the default dark theme, no blur, no
+  rates. No keybind.
+- The setting `calculator.online` (on, off; default on), on sash-wm's closed list
+  (sash-wm/src/settings.rs, validated like `software.online`; protocols/sash-settings-v1.xml
+  describes it) and in Settings > Privacy under "Calculator" ("Currency rates"). Only
+  "on" counts: until the setting arrives nothing is fetched. Off: the worker stops,
+  nothing is fetched, Currency is not offered (Convert falls back to Length), and the
+  kept rates are deleted, by the Calculator and by Settings (as Software's cache).
+- Rates: the European Central Bank's daily euro reference rates
+  (https://www.ecb.europa.eu/stats/eurofxref/eurofxref-daily.xml) over HTTPS with ureq
+  and rustls exactly as Software (https only, no redirects, 20 s timeout, the system's
+  roots), on a worker thread, at most once a day: the file is kept as
+  `$XDG_CACHE_HOME/sash/calculator/rates.xml` (else ~/.cache; the folder 0700, the file
+  0600, written through a temporary file and a rename) and fetched again only when
+  older than 24 hours. Offline with a kept file: it is used; with none: "Offline: no
+  rates yet". The window shows "Rates from Fri 6 Nov" (the bank's own date). The file
+  is untrusted: roxmltree with no DTD, at most 64 KiB and 1024 nodes, exactly one
+  date, at most 64 currencies of three capital letters with a finite positive rate;
+  anything else is refused. Currency names are an English table (PROPOSAL); money is
+  shown to the cent (PROPOSAL).
+- The sum: its own tokenizer and recursive-descent evaluator (src/eval.rs):
+  precedence, parentheses (closed at the end by themselves), percent (a share of the
+  left side after + and −, else /100), unary minus, a right-associative power,
+  postfix ², ³, !, ⁻¹; sin, cos, tan and their inverses in degrees or radians (exact at
+  multiples of 90°), ln, log, √, ³√, |x|, π, e, EE; eˣ and 10ˣ put "e^(" and "10^(".
+  Results in f64, shown with at most 10 significant digits and no binary noise
+  (0.1 + 0.2 = 0.3), thousands separated, 1.5E20 beyond 12 digits. Errors say why
+  ("Can't divide by zero", "Not defined for that number", "Too large to show", "The
+  sum isn't finished") and keep the sum (C takes the error away, the sum stays to be
+  fixed). Limits: 256 tokens, 15 digits a number, 128 nesting levels, factorials up
+  to 170.
+- Keys: digits, + − * x / ^ % ! ( ) and the point (also a comma), Enter or = works it
+  out (unless a control other than a key has the focus: then Enter presses it), Space
+  presses the focused key, Backspace, Delete (C), Escape (AC), the arrows move between
+  keys as a grid, Tab through every control; Ctrl+1, 2, 3 choose the mode, Ctrl+H the
+  History pane, Page Up and Page Down move the History list, Ctrl+C copies the result (plain digits), Ctrl+V pastes a number (at
+  most 64 bytes; anything that is not a number is ignored).
+- History: every result, newest first, grouped Today, Yesterday, Earlier, kept in
+  `$XDG_STATE_HOME/sash/calculator-history` (else ~/.local/state/sash; the folder 0700,
+  the file 0600, written through a temporary file and a rename), at most 233 entries
+  (PROPOSAL), the oldest dropped first; the exact result is kept, so a click on an
+  entry puts its whole result into the sum. Clear empties it and deletes the file.
+- Convert: Currency (only while online), Length, Area, Volume, Weight, Temperature,
+  Speed, Time, Data (the unit lists are PROPOSAL); it opens on Currency (EUR to DKK)
+  once rates are there, unless the user chose a kind; with no rates the unit pickers
+  are disabled, exact factors (the inch 0.0254 m,
+  the pound 0.45359237 kg, the US gallon 3.785411784 L), temperature by formula;
+  worked out as typed, either row can be typed into, swap, ± and copy.
+- The window grows with its mode (Basic 377, Scientific 610, the History pane 233
+  more): sash-ui gained `Ctl::request_window_size`, which draws a floating window at a
+  new size (sash-wm already takes a floating client's committed size); a tiled,
+  snapped, maximized or fullscreen window keeps its size (PROPOSAL; the keypad flexes).
+  A window too narrow for its mode and the pane together shows the pane alone (the
+  History button takes it away again). Tested against sash-wm:
+  `a_floating_window_takes_the_size_it_asks_for` and `a_tiled_window_keeps_its_tile`
+  (sash-wm/src/tests/window_size.rs).
+- Sums, results and history are the user's data: never logged or recorded.
+- The glyphs (operators, equals, backspace, pi, √, history, swap, copy, the chevrons,
+  the check) are the mockup's own shapes, drawn by the app as masks
+  (src/app/glyphs.rs), not added to the Tabler set. DM Sans has no ʸ, ˣ, ⁻ or ∛:
+  keys draw the raised part as a small label, and the sum reads asin, acos, atan,
+  "^−1" and "³√".
+- Tests: sash-calculator 42 (the evaluator with two property tests, numbers, units, the
+  rates parser with hostile files and a property test, the cache and the worker,
+  history in a temporary folder, glyphs, and the window: goldens of Basic dark and
+  light at 1x and dark at 2x, Scientific dark and light (2nd), History dark and light,
+  an error, Convert dark and light, the mode menu; every control named; the keyboard;
+  Enter on a focused control; arrows; History; the online switch with a stand-in
+  fetcher, never the network; Convert; the window's size; shrinking results; the
+  scientific keys; Page keys; Currency first and no empty pickers; a 1280 x 1400 tile
+  and a 377 x 518 window in every mode with and without the pane draw). sash-wm: `start_calculator_starts_nothing_when_missing`,
+  `a_second_start_brings_the_window_forward`,
+  `the_calculator_reads_the_settings_and_blurs_and_nothing_more`,
+  `the_calculator_started_for_real_reads_settings_and_its_apps_get_nothing`, the role in
+  every role list, `calculator.online` in the settings tests. sash-ui:
+  `the_calculator_is_a_built_in_entry`, the icon in `every_app_icon_draws`. Settings:
+  `calculator_online_switch_deletes_the_rates_when_turned_off` and the Privacy golden.
+  sash-theme: `the_calculator_colour_is_the_design`.
+- Known limits: no rates refresh while the window stays open past a day (fetched when it
+  opens and when the setting is turned on); the result line shows a number being typed,
+  not a live preview of the sum; in a tall tile the keypad keeps its height and the
+  display takes the rest.
+
+## Desktop items, as built (owner, 2026-12-15)
+
+docs/desktop-investigation.md (D1 and D2 together); values in docs/design.md,
+"DESKTOP" (PROPOSAL values marked there).
+
+- Where: sash-shell draws the desktop folder (XDG_DESKTOP_DIR from user-dirs.dirs via
+  sash-files' places code, else ~/Desktop; a desktop folder equal to the home folder
+  shows nothing) on the wallpaper's own background-layer surface (namespace
+  "wallpaper"), damage-limited: a hover, a selection change or a moved item redraws
+  only its cells (each cell's look is compared before and after a change). The model
+  is `sash_shell::desktop_items` (grid, keyed positions, app shortcuts, the folder's
+  watch); the glue is `sash-shell/src/shell/desktop.rs`. sash-shell now depends on
+  sash-files' library (approved) and on nix's `inotify` feature (approved).
+- The setting `desktop.icons` (on, off; default on) is on the closed list, validated
+  in sash-wm/src/settings.rs and shown in Settings > Appearance ("Show items on the
+  desktop"). Off: no Desktop exists (nothing read, drawn or watched; the worker
+  threads and the inotify watch end), the wallpaper's keyboard interactivity is none.
+  The shell waits for the compositor's settings before reading the folder, so with
+  the setting off the folder is never read.
+- The keyboard: with items shown the wallpaper's layer surface asks for the keyboard
+  on demand (a new sash-ui `Ctl::set_keyboard`); a click on it takes the keyboard
+  (sash-wm's existing on-demand rule), a click on a window gives it back. mod+D (a new
+  keybind row, `FocusDesktop`, not global, in docs/keybinds.md and Settings' list)
+  makes sash-wm find the shell's mapped background "wallpaper" surface with an
+  interactivity other than none and give it the keyboard as a click would
+  (`focus_desktop` in layer_shell.rs). No protocol change: sash_shell_v1 stays at 11.
+  While the desktop holds the keyboard, focus follows the pointer is paused (sash-wm's
+  existing rule for a layer surface with the keyboard).
+- Placement: fixed cells from the usable area's top-left (the dock's zone off its
+  edge, then the outer gap), top to bottom then left to right. Each item keeps its
+  cell; new items take the first free cell; a paste or a drop from elsewhere places
+  the made items from the cell after the cursor or the drop cell.
+- Positions are kept in ~/.local/state/sash/desktop (mode 0600, the folder 0700) as
+  SipHash-2-4 hashes of the names under a random 128-bit per-user key (from
+  /dev/urandom, in the same file), never names; at most 4181 kept, the file at most
+  256 KiB; entries of items gone are dropped when the folder is read.
+- Selection and keys as in docs/desktop-investigation.md: click, Ctrl+click,
+  Shift+click (a range in grid order from the anchor), a box from empty desktop (Ctrl
+  or Shift adds to the selection), a click on empty desktop clears, Ctrl+A, Escape;
+  arrows move to the nearest item in that direction (Shift extends, Ctrl moves the
+  cursor only), Home, End, Tab, Space; Enter or a double-click (Files' 400 ms) opens;
+  Delete moves to the Trash, Ctrl+Z undoes (34 kept, as Files); F2 renames in place;
+  Ctrl+C, Ctrl+X, Ctrl+V in Files' formats (x-special/gnome-copied-files and
+  text/uri-list); Ctrl+Shift+N a new folder; the menu key or a right click opens the
+  menus. File operations are sash-files' (its worker threads and run_job).
+- Opening: files with their default app (mimeapps.list), with an xdg-activation token
+  asked for with the wallpaper surface, as Files does; the Text Editor and Gallery
+  through sash-wm. Folders: with the default app for inode/directory, because Files'
+  StartFiles request carries no folder (open question below); when that default is
+  Files itself (a built-in started by sash-wm), Files is started or brought forward
+  at its own place, not at the folder. An app shortcut is a
+  small .desktop file (`Type=Link`, `X-Sash-App=<desktop file id>`) written by "Add to
+  desktop" in the dock's and the launcher's app menus; opening it resolves the id and
+  starts the installed entry through the shell's normal path. A .desktop file on the
+  desktop that names no installed app (or has any other content) is a plain file:
+  never run, opened only as text in the Text Editor. "Desktop entry" is judged by the
+  name in any case (`.DESKTOP` too) or the type application/x-desktop.
+- Moving: a drag of the selection is a normal Wayland drag (start_drag at 8 px, the
+  drag picture as Files'); over the wallpaper the flashlight shows (driven by the
+  compositor's drag motion); dropped on the desktop the dragged items keep their
+  arrangement relative to the held one, taken cells pass to the next free cell, and
+  the items glide 233 ms into their cells (off with Animations off); dropped on a
+  folder they move into it (Ctrl copies). Drops from other clients copy into the
+  folder (Shift's move, as Files), at the drop cell or into a folder under the
+  pointer. The Trash is never a source. A drop on the desktop itself is not read
+  again at the drag's end, so its glide runs (a fake-time test). The double-click
+  memory follows the item's name across readings (found by the release-build run of
+  the end-to-end drag test: a press on another item within 400 ms of a drop opened
+  it instead of dragging it).
+- The folder's watch: an inotify watch (create, delete, moves, attributes, close
+  after write) on a thread that wakes the shell; changes within 144 ms are read as
+  one. A folder made later is watched once it exists.
+- The menus are an overlay layer surface with the keyboard, closed by a press outside
+  it (a background surface's popups would be drawn under the windows). The right
+  click that opens one is a click on the wallpaper, so the wallpaper holds the
+  keyboard on demand underneath; when the menu closes the keyboard returns to it, so
+  Rename's field gets the typing and Copy and Cut reach the clipboard (tested end to
+  end).
+- Settings: the switch sits under the wallpaper row on the Appearance page, with no
+  heading of its own (Settings' pages do not scroll and a "Desktop" heading did not
+  fit at the golden's height).
+- Icon theme, interface font and appearance changes draw the desktop again whole.
+- Behaviour change in sash-wm (M15b's rule, made true over the wallpaper): a gap
+  between tiles belongs to nothing. Before, a press in a gap fell through to the
+  wallpaper's layer surface below the windows (harmless while the wallpaper took no
+  input); now a plain press in a gap with no layer surface above it is swallowed: it
+  focuses nothing and reaches no client, so it can neither take the keyboard from the
+  window nor select an item hidden under the tiles. A drag and drop over a gap goes
+  to the tile it borders (as M15b says), never to the desktop under it.
+
+Tests: sash-shell desktop_items (grid placement, the first free cell, points to
+cells, flashlight values, group landing; SipHash test vectors, the positions file
+never holding a name, per-user keys, broken files; shortcut resolution and "add never
+overwrites"; the watch waking and stopping; the model: placement kept across
+readings, names never in the positions file or any Debug output, click/Ctrl/Shift/box/
+Ctrl+A/Escape, a press on several keeping them for a drag, arrows and Enter, double
+click opening a shortcut as its app and a fake one only as text, dragged groups and
+taken cells, a drop on a folder and its undo, drops from elsewhere (copy and move),
+Trash with undo and rename keeping the cell, the clipboard formats, the menus' rows,
+per-cell damage), sash-shell look (desktop-dark-x1, desktop-light-x1,
+desktop-drag-dark-x2; the dock menu with "Add to desktop"), sash-wm
+tests::desktop_items (mod+D gives the desktop the keyboard and moves its selection,
+nothing with desktop.icons off, and a file made in the folder appears through the
+watch; a drop from another client is copied into the folder; with the items off the
+folder is never read; the desktop's own drag through the compositor moves an item to
+an empty cell and moves another into a folder item; Rename and Copy from the
+desktop's menu (the keyboard returns to the desktop, the clipboard is set, the typed
+name is used); a click in a gap between two tiles reaches neither the desktop nor the
+keyboard focus), sash-shell desktop_items' glide test (fake time: running halfway,
+done after 233 ms, none with Animations off, the cell final at once), the settings
+key's validation. The look goldens use a made-up icon theme and MIME database (as
+Files' tests), never the host's.
+
+Known limits:
+- Settings cannot be opened at a page: "Wallpaper…" opens Settings where it was.
+- Files cannot be pointed at a folder through sash-wm: folders open with the
+  default app for folders (Files as an ordinary client when it is the default), and
+  "Show in Files" opens Files at its own place.
+- With tiled windows the wallpaper is covered (the tiles' cells include their gaps),
+  so drops reach the desktop only where no tile is.
+- Ctrl and Shift during a drag from another client are seen only while the shell has
+  the keyboard; otherwise a drop copies.
+- Non-UTF-8 paths cannot be opened (the Exec field codes); they can still be moved,
+  copied, renamed and trashed.
+- An item dragged away stays drawn in its cell until the drop.
+- Items beyond the grid's capacity (more items than cells on the output) are not
+  shown; they are still in the folder and come back when cells free up.
+
+Open questions (for the owner): a StartFiles request carrying a folder (sash_shell_v1
+12); opening Settings at a page; whether the desktop should keep sloppy focus paused
+while it holds the keyboard.

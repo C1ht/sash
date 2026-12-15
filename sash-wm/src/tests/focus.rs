@@ -325,10 +325,10 @@ fn a_menu_and_a_layer_surface_hold_focus() {
     });
 }
 
-/// A mod+Tab cycle holds focus until mod is released and the first real motion after
-/// it (owner, M19a).
+/// The window switcher (Alt+Tab) holds focus until Alt is let go and the first real
+/// motion after it (owner, M19a).
 #[test]
-fn a_mod_tab_cycle_holds_until_release_and_the_next_motion() {
+fn the_window_switcher_holds_until_release_and_the_next_motion() {
     let mut harness = following();
     let socket = harness.socket_path();
     harness.run_with_remote(move |server| {
@@ -338,11 +338,11 @@ fn a_mod_tab_cycle_holds_until_release_and_the_next_motion() {
             h.key(ALT, KeyState::Pressed);
             h.key(TAB, KeyState::Pressed);
             h.key(TAB, KeyState::Released);
-            assert_eq!(h.server.state.windows.layout.focused(), Some(WindowId(1)));
-            h.pointer_to(100.0, 300.0); // into 1
+            assert_eq!(h.server.state.windows.layout.focused(), Some(WindowId(2)));
+            h.pointer_to(100.0, 300.0); // into 1: held
             h.pointer_to(650.0, 300.0); // into 2: held
             h.pointer_to(100.0, 300.0);
-            assert_eq!(h.server.state.windows.layout.focused(), Some(WindowId(1)));
+            assert_eq!(h.server.state.windows.layout.focused(), Some(WindowId(2)));
             h.key(ALT, KeyState::Released);
             assert_eq!(h.server.state.windows.layout.focused(), Some(WindowId(1)));
             h.pointer_to(600.0, 300.0); // the first motion after release: held

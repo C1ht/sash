@@ -76,6 +76,8 @@ fn defaults() -> SettingsApp {
         ("font.size", "13"),
         ("focus_follows_cursor", "on"),
         ("software.online", "on"),
+        ("calculator.online", "on"),
+        ("desktop.icons", "on"),
         ("default_mode", "tiled"),
         ("dock_position", "bottom"),
         ("keyboard.layout", "us"),
@@ -135,7 +137,7 @@ fn the_shortcut_list() {
         let said = texts(&app);
         seen.extend(
             said.into_iter()
-                .filter(|t| t.starts_with("Super+") || t == "click"),
+                .filter(|t| t.starts_with("Super+") || t.starts_with("Alt+") || t == "click"),
         );
         match named(&app, "Next") {
             Some(next) if !app.ui.tree().is_disabled(next) => {
@@ -145,8 +147,13 @@ fn the_shortcut_list() {
             _ => break,
         }
     }
-    assert_eq!(seen.len(), 35, "{seen:?}");
+    assert_eq!(seen.len(), 36, "{seen:?}");
     assert!(seen.iter().any(|t| t == "Super+L"), "Lock");
+    assert!(seen.iter().any(|t| t == "Alt+Tab"), "the window switcher");
+    assert!(
+        !seen.iter().any(|t| t == "Super+Tab"),
+        "Super+Tab waits for workspaces"
+    );
     assert!(seen.iter().any(|t| t == "Super+Space"));
     assert!(app.ui.issues().is_empty(), "{:?}", app.ui.issues());
     let back = named(&app, "Back").expect("Back");
@@ -2307,6 +2314,33 @@ fn software_online_switch_deletes_the_cache_when_turned_off() {
     std::fs::create_dir_all(&cache).unwrap();
     let out = press_named(&mut app, "Ratings, reviews and screenshots");
     assert_eq!(out.settings, [("software.online", "on".to_owned())]);
+    assert!(cache.exists());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The Calculator's online switch on the Privacy page (owner, 2026-12-15): off sends
+/// the setting and deletes the Calculator's rates; on deletes nothing.
+#[test]
+fn calculator_online_switch_deletes_the_rates_when_turned_off() {
+    let dir = std::env::temp_dir().join(format!("sash-calculator-cache-{}", std::process::id()));
+    let cache = dir.join("sash/calculator");
+    std::fs::create_dir_all(&cache).unwrap();
+    std::fs::write(cache.join("rates.xml"), "<x/>").unwrap();
+    let mut app = defaults().with_calculator_cache(Some(cache.clone()));
+    app.values.insert("calculator.online".into(), "on".into());
+    app.page = Page::Privacy;
+    app.rebuild();
+    let _ = draw(&mut app);
+    assert!(app.ui.issues().is_empty(), "{:?}", app.ui.issues());
+    let out = press_named(&mut app, "Currency rates");
+    assert_eq!(out.settings, [("calculator.online", "off".to_owned())]);
+    assert!(!cache.exists(), "off deletes the Calculator's rates");
+    app.values.insert("calculator.online".into(), "off".into());
+    app.rebuild();
+    let _ = draw(&mut app);
+    std::fs::create_dir_all(&cache).unwrap();
+    let out = press_named(&mut app, "Currency rates");
+    assert_eq!(out.settings, [("calculator.online", "on".to_owned())]);
     assert!(cache.exists());
     std::fs::remove_dir_all(&dir).unwrap();
 }

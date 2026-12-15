@@ -252,7 +252,7 @@ fn the_close_button_closes_on_release_over_it() {
         });
         c.roundtrip();
         assert!(!c.events.close_requested);
-        // A click on it: what mod+Q does.
+        // A click on it: what mod+C does.
         click(&server, 116.0, 116.0);
         c.roundtrip();
         assert!(c.events.close_requested);

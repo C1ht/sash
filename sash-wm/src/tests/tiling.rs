@@ -7,7 +7,7 @@ use super::{
     client::TestClient,
     harness::{
         Harness,
-        keys::{ALT, DOWN, H, J, K, L, LEFT, Q, RIGHT, SHIFT, T, UP},
+        keys::{ALT, C, DOWN, H, J, K, L, LEFT, RIGHT, SHIFT, T, UP},
         tile,
     },
 };
@@ -176,7 +176,7 @@ fn close_keybind_asks_the_focused_window_to_close() {
         let mut c2 = TestClient::connect(&socket);
         let w2 = c2.map_window();
 
-        server.on_server(|h| h.chord(&[ALT, Q]));
+        server.on_server(|h| h.chord(&[ALT, C]));
         c2.dispatch_until("xdg_toplevel.close", |e| e.close_requested);
         c1.roundtrip();
         assert!(

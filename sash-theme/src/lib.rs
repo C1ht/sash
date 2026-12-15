@@ -598,6 +598,144 @@ impl Theme {
     }
 }
 
+impl Theme {
+    /// Gallery's own colours (docs/design.md, "GALLERY", from the owner's mockup 25).
+    /// Dark: the mockup's; light: PROPOSAL (the stage, the plate and the strip's marks;
+    /// what is drawn over a picture is the same in both).
+    pub const fn gallery(&self) -> Gallery {
+        let (stage, plate, ink) = match self.mode {
+            Mode::Dark => (Color::hex(0x0F1215), Color::hex(0x111111), WHITE),
+            Mode::Light => (
+                Color::hex(0xE3E7EA),
+                Color::hex(0xD5DADE),
+                Color::hex(0x1B2126),
+            ),
+        };
+        Gallery {
+            stage,
+            plate,
+            badge: BLACK.at(55),
+            on_picture: WHITE,
+            button: Color::hex(0x15191C).at(62),
+            button_edge: WHITE.at(12),
+            shade: Color::hex(0x0A0C0E).at(62),
+            crop_edge: WHITE.at(90),
+            crop_grid: WHITE.at(35),
+            histogram: ink.at(34),
+            tick: ink.at(62),
+            tick_minor: ink.at(30),
+        }
+    }
+}
+
+/// Gallery's colours; the rest are the theme's tokens (the page, the hairline, the
+/// overlays, the accent for the selection ring and the sliders).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Gallery {
+    /// Behind a picture in the viewer and the editor.
+    pub stage: Color,
+    /// A thumbnail before its picture is drawn (and a video's, which has none).
+    pub plate: Color,
+    /// The pill on a thumbnail (a video) and its text and glyphs.
+    pub badge: Color,
+    pub on_picture: Color,
+    /// The round previous and next buttons over the picture, and their edge.
+    pub button: Color,
+    pub button_edge: Color,
+    /// The editor's crop: the shade outside it, its edge (and corner handles), the
+    /// thirds.
+    pub shade: Color,
+    pub crop_edge: Color,
+    pub crop_grid: Color,
+    /// The info pane's brightness histogram.
+    pub histogram: Color,
+    /// The straighten dial's marks: every fifth, and the rest.
+    pub tick: Color,
+    pub tick_minor: Color,
+}
+
+/// The System monitor's colours (owner, 2026-12-15; docs/design.md, "SYSTEM MONITOR",
+/// mockups 26 to 28). Each resource has its hue (the accent presets' swatches in dark:
+/// CPU teal, memory purple, disks amber, network blue, graphics green); ending a process
+/// is pink with dark text on it. Light: PROPOSAL, darkened to keep 3:1 for lines and
+/// bars on the light page and 4.5:1 for text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Monitor {
+    pub cpu: Color,
+    pub memory: Color,
+    pub disk: Color,
+    pub network: Color,
+    pub graphics: Color,
+    /// End task and Force quit: the button's fill, and the text on it.
+    pub danger: Color,
+    pub on_danger: Color,
+    /// "Not responding": its text.
+    pub warning: Color,
+    /// The warning dialog's backdrop over the window.
+    pub scrim: Color,
+}
+
+impl Monitor {
+    /// A heat-map cell's alpha in percent for a value at `share` of its column's
+    /// largest: 40% at the largest, along a square root (the mockup's cells), none
+    /// for nothing.
+    pub fn heat(share: f64) -> u8 {
+        // NaN and anything not above zero draw nothing.
+        if share.is_nan() || share <= 0.0 {
+            return 0;
+        }
+        (40.0 * share.min(1.0).sqrt()).round().max(1.0) as u8
+    }
+}
+
+impl Theme {
+    /// The System monitor's colours for this appearance.
+    pub const fn monitor(&self) -> Monitor {
+        match self.mode {
+            Mode::Dark => Monitor {
+                cpu: Accent::Teal.color(Mode::Dark),
+                memory: Accent::Purple.color(Mode::Dark),
+                disk: Accent::Amber.color(Mode::Dark),
+                network: Accent::Blue.color(Mode::Dark),
+                graphics: Accent::Green.color(Mode::Dark),
+                danger: Accent::Pink.color(Mode::Dark),
+                on_danger: Color::hex(0x3A0E18),
+                warning: Accent::Amber.color(Mode::Dark),
+                scrim: Color::hex(0x080A0C).at(50),
+            },
+            Mode::Light => Monitor {
+                cpu: Accent::Teal.color(Mode::Light),
+                memory: Color::hex(0x6D28D9),
+                disk: Color::hex(0x7D4E00),
+                network: Color::hex(0x0550AE),
+                graphics: Color::hex(0x116329),
+                danger: Color::hex(0xB42345),
+                on_danger: WHITE,
+                warning: Color::hex(0x7D4E00),
+                scrim: Color::hex(0x080A0C).at(30),
+            },
+        }
+    }
+}
+
+/// The Calculator's own colour (owner, 2026-12-15; docs/design.md, "CALCULATOR",
+/// mockup 32): the History pane's shade over the window's glass. Everything else in the
+/// Calculator is a shared token (the overlays, the accent, the text levels).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Calculator {
+    pub pane: Color,
+}
+
+impl Theme {
+    /// The Calculator's colour for this appearance (light: PROPOSAL).
+    pub const fn calculator(&self) -> Calculator {
+        match self.mode {
+            Mode::Dark => Calculator { pane: BLACK.at(16) },
+            Mode::Light => Calculator { pane: BLACK.at(4) },
+        }
+    }
+}
+
 /// The volume and brightness indicator's own colours; the fill is the accent, the
 /// glyph on it the on-accent text, the number the text token.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -885,6 +1023,87 @@ mod tests {
         }
     }
 
+    /// The Calculator's History pane shade is the design's (dark black 16%, light
+    /// black 4% as a PROPOSAL), and text on it keeps 4.5:1 on the page and the chrome.
+    #[test]
+    fn the_calculator_colour_is_the_design() {
+        assert_eq!(Theme::DARK.calculator().pane, BLACK.at(16));
+        assert_eq!(Theme::LIGHT.calculator().pane, BLACK.at(4));
+        let spec = SPEC.split_whitespace().collect::<Vec<_>>().join(" ");
+        for text in [
+            "the History pane black 16%",
+            "light (PROPOSAL): the History pane black 4%",
+        ] {
+            assert!(spec.contains(text), "{text}");
+        }
+        for theme in [Theme::DARK, Theme::LIGHT] {
+            for under in [theme.page, theme.chrome] {
+                let shaded = over(theme.calculator().pane, under);
+                assert!(
+                    contrast(theme.text, shaded) >= 4.5,
+                    "{:?} text on the pane",
+                    theme.mode
+                );
+            }
+        }
+    }
+
+    /// The System monitor's colours: the dark ones are the mockups' swatches, as
+    /// docs/design.md quotes them; every hue keeps 3:1 on the page (lines and bars) in
+    /// both appearances, the warning text 4.5:1 on the page, and the text on the danger
+    /// fill 4.5:1. The heat cells follow the mockup (40% at the column's largest).
+    #[test]
+    fn the_monitor_colours_are_the_design_and_readable() {
+        let dark = Theme::DARK.monitor();
+        assert_eq!(dark.cpu, Color::hex(0x5EC4BE));
+        assert_eq!(dark.memory, Color::hex(0xA78BFA));
+        assert_eq!(dark.disk, Color::hex(0xE8B04B));
+        assert_eq!(dark.network, Color::hex(0x6EA8FE));
+        assert_eq!(dark.graphics, Color::hex(0x7BD389));
+        assert_eq!(dark.danger, Color::hex(0xF2879B));
+        assert_eq!(dark.on_danger, Color::hex(0x3A0E18));
+        let spec = SPEC.split_whitespace().collect::<Vec<_>>().join(" ");
+        for text in [
+            "CPU teal #5EC4BE",
+            "memory purple #A78BFA",
+            "disks amber #E8B04B",
+            "network blue #6EA8FE",
+            "graphics green #7BD389",
+            "danger pink #F2879B with text #3A0E18",
+            "scrim #080A0C at 50%",
+            "light (PROPOSAL): CPU the light accent, memory #6D28D9, disks #7D4E00, network #0550AE, graphics #116329, danger #B42345 with white text, warning #7D4E00, scrim #080A0C at 30%",
+        ] {
+            assert!(spec.contains(text), "{text}");
+        }
+        for theme in [Theme::DARK, Theme::LIGHT] {
+            let m = theme.monitor();
+            let page = theme.page;
+            for (name, hue) in [
+                ("cpu", m.cpu),
+                ("memory", m.memory),
+                ("disk", m.disk),
+                ("network", m.network),
+                ("graphics", m.graphics),
+                ("danger", m.danger),
+            ] {
+                let ratio = contrast(hue, page);
+                assert!(ratio >= 3.0, "{:?} {name}: {ratio:.2}", theme.mode);
+            }
+            assert!(contrast(m.warning, page) >= 4.5, "{:?} warning", theme.mode);
+            assert!(
+                contrast(m.on_danger, m.danger) >= 4.5,
+                "{:?} on danger",
+                theme.mode
+            );
+        }
+        assert_eq!(Monitor::heat(1.0), 40);
+        assert_eq!(Monitor::heat(0.0), 0);
+        assert_eq!(Monitor::heat(f64::NAN), 0);
+        assert_eq!(Monitor::heat(0.25), 20);
+        assert_eq!(Monitor::heat(0.75), 35);
+        assert!(Monitor::heat(1e-9) >= 1, "something is never blank");
+    }
+
     /// The indicator's colours are the mockup's (docs/design.md quotes them).
     #[test]
     fn the_indicator_colours_are_the_design() {
@@ -915,6 +1134,38 @@ mod tests {
                 },
             );
             assert!(text.contains(&line), "{line}");
+        }
+    }
+
+    /// Gallery's colours are docs/design.md's ("GALLERY").
+    #[test]
+    fn the_gallery_colours_are_the_design() {
+        let spec = SPEC.split_whitespace().collect::<Vec<_>>().join(" ");
+        let named = |c: Color| match (c.rgb, c.alpha) {
+            (0xFFFFFF, 100) => "white".to_owned(),
+            (0xFFFFFF, a) => format!("white {a}%"),
+            (0x000000, a) => format!("black {a}%"),
+            (_, 100) => hex(c),
+            (_, a) => format!("{} at {a}%", hex(c)),
+        };
+        for (theme, mode) in [(Theme::DARK, "dark"), (Theme::LIGHT, "light")] {
+            let g = theme.gallery();
+            let line = format!(
+                "{mode}: stage {}, plate {}, badge {} with {} text, round buttons {} with an edge of {}, crop shade {}, crop edge {}, thirds {}, histogram {}, dial marks {} and {}",
+                named(g.stage),
+                named(g.plate),
+                named(g.badge),
+                named(g.on_picture),
+                named(g.button),
+                named(g.button_edge),
+                named(g.shade),
+                named(g.crop_edge),
+                named(g.crop_grid),
+                named(g.histogram),
+                named(g.tick),
+                named(g.tick_minor),
+            );
+            assert!(spec.contains(&line), "docs/design.md lacks: {line}");
         }
     }
 

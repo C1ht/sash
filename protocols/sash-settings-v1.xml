@@ -33,6 +33,13 @@
     software.online ("on" or "off") says whether Software may fetch ratings, reviews
     and screenshots; Software (which may read the settings, never change them) fetches
     nothing until it has read "on".
+
+    calculator.online ("on" or "off") says whether the Calculator may fetch the
+    European Central Bank's euro reference rates; it fetches nothing until it has
+    read "on".
+
+    desktop.icons ("on" or "off") says whether the shell shows the desktop folder's
+    items on the wallpaper; off, the shell reads and draws nothing of the folder.
   </description>
 
   <interface name="sash_settings_v1" version="1">

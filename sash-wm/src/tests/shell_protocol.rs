@@ -74,6 +74,12 @@ fn software_reads_the_settings_and_blurs_and_nothing_more() {
     reads_the_settings_and_blurs_and_nothing_more(Role::Software, "Software");
 }
 
+/// The Calculator's role (owner, 2026-12-15): the same small role as Files.
+#[test]
+fn the_calculator_reads_the_settings_and_blurs_and_nothing_more() {
+    reads_the_settings_and_blurs_and_nothing_more(Role::Calculator, "Calculator");
+}
+
 /// A role that sees the settings and blur and nothing else privileged, and may read
 /// every setting and change none.
 fn reads_the_settings_and_blurs_and_nothing_more(role: Role, app: &'static str) {
@@ -822,5 +828,57 @@ fn a_window_the_shell_launched_takes_focus_past_the_typing_guard() {
         server.on_server(|h| {
             assert_eq!(h.server.state.windows.layout.focused(), Some(WindowId(3)));
         });
+    });
+}
+
+/// Quick settings' Layout switch (owner, 2026-12-15): set_layout floats or tiles every
+/// window on the monitor at once, as float all and tile all do, and the default mode
+/// stays; the layout event says which the monitor is in, after the bind and whenever
+/// it changes (also by a keybind or with no window left).
+#[test]
+fn the_layout_switch_floats_and_tiles_everything() {
+    use super::sash_client::shell::sash_shell_v1::Layout;
+    use crate::layout::Mode;
+    let mut harness = Harness::new();
+    let stream = privileged(&mut harness, Role::Shell);
+    let socket = harness.socket_path();
+    harness.run_with_remote(move |server| {
+        let mut shell = client(stream);
+        shell.roundtrip();
+        assert_eq!(
+            shell.events.shell.layouts,
+            [Layout::Tiled],
+            "after the bind"
+        );
+        let mut apps = TestClient::connect(&socket);
+        let _one = apps.map_window();
+        let _two = apps.map_window();
+        shell.roundtrip();
+        assert_eq!(
+            shell.events.shell.layouts,
+            [Layout::Tiled],
+            "no change, nothing sent"
+        );
+
+        shell.shell().set_layout(Layout::Floating);
+        shell.dispatch_until("floating", |e| {
+            e.shell.layouts.last() == Some(&Layout::Floating)
+        });
+        server.on_server(|h| {
+            assert_eq!(h.mode_of(1), Some(Mode::Floating));
+            assert_eq!(h.mode_of(2), Some(Mode::Floating));
+            assert_eq!(h.server.state.windows.layout.default_mode(), Mode::Tiled);
+        });
+
+        shell.shell().set_layout(Layout::Tiled);
+        shell.dispatch_until("tiled", |e| e.shell.layouts.last() == Some(&Layout::Tiled));
+        server.on_server(|h| {
+            assert_eq!(h.mode_of(1), Some(Mode::Tiled));
+            assert_eq!(h.mode_of(2), Some(Mode::Tiled));
+        });
+        assert_eq!(
+            shell.events.shell.layouts,
+            [Layout::Tiled, Layout::Floating, Layout::Tiled]
+        );
     });
 }

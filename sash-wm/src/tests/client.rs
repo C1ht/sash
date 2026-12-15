@@ -149,6 +149,15 @@ pub struct Events {
     pub lock: lock::LockEvents,
     /// sash_text_editor_v1 (the shell, Files and the Text Editor only).
     pub text_editor: shell::EditorEvents,
+    /// sash_gallery_v1 (the shell, Files and Gallery only).
+    pub gallery: shell::GalleryEvents,
+    /// sash_system_monitor_v1 (the System monitor only).
+    pub monitor: shell::MonitorEvents,
+    /// Pings are left unanswered (a client that hangs); false by default.
+    pub ignore_pings: bool,
+    /// Pings received, and the last one's serial.
+    pub pings: u32,
+    pub last_ping: Option<u32>,
 }
 
 /// What a test popup asks for (an xdg_positioner).
@@ -252,6 +261,14 @@ impl TestClient {
                 .blocking_dispatch(&mut self.events)
                 .unwrap_or_else(|err| panic!("waiting for {what}: {err}"));
         }
+    }
+
+    /// Answers the last ping late (a client that hung and recovered).
+    pub fn pong_last(&mut self) {
+        if let (Some(wm_base), Some(serial)) = (&self.events.wm_base, self.events.last_ping) {
+            wm_base.pong(serial);
+        }
+        let _ = self.conn.flush();
     }
 
     /// Binds global `name` as the stand-in privileged interface, whether or not it was
@@ -839,12 +856,16 @@ impl Dispatch<WlRegistry, ()> for Events {
             }
             "sash_shell_v1" => {
                 tracing::trace!("{}", shell::MARKER);
-                events.shell.shell = Some(registry.bind(name, 6, qh, ()))
+                events.shell.shell = Some(registry.bind(name, 11, qh, ()))
             }
             "xdg_activation_v1" => events.activation.manager = Some(registry.bind(name, 1, qh, ())),
             "sash_settings_v1" => events.settings.object = Some(registry.bind(name, 1, qh, ())),
             "sash_text_editor_v1" => {
                 events.text_editor.object = Some(registry.bind(name, 1, qh, ()))
+            }
+            "sash_gallery_v1" => events.gallery.object = Some(registry.bind(name, 1, qh, ())),
+            "sash_system_monitor_v1" => {
+                events.monitor.object = Some(registry.bind(name, 1, qh, ()))
             }
             _ => {}
         }
@@ -944,7 +965,7 @@ impl Dispatch<WlPointer, ()> for Events {
 
 impl Dispatch<XdgWmBase, ()> for Events {
     fn event(
-        _: &mut Self,
+        events: &mut Self,
         wm_base: &XdgWmBase,
         event: xdg_wm_base::Event,
         _: &(),
@@ -952,7 +973,11 @@ impl Dispatch<XdgWmBase, ()> for Events {
         _: &QueueHandle<Self>,
     ) {
         if let xdg_wm_base::Event::Ping { serial } = event {
-            wm_base.pong(serial);
+            events.pings += 1;
+            events.last_ping = Some(serial);
+            if !events.ignore_pings {
+                wm_base.pong(serial);
+            }
         }
     }
 }

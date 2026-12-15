@@ -52,6 +52,23 @@ Therefore:
   else), /usr/bin/sash-software (Software, owner 2026-12-14: the same role as Files),
   /usr/bin/sash-text-editor (Text Editor, owner 2026-12-14: the same role as Files; it
   also gets sash_text_editor_v1's events, the paths the shell and Files send),
+  /usr/bin/sash-gallery (Gallery, owner 2026-12-15: the same role as Files, and it may
+  set exactly one setting, `wallpaper` ("Set as wallpaper"; sash-wm validates the value
+  as for Settings: an absolute .png, .jpg, .jpeg or .svg path, never opened by
+  sash-wm); every other key is refused, tested by
+  `gallery_reads_the_settings_and_may_set_only_the_wallpaper`. It also gets
+  sash_gallery_v1's events: the pictures the shell and Files send, an absolute path of
+  at most 4096 bytes, at most 16 waiting while Gallery starts; sash-wm never opens, logs
+  or records them; sash_shell_v1 version 8 adds `start_gallery`, a request with no
+  path), /usr/bin/sash-system-monitor (System monitor, owner 2026-12-15: the same role as
+  Files, and sash_system_monitor_v1, below; started by the shell's
+  `start_system_monitor` (sash_shell_v1 version 9) or the global keybind
+  Ctrl+Shift+Escape, one instance: a second start brings its window forward),
+  /usr/bin/sash-calculator (Calculator, owner 2026-12-15: the same role as Files;
+  started by the shell's `start_calculator` (sash_shell_v1 version 11, a request with
+  no argument), one instance: a second start brings its window forward; tested by
+  `the_calculator_reads_the_settings_and_blurs_and_nothing_more` and
+  `the_calculator_started_for_real_reads_settings_and_its_apps_get_nothing`),
   and a terminal for recovery (/usr/bin/foot or x-terminal-emulator,
   unprivileged).
 - sash-wm never turns a descriptor it receives in a request into a connection. A
@@ -63,6 +80,27 @@ Therefore:
   shows both paths and that no connection is added.
 
 Cost (recorded by the owner): no third-party bars, launchers or wallpaper tools.
+
+## The System monitor's protocol (owner, 2026-12-15)
+
+sash_system_monitor_v1 is offered only to the System monitor's connection (role
+`SystemMonitor`); every other client, privileged or not, neither sees it nor can bind
+it (a guessed bind is a protocol error for that client only). It has no request but
+`destroy`; it tells the monitor which apps stopped answering:
+
+- While at least one binding is alive, sash-wm pings every client with a mapped window
+  (xdg_wm_base.ping) every 2 s (`PING_EVERY`); with no binding there is no timer and
+  nothing is pinged.
+- A client whose oldest unanswered ping is 5 s old (`SILENT_AFTER`) is sent once as
+  `not_responding(pid, silent ms)`; a late pong, its last window closing or its
+  disconnecting sends `responding(pid)`. A new binding hears at once who is silent.
+- Only a process id is sent: never a title, an app id or a path. The pid of a
+  privileged client is the one sash-wm started; of any other, its socket's
+  credentials; an unknown pid, zero or sash-wm's own is never sent.
+- A silent client is never disconnected (Smithay's `unresponsive` is never called).
+  Ending it is the monitor's own signal, to the user's own processes only.
+- Nothing per client is logged beyond debug-level counts.
+
 
 ## What is logged
 

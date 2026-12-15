@@ -263,6 +263,39 @@ impl<'a> Canvas<'a> {
             .fill_rect(area, &paint, Transform::identity(), None);
     }
 
+    /// Fills `rect` as a squircle (the superellipse |x|^4 + |y|^4 = 1 stretched to the
+    /// rectangle), anti-aliased: the desktop's flashlight cells (docs/design.md,
+    /// "DESKTOP").
+    pub fn fill_squircle(&mut self, rect: Rect, color: Color) {
+        if rect.is_empty() || color.a == 0 || rect.intersect(&self.clip).is_empty() {
+            return;
+        }
+        let (cx, cy) = (
+            rect.x as f32 + rect.w as f32 / 2.0,
+            rect.y as f32 + rect.h as f32 / 2.0,
+        );
+        let (a, b) = (rect.w as f32 / 2.0, rect.h as f32 / 2.0);
+        // 96 points: smooth at any cell size the desktop draws.
+        const STEPS: usize = 96;
+        let mut pb = PathBuilder::new();
+        for k in 0..STEPS {
+            let t = k as f32 / STEPS as f32 * std::f32::consts::TAU;
+            let (s, c) = t.sin_cos();
+            // n = 4: each coordinate is sign * |cos|^(2/4).
+            let x = cx + a * c.signum() * c.abs().sqrt();
+            let y = cy + b * s.signum() * s.abs().sqrt();
+            if k == 0 {
+                pb.move_to(x, y);
+            } else {
+                pb.line_to(x, y);
+            }
+        }
+        pb.close();
+        if let Some(path) = pb.finish() {
+            self.fill_path(rect, &path, FillRule::Winding, color);
+        }
+    }
+
     /// Fills `rect` with rounded corners of `radius`, anti-aliased.
     ///
     /// Only the four corner squares go through the anti-aliased path (each rasterised
@@ -364,6 +397,81 @@ impl<'a> Canvas<'a> {
         for square in corners(rect, c) {
             self.fill_path(square, &path, FillRule::EvenOdd, color);
         }
+    }
+
+    /// A history line chart in `rect` (device pixels): `values` (0 to 1, oldest first,
+    /// clamped) spread evenly across its width, the line `width` device pixels wide in
+    /// `line`, and the area under it filled with a vertical gradient from `fill` at the
+    /// top of `rect` to transparent at its bottom (the System monitor's charts,
+    /// docs/design.md "SYSTEM MONITOR"). Anti-aliased; nothing with fewer than two
+    /// values.
+    pub fn area_chart(&mut self, rect: Rect, values: &[f32], line: Color, width: f32, fill: Color) {
+        if values.len() < 2 || rect.is_empty() || rect.intersect(&self.clip).is_empty() {
+            return;
+        }
+        let step = rect.w as f32 / (values.len() - 1) as f32;
+        let y_of = |v: f32| {
+            let v = if v.is_finite() {
+                v.clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            // The line's half width stays inside the rectangle at 0 and at 1.
+            let inset = width / 2.0;
+            rect.y as f32 + inset + (1.0 - v) * (rect.h as f32 - width).max(0.0)
+        };
+        let point = |i: usize| (rect.x as f32 + i as f32 * step, y_of(values[i]));
+        let mut area = PathBuilder::new();
+        let (x0, y0) = point(0);
+        area.move_to(x0, rect.bottom() as f32);
+        area.line_to(x0, y0);
+        for i in 1..values.len() {
+            let (x, y) = point(i);
+            area.line_to(x, y);
+        }
+        area.line_to(rect.right() as f32, rect.bottom() as f32);
+        area.close();
+        if fill.a > 0
+            && let Some(path) = area.finish()
+        {
+            let stop = |at: f32, c: Color| {
+                GradientStop::new(at, tiny_skia::Color::from_rgba8(c.r, c.g, c.b, c.a))
+            };
+            if let Some(shader) = LinearGradient::new(
+                Point::from_xy(0.0, rect.y as f32),
+                Point::from_xy(0.0, rect.bottom() as f32),
+                vec![stop(0.0, fill), stop(1.0, Color { a: 0, ..fill })],
+                SpreadMode::Pad,
+                Transform::identity(),
+            ) {
+                let paint = Paint {
+                    shader,
+                    anti_alias: true,
+                    ..Paint::default()
+                };
+                self.paint_path(rect, &path, FillRule::Winding, &paint);
+            }
+        }
+        let mut stroke_path = PathBuilder::new();
+        stroke_path.move_to(x0, y0);
+        for i in 1..values.len() {
+            let (x, y) = point(i);
+            stroke_path.line_to(x, y);
+        }
+        let Some(path) = stroke_path.finish() else {
+            return;
+        };
+        let stroke = tiny_skia::Stroke {
+            width: width.max(0.5),
+            line_cap: tiny_skia::LineCap::Round,
+            line_join: tiny_skia::LineJoin::Round,
+            ..tiny_skia::Stroke::default()
+        };
+        let Some(outline) = path.stroke(&stroke, 1.0) else {
+            return;
+        };
+        // The round caps reach half the width past the ends: drawn inside the rectangle.
+        self.fill_path(rect, &outline, FillRule::Winding, line);
     }
 
     /// `ring` as it was: the reference its tests compare with.
@@ -722,6 +830,30 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
+
+    /// The history chart: a flat line at half height colours the middle row, the area
+    /// under it is filled with less alpha towards the bottom, nothing above it, and
+    /// nothing outside the rectangle; fewer than two values draw nothing.
+    #[test]
+    fn an_area_chart_draws_its_line_and_fades_its_fill() {
+        let (w, h) = (40u32, 40u32);
+        let mut px = vec![0u8; (w * h * 4) as usize];
+        let mut canvas = Canvas::new(&mut px, w, h, Rect::sized(40, 40)).unwrap();
+        let line = Color::rgb(0x5EC4BE);
+        let fill = line.with_alpha(0.34);
+        canvas.area_chart(Rect::new(5, 5, 30, 30), &[0.5], line, 2.0, fill);
+        assert!(px.iter().all(|b| *b == 0), "one value draws nothing");
+        let mut canvas = Canvas::new(&mut px, w, h, Rect::sized(40, 40)).unwrap();
+        canvas.area_chart(Rect::new(5, 5, 30, 30), &[0.5, 0.5, 0.5], line, 2.0, fill);
+        let alpha = |x: u32, y: u32| px[((y * w + x) * 4 + 3) as usize];
+        assert_eq!(alpha(20, 20), 255, "the line");
+        assert_eq!(alpha(20, 8), 0, "nothing above the line");
+        assert!(alpha(20, 24) > alpha(20, 33), "the fill fades downwards");
+        assert!(alpha(20, 24) > 0);
+        for (x, y) in [(2, 20), (37, 20), (20, 2), (20, 37)] {
+            assert_eq!(alpha(x, y), 0, "outside the rectangle ({x}, {y})");
+        }
+    }
 
     const W: u32 = 160;
     const H: u32 = 120;

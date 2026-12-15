@@ -2,7 +2,8 @@
 
 //! The pages that show this computer (docs/settings-investigation.md, S1): Storage
 //! (each drive's free space), About (name, system, processor, memory, graphics,
-//! kernel), Privacy (Software's online information, `software.online`; clearing the
+//! kernel), Privacy (Software's online information, `software.online`; the
+//! Calculator's currency rates, `calculator.online`; clearing the
 //! recent-files list, with Undo), Updates (where they
 //! come from) and the Keyboard page's shortcut list (generated from sash-wm's keybind
 //! table, `shortcuts.rs`).
@@ -26,6 +27,14 @@ pub(super) const SOFTWARE_ONLINE: Switch = Switch {
     detail: "Software fetches them from odrs.gnome.org and dl.flathub.org. Off: nothing is fetched and what was kept is deleted.",
 };
 
+/// The Calculator's currency rates (owner, 2026-12-15): off, the Calculator fetches
+/// nothing, offers no currency conversion, and the rates it kept are deleted.
+pub(super) const CALCULATOR_ONLINE: Switch = Switch {
+    key: "calculator.online",
+    title: "Currency rates",
+    detail: "Fetched from ecb.europa.eu once a day. Off: no currencies, nothing is fetched and the kept rates are deleted.",
+};
+
 /// Shortcuts shown a page (what fits the window's least height with Back and the page
 /// buttons).
 const SHORTCUTS_PAGE: usize = 12;
@@ -44,6 +53,19 @@ impl SettingsApp {
     pub fn with_software_cache(mut self, dir: Option<PathBuf>) -> Self {
         self.software_cache = dir;
         self
+    }
+
+    /// Where the Calculator keeps its rates (main.rs: sash-ui's session_calculator_cache).
+    pub fn with_calculator_cache(mut self, dir: Option<PathBuf>) -> Self {
+        self.calculator_cache = dir;
+        self
+    }
+
+    /// The Calculator's rates are deleted (`calculator.online` turned off).
+    pub(super) fn forget_calculator_cache(&mut self) {
+        if let Some(dir) = &self.calculator_cache {
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 
     /// Software's ratings and screenshots are deleted (`software.online` turned off).
@@ -185,6 +207,10 @@ impl SettingsApp {
         self.section(column, "Software", None);
         let group = self.group(column);
         self.switch(group, &SOFTWARE_ONLINE);
+
+        self.section(column, "Calculator", None);
+        let group = self.group(column);
+        self.switch(group, &CALCULATOR_ONLINE);
 
         self.section(column, "Recent files", None);
         let group = self.group(column);

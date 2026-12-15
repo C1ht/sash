@@ -42,10 +42,12 @@ use crate::{
 };
 
 mod auth;
+mod desktop;
 mod lock;
 pub use lock::LockPhase;
 mod notify;
 mod osd;
+mod switcher;
 mod tray;
 
 use notify::{BannerSurface, NOTIFY_TIMER, NOTIFY_WAKE};
@@ -201,10 +203,23 @@ pub struct Shell {
     pub audio: (Option<Level>, Option<Level>),
     /// When the user last set a level.
     level_set: Option<Instant>,
+    /// When an app's volume was last set in quick settings (its list holds still).
+    stream_set: Option<Instant>,
+    /// The monitor's layout as sash-wm last said (sash_shell_v1.layout).
+    layout_floating: bool,
     /// The volume and brightness indicator while shown, and the kind a key asked for
     /// until the worker reads the level back.
     osd: Option<OsdSurface>,
+    /// The window switcher while sash-wm shows it (Alt+Tab).
+    switcher: Option<switcher::SwitcherSurface>,
     osd_wanted: Option<crate::osd::Kind>,
+    /// Where the desktop's items come from (`with_desktop`; None: no items), and
+    /// the desktop while they are shown (desktop.icons on).
+    desktop_config: Option<desktop::DesktopConfig>,
+    desktop: Option<desktop::DesktopState>,
+    /// The compositor's settings arrived once (until then the desktop's items wait:
+    /// with desktop.icons off nothing is ever read).
+    settings_seen: bool,
 }
 
 /// The dock's layer surface on `side`: anchored to that edge only (centred along it),
@@ -292,6 +307,15 @@ impl Shell {
         if installed("sash-text-editor") {
             apps.add_text_editor();
         }
+        if installed("sash-gallery") {
+            apps.add_gallery();
+        }
+        if installed("sash-system-monitor") {
+            apps.add_system_monitor();
+        }
+        if installed("sash-calculator") {
+            apps.add_calculator();
+        }
         if let Some(ids) = state_dir
             .as_deref()
             .and_then(|d| pins::load(&d.join(pins::FILE)))
@@ -337,8 +361,14 @@ impl Shell {
             system: None,
             audio: (None, None),
             level_set: None,
+            stream_set: None,
+            layout_floating: false,
             osd: None,
+            switcher: None,
             osd_wanted: None,
+            desktop_config: None,
+            desktop: None,
+            settings_seen: false,
             apps,
             theme,
             dock: Dock::new(theme, loader.clone(), dock::Side::Bottom),
@@ -514,6 +544,7 @@ impl Shell {
             return;
         };
         let vertical = self.dock.side.vertical();
+        let desktop = self.desktop.is_some();
         let menu = match &item {
             Item::Launcher => return,
             Item::App(index) => {
@@ -523,13 +554,15 @@ impl Shell {
                     .filter(|w| self.apps.for_app_id(&w.app_id) == Some(*index))
                     .collect();
                 let place = self.dock.place(&item);
-                Menu::for_app(self.theme, &self.apps, *index, &windows, place, vertical)
+                Menu::for_app(
+                    self.theme, &self.apps, *index, &windows, place, vertical, desktop,
+                )
             }
             Item::Window(identifier) => {
                 let Some(win) = self.windows.values().find(|w| &w.identifier == identifier) else {
                     return;
                 };
-                Menu::for_window(self.theme, &self.apps, win)
+                Menu::for_window(self.theme, &self.apps, win, desktop)
             }
         };
         let side = match self.dock.side {
@@ -576,6 +609,13 @@ impl Shell {
                     }
                 }
                 Action::Tray(key) => self.tray_click(key, ctl),
+                Action::AddToDesktop(index) => {
+                    self.add_to_desktop(index, ctl);
+                    if matches!(owner, Owner::LauncherApp(_)) {
+                        self.close_launcher(ctl);
+                    }
+                }
+                Action::Desktop(action) => self.desktop_menu_action(action, ctl),
                 Action::TrayEntry(_) | Action::TraySubmenu(_) | Action::TrayBack => {
                     if let Owner::TrayMenu(key) = owner {
                         self.tray_menu_row(key, action, ctl);
@@ -689,6 +729,7 @@ impl Shell {
     /// The settings the compositor sent, applied: the theme (appearance and accent),
     /// the dock's edge, the wallpaper.
     fn apply_settings(&mut self, ctl: &mut Ctl) {
+        self.settings_seen = true;
         let animated = self.animations();
         if let Some(screen) = &mut self.lock.screen {
             screen.set_animated(animated);
@@ -744,6 +785,9 @@ impl Shell {
                 } else {
                     p.ui.icons_changed();
                 }
+            }
+            if let Some(d) = &mut self.desktop {
+                d.desktop.set_theme(theme, true, &self.apps);
             }
         }
         if hours_new {
@@ -870,6 +914,8 @@ impl Shell {
             self.prepare_lock_glass(scale);
             self.damage_lock(ctl);
         }
+        // The desktop's items: shown or not, in the new look and dock side.
+        self.sync_desktop(ctl);
     }
 
     /// The theme in use (tests).
@@ -1049,7 +1095,46 @@ impl Shell {
                 .bluetooth
                 .as_ref()
                 .map(popover::QuickBluetooth::from_state),
+            floating: self.layout_floating,
         }
+    }
+
+    /// Each app's icon for quick settings' list: the app whose name, desktop id or
+    /// window class is the stream's name (case ignored); none found, none. Names are
+    /// client text, compared only.
+    fn stream_icons(
+        &self,
+        streams: &[crate::system::audio::Stream],
+    ) -> HashMap<u32, Rc<dyn sash_ui::IconSource>> {
+        let mut icons = HashMap::new();
+        for stream in streams {
+            let same = |t: &str| {
+                sash_text::ClientText::from(t).cmp_caseless(&stream.name)
+                    == std::cmp::Ordering::Equal
+            };
+            let found = self.apps.entries.iter().enumerate().find(|(_, e)| {
+                e.name.cmp_caseless(&stream.name) == std::cmp::Ordering::Equal
+                    || same(e.id.trim_end_matches(".desktop"))
+                    || e.startup_wm_class.as_deref().is_some_and(same)
+            });
+            let Some((index, entry)) = found else {
+                continue;
+            };
+            let icon: Option<Rc<dyn sash_ui::IconSource>> =
+                match sash_ui::icon::AppIcon::of(&self.apps, index) {
+                    Some(own) => Some(own.source()),
+                    None => entry
+                        .icon
+                        .as_deref()
+                        .filter(|n| !n.starts_with('/'))
+                        .and_then(|n| sash_ui::icon::IconName::parse(n.as_bytes()).ok())
+                        .map(|name| sash_ui::icon::ThemedIcon::new(self.loader.clone(), name) as _),
+                };
+            if let Some(icon) = icon {
+                icons.insert(stream.id, icon);
+            }
+        }
+        icons
     }
 
     /// Replies from the system thread.
@@ -1064,8 +1149,19 @@ impl Shell {
                 Reply::Wifi(state) => self.wifi = state,
                 Reply::Bluetooth(state) => self.bluetooth = state,
                 // The shell connects, pairs and forgets no devices (Settings does).
+                // The apps playing sound, for quick settings' list (client text). Held
+                // still for a moment after a slider moved, as the levels are.
+                Reply::Endpoints(found) => {
+                    let still = self.stream_set.is_some_and(|t| t.elapsed() < LEVEL_HOLD);
+                    if !still && self.popover.is_some() {
+                        let streams = found.map(|e| e.streams).unwrap_or_default();
+                        let icons = self.stream_icons(&streams);
+                        if let Some(p) = &mut self.popover {
+                            p.set_streams(streams, icons);
+                        }
+                    }
+                }
                 Reply::DeviceDone(..)
-                | Reply::Endpoints(..)
                 | Reply::WifiForgot(..)
                 | Reply::Paired(..)
                 | Reply::Forgot(..)
@@ -1140,7 +1236,10 @@ impl Shell {
                     system.send(SystemRequest::Bluetooth(BluetoothRequest::Watch(true)));
                 }
                 let quick = self.quick();
-                Popover::quick_settings(self.theme, glass, self.loader.clone(), quick)
+                let media = self.quick_media();
+                let mut p = Popover::quick_settings(self.theme, glass, self.loader.clone(), quick);
+                p.set_media(media);
+                p
             }
             popover::Kind::Calendar => Popover::calendar(
                 self.theme,
@@ -1185,6 +1284,7 @@ impl Shell {
         {
             system.send(SystemRequest::Wifi(WifiRequest::Watch(false)));
             system.send(SystemRequest::Bluetooth(BluetoothRequest::Watch(false)));
+            system.send(SystemRequest::WatchStreams(false));
         }
     }
 
@@ -1254,6 +1354,34 @@ impl Shell {
                             muted: false,
                         });
                         self.level_set = Some(Instant::now());
+                    }
+                }
+                Request::WatchStreams(on) => {
+                    if let Some(system) = &self.system {
+                        system.send(SystemRequest::WatchStreams(on));
+                    }
+                }
+                Request::StreamVolume(id, percent) => {
+                    if let Some(system) = &self.system {
+                        system.send(SystemRequest::SetStreamVolume(id, percent));
+                        self.stream_set = Some(Instant::now());
+                    }
+                }
+                Request::Floating(floating) => {
+                    // Tile all or float all on this monitor; sash-wm answers with the
+                    // layout event (the default mode stays in Settings).
+                    self.layout_floating = floating;
+                    ctl.set_layout(floating);
+                }
+                Request::StreamMute(id, muted) => {
+                    if let Some(system) = &self.system {
+                        system.send(SystemRequest::SetStreamMute(id, muted));
+                        self.stream_set = Some(Instant::now());
+                    }
+                }
+                Request::Media(call) => {
+                    if let Some(media) = &self.lock.media {
+                        media.call(call);
                     }
                 }
                 Request::Bluetooth(on) => {
@@ -1420,6 +1548,13 @@ impl Shell {
     /// Starts app `index` (with an activation token) and remembers it in Recent.
     /// Settings is started by sash-wm (or brought forward if it is open).
     fn start_app(&mut self, index: usize, ctl: &mut Ctl) {
+        let surface = self.launcher_surface.or(self.dock_surface);
+        self.start_app_from(index, surface, ctl);
+    }
+
+    /// Starts app `index` with a token asked for with `surface` (the launcher, the
+    /// dock or the desktop).
+    fn start_app_from(&mut self, index: usize, surface: Option<SurfaceId>, ctl: &mut Ctl) {
         if self.apps.is_built_in(index) {
             if self.apps.settings == Some(index) {
                 self.open_settings(ctl);
@@ -1427,6 +1562,12 @@ impl Shell {
                 self.open_software(ctl);
             } else if self.apps.text_editor == Some(index) {
                 self.open_text_editor(ctl);
+            } else if self.apps.gallery == Some(index) {
+                self.open_gallery(ctl);
+            } else if self.apps.system_monitor == Some(index) {
+                self.open_system_monitor(ctl);
+            } else if self.apps.calculator == Some(index) {
+                self.open_calculator(ctl);
             } else {
                 self.open_files(ctl);
             }
@@ -1437,7 +1578,7 @@ impl Shell {
         }
         self.next_tag += 1;
         self.launches.insert(self.next_tag, index);
-        ctl.token(self.next_tag, self.launcher_surface.or(self.dock_surface));
+        ctl.token(self.next_tag, surface);
         let id = self.apps.entries[index].id.clone();
         recents::note(&mut self.recents, &id, recents::now());
         self.save_recents();
@@ -1496,6 +1637,42 @@ impl Shell {
         }
     }
 
+    /// Brings the System monitor's window forward, or asks sash-wm to start it (one
+    /// instance).
+    fn open_system_monitor(&mut self, ctl: &mut Ctl) {
+        let open = self
+            .windows
+            .values()
+            .filter(|w| {
+                self.apps.system_monitor.is_some()
+                    && self.apps.for_app_id(&w.app_id) == self.apps.system_monitor
+            })
+            .max_by_key(|w| w.focused_at)
+            .map(|w| w.identifier.clone());
+        match open {
+            Some(identifier) => ctl.activate(&identifier),
+            None => ctl.start_system_monitor(),
+        }
+    }
+
+    /// Brings the Calculator's window forward, or asks sash-wm to start it (one
+    /// instance).
+    fn open_calculator(&mut self, ctl: &mut Ctl) {
+        let open = self
+            .windows
+            .values()
+            .filter(|w| {
+                self.apps.calculator.is_some()
+                    && self.apps.for_app_id(&w.app_id) == self.apps.calculator
+            })
+            .max_by_key(|w| w.focused_at)
+            .map(|w| w.identifier.clone());
+        match open {
+            Some(identifier) => ctl.activate(&identifier),
+            None => ctl.start_calculator(),
+        }
+    }
+
     /// Brings the Text Editor's window forward, or asks sash-wm to start it (one
     /// instance).
     fn open_text_editor(&mut self, ctl: &mut Ctl) {
@@ -1511,6 +1688,23 @@ impl Shell {
         match open {
             Some(identifier) => ctl.activate(&identifier),
             None => ctl.start_text_editor(),
+        }
+    }
+
+    /// Brings Gallery's window forward, or asks sash-wm to start Gallery (one
+    /// instance).
+    fn open_gallery(&mut self, ctl: &mut Ctl) {
+        let open = self
+            .windows
+            .values()
+            .filter(|w| {
+                self.apps.gallery.is_some() && self.apps.for_app_id(&w.app_id) == self.apps.gallery
+            })
+            .max_by_key(|w| w.focused_at)
+            .map(|w| w.identifier.clone());
+        match open {
+            Some(identifier) => ctl.activate(&identifier),
+            None => ctl.start_gallery(),
         }
     }
 
@@ -1536,6 +1730,8 @@ impl Shell {
                     if let Some(path) = path.to_str() {
                         if self.apps.text_editor == Some(app) && ctl.has_text_editor() {
                             ctl.open_in_text_editor(path);
+                        } else if self.apps.gallery == Some(app) && ctl.has_gallery() {
+                            ctl.open_in_gallery(path);
                         } else {
                             apps::launch_with(&self.apps.entries[app], &[path], None);
                         }
@@ -1551,7 +1747,8 @@ impl Shell {
                 Request::Close => self.close_launcher(ctl),
                 Request::Menu(index, anchor) => {
                     if let Some(parent) = self.launcher_surface {
-                        let menu = Menu::for_launcher_app(self.theme, &self.apps, index);
+                        let desktop = self.desktop.is_some();
+                        let menu = Menu::for_launcher_app(self.theme, &self.apps, index, desktop);
                         self.open_menu(menu, parent, anchor, PopupSide::Below, ctl);
                     }
                 }
@@ -1609,6 +1806,8 @@ impl App for Shell {
             self.banners[i].banner.ui.draw(canvas);
         } else if let Some(s) = self.osd.as_mut().filter(|s| s.surface == surface) {
             s.osd.ui.draw(canvas);
+        } else if let Some(s) = self.switcher.as_mut().filter(|s| s.surface == surface) {
+            s.panel.ui.draw(canvas);
         } else if let Some(s) = self.auth.surface.as_mut().filter(|s| s.surface == surface) {
             s.prompt.ui.draw(canvas);
         } else if Some(surface) == self.wallpaper_surface {
@@ -1623,6 +1822,9 @@ impl App for Shell {
                 }
             }
             self.prepare_lock_glass(canvas.scale());
+            if let Some(d) = &mut self.desktop {
+                d.desktop.draw(canvas);
+            }
         }
     }
 
@@ -1653,6 +1855,8 @@ impl App for Shell {
                     View::configure(&mut self.banners[i].banner.ui, size);
                 } else if let Some(s) = self.osd.as_mut().filter(|s| s.surface == surface) {
                     View::configure(&mut s.osd.ui, size);
+                } else if Some(surface) == self.switcher_surface() {
+                    self.switcher_configured(size, ctl);
                 } else if Some(surface) == self.auth_surface() {
                     self.auth_size = Some(size);
                     if let Some(s) = &mut self.auth.surface {
@@ -1661,6 +1865,7 @@ impl App for Shell {
                 } else if Some(surface) == self.wallpaper_surface {
                     self.wallpaper_size = size;
                     self.load_wallpaper();
+                    self.sync_desktop(ctl);
                 }
             }
             Event::Closed { surface } => {
@@ -1677,6 +1882,9 @@ impl App for Shell {
                 }
                 if Some(surface) == self.osd_surface() {
                     self.osd = None;
+                }
+                if Some(surface) == self.switcher_surface() {
+                    self.switcher = None;
                 }
                 if Some(surface) == self.auth_surface() {
                     self.auth_closed(ctl);
@@ -1695,6 +1903,7 @@ impl App for Shell {
                     {
                         system.send(SystemRequest::Wifi(WifiRequest::Watch(false)));
                         system.send(SystemRequest::Bluetooth(BluetoothRequest::Watch(false)));
+                        system.send(SystemRequest::WatchStreams(false));
                     }
                 }
                 self.blurred.remove(&surface);
@@ -1757,6 +1966,8 @@ impl App for Shell {
                     self.banner_input(i, input, now, ctl);
                 } else if Some(surface) == self.osd_surface() {
                     self.osd_input(input, now, ctl);
+                } else if Some(surface) == self.switcher_surface() {
+                    self.switcher_input(input, ctl);
                 } else if Some(surface) == self.auth_surface() {
                     self.auth_input(input, now, ctl);
                 } else if Some(surface) == self.launcher_surface {
@@ -1766,13 +1977,32 @@ impl App for Shell {
                     }
                     let requests = self.launcher.handle(&self.apps);
                     self.launcher_requests(requests, ctl);
+                } else if Some(surface) == self.wallpaper_surface {
+                    self.desktop_input(input, now, ctl);
                 }
             }
-            Event::KeyboardFocus { .. } => {}
+            Event::KeyboardFocus { surface, focused } => {
+                if Some(surface) == self.wallpaper_surface {
+                    self.desktop_keyboard(focused, ctl);
+                }
+            }
             Event::Shell(shell) => {
                 match shell {
                     ShellEvent::LockAsked => self.lock_now(ctl),
                     ShellEvent::MediaKey(key) => self.media_key(key),
+                    ShellEvent::Switcher { windows, selected } => {
+                        self.show_switcher(windows, selected, ctl)
+                    }
+                    ShellEvent::SwitcherSelect(selected) => self.switcher_selected(selected, ctl),
+                    ShellEvent::SwitcherHide => self.hide_switcher(ctl),
+                    ShellEvent::Layout { floating } => {
+                        self.layout_floating = floating;
+                        let quick = self.quick();
+                        if let Some(p) = &mut self.popover {
+                            p.set_quick(quick);
+                        }
+                        self.flush_popover(ctl);
+                    }
                     ShellEvent::Locked { .. } => self.lock_locked(ctl),
                     ShellEvent::LockFinished => self.lock_finished(),
                     ShellEvent::WindowNew { window, identifier } => {
@@ -1838,17 +2068,24 @@ impl App for Shell {
                         if Some(surface) == self.popover_surface {
                             self.close_popover(ctl);
                         }
+                        if Some(surface) == self.menu_surface {
+                            self.close_menu(ctl);
+                        }
                     }
                 }
                 self.refresh_dock(ctl);
             }
             // For the Text Editor and apps that draw their own top row.
-            Event::Editor(_) | Event::WindowLook { .. } => {}
+            Event::Editor(_) | Event::Gallery(_) | Event::Monitor(_) | Event::WindowLook { .. } => {
+            }
             Event::Token { tag, token } => {
                 if self.banner_token(tag, token.clone(), ctl) {
                     return;
                 }
                 if self.tray_token(tag, Some(token.clone())) {
+                    return;
+                }
+                if self.desktop_token(tag, &token) {
                     return;
                 }
                 if let Some(index) = self.launches.remove(&tag) {
@@ -1875,6 +2112,9 @@ impl App for Shell {
                 if tag == lock::MEDIA_TIMER {
                     self.media_tick(ctl);
                 }
+                if tag == desktop::DESKTOP_TIMER {
+                    self.desktop_timer(ctl);
+                }
                 if tag == KEEP_AWAKE_TIMER {
                     let quick = self.quick();
                     if let Some(p) = &mut self.popover {
@@ -1888,12 +2128,22 @@ impl App for Shell {
             }
             Event::SettingsDone => self.apply_settings(ctl),
             Event::SettingRefused { .. } => {}
-            // The shell takes no clipboard or drops.
-            Event::Pasted { .. }
-            | Event::DragOver { .. }
-            | Event::DragLeft { .. }
-            | Event::Dropped { .. }
-            | Event::DragEnded { .. } => {}
+            // Only the desktop takes the clipboard and drops.
+            Event::Pasted { tag, data } => {
+                if tag == crate::desktop_items::PASTE_TAG {
+                    self.desktop_pasted(data, ctl);
+                }
+            }
+            Event::DragOver { surface, x, y } => self.desktop_drag_over(surface, x, y, ctl),
+            Event::DragLeft { .. } => self.desktop_drag_left(ctl),
+            Event::Dropped {
+                surface,
+                x,
+                y,
+                action,
+                data,
+            } => self.desktop_dropped(surface, (x, y), action, data, ctl),
+            Event::DragEnded { .. } => self.desktop_drag_ended(ctl),
             Event::Woken { tag } => {
                 if tag == SYSTEM_WAKE {
                     self.system_replies(ctl);
@@ -1915,6 +2165,9 @@ impl App for Shell {
                 }
                 if tag == lock::MEDIA_WAKE {
                     self.media_arrived(ctl);
+                }
+                if tag == desktop::DESKTOP_WAKE {
+                    self.desktop_woken(ctl);
                 }
             }
         }
@@ -1941,9 +2194,14 @@ impl App for Shell {
                 .surface
                 .as_ref()
                 .is_some_and(|s| s.surface == surface && s.prompt.ui.animating())
+            || (Some(surface) == self.wallpaper_surface && self.desktop_animating())
     }
 
     fn frame(&mut self, surface: SurfaceId, now: Duration, ctl: &mut Ctl) {
+        if Some(surface) == self.wallpaper_surface {
+            self.desktop_frame(now, ctl);
+            return;
+        }
         let ui = if Some(surface) == self.dock_surface {
             &mut self.dock.ui
         } else if Some(surface) == self.launcher_surface {

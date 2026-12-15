@@ -64,6 +64,11 @@ impl XdgShellHandler for Sash {
         self.refresh_window_list();
     }
 
+    /// A pong with the pending serial: the System monitor hears the client answers.
+    fn client_pong(&mut self, client: smithay::wayland::shell::xdg::ShellClient) {
+        self.system_monitor_pong(&client);
+    }
+
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
         self.forget_toplevel(surface.wl_surface());
     }

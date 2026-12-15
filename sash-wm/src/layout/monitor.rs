@@ -407,6 +407,25 @@ impl MonitorLayout {
         self.default_mode = mode;
     }
 
+    /// What quick settings' Layout switch shows (sash_shell_v1.layout): floating when
+    /// every window that can tile floats, tiled when one is tiled; with none, the last
+    /// bulk action (`chosen`), else the default mode.
+    pub fn arrangement(&self, chosen: Option<Mode>) -> Mode {
+        let mut can_tile = self
+            .windows
+            .values()
+            .filter(|s| !s.forced && s.minimized.is_none())
+            .peekable();
+        if can_tile.peek().is_none() {
+            return chosen.unwrap_or(self.default_mode);
+        }
+        if can_tile.any(|s| s.own_mode == Mode::Tiled) {
+            Mode::Tiled
+        } else {
+            Mode::Floating
+        }
+    }
+
     #[cfg(any(test, feature = "debug-record"))]
     pub fn tree(&self) -> &BspTree {
         &self.tree
@@ -831,9 +850,16 @@ impl MonitorLayout {
 
     /// All windows, most recently focused first.
     pub fn recent_first(&self) -> Vec<WindowId> {
+        let mut order = self.recent_first_all();
+        order.retain(|w| !self.is_minimized(*w));
+        order
+    }
+
+    /// Every window, minimized ones too, most recently focused first (the window
+    /// switcher).
+    pub fn recent_first_all(&self) -> Vec<WindowId> {
         let mut order: Vec<WindowId> = self.history.iter().rev().copied().collect();
         order.extend(self.windows().filter(|w| !self.history.contains(w)));
-        order.retain(|w| !self.is_minimized(*w));
         order
     }
 

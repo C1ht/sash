@@ -75,6 +75,13 @@ const MODIFIED_WIDTH: i32 = 170;
 const SIZE_WIDTH: i32 = 90;
 const THUMB: (i32, i32) = (64, 46);
 const THUMB_RADIUS: f32 = 4.0;
+/// The drag picture (docs/design.md, "FILES", PROPOSAL): the grid's picture with the
+/// count badge's top right this far beyond its top right (the grid's gap)...
+const DRAG_BADGE_OUT: i32 = GAP;
+/// ...and the badge as Software's Updates count: 19 high, radius 10, padding 0 5.
+const BADGE_HEIGHT: i32 = 19;
+const BADGE_RADIUS: f32 = 10.0;
+const BADGE_PADDING: i32 = 5;
 const SORT_GLYPH: i32 = 13;
 const USAGE_BAR: i32 = 3;
 /// docs/design.md, "FILES" (PROPOSAL values).
@@ -187,6 +194,38 @@ impl IconSource for TypeIcon {
             None => loader.fallback(px),
         })
     }
+}
+
+/// An item's icon as Files' grid draws it (the desktop draws it too): a folder's
+/// "folder", else its type's icon names from the MIME database (without one, the
+/// type's own name and the generic text icon), the first the theme has.
+pub fn type_icon(
+    loader: &Rc<RefCell<IconLoader>>,
+    mime_db: Option<&mime::Mime>,
+    folder: bool,
+    mime: &str,
+) -> Rc<dyn IconSource> {
+    if folder {
+        return named_icon(loader, &["folder"]);
+    }
+    let names: Vec<String> = match mime_db {
+        Some(m) => m.icons(mime),
+        None => vec![mime.replace('/', "-"), "text-x-generic".to_owned()],
+    };
+    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    named_icon(loader, &refs)
+}
+
+/// The first of `names` the icon theme has, else its fallback.
+pub fn named_icon(loader: &Rc<RefCell<IconLoader>>, names: &[&str]) -> Rc<dyn IconSource> {
+    Rc::new(TypeIcon {
+        loader: loader.clone(),
+        names: names
+            .iter()
+            .filter_map(|n| IconName::parse(n.as_bytes()).ok())
+            .collect(),
+        chosen: Cell::new(None),
+    })
 }
 
 pub struct FilesApp {
@@ -949,6 +988,16 @@ impl FilesApp {
             ctl.open_in_text_editor(path);
             return;
         }
+        // A picture Gallery shows goes to it the same way (CLAUDE.md, "Gallery").
+        let can = ctl.as_deref().is_some_and(Ctl::has_gallery);
+        if can
+            && let Some(path) = item.path.to_str()
+            && self.gallery_opens(&item.mime)
+            && let Some(ctl) = ctl
+        {
+            ctl.open_in_gallery(path);
+            return;
+        }
         self.next_tag += 1;
         self.opening.insert(self.next_tag, index);
         match ctl {
@@ -967,6 +1016,18 @@ impl FilesApp {
         let lists = sash_ui::recent_files::mimeapps_lists();
         apps.text_editor.is_some()
             && sash_ui::recent_files::default_app(apps, mime, &lists) == apps.text_editor
+    }
+
+    /// Whether the default app for `mime` is Gallery (added to the apps when it is
+    /// installed).
+    fn gallery_opens(&mut self, mime: &str) -> bool {
+        let apps = self.apps.get_or_insert_with(sash_ui::apps::Apps::scan);
+        if sash_ui::apps::built_in_installed("sash-gallery") {
+            apps.add_gallery();
+        }
+        let lists = sash_ui::recent_files::mimeapps_lists();
+        apps.gallery.is_some()
+            && sash_ui::recent_files::default_app(apps, mime, &lists) == apps.gallery
     }
 
     /// The token for an open arrived: starts the app.
@@ -1079,26 +1140,16 @@ impl FilesApp {
     }
 
     fn type_icon(&self, item: &Item) -> Rc<dyn IconSource> {
-        if item.entry.kind == Kind::Folder {
-            return self.named_icon(&["folder"]);
-        }
-        let names: Vec<String> = match &self.mime {
-            Some(m) => m.icons(&item.mime),
-            None => vec![item.mime.replace('/', "-"), "text-x-generic".to_owned()],
-        };
-        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
-        self.named_icon(&refs)
+        type_icon(
+            &self.loader,
+            self.mime.as_ref(),
+            item.entry.kind == Kind::Folder,
+            &item.mime,
+        )
     }
 
     fn named_icon(&self, names: &[&str]) -> Rc<dyn IconSource> {
-        Rc::new(TypeIcon {
-            loader: self.loader.clone(),
-            names: names
-                .iter()
-                .filter_map(|n| IconName::parse(n.as_bytes()).ok())
-                .collect(),
-            chosen: Cell::new(None),
-        })
+        named_icon(&self.loader, names)
     }
 
     fn target(&self, node: NodeId) -> Option<Target> {
@@ -1625,6 +1676,115 @@ impl FilesApp {
                 self.thumbs.remove(&old);
             }
         }
+    }
+
+    /// The picture that follows the pointer in a drag of `count` items pressed on
+    /// `item` at `at` (window coordinates): the item's grid picture (the thumbnail, else
+    /// its type's icon, CELL_ICON) and, for two or more, the count on an accent badge
+    /// at its top right. The pointer keeps the place it held on the item's picture
+    /// (its middle when the press was off the picture).
+    pub fn drag_picture(
+        &mut self,
+        item: usize,
+        at: (f64, f64),
+        count: usize,
+    ) -> Option<sash_ui::app::DragIcon> {
+        let entry = self.item(item)?.clone();
+        let size = CELL_ICON + DRAG_BADGE_OUT;
+        let mut ui = Ui::new(
+            Node::stack().named("Drag picture"),
+            *self.ui.theme(),
+            Surface::Chrome,
+        );
+        let root = ui.root();
+        let holder = ui.add(
+            root,
+            Node::column()
+                .width(Size::Fixed(CELL_ICON + DRAG_BADGE_OUT))
+                .height(Size::Fixed(size))
+                .padding(insets(DRAG_BADGE_OUT, DRAG_BADGE_OUT, 0, 0))
+                .align(Align::Center),
+        );
+        let picture = io::has_thumbnail(&entry.mime)
+            .then(|| self.thumb(&entry.path, THUMB))
+            .flatten();
+        match picture {
+            Some(p) => {
+                let frame = ui.add(
+                    holder,
+                    Node::stack()
+                        .width(Size::Fixed(CELL_ICON))
+                        .height(Size::Fixed(CELL_ICON))
+                        .align(Align::Center),
+                );
+                ui.add(
+                    frame,
+                    Node::stack()
+                        .width(Size::Fixed(THUMB.0))
+                        .height(Size::Fixed(THUMB.1))
+                        .radius(THUMB_RADIUS)
+                        .picture(p),
+                );
+            }
+            None => {
+                ui.add(
+                    holder,
+                    Node::icon(self.type_icon(&entry)).icon_size(CELL_ICON),
+                );
+            }
+        }
+        if count > 1 {
+            let line = ui.add(
+                root,
+                Node::row()
+                    .width(Size::Fixed(size))
+                    .height(Size::Fixed(BADGE_HEIGHT)),
+            );
+            ui.add(line, Node::stack().width(Size::Flex(1)));
+            let badge = ui.add(
+                line,
+                Node::row()
+                    .height(Size::Fixed(BADGE_HEIGHT))
+                    .padding(insets(0, BADGE_PADDING, 0, BADGE_PADDING))
+                    .align(Align::Center)
+                    .radius(BADGE_RADIUS)
+                    .fill(Paint::Accent),
+            );
+            ui.add(
+                badge,
+                Node::label(count.to_string())
+                    .text_style(TextStyle::HEADER)
+                    .level(TextLevel::OnAccent),
+            );
+        }
+        // Where the press was on the item's picture, scaled to the drag picture.
+        let node = self.item_node(item)?;
+        let tree = self.ui.tree();
+        let held = tree.get(node)?;
+        let shown = held
+            .children()
+            .first()
+            .and_then(|c| tree.get(*c))
+            .map_or(held.rect(), |c| c.rect());
+        // Off the picture (a press on the name, a list row's text): its middle.
+        let inside = at.0 >= f64::from(shown.x)
+            && at.1 >= f64::from(shown.y)
+            && at.0 < f64::from(shown.x + shown.w)
+            && at.1 < f64::from(shown.y + shown.h);
+        let along = |p: f64, start: i32, len: i32| -> i32 {
+            let f = if inside {
+                ((p - f64::from(start)) / f64::from(len.max(1))).clamp(0.0, 1.0)
+            } else {
+                0.5
+            };
+            (f * f64::from(CELL_ICON)).round() as i32
+        };
+        let hotspot = (
+            along(at.0, shown.x, shown.w),
+            DRAG_BADGE_OUT + along(at.1, shown.y, shown.h),
+        );
+        let scale = (self.scale.ceil() as i32).max(1);
+        sash_ui::app::DragIcon::from_ui(&mut ui, (size, size), scale, hotspot)
     }
 
     fn cells(&mut self, parent: NodeId, start: usize, end: usize) {

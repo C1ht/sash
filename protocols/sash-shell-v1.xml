@@ -17,10 +17,12 @@
     Version 1. Changes are made by adding a new version; existing requests and
     events never change meaning. Version 2 adds set_icon_rect; version 3 adds
     start_files; version 4 adds start_software; version 5 adds lock; version 6 adds
-    media_key.
+    media_key; version 7 adds set_layout and layout; version 8 adds start_gallery;
+    version 9 adds start_system_monitor; version 10 adds the window switcher; version
+    11 adds start_calculator.
   </description>
 
-  <interface name="sash_shell_v1" version="6">
+  <interface name="sash_shell_v1" version="11">
     <description summary="window state and actions for the shell">
       Bound once by the shell. Right after the bind, sash-wm sends window_state
       for every listed window. Unknown identifiers in requests are ignored.
@@ -119,6 +121,58 @@
       </description>
     </request>
 
+    <enum name="layout" since="7">
+      <entry name="tiled" value="0" summary="the monitor's windows are tiled"/>
+      <entry name="floating" value="1" summary="the monitor's windows float"/>
+    </enum>
+
+    <request name="set_layout" since="7">
+      <description summary="tile or float every window on the monitor at once">
+        Quick settings' Layout switch: tiled is tile all, floating is float all, on
+        the shell's monitor, as their keybinds do. The default mode (how new windows
+        start) does not change; it stays in Settings.
+      </description>
+      <arg name="layout" type="uint" enum="layout"/>
+    </request>
+
+    <event name="layout" since="7">
+      <description summary="the monitor's layout (sent after the bind and on change)">
+        Floating when every window on the monitor that can tile floats (dialogs,
+        fixed-size and minimized windows do not count); tiled when one is tiled. With
+        no such window: the last set_layout, else the default mode.
+      </description>
+      <arg name="layout" type="uint" enum="layout"/>
+    </event>
+
+    <request name="start_gallery" since="8">
+      <description summary="start the Gallery app">
+        sash-wm starts Gallery itself from its fixed list of programs, with its own
+        privileged connection (it may read the settings, ask for blur and set the
+        wallpaper, nothing else): a child of the shell gets no privilege. If Gallery
+        is already running, nothing is started. No argument is passed: Gallery opens
+        its library.
+      </description>
+    </request>
+
+    <request name="start_system_monitor" since="9">
+      <description summary="start the System monitor">
+        sash-wm starts the System monitor itself from its fixed list of programs,
+        with its own privileged connection (it may read the settings, ask for blur
+        and learn which windows do not answer, nothing else): a child of the shell
+        gets no privilege. If it is already running, its window is brought forward
+        instead. No argument is passed.
+      </description>
+    </request>
+
+    <request name="start_calculator" since="11">
+      <description summary="start the Calculator">
+        sash-wm starts the Calculator itself from its fixed list of programs, with its
+        own privileged connection (it may read the settings and ask for blur, nothing
+        else): a child of the shell gets no privilege. If it is already running, its
+        window is brought forward instead. No argument is passed.
+      </description>
+    </request>
+
     <event name="window_state">
       <description summary="a window's state changed (or is sent after the bind)"/>
       <arg name="identifier" type="string"/>
@@ -164,6 +218,66 @@
       </description>
       <arg name="key" type="uint" enum="media_key"/>
     </event>
+
+    <event name="switcher_window" since="10">
+      <description summary="one window of the window switcher, in order">
+        Alt+Tab opened (or changed) the window switcher. The windows come one event
+        each, most recently used first, then switcher_show; a switcher_window after
+        switcher_show starts a new list. Width and height are the window's size
+        (logical pixels), for the shape of its preview. The identifier is the
+        window's foreign toplevel identifier.
+      </description>
+      <arg name="identifier" type="string"/>
+      <arg name="width" type="int"/>
+      <arg name="height" type="int"/>
+    </event>
+
+    <event name="switcher_show" since="10">
+      <description summary="show the window switcher with this window selected">
+        Ends a list of switcher_window events. The shell shows the switcher and
+        reports where the previews go with set_switcher_previews.
+      </description>
+      <arg name="selected" type="uint" summary="index in the list"/>
+    </event>
+
+    <event name="switcher_select" since="10">
+      <description summary="the selection moved (Tab, the arrows or the pointer)"/>
+      <arg name="selected" type="uint" summary="index in the list"/>
+    </event>
+
+    <event name="switcher_hide" since="10">
+      <description summary="the switcher ended (chosen or cancelled)">
+        The shell hides the switcher. sash-wm forgets the previews.
+      </description>
+    </event>
+
+    <request name="set_switcher_previews" since="10">
+      <description summary="where sash-wm draws the windows' live previews">
+        On the shell's layer surface showing the switcher: one rectangle per window
+        of the list, in order, as four ints each (x, y, width, height; logical, the
+        surface's coordinates). sash-wm draws each window's live picture there, above
+        the surface, rounded as the design says; no window's pixels reach the shell.
+        A rectangle of zero size draws nothing (a preview scrolled out of view).
+      </description>
+      <arg name="surface" type="object" interface="wl_surface"/>
+      <arg name="rectangles" type="array"/>
+    </request>
+
+    <request name="switcher_point" since="10">
+      <description summary="the pointer points at a window of the switcher">
+        Pointing selects: sash-wm moves the selection there (and sends
+        switcher_select). An index outside the list is ignored.
+      </description>
+      <arg name="index" type="uint"/>
+    </request>
+
+    <request name="switcher_choose" since="10">
+      <description summary="a click on a window of the switcher">
+        Switches to that window at once and ends the switcher. An index outside the
+        list is ignored.
+      </description>
+      <arg name="index" type="uint"/>
+    </request>
   </interface>
 
   <interface name="sash_dismiss_grab_v1" version="1">

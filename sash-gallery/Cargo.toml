@@ -1,0 +1,33 @@
+# SPDX-License-Identifier: Apache-2.0
+
+[package]
+name = "sash-gallery"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Gallery: the desktop's photos and videos (started by sash-wm)"
+
+[[bin]]
+name = "sash-gallery"
+path = "src/main.rs"
+
+[dependencies]
+sash-text = { path = "../sash-text" }
+sash-theme = { path = "../sash-theme" }
+sash-ui = { path = "../sash-ui" }
+# Video: GStreamer through the gstreamer-rs crates (owner, 2026-12-15) is not used yet:
+# their build dependency system-deps needs cfg-expr's `targets` feature, which pulls
+# target-lexicon ("Apache-2.0 WITH LLVM-exception", every version), outside deny.toml's
+# list. Stopped and reported to the owner (docs/plan.md, "Gallery").
+# Camera details (EXIF) (owner, 2026-12-15). jpeg-encoder (also approved) is not used:
+# its licence is "(MIT OR Apache-2.0) AND IJG", outside deny.toml's list (its DCT comes
+# from libjpeg in every version), so edited copies are saved as PNG (docs/plan.md).
+kamadak-exif = "0.6"
+# Saving copies (PNG), scaling and turning pictures (crates sash-ui already uses;
+# decoding goes through sash-ui's wallpaper loader).
+png = "0.18"
+tiny-skia = { version = "=0.12.0", default-features = false, features = ["std", "simd"] }
+# Opening only regular files without blocking (O_NONBLOCK); the crate and feature
+# sash-wm and Files already use.
+nix = { version = "0.31", default-features = false, features = ["fs"] }

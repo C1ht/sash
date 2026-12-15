@@ -112,7 +112,7 @@ fn an_ordinary_clients_minimize_is_ignored() {
 }
 
 /// Who sees sash_text_editor_v1: the shell, Files and the editor; not Settings, not
-/// Software, not an ordinary client.
+/// Software, not Gallery, not an ordinary client.
 #[test]
 fn only_the_shell_files_and_the_editor_see_the_protocol() {
     let mut harness = Harness::new();
@@ -123,6 +123,8 @@ fn only_the_shell_files_and_the_editor_see_the_protocol() {
         Role::TextEditor,
         Role::Settings,
         Role::Software,
+        Role::Gallery,
+        Role::Calculator,
     ]
     .into_iter()
     .map(|r| (r, privileged(&mut harness, r)))

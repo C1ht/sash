@@ -605,10 +605,11 @@ impl Ui {
         let r = node.rect;
         // A level bar is all track (the indicator's from its least fill); a slider's
         // ends are half a knob in.
-        let (from, to) = match (&s.bar, &s.look) {
-            (Some(_), Some(look)) => (f64::from(look.floor.clamp(0, r.w)), 0.0),
-            (Some(_), None) => (0.0, 0.0),
-            (None, _) => {
+        let bar = s.bar.is_some() || s.compact;
+        let (from, to) = match (bar, &s.look) {
+            (true, Some(look)) => (f64::from(look.floor.clamp(0, r.w)), 0.0),
+            (true, None) => (0.0, 0.0),
+            (false, _) => {
                 let half = f64::from(crate::tree::SLIDER_KNOB) / 2.0;
                 (half, half)
             }
@@ -1647,8 +1648,8 @@ impl Ui {
         rect: Rect,
         off: bool,
     ) {
-        if let Some(glyph) = &sl.bar {
-            self.draw_level_bar(canvas, id, sl, glyph.clone(), rect, off);
+        if sl.bar.is_some() || sl.compact {
+            self.draw_level_bar(canvas, id, sl, sl.bar.clone(), rect, off);
             return;
         }
         let s = canvas.scale();
@@ -1656,6 +1657,41 @@ impl Ui {
         let k = crate::tree::SLIDER_KNOB;
         let t = crate::tree::SLIDER_TRACK;
         let span = (rect.w - k).max(0);
+        if sl.centred {
+            // The same span as the pointer and the keys use; drawn thinner, with the
+            // fill from the middle and the mark there.
+            let at = rect.x
+                + k / 2
+                + (i64::from(span) * i64::from(sl.value) / i64::from(sl.stops.max(2) - 1)) as i32;
+            let mid = rect.x + k / 2 + span / 2;
+            let cy = rect.y + rect.h / 2;
+            let t = crate::tree::CENTRED_TRACK;
+            let track = to_device(Rect::new(rect.x + k / 2, cy - t / 2, span, t), s);
+            canvas.fill_rounded(track, t as f32 / 2.0 * s, theme.overlay(Overlay::Strong));
+            let (from, to) = (mid.min(at), mid.max(at));
+            if to > from {
+                let ink = if off {
+                    theme.text(TextLevel::Secondary)
+                } else {
+                    theme.accent()
+                };
+                canvas.fill(to_device(Rect::new(from, cy - t / 2, to - from, t), s), ink);
+            }
+            let (mw, mh) = crate::tree::CENTRED_MARK;
+            canvas.fill(
+                to_device(Rect::new(mid, cy - mh / 2, mw, mh), s),
+                theme.text(TextLevel::Secondary),
+            );
+            let kk = crate::tree::CENTRED_KNOB;
+            let knob = to_device(Rect::new(at - kk / 2, cy - kk / 2, kk, kk), s);
+            let knob_ink = if off {
+                theme.text(TextLevel::Secondary)
+            } else {
+                crate::theme::color(sash_theme::KNOB)
+            };
+            canvas.fill_rounded(knob, kk as f32 / 2.0 * s, knob_ink);
+            return;
+        }
         let at = rect.x
             + k / 2
             + (i64::from(span) * i64::from(sl.value) / i64::from(sl.stops.max(2) - 1)) as i32;
@@ -2152,14 +2188,19 @@ impl Ui {
         canvas: &mut Canvas,
         id: NodeId,
         sl: &crate::tree::Slider,
-        glyph: crate::tree::BarGlyph,
+        glyph: Option<crate::tree::BarGlyph>,
         rect: Rect,
         off: bool,
     ) {
-        use crate::tree::{LEVEL_BAR_GLYPH, LEVEL_BAR_INSET, LEVEL_BAR_RADIUS};
+        use crate::tree::{COMPACT_BAR_RADIUS, LEVEL_BAR_GLYPH, LEVEL_BAR_INSET, LEVEL_BAR_RADIUS};
         let s = canvas.scale();
         let theme = self.drawn;
-        let radius = LEVEL_BAR_RADIUS.min(rect.h as f32 / 2.0);
+        let radius = if sl.compact {
+            COMPACT_BAR_RADIUS
+        } else {
+            LEVEL_BAR_RADIUS
+        }
+        .min(rect.h as f32 / 2.0);
         canvas.fill_rounded(
             to_device(rect, s),
             radius * s,
@@ -2189,6 +2230,9 @@ impl Ui {
                 },
             );
         }
+        let Some(glyph) = glyph else {
+            return;
+        };
         let covered = !off && !muted && level >= LEVEL_BAR_INSET + LEVEL_BAR_GLYPH;
         let colour = theme.text(if off {
             TextLevel::Secondary

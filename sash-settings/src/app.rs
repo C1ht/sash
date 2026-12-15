@@ -264,7 +264,7 @@ const GROUPS: [(Option<&str>, &[PageInfo]); 3] = [
                 Page::Privacy,
                 "Privacy and security",
                 Symbol::Privacy,
-                "What Software fetches, and recent files.",
+                "What Software and the Calculator fetch, and recent files.",
                 "recent files history clear lock permissions software ratings reviews screenshots online network",
                 None,
             ),
@@ -354,6 +354,12 @@ const TRANSPARENCY: Choice = Choice {
     title: "Transparency",
     detail: "How much shows through the glass",
     options: &[("low", "Low"), ("medium", "Medium"), ("high", "High")],
+};
+/// The desktop's items (`desktop.icons`; owner, 2026-12-15).
+const DESKTOP_ICONS: Switch = Switch {
+    key: "desktop.icons",
+    title: "Show items on the desktop",
+    detail: "The files and folders of your Desktop folder, on the wallpaper",
 };
 const NEW_WINDOWS: Choice = Choice {
     key: "default_mode",
@@ -676,6 +682,8 @@ pub struct SettingsApp {
     /// Software's cache (ratings and screenshots), deleted when `software.online` is
     /// turned off (CLAUDE.md, "Software").
     software_cache: Option<std::path::PathBuf>,
+    /// The Calculator's rates (deleted when `calculator.online` is turned off).
+    calculator_cache: Option<std::path::PathBuf>,
     /// sash-wm refused the last tried display mode (the Displays page says so).
     mode_refused: bool,
     /// The page of the Displays page's resolution choices.
@@ -833,6 +841,7 @@ impl SettingsApp {
             reads_system: false,
             recent_list: None,
             software_cache: None,
+            calculator_cache: None,
             recent_cleared: false,
             mode_refused: false,
             sizes_page: 0,
@@ -2430,6 +2439,12 @@ impl SettingsApp {
             self.ui
                 .add(row, Node::row().width(Size::Flex(1)).height(Size::Fixed(1)));
         }
+        // The desktop folder's items on the wallpaper (owner, 2026-12-15), under the
+        // wallpaper with no heading of its own: the page does not scroll. The section
+        // spacing above it.
+        self.ui.add(column, space(21));
+        let group = self.group(column);
+        self.switch(group, &DESKTOP_ICONS);
     }
 
     /// The wallpaper gallery, in place of the Appearance page: every picture found
@@ -2800,6 +2815,7 @@ impl SettingsApp {
                     } else {
                         ThumbSource::File(PathBuf::from(&key))
                     },
+                    decoded: RefCell::new(None),
                     drawn: RefCell::new(None),
                 })
             })
@@ -3004,6 +3020,9 @@ impl SettingsApp {
                         let value = if self.on(key) { "off" } else { "on" };
                         if key == system::SOFTWARE_ONLINE.key && value == "off" {
                             self.forget_software_cache();
+                        }
+                        if key == system::CALCULATOR_ONLINE.key && value == "off" {
+                            self.forget_calculator_cache();
                         }
                         self.set(key, value.to_owned(), &mut out);
                         rebuild = true;
@@ -3370,12 +3389,23 @@ fn mode_key(mode: sash_theme::Mode) -> &'static str {
     }
 }
 
-/// A wallpaper thumbnail: the picture cover-fitted (decoded once per size, in this
-/// process), or the stand-in gradient.
+/// A wallpaper thumbnail: the picture decoded once (in this process) at a reduced
+/// size and cover-fitted to each size asked for, or the stand-in gradient. A window
+/// being resized changes the thumbnails' size on every step; the file is never read
+/// again for that (it was, at about 200 ms a picture per step).
 pub struct Thumb {
     source: ThumbSource,
+    /// The decoded picture, fitted inside THUMB_SOURCE (None inside: it did not load).
+    decoded: RefCell<Option<Option<Rc<Decoded>>>>,
     drawn: RefCell<Option<Drawn>>,
 }
+
+/// The longest side a thumbnail's decoded picture is kept at: more than any thumbnail
+/// is drawn at (about 260 wide, 520 at scale 2).
+const THUMB_SOURCE: u32 = 768;
+
+/// A picture decoded once: premultiplied RGBA and its size.
+pub(crate) type Decoded = (Vec<u8>, (u32, u32));
 
 /// The last size asked for and its pixels (None: the file did not load).
 type Drawn = ((u32, u32), Option<Rc<Vec<u8>>>);
@@ -3394,7 +3424,18 @@ impl PictureSource for Thumb {
         }
         let pixels = match &self.source {
             ThumbSource::StandIn(mode) => Some(stand_in(*mode, width, height)),
-            ThumbSource::File(path) => sash_ui::wallpaper::load(path, (width, height)).ok(),
+            ThumbSource::File(path) => {
+                let decoded = self
+                    .decoded
+                    .borrow_mut()
+                    .get_or_insert_with(|| {
+                        sash_ui::wallpaper::load_fitted(path, THUMB_SOURCE)
+                            .ok()
+                            .map(Rc::new)
+                    })
+                    .clone();
+                decoded.and_then(|d| sash_ui::wallpaper::cover_pixels(&d.0, d.1, (width, height)))
+            }
         }
         .map(Rc::new);
         *self.drawn.borrow_mut() = Some(((width, height), pixels.clone()));
@@ -3565,8 +3606,43 @@ pub fn system() -> SettingsApp {
         .read_system_on_open()
         .with_recent_files(sash_ui::recent_files::path())
         .with_software_cache(sash_ui::desktop::session_software_cache())
+        .with_calculator_cache(sash_ui::desktop::session_calculator_cache())
         .with_apps(AppsData::session());
     app.account = account_name();
     app.rebuild();
     app
+}
+
+#[cfg(test)]
+mod thumb_tests {
+    use super::*;
+
+    /// A thumbnail is decoded once: after its first draw the file can be gone and it
+    /// still draws at every other size (a window being resized changes its size on
+    /// every step; it used to read and decode the file again each time).
+    #[test]
+    fn a_thumbnail_is_decoded_once() {
+        let dir = std::env::temp_dir().join(format!("sash-thumb-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("picture.png");
+        let (w, h) = (1600u32, 900u32);
+        let file = std::fs::File::create(&path).unwrap();
+        let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), w, h);
+        encoder.set_color(png::ColorType::Rgb);
+        encoder
+            .write_header()
+            .unwrap()
+            .write_image_data(&vec![120u8; (w * h * 3) as usize])
+            .unwrap();
+        let mut app = SettingsApp::default();
+        let thumb = app.thumb(path.to_string_lossy().into_owned());
+        assert!(thumb.raster(240, 89).is_some());
+        std::fs::remove_file(&path).unwrap();
+        for width in [236, 200, 480] {
+            let pixels = thumb.raster(width, 89).expect("drawn without the file");
+            assert_eq!(pixels.len(), (width * 89 * 4) as usize);
+            assert_eq!(&pixels[..4], &[120, 120, 120, 255]);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

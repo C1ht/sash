@@ -22,6 +22,9 @@ use crate::tests::sash_client::shell::{
     sash_shell_v1::{self, SashShellV1},
 };
 
+/// One window of the switcher: its identifier and size.
+pub type SwitcherEntry = (String, i32, i32);
+
 /// One window in the list, as the shell sees it.
 #[derive(Clone, Debug, Default)]
 pub struct Listed {
@@ -45,6 +48,14 @@ pub struct ShellEvents {
     pub lock_asked: u32,
     /// media_key events, in order.
     pub media_keys: Vec<sash_shell_v1::MediaKey>,
+    /// layout events, in order.
+    pub layouts: Vec<sash_shell_v1::Layout>,
+    /// The switcher's list being received, and each one shown: (identifier, width,
+    /// height) in order, with the selection.
+    switcher_pending: Vec<SwitcherEntry>,
+    pub switcher_shown: Vec<(Vec<SwitcherEntry>, u32)>,
+    pub switcher_selects: Vec<u32>,
+    pub switcher_hides: u32,
     pub dismissed: u32,
 }
 
@@ -153,6 +164,27 @@ impl Dispatch<SashShellV1, ()> for Events {
                     events.shell.media_keys.push(k);
                 }
             }
+            sash_shell_v1::Event::Layout { layout } => {
+                if let wayland_client::WEnum::Value(l) = layout {
+                    events.shell.layouts.push(l);
+                }
+            }
+            sash_shell_v1::Event::SwitcherWindow {
+                identifier,
+                width,
+                height,
+            } => events
+                .shell
+                .switcher_pending
+                .push((identifier, width, height)),
+            sash_shell_v1::Event::SwitcherShow { selected } => {
+                let list = std::mem::take(&mut events.shell.switcher_pending);
+                events.shell.switcher_shown.push((list, selected));
+            }
+            sash_shell_v1::Event::SwitcherSelect { selected } => {
+                events.shell.switcher_selects.push(selected);
+            }
+            sash_shell_v1::Event::SwitcherHide => events.shell.switcher_hides += 1,
         }
     }
 }
@@ -308,6 +340,64 @@ impl Dispatch<SashTextEditorV1, ()> for Events {
         match event {
             sash_text_editor_v1::Event::NewDocument => events.text_editor.got.push(None),
             sash_text_editor_v1::Event::Open { path } => events.text_editor.got.push(Some(path)),
+        }
+    }
+}
+
+// sash_gallery_v1, as the shell, Files and Gallery use it.
+
+use crate::tests::sash_client::gallery::sash_gallery_v1::{self, SashGalleryV1};
+
+/// The pictures Gallery was told to show.
+#[derive(Default)]
+pub struct GalleryEvents {
+    pub object: Option<SashGalleryV1>,
+    pub got: Vec<String>,
+}
+
+impl Dispatch<SashGalleryV1, ()> for Events {
+    fn event(
+        events: &mut Self,
+        _: &SashGalleryV1,
+        event: sash_gallery_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            sash_gallery_v1::Event::Open { path } => events.gallery.got.push(path),
+        }
+    }
+}
+
+use crate::tests::sash_client::system_monitor::sash_system_monitor_v1::{
+    self, SashSystemMonitorV1,
+};
+
+/// sash_system_monitor_v1's events: (pid, silent ms) for not_responding, (pid, None)
+/// for responding, in order.
+#[derive(Default)]
+pub struct MonitorEvents {
+    pub object: Option<SashSystemMonitorV1>,
+    pub got: Vec<(u32, Option<u32>)>,
+}
+
+impl Dispatch<SashSystemMonitorV1, ()> for Events {
+    fn event(
+        events: &mut Self,
+        _: &SashSystemMonitorV1,
+        event: sash_system_monitor_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            sash_system_monitor_v1::Event::NotResponding { pid, silent } => {
+                events.monitor.got.push((pid, Some(silent)))
+            }
+            sash_system_monitor_v1::Event::Responding { pid } => {
+                events.monitor.got.push((pid, None))
+            }
         }
     }
 }

@@ -1,0 +1,482 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! The desktop's items end to end (owner, 2026-12-15): the real shell on the shell's
+//! privileged connection shows a made-up desktop folder on its wallpaper; mod+D gives
+//! the wallpaper the keyboard (and nothing while desktop.icons is off); a file dragged
+//! from another client onto the wallpaper is copied into the folder. Temporary folders
+//! only, never the user's home.
+
+use std::{
+    path::PathBuf,
+    time::{Duration, Instant},
+};
+
+use sash_shell::{apps::Apps, desktop, shell::Shell};
+use sash_ui::app::Runtime;
+use smithay::backend::input::{ButtonState, KeyState};
+use wayland_client::protocol::wl_data_device_manager::DndAction;
+
+use super::{
+    client::TestClient,
+    harness::{
+        Harness, Remote,
+        keys::{ALT, DOWN},
+    },
+};
+use crate::{seat::BTN_LEFT, trust::Role};
+
+const D: u32 = 32;
+const URI_LIST: &str = "text/uri-list";
+
+struct Scratch(PathBuf);
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn scratch(name: &str) -> (Scratch, PathBuf, PathBuf) {
+    let root = std::env::temp_dir().join(format!("sash-wm-desktop-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let desk = root.join("Desktop");
+    let data = root.join("data");
+    std::fs::create_dir_all(&desk).unwrap();
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(desk.join("a.txt"), b"a").unwrap();
+    std::fs::write(desk.join("b.txt"), b"b").unwrap();
+    (Scratch(root), desk, data)
+}
+
+fn apps() -> Apps {
+    let text = "[Desktop Entry]\nType=Application\nName=Terminal\nExec=/bin/true\n";
+    Apps::from_entries(vec![
+        desktop::parse(text.as_bytes(), "foot.desktop", "", None).expect("entry"),
+    ])
+}
+
+fn pump(rt: &mut Runtime<Shell>, what: &str, done: impl Fn(&mut Runtime<Shell>) -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !done(rt) {
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        rt.dispatch(Some(Duration::from_millis(5))).expect("shell");
+    }
+}
+
+fn settle(rt: &mut Runtime<Shell>) {
+    for _ in 0..20 {
+        rt.dispatch(Some(Duration::from_millis(5))).expect("shell");
+    }
+}
+
+/// The layer that has the keyboard on demand: whether it is the wallpaper.
+fn wallpaper_has_keyboard(server: &Remote) -> bool {
+    let (tx, rx) = std::sync::mpsc::channel();
+    server.on_server(move |h| {
+        let layers = &h.server.state.layers;
+        let wallpaper = layers
+            .entries
+            .iter()
+            .find(|e| e.namespace == "wallpaper")
+            .map(|e| e.id);
+        let _ = tx.send(wallpaper.is_some() && layers.on_demand == wallpaper);
+    });
+    rx.recv().unwrap()
+}
+
+fn selected(rt: &Runtime<Shell>) -> Vec<usize> {
+    rt.app()
+        .desktop()
+        .map(|d| d.selected.iter().copied().collect())
+        .unwrap_or_default()
+}
+
+#[test]
+fn mod_d_gives_the_desktop_the_keyboard_unless_its_items_are_off() {
+    let (_scratch, desk, data) = scratch("keyboard");
+    let folder = desk.clone();
+    let mut harness = Harness::new();
+    // Several menus and drags with the real shell: longer than one wait.
+    harness.timeout = Duration::from_secs(30);
+    let stream = harness.server.state.privileged_connection_for_tests();
+    let settings = harness
+        .server
+        .state
+        .privileged_connection_for_tests_as(Role::Settings);
+    let socket = harness.socket_path();
+    harness.run_with_remote(move |server| {
+        let shell = Shell::new(apps(), None).with_desktop(desk, None, Some(data));
+        let mut rt = Runtime::connect(stream, shell, |s, ctl| s.start(ctl)).expect("the shell");
+        pump(&mut rt, "the desktop's items", |rt| {
+            rt.app().desktop().is_some_and(|d| d.items.len() == 2)
+        });
+        // A window has the keyboard.
+        let mut c = TestClient::connect(&socket);
+        let _w = c.map_window();
+        c.roundtrip();
+        settle(&mut rt);
+        assert!(!wallpaper_has_keyboard(&server));
+        // mod+D: the wallpaper takes it; Down moves the desktop's selection.
+        server.on_server(|h| h.chord(&[ALT, D]));
+        settle(&mut rt);
+        assert!(wallpaper_has_keyboard(&server), "mod+D");
+        server.on_server(|h| {
+            h.key(DOWN, KeyState::Pressed);
+            h.key(DOWN, KeyState::Released);
+        });
+        pump(&mut rt, "the selection moved", |rt| selected(rt) == vec![1]);
+        // A file made in the folder by someone else: the watch brings it in.
+        std::fs::write(folder.join("c.txt"), b"c").unwrap();
+        pump(&mut rt, "the watched folder's new item", |rt| {
+            rt.app().desktop().is_some_and(|d| d.items.len() == 3)
+        });
+
+        // desktop.icons off: nothing shown, and mod+D does nothing.
+        let mut app = TestClient::from_connection(
+            wayland_client::Connection::from_socket(settings).expect("connection"),
+        );
+        let object = app
+            .events
+            .settings
+            .object
+            .clone()
+            .expect("sash_settings_v1");
+        object.set("desktop.icons".into(), "off".into());
+        app.roundtrip();
+        pump(&mut rt, "the items gone", |rt| rt.app().desktop().is_none());
+        // A click on the window takes the keyboard back.
+        c.roundtrip();
+        server.on_server(|h| {
+            h.pointer_to(400.0, 200.0);
+            h.button(BTN_LEFT, ButtonState::Pressed);
+            h.button(BTN_LEFT, ButtonState::Released);
+        });
+        settle(&mut rt);
+        assert!(!wallpaper_has_keyboard(&server));
+        server.on_server(|h| h.chord(&[ALT, D]));
+        settle(&mut rt);
+        assert!(!wallpaper_has_keyboard(&server), "off: mod+D does nothing");
+        server.on_server(|h| assert!(!h.server.state.focus_desktop()));
+    });
+}
+
+#[test]
+fn a_file_dragged_from_another_client_onto_the_wallpaper_is_copied_into_the_folder() {
+    let (scratch, desk, data) = scratch("drop");
+    let elsewhere = scratch.0.join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    std::fs::write(elsewhere.join("Report.txt"), b"report").unwrap();
+    let mut harness = Harness::new();
+    let stream = harness.server.state.privileged_connection_for_tests();
+    let socket = harness.socket_path();
+    let into = desk.clone();
+    harness.run_with_remote(move |server| {
+        let shell = Shell::new(apps(), None).with_desktop(desk, None, Some(data));
+        let mut rt = Runtime::connect(stream, shell, |s, ctl| s.start(ctl)).expect("the shell");
+        pump(&mut rt, "the desktop's items", |rt| {
+            rt.app().desktop().is_some_and(|d| d.items.len() == 2)
+        });
+        let mut other = TestClient::connect(&socket);
+        other.data_device();
+        let w = other.map_window();
+        other.roundtrip();
+        settle(&mut rt);
+        // A press in the window starts a drag of a uri-list.
+        server.on_server(|h| {
+            h.pointer_to(300.0, 200.0);
+            h.button(BTN_LEFT, ButtonState::Pressed);
+        });
+        other.roundtrip();
+        let serial = other.events.button_serial.expect("the press");
+        let source = other.new_source(
+            &[URI_LIST],
+            sash_files::uri::uri_list(&[elsewhere.join("Report.txt")]),
+            Some(DndAction::Copy | DndAction::Move),
+        );
+        other.start_drag(Some(&source), &w.surface, None, serial);
+        other.roundtrip();
+        // Over the wallpaper beside the dock (the tile's cell covers the rest of the
+        // usable area, gaps included): the desktop takes it with copy, and the
+        // flashlight shows.
+        server.on_server(|h| h.pointer_to(5.0, 590.0));
+        settle(&mut rt);
+        other.roundtrip();
+        let s = other.events.data.source(&source);
+        assert_eq!(s.targets.last(), Some(&Some(URI_LIST.to_string())));
+        assert_eq!(s.action, Some(DndAction::Copy));
+        assert!(rt.app().desktop().is_some_and(|d| d.flash.is_some()));
+        server.on_server(|h| h.button(BTN_LEFT, ButtonState::Released));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !(into.join("Report.txt").exists() && other.events.data.source(&source).finished) {
+            assert!(Instant::now() < deadline, "timed out waiting for the copy");
+            rt.dispatch(Some(Duration::from_millis(5))).expect("shell");
+            other.roundtrip();
+        }
+        assert_eq!(std::fs::read(into.join("Report.txt")).unwrap(), b"report");
+        assert!(elsewhere.join("Report.txt").exists(), "copied, not moved");
+        // The watch (or the operation) brings it onto the desktop.
+        pump(&mut rt, "the new item", |rt| {
+            rt.app().desktop().is_some_and(|d| d.items.len() == 3)
+        });
+        assert!(rt.app().desktop().is_some_and(|d| d.flash.is_none()));
+        other.join_writers();
+    });
+}
+
+#[test]
+fn with_the_items_off_the_folder_is_never_read() {
+    let (scratch, desk, data) = scratch("off");
+    let positions = scratch.0.join("state").join("desktop");
+    let watched = positions.clone();
+    let mut harness = Harness::new();
+    harness.server.state.settings.values.desktop_icons = false;
+    let stream = harness.server.state.privileged_connection_for_tests();
+    harness.run_with_remote(move |server| {
+        let shell = Shell::new(apps(), None).with_desktop(desk, Some(positions), Some(data));
+        let mut rt = Runtime::connect(stream, shell, |s, ctl| s.start(ctl)).expect("the shell");
+        pump(&mut rt, "the wallpaper", |rt| rt.size(1).is_some());
+        settle(&mut rt);
+        settle(&mut rt);
+        assert!(rt.app().desktop().is_none());
+        // Reading the folder would have written the positions file.
+        assert!(!watched.exists(), "nothing read");
+        server.on_server(|h| h.chord(&[ALT, D]));
+        settle(&mut rt);
+        assert!(!wallpaper_has_keyboard(&server));
+    });
+}
+
+/// The middle of the item `name`'s cell (logical, on the output).
+fn centre_of(rt: &Runtime<Shell>, name: &str) -> (f64, f64) {
+    let d = rt.app().desktop().expect("the desktop");
+    let r = d.grid.rect(d.cell_of(name).expect("the item"));
+    (f64::from(r.x + r.w / 2), f64::from(r.y + r.h / 2))
+}
+
+/// The middle of a cell (logical, on the output).
+fn centre_of_cell(rt: &Runtime<Shell>, cell: sash_shell::desktop_items::grid::Cell) -> (f64, f64) {
+    let r = rt.app().desktop().expect("the desktop").grid.rect(cell);
+    (f64::from(r.x + r.w / 2), f64::from(r.y + r.h / 2))
+}
+
+/// A left-button drag through the compositor from `from` to `to`, in steps.
+fn drag(server: &Remote, rt: &mut Runtime<Shell>, from: (f64, f64), to: (f64, f64)) {
+    server.on_server(move |h| {
+        h.pointer_to(from.0, from.1);
+        h.button(BTN_LEFT, ButtonState::Pressed);
+    });
+    settle(rt);
+    for k in 1..=8 {
+        let t = f64::from(k) / 8.0;
+        let at = (from.0 + (to.0 - from.0) * t, from.1 + (to.1 - from.1) * t);
+        server.on_server(move |h| h.pointer_to(at.0, at.1));
+        settle(rt);
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    server.on_server(move |h| {
+        let _ = tx.send(h.server.state.clipboard.drag.is_some());
+    });
+    // The drag started on both sides (a press right after another item's reading
+    // once counted as a double-click and opened the file instead).
+    assert!(rx.recv().unwrap(), "the compositor's drag");
+    assert!(
+        rt.app().desktop().is_some_and(|d| d.dragging()),
+        "the shell's drag"
+    );
+    server.on_server(|h| h.button(BTN_LEFT, ButtonState::Released));
+}
+
+/// The desktop's own drags go through the compositor (owner, 2026-12-15): an item
+/// dragged to an empty cell lands there, and one dragged onto a folder item moves
+/// into the folder.
+#[test]
+fn an_item_dragged_on_the_desktop_moves_on_the_grid_and_into_a_folder() {
+    use sash_shell::desktop_items::grid::Cell;
+    let (_scratch, desk, data) = scratch("own-drag");
+    std::fs::create_dir_all(desk.join("box")).unwrap();
+    let mut harness = Harness::new();
+    // Several menus and drags with the real shell: longer than one wait.
+    harness.timeout = Duration::from_secs(30);
+    let stream = harness.server.state.privileged_connection_for_tests();
+    let into = desk.clone();
+    harness.run_with_remote(move |server| {
+        let shell = Shell::new(apps(), None).with_desktop(desk, None, Some(data));
+        let mut rt = Runtime::connect(stream, shell, |s, ctl| s.start(ctl)).expect("the shell");
+        pump(&mut rt, "the desktop's items", |rt| {
+            rt.app().desktop().is_some_and(|d| d.items.len() == 3)
+        });
+        settle(&mut rt);
+        // a.txt to an empty cell.
+        let target = Cell::new(3, 2);
+        assert!(
+            rt.app()
+                .desktop()
+                .is_some_and(|d| d.items.iter().all(|it| it.cell != target))
+        );
+        let (from, to) = (centre_of(&rt, "a.txt"), centre_of_cell(&rt, target));
+        drag(&server, &mut rt, from, to);
+        pump(&mut rt, "a.txt on its new cell", |rt| {
+            rt.app()
+                .desktop()
+                .is_some_and(|d| d.cell_of("a.txt") == Some(target) && !d.dragging())
+        });
+        assert!(
+            into.join("a.txt").exists(),
+            "moved on the grid, not in the folder"
+        );
+        // b.txt onto the folder.
+        let (from, to) = (centre_of(&rt, "b.txt"), centre_of(&rt, "box"));
+        drag(&server, &mut rt, from, to);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !into.join("box").join("b.txt").exists() {
+            assert!(Instant::now() < deadline, "timed out waiting for the move");
+            rt.dispatch(Some(Duration::from_millis(5))).expect("shell");
+        }
+        assert!(!into.join("b.txt").exists(), "moved, not copied");
+        pump(&mut rt, "b.txt gone from the desktop", |rt| {
+            rt.app()
+                .desktop()
+                .is_some_and(|d| d.items.len() == 2 && !d.dragging())
+        });
+    });
+}
+
+/// The desktop's menu takes the keyboard while open (exclusive) and gives it back to
+/// the desktop when it closes, so Rename's field gets the typing and Copy reaches the
+/// clipboard (only the client with the keyboard may set it).
+#[test]
+fn rename_and_copy_from_the_desktop_menu_work() {
+    use super::harness::keys::{BACKSPACE, ENTER, Q, TAB};
+    use crate::seat::BTN_RIGHT;
+    use sash_shell::desktop_items::MenuAction;
+    use sash_shell::menu::Action;
+    let (_scratch, desk, data) = scratch("menu");
+    let mut harness = Harness::new();
+    // Several menus and drags with the real shell: longer than one wait.
+    harness.timeout = Duration::from_secs(30);
+    let stream = harness.server.state.privileged_connection_for_tests();
+    let into = desk.clone();
+    harness.run_with_remote(move |server| {
+        let shell = Shell::new(apps(), None).with_desktop(desk, None, Some(data));
+        let mut rt = Runtime::connect(stream, shell, |s, ctl| s.start(ctl)).expect("the shell");
+        pump(&mut rt, "the desktop's items", |rt| {
+            rt.app().desktop().is_some_and(|d| d.items.len() == 2)
+        });
+        settle(&mut rt);
+        let tap = |key: u32| {
+            server.on_server(move |h| {
+                h.key(key, KeyState::Pressed);
+                h.key(key, KeyState::Released);
+            });
+        };
+        // Right-click on a.txt, then the menu's row by keyboard (Tab moves, Enter uses).
+        let pick = |rt: &mut Runtime<Shell>, action: Action| {
+            let at = centre_of(rt, "a.txt");
+            server.on_server(move |h| {
+                h.pointer_to(at.0, at.1);
+                h.button(BTN_RIGHT, ButtonState::Pressed);
+                h.button(BTN_RIGHT, ButtonState::Released);
+            });
+            pump(rt, "the desktop's menu", |rt| rt.app().menu.is_some());
+            settle(rt);
+            let rows = rt.app().menu.as_ref().unwrap().actions();
+            let index = rows.iter().position(|a| *a == action).expect("the row");
+            for _ in 0..=index {
+                tap(TAB);
+            }
+            tap(ENTER);
+            pump(rt, "the menu closed", |rt| rt.app().menu.is_none());
+            settle(rt);
+        };
+
+        pick(&mut rt, Action::Desktop(MenuAction::Copy));
+        assert!(
+            wallpaper_has_keyboard(&server),
+            "the keyboard back on the desktop"
+        );
+        let (tx, rx) = std::sync::mpsc::channel();
+        server.on_server(move |h| {
+            let _ = tx.send(h.server.state.clipboard.has_selection());
+        });
+        assert!(rx.recv().unwrap(), "Copy set the clipboard");
+
+        pick(&mut rt, Action::Desktop(MenuAction::Rename));
+        assert!(rt.app().desktop().is_some_and(|d| d.renaming()));
+        assert!(wallpaper_has_keyboard(&server));
+        for _ in 0..4 {
+            tap(BACKSPACE);
+        }
+        tap(Q);
+        tap(ENTER);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !into.join("aq").exists() {
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for the rename"
+            );
+            rt.dispatch(Some(Duration::from_millis(5))).expect("shell");
+        }
+        assert!(!into.join("a.txt").exists());
+    });
+}
+
+/// A gap between tiles belongs to nothing (M15b): a press there over the wallpaper
+/// reaches no client, so it neither takes the keyboard from the window nor selects a
+/// desktop item hidden under the tiles.
+#[test]
+fn a_click_in_a_gap_between_tiles_does_not_reach_the_desktop() {
+    let (_scratch, desk, data) = scratch("gap");
+    let mut harness = Harness::new();
+    harness
+        .server
+        .state
+        .windows
+        .layout
+        .set_gaps(crate::layout::gaps::Gaps::DEFAULT);
+    let stream = harness.server.state.privileged_connection_for_tests();
+    let socket = harness.socket_path();
+    harness.run_with_remote(move |server| {
+        let shell = Shell::new(apps(), None).with_desktop(desk, None, Some(data));
+        let mut rt = Runtime::connect(stream, shell, |s, ctl| s.start(ctl)).expect("the shell");
+        pump(&mut rt, "the desktop's items", |rt| {
+            rt.app().desktop().is_some_and(|d| d.items.len() == 2)
+        });
+        let mut c = TestClient::connect(&socket);
+        let _one = c.map_window();
+        let _two = c.map_window();
+        c.roundtrip();
+        settle(&mut rt);
+        // A point in the gap between the two tiles.
+        let (tx, rx) = std::sync::mpsc::channel();
+        server.on_server(move |h| {
+            let state = &h.server.state;
+            let gap = (0..2000).find_map(|x| {
+                let y = 300;
+                (state.windows.layout.gap_owner(x, y).is_some()
+                    && state
+                        .window_at((f64::from(x), f64::from(y)).into())
+                        .is_none())
+                .then_some((f64::from(x), f64::from(y)))
+            });
+            let _ = tx.send((gap, state.windows.layout.focused()));
+        });
+        let (gap, focused) = rx.recv().unwrap();
+        let gap = gap.expect("a gap");
+        server.on_server(move |h| {
+            h.pointer_to(gap.0, gap.1);
+            h.button(BTN_LEFT, ButtonState::Pressed);
+            h.button(BTN_LEFT, ButtonState::Released);
+        });
+        settle(&mut rt);
+        assert!(
+            !wallpaper_has_keyboard(&server),
+            "the gap took the keyboard"
+        );
+        let (tx, rx) = std::sync::mpsc::channel();
+        server.on_server(move |h| {
+            let _ = tx.send(h.server.state.windows.layout.focused());
+        });
+        assert_eq!(rx.recv().unwrap(), focused);
+        assert!(selected(&rt).is_empty());
+    });
+}

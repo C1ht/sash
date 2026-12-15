@@ -1,0 +1,29 @@
+# SPDX-License-Identifier: Apache-2.0
+
+[package]
+name = "sash-calculator"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Calculator: sums, functions and conversions (started by sash-wm)"
+
+[[bin]]
+name = "sash-calculator"
+path = "src/main.rs"
+
+[dependencies]
+sash-text = { path = "../sash-text" }
+sash-theme = { path = "../sash-theme" }
+sash-ui = { path = "../sash-ui" }
+# The euro reference rates (owner, 2026-12-15): the ECB's XML through roxmltree (as
+# Software's catalogue), HTTPS through ureq and rustls exactly as Software uses them
+# (the ring provider, the system's certificates through rustls-native-certs).
+roxmltree = "0.21"
+ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider"] }
+rustls-native-certs = "0.8"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+
+[dev-dependencies]
+png = "0.18"
+proptest = "1"

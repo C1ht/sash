@@ -165,7 +165,7 @@ fn the_dock_menu() {
             Theme::with(sash_theme::Mode::Light, sash_theme::Accent::Teal),
         ),
     ] {
-        let mut menu = Menu::for_app(theme, &apps, foot, &[&a, &b], Some((0, 2)), false);
+        let mut menu = Menu::for_app(theme, &apps, foot, &[&a, &b], Some((0, 2)), false, true);
         let (w, h) = menu.size();
         View::configure(&mut menu.ui, (w, h));
         let mut pixels = vec![0u8; (w * h * 4) as usize];
@@ -231,6 +231,7 @@ fn the_popovers() {
             brightness: None,
             wifi: None,
             bluetooth: None,
+            floating: false,
         },
     );
     let (w, h) = quick.size();
@@ -268,13 +269,63 @@ fn the_popovers() {
                     sash_text::ClientText::from("Alex Headphones"),
                 )),
             }),
+            floating: false,
         },
     );
+    // Something playing (made-up names): the Now playing card (mockup 11c).
+    sound.set_media(Some(sash_shell::popover::QuickMedia {
+        key: 1,
+        title: sash_text::ClientText::from("Night Drive"),
+        artist: sash_text::ClientText::from("Low Tide"),
+        player: sash_text::ClientText::from("Music"),
+        icon: None,
+        art: None,
+        playing: true,
+        can_previous: true,
+        can_next: true,
+        can_play_pause: true,
+    }));
+    let (w, h) = sound.size();
+    // The mockup: 377 x 490 shut.
+    assert_eq!((w, h), (377, 490));
     let pixels = draw_over_ink(&mut sound.ui, w, h);
     golden("quick-settings-sound-dark-x1", &pixels, w, h);
     sound.ui.set_theme(Theme::light());
     let pixels = draw_over_ink(&mut sound.ui, w, h);
     golden("quick-settings-sound-light-x1", &pixels, w, h);
+    // The apps' volumes open (owner, 2026-12-15): five made-up apps, three shown.
+    sound.ui.set_theme(Theme::dark());
+    View::configure(&mut sound.ui, (w, h));
+    let chevron = sound
+        .ui
+        .semantics()
+        .iter()
+        .find(|s| matches!(s.name, Some(sash_ui::Text::Own(n)) if n == "Apps' volume"))
+        .map(|s| s.id)
+        .expect("the chevron");
+    sound.ui.set_focus(Some(chevron));
+    sound.ui.key(sash_ui::Key::Enter, std::time::Duration::ZERO);
+    sound.handle();
+    sound.ui.set_focus(None);
+    let names = ["Music", "Browser", "Video call", "Game", "Podcasts"];
+    sound.set_streams(
+        (0..5)
+            .map(|i| sash_shell::system::audio::Stream {
+                id: i + 1,
+                name: sash_text::ClientText::from(names[i as usize]),
+                level: Some(sash_shell::system::audio::Level {
+                    percent: [70, 40, 100, 25, 55][i as usize],
+                    muted: false,
+                }),
+            })
+            .collect(),
+        HashMap::new(),
+    );
+    let (aw, ah) = sound.size();
+    // The mockup: 377 x 678 with five apps and the Now playing card.
+    assert_eq!((aw, ah), (377, 678));
+    let pixels = draw_over_ink(&mut sound.ui, aw, ah);
+    golden("quick-settings-apps-dark-x1", &pixels, aw, ah);
     quick.ui.set_theme(Theme::light());
     let pixels = draw_over_ink(&mut quick.ui, w, h);
     golden("quick-settings-light-x1", &pixels, w, h);
@@ -831,4 +882,204 @@ fn the_dock_with_sash_apps() {
         Canvas::new(&mut pixels, w, h, Rect::new(0, 0, w as i32, h as i32)).expect("canvas");
     dock.ui.draw(&mut canvas);
     golden("dock-sash-apps-dark-x1", &pixels, w, h);
+}
+
+/// The window switcher's panel (the owner's mockup 31): three windows (a tall one, a
+/// wide one, a screen-shaped one) with the second selected, dark and light at scale 1
+/// and dark at 1.5 and 2. Drawn over nothing; sash-wm draws the previews into the
+/// rectangles inside the rings.
+#[test]
+fn the_window_switcher() {
+    use sash_shell::switcher::{Entry, Panel};
+    use sash_ui::icon::{Symbol, SymbolIcon};
+    let loader = Rc::new(RefCell::new(IconLoader::system()));
+    let entries = || {
+        [
+            ("Terminal", (1135, 1165)),
+            (
+                "A very long window title that has to be cut short",
+                (1885, 965),
+            ),
+            ("Files", (5120, 1440)),
+        ]
+        .into_iter()
+        .map(|(title, size)| Entry {
+            title: title.into(),
+            icon: SymbolIcon::new(loader.clone(), Symbol::App),
+            size,
+        })
+        .collect::<Vec<_>>()
+    };
+    let draw = |theme: Theme, scale: f32| {
+        let mut panel = Panel::new(theme, true, entries(), 1, 5120);
+        assert!(panel.ui.issues().is_empty(), "every control is named");
+        let (w, h) = panel.size();
+        let (pw, ph) = (
+            (w as f32 * scale).round() as u32,
+            (h as f32 * scale).round() as u32,
+        );
+        panel.ui.set_scale(scale);
+        View::configure(&mut panel.ui, (pw, ph));
+        let mut pixels = vec![0u8; (pw * ph * 4) as usize];
+        let mut canvas = Canvas::new(&mut pixels, pw, ph, Rect::new(0, 0, pw as i32, ph as i32))
+            .expect("canvas")
+            .with_scale(scale);
+        panel.ui.draw(&mut canvas);
+        (pixels, pw, ph)
+    };
+    let (dark, w, h) = draw(Theme::dark(), 1.0);
+    assert_eq!(h, 322, "the mockup's height");
+    golden("switcher-dark-x1", &dark, w, h);
+    let (light, w, h) = draw(Theme::light(), 1.0);
+    golden("switcher-light-x1", &light, w, h);
+    for (scale, name) in [(1.5, "switcher-dark-x1_5"), (2.0, "switcher-dark-x2")] {
+        let (pixels, w, h) = draw(Theme::dark(), scale);
+        golden(name, &pixels, w, h);
+    }
+}
+
+/// The desktop's items on the stand-in wallpaper (made-up names in a temporary
+/// folder): a selection, the selection box, and a drag with the flashlight.
+/// A made-up icon theme ("hicolor", the lookup's last resort) and MIME database for
+/// the desktop's goldens, so they never depend on the host's icons or types.
+fn desktop_fixtures(root: &std::path::Path) -> (IconLoader, sash_files::mime::Mime) {
+    let theme = root.join("icons/hicolor");
+    let dirs = ["scalable/places", "scalable/mimetypes"];
+    for dir in dirs {
+        std::fs::create_dir_all(theme.join(dir)).unwrap();
+    }
+    let mut index = format!(
+        "[Icon Theme]\nName=hicolor\nDirectories={}\n",
+        dirs.join(",")
+    );
+    for dir in dirs {
+        index.push_str(&format!(
+            "\n[{dir}]\nSize=64\nMinSize=1\nMaxSize=512\nType=Scalable\n"
+        ));
+    }
+    std::fs::write(theme.join("index.theme"), index).unwrap();
+    // Plain shapes in grey tones (test pictures, not design values).
+    let picture = |shade: &str, path: &str| {
+        format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"64\" height=\"64\" \
+             viewBox=\"0 0 64 64\"><path fill=\"{shade}\" d=\"{path}\"/></svg>"
+        )
+    };
+    std::fs::write(
+        theme.join("scalable/places/folder.svg"),
+        picture("#7a8a9a", "M6 12h18l6 6h28v34H6z"),
+    )
+    .unwrap();
+    for (name, shade) in [
+        ("text-x-generic", "#c8ccd0"),
+        ("x-office-spreadsheet", "#90a090"),
+        ("application-x-generic", "#a0a4a8"),
+    ] {
+        std::fs::write(
+            theme.join(format!("scalable/mimetypes/{name}.svg")),
+            picture(shade, "M16 6h22l10 10v42H16z"),
+        )
+        .unwrap();
+    }
+    let loader = IconLoader::new(vec![root.join("icons")], Vec::new(), "hicolor", false);
+    let mime = root.join("mime");
+    std::fs::create_dir_all(mime.join("text")).unwrap();
+    std::fs::write(
+        mime.join("globs2"),
+        "50:text/plain:*.txt\n50:application/vnd.oasis.opendocument.spreadsheet:*.ods\n\
+         50:application/x-desktop:*.desktop\n",
+    )
+    .unwrap();
+    std::fs::write(
+        mime.join("generic-icons"),
+        "application/vnd.oasis.opendocument.spreadsheet:x-office-spreadsheet\n",
+    )
+    .unwrap();
+    std::fs::write(
+        mime.join("text/plain.xml"),
+        "<mime-type><comment>Plain text document</comment></mime-type>",
+    )
+    .unwrap();
+    (loader, sash_files::mime::Mime::load(&mime))
+}
+
+fn desktop_scene(theme: Theme, scale: f32, drag: bool) -> (Vec<u8>, u32, u32) {
+    use sash_shell::desktop_items::{Desktop, grid::Cell};
+    use sash_ui::{Input, Pointer};
+    let dir = std::env::temp_dir().join(format!(
+        "sash-shell-look-desktop-{}-{}-{drag}",
+        std::process::id(),
+        (scale * 10.0) as u32
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("Projects")).unwrap();
+    for name in [
+        "Notes.txt",
+        "Budget.ods",
+        "A rather long name that needs two lines and more.txt",
+    ] {
+        std::fs::write(dir.join(name), b"x").unwrap();
+    }
+    std::fs::write(
+        dir.join("Terminal.desktop"),
+        sash_shell::desktop_items::shortcut::text("foot.desktop"),
+    )
+    .unwrap();
+    let apps = apps();
+    let fixtures = dir.with_extension("fixtures");
+    let _ = std::fs::remove_dir_all(&fixtures);
+    let (loader, mime) = desktop_fixtures(&fixtures);
+    let loader = Rc::new(RefCell::new(loader));
+    let mut d = Desktop::new(theme, loader, dir.clone(), None, None).with_mime(mime);
+    d.animated = false;
+    d.set_scale(scale);
+    let size = (640, 420);
+    d.set_area(size, dock::Side::Bottom, &apps);
+    let center = |d: &Desktop, c: u16, r: u16| {
+        let rect = d.grid.rect(Cell::new(c, r));
+        (
+            f64::from(rect.x + rect.w / 2),
+            f64::from(rect.y + rect.h / 2),
+        )
+    };
+    let now = std::time::Duration::ZERO;
+    if drag {
+        let i = d.index_of("Notes.txt").unwrap();
+        d.click(i, &apps);
+        let from = center(&d, d.items[i].cell.col, d.items[i].cell.row);
+        d.drag_started(i, from);
+        let to = center(&d, 3, 1);
+        d.drag_over(to.0 + 20.0, to.1 - 10.0, &apps);
+    } else {
+        let i = d.index_of("Projects").unwrap();
+        d.click(i, &apps);
+        let (x0, y0) = center(&d, 4, 1);
+        let (x1, y1) = center(&d, 2, 0);
+        d.input(Input::Pointer(Pointer::Press { x: x0, y: y0 }), now, &apps);
+        d.input(Input::Pointer(Pointer::Motion { x: x1, y: y1 }), now, &apps);
+    }
+    let (w, h) = (
+        (size.0 as f32 * scale) as u32,
+        (size.1 as f32 * scale) as u32,
+    );
+    let mut pixels = vec![0u8; (w * h * 4) as usize];
+    let mut canvas = Canvas::new(&mut pixels, w, h, Rect::new(0, 0, w as i32, h as i32))
+        .expect("canvas")
+        .with_scale(scale);
+    let (from, to) = sash_shell::wallpaper::stand_in(theme.tokens);
+    sash_shell::wallpaper::draw_gradient(&mut canvas, (w, h), from, to);
+    d.draw(&mut canvas);
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&fixtures);
+    (pixels, w, h)
+}
+
+#[test]
+fn the_desktop() {
+    let (pixels, w, h) = desktop_scene(Theme::dark(), 1.0, false);
+    golden("desktop-dark-x1", &pixels, w, h);
+    let (pixels, w, h) = desktop_scene(Theme::light(), 1.0, false);
+    golden("desktop-light-x1", &pixels, w, h);
+    let (pixels, w, h) = desktop_scene(Theme::dark(), 2.0, true);
+    golden("desktop-drag-dark-x2", &pixels, w, h);
 }

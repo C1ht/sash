@@ -576,8 +576,10 @@ fn floating_keybind_keys_never_reach_clients() {
     });
 }
 
+/// Alt+Tab (the window switcher, owner 2026-12-15) steps while Alt is held and
+/// switches when it is let go; focus stays put until then.
 #[test]
-fn mod_tab_cycles_while_held_and_commits_on_release() {
+fn alt_tab_steps_while_held_and_switches_on_release() {
     let mut harness = Harness::new();
     let socket = harness.socket_path();
     harness.run_with_remote(move |server| {
@@ -585,11 +587,9 @@ fn mod_tab_cycles_while_held_and_commits_on_release() {
         server.on_server(|h| {
             h.key(ALT, KeyState::Pressed);
             h.chord(&[TAB]);
-            assert_eq!(h.keyboard_focus(), Some(2));
             h.chord(&[TAB]);
-            assert_eq!(h.keyboard_focus(), Some(1));
             h.chord(&[SHIFT, TAB]);
-            assert_eq!(h.keyboard_focus(), Some(2), "Shift+Tab steps back");
+            assert_eq!(h.keyboard_focus(), Some(3), "focus waits for the release");
             h.chord(&[TAB]);
             h.key(ALT, KeyState::Released);
             assert_eq!(h.keyboard_focus(), Some(1));

@@ -84,6 +84,7 @@ use smithay_client_toolkit::{
 
 use std::path::PathBuf;
 
+use crate::protocols::gallery::sash_gallery_v1::{self, SashGalleryV1};
 use crate::{
     canvas::Canvas,
     damage::Damage,
@@ -97,6 +98,7 @@ use crate::{
             sash_dismiss_grab_v1::{self, SashDismissGrabV1},
             sash_shell_v1::{self, SashShellV1},
         },
+        system_monitor::sash_system_monitor_v1::{self, SashSystemMonitorV1},
         text_editor::sash_text_editor_v1::{self, SashTextEditorV1},
     },
 };
@@ -149,6 +151,29 @@ pub enum ShellEvent {
     LockFinished,
     /// A media or level key (sash_shell_v1.media_key).
     MediaKey(MediaKey),
+    /// The monitor's layout (sash_shell_v1.layout): true when its windows float.
+    Layout {
+        floating: bool,
+    },
+    /// Alt+Tab: show the window switcher with these windows (most recently used
+    /// first) and `selected` chosen; sent again whole when the list changes.
+    Switcher {
+        windows: Vec<SwitcherWindow>,
+        selected: usize,
+    },
+    /// The switcher's selection moved.
+    SwitcherSelect(usize),
+    /// The switcher ended: hide it.
+    SwitcherHide,
+}
+
+/// One window of the window switcher: its foreign toplevel identifier and its size
+/// (logical px, for its preview's shape).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SwitcherWindow {
+    pub identifier: String,
+    pub width: i32,
+    pub height: i32,
 }
 
 /// A keyboard's media and level keys, as sash-wm passes them to the shell.
@@ -179,12 +204,18 @@ impl std::fmt::Debug for ShellEvent {
             ShellEvent::LockFinished => write!(f, "LockFinished"),
             ShellEvent::LockAsked => write!(f, "LockAsked"),
             ShellEvent::MediaKey(key) => write!(f, "MediaKey({key:?})"),
+            ShellEvent::Layout { floating } => write!(f, "Layout({floating})"),
+            ShellEvent::Switcher { windows, selected } => {
+                write!(f, "Switcher({}, {selected})", windows.len())
+            }
+            ShellEvent::SwitcherSelect(i) => write!(f, "SwitcherSelect({i})"),
+            ShellEvent::SwitcherHide => write!(f, "SwitcherHide"),
         }
     }
 }
 
 mod transfer;
-pub use transfer::{DropAction, Received, Transfer};
+pub use transfer::{DragIcon, DropAction, Received, Transfer};
 
 /// What sash-wm passes to the Text Editor (sash_text_editor_v1). A path is the user's
 /// own data: no Debug output of it.
@@ -195,12 +226,32 @@ pub enum EditorEvent {
     Open(PathBuf),
 }
 
+/// What sash-wm tells the System monitor (sash_system_monitor_v1): an app whose
+/// windows stopped answering pings, by process id only.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MonitorEvent {
+    /// The client with this pid has not answered a ping for `silent`.
+    NotResponding { pid: u32, silent: Duration },
+    /// It answers again, or it is gone.
+    Responding { pid: u32 },
+}
+
 impl std::fmt::Debug for EditorEvent {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             EditorEvent::NewDocument => write!(f, "NewDocument"),
             EditorEvent::Open(_) => write!(f, "Open"),
         }
+    }
+}
+
+/// A picture sash-wm passes to Gallery (sash_gallery_v1): an absolute path, the user's
+/// own data, so no Debug output of it.
+pub struct PictureToOpen(pub PathBuf);
+
+impl std::fmt::Debug for PictureToOpen {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "PictureToOpen")
     }
 }
 
@@ -240,6 +291,10 @@ pub enum Event {
     Shell(ShellEvent),
     /// sash_text_editor_v1, to the Text Editor.
     Editor(EditorEvent),
+    /// sash_gallery_v1, to Gallery: show this picture.
+    Gallery(PictureToOpen),
+    /// sash_system_monitor_v1, to the System monitor.
+    Monitor(MonitorEvent),
     /// A window's look changed (maximized, focused, its own top row granted).
     WindowLook {
         surface: SurfaceId,
@@ -313,6 +368,11 @@ pub enum PopupSide {
     Below,
     Left,
     Right,
+    /// A context menu: its top-left corner at the anchor rectangle's bottom-right
+    /// corner (a 1 x 1 rectangle at the pointer puts it at the pointer), `gap` away on
+    /// both axes; flipped to the other side of the anchor on either axis, then slid,
+    /// to stay on the output.
+    Corner,
 }
 
 /// A popup on one of the app's layer surfaces or windows: `size` (logical), opening on `side`
@@ -341,12 +401,22 @@ enum Command {
     Damage(SurfaceId, Option<Rect>),
     Resize(SurfaceId, (u32, u32), i32),
     Margins(SurfaceId, [i32; 4]),
+    Keyboard(SurfaceId, Keyboard),
     Activate(String),
     Close(String),
     Minimize(String),
     StartSettings,
     StartFiles,
     StartSoftware,
+    SetLayout(bool),
+    SwitcherPreviews(SurfaceId, Vec<Rect>),
+    SwitcherPoint(usize),
+    SwitcherChoose(usize),
+    StartGallery,
+    OpenInGallery(String),
+    StartSystemMonitor,
+    StartCalculator,
+    WindowSize(SurfaceId, (u32, u32)),
     StartTextEditor,
     OpenInTextEditor(String),
     MoveWindow(SurfaceId),
@@ -360,7 +430,7 @@ enum Command {
     SetClipboard(Transfer),
     ClearClipboard,
     Paste(u64, Vec<String>),
-    StartDrag(SurfaceId, Transfer, (bool, bool)),
+    StartDrag(SurfaceId, Transfer, (bool, bool), Option<DragIcon>),
     AcceptDrops(Vec<String>),
     DropAction(Option<DropAction>),
     LockSession(SurfaceId),
@@ -377,6 +447,8 @@ pub struct Ctl {
     blur_bound: bool,
     lock_bound: bool,
     text_editor_bound: bool,
+    gallery_bound: bool,
+    monitor_bound: bool,
     waker: Waker,
     /// The runtime's clock (what inputs, frames and timers carry as `now`).
     epoch: Instant,
@@ -407,6 +479,8 @@ impl Ctl {
             blur_bound: false,
             lock_bound: false,
             text_editor_bound: false,
+            gallery_bound: false,
+            monitor_bound: false,
             waker: Waker(tx),
             epoch: Instant::now(),
         }
@@ -513,6 +587,12 @@ impl Ctl {
         self.commands.push(Command::Margins(surface, margins));
     }
 
+    /// Changes whether a layer surface takes the keyboard (the desktop's wallpaper:
+    /// on demand only while its items are shown).
+    pub fn set_keyboard(&mut self, surface: SurfaceId, keyboard: Keyboard) {
+        self.commands.push(Command::Keyboard(surface, keyboard));
+    }
+
     /// Whether the compositor gave this app the shell's protocols.
     pub fn is_shell(&self) -> bool {
         self.shell_bound
@@ -544,6 +624,73 @@ impl Ctl {
     /// compositor).
     pub fn start_software(&mut self) {
         self.commands.push(Command::StartSoftware);
+    }
+
+    /// Floats (true) or tiles every window on the monitor at once (quick settings'
+    /// Layout switch; sash_shell_v1 version 7, nothing on an older compositor).
+    pub fn set_layout(&mut self, floating: bool) {
+        self.commands.push(Command::SetLayout(floating));
+    }
+
+    /// Where sash-wm draws the window switcher's previews on `surface` (logical, the
+    /// surface's coordinates; one per window of the list, in order; sash_shell_v1
+    /// version 10).
+    pub fn set_switcher_previews(&mut self, surface: SurfaceId, rects: Vec<Rect>) {
+        self.commands
+            .push(Command::SwitcherPreviews(surface, rects));
+    }
+
+    /// The pointer points at the switcher's window `index` (pointing selects).
+    pub fn switcher_point(&mut self, index: usize) {
+        self.commands.push(Command::SwitcherPoint(index));
+    }
+
+    /// A click on the switcher's window `index`: switch to it now.
+    pub fn switcher_choose(&mut self, index: usize) {
+        self.commands.push(Command::SwitcherChoose(index));
+    }
+
+    /// Asks sash-wm to start Gallery (sash_shell_v1 version 8; nothing on an older
+    /// compositor).
+    pub fn start_gallery(&mut self) {
+        self.commands.push(Command::StartGallery);
+    }
+
+    /// Whether pictures can be opened in Gallery through sash-wm (sash_gallery_v1
+    /// bound: the shell and Files).
+    pub fn has_gallery(&self) -> bool {
+        self.gallery_bound
+    }
+
+    /// Asks sash-wm to show `path` (absolute, UTF-8) in Gallery.
+    pub fn open_in_gallery(&mut self, path: &str) {
+        self.commands.push(Command::OpenInGallery(path.to_owned()));
+    }
+
+    /// Asks sash-wm to start the System monitor, or to bring its window forward
+    /// (sash_shell_v1 version 9; nothing on an older compositor).
+    pub fn start_system_monitor(&mut self) {
+        self.commands.push(Command::StartSystemMonitor);
+    }
+
+    /// Asks sash-wm to start the Calculator, or to bring its window forward
+    /// (sash_shell_v1 version 11; nothing on an older compositor).
+    pub fn start_calculator(&mut self) {
+        self.commands.push(Command::StartCalculator);
+    }
+
+    /// Asks for a window of this size (logical; the Calculator growing for Scientific
+    /// and its History pane). Only while the window's size is its own (floating, not
+    /// maximized, fullscreen or tiled): it is drawn at that size and the compositor
+    /// takes it as the window's new size. Otherwise nothing changes.
+    pub fn request_window_size(&mut self, surface: SurfaceId, size: (u32, u32)) {
+        self.commands.push(Command::WindowSize(surface, size));
+    }
+
+    /// Whether sash-wm tells this app which windows do not answer
+    /// (sash_system_monitor_v1 bound: the System monitor only).
+    pub fn has_monitor(&self) -> bool {
+        self.monitor_bound
     }
 
     /// Whether files can be opened in the Text Editor through sash-wm
@@ -647,10 +794,18 @@ impl Ctl {
     }
 
     /// Starts a drag of `transfer` from `surface` with the press that is held now;
-    /// `copy` and `move_` are the actions offered. Ends with `Event::DragEnded`.
-    pub fn start_drag(&mut self, surface: SurfaceId, transfer: Transfer, copy: bool, move_: bool) {
+    /// `copy` and `move_` are the actions offered; `icon` is the picture that follows
+    /// the pointer (none: nothing does). Ends with `Event::DragEnded`.
+    pub fn start_drag(
+        &mut self,
+        surface: SurfaceId,
+        transfer: Transfer,
+        copy: bool,
+        move_: bool,
+        icon: Option<DragIcon>,
+    ) {
         self.commands
-            .push(Command::StartDrag(surface, transfer, (copy, move_)));
+            .push(Command::StartDrag(surface, transfer, (copy, move_), icon));
     }
 
     /// The MIME types the app takes in a drop, in its order of preference.
@@ -663,6 +818,14 @@ impl Ctl {
     /// The answer to `Event::DragOver`: what a drop here would do, or None to refuse.
     pub fn drop_action(&mut self, action: Option<DropAction>) {
         self.commands.push(Command::DropAction(action));
+    }
+}
+
+fn interactivity(keyboard: Keyboard) -> wlr_layer::KeyboardInteractivity {
+    match keyboard {
+        Keyboard::None => wlr_layer::KeyboardInteractivity::None,
+        Keyboard::OnDemand => wlr_layer::KeyboardInteractivity::OnDemand,
+        Keyboard::Exclusive => wlr_layer::KeyboardInteractivity::Exclusive,
     }
 }
 
@@ -741,6 +904,9 @@ struct Surf {
     frame_pending: bool,
     /// A window's look as last told to the app.
     look: Option<WindowLook>,
+    /// A window whose size is its own (the last configure was not maximized,
+    /// fullscreen or tiled): `Ctl::request_window_size` may change it.
+    free_size: bool,
 }
 
 struct Inner<A: App> {
@@ -770,6 +936,10 @@ struct Inner<A: App> {
     modifiers: crate::input::Modifiers,
     /// The latest press or key serial (for activation tokens).
     serial: Option<u32>,
+    /// sash_shell_v1.switcher_window events until switcher_show.
+    switcher: Vec<SwitcherWindow>,
+    /// The list was shown: the next switcher_window starts a new one.
+    switcher_shown: bool,
     /// The latest primary press's serial (a drag starts with it).
     press_serial: Option<u32>,
     /// The key pressed last (its raw code), and a held key that no longer repeats
@@ -782,6 +952,8 @@ struct Inner<A: App> {
     settings: Option<SashSettingsV1>,
     blur: Option<SashBlurV1>,
     text_editor: Option<SashTextEditorV1>,
+    gallery: Option<SashGalleryV1>,
+    _monitor: Option<SashSystemMonitorV1>,
     activation: Option<XdgActivationV1>,
     _list: Option<ExtForeignToplevelListV1>,
     /// Window list handles: their key and what they said since the last `done`.
@@ -852,14 +1024,18 @@ impl<A: App> Runtime<A> {
         let can_lock = session_lock.is_some();
         let shm = Shm::bind(&globals, &qh).map_err(|_| Error::Missing("wl_shm"))?;
         let pool = SlotPool::new(4096, &shm).map_err(|err| Error::Io(io::Error::other(err)))?;
-        // Version 2 adds set_icon_rect, 3 start_files, 4 start_software and 5 the lock
-        // event; an older compositor never gets them.
-        let shell = globals.bind::<SashShellV1, _, _>(&qh, 1..=6, ()).ok();
+        // Version 2 adds set_icon_rect, 3 start_files, 4 start_software, 5 the lock
+        // event, 6 media keys, 7 the layout, 8 start_gallery, 9 start_system_monitor, 10
+        // the window switcher and 11 start_calculator; an older compositor never gets
+        // them.
+        let shell = globals.bind::<SashShellV1, _, _>(&qh, 1..=11, ()).ok();
         let list = bind_optional::<ExtForeignToplevelListV1, A>(&globals, &qh);
         let activation = bind_optional::<XdgActivationV1, A>(&globals, &qh);
         let settings = bind_optional::<SashSettingsV1, A>(&globals, &qh);
         let blur = bind_optional::<SashBlurV1, A>(&globals, &qh);
         let text_editor = bind_optional::<SashTextEditorV1, A>(&globals, &qh);
+        let gallery = bind_optional::<SashGalleryV1, A>(&globals, &qh);
+        let monitor = bind_optional::<SashSystemMonitorV1, A>(&globals, &qh);
         let data_manager = transfer::Transfers::bind::<A>(&globals, &qh);
         let epoch = Instant::now();
         let event_loop = EventLoop::try_new().map_err(|err| Error::Io(io::Error::other(err)))?;
@@ -905,6 +1081,8 @@ impl<A: App> Runtime<A> {
                 blur_bound: blur.is_some(),
                 lock_bound: can_lock,
                 text_editor_bound: text_editor.is_some(),
+                gallery_bound: gallery.is_some(),
+                monitor_bound: monitor.is_some(),
                 waker: Waker(wake_tx),
             },
             surfaces: HashMap::new(),
@@ -917,6 +1095,8 @@ impl<A: App> Runtime<A> {
             shift: false,
             modifiers: crate::input::Modifiers::default(),
             serial: None,
+            switcher: Vec::new(),
+            switcher_shown: false,
             press_serial: None,
             held: None,
             no_repeat: None,
@@ -926,6 +1106,8 @@ impl<A: App> Runtime<A> {
             settings,
             blur,
             text_editor,
+            gallery,
+            _monitor: monitor,
             activation,
             _list: list,
             windows: HashMap::new(),
@@ -1057,6 +1239,7 @@ impl<A: App> Inner<A> {
                             pending: Damage::default(),
                             frame_pending: false,
                             look: None,
+                            free_size: false,
                         },
                     );
                 }
@@ -1144,6 +1327,16 @@ impl<A: App> Inner<A> {
                     l.commit();
                 }
             }
+            Command::Keyboard(id, keyboard) => {
+                if let Some(Surf {
+                    layer: Role::Layer(l),
+                    ..
+                }) = self.surfaces.get(&id)
+                {
+                    l.set_keyboard_interactivity(interactivity(keyboard));
+                    l.commit();
+                }
+            }
             Command::Activate(identifier) => {
                 if let Some(shell) = &self.shell {
                     shell.activate(identifier);
@@ -1176,6 +1369,86 @@ impl<A: App> Inner<A> {
                     && shell.version() >= 4
                 {
                     shell.start_software();
+                }
+            }
+            Command::SetLayout(floating) => {
+                if let Some(shell) = &self.shell
+                    && shell.version() >= 7
+                {
+                    shell.set_layout(if floating {
+                        sash_shell_v1::Layout::Floating
+                    } else {
+                        sash_shell_v1::Layout::Tiled
+                    });
+                }
+            }
+            Command::SwitcherPreviews(id, rects) => {
+                if let (Some(shell), Some(s)) = (&self.shell, self.surfaces.get(&id))
+                    && shell.version() >= 10
+                {
+                    let raw: Vec<u8> = rects
+                        .iter()
+                        .flat_map(|r| [r.x, r.y, r.w, r.h])
+                        .flat_map(i32::to_ne_bytes)
+                        .collect();
+                    shell.set_switcher_previews(s.layer.wl_surface(), raw);
+                }
+            }
+            Command::SwitcherPoint(index) => {
+                if let Some(shell) = &self.shell
+                    && shell.version() >= 10
+                {
+                    shell.switcher_point(index as u32);
+                }
+            }
+            Command::SwitcherChoose(index) => {
+                if let Some(shell) = &self.shell
+                    && shell.version() >= 10
+                {
+                    shell.switcher_choose(index as u32);
+                }
+            }
+            Command::StartGallery => {
+                if let Some(shell) = &self.shell
+                    && shell.version() >= 8
+                {
+                    shell.start_gallery();
+                }
+            }
+            Command::OpenInGallery(path) => {
+                if let Some(gallery) = &self.gallery {
+                    gallery.open(path);
+                }
+            }
+            Command::StartSystemMonitor => {
+                if let Some(shell) = &self.shell
+                    && shell.version() >= 9
+                {
+                    shell.start_system_monitor();
+                }
+            }
+            Command::StartCalculator => {
+                if let Some(shell) = &self.shell
+                    && shell.version() >= 11
+                {
+                    shell.start_calculator();
+                }
+            }
+            Command::WindowSize(id, size) => {
+                let size = (size.0.max(1), size.1.max(1));
+                if let Some(s) = self.surfaces.get_mut(&id)
+                    && matches!(s.layer, Role::Window(_))
+                    && s.free_size
+                    && s.size.is_some()
+                    && s.size != Some(size)
+                {
+                    s.wanted = size;
+                    s.size = Some(size);
+                    s.slots.clear();
+                    s.last = None;
+                    s.pending = Damage::full(Rect::sized(size.0 as i32, size.1 as i32));
+                    self.tell(Event::Configured { surface: id, size });
+                    self.draw_if_due(id);
                 }
             }
             Command::StartTextEditor => {
@@ -1275,7 +1548,9 @@ impl<A: App> Inner<A> {
             Command::SetClipboard(t) => self.set_clipboard(t),
             Command::ClearClipboard => self.clear_clipboard(),
             Command::Paste(tag, mimes) => self.paste(tag, mimes),
-            Command::StartDrag(surface, t, actions) => self.start_drag(surface, t, actions),
+            Command::StartDrag(surface, t, actions, icon) => {
+                self.start_drag(surface, t, actions, icon)
+            }
             Command::AcceptDrops(mimes) => self.accept_drops(mimes),
             Command::DropAction(action) => self.drop_action(action),
             Command::Quit => self.quit = true,
@@ -1309,6 +1584,7 @@ impl<A: App> Inner<A> {
                 pending: Damage::default(),
                 frame_pending: false,
                 look: None,
+                free_size: false,
             },
         );
     }
@@ -1359,6 +1635,13 @@ impl<A: App> Inner<A> {
                 ConstraintAdjustment::SlideY,
                 ConstraintAdjustment::FlipX,
             ),
+            PopupSide::Corner => (
+                Anchor::BottomRight,
+                Gravity::BottomRight,
+                (spec.gap, spec.gap),
+                ConstraintAdjustment::SlideX | ConstraintAdjustment::SlideY,
+                ConstraintAdjustment::FlipX | ConstraintAdjustment::FlipY,
+            ),
         };
         positioner.set_anchor(anchor);
         positioner.set_gravity(gravity);
@@ -1391,6 +1674,7 @@ impl<A: App> Inner<A> {
                 pending: Damage::default(),
                 frame_pending: false,
                 look: None,
+                free_size: false,
             },
         );
     }
@@ -1427,11 +1711,7 @@ impl<A: App> Inner<A> {
                 );
             }
         }
-        layer.set_keyboard_interactivity(match spec.keyboard {
-            Keyboard::None => wlr_layer::KeyboardInteractivity::None,
-            Keyboard::OnDemand => wlr_layer::KeyboardInteractivity::OnDemand,
-            Keyboard::Exclusive => wlr_layer::KeyboardInteractivity::Exclusive,
-        });
+        layer.set_keyboard_interactivity(interactivity(spec.keyboard));
         layer.commit();
         self.surfaces.insert(
             id,
@@ -1444,6 +1724,7 @@ impl<A: App> Inner<A> {
                 pending: Damage::default(),
                 frame_pending: false,
                 look: None,
+                free_size: false,
             },
         );
     }
@@ -1880,6 +2161,12 @@ impl<A: App> WindowHandler for Inner<A> {
             self.tell(Event::WindowLook { surface: id, look });
         }
         let s = self.surfaces.get_mut(&id).expect("found");
+        s.free_size = !configure.is_maximized()
+            && !configure.is_fullscreen()
+            && !configure.is_tiled_left()
+            && !configure.is_tiled_right()
+            && !configure.is_tiled_top()
+            && !configure.is_tiled_bottom();
         // The compositor's size, else the one the window asked for.
         let size = (
             configure.new_size.0.map_or(s.wanted.0, |v| v.get()).max(1),
@@ -2233,6 +2520,39 @@ impl<A: App> Dispatch<SashShellV1, ()> for Inner<A> {
                 ShellEvent::ToggleLauncher { serial }
             }
             sash_shell_v1::Event::Lock => ShellEvent::LockAsked,
+            sash_shell_v1::Event::SwitcherWindow {
+                identifier,
+                width,
+                height,
+            } => {
+                if std::mem::take(&mut inner.switcher_shown) {
+                    inner.switcher.clear();
+                }
+                // At most as many as a list can hold (sash-wm sends each window once).
+                if inner.switcher.len() < 4096 {
+                    inner.switcher.push(SwitcherWindow {
+                        identifier,
+                        width,
+                        height,
+                    });
+                }
+                return;
+            }
+            sash_shell_v1::Event::SwitcherShow { selected } => {
+                inner.switcher_shown = true;
+                ShellEvent::Switcher {
+                    windows: inner.switcher.clone(),
+                    selected: selected as usize,
+                }
+            }
+            sash_shell_v1::Event::SwitcherSelect { selected } => {
+                ShellEvent::SwitcherSelect(selected as usize)
+            }
+            sash_shell_v1::Event::SwitcherHide => {
+                inner.switcher.clear();
+                inner.switcher_shown = false;
+                ShellEvent::SwitcherHide
+            }
             sash_shell_v1::Event::MediaKey { key } => {
                 use sash_shell_v1::MediaKey as P;
                 let smithay_client_toolkit::reexports::client::WEnum::Value(key) = key else {
@@ -2250,6 +2570,14 @@ impl<A: App> Dispatch<SashShellV1, ()> for Inner<A> {
                     P::BrightnessDown => MediaKey::BrightnessDown,
                 })
             }
+            sash_shell_v1::Event::Layout { layout } => ShellEvent::Layout {
+                floating: matches!(
+                    layout,
+                    smithay_client_toolkit::reexports::client::WEnum::Value(
+                        sash_shell_v1::Layout::Floating
+                    )
+                ),
+            },
         };
         inner.tell(Event::Shell(event));
     }
@@ -2340,6 +2668,45 @@ impl<A: App> Dispatch<SashTextEditorV1, ()> for Inner<A> {
             sash_text_editor_v1::Event::Open { path } => EditorEvent::Open(PathBuf::from(path)),
         };
         inner.tell(Event::Editor(event));
+    }
+}
+
+impl<A: App> Dispatch<SashGalleryV1, ()> for Inner<A> {
+    fn event(
+        inner: &mut Self,
+        _: &SashGalleryV1,
+        event: sash_gallery_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            sash_gallery_v1::Event::Open { path } => {
+                inner.tell(Event::Gallery(PictureToOpen(PathBuf::from(path))));
+            }
+        }
+    }
+}
+
+impl<A: App> Dispatch<SashSystemMonitorV1, ()> for Inner<A> {
+    fn event(
+        inner: &mut Self,
+        _: &SashSystemMonitorV1,
+        event: sash_system_monitor_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let event = match event {
+            sash_system_monitor_v1::Event::NotResponding { pid, silent } => {
+                MonitorEvent::NotResponding {
+                    pid,
+                    silent: Duration::from_millis(u64::from(silent)),
+                }
+            }
+            sash_system_monitor_v1::Event::Responding { pid } => MonitorEvent::Responding { pid },
+        };
+        inner.tell(Event::Monitor(event));
     }
 }
 

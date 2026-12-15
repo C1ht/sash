@@ -79,10 +79,19 @@ pub enum Symbol {
     /// A dash: minimize (an app's own top row, the Text Editor).
     Minimize,
     Sidebar,
+    /// Gallery (owner, 2026-12-15): a favourite (outline, and filled when it is one),
+    /// zoom, rotate, flip, and a video.
+    Heart,
+    HeartFilled,
+    ZoomIn,
+    ZoomOut,
+    RotateRight,
+    Flip,
+    Movie,
 }
 
 impl Symbol {
-    pub const ALL: [Symbol; 68] = [
+    pub const ALL: [Symbol; 75] = [
         Symbol::Power,
         Symbol::Restart,
         Symbol::Suspend,
@@ -151,6 +160,13 @@ impl Symbol {
         Symbol::Menu,
         Symbol::Minimize,
         Symbol::Sidebar,
+        Symbol::Heart,
+        Symbol::HeartFilled,
+        Symbol::ZoomIn,
+        Symbol::ZoomOut,
+        Symbol::RotateRight,
+        Symbol::Flip,
+        Symbol::Movie,
     ];
 
     /// The Tabler file name (without ".svg").
@@ -224,6 +240,13 @@ impl Symbol {
             Symbol::Menu => "menu-2",
             Symbol::Minimize => "minus",
             Symbol::Sidebar => "layout-sidebar",
+            Symbol::Heart => "heart",
+            Symbol::HeartFilled => "heart-filled",
+            Symbol::ZoomIn => "zoom-in",
+            Symbol::ZoomOut => "zoom-out",
+            Symbol::RotateRight => "rotate-clockwise",
+            Symbol::Flip => "flip-horizontal",
+            Symbol::Movie => "movie",
         }
     }
 
@@ -298,6 +321,13 @@ impl Symbol {
             Symbol::Menu => "Menu",
             Symbol::Minimize => "Minimize",
             Symbol::Sidebar => "Sidebar",
+            Symbol::Heart => "Favourite",
+            Symbol::HeartFilled => "Favourited",
+            Symbol::ZoomIn => "Zoom in",
+            Symbol::ZoomOut => "Zoom out",
+            Symbol::RotateRight => "Rotate",
+            Symbol::Flip => "Flip",
+            Symbol::Movie => "Video",
         }
     }
 
@@ -373,6 +403,13 @@ impl Symbol {
             Symbol::Menu => include_bytes!("../../icons/tabler/menu-2.svg"),
             Symbol::Minimize => include_bytes!("../../icons/tabler/minus.svg"),
             Symbol::Sidebar => include_bytes!("../../icons/tabler/layout-sidebar.svg"),
+            Symbol::Heart => include_bytes!("../../icons/tabler/heart.svg"),
+            Symbol::HeartFilled => include_bytes!("../../icons/tabler/heart-filled.svg"),
+            Symbol::ZoomIn => include_bytes!("../../icons/tabler/zoom-in.svg"),
+            Symbol::ZoomOut => include_bytes!("../../icons/tabler/zoom-out.svg"),
+            Symbol::RotateRight => include_bytes!("../../icons/tabler/rotate-clockwise.svg"),
+            Symbol::Flip => include_bytes!("../../icons/tabler/flip-horizontal.svg"),
+            Symbol::Movie => include_bytes!("../../icons/tabler/movie.svg"),
         }
     }
 }

@@ -39,9 +39,13 @@ use smithay_client_toolkit::reexports::{
             wl_data_device_manager::{self, DndAction, WlDataDeviceManager},
             wl_data_offer::{self, WlDataOffer},
             wl_data_source::{self, WlDataSource},
+            wl_shm,
+            wl_surface::WlSurface,
         },
     },
 };
+
+use smithay_client_toolkit::shm::slot::Buffer;
 
 use super::{App, Event, Inner, SurfaceId};
 
@@ -71,6 +75,67 @@ impl std::fmt::Debug for Transfer {
             write!(f, "{mime}: {} bytes", bytes.len())?;
         }
         f.write_str(")")
+    }
+}
+
+/// The picture that follows the pointer during a drag (a wl_surface with the
+/// dnd_icon role): premultiplied RGBA as a `Canvas` draws it, `width` x `height`
+/// buffer pixels at the integer buffer `scale`. `hotspot` is the point of the picture
+/// (logical, from its top left) that sits under the pointer. Its Debug shows the size
+/// only.
+#[derive(Clone, PartialEq, Eq)]
+pub struct DragIcon {
+    pub pixels: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
+    pub scale: i32,
+    pub hotspot: (i32, i32),
+}
+
+impl std::fmt::Debug for DragIcon {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "DragIcon({} x {} at {}, hotspot {:?})",
+            self.width, self.height, self.scale, self.hotspot
+        )
+    }
+}
+
+impl DragIcon {
+    /// Draws `ui` (sized to `size`, logical) into a drag picture at buffer `scale`
+    /// (at least 1). None for an empty size.
+    pub fn from_ui(
+        ui: &mut crate::ui::Ui,
+        size: (i32, i32),
+        scale: i32,
+        hotspot: (i32, i32),
+    ) -> Option<Self> {
+        let scale = scale.max(1);
+        if size.0 <= 0 || size.1 <= 0 {
+            return None;
+        }
+        ui.set_scale(scale as f32);
+        ui.set_transparent();
+        ui.resize(size.0, size.1);
+        let (width, height) = ((size.0 * scale) as u32, (size.1 * scale) as u32);
+        let mut pixels = vec![0u8; (width * height * 4) as usize];
+        let mut canvas = crate::canvas::Canvas::new(
+            &mut pixels,
+            width,
+            height,
+            crate::geometry::Rect::sized(width as i32, height as i32),
+        )?
+        .with_scale(scale as f32);
+        canvas.clear();
+        ui.draw(&mut canvas);
+        Some(Self {
+            pixels,
+            width,
+            height,
+            scale,
+            hotspot,
+        })
     }
 }
 
@@ -162,6 +227,8 @@ pub(super) struct Transfers {
     accept: Vec<String>,
     writers: Arc<AtomicUsize>,
     arrived: channel::Sender<Arrived>,
+    /// The drag picture's surface and buffer while the app's drag lasts.
+    icon: Option<(WlSurface, Buffer)>,
 }
 
 impl Transfers {
@@ -181,6 +248,7 @@ impl Transfers {
             accept: Vec::new(),
             writers: Arc::new(AtomicUsize::new(0)),
             arrived,
+            icon: None,
         }
     }
 
@@ -214,6 +282,14 @@ impl Transfers {
     fn pick(&self, offer: &WlDataOffer, wanted: &[String]) -> Option<String> {
         let have = self.mimes(offer);
         wanted.iter().find(|w| have.contains(w)).cloned()
+    }
+
+    /// The drag picture goes (its drag ended, or a new one starts).
+    fn drop_icon(&mut self) {
+        if let Some((surface, buffer)) = self.icon.take() {
+            surface.destroy();
+            drop(buffer);
+        }
     }
 
     fn forget(&mut self, offer: &WlDataOffer) {
@@ -355,7 +431,10 @@ impl<A: App> Inner<A> {
         surface: SurfaceId,
         transfer: Transfer,
         actions: (bool, bool),
+        icon: Option<DragIcon>,
     ) {
+        // A drag refused by the compositor tells nothing back: its picture goes here.
+        self.transfers.drop_icon();
         let (Some(manager), Some(device), Some(serial)) = (
             self.transfers.manager.clone(),
             self.transfers.device.clone(),
@@ -394,7 +473,52 @@ impl<A: App> Inner<A> {
                 action: None,
             },
         );
-        device.start_drag(Some(&source), &origin, None, serial);
+        let picture = icon.and_then(|icon| {
+            let (buffer, _) = self
+                .pool
+                .create_buffer(
+                    icon.width as i32,
+                    icon.height as i32,
+                    icon.width as i32 * 4,
+                    wl_shm::Format::Abgr8888,
+                )
+                .ok()?;
+            let pixels = buffer.canvas(&mut self.pool)?;
+            let len = icon.pixels.len().min(pixels.len());
+            pixels[..len].copy_from_slice(&icon.pixels[..len]);
+            Some((self.compositor.create_surface(&self.qh), buffer, icon))
+        });
+        device.start_drag(
+            Some(&source),
+            &origin,
+            picture.as_ref().map(|(surface, _, _)| surface),
+            serial,
+        );
+        // The picture after start_drag (it has its role now); the hotspot is set once:
+        // the compositor adds every offset to the last.
+        if let Some((surface, buffer, icon)) = picture {
+            let (hx, hy) = icon.hotspot;
+            if icon.scale > 1 {
+                surface.set_buffer_scale(icon.scale);
+            }
+            if buffer.attach_to(&surface).is_ok() {
+                if surface.version() >= 5 {
+                    surface.offset(-hx, -hy);
+                } else {
+                    // Version 4 and older: the offset goes with the (last) attach.
+                    surface.attach(Some(buffer.wl_buffer()), -hx, -hy);
+                }
+                surface.damage_buffer(0, 0, icon.width as i32, icon.height as i32);
+                surface.commit();
+            }
+            self.transfers.icon = Some((surface, buffer));
+        }
+        let _ = self.conn.flush();
+    }
+
+    /// The app's drag ended: its picture goes.
+    pub(super) fn drag_done(&mut self) {
+        self.transfers.drop_icon();
     }
 
     pub(super) fn accept_drops(&mut self, mimes: Vec<String>) {
@@ -645,6 +769,7 @@ impl<A: App> Dispatch<WlDataSource, ()> for Inner<A> {
                 }
                 source.destroy();
                 if was.is_some_and(|s| s.drag) {
+                    inner.drag_done();
                     inner.tell(Event::DragEnded {
                         dropped: false,
                         action: None,
@@ -658,6 +783,7 @@ impl<A: App> Dispatch<WlDataSource, ()> for Inner<A> {
                     .remove(&source.id())
                     .and_then(|s| s.action);
                 source.destroy();
+                inner.drag_done();
                 inner.tell(Event::DragEnded {
                     dropped: true,
                     action,

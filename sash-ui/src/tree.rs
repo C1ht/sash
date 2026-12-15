@@ -433,7 +433,19 @@ pub struct Slider {
     /// The volume and brightness indicator's look of a level bar (none: quick
     /// settings').
     pub look: Option<BarLook>,
+    /// A small level bar with no glyph (quick settings' apps: 21 high, radius 8).
+    pub compact: bool,
+    /// A slider whose middle is zero (Gallery's edit sliders, docs/design.md
+    /// "GALLERY"): a thin track with a mark at the middle, the fill from the middle to
+    /// the knob, a smaller knob.
+    pub centred: bool,
 }
+
+/// A centred slider (docs/design.md, "GALLERY"): track 3, the middle mark 1 x 9, knob
+/// 13.
+pub const CENTRED_TRACK: i32 = 3;
+pub const CENTRED_MARK: (i32, i32) = (1, 9);
+pub const CENTRED_KNOB: i32 = 13;
 
 /// A level bar as the volume and brightness indicator draws it (docs/design.md,
 /// "VOLUME AND BRIGHTNESS INDICATOR"): its own track, a fill never narrower than
@@ -463,6 +475,9 @@ pub const LEVEL_BAR_HEIGHT: i32 = 34;
 pub const LEVEL_BAR_RADIUS: f32 = 13.0;
 pub const LEVEL_BAR_GLYPH: i32 = 20;
 pub const LEVEL_BAR_INSET: i32 = 10;
+/// A compact level bar (docs/design.md, quick settings' app rows): 21 high, radius 8.
+pub const COMPACT_BAR_HEIGHT: i32 = 21;
+pub const COMPACT_BAR_RADIUS: f32 = 8.0;
 
 /// An on/off switch (44 x 25).
 #[derive(Clone, Debug)]
@@ -879,10 +894,20 @@ impl Node {
                 name: None,
                 bar: None,
                 look: None,
+                compact: false,
+                centred: false,
             }),
             Size::Content,
             Size::Fixed(SLIDER_KNOB),
         )
+    }
+
+    /// Draws a slider with its zero in the middle (see `Slider::centred`).
+    pub fn centred(mut self) -> Self {
+        if let Kind::Slider(s) = &mut self.kind {
+            s.centred = true;
+        }
+        self
     }
 
     /// Draws a slider as a level bar with `glyph` (34 high; the whole bar is the
@@ -891,6 +916,16 @@ impl Node {
         if let Kind::Slider(s) = &mut self.kind {
             s.bar = Some(BarGlyph(glyph));
             self.height = Size::Fixed(LEVEL_BAR_HEIGHT);
+        }
+        self
+    }
+
+    /// Draws a slider as a compact level bar: all track, the accent to the level, no
+    /// glyph (21 high, radius 8).
+    pub fn compact_bar(mut self) -> Self {
+        if let Kind::Slider(s) = &mut self.kind {
+            s.compact = true;
+            self.height = Size::Fixed(COMPACT_BAR_HEIGHT);
         }
         self
     }

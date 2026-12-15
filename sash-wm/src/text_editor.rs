@@ -73,7 +73,7 @@ impl Sash {
                 Ask::New => editor.new_document(),
                 Ask::Open(path) => editor.open(path.clone()),
             }
-            self.bring_editor_forward();
+            self.bring_forward(Role::TextEditor);
             return;
         }
         if self.text_editor.waiting.len() >= MAX_WAITING {
@@ -86,28 +86,6 @@ impl Sash {
             self.text_editor.waiting.push(ask);
         }
         self.start_text_editor();
-    }
-
-    /// Focuses the editor's most recently focused window (restored if minimized).
-    fn bring_editor_forward(&mut self) {
-        let theirs = |client: Option<Client>| {
-            client.is_some_and(|c| crate::trust::role_of(&c) == Some(Role::TextEditor))
-        };
-        let window = self.windows.layout.recent_first().into_iter().find(|id| {
-            self.windows.by_id(*id).is_some_and(|m| {
-                m.mapped
-                    && m.window
-                        .toplevel()
-                        .is_some_and(|t| theirs(t.wl_surface().client()))
-            })
-        });
-        if let Some(id) = window {
-            if self.windows.layout.is_minimized(id) {
-                self.restore_minimized(id);
-            }
-            self.focus_window(id);
-            self.arrange();
-        }
     }
 
     /// The editor's connection closed before it bound: what waited is dropped.

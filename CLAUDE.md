@@ -22,6 +22,12 @@ change this file without the owner's approval.
     (approved by the owner, 2026-12-14; see "Software").
   - `sash-text-editor` — the Text Editor (approved by the owner,
     2026-12-14; see "Text Editor").
+  - `sash-gallery` — the Gallery app, photos and videos (approved by the
+    owner, 2026-12-15; see "Gallery").
+  - `sash-system-monitor` — the System monitor (approved by the owner,
+    2026-12-15; see "System monitor").
+  - `sash-calculator` — the Calculator (approved by the owner, 2026-12-15;
+    see "Calculator").
   - `sash-theme` — the theme tokens of docs/design.md (dark and light),
     the appearance choice and the contrast maths, with no dependencies
     (approved by the owner in M18b). sash-wm and sash-ui both take every
@@ -43,7 +49,8 @@ change this file without the owner's approval.
 ## Names
 
 - Use only: sash, sash-wm, sash-ui, sash-text, sash-theme, sash-shell,
-  sash-settings, sash-files, sash-software, sash-text-editor.
+  sash-settings, sash-files, sash-software, sash-text-editor, sash-gallery,
+  sash-system-monitor, sash-calculator.
 - Binary names are sash-<role> (owner, after M16); what the user sees is
   the plain name (the dock, the launcher, Settings).
 - First-party apps get plain, unbranded names: Settings, Files,
@@ -507,6 +514,86 @@ change this file without the owner's approval.
   outline, the minimap, the colour swatches, the menu); a report and a STOP after
   each.
 
+## Quick settings to mockup 11c (owner, 2026-12-15)
+
+- Quick settings matches the close-up mockup 11c (values in docs/design.md).
+- Layout switch (Tiled, Floating): float all or tile all on the shell's monitor at
+  once, through a new sash_shell_v1 request; sash-wm tells the shell which the
+  monitor is in. The default mode stays in Settings (the shell does not change it).
+- The volume arrow opens the apps playing sound: at most six rows, more scroll
+  inside; a click on an app's icon mutes it.
+- Superseded (owner, 2026-12-15): quick settings gets the Now playing card from the
+  mockup, only while something plays or is paused (the lock screen's MPRIS code).
+
+## Gallery (owner, 2026-12-15)
+
+- The crate and binary sash-gallery, shown as "Gallery", to mockup 25 (library,
+  viewer, video, edit); its icon is the owner's photos.svg. Started by sash-wm like
+  Software (fixed list, Files' small role), one instance.
+- Video through GStreamer with the gstreamer-rs crates (MIT/Apache; the GStreamer
+  libraries are LGPL). Not mpv or FFmpeg (GPL in Debian).
+- jpeg-encoder (saving edited copies) and kamadak-exif (camera details) approved.
+- Editing saves a copy next to the original. File names, paths, pictures and EXIF
+  are the user's data: never logged or recorded.
+
+## System monitor (owner, 2026-12-15)
+
+- The crate and binary sash-system-monitor, shown as "System monitor", to mockups
+  26, 27 and 28; its icon is the owner's system-monitor.svg. Started by sash-wm like
+  Software (fixed list, Files' small role), one instance.
+- Left out for now: "Everyone" (other users' processes; it needs polkit).
+- Built: "Not responding" (sash-wm pings windows and tells the monitor which do not
+  answer, a privileged path), graphics usage where the driver reports it (else
+  "Unavailable"), the keybind that opens it from anywhere (chord proposed and
+  checked for clashes).
+- Ending, pausing and reprioritising only the user's own processes; ending what the
+  desktop needs asks first (mockup 28). Process names and command lines are client
+  text: never logged or recorded.
+
+## Calculator (owner, 2026-12-15)
+
+- The crate and binary sash-calculator, shown as "Calculator", to mockup 32 (basic,
+  scientific, history, convert). Started by sash-wm like Gallery (fixed list, Files'
+  small role), one instance; Sash's server-side bar (option A).
+- Currency is online and can be turned off completely: the European Central Bank's
+  daily euro reference rates, fetched at most once a day and cached. One setting,
+  `calculator.online` (on by default), on the closed list and in Settings > Privacy;
+  off, nothing is fetched or shown and the cache is deleted. Tests never reach the
+  network.
+- Expressions, results and the history are the user's data: never logged or
+  recorded.
+
+## Desktop items (owner, 2026-12-15)
+
+- docs/desktop-investigation.md, with the owner's answers. sash-shell shows the
+  desktop folder (XDG_DESKTOP_DIR, else ~/Desktop) on the wallpaper's surface, on a
+  grid of squircle cells; select by click, Ctrl/Shift+click and a box; move on the grid
+  with the flashlight (the cells near the dragged icon show, fading with distance);
+  open, rename, Trash with undo, copy, cut, paste and drag and drop as in Files (sash-shell
+  uses sash-files' library; no new crate).
+- An app on the desktop is a shortcut naming an installed app: a click starts the
+  installed app's own entry, never the command in the file; a .desktop file naming no
+  installed app is a plain file, never run.
+- Positions are remembered as keyed hashes of the names (a random per-user key) in a
+  0600 file under ~/.local/state/sash/; names are never stored, logged or recorded.
+- `desktop.icons` (on by default) on the closed settings list, in Settings > Appearance;
+  off, nothing is read or drawn. mod+D gives the desktop the keyboard.
+- Gaps and the desktop (owner, 2026-12-15, keeping "a gap belongs to nothing"): a
+  plain press in a gap between tiles, with no layer surface above it, reaches
+  nothing (not the wallpaper); a drop over a gap goes to the tile it borders even
+  when the wallpaper is below.
+
+## Window switcher (owner, 2026-12-15)
+
+- Mockup 31 (docs/design.md, "WINDOW SWITCHER"): Alt+Tab, most recently used first,
+  on the previous window; a tap under 120 ms switches without showing; Tab,
+  Shift+Tab and the arrows move; Q closes the selected window and keeps it open; Esc
+  cancels; letting go of Alt switches; pointing selects, a click switches.
+- sash-wm owns the switcher and draws the live previews into the rectangles the
+  shell's panel reports (sash_shell_v1 version 10); the shell draws the panel.
+- Super+Tab does nothing until workspaces. The workspace switcher (docs/design.md,
+  "WORKSPACE SWITCHER") is saved, not built.
+
 ## A comprehensive Settings (owner, 2026-12-13)
 
 - docs/settings-investigation.md accepted ("yes on all"). Steps, a report and a STOP
@@ -618,7 +705,7 @@ change this file without the owner's approval.
 - docs/media-investigation.md accepted ("yes on all"). A card under the lock screen's
   notification cards, to the mockup 18 export with the media card (values in
   docs/design.md), in both views; the lock screen only (quick settings keeps "no media
-  card").
+  card"; superseded, owner 2026-12-15: quick settings has it too).
 - MPRIS 2 over the session bus through sash-shell's zbus thread (no new crate): the
   player playing, else the last one that played while it is Paused; none or Stopped,
   no card. Previous, play/pause and next work while locked (D-Bus calls to the player,
@@ -783,7 +870,8 @@ change this file without the owner's approval.
   and the top-edge rule (moved just enough, size kept).
 - mod+Tab / mod+Shift+Tab: hold-to-cycle. While mod is held, each press
   steps through a frozen most-recently-used snapshot, focusing and
-  raising as it goes; releasing mod commits the choice.
+  raising as it goes; releasing mod commits the choice. Superseded (owner,
+  2026-12-15): the window switcher on Alt+Tab ("Window switcher").
 - Known limits: client fullscreen and maximize requests are not handled
   (M5 snapping covers them); border hit zones for resizing come with
   decorations.
@@ -1240,7 +1328,8 @@ change this file without the owner's approval.
   timeout wrapper, a fsynced log in ~/.cache/sash/stage-c/, the escape
   instructions printed first) and docs/m9-stage-c.md. Nothing runs on
   the real display. Run 1 uses `--mode 5120x1440@60`, the next runs the
-  selected mode.
+  selected mode. SECONDS 0 runs with no watchdog (no `timeout`, no
+  `--exit-after`) until Super+Shift+E (owner, 2026-12-15).
 - The VM (owner, after M9 stage B): its image, guest disk, packages and
   test downloads live in ~/.cache/sash/vm, each download checked
   against a checksum. Nothing in tools/ depends on the scratchpad.
@@ -1454,7 +1543,7 @@ change this file without the owner's approval.
   top-edge rule applies to the outer rectangle.
 - The bar has buttons only, no title text (no font dependency; glyphs
   are drawn from simple shapes). Buttons on the LEFT (a constant), in
-  the order close, maximize. Close does what mod+Q does; maximize
+  the order close, maximize. Close does what mod+C does (mod+Q until the owner moved it, 2026-12-15); maximize
   toggles the top-zone snap. No minimize, no menu, no double-click
   action. A left-drag on the bar moves the window like mod+left-drag
   (snapping and zones included).
@@ -2226,6 +2315,9 @@ change this file without the owner's approval.
     screenshots; default on; owner, 2026-12-14)
   - the lock screen presets, `lock.preset` and `lock.preset.1` to `lock.preset.8`
     (owner, 2026-12-15)
+  - the Calculator's online currency rates, `calculator.online` (default on; owner,
+    2026-12-15)
+  - desktop items, `desktop.icons` (default on; owner, 2026-12-15)
 - Input (owner decision after M8, the "middle ground"): fixed defaults
   for now. The keyboard keymap honours XKB_DEFAULT_LAYOUT,
   XKB_DEFAULT_VARIANT, XKB_DEFAULT_OPTIONS and the other XKB_DEFAULT_*

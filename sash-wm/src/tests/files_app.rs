@@ -383,3 +383,261 @@ fn a_cut_pasted_in_files_leaves_the_clipboard() {
         );
     });
 }
+
+/// The centre of item `index` of Files (window 1) on the output.
+fn item_on_output(server: &Remote, rt: &Runtime<FilesApp>, index: usize) -> (f64, f64) {
+    let r = rt
+        .app()
+        .ui
+        .tree()
+        .get(rt.app().item_node(index).expect("the item"))
+        .unwrap()
+        .rect();
+    let (fx, fy) = origin(server, 1);
+    (fx + f64::from(r.x + r.w / 2), fy + f64::from(r.y + r.h / 2))
+}
+
+fn index_of(rt: &Runtime<FilesApp>, name: &str) -> usize {
+    (0..rt.app().shown.len())
+        .find(|&i| rt.app().item_name(i).as_deref() == Some(name))
+        .expect("the item shows")
+}
+
+/// Moves the pointer from `from` to `to` in `steps` small motions, as a mouse does,
+/// with Files reading its events between them.
+fn glide(
+    server: &Remote,
+    rt: &mut Runtime<FilesApp>,
+    from: (f64, f64),
+    to: (f64, f64),
+    steps: u32,
+) {
+    for k in 1..=steps {
+        let t = f64::from(k) / f64::from(steps);
+        let (x, y) = (from.0 + (to.0 - from.0) * t, from.1 + (to.1 - from.1) * t);
+        server.on_server(move |h| h.pointer_to(x, y));
+        rt.dispatch(Some(Duration::from_millis(2))).expect("files");
+    }
+}
+
+fn drag_running(server: &Remote) -> bool {
+    let (tx, rx) = std::sync::mpsc::channel();
+    server.on_server(move |h| {
+        let _ = tx.send(h.server.state.clipboard.drag.is_some());
+    });
+    rx.recv().unwrap()
+}
+
+/// As a user does it (the owner's report, 2026-12-15: "pressing a file and moving the
+/// pointer shows nothing"): the pointer comes into Files, a press on a file, small
+/// motions across the window onto a folder in the same window, release. The drag
+/// starts past 8 px, carries a picture (the dnd_icon role, a buffer, the pointer on
+/// the spot that was pressed), the folder is drawn chosen while the pointer is over
+/// it, and the release moves the file into it.
+#[test]
+fn a_file_dragged_onto_a_folder_in_files_moves_into_it() {
+    let (_scratch, home, docs) = scratch("dragfolder");
+    std::fs::create_dir_all(docs.join("Archive")).unwrap();
+    let mut harness = Harness::new();
+    harness.server.state.set_layout_area((1600, 1000).into());
+    let socket = harness.socket_path();
+    let stream = harness
+        .server
+        .state
+        .privileged_connection_for_tests_as(Role::Files);
+    harness.run_with_remote(move |server| {
+        let (mut rt, _other, _w) = files_and_other(stream, &socket, home, docs.clone());
+        pump(&mut rt, "both items", |rt| rt.app().shown.len() == 2);
+        // Pressed a quarter into the file's picture (the icon above its name).
+        let file = {
+            let tree = rt.app().ui.tree();
+            let node = rt.app().item_node(index_of(&rt, "Notes 1.txt")).unwrap();
+            let child = *tree.get(node).unwrap().children().first().unwrap();
+            let r = tree.get(child).unwrap().rect();
+            let (fx, fy) = origin(&server, 1);
+            (
+                fx + f64::from(r.x) + f64::from(r.w) / 4.0,
+                fy + f64::from(r.y) + f64::from(r.h) / 4.0,
+            )
+        };
+        let folder = item_on_output(&server, &rt, index_of(&rt, "Archive"));
+        // Into the window from its left, in small steps.
+        glide(&server, &mut rt, (file.0 - 60.0, file.1), file, 12);
+        settle(&mut rt);
+        server.on_server(|h| h.button(BTN_LEFT, ButtonState::Pressed));
+        // Under the threshold nothing starts.
+        glide(&server, &mut rt, file, (file.0 + 3.0, file.1 - 3.0), 3);
+        settle(&mut rt);
+        assert!(!drag_running(&server), "no drag under 8 px");
+        // Past it, the drag starts with its picture.
+        glide(
+            &server,
+            &mut rt,
+            (file.0 + 3.0, file.1 - 3.0),
+            (file.0 + 6.0, file.1 - 9.0),
+            3,
+        );
+        settle(&mut rt);
+        assert!(drag_running(&server), "the drag started");
+        let at = (file.0 + 6.0, file.1 - 9.0);
+        let (tx, rx) = std::sync::mpsc::channel();
+        server.on_server(move |h| {
+            let found = h.server.state.drag_icon().map(|(icon, origin)| {
+                let role = smithay::wayland::compositor::get_role(&icon);
+                // The committed buffer's size (logical): the picture is 72 x 72.
+                let buffer =
+                    smithay::backend::renderer::utils::with_renderer_surface_state(&icon, |s| {
+                        s.buffer().is_some().then(|| s.surface_size()).flatten()
+                    })
+                    .flatten();
+                (role, buffer, origin)
+            });
+            let _ = tx.send(found);
+        });
+        let (role, buffer, icon_at) = rx.recv().unwrap().expect("a drag picture");
+        assert_eq!(role, Some("dnd_icon"));
+        assert_eq!(
+            buffer.map(|s| (s.w, s.h)),
+            Some((72, 72)),
+            "the picture's buffer"
+        );
+        // The pointer stays on the spot it pressed: a quarter in from the left and top
+        // of the item's 64 px picture (drawn 8 below the picture's top).
+        let got = (at.0 - f64::from(icon_at.x), at.1 - f64::from(icon_at.y));
+        assert!(
+            (got.0 - 16.0).abs() <= 1.0 && (got.1 - (8.0 + 16.0)).abs() <= 1.0,
+            "the hotspot: {got:?}"
+        );
+        // Across the window onto the folder: it is drawn chosen.
+        glide(&server, &mut rt, at, folder, 30);
+        settle(&mut rt);
+        assert_eq!(rt.app().drop_target(), Some(docs.join("Archive").as_path()));
+        server.on_server(|h| h.button(BTN_LEFT, ButtonState::Released));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !docs.join("Archive/Notes 1.txt").exists() {
+            assert!(Instant::now() < deadline, "timed out waiting for the move");
+            rt.dispatch(Some(Duration::from_millis(5))).expect("files");
+        }
+        settle(&mut rt);
+        assert!(!docs.join("Notes 1.txt").exists(), "moved, not copied");
+        assert!(!drag_running(&server), "ended");
+        assert_eq!(rt.app().drop_target(), None);
+        server.on_server(|h| assert!(h.server.state.drag_icon().is_none(), "the picture went"));
+    });
+}
+
+/// Two selected files dragged together onto another client: one picture (with the
+/// count), both in the uri-list, the picture gone when the drag ends.
+#[test]
+fn two_files_dragged_from_files_carry_one_picture() {
+    let (_scratch, home, docs) = scratch("dragtwo");
+    std::fs::write(docs.join("Notes 2.txt"), b"more").unwrap();
+    let mut harness = Harness::new();
+    harness.server.state.set_layout_area((1600, 1000).into());
+    let socket = harness.socket_path();
+    let stream = harness
+        .server
+        .state
+        .privileged_connection_for_tests_as(Role::Files);
+    harness.run_with_remote(move |server| {
+        let (mut rt, mut other, _w) = files_and_other(stream, &socket, home, docs.clone());
+        pump(&mut rt, "both files", |rt| rt.app().shown.len() == 2);
+        // A click on the first (Files gets the keyboard), Ctrl+A, then a press on the
+        // second (not a double-click) starts the drag of both.
+        let first = item_on_output(&server, &rt, 0);
+        server.on_server(move |h| {
+            h.pointer_to(first.0, first.1);
+            h.button(BTN_LEFT, ButtonState::Pressed);
+            h.button(BTN_LEFT, ButtonState::Released);
+        });
+        settle(&mut rt);
+        chord(&server, &mut rt, &[CTRL, 30]); // Ctrl+A
+        pump(&mut rt, "all selected", |rt| rt.app().selected.len() == 2);
+        let first = item_on_output(&server, &rt, 1);
+        server.on_server(move |h| {
+            h.pointer_to(first.0, first.1);
+            h.button(BTN_LEFT, ButtonState::Pressed);
+        });
+        glide(&server, &mut rt, first, (first.0 + 20.0, first.1 + 20.0), 8);
+        settle(&mut rt);
+        server.on_server(|h| assert!(h.server.state.drag_icon().is_some(), "a picture"));
+        let (ox, oy) = origin(&server, 2);
+        glide(
+            &server,
+            &mut rt,
+            (first.0 + 20.0, first.1 + 20.0),
+            (ox + 100.0, oy + 100.0),
+            20,
+        );
+        settle(&mut rt);
+        other.roundtrip();
+        let offer = other
+            .events
+            .data
+            .drag_offer()
+            .expect("entered with an offer");
+        offer.accept(0, Some(URI_LIST.into()));
+        offer.set_actions(DndAction::Copy | DndAction::Move, DndAction::Copy);
+        other.roundtrip();
+        settle(&mut rt);
+        server.on_server(|h| h.button(BTN_LEFT, ButtonState::Released));
+        // The picture goes at the drop, before the target has read or finished.
+        server.on_server(|h| assert!(h.server.state.drag_icon().is_none(), "gone at the drop"));
+        other.roundtrip();
+        let mut reader = other.receive(&offer, URI_LIST);
+        other.roundtrip();
+        settle(&mut rt);
+        let mut bytes = Vec::new();
+        reader.read_to_end(&mut bytes).expect("read");
+        assert_eq!(
+            bytes,
+            sash_files::uri::uri_list(&[docs.join("Notes 1.txt"), docs.join("Notes 2.txt")])
+        );
+        offer.finish();
+        other.roundtrip();
+        settle(&mut rt);
+        server.on_server(|h| assert!(h.server.state.drag_icon().is_none(), "ended"));
+    });
+}
+
+/// A slow Files: the press, the motions and the release all happen before it reads
+/// them, so its start_drag comes after the press ended and sash-wm refuses it (the
+/// picture's surface gets no role). Nothing breaks: no drag, no picture, Files stays
+/// connected, and the next drag works.
+#[test]
+fn a_drag_refused_for_a_late_start_leaves_nothing_behind() {
+    let (_scratch, home, docs) = scratch("dragrefused");
+    let mut harness = Harness::new();
+    harness.server.state.set_layout_area((1600, 1000).into());
+    let socket = harness.socket_path();
+    let stream = harness
+        .server
+        .state
+        .privileged_connection_for_tests_as(Role::Files);
+    harness.run_with_remote(move |server| {
+        let (mut rt, _other, _w) = files_and_other(stream, &socket, home, docs);
+        let file = item_on_output(&server, &rt, 0);
+        server.on_server(move |h| {
+            h.pointer_to(file.0, file.1);
+            h.button(BTN_LEFT, ButtonState::Pressed);
+            h.pointer_to(file.0 + 10.0, file.1 + 10.0);
+            h.pointer_to(file.0 + 20.0, file.1 + 20.0);
+            h.button(BTN_LEFT, ButtonState::Released);
+        });
+        settle(&mut rt);
+        assert!(!drag_running(&server), "refused");
+        server.on_server(|h| assert!(h.server.state.drag_icon().is_none()));
+        // Later (no double-click), a drag as usual.
+        std::thread::sleep(Duration::from_millis(500));
+        server.on_server(move |h| h.pointer_to(file.0, file.1));
+        settle(&mut rt);
+        server.on_server(|h| h.button(BTN_LEFT, ButtonState::Pressed));
+        glide(&server, &mut rt, file, (file.0 + 20.0, file.1 + 20.0), 6);
+        settle(&mut rt);
+        assert!(drag_running(&server), "the next drag starts");
+        server.on_server(|h| assert!(h.server.state.drag_icon().is_some(), "with its picture"));
+        server.on_server(|h| h.button(BTN_LEFT, ButtonState::Released));
+        settle(&mut rt);
+        assert!(!drag_running(&server));
+    });
+}

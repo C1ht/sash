@@ -28,7 +28,9 @@ repository:
 
 - prints the escape instructions and waits for Enter (read them, then press Enter);
 - runs the debug build with `--backend drm --exit-after SECONDS`, inside `timeout`
-  (SIGTERM 5 s after that, SIGKILL 5 s after the SIGTERM);
+  (SIGTERM 5 s after that, SIGKILL 5 s after the SIGTERM); SECONDS is 5 to 600, or
+  0 for no watchdog at all (owner, 2026-12-15): sash-wm then runs until you quit it
+  with Super+Shift+E (e.g. `tools/stage-c.sh 0 daily`);
 - with `--mode WxH@R`, passes that on (a fixed mode instead of the selection rule);
 - writes the log, fsynced line by line, to
   `~/.cache/sash/stage-c/<timestamp>-<NAME>.log`, so it survives a hang or a power
@@ -63,7 +65,8 @@ console. It was tested end to end in the stage B VM (tools/vm/scenario.py, check
 The tool prints these steps before every run. In this order, waiting a few seconds
 between the steps:
 
-1. **Wait** SECONDS + 10 seconds (the two watchdogs).
+1. **Wait** SECONDS + 10 seconds (the two watchdogs). With SECONDS 0 there is none:
+   go on to step 2.
 2. **Super+Shift+E** (quit), or **Ctrl+Alt+F1** (Hyprland) / **Ctrl+Alt+F3**:
    sash-wm handles the VT keys before anything else.
 3. **Ctrl+Alt+F4**, log in, `kill $(cat ~/.cache/sash/stage-c/sash-wm.pid)`; still

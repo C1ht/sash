@@ -2814,3 +2814,128 @@ fn gpu_lock_drops_in_and_rises_off() {
     assert_eq!(count(&after, blue), 0, "gone");
     assert!(count(&after, red) > 10_000);
 }
+
+/// The window switcher's previews (owner, 2026-12-15): three windows drawn by sash-wm
+/// into the rectangles the shell reports on its panel, scaled, rounded at the corners
+/// (radius 8) and live (a new buffer shows at once). A real frame through the GPU.
+/// Run: `cargo test -p sash-wm -- --ignored gpu_switcher`.
+#[test]
+#[ignore = "needs a GPU"]
+#[cfg(debug_assertions)]
+fn gpu_switcher_previews() {
+    use super::client::layer::LayerSpec;
+    use super::harness::keys::TAB;
+    use wayland_protocols_wlr::layer_shell::v1::client::{
+        zwlr_layer_shell_v1::Layer, zwlr_layer_surface_v1::KeyboardInteractivity,
+    };
+    let mut renderer = renderer();
+    let mut harness = Harness::new();
+    harness.server.state.dim = false;
+    let socket = harness.socket_path();
+    let shell = harness
+        .server
+        .state
+        .privileged_connection_for_tests_as(crate::trust::Role::Shell);
+    let kept = harness.run_with_remote(move |server| {
+        let mut shell = TestClient::from_connection(
+            wayland_client::Connection::from_socket(shell).expect("connection"),
+        );
+        let mut windows = Vec::new();
+        for color in COLORS {
+            let mut c = TestClient::connect(&socket);
+            let mut w = c.create_window_without_commit();
+            w.color = color;
+            w.surface.commit();
+            c.dispatch_until("configure", |e| e.configures >= 1);
+            c.ack_and_commit(&w);
+            server.pointer_over_focused();
+            windows.push((c, w));
+        }
+        for (c, _) in &mut windows {
+            c.roundtrip();
+        }
+        // The panel: 500 x 200 centred on 800 x 600, at (150, 200).
+        let panel = shell.map_layer(&LayerSpec::centered(
+            Layer::Overlay,
+            (500, 200),
+            KeyboardInteractivity::None,
+        ));
+        server.on_server(|h| {
+            h.pointer_to(790.0, 590.0);
+            h.key(ALT, KeyState::Pressed);
+            h.chord(&[TAB]);
+            h.server.state.switcher_reveal_now();
+        });
+        shell.dispatch_until("shown", |e| !e.shell.switcher_shown.is_empty());
+        let rects: Vec<u8> = [20, 20, 100, 100, 140, 20, 100, 100, 260, 20, 100, 100]
+            .iter()
+            .flat_map(|v: &i32| v.to_ne_bytes())
+            .collect();
+        shell.shell().set_switcher_previews(&panel.surface, rects);
+        shell.roundtrip();
+        (shell, panel, windows)
+    });
+    for _ in 0..5 {
+        harness.step();
+    }
+    let frame = frame_with_cursor(&mut renderer, &harness.server.state);
+    let at = |pixels: &[u8], x: usize, y: usize| {
+        let i = (y * 800 + x) * 4;
+        [pixels[i], pixels[i + 1], pixels[i + 2]]
+    };
+    let rgb = |c: u32| {
+        let [b, g, r, _] = c.to_le_bytes();
+        [r, g, b]
+    };
+    let panel = [0x20, 0x40, 0x60];
+    // The order is most recent first: 3, 2, 1.
+    let order = [COLORS[2], COLORS[1], COLORS[0]];
+    for (i, colour) in order.iter().enumerate() {
+        let x = 150 + 20 + 120 * i;
+        assert_eq!(at(&frame, x + 50, 270), rgb(*colour), "preview {i}");
+        assert_eq!(
+            at(&frame, x + 2, 223),
+            rgb(*colour),
+            "preview {i}: left edge"
+        );
+        assert_eq!(
+            at(&frame, x - 1, 270),
+            panel,
+            "preview {i}: not beyond the left"
+        );
+        assert_eq!(
+            at(&frame, x + 100, 270),
+            panel,
+            "preview {i}: not beyond the right"
+        );
+        assert_eq!(
+            at(&frame, x, 220),
+            panel,
+            "preview {i}: the corner is rounded"
+        );
+        assert_eq!(at(&frame, x + 50, 320), panel, "preview {i}: not below");
+    }
+    // Live: the first window draws white; its preview (the third) follows.
+    let kept = harness.run_with_remote(move |_server| {
+        let (shell, panel, mut windows) = kept;
+        let (c, w) = &mut windows[0];
+        w.color = 0xff_ff_ff_ff;
+        c.ack_and_commit(w);
+        (shell, panel, windows)
+    });
+    for _ in 0..5 {
+        harness.step();
+    }
+    let frame = frame_with_cursor(&mut renderer, &harness.server.state);
+    assert_eq!(
+        at(&frame, 150 + 20 + 240 + 50, 270),
+        [255, 255, 255],
+        "live"
+    );
+    assert_eq!(
+        at(&frame, 150 + 20 + 50, 270),
+        rgb(COLORS[2]),
+        "the others stay"
+    );
+    std::mem::forget(kept);
+}

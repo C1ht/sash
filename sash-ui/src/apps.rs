@@ -76,6 +76,27 @@ const SOFTWARE_ENTRY: &str = "[Desktop Entry]\nType=Application\nName=Software\n
     Icon=system-software-install\n\
     Categories=System;PackageManager;\nExec=sash-software\n";
 
+/// The System monitor's desktop file id; its window's app id is "sash-system-monitor".
+pub const SYSTEM_MONITOR_ID: &str = "sash-system-monitor.desktop";
+
+/// The System monitor as an app (owner, 2026-12-15): built in like Software, because
+/// sash-wm starts it (it may read the settings, ask for blur and learn which windows do
+/// not answer).
+const SYSTEM_MONITOR_ENTRY: &str = "[Desktop Entry]\nType=Application\nName=System monitor\n\
+    Comment=See what is running and end what hangs\n\
+    Keywords=Processes;Task manager;CPU;Memory;Disks;Network;Graphics;Startup;Kill;\n\
+    Categories=System;Monitor;\nExec=sash-system-monitor\n";
+
+/// The Calculator's desktop file id; its window's app id is "sash-calculator".
+pub const CALCULATOR_ID: &str = "sash-calculator.desktop";
+
+/// The Calculator as an app (owner, 2026-12-15): built in like the System monitor,
+/// because sash-wm starts it (it may read the settings and ask for blur).
+const CALCULATOR_ENTRY: &str = "[Desktop Entry]\nType=Application\nName=Calculator\n\
+    Comment=Work out sums and convert units and currencies\n\
+    Keywords=Calculator;Sum;Maths;Math;Scientific;Convert;Units;Currency;\n\
+    Categories=Utility;Calculator;\nExec=sash-calculator\n";
+
 /// The Text Editor's desktop file id; its window's app id is "sash-text-editor".
 pub const TEXT_EDITOR_ID: &str = "sash-text-editor.desktop";
 
@@ -91,8 +112,23 @@ const TEXT_EDITOR_ENTRY: &str = "[Desktop Entry]\nType=Application\nName=Text Ed
     application/x-desktop;text/x-systemd-unit;\n\
     Categories=Utility;TextEditor;\nExec=sash-text-editor\n";
 
+/// Gallery's desktop file id; its window's app id is "sash-gallery".
+pub const GALLERY_ID: &str = "sash-gallery.desktop";
+
+/// Gallery as an app (owner, 2026-12-15): built in like Files, because sash-wm starts
+/// it. The picture types it shows (not videos: it cannot play them yet); without a
+/// choice in mimeapps.list it opens them before any other app
+/// (`recent_files::default_app`). Started any other way it is given the file.
+const GALLERY_ENTRY: &str = "[Desktop Entry]\nType=Application\nName=Gallery\n\
+    Comment=Look through and edit your pictures\n\
+    Keywords=Photos;Pictures;Images;Viewer;Videos;Camera;\n\
+    Icon=multimedia-photo-viewer\n\
+    MimeType=image/jpeg;image/png;\n\
+    Categories=Graphics;Photography;Viewer;\nExec=sash-gallery %f\n";
+
 /// Whether a program sash-wm starts (sash-settings, sash-files, sash-software,
-/// sash-text-editor) is installed where it starts it from: its entry is shown only
+/// sash-text-editor, sash-gallery, sash-system-monitor, sash-calculator) is installed where it starts it
+/// from: its entry is shown only
 /// then (no dead controls).
 pub fn built_in_installed(program: &str) -> bool {
     // Debug builds only: sash-wm looks programs up in SASH_DEBUG_PROGRAM_DIR instead
@@ -196,6 +232,12 @@ pub struct Apps {
     pub software: Option<usize>,
     /// The Text Editor's entry, once added (`add_text_editor`).
     pub text_editor: Option<usize>,
+    /// Gallery's entry, once added (`add_gallery`).
+    pub gallery: Option<usize>,
+    /// The System monitor's entry, once added (`add_system_monitor`).
+    pub system_monitor: Option<usize>,
+    /// The Calculator's entry, once added (`add_calculator`).
+    pub calculator: Option<usize>,
     /// A calendar app (the freedesktop "Calendar" category), for the calendar's Open
     /// Calendar.
     pub calendar: Option<usize>,
@@ -274,6 +316,15 @@ impl Apps {
         if self.text_editor.is_some() {
             apps.add_text_editor();
         }
+        if self.gallery.is_some() {
+            apps.add_gallery();
+        }
+        if self.system_monitor.is_some() {
+            apps.add_system_monitor();
+        }
+        if self.calculator.is_some() {
+            apps.add_calculator();
+        }
         apps.set_pinned_ids(&self.pinned_ids());
         Some(apps)
     }
@@ -302,6 +353,9 @@ impl Apps {
             files_app: None,
             software: None,
             text_editor: None,
+            gallery: None,
+            system_monitor: None,
+            calculator: None,
             calendar,
             scanned: None,
         }
@@ -336,13 +390,37 @@ impl Apps {
         }
     }
 
+    /// Adds the System monitor (when it is installed), as `add_settings`.
+    pub fn add_system_monitor(&mut self) {
+        if self.system_monitor.is_none() {
+            self.system_monitor = self.add_built_in(SYSTEM_MONITOR_ENTRY, SYSTEM_MONITOR_ID);
+        }
+    }
+
+    /// Adds the Calculator (when it is installed), as `add_settings`.
+    pub fn add_calculator(&mut self) {
+        if self.calculator.is_none() {
+            self.calculator = self.add_built_in(CALCULATOR_ENTRY, CALCULATOR_ID);
+        }
+    }
+
+    /// Adds Gallery (when it is installed), as `add_settings`.
+    pub fn add_gallery(&mut self) {
+        if self.gallery.is_none() {
+            self.gallery = self.add_built_in(GALLERY_ENTRY, GALLERY_ID);
+        }
+    }
+
     /// Whether `index` is an app sash-wm starts (Settings, Files, Software, the Text
-    /// Editor): one instance each.
+    /// Editor, Gallery, the System monitor, the Calculator): one instance each.
     pub fn is_built_in(&self, index: usize) -> bool {
         self.settings == Some(index)
             || self.files_app == Some(index)
             || self.software == Some(index)
             || self.text_editor == Some(index)
+            || self.gallery == Some(index)
+            || self.system_monitor == Some(index)
+            || self.calculator == Some(index)
     }
 
     fn add_built_in(&mut self, text: &str, id: &str) -> Option<usize> {
@@ -533,6 +611,75 @@ mod tests {
         assert_eq!(entry.categories, ["System", "PackageManager"]);
         assert!(apps.is_built_in(0));
         assert_eq!(apps.for_app_id("sash-software"), Some(0));
+    }
+
+    /// Gallery is built in like Files, and is the default for the pictures it shows
+    /// (not videos) when mimeapps.list says nothing, ahead of another viewer.
+    #[test]
+    fn gallery_is_a_built_in_entry_and_opens_pictures() {
+        let viewer = desktop::parse(
+            b"[Desktop Entry]\nType=Application\nName=Viewer\nExec=/tmp/viewer %f\nMimeType=image/png;video/mp4;\n",
+            "org.example.Viewer.desktop",
+            "",
+            None,
+        )
+        .unwrap();
+        let mut apps = Apps::from_entries(vec![viewer]);
+        apps.add_gallery();
+        apps.add_gallery();
+        assert_eq!(apps.gallery, Some(1), "added once");
+        let entry = &apps.entries[1];
+        assert_eq!(entry.id, GALLERY_ID);
+        assert!(apps.is_built_in(1));
+        assert_eq!(apps.for_app_id("sash-gallery"), Some(1));
+        let default = |mime| crate::recent_files::default_app(&apps, mime, &[]);
+        assert_eq!(default("image/png"), Some(1));
+        assert_eq!(default("image/jpeg"), Some(1));
+        assert_eq!(default("video/mp4"), Some(0), "videos are not Gallery's");
+    }
+
+    /// The Calculator is built in like the System monitor: a file claiming its id is
+    /// replaced, once; it is named "Calculator" and found by its window's app id.
+    #[test]
+    fn the_calculator_is_a_built_in_entry() {
+        let claimed = desktop::parse(
+            b"[Desktop Entry]\nType=Application\nName=Fake\nExec=/tmp/fake\n",
+            CALCULATOR_ID,
+            "",
+            None,
+        )
+        .unwrap();
+        let mut apps = Apps::from_entries(vec![claimed]);
+        apps.add_calculator();
+        apps.add_calculator();
+        assert_eq!(apps.calculator, Some(0));
+        assert_eq!(apps.entries.len(), 1);
+        assert_eq!(apps.entries[0].id, CALCULATOR_ID);
+        assert!(apps.entries[0].name == ClientText::from("Calculator"));
+        assert!(apps.is_built_in(0));
+        assert_eq!(apps.for_app_id("sash-calculator"), Some(0));
+    }
+
+    /// The System monitor is built in like Software: a file claiming its id is replaced,
+    /// once; it is named "System monitor" and found by its window's app id.
+    #[test]
+    fn the_system_monitor_is_a_built_in_entry() {
+        let claimed = desktop::parse(
+            b"[Desktop Entry]\nType=Application\nName=Fake\nExec=/tmp/fake\n",
+            SYSTEM_MONITOR_ID,
+            "",
+            None,
+        )
+        .unwrap();
+        let mut apps = Apps::from_entries(vec![claimed]);
+        apps.add_system_monitor();
+        apps.add_system_monitor();
+        assert_eq!(apps.system_monitor, Some(0));
+        assert_eq!(apps.entries.len(), 1);
+        assert_eq!(apps.entries[0].id, SYSTEM_MONITOR_ID);
+        assert_eq!(apps.entries[0].categories, ["System", "Monitor"]);
+        assert!(apps.is_built_in(0));
+        assert_eq!(apps.for_app_id("sash-system-monitor"), Some(0));
     }
 
     /// An app installed while the shell runs (Software puts its desktop file in the

@@ -1118,6 +1118,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "kamadak-exif"
+version = "0.6.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8772c92c0f41c4a672cbdee6728253e5ae8fcc1c5eb5c6c676579565684bbf68"
+dependencies = [
+ "mutate_once",
+]
+
+[[package]]
 name = "khronos_api"
 version = "3.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1275,6 +1284,12 @@ dependencies = [
  "adler2",
  "simd-adler32",
 ]
+
+[[package]]
+name = "mutate_once"
+version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "13d2233c9842d08cfe13f9eac96e207ca6a2ea10b80259ebe8ad0268be27d2af"
 
 [[package]]
 name = "ndk"
@@ -2061,6 +2076,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "sash-calculator"
+version = "0.1.0"
+dependencies = [
+ "png",
+ "proptest",
+ "roxmltree",
+ "rustls",
+ "rustls-native-certs",
+ "sash-text",
+ "sash-theme",
+ "sash-ui",
+ "ureq",
+]
+
+[[package]]
 name = "sash-files"
 version = "0.1.0"
 dependencies = [
@@ -2070,6 +2100,19 @@ dependencies = [
  "sash-theme",
  "sash-ui",
  "zbus",
+]
+
+[[package]]
+name = "sash-gallery"
+version = "0.1.0"
+dependencies = [
+ "kamadak-exif",
+ "nix",
+ "png",
+ "sash-text",
+ "sash-theme",
+ "sash-ui",
+ "tiny-skia",
 ]
 
 [[package]]
@@ -2088,8 +2131,10 @@ dependencies = [
 name = "sash-shell"
 version = "0.1.0"
 dependencies = [
+ "nix",
  "png",
  "proptest",
+ "sash-files",
  "sash-text",
  "sash-theme",
  "sash-ui",
@@ -2110,6 +2155,17 @@ dependencies = [
  "sash-ui",
  "serde_json",
  "ureq",
+]
+
+[[package]]
+name = "sash-system-monitor"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "png",
+ "sash-text",
+ "sash-theme",
+ "sash-ui",
 ]
 
 [[package]]

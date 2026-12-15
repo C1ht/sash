@@ -35,7 +35,7 @@ use smithay::{
 };
 
 use crate::{
-    keybinds::{Action, Cycle},
+    keybinds::Action,
     layout::{
         Direction, Edges, Layer, Mode, MonitorLayout, NewWindow, Presentation, Rect, STEP,
         SizeLimits, TiledResize, WindowId, ZoneId,
@@ -842,10 +842,14 @@ impl Sash {
     /// owner M18a), that window, at the nearest point of its surface (owner, after
     /// M15b step 1: a drop never lands on nothing because of a gap).
     pub fn drop_target_at(&self, location: Point<f64, Logical>) -> Option<SurfaceHit> {
-        if let Some(hit) = self.surface_at(location) {
+        let (x, y) = (location.x.floor() as i32, location.y.floor() as i32);
+        // A gap is its tile's, also over the wallpaper (the desktop's items take drops
+        // only where no window's cell is).
+        let in_gap =
+            self.layer_above(location).is_none() && self.windows.layout.gap_owner(x, y).is_some();
+        if !in_gap && let Some(hit) = self.surface_at(location) {
             return Some(hit);
         }
-        let (x, y) = (location.x.floor() as i32, location.y.floor() as i32);
         let decorated = || match self.hit(location) {
             Some((id, None)) if self.layer_above(location).is_none() => Some(id),
             _ => None,
@@ -1323,7 +1327,10 @@ impl Sash {
         // media key (it acts on no window).
         if !matches!(
             action,
-            Action::Resize(_) | Action::ToggleDefaultMode | Action::Media(_)
+            Action::Resize(_)
+                | Action::ToggleDefaultMode
+                | Action::Media(_)
+                | Action::StartSystemMonitor
         ) && let Some(id) = focused
         {
             self.dismiss_popups(id);
@@ -1352,6 +1359,10 @@ impl Sash {
                 }
             }
             Action::StartShell => self.restart_shell_by_hand(),
+            Action::StartSystemMonitor => self.start_system_monitor(),
+            Action::FocusDesktop => {
+                self.focus_desktop();
+            }
             Action::Minimize => {
                 if let Some(id) = focused {
                     self.minimize_window(id);
@@ -1407,8 +1418,8 @@ impl Sash {
                     self.arrange();
                 }
             }
-            Action::CycleNext => self.cycle(1),
-            Action::CyclePrevious => self.cycle(-1),
+            Action::SwitchNext => self.switcher_step(1),
+            Action::SwitchPrevious => self.switcher_step(-1),
             Action::ToggleDefaultMode => {
                 let layout = &mut self.windows.layout;
                 let mode = match layout.default_mode() {
@@ -1427,37 +1438,6 @@ impl Sash {
             layout_us = start.elapsed().as_micros() as u64,
             "keybind"
         );
-    }
-
-    /// One step of mod+Tab: walks a most-recently-used snapshot taken at the first
-    /// press, focusing and raising without recording; `commit_cycle` ends it.
-    fn cycle(&mut self, step: isize) {
-        let cycle = self.keybinds.cycle.get_or_insert_with(|| Cycle {
-            order: self.windows.layout.recent_first(),
-            index: 0,
-        });
-        cycle.order.retain(|id| self.windows.layout.contains(*id));
-        if cycle.order.is_empty() {
-            self.keybinds.cycle = None;
-            return;
-        }
-        let len = cycle.order.len() as isize;
-        cycle.index = ((cycle.index as isize + step).rem_euclid(len)) as usize;
-        let id = cycle.order[cycle.index];
-        self.windows.layout.preview_focus(id);
-        self.sync_keyboard_focus();
-        self.request_redraw();
-    }
-
-    /// Ends a mod+Tab cycle when the modifier is released: the chosen window becomes
-    /// the most recent.
-    pub fn commit_cycle(&mut self) {
-        if self.keybinds.cycle.take().is_some() {
-            // The pointer stays held until its first real motion (owner, M19a).
-            self.focus.cycle_ended();
-            self.windows.layout.commit_focus();
-            self.arrange();
-        }
     }
 
     /// Asks the client to close the window (xdg_toplevel.close). The window leaves the

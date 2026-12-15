@@ -20,8 +20,8 @@ use sash_text::ClientText;
 pub use exec::Exec;
 pub use ini::Locale;
 pub use scan::{
-    FLATPAK_SYSTEM, cache_home, data_dirs, data_home, flatpak_user, scan, session_software_cache,
-    software_cache, stamp, with_flatpak,
+    FLATPAK_SYSTEM, cache_home, calculator_cache, data_dirs, data_home, flatpak_user, scan,
+    session_calculator_cache, session_software_cache, software_cache, stamp, with_flatpak,
 };
 
 use ini::{Group, parse_groups};

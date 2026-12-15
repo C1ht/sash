@@ -152,6 +152,30 @@ impl Shell {
         };
         self.lock.playing = now;
         self.show_media(ctl);
+        // Quick settings' Now playing card (mockup 11c).
+        let media = self.quick_media();
+        if let Some(p) = &mut self.popover {
+            p.set_media(media);
+        }
+        self.flush_popover(ctl);
+    }
+
+    /// What quick settings' Now playing card shows: the player shown, if any.
+    pub(super) fn quick_media(&mut self) -> Option<crate::popover::QuickMedia> {
+        let now = self.lock.playing.clone()?;
+        let icon = self.player_icon(now.desktop.as_deref());
+        Some(crate::popover::QuickMedia {
+            key: now.key,
+            title: now.title,
+            artist: now.artist,
+            player: now.player,
+            icon,
+            art: now.art,
+            playing: now.playing,
+            can_previous: now.can_previous,
+            can_next: now.can_next,
+            can_play_pause: now.can_play_pause,
+        })
     }
 
     /// The card's time, once a second while it plays.

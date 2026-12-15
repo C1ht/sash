@@ -78,3 +78,35 @@ pub mod text_editor {
 
     wayland_scanner::generate_server_code!("../protocols/sash-text-editor-v1.xml");
 }
+
+/// sash_gallery_v1: opening pictures in Gallery (CLAUDE.md, "Gallery").
+pub mod gallery {
+    use smithay::reexports::wayland_server;
+    use smithay::reexports::wayland_server::backend as wayland_backend;
+    use smithay::reexports::wayland_server::protocol::*;
+
+    pub mod __interfaces {
+        use smithay::reexports::wayland_server::backend as wayland_backend;
+        use smithay::reexports::wayland_server::protocol::__interfaces::*;
+        wayland_scanner::generate_interfaces!("../protocols/sash-gallery-v1.xml");
+    }
+    use self::__interfaces::*;
+
+    wayland_scanner::generate_server_code!("../protocols/sash-gallery-v1.xml");
+}
+
+/// sash_system_monitor_v1: which apps do not answer (CLAUDE.md, "System monitor").
+pub mod system_monitor {
+    use smithay::reexports::wayland_server;
+    use smithay::reexports::wayland_server::backend as wayland_backend;
+    use smithay::reexports::wayland_server::protocol::*;
+
+    pub mod __interfaces {
+        use smithay::reexports::wayland_server::backend as wayland_backend;
+        use smithay::reexports::wayland_server::protocol::__interfaces::*;
+        wayland_scanner::generate_interfaces!("../protocols/sash-system-monitor-v1.xml");
+    }
+    use self::__interfaces::*;
+
+    wayland_scanner::generate_server_code!("../protocols/sash-system-monitor-v1.xml");
+}

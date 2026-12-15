@@ -224,7 +224,7 @@ impl Sash {
             || self.clipboard.drag.is_some()
             || self.popups.grab_root().is_some()
             || self.layer_keyboard_target().is_some()
-            || self.keybinds.cycle.is_some()
+            || self.switcher.is_open()
     }
 
     /// A real motion, after the pointer was moved. `before` is the window that was

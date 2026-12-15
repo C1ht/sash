@@ -58,6 +58,12 @@ pub struct DataDevices {
 }
 
 impl DataDevices {
+    /// Whether some client holds the selection (tests).
+    #[cfg(test)]
+    pub fn has_selection(&self) -> bool {
+        self.selection.is_some()
+    }
+
     pub fn new(display: &DisplayHandle) -> Self {
         Self {
             _global: display.create_global::<Sash, WlDataDeviceManager, ()>(VERSION, ()),

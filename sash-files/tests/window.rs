@@ -958,3 +958,70 @@ fn drives_open_and_eject() {
     assert!(matches!(app.message(), Message::Done { undo: false, .. }));
     assert!(named(&app, "Made-up Stick").is_none());
 }
+
+/// The drag picture (docs/design.md, "FILES", drag and drop): the item's grid picture,
+/// with the count badge for two or more items; the pointer keeps the spot pressed on
+/// the item's picture. Goldens of a file's icon alone and of a picture's thumbnail
+/// with the count, at scales 1 and 2.
+#[test]
+fn the_drag_picture() {
+    let s = Scratch::new("dragpicture");
+    let home = home(&s.0);
+    let (loader, mime) = fixtures(&s.0);
+    let mut app = app(&s.0, &home, mime, loader);
+    let notes = index_of(&app, "Notes.txt");
+    let scan = index_of(&app, "Scan 2026-04-03.png");
+    for (scale, tag) in [(1, "x1"), (2, "x2")] {
+        // The thumbnail at this scale is made once asked for (as the grid asks).
+        app.set_scale(scale as f32);
+        let _ = app.drag_picture(scan, (0.0, 0.0), 3);
+        thumbnails(&mut app);
+        app.set_scale(1.0);
+        for (index, count, what) in [(notes, 1, "one"), (scan, 3, "three")] {
+            // Pressed at the middle of the item's picture.
+            let node = app.item_node(index).unwrap();
+            let tree = app.ui.tree();
+            let shown = tree
+                .get(*tree.get(node).unwrap().children().first().unwrap())
+                .unwrap()
+                .rect();
+            let at = (
+                f64::from(shown.x) + f64::from(shown.w) / 2.0,
+                f64::from(shown.y) + f64::from(shown.h) / 2.0,
+            );
+            app.set_scale(scale as f32);
+            let icon = app.drag_picture(index, at, count).expect("a picture");
+            app.set_scale(1.0);
+            assert_eq!(icon.scale, scale);
+            assert_eq!(
+                (icon.width, icon.height),
+                (72 * scale as u32, 72 * scale as u32)
+            );
+            assert_eq!(icon.hotspot, (32, 8 + 32), "the middle of the picture");
+            golden(
+                &format!("files-drag-{what}-dark-{tag}"),
+                &icon.pixels,
+                icon.width,
+                icon.height,
+            );
+        }
+    }
+    // The badge only for two or more: the top right corner is empty for one.
+    let one = app.drag_picture(notes, (0.0, 0.0), 1).unwrap();
+    let three = app.drag_picture(notes, (0.0, 0.0), 3).unwrap();
+    let corner = |p: &[u8]| p[(2 * 72 + 68) * 4 + 3];
+    assert_eq!(corner(&one.pixels), 0);
+    assert!(corner(&three.pixels) > 0, "the badge");
+    // Pressed off the picture (on the name, a list row's text): its middle.
+    assert_eq!(one.hotspot, (32, 8 + 32));
+    let node = app.item_node(notes).unwrap();
+    let r = app.ui.tree().get(node).unwrap().rect();
+    let corner = app
+        .drag_picture(notes, (f64::from(r.x) + 0.5, f64::from(r.y) + 0.5), 1)
+        .unwrap();
+    assert_eq!(
+        corner.hotspot,
+        (32, 8 + 32),
+        "a cell's corner is off the picture"
+    );
+}

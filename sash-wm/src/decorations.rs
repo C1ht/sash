@@ -624,7 +624,7 @@ impl Sash {
         record_context!(self, format!("decoration button {pressed:?}"));
         self.dismiss_popups(window);
         match pressed {
-            // What mod+Q does, for this window.
+            // What mod+C does, for this window.
             Button::Close => {
                 if let Some(managed) = self.windows.by_id(window) {
                     self.request_close(&managed.window.clone());

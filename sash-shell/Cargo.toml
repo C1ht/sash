@@ -13,12 +13,18 @@ name = "sash-shell"
 path = "src/main.rs"
 
 [dependencies]
+# The desktop's items (owner, 2026-12-15): listing, types, operations and URIs from
+# Files' library (first-party; no new crate).
+sash-files = { path = "../sash-files" }
 sash-text = { path = "../sash-text" }
 sash-theme = { path = "../sash-theme" }
 sash-ui = { path = "../sash-ui" }
 # D-Bus (CLAUDE.md, "Wallpapers and D-Bus"): the stack AccessKit uses; client side,
 # blocking calls on the system thread only.
 zbus = { version = "=5.19.0", default-features = false, features = ["async-io", "blocking-api"] }
+# Watching the desktop folder (owner, 2026-12-15): inotify, on the nix version the
+# workspace already uses.
+nix = { version = "0.31", default-features = false, features = ["inotify"] }
 
 [dev-dependencies]
 # A stand-in logind over a socket pair (tests only).

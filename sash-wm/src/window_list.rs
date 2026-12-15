@@ -76,11 +76,14 @@ pub struct WindowList {
     /// Each window's dock tile as the shell reported it (set_icon_rect): a layer
     /// surface of the shell and a rectangle in its local coordinates.
     icons: HashMap<WindowId, (WlSurface, Rect)>,
+    /// The last Layout choice from quick settings, and the layout last sent.
+    pub chosen_layout: Option<crate::layout::Mode>,
+    sent_layout: Option<crate::layout::Mode>,
 }
 
 impl WindowList {
     pub fn new(display: &DisplayHandle) -> Self {
-        display.create_global::<Sash, SashShellV1, ()>(6, ());
+        display.create_global::<Sash, SashShellV1, ()>(11, ());
         Self {
             list: ForeignToplevelListState::new_with_filter::<Sash>(
                 display,
@@ -93,7 +96,24 @@ impl WindowList {
             launchers: Vec::new(),
             dirty: HashSet::new(),
             icons: HashMap::new(),
+            chosen_layout: None,
+            sent_layout: None,
         }
+    }
+
+    /// The bound shells of at least `version`.
+    pub(crate) fn shells_since(&self, version: u32) -> impl Iterator<Item = &SashShellV1> {
+        self.shells.iter().filter(move |s| s.version() >= version)
+    }
+
+    /// Whether the window is in the foreign toplevel list (the shell knows it).
+    pub(crate) fn is_listed(&self, id: WindowId) -> bool {
+        self.listed.contains_key(&id)
+    }
+
+    /// The window's foreign toplevel identifier.
+    pub(crate) fn identifier(&self, id: WindowId) -> Option<String> {
+        self.listed.get(&id).map(|l| l.handle.identifier())
     }
 
     /// The window a foreign toplevel identifier names.
@@ -175,6 +195,7 @@ impl Sash {
         self.window_list.attention.remove(&id);
         self.window_list.dirty.remove(&id);
         self.window_list.icons.remove(&id);
+        self.switcher_forget(id);
     }
 
     /// Window `id`'s dock tile on the output (logical), if the shell reported one and
@@ -262,6 +283,16 @@ impl Sash {
                     handle.send_app_id(&app_id);
                     handle.send_done();
                 }
+            }
+        }
+        let layout = self
+            .windows
+            .layout
+            .arrangement(self.window_list.chosen_layout);
+        if self.window_list.sent_layout != Some(layout) {
+            self.window_list.sent_layout = Some(layout);
+            for shell in self.window_list.shells.iter().filter(|s| s.version() >= 7) {
+                shell.layout(shell_layout(layout));
             }
         }
         let ids: Vec<WindowId> = self.window_list.listed.keys().copied().collect();
@@ -413,6 +444,13 @@ impl Sash {
     }
 }
 
+fn shell_layout(mode: crate::layout::Mode) -> sash_shell_v1::Layout {
+    match mode {
+        crate::layout::Mode::Tiled => sash_shell_v1::Layout::Tiled,
+        crate::layout::Mode::Floating => sash_shell_v1::Layout::Floating,
+    }
+}
+
 impl GlobalDispatch<SashShellV1, ()> for Sash {
     fn bind(
         state: &mut Self,
@@ -430,6 +468,13 @@ impl GlobalDispatch<SashShellV1, ()> for Sash {
             let s = state.shell_state(id);
             let identifier = state.window_list.listed[&id].handle.identifier();
             shell.window_state(identifier, s);
+        }
+        if shell.version() >= 7 {
+            let layout = state
+                .windows
+                .layout
+                .arrangement(state.window_list.chosen_layout);
+            shell.layout(shell_layout(layout));
         }
         // A shell started again while the session stays locked locks it again first.
         if state.session_lock.needs_locker() && shell.version() >= 5 {
@@ -508,6 +553,41 @@ impl Dispatch<SashShellV1, ()> for Sash {
             Request::StartSettings => state.start_settings(),
             Request::StartFiles => state.start_files(),
             Request::StartSoftware => state.start_software(),
+            Request::SetLayout { layout } => {
+                use crate::layout::Mode;
+                let mode = match layout.into_result() {
+                    Ok(sash_shell_v1::Layout::Floating) => Mode::Floating,
+                    Ok(sash_shell_v1::Layout::Tiled) => Mode::Tiled,
+                    // An unknown value changes nothing.
+                    _ => return,
+                };
+                state.window_list.chosen_layout = Some(mode);
+                // As the keybinds: the focused window's popups close first.
+                if let Some(id) = state.windows.layout.focused() {
+                    state.dismiss_popups(id);
+                }
+                match mode {
+                    Mode::Floating => state.windows.layout.float_all(),
+                    Mode::Tiled => state.windows.layout.tile_all(),
+                }
+                state.arrange();
+                state.refresh_window_list();
+            }
+            Request::StartGallery => state.start_gallery(),
+            Request::StartSystemMonitor => state.start_system_monitor(),
+            Request::StartCalculator => state.start_calculator(),
+            Request::SetSwitcherPreviews {
+                surface,
+                rectangles,
+            } => {
+                // Only on the shell's own layer surface.
+                let ours = surface.client().map(|c| c.id()) == resource.client().map(|c| c.id());
+                if ours && state.layer_roots().contains(&surface) {
+                    state.set_switcher_previews(surface, &rectangles);
+                }
+            }
+            Request::SwitcherPoint { index } => state.switcher_point(index),
+            Request::SwitcherChoose { index } => state.switcher_choose(index),
             Request::ExitSession => {
                 tracing::info!("the shell ended the session");
                 state.loop_signal.stop();

@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: Apache-2.0
+
+[package]
+name = "sash-system-monitor"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "System monitor: what runs and what it uses (started by sash-wm)"
+
+[[bin]]
+name = "sash-system-monitor"
+path = "src/main.rs"
+
+[dependencies]
+sash-text = { path = "../sash-text" }
+sash-theme = { path = "../sash-theme" }
+sash-ui = { path = "../sash-ui" }
+# kill, setpriority, getrlimit, statvfs and sysconf (no new crate: already in the tree
+# through std's users and smithay).
+libc = "0.2"
+
+[dev-dependencies]
+png = "0.18"

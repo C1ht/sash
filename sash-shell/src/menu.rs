@@ -52,6 +52,10 @@ pub enum Action {
     Move(usize, i32),
     /// Ask these windows to close.
     Close(Vec<String>),
+    /// Put a shortcut to the app on the desktop.
+    AddToDesktop(usize),
+    /// A row of the desktop's menu.
+    Desktop(crate::desktop_items::MenuAction),
     /// Activate this tray item (the chevron's list).
     Tray(u64),
     /// A tray item's menu: choose its entry with this id.
@@ -72,6 +76,8 @@ pub enum Owner {
     TrayMore,
     /// A tray item's own menu (com.canonical.dbusmenu).
     TrayMenu(u64),
+    /// The desktop's menu (its items, or the empty desktop).
+    Desktop,
 }
 
 pub struct Menu {
@@ -192,11 +198,15 @@ impl Menu {
         }
     }
 
-    fn pin_rows(&mut self, apps: &Apps, index: usize) {
+    /// Pin or Unpin, then Add to desktop while the desktop shows items (`desktop`).
+    fn pin_rows(&mut self, apps: &Apps, index: usize, desktop: bool) {
         if apps.pinned.contains(&index) {
             self.row("Unpin from dock", Action::Unpin(index));
         } else {
             self.row("Pin to dock", Action::Pin(index));
+        }
+        if desktop {
+            self.row("Add to desktop", Action::AddToDesktop(index));
         }
     }
 
@@ -224,6 +234,7 @@ impl Menu {
         windows: &[&Win],
         place: Option<(usize, usize)>,
         vertical: bool,
+        desktop: bool,
     ) -> Self {
         // The focused window, then the most recently focused (rows and Close all).
         let mut sorted: Vec<&Win> = windows.to_vec();
@@ -243,7 +254,7 @@ impl Menu {
         if windows.is_empty() || !apps.is_built_in(index) {
             menu.row(start, Action::Launch(index));
         }
-        menu.pin_rows(apps, index);
+        menu.pin_rows(apps, index, desktop);
         if let Some(place) = place {
             menu.move_rows(index, place, vertical);
         }
@@ -255,7 +266,7 @@ impl Menu {
     }
 
     /// The menu of a window's own tile (a minimized window, or one of no known app).
-    pub fn for_window(theme: Theme, apps: &Apps, win: &Win) -> Self {
+    pub fn for_window(theme: Theme, apps: &Apps, win: &Win, desktop: bool) -> Self {
         let mut menu = Self::new(
             theme,
             Owner::DockWindow(win.identifier.clone()),
@@ -267,7 +278,7 @@ impl Menu {
             if !apps.is_built_in(index) {
                 menu.row("New window", Action::Launch(index));
             }
-            menu.pin_rows(apps, index);
+            menu.pin_rows(apps, index, desktop);
         }
         menu.separator();
         menu.close_row(&[win]);
@@ -275,10 +286,53 @@ impl Menu {
     }
 
     /// The menu of an app in the launcher.
-    pub fn for_launcher_app(theme: Theme, apps: &Apps, index: usize) -> Self {
+    pub fn for_launcher_app(theme: Theme, apps: &Apps, index: usize, desktop: bool) -> Self {
         let mut menu = Self::new(theme, Owner::LauncherApp(index), "App menu");
         menu.row("Open", Action::Launch(index));
-        menu.pin_rows(apps, index);
+        menu.pin_rows(apps, index, desktop);
+        menu
+    }
+
+    /// The desktop's menu (docs/design.md, "DESKTOP"): its rows, "Open with" apps by
+    /// name under a header, disabled rows shown disabled.
+    pub fn for_desktop(
+        theme: Theme,
+        apps: &Apps,
+        rows: Vec<(String, crate::desktop_items::MenuAction, bool)>,
+    ) -> Self {
+        use crate::desktop_items::MenuAction as D;
+        let items = rows.first().is_some_and(|r| r.1 == D::Open);
+        let name = if items { "Item menu" } else { "Desktop menu" };
+        let mut menu = Self::new(theme, Owner::Desktop, name);
+        let mut header = false;
+        for (label, action, enabled) in rows {
+            let text: sash_ui::Text = match &action {
+                D::OpenWith(id) => {
+                    let Some(i) = apps.by_id(id) else {
+                        continue;
+                    };
+                    if !header {
+                        menu.separator();
+                        menu.header("Open with");
+                        header = true;
+                    }
+                    sash_ui::Text::Client(apps.entries[i].name.clone())
+                }
+                _ => {
+                    if header || (action == D::Arrange) || (action == D::Wallpaper) {
+                        menu.separator();
+                        header = false;
+                    }
+                    label.into()
+                }
+            };
+            let root = menu.ui.root();
+            let node = menu.ui.add(
+                root,
+                Node::button(text).width(Size::Flex(1)).disabled(!enabled),
+            );
+            menu.rows.push((node, Action::Desktop(action)));
+        }
         menu
     }
 
@@ -452,6 +506,7 @@ mod tests {
             &[&a, &b, &c],
             Some((0, 2)),
             false,
+            true,
         );
         assert_eq!(
             menu.actions(),
@@ -461,6 +516,7 @@ mod tests {
                 Action::Activate("c".into()),
                 Action::Launch(foot),
                 Action::Unpin(foot),
+                Action::AddToDesktop(foot),
                 Action::Move(foot, 1),
                 Action::Close(vec!["b".into(), "c".into(), "a".into()]),
             ]
@@ -485,7 +541,15 @@ mod tests {
             assert!(names.iter().any(|n| n == wanted), "{wanted} in {names:?}");
         }
         // The last pinned app moves left only; a side dock says up and down.
-        let menu = Menu::for_app(Theme::dark(), &apps, browser, &[], Some((1, 2)), true);
+        let menu = Menu::for_app(
+            Theme::dark(),
+            &apps,
+            browser,
+            &[],
+            Some((1, 2)),
+            true,
+            false,
+        );
         assert_eq!(
             menu.actions(),
             vec![
@@ -502,7 +566,15 @@ mod tests {
         // Not pinned but running, in the middle of three app tiles: it moves both ways.
         let other = 2;
         let o = win("o", "Other", 0, 1);
-        let menu = Menu::for_app(Theme::dark(), &apps, other, &[&o], Some((1, 3)), false);
+        let menu = Menu::for_app(
+            Theme::dark(),
+            &apps,
+            other,
+            &[&o],
+            Some((1, 3)),
+            false,
+            false,
+        );
         assert_eq!(
             menu.actions(),
             vec![
@@ -515,7 +587,7 @@ mod tests {
             ]
         );
         // The launcher's menu is Open and Pin.
-        let menu = Menu::for_launcher_app(Theme::dark(), &apps, other);
+        let menu = Menu::for_launcher_app(Theme::dark(), &apps, other, false);
         assert_eq!(
             menu.actions(),
             vec![Action::Launch(other), Action::Pin(other)]
@@ -537,13 +609,13 @@ mod tests {
     fn the_width_stays_within_its_limits_and_the_corners_are_rounded() {
         let apps = apps();
         let foot = apps.pinned[0];
-        let mut short = Menu::for_launcher_app(Theme::dark(), &apps, foot);
+        let mut short = Menu::for_launcher_app(Theme::dark(), &apps, foot, false);
         assert_eq!(
             short.size().0 as i32,
             MIN_WIDTH.max(short.ui.natural_size().0)
         );
         let long = win("a", &"A very long window title ".repeat(20), 0, 1);
-        let mut menu = Menu::for_app(Theme::dark(), &apps, foot, &[&long], None, false);
+        let mut menu = Menu::for_app(Theme::dark(), &apps, foot, &[&long], None, false, false);
         let (w, h) = menu.size();
         assert_eq!(
             w as i32, MAX_WIDTH,
@@ -561,7 +633,7 @@ mod tests {
     fn a_click_on_a_row_reports_it_and_closes_escape_closes() {
         let apps = apps();
         let foot = apps.pinned[0];
-        let mut menu = Menu::for_launcher_app(Theme::dark(), &apps, foot);
+        let mut menu = Menu::for_launcher_app(Theme::dark(), &apps, foot, false);
         render(&mut menu);
         let node = menu.node_of(&Action::Unpin(foot)).expect("the row");
         let r = menu.ui.tree().get(node).unwrap().rect();

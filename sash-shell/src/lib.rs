@@ -4,6 +4,7 @@
 //! sash-wm with the shell's privileged connection (owner, after M16).
 
 pub mod authenticate;
+pub mod desktop_items;
 pub mod dock;
 pub mod launcher;
 pub mod lock_presets;
@@ -20,6 +21,7 @@ pub mod portal;
 pub mod power;
 pub mod recents;
 pub mod shell;
+pub mod switcher;
 pub mod system;
 #[cfg(test)]
 mod test_bus;

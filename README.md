@@ -149,7 +149,7 @@ A few keys to start with (`mod` is Super on hardware, Alt when nested):
 | --- | --- |
 | mod+Space | Open the launcher |
 | mod+Return | Start a terminal |
-| mod+Q | Close the window |
+| mod+C | Close the window |
 | mod+F | Switch the window between tiled and floating |
 | mod+H / J / K / L | Move focus left, down, up, right |
 | mod+Left / Right / Up | Snap left, right, maximize |

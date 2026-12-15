@@ -277,6 +277,9 @@ pub fn default_app(apps: &Apps, mime: &str, lists: &[PathBuf]) -> Option<usize> 
         if let Some(i) = apps.text_editor.filter(lists_it) {
             return Some(i);
         }
+        if let Some(i) = apps.gallery.filter(lists_it) {
+            return Some(i);
+        }
         if let Some(i) = apps
             .entries
             .iter()

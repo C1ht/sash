@@ -134,6 +134,11 @@ pub struct Sash {
     pub window_list: crate::window_list::WindowList,
     /// The Text Editor's bindings and the files waiting for it (text_editor.rs).
     pub text_editor: crate::text_editor::Relay,
+    /// Gallery's bindings and the pictures waiting for it (gallery.rs).
+    pub gallery: crate::gallery::Relay,
+    /// The System monitor's bindings and who does not answer pings (system_monitor.rs).
+    pub system_monitor: crate::system_monitor::Monitor,
+    pub switcher: crate::switcher::Switcher,
     /// sash-shell's process (shell_process.rs).
     pub shell_process: crate::shell_process::ShellProcess,
     /// xdg-activation tokens (activation.rs).
@@ -185,6 +190,8 @@ impl Sash {
         crate::settings::SettingsState::advertise(&display_handle);
         crate::blur::advertise(&display_handle);
         crate::text_editor::advertise(&display_handle);
+        crate::gallery::advertise(&display_handle);
+        crate::system_monitor::advertise(&display_handle);
         crate::session_lock::advertise(&display_handle);
         let activation =
             smithay::wayland::xdg_activation::XdgActivationState::new::<Sash>(&display_handle);
@@ -228,6 +235,9 @@ impl Sash {
             trust: crate::trust::Trust::new(&loop_handle),
             window_list,
             text_editor: crate::text_editor::Relay::default(),
+            gallery: crate::gallery::Relay::default(),
+            system_monitor: Default::default(),
+            switcher: Default::default(),
             activation,
             shell_process: Default::default(),
             keybinds: Keybinds::new(modifier, socket_name),

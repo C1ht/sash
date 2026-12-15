@@ -406,8 +406,8 @@ impl Sash {
         // A decoration button pressed now does nothing when released
         // (`decoration_release` checks the lock).
         self.dismiss_grab();
-        if self.keybinds.cycle.is_some() {
-            self.commit_cycle();
+        if self.switcher.is_open() {
+            self.switcher_cancel();
         }
         // A client's cursor image is not drawn while locked: the arrow until the
         // locker sets its own.

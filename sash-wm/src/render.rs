@@ -61,6 +61,8 @@ render_elements! {
     Shader=PixelShaderElement,
     /// Glyphs and titles, pixel for pixel.
     Exact=Exact,
+    /// A window's live preview in the window switcher (switcher.rs).
+    Preview=crate::switcher::Preview,
     /// The blurred background under a glass surface (blur.rs).
     Blur=crate::blur::Slot,
 }
@@ -706,6 +708,14 @@ fn layer_elements(
             continue;
         }
         let blur = crate::blur::Slot::for_surface(state, &surface, origin.to_f64(), scale, 1.0);
+        // The window switcher's previews go above the shell's panel.
+        if level == Level::Overlay {
+            out.extend(
+                crate::switcher::preview_elements(state, renderer, &surface, origin, scale)
+                    .into_iter()
+                    .map(OutputElement::Preview),
+            );
+        }
         let surfaces: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
             render_elements_from_surface_tree(
                 renderer,

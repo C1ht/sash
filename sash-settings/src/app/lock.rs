@@ -18,7 +18,7 @@ use sash_ui::{
     theme::{Overlay, TextLevel},
 };
 
-use super::{CARD_RADIUS, Reaction, SettingsApp, THUMB, THUMBS, Target, hairline, space};
+use super::{CARD_RADIUS, Decoded, Reaction, SettingsApp, THUMB, THUMBS, Target, hairline, space};
 
 /// The settings, by slot (1 to 8 is index 0 to 7).
 pub(super) const KEYS: [&str; PRESETS] = [
@@ -138,8 +138,16 @@ pub struct LockPreview {
     clock: Option<(String, String)>,
     /// The editor's: the 6 cells show (empty ones as plates).
     grid: bool,
+    /// The picture decoded once, fitted inside LOCK_SOURCE (None inside: it did not
+    /// load): a resize changes the preview's size on every step and never reads the
+    /// file again.
+    decoded: RefCell<Option<Option<Rc<Decoded>>>>,
     drawn: RefCell<Option<Drawn>>,
 }
+
+/// The longest side a preview's decoded picture is kept at: more than the editor's
+/// preview is drawn at (780 wide, 1560 at scale 2).
+const LOCK_SOURCE: u32 = 1600;
 
 impl PictureSource for LockPreview {
     fn raster(&self, width: u32, height: u32) -> Option<Rc<Vec<u8>>> {
@@ -150,8 +158,18 @@ impl PictureSource for LockPreview {
         }
         let size = (width.max(1), height.max(1));
         let paper = (!self.picture.is_empty())
-            .then(|| sash_ui::wallpaper::load(&PathBuf::from(&self.picture), size).ok())
-            .flatten();
+            .then(|| {
+                self.decoded
+                    .borrow_mut()
+                    .get_or_insert_with(|| {
+                        sash_ui::wallpaper::load_fitted(&PathBuf::from(&self.picture), LOCK_SOURCE)
+                            .ok()
+                            .map(Rc::new)
+                    })
+                    .clone()
+            })
+            .flatten()
+            .and_then(|d| sash_ui::wallpaper::cover_pixels(&d.0, d.1, size));
         let theme = sash_theme::Theme::of(self.mode);
         let (from, to) = sash_shell::wallpaper::stand_in(theme);
         let wallpaper = match &paper {
@@ -221,6 +239,7 @@ impl SettingsApp {
             mode,
             clock: self.lock.clock.clone(),
             grid,
+            decoded: RefCell::new(None),
             drawn: RefCell::new(None),
         });
         self.lock.previews.push((key, p.clone()));

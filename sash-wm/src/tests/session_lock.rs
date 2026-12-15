@@ -33,7 +33,7 @@ fn state(h: &Harness) -> &'static str {
     h.server.state.lock_state_name()
 }
 
-/// Only the shell sees the lock manager; Settings, Files, Software and ordinary
+/// Only the shell sees the lock manager; Settings, Files, Software, Gallery and ordinary
 /// clients do not, and a guessed bind fails.
 #[test]
 fn only_the_shell_may_lock() {
@@ -42,10 +42,16 @@ fn only_the_shell_may_lock() {
         .server
         .state
         .privileged_connection_for_tests_as(Role::Shell);
-    let others: Vec<UnixStream> = [Role::Settings, Role::Files, Role::Software]
-        .into_iter()
-        .map(|r| harness.server.state.privileged_connection_for_tests_as(r))
-        .collect();
+    let others: Vec<UnixStream> = [
+        Role::Settings,
+        Role::Files,
+        Role::Software,
+        Role::Gallery,
+        Role::Calculator,
+    ]
+    .into_iter()
+    .map(|r| harness.server.state.privileged_connection_for_tests_as(r))
+    .collect();
     let socket = harness.socket_path();
     harness.run_with_remote(move |_| {
         let shell = client_on(shell);
@@ -198,9 +204,11 @@ fn code_of(sym: smithay::input::keyboard::Keysym) -> u32 {
         K::b => B,
         K::n => N,
         K::q => Q,
+        K::c => C,
         K::e => 18,
         K::d => 32,
         K::Return => ENTER,
+        K::Escape => super::harness::keys::ESC,
         K::Left => LEFT,
         K::Right => RIGHT,
         K::Up => UP,
@@ -245,6 +253,7 @@ fn every_keybind_is_off_while_locked() {
             };
             let mut keys = vec![ALT];
             match binding.mods {
+                Mods::CtrlShift => keys = vec![CTRL, SHIFT],
                 Mods::ModShift => keys.push(SHIFT),
                 Mods::ModCtrl => keys.push(CTRL),
                 Mods::ModCtrlShift => keys.extend([CTRL, SHIFT]),

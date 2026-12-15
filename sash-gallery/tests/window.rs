@@ -1,0 +1,616 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Gallery's window as drawn and driven (CPU, no compositor): goldens of the library
+//! (dark and light), the viewer and the editor at scale 1 (SASH_UI_BLESS=1 writes
+//! them, each looked at before it is kept), every control named, browsing, the
+//! favourites kept in a private file, selecting, the viewer's keys, editing and saving
+//! copies that never overwrite. Everything runs on generated pictures in a temporary
+//! folder; the machine's pictures and icons are never read.
+
+mod common;
+
+use std::{
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+use common::{Scratch, icons, jpeg, png};
+use sash_gallery::{
+    app::{GalleryApp, Places, Screen},
+    dates::Civil,
+    edit::Ratio,
+    library::{self, Item},
+};
+use sash_ui::{Canvas, Input, Key, Pointer, Rect, View};
+
+const SIZE: (i32, i32) = (1280, 800);
+
+fn today() -> Civil {
+    Civil::new(2026, 11, 7, 12, 0, 0).unwrap()
+}
+
+/// A generated picture: its name, size, colours and day and hour.
+type Made = (&'static str, u32, u32, [u8; 3], [u8; 3], (i32, u8, u8, u8));
+
+/// Pictures over four days and a video; the camera's JPEG is the newest.
+fn pictures(root: &Path) -> Vec<Item> {
+    let p = root.join("Pictures");
+    jpeg(&p.join("Camera/IMG_0412.jpg"), "2026:11:07 01:12:33", 1);
+    let made: [Made; 11] = [
+        (
+            "Camera/IMG_0411.png",
+            300,
+            200,
+            [20, 40, 90],
+            [220, 120, 60],
+            (2026, 11, 7, 1),
+        ),
+        (
+            "Camera/IMG_0410.png",
+            200,
+            300,
+            [10, 80, 60],
+            [200, 220, 120],
+            (2026, 11, 7, 0),
+        ),
+        (
+            "Phone/PXL_1.png",
+            400,
+            225,
+            [90, 20, 60],
+            [250, 200, 90],
+            (2026, 11, 6, 22),
+        ),
+        (
+            "Phone/PXL_2.png",
+            300,
+            300,
+            [30, 30, 30],
+            [120, 200, 240],
+            (2026, 11, 6, 21),
+        ),
+        (
+            "Phone/PXL_3.png",
+            360,
+            240,
+            [60, 90, 20],
+            [240, 240, 200],
+            (2026, 11, 6, 20),
+        ),
+        (
+            "Camera/IMG_0300.png",
+            300,
+            200,
+            [100, 40, 20],
+            [40, 160, 200],
+            (2026, 11, 5, 9),
+        ),
+        (
+            "Camera/IMG_0301.png",
+            240,
+            360,
+            [20, 20, 80],
+            [250, 150, 150],
+            (2026, 11, 5, 8),
+        ),
+        (
+            "Screenshots/shot.png",
+            480,
+            270,
+            [200, 200, 210],
+            [60, 60, 80],
+            (2026, 10, 30, 17),
+        ),
+        (
+            "Screenshots/shot2.png",
+            480,
+            300,
+            [40, 60, 70],
+            [200, 180, 90],
+            (2026, 10, 30, 16),
+        ),
+        (
+            "old.png",
+            300,
+            200,
+            [70, 20, 90],
+            [20, 200, 160],
+            (2025, 12, 24, 18),
+        ),
+        (
+            "older.png",
+            200,
+            300,
+            [10, 50, 10],
+            [180, 250, 120],
+            (2025, 12, 24, 17),
+        ),
+    ];
+    let mut items = Vec::new();
+    let roots = library::watched(root);
+    for (name, w, h, from, to, (y, m, d, hour)) in made {
+        let path = p.join(name);
+        png(&path, w, h, from, to);
+        let sub = Path::new(name)
+            .parent()
+            .filter(|s| !s.as_os_str().is_empty())
+            .map(|s| s.as_os_str().to_owned());
+        let mut item = library::item(&path, 0, sub).expect("a picture");
+        item.taken = Civil::new(y, m, d, hour, 0, 0).unwrap();
+        items.push(item);
+    }
+    let mut first =
+        library::item(&p.join("Camera/IMG_0412.jpg"), 0, Some("Camera".into())).expect("the JPEG");
+    first.taken = Civil::new(2026, 11, 7, 1, 12, 0).unwrap();
+    items.push(first);
+    let v = roots[1].join("VID_0388.mp4");
+    std::fs::create_dir_all(v.parent().unwrap()).unwrap();
+    std::fs::write(&v, b"\0\0\0\x18ftypmp42").unwrap();
+    let mut video = library::item(&v, 1, None).expect("the video");
+    video.taken = Civil::new(2026, 11, 6, 23, 0, 0).unwrap();
+    items.push(video);
+    library::sort(&mut items);
+    items
+}
+
+fn app(root: &Path) -> GalleryApp {
+    let places = Places {
+        home: Some(root.to_path_buf()),
+        roots: library::watched(root),
+        store: Some(root.join("state/sash/gallery")),
+    };
+    let mut app = GalleryApp::new(places)
+        .with_icons(icons(root))
+        .with_today(today());
+    app.set_size(SIZE);
+    app.set_items(pictures(root));
+    app
+}
+
+fn render(app: &mut GalleryApp) -> (Vec<u8>, u32, u32) {
+    app.set_scale(1.0);
+    // The focus ring's move is over (the tests' clock stands still otherwise; each
+    // render is a minute after the one before).
+    static MINUTES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let n = MINUTES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let _ = View::frame(&mut app.ui, Duration::from_secs(60 * n));
+    let (w, h) = (SIZE.0 as u32, SIZE.1 as u32);
+    let mut pixels = vec![0u8; (w * h * 4) as usize];
+    let mut canvas =
+        Canvas::new(&mut pixels, w, h, Rect::new(0, 0, w as i32, h as i32)).expect("canvas");
+    canvas.clear();
+    app.ui.draw(&mut canvas);
+    (pixels, w, h)
+}
+
+fn golden(name: &str, pixels: &[u8], w: u32, h: u32) {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/golden")
+        .join(format!("{name}.png"));
+    if std::env::var_os("SASH_UI_BLESS").is_some() {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let file = std::fs::File::create(&path).expect("golden file");
+        let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), w, h);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder
+            .write_header()
+            .expect("png header")
+            .write_image_data(pixels)
+            .expect("png data");
+        return;
+    }
+    let decoder = png::Decoder::new(std::io::BufReader::new(
+        std::fs::File::open(&path).expect("golden missing (SASH_UI_BLESS=1 writes it)"),
+    ));
+    let mut reader = decoder.read_info().expect("png");
+    let mut data = vec![0; reader.output_buffer_size().expect("png size")];
+    let info = reader.next_frame(&mut data).expect("png frame");
+    assert_eq!((info.width, info.height), (w, h), "{name}: size");
+    let mut off = 0usize;
+    let mut worst = 0u8;
+    for (a, b) in pixels.chunks(4).zip(data.chunks(4)) {
+        let d = a
+            .iter()
+            .zip(b)
+            .map(|(x, y)| x.abs_diff(*y))
+            .max()
+            .unwrap_or(0);
+        off += usize::from(d > 2);
+        worst = worst.max(d);
+    }
+    assert!(
+        off <= (w * h) as usize / 200 && worst <= 32,
+        "{name}: {off} off, worst {worst}"
+    );
+}
+
+fn send(app: &mut GalleryApp, input: Input) {
+    if app.input(&input) {
+        let _ = View::input(&mut app.ui, input, Duration::ZERO);
+    }
+    app.react(None);
+}
+
+fn click(app: &mut GalleryApp, name: &str) {
+    let node = app
+        .control(name)
+        .unwrap_or_else(|| panic!("a control named {name}"));
+    let r = app.ui.tree().get(node).expect("node").rect();
+    let (x, y) = (
+        f64::from(r.x) + f64::from(r.w) / 2.0,
+        f64::from(r.y) + f64::from(r.h) / 2.0,
+    );
+    send(app, Input::Pointer(Pointer::Motion { x, y }));
+    send(app, Input::Pointer(Pointer::Press { x, y }));
+    send(app, Input::Pointer(Pointer::Release { x, y }));
+}
+
+fn issues(app: &GalleryApp, what: &str) {
+    assert!(app.ui.issues().is_empty(), "{what}: {:?}", app.ui.issues());
+}
+
+#[test]
+fn goldens_of_the_library_viewer_and_editor() {
+    let s = Scratch::new("goldens");
+    let mut app = app(&s.0);
+    issues(&app, "library");
+    let (p, w, h) = render(&mut app);
+    golden("library-dark-x1", &p, w, h);
+    app.set_value_for_tests("appearance", "light");
+    let (p, w, h) = render(&mut app);
+    golden("library-light-x1", &p, w, h);
+    app.set_value_for_tests("appearance", "dark");
+
+    click(&mut app, "IMG_0412.jpg");
+    assert_eq!(app.screen, Screen::Viewer);
+    issues(&app, "viewer");
+    let (p, w, h) = render(&mut app);
+    golden("viewer-dark-x1", &p, w, h);
+
+    click(&mut app, "Edit");
+    assert_eq!(app.screen, Screen::Edit);
+    click(&mut app, "3:2");
+    // Exposure up, warmth down, by the keyboard.
+    let exposure = app.slider("Exposure").expect("the exposure slider");
+    app.ui.refocus(Some(exposure));
+    for _ in 0..12 {
+        send(&mut app, Input::Key(Key::Right));
+    }
+    let warmth = app.slider("Warmth").expect("the warmth slider");
+    app.ui.refocus(Some(warmth));
+    for _ in 0..24 {
+        send(&mut app, Input::Key(Key::Left));
+    }
+    assert_eq!(app.edit().adjust.exposure, 12);
+    assert_eq!(app.edit().adjust.warmth, -24);
+    // The crop's bottom right corner in, and straightened by one and a half degrees.
+    let crop = app.control("Crop").expect("the crop");
+    app.ui.refocus(Some(crop));
+    for _ in 0..12 {
+        send(&mut app, Input::Key(Key::Left));
+        send(&mut app, Input::Key(Key::Up));
+    }
+    let dial = app.control("Straighten, 0\u{b0}").expect("the dial");
+    app.ui.refocus(Some(dial));
+    for _ in 0..3 {
+        send(&mut app, Input::Key(Key::Left));
+    }
+    assert_eq!(app.edit().angle, -15);
+    issues(&app, "editor");
+    let (p, w, h) = render(&mut app);
+    golden("edit-dark-x1", &p, w, h);
+}
+
+#[test]
+fn every_control_is_named_and_browsing_works() {
+    let s = Scratch::new("browse");
+    let mut app = app(&s.0);
+    for name in [
+        "Timeline",
+        "Favourites",
+        "Pictures",
+        "Camera",
+        "Phone",
+        "Screenshots",
+        "Videos",
+        "Select",
+        "Smaller thumbnails",
+        "Larger thumbnails",
+        "Thumbnail size",
+        "VID_0388.mp4, video",
+    ] {
+        assert!(app.control(name).is_some(), "a control named {name}");
+    }
+    click(&mut app, "Phone");
+    issues(&app, "a folder");
+    assert!(app.control("PXL_1.png").is_some());
+    assert!(
+        app.control("IMG_0412.jpg").is_none(),
+        "another folder's picture"
+    );
+    click(&mut app, "Timeline");
+    assert!(app.control("IMG_0412.jpg").is_some());
+    // Larger thumbnails: fewer on the page, the day at the top kept.
+    click(&mut app, "Larger thumbnails");
+    click(&mut app, "Larger thumbnails");
+    issues(&app, "larger");
+    assert!(app.control("Larger thumbnails").is_some());
+    // The wheel moves down the timeline.
+    for _ in 0..4 {
+        send(
+            &mut app,
+            Input::Pointer(Pointer::Motion { x: 600.0, y: 400.0 }),
+        );
+        send(&mut app, Input::Pointer(Pointer::Scroll { dy: 120.0 }));
+    }
+    assert!(app.control("old.png").is_some(), "scrolled to last year");
+}
+
+#[test]
+fn the_viewer_steps_and_keeps_favourites_private() {
+    let s = Scratch::new("viewer");
+    let mut app = app(&s.0);
+    click(&mut app, "IMG_0411.png");
+    let (at, n) = app.viewer_at();
+    assert_eq!(n, 13);
+    assert_eq!(at, 1);
+    send(&mut app, Input::Key(Key::Right));
+    assert_eq!(app.viewer_at().0, 2);
+    send(&mut app, Input::Key(Key::Left));
+    send(&mut app, Input::Key(Key::Left));
+    assert_eq!(app.viewer_at().0, 0);
+    send(&mut app, Input::Key(Key::Left));
+    assert_eq!(app.viewer_at().0, 0, "nothing before the first");
+    click(&mut app, "Next");
+    assert_eq!(app.viewer_at().0, 1);
+    click(&mut app, "Favourite");
+    let path = s.0.join("Pictures/Camera/IMG_0411.png");
+    assert!(app.favourites().contains(&path));
+    let file = s.0.join("state/sash/gallery");
+    let mode = std::fs::metadata(&file).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600);
+    let dir = std::fs::metadata(file.parent().unwrap())
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(dir, 0o700);
+    // A new window reads them back.
+    let again = app_with_store(&s.0);
+    assert!(again.favourites().contains(&path));
+    // Details off and on; the zoom.
+    click(&mut app, "Details");
+    assert!(app.control("Set as wallpaper").is_none());
+    click(&mut app, "Details");
+    click(&mut app, "Zoom in");
+    click(&mut app, "Zoom in");
+    click(&mut app, "Fit");
+    issues(&app, "zoomed");
+    // An ordinary copy cannot set the wallpaper; started by sash-wm it can.
+    let button = app.control("Set as wallpaper").unwrap();
+    assert!(app.ui.tree().is_disabled(button));
+    app.set_can_wallpaper(true);
+    let button = app.control("Set as wallpaper").unwrap();
+    assert!(!app.ui.tree().is_disabled(button));
+    send(&mut app, Input::Key(Key::Escape));
+    assert_eq!(app.screen, Screen::Library);
+    click(&mut app, "Favourites");
+    assert!(app.control("IMG_0411.png").is_some());
+    assert!(app.control("IMG_0412.jpg").is_none());
+}
+
+fn app_with_store(root: &Path) -> GalleryApp {
+    GalleryApp::new(Places {
+        home: Some(root.to_path_buf()),
+        roots: library::watched(root),
+        store: Some(root.join("state/sash/gallery")),
+    })
+}
+
+#[test]
+fn selecting_adds_favourites() {
+    let s = Scratch::new("select");
+    let mut app = app(&s.0);
+    click(&mut app, "Select");
+    click(&mut app, "PXL_1.png");
+    click(&mut app, "PXL_2.png");
+    assert_eq!(app.screen, Screen::Library, "selecting does not open");
+    click(&mut app, "Add 2 to Favourites");
+    assert_eq!(app.favourites().len(), 2);
+    assert!(app.control("Add 2 to Favourites").is_none());
+}
+
+#[test]
+fn editing_saves_copies_that_never_overwrite() {
+    let s = Scratch::new("edit");
+    let mut app = app(&s.0);
+    let original = s.0.join("Pictures/Camera/IMG_0412.jpg");
+    let before = std::fs::read(&original).unwrap();
+    click(&mut app, "IMG_0412.jpg");
+    click(&mut app, "Edit");
+    // Nothing changed: nothing to save.
+    let save = app.control("Save a copy").unwrap();
+    assert!(app.ui.tree().is_disabled(save));
+    click(&mut app, "Rotate");
+    assert_eq!(app.edit().turns, 1);
+    click(&mut app, "1:1");
+    assert_eq!(app.edit().ratio, Ratio::Square);
+    click(&mut app, "Flip");
+    assert!(app.edit().flipped);
+    // Straighten by the keyboard, half a degree a step.
+    let dial = app.control("Straighten, 0\u{b0}").expect("the dial");
+    app.ui.refocus(Some(dial));
+    send(&mut app, Input::Key(Key::Right));
+    send(&mut app, Input::Key(Key::Right));
+    send(&mut app, Input::Key(Key::Right));
+    assert_eq!(app.edit().angle, 15);
+    // The crop's corner by the keyboard.
+    let crop = app.control("Crop").unwrap();
+    app.ui.refocus(Some(crop));
+    let c0 = app.edit().crop;
+    send(&mut app, Input::Key(Key::Left));
+    let c1 = app.edit().crop;
+    assert!(c1.w < c0.w, "the right edge moved in");
+    click(&mut app, "Save a copy");
+    assert_eq!(app.screen, Screen::Viewer);
+    let copy = s.0.join("Pictures/Camera/IMG_0412 (edited).png");
+    let saved = sash_gallery::picture::decode(&std::fs::read(&copy).unwrap()).unwrap();
+    // The fixture is 96 x 64; a quarter turn makes it 64 x 96, cropped square.
+    let (w, h) = saved.size();
+    assert!(w.abs_diff(h) <= 1 && w <= 64, "{w} x {h}");
+    assert_eq!(
+        std::fs::read(&original).unwrap(),
+        before,
+        "the original is untouched"
+    );
+    // Again: a new name.
+    click(&mut app, "Edit");
+    click(&mut app, "Rotate");
+    click(&mut app, "Save a copy");
+    assert!(s.0.join("Pictures/Camera/IMG_0412 (edited 2).png").exists());
+    assert!(copy.exists());
+    // Cancel and Escape leave without saving.
+    click(&mut app, "Edit");
+    click(&mut app, "Rotate");
+    click(&mut app, "Cancel");
+    assert_eq!(app.screen, Screen::Viewer);
+    assert!(!s.0.join("Pictures/Camera/IMG_0412 (edited 3).png").exists());
+}
+
+#[test]
+fn opening_a_picture_shows_its_folder() {
+    let s = Scratch::new("open");
+    let mut app = app_with_store(&s.0);
+    app.set_size(SIZE);
+    let _ = pictures(&s.0);
+    app.open_path(&s.0.join("Pictures/Phone/PXL_2.png"));
+    assert_eq!(app.screen, Screen::Viewer);
+    let (_, n) = app.viewer_at();
+    assert_eq!(n, 3, "the folder's three pictures");
+    issues(&app, "opened");
+    // Not a picture, a relative path, a folder: nothing opens.
+    let mut other = app_with_store(&s.0);
+    other.open_path(Path::new("Pictures/Phone/PXL_2.png"));
+    other.open_path(&s.0.join("Pictures"));
+    other.open_path(&s.0.join("nothing.png"));
+    assert_eq!(other.screen, Screen::Library);
+}
+
+/// A video is listed and shown, and says it cannot play. Playing it waits for a
+/// decoder Sash may use (GStreamer's Rust crates pull a build dependency whose licence
+/// is outside deny.toml's list: docs/plan.md, "Gallery").
+#[test]
+fn a_video_is_shown_but_not_played() {
+    let s = Scratch::new("video");
+    let mut app = app(&s.0);
+    click(&mut app, "VID_0388.mp4, video");
+    assert_eq!(app.screen, Screen::Viewer);
+    let edit = app.control("Edit").unwrap();
+    assert!(app.ui.tree().is_disabled(edit), "a video is not edited");
+    issues(&app, "video");
+}
+
+#[test]
+#[ignore = "skipped: video playback is not built (GStreamer's crates need target-lexicon, Apache-2.0 WITH LLVM-exception, outside deny.toml; reported to the owner)"]
+fn video_plays_from_videotestsrc() {
+    unreachable!("no video decoder in Gallery yet");
+}
+
+fn centre(app: &GalleryApp, node: sash_ui::tree::NodeId) -> (f64, f64) {
+    let r = app.ui.tree().get(node).expect("node").rect();
+    (
+        f64::from(r.x) + f64::from(r.w) / 2.0,
+        f64::from(r.y) + f64::from(r.h) / 2.0,
+    )
+}
+
+/// The pointer drags the sliders, the crop's corners and the dial; each motion counts
+/// (the widgets are not built again under the pointer).
+#[test]
+fn pointer_drags() {
+    let s = Scratch::new("drags");
+    let mut app = app(&s.0);
+    // The thumbnail size: from the middle to the right end.
+    let slider = app
+        .control("Thumbnail size")
+        .map(|_| ())
+        .and(app.zoom_slider());
+    let slider = slider.expect("the size slider");
+    let (x, y) = centre(&app, slider);
+    let r = app.ui.tree().get(slider).unwrap().rect();
+    send(&mut app, Input::Pointer(Pointer::Motion { x, y }));
+    send(&mut app, Input::Pointer(Pointer::Press { x, y }));
+    send(&mut app, Input::Pointer(Pointer::Motion { x: x + 8.0, y }));
+    send(
+        &mut app,
+        Input::Pointer(Pointer::Motion {
+            x: f64::from(r.right()) + 20.0,
+            y,
+        }),
+    );
+    send(
+        &mut app,
+        Input::Pointer(Pointer::Release {
+            x: f64::from(r.right()) + 20.0,
+            y,
+        }),
+    );
+    assert_eq!(app.zoom(), 4, "dragged to the largest");
+
+    click(&mut app, "IMG_0412.jpg");
+    click(&mut app, "Edit");
+    let exposure = app.slider("Exposure").unwrap();
+    let (x, y) = centre(&app, exposure);
+    send(&mut app, Input::Pointer(Pointer::Motion { x, y }));
+    send(&mut app, Input::Pointer(Pointer::Press { x, y }));
+    send(&mut app, Input::Pointer(Pointer::Motion { x: x + 10.0, y }));
+    let first = app.edit().adjust.exposure;
+    send(&mut app, Input::Pointer(Pointer::Motion { x: x + 40.0, y }));
+    send(
+        &mut app,
+        Input::Pointer(Pointer::Release { x: x + 40.0, y }),
+    );
+    let second = app.edit().adjust.exposure;
+    assert!(first > 0 && second > first, "{first} then {second}");
+
+    // The crop's top left corner, dragged in.
+    let (px, py, w, h) = app.edit_picture_rect().expect("the picture");
+    let (x, y) = (f64::from(px) + 1.0, f64::from(py) + 1.0);
+    send(&mut app, Input::Pointer(Pointer::Motion { x, y }));
+    send(&mut app, Input::Pointer(Pointer::Press { x, y }));
+    send(
+        &mut app,
+        Input::Pointer(Pointer::Motion {
+            x: x + f64::from(w) / 4.0,
+            y: y + f64::from(h) / 4.0,
+        }),
+    );
+    send(
+        &mut app,
+        Input::Pointer(Pointer::Release {
+            x: x + f64::from(w) / 4.0,
+            y: y + f64::from(h) / 4.0,
+        }),
+    );
+    let c = app.edit().crop;
+    assert!(
+        (c.x - 0.25).abs() < 0.02 && (c.y - 0.25).abs() < 0.02,
+        "{c:?}"
+    );
+    assert!((c.x + c.w - 1.0).abs() < 1e-4, "the opposite corner stays");
+
+    // The dial: pressed right of its middle, then dragged left of it.
+    let dial = app.control("Straighten, 0\u{b0}").expect("the dial");
+    let (x, y) = centre(&app, dial);
+    send(&mut app, Input::Pointer(Pointer::Motion { x: x + 21.0, y }));
+    send(&mut app, Input::Pointer(Pointer::Press { x: x + 21.0, y }));
+    assert_eq!(app.edit().angle, 20, "two degrees right");
+    send(&mut app, Input::Pointer(Pointer::Motion { x: x - 31.5, y }));
+    send(
+        &mut app,
+        Input::Pointer(Pointer::Release { x: x - 31.5, y }),
+    );
+    assert_eq!(app.edit().angle, -30, "three degrees left");
+}

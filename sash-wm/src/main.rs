@@ -43,6 +43,7 @@ mod decorations;
 mod display_mode;
 mod dmabuf;
 mod focus;
+mod gallery;
 mod ghosts;
 mod glyphs;
 mod grab;
@@ -68,8 +69,10 @@ mod shell;
 mod shell_process;
 mod state;
 mod surface;
+mod switcher;
 #[cfg(debug_assertions)]
 mod synthetic;
+mod system_monitor;
 #[cfg(test)]
 mod tests;
 mod text_editor;

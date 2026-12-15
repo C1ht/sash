@@ -107,6 +107,13 @@ pub struct Settings {
     /// `software.online`, on or off, default on). Software applies it; sash-wm only
     /// keeps it.
     pub software_online: bool,
+    /// The Calculator's currency rates (owner, 2026-12-15: key `calculator.online`,
+    /// on or off, default on). The Calculator applies it; sash-wm only keeps it.
+    pub calculator_online: bool,
+    /// The desktop folder's items on the wallpaper (owner, 2026-12-15: key
+    /// `desktop.icons`, on or off, default on). The shell applies it; sash-wm only
+    /// keeps it (and gives the desktop the keyboard on mod+D only while it is on).
+    pub desktop_icons: bool,
     /// The lock screen preset in use (1 to LOCK_PRESETS) and the presets
     /// (docs/lock-screen-customization-investigation.md; owner, 2026-12-15): each an
     /// empty value (no preset) or `lock_preset_value`'s form. The shell shows them,
@@ -147,6 +154,8 @@ impl Default for Settings {
             night_light_warmth: crate::night_light::DEFAULT_WARMTH,
             monitor_mode: "automatic".into(),
             software_online: true,
+            calculator_online: true,
+            desktop_icons: true,
             lock_preset: 1,
             lock_presets: std::array::from_fn(|i| {
                 // The first preset is today's lock screen: the music card in the middle
@@ -162,7 +171,7 @@ impl Default for Settings {
 }
 
 /// Every key, in the order they are sent.
-pub const KEYS: [&str; 36] = [
+pub const KEYS: [&str; 38] = [
     "appearance",
     "accent",
     "effects.dim",
@@ -190,6 +199,8 @@ pub const KEYS: [&str; 36] = [
     "night_light.to",
     "night_light.warmth",
     "software.online",
+    "calculator.online",
+    "desktop.icons",
     "lock.preset",
     "lock.preset.1",
     "lock.preset.2",
@@ -414,6 +425,8 @@ impl Settings {
             "night_light.to" => crate::night_light::time_text(self.night_light_to),
             "night_light.warmth" => self.night_light_warmth.to_string(),
             "software.online" => on_off(self.software_online),
+            "calculator.online" => on_off(self.calculator_online),
+            "desktop.icons" => on_off(self.desktop_icons),
             "lock.preset" => self.lock_preset.to_string(),
             k if k.starts_with("lock.preset.") => {
                 let n: usize = k["lock.preset.".len()..].parse().ok()?;
@@ -507,6 +520,8 @@ impl Settings {
             "icon_theme" if theme_name(value) => self.icon_theme = value.into(),
             "clock.24_hour" => self.clock_24_hour = parse_on_off(value).ok_or(invalid)?,
             "software.online" => self.software_online = parse_on_off(value).ok_or(invalid)?,
+            "calculator.online" => self.calculator_online = parse_on_off(value).ok_or(invalid)?,
+            "desktop.icons" => self.desktop_icons = parse_on_off(value).ok_or(invalid)?,
             "lock.preset" => {
                 let v: u8 = value.parse().map_err(|_| invalid)?;
                 if !(1..=LOCK_PRESETS as u8).contains(&v) {
@@ -843,17 +858,22 @@ impl Dispatch<SashSettingsV1, ()> for Sash {
 }
 
 /// Who may change a setting: Settings any; the shell only the appearance (quick
-/// settings' Dark mode, owner 2026-12-13); every other client none.
+/// settings' Dark mode, owner 2026-12-13); Gallery only the wallpaper ("Set as
+/// wallpaper", 2026-12-15); every other client none.
 fn may_set(role: Option<Role>, key: &str) -> bool {
     match role {
         Some(Role::Settings) => true,
         Some(Role::Shell) => SHELL_KEYS.contains(&key),
+        Some(Role::Gallery) => GALLERY_KEYS.contains(&key),
         _ => false,
     }
 }
 
 /// The settings the shell may change.
 const SHELL_KEYS: [&str; 1] = ["appearance"];
+
+/// The settings Gallery may change.
+const GALLERY_KEYS: [&str; 1] = ["wallpaper"];
 
 #[cfg(test)]
 mod tests {
@@ -1005,6 +1025,10 @@ mod tests {
             ("night_light.warmth", "2700"),
             ("software.online", "1"),
             ("software.online", ""),
+            ("calculator.online", "yes"),
+            ("calculator.online", ""),
+            ("desktop.icons", "yes"),
+            ("desktop.icons", ""),
         ] {
             assert_eq!(s.set(key, bad), Err(Refusal::InvalidValue), "{key}={bad}");
         }

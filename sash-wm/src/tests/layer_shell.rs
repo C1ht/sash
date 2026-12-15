@@ -21,7 +21,7 @@ use super::{
     },
     harness::{
         Harness,
-        keys::{ALT, F, Q},
+        keys::{ALT, C, F},
     },
 };
 use crate::{
@@ -263,8 +263,9 @@ fn window_keybinds_do_nothing_while_an_exclusive_surface_holds_the_keyboard() {
                     | Action::StartShell
                     | Action::Lock
                     | Action::Media(_)
+                    | Action::StartSystemMonitor
             )),
-        "quit, the launcher, the shell restart, lock and the media keys are the only global \
+        "quit, the launcher, the shell restart, lock, the media keys and the System monitor are the only global \
          table actions"
     );
     let mut harness = Harness::new();
@@ -278,15 +279,15 @@ fn window_keybinds_do_nothing_while_an_exclusive_surface_holds_the_keyboard() {
         server.on_server(|h| {
             h.chord(&[ALT, F]);
             assert_eq!(h.mode_of(1), Some(Mode::Tiled), "mod+F did nothing");
-            h.chord(&[ALT, Q]);
-            assert_eq!(h.mapped_windows(), 1, "mod+Q did nothing");
+            h.chord(&[ALT, C]);
+            assert_eq!(h.mapped_windows(), 1, "mod+C did nothing");
         });
         window.roundtrip();
         assert!(!window.events.close_requested);
         p.roundtrip();
         // Only the modifier itself is delivered, as for every keybind.
         assert!(
-            !p.events.keys_pressed.contains(&F) && !p.events.keys_pressed.contains(&Q),
+            !p.events.keys_pressed.contains(&F) && !p.events.keys_pressed.contains(&C),
             "the keys are kept from clients too"
         );
         // Exclusive on the bottom layer behaves like on_demand: keybinds work.
@@ -301,7 +302,7 @@ fn window_keybinds_do_nothing_while_an_exclusive_surface_holds_the_keyboard() {
     });
 }
 
-/// mod+Q pressed while an exclusive surface holds the keyboard, the surface closes,
+/// mod+C pressed while an exclusive surface holds the keyboard, the surface closes,
 /// then Q is released: nothing happens to the window and no key reaches it.
 #[test]
 fn an_exclusive_surface_closing_while_a_keybind_is_held() {
@@ -315,13 +316,13 @@ fn an_exclusive_surface_closing_while_a_keybind_is_held() {
         let launcher = p.map_layer(&centered(Layer::Overlay, KeyboardInteractivity::Exclusive));
         server.on_server(|h| {
             h.key(ALT, KeyState::Pressed);
-            h.key(Q, KeyState::Pressed);
+            h.key(C, KeyState::Pressed);
         });
         launcher.layer.destroy();
         launcher.surface.destroy();
         p.roundtrip();
         server.on_server(|h| {
-            h.key(Q, KeyState::Released);
+            h.key(C, KeyState::Released);
             h.key(ALT, KeyState::Released);
             assert_eq!(h.mapped_windows(), 1);
         });
@@ -332,8 +333,8 @@ fn an_exclusive_surface_closing_while_a_keybind_is_held() {
             "focus is back"
         );
         assert!(
-            !window.events.keys_pressed.contains(&Q),
-            "Q never reached the window"
+            !window.events.keys_pressed.contains(&C),
+            "C never reached the window"
         );
         assert!(!window.events.close_requested);
     });

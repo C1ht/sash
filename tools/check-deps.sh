@@ -68,30 +68,34 @@ if grep -q '^sash-wm@' <<< "$ui_all"; then
 fi
 # D-Bus (CLAUDE.md, "Wallpapers and D-Bus"): only sash-shell and sash-settings connect;
 # sash-wm's normal and build tree holds neither them nor zbus or its runtime.
-for crate in sash-shell sash-settings sash-files sash-software sash-text-editor zbus zbus_names zvariant async-io async-executor; do
+for crate in sash-shell sash-settings sash-files sash-software sash-text-editor sash-gallery sash-system-monitor sash-calculator zbus zbus_names zvariant async-io async-executor; do
     if grep -q "^$crate@" <<< "$wm"; then
         echo "FAIL: sash-wm's normal or build tree contains $crate"
         failed=1
     fi
 done
 # Control: zbus is in sash-shell's tree, so the check above is not vacuous.
-if ! tree sash-shell normal,build | grep -q '^zbus@'; then
+# (Each tree is read whole first: under pipefail, grep -q stopping at the first match
+# could end the pipe early and fail the check by chance.)
+shell_tree=$(tree sash-shell normal,build)
+if ! grep -q '^zbus@' <<< "$shell_tree"; then
     echo "FAIL: control: sash-shell has no zbus, the D-Bus check is stale"
     failed=1
 fi
 # Control: the dev-dependency is there, so the edge check above is not vacuous.
-if ! tree sash-wm normal,build,dev | grep -q '^sash-ui@'; then
+wm_dev=$(tree sash-wm normal,build,dev)
+if ! grep -q '^sash-ui@' <<< "$wm_dev"; then
     echo "FAIL: control: sash-wm has no sash-ui dev-dependency, the check is stale"
     failed=1
 fi
 # The shipped binaries (the trixie build) are each built with -p and one package (the
 # shell and Settings since the usable desktop step, Files since F1, Software since W1): sash-wm with -p sash-wm, the
 # configuration this check covers; a workspace build would unify features with sash-ui's.
-if grep -E '^cargo build' tools/vm/build-iso.sh | grep -vqE -- '-p (sash-wm|sash-shell|sash-settings|sash-files|sash-software|sash-text-editor)( |$)'; then
+if grep -E '^cargo build' tools/vm/build-iso.sh | grep -vqE -- '-p (sash-wm|sash-shell|sash-settings|sash-files|sash-software|sash-text-editor|sash-gallery|sash-system-monitor|sash-calculator)( |$)'; then
     echo "FAIL: tools/vm/build-iso.sh has a cargo build that is not -p of one package"
     failed=1
 fi
 if [ "$failed" -ne 0 ]; then
     exit 1
 fi
-echo "ok: sash-wm's normal and build tree holds no sash-ui and none of its ${#CLIENT_ONLY[@]} client-only crates, no sash-shell, no sash-files, no sash-software, no sash-text-editor and no zbus; sash-ui does not depend on sash-wm"
+echo "ok: sash-wm's normal and build tree holds no sash-ui and none of its ${#CLIENT_ONLY[@]} client-only crates, no sash-shell, no sash-files, no sash-software, no sash-text-editor, no sash-gallery, no sash-system-monitor and no zbus; sash-ui does not depend on sash-wm"
