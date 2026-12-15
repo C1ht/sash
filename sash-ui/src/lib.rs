@@ -33,6 +33,7 @@ pub mod tree;
 pub mod ui;
 pub mod user_files;
 pub mod wallpaper;
+pub mod zone;
 
 pub use canvas::{Canvas, Color};
 pub use damage::Damage;

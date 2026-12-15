@@ -2583,3 +2583,94 @@ fn the_lock_preset_editor() {
     assert!(app.ui.issues().is_empty(), "{:?}", app.ui.issues());
     golden("settings-lock-editor-dark-x1", &pixels, w, h);
 }
+
+fn cities(value: &str) -> Vec<String> {
+    sash_shell::lock_presets::Preset::parse(value)
+        .unwrap()
+        .cities
+}
+
+/// The world clock: added with London, New York and Tokyo; a city changed through the
+/// chooser (a region, then a city from the given list, never the system's), one removed,
+/// one added; the calendar beside it. The chooser's picture is a golden.
+#[test]
+fn the_world_clock_cities() {
+    let mut app = lock_app();
+    app.set_zones_for_tests(
+        [
+            "Europe/London",
+            "Europe/Copenhagen",
+            "America/New_York",
+            "America/Argentina/Buenos_Aires",
+            "Asia/Tokyo",
+            "Asia/Kolkata",
+            "UTC",
+        ]
+        .map(str::to_owned)
+        .to_vec(),
+    );
+    let _ = press_named(&mut app, "Customize");
+    let r = press_named(&mut app, "Add World clock");
+    assert_eq!(
+        r.settings[0].1,
+        "widgets=clock:2:0:Europe/London;America/New_York;Asia/Tokyo,music:2:2|desktop=on"
+    );
+    echo(&mut app, &r);
+    let r = press_named(&mut app, "Add Calendar");
+    assert!(r.settings[0].1.contains("calendar:"), "{}", r.settings[0].1);
+    echo(&mut app, &r);
+    let _ = draw(&mut app);
+    assert!(app.ui.issues().is_empty(), "{:?}", app.ui.issues());
+    assert!(named(&app, "Add a city").is_none(), "three cities already");
+    let _ = press_named(&mut app, "Change New York");
+    let (w, h) = WINDOW;
+    let pixels = draw(&mut app);
+    assert!(app.ui.issues().is_empty(), "{:?}", app.ui.issues());
+    assert!(texts(&app).iter().any(|t| t == "Choose a city"));
+    assert!(named(&app, "Argentina / Buenos Aires").is_some());
+    let city = named(&app, "New York").unwrap();
+    assert!(
+        app.ui
+            .semantics()
+            .iter()
+            .any(|x| x.id == city && x.checked == Some(true)),
+        "the city now"
+    );
+    golden("settings-lock-cities-dark-x1", &pixels, w, h);
+    let _ = press_named(&mut app, "Region Asia");
+    let _ = draw(&mut app);
+    let r = press_named(&mut app, "Kolkata");
+    assert!(
+        r.settings[0]
+            .1
+            .contains(":Europe/London;Asia/Kolkata;Asia/Tokyo"),
+        "{}",
+        r.settings[0].1
+    );
+    echo(&mut app, &r);
+    let _ = draw(&mut app);
+    assert!(texts(&app).iter().any(|t| t == "World clock cities"));
+    let r = press_named(&mut app, "Remove Tokyo");
+    assert_eq!(cities(&r.settings[0].1), ["Europe/London", "Asia/Kolkata"]);
+    echo(&mut app, &r);
+    let _ = draw(&mut app);
+    let _ = press_named(&mut app, "Add a city");
+    let _ = draw(&mut app);
+    let _ = press_named(&mut app, "Region Other");
+    let _ = draw(&mut app);
+    let r = press_named(&mut app, "UTC");
+    assert_eq!(
+        cities(&r.settings[0].1),
+        ["Europe/London", "Asia/Kolkata", "UTC"]
+    );
+    echo(&mut app, &r);
+    let _ = draw(&mut app);
+    // Removing the clock takes its cities with it.
+    let r = press_named(&mut app, "Remove World clock");
+    assert!(!r.settings[0].1.contains("clock:"), "{}", r.settings[0].1);
+    assert!(!r.settings[0].1.contains("London"), "{}", r.settings[0].1);
+    echo(&mut app, &r);
+    let _ = draw(&mut app);
+    assert!(named(&app, "Change London").is_none());
+    assert!(app.ui.issues().is_empty(), "{:?}", app.ui.issues());
+}

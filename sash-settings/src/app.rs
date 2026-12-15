@@ -509,6 +509,14 @@ enum Target {
     LockSize(usize, usize, u8),
     LockMove(usize, usize, i8),
     LockRemove(usize, usize),
+    /// The world clock's cities: choose one (its index; None: back to the editor),
+    /// remove one (slot, index), the chooser's region and page, a city chosen (slot,
+    /// index, zone).
+    LockCity(Option<usize>),
+    LockRemoveCity(usize, usize),
+    LockCityRegion(String),
+    LockCityPage(usize),
+    LockSetCity(usize, usize, String),
 }
 
 /// Where the keyboard goes after a gallery step (the gallery reuses targets, so the
@@ -2962,7 +2970,12 @@ impl SettingsApp {
                         | Target::LockAdd(..)
                         | Target::LockSize(..)
                         | Target::LockMove(..)
-                        | Target::LockRemove(..)),
+                        | Target::LockRemove(..)
+                        | Target::LockCity(_)
+                        | Target::LockRemoveCity(..)
+                        | Target::LockCityRegion(_)
+                        | Target::LockCityPage(_)
+                        | Target::LockSetCity(..)),
                     ) => {
                         if self.lock_target(t, &mut out) {
                             rebuild = true;
@@ -3361,6 +3374,11 @@ impl SettingsApp {
     /// The time and date the lock screen previews show (tests: goldens stay the same).
     pub fn set_preview_clock(&mut self, time: &str, date: &str) {
         self.lock.clock = Some((time.to_owned(), date.to_owned()));
+    }
+
+    /// The zones the world clock's chooser offers (tests: never the system's list).
+    pub fn set_zones_for_tests(&mut self, zones: Vec<String>) {
+        self.lock.zones = Some(zones);
     }
 
     pub fn apply_settings_for_tests(&mut self) {

@@ -40,6 +40,19 @@ fn shown() -> Shown {
         notes: vec![note("Messages", 2, "14:20"), note("Calendar", 1, "14:05")],
         initial: "A".into(),
         message: None,
+        // Tuesday 15 December 2026, 12:00 UTC.
+        today: Some(sash_ui::clock::Local {
+            hour: 12,
+            minute: 0,
+            second: 0,
+            weekday: 2,
+            day: 15,
+            month: 11,
+            year: 2026,
+        }),
+        epoch: 1_797_336_000,
+        // Copenhagen in winter.
+        here: 3600,
     }
 }
 
@@ -343,58 +356,56 @@ fn both_views_draw_at_every_scale() {
     }
 }
 
-/// With Animations on, the views change by fading (owner, 2026-12-14): what arrives
-/// takes input at once and fades in, rising; what leaves takes none from the start
-/// and fades out. The view shown ends 76 from the bottom (the mockup), so the block
-/// glides by the difference; only the drawing waits.
+/// Waking and going idle move nothing (owner, 2026-12-15): the password view fades in
+/// where the hint was (the hint on the field's line), the block above stays; what
+/// arrives takes input at once, what leaves takes none from the start. The view ends 76
+/// from the bottom in both. Only the drawing waits.
 #[test]
-fn the_views_fade_and_the_block_glides() {
+fn the_views_fade_in_place() {
     let ms = Duration::from_millis;
     let mut s = screen(Mode::Idle);
     s.set_animated(true);
     let rect = |s: &LockScreen, id| s.ui.tree().get(id).unwrap().rect();
-    let name = s
-        .parts
-        .cards
-        .expect("the cards (they glide with the block)");
+    let cards = s.parts.cards.expect("the cards");
     let field = s.field().expect("the field");
     let hint = s.parts.hint.expect("the hint");
     let active = s.parts.active.expect("the active view");
-    assert_eq!(
-        rect(&s, hint).bottom(),
-        800 - BOTTOM,
-        "idle: the mockup's place"
+    assert_eq!(rect(&s, active).bottom(), 800 - BOTTOM);
+    let idle_cards = rect(&s, cards);
+    let words = s.parts.shadowed.iter().copied().find(|&n| {
+        s.ui.tree().get(n).and_then(|n| n.label_text()).is_some_and(
+            |(t, _)| matches!(t, Text::Own(o) if o.as_ref() == "Press any key to unlock"),
+        )
+    });
+    let words = rect(&s, words.expect("the hint's text"));
+    let laid = rect(&s, field);
+    let centre = |r: Rect| r.y * 2 + r.h;
+    assert!(
+        (centre(words) - centre(laid)).abs() <= 2,
+        "the hint on the field's line: {words:?} {laid:?}"
     );
-    let idle_name = rect(&s, name);
     assert!(!s.ui.tree().is_focusable(field), "no field while idle");
     assert_eq!(s.ui.drawn_opacity(field), 0.0);
 
     s.set_mode(Mode::Active, ms(1000));
-    assert_eq!(rect(&s, active).bottom(), 800 - BOTTOM);
-    let active_name = rect(&s, name);
-    assert!(active_name.y < idle_name.y, "the block makes room");
-    assert_eq!(s.ui.drawn_rect(name), Some(idle_name), "drawn where it was");
+    assert_eq!(rect(&s, cards), idle_cards, "the block stays");
+    assert_eq!(rect(&s, field), laid);
     assert_eq!(s.ui.focused(), Some(field), "typing goes in at once");
     assert!(names(&s).contains(&"Sleep".to_owned()));
     assert!(s.ui.tree().is_inert(hint), "the hint takes nothing");
     s.ui.advance(ms(1000) + IN / 2);
     let half = s.ui.drawn_opacity(field);
     assert!(half > 0.0 && half < 1.0, "fading in: {half}");
-    let drawn = s.ui.drawn_rect(field).unwrap();
-    let laid = rect(&s, field);
-    assert!(drawn.y > laid.y, "rising: {drawn:?} {laid:?}");
-    let mid = s.ui.drawn_rect(name).unwrap().y;
-    assert!(mid < idle_name.y && mid > active_name.y, "gliding: {mid}");
+    assert_eq!(s.ui.drawn_rect(field), Some(laid), "in place, no rise");
+    assert_eq!(s.ui.drawn_rect(cards), Some(idle_cards), "nothing glides");
     assert!(s.ui.drawn_opacity(hint) < 1.0);
     s.ui.advance(ms(1000) + IN);
     assert!(!s.ui.animating());
     assert_eq!(s.ui.drawn_opacity(field), 1.0);
     assert_eq!(s.ui.drawn_opacity(hint), 0.0);
-    assert_eq!(s.ui.drawn_rect(field), Some(laid));
-    assert_eq!(s.ui.drawn_rect(name), Some(active_name));
 
-    // Back to idle: the field takes nothing from the start (and is emptied); the
-    // block stays while it fades out, then glides down to the mockup's place.
+    // Back to idle: the field takes nothing from the start (and is emptied); nothing
+    // moves while it fades out or after.
     let frames = |s: &mut LockScreen, from: Duration, to: Duration| {
         let mut t = from;
         while t < to {
@@ -407,31 +418,22 @@ fn the_views_fade_and_the_block_glides() {
     assert!(!s.ui.tree().is_focusable(field));
     assert!(!names(&s).contains(&"Sleep".to_owned()));
     assert_eq!(s.ui.field_text(field), Some(""));
-    assert_eq!(rect(&s, name), active_name, "stays while the field fades");
     frames(&mut s, ms(2000), ms(2000) + OUT / 2);
     let out = s.ui.drawn_opacity(field);
     assert!(out > 0.0 && out < 1.0, "fading out: {out}");
     assert_eq!(rect(&s, field).h, laid.h, "drawn whole while it fades");
-    frames(&mut s, ms(2000) + OUT / 2, ms(2000) + OUT + ms(16));
-    assert_eq!(rect(&s, name), idle_name, "then the block goes down");
-    assert!(s.animating(), "gliding");
-    let glide = s.ui.drawn_rect(name).unwrap().y;
-    assert!(glide < idle_name.y, "from where it was: {glide}");
-    // Interrupted: back to active from where it is drawn, not from a jump.
-    let t = ms(2000) + OUT + ms(64);
-    frames(&mut s, ms(2000) + OUT + ms(16), t);
-    let drawn_then = s.ui.drawn_rect(name).unwrap();
+    // Interrupted: back to active from the drawn opacity.
+    let t = ms(2000) + OUT / 2;
     s.set_mode(Mode::Active, t);
-    assert_eq!(s.ui.drawn_rect(name), Some(drawn_then));
     frames(&mut s, t, ms(3000));
     assert!(!s.animating());
-    assert_eq!(s.ui.drawn_rect(name), Some(active_name));
     s.set_mode(Mode::Idle, ms(3000));
     frames(&mut s, ms(3000), ms(4000));
     assert!(!s.animating());
     assert_eq!(s.ui.drawn_opacity(field), 0.0);
     assert_eq!(s.ui.drawn_opacity(hint), 1.0);
-    assert_eq!(s.ui.drawn_rect(name), Some(idle_name));
+    assert_eq!(rect(&s, cards), idle_cards);
+    assert_eq!(s.ui.drawn_rect(cards), Some(idle_cards));
 }
 
 /// A question takes focus on Cancel: Enter pressed again (or held) never restarts or
@@ -840,9 +842,20 @@ fn the_media_card_takes_its_own_clicks() {
 fn first_picture_time_at_5120x1440() {
     let (w, h) = (5120u32, 1440u32);
     let paper = wallpaper(w, h);
-    for round in 0..3 {
+    use crate::lock_presets::Kind;
+    let full = vec![widget(Kind::Calendar, 3, 0), widget(Kind::WorldClock, 3, 3)];
+    for (round, row) in [
+        (0, None),
+        (1, None),
+        (2, None),
+        (0, Some(&full)),
+        (1, Some(&full)),
+    ] {
         let t0 = std::time::Instant::now();
         let mut s = LockScreen::new(loader(), shown());
+        if let Some(row) = row {
+            s.set_widgets(row.clone());
+        }
         s.set_mode(Mode::Idle, Duration::ZERO);
         s.configure((w, h));
         let made = t0.elapsed();
@@ -861,7 +874,10 @@ fn first_picture_time_at_5120x1440() {
             Canvas::new(&mut pixels, w, h, Rect::new(0, 0, w as i32, h as i32)).expect("canvas");
         s.draw(&mut canvas, Wallpaper::Pixels(&paper, (w, h)));
         let second = t2.elapsed();
-        eprintln!("round {round}: made {made:?}, first draw {first:?}, second draw {second:?}");
+        let what = if row.is_some() { "full row" } else { "music" };
+        eprintln!(
+            "{what}, round {round}: made {made:?}, first draw {first:?}, second draw {second:?}"
+        );
     }
 }
 
@@ -1025,14 +1041,26 @@ fn a_narrow_screen_keeps_what_fits() {
 #[test]
 #[ignore]
 fn preview_time() {
-    for size in [(182u32, 89u32), (779, 233)] {
+    use crate::lock_presets::Kind;
+    for (size, full) in [
+        ((182u32, 89u32), false),
+        ((779, 233), false),
+        ((182, 89), true),
+        ((779, 233), true),
+    ] {
         let mut times = Vec::new();
         for _ in 0..11 {
             let t = std::time::Instant::now();
             let logical = (720 * size.0 / size.1, 720);
+            let mut preset = crate::lock_presets::Preset::empty();
+            if full {
+                preset.widgets = vec![widget(Kind::Calendar, 3, 0), widget(Kind::WorldClock, 3, 3)];
+            } else {
+                preset.widgets.push(music(2, 2));
+            }
             let px = preview(
                 loader(),
-                vec![music(2, 2)],
+                &preset,
                 size == (779, 233),
                 {
                     let (a, b) =
@@ -1045,11 +1073,254 @@ fn preview_time() {
             );
             times.push(t.elapsed());
             assert_eq!(px.len() as u32, size.0 * size.1 * 4);
+            if let (Some(dir), true) = (std::env::var_os("SASH_LOCK_RENDER"), full) {
+                let name = format!("lock-preview-full-{}.png", size.0);
+                let file = std::fs::File::create(std::path::Path::new(&dir).join(name))
+                    .expect("render file");
+                let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), size.0, size.1);
+                encoder.set_color(png::ColorType::Rgba);
+                encoder.set_depth(png::BitDepth::Eight);
+                let mut writer = encoder.write_header().expect("png header");
+                writer.write_image_data(&px).expect("png data");
+            }
         }
         times.sort();
         eprintln!(
-            "preview {size:?}: median {:?}, max {:?}",
-            times[5], times[10]
+            "preview {size:?}{}: median {:?}, max {:?}",
+            if full { ", full row" } else { "" },
+            times[5],
+            times[10]
         );
     }
+}
+
+fn widget(kind: crate::lock_presets::Kind, size: u8, cell: u8) -> crate::lock_presets::Widget {
+    crate::lock_presets::Widget { kind, size, cell }
+}
+
+/// The calendar and the world clock fill the row (6 cells at 1280 wide): today's
+/// weekday, day and month, this month and the next; London, New York and Tokyo at
+/// 12:00 UTC on 15 December 2026.
+#[test]
+fn the_calendar_and_the_world_clock() {
+    use crate::lock_presets::Kind;
+    let mut s = tall(Mode::Idle);
+    s.set_widgets(vec![
+        widget(Kind::Calendar, 3, 0),
+        widget(Kind::WorldClock, 3, 3),
+    ]);
+    assert_eq!(s.ui.issues(), vec![]);
+    let all = labels(&s);
+    for want in ["Tuesday", "15", "December", "January", "31"] {
+        assert!(all.iter().any(|l| l == want), "{want} in {all:?}");
+    }
+    let calendar = rect_of(&s, node_named(&s, "Calendar"));
+    let clock = rect_of(&s, node_named(&s, "World clock"));
+    assert_eq!((calendar.w, calendar.h), (572, WIDGET_HEIGHT));
+    assert_eq!(clock.x - (calendar.x + calendar.w), CELL_GAP);
+    if !std::path::Path::new("/usr/share/zoneinfo/Asia/Tokyo").exists() {
+        println!("  skipped: tzdata not installed");
+        return;
+    }
+    for (city, time) in [
+        ("London", "12:00"),
+        ("New York", "07:00"),
+        ("Tokyo", "21:00"),
+    ] {
+        assert!(all.iter().any(|l| l == city), "{city} in {all:?}");
+        assert!(all.iter().any(|l| l == time), "{time} in {all:?}");
+    }
+    for note in ["Today, -1 h", "Today, -6 h", "Today, +8 h"] {
+        assert!(all.iter().any(|l| l == note), "{note} in {all:?}");
+    }
+}
+
+/// A minute later the clocks change in place (the same labels, the focus kept); a new
+/// day builds the calendar again.
+#[test]
+fn the_clocks_tick_and_the_calendar_turns() {
+    use crate::lock_presets::Kind;
+    if !std::path::Path::new("/usr/share/zoneinfo/Europe/London").exists() {
+        println!("  skipped: tzdata not installed");
+        return;
+    }
+    let mut s = tall(Mode::Idle);
+    s.set_widgets(vec![
+        widget(Kind::Calendar, 1, 0),
+        widget(Kind::WorldClock, 1, 1),
+    ]);
+    let city = s.clock_parts[0].0;
+    let text = |s: &LockScreen, id| {
+        s.ui.tree()
+            .get(id)
+            .and_then(|n| n.label_text().map(|(t, _)| t.clone()))
+            .and_then(|t| match t {
+                Text::Own(t) => Some(t.to_string()),
+                _ => None,
+            })
+    };
+    assert_eq!(text(&s, city).as_deref(), Some("12:00"));
+    let mut later = shown();
+    later.epoch += 60;
+    later.today.as_mut().unwrap().minute = 1;
+    s.update(later.clone());
+    assert_eq!(s.clock_parts[0].0, city, "the same label");
+    assert_eq!(text(&s, city).as_deref(), Some("12:01"));
+    let mut tomorrow = later;
+    tomorrow.epoch += 86400;
+    let t = tomorrow.today.as_mut().unwrap();
+    (t.day, t.weekday) = (16, 3);
+    s.update(tomorrow);
+    let all = labels(&s);
+    assert!(all.iter().any(|l| l == "Wednesday") && all.iter().any(|l| l == "16"));
+    assert_eq!(s.ui.issues(), vec![]);
+}
+
+/// Every month of a year fits the 3 x 1 calendar (six-week months included), at
+/// every scale; drawn opaque. SASH_LOCK_RENDER=<dir> writes a picture to look at.
+#[test]
+fn every_month_fits() {
+    use crate::lock_presets::Kind;
+    for month in 0..12 {
+        let mut sh = shown();
+        let t = sh.today.as_mut().unwrap();
+        (t.month, t.day) = (month, 1);
+        t.weekday = sash_ui::clock::weekday(2026, month, 1);
+        let mut s = LockScreen::new(loader(), sh);
+        s.configure((1280, 1000));
+        s.set_widgets(vec![
+            widget(Kind::Calendar, 3, 0),
+            widget(Kind::WorldClock, 3, 3),
+        ]);
+        assert_eq!(s.ui.issues(), vec![], "month {month}");
+    }
+    for scale in [1.0, 1.5, 2.0] {
+        let (w, h) = ((1280.0 * scale) as u32, (1000.0 * scale) as u32);
+        let mut s = LockScreen::new(loader(), shown());
+        s.set_widgets(vec![
+            widget(Kind::Calendar, 3, 0),
+            widget(Kind::WorldClock, 3, 3),
+        ]);
+        s.ui.set_scale(scale);
+        s.configure((w, h));
+        let paper = wallpaper(w, h);
+        let mut pixels = vec![0u8; (w * h * 4) as usize];
+        let mut canvas = Canvas::new(&mut pixels, w, h, Rect::new(0, 0, w as i32, h as i32))
+            .expect("canvas")
+            .with_scale(scale);
+        s.draw(&mut canvas, Wallpaper::Pixels(&paper, (w, h)));
+        assert!(pixels.chunks(4).all(|p| p[3] == 255));
+        if let Some(dir) = std::env::var_os("SASH_LOCK_RENDER") {
+            let name = format!("lock-calendar-clock-x{scale}.png");
+            let file =
+                std::fs::File::create(std::path::Path::new(&dir).join(name)).expect("render file");
+            let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), w, h);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            let mut writer = encoder.write_header().expect("png header");
+            writer.write_image_data(&pixels).expect("png data");
+        }
+    }
+}
+
+/// A preset's own cities, in its order; the widest note fits a 1 x 1 cell (Chatham seen
+/// from Hawaii: "Tomorrow, +23 h 45 min").
+#[test]
+fn a_presets_own_cities() {
+    use crate::lock_presets::Kind;
+    if !std::path::Path::new("/usr/share/zoneinfo/Pacific/Chatham").exists() {
+        println!("  skipped: tzdata not installed");
+        return;
+    }
+    let mut s = tall(Mode::Idle);
+    s.set_cities(vec!["Asia/Kolkata".into(), "Pacific/Chatham".into()]);
+    s.set_widgets(vec![widget(Kind::WorldClock, 3, 0)]);
+    assert_eq!(s.ui.issues(), vec![]);
+    let all = labels(&s);
+    for want in [
+        "Kolkata",
+        "17:30",
+        "Today, +4 h 30 min",
+        "Chatham",
+        "Tomorrow, +12 h 45 min",
+    ] {
+        assert!(all.iter().any(|l| l == want), "{want} in {all:?}");
+    }
+    assert!(!all.iter().any(|l| l == "London"), "only its own cities");
+    // 02:00 on the 15th in Hawaii is 01:45 on the 16th in Chatham.
+    let far = Shown {
+        here: -36000,
+        ..shown()
+    };
+    let mut s = LockScreen::new(loader(), far);
+    s.configure((1280, 1000));
+    s.set_cities(vec!["Pacific/Chatham".into()]);
+    s.set_widgets(vec![widget(Kind::WorldClock, 1, 0)]);
+    assert_eq!(s.ui.issues(), vec![]);
+    let note = s.clock_parts[0].1;
+    let card = rect_of(&s, node_named(&s, "World clock"));
+    let r = rect_of(&s, note);
+    assert!(r.x + r.w <= card.x + card.w, "{r:?} inside {card:?}");
+    assert!(
+        labels(&s).iter().any(|l| l == "Tomorrow, +23 h 45 min"),
+        "{:?}",
+        labels(&s)
+    );
+}
+
+/// The calendar and the clock always show (unlike music), so short screens are checked
+/// with them: three notification cards, 1280 x 800 and 1366 x 768, both views; the
+/// password view fits, the cards go before the row. Neither card takes a click or the
+/// focus (only music works while locked).
+#[test]
+fn the_row_on_short_screens() {
+    use crate::lock_presets::Kind;
+    let three = Shown {
+        notes: vec![
+            note("Messages", 2, "14:20"),
+            note("Calendar", 1, "14:05"),
+            note("Mail", 4, "13:50"),
+        ],
+        ..shown()
+    };
+    let row = vec![widget(Kind::Calendar, 3, 0), widget(Kind::WorldClock, 3, 3)];
+    for size in [(1280, 800), (1366, 768), (1280, 600)] {
+        for mode in [Mode::Idle, Mode::Active] {
+            let mut s = LockScreen::new(loader(), three.clone());
+            s.set_widgets(row.clone());
+            s.set_mode(mode, Duration::ZERO);
+            s.configure(size);
+            assert_eq!(s.ui.issues(), vec![], "{size:?} {mode:?}");
+            let cards = labels(&s)
+                .into_iter()
+                .filter(|l| l.contains("new notification"))
+                .count();
+            let has_row = s.ui.semantics().iter().any(|x| {
+                matches!(&x.name, Some(Text::Own(n)) if n.as_ref() == "Calendar") && x.rect.w > 0
+            });
+            if !has_row {
+                assert_eq!(cards, 0, "{size:?}: the cards go first");
+            }
+            s.set_mode(Mode::Active, Duration::ZERO);
+            s.configure(size);
+            let field = rect_of(&s, s.field().unwrap());
+            assert!(
+                field.y + field.h <= size.1 as i32 - BOTTOM,
+                "{size:?}: {field:?}"
+            );
+        }
+    }
+    let mut s = tall(Mode::Idle);
+    s.set_widgets(row);
+    let calendar = rect_of(&s, node_named(&s, "Calendar"));
+    let clock = rect_of(&s, node_named(&s, "World clock"));
+    for r in [calendar, clock] {
+        assert!(!s.on_widget(f64::from(r.x + 20), f64::from(r.y + 20)));
+    }
+    assert!(
+        !names(&s)
+            .iter()
+            .any(|n| n == "Calendar" || n == "World clock"),
+        "not focusable"
+    );
 }

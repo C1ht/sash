@@ -598,8 +598,9 @@ change this file without the owner's approval.
 - Design: the mockup 18 (docs/design.md, "LOCK SCREEN"), in DM Sans (owner). It shows
   notifications: per app its name, icon and a count, never the text; none with Do not
   disturb. The password view is designed by Claude to match the theme (accepted by the
-  owner after L2). No scrim (owner, 2026-12-14). The views change by fading, the
-  block gliding (docs/design.md, "Motion of the lock screen").
+  owner after L2). No scrim (owner, 2026-12-14). The views change by fading, in
+  place: the password field comes in where the hint was and nothing above it moves
+  (owner, 2026-12-15; docs/design.md, "Motion of the lock screen").
 - Keys (owner): mod+L locks. mod+arrows move focus while the focused window is tiled
   (also when it is maximized; owner, after L2) and snap while it floats;
   mod+Shift+arrows swap tiled windows. No key maximizes a tiled window (the bar's

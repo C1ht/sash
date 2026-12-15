@@ -9,13 +9,18 @@
 //! proves the two agree).
 //!
 //! The form: empty (no preset), or fields `name=value` joined by `|`, in this order:
-//! `widgets` (`kind:size:cell` joined by `,`), `desktop` (`on` or `off`), `wallpaper`
+//! `widgets` (`kind:size:cell` joined by `,`; the world clock adds `:zone;zone;zone`,
+//! its cities), `desktop` (`on` or `off`), `wallpaper`
 //! (an absolute picture path; last, it takes the rest of the value). The clock's style
 //! will be a field before `wallpaper`.
 
 /// Presets there is room for, and the row's cells.
 pub const PRESETS: usize = 8;
 pub const CELLS: u8 = 6;
+/// A world clock's cities at most, and the ones a new clock starts with.
+pub const CITIES: usize = 3;
+pub const DEFAULT_CITIES: [&str; CITIES] = ["Europe/London", "America/New_York", "Asia/Tokyo"];
+
 /// A value's bytes at most (sash-wm's cap).
 pub const MAX_BYTES: usize = 2048;
 /// A widget's sizes in cells.
@@ -25,14 +30,18 @@ pub const SIZES: [u8; 3] = [1, 2, 3];
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Music,
+    Calendar,
+    WorldClock,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 1] = [Kind::Music];
+    pub const ALL: [Kind; 3] = [Kind::Music, Kind::Calendar, Kind::WorldClock];
 
     pub fn key(self) -> &'static str {
         match self {
             Kind::Music => "music",
+            Kind::Calendar => "calendar",
+            Kind::WorldClock => "clock",
         }
     }
 
@@ -40,17 +49,18 @@ impl Kind {
         Self::ALL.into_iter().find(|k| k.key() == key)
     }
 
-    /// At most one in a preset (there is one player to show).
+    /// At most one in a preset: there is one player to show, one today, and a world
+    /// clock holds up to 3 cities.
     pub fn single(self) -> bool {
-        match self {
-            Kind::Music => true,
-        }
+        true
     }
 
     /// The name people see (Settings' picker).
     pub fn label(self) -> &'static str {
         match self {
             Kind::Music => "Music",
+            Kind::Calendar => "Calendar",
+            Kind::WorldClock => "World clock",
         }
     }
 }
@@ -78,6 +88,9 @@ pub struct Preset {
     pub desktop: bool,
     /// The lock screen's picture; empty: the desktop's.
     pub wallpaper: String,
+    /// The world clock's cities (time zone names, at most CITIES; a widget shows as
+    /// many as it has cells).
+    pub cities: Vec<String>,
 }
 
 impl Preset {
@@ -87,7 +100,19 @@ impl Preset {
             widgets: Vec::new(),
             desktop: true,
             wallpaper: String::new(),
+            cities: Vec::new(),
         }
+    }
+
+    /// Removes widget `i` (a world clock takes its cities with it).
+    pub fn remove(&mut self, i: usize) -> bool {
+        if i >= self.widgets.len() {
+            return false;
+        }
+        if self.widgets.remove(i).kind == Kind::WorldClock {
+            self.cities.clear();
+        }
+        true
     }
 
     /// Reads a setting's value; None for an empty value or one that does not read.
@@ -117,6 +142,18 @@ impl Preset {
                         let kind = Kind::parse(parts.next()?)?;
                         let size: u8 = parts.next()?.parse().ok()?;
                         let cell: u8 = parts.next()?.parse().ok()?;
+                        match (kind, parts.next()) {
+                            (Kind::WorldClock, Some(zones)) => {
+                                preset.cities = zones.split(';').map(str::to_owned).collect();
+                                if preset.cities.len() > CITIES
+                                    || !preset.cities.iter().all(|z| sash_ui::zone::valid_name(z))
+                                {
+                                    return None;
+                                }
+                            }
+                            (_, None) => {}
+                            _ => return None,
+                        }
                         if parts.next().is_some() {
                             return None;
                         }
@@ -136,7 +173,16 @@ impl Preset {
         let widgets: Vec<String> = self
             .widgets
             .iter()
-            .map(|w| format!("{}:{}:{}", w.kind.key(), w.size, w.cell))
+            .map(|w| match w.kind {
+                Kind::WorldClock if !self.cities.is_empty() => format!(
+                    "{}:{}:{}:{}",
+                    w.kind.key(),
+                    w.size,
+                    w.cell,
+                    self.cities.join(";")
+                ),
+                _ => format!("{}:{}:{}", w.kind.key(), w.size, w.cell),
+            })
             .collect();
         let mut out = format!(
             "widgets={}|desktop={}",
@@ -191,6 +237,9 @@ impl Preset {
         let Some(cell) = self.room_for(size) else {
             return false;
         };
+        if kind == Kind::WorldClock && self.cities.is_empty() {
+            self.cities = DEFAULT_CITIES.iter().map(|&z| z.to_owned()).collect();
+        }
         self.widgets.push(Widget { kind, size, cell });
         self.widgets.sort_by_key(|w| w.cell);
         true
@@ -248,6 +297,7 @@ mod tests {
             "widgets=music:2:2|desktop=on",
             "widgets=|desktop=off",
             "widgets=music:1:0,music:3:3|desktop=on|wallpaper=/a/b|c.png",
+            "widgets=calendar:1:0,clock:3:1:Europe/London;Asia/Kolkata|desktop=off",
         ] {
             let p = Preset::parse(value).expect(value);
             assert_eq!(p.value(), value);
@@ -256,6 +306,9 @@ mod tests {
         assert_eq!(Preset::parse("widgets=music:2:5"), None);
         assert_eq!(Preset::parse("widgets=music:2:0,music:1:1"), None);
         assert_eq!(Preset::parse("clock=bold"), None);
+        assert_eq!(Preset::parse("widgets=music:1:0:Europe/London"), None);
+        assert_eq!(Preset::parse("widgets=clock:1:0:../etc/x"), None);
+        assert_eq!(Preset::parse("widgets=clock:1:0:a;b;c;d"), None);
     }
 
     #[test]

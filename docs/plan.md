@@ -2477,3 +2477,45 @@ K1 as built:
   wallpaper, median of 11: release 2.2 ms for 182 x 89 and 3.7 ms for the editor's
   779 x 233; debug 5.4 and 14.1 ms; a picture's decode comes on top, as for the
   wallpaper thumbnails).
+
+K2 as built (the Calendar and World clock widgets):
+- The format: kinds `calendar` and `clock`; a clock may carry its cities as a fourth
+  part, `clock:2:0:Europe/London;Asia/Tokyo` (1 to 3 zone names joined by `;`, each
+  1 to 64 bytes of `[A-Za-z0-9_+-/]`, no "..", no empty part; sash-wm checks the
+  syntax and never opens a zone). Only the clock may carry a fourth part. Every kind
+  is one per preset. A clock with no cities shows London, New York and Tokyo.
+- sash-ui `zone`: reads tzdata's compiled zone files from /usr/share/zoneinfo
+  (TZif, RFC 8536; the version 2 64-bit data) and the POSIX rule at their end for
+  times after the last change listed (Mm.w.d, Jn and n days, times with signs and
+  minutes, quoted names, the southern hemisphere's summer over the new year); a name
+  checked before it is joined to the directory, files over 256 KiB or malformed give
+  nothing (a flipped-byte and truncation test), 32 zones cached per thread. No crate;
+  the C library is not asked (changing TZ at run time is not thread safe). The local
+  zone's offset comes from `localtime_r`'s `tm_gmtoff` (`clock::local_offset`).
+- The lock screen: the calendar and the world clock in the widget row. The clock's
+  times and notes change in place each minute with the lock screen's clock (the same
+  labels, so the music buttons keep focus); a new day builds the row again. Neither
+  shows when the time is not known.
+- Settings: Calendar and World clock in "Add a widget"; the clock's cities (Change,
+  Remove, Add a city) and a city chooser (regions, then a page of cities) from
+  tzdata's zone.tab (a zone per country, so Copenhagen and Oslo are there) and
+  zone1970.tab, merged, plus UTC; tests give their own list.
+- Known limits: no first weekday from the locale (Monday, as the dock's calendar);
+  city names are tzdata's (English, the zone's main city: "Kolkata", not
+  "Mumbai"); no search in the chooser (America has about 140 cities over 6 pages);
+  the clocks follow the minute as the lock screen's own clock does.
+- Checked: every zone in zone.tab and zone1970.tab (419, with Lord Howe, Dublin,
+  Jerusalem, Nuuk and Chatham) at five dates from 1990 to 2040 gives the offset
+  Python's zoneinfo gives (2095 offsets; the 2040 ones through the closing rule;
+  `zone::against_python`, run by hand). The row is built in one layout batch (a
+  3 x 1 calendar is about 200 nodes: 25 ms laid out per node, 0.6 ms batched).
+- Measured (release, stand-in wallpaper): building the lock screen at 5120 x 1440
+  2.7 ms with music, 6.0 ms with a calendar 3 x 1 and a clock 3 x 1; its first draw
+  with the glass made in advance 10.8 ms and 15.3 ms; a later draw 2.8 and 4.8 ms;
+  the Settings previews (median of 11) 1.7 and 3.0 ms with music, 2.7 and 4.1 ms
+  with the full row (182 x 89 and 779 x 233).
+- Runtime: tzdata (/usr/share/zoneinfo; Debian's tzdata package, Priority required)
+  for the world clock; without it the cities show "Not known here". The .deb notes
+  list it when packaging resumes.
+- Settings' previews show the widgets at the real time (the large clock is the
+  test's fixed one), so no golden draws a calendar or a clock.

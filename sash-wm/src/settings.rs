@@ -204,8 +204,22 @@ pub const LOCK_PRESETS: usize = 8;
 /// The lock screen's widget row: cells, and a widget's sizes in cells.
 pub const LOCK_CELLS: u8 = 6;
 pub const LOCK_SIZES: std::ops::RangeInclusive<u8> = 1..=3;
-/// The widget kinds a preset may hold (more come with their steps: K2 to K4).
-pub const LOCK_WIDGETS: [&str; 1] = ["music"];
+/// The widget kinds a preset may hold (more come with their steps: K3 and K4).
+pub const LOCK_WIDGETS: [&str; 3] = ["music", "calendar", "clock"];
+/// A world clock's cities at most.
+pub const LOCK_CITIES: usize = 3;
+
+/// A time zone name as tzdata spells it ("Europe/Copenhagen"): 1 to 64 bytes of
+/// `[A-Za-z0-9_+-/]`, no "..", no empty part. Never opened by sash-wm.
+fn zone_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'+' | b'-' | b'/'))
+        && !name.contains("..")
+        && name.split('/').all(|part| !part.is_empty())
+}
 
 /// A lock preset's value: empty, or fields `name=value` joined by `|`, each at most
 /// once, in this order: `widgets` (`kind:size:cell` joined by `,`, the cells inside
@@ -259,7 +273,8 @@ pub fn lock_preset_value(value: &str) -> bool {
     true
 }
 
-/// `kind:size:cell` widgets joined by `,` (empty: none).
+/// `kind:size:cell` widgets joined by `,` (empty: none); a world clock (`clock`) may add
+/// `:zone;zone;zone`, its cities.
 fn lock_widgets(value: &str) -> bool {
     if value.is_empty() {
         return true;
@@ -267,11 +282,21 @@ fn lock_widgets(value: &str) -> bool {
     let mut taken = [false; LOCK_CELLS as usize];
     for widget in value.split(',') {
         let mut parts = widget.split(':');
-        let (Some(kind), Some(size), Some(cell), None) =
-            (parts.next(), parts.next(), parts.next(), parts.next())
-        else {
+        let (Some(kind), Some(size), Some(cell), cities, None) = (
+            parts.next(),
+            parts.next(),
+            parts.next(),
+            parts.next(),
+            parts.next(),
+        ) else {
             return false;
         };
+        if let Some(cities) = cities {
+            let n = cities.split(';').count();
+            if kind != "clock" || n > LOCK_CITIES || !cities.split(';').all(zone_name) {
+                return false;
+            }
+        }
         let (Ok(size), Ok(cell)) = (size.parse::<u8>(), cell.parse::<u8>()) else {
             return false;
         };
@@ -832,6 +857,8 @@ mod tests {
             "widgets=music:2:2|desktop=on",
             "widgets=|desktop=off",
             "widgets=music:1:0,music:2:1,music:3:3",
+            "widgets=calendar:1:0,clock:2:1:Europe/London;America/Argentina/Buenos_Aires",
+            "widgets=clock:1:5",
             "desktop=on|wallpaper=/home/a/Pictures/a|b;c.jpg",
             "wallpaper=/usr/share/backgrounds/x.png",
             "widgets=music:1:5",
@@ -844,6 +871,12 @@ mod tests {
             "widgets=music:0:0",
             "widgets=music:2:0,music:1:1",
             "widgets=weather:1:0",
+            "widgets=music:1:0:Europe/London",
+            "widgets=clock:1:0:../../etc/passwd",
+            "widgets=clock:1:0:/etc/passwd",
+            "widgets=clock:1:0:a;b;c;d",
+            "widgets=clock:1:0:",
+            "widgets=clock:1:0:a b",
             "widgets=music:1",
             "widgets=music:1:0:9",
             "desktop=on|widgets=music:1:0",
@@ -898,14 +931,22 @@ mod tests {
             "wallpaper=/b.PNG",
             "desktop=off",
             "widgets=music:1:0,music:1:1,music:1:2,music:1:3,music:1:4,music:1:5",
+            "widgets=calendar:2:0,clock:3:2:Asia/Tokyo;Etc/GMT+1|desktop=on",
         ] {
             assert!(lock_preset_value(value), "{value}");
             assert!(Preset::parse(value).is_some(), "{value}");
         }
+        let mut q = Preset::empty();
+        assert!(q.add(Kind::WorldClock, 3));
+        assert!(q.add(Kind::Calendar, 1));
+        assert!(lock_preset_value(&q.value()), "{}", q.value());
+        assert_eq!(Preset::parse(&q.value()).as_ref(), Some(&q));
         for value in [
             "widgets=music:1:255",
             "widgets=music:255:1",
             "widgets=music:2:5",
+            "widgets=clock:1:0:../x",
+            "widgets=calendar:1:0:Europe/London",
         ] {
             assert!(!lock_preset_value(value), "{value}");
             assert!(Preset::parse(value).is_none(), "{value}");

@@ -60,6 +60,15 @@ pub struct Local {
 
 /// The local time at `secs` since the epoch; None if the C library refuses.
 pub fn local(secs: i64) -> Option<Local> {
+    local_with_offset(secs).map(|(t, _)| t)
+}
+
+/// The local zone's offset from UTC (seconds, east positive) at `secs`.
+pub fn local_offset(secs: i64) -> Option<i32> {
+    local_with_offset(secs).map(|(_, o)| o)
+}
+
+fn local_with_offset(secs: i64) -> Option<(Local, i32)> {
     let mut tm = Tm {
         tm_sec: 0,
         tm_min: 0,
@@ -80,15 +89,27 @@ pub fn local(secs: i64) -> Option<Local> {
         tzset();
         !localtime_r(&secs, &mut tm).is_null()
     };
-    ok.then(|| Local {
-        hour: tm.tm_hour.clamp(0, 23) as u32,
-        minute: tm.tm_min.clamp(0, 59) as u32,
-        second: tm.tm_sec.clamp(0, 60) as u32,
-        weekday: tm.tm_wday.clamp(0, 6) as u32,
-        day: tm.tm_mday.clamp(1, 31) as u32,
-        month: tm.tm_mon.clamp(0, 11) as u32,
-        year: tm.tm_year.saturating_add(1900),
+    ok.then(|| {
+        (
+            Local {
+                hour: tm.tm_hour.clamp(0, 23) as u32,
+                minute: tm.tm_min.clamp(0, 59) as u32,
+                second: tm.tm_sec.clamp(0, 60) as u32,
+                weekday: tm.tm_wday.clamp(0, 6) as u32,
+                day: tm.tm_mday.clamp(1, 31) as u32,
+                month: tm.tm_mon.clamp(0, 11) as u32,
+                year: tm.tm_year.saturating_add(1900),
+            },
+            tm.tm_gmtoff.clamp(-86400, 86400) as i32,
+        )
     })
+}
+
+/// Now, as seconds since the epoch.
+pub fn epoch_now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
 }
 
 /// Now, local.
@@ -111,7 +132,7 @@ pub const MONTH_NAMES: [&str; 12] = [
     "November",
     "December",
 ];
-const DAY_NAMES: [&str; 7] = [
+pub const DAY_NAMES: [&str; 7] = [
     "Sunday",
     "Monday",
     "Tuesday",

@@ -69,8 +69,6 @@ const CARD_ICON: i32 = 34;
 const CARDS_APART: i32 = 8;
 const CARDS_TO_VIEW: i32 = 55;
 const AVATAR: i32 = 55;
-/// Above the hint (it was under the name, which the lock screen no longer shows).
-const NAME_TO_HINT: i32 = 6;
 /// The glass's blur (CSS sigma) and saturation; text shadows blur 21 (sigma 10.5).
 /// Blur 34 (owner, 2026-12-14: the export with the media card).
 const GLASS_BLUR: f32 = 34.0;
@@ -174,6 +172,16 @@ const CARD_LINE: TextStyle = TextStyle::new(13.0, 400).dm_sans();
 const INITIAL: TextStyle = TextStyle::new(22.0, 600).dm_sans();
 const HINT: TextStyle = TextStyle::new(13.0, 400).dm_sans();
 const MEDIA_TITLE: TextStyle = TextStyle::new(17.0, 600).dm_sans();
+// The calendar and the world clock (PROPOSAL, docs/design.md "LOCK SCREEN").
+const CAL_DAY: TextStyle = TextStyle::new(55.0, 600).dm_sans();
+const CAL_FIGURE: TextStyle = TextStyle::new(12.0, 400).dm_sans();
+const CLOCK_TIME: TextStyle = TextStyle::new(28.0, 600).dm_sans();
+/// The day column of a 2 x 1 or 3 x 1 calendar; the month's rows; today's ring.
+const CAL_DAY_WIDTH: i32 = 110;
+const CAL_ROW: i32 = 16;
+const CAL_TITLE: i32 = 17;
+const CAL_TODAY: (i32, i32) = (20, 16);
+const CAL_GAP: i32 = 21;
 
 /// An app with notifications that arrived while locked.
 #[derive(Clone)]
@@ -218,6 +226,11 @@ pub struct Shown {
     /// 2026-12-15).
     pub initial: String,
     pub message: Option<Message>,
+    /// Now, for the calendar and the world clock (None: they do not show).
+    pub today: Option<sash_ui::clock::Local>,
+    pub epoch: i64,
+    /// This computer's offset from UTC then (seconds east), read with `today`.
+    pub here: i32,
 }
 
 /// What the media card shows: the player shown now (crate::system::media).
@@ -389,6 +402,11 @@ pub struct LockScreen {
     grid: bool,
     /// The empty cells' spacers (drawn as plates with the grid).
     empty_cells: Vec<NodeId>,
+    /// The world clock's cities (time zone names), and per city shown its time and
+    /// note labels; the day the calendar shows.
+    cities: Vec<String>,
+    clock_parts: Vec<(NodeId, NodeId, String)>,
+    calendar_day: Option<(i32, u32, u32)>,
 }
 
 /// A premultiplied RGBA image and where its top-left corner goes (device px).
@@ -437,6 +455,9 @@ impl LockScreen {
             }],
             grid: false,
             empty_cells: Vec::new(),
+            cities: Vec::new(),
+            clock_parts: Vec::new(),
+            calendar_day: None,
         };
         screen.build();
         // Only the idle view shows.
@@ -481,13 +502,10 @@ impl LockScreen {
         self.ui.animating() || self.settle_at.is_some()
     }
 
-    /// The slot as tall as the view shown (the active view's height for Confirm).
+    /// The slot as tall as the password view in every view (owner, 2026-12-15: waking
+    /// moves nothing; the idle view keeps the message line's room empty).
     fn fit_slot(&mut self) {
-        let shown = match self.mode {
-            Mode::Idle => self.parts.hint,
-            _ => self.parts.active,
-        };
-        let (Some(slot), Some(view)) = (self.parts.slot, shown) else {
+        let (Some(slot), Some(view)) = (self.parts.slot, self.parts.active) else {
             return;
         };
         // Each view keeps its own height (a leaving one is drawn as it was), the slot
@@ -580,6 +598,9 @@ impl LockScreen {
                 crate::lock_presets::Kind::Music => {
                     self.media.is_some() && !std::mem::replace(&mut music, true)
                 }
+                crate::lock_presets::Kind::Calendar | crate::lock_presets::Kind::WorldClock => {
+                    self.shown.today.is_some()
+                }
             })
             .copied()
             .collect();
@@ -632,6 +653,13 @@ impl LockScreen {
         }
         let message = self.message_text();
         set(&mut self.ui, self.parts.message, message);
+        // The calendar turns at midnight (built again); the clocks change in place.
+        let day = self.shown.today.map(|t| (t.year, t.month, t.day));
+        if self.calendar_day.is_some() && day != self.calendar_day {
+            self.fill_media();
+        } else {
+            self.refresh_clocks();
+        }
         if old.status != self.shown.status
             && let Some(status) = self.parts.status
         {
@@ -695,7 +723,10 @@ impl LockScreen {
             if will && !was {
                 self.ui.set_inert(part, false);
                 self.ui.fade(part, 1.0, now, in_for);
-                if self.animated {
+                // The power buttons rise into place; the hint and the password view
+                // only fade, where the other was.
+                let rises = [self.parts.power, self.parts.confirm].contains(&Some(part));
+                if self.animated && rises {
                     // With the block's own glide, if it moves.
                     self.ui.slide_by(part, (0, RISE), now, IN);
                 }
@@ -849,10 +880,19 @@ impl LockScreen {
             slot,
             Node::column().width(Size::Flex(1)).align(Align::Center),
         );
+        // The hint on the field's line (owner, 2026-12-15): the field comes in where
+        // the text was, and nothing above it moves.
         self.ui
-            .add(hint_view, Node::spacer().height(Size::Fixed(NAME_TO_HINT)));
-        let hint = self.ui.add(
+            .add(hint_view, Node::spacer().height(Size::Fixed(NAME_TO_FIELD)));
+        let line = self.ui.add(
             hint_view,
+            Node::row()
+                .width(Size::Content)
+                .height(Size::Fixed(POWER))
+                .align(Align::Center),
+        );
+        let hint = self.ui.add(
+            line,
             Node::label("Press any key to unlock")
                 .text_style(HINT)
                 .level(fixed(tokens::LOCK_HINT)),
@@ -1315,7 +1355,14 @@ impl LockScreen {
 
     /// The widget row under the notification cards: the preset's widgets in their
     /// cells, centred on the cells they use (an empty cell between two keeps its place).
+    /// The widget row built again, laid out once (a 3 x 1 calendar is about 200 nodes).
     fn fill_media(&mut self) {
+        self.ui.begin_batch();
+        self.build_row();
+        self.ui.end_batch();
+    }
+
+    fn build_row(&mut self) {
         let Some(holder) = self.parts.media else {
             return;
         };
@@ -1337,6 +1384,8 @@ impl LockScreen {
         self.ui.add(holder, Node::spacer().height(Size::Fixed(0)));
         self.fit_gap();
         self.empty_cells.clear();
+        self.clock_parts.clear();
+        self.calendar_day = None;
         let widgets = self.shown_widgets();
         if !self.media_room || (widgets.is_empty() && !self.grid) {
             return;
@@ -1363,6 +1412,8 @@ impl LockScreen {
                 Some(w) => {
                     match w.kind {
                         crate::lock_presets::Kind::Music => self.add_music(row, w.size),
+                        crate::lock_presets::Kind::Calendar => self.add_calendar(row, w.size),
+                        crate::lock_presets::Kind::WorldClock => self.add_world_clock(row, w.size),
                     }
                     cell += w.size;
                 }
@@ -1378,6 +1429,246 @@ impl LockScreen {
                     cell += 1;
                 }
             }
+        }
+    }
+
+    /// A widget's card: `size` cells wide, the glass, the media card's padding.
+    fn widget_card(&mut self, holder: NodeId, size: u8, name: &'static str) -> NodeId {
+        let card = self.ui.add(
+            holder,
+            Node::column()
+                .width(Size::Fixed(widget_width(size)))
+                .height(Size::Fixed(WIDGET_HEIGHT))
+                .padding(MEDIA_PADDING)
+                .named(name),
+        );
+        self.parts.glass.push((card, MEDIA_RADIUS));
+        card
+    }
+
+    /// The calendar: the weekday, the day 55/600 and the month (1 x 1); with 2 cells
+    /// this month beside it, with 3 also the next (PROPOSAL).
+    fn add_calendar(&mut self, holder: NodeId, size: u8) {
+        let Some(today) = self.shown.today else {
+            return;
+        };
+        let fixed = TextLevel::Fixed;
+        let card = self.widget_card(holder, size, "Calendar");
+        let row = self.ui.add(
+            card,
+            Node::row()
+                .width(Size::Flex(1))
+                .height(Size::Flex(1))
+                .spacing(CAL_GAP)
+                .align(Align::Start),
+        );
+        let width = if size == 1 {
+            Size::Flex(1)
+        } else {
+            Size::Fixed(CAL_DAY_WIDTH)
+        };
+        let day = self
+            .ui
+            .add(row, Node::column().width(width).align(Align::Start));
+        let name = sash_ui::clock::DAY_NAMES[today.weekday as usize % 7];
+        self.ui.add(
+            day,
+            Node::label(name)
+                .text_style(CARD_APP)
+                .level(fixed(tokens::LOCK_HINT)),
+        );
+        self.ui.add(
+            day,
+            Node::label(today.day.to_string())
+                .text_style(CAL_DAY)
+                .level(fixed(tokens::LOCK_TIME)),
+        );
+        self.ui.add(
+            day,
+            Node::label(sash_ui::clock::MONTH_NAMES[today.month as usize % 12])
+                .text_style(CARD_LINE)
+                .level(fixed(tokens::LOCK_HINT)),
+        );
+        let (mut year, mut month) = (today.year, today.month);
+        for k in 1..size {
+            self.add_month(row, year, month, (k == 1).then_some(today.day));
+            (year, month) = if month == 11 {
+                (year + 1, 0)
+            } else {
+                (year, month + 1)
+            };
+        }
+        self.calendar_day = Some((today.year, today.month, today.day));
+    }
+
+    /// A month: its name, Monday to Sunday's initials, the days (today in a ring).
+    fn add_month(&mut self, parent: NodeId, year: i32, month: u32, today: Option<u32>) {
+        let fixed = TextLevel::Fixed;
+        let column = self.ui.add(
+            parent,
+            Node::column().width(Size::Flex(1)).align(Align::Start),
+        );
+        self.ui.add(
+            column,
+            Node::label(sash_ui::clock::MONTH_NAMES[month as usize % 12])
+                .text_style(CARD_APP)
+                .level(fixed(tokens::LOCK_TIME))
+                .height(Size::Fixed(CAL_TITLE)),
+        );
+        let cell = |ui: &mut Ui, row: NodeId| {
+            ui.add(
+                row,
+                Node::stack()
+                    .width(Size::Flex(1))
+                    .height(Size::Fixed(CAL_ROW))
+                    .align(Align::Center),
+            )
+        };
+        let initials = self.ui.add(column, Node::row().width(Size::Flex(1)));
+        for initial in ["M", "T", "W", "T", "F", "S", "S"] {
+            let c = cell(&mut self.ui, initials);
+            self.ui.add(
+                c,
+                Node::label(initial)
+                    .text_style(CAL_FIGURE)
+                    .level(fixed(tokens::LOCK_CARD_TIME)),
+            );
+        }
+        let first = (sash_ui::clock::weekday(year, month, 1) + 6) % 7;
+        let days = sash_ui::clock::days_in_month(year, month);
+        for week in 0..(first + days).div_ceil(7) {
+            let line = self.ui.add(column, Node::row().width(Size::Flex(1)));
+            for d in 0..7 {
+                let c = cell(&mut self.ui, line);
+                let n = (week * 7 + d + 1)
+                    .checked_sub(first)
+                    .filter(|n| (1..=days).contains(n));
+                let Some(n) = n else {
+                    continue;
+                };
+                let at = if today == Some(n) {
+                    self.ui.add(
+                        c,
+                        Node::stack()
+                            .width(Size::Fixed(CAL_TODAY.0))
+                            .height(Size::Fixed(CAL_TODAY.1))
+                            .align(Align::Center)
+                            .radius(CAL_TODAY.1 as f32 / 2.0)
+                            .ring(Paint::Token(tokens::LOCK_TIME), 1.0),
+                    )
+                } else {
+                    c
+                };
+                self.ui.add(
+                    at,
+                    Node::label(n.to_string())
+                        .text_style(CAL_FIGURE)
+                        .level(fixed(tokens::LOCK_TIME)),
+                );
+            }
+        }
+    }
+
+    /// The world clock: a city per cell (its name, the time 28/600, the day and the
+    /// difference from here), the preset's first cities (PROPOSAL).
+    fn add_world_clock(&mut self, holder: NodeId, size: u8) {
+        let fixed = TextLevel::Fixed;
+        let card = self.widget_card(holder, size, "World clock");
+        let row = self.ui.add(
+            card,
+            Node::row()
+                .width(Size::Flex(1))
+                .height(Size::Flex(1))
+                .spacing(CELL_GAP),
+        );
+        let cities: Vec<String> = if self.cities.is_empty() {
+            crate::lock_presets::DEFAULT_CITIES
+                .iter()
+                .map(|&c| c.to_owned())
+                .collect()
+        } else {
+            self.cities.clone()
+        };
+        for zone in cities.into_iter().take(usize::from(size)) {
+            let column = self.ui.add(
+                row,
+                Node::column()
+                    .width(Size::Flex(1))
+                    .height(Size::Flex(1))
+                    .align(Align::Start),
+            );
+            let city = sash_ui::clock::city_of(&zone).unwrap_or_else(|| zone.replace('_', " "));
+            self.ui.add(
+                column,
+                Node::label(city)
+                    .text_style(CARD_APP)
+                    .level(fixed(tokens::LOCK_TIME))
+                    .width(Size::Flex(1)),
+            );
+            self.ui.add(column, Node::spacer().height(Size::Flex(1)));
+            let time = self.ui.add(
+                column,
+                Node::label("")
+                    .text_style(CLOCK_TIME)
+                    .level(fixed(tokens::LOCK_TIME)),
+            );
+            let note = self.ui.add(
+                column,
+                Node::label("")
+                    .text_style(CARD_LINE)
+                    .level(fixed(tokens::LOCK_HINT))
+                    .width(Size::Flex(1)),
+            );
+            self.clock_parts.push((time, note, zone));
+        }
+        self.refresh_clocks();
+    }
+
+    /// The world clock's times and notes ("Today, +1 h") for now.
+    fn refresh_clocks(&mut self) {
+        let (Some(today), epoch) = (self.shown.today, self.shown.epoch) else {
+            return;
+        };
+        let here = self.shown.here;
+        for (time, note, zone) in self.clock_parts.clone() {
+            let (t, n) = match sash_ui::zone::time_in(&zone, epoch) {
+                Some((t, offset)) => {
+                    let day =
+                        match (t.year, t.month, t.day).cmp(&(today.year, today.month, today.day)) {
+                            std::cmp::Ordering::Less => "Yesterday",
+                            std::cmp::Ordering::Equal => "Today",
+                            std::cmp::Ordering::Greater => "Tomorrow",
+                        };
+                    (
+                        t.time(),
+                        format!("{day}, {}", sash_ui::zone::difference(offset, here)),
+                    )
+                }
+                None => ("\u{2013}".to_owned(), "Not known here".to_owned()),
+            };
+            // Only a change is drawn again (updates also come with every key).
+            for (id, text) in [(time, t), (note, n)] {
+                let same = self
+                    .ui
+                    .tree()
+                    .get(id)
+                    .and_then(|n| n.label_text())
+                    .is_some_and(
+                        |(old, _)| matches!(old, Text::Own(o) if o.as_ref() == text.as_str()),
+                    );
+                if !same {
+                    self.ui.set_text(id, text);
+                }
+            }
+        }
+    }
+
+    /// The world clock's cities (the preset's; none: the default three).
+    pub fn set_cities(&mut self, cities: Vec<String>) {
+        if cities != self.cities {
+            self.cities = cities;
+            self.fill_media();
+            self.fit();
         }
     }
 
@@ -2188,7 +2479,7 @@ mod tests;
 /// px. No notifications, status or account initial: only what the preset decides.
 pub fn preview(
     loader: Rc<RefCell<IconLoader>>,
-    widgets: Vec<crate::lock_presets::Widget>,
+    preset: &crate::lock_presets::Preset,
     grid: bool,
     wallpaper: Wallpaper<'_>,
     size: (u32, u32),
@@ -2197,6 +2488,7 @@ pub fn preview(
 ) -> Vec<u8> {
     let (w, h) = (size.0.max(1), size.1.max(1));
     let scale = w as f32 / logical.0.max(1) as f32;
+    let epoch = sash_ui::clock::epoch_now();
     let shown = Shown {
         date,
         time,
@@ -2204,10 +2496,14 @@ pub fn preview(
         notes: Vec::new(),
         initial: String::new(),
         message: None,
+        today: sash_ui::clock::local(epoch),
+        epoch,
+        here: sash_ui::clock::local_offset(epoch).unwrap_or(0),
     };
     let mut screen = LockScreen::new(loader, shown);
     screen.grid = grid;
-    screen.set_widgets(widgets);
+    screen.set_cities(preset.cities.clone());
+    screen.set_widgets(preset.widgets.clone());
     screen.set_media(
         Some(MediaCard {
             key: 0,

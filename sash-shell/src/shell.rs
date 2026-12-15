@@ -117,6 +117,8 @@ pub struct Shell {
     /// The preset's widgets (None until the compositor sent the presets: the lock
     /// screen's own default, the music card in the middle).
     pub(super) lock_widgets: Option<Vec<crate::lock_presets::Widget>>,
+    /// The preset's world clock cities.
+    pub(super) lock_cities: Vec<String>,
     lock_pixels: Option<(String, Vec<u8>)>,
     /// The lock screen's glass made in advance (crate::lockscreen::Glass), by the
     /// picture it was made from ("" for the desktop's), and the job making it: (picture,
@@ -339,6 +341,7 @@ impl Shell {
             wallpaper_pixels: None,
             lock_wallpaper: String::new(),
             lock_widgets: None,
+            lock_cities: Vec::new(),
             lock_pixels: None,
             lock_glass: None,
             glass_job: None,
@@ -817,9 +820,11 @@ impl Shell {
             crate::lock_presets::in_use(|k| self.settings.get(k).cloned()).unwrap_or_default();
         if self.settings.contains_key("lock.preset") {
             if let Some(screen) = &mut self.lock.screen {
+                screen.set_cities(preset.cities.clone());
                 screen.set_widgets(preset.widgets.clone());
             }
             self.lock_widgets = Some(preset.widgets);
+            self.lock_cities = preset.cities;
         }
         if preset.wallpaper != self.lock_wallpaper {
             self.lock_wallpaper = preset.wallpaper;

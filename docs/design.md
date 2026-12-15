@@ -270,7 +270,13 @@ glass; the bar is the window glass (no separate bar tone), title 13/500.
   wallpaper" with its switch (off while the picture is the desktop's); "Widgets" ("N of
   6 cells used"), a row per widget (its name, its cells; size chips 1 x 1, 2 x 1, 3 x 1
   34 high, radius 8, the chosen with a 2 px accent ring and a check; move left and
-  right; Remove); "Add a widget", a row per kind with Add.
+  right; Remove); with a world clock, "World clock cities" ("N x 1 shows the first N")
+  with a row per city (its name 15/500, its zone secondary; Change and Remove, Remove
+  off for the last) and "Add a city" while under 3; "Add a widget", a row per kind with
+  Add. Change and Add open "Choose a city" in place of the editor (K2, PROPOSAL): Back;
+  "Region" with a chip per region (the chips above; "Other" for UTC); "City" with the
+  region, its cities as chips 4 a line, 6 lines a page (Previous, More, "Page N of M"),
+  the city being changed chosen, the clock's other cities off.
 - PROPOSALS (B3, 2026-12-12; the mockups show only the connected device): the
   quick settings Bluetooth tile's second line is the connected device's name,
   "2 devices", "On" or "Off", and a press switches Bluetooth. The Settings
@@ -768,7 +774,10 @@ and the rest hide, any key or click shows them again):
     high), 34 from the left, level with the power buttons (PROPOSAL: the place);
     in both views.
   - The user name: not shown (owner, 2026-12-15).
-  - The hint 13/400 white 78%, 6 below the 55 space: "Press any key to unlock".
+  - The hint 13/400 white 78%: "Press any key to unlock", centred on the password
+    field's line (13 below the 55 space, a 34 row), so the field comes in where it was;
+    the message line's room under it stays empty (owner, 2026-12-15: waking moves
+    nothing; the block sits 26 higher than the mockup's idle place).
 - The widget row (owner, 2026-12-15; docs/lock-screen-customization-investigation.md),
   where the media card was: 6 cells of 182 x 156, 13 apart (a 2 x 1 widget is 377, the
   media card's width; 3 x 1 is 572; the row 1157); a widget is 1, 2 or 3 cells wide,
@@ -781,6 +790,20 @@ and the rest hide, any key or click shows them again):
     (PROPOSAL): padding as the card's, the art 44 (radius 13) and the player's icon 21
     at the right, 8 below the title 13/600 and the artist 13/400 white 78%, the buttons
     at the bottom (gap 8). It shows while something plays; one per preset.
+  - Calendar (K2, PROPOSAL): the card's glass, radius and padding. 1 x 1: the weekday
+    13/600 white 78%, the day 55/600 white 92%, the month 13/400 white 78%. 2 x 1: that
+    block 110 wide, then 21 on, this month: its name 13/600 white 92% (17 high),
+    Monday to Sunday's initials 12/400 white 62%, the days 12/400 white 92%, rows 16
+    high; today inside a 20 x 16 ring of 1 px white 92% (a shape, not colour alone).
+    3 x 1: the next month beside it, 21 on. Weeks start on Monday (as the dock's
+    calendar). One per preset; it turns at midnight.
+  - World clock (K2, PROPOSAL): the card's glass, radius and padding; one city a cell
+    (columns 13 apart), the preset's first 1 to 3 cities: the city 13/600 white 92%
+    at the top; at the bottom the time 28/600 white 92% (the 24-hour setting decides
+    its form) and "Today, +1 h" ("Yesterday", "Tomorrow"; "Same time"; "+5 h 30 min")
+    13/400 white 78%, the difference from this computer's zone. A zone with no file
+    shows "–" and "Not known here". New clocks start with London, New York and Tokyo.
+    One per preset.
   - Settings' editor draws the row's empty cells as plates of white 8%, radius 21 (the
     grid; PROPOSAL); the lock screen itself never shows empty cells.
 - A click on the media card works the card in both views and never brings up the
@@ -815,7 +838,7 @@ and the rest hide, any key or click shows them again):
 
 The active state (PROPOSAL, L2, designed from the values above; any key or click on
 the idle state, back to idle after 15 s with no input, the field then emptied):
-- The hint is replaced, 13 below the name, by a row: the password field 233 wide
+- The hint is replaced, on its own line, by a row: the password field 233 wide
   (the compact field: radius 8, glass under it as the cards', so it took the export's
   glass too), 8 apart a round Unlock
   button 34 (glass, a chevron glyph 19, white 96%). 8 below, the message line 13/400
@@ -842,7 +865,8 @@ from "Motion" above; with Animations off everything jumps):
   curve (it leaves at once), over the session, which is live at once.
 - Idle to active and back: what leaves (the hint; the field, Unlock and message line;
   the power buttons or the question) fades out in 144 ms and takes no input from the
-  start; what arrives fades in and rises 13 px in 233 ms. The view shown ends 76 from
-  the bottom, so the block (cards, widgets) glides by the difference in 233 ms:
-  up at once on waking; on going idle after the password view has faded out.
+  start; what arrives fades in, in 233 ms. Nothing moves (owner, 2026-12-15: the
+  field pops up where the text was, the block above stays): the hint and the password
+  view only fade, in the same place; the power buttons or the question also rise
+  13 px.
 - A question (Restart, Power off) opens with the focus on Cancel.

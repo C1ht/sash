@@ -349,6 +349,7 @@ impl Shell {
         let shown = self.lock_shown();
         let mut screen = LockScreen::new(self.loader.clone(), shown);
         screen.set_animated(self.animations());
+        screen.set_cities(self.lock_cities.clone());
         if let Some(widgets) = self.lock_widgets.clone() {
             screen.set_widgets(widgets);
         }
@@ -371,7 +372,9 @@ impl Shell {
 
     /// What the lock screen shows now.
     fn lock_shown(&mut self) -> Shown {
-        let now = sash_ui::clock::now();
+        // One read of the clock: the time, the epoch and the offset agree.
+        let epoch = sash_ui::clock::epoch_now();
+        let now = sash_ui::clock::local(epoch);
         let name = if self.account.is_empty() {
             pam::login_name()
         } else {
@@ -397,6 +400,9 @@ impl Shell {
             notes: self.lock_notes(),
             initial,
             message: self.lock.message.clone(),
+            today: now,
+            epoch,
+            here: sash_ui::clock::local_offset(epoch).unwrap_or(0),
         }
     }
 

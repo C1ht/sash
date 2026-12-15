@@ -64,6 +64,65 @@ pub(super) struct LockPage {
     previews: Vec<(String, Rc<LockPreview>)>,
     /// The time and date the previews show (tests; None: now).
     pub clock: Option<(String, String)>,
+    /// The world clock's city being chosen (its index; the next one adds a city), the
+    /// region shown (None: that city's own) and the page of its cities.
+    pub city: Option<usize>,
+    pub city_region: Option<String>,
+    pub city_page: usize,
+    /// The zones to choose from (tzdata's tables, read once; tests set them).
+    pub zones: Option<Vec<String>>,
+}
+
+/// Cities a page of the chooser (4 a line, 6 lines; PROPOSAL).
+const CITY_COLUMNS: usize = 4;
+const CITY_LINES: usize = 6;
+/// tzdata's lists of zones (root-owned), each read at most this big: zone.tab has a
+/// zone per country (Copenhagen, Oslo), zone1970.tab the zones that differ since 1970.
+const ZONE_TABLES: [&str; 2] = [
+    "/usr/share/zoneinfo/zone.tab",
+    "/usr/share/zoneinfo/zone1970.tab",
+];
+const ZONE_TABLE_MAX: u64 = 256 * 1024;
+
+/// The zones in tzdata's tables (the third column), valid names only, sorted, with
+/// UTC; at most 1024.
+pub fn read_zones() -> Vec<String> {
+    use std::io::Read;
+    let mut text = String::new();
+    for table in ZONE_TABLES {
+        let mut one = String::new();
+        if let Ok(file) = std::fs::File::open(table) {
+            let _ = file.take(ZONE_TABLE_MAX).read_to_string(&mut one);
+        }
+        text.push_str(&one);
+        text.push('\n');
+    }
+    zones_from_table(&text)
+}
+
+pub fn zones_from_table(text: &str) -> Vec<String> {
+    let mut zones: Vec<String> = text
+        .lines()
+        .filter(|l| !l.starts_with('#'))
+        .filter_map(|l| l.split('\t').nth(2))
+        .filter(|z| sash_ui::zone::valid_name(z))
+        .take(1024)
+        .map(str::to_owned)
+        .collect();
+    zones.push("UTC".into());
+    zones.sort();
+    zones.dedup();
+    zones
+}
+
+/// "Europe/Copenhagen" -> ("Europe", "Copenhagen"); "UTC" -> ("Other", "UTC").
+fn split_zone(zone: &str) -> (&str, &str) {
+    zone.split_once('/').unwrap_or(("Other", zone))
+}
+
+/// A city as shown: "Buenos Aires" from America/Argentina/Buenos_Aires, "UTC".
+pub fn city_name(zone: &str) -> String {
+    sash_ui::clock::city_of(zone).unwrap_or_else(|| zone.replace('_', " "))
 }
 
 /// The last size drawn and its pixels.
@@ -112,7 +171,7 @@ impl PictureSource for LockPreview {
         );
         let pixels = Rc::new(sash_shell::lockscreen::preview(
             self.loader.clone(),
-            self.preset.widgets.clone(),
+            &self.preset,
             self.grid,
             wallpaper,
             size,
@@ -173,7 +232,9 @@ impl SettingsApp {
 
     pub(super) fn lock_page(&mut self, column: NodeId) {
         if let Some(slot) = self.lock.editing {
-            if let Some(page) = self.lock.gallery {
+            if let Some(which) = self.lock.city {
+                self.city_chooser(column, slot, which);
+            } else if let Some(page) = self.lock.gallery {
                 self.build_gallery(column, page, Some(slot));
             } else {
                 self.lock_editor(column, slot);
@@ -548,34 +609,14 @@ impl SettingsApp {
                 let mut p = preset.clone();
                 let fits = p.resize(i, size);
                 let chosen = size == w.size;
-                // A chip: chosen shows the accent ring and a check, not colour alone.
-                let mut chip = Node::row()
-                    .height(Size::Fixed(CHIP))
-                    .padding(Insets {
-                        top: 0,
-                        right: 10,
-                        bottom: 0,
-                        left: 10,
-                    })
-                    .spacing(4)
-                    .align(Align::Center)
-                    .radius(CHIP as f32 * 0.236)
-                    .pressable(format!("{} {}", w.kind.label(), size_name(size)))
-                    .checked(chosen)
-                    .disabled(!fits && !chosen);
-                chip = if chosen {
-                    chip.ring(Paint::Accent, 2.0)
-                } else {
-                    chip.ring(Paint::Hairline, 1.0)
-                };
-                let id = self.ui.add(sizes, chip);
-                if chosen {
-                    self.ui.add(
-                        id,
-                        Node::icon(self.symbol(Symbol::Check)).icon_size(super::GLYPH),
-                    );
-                }
-                self.ui.add(id, Node::label(size_name(size)));
+                let id = self.chip(
+                    sizes,
+                    size_name(size),
+                    format!("{} {}", w.kind.label(), size_name(size)),
+                    chosen,
+                    !fits && !chosen,
+                    None,
+                );
                 self.targets.push((id, Target::LockSize(slot, i, size)));
             }
             let moves = self.ui.add(
@@ -608,6 +649,9 @@ impl SettingsApp {
             );
             self.targets.push((remove, Target::LockRemove(slot, i)));
         }
+        if preset.widgets.iter().any(|w| w.kind == Kind::WorldClock) {
+            self.clock_cities(column, slot, &preset);
+        }
         self.section(column, "Add a widget", None);
         let group = self.group(column);
         for (k, kind) in Kind::ALL.into_iter().enumerate() {
@@ -617,6 +661,8 @@ impl SettingsApp {
             let row = self.ui.add(group, self.row_node());
             let detail = match kind {
                 Kind::Music => "What plays now, with previous, play and next",
+                Kind::Calendar => "Today; wider, this month and the next",
+                Kind::WorldClock => "The time in other cities, one a cell",
             };
             self.text_pair(row, kind.label(), Some(detail));
             let can = preset.can_add(kind);
@@ -628,6 +674,277 @@ impl SettingsApp {
                     .disabled(!can),
             );
             self.targets.push((add, Target::LockAdd(slot, k)));
+        }
+    }
+
+    /// A chip: chosen shows the accent ring and a check, not colour alone.
+    fn chip(
+        &mut self,
+        parent: NodeId,
+        text: String,
+        name: String,
+        chosen: bool,
+        disabled: bool,
+        width: Option<Size>,
+    ) -> NodeId {
+        let mut chip = Node::row()
+            .height(Size::Fixed(CHIP))
+            .padding(Insets {
+                top: 0,
+                right: 10,
+                bottom: 0,
+                left: 10,
+            })
+            .spacing(4)
+            .align(Align::Center)
+            .radius(CHIP as f32 * 0.236)
+            .pressable(name)
+            .checked(chosen)
+            .disabled(disabled);
+        if let Some(width) = width {
+            chip = chip.width(width);
+        }
+        chip = if chosen {
+            chip.ring(Paint::Accent, 2.0)
+        } else {
+            chip.ring(Paint::Hairline, 1.0)
+        };
+        let id = self.ui.add(parent, chip);
+        if chosen {
+            self.ui.add(
+                id,
+                Node::icon(self.symbol(Symbol::Check)).icon_size(super::GLYPH),
+            );
+        }
+        self.ui.add(id, Node::label(text).width(Size::Flex(1)));
+        id
+    }
+
+    /// The world clock's cities: a row each (Change, Remove), then Add a city.
+    fn clock_cities(&mut self, column: NodeId, slot: usize, preset: &Preset) {
+        let shown = preset
+            .widgets
+            .iter()
+            .find(|w| w.kind == Kind::WorldClock)
+            .map_or(1, |w| w.size);
+        self.section(
+            column,
+            "World clock cities",
+            Some(
+                format!(
+                    "{} x 1 shows the first {}",
+                    shown,
+                    if shown == 1 {
+                        "city".to_owned()
+                    } else {
+                        format!("{shown}")
+                    }
+                )
+                .into(),
+            ),
+        );
+        let group = self.group(column);
+        let cities: Vec<String> = if preset.cities.is_empty() {
+            sash_shell::lock_presets::DEFAULT_CITIES
+                .iter()
+                .map(|&c| c.to_owned())
+                .collect()
+        } else {
+            preset.cities.clone()
+        };
+        for (i, zone) in cities.iter().enumerate() {
+            if i > 0 {
+                self.ui.add(group, hairline());
+            }
+            let row = self.ui.add(group, self.row_node());
+            let text = self
+                .ui
+                .add(row, Node::column().spacing(2).width(Size::Flex(1)));
+            let name = city_name(zone);
+            self.ui
+                .add(text, Node::label(name.clone()).text_style(TextStyle::LABEL));
+            self.ui.add(
+                text,
+                Node::label(zone.replace('_', " ").replace('/', " / ")).level(TextLevel::Secondary),
+            );
+            let change = self.ui.add(
+                row,
+                Node::button("Change")
+                    .small()
+                    .named(format!("Change {name}")),
+            );
+            self.targets.push((change, Target::LockCity(Some(i))));
+            let remove = self.ui.add(
+                row,
+                Node::button("Remove")
+                    .small()
+                    .named(format!("Remove {name}"))
+                    .disabled(cities.len() < 2),
+            );
+            self.targets.push((remove, Target::LockRemoveCity(slot, i)));
+        }
+        if cities.len() < sash_shell::lock_presets::CITIES {
+            self.ui.add(group, hairline());
+            let row = self.ui.add(group, self.row_node());
+            self.text_pair(row, "Add a city", None);
+            let add = self
+                .ui
+                .add(row, Node::button("Add").small().named("Add a city"));
+            self.targets
+                .push((add, Target::LockCity(Some(cities.len()))));
+        }
+    }
+
+    /// Choosing a city: Back, the regions, the region's cities a page at a time.
+    fn city_chooser(&mut self, column: NodeId, slot: usize, which: usize) {
+        if self.lock.zones.is_none() {
+            self.lock.zones = Some(read_zones());
+        }
+        let zones = self.lock.zones.clone().unwrap_or_default();
+        let preset = self.presets()[slot - 1]
+            .clone()
+            .unwrap_or_else(Preset::empty);
+        let shown_cities: Vec<String> = if preset.cities.is_empty() {
+            sash_shell::lock_presets::DEFAULT_CITIES
+                .iter()
+                .map(|&c| c.to_owned())
+                .collect()
+        } else {
+            preset.cities.clone()
+        };
+        let current = shown_cities.get(which).cloned();
+        let top = self.ui.add(
+            column,
+            Node::row()
+                .spacing(13)
+                .align(Align::Center)
+                .width(Size::Flex(1)),
+        );
+        let back = self.ui.add(
+            top,
+            Node::button("Back")
+                .with_icon(SymbolIcon::new(self.loader.clone(), Symbol::ChevronLeft)),
+        );
+        self.targets.push((back, Target::LockCity(None)));
+        self.ui.add(
+            top,
+            Node::label("Choose a city").text_style(TextStyle::TITLE),
+        );
+        let mut regions: Vec<&str> = Vec::new();
+        for z in &zones {
+            let (region, _) = split_zone(z);
+            if !regions.contains(&region) {
+                regions.push(region);
+            }
+        }
+        let region = self
+            .lock
+            .city_region
+            .clone()
+            .or_else(|| current.as_deref().map(|c| split_zone(c).0.to_owned()))
+            .filter(|r| regions.contains(&r.as_str()))
+            .or_else(|| regions.first().map(|r| (*r).to_owned()))
+            .unwrap_or_default();
+        self.section(column, "Region", None);
+        let chips = self.ui.add(
+            column,
+            Node::column()
+                .spacing(4)
+                .width(Size::Flex(1))
+                .group()
+                .named("Region"),
+        );
+        for line in regions.chunks(6) {
+            let row = self
+                .ui
+                .add(chips, Node::row().spacing(4).width(Size::Flex(1)));
+            for r in line {
+                let chosen = *r == region;
+                let id = self.chip(
+                    row,
+                    r.replace('_', " "),
+                    format!("Region {}", r.replace('_', " ")),
+                    chosen,
+                    false,
+                    None,
+                );
+                self.targets
+                    .push((id, Target::LockCityRegion((*r).to_owned())));
+            }
+        }
+        let cities: Vec<&String> = zones.iter().filter(|z| split_zone(z).0 == region).collect();
+        let per_page = CITY_COLUMNS * CITY_LINES;
+        let pages = cities.len().div_ceil(per_page).max(1);
+        let page = self.lock.city_page.min(pages - 1);
+        self.section(column, "City", Some(Text::from(region.replace('_', " "))));
+        let grid = self.ui.add(
+            column,
+            Node::column()
+                .spacing(4)
+                .width(Size::Flex(1))
+                .group()
+                .named("Cities"),
+        );
+        let shown: Vec<&String> = cities
+            .into_iter()
+            .skip(page * per_page)
+            .take(per_page)
+            .collect();
+        for line in shown.chunks(CITY_COLUMNS) {
+            let row = self
+                .ui
+                .add(grid, Node::row().spacing(4).width(Size::Flex(1)));
+            for zone in line {
+                let place = split_zone(zone).1.replace('_', " ").replace('/', " / ");
+                let chosen = current.as_deref() == Some(zone.as_str());
+                // A city the clock already shows cannot be chosen twice.
+                let taken = !chosen && shown_cities.contains(*zone);
+                let id = self.chip(
+                    row,
+                    place.clone(),
+                    place,
+                    chosen,
+                    taken,
+                    Some(Size::Flex(1)),
+                );
+                self.targets
+                    .push((id, Target::LockSetCity(slot, which, (*zone).clone())));
+            }
+            for _ in line.len()..CITY_COLUMNS {
+                self.ui
+                    .add(row, Node::row().width(Size::Flex(1)).height(Size::Fixed(1)));
+            }
+        }
+        if pages > 1 {
+            self.ui.add(column, space(13));
+            let nav = self.ui.add(
+                column,
+                Node::row()
+                    .spacing(13)
+                    .align(Align::Center)
+                    .width(Size::Flex(1)),
+            );
+            let previous = self.ui.add(
+                nav,
+                Node::button("Previous")
+                    .disabled(page == 0)
+                    .named("Previous cities"),
+            );
+            self.targets
+                .push((previous, Target::LockCityPage(page.saturating_sub(1))));
+            let next = self.ui.add(
+                nav,
+                Node::button("More")
+                    .disabled(page + 1 == pages)
+                    .named("More cities"),
+            );
+            self.targets
+                .push((next, Target::LockCityPage((page + 1).min(pages - 1))));
+            self.gallery_nav = Some((previous, next));
+            self.ui.add(
+                nav,
+                Node::label(format!("Page {} of {}", page + 1, pages)).level(TextLevel::Secondary),
+            );
         }
     }
 
@@ -671,6 +988,7 @@ impl SettingsApp {
             Target::LockCustomize(slot) => {
                 self.lock.editing = slot;
                 self.lock.gallery = None;
+                self.lock.city = None;
                 if slot.is_some() {
                     self.lock.selected = slot;
                 }
@@ -743,8 +1061,58 @@ impl SettingsApp {
             }
             Target::LockSize(slot, i, size) => edit(self, slot, out, &|p| p.resize(i, size)),
             Target::LockMove(slot, i, by) => edit(self, slot, out, &|p| p.shift(i, by)),
-            Target::LockRemove(slot, i) => edit(self, slot, out, &|p| {
-                (i < p.widgets.len()).then(|| p.widgets.remove(i)).is_some()
+            Target::LockRemove(slot, i) => edit(self, slot, out, &|p| p.remove(i)),
+            Target::LockCity(which) => {
+                self.lock.city = which;
+                self.lock.city_region = None;
+                self.lock.city_page = 0;
+            }
+            Target::LockCityRegion(region) => {
+                self.lock.city_region = Some(region);
+                self.lock.city_page = 0;
+            }
+            Target::LockCityPage(page) => {
+                use super::FocusAfter;
+                self.focus_after = Some(if page < self.lock.city_page {
+                    FocusAfter::Previous
+                } else {
+                    FocusAfter::Next
+                });
+                self.lock.city_page = page;
+            }
+            Target::LockSetCity(slot, which, zone) => {
+                edit(self, slot, out, &|p| {
+                    if p.cities.is_empty() {
+                        p.cities = sash_shell::lock_presets::DEFAULT_CITIES
+                            .iter()
+                            .map(|&c| c.to_owned())
+                            .collect();
+                    }
+                    if p.cities.contains(&zone) {
+                        return false;
+                    }
+                    if which < p.cities.len() {
+                        p.cities[which] = zone.clone();
+                    } else if p.cities.len() < sash_shell::lock_presets::CITIES {
+                        p.cities.push(zone.clone());
+                    } else {
+                        return false;
+                    }
+                    true
+                });
+                self.lock.city = None;
+            }
+            Target::LockRemoveCity(slot, i) => edit(self, slot, out, &|p| {
+                if p.cities.is_empty() {
+                    p.cities = sash_shell::lock_presets::DEFAULT_CITIES
+                        .iter()
+                        .map(|&c| c.to_owned())
+                        .collect();
+                }
+                p.cities.len() > 1 && i < p.cities.len() && {
+                    p.cities.remove(i);
+                    true
+                }
             }),
             _ => return false,
         }
@@ -756,5 +1124,35 @@ impl SettingsApp {
         self.lock.deleted = None;
         self.lock.editing = None;
         self.lock.gallery = None;
+        self.lock.city = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// tzdata's table: comments skipped, the third column, bad names dropped, UTC added,
+    /// sorted; the system's own when it is there.
+    #[test]
+    fn the_zone_table() {
+        let table = "# comment\nAD\t+4230+00131\tEurope/Andorra\nAR\t-3436-05827\tAmerica/Argentina/Buenos_Aires\nXX\t+0\t../etc/passwd\nshort line\n";
+        assert_eq!(
+            zones_from_table(table),
+            ["America/Argentina/Buenos_Aires", "Europe/Andorra", "UTC"]
+        );
+        assert_eq!(city_name("America/Argentina/Buenos_Aires"), "Buenos Aires");
+        assert_eq!(split_zone("UTC"), ("Other", "UTC"));
+        if std::path::Path::new(ZONE_TABLES[0]).exists() {
+            let zones = read_zones();
+            assert!(zones.len() > 200, "{}", zones.len());
+            for z in [
+                "Europe/Copenhagen",
+                "Europe/Berlin",
+                "America/Argentina/Salta",
+            ] {
+                assert!(zones.iter().any(|x| x == z), "{z}");
+            }
+        }
     }
 }
