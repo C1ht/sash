@@ -9,6 +9,11 @@
 //! (or Open), Pin to dock or Unpin from dock, Move left and Move right for a pinned app
 //! (up and down on a side dock), and Close window or Close all N windows.
 //!
+//! A single window's menu (its own tile, or an app tile with one window) also has
+//! "Move to workspace N" rows for every other workspace in use and "Move to a new
+//! workspace" for the empty one at the end (owner, 2026-12-16; step W2), at most
+//! MAX_WORKSPACE_ROWS.
+//!
 //! Only values already in docs/design.md (owner, 2026-12-12; a menu section is still
 //! to be designed): rows are sash-ui's flat buttons (34 high, 13 px text, padding 13,
 //! hover 5%, pressed 8%); headers 13/600 in the secondary token; the raised surface with
@@ -38,20 +43,28 @@ pub const MAX_WIDTH: i32 = 377;
 pub const GAP: i32 = 8;
 /// Windows listed by title, at most (Close all still counts every one).
 pub const MAX_WINDOWS: usize = 13;
+/// "Move to workspace N" rows, at most (mod+Shift+1 to 9 reach as many).
+pub const MAX_WORKSPACE_ROWS: usize = 9;
 
 /// What a row does.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
     /// Restore (if minimized), focus and raise this window.
     Activate(String),
-    /// Start the app (a new window).
+    /// Start the app (Open: as a click in the launcher; a running app of Sash's own
+    /// is brought forward).
     Launch(usize),
+    /// Another window of the app (owner, 2026-12-16): Sash's own apps but Settings get
+    /// another copy; others are started again.
+    NewWindow(usize),
     Pin(usize),
     Unpin(usize),
     /// Move an app's dock tile one place towards the start (-1) or the end (+1).
     Move(usize, i32),
     /// Ask these windows to close.
     Close(Vec<String>),
+    /// Send this window to workspace n (0 is workspace 1; the last, the empty one).
+    MoveToWorkspace(String, usize),
     /// Put a shortcut to the app on the desktop.
     AddToDesktop(usize),
     /// A row of the desktop's menu.
@@ -198,6 +211,30 @@ impl Menu {
         }
     }
 
+    /// "Move to workspace N" for `win`, on every workspace of `count` but its own (the
+    /// last, empty one: "Move to a new workspace"), after a separator. Nothing with one
+    /// workspace or before sash-wm told them.
+    fn workspace_rows(&mut self, win: &Win, count: Option<usize>) {
+        let Some(count) = count.filter(|c| *c > 1) else {
+            return;
+        };
+        self.separator();
+        for index in (0..count)
+            .filter(|i| *i != win.workspace)
+            .take(MAX_WORKSPACE_ROWS)
+        {
+            let label = if index + 1 == count {
+                "Move to a new workspace".to_owned()
+            } else {
+                format!("Move to workspace {}", index + 1)
+            };
+            self.row(
+                label,
+                Action::MoveToWorkspace(win.identifier.clone(), index),
+            );
+        }
+    }
+
     /// Pin or Unpin, then Add to desktop while the desktop shows items (`desktop`).
     fn pin_rows(&mut self, apps: &Apps, index: usize, desktop: bool) {
         if apps.pinned.contains(&index) {
@@ -236,6 +273,22 @@ impl Menu {
         vertical: bool,
         desktop: bool,
     ) -> Self {
+        Self::for_app_in(theme, apps, index, windows, place, vertical, desktop, None)
+    }
+
+    /// `for_app` with `workspaces` (how many, once sash-wm told them): an app with one
+    /// window gets the "Move to workspace N" rows.
+    #[allow(clippy::too_many_arguments)]
+    pub fn for_app_in(
+        theme: Theme,
+        apps: &Apps,
+        index: usize,
+        windows: &[&Win],
+        place: Option<(usize, usize)>,
+        vertical: bool,
+        desktop: bool,
+        workspaces: Option<usize>,
+    ) -> Self {
         // The focused window, then the most recently focused (rows and Close all).
         let mut sorted: Vec<&Win> = windows.to_vec();
         sorted.sort_by_key(|w| std::cmp::Reverse((w.state & FOCUSED != 0, w.focused_at)));
@@ -245,18 +298,19 @@ impl Menu {
         if !windows.is_empty() {
             menu.separator();
         }
-        let start = if windows.is_empty() {
-            "Open"
-        } else {
-            "New window"
-        };
-        // Settings and Files have one window: no New window once it is open.
-        if windows.is_empty() || !apps.is_built_in(index) {
-            menu.row(start, Action::Launch(index));
+        // Settings has one window: no New window once it is open (owner, 2026-12-16;
+        // every other app has one).
+        if windows.is_empty() {
+            menu.row("Open", Action::Launch(index));
+        } else if apps.settings != Some(index) {
+            menu.row("New window", Action::NewWindow(index));
         }
         menu.pin_rows(apps, index, desktop);
         if let Some(place) = place {
             menu.move_rows(index, place, vertical);
+        }
+        if let [win] = windows {
+            menu.workspace_rows(win, workspaces);
         }
         if !windows.is_empty() {
             menu.separator();
@@ -267,6 +321,18 @@ impl Menu {
 
     /// The menu of a window's own tile (a minimized window, or one of no known app).
     pub fn for_window(theme: Theme, apps: &Apps, win: &Win, desktop: bool) -> Self {
+        Self::for_window_in(theme, apps, win, desktop, None)
+    }
+
+    /// `for_window` with `workspaces` (how many, once sash-wm told them): the "Move to
+    /// workspace N" rows.
+    pub fn for_window_in(
+        theme: Theme,
+        apps: &Apps,
+        win: &Win,
+        desktop: bool,
+        workspaces: Option<usize>,
+    ) -> Self {
         let mut menu = Self::new(
             theme,
             Owner::DockWindow(win.identifier.clone()),
@@ -275,20 +341,32 @@ impl Menu {
         menu.windows(&[win]);
         if let Some(index) = apps.for_app_id(&win.app_id) {
             menu.separator();
-            if !apps.is_built_in(index) {
-                menu.row("New window", Action::Launch(index));
+            if apps.settings != Some(index) {
+                menu.row("New window", Action::NewWindow(index));
             }
             menu.pin_rows(apps, index, desktop);
         }
+        menu.workspace_rows(win, workspaces);
         menu.separator();
         menu.close_row(&[win]);
         menu
     }
 
-    /// The menu of an app in the launcher.
-    pub fn for_launcher_app(theme: Theme, apps: &Apps, index: usize, desktop: bool) -> Self {
+    /// The menu of an app in the launcher: Open, then New window while the app has a
+    /// window (owner, 2026-12-16: the keyboard's way to a second window; not Settings,
+    /// which has one), then the pin rows.
+    pub fn for_launcher_app(
+        theme: Theme,
+        apps: &Apps,
+        index: usize,
+        desktop: bool,
+        has_window: bool,
+    ) -> Self {
         let mut menu = Self::new(theme, Owner::LauncherApp(index), "App menu");
         menu.row("Open", Action::Launch(index));
+        if has_window && apps.settings != Some(index) {
+            menu.row("New window", Action::NewWindow(index));
+        }
         menu.pin_rows(apps, index, desktop);
         menu
     }
@@ -477,6 +555,7 @@ mod tests {
             app_id: "foot".into(),
             state,
             focused_at,
+            workspace: 0,
         }
     }
 
@@ -490,6 +569,68 @@ mod tests {
         canvas.clear();
         menu.ui.draw(&mut canvas);
         (pixels, w, h)
+    }
+
+    /// Sash's own apps but Settings offer New window while open (owner, 2026-12-16):
+    /// on their app tile and on a window's own tile; Settings never does.
+    #[test]
+    fn new_window_for_sashs_own_apps_but_not_settings() {
+        let mut apps = apps();
+        apps.add_settings();
+        apps.add_files();
+        apps.add_text_editor();
+        apps.add_gallery();
+        apps.add_software();
+        apps.add_system_monitor();
+        apps.add_calculator();
+        let open = win("w", "Window", 0, 1);
+        let own = [
+            apps.files_app,
+            apps.text_editor,
+            apps.gallery,
+            apps.software,
+            apps.system_monitor,
+            apps.calculator,
+        ];
+        for index in own {
+            let index = index.expect("added");
+            let menu = Menu::for_app(Theme::dark(), &apps, index, &[&open], None, false, false);
+            assert!(
+                menu.actions().contains(&Action::NewWindow(index)),
+                "{:?}",
+                apps.entries[index].id
+            );
+            assert!(names_of(&menu).contains(&"New window".to_owned()));
+            let menu = Menu::for_app(Theme::dark(), &apps, index, &[], None, false, false);
+            assert!(menu.actions().contains(&Action::Launch(index)), "Open");
+        }
+        let settings = apps.settings.expect("added");
+        let menu = Menu::for_app(Theme::dark(), &apps, settings, &[&open], None, false, false);
+        assert!(
+            !menu
+                .actions()
+                .iter()
+                .any(|a| matches!(a, Action::NewWindow(_) | Action::Launch(_))),
+            "Settings has one window"
+        );
+        assert!(!names_of(&menu).contains(&"New window".to_owned()));
+        // A window's own tile: the same rule.
+        let mut files_win = win("f", "Home", 0, 1);
+        files_win.app_id = "sash-files".into();
+        let menu = Menu::for_window(Theme::dark(), &apps, &files_win, false);
+        assert!(
+            menu.actions()
+                .contains(&Action::NewWindow(apps.files_app.unwrap()))
+        );
+        let mut settings_win = win("s", "Settings", 0, 1);
+        settings_win.app_id = "sash-settings".into();
+        let menu = Menu::for_window(Theme::dark(), &apps, &settings_win, false);
+        assert!(
+            !menu
+                .actions()
+                .iter()
+                .any(|a| matches!(a, Action::NewWindow(_))),
+        );
     }
 
     #[test]
@@ -514,7 +655,7 @@ mod tests {
                 Action::Activate("b".into()),
                 Action::Activate("a".into()),
                 Action::Activate("c".into()),
-                Action::Launch(foot),
+                Action::NewWindow(foot),
                 Action::Unpin(foot),
                 Action::AddToDesktop(foot),
                 Action::Move(foot, 1),
@@ -579,19 +720,127 @@ mod tests {
             menu.actions(),
             vec![
                 Action::Activate("o".into()),
-                Action::Launch(other),
+                Action::NewWindow(other),
                 Action::Pin(other),
                 Action::Move(other, -1),
                 Action::Move(other, 1),
                 Action::Close(vec!["o".into()]),
             ]
         );
-        // The launcher's menu is Open and Pin.
-        let menu = Menu::for_launcher_app(Theme::dark(), &apps, other, false);
+        // The launcher's menu is Open and Pin; New window too while the app has a
+        // window (owner, 2026-12-16).
+        let menu = Menu::for_launcher_app(Theme::dark(), &apps, other, false, false);
         assert_eq!(
             menu.actions(),
             vec![Action::Launch(other), Action::Pin(other)]
         );
+        let menu = Menu::for_launcher_app(Theme::dark(), &apps, other, false, true);
+        assert_eq!(
+            menu.actions(),
+            vec![
+                Action::Launch(other),
+                Action::NewWindow(other),
+                Action::Pin(other)
+            ]
+        );
+        assert!(names_of(&menu).contains(&"New window".to_owned()));
+    }
+
+    /// The launcher's New window is never offered for Settings (one window), also when
+    /// it has one; Sash's own apps get it like any other.
+    #[test]
+    fn the_launcher_offers_new_window_but_not_for_settings() {
+        let mut apps = apps();
+        apps.add_settings();
+        apps.add_files();
+        let settings = apps.settings.expect("added");
+        let menu = Menu::for_launcher_app(Theme::dark(), &apps, settings, false, true);
+        assert!(!menu.actions().contains(&Action::NewWindow(settings)));
+        let files = apps.files_app.expect("added");
+        let menu = Menu::for_launcher_app(Theme::dark(), &apps, files, false, true);
+        assert!(menu.actions().contains(&Action::NewWindow(files)));
+    }
+
+    /// A single window's menu moves it to every other workspace (owner, 2026-12-16):
+    /// numbered rows, the empty one at the end as "a new workspace"; an app with more
+    /// than one window, one workspace, or no workspaces told yet: no rows.
+    #[test]
+    fn a_single_window_moves_to_the_other_workspaces() {
+        let apps = apps();
+        let foot = apps.pinned[0];
+        let mut w = win("w", "Window", 0, 1);
+        w.workspace = 1;
+        let menu = Menu::for_app_in(
+            Theme::dark(),
+            &apps,
+            foot,
+            &[&w],
+            None,
+            false,
+            false,
+            Some(4),
+        );
+        let moves: Vec<Action> = menu
+            .actions()
+            .into_iter()
+            .filter(|a| matches!(a, Action::MoveToWorkspace(..)))
+            .collect();
+        assert_eq!(
+            moves,
+            vec![
+                Action::MoveToWorkspace("w".into(), 0),
+                Action::MoveToWorkspace("w".into(), 2),
+                Action::MoveToWorkspace("w".into(), 3),
+            ]
+        );
+        let names = names_of(&menu);
+        for wanted in [
+            "Move to workspace 1",
+            "Move to workspace 3",
+            "Move to a new workspace",
+        ] {
+            assert!(names.iter().any(|n| n == wanted), "{wanted} in {names:?}");
+        }
+        assert_eq!(menu.ui.issues(), vec![], "every row has a name");
+        let menu = Menu::for_window_in(Theme::dark(), &apps, &w, false, Some(2));
+        assert!(
+            menu.actions()
+                .contains(&Action::MoveToWorkspace("w".into(), 0))
+        );
+        // Two windows, one workspace, or none told: no rows.
+        let v = win("v", "Other window", 0, 2);
+        let none = |menu: &Menu| {
+            !menu
+                .actions()
+                .iter()
+                .any(|a| matches!(a, Action::MoveToWorkspace(..)))
+        };
+        assert!(none(&Menu::for_app_in(
+            Theme::dark(),
+            &apps,
+            foot,
+            &[&w, &v],
+            None,
+            false,
+            false,
+            Some(4)
+        )));
+        assert!(none(&Menu::for_window_in(
+            Theme::dark(),
+            &apps,
+            &w,
+            false,
+            Some(1)
+        )));
+        assert!(none(&Menu::for_window(Theme::dark(), &apps, &w, false)));
+        // At most nine rows.
+        let menu = Menu::for_window_in(Theme::dark(), &apps, &w, false, Some(30));
+        let rows = menu
+            .actions()
+            .iter()
+            .filter(|a| matches!(a, Action::MoveToWorkspace(..)))
+            .count();
+        assert_eq!(rows, MAX_WORKSPACE_ROWS);
     }
 
     fn names_of(menu: &Menu) -> Vec<String> {
@@ -609,7 +858,7 @@ mod tests {
     fn the_width_stays_within_its_limits_and_the_corners_are_rounded() {
         let apps = apps();
         let foot = apps.pinned[0];
-        let mut short = Menu::for_launcher_app(Theme::dark(), &apps, foot, false);
+        let mut short = Menu::for_launcher_app(Theme::dark(), &apps, foot, false, false);
         assert_eq!(
             short.size().0 as i32,
             MIN_WIDTH.max(short.ui.natural_size().0)
@@ -633,7 +882,7 @@ mod tests {
     fn a_click_on_a_row_reports_it_and_closes_escape_closes() {
         let apps = apps();
         let foot = apps.pinned[0];
-        let mut menu = Menu::for_launcher_app(Theme::dark(), &apps, foot, false);
+        let mut menu = Menu::for_launcher_app(Theme::dark(), &apps, foot, false, false);
         render(&mut menu);
         let node = menu.node_of(&Action::Unpin(foot)).expect("the row");
         let r = menu.ui.tree().get(node).unwrap().rect();

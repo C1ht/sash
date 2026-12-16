@@ -95,6 +95,9 @@ pub const BADGE_GLYPH: Color = WHITE.at(85);
 /// Behind the authentication prompt (docs/design.md, "Authentication prompt",
 /// PROPOSAL): the whole output dimmed, black 55%, in both appearances.
 pub const SCRIM: Color = BLACK.at(55);
+/// Behind a dialog inside a window (docs/design.md, "SETTINGS, mockups 40 to 47"): the
+/// window dimmed with #080A0C at 50%, in both appearances.
+pub const DIALOG_SCRIM: Color = Color::hex(0x080A0C).at(50);
 
 /// The lock screen (docs/design.md, "LOCK SCREEN", from the owner's mockup 18), the same
 /// in both appearances: text straight on the wallpaper (no scrim, owner, 2026-12-14).
@@ -122,6 +125,15 @@ pub const LOCK_AVATAR_TO: Color = Color::hex(0x101316);
 pub const LOCK_AVATAR_EDGE: Color = WHITE.at(16);
 /// Text shadows (0 2 21) and the avatar's shadow (0 8 21): black 35%.
 pub const LOCK_SHADOW: Color = BLACK.at(35);
+/// The lock screen's plain colours (docs/design.md, "LOCK SCREEN", mockup 46's "A plain
+/// colour: Dark, or any colour you pick"; PROPOSAL): six deep tones under the white
+/// text, the first the avatar's dark.
+pub const LOCK_COLOUR_DARK: Color = Color::hex(0x101316);
+pub const LOCK_COLOUR_GRAPHITE: Color = Color::hex(0x2B3138);
+pub const LOCK_COLOUR_TEAL: Color = Color::hex(0x0F3B3A);
+pub const LOCK_COLOUR_BLUE: Color = Color::hex(0x14284A);
+pub const LOCK_COLOUR_PLUM: Color = Color::hex(0x2E2142);
+pub const LOCK_COLOUR_EMBER: Color = Color::hex(0x45261A);
 
 /// The appearance setting (closed settings list: dark / light / auto).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -264,6 +276,15 @@ pub struct Theme {
     /// Software's rating stars and bars (mockup 16: the amber swatch #E8B04B; light
     /// #9A6700, a PROPOSAL that keeps 3:1 on the light surfaces).
     pub star: Color,
+    /// Menus and dialogs inside a window (docs/design.md, "SETTINGS, mockups 40 to
+    /// 47": dark #262C31; light #FFFFFF, a PROPOSAL).
+    pub popover: Color,
+    /// A destructive action's text and, at 16%, its fill (dark #F2879B, the rose
+    /// preset; light #B4233F, a PROPOSAL that keeps 4.5:1 on the light surfaces).
+    pub danger: Color,
+    /// Sidebar values, search result pages and keyboard hints (dark white 58%; light
+    /// the secondary colour).
+    pub muted: Color,
 }
 
 impl Theme {
@@ -290,6 +311,9 @@ impl Theme {
         faint: WHITE.at(38),
         on_accent_secondary: Color::hex(0x0B1F1E).at(72),
         star: Accent::Amber.color(Mode::Dark),
+        popover: Color::hex(0x262C31),
+        danger: Color::hex(0xF2879B),
+        muted: WHITE.at(58),
     };
 
     pub const LIGHT: Theme = Theme {
@@ -321,6 +345,9 @@ impl Theme {
         faint: Color::hex(0x5A636A),
         on_accent_secondary: WHITE.at(72),
         star: Color::hex(0x9A6700),
+        popover: Color::hex(0xFFFFFF),
+        danger: Color::hex(0xB4233F),
+        muted: Color::hex(0x5A636A),
     };
 
     pub const fn of(mode: Mode) -> &'static Theme {
@@ -1237,6 +1264,27 @@ mod tests {
         assert_eq!(Theme::LIGHT.close_hover, Theme::DARK.close_hover);
     }
 
+    /// The lock screen's plain colours are docs/design.md's, and the lock screen's text
+    /// (the hint, white 78%, the faintest) stays readable on each.
+    #[test]
+    fn the_lock_colours_are_the_design_and_readable() {
+        let spec = SPEC.split_whitespace().collect::<Vec<_>>().join(" ");
+        for (name, colour) in [
+            ("Dark", LOCK_COLOUR_DARK),
+            ("Graphite", LOCK_COLOUR_GRAPHITE),
+            ("Teal", LOCK_COLOUR_TEAL),
+            ("Blue", LOCK_COLOUR_BLUE),
+            ("Plum", LOCK_COLOUR_PLUM),
+            ("Ember", LOCK_COLOUR_EMBER),
+        ] {
+            let text = format!("{name} {}", colour.hex_string());
+            assert!(spec.contains(&text), "{text}");
+            for fg in [LOCK_HINT, LOCK_DATE, LOCK_TIME, LOCK_CARD_TIME] {
+                assert!(contrast(fg, colour) >= 4.5, "{name}");
+            }
+        }
+    }
+
     #[test]
     fn the_accent_presets_are_the_spec() {
         let spec = SPEC.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -1301,6 +1349,49 @@ mod tests {
                 Theme::with_accent(Mode::Dark, accent).accent,
                 accent.color(Mode::Dark)
             );
+        }
+    }
+
+    /// The Settings tokens (mockups 40 to 47, owner 2026-12-16) are the spec's, and
+    /// the new pairs keep their thresholds.
+    #[test]
+    fn the_settings_tokens_are_the_spec() {
+        let spec = SPEC.split_whitespace().collect::<Vec<_>>().join(" ");
+        for text in [
+            "popover #262C31 (light #FFFFFF, PROPOSAL)",
+            "danger #F2879B (light #B4233F, PROPOSAL), its fill the danger at 16%",
+            "muted text white 58% (light the secondary)",
+            "dialog scrim #080A0C at 50%",
+        ] {
+            assert!(spec.contains(text), "{text}");
+        }
+        assert_eq!(Theme::DARK.popover, Color::hex(0x262C31));
+        assert_eq!(Theme::LIGHT.popover, Color::hex(0xFFFFFF));
+        assert_eq!(Theme::DARK.danger, Color::hex(0xF2879B));
+        assert_eq!(Theme::LIGHT.danger, Color::hex(0xB4233F));
+        assert_eq!(Theme::DARK.muted, WHITE.at(58));
+        assert_eq!(Theme::LIGHT.muted, Theme::LIGHT.secondary);
+        assert_eq!(DIALOG_SCRIM, Color::hex(0x080A0C).at(50));
+        for mode in [Mode::Dark, Mode::Light] {
+            let t = Theme::of(mode);
+            for (what, bg) in [
+                ("raised", t.raised),
+                ("page", t.page),
+                ("popover", t.popover),
+            ] {
+                let danger = contrast(t.danger, bg);
+                assert!(
+                    danger >= TEXT_CONTRAST,
+                    "{mode:?} danger on {what}: {danger:.2}"
+                );
+                let muted = contrast(t.muted, bg);
+                assert!(
+                    muted >= TEXT_CONTRAST,
+                    "{mode:?} muted on {what}: {muted:.2}"
+                );
+                let text = contrast(t.text, bg);
+                assert!(text >= TEXT_CONTRAST, "{mode:?} text on {what}: {text:.2}");
+            }
         }
     }
 

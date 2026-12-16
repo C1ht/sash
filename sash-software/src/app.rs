@@ -27,7 +27,7 @@ use std::{
 use sash_text::ClientText;
 use sash_ui::{
     Canvas, IconRaster, IconSource, Rect, Symbol, Ui, UiEvent, View,
-    app::{App, Ctl, Event, SurfaceId, WindowSpec},
+    app::{App, Ctl, Event, SoftwarePlace, SurfaceId, WindowSpec},
     icon::{IconLoader, IconPath, loader::SymbolIcon},
     theme::{Overlay, Surface, TextLevel, Theme},
     tree::{Align, Insets, Node, NodeId, Paint, Size, TextStyle},
@@ -221,6 +221,9 @@ pub struct SoftwareApp {
     /// An app's sandbox, or None when flatpak could not read it.
     permissions: HashMap<String, Option<Permissions>>,
     asked_permissions: HashSet<String>,
+    /// An app Settings asked to show (sash_software_v1) before the catalogue was read:
+    /// shown once it is.
+    waiting_app: Option<String>,
     pub page: Page,
     back: Vec<Page>,
     forward: Vec<Page>,
@@ -317,6 +320,7 @@ impl SoftwareApp {
             updates: Vec::new(),
             permissions: HashMap::new(),
             asked_permissions: HashSet::new(),
+            waiting_app: None,
             page: Page::Discover,
             back: Vec::new(),
             forward: Vec::new(),
@@ -419,7 +423,35 @@ impl SoftwareApp {
     pub fn set_catalog(&mut self, catalog: Catalog) {
         self.catalog = Some(catalog);
         self.status = Status::Ready;
+        if let Some(id) = self.waiting_app.take() {
+            self.open_place(SoftwarePlace::App(id));
+            return;
+        }
         self.rebuild();
+    }
+
+    /// Where Settings asked Software to go (sash_software_v1): its Updates, or an
+    /// app's page when the catalogue or the installed list knows the app (before the
+    /// catalogue is read, the app waits for it). An app nothing knows is ignored.
+    pub fn open_place(&mut self, place: SoftwarePlace) {
+        match place {
+            SoftwarePlace::Updates => {
+                self.waiting_app = None;
+                self.go(Page::Updates);
+            }
+            SoftwarePlace::App(id) => {
+                if !crate::catalog::valid_app_id(&id) {
+                    return;
+                }
+                if self.catalog.is_none() {
+                    self.waiting_app = Some(id);
+                    return;
+                }
+                if self.listing(&id).is_some() || self.installed.contains_key(&id) {
+                    self.go(Page::App(id));
+                }
+            }
+        }
     }
 
     /// What flatpak says is installed and can be updated (tests call it directly).
@@ -2600,6 +2632,10 @@ impl App for SoftwareApp {
                     self.drain_online();
                 }
                 self.drain(ctl);
+                self.flush(ctl);
+            }
+            Event::Software(place) => {
+                self.open_place(place);
                 self.flush(ctl);
             }
             Event::Setting { key, value } => {

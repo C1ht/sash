@@ -54,6 +54,10 @@ pub enum TextLevel {
     Accent,
     /// A fixed token whatever the appearance: the lock screen's text on the wallpaper.
     Fixed(sash_theme::Color),
+    /// Sidebar values, search results' pages, keyboard hints (the muted token).
+    Muted,
+    /// A destructive action's text (the danger token).
+    Danger,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -150,6 +154,8 @@ impl Theme {
             TextLevel::OnAccentSecondary => self.tokens.on_accent_secondary,
             TextLevel::Accent => self.tokens.accent,
             TextLevel::Fixed(c) => c,
+            TextLevel::Muted => self.tokens.muted,
+            TextLevel::Danger => self.tokens.danger,
         }
     }
 

@@ -48,7 +48,8 @@ pub enum Status {
 /// What came from an app, for the UI thread.
 #[derive(Debug)]
 pub enum Incoming {
-    Notify(Note),
+    /// Boxed: a note is large, a close is an id.
+    Notify(Box<Note>),
     Close(u32),
 }
 
@@ -144,7 +145,7 @@ impl Inbox {
             .map_or(0, |d| d.as_secs() as i64);
         let _ = self
             .tx
-            .send(Incoming::Notify(Note::new(id, request, arrived)));
+            .send(Incoming::Notify(Box::new(Note::new(id, request, arrived))));
         self.wake();
         id
     }
@@ -542,6 +543,45 @@ mod tests {
             std::thread::sleep(Duration::from_millis(2));
         }
         got
+    }
+
+    /// Over a private connection (never the session bus): the app's desktop-entry hint
+    /// arrives as the id its rule is found by (owner, 2026-12-16); a hint that is not
+    /// an id is not used, and the app name stands in when it reads as one.
+    #[test]
+    fn the_desktop_entry_hint_names_the_rule() {
+        let (n, client) = pair();
+        let send = |app: &str, hint: Option<&str>| {
+            let mut hints = HashMap::new();
+            if let Some(h) = hint {
+                hints.insert("desktop-entry", Value::from(h));
+            }
+            let args: Args<'_> = (app, 0, "", "Hi", "", vec![], hints, -1);
+            let _: u32 = client
+                .call_method(None::<&str>, PATH, Some(NAME), "Notify", &args)
+                .unwrap()
+                .body()
+                .deserialize()
+                .unwrap();
+        };
+        send("Chat", Some("org.example.Chat.desktop"));
+        send("Chat", Some("../../etc/passwd"));
+        send("chat", None);
+        let entries: Vec<Option<String>> = wait_for(&n, 3)
+            .into_iter()
+            .map(|i| match i {
+                Incoming::Notify(note) => note.entry,
+                Incoming::Close(_) => panic!("a close"),
+            })
+            .collect();
+        assert_eq!(
+            entries,
+            vec![
+                Some("org.example.Chat".into()),
+                Some("Chat".into()),
+                Some("chat".into())
+            ]
+        );
     }
 
     #[test]

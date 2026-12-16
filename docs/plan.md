@@ -3025,7 +3025,8 @@ Known limits:
 - Settings cannot be opened at a page: "Wallpaper…" opens Settings where it was.
 - Files cannot be pointed at a folder through sash-wm: folders open with the
   default app for folders (Files as an ordinary client when it is the default), and
-  "Show in Files" opens Files at its own place.
+  "Show in Files" opens Files at its own place. (Superseded, owner 2026-12-16:
+  sash_files_v1, "Files: opened at a folder, and a path to type".)
 - With tiled windows the wallpaper is covered (the tiles' cells include their gaps),
   so drops reach the desktop only where no tile is.
 - Ctrl and Shift during a drag from another client are seen only while the shell has
@@ -3169,3 +3170,403 @@ Known limits: one output (the greeter's surface goes where sash-wm puts it); no
 keyboard layout picker (XKB_DEFAULT_* from greetd's environment); no accessibility
 adapter (as the lock screen); pictures only from AccountsService; at most 8 users and
 8 sessions; the greetd details listed as unverified in docs/login-screen.md.
+
+## Files: opened at a folder, and a path to type (owner, 2026-12-16), as built
+
+- A new privileged protocol, sash_files_v1 (protocols/sash-files-v1.xml, version 1),
+  modelled on sash_gallery_v1 and sash_text_editor_v1 (no sash_shell_v1 bump: the Text
+  Editor and Gallery each have their own small protocol, so Files does too): `open(path)`
+  from the shell only, an `open(path)` event to Files only. Seen by the shell and Files;
+  every other role and every ordinary client neither sees nor can bind it. sash-wm
+  (sash-wm/src/files.rs) checks only that the path is absolute and at most 4096 bytes,
+  keeps at most 16 while it starts Files from the fixed list (`start_files`, which now
+  also drops what waited when Files is missing, cannot start or goes away), passes them
+  on when Files binds, then straight to it and brings its window forward. Paths are
+  never opened, logged or recorded. sash-ui: `Ctl::has_files`, `Ctl::open_in_files`,
+  `Event::Files(FolderToOpen)` (no Debug output of the path).
+- The shell: a desktop folder (Open) whose default app is Files, a recent folder in the
+  launcher whose default is Files, and the desktop menu's Show in Files (the desktop
+  folder) go through it; another default file manager still gets the path through its
+  Exec line. The built-in entry's Exec is `sash-files %f`, and sash-files takes a first
+  argument (a folder; a file opens its folder with it selected) when started outside
+  Sash, as an ordinary client.
+- Files navigates the shown tab (a step in the history, as opening a folder item does);
+  a file opens its folder with the file selected (the existing reselect-after-listing);
+  a path that is gone opens its folder when that is there.
+- The path bar (sash-files/src/app/path_bar.rs; docs/design.md "FILES"): the crumbs' row
+  is pressable ("Path"); a press on its empty part, Enter on it or Ctrl+L turns it into
+  the compact text field with the path all selected ("~" for home); Enter goes there
+  (`~`, `~/x`, absolute; a file: its folder with it selected); a bad path shows one of
+  three fixed messages in the message row (no path in them) and keeps the field;
+  Escape, a click elsewhere or the keyboard leaving brings the crumbs back. While the
+  field has the keyboard, Delete, Backspace, Ctrl+A/C/X/V/Z, F2 and the Menu key edit
+  the text and never act on files.
+- sash-ui's text field gains `Node::limit` (the path field holds 4096 characters, not
+  256) and a whole-text selection (`Ui::select_all_field`, `Ui::field_all_selected`):
+  typing replaces it, Backspace empties the field, an arrow, Home or End ends it; drawn
+  in the Text Editor's selection colour. No other selection.
+
+Tests: sash-wm tests::files_open (who sees it; paths wait, are refused when relative or
+empty, ignored from Files, relayed when Files binds and at once while it runs; at most
+16 wait; nothing waits when Files is missing; the real Files navigates to a folder and
+to a file's folder with it selected), tests::desktop_items::
+a_desktop_folder_opens_in_files_at_that_folder (the real shell), tests::record::
+files_paths_never_reach_a_bundle (a marker path in no bundle file or log line), the
+greeter does not see it; sash-files tests/window.rs (a click, Enter and Ctrl+L open the
+field, Escape, Tab and a click elsewhere close it, Delete and Backspace edit; Enter on a
+folder, `~`, `~/x` and a file; bad paths; sash-wm's open navigates and the argument
+opens there; goldens files-path-dark-x1 and files-path-light-x1, looked at); sash-ui
+tests/widgets.rs a_field_with_all_its_text_selected; path_bar::tests (expansion).
+
+Known limits: the field has no caret movement or partial selection (the whole text, or
+the caret at the end); a path that is not UTF-8 shows lossily in the field (Enter on it
+unchanged keeps the folder); no completion; relative paths are refused.
+
+## More than one window of Sash's own apps (owner, 2026-12-16), as built
+
+- Files, the Text Editor, Gallery, Software, the System monitor and the Calculator may
+  run as several processes (one per new window asked for); Settings stays one window.
+  Each copy is its own process with its own privileged connection of the app's role,
+  started from the same fixed list.
+- sash_shell_v1 version 13 (protocols/sash-shell-v1.xml): `start_new(app)` with an
+  `app` enum (settings, files, software, text_editor, gallery, system_monitor,
+  calculator; an unknown value starts nothing) starts another copy whether or not one
+  runs; for settings it is start_settings (started when not running, else brought
+  forward). The start_* requests keep their meaning: start only when none runs (the
+  System monitor and the Calculator bring their window forward). One new request with
+  an enum, rather than a start_new_* per app, because the apps are a closed list and
+  the shell already names them; the start_* requests stay for older shells.
+- sash-wm (sash-wm/src/trust.rs): one `start_app(app, again)` behind every start (the
+  per-app functions are now one-line wrappers), `Trust::instances(role)`, and
+  `MAX_INSTANCES` = 16 copies per app (a start beyond it is refused and logged, so a
+  stuck key or button cannot start copies without end). No restart or backoff applies
+  to these apps (only the shell is restarted). A closing copy drops what waits for the
+  app (the queued paths of Files, the Text Editor and Gallery) only when no other copy
+  of it runs (another copy still starting will take them).
+- The relays (sash_files_v1, sash_text_editor_v1, sash_gallery_v1): a path goes to the
+  copy whose window was focused most recently (the focus history, minimized windows
+  included), else to the copy that bound last; that copy's window is brought forward.
+  With none running the path waits and one copy is started, as before. The Text
+  Editor's `start` while it runs still sends `new_document` to a running copy (the
+  launcher's Open and Files' New document are unchanged).
+- `press_modifiers(modifiers)` (version 13): the shell's surfaces never take the
+  keyboard (the dock is Keyboard::None), so wl_keyboard never tells it about Shift.
+  sash-wm sends the modifiers held (Shift, Ctrl, Alt) right before a pointer press
+  reaches one of the shell's own surfaces, never for a press elsewhere.
+- sash-ui: `Pointer::Middle` (BTN_MIDDLE's press; widgets ignore it), `Ctl::start_new`
+  with `OwnApp`, `ShellEvent::PressModifiers`; the shell binds version 13.
+- The shell (sash-shell/src/shell.rs): a middle-click on a dock tile, or a click with
+  Shift held at the press, asks for a new window of its app: Sash's own apps but
+  Settings get `start_new` while they have a window; any other app is launched again
+  (its entry, with a new activation token; its `new-window` Desktop Action is not used,
+  plain Exec is what the menu's New window already did); an app with no window starts
+  as usual; Settings is brought forward. A plain click is unchanged. The dock menu's
+  New window (Action::NewWindow) now shows for every running app but Settings, on the
+  app tile and on a window's own tile. The launcher is unchanged.
+- Open point for the owner: the dock is Keyboard::None and never takes the keyboard,
+  so its menu cannot be opened with the menu key; a middle-click or Shift+click has no
+  keyboard way for Sash's own apps (for other apps the launcher's Open starts them
+  again). The same gap already exists for the dock menu's Pin, Move and Close all.
+  Proposal (not built): a New window row in the launcher's app menu while the app has
+  a window (but for Settings).
+- The apps: Files' state file (remember.rs) and Gallery's favourites (store.rs) were
+  written through a fixed temporary name (`.files.tmp`, `.gallery.tmp`) that two
+  copies saving at once would share; now `.<file>.<pid>`, so the last rename wins and
+  nothing interleaves. Gallery re-reads its favourites before each change, so two
+  copies do not undo each other's favourites. Left as last writer wins: the
+  Calculator's history (each copy rewrites the list it holds; a per-process temporary
+  file already), Files' view memory. No lock files or unique names anywhere. The Text
+  Editor keeps no state file; its saves use unique temporary names and check the
+  file's stamp, so a change by another copy is noticed. Software: one window per
+  process; each copy has its own install worker (one job at a time per copy); the
+  flatpak CLI locks the user installation itself, so two copies' jobs queue or one
+  fails with flatpak's message; its online cache uses per-process temporary names; a
+  copy's installed list refreshes after its own jobs only (known limit). The System
+  monitor writes nothing; sash-wm sends every not-responding event to every binding.
+
+Tests: sash-wm tests::new_instances (start_new starts a second copy, start_files does
+not, the cap of 16 holds, every app but Settings counts on its own; Settings never gets
+a second copy; a folder goes to the copy focused last and its window comes forward,
+waits and starts one copy with none running; what waits is dropped only with the last
+copy; press_modifiers for a Shift press on the shell's surface only),
+tests::shell_app::a_middle_or_shift_click_on_a_tile_opens_a_new_window (the real shell:
+a middle-click and a Shift+click on Files start copies, on Settings it is brought
+forward, on another app a token is asked for (launched again), a plain click still
+brings the window forward); sash-shell menu::tests::
+new_window_for_sashs_own_apps_but_not_settings (the dock's menus). Starts in
+tests are recorded, never spawned (`Trust::fake_starts`, test builds only).
+
+## The dock's settings and the launcher key (owner, 2026-12-16), as built
+
+From the Settings mockup "Desktop and dock" (the rows Icon size, Hide the dock until the
+pointer reaches the edge, Show the tray, Open the launcher with). sash-wm keeps and
+checks the keys (settings.rs); the shell applies the three dock keys from the settings it
+already reads (no new sash_shell_v1 request or event); sash-wm applies `launcher.key`.
+Settings' rows come later (sash-settings is untouched).
+
+- **Keys** (closed list; Settings only may set them):
+  - `dock.icon_size`: 34, 44, 55, 72 or 89 (px); default 55, today's dock. PROPOSAL
+    (docs/design.md, "Dock"): 34, 55 and 89 from the Fibonacci scale, 44 (the launcher
+    glyph's size in the dock) and 72 (the clock's width) between them; 34 is the
+    smallest that keeps the right zone (34 high buttons, the 72 wide clock) inside the
+    dock. The icon sets the tile (icon x icon), the dock's thickness (icon + 2 x 21) and
+    its zone (thickness + 13): 76/89, 86/99, 97/110, 114/127, 131/144. The padding, gap,
+    margin, radius 34, separator, right zone and badge do not change.
+  - `dock.autohide`: on or off; default off.
+  - `dock.tray`: on or off; default on.
+  - `launcher.key`: `super_space` (mod+Space, the default: today's keybind),
+    `super` (mod pressed and let go alone), `alt_f1` (Alt+F1). mod is Super on a real
+    session and Alt nested, as for every keybind.
+- **Icon size**: the shell makes the dock again at the new size (the app tiles keep
+  their order, the tray its items) on the same surface: a new size and exclusive zone in
+  one request; the menus and popovers placed over the old tiles close. The minimize
+  animation's tile rectangles are reported again from the new layout. Placed beside the
+  dock from its live zone: the launcher and the popovers (through the usable area), the
+  volume and brightness indicator (8 above the zone), the window switcher's width, and
+  the desktop grid (items leave the zone free).
+- **Hiding** (`dock.autohide` on):
+  - The dock reserves nothing the whole time (windows use the space; it comes in over
+    them). Reserving again while it shows would retile every window each time the
+    pointer touched the edge. Panels placed beside the dock (the launcher, the popovers)
+    add its zone to their margins themselves, so they still sit beside it.
+  - Hidden, the dock's surface stays mapped, pushed off its edge by a negative margin
+    (its far side at the screen edge; wlr-layer-shell allows negative margins and
+    sash-wm's arranger places it there). Its place is final at once: hit-testing, the
+    pointer and the usable area never wait.
+  - The edge: a second shell layer surface, `dock-edge`, 1 px deep along the whole edge
+    (anchored to the edge and both perpendicular edges), on the top layer, drawn clear,
+    exclusive zone -1, never taking the keyboard. The pointer on it shows the dock.
+    Chosen over leaving a sliver of the dock on screen (glass would show) and over a
+    new compositor request (the shell can do it with what layer-shell has; no
+    sash_shell_v1 version 14). The strip covers only the outer gap's last pixel row,
+    which no window reaches; a fullscreen window is above the top layer, so the dock
+    does not come over a fullscreen window (the strip is under it).
+  - It shows at once when the pointer is on the strip or on the dock, or while it is
+    held: a dock menu (a tile's, the tray's or the chevron's), a popover, the launcher
+    (opened by its key it shows the dock), or a tile being dragged. Otherwise it hides
+    377 ms after the pointer left (PROPOSAL).
+  - Sliding: sash-wm draws the shell's dock (the shell's own top-layer surface named
+    "dock"; another client's surface of that name never counts) gliding across its
+    edge whenever its place moves across it: 233 ms, the design's curve, interruptible
+    from where it is drawn (ghosts.rs, `DockMotion`); along the edge it is always at
+    its place. A new dock surface (another edge) or output size starts at its place,
+    so the dock never glides across the screen; the axis comes from the surface's
+    anchor. Animations off: it is there at once. Only the drawing moves.
+  - Focus: the strip and the dock are layer surfaces, so the pointer over them keeps the
+    focus (focus.rs); moving off the dock onto a window is a real motion and focuses it
+    as anywhere else. Placement at the pointer treats them as before (over a layer
+    surface: the focused tile).
+  - The minimize animation's tile is the tile's place: off the edge while the dock is
+    hidden, so a minimized window travels into the edge where the dock waits.
+- **The tray off** (`dock.tray` off): no capsule and no chevron, the dock shorter; a
+  tray or chevron menu that is open closes. The watcher keeps the items (both watcher
+  names stay owned), so on again they show at once.
+- **The launcher key**: the keybind table is unchanged (its mod+Space row, so Settings'
+  generated shortcut list does not change); seat.rs drops that row's action unless it is
+  the choice, and Alt+F1 (Alt with neither Ctrl, Shift nor Super; no row uses F1, and
+  Ctrl+Alt+F1 stays the VT switch) opens the launcher when it is. The tap: the mod key
+  pressed with nothing else held arms it; any other key press, a button or a scroll
+  disarms it; its release toggles the launcher after the release went to the client (the
+  client saw the press too, so no key is left held). Not while the session is locked,
+  in the greeter, with the window switcher open, or for the press that wakes the screen.
+  docs/keybinds.md lists the three choices (generated, "Opening the launcher").
+- **Tests**: settings validation (every value, refusals, only Settings may set them);
+  the dock's tiles, thickness and zone at every size, the order kept, the tray hidden
+  and back (sash-shell unit tests); goldens of the dock at 34 and 89; the glide (fake
+  time: across only, interruptible, the first drawing, a new surface or output size at
+  its place); in the harness, the zone at 89, 34 and 55 with the window's minimize
+  tile icon x icon inside the dock, autohide reserving nothing, hiding, the strip on
+  the last pixel row bringing it back, the launcher holding it and sitting beside it,
+  off again, and a left dock hiding off the left edge; the tray off and on
+  with a new item kept meanwhile; the launcher key's three choices, a tap with a key or
+  a click between being no tap; the choices clash with no row under either modifier.
+
+## The lock screen to mockups 46 and 47, as built (owner, 2026-12-16)
+
+The lock screen's side of mockups 46 (its picture, blur, clock and notifications) and
+47 (widgets in three places). Everything is in the lock preset (`lock.preset`,
+`lock.preset.1` to `lock.preset.8`): no new setting key. Settings' page for it is a
+later step (it builds on the library below); Settings' current editor keeps working
+unchanged. Values in docs/design.md ("LOCK SCREEN"), the new ones marked PROPOSAL.
+
+- The preset value (sash-shell/src/lock_presets.rs; sash-wm/src/settings.rs checks
+  the same and never opens a path). Fields in this order, each at most once, defaults
+  never written, so an old value reads and writes byte for byte as before:
+  `widgets` (the old row, kept for old presets and the current editor) or `places`
+  (`kind:place:col:row:cols:rows[:zones]`, `place` left, centre or right), `desktop`,
+  `picture` (`colour:<dark|graphite|teal|blue|plum|ember>` or `folder`; none: the
+  preset's own picture when `wallpaper` is given, else the desktop's, as before),
+  `blur` (0, 13, 21, 34, 55), `clock` (top, middle, bottom-left), `date` (on, off),
+  `notifications` (count, hidden), then `wallpaper` (the picture, or with
+  `picture=folder` the folder: an absolute path, taking the rest of the line).
+- Old presets: the row is moved into the places when shown (`migrate`: a 2-cell widget
+  on the middle cells goes to the centre, the others to the side their middle lies on,
+  lower row nearest the centre first). Nothing is rewritten until the preset is edited
+  with the places' methods.
+- The library for Settings' editor (`Preset`): `layout()` (the widgets in the places,
+  the old row moved), `add_at(kind, place, col, row, span) -> Result<index>`,
+  `move_to(i, place, col, row)`, `resize_to(i, col, row, span)` (whole cells),
+  `remove_at(i)`, `reset()` ("Start over": music in the centre), `can_place`,
+  `is_free`, `free_cells`, `sizes_at`, `validate(&[Placed]) -> Result<(),
+  LayoutError>` (inside its place, a size the place allows, no overlap; `add_at` also
+  refuses a second widget of a kind, as before); `picture()` (the source as shown), `picture_path()`, `look()`;
+  `lock_presets::geometry` (the band's cells, places and widgets in mockup px,
+  `cell_at` and `snap` for a drag); `Place::sizes`, `Kind::sizes`, `Span::label`
+  ("rows x cols", the mockup's labels), `Swatch`, `BLUR_STOPS`. A preview with the
+  editor's plates: `lockscreen::preview_with(.., Editor::Places, ..)`; the old
+  `preview(.., grid, ..)` is unchanged.
+- The lock screen (sash-shell/src/lockscreen.rs): the band of three places (the centre
+  under the notification cards, the sides beside, their lower rows level; an empty
+  side keeps its width so the centre stays centred); the clock at the top, in the
+  middle or in the bottom left (a layer over the lower part; with it the avatar
+  moves above the field's line, as every mockup draws it); the date on or off;
+  notifications hidden or counted. On a screen narrower than the band, a preset in the
+  old row's form shows as the old row did (so an old preset loses nothing there); a
+  preset in places shows its centre only. The bottom-left clock lets the left place
+  show only clear of its real rectangle (55 beside or 13 above; measured after layout,
+  laid out again once when that changes). Only the music widget takes input in any place
+  (`on_widget` is the card's rectangle, as before). Nothing above the field moves
+  between the views in any clock place (tested). sash-ui gains `Ui::set_width`.
+- The picture (sash-shell/src/shell.rs, `LockPicture`): made on the existing glass
+  worker thread with the glass (the job's key includes the source, the blur and the
+  folder's turn): the desktop's pixels, its own picture or the folder's next one
+  decoded by the wallpaper loader (its caps), a plain colour filled, then blurred
+  (`lockscreen::blur_picture`: at 1/4, 1/2 or full size by the sigma, a three-pass box
+  blur, scaled back up bilinearly; 55 px at 5120 x 1440 is the same cost as the glass's
+  blur). A folder lists only its own picture files (hidden ones and subfolders left
+  out), in name order, at most 1000; the turn is in memory only and moves on after
+  each unlock, when the next picture is made. Names and paths are never logged.
+- The login screen gets the same picture: the shell shares what the lock screen draws
+  (`login_background::share_pixels`: the blurred picture or the colour as a PNG at the
+  lock screen's size, written in the user's own folder and renamed into place;
+  `sash_ui::wallpaper::encode_png`). An unblurred file is still copied as it is.
+  Chosen over the greeter blurring it: the greeter has no settings to know the blur
+  or the colour from, a colour has no file, and a copy of the sharp picture would
+  show other local users more than the login screen does. Cost: the PNG of a
+  blurred 5120 x 1440 picture is a few MB, written once per change of picture.
+
+Left out (said so in docs/design.md): "Show in full" notifications (the lock screen
+never shows notification text); the Weather, Batteries, Timer, Notes and Photo
+widgets and "Hide details until you unlock"; the login screen does not follow the
+clock's place.
+
+Tests: lock_presets::tests (old values round-trip byte for byte, new values
+round-trip, invalid ones refused, the 2048-byte cap, the old row moved, the old row's
+edits as before, add, move, resize and remove, the geometry); sash-wm
+settings::tests::lock_presets_are_checked and lock_presets_read_the_same_in_the_shell
+(the places, the picture, the clock; whatever the library writes is accepted);
+lockscreen::tests widgets_take_their_cells, only_music_takes_clicks_in_every_place,
+a_narrow_screen_keeps_the_centre (and the old row there),
+the_left_place_stays_clear_of_the_corner_clock, the_clock_in_its_three_places (the motion rule in
+every clock place, with and without the date), notifications_hidden_show_nothing,
+the_places_on_short_screens, the_lock_screen_looks (goldens lock-top-date,
+lock-top-nodate-blur34, lock-middle-date, lock-middle-nodate-blur34,
+lock-bottom-left-date-blur21, lock-bottom-left-nodate-teal: widgets in all three
+places, 1920 x 1080 at scale 0.5); look.rs
+login_screen::the_login_screen_shows_the_blurred_picture (the greeter draws the
+shared blurred pixels exactly; a colour is shared the same way); shell.rs
+lock_picture_tests (a folder's pictures in turn: hidden files, subfolders and other
+files left out, any case, over again, empty; the picture made from each source, a
+file kept for the login screen only unblurred; the folder moves on after an unlock); sash-theme
+the_lock_colours_are_the_design_and_readable; sash-wm tests::shell_app (an old row
+preset reaches the lock screen moved into the places).
+## Standard protocols for apps (owner, 2026-12-16), as built
+
+Eight globals, all unprivileged (every client sees them) and each leaking nothing
+about other clients; Smithay 0.7.0's helpers behind sash-wm's own glue, every bind
+counted (limits.rs). Modules: sash-wm/src/pointer_lock.rs, xdg_hints.rs,
+surface_hints.rs. Tests: sash-wm/src/tests/protocols.rs (client side in
+tests/client/hints.rs).
+
+- **zwp_pointer_constraints_v1** (version 1) and **zwp_relative_pointer_manager_v1**
+  (version 1): pointer lock and confinement, and relative motion (games, 3D apps, VMs).
+  - A constraint is active only while its surface has wl_pointer focus, the same
+    window (root surface) has keyboard focus, the pointer is in its region (when it
+    starts), and nothing else owns the pointer: no move or resize grab, no drag and
+    drop, no grabbed popup chain, the window switcher closed, no layer surface holding
+    the keyboard, no session lock. One function (`refresh_pointer_constraint`) decides
+    it again after every pointer motion, button and key, a keyboard focus change, the
+    pointer refresh after a layout change, a new constraint and a destroyed one. From
+    the keyboard-focus and pointer-refresh paths it runs in an idle callback: keyboard
+    focus is given out from inside a pointer grab's end, where Smithay holds the
+    pointer's lock (calling it there deadlocked, found by the mod+drag test).
+    Smithay ends a constraint itself when its surface loses the pointer (mod+drag's
+    grab clears pointer focus, so the grab breaks a lock at once). A persistent
+    constraint comes back when the conditions hold again; a oneshot one does not.
+  - Locked: each motion goes out only as relative motion; no wl_pointer.motion, no
+    frame is requested (also with a cursor sash-wm draws), and the pointer never
+    crosses into another window, so focus follows the cursor never moves it.
+  - Confined: a motion that would leave the surface (or its region) slides on the axis
+    that still fits, else the pointer stays. "On the surface" is the normal hit test, so
+    a window above it, the outline and cut-off corners stop the pointer too.
+  - The cursor-position hint: when a lock ends (destroyed, focus lost; not when a grab
+    took the pointer) the pointer moves to the last hint the client committed while
+    for that lock (also before it became active), if that point lies on the surface,
+    with a wl_pointer.motion there; not a real motion (focus does not follow it). A
+    client that dies or closes its window while locked leaves the pointer free
+    (tested). Destroying the lock object is caught by
+    sash-wm's own dispatch of zwp_locked_pointer_v1 (Smithay forgets the hint then).
+  - Relative motion is sent for every real motion, also while locked and while pinned
+    at an output edge (no frame then), to the surface with wl_pointer focus only;
+    nobody gets it during a grab. On DRM it carries libinput's accelerated and
+    unaccelerated deltas and its microsecond time. Known limit, nested (winit) and the
+    synthetic socket: only absolute positions exist, so relative motion is the change
+    between two positions (both deltas the same), and the host's cursor is not held
+    by a lock.
+- **xdg_wm_dialog_v1** (version 1): the modal hint is read from Smithay's toplevel
+  state each time (never cached). A modal dialog that has a parent and is mapped and
+  not minimized keeps keyboard focus from the parent: before keyboard focus is given
+  out (`sync_keyboard_focus`, where every focus path ends) focus that has just moved to
+  a parent with such a dialog (followed up to 8 deep) goes to the newest one, which is
+  raised. Tested: a click on the parent, the pointer entering it, a key (focus_window);
+  the switcher and the dock go through the same function, not tested on their own.
+  Clicks on the parent are still delivered (only focus is held). Decision: only a focus
+  *change* to the parent is redirected, so the typing guard (M19a) wins: a modal dialog
+  mapped while the user types in its parent maps unfocused and the parent keeps the
+  keyboard until focus leaves it and comes back (tested); likewise set_modal on a
+  mapped dialog while the parent has focus. The dialog floats and centres over its
+  parent by the forced-floating rule, as before.
+- **zxdg_exporter_v2 / zxdg_importer_v2** (xdg-foreign, version 1 each): an imported
+  parent is a parent like set_parent's. sash-wm now handles
+  `XdgShellHandler::parent_changed`: forced floating and the parent to centre over are
+  applied at once, not at the child's next commit. Behaviour change: this holds for
+  plain xdg_toplevel.set_parent from every client too (before, at the next commit).
+  Destroying the export or the import makes the child an ordinary window again. An
+  unknown handle gives an import that is destroyed at once (Smithay). Known limit
+  (Smithay 0.7): when the export is destroyed the import is not sent
+  `zxdg_imported_v2.destroyed`; the relationship still ends.
+- **wp_single_pixel_buffer_manager_v1** (version 1): Smithay draws such a buffer as a
+  solid colour (nothing is imported). Known limits: sash-wm offers no wp_viewporter, so
+  a single-pixel buffer is a 1 x 1 surface (its usual use, a scaled background, needs
+  the viewporter: a separate question); a window whose own buffer is single-pixel is
+  probably drawn without the rounded mask (a solid colour does not go through the
+  texture shader; read from the code, not verified on a GPU).
+- **wp_content_type_v1** (version 1): accepted and kept in Smithay's double-buffered
+  surface state; no behaviour changes. It could later drive: variable refresh rate or
+  direct scan-out for `game` and `video` fullscreen windows, keeping the idle
+  timers/screen-off away from a playing `video`, and skipping the inactive dim or night
+  light's tint on `photo`.
+- **wp_fractional_scale_manager_v1** (version 1): each fractional-scale object gets
+  the output's scale at once (`Output::current_scale`), which is 1 on every output
+  sash-wm makes (output.rs): preferred_scale 120. Trivially correct at scale 1; when
+  fractional scale arrives, the value must be resent on scale changes and output
+  enter, and wp_viewporter is needed for clients to use it.
+
+Lines for CLAUDE.md's "Protocol support and known limits" (proposed; not edited):
+
+- `zwp_pointer_constraints_v1` and `zwp_relative_pointer_manager_v1` (version 1 each)
+  from 2026-12-16: unprivileged; a lock or confinement holds only while its surface has
+  the pointer and its window the keyboard, and no grab, drag, grabbed popup, switcher,
+  exclusive layer surface or session lock is up; a locked pointer sends only relative
+  motion (no motion, no frame, no focus change); the cursor hint is honoured on unlock
+  when it lies on the surface. Nested: relative motion is derived from absolute
+  positions (known limit).
+- `xdg_wm_dialog_v1` (version 1) from 2026-12-16: a shown modal dialog keeps keyboard
+  focus from its parent (every focus path ends on the dialog, which is raised).
+- `zxdg_exporter_v2` / `zxdg_importer_v2` (version 1) from 2026-12-16: an imported
+  parent makes a window a dialog of it under the forced-floating rules; a parent change
+  (also set_parent) applies at once.
+- `wp_single_pixel_buffer_manager_v1`, `wp_content_type_v1` and
+  `wp_fractional_scale_manager_v1` (version 1 each) from 2026-12-16: single-pixel
+  buffers draw as a colour (1 x 1 without a viewporter, which sash-wm does not offer);
+  the content type is kept, unused; the preferred scale is the output's (1).

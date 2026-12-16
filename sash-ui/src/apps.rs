@@ -59,10 +59,14 @@ const SETTINGS_ENTRY: &str = "[Desktop Entry]\nType=Application\nName=Settings\n
 pub const FILES_ID: &str = "sash-files.desktop";
 
 /// Files as an app (owner, 2026-12-13): built in like Settings, because sash-wm
-/// starts it (it may read the settings and ask for blur).
+/// starts it (it may read the settings and ask for blur). It opens folders, so it can
+/// be chosen as the file manager in Settings > Apps (owner, 2026-12-16); the shell
+/// points it at a folder through sash-wm (sash_files_v1), and started any other way it
+/// takes the folder as its argument.
 const FILES_ENTRY: &str = "[Desktop Entry]\nType=Application\nName=Files\n\
     Keywords=Folders;Documents;Downloads;File manager;Explorer;\n\
-    Categories=System;FileTools;FileManager;\nExec=sash-files\n";
+    MimeType=inode/directory;\n\
+    Categories=System;FileTools;FileManager;\nExec=sash-files %f\n";
 
 /// The Software app's desktop file id; its window's app id is "sash-software".
 pub const SOFTWARE_ID: &str = "sash-software.desktop";
@@ -116,14 +120,16 @@ const TEXT_EDITOR_ENTRY: &str = "[Desktop Entry]\nType=Application\nName=Text Ed
 pub const GALLERY_ID: &str = "sash-gallery.desktop";
 
 /// Gallery as an app (owner, 2026-12-15): built in like Files, because sash-wm starts
-/// it. The picture types it shows (not videos: it cannot play them yet); without a
-/// choice in mimeapps.list it opens them before any other app
+/// it. The picture and video types it shows and plays (sash-gallery's library), so it
+/// can be chosen for pictures and videos in Settings > Apps (owner, 2026-12-16);
+/// without a choice in mimeapps.list it opens them before any other app
 /// (`recent_files::default_app`). Started any other way it is given the file.
 const GALLERY_ENTRY: &str = "[Desktop Entry]\nType=Application\nName=Gallery\n\
     Comment=Look through and edit your pictures\n\
     Keywords=Photos;Pictures;Images;Viewer;Videos;Camera;\n\
     Icon=multimedia-photo-viewer\n\
-    MimeType=image/jpeg;image/png;\n\
+    MimeType=image/jpeg;image/png;video/mp4;video/x-m4v;video/x-matroska;video/webm;\
+    video/quicktime;video/x-msvideo;\n\
     Categories=Graphics;Photography;Viewer;\nExec=sash-gallery %f\n";
 
 /// Whether a program sash-wm starts (sash-settings, sash-files, sash-software,
@@ -140,6 +146,26 @@ pub fn built_in_installed(program: &str) -> bool {
     Path::new("/usr/bin").join(program).exists()
 }
 
+unsafe extern "C" {
+    fn setsid() -> i32;
+}
+
+/// The child starts a session of its own (setsid): no controlling terminal, so an app
+/// that touches the terminal sash-wm runs on (a display manager's VT) is never stopped
+/// by SIGTTIN or SIGTTOU, and the session's hangup never reaches it.
+fn new_session(command: &mut Command) {
+    // SAFETY: setsid is async-signal-safe and touches no memory; it is the only call
+    // between fork and exec.
+    unsafe {
+        command.pre_exec(|| {
+            if setsid() < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+}
+
 /// Terminals for Terminal=true entries (root-owned paths only, as sash-wm's list).
 const TERMINALS: &[&str] = &["/usr/bin/foot", "/usr/bin/x-terminal-emulator"];
 
@@ -153,6 +179,8 @@ const KEPT: &[&str] = &[
     "LANGUAGE",
     "TZ",
     "WAYLAND_DISPLAY",
+    // Sash's own X display (sash-wm's Xwayland), for X11 apps.
+    "DISPLAY",
     "XDG_RUNTIME_DIR",
     "XDG_DATA_HOME",
     "XDG_DATA_DIRS",
@@ -412,7 +440,8 @@ impl Apps {
     }
 
     /// Whether `index` is an app sash-wm starts (Settings, Files, Software, the Text
-    /// Editor, Gallery, the System monitor, the Calculator): one instance each.
+    /// Editor, Gallery, the System monitor, the Calculator). Settings has one window;
+    /// the others may have several copies (owner, 2026-12-16).
     pub fn is_built_in(&self, index: usize) -> bool {
         self.settings == Some(index)
             || self.files_app == Some(index)
@@ -563,8 +592,8 @@ pub fn launch_with(entry: &DesktopEntry, files: &[&str], token: Option<&str>) ->
     command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .process_group(0);
+        .stderr(Stdio::null());
+    new_session(&mut command);
     match command.spawn() {
         Ok(mut child) => {
             std::thread::spawn(move || child.wait());
@@ -582,11 +611,58 @@ pub fn launch_with(entry: &DesktopEntry, files: &[&str], token: Option<&str>) ->
 mod tests {
     use super::*;
 
+    /// A launched app leads a session of its own (owner, 2026-12-16: the Claude app,
+    /// started from the dock on a display manager's VT, was stopped by SIGTTOU while it
+    /// shared sash-wm's session and terminal): its session id is its own pid and it has
+    /// no controlling terminal.
+    #[test]
+    fn a_launched_app_has_a_session_of_its_own() {
+        let mut command = Command::new("/bin/cat");
+        command.arg("/proc/self/stat").stdout(Stdio::piped());
+        new_session(&mut command);
+        let child = command.spawn().expect("cat");
+        let pid = child.id();
+        let out = String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap();
+        // pid (comm) state ppid pgrp session tty_nr ...: after the ')'.
+        let fields: Vec<&str> = out.rsplit_once(')').unwrap().1.split_whitespace().collect();
+        assert_eq!(fields[3], pid.to_string(), "its own session");
+        assert_eq!(fields[2], pid.to_string(), "its own process group");
+        assert_eq!(fields[4], "0", "no controlling terminal");
+    }
+
     fn env(pairs: &[(&str, &str)]) -> Vec<(OsString, OsString)> {
         pairs
             .iter()
             .map(|(k, v)| ((*k).into(), (*v).into()))
             .collect()
+    }
+
+    /// Sash's apps that open files say which types (owner, 2026-12-16), so Settings >
+    /// Apps offers them: Files for folders, Gallery for pictures and videos, the Text
+    /// Editor for text.
+    #[test]
+    fn sash_apps_offer_the_types_they_open() {
+        let mut apps = Apps::from_entries(Vec::new());
+        apps.add_files();
+        apps.add_gallery();
+        apps.add_text_editor();
+        let opens = |i: Option<usize>, mime: &str| {
+            apps.entries[i.unwrap()]
+                .mime_types
+                .iter()
+                .any(|m| m == mime)
+        };
+        assert!(opens(apps.files_app, "inode/directory"));
+        for mime in [
+            "image/png",
+            "image/jpeg",
+            "video/mp4",
+            "video/x-matroska",
+            "video/webm",
+        ] {
+            assert!(opens(apps.gallery, mime), "{mime}");
+        }
+        assert!(opens(apps.text_editor, "text/plain"));
     }
 
     /// Software is built in like Files: its entry replaces a file claiming its id, has
@@ -614,7 +690,8 @@ mod tests {
     }
 
     /// Gallery is built in like Files, and is the default for the pictures it shows
-    /// (not videos) when mimeapps.list says nothing, ahead of another viewer.
+    /// and the videos it plays (owner, 2026-12-16) when mimeapps.list says nothing,
+    /// ahead of another viewer.
     #[test]
     fn gallery_is_a_built_in_entry_and_opens_pictures() {
         let viewer = desktop::parse(
@@ -635,7 +712,8 @@ mod tests {
         let default = |mime| crate::recent_files::default_app(&apps, mime, &[]);
         assert_eq!(default("image/png"), Some(1));
         assert_eq!(default("image/jpeg"), Some(1));
-        assert_eq!(default("video/mp4"), Some(0), "videos are not Gallery's");
+        assert_eq!(default("video/mp4"), Some(1), "Gallery plays videos");
+        assert_eq!(default("image/gif"), None);
     }
 
     /// The Calculator is built in like the System monitor: a file claiming its id is

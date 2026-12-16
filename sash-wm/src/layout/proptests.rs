@@ -13,6 +13,7 @@ use super::{
     layers::{self, LayerId, LayerSurface, Level, Margins},
     monitor::Layer,
     resize_zone,
+    workspaces::Workspaces,
 };
 
 /// What the operations change besides the layout: window ids and the output's layer
@@ -966,4 +967,178 @@ fn long_physical_gaps() {
         "long physical gaps: {cases} cases in {:?}",
         started.elapsed()
     );
+}
+
+/// A workspace operation, or an operation on the shown workspace.
+#[derive(Clone, Debug)]
+enum WsOp {
+    /// Super+n (any number: past the end is the empty one at the end).
+    Switch(usize),
+    /// Super+Shift+n on a window of the shown workspace.
+    MoveTo(usize, usize),
+    On(Op),
+}
+
+fn ws_op() -> impl Strategy<Value = WsOp> {
+    prop_oneof![
+        2 => (0..10usize).prop_map(WsOp::Switch),
+        2 => (any::<usize>(), 0..10usize).prop_map(|(i, n)| WsOp::MoveTo(i, n)),
+        8 => op().prop_map(WsOp::On),
+    ]
+}
+
+/// Applies a workspace operation. What belongs to the monitor (the output, panels, the
+/// gaps, the default mode) goes to every workspace, as the compositor does.
+fn apply_ws(ws: &mut Workspaces, world: &mut World, op: &WsOp) {
+    match op {
+        WsOp::Switch(n) => {
+            let before = ws.active();
+            let target = ws.target(*n);
+            let switched = ws.switch(*n);
+            assert_eq!(switched, target != before);
+        }
+        WsOp::MoveTo(i, n) => {
+            if let Some(w) = pick(ws, *i) {
+                let target = ws.target(*n);
+                let moved = ws.move_window(w, *n);
+                let at = ws.workspace_of(w).expect("still somewhere");
+                if moved {
+                    assert!(!ws.contains(w), "sent away from the shown workspace");
+                    assert!(at != ws.active());
+                } else {
+                    assert_eq!(target, ws.active());
+                }
+            }
+        }
+        WsOp::On(op) => match op {
+            Op::SetArea(area) => {
+                let usable = layers::arrange(*area, &world.panels).usable;
+                ws.set_geometry(*area, usable);
+            }
+            Op::Panels(changes) => {
+                let output = ws.output();
+                for change in changes {
+                    change.apply(world);
+                }
+                let usable = layers::arrange(output, &world.panels).usable;
+                ws.set_geometry(output, usable);
+            }
+            Op::ResizeWithPanels(area, changes) => {
+                for change in changes {
+                    change.apply(world);
+                }
+                let usable = layers::arrange(*area, &world.panels).usable;
+                ws.set_geometry(*area, usable);
+            }
+            Op::SetGaps(outer, inner) => ws.set_gaps(Gaps::new(*outer, *inner)),
+            Op::SetDefault(mode) => ws.set_default_mode(*mode),
+            other => apply(ws, world, other),
+        },
+    }
+    ws.normalize();
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(1000))]
+
+    /// Workspaces (owner, 2026-12-16): random switches, moves and every layout operation
+    /// keep every earlier layout invariant on every workspace, each window on exactly
+    /// one workspace, and the dynamic rule (one empty workspace at the end, no other
+    /// empty one but the shown one).
+    #[test]
+    fn workspaces_keep_every_invariant(
+        area in area(),
+        ops in prop::collection::vec(ws_op(), 1..100),
+    ) {
+        let mut layout = MonitorLayout::new(area);
+        layout.set_gaps(Gaps::DEFAULT);
+        let mut ws = Workspaces::new(layout);
+        let mut world = World::default();
+        for op in &ops {
+            apply_ws(&mut ws, &mut world, op);
+            ws.check_invariants();
+            for layout in ws.all() {
+                check_physical(layout);
+            }
+        }
+    }
+
+    /// A workspace left and come back to is exactly as it was: its tree, its floating
+    /// windows and stacking, its focus, whatever happened on the others meanwhile (no
+    /// change of the monitor's geometry).
+    #[test]
+    fn a_workspace_left_and_come_back_to_is_unchanged(
+        area in area(),
+        setup in prop::collection::vec(ws_op(), 0..60),
+        elsewhere in prop::collection::vec(ws_op(), 0..40),
+    ) {
+        let mut layout = MonitorLayout::new(area);
+        layout.set_gaps(Gaps::DEFAULT);
+        let mut ws = Workspaces::new(layout);
+        let mut world = World::default();
+        for op in &setup {
+            apply_ws(&mut ws, &mut world, op);
+        }
+        if ws.is_empty() {
+            let open = Op::Open {
+                forced: false,
+                parent: None,
+                fixed: None,
+                pointer: None,
+                mapped: true,
+                server_side: true,
+            };
+            apply_ws(&mut ws, &mut world, &WsOp::On(open));
+        }
+        let before = format!("{:?}", *ws);
+        let windows: Vec<WindowId> = ws.windows().collect();
+        let here = ws.workspace_of(windows[0]).expect("here");
+        ws.switch(here + 1);
+        for op in &elsewhere {
+            // Only what happens on other workspaces: no geometry, no moves of these
+            // windows, no switch back.
+            let elsewhere_only = match op {
+                WsOp::On(Op::SetArea(_) | Op::Panels(_) | Op::ResizeWithPanels(..)
+                    | Op::SetGaps(..) | Op::SetDefault(_)) => false,
+                WsOp::Switch(_) | WsOp::MoveTo(..) => false,
+                WsOp::On(_) => true,
+            };
+            if elsewhere_only {
+                apply_ws(&mut ws, &mut world, op);
+            }
+        }
+        let back = ws.workspace_of(windows[0]).expect("still there");
+        ws.switch(back);
+        prop_assert_eq!(before, format!("{:?}", *ws));
+    }
+
+    /// Float all then tile all on one workspace is lossless there and leaves the other
+    /// workspaces untouched.
+    #[test]
+    fn bulk_toggles_are_lossless_per_workspace(
+        area in area(),
+        setup in prop::collection::vec(ws_op(), 0..60),
+    ) {
+        let mut layout = MonitorLayout::new(area);
+        layout.set_gaps(Gaps::DEFAULT);
+        let mut ws = Workspaces::new(layout);
+        let mut world = World::default();
+        for op in &setup {
+            apply_ws(&mut ws, &mut world, op);
+        }
+        ws.tile_all();
+        let expected = ws.tree().clone();
+        let others: Vec<String> = (0..ws.count())
+            .filter(|i| *i != ws.active())
+            .map(|i| format!("{:?}", ws.get(i).expect("listed")))
+            .collect();
+        ws.float_all();
+        ws.tile_all();
+        prop_assert_eq!(ws.tree(), &expected);
+        let after: Vec<String> = (0..ws.count())
+            .filter(|i| *i != ws.active())
+            .map(|i| format!("{:?}", ws.get(i).expect("listed")))
+            .collect();
+        prop_assert_eq!(others, after);
+    }
 }

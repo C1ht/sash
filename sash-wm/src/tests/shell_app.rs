@@ -62,6 +62,39 @@ fn tile(rt: &Runtime<Shell>, item: &Item, output: (i32, i32)) -> (sash_ui::NodeI
     )
 }
 
+/// Where the dock is once its surface has the dock's size, on the shell's side and on
+/// the server's (a workspace chip arriving widens it): its top left on the output.
+fn dock_settled(rt: &mut Runtime<Shell>, server: &super::harness::Remote) -> (i32, i32) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let size = rt.app_mut().dock.size();
+        let (tx, rx) = std::sync::mpsc::channel();
+        server.on_server(move |h| {
+            let rect = h
+                .server
+                .state
+                .layers
+                .entries
+                .iter()
+                .find(|e| e.namespace == "dock")
+                .map(|e| e.rect);
+            tx.send(rect).unwrap();
+        });
+        let rect = rx.recv().unwrap();
+        if let Some(r) = rect
+            && rt.size(2) == Some(size)
+            && (r.w, r.h) == (size.0 as i32, size.1 as i32)
+        {
+            return (r.x, r.y);
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for the dock to settle"
+        );
+        rt.dispatch(Some(Duration::from_millis(5))).expect("shell");
+    }
+}
+
 fn indicator(rt: &Runtime<Shell>, node: sash_ui::NodeId) -> Indicator {
     match &rt.app().dock.ui.tree().get(node).unwrap().kind {
         sash_ui::tree::Kind::Button(b) => b.indicator,
@@ -451,13 +484,17 @@ fn the_shell_follows_the_settings() {
         );
         object.set("lock.preset".into(), "2".into());
         app.roundtrip();
-        let music = sash_shell::lock_presets::Widget {
+        // The old row's 1 x 1 at cell 4, moved into the right place (nearest the centre).
+        let music = sash_shell::lock_presets::Placed {
             kind: sash_shell::lock_presets::Kind::Music,
-            size: 1,
-            cell: 4,
+            place: sash_shell::lock_presets::Place::Right,
+            col: 0,
+            row: 1,
+            cols: 1,
+            rows: 1,
         };
         pump(&mut rt, "the preset's picture and glass", |rt| {
-            rt.app().lock_preset_widgets() == Some(&[music][..])
+            rt.app().lock_preset_layout() == Some(&[music][..])
                 && rt.app_mut().lock_glass_ready()
                 && rt.app().lock_picture_loaded()
         });
@@ -473,7 +510,7 @@ fn the_shell_follows_the_settings() {
             "the glass is there before the first picture"
         );
         assert_eq!(
-            rt.app_mut().lock_screen().map(|s| s.widgets_for_tests()),
+            rt.app_mut().lock_screen().map(|s| s.layout_for_tests()),
             Some(vec![music]),
             "the preset's widgets"
         );
@@ -612,7 +649,7 @@ fn the_dock_menu_pins_moves_and_handles_several_windows() {
                 Action::Activate(three.clone()),
                 Action::Activate(two.clone()),
                 Action::Activate(one.clone()),
-                Action::Launch(foot),
+                Action::NewWindow(foot),
                 Action::Unpin(foot),
                 Action::Move(foot, 1),
                 Action::Close(vec![two.clone(), one.clone()]),
@@ -657,9 +694,11 @@ fn the_dock_menu_pins_moves_and_handles_several_windows() {
             rows,
             vec![
                 Action::Activate(three.clone()),
-                Action::Launch(other),
+                Action::NewWindow(other),
                 Action::Pin(other),
                 Action::Move(other, 1),
+                // A single window: to the empty workspace after it (W2).
+                Action::MoveToWorkspace(three.clone(), 1),
                 Action::Close(vec![three.clone()]),
             ]
         );
@@ -676,9 +715,11 @@ fn the_dock_menu_pins_moves_and_handles_several_windows() {
             rows,
             vec![
                 Action::Activate(three.clone()),
-                Action::Launch(other),
+                Action::NewWindow(other),
                 Action::Pin(other),
                 Action::Move(other, -1),
+                // A single window: to the empty workspace after it (W2).
+                Action::MoveToWorkspace(three.clone(), 1),
                 Action::Close(vec![three.clone()]),
             ]
         );
@@ -1115,6 +1156,85 @@ fn notifications_show_as_banners_stack_and_close() {
     });
 }
 
+/// The per-app notification rules and Do not disturb reach the shell as settings
+/// (owner, 2026-12-16): an app set to Panel only is kept with no banner, an app turned
+/// off is answered "expired" at once and kept nowhere, another app still gets its
+/// banner; Do not disturb set by Settings quiets the shell.
+#[test]
+fn notification_rules_and_do_not_disturb_reach_the_shell() {
+    use sash_shell::notifications::{Reason, Signal, server::Notifications};
+    let mut harness = Harness::new();
+    harness.server.state.set_layout_area((1600, 1100).into());
+    let stream = harness.server.state.privileged_connection_for_tests();
+    harness.run_with_remote(move |server| {
+        let (n, feed) = Notifications::for_tests();
+        let shell = Shell::new(apps(), None).with_notifications(Some(n));
+        let mut rt = Runtime::connect(stream, shell, |s, ctl| s.start(ctl)).expect("the shell");
+        pump(&mut rt, "the dock", |rt| rt.size(2).is_some());
+        let rules = "org.example.Chat=off,org.example.Mail=panel";
+        server.on_server(move |h| {
+            let state = &mut h.server.state;
+            state
+                .settings
+                .values
+                .set("notifications.apps", rules)
+                .unwrap();
+            state.broadcast_settings(&[("notifications.apps".into(), rules.into())]);
+        });
+        // The rules are applied with the settings' done (sent with them).
+        pump(&mut rt, "the rules", move |rt| {
+            rt.app()
+                .settings
+                .get("notifications.apps")
+                .map(String::as_str)
+                == Some(rules)
+        });
+        let named = |app: &str, summary: &str| {
+            let mut r = notification(summary, &[], 0);
+            r.app_name = app.into();
+            r
+        };
+        let probe = feed.notify(0, named("org.example.Other", "Probe"));
+        pump(&mut rt, "the probe's banner", |rt| {
+            rt.app().banner_surfaces().len() == 1
+        });
+        let mail = feed.notify(0, named("org.example.Mail", "Kept quietly"));
+        let chat = feed.notify(0, named("org.example.Chat", "Never shown"));
+        let mut signals = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while signals.is_empty() && Instant::now() < deadline {
+            rt.dispatch(Some(Duration::from_millis(5))).expect("shell");
+            signals.extend(feed.signals());
+        }
+        assert_eq!(signals, vec![Signal::Closed(chat, Reason::Expired)]);
+        assert!(rt.app().center.note(chat).is_none(), "kept nowhere");
+        assert!(rt.app().center.note(mail).is_some(), "kept for the list");
+        assert_eq!(
+            rt.app().banner_surfaces().len(),
+            1,
+            "only the probe's banner"
+        );
+        assert!(rt.app().center.note(probe).is_some());
+        // Do not disturb from Settings: relayed by sash-wm, the shell goes quiet.
+        server.on_server(|h| {
+            h.server.state.settings.dnd = true;
+            h.server
+                .state
+                .broadcast_settings(&[("notifications.dnd".into(), "on".into())]);
+        });
+        pump(&mut rt, "Do not disturb on", |rt| rt.app().do_not_disturb);
+        pump(&mut rt, "the banner hidden", |rt| {
+            rt.app().banner_surfaces().is_empty()
+        });
+        feed.notify(0, named("org.example.Other", "Quiet"));
+        let t = Instant::now();
+        while t.elapsed() < Duration::from_millis(200) {
+            rt.dispatch(Some(Duration::from_millis(5))).expect("shell");
+        }
+        assert!(rt.app().banner_surfaces().is_empty(), "no banner");
+    });
+}
+
 /// The name of the popover's focused control (an own name, not client text).
 fn popover_focus(rt: &Runtime<Shell>) -> Option<String> {
     let p = rt.app().popover.as_ref()?;
@@ -1530,6 +1650,7 @@ fn tray_menus_open_go_into_submenus_and_click_with_a_token() {
 fn dark_mode_in_quick_settings_is_the_appearance_everywhere() {
     use sash_settings::app::SettingsApp;
     let mut harness = Harness::new();
+    harness.timeout = Duration::from_secs(30);
     harness.server.state.set_layout_area((1600, 1100).into());
     let stream = harness.server.state.privileged_connection_for_tests();
     let settings_stream = harness
@@ -1558,7 +1679,14 @@ fn dark_mode_in_quick_settings_is_the_appearance_everywhere() {
             both(&mut rt, &mut settings);
         }
 
-        // The dock's volume button opens quick settings.
+        // The dock's volume button opens quick settings (once Settings' window is in
+        // the dock's workspaces: its + chip widens the dock).
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while rt.app().dock.workspace_chips().len() != 2 {
+            assert!(Instant::now() < deadline, "Settings' window");
+            both(&mut rt, &mut settings);
+        }
+        let (left, top) = dock_settled(&mut rt, &server);
         let (x, y) = {
             let dock = &rt.app().dock.ui;
             let button = dock
@@ -1570,9 +1698,6 @@ fn dark_mode_in_quick_settings_is_the_appearance_everywhere() {
                 .map(|s| s.id)
                 .expect("the volume button");
             let r = dock.tree().get(button).unwrap().rect();
-            let width = dock.tree().get(dock.root()).unwrap().rect().w;
-            let left = (1600 - width) / 2;
-            let top = 1100 - dock::MARGIN - dock::HEIGHT;
             (
                 f64::from(left + r.x + r.w / 2),
                 f64::from(top + r.y + r.h / 2),
@@ -1606,5 +1731,550 @@ fn dark_mode_in_quick_settings_is_the_appearance_everywhere() {
             }
             server.on_server(move |h| assert_eq!(h.server.state.appearance, theme));
         }
+    });
+}
+
+/// More than one window (owner, 2026-12-16): a middle-click or a Shift+click on the tile
+/// of one of Sash's own running apps asks sash-wm for another copy (start_new); on
+/// Settings it only brings its window forward; on another app it starts the app again
+/// (an activation token is asked for); a plain click still brings the window forward.
+/// Nothing is spawned (`fake_starts`).
+#[test]
+fn a_middle_or_shift_click_on_a_tile_opens_a_new_window() {
+    use super::harness::keys::SHIFT;
+    use crate::trust::Role;
+    use smithay::backend::input::KeyState;
+    const BTN_MIDDLE: u32 = 0x112;
+    let mut harness = Harness::new();
+    harness.timeout = Duration::from_secs(30);
+    harness.server.state.trust.fake_starts = true;
+    let stream = harness.server.state.privileged_connection_for_tests();
+    let socket = harness.socket_path();
+    harness.run_with_remote(move |server| {
+        let mut apps = apps();
+        apps.add_settings();
+        apps.add_files();
+        let files = apps.files_app.expect("added");
+        let settings = apps.settings.expect("added");
+        let foot = apps.pinned[0];
+        let mut rt = Runtime::connect(stream, Shell::new(apps, None), |s, ctl| s.start(ctl))
+            .expect("the shell");
+        pump(&mut rt, "the dock", |rt| rt.size(2).is_some());
+        let mut f = TestClient::connect(&socket);
+        let _wf = f.create_window_titled("Home", "sash-files");
+        let mut s = TestClient::connect(&socket);
+        let _ws = s.create_window_titled("Settings", "sash-settings");
+        let mut t = TestClient::connect(&socket);
+        let _wt = t.create_window_titled("shell", "foot");
+        pump(&mut rt, "three listed", |rt| rt.app().windows.len() == 3);
+        for _ in 0..5 {
+            rt.dispatch(Some(Duration::from_millis(5))).expect("shell");
+        }
+        server.on_server(|h| {
+            h.run_until("the terminal focused", |h| {
+                h.server.state.windows.layout.focused() == Some(WindowId(3))
+            });
+        });
+        let click = |rt: &mut Runtime<Shell>, item: Item, button: u32, shift: bool| {
+            let (_, x, y) = tile(rt, &item, (800, 600));
+            server.on_server(move |h| {
+                if shift {
+                    h.key(SHIFT, KeyState::Pressed);
+                }
+                h.pointer_to(x, y);
+                h.button(button, ButtonState::Pressed);
+                h.button(button, ButtonState::Released);
+                if shift {
+                    h.key(SHIFT, KeyState::Released);
+                }
+            });
+            for _ in 0..10 {
+                rt.dispatch(Some(Duration::from_millis(5))).expect("shell");
+            }
+            server.on_server(|h| {
+                for _ in 0..3 {
+                    h.step();
+                }
+            });
+        };
+        let copies = |role: Role| {
+            let n = std::sync::Arc::new(std::sync::Mutex::new(0));
+            let k = n.clone();
+            server.on_server(move |h| *k.lock().unwrap() = h.server.state.trust.instances(role));
+            *n.lock().unwrap()
+        };
+        // A middle-click on Files: another copy.
+        click(&mut rt, Item::App(files), BTN_MIDDLE, false);
+        pump(&mut rt, "a copy of Files", |_| copies(Role::Files) == 1);
+        // A Shift+click: another.
+        click(&mut rt, Item::App(files), BTN_LEFT, true);
+        pump(&mut rt, "a second copy of Files", |_| {
+            copies(Role::Files) == 2
+        });
+        server.on_server(|h| {
+            assert_eq!(
+                h.server.state.windows.layout.focused(),
+                Some(WindowId(3)),
+                "neither brought the Files window forward"
+            );
+        });
+        // Settings: brought forward, never a copy.
+        click(&mut rt, Item::App(settings), BTN_MIDDLE, false);
+        server.on_server(|h| {
+            h.run_until("Settings brought forward", |h| {
+                h.server.state.windows.layout.focused() == Some(WindowId(2))
+            });
+        });
+        assert_eq!(copies(Role::Settings), 0, "no Settings started");
+        // Another app: started again (an activation token for the launch).
+        let tokens = std::sync::Arc::new(std::sync::Mutex::new(0));
+        let k = tokens.clone();
+        server.on_server(move |h| {
+            *k.lock().unwrap() = h.server.state.activation.tokens().count();
+        });
+        let before = *tokens.lock().unwrap();
+        click(&mut rt, Item::App(foot), BTN_MIDDLE, false);
+        for _ in 0..10 {
+            rt.dispatch(Some(Duration::from_millis(5))).expect("shell");
+        }
+        server.on_server(move |h| {
+            h.run_until("a token for the terminal", |h| {
+                h.server.state.activation.tokens().count() > before
+            });
+            assert_eq!(
+                h.server.state.windows.layout.focused(),
+                Some(WindowId(2)),
+                "the terminal's window was not brought forward"
+            );
+        });
+        // A plain click on Files still brings its window forward; no copy.
+        click(&mut rt, Item::App(files), BTN_LEFT, false);
+        server.on_server(|h| {
+            h.run_until("Files brought forward", |h| {
+                h.server.state.windows.layout.focused() == Some(WindowId(1))
+            });
+        });
+        assert_eq!(copies(Role::Files), 2, "no third copy");
+    });
+}
+
+/// Whether `check` holds on the server thread now.
+fn holds(
+    server: &super::harness::Remote,
+    check: impl FnOnce(&mut Harness) -> bool + Send + 'static,
+) -> bool {
+    let answer = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let set = answer.clone();
+    server.on_server(move |h| set.store(check(h), std::sync::atomic::Ordering::SeqCst));
+    answer.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// The screenshot tool end to end (owner, 2026-12-16) with the real shell: a screen
+/// picture is saved as a PNG of mode 0600 in the given Screenshots folder, put on the
+/// clipboard (no keyboard needed) and told by a notification; Shift+Print's picture
+/// opens the selector over everything with the keyboard, Escape closes it and nothing
+/// is saved; a drag on it saves just that region.
+#[test]
+fn screenshots_are_saved_copied_and_told() {
+    use std::os::unix::fs::PermissionsExt;
+
+    use crate::screenshot::{Kind, Picture};
+    use sash_shell::notifications::server::Notifications;
+    let dir = std::env::temp_dir().join(format!("sash-shots-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let folder = dir.join("Screenshots");
+    let mut harness = Harness::new();
+    let stream = harness.server.state.privileged_connection_for_tests();
+    // As if Gallery were starting (nothing is spawned in tests): Open's picture waits.
+    harness
+        .server
+        .state
+        .trust
+        .running
+        .push((u32::MAX, crate::trust::Role::Gallery));
+    let shell_folder = folder.clone();
+    harness.run_with_remote(move |server| {
+        let (n, _feed) = Notifications::for_tests();
+        let shell = Shell::new(apps(), None)
+            .with_notifications(Some(n))
+            .with_screenshots(Some(shell_folder));
+        let mut rt = Runtime::connect(stream, shell, |s, ctl| s.start(ctl)).expect("the shell");
+        pump(&mut rt, "the dock", |rt| rt.size(2).is_some());
+        let picture = |w: u32, h: u32| Picture {
+            width: w as i32,
+            height: h as i32,
+            pixels: (0..w * h)
+                .flat_map(|i| [(i % 251) as u8, 40, 90, 255])
+                .collect(),
+        };
+
+        server.on_server(move |h| {
+            assert!(!h.server.state.clipboard.has_selection());
+            assert!(
+                h.server
+                    .state
+                    .deliver_screenshot(0, Kind::Screen, &picture(800, 600))
+            );
+        });
+        pump(&mut rt, "saved", |rt| {
+            rt.app().screenshots_saved().len() == 1
+        });
+        let saved = rt.app().screenshots_saved()[0].clone();
+        assert_eq!(saved.parent(), Some(folder.as_path()));
+        let meta = std::fs::metadata(&saved).expect("the file");
+        assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+        let bytes = std::fs::read(&saved).unwrap();
+        let mut reader = png::Decoder::new(std::io::Cursor::new(bytes))
+            .read_info()
+            .expect("a PNG");
+        assert_eq!((reader.info().width, reader.info().height), (800, 600));
+        let mut out = vec![0; reader.output_buffer_size().unwrap()];
+        reader.next_frame(&mut out).unwrap();
+        assert_eq!(&out[..8], &[0, 40, 90, 255, 1, 40, 90, 255]);
+        pump(&mut rt, "the banner", |rt| {
+            rt.app().banner_surfaces().len() == 1
+        });
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            rt.dispatch(Some(Duration::from_millis(5))).expect("shell");
+            if holds(&server, |h| h.server.state.clipboard.has_selection()) {
+                break;
+            }
+            assert!(Instant::now() < deadline, "the clipboard holds the PNG");
+        }
+        // Open on the banner (its one button, bottom left): the picture goes to Gallery
+        // through sash-wm.
+        let rect = banners_when(&mut rt, &server, "the banner mapped", |r| r.len() == 1)[0];
+        server.on_server(move |h| {
+            assert_eq!(h.server.state.gallery.waiting(), 0);
+            h.pointer_to(
+                f64::from(rect.x + 13 + 20),
+                f64::from(rect.y + rect.h - 13 - 17),
+            );
+            h.button(BTN_LEFT, ButtonState::Pressed);
+            h.button(BTN_LEFT, ButtonState::Released);
+        });
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !holds(&server, |h| h.server.state.gallery.waiting() == 1) {
+            assert!(
+                Instant::now() < deadline,
+                "Open sent the picture to Gallery"
+            );
+            rt.dispatch(Some(Duration::from_millis(5))).expect("shell");
+        }
+
+        // A region: the selector, Escape closes it.
+        server.on_server(move |h| {
+            h.server
+                .state
+                .deliver_screenshot(0, Kind::Region, &picture(800, 600));
+        });
+        pump(&mut rt, "the selector", |rt| {
+            rt.app().screenshot_selector().is_some()
+        });
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !holds(&server, |h| {
+            h.server
+                .state
+                .layers
+                .entries
+                .iter()
+                .any(|e| e.namespace == "screenshot" && e.mapped.is_some() && e.rect.w == 800)
+        }) {
+            assert!(Instant::now() < deadline, "the selector mapped");
+            rt.dispatch(Some(Duration::from_millis(5))).expect("shell");
+        }
+        tap(&server, super::harness::keys::ESC);
+        pump(&mut rt, "the selector closed", |rt| {
+            rt.app().screenshot_selector().is_none()
+        });
+        assert_eq!(rt.app().screenshots_saved().len(), 1, "nothing saved");
+
+        // Again; a drag takes 200 x 100.
+        server.on_server(move |h| {
+            h.server
+                .state
+                .deliver_screenshot(0, Kind::Region, &picture(800, 600));
+        });
+        pump(&mut rt, "the selector", |rt| {
+            rt.app().screenshot_selector().is_some()
+        });
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !holds(&server, |h| {
+            h.server
+                .state
+                .layers
+                .entries
+                .iter()
+                .any(|e| e.namespace == "screenshot" && e.mapped.is_some())
+        }) {
+            assert!(Instant::now() < deadline, "the selector mapped");
+            rt.dispatch(Some(Duration::from_millis(5))).expect("shell");
+        }
+        server.on_server(|h| {
+            h.pointer_to(100.0, 100.0);
+            h.button(BTN_LEFT, ButtonState::Pressed);
+            h.pointer_to(200.0, 150.0);
+            h.pointer_to(300.0, 200.0);
+            h.button(BTN_LEFT, ButtonState::Released);
+        });
+        pump(&mut rt, "the region saved", |rt| {
+            rt.app().screenshots_saved().len() == 2
+        });
+        assert!(rt.app().screenshot_selector().is_none());
+        let region = rt.app().screenshots_saved()[1].clone();
+        let reader = png::Decoder::new(std::io::Cursor::new(std::fs::read(&region).unwrap()))
+            .read_info()
+            .expect("a PNG");
+        assert_eq!((reader.info().width, reader.info().height), (200, 100));
+    });
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The portals' side of the real shell (owner, 2026-12-16), with a portal that has no
+/// bus: a consent question shows Sash's dialog on the overlay with the keyboard on
+/// Deny, Right then Enter allows; an app's interactive screenshot opens the selector
+/// over sash-wm's picture and Enter gives the whole screen as a PNG; a question still
+/// open when the session locks ends unanswered and its dialog goes.
+#[test]
+fn the_portal_asks_and_takes_through_the_shell() {
+    use super::harness::keys::{ALT, ENTER, L, RIGHT};
+    use crate::screenshot::{Kind, Picture};
+    use sash_shell::{
+        consent::{Answer, Asked},
+        portal::Portal,
+        portal_access::Shot,
+    };
+    use sash_text::ClientText;
+    let mut harness = Harness::new();
+    let stream = harness.server.state.privileged_connection_for_tests();
+    harness.run_with_remote(move |server| {
+        let portal = Portal::detached();
+        let requests = portal.requests.clone();
+        let shell = Shell::new(apps(), None).with_portal(Some(portal));
+        let mut rt = Runtime::connect(stream, shell, |s, ctl| s.start(ctl)).expect("the shell");
+        pump(&mut rt, "the dock", |rt| rt.size(2).is_some());
+        let mapped = |rt: &mut Runtime<Shell>, namespace: &'static str| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !holds(&server, move |h| {
+                h.server
+                    .state
+                    .layers
+                    .entries
+                    .iter()
+                    .any(|e| e.namespace == namespace && e.mapped.is_some())
+            }) {
+                assert!(Instant::now() < deadline, "{namespace} mapped");
+                rt.dispatch(Some(Duration::from_millis(5))).expect("shell");
+            }
+        };
+        let asked = || Asked {
+            title: ClientText::from("Allow Made-up Paint to Take Screenshots?"),
+            ..Asked::default()
+        };
+
+        // Asked: the dialog; Right, Enter: allowed.
+        let mut answer = requests.ask_access_for_tests(asked());
+        pump(&mut rt, "the dialog", |rt| {
+            rt.app().consent_surface().is_some()
+        });
+        mapped(&mut rt, "consent");
+        tap(&server, RIGHT);
+        tap(&server, ENTER);
+        pump(&mut rt, "answered", |rt| {
+            rt.app().consent_surface().is_none()
+        });
+        assert!(matches!(answer.poll_now(), Some(Some(Answer::Allow))));
+
+        // An interactive screenshot: sash-wm is asked for a region with an id.
+        let mut shot = requests.ask_screenshot_for_tests(true);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let id = loop {
+            rt.dispatch(Some(Duration::from_millis(5))).expect("shell");
+            let found = std::sync::Arc::new(std::sync::Mutex::new(None));
+            let f = found.clone();
+            server.on_server(move |h| {
+                *f.lock().unwrap() = h
+                    .server
+                    .state
+                    .screenshots
+                    .pending_for_tests()
+                    .first()
+                    .copied();
+            });
+            if let Some((id, kind)) = *found.lock().unwrap() {
+                assert_ne!(id, 0, "the portal's own id");
+                assert_eq!(kind, Kind::Region);
+                break id;
+            }
+            assert!(Instant::now() < deadline, "sash-wm was asked");
+        };
+        server.on_server(move |h| {
+            h.server.state.screenshots.clear_for_tests();
+            let picture = Picture {
+                width: 800,
+                height: 600,
+                pixels: vec![255; 800 * 600 * 4],
+            };
+            assert!(
+                h.server
+                    .state
+                    .deliver_screenshot(id, Kind::Region, &picture)
+            );
+        });
+        pump(&mut rt, "the selector", |rt| {
+            rt.app().screenshot_selector().is_some()
+        });
+        mapped(&mut rt, "screenshot");
+        tap(&server, ENTER);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let png = loop {
+            rt.dispatch(Some(Duration::from_millis(5))).expect("shell");
+            match shot.poll_now() {
+                Some(Some(Shot::Png(png))) => break png,
+                Some(_) => panic!("not a picture"),
+                None => assert!(Instant::now() < deadline, "the picture"),
+            }
+        };
+        let reader = png::Decoder::new(std::io::Cursor::new(png))
+            .read_info()
+            .expect("a PNG");
+        assert_eq!((reader.info().width, reader.info().height), (800, 600));
+        assert!(
+            rt.app().screenshots_saved().is_empty(),
+            "an app's picture is not saved"
+        );
+
+        // Asked again, then the session locks: unanswered, and the dialog goes.
+        let mut answer = requests.ask_access_for_tests(asked());
+        pump(&mut rt, "the dialog", |rt| {
+            rt.app().consent_surface().is_some()
+        });
+        mapped(&mut rt, "consent");
+        server.on_server(|h| h.chord(&[ALT, L]));
+        pump(&mut rt, "the dialog gone", |rt| {
+            rt.app().consent_surface().is_none()
+        });
+        assert!(matches!(answer.poll_now(), Some(None)), "ended unanswered");
+    });
+}
+
+/// Workspaces with the real shell (owner, 2026-12-16; W2 and W3): the dock grows its
+/// workspace capsule when sash-wm first tells it; a window sent away turns its app's dot
+/// hollow, and back when it is shown; a chip click shows that workspace; Super+Tab held
+/// gives sash-wm one card per workspace from the real panel, and letting go switches.
+#[test]
+fn workspaces_in_the_dock_and_the_switcher() {
+    use super::harness::keys::{ALT, SHIFT, SUPER, TAB, TWO};
+    use smithay::backend::input::KeyState;
+    let mut harness = Harness::new();
+    harness.timeout = Duration::from_secs(30);
+    let stream = harness.server.state.privileged_connection_for_tests();
+    let socket = harness.socket_path();
+    harness.run_with_remote(move |server| {
+        let mut rt = Runtime::connect(stream, Shell::new(apps(), None), |s, ctl| s.start(ctl))
+            .expect("the shell");
+        pump(&mut rt, "the dock", |rt| rt.size(2).is_some());
+        // One workspace at first: the capsule shows 1 and the + for the empty one.
+        let mut c = TestClient::connect(&socket);
+        let _w = c.create_window_titled("a terminal", "foot");
+        let mut d = TestClient::connect(&socket);
+        let _v = d.create_window_titled("another", "org.example.Other");
+        server.pointer_over_focused();
+        pump(&mut rt, "the capsule", |rt| {
+            rt.app().dock.workspace_chips() == [(0, true), (1, false)]
+        });
+        let wide = rt.app_mut().dock.size();
+        pump(&mut rt, "the dock's surface at the dock's width", |rt| {
+            rt.size(2) == Some(wide)
+        });
+        // The terminal to workspace 2: its tile's dot goes hollow.
+        server.on_server(|h| {
+            h.server.state.focus_window(WindowId(1));
+            h.chord(&[ALT, SHIFT, TWO]);
+        });
+        let term = Item::App(rt.app().apps.pinned[0]);
+        pump(&mut rt, "the hollow dot", |rt| {
+            let (node, _, _) = tile(rt, &term, (800, 600));
+            indicator(rt, node) == Indicator::Elsewhere
+        });
+        assert_eq!(
+            rt.app().dock.workspace_chips(),
+            [(0, true), (1, false), (2, false)]
+        );
+        // A click on chip 2 shows workspace 2; the terminal is focused there (the pill).
+        // (Once the dock's surface has its new size: a chip more, a wider dock.)
+        // Under a loaded machine the surface's new buffer can trail its configure, so
+        // the click is tried again (each time where the chip is then); the chip's own
+        // click is the dock test's (sash-shell/tests/look.rs).
+        let mut shown = false;
+        for _ in 0..5 {
+            let (left, top) = dock_settled(&mut rt, &server);
+            let chip = rt.app().dock.workspace_rect(1).expect("chip 2");
+            let (x, y) = (
+                f64::from(left + chip.x + chip.w / 2),
+                f64::from(top + chip.y + chip.h / 2),
+            );
+            server.on_server(move |h| {
+                h.pointer_to(x, y);
+                h.button(BTN_LEFT, ButtonState::Pressed);
+                h.button(BTN_LEFT, ButtonState::Released);
+            });
+            let until = Instant::now() + Duration::from_secs(1);
+            while Instant::now() < until && rt.app().dock.active_workspace() != 1 {
+                rt.dispatch(Some(Duration::from_millis(5))).expect("shell");
+            }
+            if rt.app().dock.active_workspace() == 1 {
+                shown = true;
+                break;
+            }
+        }
+        assert!(shown, "workspace 2 shown");
+        server.on_server(|h| assert_eq!(h.server.state.windows.layout.active(), 1));
+        pump(&mut rt, "the pill", |rt| {
+            let (node, _, _) = tile(rt, &term, (800, 600));
+            indicator(rt, node) == Indicator::Pill
+        });
+
+        // Super+Tab held: the real panel reports a card for each of the 3 workspaces.
+        server.on_server(|h| {
+            h.key(SUPER, KeyState::Pressed);
+            h.chord(&[TAB]);
+            h.server.state.workspace_switcher_reveal_now();
+        });
+        let cards = |server: &super::harness::Remote| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            server.on_server(move |h| {
+                let open = h.server.state.workspace_switcher.open.as_ref();
+                let n = open
+                    .and_then(|o| o.previews.as_ref())
+                    .map(|(_, r)| r.iter().filter(|r| r.w > 0 && r.h > 0).count());
+                tx.send(n).unwrap();
+            });
+            rx.recv().unwrap()
+        };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while cards(&server) != Some(3) {
+            assert!(Instant::now() < deadline, "timed out waiting for the cards");
+            rt.dispatch(Some(Duration::from_millis(5))).expect("shell");
+        }
+        // Opened on the next one (3, the empty one); letting go shows it.
+        server.on_server(|h| {
+            assert_eq!(
+                h.server
+                    .state
+                    .workspace_switcher
+                    .open
+                    .as_ref()
+                    .map(|o| o.index),
+                Some(2)
+            );
+            h.key(SUPER, KeyState::Released);
+            assert_eq!(h.server.state.windows.layout.active(), 2);
+        });
+        pump(&mut rt, "the panel gone and the capsule on 3", |rt| {
+            rt.app().dock.active_workspace() == 2
+        });
+        let _ = (&mut c, &mut d);
     });
 }

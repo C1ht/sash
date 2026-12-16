@@ -18,8 +18,12 @@ sash-theme = { path = "../sash-theme" }
 sash-ui = { path = "../sash-ui" }
 # The system module (volume; later D-Bus): CLAUDE.md, "Wallpapers and D-Bus".
 sash-shell = { path = "../sash-shell" }
+# Uninstalling Flatpak apps on the Apps page through Software's flatpak worker (the
+# same code path; no new crate).
+sash-software = { path = "../sash-software" }
 # Free space for the Storage page (statvfs), as sash-files has it.
-nix = { version = "0.31", default-features = false, features = ["fs"] }
+nix = { version = "0.31", default-features = false, features = ["fs", "user"] }
+# The picture handed to AccountsService (a 256 px PNG; sash-ui already uses png).
+png = "0.18"
 
 [dev-dependencies]
-png = "0.18"

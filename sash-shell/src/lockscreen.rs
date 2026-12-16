@@ -41,6 +41,7 @@ use sash_ui::{
 
 use crate::{
     launcher::Power,
+    lock_presets::{ClockPlace, Kind, Look, Notices, Place, Placed, geometry},
     system::media::{Art, MediaCall},
 };
 
@@ -82,11 +83,19 @@ const AVATAR_SHADOW_Y: f32 = 8.0;
 pub const MAX_CARDS: usize = 3;
 
 // The widget row (docs/lock-screen-customization-investigation.md; owner, 2026-12-15):
-// 6 cells where the media card was; a 2 x 1 widget is the media card's 377.
-const CELL_WIDTH: i32 = 182;
-const CELL_GAP: i32 = 13;
-/// Every widget is the full media card's height.
-const WIDGET_HEIGHT: i32 = 156;
+// 6 cells where the media card was; a 2 x 1 widget is the media card's 377. Since the
+// owner's mockup 47 (2026-12-16) the widgets sit in three places of the same cells
+// (crate::lock_presets::geometry); the row is only drawn for Settings' old editor.
+const CELL_WIDTH: i32 = geometry::CELL.0;
+const CELL_GAP: i32 = geometry::GAP;
+/// A one-row widget is the full media card's height.
+const WIDGET_HEIGHT: i32 = geometry::CELL.1;
+/// Mockup 46: the clock in the middle, the time's top at 540 of 1440 (3/8 of the
+/// height), at least 34 above the bottom block (PROPOSAL); in the bottom left, 110 from
+/// the left and its bottom 89 from the bottom.
+const MIDDLE_TIME: f32 = 540.0 / 1440.0;
+const CLOCK_TO_BLOCK: i32 = 34;
+const CORNER_CLOCK: (i32, i32) = (110, 89);
 /// A 1 x 1 music widget's art (PROPOSAL) and its buttons' gap.
 const SMALL_ART: i32 = 44;
 const SMALL_CONTROLS_GAP: i32 = 8;
@@ -349,6 +358,16 @@ struct Parts {
     /// hint (55 when either shows).
     media: Option<NodeId>,
     gap: Option<NodeId>,
+    /// The places' row (left, the centre column with the cards and the centre's widget,
+    /// right; mockup 47), the side places' holders and the centre column.
+    places: Option<NodeId>,
+    left: Option<NodeId>,
+    right: Option<NodeId>,
+    centre: Option<NodeId>,
+    /// The space above the date (the clock in the middle moves it), and the clock in
+    /// the bottom left corner (its column: the left place yields to it).
+    top_gap: Option<NodeId>,
+    corner_clock: Option<NodeId>,
     /// The media card's parts that change in place.
     card: Option<NodeId>,
     art: Option<NodeId>,
@@ -419,11 +438,26 @@ pub struct LockScreen {
     /// screen: the clock, the avatar, the name and the password view always keep theirs).
     card_room: usize,
     media_room: bool,
-    /// The widgets of the preset in use (the music card in the middle when none is
-    /// given: today's lock screen).
+    /// The widgets of the preset in use as the old row (Settings' old editor draws it
+    /// with `grid`) and in the places (what the lock screen shows; the music card in
+    /// the centre when none is given: today's lock screen).
     widgets: Vec<crate::lock_presets::Widget>,
-    /// Settings' editor: the whole row shows, its empty cells as plates (the grid).
+    layout: Vec<Placed>,
+    /// The clock's place, the date, what notifications show (the preset's).
+    look: Look,
+    /// Settings' old editor: the whole row shows, its empty cells as plates (the grid).
     grid: bool,
+    /// Settings' editor of the places: every place shows, its free cells as plates.
+    plates: bool,
+    /// The widgets came as the old row (`set_widgets`): on a screen too narrow for the
+    /// places it shows as the old row did, so nothing it showed goes.
+    row_form: bool,
+    /// With the clock in the bottom left: whether the left place stays clear of it.
+    left_clear: bool,
+    /// The height of the widget being built (one or two rows).
+    widget_h: i32,
+    /// The width the widgets were built for (`room`).
+    built_room: i32,
     /// The empty cells' spacers (drawn as plates with the grid).
     empty_cells: Vec<NodeId>,
     /// The world clock's cities (time zone names), and per city shown its time and
@@ -449,13 +483,20 @@ struct Layer {
 impl LockScreen {
     /// The lock screen showing the idle view.
     pub fn new(loader: Rc<RefCell<IconLoader>>, shown: Shown) -> Self {
-        Self::new_with(loader, shown, None)
+        Self::new_with(loader, shown, None, Look::standard())
+    }
+
+    /// The lock screen with a preset's look (the clock's place, the date, what
+    /// notifications show).
+    pub fn with_look(loader: Rc<RefCell<IconLoader>>, shown: Shown, look: Look) -> Self {
+        Self::new_with(loader, shown, None, look)
     }
 
     fn new_with(
         loader: Rc<RefCell<IconLoader>>,
         shown: Shown,
         login: Option<login::Login>,
+        look: Look,
     ) -> Self {
         let root = Node::column()
             .width(Size::Flex(1))
@@ -485,11 +526,22 @@ impl LockScreen {
             card_room: MAX_CARDS,
             media_room: true,
             widgets: vec![crate::lock_presets::Widget {
-                kind: crate::lock_presets::Kind::Music,
+                kind: Kind::Music,
                 size: 2,
                 cell: 2,
             }],
+            layout: crate::lock_presets::migrate(&[crate::lock_presets::Widget {
+                kind: Kind::Music,
+                size: 2,
+                cell: 2,
+            }]),
+            look,
             grid: false,
+            row_form: false,
+            left_clear: true,
+            plates: false,
+            widget_h: WIDGET_HEIGHT,
+            built_room: 0,
             empty_cells: Vec::new(),
             cities: Vec::new(),
             clock_parts: Vec::new(),
@@ -567,20 +619,30 @@ impl LockScreen {
     }
 
     /// Fits the bottom block in the screen's height: when everything does not fit, the
-    /// notification cards go first (the oldest app first), then the media card (PROPOSAL).
+    /// notification cards go first (the oldest app first), then the widgets (PROPOSAL).
     /// Measured with the password view, also while idle, so waking never pushes it off.
+    /// Then the clock in the middle takes its place above the block.
     fn fit(&mut self) {
         let root = self.ui.root();
         let h = self.ui.tree().get(root).map_or(0, |n| n.rect().h);
         if h <= 0 {
             return;
         }
-        let notes = self.shown.notes.len().min(MAX_CARDS);
+        // The clock in the middle is measured at its least room (the top's place).
+        if let Some(gap) = self.parts.top_gap {
+            self.ui
+                .set_height(gap, Size::Fixed(DATE_TOP - STATUS_TOP - GLYPH));
+        }
+        // The places shown depend on the width.
+        if self.room() != self.built_room {
+            self.fill_media();
+        }
+        let notes = self.notes_shown().min(MAX_CARDS);
         if self.card_room != notes {
             self.card_room = notes;
             self.refill_cards();
         }
-        if !self.media_room && !self.shown_widgets().is_empty() {
+        if !self.media_room && self.any_widget() {
             self.media_room = true;
             self.fill_media();
         }
@@ -592,13 +654,73 @@ impl LockScreen {
             if self.card_room > 0 {
                 self.card_room -= 1;
                 self.refill_cards();
-            } else if self.media_room && !self.shown_widgets().is_empty() {
+            } else if self.media_room && self.any_widget() {
                 self.media_room = false;
                 self.fill_media();
             } else {
                 break;
             }
         }
+        self.place_clock(h);
+        // The bottom-left clock and the left place: it shows when it stays clear of the
+        // clock (55 to its side, or 13 above it); laid out again once when that changed
+        // (neither the clock nor the band's bottom depends on it).
+        let clear = self.left_clears_clock();
+        if clear != self.left_clear {
+            self.left_clear = clear;
+            self.fill_media();
+            self.fit();
+        }
+    }
+
+    /// Whether the left place, where it is, stays clear of the bottom-left clock
+    /// (PROPOSAL: 55 to the clock's right, or 13 above it).
+    fn left_clears_clock(&self) -> bool {
+        if self.look.clock != ClockPlace::BottomLeft {
+            return true;
+        }
+        let rect = |id: Option<NodeId>| id.and_then(|id| self.ui.tree().get(id)).map(|n| n.rect());
+        let (Some(clock), Some(places), Some(root)) = (
+            rect(self.parts.corner_clock),
+            rect(self.parts.places),
+            rect(Some(self.ui.root())),
+        ) else {
+            return true;
+        };
+        let band_left = (root.w - geometry::BAND.0) / 2;
+        let beside = band_left >= clock.x + clock.w + CARDS_TO_VIEW;
+        let above = places.y + places.h + CELL_GAP <= clock.y;
+        beside || above
+    }
+
+    /// How many notification cards the look lets show.
+    fn notes_shown(&self) -> usize {
+        match self.look.notices {
+            Notices::Count => self.shown.notes.len(),
+            Notices::Hidden => 0,
+        }
+    }
+
+    /// Mockup 46's middle clock: the time's top at 3/8 of the height, never higher than
+    /// at the top, and at least 34 above the bottom block (PROPOSAL). Waking never moves
+    /// it: the block's top is the same in both views.
+    fn place_clock(&mut self, h: i32) {
+        let (Some(gap), Some(block), ClockPlace::Middle) =
+            (self.parts.top_gap, self.parts.block, self.look.clock)
+        else {
+            return;
+        };
+        let least = DATE_TOP - STATUS_TOP - GLYPH;
+        let above = if self.look.date {
+            self.parts.date.map_or(0, |d| self.ui.natural_size_of(d).1) + DATE_TO_TIME
+        } else {
+            0
+        };
+        let block_top = self.ui.tree().get(block).map_or(h, |n| n.rect().y);
+        let want = (h as f32 * MIDDLE_TIME).round() as i32 - above - STATUS_TOP - GLYPH;
+        let most = block_top - CLOCK_TO_BLOCK - TIME_HEIGHT - above - STATUS_TOP - GLYPH;
+        self.ui
+            .set_height(gap, Size::Fixed(want.min(most).max(least)));
     }
 
     /// How much taller the password view is than the view shown.
@@ -616,37 +738,94 @@ impl LockScreen {
         }
     }
 
-    /// The preset's widgets (left to right). Only Music exists so far (K1); it shows
-    /// while something plays, like the media card did, and only the first one.
+    /// The preset's widgets as the old row: the places show it moved
+    /// (crate::lock_presets::migrate); Settings' old editor (`grid`) shows the row.
     pub fn set_widgets(&mut self, widgets: Vec<crate::lock_presets::Widget>) {
-        if widgets != self.widgets {
+        let layout = crate::lock_presets::migrate(&widgets);
+        if widgets != self.widgets || layout != self.layout || !self.row_form {
             self.widgets = widgets;
+            self.layout = layout;
+            self.row_form = true;
             self.art_drawn = None;
             self.fill_media();
             self.fit();
         }
     }
 
-    /// The widgets shown now, left to right: Music only while something plays (and
-    /// only the first); on a narrow screen the row loses widgets from the right until
-    /// it fits inside the side margins (PROPOSAL).
-    fn shown_widgets(&self) -> Vec<crate::lock_presets::Widget> {
+    /// The preset's widgets in the places (`Preset::layout`).
+    pub fn set_layout(&mut self, layout: Vec<Placed>) {
+        if layout != self.layout || self.row_form {
+            self.layout = layout;
+            self.row_form = false;
+            self.art_drawn = None;
+            self.fill_media();
+            self.fit();
+        }
+    }
+
+    /// Whether the widgets show as the old row: Settings' old editor, or an old row on
+    /// a screen too narrow for the places (it then shows as before: centred on the cells
+    /// in use, from the right until it fits).
+    fn old_row(&self) -> bool {
+        let room = self.room();
+        self.grid || (self.row_form && room > 0 && room < geometry::BAND.0)
+    }
+
+    /// Whether any widget shows (or the editor's grid or plates).
+    fn any_widget(&self) -> bool {
+        if self.old_row() {
+            !self.shown_row().is_empty()
+        } else {
+            self.plates || !self.shown_layout().is_empty()
+        }
+    }
+
+    /// Whether a widget can show now: Music only while something plays (and only the
+    /// first); the calendar and the clock with a time.
+    fn can_show(&self, kind: Kind, music: &mut bool) -> bool {
+        match kind {
+            Kind::Music => self.media.is_some() && !std::mem::replace(music, true),
+            Kind::Calendar | Kind::WorldClock => self.shown.today.is_some(),
+        }
+    }
+
+    /// The old row shown now, left to right; on a narrow screen the row loses widgets
+    /// from the right until it fits inside the side margins (PROPOSAL).
+    fn shown_row(&self) -> Vec<crate::lock_presets::Widget> {
         let mut music = false;
         let shown: Vec<_> = self
             .widgets
             .iter()
-            .filter(|w| match w.kind {
-                crate::lock_presets::Kind::Music => {
-                    self.media.is_some() && !std::mem::replace(&mut music, true)
-                }
-                crate::lock_presets::Kind::Calendar | crate::lock_presets::Kind::WorldClock => {
-                    self.shown.today.is_some()
-                }
-            })
+            .filter(|w| self.can_show(w.kind, &mut music))
             .copied()
             .collect();
-        let room = self.ui.tree().get(self.ui.root()).map_or(0, |n| n.rect().w) - 2 * STATUS_RIGHT;
-        fit_row(shown, room)
+        fit_row(shown, self.room())
+    }
+
+    /// The screen's width inside the side margins (0: not known yet).
+    fn room(&self) -> i32 {
+        let w = self.ui.tree().get(self.ui.root()).map_or(0, |n| n.rect().w);
+        if w <= 0 { 0 } else { w - 2 * STATUS_RIGHT }
+    }
+
+    /// The widgets in the places shown now. A screen too narrow for the three places
+    /// inside its side margins shows the centre only; with the clock in the bottom
+    /// left, the left place shows only clear of it (`left_clears_clock`; PROPOSAL).
+    fn shown_layout(&self) -> Vec<Placed> {
+        let mut music = false;
+        let room = self.room();
+        let sides = room <= 0 || room >= geometry::BAND.0;
+        let left = sides && self.left_clear;
+        self.layout
+            .iter()
+            .filter(|w| match w.place {
+                Place::Centre => true,
+                Place::Left => left,
+                Place::Right => sides,
+            })
+            .filter(|w| self.can_show(w.kind, &mut music))
+            .copied()
+            .collect()
     }
 
     /// Whether changes of view are animated (off at first).
@@ -891,45 +1070,85 @@ impl LockScreen {
         );
         self.parts.status = Some(status);
         self.fill_status(status);
-        // The date and the time.
-        self.ui.add(
+        // The date and the time: at the top, in the middle (fit moves the space above
+        // them), or in the bottom left corner (mockup 46).
+        let top_gap = self.ui.add(
             root,
             Node::spacer().height(Size::Fixed(DATE_TOP - STATUS_TOP - GLYPH)),
         );
-        let date = self.ui.add(
-            root,
-            Node::label(self.shown.date.clone())
-                .text_style(DATE)
-                .level(fixed(tokens::LOCK_DATE)),
-        );
-        self.ui
-            .add(root, Node::spacer().height(Size::Fixed(DATE_TO_TIME)));
-        let time = self.ui.add(
-            root,
-            Node::label(self.shown.time.clone())
-                .text_style(TIME)
-                .level(fixed(tokens::LOCK_TIME))
-                .height(Size::Fixed(TIME_HEIGHT)),
-        );
-        self.parts.date = Some(date);
-        self.parts.time = Some(time);
-        self.parts.shadowed.extend([date, time]);
+        let corner = self.look.clock == ClockPlace::BottomLeft;
+        if !corner {
+            self.parts.top_gap = (self.look.clock == ClockPlace::Middle).then_some(top_gap);
+            self.add_clock(root);
+        }
         self.ui.add(root, Node::spacer().height(Size::Flex(1)));
-        // The bottom block: the cards, the avatar, the name and the views' slot.
+        // In the bottom left, the clock shares the lower part with the block and the
+        // band (a stack): its own layer, bottom-anchored, 110 from the left.
+        let (lower, corner_layer) = if corner {
+            let stack = self
+                .ui
+                .add(root, Node::stack().width(Size::Flex(1)).align(Align::Start));
+            let lower = self.ui.add(
+                stack,
+                Node::column().width(Size::Flex(1)).align(Align::Center),
+            );
+            let layer = self.ui.add(
+                stack,
+                Node::column().width(Size::Flex(1)).height(Size::Flex(1)),
+            );
+            (lower, Some(layer))
+        } else {
+            (root, None)
+        };
+        if let Some(layer) = corner_layer {
+            self.ui.add(layer, Node::spacer().height(Size::Flex(1)));
+            let line = self.ui.add(layer, Node::row().align(Align::Start));
+            self.ui
+                .add(line, Node::spacer().width(Size::Fixed(CORNER_CLOCK.0)));
+            let clock = self.ui.add(line, Node::column().align(Align::Start));
+            self.add_clock(clock);
+            self.parts.corner_clock = Some(clock);
+            self.ui
+                .add(layer, Node::spacer().height(Size::Fixed(CORNER_CLOCK.1)));
+        }
+        // The bottom block: the places (the cards and the centre's widget in the
+        // middle), the avatar (with the clock in the bottom left), the views' slot.
         let block = self.ui.add(
-            root,
+            lower,
             Node::column()
                 .width(Size::Content)
                 .align(Align::Center)
                 .group(),
         );
-        let cards = self.ui.add(block, Node::column().align(Align::Center));
+        let places = self
+            .ui
+            .add(block, Node::row().align(Align::End).named("Widgets places"));
+        let left = self.ui.add(places, Node::row().align(Align::End));
+        let centre = self.ui.add(places, Node::column().align(Align::Center));
+        let right = self.ui.add(places, Node::row().align(Align::End));
+        self.parts.places = Some(places);
+        self.parts.left = Some(left);
+        self.parts.right = Some(right);
+        self.parts.centre = Some(centre);
+        let cards = self.ui.add(centre, Node::column().align(Align::Center));
         self.parts.cards = Some(cards);
-        let media = self.ui.add(block, Node::column().align(Align::Center));
+        let media = self.ui.add(centre, Node::column().align(Align::Center));
         self.parts.media = Some(media);
         let gap = self.ui.add(block, Node::spacer().height(Size::Fixed(0)));
         self.parts.gap = Some(gap);
         self.fill_cards(cards);
+        // With the clock in the bottom left the avatar leaves the corner for the
+        // middle, above the field, where mockups 46 and 47 draw it (still no name).
+        if corner {
+            let avatar = self.ui.add(
+                block,
+                Node::stack()
+                    .width(Size::Fixed(AVATAR))
+                    .height(Size::Fixed(AVATAR))
+                    .align(Align::Center),
+            );
+            self.add_avatar(avatar);
+        }
         // Both views in one place (a stack): nothing moves when they change.
         let slot = self.ui.add(
             block,
@@ -967,7 +1186,7 @@ impl LockScreen {
         self.build_active(slot);
         // The power buttons or the question, bottom right, in the band under the block.
         let band = self.ui.add(
-            root,
+            lower,
             Node::row()
                 .width(Size::Flex(1))
                 .height(Size::Fixed(BOTTOM))
@@ -980,22 +1199,16 @@ impl LockScreen {
                 .align(Align::Center),
         );
         // The avatar, bottom left (owner, 2026-12-15), level with the power buttons.
-        let avatar = self.ui.add(
-            band,
-            Node::stack()
-                .width(Size::Fixed(AVATAR))
-                .height(Size::Fixed(AVATAR))
-                .align(Align::Center),
-        );
-        self.parts.initial = Some(
-            self.ui.add(
-                avatar,
-                Node::label(self.shown.initial.clone())
-                    .text_style(INITIAL)
-                    .level(fixed(tokens::LOCK_STATUS)),
-            ),
-        );
-        self.parts.avatar = Some(avatar);
+        if !corner {
+            let avatar = self.ui.add(
+                band,
+                Node::stack()
+                    .width(Size::Fixed(AVATAR))
+                    .height(Size::Fixed(AVATAR))
+                    .align(Align::Center),
+            );
+            self.add_avatar(avatar);
+        }
         // The login screen: whose password it asks for, a picker (login.rs).
         self.build_user_picker(band);
         self.ui.add(
@@ -1041,6 +1254,45 @@ impl LockScreen {
         self.parts.confirm = Some(confirm);
         self.fill_confirm(Power::Restart);
         self.build_choices(corner);
+    }
+
+    /// The date (unless the look leaves it out) and the time in `parent`.
+    fn add_clock(&mut self, parent: NodeId) {
+        let fixed = TextLevel::Fixed;
+        if self.look.date {
+            let date = self.ui.add(
+                parent,
+                Node::label(self.shown.date.clone())
+                    .text_style(DATE)
+                    .level(fixed(tokens::LOCK_DATE)),
+            );
+            self.ui
+                .add(parent, Node::spacer().height(Size::Fixed(DATE_TO_TIME)));
+            self.parts.date = Some(date);
+            self.parts.shadowed.push(date);
+        }
+        let time = self.ui.add(
+            parent,
+            Node::label(self.shown.time.clone())
+                .text_style(TIME)
+                .level(fixed(tokens::LOCK_TIME))
+                .height(Size::Fixed(TIME_HEIGHT)),
+        );
+        self.parts.time = Some(time);
+        self.parts.shadowed.push(time);
+    }
+
+    /// The avatar's initial in its circle (drawn under the tree).
+    fn add_avatar(&mut self, avatar: NodeId) {
+        self.parts.initial = Some(
+            self.ui.add(
+                avatar,
+                Node::label(self.shown.initial.clone())
+                    .text_style(INITIAL)
+                    .level(TextLevel::Fixed(tokens::LOCK_STATUS)),
+            ),
+        );
+        self.parts.avatar = Some(avatar);
     }
 
     /// The active view: the field and Unlock, the message line under them.
@@ -1188,7 +1440,7 @@ impl LockScreen {
             .shown
             .notes
             .iter()
-            .take(MAX_CARDS.min(self.card_room))
+            .take(MAX_CARDS.min(self.card_room).min(self.notes_shown()))
             .cloned()
             .collect();
         self.fit_gap();
@@ -1250,8 +1502,8 @@ impl LockScreen {
     /// The space under the cards and the media card: 55 when either shows, the media
     /// card 8 under the notification cards.
     fn fit_gap(&mut self) {
-        let notes = !self.shown.notes.is_empty() && self.card_room > 0;
-        let media = self.media_room && (self.grid || !self.shown_widgets().is_empty());
+        let notes = self.notes_shown() > 0 && self.card_room > 0;
+        let media = self.media_room && self.any_widget();
         if let Some(gap) = self.parts.gap {
             let h = if notes || media { CARDS_TO_VIEW } else { 0 };
             self.ui.set_height(gap, Size::Fixed(h));
@@ -1262,7 +1514,12 @@ impl LockScreen {
             .and_then(|m| self.ui.tree().get(m))
             .and_then(|m| m.children().first().copied())
         {
-            let h = if notes && media { CARDS_APART } else { 0 };
+            // 8 between the cards and the widget under them (the centre's).
+            let centre = media
+                && (self.old_row()
+                    || self.plates
+                    || self.shown_layout().iter().any(|w| w.place == Place::Centre));
+            let h = if notes && centre { CARDS_APART } else { 0 };
             self.ui.set_height(spacer, Size::Fixed(h));
         }
     }
@@ -1422,9 +1679,7 @@ impl LockScreen {
         Some(self.ui.natural_size_of(card).1)
     }
 
-    /// The widget row under the notification cards: the preset's widgets in their
-    /// cells, centred on the cells they use (an empty cell between two keeps its place).
-    /// The widget row built again, laid out once (a 3 x 1 calendar is about 200 nodes).
+    /// The widgets built again, laid out once (a 3 x 1 calendar is about 200 nodes).
     fn fill_media(&mut self) {
         self.ui.begin_batch();
         self.build_row();
@@ -1436,6 +1691,9 @@ impl LockScreen {
             return;
         };
         self.clear(holder);
+        for side in [self.parts.left, self.parts.right].into_iter().flatten() {
+            self.clear(side);
+        }
         for part in [
             &mut self.parts.card,
             &mut self.parts.art,
@@ -1451,11 +1709,158 @@ impl LockScreen {
         }
         // The space above it (8 under the notification cards; fit_gap sets it).
         self.ui.add(holder, Node::spacer().height(Size::Fixed(0)));
-        self.fit_gap();
         self.empty_cells.clear();
         self.clock_parts.clear();
         self.calendar_day = None;
-        let widgets = self.shown_widgets();
+        self.built_room = self.room();
+        if self.old_row() {
+            if let Some(centre) = self.parts.centre {
+                self.ui.set_width(centre, Size::Content);
+            }
+            self.build_old_row(holder);
+        } else {
+            self.build_places(holder);
+        }
+        self.fit_gap();
+    }
+
+    /// The three places (mockup 47): the centre's widget under the notification cards;
+    /// the left and right places 55 to either side, their lower row level with it. A
+    /// side place shows only with a widget in it (or the editor's plates), two rows high
+    /// when its upper row is used.
+    fn build_places(&mut self, holder: NodeId) {
+        let widgets = if self.media_room {
+            self.shown_layout()
+        } else {
+            Vec::new()
+        };
+        let sides = self.plates || widgets.iter().any(|w| w.place != Place::Centre);
+        if let Some(centre) = self.parts.centre {
+            let width = if sides {
+                Size::Fixed(geometry::CENTRE.0)
+            } else {
+                Size::Content
+            };
+            self.ui.set_width(centre, width);
+        }
+        if let Some(w) = widgets.iter().find(|w| w.place == Place::Centre) {
+            self.add_widget(holder, w);
+        } else if self.plates && self.media_room {
+            let (w, h) = geometry::CENTRE;
+            let plate = self.ui.add(
+                holder,
+                Node::spacer().width(Size::Fixed(w)).height(Size::Fixed(h)),
+            );
+            self.empty_cells.push(plate);
+        }
+        if !self.media_room {
+            return;
+        }
+        for place in [Place::Left, Place::Right] {
+            let Some(side) = (if place == Place::Left {
+                self.parts.left
+            } else {
+                self.parts.right
+            }) else {
+                continue;
+            };
+            let here: Vec<Placed> = widgets
+                .iter()
+                .filter(|w| w.place == place)
+                .copied()
+                .collect();
+            if here.is_empty() && !self.plates {
+                // The centre stays in the middle: an empty side keeps its width.
+                if sides {
+                    self.ui.add(
+                        side,
+                        Node::spacer()
+                            .width(Size::Fixed(geometry::SIDE.0 + geometry::PLACE_GAP))
+                            .height(Size::Fixed(0)),
+                    );
+                }
+                continue;
+            }
+            let tall = self.plates || here.iter().any(|w| w.row == 0);
+            let h = if tall {
+                geometry::SIDE.1
+            } else {
+                geometry::CELL.1
+            };
+            // Band coordinates to the place's: a one-row place is its lower row.
+            let lift = geometry::SIDE.1 - h;
+            if place == Place::Right {
+                self.ui
+                    .add(side, Node::spacer().width(Size::Fixed(geometry::PLACE_GAP)));
+            }
+            let (px, py, ..) = geometry::place(place);
+            let stack = self.ui.add(
+                side,
+                Node::stack()
+                    .width(Size::Fixed(geometry::SIDE.0))
+                    .height(Size::Fixed(h))
+                    .align(Align::Start),
+            );
+            let at = |ui: &mut Ui, (x, y): (i32, i32)| {
+                ui.add(
+                    stack,
+                    Node::column().padding(Insets {
+                        top: y - py - lift,
+                        right: 0,
+                        bottom: 0,
+                        left: x - px,
+                    }),
+                )
+            };
+            if self.plates {
+                let (cols, rows) = place.grid();
+                for r in 0..rows {
+                    for c in 0..cols {
+                        if self
+                            .layout
+                            .iter()
+                            .any(|w| w.place == place && w.covers(c, r))
+                        {
+                            continue;
+                        }
+                        let (x, y, w, h) = geometry::cell(place, c, r);
+                        let wrap = at(&mut self.ui, (x, y));
+                        let plate = self.ui.add(
+                            wrap,
+                            Node::spacer().width(Size::Fixed(w)).height(Size::Fixed(h)),
+                        );
+                        self.empty_cells.push(plate);
+                    }
+                }
+            }
+            for w in &here {
+                let (x, y, ..) = geometry::widget(w);
+                let wrap = at(&mut self.ui, (x, y));
+                self.add_widget(wrap, w);
+            }
+            if place == Place::Left {
+                self.ui
+                    .add(side, Node::spacer().width(Size::Fixed(geometry::PLACE_GAP)));
+            }
+        }
+    }
+
+    /// Builds widget `w` in `holder`, its cells wide and high.
+    fn add_widget(&mut self, holder: NodeId, w: &Placed) {
+        self.widget_h = geometry::span_high(w.rows);
+        match w.kind {
+            Kind::Music => self.add_music(holder, w.cols),
+            Kind::Calendar => self.add_calendar(holder, w.cols),
+            Kind::WorldClock => self.add_world_clock(holder, w.cols),
+        }
+        self.widget_h = WIDGET_HEIGHT;
+    }
+
+    /// Settings' old editor: the old row in its cells, centred on the cells it uses (an
+    /// empty cell between two keeps its place), every cell shown, the empty ones as
+    /// plates.
+    fn build_old_row(&mut self, holder: NodeId) {
+        let widgets = self.shown_row();
         if !self.media_room || (widgets.is_empty() && !self.grid) {
             return;
         }
@@ -1480,9 +1885,9 @@ impl LockScreen {
             match widgets.iter().find(|w| w.cell == cell) {
                 Some(w) => {
                     match w.kind {
-                        crate::lock_presets::Kind::Music => self.add_music(row, w.size),
-                        crate::lock_presets::Kind::Calendar => self.add_calendar(row, w.size),
-                        crate::lock_presets::Kind::WorldClock => self.add_world_clock(row, w.size),
+                        Kind::Music => self.add_music(row, w.size),
+                        Kind::Calendar => self.add_calendar(row, w.size),
+                        Kind::WorldClock => self.add_world_clock(row, w.size),
                     }
                     cell += w.size;
                 }
@@ -1507,7 +1912,7 @@ impl LockScreen {
             holder,
             Node::column()
                 .width(Size::Fixed(widget_width(size)))
-                .height(Size::Fixed(WIDGET_HEIGHT))
+                .height(Size::Fixed(self.widget_h))
                 .padding(MEDIA_PADDING)
                 .named(name),
         );
@@ -1756,7 +2161,7 @@ impl LockScreen {
             holder,
             Node::column()
                 .width(Size::Fixed(widget_width(size)))
-                .height(Size::Fixed(WIDGET_HEIGHT))
+                .height(Size::Fixed(self.widget_h))
                 .padding(MEDIA_PADDING)
                 .align(Align::Center)
                 .named(Text::Client(m.player.clone())),
@@ -1871,7 +2276,7 @@ impl LockScreen {
             holder,
             Node::column()
                 .width(Size::Fixed(widget_width(1)))
-                .height(Size::Fixed(WIDGET_HEIGHT))
+                .height(Size::Fixed(self.widget_h))
                 .padding(MEDIA_PADDING)
                 .align(Align::Center)
                 .named(Text::Client(m.player.clone())),
@@ -2189,7 +2594,7 @@ impl LockScreen {
         self.draw_media(canvas, s);
         // The grid (Settings' editor): an empty cell is a plate of the overlay's 8%.
         for &cell in &self.empty_cells {
-            if self.grid
+            if (self.grid || self.plates)
                 && let Some(r) = self.ui.drawn_rect(cell)
             {
                 canvas.fill_rounded(
@@ -2395,9 +2800,14 @@ impl LockScreen {
         }
     }
 
-    /// The preset's widgets (tests).
-    pub fn widgets_for_tests(&self) -> Vec<crate::lock_presets::Widget> {
-        self.widgets.clone()
+    /// The preset's widgets in the places (tests).
+    pub fn layout_for_tests(&self) -> Vec<Placed> {
+        self.layout.clone()
+    }
+
+    /// The look (tests).
+    pub fn look(&self) -> Look {
+        self.look
     }
 
     /// Forgets the glass (the picture under the lock screen changed).
@@ -2411,6 +2821,66 @@ impl LockScreen {
         self.blurred
             .as_ref()
             .is_some_and(|g| g.key == (size.0, size.1, scale.to_bits()))
+    }
+}
+
+/// The lock screen's picture blurred by `sigma` device px (mockup 46, "Blur the
+/// picture"; CSS blur: sigma = the px), at its own size: made at a fraction of the size
+/// (a strong blur loses nothing there) and scaled back up; edges extend the picture.
+/// The shell makes it once per picture on a worker thread and shares the result with
+/// the login screen, so both draw the same pixels.
+pub fn blur_picture(pixels: &[u8], size: (u32, u32), sigma: f32) -> Vec<u8> {
+    let (w, h) = size;
+    if w == 0 || h == 0 || pixels.len() < (w * h * 4) as usize || sigma.is_nan() || sigma < 0.5 {
+        return pixels.to_vec();
+    }
+    let k = if sigma >= 16.0 {
+        4
+    } else if sigma >= 8.0 {
+        2
+    } else {
+        1
+    };
+    let mut low = downscale(pixels, size, k);
+    canvas::blur(&mut low.rgba, low.w, low.h, sigma / k as f32);
+    sample_at(&low, Rect::new(0, 0, w as i32, h as i32), k as f32)
+}
+
+/// A plain colour's picture at `size` (opaque, premultiplied RGBA).
+pub fn colour_picture(colour: sash_theme::Color, size: (u32, u32)) -> Vec<u8> {
+    let [r, g, b, _] = colour.rgba8();
+    [r, g, b, 255].repeat((size.0 * size.1) as usize)
+}
+
+/// `pixels` at 1/`k` of `size` (box averages).
+fn downscale(pixels: &[u8], size: (u32, u32), k: u32) -> Layer {
+    let (w, h) = (size.0.div_ceil(k).max(1), size.1.div_ceil(k).max(1));
+    let mut low = vec![0u8; (w * h * 4) as usize];
+    for y in 0..h {
+        for x in 0..w {
+            let mut sum = [0u32; 4];
+            let mut n = 0;
+            for sy in y * k..((y + 1) * k).min(size.1) {
+                for sx in x * k..((x + 1) * k).min(size.0) {
+                    let i = ((sy * size.0 + sx) * 4) as usize;
+                    for c in 0..4 {
+                        sum[c] += u32::from(pixels[i + c]);
+                    }
+                    n += 1;
+                }
+            }
+            let i = ((y * w + x) * 4) as usize;
+            for c in 0..4 {
+                low[i + c] = ((sum[c] + n / 2) / n.max(1)) as u8;
+            }
+        }
+    }
+    Layer {
+        rgba: low,
+        w,
+        h,
+        x: 0,
+        y: 0,
     }
 }
 
@@ -2452,7 +2922,11 @@ fn blurred_wallpaper(pixels: &[u8], size: (u32, u32), sigma: f32) -> Layer {
 
 /// The blurred wallpaper under `d` (device px), at full size (bilinear).
 fn sample(low: &Layer, d: Rect) -> Vec<u8> {
-    let k = GLASS_DOWNSCALE as f32;
+    sample_at(low, d, GLASS_DOWNSCALE as f32)
+}
+
+/// `low` (at 1/`k` of the size) under `d` (device px), at full size (bilinear).
+fn sample_at(low: &Layer, d: Rect, k: f32) -> Vec<u8> {
     let (lw, lh) = (low.w as i32, low.h as i32);
     let mut out = vec![0u8; (d.w.max(0) * d.h.max(0) * 4) as usize];
     let at = |x: i32, y: i32| {
@@ -2577,11 +3051,23 @@ pub use login::{Login, LoginUser};
 #[cfg(test)]
 mod tests;
 
+/// What a Settings preview shows of the widgets' editor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Editor {
+    /// The lock screen as it locks.
+    None,
+    /// Settings' old editor: the old row of 6 cells, the empty ones as plates.
+    Row,
+    /// Mockup 47's band: every place, its free cells as plates.
+    Places,
+}
+
 /// A small picture of the lock screen for Settings' presets (owner, 2026-12-15: live
 /// previews): the idle view at the clock's (time, date), the preset's `widgets` (a music
 /// widget shows a stand-in card, so its place shows while nothing plays), over
 /// `wallpaper` (RGBA at `size`), drawn into `size` device px as a screen of `logical`
 /// px. No notifications, status or account initial: only what the preset decides.
+/// `grid` draws Settings' old editor (the old row); `preview_with` draws the places'.
 pub fn preview(
     loader: Rc<RefCell<IconLoader>>,
     preset: &crate::lock_presets::Preset,
@@ -2589,8 +3075,39 @@ pub fn preview(
     wallpaper: Wallpaper<'_>,
     size: (u32, u32),
     logical: (u32, u32),
-    (time, date): (String, String),
+    clock: (String, String),
 ) -> Vec<u8> {
+    let editor = if grid { Editor::Row } else { Editor::None };
+    preview_with(loader, preset, editor, wallpaper, size, logical, clock)
+}
+
+/// `preview` with the editor's plates of `editor`; the preset's look (the clock's
+/// place, the date), its plain colour and its blur (`wallpaper` is the picture before
+/// the blur: the desktop's or its own).
+pub fn preview_with(
+    loader: Rc<RefCell<IconLoader>>,
+    preset: &crate::lock_presets::Preset,
+    editor: Editor,
+    wallpaper: Wallpaper<'_>,
+    size: (u32, u32),
+    logical: (u32, u32),
+    clock: (String, String),
+) -> Vec<u8> {
+    preview_places(loader, preset, editor, wallpaper, size, logical, clock).0
+}
+
+/// `preview_with`, and where the band of the places (`lock_presets::geometry::BAND`)
+/// was drawn: its top-left corner in the screen's logical px (None: the places did not
+/// show). Settings' widget editor crops its zoomed band with it.
+pub fn preview_places(
+    loader: Rc<RefCell<IconLoader>>,
+    preset: &crate::lock_presets::Preset,
+    editor: Editor,
+    wallpaper: Wallpaper<'_>,
+    size: (u32, u32),
+    logical: (u32, u32),
+    (time, date): (String, String),
+) -> (Vec<u8>, Option<(i32, i32)>) {
     let (w, h) = (size.0.max(1), size.1.max(1));
     let scale = w as f32 / logical.0.max(1) as f32;
     let epoch = sash_ui::clock::epoch_now();
@@ -2605,10 +3122,12 @@ pub fn preview(
         epoch,
         here: sash_ui::clock::local_offset(epoch).unwrap_or(0),
     };
-    let mut screen = LockScreen::new(loader, shown);
-    screen.grid = grid;
+    let mut screen = LockScreen::with_look(loader, shown, preset.look());
+    screen.grid = editor == Editor::Row;
+    screen.plates = editor == Editor::Places;
     screen.set_cities(preset.cities.clone());
     screen.set_widgets(preset.widgets.clone());
+    screen.set_layout(preset.layout());
     screen.set_media(
         Some(MediaCard {
             key: 0,
@@ -2627,10 +3146,32 @@ pub fn preview(
     );
     screen.ui.set_scale(scale);
     screen.configure((w, h));
+    // The preset's own picture: a plain colour, or the one given blurred.
+    let made = match preset.source {
+        crate::lock_presets::Source::Colour(c) => Some(colour_picture(c.color(), (w, h))),
+        _ => match wallpaper {
+            Wallpaper::Pixels(p, at) if at == (w, h) && preset.blur > 0 => {
+                Some(blur_picture(p, at, f32::from(preset.blur) * scale))
+            }
+            _ => None,
+        },
+    };
+    let wallpaper = made
+        .as_deref()
+        .map_or(wallpaper, |p| Wallpaper::Pixels(p, (w, h)));
     let mut pixels = vec![0u8; (w * h * 4) as usize];
     if let Some(canvas) = Canvas::new(&mut pixels, w, h, Rect::new(0, 0, w as i32, h as i32)) {
         let mut canvas = canvas.with_scale(scale);
         screen.draw(&mut canvas, wallpaper);
     }
-    pixels
+    // The places' row is the band (with the editor's plates both sides keep their
+    // width); its lower edge is the band's.
+    let band = screen
+        .parts
+        .places
+        .and_then(|id| screen.ui.tree().get(id))
+        .map(|n| n.rect())
+        .filter(|r| r.w > 0 && r.h > 0)
+        .map(|r| (r.x, r.y + r.h - geometry::BAND.1));
+    (pixels, band)
 }

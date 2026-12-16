@@ -18,6 +18,7 @@ pub mod apps;
 pub mod autostart;
 pub mod canvas;
 pub mod clock;
+pub mod controls;
 pub mod damage;
 pub mod desktop;
 mod focus;

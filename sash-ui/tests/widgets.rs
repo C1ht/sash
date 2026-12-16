@@ -577,6 +577,61 @@ fn a_masked_field_shows_only_dots() {
     assert_ne!(draw(true, SECRET), draw(false, SECRET));
 }
 
+/// A field's whole text selected (Files' path bar): drawn behind the text while
+/// focused; typing replaces it, Backspace empties the field, Left only ends the
+/// selection (the keyboard stays). A field may hold more than the usual cap.
+#[test]
+fn a_field_with_all_its_text_selected() {
+    let mut ui = Ui::new(Node::row(), Theme::dark(), Surface::Raised);
+    let root = ui.root();
+    let id = ui.add(root, Node::text_field("Path", None).small().limit(4096));
+    ui.resize(400, 60);
+    ui.set_focus(Some(id));
+    let long = format!("/{}", "a".repeat(1000));
+    ui.set_field_text(id, &long);
+    assert_eq!(
+        ui.field_text(id),
+        Some(long.as_str()),
+        "over 256 characters"
+    );
+    let draw = |ui: &mut Ui| {
+        let mut pixels = vec![0; 400 * 60 * 4];
+        let mut canvas = Canvas::new(&mut pixels, 400, 60, Rect::sized(400, 60)).expect("canvas");
+        ui.draw(&mut canvas);
+        pixels
+    };
+    ui.set_field_text(id, "/home");
+    let plain = draw(&mut ui);
+    ui.select_all_field(id);
+    assert!(ui.field_all_selected(id));
+    assert_ne!(draw(&mut ui), plain, "the selection shows");
+    ui.type_text("/tmp", ms(0));
+    assert_eq!(ui.field_text(id), Some("/tmp"), "typing replaced it");
+    assert!(!ui.field_all_selected(id));
+    ui.type_text("/x", ms(0));
+    assert_eq!(ui.field_text(id), Some("/tmp/x"), "then it adds");
+    // A text of the same length replacing it is a change, drawn as such.
+    ui.set_field_text(id, "~");
+    ui.select_all_field(id);
+    ui.key(Key::End, ms(0));
+    let tilde = draw(&mut ui);
+    ui.take_events();
+    ui.select_all_field(id);
+    ui.type_text("/", ms(0));
+    assert_eq!(ui.field_text(id), Some("/"));
+    assert!(ui.take_events().contains(&UiEvent::TextChanged(id)));
+    assert_ne!(draw(&mut ui), tilde, "the new text is drawn");
+    ui.select_all_field(id);
+    ui.key(Key::Backspace, ms(0));
+    assert_eq!(ui.field_text(id), Some(""), "Backspace empties it");
+    ui.set_field_text(id, "/home");
+    ui.select_all_field(id);
+    ui.key(Key::Left, ms(0));
+    assert!(!ui.field_all_selected(id), "Left ends the selection");
+    assert_eq!(ui.focused(), Some(id), "and the keyboard stays");
+    assert_eq!(ui.field_text(id), Some("/home"));
+}
+
 #[test]
 fn the_focus_ring_adds_a_shape_outside_the_widget() {
     let mut plain = dock(Theme::dark());

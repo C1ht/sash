@@ -473,8 +473,9 @@ enum Input {
 }
 
 /// A one-value channel whose receiving end is a future (std only): what lets a
-/// BeginAuthentication call wait without blocking zbus's executor.
-mod oneshot {
+/// BeginAuthentication call wait without blocking zbus's executor (the portal's
+/// Screenshot and Access calls use it too).
+pub(crate) mod oneshot {
     use super::*;
 
     struct Slot<T> {

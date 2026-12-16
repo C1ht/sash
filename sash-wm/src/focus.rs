@@ -225,6 +225,7 @@ impl Sash {
             || self.popups.grab_root().is_some()
             || self.layer_keyboard_target().is_some()
             || self.switcher.is_open()
+            || self.workspace_switcher.is_held()
     }
 
     /// A real motion, after the pointer was moved. `before` is the window that was
@@ -321,6 +322,7 @@ impl Sash {
         if matches!(self.cursor.image(), CursorImageStatus::Surface(_)) {
             self.request_redraw();
         }
+        self.schedule_pointer_constraint();
     }
 }
 

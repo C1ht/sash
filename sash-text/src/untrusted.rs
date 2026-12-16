@@ -88,6 +88,12 @@ impl ClientText {
         ClientText::new(format!("{}{own}", self.text).as_bytes())
     }
 
+    /// This text followed by `other` (two app names on one line); cut like any client
+    /// text.
+    pub fn joined(&self, other: &ClientText) -> ClientText {
+        ClientText::new(format!("{}{}", self.text, other.text).as_bytes())
+    }
+
     /// Whether `query` occurs in the text, ignoring case (the launcher's search);
     /// gives no content back. An empty query matches everything.
     pub fn contains_caseless(&self, query: &str) -> bool {
@@ -122,5 +128,13 @@ mod caseless_tests {
         assert_eq!(name.prefixed("Connect").as_str(), "Connect Desk Mouse");
         let long = ClientText::new(&[b'x'; 2000]);
         assert!(long.prefixed("Connect").len() <= crate::MAX_TEXT_BYTES);
+        let a = ClientText::from("Files");
+        assert_eq!(
+            a.suffixed(" and ")
+                .joined(&ClientText::from("Mail"))
+                .as_str(),
+            "Files and Mail"
+        );
+        assert!(long.joined(&long).len() <= crate::MAX_TEXT_BYTES);
     }
 }

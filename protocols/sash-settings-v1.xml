@@ -10,7 +10,7 @@
     closed list). This privileged protocol is offered only to the shell and to the
     Settings app, which sash-wm starts itself; every other client neither sees nor can
     bind it. Only the Settings app may change a value; the shell reads, and may change
-    the appearance only (quick settings' Dark mode).
+    the appearance (quick settings' Dark mode) and notifications.dnd only.
 
     Keys and values are short ASCII strings from a closed list; anything else is
     refused. Version 1. Changes are made by adding a new version.
@@ -22,7 +22,13 @@
     choice, "automatic" or a mode); none of them can be set. Settings sets monitor.try
     (a mode or "automatic"): validated first, refused if it does not pass, then on
     trial until Settings sets monitor.trial to "keep", or sash-wm goes back by itself
-    after 15 s or when monitor.trial is set to "revert".
+    after 15 s or when monitor.trial is set to "revert". sash-wm also sends
+    monitor.connector (the kernel's short name of the connector's kind, such as "DP"
+    or "HDMI-A"; empty when not known) and monitor.size_mm (the panel's physical size,
+    "WxH" in millimetres; empty when unknown); neither can be set. Settings sets
+    monitor.identify (any value) to show the display's number on the screen: nothing
+    is stored, and sash-wm sends monitor.identify with the number ("1") once to every
+    bound object (the shell draws it); it is never sent at bind.
 
     Night light (sash-wm's night_light.rs) is four settings: night_light ("off",
     "on", "scheduled"), night_light.from and night_light.to ("HH:MM" in 30-minute
@@ -40,6 +46,24 @@
 
     desktop.icons ("on" or "off") says whether the shell shows the desktop folder's
     items on the wallpaper; off, the shell reads and draws nothing of the folder.
+
+    The dock (the shell applies them): dock.icon_size ("34", "44", "55", "72" or "89";
+    default "55"), dock.autohide ("on" or "off"; default "off": the dock hides until
+    the pointer reaches its screen edge and reserves no space) and dock.tray ("on" or
+    "off"; default "on": the tray capsule). launcher.key ("super_space", "super" or
+    "alt_f1"; default "super_space") says what opens the launcher: mod+Space, mod
+    tapped alone, or Alt+F1 (sash-wm applies it).
+
+    notifications.apps holds a rule per app for its notifications (the shell applies
+    it): empty, or "id=rule" joined by commas, the ids (a desktop file's name without
+    ".desktop": letters, digits, ".", "_" and "-", at most 96 bytes, starting with a
+    letter or digit) in ascending byte order, at most 34 apps and 2048 bytes; the
+    rule "panel" (kept in the list, no banner) or "off" (not shown, not kept). Apps
+    with no entry get banners.
+
+    notifications.dnd ("on" or "off") is Do not disturb: not a setting but the
+    session's state, which the shell (quick settings) and the Settings app may both
+    change and both hear. sash-wm never stores it; it is "off" when sash-wm starts.
 
     Power (sash-wm's idle.rs) is three settings, each "never" or minutes with no
     input: power.screen_off ("1", "2", "5", "10", "15", "30"; default "10") turns the

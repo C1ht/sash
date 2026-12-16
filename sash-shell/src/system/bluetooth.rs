@@ -27,6 +27,7 @@ use zbus::{
 const BLUEZ: &str = "org.bluez";
 const ADAPTER: &str = "org.bluez.Adapter1";
 const DEVICE: &str = "org.bluez.Device1";
+const BATTERY: &str = "org.bluez.Battery1";
 const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
 /// Devices kept (paired ones only).
 pub const DEVICES: usize = 64;
@@ -64,6 +65,7 @@ pub enum Kind {
     Mouse,
     Phone,
     Computer,
+    Display,
     Other,
 }
 
@@ -75,6 +77,7 @@ impl Kind {
             "input-mouse" | "input-tablet" => Kind::Mouse,
             "phone" => Kind::Phone,
             "computer" => Kind::Computer,
+            "video-display" => Kind::Display,
             _ => Kind::Other,
         }
     }
@@ -86,6 +89,7 @@ impl Kind {
             Kind::Mouse => "Mouse",
             Kind::Phone => "Phone",
             Kind::Computer => "Computer",
+            Kind::Display => "Display",
             Kind::Other => "Device",
         }
     }
@@ -99,6 +103,8 @@ pub struct Device {
     pub name: Option<ClientText>,
     pub kind: Kind,
     pub connected: bool,
+    /// Its battery in percent, when it reports it (BlueZ's Battery1).
+    pub battery: Option<u8>,
 }
 
 impl std::fmt::Debug for Device {
@@ -106,12 +112,13 @@ impl std::fmt::Debug for Device {
         f.debug_struct("Device")
             .field("kind", &self.kind)
             .field("connected", &self.connected)
+            .field("battery", &self.battery)
             .finish_non_exhaustive()
     }
 }
 
 /// What quick settings and the Bluetooth page show.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct BluetoothState {
     pub powered: bool,
     /// Turned off by a switch (rfkill): it cannot be turned on from here.
@@ -122,6 +129,21 @@ pub struct BluetoothState {
     pub discovering: bool,
     /// Named devices nearby that are not paired, by name (filled while searching).
     pub nearby: Vec<Device>,
+    /// The name other devices see this computer as (the adapter's alias; client
+    /// text: it is the computer's name, which any user may have set).
+    pub alias: Option<ClientText>,
+}
+
+impl std::fmt::Debug for BluetoothState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BluetoothState")
+            .field("powered", &self.powered)
+            .field("blocked", &self.blocked)
+            .field("devices", &self.devices)
+            .field("discovering", &self.discovering)
+            .field("nearby", &self.nearby)
+            .finish_non_exhaustive()
+    }
 }
 
 impl BluetoothState {
@@ -171,6 +193,9 @@ pub fn read(objects: &Objects) -> Option<(OwnedObjectPath, BluetoothState)> {
     let powered: bool = prop(props, "Powered").unwrap_or(false);
     let blocked = prop::<String>(props, "PowerState").as_deref() == Some("off-blocked");
     let discovering: bool = prop(props, "Discovering").unwrap_or(false);
+    let alias = prop::<String>(props, "Alias")
+        .filter(|a| !a.trim().is_empty())
+        .map(|a| ClientText::new(a.as_bytes()));
     let devices = devices_of(objects, adapter, true);
     let mut nearby = devices_of(objects, adapter, false);
     nearby.retain(|d| d.name.is_some());
@@ -185,6 +210,7 @@ pub fn read(objects: &Objects) -> Option<(OwnedObjectPath, BluetoothState)> {
             devices,
             discovering,
             nearby,
+            alias,
         },
     ))
 }
@@ -215,6 +241,10 @@ fn devices_of(objects: &Objects, adapter: &OwnedObjectPath, paired: bool) -> Vec
                     name: alias.map(|a| ClientText::new(a.as_bytes())),
                     kind: Kind::from_icon(&prop::<String>(d, "Icon").unwrap_or_default()),
                     connected: prop(d, "Connected").unwrap_or(false),
+                    battery: ifaces
+                        .get(BATTERY)
+                        .and_then(|b| prop::<u8>(b, "Percentage"))
+                        .filter(|&p| p <= 100),
                 },
             ))
         })
@@ -478,6 +508,10 @@ mod tests {
         fn discovering(&self) -> bool {
             self.discovering
         }
+        #[zbus(property)]
+        fn alias(&self) -> String {
+            "made-up-desk".into()
+        }
         fn start_discovery(&mut self) {
             self.log.lock().unwrap().push("discover true".into());
             self.discovering = true;
@@ -493,6 +527,16 @@ mod tests {
                 "?"
             };
             self.log.lock().unwrap().push(format!("remove {tag}"));
+        }
+    }
+
+    /// A battery a device reports (BlueZ's Battery1).
+    struct Battery(u8);
+    #[zbus::interface(name = "org.bluez.Battery1")]
+    impl Battery {
+        #[zbus(property)]
+        fn percentage(&self) -> u8 {
+            self.0
         }
     }
 
@@ -678,6 +722,8 @@ mod tests {
                     ),
                 )
                 .unwrap()
+                .serve_at(HEADPHONES, Battery(65))
+                .unwrap()
                 .serve_at(
                     MOUSE,
                     dev(
@@ -749,7 +795,12 @@ mod tests {
             );
         }
         assert_eq!(s.connected().count(), 1);
+        // The battery where one is reported; the name others see this computer as.
+        let batteries: Vec<Option<u8>> = s.devices.iter().map(|d| d.battery).collect();
+        assert_eq!(batteries, vec![Some(65), None, None]);
+        assert!(s.alias == Some(ClientText::from("made-up-desk")));
         assert!(!format!("{s:?}").contains("Alex") && !format!("{s:?}").contains("dev_"));
+        assert!(!format!("{s:?}").contains("made-up"));
     }
 
     #[test]

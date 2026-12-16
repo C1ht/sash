@@ -494,6 +494,24 @@ impl Sash {
         self.layers.on_demand == Some(id)
     }
 
+    /// If `surface` is the shell's dock (a mapped top-layer surface named "dock" of the
+    /// shell's own connection; another client's surface of that name never counts):
+    /// whether the axis across its edge is y (anchored to the top or bottom edge, not
+    /// to a side). sash-wm draws it gliding when it moves across its edge (the hiding
+    /// dock, `dock.autohide`).
+    pub fn shell_dock_axis(&self, surface: &WlSurface) -> Option<bool> {
+        let e = &self.layers.entries[self.layers.by_surface(surface)?];
+        let state = cached(&e.handle);
+        let dock = e.namespace == "dock"
+            && e.mapped.is_some()
+            && level(state.layer) == Level::Top
+            && surface
+                .client()
+                .is_some_and(|c| crate::trust::role_of(&c) == Some(crate::trust::Role::Shell));
+        let side = state.anchor.contains(Anchor::LEFT) != state.anchor.contains(Anchor::RIGHT);
+        dock.then_some(!side)
+    }
+
     /// A window was focused (click or keybind): an on_demand surface loses the
     /// keyboard.
     pub fn layer_focus_lost(&mut self) {

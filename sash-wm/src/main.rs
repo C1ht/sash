@@ -42,6 +42,7 @@ mod data_device;
 mod decorations;
 mod display_mode;
 mod dmabuf;
+mod files;
 mod focus;
 mod gallery;
 mod ghosts;
@@ -56,6 +57,7 @@ mod limits;
 mod motion;
 mod night_light;
 mod output;
+mod pointer_lock;
 mod popups;
 mod programs;
 #[cfg(feature = "debug-record")]
@@ -63,14 +65,17 @@ mod record;
 mod render;
 mod rounded;
 mod sash_protocols;
+mod screenshot;
 pub mod seat;
 mod server;
 mod session_lock;
 mod settings;
 mod shell;
 mod shell_process;
+mod software;
 mod state;
 mod surface;
+mod surface_hints;
 mod switcher;
 #[cfg(debug_assertions)]
 mod synthetic;
@@ -82,6 +87,11 @@ mod titles;
 mod trust;
 mod window_list;
 mod windows;
+mod workspace;
+mod workspace_switcher;
+mod xdg_hints;
+mod xwayland;
+mod xwayland_clipboard;
 
 use std::time::{Duration, Instant};
 
@@ -185,6 +195,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let start_time = Instant::now();
 
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    // Smithay's X11 window manager names MIME types and windows in its log lines below
+    // errors; client text is never logged (xwayland.rs).
+    let filter = filter.add_directive(
+        "smithay::xwayland=error"
+            .parse()
+            .expect("a valid log directive"),
+    );
     #[cfg(not(feature = "debug-record"))]
     tracing_subscriber::fmt().with_env_filter(filter).init();
     // The log also goes to the recorder's ring (log.txt of a bundle).
@@ -285,9 +302,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         // Only a session on the console is a login (autostart entries start once).
         server.state.shell_process.login = matches!(backend, Backend::Drm);
         server.state.shell_process.own_session = matches!(backend, Backend::Drm);
+        // X11 apps (xwayland.rs): started before the shell, so DISPLAY is known to
+        // everything sash-wm and the shell start.
+        server.state.start_xwayland();
         server.state.start_shell();
     }
     event_loop.run(None, &mut server, Server::flush)?;
+    // Xwayland's display files go with it (the event loop's sources are not dropped).
+    server.state.stop_xwayland();
     if let Some(reason) = server.state.fatal.take() {
         // Everything is dropped on the way out (the session gives the display back).
         tracing::error!("sash-wm stopped: {reason}");

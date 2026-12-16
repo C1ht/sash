@@ -174,7 +174,7 @@ pub enum Request {
     Clipboard(Transfer),
     /// Ask the session's clipboard for files.
     Paste,
-    /// Open Files (Show in Files: Files cannot be pointed at a folder yet).
+    /// Show the desktop folder in Files (Show in Files).
     ShowInFiles,
     /// Open Settings (Wallpaper…).
     Wallpaper,
@@ -253,6 +253,8 @@ pub struct Desktop {
     pub grid: Grid,
     size: (i32, i32),
     side: dock::Side,
+    /// The dock's zone the grid leaves out.
+    zone: i32,
     /// In the grid's filling order.
     pub items: Vec<Item>,
     pub selected: BTreeSet<usize>,
@@ -360,6 +362,7 @@ impl Desktop {
             grid: Grid::default(),
             size: (0, 0),
             side: dock::Side::Bottom,
+            zone: dock::ZONE,
             items: Vec::new(),
             selected: BTreeSet::new(),
             cursor: None,
@@ -416,15 +419,16 @@ impl Desktop {
         &self.folder
     }
 
-    /// The output's size (logical) and the dock's edge: the grid; items keep their
-    /// remembered cells where the grid still has them.
-    pub fn set_area(&mut self, size: (i32, i32), side: dock::Side, apps: &Apps) {
-        if (size, side) == (self.size, self.side) {
+    /// The output's size (logical), the dock's edge and its zone: the grid; items keep
+    /// their remembered cells where the grid still has them.
+    pub fn set_area(&mut self, size: (i32, i32), side: dock::Side, zone: i32, apps: &Apps) {
+        if (size, side, zone) == (self.size, self.side, self.zone) {
             return;
         }
         self.size = size;
         self.side = side;
-        self.grid = Grid::new(size, side);
+        self.zone = zone;
+        self.grid = Grid::new(size, side, zone);
         self.ui.resize(size.0, size.1);
         self.ui.take_damage();
         self.looks.clear();
@@ -1082,7 +1086,7 @@ impl Desktop {
                     }
                 }
             }
-            Pointer::Scroll { .. } | Pointer::ScrollSideways { .. } => {}
+            Pointer::Scroll { .. } | Pointer::ScrollSideways { .. } | Pointer::Middle { .. } => {}
         }
     }
 
@@ -1271,11 +1275,7 @@ impl Desktop {
                 ("New folder".to_owned(), A::NewFolder, true),
                 ("Paste".to_owned(), A::Paste, clipboard),
                 ("Arrange".to_owned(), A::Arrange, !self.items.is_empty()),
-                (
-                    "Open the desktop folder in Files".to_owned(),
-                    A::OpenFolder,
-                    true,
-                ),
+                ("Open desktop folder".to_owned(), A::OpenFolder, true),
                 ("Wallpaper…".to_owned(), A::Wallpaper, true),
             ]
         }

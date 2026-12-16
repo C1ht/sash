@@ -21,7 +21,7 @@ use crate::{
 /// Gallery's bindings and the pictures waiting for it.
 #[derive(Default)]
 pub struct Relay {
-    /// Gallery's own bindings (events go to the newest live one).
+    /// Gallery's own bindings (a path goes to the copy focused most recently: `relay_target`).
     galleries: Vec<SashGalleryV1>,
     /// Paths asked for before Gallery bound, oldest first.
     waiting: Vec<String>,
@@ -52,9 +52,9 @@ impl Sash {
     /// while Gallery is started.
     fn open_in_gallery(&mut self, path: String) {
         self.gallery.galleries.retain(|g| g.is_alive());
-        if let Some(gallery) = self.gallery.galleries.last().cloned() {
+        let live = self.gallery.galleries.clone();
+        if let Some(gallery) = self.relay_target(&live) {
             gallery.open(path);
-            self.bring_forward(Role::Gallery);
             return;
         }
         if self.gallery.waiting.len() >= MAX_WAITING {

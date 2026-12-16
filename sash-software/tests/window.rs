@@ -897,3 +897,31 @@ fn the_app_page_fits_every_window_height() {
         }
     }
 }
+
+/// Settings opens Software at a place (sash_software_v1): Updates; an app's page; an
+/// app nothing knows and an invalid id are ignored; an app asked for before the catalogue was read is shown once it is.
+#[test]
+fn settings_opens_software_at_a_place() {
+    use sash_ui::app::SoftwarePlace;
+    let s = Scratch::new("place");
+    let mut app = app(&s.0);
+    app.open_place(SoftwarePlace::Updates);
+    assert_eq!(app.page, Page::Updates);
+    app.open_place(SoftwarePlace::App("org.example.Pebble".to_owned()));
+    assert_eq!(app.page, Page::App("org.example.Pebble".to_owned()));
+    app.open_place(SoftwarePlace::App("org.example.Unknown".to_owned()));
+    app.open_place(SoftwarePlace::App("../etc".to_owned()));
+    assert_eq!(app.page, Page::App("org.example.Pebble".to_owned()));
+    // Back still leads where the user was.
+    click(&mut app, "Back");
+    assert_eq!(app.page, Page::Updates);
+
+    let mut early = SoftwareApp::new(None)
+        .with_loader(loader(&s.0))
+        .without_launching();
+    early.set_size(SIZE);
+    early.open_place(SoftwarePlace::App("org.example.Comet".to_owned()));
+    assert_eq!(early.page, Page::Discover, "waits for the catalogue");
+    early.set_catalog(catalog(&s.0, ""));
+    assert_eq!(early.page, Page::App("org.example.Comet".to_owned()));
+}

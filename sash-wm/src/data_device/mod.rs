@@ -44,6 +44,9 @@ pub struct DataDevices {
     devices: Vec<WlDataDevice>,
     /// The current selection's source.
     selection: Option<WlDataSource>,
+    /// Or an X11 app's selection (xwayland_clipboard.rs): its MIME types and a number
+    /// that tells its offers from those of earlier X11 selections.
+    x11_selection: Option<(MimeList, u64)>,
     /// The client with keyboard focus (the only one offered the selection).
     focus: Option<ClientId>,
     /// Live offers per client.
@@ -69,6 +72,7 @@ impl DataDevices {
             _global: display.create_global::<Sash, WlDataDeviceManager, ()>(VERSION, ()),
             devices: Vec::new(),
             selection: None,
+            x11_selection: None,
             focus: None,
             offers: HashMap::new(),
             drag: None,
@@ -116,6 +120,7 @@ impl DataDevices {
             kind,
             client: client.id(),
             state: Mutex::new(OfferState::default()),
+            x11: None,
         };
         let offer = client
             .create_resource::<WlDataOffer, OfferData, Sash>(dh, device.version(), data)
@@ -131,6 +136,47 @@ impl DataDevices {
             }
         }
         Some(offer)
+    }
+
+    /// An offer of the X11 selection `generation` for `device` (the offer limit holds).
+    fn new_x11_offer(
+        &mut self,
+        dh: &DisplayHandle,
+        device: &WlDataDevice,
+        generation: u64,
+    ) -> Option<WlDataOffer> {
+        let client = device.client()?;
+        let held = self.offers.entry(client.id()).or_default();
+        if *held >= MAX_OFFERS_PER_CLIENT {
+            tracing::debug!(held = *held, "offer limit: no new offer for this client");
+            return None;
+        }
+        let data = OfferData {
+            source: None,
+            kind: OfferKind::Selection,
+            client: client.id(),
+            state: Mutex::new(OfferState::default()),
+            x11: Some(generation),
+        };
+        let offer = client
+            .create_resource::<WlDataOffer, OfferData, Sash>(dh, device.version(), data)
+            .ok()?;
+        *held += 1;
+        device.data_offer(&offer);
+        for name in self.x11_selection.as_ref()?.0.names() {
+            offer.offer(name.clone());
+        }
+        Some(offer)
+    }
+
+    /// The current Wayland selection's source, if it is one (the X11 bridge).
+    pub fn wayland_selection(&self) -> Option<&WlDataSource> {
+        self.selection.as_ref()
+    }
+
+    /// The current X11 selection's MIME types and number.
+    pub fn x11_selection(&self) -> Option<&(MimeList, u64)> {
+        self.x11_selection.as_ref()
     }
 
     /// Tells the focused client's devices about the current selection.
@@ -150,6 +196,21 @@ impl DataDevices {
         device: &WlDataDevice,
         source: Option<&WlDataSource>,
     ) {
+        // Xwayland gets the clipboard through the X11 bridge, never its own offers.
+        if device.client().is_some_and(|c| {
+            c.get_data::<smithay::xwayland::XWaylandClientData>()
+                .is_some()
+        }) {
+            return;
+        }
+        if source.is_none()
+            && let Some(generation) = self.x11_selection.as_ref().map(|(_, g)| *g)
+        {
+            if let Some(offer) = self.new_x11_offer(dh, device, generation) {
+                device.selection(Some(&offer));
+            }
+            return;
+        }
         match source {
             Some(source) => {
                 if let Some(offer) = self.new_offer(dh, device, Some(source), OfferKind::Selection)
@@ -184,6 +245,11 @@ impl SourceData {
         self.actions.lock().unwrap().unwrap_or(DndAction::empty())
     }
 
+    /// The MIME types offered (the X11 bridge announces them).
+    pub fn mime_names(&self) -> Vec<String> {
+        self.mimes.lock().unwrap().names().to_vec()
+    }
+
     pub fn has_mime(&self, name: &str) -> bool {
         self.mimes.lock().unwrap().contains(name)
     }
@@ -210,6 +276,8 @@ pub struct OfferData {
     pub kind: OfferKind,
     client: ClientId,
     pub state: Mutex<OfferState>,
+    /// An offer of the X11 selection with this number (xwayland_clipboard.rs).
+    x11: Option<u64>,
 }
 
 #[derive(Debug)]
@@ -262,9 +330,9 @@ impl Sash {
     #[cfg_attr(not(feature = "debug-record"), expect(dead_code))]
     fn window_of_client(&self, client: &ClientId) -> Option<WindowId> {
         self.space.elements().find_map(|window| {
-            let surface = window.toplevel()?.wl_surface();
+            let surface = crate::xwayland::surface_of(window)?;
             (surface.client()?.id() == *client)
-                .then(|| self.windows.by_surface(surface).map(|m| m.id))
+                .then(|| self.windows.by_surface(&surface).map(|m| m.id))
                 .flatten()
         })
     }
@@ -289,8 +357,47 @@ impl Sash {
             }
         }
         self.clipboard.selection = source;
+        self.clipboard.x11_selection = None;
         let dh = self.display_handle.clone();
         self.clipboard.offer_selection(&dh);
+        self.x11_clipboard_focus_changed();
+    }
+
+    /// An X11 app's selection (`Some`: its MIME types, within the limits) or its end
+    /// (`None`): the bridge (xwayland_clipboard.rs) checked the focus rule.
+    pub fn set_x11_selection(&mut self, mimes: Option<MimeList>) {
+        if let Some(old) = self.clipboard.selection.take() {
+            old.cancelled();
+        }
+        let generation = self
+            .clipboard
+            .x11_selection
+            .as_ref()
+            .map_or(1, |(_, g)| g + 1);
+        self.clipboard.x11_selection = mimes.map(|m| (m, generation));
+        if self.clipboard.x11_selection.is_some() {
+            record!(self, "selection_set", "x11" => true);
+        } else {
+            record!(self, "selection_cleared", "reason" => "x11 cleared");
+        }
+        let dh = self.display_handle.clone();
+        self.clipboard.offer_selection(&dh);
+    }
+
+    /// sash_shell_v1.set_screenshot_selection (owner, 2026-12-16): the shell's own
+    /// source becomes the selection without the keyboard, the one exception to the
+    /// focus rule. Only a source offering image/png and nothing else, never one set up
+    /// for a drag (the caller checked it is the shell's). sash-wm still never touches
+    /// the picture: readers get it from the shell's pipe.
+    pub fn shell_set_selection(&mut self, source: WlDataSource) {
+        let data = source_data(&source);
+        let png_only = data.mimes.lock().unwrap().names() == ["image/png"];
+        if !png_only || data.actions.lock().unwrap().is_some() {
+            tracing::debug!("set_screenshot_selection ignored: not an image/png source");
+            return;
+        }
+        data.mark_used();
+        self.set_selection(Some(source));
     }
 
     /// The source `id` went away (destroyed, or its client disconnected): a selection
@@ -306,6 +413,7 @@ impl Sash {
             record!(self, "selection_cleared", "reason" => "source gone");
             let dh = self.display_handle.clone();
             self.clipboard.offer_selection(&dh);
+            self.x11_clipboard_focus_changed();
         }
         if self
             .clipboard
@@ -320,6 +428,27 @@ impl Sash {
     /// wl_data_offer.receive: passes `fd` to the source, or closes it.
     fn receive(&mut self, offer: &WlDataOffer, mime_type: String, fd: std::os::fd::OwnedFd) {
         let data = offer_data(offer);
+        if let Some(generation) = data.x11 {
+            // The X11 selection: only the focused client, only the current one, a type
+            // it offers, within the rate (the bridge moves the bytes).
+            let current = self
+                .clipboard
+                .x11_selection
+                .as_ref()
+                .is_some_and(|(mimes, g)| *g == generation && mimes.contains(&mime_type));
+            if !current || self.clipboard.focus.as_ref() != Some(&data.client) {
+                tracing::debug!("receive refused: not the focused client or not current");
+                return;
+            }
+            let now = self.clipboard.now();
+            if !data.state.lock().unwrap().receives.allow(now) {
+                self.clipboard.receives_refused += 1;
+                tracing::debug!("receive refused: rate limit");
+                return;
+            }
+            self.x11_send_selection(mime_type, fd);
+            return;
+        }
         let Some(source) = data.source.as_ref().filter(|s| s.is_alive()) else {
             return; // fd dropped: closed
         };

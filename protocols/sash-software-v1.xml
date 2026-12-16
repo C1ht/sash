@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<protocol name="sash_software_v1">
+  <copyright>
+    Copyright The Sash Authors. Licensed under the Apache License, Version 2.0.
+  </copyright>
+
+  <description summary="open Software at its updates or at an app">
+    Software is started by the compositor with a small privileged role (it reads the
+    settings and asks for blur). Settings opens it at a place through the compositor:
+    its Updates (the Updates page's Update runs there) or one app's page (the Privacy
+    page's permissions; owner, 2026-12-16). Settings sends the place, the compositor
+    starts Software when it is not running and passes the place on (as sash_files_v1
+    does for Files). This privileged protocol is offered only to Settings and
+    Software; every other client neither sees nor can bind it. Version 1. Changes are
+    made by adding a new version.
+
+    With several copies running, a place goes to the copy whose window was focused
+    most recently (else the copy that bound last), and that window is brought forward.
+
+    A place may name an app the user has: the compositor never logs or records it, and
+    passes it on unchanged.
+  </description>
+
+  <interface name="sash_software_v1" version="1">
+    <description summary="open Software at a place"/>
+
+    <request name="destroy" type="destructor">
+      <description summary="stop using the protocol"/>
+    </request>
+
+    <request name="open">
+      <description summary="open Software at a place">
+        Sent by Settings: "updates", or a Flatpak app id (3 to 255 bytes of ASCII
+        letters, digits, '.', '_' and '-', starting with a letter, at least three
+        non-empty parts separated by dots: Software's own rule). Software is
+        started when it is not running; the place waits for it (at most 16 places
+        wait; more are dropped). Anything else is ignored. Ignored from Software
+        itself.
+      </description>
+      <arg name="place" type="string"/>
+    </request>
+
+    <event name="open">
+      <description summary="go to a place">
+        Sent to Software only: show its Updates ("updates") or this app's page (an app
+        id, as Settings sent it). An app Software does not know is ignored.
+      </description>
+      <arg name="place" type="string"/>
+    </event>
+  </interface>
+</protocol>

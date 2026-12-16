@@ -95,10 +95,25 @@ fn defaults() -> SettingsApp {
         ("power.screen_off", "10"),
         ("power.lock", "5"),
         ("power.sleep", "never"),
+        ("privacy.location", "on"),
+        ("privacy.camera", "on"),
+        ("privacy.microphone", "on"),
+        ("privacy.recent_files", "on"),
+        ("dock.icon_size", "55"),
+        ("dock.autohide", "off"),
+        ("dock.tray", "on"),
+        ("launcher.key", "super_space"),
+        ("notifications.apps", ""),
+        ("notifications.dnd", "off"),
     ] {
         app.values.insert(k.into(), v.into());
     }
     app
+}
+
+/// The defaults with a made-up computer (people, apps that asked, drives, updates).
+fn sample() -> SettingsApp {
+    defaults().with_probe(Box::new(sash_settings::probe::MadeUp::sample()))
 }
 
 #[test]
@@ -131,17 +146,20 @@ fn the_shortcut_list() {
     app.shortcuts = None;
     app.rebuild();
     let _ = draw(&mut app);
-    let show = named(&app, "Show keyboard shortcuts").expect("Show");
+    let show = named(&app, "Shortcuts").expect("Show");
     let _ = press(&mut app, show);
     let _ = draw(&mut app);
-    assert_eq!(app.ui.focused(), named(&app, "Back"), "opened on Back");
+    assert_eq!(
+        app.ui.focused(),
+        named(&app, "Back to Keyboard and mouse"),
+        "opened on Back"
+    );
     let mut seen = Vec::new();
     loop {
         let said = texts(&app);
-        seen.extend(
-            said.into_iter()
-                .filter(|t| t.starts_with("Super+") || t.starts_with("Alt+") || t == "click"),
-        );
+        seen.extend(said.into_iter().filter(|t| {
+            t.starts_with("Super+") || t.starts_with("Alt+") || t == "click" || t.ends_with("Print")
+        }));
         match named(&app, "Next") {
             Some(next) if !app.ui.tree().is_disabled(next) => {
                 let _ = press(&mut app, next);
@@ -150,27 +168,41 @@ fn the_shortcut_list() {
             _ => break,
         }
     }
-    assert_eq!(seen.len(), 36, "{seen:?}");
+    // 36 before workspaces, plus Super+1-9, Super+Shift+1-9 and Super+scroll, the
+    // three screenshot keys and the workspace switcher's four (Super+Tab,
+    // Super+Shift+Tab and the two stand-ins).
+    assert_eq!(seen.len(), 62, "{seen:?}");
+    assert!(
+        seen.iter().any(|t| t == "Super+Tab"),
+        "the workspace switcher"
+    );
+    assert!(seen.iter().any(|t| t == "Super+1"), "workspaces");
+    assert!(
+        seen.iter().any(|t| t == "Super+Shift+9"),
+        "send to a workspace"
+    );
+    assert!(seen.iter().any(|t| t == "Super+scroll"));
+    for print in ["Print", "Shift+Print", "Alt+Print"] {
+        assert!(
+            seen.iter().any(|t| t == print),
+            "the screenshot keys: {print}"
+        );
+    }
     assert!(seen.iter().any(|t| t == "Super+L"), "Lock");
     assert!(seen.iter().any(|t| t == "Alt+Tab"), "the window switcher");
-    assert!(
-        !seen.iter().any(|t| t == "Super+Tab"),
-        "Super+Tab waits for workspaces"
-    );
     assert!(seen.iter().any(|t| t == "Super+Space"));
     assert!(app.ui.issues().is_empty(), "{:?}", app.ui.issues());
-    let back = named(&app, "Back").expect("Back");
+    let back = named(&app, "Back to Keyboard and mouse").expect("Back");
     let _ = press(&mut app, back);
     let _ = draw(&mut app);
     assert_eq!(app.shortcuts, None);
-    assert_eq!(app.ui.focused(), named(&app, "Show keyboard shortcuts"));
+    assert_eq!(app.ui.focused(), named(&app, "Shortcuts"));
 }
 
 #[test]
-fn a_page_that_needs_services() {
-    let mut app = defaults();
-    app.page = Page::Users;
-    app.rebuild();
+fn the_users_page() {
+    let mut app = sample();
+    app.open_for_tests(Page::Users);
     let (w, h) = WINDOW;
     golden("settings-users-dark-x1", &draw(&mut app), w, h);
 }
@@ -231,13 +263,13 @@ fn every_control_has_a_name() {
 fn blur_and_transparency_are_three_choices() {
     let mut app = defaults();
     app.rebuild();
+    // Segmented controls: a segment sends its value at once.
     for (row, choice, key, value) in [
         ("Blur strength", "Strong", "glass.blur", "89"),
         ("Blur strength", "Soft", "glass.blur", "34"),
         ("Transparency", "High", "transparency", "high"),
         ("Transparency", "Low", "transparency", "low"),
     ] {
-        let _ = press_named(&mut app, row);
         let sent = press_named(&mut app, choice).settings;
         assert_eq!(
             sent.last().map(|(k, v)| (*k, v.as_str())),
@@ -293,17 +325,24 @@ fn the_controls_send_their_settings() {
     // (Not the interface font: its size is process-wide and would reach the goldens
     // drawn in parallel.)
     assert!(press(&mut app, "Desktop and dock").settings.is_empty());
-    assert!(
-        press(&mut app, "Dock position").settings.is_empty(),
-        "opens only"
-    );
+    // A segmented control: the segment sends at once.
     assert_eq!(
         press(&mut app, "Left").settings,
         vec![("dock_position", "left".to_owned())]
     );
-    assert!(press(&mut app, "Dock position").settings.is_empty());
+    // A dropdown opens its menu; a choice sends.
+    assert!(press(&mut app, "Privacy and security").settings.is_empty());
+    assert!(
+        press(&mut app, "Lock after").settings.is_empty(),
+        "opens only"
+    );
+    assert_eq!(
+        press(&mut app, "10 minutes").settings,
+        vec![("power.lock", "10".to_owned())]
+    );
+    assert!(press(&mut app, "Lock after").settings.is_empty());
     app.ui.key(Key::Escape, std::time::Duration::ZERO);
-    assert!(!app.react().quit, "Escape closes the open picker first");
+    assert!(!app.react().quit, "Escape closes the open menu first");
     app.ui.key(Key::Escape, std::time::Duration::ZERO);
     assert!(app.react().quit);
 }
@@ -477,7 +516,11 @@ fn a_wallpaper_from_the_gallery() {
         named(&app, "picture-20.svg").is_none(),
         "not in the row yet"
     );
-    assert!(press_named(&mut app, "Add wallpaper").settings.is_empty());
+    assert!(
+        press_named(&mut app, "Choose a picture")
+            .settings
+            .is_empty()
+    );
     assert_eq!(app.gallery, Some(0));
     let _ = draw(&mut app);
     assert!(app.ui.issues().is_empty(), "{:?}", app.ui.issues());
@@ -505,7 +548,11 @@ fn a_wallpaper_from_the_gallery() {
         "the chosen leads"
     );
     // Escape: the gallery closes first.
-    assert!(press_named(&mut app, "Add wallpaper").settings.is_empty());
+    assert!(
+        press_named(&mut app, "Choose a picture")
+            .settings
+            .is_empty()
+    );
     app.ui.key(sash_ui::Key::Escape, std::time::Duration::ZERO);
     assert!(!app.react().quit);
     assert_eq!(app.gallery, None);
@@ -540,7 +587,7 @@ fn an_empty_gallery() {
     app.rebuild();
     let _ = draw(&mut app);
     assert!(app.ui.issues().is_empty());
-    assert!(named(&app, "Back").is_some());
+    assert!(named(&app, "Back to Appearance").is_some());
     assert!(named(&app, "Next").is_none());
 }
 
@@ -568,7 +615,7 @@ fn the_gallery_by_keyboard() {
             _ => "(picture)".into(),
         }
     };
-    let add = named(&app, "Add wallpaper").unwrap();
+    let add = named(&app, "Choose a picture").unwrap();
     app.ui.set_focus(Some(add));
     let enter = |app: &mut SettingsApp| {
         app.ui.key(Key::Enter, std::time::Duration::ZERO);
@@ -591,11 +638,15 @@ fn the_gallery_by_keyboard() {
         "Previous",
         "Next is disabled on the last page"
     );
-    let back = named(&app, "Back").unwrap();
+    let back = named(&app, "Back to Appearance").unwrap();
     app.ui.set_focus(Some(back));
     enter(&mut app);
     assert_eq!(app.gallery, None);
-    assert_eq!(focus_name(&app), "Add wallpaper", "Back returns to Add");
+    assert_eq!(
+        focus_name(&app),
+        "Choose a picture",
+        "Back returns to Choose a picture"
+    );
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -642,6 +693,12 @@ fn the_sound_page() {
     let (w, h) = WINDOW;
     golden("settings-sound-dark-x1", &draw(&mut app), w, h);
     assert!(app.ui.issues().is_empty(), "{:?}", app.ui.issues());
+    // The muted microphone says so in place of its level.
+    assert!(texts(&app).iter().any(|t| t == "Muted"));
+    let mut light = sound_app();
+    light.values.insert("appearance".into(), "light".into());
+    light.apply_settings_for_tests();
+    golden("settings-sound-light-x1", &draw(&mut light), w, h);
     // Without wpctl: the reason, no controls.
     let mut bare = defaults();
     bare.page = Page::Sound;
@@ -662,7 +719,7 @@ fn choosing_the_default_output() {
     let mut app = sound_app();
     let _ = draw(&mut app);
     assert!(
-        named(&app, "Output device").is_none(),
+        named(&app, "Play sound through").is_none(),
         "no list yet: no row"
     );
     let one = |id, name: &str, default| Endpoint {
@@ -679,10 +736,13 @@ fn choosing_the_default_output() {
         streams: Vec::new(),
     }));
     let _ = draw(&mut app);
-    assert!(texts(&app).iter().any(|t| t == "Output device"));
-    let row = named(&app, "Output device").expect("the output row");
+    assert!(texts(&app).iter().any(|t| t == "Play sound through"));
+    let row = named(&app, "Play sound through").expect("the output dropdown");
     let _ = press(&mut app, row);
     let (w, h) = WINDOW;
+    // The focus ring's move finished.
+    let _ = draw(&mut app);
+    app.ui.advance(std::time::Duration::from_secs(5));
     golden("settings-sound-devices-dark-x1", &draw(&mut app), w, h);
     let headphones = named(&app, "Travel Headphones").expect("a choice");
     assert_eq!(
@@ -700,7 +760,7 @@ fn choosing_the_default_output() {
         named(&app, "Travel Headphones").is_none(),
         "the list closed"
     );
-    assert!(named(&app, "Input device").is_some());
+    assert!(named(&app, "Record with").is_some());
     assert!(app.ui.issues().is_empty(), "{:?}", app.ui.issues());
     let printed = format!("{:?} {:?}", app.ui.tree(), app.ui.semantics());
     assert!(!printed.contains("Travel") && !printed.contains("Built-in"));
@@ -752,6 +812,8 @@ fn the_sound_controls() {
     );
 }
 
+/// Stand-ins for the pages that need Wi-Fi and Bluetooth data (search, the sidebar);
+/// the Network and Bluetooth pages themselves are tested in tests/network.rs.
 struct NoWifi;
 
 impl sash_shell::system::wifi::Wifi for NoWifi {
@@ -798,7 +860,11 @@ fn networks() -> sash_shell::system::wifi::WifiState {
     WifiState {
         wifi: true,
         address: None,
-        wired: None,
+        wired: Some(sash_shell::system::wifi::Wired {
+            link: Link::Disconnected,
+            address: None,
+            plugged: false,
+        }),
         enabled: true,
         hardware: true,
         link: Link::Connected,
@@ -809,6 +875,9 @@ fn networks() -> sash_shell::system::wifi::WifiState {
             net("Corner Cafe", 40, Security::Open, false, false),
             net("Campus", 20, Security::Unsupported, false, false),
         ],
+        bitrate: None,
+        vpns: Vec::new(),
+        hotspot: Default::default(),
     }
 }
 
@@ -818,272 +887,6 @@ fn network_app() -> SettingsApp {
     app.set_wifi(Some(networks()));
     app.rebuild();
     app
-}
-
-fn press(app: &mut SettingsApp, node: sash_ui::NodeId) -> sash_settings::app::Reaction {
-    app.ui.set_focus(Some(node));
-    app.ui.key(sash_ui::Key::Enter, std::time::Duration::ZERO);
-    app.react()
-}
-
-/// The addresses in use, a wired connection, a computer with only a wired device, and
-/// forgetting a saved network (asked first; a refusal said).
-#[test]
-fn network_details_wired_and_forgetting() {
-    use sash_shell::system::{
-        Reply, Request, WifiRequest,
-        wifi::{Ipv4, Link, Ssid, Wired},
-    };
-    let address = |a: &str, g: &str| Ipv4 {
-        address: a.parse().unwrap(),
-        prefix: 24,
-        gateway: Some(g.parse().unwrap()),
-    };
-    let mut state = networks();
-    state.address = Some(address("192.168.0.20", "192.168.0.1"));
-    state.wired = Some(Wired {
-        link: Link::Connected,
-        address: Some(address("10.0.0.5", "10.0.0.1")),
-    });
-    let mut app = network_app();
-    app.set_wifi(Some(state.clone()));
-    let (w, h) = WINDOW;
-    golden("settings-network-details-dark-x1", &draw(&mut app), w, h);
-    let said = texts(&app);
-    for t in [
-        "Wired",
-        "Ethernet",
-        "192.168.0.20",
-        "192.168.0.1",
-        "10.0.0.5",
-    ] {
-        assert!(said.iter().any(|x| x == t), "{t} shown");
-    }
-    // Only saved networks can be forgotten.
-    assert!(named(&app, "Forget Neighbour 5G").is_none());
-    let forget = named(&app, "Forget Alex Home Guest").expect("Forget");
-    assert_eq!(press(&mut app, forget).audio, vec![]);
-    let _ = draw(&mut app);
-    let yes = named(&app, "Yes, forget Alex Home Guest").expect("the question");
-    assert_eq!(
-        press(&mut app, yes).audio,
-        vec![Request::Wifi(WifiRequest::Forget(Ssid(
-            b"Alex Home Guest".to_vec()
-        )))]
-    );
-    app.network_reply(Reply::WifiForgot(false));
-    assert!(app.wifi_note.is_some(), "a refusal is said");
-    // Only a wired device: no Wi-Fi section.
-    let mut wired = state;
-    wired.wifi = false;
-    wired.networks.clear();
-    app.set_wifi(Some(wired));
-    let _ = draw(&mut app);
-    assert!(named(&app, "Wi-Fi").is_none());
-    assert!(texts(&app).iter().any(|t| t == "10.0.0.5"));
-    assert!(app.ui.issues().is_empty(), "{:?}", app.ui.issues());
-}
-
-/// The Network page: the list, a password row, the unavailable states; names never
-/// printed.
-#[test]
-fn the_network_page() {
-    let mut app = network_app();
-    let (w, h) = WINDOW;
-    let _ = draw(&mut app);
-    let neighbour = named(&app, "Connect to Neighbour 5G").expect("Neighbour");
-    let _ = press(&mut app, neighbour);
-    let _ = draw(&mut app);
-    golden("settings-network-dark-x1", &draw(&mut app), w, h);
-    assert!(app.ui.issues().is_empty(), "{:?}", app.ui.issues());
-    let printed = format!("{:?} {:?}", app.ui.tree(), app.ui.semantics());
-    assert!(
-        !printed.contains("Neighbour") && !printed.contains("Alex"),
-        "a name was printed"
-    );
-    // The enterprise network cannot be joined.
-    let campus = named(&app, "Connect to Campus").expect("Campus");
-    assert!(app.ui.tree().is_disabled(campus));
-    // Without NetworkManager, before the first read, and with none answering.
-    let mut bare = defaults();
-    bare.page = Page::Network;
-    bare.rebuild();
-    let _ = draw(&mut bare);
-    assert!(named(&bare, "Wi-Fi").is_none());
-    let mut reading = defaults().with_wifi(Some(Box::new(NoWifi)));
-    reading.page = Page::Network;
-    reading.rebuild();
-    let _ = draw(&mut reading);
-    assert!(named(&reading, "Wi-Fi").is_none());
-    reading.set_wifi(None);
-    let _ = draw(&mut reading);
-    assert!(named(&reading, "Wi-Fi").is_none());
-}
-
-/// Joining: a saved network at once; a new protected one asks for its password,
-/// which is kept through a poll, checked, sent and cleared; a wrong one asks again;
-/// Disconnect and the switch.
-#[test]
-fn joining_a_network() {
-    use sash_shell::system::{
-        Joined, Request, WifiRequest,
-        wifi::{Secret, Ssid},
-    };
-    let mut app = network_app();
-    let _ = draw(&mut app);
-    // Saved: joined without a password.
-    let guest = named(&app, "Connect to Alex Home Guest").expect("Guest");
-    assert_eq!(
-        press(&mut app, guest).audio,
-        vec![Request::Wifi(WifiRequest::Join(
-            Ssid(b"Alex Home Guest".to_vec()),
-            None
-        ))]
-    );
-    app.joined(Ssid(b"Alex Home Guest".to_vec()), Joined::Connected);
-    let _ = draw(&mut app);
-    // New and protected: the password row, focused.
-    let neighbour = named(&app, "Connect to Neighbour 5G").expect("Neighbour");
-    assert!(press(&mut app, neighbour).audio.is_empty());
-    let _ = draw(&mut app);
-    let field = app.ui.focused().expect("the password field");
-    assert_eq!(named(&app, "Password"), Some(field));
-    app.ui.type_text("short", std::time::Duration::ZERO);
-    // A poll that changes the list keeps what was typed and the focus.
-    let mut moved = networks();
-    moved.networks[3].strength = 41;
-    app.set_wifi(Some(moved));
-    let _ = draw(&mut app);
-    let field = app.ui.focused().expect("still the field");
-    assert_eq!(app.ui.field_text(field), Some("short"));
-    // Too short: said, nothing sent.
-    let join = named(&app, "Join").expect("Join");
-    assert!(press(&mut app, join).audio.is_empty());
-    assert_eq!(
-        app.wifi_note,
-        Some("A Wi-Fi password has 8 to 63 characters.")
-    );
-    let _ = draw(&mut app);
-    let field = named(&app, "Password").expect("field");
-    app.ui.set_focus(Some(field));
-    app.ui.set_field_text(field, "correct horse");
-    let join = named(&app, "Join").expect("Join");
-    assert_eq!(
-        press(&mut app, join).audio,
-        vec![Request::Wifi(WifiRequest::Join(
-            Ssid(b"Neighbour 5G".to_vec()),
-            Some(Secret::new("correct horse".into()))
-        ))]
-    );
-    assert_eq!(app.asking, None);
-    assert_eq!(app.joining.as_deref(), Some(&b"Neighbour 5G"[..]));
-    // It did not work: the password is asked for again, and that is said.
-    app.joined(Ssid(b"Neighbour 5G".to_vec()), Joined::NeedsPassword);
-    let _ = draw(&mut app);
-    assert_eq!(
-        app.wifi_note,
-        Some("Could not connect. Check the password and try again.")
-    );
-    let field = named(&app, "Password").expect("asked again");
-    assert_eq!(
-        app.ui.field_text(field),
-        Some(""),
-        "the old one is not kept"
-    );
-    let cancel = named(&app, "Cancel").expect("Cancel");
-    let _ = press(&mut app, cancel);
-    let _ = draw(&mut app);
-    assert!(named(&app, "Password").is_none());
-    // Disconnect, and the switch.
-    let disconnect = named(&app, "Disconnect from Alex Home").expect("Disconnect");
-    assert_eq!(
-        press(&mut app, disconnect).audio,
-        vec![Request::Wifi(WifiRequest::Disconnect)]
-    );
-    let switch = named(&app, "Wi-Fi").expect("switch");
-    assert_eq!(
-        press(&mut app, switch).audio,
-        vec![Request::Wifi(WifiRequest::Enable(false))]
-    );
-    let _ = draw(&mut app);
-    assert!(
-        named(&app, "Disconnect from Alex Home").is_none(),
-        "off: no list"
-    );
-}
-
-/// The page is watched only while it shows (an idle Settings makes no Wi-Fi calls).
-#[test]
-fn wifi_is_watched_only_on_its_page() {
-    use sash_shell::system::{Request, WifiRequest};
-    let mut app = defaults().with_wifi(Some(Box::new(NoWifi)));
-    let _ = draw(&mut app);
-    let network = named(&app, "Network").expect("Network");
-    assert!(
-        press(&mut app, network)
-            .audio
-            .contains(&Request::Wifi(WifiRequest::Watch(true)))
-    );
-    let _ = draw(&mut app);
-    let _ = draw(&mut app);
-    let sound = named(&app, "Sound").expect("Sound");
-    assert!(
-        press(&mut app, sound)
-            .audio
-            .contains(&Request::Wifi(WifiRequest::Watch(false)))
-    );
-}
-
-/// While the page shows, rows keep their places when the signal changes and new
-/// networks come last, so a press acts on the network that was shown there; a saved
-/// network that fails asks for its password again (it may have changed).
-#[test]
-fn rows_stay_in_place() {
-    use sash_shell::system::{
-        Joined, Request, WifiRequest,
-        wifi::{Network, Security, Ssid},
-    };
-    let mut app = network_app();
-    let _ = draw(&mut app);
-    let names = |app: &SettingsApp| -> Vec<String> { app.listed_names() };
-    let before = names(&app);
-    // The cafe is now the strongest, and a new network appears.
-    let mut moved = networks();
-    moved.networks[3].strength = 99;
-    moved.networks.push(Network {
-        ssid: b"Late Arrival".to_vec(),
-        name: sash_text::ClientText::new(b"Late Arrival"),
-        strength: 98,
-        security: Security::Open,
-        saved: false,
-        active: false,
-    });
-    moved.networks = sash_shell::system::wifi::arrange(moved.networks);
-    app.set_wifi(Some(moved));
-    let _ = draw(&mut app);
-    let after = names(&app);
-    assert_eq!(&after[..before.len()], &before[..], "the rows did not move");
-    assert_eq!(after.last().map(String::as_str), Some("Late Arrival"));
-    let cafe = named(&app, "Connect to Corner Cafe").expect("cafe");
-    assert_eq!(
-        press(&mut app, cafe).audio,
-        vec![Request::Wifi(WifiRequest::Join(
-            Ssid(b"Corner Cafe".to_vec()),
-            None
-        ))]
-    );
-    // A saved, protected network fails: its password is asked for.
-    let _ = draw(&mut app);
-    let guest = named(&app, "Connect to Alex Home Guest").expect("guest");
-    let _ = press(&mut app, guest);
-    app.joined(Ssid(b"Alex Home Guest".to_vec()), Joined::Failed);
-    let _ = draw(&mut app);
-    assert_eq!(app.asking.as_deref(), Some(&b"Alex Home Guest"[..]));
-    assert_eq!(app.ui.focused(), named(&app, "Password"));
-    assert_eq!(
-        app.wifi_note,
-        Some("Could not connect. If the network's password changed, enter it again.")
-    );
 }
 
 struct NoBluetooth;
@@ -1111,6 +914,7 @@ fn paired() -> sash_shell::system::bluetooth::BluetoothState {
         name: name.map(|n| sash_text::ClientText::new(n.as_bytes())),
         kind,
         connected,
+        battery: None,
     };
     BluetoothState {
         powered: true,
@@ -1122,6 +926,7 @@ fn paired() -> sash_shell::system::bluetooth::BluetoothState {
         ],
         discovering: false,
         nearby: Vec::new(),
+        alias: None,
     }
 }
 
@@ -1133,210 +938,10 @@ fn bluetooth_app() -> SettingsApp {
     app
 }
 
-/// The Bluetooth page: the switch and the paired devices; the unavailable states;
-/// names never printed.
-#[test]
-fn the_bluetooth_page() {
-    let mut app = bluetooth_app();
-    let (w, h) = WINDOW;
-    golden("settings-bluetooth-dark-x1", &draw(&mut app), w, h);
-    assert!(app.ui.issues().is_empty(), "{:?}", app.ui.issues());
-    let printed = format!("{:?} {:?}", app.ui.tree(), app.ui.semantics());
-    assert!(
-        !printed.contains("Alex") && !printed.contains("Desk"),
-        "a name was printed"
-    );
-    assert!(named(&app, "Disconnect Alex Headphones").is_some());
-    assert!(named(&app, "Connect Unnamed device").is_some());
-    let mut bare = defaults();
-    bare.page = Page::Bluetooth;
-    bare.rebuild();
-    let _ = draw(&mut bare);
-    assert!(named(&bare, "Bluetooth power").is_none());
-    // Blocked by a switch: the switch is shown, disabled.
-    let mut blocked = paired();
-    blocked.powered = false;
-    blocked.blocked = true;
-    app.set_bluetooth(Some(blocked));
-    let _ = draw(&mut app);
-    let switch = named(&app, "Bluetooth power").expect("switch");
-    assert!(app.ui.tree().is_disabled(switch));
-}
-
-/// Connect, disconnect, a failure said, one at a time, and the switch.
-#[test]
-fn connecting_a_device() {
-    use sash_shell::system::{BluetoothRequest, Request, bluetooth::DeviceId};
-    let mut app = bluetooth_app();
-    let _ = draw(&mut app);
-    let mouse = named(&app, "Connect Desk Mouse").expect("mouse");
-    assert_eq!(
-        press(&mut app, mouse).audio,
-        vec![Request::Bluetooth(BluetoothRequest::Connect(
-            DeviceId::for_tests("mouse")
-        ))]
-    );
-    let _ = draw(&mut app);
-    // One at a time: the others wait.
-    let headphones = named(&app, "Disconnect Alex Headphones").expect("headphones");
-    assert!(app.ui.tree().is_disabled(headphones));
-    app.device_done(DeviceId::for_tests("mouse"), false);
-    let _ = draw(&mut app);
-    assert!(app.bluetooth_note.is_some(), "the failure is said");
-    let headphones = named(&app, "Disconnect Alex Headphones").expect("headphones");
-    assert_eq!(
-        press(&mut app, headphones).audio,
-        vec![Request::Bluetooth(BluetoothRequest::Disconnect(
-            DeviceId::for_tests("headphones")
-        ))]
-    );
-    app.device_done(DeviceId::for_tests("headphones"), true);
-    assert_eq!(app.bluetooth_note, None);
-    let _ = draw(&mut app);
-    let switch = named(&app, "Bluetooth power").expect("switch");
-    assert_eq!(
-        press(&mut app, switch).audio,
-        vec![Request::Bluetooth(BluetoothRequest::Power(false))]
-    );
-    let _ = draw(&mut app);
-    assert!(named(&app, "Connect Desk Mouse").is_none(), "off: no list");
-}
-
-/// Searching, pairing (a PIN typed, a code confirmed) and forgetting, as the user does
-/// it: what is sent, what is asked, and a PIN that survives the page being read again.
-#[test]
-fn pairing_and_forgetting_a_device() {
-    use sash_shell::system::{
-        BluetoothRequest, Reply, Request,
-        bluetooth::{Device, DeviceId, Kind},
-        pairing::{Answer, Ask},
-    };
-    let bt = |r| vec![Request::Bluetooth(r)];
-    let id = DeviceId::for_tests;
-    let mut app = bluetooth_app();
-    let _ = draw(&mut app);
-    let search = named(&app, "Search for devices").expect("Search");
-    assert_eq!(
-        press(&mut app, search).audio,
-        bt(BluetoothRequest::Discover(true))
-    );
-    let found = |name: &str, tag: &str, kind| Device {
-        id: id(tag),
-        name: Some(sash_text::ClientText::from(name)),
-        kind,
-        connected: false,
-    };
-    let mut state = paired();
-    state.discovering = true;
-    state.nearby = vec![
-        found("Stranger Phone", "phone", Kind::Phone),
-        found("Travel Keyboard", "keyboard", Kind::Keyboard),
-    ];
-    app.set_bluetooth(Some(state.clone()));
-    let _ = draw(&mut app);
-    assert!(named(&app, "Stop searching").is_some());
-    // A PIN: asked, refused when it is not one, kept across a read, then sent.
-    let keyboard = named(&app, "Pair Travel Keyboard").expect("Pair");
-    assert_eq!(
-        press(&mut app, keyboard).audio,
-        bt(BluetoothRequest::Pair(id("keyboard")))
-    );
-    let _ = draw(&mut app);
-    let phone = named(&app, "Pair Stranger Phone").unwrap();
-    assert!(app.ui.tree().is_disabled(phone), "one pairing at a time");
-    app.bluetooth_reply(Reply::PairAsk(Ask::Pin));
-    let _ = draw(&mut app);
-    let field = named(&app, "PIN").expect("the PIN field");
-    assert_eq!(
-        app.ui.focused(),
-        Some(field),
-        "the keyboard goes to the field"
-    );
-    app.ui.set_field_text(field, "12 34");
-    let send = named(&app, "Pair").expect("the code's Pair");
-    assert_eq!(press(&mut app, send).audio, vec![]);
-    assert!(app.bluetooth_note.is_some(), "not a PIN: said");
-    let _ = draw(&mut app);
-    let field = named(&app, "PIN").unwrap();
-    app.ui.set_field_text(field, "0000");
-    app.set_bluetooth(Some({
-        let mut s = state.clone();
-        s.powered = true;
-        s.devices.pop();
-        s
-    }));
-    let _ = draw(&mut app);
-    let field = named(&app, "PIN").unwrap();
-    assert_eq!(app.ui.field_text(field), Some("0000"), "kept across a read");
-    let send = named(&app, "Pair").unwrap();
-    assert_eq!(
-        press(&mut app, send).audio,
-        bt(BluetoothRequest::Answer(Answer::Text("0000".into())))
-    );
-    app.bluetooth_reply(Reply::Paired(id("keyboard"), true));
-    assert_eq!(app.pair_busy, None);
-    assert_eq!(app.bluetooth_note, None);
-    // A code to confirm.
-    app.set_bluetooth(Some(state.clone()));
-    let _ = draw(&mut app);
-    let phone = named(&app, "Pair Stranger Phone").unwrap();
-    let _ = press(&mut app, phone);
-    app.bluetooth_reply(Reply::PairAsk(Ask::Confirm(123_456)));
-    let (w, h) = WINDOW;
-    golden("settings-bluetooth-pairing-dark-x1", &draw(&mut app), w, h);
-    assert!(
-        texts(&app)
-            .iter()
-            .any(|t| t == "Does the device show 123 456?")
-    );
-    let yes = named(&app, "Yes, pair").expect("Yes");
-    assert_eq!(
-        press(&mut app, yes).audio,
-        bt(BluetoothRequest::Answer(Answer::Yes))
-    );
-    app.bluetooth_reply(Reply::Paired(id("phone"), false));
-    assert!(app.bluetooth_note.is_some(), "the failure is said");
-    // Forget asks first; Cancel sends nothing.
-    let _ = draw(&mut app);
-    let forget = named(&app, "Forget Desk Mouse").expect("Forget");
-    assert_eq!(press(&mut app, forget).audio, vec![]);
-    let _ = draw(&mut app);
-    let cancel = named(&app, "Cancel").expect("Cancel");
-    assert_eq!(press(&mut app, cancel).audio, vec![]);
-    let _ = draw(&mut app);
-    assert!(named(&app, "Yes, forget Desk Mouse").is_none());
-    let forget = named(&app, "Forget Desk Mouse").unwrap();
-    let _ = press(&mut app, forget);
-    let _ = draw(&mut app);
-    let yes = named(&app, "Yes, forget Desk Mouse").expect("the question");
-    assert_eq!(
-        press(&mut app, yes).audio,
-        bt(BluetoothRequest::Forget(id("mouse")))
-    );
-    assert!(app.ui.issues().is_empty(), "{:?}", app.ui.issues());
-    let printed = format!("{:?} {:?}", app.ui.tree(), app.ui.semantics());
-    assert!(!printed.contains("Stranger") && !printed.contains("Travel"));
-}
-
-/// Bluetooth is watched only while its page shows.
-#[test]
-fn bluetooth_is_watched_only_on_its_page() {
-    use sash_shell::system::{BluetoothRequest, Request};
-    let mut app = defaults().with_bluetooth(Some(Box::new(NoBluetooth)));
-    let _ = draw(&mut app);
-    let page = named(&app, "Bluetooth").expect("Bluetooth");
-    assert!(
-        press(&mut app, page)
-            .audio
-            .contains(&Request::Bluetooth(BluetoothRequest::Watch(true)))
-    );
-    let _ = draw(&mut app);
-    let sound = named(&app, "Sound").expect("Sound");
-    assert!(
-        press(&mut app, sound)
-            .audio
-            .contains(&Request::Bluetooth(BluetoothRequest::Watch(false)))
-    );
+fn press(app: &mut SettingsApp, node: sash_ui::NodeId) -> sash_settings::app::Reaction {
+    app.ui.set_focus(Some(node));
+    app.ui.key(sash_ui::Key::Enter, std::time::Duration::ZERO);
+    app.react()
 }
 
 /// The app's own label texts on the page (for checks of what it says).
@@ -1462,24 +1067,13 @@ fn the_card_state_leaves_its_radio_alone(state: impl FnOnce(&mut SettingsApp)) {
     assert_ne!(before, after);
 }
 
-/// Storage and About with made-up facts (never this computer's): what they say; no
-/// facts, a plain sentence.
+/// Storage, Updates and About with made-up facts (never this computer's): what they
+/// say; Empty asks first and only then empties; Update all and Copy details answer;
+/// no facts, a plain sentence.
 #[test]
-fn storage_and_about() {
-    use sash_settings::sources::{About, Volume};
-    let mut app = defaults();
-    app.volumes = Some(vec![
-        Volume {
-            title: "System drive",
-            total: 512_000_000_000,
-            free: 128_000_000_000,
-        },
-        Volume {
-            title: "Home",
-            total: 2_000_000_000_000,
-            free: 1_500_000_000_000,
-        },
-    ]);
+fn storage_updates_and_about() {
+    use sash_settings::sources::About;
+    let mut app = sample();
     app.about = Some(About {
         name: Some("desk".into()),
         system: Some("Debian GNU/Linux 13 (trixie)".into()),
@@ -1489,42 +1083,87 @@ fn storage_and_about() {
         kernel: Some("6.12.0-1-amd64".into()),
     });
     let (w, h) = WINDOW;
-    app.page = Page::Storage;
-    app.rebuild();
+    app.open_for_tests(Page::Storage);
     golden("settings-storage-dark-x1", &draw(&mut app), w, h);
     let said = texts(&app);
+    for t in [
+        "288 GB",
+        "212 GB free",
+        "96.0 GB",
+        "212 items",
+        "620 GB of 2.0 TB",
+    ] {
+        assert!(said.iter().any(|x| x == t), "{t}: {said:?}");
+    }
+    // Empty asks first; Cancel empties nothing; Empty does.
+    let _ = press_named(&mut app, "Empty the Trash");
+    let _ = draw(&mut app);
+    assert!(texts(&app).iter().any(|t| t == "Empty the Trash?"));
+    let _ = press_named(&mut app, "Cancel");
+    assert!(!texts(&app).iter().any(|t| t == "Empty the Trash?"));
+    assert!(texts(&app).iter().any(|t| t == "212 items"), "not emptied");
+    let _ = press_named(&mut app, "Empty the Trash");
+    let _ = press_named(&mut app, "Empty");
+    let _ = draw(&mut app);
     assert!(
-        said.iter()
-            .any(|t| t == "128 GB free of 512 GB (384 GB used)"),
-        "{said:?}"
+        texts(&app).iter().any(|t| t == "Empty"),
+        "{:?}",
+        texts(&app)
     );
-    assert!(
-        said.iter()
-            .any(|t| t == "1.5 TB free of 2.0 TB (500 GB used)")
+    assert!(!texts(&app).iter().any(|t| t == "212 items"));
+    assert!(app.ui.issues().is_empty(), "{:?}", app.ui.issues());
+
+    app.open_for_tests(Page::Updates);
+    app.ui.redraw_all();
+    golden("settings-updates-dark-x1", &draw(&mut app), w, h);
+    let said = texts(&app);
+    assert!(said.iter().any(|t| t == "2 updates are ready"), "{said:?}");
+    assert!(said.iter().any(|t| t == "System updates come from apt"));
+    assert_eq!(
+        press_named(&mut app, "Update all").software.as_deref(),
+        Some("updates")
     );
-    app.page = Page::About;
-    app.rebuild();
+    assert_eq!(
+        press_named(&mut app, "Update Chat").software.as_deref(),
+        Some("updates")
+    );
+    assert!(app.ui.issues().is_empty(), "{:?}", app.ui.issues());
+
+    app.open_for_tests(Page::About);
+    app.ui.redraw_all();
     golden("settings-about-dark-x1", &draw(&mut app), w, h);
     let said = texts(&app);
     for t in [
         "desk",
         "Made-up CPU 8000 \u{00d7} 16",
         "32 GB",
-        "NVIDIA",
-        "6.12.0-1-amd64",
+        "Made-up Graphics 7700",
+        "500 GB, solid state",
+        "Linux 6.12.0-1-amd64",
+        "Debian GNU/Linux 13 (trixie)",
+        "Wayland",
     ] {
-        assert!(said.iter().any(|x| x == t), "{t}");
+        assert!(said.iter().any(|x| x == t), "{t}: {said:?}");
     }
-    app.volumes = Some(Vec::new());
-    let storage = named(&app, "Storage").unwrap();
-    let _ = press(&mut app, storage);
+    let copied = press_named(&mut app, "Copy details").copy.expect("copied");
+    assert!(copied.contains("Memory: 32 GB") && copied.contains("Windowing: Wayland"));
+    let _ = press_named(&mut app, "Licences and credits");
+    let _ = draw(&mut app);
+    assert!(texts(&app).iter().any(|t| t == "Tabler Icons"));
+    assert!(app.ui.issues().is_empty(), "{:?}", app.ui.issues());
+
+    // Nothing read: plain sentences.
+    let mut app = defaults();
+    app.open_for_tests(Page::Storage);
     let _ = draw(&mut app);
     assert!(
         texts(&app)
             .iter()
             .any(|t| t == "The drives could not be read.")
     );
-    assert!(app.ui.issues().is_empty(), "{:?}", app.ui.issues());
+    app.open_for_tests(Page::Updates);
+    let _ = draw(&mut app);
+    assert!(texts(&app).iter().any(|t| t == "Updates were not checked"));
 }
 
 /// Clearing recent files moves the list aside; Undo brings it back; leaving the page
@@ -1538,14 +1177,10 @@ fn clearing_recent_files_with_undo() {
     let aside = dir.join("recently-used.xbel.sash-cleared");
     std::fs::write(&aside, "left by a crash").unwrap();
     std::fs::write(&list, "<xbel/>").unwrap();
-    let mut app = defaults().with_recent_files(Some(list.clone()));
+    let mut app = sample().with_recent_files(Some(list.clone()));
     assert!(!aside.exists(), "a leftover is deleted at start");
     let (w, h) = WINDOW;
-    app.page = Page::Updates;
-    app.rebuild();
-    golden("settings-updates-dark-x1", &draw(&mut app), w, h);
-    app.page = Page::Privacy;
-    app.rebuild();
+    app.open_for_tests(Page::Privacy);
     golden("settings-privacy-dark-x1", &draw(&mut app), w, h);
     let clear = named(&app, "Clear recent files").expect("Clear");
     let _ = press(&mut app, clear);
@@ -1639,6 +1274,8 @@ fn default_apps_and_startup_apps() {
         autostart_user: Some(user.clone()),
         autostart_system: vec![system.clone()],
         locale: "C".into(),
+        flatpak_apps: None,
+        uninstaller: None,
     };
     let mut app = defaults().with_apps(data);
     app.page = Page::Apps;
@@ -1649,8 +1286,7 @@ fn default_apps_and_startup_apps() {
 
     // The web browser: Browser A until Browser B is chosen.
     assert!(shows(&app, "Browser A"));
-    assert!(shows(&app, "Backup"));
-    let _ = press_named(&mut app, "Web browser");
+    let _ = press_named(&mut app, "Web links");
     let _ = draw(&mut app);
     let _ = press_named(&mut app, "Browser B");
     let written = std::fs::read_to_string(&list).unwrap();
@@ -1664,7 +1300,10 @@ fn default_apps_and_startup_apps() {
     assert!(shows(&app, "Browser B"));
     assert!(!shows(&app, "Browser A"), "the picker closed");
 
-    // A system startup app switched off: the user's override.
+    // A system startup app switched off: the user's override (the startup apps are
+    // behind their row).
+    let _ = press_named(&mut app, "Apps that start by themselves");
+    assert!(shows(&app, "Backup"));
     let _ = press_named(&mut app, "Start at login: Backup");
     let text = std::fs::read_to_string(user.join("backup.desktop")).unwrap();
     assert!(text.contains("Hidden=true"), "{text}");
@@ -1708,6 +1347,7 @@ fn default_apps_and_startup_apps() {
     }
     let _ = press_named(&mut app, "Sound");
     let _ = press_named(&mut app, "Apps");
+    let _ = press_named(&mut app, "Apps that start by themselves");
     let _ = draw(&mut app);
     // By file name (backup has an override now): backup, editor, extra-0 to extra-6.
     assert!(named(&app, "Start at login: Extra 0").is_some());
@@ -1737,11 +1377,8 @@ fn shows(app: &SettingsApp, name: &str) -> bool {
     })
 }
 
-/// The Displays page (S3): the resolution and refresh rate from what sash-wm offers;
-/// a choice sends `monitor.try` and leaves the keyboard on the picker's row, never on
-/// Keep; on trial, Keep and Go back send `monitor.trial`; nested shows the size only.
-#[test]
-fn displays_resolution_refresh_and_the_trial() {
+/// A Displays page with a made-up 49 inch DisplayPort panel and its modes.
+fn displays_app() -> SettingsApp {
     let mut app = defaults();
     for (k, v) in [
         (
@@ -1753,23 +1390,50 @@ fn displays_resolution_refresh_and_the_trial() {
         ("monitor.recommended", "5120x1440@239761"),
         ("monitor.trial", "off"),
         ("monitor.mode", "automatic"),
+        ("monitor.connector", "DP"),
+        ("monitor.size_mm", "1190x340"),
     ] {
         app.values.insert(k.into(), v.into());
     }
     app.page = Page::Displays;
     app.rebuild();
+    app
+}
+
+/// The Displays page (mockup 40): the drawing of the one display (its number, inches
+/// and "main"), the hint that there is nothing to drag, Identify (sent to sash-wm);
+/// "Display 1" with the inches and the connector; resolution and refresh rate as
+/// dropdowns from what sash-wm offers; scale, orientation and variable refresh rate
+/// not available. A choice sends `monitor.try` and leaves the keyboard on its dropdown,
+/// never on Keep; on trial the question takes the drawing's place, and Keep and Go back
+/// send `monitor.trial`; nested shows the size only.
+#[test]
+fn displays_resolution_refresh_and_the_trial() {
+    let mut app = displays_app();
     let (w, h) = WINDOW;
     golden("settings-displays-dark-x1", &draw(&mut app), w, h);
     assert!(app.ui.issues().is_empty(), "{:?}", app.ui.issues());
     let shown = texts(&app);
-    assert!(
-        shown.iter().any(|t| t == "Automatic, 5120 × 1440"),
-        "{shown:?}"
+    for text in [
+        "Automatic, 5120 × 1440",
+        "239.76 Hz",
+        "Display 1",
+        "49 inch, DisplayPort",
+        "1",
+        "49 inch, main",
+    ] {
+        assert!(shown.iter().any(|t| t == text), "{text}: {shown:?}");
+    }
+    assert_eq!(
+        shown.iter().filter(|t| *t == "Not available").count(),
+        3,
+        "scale, orientation, variable refresh rate"
     );
-    assert!(shown.iter().any(|t| t == "239.76 Hz"), "{shown:?}");
     assert!(named(&app, "Keep the new display settings").is_none());
+    let out = press_named(&mut app, "Identify");
+    assert_eq!(out.settings, [("monitor.identify", "now".to_owned())]);
 
-    // The resolution picker: Automatic, then each size once.
+    // The resolution dropdown: Automatic, then each size once.
     let _ = press_named(&mut app, "Resolution");
     let _ = draw(&mut app);
     for size in [
@@ -1797,19 +1461,40 @@ fn displays_resolution_refresh_and_the_trial() {
     golden("settings-displays-trial-dark-x1", &draw(&mut app), w, h);
     let keep = named(&app, "Keep the new display settings").expect("Keep");
     assert!(named(&app, "Go back to the previous display settings").is_some());
+    assert!(
+        named(&app, "Identify").is_none(),
+        "the question in its place"
+    );
     assert_eq!(
         app.ui.focused(),
         named(&app, "Resolution"),
-        "on the picker's row"
+        "on the dropdown"
     );
     assert_ne!(app.ui.focused(), Some(keep));
     assert!(app.ui.issues().is_empty(), "{:?}", app.ui.issues());
+    inside(
+        &app,
+        WINDOW,
+        &[
+            "Keep the new display settings",
+            "Resolution",
+            "Refresh rate",
+            "Schedule",
+            "Hours",
+        ],
+        "on trial",
+    );
 
     // Rates at the size in use only.
     let _ = press_named(&mut app, "Refresh rate");
     let _ = draw(&mut app);
     assert!(named(&app, "59.95 Hz").is_some());
     assert!(named(&app, "239.76 Hz").is_none());
+    // The menu closes with Escape (the window is inert under it), back on its dropdown.
+    app.ui.key(sash_ui::Key::Escape, std::time::Duration::ZERO);
+    assert!(!app.react().quit);
+    let _ = draw(&mut app);
+    assert_eq!(app.ui.focused(), named(&app, "Refresh rate"));
     let out = press_named(&mut app, "Keep the new display settings");
     assert_eq!(out.settings, [("monitor.trial", "keep".to_owned())]);
     let _ = draw(&mut app);
@@ -1822,85 +1507,148 @@ fn displays_resolution_refresh_and_the_trial() {
     let out = press_named(&mut app, "Go back to the previous display settings");
     assert_eq!(out.settings, [("monitor.trial", "revert".to_owned())]);
 
-    // Nested: the window's size, nothing to choose.
+    // Nested: the window's size, nothing to choose, no inches or connector.
     app.values.insert("monitor.modes".into(), String::new());
     app.values
         .insert("monitor.current".into(), "1280x800@0".into());
     app.values.insert("monitor.trial".into(), "off".into());
+    app.values.insert("monitor.connector".into(), String::new());
+    app.values.insert("monitor.size_mm".into(), String::new());
     app.rebuild();
     let _ = draw(&mut app);
-    assert!(texts(&app).iter().any(|t| t == "1280 × 800"));
+    let shown = texts(&app);
+    assert!(shown.iter().any(|t| t == "1280 × 800"));
+    assert!(shown.iter().any(|t| t == "Main"), "{shown:?}");
     assert!(named(&app, "Resolution").is_none());
     assert!(app.ui.issues().is_empty(), "{:?}", app.ui.issues());
 }
 
-/// Long mode lists (S3): 20 and 64 sizes with the Resolution picker open and the
-/// trial notice showing still fit the page (no overflow), at the test window's size
-/// and at the window's least size.
+/// The Displays page in the light theme.
+#[test]
+fn displays_in_light() {
+    let mut app = displays_app();
+    app.values.insert("appearance".into(), "light".into());
+    app.values.insert("night_light".into(), "scheduled".into());
+    app.apply_settings_for_tests();
+    let (w, h) = WINDOW;
+    golden("settings-displays-light-x1", &draw(&mut app), w, h);
+}
+
+/// The keyboard through the Displays page, in tab order: Identify, Resolution, Refresh
+/// rate, the night light switch, Schedule, Hours, Warmth; nothing else on the page
+/// takes a stop.
+#[test]
+fn displays_by_keyboard() {
+    let mut app = displays_app();
+    app.values.insert("night_light".into(), "scheduled".into());
+    app.rebuild();
+    let _ = draw(&mut app);
+    let identify = named(&app, "Identify").unwrap();
+    app.ui.set_focus(Some(identify));
+    let mut order = Vec::new();
+    for _ in 0..7 {
+        let f = app.ui.focused().expect("focus");
+        let name = match app.ui.tree().get(f).and_then(|n| n.name()) {
+            Some(sash_ui::Text::Own(s)) => s.to_string(),
+            _ => String::new(),
+        };
+        order.push(name);
+        app.ui.key(sash_ui::Key::Tab, std::time::Duration::ZERO);
+        let _ = app.react();
+    }
+    assert_eq!(
+        order,
+        [
+            "Identify",
+            "Resolution",
+            "Refresh rate",
+            "Night light",
+            "Schedule",
+            "Hours",
+            "Warmth"
+        ]
+    );
+    // Enter opens a dropdown; the arrows move in its menu; Enter chooses and the
+    // keyboard is back on the dropdown.
+    let rate = named(&app, "Refresh rate").unwrap();
+    let _ = press(&mut app, rate);
+    let _ = draw(&mut app);
+    app.ui.key(sash_ui::Key::Down, std::time::Duration::ZERO);
+    let chosen = app.ui.focused().unwrap();
+    let out = press(&mut app, chosen);
+    assert_eq!(
+        out.settings,
+        [("monitor.try", "5120x1440@119986".to_owned())]
+    );
+    let _ = draw(&mut app);
+    assert_eq!(app.ui.focused(), named(&app, "Refresh rate"));
+}
+
+/// Long mode lists (S3): 20 and 64 sizes make the Resolution dropdown a long list (a
+/// search box, six rows that scroll), inside the window with the trial question
+/// showing; typing in the box finds a size.
 #[test]
 fn displays_with_many_modes_fit() {
     for count in [20u32, 64] {
-        for (w, h) in [WINDOW, (720, 480)] {
-            let mut app = defaults();
-            let modes: Vec<String> = (0..count)
-                .map(|i| format!("{}x{}@60000", 5120 - i * 64, 1440 - i * 16))
-                .collect();
-            for (k, v) in [
-                ("monitor.modes", modes.join(",")),
-                ("monitor.current", modes[0].clone()),
-                ("monitor.recommended", modes[0].clone()),
-                ("monitor.trial", "on".into()),
-                ("monitor.mode", "automatic".into()),
-            ] {
-                app.values.insert(k.into(), v);
-            }
-            app.page = Page::Displays;
-            app.rebuild();
-            let _ = press_named(&mut app, "Resolution");
-            app.set_width(w);
-            View::configure(&mut app.ui, (w, h));
-            let mut pixels = vec![0u8; (w * h * 4) as usize];
-            let mut canvas = Canvas::new(&mut pixels, w, h, Rect::new(0, 0, w as i32, h as i32))
-                .expect("canvas");
-            app.ui.draw(&mut canvas);
-            assert!(app.ui.issues().is_empty(), "{:?}", app.ui.issues());
-            // Every resolution choice and the page buttons inside the window.
-            let tree = app.ui.tree();
-            let mut seen = 0;
-            for n in tree.order() {
-                let Some(node) = tree.get(n) else { continue };
-                let Some(sash_ui::Text::Own(name)) = node.name() else {
-                    continue;
-                };
-                if node.is_interactive()
-                    && (name.contains(" × ")
-                        || ["Automatic", "Previous sizes", "More sizes"].contains(&name.as_ref()))
-                {
-                    // Squeezed by the card's edge, a choice loses its height.
-                    let r = node.rect();
-                    assert!(
-                        r.h >= 30
-                            && r.x >= 0
-                            && r.y >= 0
-                            && r.x + r.w <= w as i32
-                            && r.y + r.h <= h as i32,
-                        "{count} sizes at {w}x{h}: {name} at {r:?}"
-                    );
-                    seen += 1;
-                }
-            }
-            assert!(seen >= 3, "{seen} choices shown");
-            if count > 20 {
-                assert!(named(&app, "More sizes").is_some(), "paged");
+        let mut app = defaults();
+        let modes: Vec<String> = (0..count)
+            .map(|i| format!("{}x{}@60000", 5120 - i * 64, 1440 - i * 16))
+            .collect();
+        for (k, v) in [
+            ("monitor.modes", modes.join(",")),
+            ("monitor.current", modes[0].clone()),
+            ("monitor.recommended", modes[0].clone()),
+            ("monitor.trial", "on".into()),
+            ("monitor.mode", "automatic".into()),
+        ] {
+            app.values.insert(k.into(), v);
+        }
+        app.page = Page::Displays;
+        app.rebuild();
+        let _ = press_named(&mut app, "Resolution");
+        let (w, h) = WINDOW;
+        let _ = draw(&mut app);
+        assert!(app.ui.issues().is_empty(), "{:?}", app.ui.issues());
+        let search = named(&app, "Search resolution").expect("a long list: a search box");
+        let tree = app.ui.tree();
+        let mut seen = 0;
+        for n in tree.order() {
+            let Some(node) = tree.get(n) else { continue };
+            let Some(sash_ui::Text::Own(name)) = node.name() else {
+                continue;
+            };
+            if node.is_interactive() && (name.contains(" × ") || name.as_ref() == "Automatic") {
+                let r = node.rect();
+                assert!(
+                    r.h >= 30
+                        && r.x >= 0
+                        && r.y >= 0
+                        && r.x + r.w <= w as i32
+                        && r.y + r.h <= h as i32,
+                    "{count} sizes: {name} at {r:?}"
+                );
+                seen += 1;
             }
         }
+        assert_eq!(seen, 6, "six rows shown");
+        // Typing finds a size further down.
+        let last = modes[count as usize - 1]
+            .split('@')
+            .next()
+            .unwrap()
+            .to_owned();
+        let (lw, lh) = last.split_once('x').unwrap();
+        app.ui.set_field_text(search, lw);
+        let _ = app.react();
+        let _ = draw(&mut app);
+        assert!(named(&app, &format!("{lw} × {lh}")).is_some(), "found {lw}");
     }
 }
 
 /// The Date and time page (step P2): the 24-hour clock switch sends its setting;
 /// automatic time and a time zone go to the host thread (the polkit prompt asks for
-/// the password meanwhile, and that is said); a refusal is said; regions list their
-/// zones, paged. Made-up zones only.
+/// the password meanwhile, and that is said); a refusal is said; the zones are one long
+/// list with a search box. Made-up zones only.
 #[test]
 fn date_and_time() {
     use sash_settings::app::made_up_state;
@@ -1963,42 +1711,73 @@ fn date_and_time() {
             .any(|t| t == "Not changed: it needs an administrator's password.")
     );
 
-    // The zones of Europe, paged; another region lists its own.
+    // Every zone in one long list with a search box; typing finds a zone by its region
+    // or its city.
     let _ = press_named(&mut app, "Time zone");
     let _ = draw(&mut app);
     app.ui.advance(std::time::Duration::from_secs(5));
     golden("settings-date-time-zones-dark-x1", &draw(&mut app), w, h);
-    assert!(named(&app, "Berlin").is_some());
-    assert!(named(&app, "New York").is_none());
-    assert!(named(&app, "More time zones").is_some(), "paged");
-    // Every zone button keeps its full height (nothing squeezed off the page).
-    for n in app.ui.tree().order() {
-        if let Some(node) = app.ui.tree().get(n)
-            && node.is_interactive()
-            && node.name().is_some_and(|l| match l {
-                sash_ui::Text::Own(s) => {
-                    s.starts_with("Made Up") || s.ends_with("time zones") || *s == "Berlin"
-                }
-                _ => false,
-            })
-        {
-            let r = node.rect();
-            assert!(r.h >= 30 && r.y + r.h <= h as i32, "{r:?}");
-        }
-    }
-    let out = press_named(&mut app, "Berlin");
+    let search = named(&app, "Search time zone").expect("a long list");
+    assert_eq!(
+        app.ui.focused(),
+        named(&app, "Europe / Copenhagen"),
+        "on the zone in use"
+    );
+    app.ui.set_field_text(search, "new york");
+    let _ = app.react();
+    let _ = draw(&mut app);
+    assert!(named(&app, "America / New York").is_some());
+    assert!(named(&app, "Europe / Berlin").is_none());
+    let search = named(&app, "Search time zone").unwrap();
+    app.ui.set_field_text(search, "berlin");
+    let _ = app.react();
+    let out = press_named(&mut app, "Europe / Berlin");
     assert_eq!(
         out.audio,
         [Request::Host(HostRequest::SetTimezone(
             "Europe/Berlin".into()
         ))]
     );
-    app.host_changed(Change::Timezone, Outcome::Done);
-    let _ = press_named(&mut app, "Region");
-    let _ = press_named(&mut app, "America");
     let _ = draw(&mut app);
-    assert!(named(&app, "New York").is_some());
-    assert!(named(&app, "Berlin").is_none());
+    assert_eq!(app.ui.focused(), named(&app, "Time zone"), "back on it");
+    // While the password is asked for, another choice sends nothing.
+    let _ = press_named(&mut app, "Time zone");
+    let out = press_named(&mut app, "America / New York");
+    assert!(out.audio.is_empty(), "{:?}", out.audio);
+    app.host_changed(Change::Timezone, Outcome::Done);
+    assert!(app.ui.issues().is_empty(), "{:?}", app.ui.issues());
+}
+
+/// The Date and time page in the light theme, and by keyboard: the clock switch,
+/// automatic time and the time zone, in that order.
+#[test]
+fn date_and_time_in_light_and_by_keyboard() {
+    use sash_settings::app::made_up_state;
+    let mut app = defaults();
+    app.values.insert("appearance".into(), "light".into());
+    app.values.insert("clock.24_hour".into(), "on".into());
+    app.page = Page::DateTime;
+    app.apply_settings_for_tests();
+    app.set_host(Some(made_up_state(
+        "Europe/Copenhagen",
+        &[
+            "America/New_York",
+            "Europe/Berlin",
+            "Europe/Copenhagen",
+            "UTC",
+        ],
+        true,
+        "made-up-desk",
+    )));
+    let (w, h) = WINDOW;
+    golden("settings-date-time-light-x1", &draw(&mut app), w, h);
+    let clock = named(&app, "24-hour clock").unwrap();
+    app.ui.set_focus(Some(clock));
+    for next in ["Set the time automatically", "Time zone"] {
+        app.ui.key(sash_ui::Key::Tab, std::time::Duration::ZERO);
+        let _ = app.react();
+        assert_eq!(app.ui.focused(), named(&app, next), "{next}");
+    }
 }
 
 /// The computer name on About: Rename opens an empty field; a name that is not a
@@ -2052,37 +1831,6 @@ fn renaming_the_computer() {
     assert!(named(&app, "Rename").is_some());
 }
 
-/// A new network saved for everyone: the password row's switch sends the join for
-/// everyone; a refusal says so.
-#[test]
-fn joining_a_network_for_everyone() {
-    use sash_shell::system::{
-        Joined, Request, WifiRequest,
-        wifi::{Secret, Ssid},
-    };
-    let mut app = network_app();
-    let _ = draw(&mut app);
-    let neighbour = named(&app, "Connect to Neighbour 5G").expect("Neighbour");
-    let _ = press(&mut app, neighbour);
-    let _ = press_named(&mut app, "Save for everyone on this computer");
-    let field = named(&app, "Password").expect("field");
-    app.ui.set_focus(Some(field));
-    app.ui.set_field_text(field, "correct horse");
-    let out = press_named(&mut app, "Join");
-    assert_eq!(
-        out.audio,
-        vec![Request::Wifi(WifiRequest::JoinForEveryone(
-            Ssid(b"Neighbour 5G".to_vec()),
-            Some(Secret::new("correct horse".into()))
-        ))]
-    );
-    app.joined(Ssid(b"Neighbour 5G".to_vec()), Joined::NotAllowed);
-    assert_eq!(
-        app.wifi_note,
-        Some("Not saved for everyone: it needs an administrator's password.")
-    );
-}
-
 /// Each app playing sound (made-up apps) has its own volume and mute: the slider sends
 /// 5% steps in place, the switch mutes, a new level from the system moves the slider
 /// without making the page again (a drag is never cut off), an app that stops playing
@@ -2126,7 +1874,7 @@ fn each_apps_volume() {
     ]));
     assert_eq!(app.ui.slider_value(tune), Some(15), "75% kept");
     assert_eq!(
-        press_named(&mut app, "Mute Film Player").audio,
+        press_named(&mut app, "Unmute Film Player").audio,
         vec![Request::SetStreamMute(100, false)]
     );
     // Well after the hold: a new level moves the slider in place.
@@ -2171,166 +1919,125 @@ fn inside(app: &SettingsApp, (w, h): (u32, u32), names: &[&str], what: &str) {
         let node = named(app, t).unwrap_or_else(|| panic!("{what}: {t} missing"));
         let r = app.ui.tree().get(node).unwrap().rect();
         assert!(
-            r.h >= 30 && r.x >= 0 && r.y >= 0 && r.x + r.w <= w as i32 && r.y + r.h <= h as i32,
+            r.h >= 28 && r.x >= 0 && r.y >= 0 && r.x + r.w <= w as i32 && r.y + r.h <= h as i32,
             "{what}: {t} at {r:?}"
         );
     }
 }
 
-fn at_size(app: &mut SettingsApp, (w, h): (u32, u32)) {
-    app.set_width(w);
-    app.rebuild();
-    View::configure(&mut app.ui, (w, h));
-    let mut pixels = vec![0u8; (w * h * 4) as usize];
-    let mut canvas =
-        Canvas::new(&mut pixels, w, h, Rect::new(0, 0, w as i32, h as i32)).expect("canvas");
-    app.ui.draw(&mut canvas);
-}
-
-/// Night light: a row on the Displays page (what is chosen, and Change) opens its own
-/// view (the page does not scroll): the mode, the two times (half hours in pages,
-/// written as the clock setting says) and the warmth, each a picker that sends
-/// sash-wm's key. Everything fits the window at its least size and its usual size,
-/// with a mode on trial, with either time picker open, on both clocks. Back and Escape
-/// close the view; a display that cannot be warmed says so.
+/// Night light (mockup 40): a switch, the schedule (Always on or Manual; no sunset to
+/// sunrise without a location), the hours of a Manual schedule on a sub-page (half
+/// hours written as the clock setting says, long lists with a search box) and the
+/// warmth as a slider of three stops. The switch and the schedule are the one
+/// `night_light` setting: a schedule chosen while off is kept for the switch. Back and
+/// Escape close the hours; a display that cannot be warmed says so.
 #[test]
 fn displays_night_light() {
-    let mut app = defaults();
-    for (k, v) in [
-        (
-            "monitor.modes",
-            "5120x1440@239761,5120x1440@119986,3840x1080@119974,1920x1080@60000",
-        ),
-        ("monitor.current", "5120x1440@239761"),
-        ("monitor.recommended", "5120x1440@239761"),
-        ("monitor.trial", "on"),
-        ("monitor.mode", "automatic"),
-    ] {
-        app.values.insert(k.into(), v.into());
-    }
-    app.page = Page::Displays;
-    for size in [WINDOW, (720, 480)] {
-        at_size(&mut app, size);
-        inside(
-            &app,
-            size,
-            &[
-                "Keep the new display settings",
-                "Go back to the previous display settings",
-                "Resolution",
-                "Refresh rate",
-                "Change night light",
-            ],
-            &format!("Displays {size:?}"),
-        );
-    }
-    app.values.insert("monitor.trial".into(), "off".into());
-    // The summary.
-    for (mode, clock, text) in [
-        ("off", "on", "Off"),
-        ("on", "on", "Always on, medium"),
-        ("scheduled", "on", "20:00 to 07:00, medium"),
-        ("scheduled", "off", "8:00 PM to 7:00 AM, medium"),
-    ] {
-        app.values.insert("night_light".into(), mode.into());
+    use sash_ui::Key;
+    let mut app = displays_app();
+    let _ = draw(&mut app);
+    // Off: the switch turns on the schedule shown (Manual by default).
+    assert!(texts(&app).iter().any(|t| t == "Manual"));
+    let out = press_named(&mut app, "Night light");
+    assert_eq!(out.settings, [("night_light", "scheduled".to_owned())]);
+    // On: Always on is sent at once.
+    let _ = press_named(&mut app, "Schedule");
+    let out = press_named(&mut app, "Always on");
+    assert_eq!(out.settings, [("night_light", "on".to_owned())]);
+    let _ = draw(&mut app);
+    assert_eq!(
+        app.ui.focused(),
+        named(&app, "Schedule"),
+        "back on its dropdown"
+    );
+    assert!(named(&app, "Hours").is_none(), "no hours when always on");
+    // Off keeps Always on for the switch; a schedule chosen while off is kept, not sent.
+    let out = press_named(&mut app, "Night light");
+    assert_eq!(out.settings, [("night_light", "off".to_owned())]);
+    assert!(texts(&app).iter().any(|t| t == "Always on"));
+    let _ = press_named(&mut app, "Schedule");
+    let out = press_named(&mut app, "Manual");
+    assert!(out.settings.is_empty(), "{:?}", out.settings);
+    let out = press_named(&mut app, "Night light");
+    assert_eq!(out.settings, [("night_light", "scheduled".to_owned())]);
+    // The hours as the clock setting says.
+    for (clock, text) in [("on", "20:00 to 07:00"), ("off", "8:00 PM to 7:00 AM")] {
         app.values.insert("clock.24_hour".into(), clock.into());
         app.rebuild();
         let _ = draw(&mut app);
-        assert!(
-            texts(&app).iter().any(|t| t == text),
-            "{text}: {:?}",
-            texts(&app)
-        );
-    }
-    app.values.insert("night_light".into(), "off".into());
-    app.values.insert("clock.24_hour".into(), "on".into());
-    at_size(&mut app, WINDOW);
-    // Open: Back has the keyboard.
-    let _ = press_named(&mut app, "Change night light");
-    let _ = draw(&mut app);
-    assert!(app.night_view);
-    assert_eq!(app.ui.focused(), named(&app, "Back"));
-    let rows = ["Back", "Night light", "From", "To", "Warmth"];
-    for clock in ["on", "off"] {
-        app.values.insert("clock.24_hour".into(), clock.into());
-        for size in [WINDOW, (720, 480)] {
-            at_size(&mut app, size);
-            inside(
-                &app,
-                size,
-                &rows,
-                &format!("closed, clock {clock}, {size:?}"),
-            );
-            // Each half hour as its button says it on this clock.
-            let label = |n: u32| {
-                let (h, m) = (n / 2, n % 2 * 30);
-                if clock == "on" {
-                    format!("{h:02}:{m:02}")
-                } else {
-                    let h12 = if h % 12 == 0 { 12 } else { h % 12 };
-                    format!("{h12}:{m:02} {}", if h < 12 { "AM" } else { "PM" })
-                }
-            };
-            for (key, chosen) in [("From", label(40)), ("To", label(14))] {
-                let _ = press_named(&mut app, key);
-                at_size(&mut app, size);
-                let what = format!("{key} open, clock {clock}, {size:?}");
-                let times: Vec<String> = (0..48)
-                    .map(label)
-                    .filter(|t| named(&app, t).is_some())
-                    .collect();
-                assert!(times.contains(&chosen), "{what}: the chosen time's page");
-                assert!(
-                    times.len() >= 4 && times.len() < 48,
-                    "{what}: paged, {times:?}"
-                );
-                let mut names: Vec<&str> = times.iter().map(String::as_str).collect();
-                names.extend(["Earlier times", "Later times", key]);
-                inside(&app, size, &names, &what);
-                let _ = press_named(&mut app, key);
-            }
-        }
+        assert!(texts(&app).iter().any(|t| t == text), "{text}");
     }
     app.values.insert("clock.24_hour".into(), "on".into());
-    at_size(&mut app, WINDOW);
-    let _ = press_named(&mut app, "Night light");
-    let out = press_named(&mut app, "Scheduled");
-    assert_eq!(out.settings, [("night_light", "scheduled".to_owned())]);
-    let _ = press_named(&mut app, "Warmth");
-    let out = press_named(&mut app, "Strong");
+    // The warmth: the arrows move it a stop, sent in place; its word follows.
+    let warmth = named(&app, "Warmth").expect("the slider");
+    app.ui.set_focus(Some(warmth));
+    app.ui.key(Key::Right, std::time::Duration::ZERO);
+    let out = app.react();
     assert_eq!(out.settings, [("night_light.warmth", "3400".to_owned())]);
+    assert_eq!(named(&app, "Warmth"), Some(warmth), "not rebuilt");
+    let _ = draw(&mut app);
+    assert!(texts(&app).iter().any(|t| t == "Strong"));
+    app.ui.key(Key::Left, std::time::Duration::ZERO);
+    app.ui.key(Key::Left, std::time::Duration::ZERO);
+    let out = app.react();
+    assert_eq!(
+        out.settings.last(),
+        Some(&("night_light.warmth", "4500".to_owned()))
+    );
+
+    // The hours' sub-page: Back has the keyboard; From is a long list.
+    let _ = press_named(&mut app, "Hours");
+    let _ = draw(&mut app);
+    assert_eq!(app.sub, Some(0));
+    assert_eq!(app.ui.focused(), named(&app, "Back to Displays"));
+    let (w, h) = WINDOW;
     let _ = press_named(&mut app, "From");
     let _ = draw(&mut app);
     app.ui.advance(std::time::Duration::from_secs(5));
-    let (w, h) = WINDOW;
     golden("settings-night-light-from-dark-x1", &draw(&mut app), w, h);
+    let search = named(&app, "Search from").expect("a long list");
+    assert_eq!(app.ui.focused(), named(&app, "20:00"), "on the chosen time");
+    app.ui.set_field_text(search, "21:3");
+    let _ = app.react();
+    let _ = draw(&mut app);
     let out = press_named(&mut app, "21:30");
     assert_eq!(out.settings, [("night_light.from", "21:30".to_owned())]);
-    // Every half hour is reachable, from the first page to the last.
-    app.values.insert("night_light.from".into(), "00:00".into());
-    app.rebuild();
     let _ = draw(&mut app);
-    if named(&app, "Later times").is_none() {
-        let _ = press_named(&mut app, "From");
+    assert_eq!(app.ui.focused(), named(&app, "From"));
+    // Every half hour is offered, as the 12-hour clock writes it too.
+    for clock in ["on", "off"] {
+        app.values.insert("clock.24_hour".into(), clock.into());
+        app.rebuild();
+        let _ = press_named(&mut app, "To");
         let _ = draw(&mut app);
-    }
-    assert!(named(&app, "00:00").is_some() && named(&app, "23:30").is_none());
-    let mut seen = std::collections::BTreeSet::new();
-    for _ in 0..48 {
-        for n in 0..48 {
-            let t = format!("{:02}:{:02}", n / 2, n % 2 * 30);
-            if named(&app, &t).is_some() {
-                seen.insert(t);
-            }
+        for n in 0..48u32 {
+            let (hh, mm) = (n / 2, n % 2 * 30);
+            let label = if clock == "on" {
+                format!("{hh:02}:{mm:02}")
+            } else {
+                let h12 = if hh % 12 == 0 { 12 } else { hh % 12 };
+                format!("{h12}:{mm:02} {}", if hh < 12 { "AM" } else { "PM" })
+            };
+            let search = named(&app, "Search to").unwrap();
+            app.ui.set_field_text(search, &label);
+            let _ = app.react();
+            let _ = draw(&mut app);
+            assert!(named(&app, &label).is_some(), "{label}");
         }
-        let later = named(&app, "Later times").expect("Later");
-        if app.ui.tree().is_disabled(later) {
-            break;
-        }
-        let _ = press(&mut app, later);
-        let _ = draw(&mut app);
+        app.ui.key(Key::Escape, std::time::Duration::ZERO);
+        let _ = app.react();
     }
-    assert_eq!(seen.len(), 48, "every half hour on some page");
+    assert!(app.ui.issues().is_empty(), "{:?}", app.ui.issues());
+    // Escape closes the sub-page; the keyboard is on Hours.
+    app.ui.key(Key::Escape, std::time::Duration::ZERO);
+    let out = app.react();
+    assert!(!out.quit && app.sub.is_none());
+    let _ = draw(&mut app);
+    assert_eq!(app.ui.focused(), named(&app, "Hours"));
+    // Back too.
+    let _ = press_named(&mut app, "Hours");
+    let _ = press_named(&mut app, "Back to Displays");
+    assert!(app.sub.is_none());
     // Cannot be warmed: said, the choices stay.
     app.values
         .insert("night_light.available".into(), "no".into());
@@ -2341,20 +2048,7 @@ fn displays_night_light() {
             .iter()
             .any(|s| s.starts_with("This display cannot be warmed"))
     );
-    assert!(named(&app, "Night light").is_some());
-    assert!(app.ui.issues().is_empty(), "{:?}", app.ui.issues());
-    // Escape closes the view (an open picker first); the keyboard is on Change.
-    app.ui.key(sash_ui::Key::Escape, std::time::Duration::ZERO);
-    let _ = app.react();
-    app.ui.key(sash_ui::Key::Escape, std::time::Duration::ZERO);
-    let out = app.react();
-    assert!(!out.quit && !app.night_view);
-    let _ = draw(&mut app);
-    assert_eq!(app.ui.focused(), named(&app, "Change night light"));
-    // Back too.
-    let _ = press_named(&mut app, "Change night light");
-    let _ = press_named(&mut app, "Back");
-    assert!(!app.night_view);
+    assert!(named(&app, "Schedule").is_some(), "the choices stay");
 }
 
 /// Software's online switch on the Privacy page: off sends the setting and deletes
@@ -2411,323 +2105,908 @@ fn calculator_online_switch_deletes_the_rates_when_turned_off() {
     assert!(cache.exists());
     std::fs::remove_dir_all(&dir).unwrap();
 }
+fn focus_name(app: &SettingsApp) -> String {
+    app.ui
+        .focused()
+        .and_then(|f| app.ui.tree().get(f))
+        .and_then(|n| n.name())
+        .map(|t| match t {
+            sash_ui::Text::Own(s) => s.to_string(),
+            sash_ui::Text::Client(_) => "(client text)".into(),
+        })
+        .unwrap_or_default()
+}
 
-/// The lock screen's presets (owner, 2026-12-15) as sash-wm sends them by default: the
-/// first is today's lock screen.
-fn lock_app() -> SettingsApp {
+fn key(app: &mut SettingsApp, k: sash_ui::Key) -> sash_settings::app::Reaction {
+    if !app.menu_key(k) {
+        app.ui.key(k, std::time::Duration::ZERO);
+    }
+    let out = app.react();
+    let _ = draw(app);
+    out
+}
+
+/// A dropdown by keyboard (mockups 40 to 47): Enter opens its menu on the chosen
+/// row, the arrows move, Enter chooses (sent, closed, back on the dropdown), Escape
+/// closes without a choice and without quitting; while the menu shows the window
+/// under it takes no keyboard (Tab stays in the menu).
+#[test]
+fn a_dropdown_by_keyboard() {
+    use sash_ui::Key;
     let mut app = defaults();
-    app.values.insert("lock.preset".into(), "1".into());
-    app.values.insert(
-        "lock.preset.1".into(),
-        "widgets=music:2:2|desktop=on".into(),
-    );
-    for n in 2..=8 {
-        app.values.insert(format!("lock.preset.{n}"), String::new());
-    }
-    app.page = Page::LockScreen;
-    app.set_preview_clock("14:32", "Saturday 7 November");
+    app.page = Page::Power;
     app.rebuild();
-    app
-}
-
-/// Applies what Settings sent as sash-wm would (it echoes them back).
-fn echo(app: &mut SettingsApp, r: &sash_settings::app::Reaction) {
-    for (k, v) in &r.settings {
-        app.values.insert((*k).to_owned(), v.clone());
-    }
-    app.rebuild();
-}
-
-/// The page: the presets as previews (the one in use said), New, and Use, Customize and
-/// Delete for the picked one; every control named.
-#[test]
-fn the_lock_screen_page() {
-    let mut app = lock_app();
-    let (w, h) = WINDOW;
-    let pixels = draw(&mut app);
-    assert!(app.ui.issues().is_empty(), "{:?}", app.ui.issues());
-    assert!(named(&app, "Preset 1").is_some());
-    assert!(texts(&app).iter().any(|t| t == "Preset 1, in use"));
-    assert!(named(&app, "New preset").is_some());
-    let disabled = |app: &SettingsApp, n| app.ui.tree().is_disabled(named(app, n).unwrap());
-    assert!(disabled(&app, "Use"), "already in use");
-    assert!(disabled(&app, "Delete"), "the only preset stays");
-    golden("settings-lock-dark-x1", &pixels, w, h);
-}
-
-/// New makes an empty preset (owner: it starts empty) and opens its editor; a widget is
-/// added, sized, moved and removed, each change sent at once; Back returns to the list.
-#[test]
-fn a_new_preset_is_built_in_the_editor() {
-    let mut app = lock_app();
-    let r = press_named(&mut app, "New preset");
-    assert_eq!(
-        r.settings,
-        vec![("lock.preset.2", "widgets=|desktop=on".to_owned())]
-    );
-    echo(&mut app, &r);
     let _ = draw(&mut app);
+    let dropdown = named(&app, "Lock after").expect("the dropdown");
+    app.ui.set_focus(Some(dropdown));
+    assert!(key(&mut app, Key::Enter).settings.is_empty(), "opens only");
+    assert_eq!(focus_name(&app), "5 minutes", "on the chosen row");
+    let _ = key(&mut app, Key::Down);
+    assert_eq!(focus_name(&app), "10 minutes");
+    let _ = key(&mut app, Key::Tab);
+    assert!(
+        [
+            "1 minute",
+            "2 minutes",
+            "5 minutes",
+            "10 minutes",
+            "15 minutes",
+            "30 minutes",
+            "Never"
+        ]
+        .contains(&focus_name(&app).as_str()),
+        "Tab stays in the menu: {}",
+        focus_name(&app)
+    );
+    let _ = key(&mut app, Key::Up);
+    let _ = key(&mut app, Key::Down);
+    let _ = key(&mut app, Key::Up);
+    let _ = key(&mut app, Key::Down);
+    app.ui.set_focus(named(&app, "10 minutes"));
+    let out = key(&mut app, Key::Enter);
+    assert_eq!(out.settings, [("power.lock", "10".to_owned())]);
+    assert!(named(&app, "15 minutes").is_none(), "closed");
+    assert_eq!(focus_name(&app), "Lock after", "back on the dropdown");
+    let _ = key(&mut app, Key::Enter);
+    assert!(named(&app, "15 minutes").is_some(), "open again");
+    let (w, h) = WINDOW;
+    // The focus ring's move finished.
+    let _ = draw(&mut app);
+    app.ui.advance(std::time::Duration::from_secs(5));
+    golden("settings-dropdown-dark-x1", &draw(&mut app), w, h);
+    let out = key(&mut app, Key::Escape);
+    assert!(
+        !out.quit && out.settings.is_empty(),
+        "Escape closes the menu"
+    );
+    assert!(named(&app, "15 minutes").is_none());
+    assert_eq!(focus_name(&app), "Lock after");
+    assert!(key(&mut app, Key::Escape).quit, "then quits");
+}
+
+/// A click outside an open menu closes it and reaches nothing under it.
+#[test]
+fn a_press_outside_the_menu_closes_it() {
+    use sash_ui::{Input, Pointer, View};
+    let mut app = defaults();
+    app.page = Page::Power;
+    app.rebuild();
+    let _ = press_named(&mut app, "Lock after");
+    let _ = draw(&mut app);
+    assert!(named(&app, "15 minutes").is_some());
+    let network = named(&app, "Network").expect("a page row");
+    let r = app.ui.tree().get(network).unwrap().rect();
+    let (x, y) = ((r.x + r.w / 2) as f64, (r.y + r.h / 2) as f64);
+    for input in [
+        Input::Pointer(Pointer::Motion { x, y }),
+        Input::Pointer(Pointer::Press { x, y }),
+        Input::Pointer(Pointer::Release { x, y }),
+    ] {
+        let _ = View::input(&mut app.ui, input, std::time::Duration::ZERO);
+    }
+    let out = app.react();
+    assert!(out.settings.is_empty() && out.audio.is_empty());
+    let _ = draw(&mut app);
+    assert!(named(&app, "15 minutes").is_none(), "closed");
+    assert_eq!(app.page, Page::Power, "the press reached nothing under it");
+}
+
+fn search_for(app: &mut SettingsApp, text: &str) {
+    let field = named(app, "Search settings").expect("the search field");
+    app.ui.set_field_text(field, text);
+    app.rebuild();
+    let _ = draw(app);
+}
+
+/// Search (mockup 46): the results replace the pages with their count; each is a
+/// setting and its page; picking one opens the page with that row outlined; Escape
+/// ends the search; nothing found says so.
+#[test]
+fn searching_settings() {
+    let mut app = defaults();
+    app.rebuild();
+    search_for(&mut app, "blur");
+    let said = texts(&app);
+    assert!(
+        said.iter().any(|t| t == "3 results"),
+        "the page and two rows: {said:?}"
+    );
+    assert!(named(&app, "Appearance, Appearance").is_some());
+    assert!(named(&app, "Network").is_none(), "the pages are hidden");
+    assert!(named(&app, "Blur strength, Appearance").is_some());
+    assert!(named(&app, "Glass effect, Appearance").is_some());
     assert!(app.ui.issues().is_empty(), "{:?}", app.ui.issues());
-    assert!(texts(&app).iter().any(|t| t == "Customize preset 2"));
+    search_for(&mut app, "sleep");
+    // The keyboard walks the results: Tab from the field, then the arrows.
+    let field = named(&app, "Search settings").unwrap();
+    app.ui.set_focus(Some(field));
+    let _ = key(&mut app, sash_ui::Key::Tab);
+    assert_eq!(focus_name(&app), "Power, Power");
+    let _ = key(&mut app, sash_ui::Key::Down);
+    assert_eq!(focus_name(&app), "Sleep after, Power");
+    let _ = press_named(&mut app, "Sleep after, Power");
+    let _ = draw(&mut app);
+    assert_eq!(app.page, Page::Power);
+    assert_eq!(app.found, Some("Sleep after"));
+    let (w, h) = WINDOW;
+    golden("settings-search-dark-x1", &draw(&mut app), w, h);
+    // A page's name finds the page itself.
+    search_for(&mut app, "bluetooth");
+    assert!(named(&app, "Bluetooth, Bluetooth").is_some());
+    // Every word must match.
+    search_for(&mut app, "zzzz nothing");
+    assert!(texts(&app).iter().any(|t| t == "No settings match"));
+    // Escape ends the search (the pages again), then quits.
+    let field = named(&app, "Search settings").unwrap();
+    app.ui.set_focus(Some(field));
+    let out = key(&mut app, sash_ui::Key::Escape);
+    assert!(!out.quit);
+    assert!(named(&app, "Network").is_some(), "the pages again");
+    assert!(key(&mut app, sash_ui::Key::Escape).quit);
+}
+
+/// The sidebar in the mockups' order (Power after Displays, Date and time after
+/// Keyboard and mouse), with each page's value at the right where it has one.
+#[test]
+fn the_sidebar_order_and_values() {
+    let mut app = bluetooth_app();
+    app.rebuild();
+    let _ = draw(&mut app);
+    let order: Vec<String> = texts(&app)
+        .into_iter()
+        .take_while(|t| t != "About")
+        .collect();
+    let want = [
+        "Network",
+        "Bluetooth",
+        "Displays",
+        "Power",
+        "Sound",
+        "Personal",
+        "Appearance",
+        "Desktop and dock",
+        "Lock screen",
+        "Notifications",
+        "Apps",
+        "System",
+        "Users",
+        "Privacy and security",
+        "Keyboard and mouse",
+        "Date and time",
+        "Storage",
+        "Updates",
+    ];
+    let pages: Vec<&String> = order
+        .iter()
+        .filter(|t| want.contains(&t.as_str()))
+        .collect();
+    assert_eq!(pages, want.iter().collect::<Vec<_>>());
+    assert!(texts(&app).iter().any(|t| t == "On"), "Bluetooth's value");
+}
+
+/// Every row search can find is on its page and is outlined when found (each page with
+/// made-up data where it shows rows only with some: networks, devices, sound, apps,
+/// the clock, a monitor).
+#[test]
+fn every_search_result_outlines_its_row() {
+    use sash_settings::app::{AppsData, PAGES, made_up_state};
+    let mut missing = Vec::new();
+    for page in PAGES {
+        let mut app = match page {
+            Page::Network => network_app(),
+            Page::Bluetooth => bluetooth_app(),
+            Page::Sound => {
+                use sash_shell::system::audio::{Endpoint, Endpoints};
+                let mut app = sound_app();
+                let one = |id, name: &str| Endpoint {
+                    id,
+                    name: sash_text::ClientText::from(name),
+                    default: true,
+                };
+                app.set_endpoints(Some(Endpoints {
+                    outputs: vec![one(1, "Made-up Speakers")],
+                    inputs: vec![one(2, "Made-up Microphone")],
+                    streams: Vec::new(),
+                }));
+                app
+            }
+            Page::Apps => defaults().with_apps(AppsData {
+                apps: sash_ui::apps::Apps::from_entries(Vec::new()),
+                lists: Vec::new(),
+                user_list: None,
+                autostart_user: None,
+                autostart_system: Vec::new(),
+                locale: "C".into(),
+                flatpak_apps: None,
+                uninstaller: None,
+            }),
+            Page::DateTime | Page::About => {
+                use sash_settings::sources::About;
+                let mut app = defaults();
+                app.about = Some(About {
+                    name: Some("made-up-desk".into()),
+                    system: Some("Made-up OS".into()),
+                    processor: None,
+                    memory: None,
+                    graphics: Vec::new(),
+                    kernel: None,
+                });
+                app.set_host(Some(made_up_state(
+                    "Europe/Copenhagen",
+                    &["Europe/Copenhagen"],
+                    true,
+                    "made-up-desk",
+                )));
+                app
+            }
+            Page::Displays => {
+                let mut app = defaults();
+                for (k, v) in [
+                    (
+                        "monitor.modes",
+                        "1920x1080@60000,1920x1080@50000,1280x720@60000",
+                    ),
+                    ("monitor.current", "1920x1080@60000"),
+                    ("monitor.recommended", "1920x1080@60000"),
+                    ("monitor.mode", "automatic"),
+                ] {
+                    app.values.insert(k.into(), v.into());
+                }
+                app
+            }
+            Page::Users | Page::Storage | Page::Updates | Page::Privacy | Page::Keyboard => {
+                let mut app = sample();
+                app.open_for_tests(page);
+                app
+            }
+            _ => defaults(),
+        };
+        app.page = page;
+        for title in SettingsApp::findable(page) {
+            app.found = Some(title);
+            app.rebuild();
+            let _ = draw(&mut app);
+            if app.outlined().is_none() {
+                missing.push(format!("{page:?}: {title}"));
+            }
+        }
+    }
+    assert!(missing.is_empty(), "not on their pages: {missing:?}");
+}
+
+/// The system pages in light, with a made-up computer (never this one's).
+#[test]
+fn the_system_pages_in_light() {
+    let (w, h) = WINDOW;
+    for (page, name) in [
+        (Page::Users, "settings-users-light-x1"),
+        (Page::Privacy, "settings-privacy-light-x1"),
+        (Page::Keyboard, "settings-keyboard-light-x1"),
+        (Page::Storage, "settings-storage-light-x1"),
+        (Page::Updates, "settings-updates-light-x1"),
+        (Page::About, "settings-about-light-x1"),
+    ] {
+        let mut app = sample();
+        app.values.insert("appearance".into(), "light".into());
+        app.apply_settings_for_tests();
+        app.open_for_tests(page);
+        app.ui.redraw_all();
+        golden(name, &draw(&mut app), w, h);
+        assert!(app.ui.issues().is_empty(), "{name}: {:?}", app.ui.issues());
+    }
+}
+
+/// The keyboard walks every control of each system page in order, each one named,
+/// and Enter on the first of them does what a click does (no page is left behind a
+/// control the keyboard cannot reach).
+#[test]
+fn the_system_pages_by_keyboard() {
+    use sash_ui::Key;
+    for page in [
+        Page::Users,
+        Page::Privacy,
+        Page::Keyboard,
+        Page::Storage,
+        Page::Updates,
+        Page::About,
+    ] {
+        let mut app = sample();
+        app.open_for_tests(page);
+        let _ = draw(&mut app);
+        let mut seen = Vec::new();
+        for _ in 0..80 {
+            app.ui.key(Key::Tab, std::time::Duration::ZERO);
+            let Some(f) = app.ui.focused() else { break };
+            if seen.contains(&f) {
+                break;
+            }
+            let node = app.ui.tree().get(f).expect("focused");
+            assert!(node.name().is_some(), "{page:?}: a control with no name");
+            seen.push(f);
+        }
+        // Every interactive control on the page was reached. A group (the sidebar's
+        // pages, a segmented control) is one stop walked with the arrows: one of its
+        // controls reached is enough.
+        let tree = app.ui.tree();
+        let group_of = |n: sash_ui::NodeId| {
+            let mut at = tree.get(n).and_then(|x| x.parent());
+            while let Some(p) = at {
+                let node = tree.get(p)?;
+                if matches!(&node.kind, sash_ui::tree::Kind::Container(c) if c.group) {
+                    return Some(p);
+                }
+                at = node.parent();
+            }
+            None
+        };
+        let all: Vec<_> = tree
+            .order()
+            .into_iter()
+            .filter(|n| {
+                tree.get(*n)
+                    .is_some_and(|x| x.is_interactive() && !tree.is_disabled(*n))
+            })
+            .collect();
+        for n in &all {
+            let name = match tree.get(*n).and_then(|x| x.name()) {
+                Some(sash_ui::Text::Own(s)) => s.to_string(),
+                _ => "?".into(),
+            };
+            let group = group_of(*n);
+            if group.is_some() && seen.iter().any(|s| group_of(*s) == group) {
+                continue;
+            }
+            assert!(seen.contains(n), "{page:?}: {name} not reached");
+        }
+        assert!(
+            app.ui.issues().is_empty(),
+            "{page:?}: {:?}",
+            app.ui.issues()
+        );
+    }
+}
+
+/// The location, camera and microphone switches: the row says how many apps may, or
+/// Off; the sub-page lists the apps that asked and opens Software at one; its switch
+/// sends the key; the note says apps outside Flatpak are not restricted.
+#[test]
+fn what_apps_may_use() {
+    let mut app = sample();
+    app.open_for_tests(Page::Privacy);
+    let _ = draw(&mut app);
+    assert!(texts(&app).iter().any(|t| t == "1 app"));
+    let _ = press_named(&mut app, "Camera");
+    let _ = draw(&mut app);
+    let said = texts(&app);
+    assert!(said.iter().any(|t| t == "Not allowed"), "{said:?}");
+    assert!(
+        said.iter()
+            .any(|t| t.contains("Apps installed another way"))
+    );
+    let open = press_named(&mut app, "Open in Software");
+    assert_eq!(open.software.as_deref(), Some("org.example.Chat"));
+    let off = press_named(&mut app, "Let apps ask for the camera");
+    assert_eq!(off.settings, vec![("privacy.camera", "off".to_owned())]);
+    let _ = press_named(&mut app, "Back to Privacy and security");
+    let _ = draw(&mut app);
+    assert!(texts(&app).iter().any(|t| t == "Off"), "the row says Off");
+    assert!(app.ui.issues().is_empty(), "{:?}", app.ui.issues());
+}
+
+/// Turning "Remember recently opened files" off sends the key and clears the list
+/// once; Undo brings the list back and turns it on again; turning it on while a cleared
+/// list waits also brings it back. Made-up files in a temporary folder.
+#[test]
+fn remembering_recent_files_off_and_on() {
+    let dir = std::env::temp_dir().join(format!("sash-remember-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let list = dir.join("recently-used.xbel");
+    let aside = dir.join("recently-used.xbel.sash-cleared");
+    std::fs::write(&list, "<xbel/>").unwrap();
+    let mut app = sample().with_recent_files(Some(list.clone()));
+    app.open_for_tests(Page::Privacy);
+    let off = press_named(&mut app, "Remember recently opened files");
+    assert_eq!(
+        off.settings,
+        vec![("privacy.recent_files", "off".to_owned())]
+    );
+    assert!(!list.exists() && aside.exists(), "cleared once");
+    let undo = press_named(&mut app, "Undo clearing recent files");
+    assert_eq!(
+        undo.settings,
+        vec![("privacy.recent_files", "on".to_owned())]
+    );
+    assert!(list.exists() && !aside.exists(), "back");
+    // Off, then on again: the list comes back too.
+    let _ = press_named(&mut app, "Remember recently opened files");
+    assert!(aside.exists());
+    let on = press_named(&mut app, "Remember recently opened files");
+    assert_eq!(on.settings, vec![("privacy.recent_files", "on".to_owned())]);
+    assert!(list.exists() && !aside.exists());
+    // Off with nothing to clear: only the key.
+    std::fs::remove_file(&list).unwrap();
+    let off = press_named(&mut app, "Remember recently opened files");
+    assert_eq!(
+        off.settings,
+        vec![("privacy.recent_files", "off".to_owned())]
+    );
+    assert!(named(&app, "Undo clearing recent files").is_none());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Your full name: Save turns on only for a new, valid name and sends it; the card in
+/// the sidebar follows. Another person's account and adding people are not available.
+#[test]
+fn your_name_on_the_users_page() {
+    use sash_settings::probe::MadeUp;
+    let probe = MadeUp::sample();
+    let log = probe.log.clone();
+    let mut app = defaults().with_probe(Box::new(probe));
+    app.open_for_tests(Page::Users);
+    let _ = draw(&mut app);
+    let field = named(&app, "Full name").expect("field");
+    let save = named(&app, "Save full name").expect("Save");
+    assert!(app.ui.tree().is_disabled(save), "nothing to save");
+    app.ui.set_focus(Some(field));
+    app.ui.set_field_text(field, "Alex:Kim");
+    let _ = app.react();
+    let _ = draw(&mut app);
+    let save = named(&app, "Save full name").unwrap();
+    assert!(app.ui.tree().is_disabled(save), "a colon is refused");
+    let field = named(&app, "Full name").unwrap();
+    app.ui.set_field_text(field, "Alex Lund");
+    let _ = app.react();
+    let _ = press_named(&mut app, "Save full name");
+    assert_eq!(log.lock().unwrap().as_slice(), ["name Alex Lund"]);
+    let _ = draw(&mut app);
+    assert_eq!(app.account, "Alex Lund", "the card follows");
+    assert!(texts(&app).iter().any(|t| t == "Not available"));
+    assert!(app.ui.issues().is_empty(), "{:?}", app.ui.issues());
+}
+
+/// A missing device greys out its section and its controls.
+#[test]
+fn a_missing_touchpad() {
+    let mut app = sample();
+    app.open_for_tests(Page::Keyboard);
+    let _ = draw(&mut app);
+    assert!(texts(&app).iter().any(|t| t == "None connected"));
+    let tap = named(&app, "Tap to click").expect("Tap to click");
+    assert!(app.ui.tree().is_disabled(tap));
+    let speed = named(&app, "Pointer speed").expect("Pointer speed");
+    assert!(!app.ui.tree().is_disabled(speed));
+}
+
+/// Change picture opens the pictures found (bitmaps only, never the SVGs); one chosen
+/// is sent to the probe and the keyboard comes back to Change picture.
+#[test]
+fn choosing_your_picture() {
+    use sash_settings::probe::MadeUp;
+    use sash_settings::sources::Wallpaper;
+    let dir = std::env::temp_dir().join(format!("sash-avatar-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut found = Vec::new();
+    for i in 0..2 {
+        let path = dir.join(format!("photo-{i}.png"));
+        let file = std::fs::File::create(&path).unwrap();
+        let mut enc = png::Encoder::new(std::io::BufWriter::new(file), 4, 4);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        enc.write_header()
+            .unwrap()
+            .write_image_data(&[90u8; 64])
+            .unwrap();
+        found.push(Wallpaper {
+            path: path.to_string_lossy().into_owned(),
+            name: sash_text::ClientText::new(format!("photo-{i}.png").as_bytes()),
+        });
+    }
+    let svg = dir.join("drawing.svg");
+    std::fs::write(
+        &svg,
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"/>"#,
+    )
+    .unwrap();
+    found.push(Wallpaper {
+        path: svg.to_string_lossy().into_owned(),
+        name: sash_text::ClientText::new(b"drawing.svg"),
+    });
+    let probe = MadeUp::sample();
+    let log = probe.log.clone();
+    let mut app = SettingsApp::new(Vec::new(), found).with_probe(Box::new(probe));
+    app.values = defaults().values.clone();
+    app.open_for_tests(Page::Users);
+    let _ = press_named(&mut app, "Change picture");
+    let _ = draw(&mut app);
+    assert!(texts(&app).iter().any(|t| t == "Choose a picture"));
+    assert!(named(&app, "drawing.svg").is_none(), "no SVGs");
+    let _ = press_named(&mut app, "photo-1.png");
+    let _ = draw(&mut app);
+    assert_eq!(log.lock().unwrap().as_slice(), ["picture"]);
+    assert_eq!(app.ui.focused(), named(&app, "Change picture"));
+    assert!(app.ui.issues().is_empty(), "{:?}", app.ui.issues());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The step sliders send their setting: an arrow on Pointer speed and on Repeat speed.
+#[test]
+fn the_keyboard_and_mouse_sliders() {
+    use sash_ui::Key;
+    let mut app = sample();
+    app.open_for_tests(Page::Keyboard);
+    let _ = draw(&mut app);
+    let speed = named(&app, "Pointer speed").expect("Pointer speed");
+    app.ui.set_focus(Some(speed));
+    app.ui.key(Key::Right, std::time::Duration::ZERO);
+    let sent = app.react().settings;
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0].0, "pointer.speed");
+    assert_ne!(sent[0].1, "0", "moved");
+    let _ = draw(&mut app);
+    let rate = named(&app, "Repeat speed").expect("Repeat speed");
+    app.ui.set_focus(Some(rate));
+    app.ui.key(Key::Left, std::time::Duration::ZERO);
+    let sent = app.react().settings;
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0].0, "keyboard.repeat_rate");
+}
+
+/// The Desktop and dock page (mockup 41), dark and light: the dock cards, the icon size
+/// slider (sent as it moves, the value in place, the page not built again under the
+/// drag), the switches, the launcher's key, workspaces not available; the cards and
+/// the rows by keyboard.
+#[test]
+fn the_desktop_and_dock_page() {
+    use sash_ui::Key;
+    let mut app = defaults();
+    app.page = Page::Desktop;
+    app.rebuild();
+    let (w, h) = WINDOW;
+    golden("settings-desktop-dark-x1", &draw(&mut app), w, h);
+    assert!(app.ui.issues().is_empty(), "{:?}", app.ui.issues());
+    let said = texts(&app);
+    for text in [
+        "55 px",
+        "Super+Space",
+        "Super+1 to 9, Super+Tab",
+        "Icons on the desktop",
+    ] {
+        assert!(said.iter().any(|t| t == text), "{text}: {said:?}");
+    }
+    assert_eq!(
+        press_named(&mut app, "Left").settings,
+        vec![("dock_position", "left".to_owned())]
+    );
+    assert!(app.settings_arrived_for_tests(&[("dock_position", "left")]));
+    // The slider: a key moves it one stop; sent, shown, the same node kept.
+    let slider = named(&app, "Icon size").expect("the slider");
+    app.ui.set_focus(Some(slider));
+    app.ui.key(Key::Right, std::time::Duration::ZERO);
+    let r = app.react();
+    assert_eq!(r.settings, vec![("dock.icon_size", "72".to_owned())]);
+    let _ = draw(&mut app);
+    assert!(texts(&app).iter().any(|t| t == "72 px"));
+    // sash-wm's echo changes nothing: the slider stays (a drag is not ended); a value
+    // that did change builds the page again.
+    assert!(!app.settings_arrived_for_tests(&[("dock.icon_size", "72")]));
+    assert_eq!(named(&app, "Icon size"), Some(slider));
+    assert!(app.settings_arrived_for_tests(&[("dock.icon_size", "89")]));
+    let _ = draw(&mut app);
+    assert!(texts(&app).iter().any(|t| t == "89 px"));
+    // A value Settings set the ordinary way is built again when it comes back.
+    let _ = press_named(&mut app, "Show the tray");
+    assert!(app.settings_arrived_for_tests(&[("dock.tray", "off")]));
+    let _ = press_named(&mut app, "Show the tray");
+    assert!(app.settings_arrived_for_tests(&[("dock.tray", "on")]));
+    assert_eq!(
+        press_named(&mut app, "Hide the dock until the pointer reaches the edge").settings,
+        vec![("dock.autohide", "on".to_owned())]
+    );
+    assert_eq!(
+        press_named(&mut app, "Show the tray").settings,
+        vec![("dock.tray", "off".to_owned())]
+    );
+    // The launcher's key: a dropdown.
+    let _ = press_named(&mut app, "Open the launcher with");
+    let _ = draw(&mut app);
+    assert_eq!(
+        press_named(&mut app, "Alt+F1").settings,
+        vec![("launcher.key", "alt_f1".to_owned())]
+    );
+    // The cards are one group: the arrows move along it, Tab leaves it for the slider
+    // and the switches.
+    let _ = draw(&mut app);
+    let bottom = named(&app, "Bottom").unwrap();
+    app.ui.set_focus(Some(bottom));
+    let _ = key(&mut app, Key::Right);
+    assert_eq!(focus_name(&app), "Left");
+    let _ = key(&mut app, Key::Right);
+    assert_eq!(focus_name(&app), "Right");
+    let mut seen = Vec::new();
+    for _ in 0..3 {
+        let _ = key(&mut app, Key::Tab);
+        seen.push(focus_name(&app));
+    }
+    assert_eq!(
+        seen,
+        [
+            "Icon size",
+            "Hide the dock until the pointer reaches the edge",
+            "Show the tray"
+        ]
+    );
+
+    let mut light = defaults();
+    light.values.insert("appearance".into(), "light".into());
+    light.page = Page::Desktop;
+    light.apply_settings_for_tests();
+    golden("settings-desktop-light-x1", &draw(&mut light), w, h);
+}
+
+/// The shortcut list shows the chord `launcher.key` chose.
+#[test]
+fn the_shortcuts_show_the_launcher_key() {
+    let mut app = defaults();
+    app.values.insert("launcher.key".into(), "alt_f1".into());
+    app.page = Page::Keyboard;
+    // Whichever page of the list it is on.
+    let mut found = false;
+    for page in 0..8 {
+        app.shortcuts = Some(page);
+        app.rebuild();
+        let _ = draw(&mut app);
+        let said = texts(&app);
+        assert!(!said.iter().any(|t| t == "Super+Space"));
+        if let Some(at) = said.iter().position(|t| t == "Open or close the launcher") {
+            assert_eq!(said[at + 1], "Alt+F1", "{said:?}");
+            found = true;
+        }
+    }
+    assert!(found, "the launcher's row");
+}
+
+/// Installed apps for the Notifications and Apps pages: two that send notifications,
+/// one that does not (made up; scanned from a temporary folder).
+fn notifying_apps(tag: &str) -> (std::path::PathBuf, sash_settings::app::AppsData) {
+    let dir = std::env::temp_dir().join(format!("sash-notifying-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let apps_dir = dir.join("data/applications");
+    std::fs::create_dir_all(&apps_dir).unwrap();
+    for (file, name, notifies) in [
+        ("org.example.Chat.desktop", "Chat", true),
+        ("org.example.Mail.desktop", "Mail", true),
+        ("org.example.Paint.desktop", "Paint", false),
+    ] {
+        std::fs::write(
+            apps_dir.join(file),
+            format!(
+                "[Desktop Entry]\nType=Application\nName={name}\nExec=/usr/bin/true\n\
+                 X-GNOME-UsesNotifications={notifies}\n"
+            ),
+        )
+        .unwrap();
+    }
+    let entries = sash_ui::desktop::scan(&[dir.join("data")], "C", &["Sash"]);
+    let data = sash_settings::app::AppsData {
+        apps: sash_ui::apps::Apps::from_entries(entries),
+        lists: Vec::new(),
+        user_list: None,
+        autostart_user: None,
+        autostart_system: Vec::new(),
+        locale: "C".into(),
+        flatpak_apps: None,
+        uninstaller: None,
+    };
+    (dir, data)
+}
+
+/// Notifications (mockup 41), dark and light: Do not disturb is relayed (sent, never a
+/// stored setting of Settings' own), the toasts as Sash shows them, a rule per app that
+/// says it notifies: a choice writes `notifications.apps` in its sorted form; Toasts
+/// takes the rule away.
+#[test]
+fn the_notifications_page_to_the_mockup() {
+    use sash_shell::notifications::server::Server;
+    let (dir, data) = notifying_apps("notify-page");
+    let mut app = defaults()
+        .with_apps(data)
+        .with_notifications(Some(std::sync::Arc::new(|| Server::Sash)));
+    app.set_notification_server(Server::Sash);
+    app.values
+        .insert("notifications.apps".into(), "org.example.Mail=panel".into());
+    app.page = Page::Notifications;
+    app.rebuild();
+    let (w, h) = WINDOW;
+    golden("settings-notifications-apps-dark-x1", &draw(&mut app), w, h);
+    assert!(app.ui.issues().is_empty(), "{:?}", app.ui.issues());
+    let said = texts(&app);
+    for text in ["Top right", "5 seconds", "Panel only", "Toasts"] {
+        assert!(said.iter().any(|t| t == text), "{text}: {said:?}");
+    }
+    // The ruled app first, then the one that says it notifies, then the rest.
+    let rows: Vec<String> = app
+        .ui
+        .tree()
+        .order()
+        .into_iter()
+        .filter_map(|n| app.ui.tree().get(n).and_then(|x| x.name()).cloned())
+        .filter_map(|t| match t {
+            sash_ui::Text::Client(c) => Some(c),
+            _ => None,
+        })
+        .filter_map(|c| {
+            ["Mail", "Chat", "Paint"].into_iter().find(|n| {
+                c == sash_text::ClientText::new(format!("Notifications from {n}").as_bytes())
+            })
+        })
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(rows, ["Mail", "Chat", "Paint"]);
+    assert_eq!(
+        press_named(&mut app, "Do not disturb").settings,
+        vec![("notifications.dnd", "on".to_owned())]
+    );
+    let _ = press_named(&mut app, "Notifications from Chat");
+    let _ = draw(&mut app);
+    assert_eq!(
+        press_named(&mut app, "Off").settings,
+        vec![(
+            "notifications.apps",
+            "org.example.Chat=off,org.example.Mail=panel".to_owned()
+        )]
+    );
+    app.values.insert(
+        "notifications.apps".into(),
+        "org.example.Chat=off,org.example.Mail=panel".into(),
+    );
+    app.rebuild();
+    let _ = press_named(&mut app, "Notifications from Mail");
+    let _ = draw(&mut app);
+    assert_eq!(
+        press_named(&mut app, "Toasts").settings,
+        vec![("notifications.apps", "org.example.Chat=off".to_owned())]
+    );
+    // The lock screen's behaviour is said (it is fixed).
     assert!(
         texts(&app)
             .iter()
-            .any(|t| t == "No widgets. Add one below.")
+            .any(|t| t == "Each app's name and how many, never what they say")
     );
-    let r = press_named(&mut app, "Add Music");
-    assert_eq!(
-        r.settings,
-        vec![("lock.preset.2", "widgets=music:2:0|desktop=on".to_owned())]
+
+    let (dir2, data) = notifying_apps("notify-page-light");
+    let mut light = defaults()
+        .with_apps(data)
+        .with_notifications(Some(std::sync::Arc::new(|| Server::Sash)));
+    light.set_notification_server(Server::Sash);
+    light.values.insert("appearance".into(), "light".into());
+    light
+        .values
+        .insert("notifications.apps".into(), "org.example.Mail=panel".into());
+    light.page = Page::Notifications;
+    light.apply_settings_for_tests();
+    golden(
+        "settings-notifications-apps-light-x1",
+        &draw(&mut light),
+        w,
+        h,
     );
-    echo(&mut app, &r);
-    let _ = draw(&mut app);
-    assert!(
-        app.ui.tree().is_disabled(named(&app, "Add Music").unwrap()),
-        "one music widget"
-    );
-    let r = press_named(&mut app, "Music 3 \u{d7} 1");
-    assert_eq!(r.settings[0].1, "widgets=music:3:0|desktop=on");
-    echo(&mut app, &r);
-    let _ = draw(&mut app);
-    assert!(app.ui.tree().is_disabled(named(&app, "Move left").unwrap()));
-    let r = press_named(&mut app, "Move right");
-    assert_eq!(r.settings[0].1, "widgets=music:3:1|desktop=on");
-    echo(&mut app, &r);
-    for _ in 0..2 {
-        let r = press_named(&mut app, "Move right");
-        echo(&mut app, &r);
+    std::fs::remove_dir_all(&dir).unwrap();
+    std::fs::remove_dir_all(&dir2).unwrap();
+}
+
+/// A stand-in for Software's flatpak worker: records what it was asked, never runs.
+struct StandInUninstaller(std::rc::Rc<std::cell::RefCell<Vec<String>>>);
+
+impl sash_settings::app::Uninstaller for StandInUninstaller {
+    fn start(&mut self, id: &str, _: Box<dyn Fn() + Send + Sync>) {
+        self.0.borrow_mut().push(id.to_owned());
     }
-    let _ = draw(&mut app);
-    assert_eq!(app.values["lock.preset.2"], "widgets=music:3:3|desktop=on");
-    assert!(
-        app.ui
-            .tree()
-            .is_disabled(named(&app, "Move right").unwrap()),
-        "at the end of the row"
-    );
-    let r = press_named(&mut app, "Remove Music");
-    assert_eq!(r.settings[0].1, "widgets=|desktop=on");
-    echo(&mut app, &r);
-    assert!(press_named(&mut app, "Back").settings.is_empty());
-    let _ = draw(&mut app);
-    assert!(named(&app, "Preset 2").is_some());
+    fn ended(&mut self) -> Vec<(String, bool)> {
+        self.0.borrow_mut().drain(..).map(|id| (id, true)).collect()
+    }
 }
 
-/// Use sends the preset in use; with "Also the desktop wallpaper" and its own picture,
-/// the desktop's picture too. Delete moves the use to another preset and offers Undo,
-/// which puts both back.
+/// Apps (mockup 41), dark and light: the defaults with their apps, the user's Flatpak
+/// apps largest first with their sizes (a made-up installation), Uninstall asking
+/// first (Cancel keeps it), then the stand-in worker asked; the startup apps behind a
+/// row.
 #[test]
-fn using_and_deleting_a_preset() {
-    let (dir, found) = pictures("lock", 3);
-    let mut app = SettingsApp::new(Vec::new(), found);
-    app.values = lock_app().values.clone();
-    let picture = dir.join("picture-01.svg").to_string_lossy().into_owned();
-    app.values.insert(
-        "lock.preset.3".into(),
-        format!("widgets=music:1:0|desktop=on|wallpaper={picture}"),
-    );
-    app.page = Page::LockScreen;
+fn the_apps_page_to_the_mockup() {
+    let (dir, mut data) = notifying_apps("installed-page");
+    let flatpak = dir.join("flatpak/app");
+    for (id, bytes) in [
+        ("org.example.Chat", 3_000_000usize),
+        ("org.example.Mail", 9_000_000),
+        ("com.example.Game", 1_000),
+    ] {
+        let commit = flatpak.join(id).join("x86_64/stable/abc");
+        std::fs::create_dir_all(commit.join("files")).unwrap();
+        std::fs::write(commit.join("files/blob"), vec![0u8; bytes]).unwrap();
+        std::os::unix::fs::symlink("abc", flatpak.join(id).join("x86_64/stable/active")).unwrap();
+        std::os::unix::fs::symlink("x86_64/stable", flatpak.join(id).join("current")).unwrap();
+    }
+    // Not an app id: never listed.
+    std::fs::create_dir_all(flatpak.join("..")).unwrap();
+    std::fs::create_dir_all(flatpak.join("bad id")).unwrap();
+    let asked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    data.flatpak_apps = Some(flatpak.clone());
+    data.uninstaller = Some(Box::new(StandInUninstaller(asked.clone())));
+    let mut app = defaults().with_apps(data);
+    app.read_installed_apps();
+    app.page = Page::Apps;
     app.rebuild();
-    assert!(press_named(&mut app, "Preset 3").settings.is_empty());
-    let r = press_named(&mut app, "Use");
-    assert_eq!(
-        r.settings,
-        vec![
-            ("lock.preset", "3".to_owned()),
-            ("wallpaper", picture.clone())
-        ]
-    );
-    echo(&mut app, &r);
-    let r = press_named(&mut app, "Delete");
-    assert_eq!(
-        r.settings,
-        vec![
-            ("lock.preset.3", String::new()),
-            ("lock.preset", "1".to_owned())
-        ]
-    );
-    echo(&mut app, &r);
-    let _ = draw(&mut app);
-    assert!(named(&app, "Preset 3").is_none());
-    assert!(texts(&app).iter().any(|t| t == "Preset 3 deleted"));
-    let r = press_named(&mut app, "Undo");
-    assert_eq!(
-        r.settings,
-        vec![
-            (
-                "lock.preset.3",
-                format!("widgets=music:1:0|desktop=on|wallpaper={picture}")
-            ),
-            ("lock.preset", "3".to_owned())
-        ]
-    );
-    echo(&mut app, &r);
-    let _ = draw(&mut app);
-    assert!(named(&app, "Undo").is_none());
-    std::fs::remove_dir_all(&dir).unwrap();
-}
-
-/// The editor's picture: a found picture or one from the gallery (the same gallery as
-/// Appearance) is the preset's own; "The desktop's" takes it away. The desktop's
-/// wallpaper follows only while the switch is on and the preset is in use.
-#[test]
-fn a_preset_picture_from_the_gallery() {
-    let (dir, found) = pictures("lockpick", 25);
-    let mut app = SettingsApp::new(Vec::new(), found);
-    app.values = lock_app().values.clone();
-    app.page = Page::LockScreen;
-    app.rebuild();
-    let r = press_named(&mut app, "Customize");
-    assert!(r.settings.is_empty());
-    let _ = draw(&mut app);
-    assert!(
-        app.ui
-            .tree()
-            .is_disabled(named(&app, "Also the desktop wallpaper").unwrap()),
-        "nothing to follow with the desktop's own picture"
-    );
-    assert!(press_named(&mut app, "Add wallpaper").settings.is_empty());
-    let _ = draw(&mut app);
-    assert!(app.ui.issues().is_empty(), "{:?}", app.ui.issues());
-    assert!(texts(&app).iter().any(|t| t == "Choose a wallpaper"));
-    assert!(press_named(&mut app, "Next").settings.is_empty());
-    let picture = dir.join("picture-21.svg").to_string_lossy().into_owned();
-    let r = press_named(&mut app, "picture-21.svg");
-    assert_eq!(
-        r.settings,
-        vec![
-            (
-                "lock.preset.1",
-                format!("widgets=music:2:2|desktop=on|wallpaper={picture}")
-            ),
-            ("wallpaper", picture.clone())
-        ],
-        "in use, with the switch on: the desktop follows"
-    );
-    echo(&mut app, &r);
-    let r = press_named(&mut app, "Also the desktop wallpaper");
-    assert_eq!(
-        r.settings,
-        vec![(
-            "lock.preset.1",
-            format!("widgets=music:2:2|desktop=off|wallpaper={picture}")
-        )]
-    );
-    echo(&mut app, &r);
-    let r = press_named(&mut app, "The desktop's");
-    assert_eq!(
-        r.settings,
-        vec![("lock.preset.1", "widgets=music:2:2|desktop=off".to_owned())]
-    );
-    echo(&mut app, &r);
-    // Leaving the page closes the editor.
-    let _ = press_named(&mut app, "Appearance");
-    assert_eq!(app.page, Page::Appearance);
-    app.page = Page::LockScreen;
-    app.rebuild();
-    let _ = draw(&mut app);
-    assert!(named(&app, "Customize").is_some(), "the list again");
-    std::fs::remove_dir_all(&dir).unwrap();
-}
-
-/// The editor drawn (dark, x1): the large preview, the pictures, the widgets.
-#[test]
-fn the_lock_preset_editor() {
-    let mut app = lock_app();
-    let _ = press_named(&mut app, "Customize");
     let (w, h) = WINDOW;
-    let pixels = draw(&mut app);
+    golden("settings-apps-installed-dark-x1", &draw(&mut app), w, h);
     assert!(app.ui.issues().is_empty(), "{:?}", app.ui.issues());
-    golden("settings-lock-editor-dark-x1", &pixels, w, h);
-}
-
-fn cities(value: &str) -> Vec<String> {
-    sash_shell::lock_presets::Preset::parse(value)
-        .unwrap()
-        .cities
-}
-
-/// The world clock: added with London, New York and Tokyo; a city changed through the
-/// chooser (a region, then a city from the given list, never the system's), one removed,
-/// one added; the calendar beside it. The chooser's picture is a golden.
-#[test]
-fn the_world_clock_cities() {
-    let mut app = lock_app();
-    app.set_zones_for_tests(
-        [
-            "Europe/London",
-            "Europe/Copenhagen",
-            "America/New_York",
-            "America/Argentina/Buenos_Aires",
-            "Asia/Tokyo",
-            "Asia/Kolkata",
-            "UTC",
-        ]
-        .map(str::to_owned)
-        .to_vec(),
-    );
-    let _ = press_named(&mut app, "Customize");
-    let r = press_named(&mut app, "Add World clock");
-    assert_eq!(
-        r.settings[0].1,
-        "widgets=clock:2:0:Europe/London;America/New_York;Asia/Tokyo,music:2:2|desktop=on"
-    );
-    echo(&mut app, &r);
-    let r = press_named(&mut app, "Add Calendar");
-    assert!(r.settings[0].1.contains("calendar:"), "{}", r.settings[0].1);
-    echo(&mut app, &r);
+    let said = texts(&app);
+    for text in [
+        "9.0 MB",
+        "3.0 MB",
+        "1.0 kB",
+        "3 apps from Flatpak, largest first",
+    ] {
+        assert!(said.iter().any(|t| t == text), "{text}: {said:?}");
+    }
+    let mail = said.iter().position(|t| t == "9.0 MB").unwrap();
+    let chat = said.iter().position(|t| t == "3.0 MB").unwrap();
+    assert!(mail < chat, "largest first");
+    assert!(shows(&app, "com.example.Game"), "no entry: its id");
+    // Uninstall asks first; Cancel keeps it, so does Escape.
+    assert!(press_named(&mut app, "Uninstall Mail").settings.is_empty());
+    golden("settings-apps-uninstall-dark-x1", &draw(&mut app), w, h);
+    assert!(app.ui.issues().is_empty(), "{:?}", app.ui.issues());
+    assert!(named(&app, "Cancel").is_some(), "asked");
+    let _ = press_named(&mut app, "Cancel");
+    assert!(asked.borrow().is_empty());
+    let _ = press_named(&mut app, "Uninstall Mail");
     let _ = draw(&mut app);
-    assert!(app.ui.issues().is_empty(), "{:?}", app.ui.issues());
-    assert!(named(&app, "Add a city").is_none(), "three cities already");
-    let _ = press_named(&mut app, "Change New York");
-    let (w, h) = WINDOW;
-    let pixels = draw(&mut app);
-    assert!(app.ui.issues().is_empty(), "{:?}", app.ui.issues());
-    assert!(texts(&app).iter().any(|t| t == "Choose a city"));
-    assert!(named(&app, "Argentina / Buenos Aires").is_some());
-    let city = named(&app, "New York").unwrap();
+    let _ = key(&mut app, sash_ui::Key::Escape);
     assert!(
-        app.ui
-            .semantics()
-            .iter()
-            .any(|x| x.id == city && x.checked == Some(true)),
-        "the city now"
+        named(&app, "Cancel").is_none(),
+        "Escape closed the question"
     );
-    golden("settings-lock-cities-dark-x1", &pixels, w, h);
-    let _ = press_named(&mut app, "Region Asia");
+    assert!(asked.borrow().is_empty());
+    let _ = press_named(&mut app, "Uninstall Mail");
     let _ = draw(&mut app);
-    let r = press_named(&mut app, "Kolkata");
-    assert!(
-        r.settings[0]
-            .1
-            .contains(":Europe/London;Asia/Kolkata;Asia/Tokyo"),
-        "{}",
-        r.settings[0].1
-    );
-    echo(&mut app, &r);
+    let r = press_named(&mut app, "Uninstall");
+    assert_eq!(r.uninstall.as_deref(), Some("org.example.Mail"));
     let _ = draw(&mut app);
-    assert!(texts(&app).iter().any(|t| t == "World clock cities"));
-    let r = press_named(&mut app, "Remove Tokyo");
-    assert_eq!(cities(&r.settings[0].1), ["Europe/London", "Asia/Kolkata"]);
-    echo(&mut app, &r);
+    app.start_uninstall("org.example.Mail", Box::new(|| {}));
+    assert_eq!(*asked.borrow(), ["org.example.Mail"]);
+    assert!(texts(&app).iter().any(|t| t == "Uninstalling\u{2026}"));
+    // It ended: the list is read again (here the files stay: still listed).
+    assert!(app.uninstalls_ended());
+    // The startup apps are behind a row.
+    let _ = press_named(&mut app, "Apps that start by themselves");
     let _ = draw(&mut app);
-    let _ = press_named(&mut app, "Add a city");
-    let _ = draw(&mut app);
-    let _ = press_named(&mut app, "Region Other");
-    let _ = draw(&mut app);
-    let r = press_named(&mut app, "UTC");
-    assert_eq!(
-        cities(&r.settings[0].1),
-        ["Europe/London", "Asia/Kolkata", "UTC"]
-    );
-    echo(&mut app, &r);
-    let _ = draw(&mut app);
-    // Removing the clock takes its cities with it.
-    let r = press_named(&mut app, "Remove World clock");
-    assert!(!r.settings[0].1.contains("clock:"), "{}", r.settings[0].1);
-    assert!(!r.settings[0].1.contains("London"), "{}", r.settings[0].1);
-    echo(&mut app, &r);
-    let _ = draw(&mut app);
-    assert!(named(&app, "Change London").is_none());
-    assert!(app.ui.issues().is_empty(), "{:?}", app.ui.issues());
+    assert!(named(&app, "Search apps").is_some());
+
+    let (dir2, data) = notifying_apps("installed-page-light");
+    let mut light = defaults().with_apps(data);
+    light.values.insert("appearance".into(), "light".into());
+    light.page = Page::Apps;
+    light.apply_settings_for_tests();
+    golden("settings-apps-light-x1", &draw(&mut light), w, h);
+    std::fs::remove_dir_all(&dir).unwrap();
+    std::fs::remove_dir_all(&dir2).unwrap();
 }

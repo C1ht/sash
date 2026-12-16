@@ -409,6 +409,7 @@ impl Sash {
         if self.switcher.is_open() {
             self.switcher_cancel();
         }
+        self.workspace_switcher_cancel();
         // A client's cursor image is not drawn while locked: the arrow until the
         // locker sets its own.
         self.set_cursor(smithay::input::pointer::CursorImageStatus::default_named());

@@ -1,0 +1,282 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Workspaces on one monitor (owner, 2026-12-16; docs/display-workspaces-investigation.md,
+//! step W1): each workspace is its own `MonitorLayout` (BSP tree, floating windows and
+//! z-order, per-window state, focus history, snapped groups, fullscreen). One is shown.
+//!
+//! Dynamic, "as many as needed": one empty workspace always waits at the end; using it
+//! adds another; a workspace that is emptied closes when it is not shown (never while
+//! it is shown). Workspaces are numbered by position, so closing one renumbers the ones
+//! after it.
+//!
+//! What belongs to the monitor is the same on every workspace: the output, the usable
+//! area, the default mode (a new workspace starts in it), the snap zones, the gaps and
+//! the radius. The setters here shadow `MonitorLayout`'s and set every workspace.
+//!
+//! `Workspaces` dereferences to the shown workspace's layout, so everything that acts
+//! on "the layout" acts on the current workspace.
+
+use std::ops::{Deref, DerefMut};
+
+use super::{Mode, MonitorLayout, Rect, WindowId, gaps::Gaps};
+
+#[derive(Clone, Debug)]
+pub struct Workspaces {
+    /// In order; never empty; the last one is empty.
+    list: Vec<MonitorLayout>,
+    /// The shown one.
+    active: usize,
+}
+
+impl Deref for Workspaces {
+    type Target = MonitorLayout;
+
+    fn deref(&self) -> &MonitorLayout {
+        &self.list[self.active]
+    }
+}
+
+impl DerefMut for Workspaces {
+    fn deref_mut(&mut self) -> &mut MonitorLayout {
+        &mut self.list[self.active]
+    }
+}
+
+impl Workspaces {
+    /// One workspace, `layout` (with whatever windows it has), plus the empty one.
+    pub fn new(layout: MonitorLayout) -> Self {
+        let mut workspaces = Self {
+            list: vec![layout],
+            active: 0,
+        };
+        workspaces.normalize();
+        workspaces
+    }
+
+    /// How many workspaces there are (the empty one at the end included).
+    pub fn count(&self) -> usize {
+        self.list.len()
+    }
+
+    /// The shown workspace's index (0 is "workspace 1").
+    pub fn active(&self) -> usize {
+        self.active
+    }
+
+    /// A workspace's layout.
+    #[cfg_attr(not(test), expect(dead_code, reason = "tests read it"))]
+    pub fn get(&self, index: usize) -> Option<&MonitorLayout> {
+        self.list.get(index)
+    }
+
+    /// Every workspace's layout, in order.
+    pub fn all(&self) -> impl Iterator<Item = &MonitorLayout> {
+        self.list.iter()
+    }
+
+    /// The workspace a window is on.
+    pub fn workspace_of(&self, window: WindowId) -> Option<usize> {
+        self.list.iter().position(|l| l.contains(window))
+    }
+
+    /// The layout of the workspace a window is on.
+    pub fn layout_of(&self, window: WindowId) -> Option<&MonitorLayout> {
+        self.list.iter().find(|l| l.contains(window))
+    }
+
+    /// The layout of the workspace a window is on.
+    pub fn layout_of_mut(&mut self, window: WindowId) -> Option<&mut MonitorLayout> {
+        self.list.iter_mut().find(|l| l.contains(window))
+    }
+
+    /// Whether a window is on the shown workspace.
+    pub fn is_on_active(&self, window: WindowId) -> bool {
+        self.list[self.active].contains(window)
+    }
+
+    /// Where a workspace number goes: one past the last (or beyond) is the empty one
+    /// at the end (with dynamic workspaces, Super+9 with three in use is the fourth).
+    pub fn target(&self, index: usize) -> usize {
+        index.min(self.list.len() - 1)
+    }
+
+    /// Shows workspace `index` (`target` decides past the end). The one left closes if
+    /// it is empty. Returns false if it was shown already.
+    pub fn switch(&mut self, index: usize) -> bool {
+        let to = self.target(index);
+        if to == self.active {
+            return false;
+        }
+        self.active = to;
+        self.normalize();
+        true
+    }
+
+    /// Moves a window to workspace `index` (`target` decides past the end) with its
+    /// dialogs (windows whose parent chain leads to it); a dialog moves with the
+    /// window at the top of its chain. Its workspace stays shown, even if it empties.
+    /// Returns false if nothing moved (unknown, or already there).
+    pub fn move_window(&mut self, window: WindowId, index: usize) -> bool {
+        let Some(from) = self.workspace_of(window) else {
+            return false;
+        };
+        let to = self.target(index);
+        if from == to {
+            return false;
+        }
+        let source = &self.list[from];
+        // The top of the parent chain (a dialog goes with its parent).
+        let mut root = window;
+        let mut steps = 0;
+        while let Some(parent) = source.parent_of(root).filter(|p| source.contains(*p)) {
+            root = parent;
+            steps += 1;
+            if steps > source.windows().count() {
+                break;
+            }
+        }
+        // The family, parents before their dialogs.
+        let mut family = vec![root];
+        let mut i = 0;
+        while i < family.len() {
+            let parent = family[i];
+            let children: Vec<WindowId> = source
+                .windows()
+                .filter(|w| source.parent_of(*w) == Some(parent) && !family.contains(w))
+                .collect();
+            family.extend(children);
+            i += 1;
+        }
+        let focused = source.focused().filter(|f| family.contains(f));
+        // Dialogs first, so taking a parent leaves no dialog pointing at nothing.
+        let mut taken = Vec::with_capacity(family.len());
+        for w in family.iter().rev() {
+            if let Some(departing) = self.list[from].take(*w) {
+                taken.push((*w, departing));
+            }
+        }
+        let target = &mut self.list[to];
+        for (w, departing) in taken.into_iter().rev() {
+            target.adopt(w, departing);
+        }
+        if let Some(focused) = focused {
+            target.focus(focused);
+        }
+        self.normalize();
+        true
+    }
+
+    /// The dynamic rule: every workspace but the shown one and the last has a window;
+    /// the last one is empty. Indices after a closed workspace move down by one.
+    pub fn normalize(&mut self) {
+        let mut i = 0;
+        while i < self.list.len() {
+            let last = i + 1 == self.list.len();
+            if !last && i != self.active && self.list[i].is_empty() {
+                self.list.remove(i);
+                if i < self.active {
+                    self.active -= 1;
+                }
+                continue;
+            }
+            i += 1;
+        }
+        if !self.list.last().is_some_and(MonitorLayout::is_empty) {
+            let empty = self.list[self.active].empty_like();
+            self.list.push(empty);
+        }
+    }
+
+    /// Every workspace's geometry (`MonitorLayout::set_geometry`).
+    pub fn set_geometry(&mut self, output: Rect, usable: Rect) {
+        for layout in &mut self.list {
+            layout.set_geometry(output, usable);
+        }
+    }
+
+    /// The gaps, on every workspace.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "shadows MonitorLayout::set_gaps so no caller sets one workspace only"
+        )
+    )]
+    pub fn set_gaps(&mut self, gaps: Gaps) {
+        for layout in &mut self.list {
+            layout.set_gaps(gaps);
+        }
+    }
+
+    /// The corner radius, on every workspace.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "shadows MonitorLayout::set_radius so no caller sets one workspace only"
+        )
+    )]
+    pub fn set_radius(&mut self, radius: i32) {
+        for layout in &mut self.list {
+            layout.set_radius(radius);
+        }
+    }
+
+    /// The monitor's default mode (it stays per monitor; owner, 2026-12-16).
+    pub fn set_default_mode(&mut self, mode: Mode) {
+        for layout in &mut self.list {
+            layout.set_default_mode(mode);
+        }
+    }
+
+    /// Tests only: rule A on every workspace (replays).
+    #[cfg(all(test, feature = "debug-record"))]
+    pub fn set_rule_a(&mut self, on: bool) {
+        for layout in &mut self.list {
+            layout.set_rule_a(on);
+        }
+    }
+
+    /// Tests only: no drop rule on every workspace (replays).
+    #[cfg(all(test, feature = "debug-record"))]
+    pub fn set_no_drop_rule(&mut self, on: bool) {
+        for layout in &mut self.list {
+            layout.set_no_drop_rule(on);
+        }
+    }
+
+    /// Tests only: the old top-edge rule on every workspace (replays).
+    #[cfg(all(test, feature = "debug-record"))]
+    pub fn set_strict_top(&mut self, on: bool) {
+        for layout in &mut self.list {
+            layout.set_strict_top(on);
+        }
+    }
+
+    /// Consistency checks (tests): every workspace keeps the layout invariants and
+    /// shares the monitor's geometry, no window is on two workspaces, and the dynamic
+    /// rule holds.
+    #[cfg(test)]
+    pub fn check_invariants(&self) {
+        assert!(self.active < self.list.len(), "the shown workspace exists");
+        let mut seen = std::collections::BTreeSet::new();
+        for (i, layout) in self.list.iter().enumerate() {
+            layout.check_invariants();
+            assert_eq!(layout.output(), self.output(), "workspace {i}'s output");
+            assert_eq!(layout.area(), self.area(), "workspace {i}'s usable area");
+            assert_eq!(layout.default_mode(), self.default_mode());
+            for w in layout.windows() {
+                assert!(seen.insert(w), "{w:?} is on two workspaces");
+            }
+            let last = i + 1 == self.list.len();
+            if last {
+                assert!(layout.is_empty(), "the last workspace is empty");
+            } else if i != self.active {
+                assert!(!layout.is_empty(), "hidden workspace {i} is empty");
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

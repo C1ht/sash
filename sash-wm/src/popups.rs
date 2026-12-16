@@ -281,7 +281,7 @@ impl Sash {
         let Some(root) = self
             .windows
             .by_id(id)
-            .and_then(|m| m.window.toplevel().map(|t| t.wl_surface().clone()))
+            .and_then(|m| crate::xwayland::surface_of(&m.window))
         else {
             return;
         };
@@ -341,7 +341,7 @@ impl Sash {
             .windows
             .all()
             .filter(|m| m.mapped)
-            .filter_map(|m| m.window.toplevel().map(|t| t.wl_surface().clone()))
+            .filter_map(|m| crate::xwayland::surface_of(&m.window))
             .collect();
         roots.extend(self.layer_roots());
         for root in roots {

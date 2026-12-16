@@ -49,7 +49,8 @@ pub enum Role {
     /// The Settings app: the settings protocol only.
     Settings,
     /// The Files app (owner, 2026-12-13): reads the settings (never changes one) and
-    /// asks for blur; nothing else privileged.
+    /// asks for blur; it gets the folders the shell opens in it (sash_files_v1, owner
+    /// 2026-12-16); nothing else privileged.
     Files,
     /// The Software app (owner, 2026-12-14): the same small role as Files (reads the
     /// settings, never changes one, asks for blur; nothing else privileged).
@@ -102,6 +103,11 @@ pub struct Trust {
     pub running: Vec<(u32, Role)>,
     /// Privileged clients cut off for not reading their events (limits.rs).
     pub cut_off: Arc<AtomicUsize>,
+    /// Tests: starts are recorded in `running` (with made-up pids) and never spawned.
+    #[cfg(test)]
+    pub fake_starts: bool,
+    #[cfg(test)]
+    fake_pid: u32,
 }
 
 impl Trust {
@@ -122,7 +128,91 @@ impl Trust {
             open: 0,
             running: Vec::new(),
             cut_off: Arc::default(),
+            #[cfg(test)]
+            fake_starts: false,
+            #[cfg(test)]
+            fake_pid: u32::MAX - 1,
         }
+    }
+
+    /// How many copies of the program with `role` run now.
+    pub fn instances(&self, role: Role) -> usize {
+        self.running.iter().filter(|(_, r)| *r == role).count()
+    }
+}
+
+/// At most this many copies of one of Sash's own apps run at once (owner, 2026-12-16:
+/// more than one window; a cap so a held key or a stuck button cannot start copies
+/// without end). Beyond it a start is refused and logged.
+pub const MAX_INSTANCES: usize = 16;
+
+/// Sash's own apps sash-wm starts (sash_shell_v1's start requests and start_new).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum App {
+    Settings,
+    Files,
+    Software,
+    TextEditor,
+    Gallery,
+    SystemMonitor,
+    Calculator,
+}
+
+impl App {
+    pub fn role(self) -> Role {
+        match self {
+            App::Settings => Role::Settings,
+            App::Files => Role::Files,
+            App::Software => Role::Software,
+            App::TextEditor => Role::TextEditor,
+            App::Gallery => Role::Gallery,
+            App::SystemMonitor => Role::SystemMonitor,
+            App::Calculator => Role::Calculator,
+        }
+    }
+
+    fn of_role(role: Role) -> Option<Self> {
+        Some(match role {
+            Role::Settings => App::Settings,
+            Role::Files => App::Files,
+            Role::Software => App::Software,
+            Role::TextEditor => App::TextEditor,
+            Role::Gallery => App::Gallery,
+            Role::SystemMonitor => App::SystemMonitor,
+            Role::Calculator => App::Calculator,
+            Role::Shell | Role::Greeter => return None,
+        })
+    }
+
+    fn program(self) -> crate::programs::Program {
+        use crate::programs::Program;
+        match self {
+            App::Settings => Program::Settings,
+            App::Files => Program::Files,
+            App::Software => Program::Software,
+            App::TextEditor => Program::TextEditor,
+            App::Gallery => Program::Gallery,
+            App::SystemMonitor => Program::SystemMonitor,
+            App::Calculator => Program::Calculator,
+        }
+    }
+
+    /// The app's name, for logs.
+    fn name(self) -> &'static str {
+        match self {
+            App::Settings => "Settings",
+            App::Files => "Files",
+            App::Software => "Software",
+            App::TextEditor => "the Text Editor",
+            App::Gallery => "Gallery",
+            App::SystemMonitor => "the System monitor",
+            App::Calculator => "the Calculator",
+        }
+    }
+
+    /// Whether more than one copy may run (owner, 2026-12-16): every app but Settings.
+    pub fn many(self) -> bool {
+        self != App::Settings
     }
 }
 
@@ -164,6 +254,27 @@ pub fn first_party(client: &Client) -> bool {
     )
 }
 
+unsafe extern "C" {
+    fn setsid() -> i32;
+}
+
+/// The child starts a session of its own (setsid): no controlling terminal, so a
+/// program that touches the VT sash-wm runs on is never stopped by SIGTTIN or SIGTTOU,
+/// and the VT's hangup never reaches it.
+pub(crate) fn new_session(command: &mut Command) {
+    use std::os::unix::process::CommandExt;
+    // SAFETY: setsid is async-signal-safe and touches no memory; it is the only call
+    // between fork and exec.
+    unsafe {
+        command.pre_exec(|| {
+            if setsid() < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+}
+
 impl Sash {
     /// Starts `command` with a privileged connection: a socket pair whose sash-wm end
     /// is added as a privileged client and whose other end the program gets as
@@ -182,6 +293,11 @@ impl Sash {
         command
             .env("WAYLAND_SOCKET", theirs.as_raw_fd().to_string())
             .env("WAYLAND_DISPLAY", &self.keybinds.display_name);
+        // Sash's own X display (xwayland.rs), for the apps the shell starts.
+        if let Some(display) = self.xwayland.display_name() {
+            command.env("DISPLAY", display);
+        }
+        new_session(&mut command);
         let spawned = command.spawn();
         drop(theirs);
         let mut child = spawned?;
@@ -227,215 +343,190 @@ impl Sash {
     /// sash_shell_v1.start_settings: starts the Settings app from the fixed list with
     /// its own privileged connection (the settings role), unless it runs already.
     pub fn start_settings(&mut self) {
-        if self.trust.running.iter().any(|(_, r)| *r == Role::Settings) {
-            tracing::debug!("Settings is running already");
-            return;
-        }
-        let Some(path) = crate::programs::find(crate::programs::Program::Settings) else {
-            tracing::warn!("Settings is not installed (or not root-owned)");
-            return;
-        };
-        let mut command = Command::new(path);
-        clean_environment(&mut command);
-        match self.spawn_privileged(command, Role::Settings) {
-            // Started by the user through the shell (the launcher, the dock): its
-            // first window is exempt from the typing guard, like a launch.
-            Ok(_) => self.focus.note_spawn(),
-            Err(err) => tracing::warn!(%err, "could not start Settings"),
-        }
+        self.start_app(App::Settings, false);
     }
 
-    /// sash_shell_v1.start_files: starts Files from the fixed list with its own
-    /// privileged connection (the files role), unless it runs already.
+    /// sash_shell_v1.start_files, or sash_files_v1 (the shell opened a folder in it):
+    /// starts Files from the fixed list with its own privileged connection (the files
+    /// role), unless it runs already.
     pub fn start_files(&mut self) {
-        if self.trust.running.iter().any(|(_, r)| *r == Role::Files) {
-            tracing::debug!("Files is running already");
-            return;
-        }
-        let Some(path) = crate::programs::find(crate::programs::Program::Files) else {
-            tracing::warn!("Files is not installed (or not root-owned)");
-            return;
-        };
-        let mut command = Command::new(path);
-        clean_environment(&mut command);
-        match self.spawn_privileged(command, Role::Files) {
-            // Started by the user through the shell, as Settings.
-            Ok(_) => self.focus.note_spawn(),
-            Err(err) => tracing::warn!(%err, "could not start Files"),
-        }
+        self.start_app(App::Files, false);
     }
 
     /// sash_shell_v1.start_software: starts Software from the fixed list with its own
     /// privileged connection (the software role, the same as Files'), unless it runs
     /// already.
     pub fn start_software(&mut self) {
-        if self.trust.running.iter().any(|(_, r)| *r == Role::Software) {
-            tracing::debug!("Software is running already");
-            return;
-        }
-        let Some(path) = crate::programs::find(crate::programs::Program::Software) else {
-            tracing::warn!("Software is not installed (or not root-owned)");
-            return;
-        };
-        let mut command = Command::new(path);
-        clean_environment(&mut command);
-        match self.spawn_privileged(command, Role::Software) {
-            // Started by the user through the shell, as Settings.
-            Ok(_) => self.focus.note_spawn(),
-            Err(err) => tracing::warn!(%err, "could not start Software"),
-        }
+        self.start_app(App::Software, false);
     }
 
     /// sash_shell_v1.start_system_monitor and its keybind: starts the System monitor
     /// from the fixed list with its own privileged connection, or brings its window
     /// forward when it runs already.
     pub fn start_system_monitor(&mut self) {
-        if self
-            .trust
-            .running
-            .iter()
-            .any(|(_, r)| *r == Role::SystemMonitor)
-        {
-            tracing::debug!("the System monitor is running already");
-            self.bring_forward(Role::SystemMonitor);
-            return;
-        }
-        let Some(path) = crate::programs::find(crate::programs::Program::SystemMonitor) else {
-            tracing::warn!("the System monitor is not installed (or not root-owned)");
-            return;
-        };
-        let mut command = Command::new(path);
-        clean_environment(&mut command);
-        match self.spawn_privileged(command, Role::SystemMonitor) {
-            // Started by the user (the shell or the keybind), as Settings.
-            Ok(_) => self.focus.note_spawn(),
-            Err(err) => tracing::warn!(%err, "could not start the System monitor"),
-        }
+        self.start_app(App::SystemMonitor, false);
     }
 
     /// sash_shell_v1.start_calculator: starts the Calculator from the fixed list with
     /// its own privileged connection (Files' small role), or brings its window forward
     /// when it runs already.
     pub fn start_calculator(&mut self) {
-        if self
-            .trust
-            .running
-            .iter()
-            .any(|(_, r)| *r == Role::Calculator)
-        {
-            tracing::debug!("the Calculator is running already");
-            self.bring_forward(Role::Calculator);
-            return;
-        }
-        let Some(path) = crate::programs::find(crate::programs::Program::Calculator) else {
-            tracing::warn!("the Calculator is not installed (or not root-owned)");
-            return;
-        };
-        let mut command = Command::new(path);
-        clean_environment(&mut command);
-        match self.spawn_privileged(command, Role::Calculator) {
-            // Started by the user through the shell, as Settings.
-            Ok(_) => self.focus.note_spawn(),
-            Err(err) => tracing::warn!(%err, "could not start the Calculator"),
-        }
+        self.start_app(App::Calculator, false);
     }
 
     /// sash_text_editor_v1 (the shell or Files opened something in it): starts the
     /// Text Editor from the fixed list with its own privileged connection (its role,
     /// the same as Files'), unless it runs already.
     pub fn start_text_editor(&mut self) {
-        if self
-            .trust
-            .running
-            .iter()
-            .any(|(_, r)| *r == Role::TextEditor)
-        {
-            tracing::debug!("the Text Editor is running already");
-            return;
-        }
-        let Some(path) = crate::programs::find(crate::programs::Program::TextEditor) else {
-            tracing::warn!("the Text Editor is not installed (or not root-owned)");
-            self.text_editor_gone();
-            return;
-        };
-        let mut command = Command::new(path);
-        clean_environment(&mut command);
-        match self.spawn_privileged(command, Role::TextEditor) {
-            // Started by the user through the shell or Files, as Settings.
-            Ok(_) => self.focus.note_spawn(),
-            Err(err) => {
-                tracing::warn!(%err, "could not start the Text Editor");
-                self.text_editor_gone();
-            }
-        }
+        self.start_app(App::TextEditor, false);
     }
 
     /// sash_shell_v1.start_gallery, or sash_gallery_v1 (the shell or Files opened a
     /// picture in it): starts Gallery from the fixed list with its own privileged
     /// connection (its role), unless it runs already.
     pub fn start_gallery(&mut self) {
-        if self.trust.running.iter().any(|(_, r)| *r == Role::Gallery) {
-            tracing::debug!("Gallery is running already");
+        self.start_app(App::Gallery, false);
+    }
+
+    /// Starts `app` from the fixed list with its own privileged connection of the
+    /// app's role. `again` false (the start_* requests): only when no copy runs; a
+    /// running System monitor or Calculator is brought forward instead, the others are
+    /// left as they are. `again` true (sash_shell_v1.start_new, owner 2026-12-16):
+    /// another copy, whether or not one runs, at most `MAX_INSTANCES`; Settings has
+    /// one window only, so for it the running window is brought forward.
+    pub fn start_app(&mut self, app: App, again: bool) {
+        let role = app.role();
+        let running = self.trust.instances(role);
+        if running > 0 && !(again && app.many()) {
+            tracing::debug!(app = app.name(), "running already");
+            if again || matches!(app, App::SystemMonitor | App::Calculator) {
+                self.bring_forward(role);
+            }
             return;
         }
-        let Some(path) = crate::programs::find(crate::programs::Program::Gallery) else {
-            tracing::warn!("Gallery is not installed (or not root-owned)");
-            self.gallery_gone();
+        if running >= MAX_INSTANCES {
+            tracing::warn!(
+                app = app.name(),
+                cap = MAX_INSTANCES,
+                "not started: as many copies run as allowed"
+            );
+            return;
+        }
+        #[cfg(test)]
+        if self.trust.fake_starts {
+            // Tests: what would be started is only recorded, never spawned (an
+            // installed /usr/bin/sash-* is never started by a test).
+            self.trust.fake_pid -= 1;
+            self.trust.running.push((self.trust.fake_pid, role));
+            self.focus.note_spawn();
+            return;
+        }
+        let Some(path) = crate::programs::find(app.program()) else {
+            tracing::warn!(app = app.name(), "not installed (or not root-owned)");
+            self.app_gone(app);
             return;
         };
         let mut command = Command::new(path);
         clean_environment(&mut command);
-        match self.spawn_privileged(command, Role::Gallery) {
-            // Started by the user through the shell or Files, as Settings.
+        match self.spawn_privileged(command, role) {
+            // Started by the user through the shell (the launcher, the dock, a keybind
+            // or Files): its first window is exempt from the typing guard, like a
+            // launch.
             Ok(_) => self.focus.note_spawn(),
             Err(err) => {
-                tracing::warn!(%err, "could not start Gallery");
-                self.gallery_gone();
+                tracing::warn!(%err, app = app.name(), "could not start");
+                self.app_gone(app);
             }
         }
     }
 
-    /// Focuses the most recently focused window of the program with `role` (restored if
-    /// minimized): a second start of a one-instance app brings it forward.
-    pub fn bring_forward(&mut self, role: Role) {
-        let theirs = |client: Option<Client>| client.is_some_and(|c| role_of(&c) == Some(role));
-        let window = self.windows.layout.recent_first().into_iter().find(|id| {
-            self.windows.by_id(*id).is_some_and(|m| {
-                m.mapped
-                    && m.window
-                        .toplevel()
-                        .is_some_and(|t| theirs(t.wl_surface().client()))
-            })
-        });
-        if let Some(id) = window {
-            if self.windows.layout.is_minimized(id) {
-                self.restore_minimized(id);
-            }
-            self.focus_window(id);
-            self.arrange();
+    /// `app` could not start or a copy went away: what waits for it is dropped when
+    /// no copy of it runs any more (another copy still starting will take it).
+    fn app_gone(&mut self, app: App) {
+        if self.trust.instances(app.role()) > 0 {
+            return;
         }
+        match app {
+            App::Files => self.files_gone(),
+            App::TextEditor => self.text_editor_gone(),
+            App::Gallery => self.gallery_gone(),
+            App::Software => self.software_gone(),
+            App::Settings | App::SystemMonitor | App::Calculator => {}
+        }
+    }
+
+    /// The most recently focused mapped window (minimized ones too) whose client
+    /// passes `theirs`, with that client.
+    pub fn recent_window_of(
+        &self,
+        theirs: impl Fn(&Client) -> bool,
+    ) -> Option<(crate::layout::WindowId, Client)> {
+        self.windows
+            .layout
+            .recent_first_all()
+            .into_iter()
+            .find_map(|id| {
+                let m = self.windows.by_id(id).filter(|m| m.mapped)?;
+                let client = m.window.toplevel()?.wl_surface().client()?;
+                theirs(&client).then_some((id, client))
+            })
+    }
+
+    /// Focuses a window (restored if minimized).
+    fn bring_window_forward(&mut self, id: crate::layout::WindowId) {
+        // On another workspace: that workspace shows (the user started the app).
+        self.show_workspace_of(id);
+        if self.windows.layout.is_minimized(id) {
+            self.restore_minimized(id);
+        }
+        self.focus_window(id);
+        self.arrange();
+    }
+
+    /// Focuses the most recently focused window of the program with `role` (restored if
+    /// minimized): a second start of a one-window app brings it forward.
+    pub fn bring_forward(&mut self, role: Role) {
+        if let Some((id, _)) = self.recent_window_of(|c| role_of(c) == Some(role)) {
+            self.bring_window_forward(id);
+        }
+    }
+
+    /// Of an app's live bindings of a relay protocol (sash_files_v1, the Text
+    /// Editor's, Gallery's), the one a path goes to: the copy whose window was focused
+    /// most recently, else the copy that bound last. Its window (if it has one yet) is
+    /// brought forward.
+    pub fn relay_target<R: Resource + Clone>(&mut self, bindings: &[R]) -> Option<R> {
+        let clients: Vec<_> = bindings
+            .iter()
+            .filter_map(|b| b.client().map(|c| c.id()))
+            .collect();
+        let recent = self.recent_window_of(|c| clients.contains(&c.id()));
+        let Some((id, client)) = recent else {
+            return bindings.last().cloned();
+        };
+        let target = bindings
+            .iter()
+            .rev()
+            .find(|b| b.client().is_some_and(|c| c.id() == client.id()))
+            .cloned();
+        self.bring_window_forward(id);
+        target
     }
 
     /// A privileged connection closed: its privilege is gone with it.
     fn privileged_closed(&mut self, program: &str, pid: u32) {
         self.trust.open = self.trust.open.saturating_sub(1);
-        if self
+        let role = self
             .trust
             .running
             .iter()
-            .any(|(p, r)| *p == pid && *r == Role::TextEditor)
-        {
-            self.text_editor_gone();
-        }
-        if self
-            .trust
-            .running
-            .iter()
-            .any(|(p, r)| *p == pid && *r == Role::Gallery)
-        {
-            self.gallery_gone();
-        }
+            .find(|(p, _)| *p == pid)
+            .map(|(_, r)| *r);
         self.trust.running.retain(|(p, _)| *p != pid);
+        // What waits for the app is dropped only when no other copy of it runs.
+        if let Some(app) = role.and_then(App::of_role) {
+            self.app_gone(app);
+        }
         self.shell_closed(pid);
         tracing::info!(program, pid, "privileged connection closed");
         record!(self, "privileged_closed", "program" => program, "pid" => pid);
@@ -449,6 +540,11 @@ impl Sash {
     /// `spawn_privileged`.
     pub fn privileged_connection_for_tests(&mut self) -> UnixStream {
         self.privileged_connection_for_tests_as(Role::Shell)
+    }
+
+    /// Tests: the privileged connection of `pid` closed.
+    pub fn privileged_closed_for_tests(&mut self, pid: u32) {
+        self.privileged_closed("test", pid);
     }
 
     /// Tests: as `privileged_connection_for_tests`, with the given role.

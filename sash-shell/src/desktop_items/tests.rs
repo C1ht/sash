@@ -53,7 +53,7 @@ fn desktop(desk: &Path, state: &Path, data: &Path, apps: &Apps) -> Desktop {
         Some(data),
     );
     d.animated = false;
-    d.set_area((1000, 600), dock::Side::Bottom, apps);
+    d.set_area((1000, 600), dock::Side::Bottom, dock::ZONE, apps);
     d
 }
 
@@ -587,7 +587,7 @@ fn the_menus_hold_the_designed_rows() {
             ("New folder".into(), true),
             ("Paste".into(), false),
             ("Arrange".into(), true),
-            ("Open the desktop folder in Files".into(), true),
+            ("Open desktop folder".into(), true),
             ("Wallpaper…".into(), true)
         ]
     );

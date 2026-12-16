@@ -133,6 +133,15 @@ impl ClientData for ClientState {
 pub fn listen(
     event_loop: &EventLoop<'static, Server>,
 ) -> Result<OsString, Box<dyn std::error::Error>> {
+    // wayland-server's own error here is only "RuntimeDirNotSet"; say what it means.
+    if std::env::var_os("XDG_RUNTIME_DIR").is_none_or(|d| d.is_empty()) {
+        return Err(
+            "XDG_RUNTIME_DIR is not set: this process has no login session (as a \
+                    login screen, greetd must run as a system service, not from a shell; \
+                    docs/login-screen.md)"
+                .into(),
+        );
+    }
     let socket = ListeningSocketSource::new_auto()?;
     let name = socket.socket_name().to_os_string();
     event_loop

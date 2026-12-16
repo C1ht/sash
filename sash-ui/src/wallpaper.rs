@@ -235,6 +235,32 @@ fn cover(image: (u32, u32), target: (u32, u32)) -> ((f32, f32), f32) {
     ((scale, (tw - iw * scale) / 2.0), (th - ih * scale) / 2.0)
 }
 
+/// Opaque premultiplied RGBA at `size` as a PNG file's bytes (the lock screen's
+/// picture shared with the login screen); None when the size does not match.
+pub fn encode_png(rgba: &[u8], size: (u32, u32)) -> Option<Vec<u8>> {
+    let (w, h) = size;
+    if w == 0 || h == 0 || rgba.len() != (w as usize) * (h as usize) * 4 {
+        return None;
+    }
+    // Opaque: premultiplied is straight. The alpha is dropped (RGB is smaller).
+    let rgb: Vec<u8> = rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .flat_map(|p| [p[0], p[1], p[2]])
+        .collect();
+    let mut out = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut out, w, h);
+        encoder.set_color(png::ColorType::Rgb);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder.set_compression(png::Compression::Fast);
+        let mut writer = encoder.write_header().ok()?;
+        writer.write_image_data(&rgb).ok()?;
+    }
+    Some(out)
+}
+
 /// Whether a (lower-case) file name is a JPEG's.
 pub fn is_jpeg(name: &str) -> bool {
     name.ends_with(".jpg") || name.ends_with(".jpeg")

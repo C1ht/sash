@@ -688,6 +688,87 @@ fn text_editor_paths_never_reach_a_bundle() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// A folder sent to Files through sash-wm (sash_files_v1, owner 2026-12-16: never
+/// opened, logged or recorded) reaches no bundle file or log line, waiting, refused or
+/// relayed.
+#[test]
+fn files_paths_never_reach_a_bundle() {
+    use crate::trust::Role;
+    use wayland_client::Connection;
+    static LOG: std::sync::Once = std::sync::Once::new();
+    LOG.call_once(|| {
+        let _ = tracing_subscriber::fmt()
+            .with_env_filter("sash_wm=trace,smithay=debug")
+            .with_writer(record::LogWriter::default)
+            .try_init();
+    });
+    let dir = record::tests::scratch_dir("files-marker");
+    let mut harness = Harness::new();
+    harness.server.state.recorder = Some(
+        Recorder::new(
+            Config {
+                dir: dir.clone(),
+                session: false,
+                keys_full: false,
+                screenshots_full: false,
+            },
+            Instant::now(),
+        )
+        .unwrap(),
+    );
+    let shell = harness
+        .server
+        .state
+        .privileged_connection_for_tests_as(Role::Shell);
+    let files = harness
+        .server
+        .state
+        .privileged_connection_for_tests_as(Role::Files);
+    harness
+        .server
+        .state
+        .trust
+        .running
+        .push((u32::MAX, Role::Files));
+    harness.run_with_remote(move |server| {
+        let mut shell =
+            TestClient::from_connection(Connection::from_socket(shell).expect("connection"));
+        shell.roundtrip();
+        let object = shell.events.files.object.clone().expect("bound");
+        object.open("/home/someone/PATH-FILES-MARKER-91c4/Projects".into());
+        object.open("relative/PATH-FILES-MARKER-91c4".into());
+        shell.roundtrip();
+        let mut files_client =
+            TestClient::from_connection(Connection::from_socket(files).expect("connection"));
+        files_client.roundtrip();
+        files_client.roundtrip();
+        object.open("/tmp/PATH-FILES-MARKER-91c4/c".into());
+        shell.roundtrip();
+        files_client.roundtrip();
+        assert_eq!(files_client.events.files.got.len(), 2, "relayed");
+        server.on_server(|h| {
+            h.chord(&[KEY_ALT, KEY_F11]);
+            record::flush_bundle(&mut h.server.state);
+        });
+    });
+    let mut files = Vec::new();
+    files_under(&dir, &mut files);
+    assert!(
+        files.iter().any(|f| f.ends_with("log.txt")),
+        "the log was written"
+    );
+    for file in &files {
+        let bytes = fs::read(file).unwrap();
+        let marker = b"FILES-MARKER";
+        assert!(
+            !bytes.windows(marker.len()).any(|w| w == marker),
+            "{} contains the path",
+            file.display()
+        );
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// Lock screen presets carry a picture's path (owner, 2026-12-15): set, refused and
 /// sent back to the shell, it reaches no bundle file or log line.
 #[test]

@@ -54,6 +54,16 @@ fn candidates(program: Program) -> &'static [&'static str] {
     }
 }
 
+/// Xwayland (owner, 2026-12-16): Smithay starts it by name with PATH=/usr/bin only, so
+/// this is the file that runs; it must pass the same checks as the list (never the
+/// debug directory).
+pub const XWAYLAND: &str = "/usr/bin/Xwayland";
+
+/// Whether XWAYLAND is root-owned, writable by nobody else and executable.
+pub fn xwayland_trusted() -> bool {
+    trusted(Path::new(XWAYLAND))
+}
+
 /// The path to start `program` from, or None if no candidate passes the checks.
 pub fn find(program: Program) -> Option<PathBuf> {
     #[cfg(debug_assertions)]

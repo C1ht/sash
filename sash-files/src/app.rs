@@ -30,6 +30,7 @@ use sash_ui::{
 
 mod actions;
 mod devices;
+mod path_bar;
 mod tabs;
 pub use tabs::MAX_TABS;
 
@@ -108,6 +109,10 @@ enum Target {
     Back,
     Forward,
     Crumb(PathBuf),
+    /// The path bar: a press on it (not on a crumb) or Enter makes it a text field.
+    PathBar,
+    /// The path bar's text field.
+    PathField,
     Search,
     SearchField,
     Grid,
@@ -265,6 +270,13 @@ pub struct FilesApp {
     pub search_open: bool,
     search: String,
     search_field: Option<NodeId>,
+    /// The path bar is a text field (path_bar.rs): what is typed in it, whether all of
+    /// it is selected, the field, and whether the message row shows its error.
+    path_open: bool,
+    path_typed: String,
+    path_all: bool,
+    path_field: Option<NodeId>,
+    path_error: bool,
     targets: Vec<(NodeId, Target)>,
     menu_button: Option<NodeId>,
     menu: Option<Menu>,
@@ -321,6 +333,40 @@ pub struct FilesApp {
     pending_top: Option<usize>,
     // F3: other drives (devices.rs).
     devices: devices::DeviceState,
+}
+
+/// Where `path` is shown: the folder to open and what to select in it. A folder is
+/// itself; anything else is its parent folder with it selected; a path that is gone,
+/// its parent when that is a folder (nothing selected), else the path itself (which
+/// then says it cannot be opened).
+fn where_to_show(path: &Path) -> (PathBuf, Vec<PathBuf>) {
+    let path = &normal(path);
+    if path.is_dir() {
+        return (path.to_path_buf(), Vec::new());
+    }
+    let there = std::fs::symlink_metadata(path).is_ok();
+    match path.parent().filter(|p| p.is_dir()) {
+        Some(parent) if there => (parent.to_path_buf(), vec![path.to_path_buf()]),
+        Some(parent) => (parent.to_path_buf(), Vec::new()),
+        None => (path.to_path_buf(), Vec::new()),
+    }
+}
+
+/// `path` without "." and ".." parts (as written: a ".." drops the part before it), so
+/// the crumbs, the parent folder and the history see one folder one way.
+fn normal(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other),
+        }
+    }
+    out
 }
 
 fn insets(top: i32, right: i32, bottom: i32, left: i32) -> Insets {
@@ -419,6 +465,11 @@ impl FilesApp {
             search_open: false,
             search: String::new(),
             search_field: None,
+            path_open: false,
+            path_typed: String::new(),
+            path_all: false,
+            path_field: None,
+            path_error: false,
             targets: Vec::new(),
             menu_button: None,
             menu: None,
@@ -492,6 +543,11 @@ impl FilesApp {
 
     /// Asks for the place's entries (the listing replaces them when it comes).
     fn load(&mut self) {
+        // Recent is never read while `privacy.recent_files` is off.
+        if self.place == Place::Recent && !self.recent_on() {
+            self.loading = false;
+            return;
+        }
         self.generation += 1;
         self.loading = true;
         let request = match &self.place {
@@ -605,8 +661,38 @@ impl FilesApp {
         }
     }
 
+    /// Whether Recent is offered (`privacy.recent_files` not off; owner, 2026-12-16).
+    pub fn recent_on(&self) -> bool {
+        self.value("privacy.recent_files") != "off"
+    }
+
+    /// `privacy.recent_files` turned off: Recent leaves every tab and the history
+    /// (the home folder in its place, else the system's root), and is never read.
+    fn leave_recent_if_off(&mut self) {
+        if self.recent_on() {
+            return;
+        }
+        let instead = Place::Folder(self.home.clone().unwrap_or_else(|| PathBuf::from("/")));
+        self.back.retain(|p| *p != Place::Recent);
+        self.forward.retain(|p| *p != Place::Recent);
+        for (i, tab) in self.tabs.iter_mut().enumerate() {
+            tab.back.retain(|p| *p != Place::Recent);
+            tab.forward.retain(|p| *p != Place::Recent);
+            if tab.place == Place::Recent && i != self.active_tab {
+                tab.place = instead.clone();
+            }
+        }
+        if self.place == Place::Recent {
+            self.place = instead;
+            self.entered();
+        }
+    }
+
     /// Goes to `place` (a new step in the history).
     pub fn go(&mut self, place: Place) {
+        if place == Place::Recent && !self.recent_on() {
+            return;
+        }
         if place == self.place {
             return;
         }
@@ -645,7 +731,37 @@ impl FilesApp {
         }
     }
 
+    /// Shows `path` in the shown tab (a new step in the history): a folder opens; a
+    /// file (anything else) opens its folder with it selected; a path that is gone opens
+    /// its folder when that is there (the shell or sash-wm sent it; the path bar).
+    pub fn show(&mut self, path: &Path) {
+        let (folder, select) = where_to_show(path);
+        if !select.is_empty() {
+            self.pending_select = select;
+        }
+        let place = Place::Folder(folder);
+        if place == self.place {
+            // The same folder: read again, so what is to be selected is.
+            self.close_path_field();
+            self.load();
+        } else {
+            self.go(place);
+        }
+    }
+
+    /// Opens the window at `path` instead of the home folder (Files started with a
+    /// folder as its argument), as `show` would.
+    pub fn at(mut self, path: &Path) -> Self {
+        let (folder, select) = where_to_show(path);
+        self.place = Place::Folder(folder);
+        self.pending_select = select;
+        self.tabs[self.active_tab] = tabs::Tab::at(self.place.clone());
+        self.rebuild();
+        self
+    }
+
     fn entered(&mut self) {
+        self.close_path_field();
         self.all.clear();
         self.shown.clear();
         self.selected.clear();
@@ -1100,6 +1216,7 @@ impl FilesApp {
     /// Sets a setting as sash-wm would send it (tests: the light theme).
     pub fn set_value_for_tests(&mut self, key: &str, value: &str) {
         self.values.insert(key.to_owned(), value.to_owned());
+        self.leave_recent_if_off();
         self.apply_theme();
         self.rebuild();
     }
@@ -1178,8 +1295,11 @@ impl FilesApp {
         let focused = self.ui.focused();
         let focused_target = focused.and_then(|f| self.target(f));
         let search_focused = focused.is_some() && focused == self.search_field;
+        let path_focused = focused.is_some() && focused == self.path_field;
+        self.keep_path_field();
         self.targets.clear();
         self.search_field = None;
+        self.path_field = None;
         self.menu_button = None;
         self.rename_field = None;
         self.content_node = None;
@@ -1211,12 +1331,15 @@ impl FilesApp {
         self.build_status(root);
         let want = self.focus_after.take().or(if search_focused {
             Some(Target::SearchField)
+        } else if path_focused {
+            Some(Target::PathField)
         } else {
             focused_target
         });
         if let Some(t) = want {
             let node = match &t {
                 Target::SearchField => self.search_field,
+                Target::PathField => self.path_field,
                 Target::RenameField => self.rename_field,
                 _ => self.node_of(&t),
             };
@@ -1304,6 +1427,8 @@ impl FilesApp {
             }
             self.search_field = Some(field);
             self.targets.push((field, Target::SearchField));
+        } else if self.path_open {
+            self.build_path_field(bar);
         } else {
             self.build_path(bar);
         }
@@ -1397,8 +1522,11 @@ impl FilesApp {
                 .align(Align::Center)
                 .radius(RADIUS)
                 .fill(Paint::Overlay(Overlay::Pressed))
-                .named("Path"),
+                // A press on it (not on a crumb), Enter or Ctrl+L: a field to type a
+                // path in (path_bar.rs).
+                .pressable("Path"),
         );
+        self.targets.push((path, Target::PathBar));
         let crumbs = self.crumbs();
         let n = crumbs.len();
         for (i, (label, to)) in crumbs.into_iter().enumerate() {
@@ -1515,14 +1643,16 @@ impl FilesApp {
             let selected = self.place == place;
             self.side_row(side, symbol, label, Target::Go(place), selected);
         }
-        let recent = self.place == Place::Recent;
-        self.side_row(
-            side,
-            Symbol::Clock,
-            "Recent",
-            Target::Go(Place::Recent),
-            recent,
-        );
+        if self.recent_on() {
+            let recent = self.place == Place::Recent;
+            self.side_row(
+                side,
+                Symbol::Clock,
+                "Recent",
+                Target::Go(Place::Recent),
+                recent,
+            );
+        }
         self.side_header(side, "Devices", 16);
         let system = Place::Folder(PathBuf::from("/"));
         let selected = self.place == system;
@@ -2486,7 +2616,8 @@ impl FilesApp {
                         Target::Crumb(path) => self.go(Place::Folder(path)),
                         Target::Go(place) => self.go(place),
                         Target::Search => self.toggle_search(),
-                        Target::SearchField => {}
+                        Target::SearchField | Target::PathField => {}
+                        Target::PathBar => self.open_path_field(),
                         Target::Grid | Target::List => {
                             self.remembered.grid = target == Target::Grid;
                             self.save_view();
@@ -2565,6 +2696,9 @@ impl FilesApp {
                 UiEvent::TextChanged(node) if Some(node) == self.rename_field => {
                     self.rename_text = self.ui.field_text(node).unwrap_or_default().to_owned();
                 }
+                UiEvent::TextChanged(node) if Some(node) == self.path_field => {
+                    self.path_typed_changed(node);
+                }
                 UiEvent::TextChanged(node) if Some(node) == self.search_field => {
                     self.search = self.ui.field_text(node).unwrap_or_default().to_owned();
                     self.reshow();
@@ -2584,6 +2718,11 @@ impl FilesApp {
     }
 
     pub fn toggle_search(&mut self) {
+        if self.path_open {
+            self.path_open = false;
+            self.path_typed.clear();
+            self.path_all = false;
+        }
         self.search_open = !self.search_open;
         if self.search_open {
             self.focus_after = Some(Target::SearchField);
@@ -2608,7 +2747,36 @@ impl FilesApp {
     pub fn input(&mut self, input: &Input, now: Duration, mut ctl: Option<&mut Ctl>) -> bool {
         let focused = self.ui.focused();
         let in_rename = focused.is_some() && focused == self.rename_field;
-        let in_field = in_rename || focused.is_some() && focused == self.search_field;
+        let in_path = focused.is_some() && focused == self.path_field;
+        let in_search = focused.is_some() && focused == self.search_field;
+        // In a text field the keys edit the text: never Delete to the Trash, Backspace
+        // to the parent folder or the clipboard's files.
+        let in_field = in_rename || in_search || in_path;
+        if in_path {
+            match input {
+                Input::Key(Key::Enter) => {
+                    self.ring = true;
+                    self.commit_path();
+                    return false;
+                }
+                Input::Key(Key::Escape) => {
+                    self.ring = true;
+                    self.cancel_path_field();
+                    return false;
+                }
+                _ => {}
+            }
+        }
+        if self.path_open
+            && let Input::Pointer(Pointer::Press { x, y }) = input
+            && self
+                .ui
+                .hit(*x, *y)
+                .is_none_or(|n| Some(n) != self.path_field)
+        {
+            // A click elsewhere: the crumbs again (the press goes on to what it hit).
+            self.close_path_field();
+        }
         if in_rename {
             match input {
                 Input::Key(Key::Enter) => {
@@ -2632,8 +2800,13 @@ impl FilesApp {
             // A click elsewhere keeps the old name.
             self.cancel_rename();
         }
-        // Tabs, also from a text field.
+        // Tabs and the path field, also from a text field.
         match input {
+            Input::Shortcut('l') => {
+                self.ring = true;
+                self.open_path_field();
+                return false;
+            }
             Input::Shortcut('t') => {
                 self.new_tab(None);
                 return false;
@@ -2737,7 +2910,7 @@ impl FilesApp {
                 self.go_up();
                 false
             }
-            Input::Key(Key::Down) if in_field => {
+            Input::Key(Key::Down) if in_search || in_rename => {
                 self.move_cursor(self.cursor.unwrap_or(0));
                 false
             }
@@ -3004,6 +3177,10 @@ impl App for FilesApp {
                     }
                 }
                 self.react(Some(ctl));
+                // The keyboard left the path field (Tab, a click): the crumbs again.
+                if self.path_open && self.ui.focused() != self.path_field {
+                    self.close_path_field();
+                }
                 self.sync_clipboard(ctl);
                 self.flush(ctl);
             }
@@ -3029,6 +3206,15 @@ impl App for FilesApp {
                 }
             }
             Event::Token { tag, token } => self.token(tag, token),
+            // The shell opened a folder in Files (sash_files_v1); sash-wm brings the
+            // window forward.
+            Event::Files(sash_ui::app::FolderToOpen(path)) => {
+                self.show(&path);
+                if let Some(surface) = self.surface {
+                    ctl.damage_all(surface);
+                }
+                self.flush(ctl);
+            }
             Event::Pasted { tag, data } if tag == actions::PASTE_TAG => {
                 self.pasted(data);
                 self.flush(ctl);
@@ -3065,6 +3251,7 @@ impl App for FilesApp {
             }
             Event::SettingsDone => {
                 let glass = self.glass;
+                self.leave_recent_if_off();
                 self.apply_theme();
                 self.rebuild();
                 if glass != self.glass {
@@ -3104,6 +3291,20 @@ impl App for FilesApp {
 /// The app as main.rs starts it: the home folder, the system's MIME database, the view
 /// remembered under ~/.local/state/sash/.
 pub fn system() -> FilesApp {
+    system_at(None)
+}
+
+/// As `system`, opening `path` (Files started with a folder as its argument: an
+/// absolute path, else taken from the working folder) instead of the home folder.
+pub fn system_at(path: Option<PathBuf>) -> FilesApp {
+    let app = system_home();
+    match path.and_then(|p| std::path::absolute(p).ok()) {
+        Some(path) => app.at(&path),
+        None => app,
+    }
+}
+
+fn system_home() -> FilesApp {
     let home = places::home();
     let place = Place::Folder(home.clone().unwrap_or_else(|| PathBuf::from("/")));
     let state = remember::state_dir().map(|d| d.join(remember::FILE));

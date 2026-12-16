@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 0bfd72f64632f1e136a62038240b32460810a7cf3f7275402d87988c03de38c5 # shrinks to ops = [Open { dmabuf: false }, Wider, Open { dmabuf: true }, Open { dmabuf: false }, ToggleFloating, ClosePopup(4)]

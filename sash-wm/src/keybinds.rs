@@ -11,6 +11,7 @@ use smithay::input::keyboard::{Keycode, Keysym, ModifiersState};
 use crate::{
     layout::{Direction, ZoneId},
     seat::{BTN_LEFT, BTN_RIGHT},
+    settings::LauncherKey,
 };
 
 /// The keybind modifier. One constant per backend: Alt when nested (the host
@@ -74,6 +75,11 @@ pub enum Action {
     /// moves it on; Alt+Shift+Tab moves back. Letting go of Alt switches.
     SwitchNext,
     SwitchPrevious,
+    /// Super+Tab: opens the workspace switcher (workspace_switcher.rs) on the next
+    /// workspace, or moves it on; Super+Shift+Tab moves back. Letting go of Super
+    /// switches. Nested, mod+Ctrl+Tab stands in (the host keeps Super).
+    WorkspaceSwitchNext,
+    WorkspaceSwitchPrevious,
     /// Flips the monitor's default mode. Debug builds only.
     ToggleDefaultMode,
     /// Minimizes the focused window (owner, 2026-12-02; the dock restores it).
@@ -95,6 +101,19 @@ pub enum Action {
     /// Global: it works whatever holds the keyboard (an app that froze) and touches no
     /// window.
     StartSystemMonitor,
+    /// Shows workspace n + 1 (0 is workspace 1; owner, 2026-12-16). Past the last
+    /// workspace: the empty one at the end.
+    Workspace(u8),
+    /// Sends the focused window (with its dialogs) to workspace n + 1 and stays on the
+    /// shown one. Past the last workspace: the empty one at the end.
+    MoveToWorkspace(u8),
+    /// Pointer: mod+scroll wheel, the previous or next workspace (one per notch).
+    WorkspaceScroll,
+    /// A screenshot (owner, 2026-12-16; screenshot.rs): Print the whole screen,
+    /// Shift+Print a region, Alt+Print the focused window. Global: it works whatever
+    /// holds the keyboard (the launcher can be captured) and touches no window; never
+    /// while the session is locked (no keybind is).
+    Screenshot(crate::screenshot::Kind),
     /// Pointer: drag to move the window under the pointer.
     MoveDrag,
     /// Pointer: drag to resize the window under the pointer (3x3 grid).
@@ -116,6 +135,7 @@ impl Action {
                 | Action::Lock
                 | Action::Media(_)
                 | Action::StartSystemMonitor
+                | Action::Screenshot(_)
         )
     }
 
@@ -126,10 +146,14 @@ impl Action {
             Action::FocusOrSnap(_)
                 | Action::SwitchNext
                 | Action::SwitchPrevious
+                | Action::WorkspaceSwitchNext
+                | Action::WorkspaceSwitchPrevious
                 | Action::CloseFocused
                 | Action::Swap(_)
                 | Action::Quit
                 | Action::FocusDesktop
+                | Action::Workspace(_)
+                | Action::MoveToWorkspace(_)
         )
     }
 }
@@ -153,6 +177,15 @@ pub enum Mods {
     /// modifier, so no mod+Tab row may exist.
     Alt,
     AltShift,
+    /// No modifier at all (Print): unlike None, Shift, Ctrl, Alt and Super all count.
+    Bare,
+    /// Shift alone (Shift+Print): no Ctrl, Alt or Super.
+    Shift,
+    /// Super (with or without Shift) and neither Ctrl nor Alt, on both backends: the
+    /// workspace switcher's Super+Tab (owner, 2026-12-16). On a real session Super is
+    /// the keybind modifier; nested the host keeps it (mod+Ctrl+Tab stands in).
+    Super,
+    SuperShift,
 }
 
 impl Mods {
@@ -168,6 +201,10 @@ impl Mods {
             Mods::CtrlShift => "Ctrl+Shift+",
             Mods::Alt => "Alt+",
             Mods::AltShift => "Alt+Shift+",
+            Mods::Bare => "",
+            Mods::Shift => "Shift+",
+            Mods::Super => "Super+",
+            Mods::SuperShift => "Super+Shift+",
         }
     }
 
@@ -198,6 +235,8 @@ pub enum Trigger {
     Button(u32),
     /// Any pointer button.
     AnyButton,
+    /// The scroll wheel (vertical, in notches).
+    Scroll,
 }
 
 #[cfg(test)]
@@ -222,8 +261,9 @@ impl Trigger {
                 Keysym::XF86_AudioPrev => "Previous".into(),
                 Keysym::XF86_MonBrightnessUp => "Brightness Up".into(),
                 Keysym::XF86_MonBrightnessDown => "Brightness Down".into(),
+                Keysym::Print => "Print".into(),
                 other => char::from_u32(other.raw())
-                    .filter(char::is_ascii_lowercase)
+                    .filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
                     .map(|c| c.to_ascii_uppercase().to_string())
                     .unwrap_or_else(|| format!("{other:?}")),
             },
@@ -231,6 +271,7 @@ impl Trigger {
             Trigger::Button(BTN_RIGHT) => "right drag".into(),
             Trigger::Button(code) => format!("button {code:#x}"),
             Trigger::AnyButton => "click".into(),
+            Trigger::Scroll => "scroll".into(),
         }
     }
 }
@@ -279,8 +320,9 @@ const fn pointer(
     }
 }
 
+use crate::screenshot::Kind as Shot;
 use Direction::{Down, Left, Right, Up};
-use Mods::{Alt, AltShift, Mod, ModCtrl, ModCtrlShift, ModShift};
+use Mods::{Alt, AltShift, Mod, ModCtrl, ModCtrlShift, ModShift, Super, SuperShift};
 
 const fn media(k: Keysym, m: MediaKey, description: &'static str) -> Binding {
     key(Mods::Any, k, Action::Media(m), description)
@@ -300,6 +342,30 @@ pub const TABLE: &[Binding] = &[
         Keysym::Tab,
         Action::SwitchPrevious,
         "Window switcher: the window before (hold Alt)",
+    ),
+    key(
+        Super,
+        Keysym::Tab,
+        Action::WorkspaceSwitchNext,
+        "Workspace switcher: open it, or the next workspace (hold Super; let go to switch)",
+    ),
+    key(
+        SuperShift,
+        Keysym::Tab,
+        Action::WorkspaceSwitchPrevious,
+        "Workspace switcher: the workspace before (hold Super)",
+    ),
+    key(
+        ModCtrl,
+        Keysym::Tab,
+        Action::WorkspaceSwitchNext,
+        "Workspace switcher, also inside another desktop that keeps Super+Tab",
+    ),
+    key(
+        ModCtrlShift,
+        Keysym::Tab,
+        Action::WorkspaceSwitchPrevious,
+        "Workspace switcher: the workspace before, also inside another desktop",
     ),
     key(
         ModShift,
@@ -353,13 +419,13 @@ pub const TABLE: &[Binding] = &[
         ModShift,
         Keysym::f,
         Action::FloatAll,
-        "Float all windows on the monitor",
+        "Float all windows on the workspace",
     ),
     key(
         ModShift,
         Keysym::t,
         Action::TileAll,
-        "Tile all windows on the monitor",
+        "Tile all windows on the workspace",
     ),
     key(
         ModCtrl,
@@ -471,6 +537,24 @@ pub const TABLE: &[Binding] = &[
         "Open the System monitor (from anywhere, also when an app has frozen the pointer)",
     ),
     key(
+        Mods::Bare,
+        Keysym::Print,
+        Action::Screenshot(Shot::Screen),
+        "Screenshot of the whole screen: saved to Pictures/Screenshots and copied",
+    ),
+    key(
+        Mods::Shift,
+        Keysym::Print,
+        Action::Screenshot(Shot::Region),
+        "Screenshot of a region: drag it (or arrows, Shift+arrows), Enter takes it, Escape cancels",
+    ),
+    key(
+        Alt,
+        Keysym::Print,
+        Action::Screenshot(Shot::Window),
+        "Screenshot of the focused window",
+    ),
+    key(
         Mod,
         Keysym::Return,
         Action::SpawnTerminal,
@@ -481,6 +565,109 @@ pub const TABLE: &[Binding] = &[
         Keysym::Return,
         Action::StartShell,
         "Start the shell again (recovery: the dock and the launcher)",
+    ),
+    key(Mod, Keysym::_1, Action::Workspace(0), "Go to workspace 1"),
+    key(
+        Mod,
+        Keysym::_2,
+        Action::Workspace(1),
+        "Go to workspace 2 (or the empty one at the end, if there are fewer)",
+    ),
+    key(
+        Mod,
+        Keysym::_3,
+        Action::Workspace(2),
+        "Go to workspace 3 (or the empty one at the end, if there are fewer)",
+    ),
+    key(
+        Mod,
+        Keysym::_4,
+        Action::Workspace(3),
+        "Go to workspace 4 (or the empty one at the end, if there are fewer)",
+    ),
+    key(
+        Mod,
+        Keysym::_5,
+        Action::Workspace(4),
+        "Go to workspace 5 (or the empty one at the end, if there are fewer)",
+    ),
+    key(
+        Mod,
+        Keysym::_6,
+        Action::Workspace(5),
+        "Go to workspace 6 (or the empty one at the end, if there are fewer)",
+    ),
+    key(
+        Mod,
+        Keysym::_7,
+        Action::Workspace(6),
+        "Go to workspace 7 (or the empty one at the end, if there are fewer)",
+    ),
+    key(
+        Mod,
+        Keysym::_8,
+        Action::Workspace(7),
+        "Go to workspace 8 (or the empty one at the end, if there are fewer)",
+    ),
+    key(
+        Mod,
+        Keysym::_9,
+        Action::Workspace(8),
+        "Go to workspace 9 (or the empty one at the end, if there are fewer)",
+    ),
+    key(
+        ModShift,
+        Keysym::_1,
+        Action::MoveToWorkspace(0),
+        "Send the focused window to workspace 1 (the shown workspace stays)",
+    ),
+    key(
+        ModShift,
+        Keysym::_2,
+        Action::MoveToWorkspace(1),
+        "Send the focused window to workspace 2 (or the empty one at the end, if there are fewer)",
+    ),
+    key(
+        ModShift,
+        Keysym::_3,
+        Action::MoveToWorkspace(2),
+        "Send the focused window to workspace 3 (or the empty one at the end, if there are fewer)",
+    ),
+    key(
+        ModShift,
+        Keysym::_4,
+        Action::MoveToWorkspace(3),
+        "Send the focused window to workspace 4 (or the empty one at the end, if there are fewer)",
+    ),
+    key(
+        ModShift,
+        Keysym::_5,
+        Action::MoveToWorkspace(4),
+        "Send the focused window to workspace 5 (or the empty one at the end, if there are fewer)",
+    ),
+    key(
+        ModShift,
+        Keysym::_6,
+        Action::MoveToWorkspace(5),
+        "Send the focused window to workspace 6 (or the empty one at the end, if there are fewer)",
+    ),
+    key(
+        ModShift,
+        Keysym::_7,
+        Action::MoveToWorkspace(6),
+        "Send the focused window to workspace 7 (or the empty one at the end, if there are fewer)",
+    ),
+    key(
+        ModShift,
+        Keysym::_8,
+        Action::MoveToWorkspace(7),
+        "Send the focused window to workspace 8 (or the empty one at the end, if there are fewer)",
+    ),
+    key(
+        ModShift,
+        Keysym::_9,
+        Action::MoveToWorkspace(8),
+        "Send the focused window to workspace 9 (or the empty one at the end, if there are fewer)",
     ),
     debug_key(
         ModCtrl,
@@ -499,6 +686,12 @@ pub const TABLE: &[Binding] = &[
         Trigger::Button(BTN_RIGHT),
         Action::ResizeDrag,
         "Resize from the pointer's cell of a 3x3 grid; tiled: moves splits (keyboard: mod+Ctrl+Shift+H/J/K/L)",
+    ),
+    pointer(
+        Mod,
+        Trigger::Scroll,
+        Action::WorkspaceScroll,
+        "Scroll down: the next workspace; up: the one before (one per notch of the wheel; keyboard: mod+1 to mod+9)",
     ),
     pointer(
         Mods::None,
@@ -566,15 +759,82 @@ pub fn lookup(modifier: Modifier, mods: &ModifiersState, key: Option<Keysym>) ->
     } else {
         Mods::Alt
     });
+    // Exactly nothing, or Shift alone (Print and Shift+Print).
+    let exact = (!mods.alt && !mods.ctrl && !mods.logo).then_some(if mods.shift {
+        Mods::Shift
+    } else {
+        Mods::Bare
+    });
+    // Super literally (the workspace switcher's Super+Tab, both backends).
+    let sup = (mods.logo && !mods.ctrl && !mods.alt).then_some(if mods.shift {
+        Mods::SuperShift
+    } else {
+        Mods::Super
+    });
     TABLE
         .iter()
         .filter(active)
         .find(|b| {
-            (b.mods == held || b.mods == Mods::Any || Some(b.mods) == alt)
-                && b.trigger == Trigger::Key(key)
+            let set = match b.mods {
+                Mods::Bare | Mods::Shift => Some(b.mods) == exact,
+                Mods::Alt | Mods::AltShift => Some(b.mods) == alt,
+                Mods::Super | Mods::SuperShift => Some(b.mods) == sup,
+                Mods::Any => true,
+                other => other == held,
+            };
+            set && b.trigger == Trigger::Key(key)
         })
         .map(|b| b.action)
 }
+
+/// What opens the launcher (`launcher.key`; owner, 2026-12-16), applied to what the
+/// table found for a key press: the table's mod+Space row counts only while it is the
+/// choice; Alt+F1 (Alt with neither Ctrl, Shift nor Super) opens it while that is the
+/// choice. The third choice, mod tapped alone, is no key press (`Keybinds::tap`).
+pub fn with_launcher_key(
+    choice: LauncherKey,
+    mods: &ModifiersState,
+    key: Option<Keysym>,
+    found: Option<Action>,
+) -> Option<Action> {
+    match choice {
+        LauncherKey::SuperSpace => found,
+        _ if found == Some(Action::ToggleLauncher) => None,
+        LauncherKey::AltF1
+            if found.is_none()
+                && key == Some(Keysym::F1)
+                && mods.alt
+                && !mods.ctrl
+                && !mods.shift
+                && !mods.logo =>
+        {
+            Some(Action::ToggleLauncher)
+        }
+        _ => found,
+    }
+}
+
+/// The launcher's choices as docs/keybinds.md shows them: (the setting's value, the
+/// chord, what it is).
+#[cfg(test)]
+const LAUNCHER_CHOICES: [(LauncherKey, &str, &str); 3] = [
+    (
+        LauncherKey::SuperSpace,
+        "mod+Space",
+        "the table's row (the default)",
+    ),
+    (
+        LauncherKey::Super,
+        "mod alone",
+        "mod pressed and let go with no other key, button or scroll between; the key \
+         still reaches the app",
+    ),
+    (
+        LauncherKey::AltF1,
+        "Alt+F1",
+        "Alt with neither Ctrl, Shift nor Super",
+    ),
+];
 
 /// The action for a pointer button press, if any. Shift is ignored: holding it at the
 /// end of a drag floats a dragged tile instead of tiling it.
@@ -589,6 +849,17 @@ pub fn lookup_button(modifier: Modifier, mods: &ModifiersState, button: u32) -> 
         .filter(active)
         .filter(|b| b.mods == held)
         .find(|b| b.trigger == Trigger::Button(button) || b.trigger == Trigger::AnyButton)
+        .map(|b| b.action)
+}
+
+/// The action for the scroll wheel with these modifiers, if any.
+pub fn lookup_scroll(modifier: Modifier, mods: &ModifiersState) -> Option<Action> {
+    let held = Mods::held(modifier, mods);
+    TABLE
+        .iter()
+        .filter(active)
+        .filter(|b| b.mods == held)
+        .find(|b| b.trigger == Trigger::Scroll)
         .map(|b| b.action)
 }
 
@@ -618,6 +889,10 @@ fn markdown() -> String {
             Mods::CtrlShift => "Ctrl+Shift, no mod",
             Mods::Alt => "Alt, no Ctrl or Super",
             Mods::AltShift => "Alt+Shift, no Ctrl or Super",
+            Mods::Bare => "none at all",
+            Mods::Shift => "Shift alone",
+            Mods::Super => "Super, no Ctrl or Alt",
+            Mods::SuperShift => "Super+Shift, no Ctrl or Alt",
         };
         let builds = if b.debug_only { "debug only" } else { "all" };
         let _ = writeln!(
@@ -637,6 +912,16 @@ fn markdown() -> String {
     );
     for (mouse, action, keys) in DECORATION_MOUSE {
         let _ = writeln!(out, "| {mouse} | {action} | {} |", keys.join(", "));
+    }
+    out.push_str(
+        "\n## Opening the launcher\n\n\
+         The setting `launcher.key` (Settings, \"Open the launcher with\") picks one of \
+         these; the others then do nothing (mod+Space reaches the app).\n\n\
+         | Value | Chord | Notes |\n\
+         |---|---|---|\n",
+    );
+    for (choice, chord, notes) in LAUNCHER_CHOICES {
+        let _ = writeln!(out, "| `{}` | {chord} | {notes} |", choice.key());
     }
     out
 }
@@ -723,6 +1008,26 @@ pub struct Keybinds {
     pub(crate) swallowed: Vec<Keycode>,
     /// WAYLAND_DISPLAY for spawned clients.
     pub(crate) display_name: OsString,
+    /// The modifier key pressed alone, while nothing else was pressed since: its
+    /// release opens the launcher when `launcher.key` is "super" (mod tapped alone).
+    pub(crate) tap: Option<Keycode>,
+    /// The tap was let go: the launcher toggles once the key went to the client.
+    pub(crate) tapped: bool,
+}
+
+impl Modifier {
+    /// Whether `sym` is this modifier's own key (Super or Alt, left or right).
+    pub fn is_key(self, sym: Keysym) -> bool {
+        match self {
+            Modifier::Super => sym == Keysym::Super_L || sym == Keysym::Super_R,
+            Modifier::Alt => sym == Keysym::Alt_L || sym == Keysym::Alt_R,
+        }
+    }
+
+    /// Whether only this modifier is held (no Ctrl, Shift or the other main one).
+    pub fn alone(self, mods: &ModifiersState) -> bool {
+        self.held(mods) && !mods.ctrl && !mods.shift
+    }
 }
 
 impl Keybinds {
@@ -731,6 +1036,8 @@ impl Keybinds {
             modifier,
             swallowed: Vec::new(),
             display_name,
+            tap: None,
+            tapped: false,
         }
     }
 }
@@ -893,6 +1200,151 @@ mod tests {
         assert!(!Action::StartSystemMonitor.changes_focus());
     }
 
+    /// Workspaces (owner, 2026-12-16): mod+1-9 goes, mod+Shift+1-9 sends the focused
+    /// window, mod+scroll wheel steps; Ctrl or the other main modifier is not them.
+    #[test]
+    fn workspace_bindings() {
+        let alt = mods(true, false, false, false);
+        let alt_shift = mods(true, false, true, false);
+        let digits = [
+            Keysym::_1,
+            Keysym::_2,
+            Keysym::_3,
+            Keysym::_4,
+            Keysym::_5,
+            Keysym::_6,
+            Keysym::_7,
+            Keysym::_8,
+            Keysym::_9,
+        ];
+        for (n, key) in digits.into_iter().enumerate() {
+            let n = n as u8;
+            assert_eq!(
+                lookup(Modifier::Alt, &alt, Some(key)),
+                Some(Action::Workspace(n))
+            );
+            assert_eq!(
+                lookup(Modifier::Alt, &alt_shift, Some(key)),
+                Some(Action::MoveToWorkspace(n))
+            );
+            assert_eq!(
+                lookup(Modifier::Super, &mods(false, true, false, false), Some(key)),
+                Some(Action::Workspace(n))
+            );
+            assert_eq!(
+                lookup(Modifier::Alt, &mods(true, false, false, true), Some(key)),
+                None
+            );
+            assert_eq!(lookup(Modifier::Super, &alt, Some(key)), None);
+            assert!(!Action::Workspace(n).is_global());
+            assert!(Action::Workspace(n).changes_focus());
+            assert!(Action::MoveToWorkspace(n).changes_focus());
+        }
+        assert_eq!(
+            lookup(Modifier::Alt, &alt, Some(Keysym::_0)),
+            None,
+            "no workspace 0"
+        );
+        assert_eq!(
+            lookup_scroll(Modifier::Alt, &alt),
+            Some(Action::WorkspaceScroll)
+        );
+        assert_eq!(lookup_scroll(Modifier::Alt, &alt_shift), None);
+        assert_eq!(
+            lookup_scroll(Modifier::Alt, &mods(false, false, false, false)),
+            None
+        );
+        assert_eq!(lookup_scroll(Modifier::Super, &alt), None);
+        // Super+Tab is the workspace switcher (W3), on a real session and, when the
+        // host passes Super, nested; mod+Ctrl+Tab stands in nested.
+        assert_eq!(
+            lookup(
+                Modifier::Super,
+                &mods(false, true, false, false),
+                Some(Keysym::Tab)
+            ),
+            Some(Action::WorkspaceSwitchNext)
+        );
+        assert_eq!(
+            lookup(
+                Modifier::Super,
+                &mods(false, true, true, false),
+                Some(Keysym::Tab)
+            ),
+            Some(Action::WorkspaceSwitchPrevious)
+        );
+        assert_eq!(
+            lookup(
+                Modifier::Alt,
+                &mods(false, true, false, false),
+                Some(Keysym::Tab)
+            ),
+            Some(Action::WorkspaceSwitchNext)
+        );
+        assert_eq!(
+            lookup(
+                Modifier::Alt,
+                &mods(true, false, false, true),
+                Some(Keysym::Tab)
+            ),
+            Some(Action::WorkspaceSwitchNext)
+        );
+        assert_eq!(
+            lookup(
+                Modifier::Alt,
+                &mods(true, false, true, true),
+                Some(Keysym::Tab)
+            ),
+            Some(Action::WorkspaceSwitchPrevious)
+        );
+        // Alt+Tab stays the window switcher on both backends.
+        assert_eq!(
+            lookup(
+                Modifier::Alt,
+                &mods(true, false, false, false),
+                Some(Keysym::Tab)
+            ),
+            Some(Action::SwitchNext)
+        );
+    }
+
+    /// Print, Shift+Print and Alt+Print (owner, 2026-12-16) on both backends, with
+    /// exactly those modifiers; Ctrl, Super or two of them do nothing.
+    #[test]
+    fn the_screenshot_keys() {
+        use crate::screenshot::Kind;
+        let print = |modifier, m: ModifiersState| lookup(modifier, &m, Some(Keysym::Print));
+        for modifier in [Modifier::Alt, Modifier::Super] {
+            assert_eq!(
+                print(modifier, mods(false, false, false, false)),
+                Some(Action::Screenshot(Kind::Screen))
+            );
+            assert_eq!(
+                print(modifier, mods(false, false, true, false)),
+                Some(Action::Screenshot(Kind::Region))
+            );
+            assert_eq!(
+                print(modifier, mods(true, false, false, false)),
+                Some(Action::Screenshot(Kind::Window))
+            );
+            for m in [
+                mods(false, false, false, true),
+                mods(false, false, true, true),
+                mods(true, false, true, false),
+                mods(true, false, false, true),
+            ] {
+                assert_eq!(print(modifier, m), None, "{modifier:?} {m:?}");
+            }
+        }
+        assert_eq!(
+            print(Modifier::Super, mods(false, true, false, false)),
+            None,
+            "Super+Print is free"
+        );
+        assert!(Action::Screenshot(Kind::Screen).is_global());
+        assert!(!Action::Screenshot(Kind::Screen).changes_focus());
+    }
+
     /// Two sets meet when they are equal, or one is Any (it matches every set).
     fn same_set(a: Mods, b: Mods) -> bool {
         a == b || a == Mods::Any || b == Mods::Any
@@ -928,6 +1380,63 @@ mod tests {
         assert_eq!(lookup(Modifier::Super, &sets[0], Some(Keysym::a)), None);
     }
 
+    /// The launcher's choices (owner, 2026-12-16) clash with no row of the table under
+    /// either modifier, and only the chosen one opens it.
+    #[test]
+    fn the_launcher_key_choices_clash_with_nothing() {
+        for modifier in [Modifier::Alt, Modifier::Super] {
+            let alt = mods(true, false, false, false);
+            assert_eq!(
+                lookup(modifier, &alt, Some(Keysym::F1)),
+                None,
+                "Alt+F1 is free"
+            );
+            for (shift, ctrl) in [(false, false), (true, false), (false, true)] {
+                let m = mods(true, false, shift, ctrl);
+                assert_eq!(lookup(modifier, &m, Some(Keysym::F1)), None);
+            }
+            // The mod key alone is no row.
+            let m = match modifier {
+                Modifier::Alt => mods(true, false, false, false),
+                Modifier::Super => mods(false, true, false, false),
+            };
+            let sym = match modifier {
+                Modifier::Alt => Keysym::Alt_L,
+                Modifier::Super => Keysym::Super_L,
+            };
+            assert!(modifier.is_key(sym) && modifier.alone(&m));
+            assert_eq!(lookup(modifier, &m, Some(sym)), None);
+            let space = lookup(modifier, &m, Some(Keysym::space));
+            assert_eq!(space, Some(Action::ToggleLauncher));
+            for choice in LauncherKey::ALL {
+                let opens_space = with_launcher_key(choice, &m, Some(Keysym::space), space);
+                assert_eq!(
+                    opens_space == Some(Action::ToggleLauncher),
+                    choice == LauncherKey::SuperSpace,
+                    "{choice:?}"
+                );
+                let f1 = lookup(modifier, &alt, Some(Keysym::F1));
+                let opens_f1 = with_launcher_key(choice, &alt, Some(Keysym::F1), f1);
+                assert_eq!(
+                    opens_f1 == Some(Action::ToggleLauncher),
+                    choice == LauncherKey::AltF1,
+                    "{choice:?}"
+                );
+                // Ctrl+Alt+F1 stays the VT switch's, Alt+Shift+F1 nothing.
+                for other in [
+                    mods(true, false, false, true),
+                    mods(true, false, true, false),
+                ] {
+                    let f = lookup(modifier, &other, Some(Keysym::F1));
+                    assert_eq!(with_launcher_key(choice, &other, Some(Keysym::F1), f), None);
+                }
+                // Every other row is untouched.
+                let lock = lookup(modifier, &m, Some(Keysym::l));
+                assert_eq!(with_launcher_key(choice, &m, Some(Keysym::l), lock), lock);
+            }
+        }
+    }
+
     #[test]
     fn no_duplicate_chords() {
         for (i, a) in TABLE.iter().enumerate() {
@@ -946,6 +1455,45 @@ mod tests {
                     a.action,
                     b.action
                 );
+            }
+        }
+    }
+
+    /// The literal Alt and Super rows never meet a mod row on either backend: for each
+    /// modifier constant and every set of held modifiers, at most one active row takes
+    /// a key (lookup takes the first, so a second would be hidden).
+    #[test]
+    fn literal_rows_clash_with_nothing_on_either_backend() {
+        for modifier in [Modifier::Alt, Modifier::Super] {
+            for bits in 0..16u8 {
+                let m = mods(bits & 1 != 0, bits & 2 != 0, bits & 4 != 0, bits & 8 != 0);
+                let held = Mods::held(modifier, &m);
+                let alt = (m.alt && !m.ctrl && !m.logo).then_some(if m.shift {
+                    Mods::AltShift
+                } else {
+                    Mods::Alt
+                });
+                let sup = (m.logo && !m.ctrl && !m.alt).then_some(if m.shift {
+                    Mods::SuperShift
+                } else {
+                    Mods::Super
+                });
+                let rows: Vec<&Binding> = TABLE
+                    .iter()
+                    .filter(active)
+                    .filter(|b| matches!(b.trigger, Trigger::Key(_)))
+                    .filter(|b| b.mods == held || Some(b.mods) == alt || Some(b.mods) == sup)
+                    .collect();
+                for (i, a) in rows.iter().enumerate() {
+                    for b in &rows[i + 1..] {
+                        assert!(
+                            a.trigger != b.trigger,
+                            "{modifier:?} with {bits:04b}: {:?} and {:?}",
+                            a.action,
+                            b.action
+                        );
+                    }
+                }
             }
         }
     }

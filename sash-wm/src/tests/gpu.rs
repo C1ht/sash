@@ -2939,3 +2939,170 @@ fn gpu_switcher_previews() {
     );
     std::mem::forget(kept);
 }
+
+/// The screenshot tool (owner, 2026-12-16): the time to draw the whole screen
+/// offscreen and read it back, and to put it in a sealed memfd, at 5120x1440 with ten
+/// tiles; and a window shot (the focused tile alone). The picture has the screen's
+/// size and the window's corners are transparent.
+/// Run: `cargo test --release -p sash-wm -- --ignored --nocapture gpu_screenshot_cost`.
+#[test]
+#[ignore = "needs a GPU"]
+fn gpu_screenshot_cost() {
+    use crate::{render::Shot, screenshot};
+    let mut renderer = renderer();
+    let (w, h) = (5120, 1440);
+    let size: Size<i32, smithay::utils::Physical> = (w, h).into();
+    let mut harness = Harness::new();
+    harness
+        .server
+        .state
+        .windows
+        .layout
+        .set_gaps(crate::layout::gaps::Gaps::DEFAULT);
+    ten_tiled_on(&mut harness, (w, h));
+    harness
+        .server
+        .state
+        .windows
+        .layout
+        .set_radius(crate::layout::shape::RADIUS);
+    let state = &harness.server.state;
+    let whole = crate::layout::Rect::new(0, 0, w, h);
+    let (mut draw, mut seal, mut window) = (Vec::new(), Vec::new(), Vec::new());
+    for _ in 0..60 {
+        let start = Instant::now();
+        let picture =
+            screenshot::take(&mut renderer, state, size, Shot::Screen, whole).expect("the screen");
+        draw.push(start.elapsed());
+        assert_eq!((picture.width, picture.height), (w, h));
+        assert_eq!(picture.pixels.len(), (w * h * 4) as usize);
+        let start = Instant::now();
+        let fd = screenshot::sealed_memfd(&picture.pixels).expect("memfd");
+        seal.push(start.elapsed());
+        drop(fd);
+    }
+    let focused = state.windows.layout.focused().expect("a focused tile");
+    let rect = state
+        .window_shot_rect(focused, size)
+        .expect("its rectangle");
+    for _ in 0..60 {
+        let start = Instant::now();
+        let picture = screenshot::take(&mut renderer, state, size, Shot::Window(focused), rect)
+            .expect("the window");
+        window.push(start.elapsed());
+        assert_eq!((picture.width, picture.height), (rect.w, rect.h));
+        // The rounded corner is transparent: nothing but the window is in it.
+        assert_eq!(picture.pixels[3], 0, "the corner is see-through");
+    }
+    percentiles("5120x1440, 10 tiles, screen: draw and read back", draw);
+    percentiles("5120x1440, screen: into a sealed memfd (29.5 MB)", seal);
+    percentiles(
+        &format!(
+            "5120x1440, focused window {}x{}: draw and read back",
+            rect.w, rect.h
+        ),
+        window,
+    );
+}
+
+/// The workspace switcher's cards (owner, 2026-12-16; step W3): each workspace's windows
+/// drawn by sash-wm in their places, scaled to the card the shell reports; a hidden
+/// workspace's window shows its last picture; an empty card shows the panel. A real
+/// frame through the GPU. Run: `cargo test -p sash-wm -- --ignored gpu_workspace`.
+#[test]
+#[ignore = "needs a GPU"]
+#[cfg(debug_assertions)]
+fn gpu_workspace_switcher_cards() {
+    use super::client::layer::LayerSpec;
+    use super::harness::keys::{SHIFT, SUPER, TAB, TWO};
+    use wayland_protocols_wlr::layer_shell::v1::client::{
+        zwlr_layer_shell_v1::Layer, zwlr_layer_surface_v1::KeyboardInteractivity,
+    };
+    let mut renderer = renderer();
+    let mut harness = Harness::new();
+    harness.server.state.dim = false;
+    let socket = harness.socket_path();
+    let shell = harness
+        .server
+        .state
+        .privileged_connection_for_tests_as(crate::trust::Role::Shell);
+    let kept = harness.run_with_remote(move |server| {
+        let mut shell = TestClient::from_connection(
+            wayland_client::Connection::from_socket(shell).expect("connection"),
+        );
+        let mut windows = Vec::new();
+        for color in COLORS {
+            let mut c = TestClient::connect(&socket);
+            let mut w = c.create_window_without_commit();
+            w.color = color;
+            w.surface.commit();
+            c.dispatch_until("configure", |e| e.configures >= 1);
+            c.ack_and_commit(&w);
+            server.pointer_over_focused();
+            windows.push((c, w));
+        }
+        for (c, _) in &mut windows {
+            c.roundtrip();
+        }
+        // The third window to workspace 2; the first two tile workspace 1 (halves).
+        server.on_server(|h| {
+            h.server.state.focus_window(crate::layout::WindowId(3));
+            h.chord(&[ALT, SHIFT, TWO]);
+        });
+        for (c, w) in &mut windows {
+            c.roundtrip();
+            c.ack_and_commit(w);
+        }
+        // The panel: 680 x 200 centred on 800 x 600, at (60, 200).
+        let panel = shell.map_layer(&LayerSpec::centered(
+            Layer::Overlay,
+            (680, 200),
+            KeyboardInteractivity::None,
+        ));
+        server.on_server(|h| {
+            h.pointer_to(790.0, 590.0);
+            h.key(SUPER, KeyState::Pressed);
+            h.chord(&[TAB]);
+            h.server.state.workspace_switcher_reveal_now();
+        });
+        shell.dispatch_until("shown", |e| !e.shell.ws_shown.is_empty());
+        // Cards of 200 x 150 (the screen's shape at a quarter).
+        let rects: Vec<u8> = [20, 20, 200, 150, 240, 20, 200, 150, 460, 20, 200, 150]
+            .iter()
+            .flat_map(|v: &i32| v.to_ne_bytes())
+            .collect();
+        shell.shell().set_workspace_previews(&panel.surface, rects);
+        shell.roundtrip();
+        (shell, panel, windows)
+    });
+    for _ in 0..5 {
+        harness.step();
+    }
+    let frame = frame_with_cursor(&mut renderer, &harness.server.state);
+    let at = |x: usize, y: usize| {
+        let i = (y * 800 + x) * 4;
+        [frame[i], frame[i + 1], frame[i + 2]]
+    };
+    let rgb = |c: u32| {
+        let [b, g, r, _] = c.to_le_bytes();
+        [r, g, b]
+    };
+    let panel = [0x20, 0x40, 0x60];
+    let (x0, y0) = (60 + 20, 200 + 20);
+    // Workspace 1: the first window on the left half of its card, the second right.
+    assert_eq!(at(x0 + 50, y0 + 75), rgb(COLORS[0]), "card 1, left");
+    assert_eq!(at(x0 + 150, y0 + 75), rgb(COLORS[1]), "card 1, right");
+    assert_eq!(at(x0 - 2, y0 + 75), panel, "not beyond the card");
+    // Workspace 2 (hidden): its window's last picture fills its card.
+    assert_eq!(at(x0 + 220 + 100, y0 + 75), rgb(COLORS[2]), "card 2");
+    // The harness has no gaps: the tile fills the card but its rounded corner (3).
+    assert_eq!(at(x0 + 220, y0), panel, "the rounded corner");
+    assert_eq!(
+        at(x0 + 220 + 2, y0 + 2),
+        rgb(COLORS[2]),
+        "inside the corner"
+    );
+    // The empty one at the end: nothing on it.
+    assert_eq!(at(x0 + 440 + 100, y0 + 75), panel, "card 3 is empty");
+    std::mem::forget(kept);
+}

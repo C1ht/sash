@@ -1893,14 +1893,18 @@ impl Popover {
 
 /// Where a popover goes: anchored to the dock's edge, `ABOVE` past the dock zone,
 /// centred on `control` (the dock surface's coordinates), kept `EDGE` from the screen
-/// edges. `output` and `dock` are logical sizes.
+/// edges. `output` and `dock` are logical sizes. `unreserved` is the part of the dock's
+/// zone the compositor does not leave out of the usable area (all of it while the dock
+/// hides, `dock.autohide`; else 0).
 pub fn spec(
     side: Side,
     output: (u32, u32),
     dock_size: (u32, u32),
     control: Rect,
     size: (u32, u32),
+    unreserved: i32,
 ) -> PanelSpec {
+    let above = ABOVE + unreserved;
     let (ow, oh) = (output.0 as i32, output.1 as i32);
     let (dw, dh) = (dock_size.0 as i32, dock_size.1 as i32);
     let (w, h) = (size.0 as i32, size.1 as i32);
@@ -1919,7 +1923,7 @@ pub fn spec(
                     left: true,
                     right: false,
                 },
-                [0, 0, ABOVE, left],
+                [0, 0, above, left],
             )
         }
         Side::Left | Side::Right => {
@@ -1933,9 +1937,9 @@ pub fn spec(
                     right: !left,
                 },
                 if left {
-                    [top, 0, 0, ABOVE]
+                    [top, 0, 0, above]
                 } else {
-                    [top, ABOVE, 0, 0]
+                    [top, above, 0, 0]
                 },
             )
         }
@@ -2620,15 +2624,32 @@ mod tests {
     fn a_popover_sits_over_its_control_inside_the_screen() {
         let control = Rect::new(700, 31, 34, 34);
         // A 1000 wide dock centred on 2000: the control's centre at 500 + 717.
-        let s = spec(Side::Bottom, (2000, 1200), (1000, 97), control, (377, 400));
+        let s = spec(
+            Side::Bottom,
+            (2000, 1200),
+            (1000, 97),
+            control,
+            (377, 400),
+            0,
+        );
         assert_eq!(s.margins, Some([0, 0, ABOVE, 500 + 717 - 188]));
+        // The dock hiding (it reserves nothing): 8 past its whole zone.
+        let s = spec(
+            Side::Bottom,
+            (2000, 1200),
+            (1000, 97),
+            control,
+            (377, 400),
+            110,
+        );
+        assert_eq!(s.margins, Some([0, 0, 110 + ABOVE, 500 + 717 - 188]));
         assert!(s.anchor.bottom && s.anchor.left);
         // Near the right edge: kept 13 inside.
         let far = Rect::new(990, 31, 10, 34);
-        let s = spec(Side::Bottom, (1100, 900), (1000, 97), far, (377, 400));
+        let s = spec(Side::Bottom, (1100, 900), (1000, 97), far, (377, 400), 0);
         assert_eq!(s.margins, Some([0, 0, ABOVE, 1100 - 13 - 377]));
         // A left dock: beside it, centred on the control vertically.
-        let s = spec(Side::Left, (2000, 1200), (97, 800), control, (377, 400));
+        let s = spec(Side::Left, (2000, 1200), (97, 800), control, (377, 400), 0);
         assert_eq!(s.margins, Some([200 + 31 + 17 - 200, 0, 0, ABOVE]));
         assert!(s.anchor.left && s.anchor.top);
     }

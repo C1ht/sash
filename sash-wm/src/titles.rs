@@ -391,6 +391,12 @@ impl Sash {
                 })
                 .unwrap_or_default()
         });
+        self.set_title_text(id, text);
+    }
+
+    /// Window `id`'s title is now `text` (an xdg title, or an X11 window's
+    /// _NET_WM_NAME / WM_NAME): a frame comes when the rate limit allows.
+    pub fn set_title_text(&mut self, id: WindowId, text: ClientText) {
         match self.titles.set(id, text, Instant::now()) {
             Some(wait) if wait.is_zero() => self.request_redraw(),
             Some(wait) => {

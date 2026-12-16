@@ -354,8 +354,8 @@ impl Sash {
                 && self
                     .windows
                     .by_id(id)
-                    .and_then(|m| m.window.toplevel())
-                    .is_some_and(|t| crate::blur::region_of(t.wl_surface()).is_some()))
+                    .and_then(|m| crate::xwayland::surface_of(&m.window))
+                    .is_some_and(|s| crate::blur::region_of(&s).is_some()))
             .then_some(self.settings.values.transparency),
         }
     }
@@ -665,8 +665,10 @@ impl Sash {
             );
         }
         self.windows.set_server_side(id, server_side, integrated);
-        self.windows.layout.set_server_side(id, server_side);
-        self.windows.layout.set_integrated(id, integrated);
+        if let Some(layout) = self.windows.layout.layout_of_mut(id) {
+            layout.set_server_side(id, server_side);
+            layout.set_integrated(id, integrated);
+        }
         if toplevel.is_initial_configure_sent() {
             self.windows.reply_due(id);
             self.arrange();

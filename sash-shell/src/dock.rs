@@ -1,13 +1,22 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The dock (docs/design.md, "Dock"; docs/design-reference/): 97 high (55 icons plus
-//! 2 x 21), radius 34, gap 8, 13 from the screen edge, reserving 13 + 97 = 110. Left to
+//! 2 x 21), radius 34, gap 8, 13 from the screen edge, reserving 13 + 97 = 110 (at the
+//! default icon size; `dock.icon_size` scales the icons, the thickness and the zone,
+//! and `dock.tray` off hides the tray capsule). Left to
 //! right: the launcher, the pinned apps, other running apps, one separator, the
 //! minimized windows, the clock. Indicators: none (not running), a 5 px dot (running),
 //! a 21 x 5 accent pill (focused; the launcher while it is open). The right zone holds
 //! the tray capsule (only while there are tray items; CLAUDE.md, "The tray"), the
 //! network and volume glyphs and the clock.
 //!
+//! Workspaces (owner, 2026-12-16; step W2; docs/design.md, "Dock", PROPOSAL): once
+//! sash-wm has told the workspaces, the right zone shows a capsule after the tray with
+//! a numbered chip per workspace in use and a + chip for the empty one at the end (a
+//! click shows it); the shown workspace's chip is the accent fill. The dock lists the
+//! windows of every workspace: an app whose windows are all on other workspaces shows
+//! a hollow dot (a 5 px ring) instead of the running dot, and a click on it shows the
+//! workspace of its most recent window.
 //! Pinned apps are kept in the shell's state (pins.rs). Every app tile, pinned or
 //! running, can be moved (owner, 2026-12-12, "like on Windows on the taskbar"): dragged
 //! along the dock it follows the pointer, drawn above the others, and takes its new
@@ -36,7 +45,9 @@ use sash_ui::{
 
 use crate::{apps::Apps, clock::Local};
 
-/// Metrics (docs/design.md).
+/// Metrics (docs/design.md), at the default icon size; `dock.icon_size` (owner,
+/// 2026-12-16) changes the icon, and with it the tile, the dock's thickness and its
+/// zone (`height` and `zone`): the padding, gap and margin stay.
 pub const ICON: i32 = 55;
 pub const PADDING: i32 = 21;
 pub const GAP: i32 = 8;
@@ -44,6 +55,29 @@ pub const HEIGHT: i32 = ICON + 2 * PADDING;
 pub const MARGIN: i32 = 13;
 /// The first-party panel rule: the visible size plus the margin.
 pub const ZONE: i32 = HEIGHT + MARGIN;
+
+/// The dock's thickness with icons of `icon` px.
+pub const fn height(icon: i32) -> i32 {
+    icon + 2 * PADDING
+}
+
+/// The dock's zone with icons of `icon` px: its thickness plus its margin.
+pub const fn zone(icon: i32) -> i32 {
+    height(icon) + MARGIN
+}
+
+/// The icon size `dock.icon_size` asks for (the value sash-wm checked: one of the
+/// offered sizes); anything else, or nothing yet, is the default.
+pub fn icon_size(value: &str) -> i32 {
+    match value.parse::<i32>() {
+        Ok(size) if ICON_SIZES.contains(&size) => size,
+        _ => ICON,
+    }
+}
+
+/// The icon sizes sash-wm offers (sash-wm's settings.rs, DOCK_ICON_SIZES; docs/design.md,
+/// "Dock", PROPOSAL).
+pub const ICON_SIZES: [i32; 5] = [34, 44, 55, 72, 89];
 pub const RADIUS: f32 = 34.0;
 /// The separator's length, and its margin on each side (docs/design.md, "PANELS":
 /// 1 x 34, margin 0 9).
@@ -65,6 +99,11 @@ const TRAY_PADDING: i32 = 8;
 const TRAY_GAP: i32 = 8;
 const TRAY_ICON: i32 = 21;
 const TRAY_CHEVRON: i32 = 13;
+/// The workspaces' chips (PROPOSAL W2): 21 square (the switcher's number chip), radius
+/// 6 (the minimized badge's), the + glyph 15.
+const WORKSPACE_CHIP: i32 = 21;
+const WORKSPACE_CHIP_RADIUS: f32 = 6.0;
+const WORKSPACE_PLUS: i32 = 15;
 
 /// A tray item as the capsule shows it.
 #[derive(Clone)]
@@ -99,6 +138,8 @@ pub enum DockEvent {
     Tray(u64),
     /// The tray's chevron: the items not in the capsule, over its rectangle.
     TrayMore(Rect),
+    /// A workspace's chip: show that workspace (0 is workspace 1).
+    Workspace(usize),
     /// A tray item's menu (a right click, or the Menu key), over its rectangle.
     TrayMenu(u64, Rect),
 }
@@ -111,6 +152,8 @@ pub struct Win {
     pub state: u32,
     /// When it last had focus (a counter), to activate the most recent one.
     pub focused_at: u64,
+    /// The workspace it is on (sash_shell_v1 version 16; 0 before it is told).
+    pub workspace: usize,
 }
 
 pub const FOCUSED: u32 = 1;
@@ -143,6 +186,10 @@ impl Side {
 pub struct Dock {
     pub ui: Ui,
     pub side: Side,
+    /// The icon size (`dock.icon_size`).
+    icon: i32,
+    /// Whether the tray capsule shows (`dock.tray`); the items are kept either way.
+    tray_shown: bool,
     row: NodeId,
     items: Vec<(NodeId, Item)>,
     /// The app tiles' order (`Item::App` only): those shown, and running apps whose
@@ -168,16 +215,27 @@ pub struct Dock {
     chevron: Option<NodeId>,
     /// New pictures to swap in at the next `update`.
     tray_icons_new: bool,
+    /// The workspaces (count, the shown one) once sash-wm told them, what is built,
+    /// and each chip with its workspace.
+    workspaces: Option<(usize, usize)>,
+    workspaces_built: Option<(usize, usize)>,
+    workspace_nodes: Vec<(NodeId, usize)>,
     loader: Rc<RefCell<IconLoader>>,
 }
 
 impl Dock {
     pub fn new(theme: Theme, loader: Rc<RefCell<IconLoader>>, side: Side) -> Self {
+        Self::sized(theme, loader, side, ICON)
+    }
+
+    /// A dock with icons of `icon` px (one of ICON_SIZES).
+    pub fn sized(theme: Theme, loader: Rc<RefCell<IconLoader>>, side: Side, icon: i32) -> Self {
+        let thickness = height(icon);
         // A row along the bottom; a column on the left or right edge.
         let root = if side.vertical() {
-            Node::column().width(Size::Fixed(HEIGHT))
+            Node::column().width(Size::Fixed(thickness))
         } else {
-            Node::row().height(Size::Fixed(HEIGHT))
+            Node::row().height(Size::Fixed(thickness))
         }
         .padding(Insets::all(PADDING))
         .spacing(GAP)
@@ -189,6 +247,8 @@ impl Dock {
         Self {
             ui,
             side,
+            icon,
+            tray_shown: true,
             row,
             items: Vec::new(),
             order: Vec::new(),
@@ -204,8 +264,78 @@ impl Dock {
             tray_nodes: Vec::new(),
             chevron: None,
             tray_icons_new: false,
+            workspaces: None,
+            workspaces_built: None,
+            workspace_nodes: Vec::new(),
             loader,
         }
+    }
+
+    /// The dock made again on `side` with icons of `icon` px: the app tiles keep their
+    /// order and the tray its items (a new edge or size; the next `update` builds it).
+    pub fn remade(&self, side: Side, icon: i32) -> Self {
+        let mut dock = Self::sized(*self.ui.theme(), self.loader.clone(), side, icon);
+        dock.order = self.order.clone();
+        dock.tray = self.tray.clone();
+        dock.tray_shown = self.tray_shown;
+        dock.workspaces = self.workspaces;
+        dock.ui.set_glass(self.ui.glass());
+        dock
+    }
+
+    /// The icon size.
+    pub fn icon(&self) -> i32 {
+        self.icon
+    }
+
+    /// The dock's thickness (97 at the default size).
+    pub fn height(&self) -> i32 {
+        height(self.icon)
+    }
+
+    /// The dock's zone from its edge (110 at the default size).
+    pub fn zone(&self) -> i32 {
+        zone(self.icon)
+    }
+
+    /// Shows or hides the tray capsule (`dock.tray`); takes effect at `update`. The
+    /// items stay, so turning it on shows them at once.
+    pub fn set_tray_shown(&mut self, shown: bool) {
+        self.tray_shown = shown;
+    }
+
+    pub fn tray_shown(&self) -> bool {
+        self.tray_shown
+    }
+
+    /// The workspaces as sash-wm told them: how many (the empty one at the end
+    /// included) and the shown one. Takes effect at `update`.
+    pub fn set_workspaces(&mut self, count: usize, active: usize) {
+        self.workspaces = Some((count.max(1), active.min(count.max(1) - 1)));
+    }
+
+    /// The shown workspace (0 before sash-wm told it).
+    pub fn active_workspace(&self) -> usize {
+        self.workspaces.map_or(0, |(_, active)| active)
+    }
+
+    /// The chips' workspaces in order and whether each is the shown one (tests).
+    pub fn workspace_chips(&self) -> Vec<(usize, bool)> {
+        let active = self.active_workspace();
+        self.workspace_nodes
+            .iter()
+            .map(|(_, w)| (*w, *w == active))
+            .collect()
+    }
+
+    /// The rectangle of workspace `index`'s chip (the dock surface's coordinates).
+    pub fn workspace_rect(&self, index: usize) -> Option<Rect> {
+        let node = self
+            .workspace_nodes
+            .iter()
+            .find(|(_, w)| *w == index)
+            .map(|(n, _)| *n)?;
+        self.ui.tree().get(node).map(|n| n.rect())
     }
 
     pub(crate) fn icon_for(&self, apps: &Apps, entry: Option<usize>) -> Rc<dyn IconSource> {
@@ -302,15 +432,22 @@ impl Dock {
     ) -> bool {
         let wanted = self.wanted(apps, windows);
         let current: Vec<Item> = self.items.iter().map(|(_, i)| i.clone()).collect();
-        let tray_now = (
-            self.tray
-                .0
-                .iter()
-                .map(|t| (t.key, t.name.clone()))
-                .collect::<Vec<_>>(),
-            self.tray.1,
-        );
-        let rebuilt = wanted != current || self.time.is_none() || tray_now != self.tray_built;
+        let tray_now = if self.tray_shown {
+            (
+                self.tray
+                    .0
+                    .iter()
+                    .map(|t| (t.key, t.name.clone()))
+                    .collect::<Vec<_>>(),
+                self.tray.1,
+            )
+        } else {
+            (Vec::new(), false)
+        };
+        let rebuilt = wanted != current
+            || self.time.is_none()
+            || tray_now != self.tray_built
+            || self.workspaces != self.workspaces_built;
         if rebuilt {
             for child in self
                 .ui
@@ -365,13 +502,18 @@ impl Dock {
                     Item::Launcher => Node::tile(
                         SymbolIcon::new(self.loader.clone(), Symbol::Apps),
                         "Launcher",
-                        ICON,
+                        self.icon,
                         false,
                     )
                     .bare(),
                     Item::App(i) => {
                         let e = &apps.entries[*i];
-                        Node::tile(self.icon_for(apps, Some(*i)), e.name.clone(), ICON, false)
+                        Node::tile(
+                            self.icon_for(apps, Some(*i)),
+                            e.name.clone(),
+                            self.icon,
+                            false,
+                        )
                     }
                     Item::Window(id) => {
                         let w = windows.values().find(|w| &w.identifier == id);
@@ -383,7 +525,7 @@ impl Dock {
                             name
                         };
                         let minimized = w.is_some_and(|w| w.state & MINIMIZED != 0);
-                        Node::tile(self.icon_for(apps, entry), name, ICON, false)
+                        Node::tile(self.icon_for(apps, entry), name, self.icon, false)
                             .minimized(minimized)
                     }
                 };
@@ -416,6 +558,8 @@ impl Dock {
                 .add(self.row, zone.spacing(between).align(Align::Center));
             self.build_tray(zone, reach, vertical);
             self.tray_built = tray_now;
+            self.build_workspaces(zone, reach, vertical);
+            self.workspaces_built = self.workspaces;
             let glyph_button = |ui: &mut Ui, symbol: Symbol, name: &'static str| {
                 let button = ui.add(
                     zone,
@@ -492,27 +636,33 @@ impl Dock {
                     let mine = windows
                         .values()
                         .filter(|w| apps.for_app_id(&w.app_id) == Some(*i));
+                    let active = self.active_workspace();
                     let mut ind = Indicator::None;
                     for w in mine {
                         if w.state & FOCUSED != 0 {
                             ind = Indicator::Pill;
-                        } else if ind == Indicator::None {
+                        } else if w.workspace == active && ind != Indicator::Pill {
                             ind = Indicator::Dot;
+                        } else if ind == Indicator::None {
+                            // Only on other workspaces (so far): the hollow dot.
+                            ind = Indicator::Elsewhere;
                         }
                     }
                     ind
                 }
                 Item::Window(id) => {
-                    let state = windows
+                    let (state, workspace) = windows
                         .values()
                         .find(|w| &w.identifier == id)
-                        .map_or(0, |w| w.state);
+                        .map_or((0, 0), |w| (w.state, w.workspace));
                     if state & FOCUSED != 0 {
                         Indicator::Pill
                     } else if state & MINIMIZED != 0 {
                         // The badge says it (the mockup: no dot under a minimized
                         // window).
                         Indicator::None
+                    } else if workspace != self.active_workspace() {
+                        Indicator::Elsewhere
                     } else {
                         Indicator::Dot
                     }
@@ -520,7 +670,7 @@ impl Dock {
             };
             self.ui.set_indicator(*node, indicator);
         }
-        if !rebuilt && std::mem::take(&mut self.tray_icons_new) {
+        if !rebuilt && std::mem::take(&mut self.tray_icons_new) && self.tray_shown {
             // The same items: only their pictures may be new.
             for (tile, (node, _)) in self.tray.0.iter().zip(&self.tray_nodes) {
                 self.ui.set_icon(*node, tile.icon.clone());
@@ -563,7 +713,7 @@ impl Dock {
         self.tray_nodes.clear();
         self.chevron = None;
         let (tiles, more) = self.tray.clone();
-        if tiles.is_empty() && !more {
+        if !self.tray_shown || (tiles.is_empty() && !more) {
             return;
         }
         let around = if vertical {
@@ -641,6 +791,112 @@ impl Dock {
         }
     }
 
+    /// The workspaces' capsule (docs/design.md, "Dock", PROPOSAL W2), after the tray:
+    /// as the tray capsule (34 across, radius 13, the 8% fill, ends 8, gap 8), a chip
+    /// 21 square, radius 6, per workspace in use, its number 13/600; the shown one the
+    /// accent fill with the on-accent text, the others the secondary text with no fill;
+    /// then a + chip (the glyph 15) for the empty workspace at the end, unless it is
+    /// the shown one (then it has its number). Nothing until sash-wm told the
+    /// workspaces.
+    fn build_workspaces(&mut self, zone: NodeId, reach: i32, vertical: bool) {
+        self.workspace_nodes.clear();
+        let Some((count, active)) = self.workspaces else {
+            return;
+        };
+        let around = if vertical {
+            Insets {
+                top: reach,
+                bottom: reach,
+                ..Insets::default()
+            }
+        } else {
+            Insets {
+                left: reach,
+                right: reach,
+                ..Insets::default()
+            }
+        };
+        let wrap = self.ui.add(zone, Node::stack().padding(around));
+        let (capsule, ends) = if vertical {
+            (
+                Node::column().width(Size::Fixed(TRAY_HEIGHT)),
+                Insets {
+                    top: TRAY_PADDING,
+                    bottom: TRAY_PADDING,
+                    ..Insets::default()
+                },
+            )
+        } else {
+            (
+                Node::row().height(Size::Fixed(TRAY_HEIGHT)),
+                Insets {
+                    left: TRAY_PADDING,
+                    right: TRAY_PADDING,
+                    ..Insets::default()
+                },
+            )
+        };
+        let capsule = self.ui.add(
+            wrap,
+            capsule
+                .padding(ends)
+                .spacing(TRAY_GAP)
+                .align(Align::Center)
+                .fill(Paint::Overlay(Overlay::Pressed))
+                .radius(TRAY_RADIUS)
+                .group()
+                .named("Workspaces"),
+        );
+        // The empty one at the end shows as + unless it is the shown one.
+        let numbered = if active + 1 == count {
+            count
+        } else {
+            count - 1
+        };
+        for index in 0..count {
+            let shown = index == active;
+            let name = if index < numbered {
+                if shown {
+                    format!("Workspace {} (shown)", index + 1)
+                } else {
+                    format!("Workspace {}", index + 1)
+                }
+            } else {
+                "New workspace".to_owned()
+            };
+            let mut chip = Node::stack()
+                .width(Size::Fixed(WORKSPACE_CHIP))
+                .height(Size::Fixed(WORKSPACE_CHIP))
+                .align(Align::Center)
+                .radius(WORKSPACE_CHIP_RADIUS)
+                .pressable(name);
+            if shown {
+                chip = chip.fill(Paint::Accent);
+            }
+            let chip = self.ui.add(capsule, chip);
+            if index < numbered {
+                self.ui.add(
+                    chip,
+                    Node::label((index + 1).to_string())
+                        .text_style(TextStyle::HEADER)
+                        .level(if shown {
+                            TextLevel::OnAccent
+                        } else {
+                            TextLevel::Secondary
+                        }),
+                );
+            } else {
+                self.ui.add(
+                    chip,
+                    Node::icon(SymbolIcon::new(self.loader.clone(), Symbol::Plus))
+                        .icon_size(WORKSPACE_PLUS)
+                        .level(TextLevel::Secondary),
+                );
+            }
+            self.workspace_nodes.push((chip, index));
+        }
+    }
+
     /// The item a tile stands for.
     pub fn item(&self, node: NodeId) -> Option<&Item> {
         self.items.iter().find(|(n, _)| *n == node).map(|(_, i)| i)
@@ -670,6 +926,14 @@ impl Dock {
                     .tree()
                     .get(node)
                     .map(|n| DockEvent::TrayMore(n.rect())),
+                UiEvent::Activated(node)
+                    if self.workspace_nodes.iter().any(|(n, _)| *n == node) =>
+                {
+                    self.workspace_nodes
+                        .iter()
+                        .find(|(n, _)| *n == node)
+                        .map(|(_, w)| DockEvent::Workspace(*w))
+                }
                 UiEvent::Activated(node) if self.tray_nodes.iter().any(|(n, _)| *n == node) => self
                     .tray_nodes
                     .iter()
@@ -900,13 +1164,15 @@ impl Dock {
         Some(slot)
     }
 
-    /// The size the dock asks for: its content along its edge, 97 across.
+    /// The size the dock asks for: its content along its edge, its thickness (97 at
+    /// the default size) across.
     pub fn size(&mut self) -> (u32, u32) {
         let (w, h) = self.ui.natural_size();
+        let thick = self.height();
         if self.side.vertical() {
-            (HEIGHT as u32, h.max(HEIGHT) as u32)
+            (thick as u32, h.max(thick) as u32)
         } else {
-            (w.max(HEIGHT) as u32, HEIGHT as u32)
+            (w.max(thick) as u32, thick as u32)
         }
     }
 
@@ -943,6 +1209,7 @@ mod tests {
             app_id: app_id.into(),
             state,
             focused_at: 0,
+            workspace: 0,
         }
     }
 
@@ -956,6 +1223,74 @@ mod tests {
         let size = dock.size();
         View::configure(&mut dock.ui, size);
         dock.app_tiles()
+    }
+
+    /// `dock.icon_size` (owner, 2026-12-16): the tiles, the dock's thickness and its zone
+    /// follow the icon size; a remade dock keeps the app tiles' order.
+    #[test]
+    fn the_icon_size_sizes_the_tiles_the_thickness_and_the_zone() {
+        assert_eq!((height(ICON), zone(ICON)), (HEIGHT, ZONE));
+        assert_eq!((HEIGHT, ZONE), (97, 110), "the default: 13 + 97 = 110");
+        assert_eq!(icon_size(""), ICON);
+        assert_eq!(icon_size("56"), ICON);
+        assert_eq!(icon_size("89"), 89);
+        let apps = apps();
+        let mut windows = HashMap::new();
+        windows.insert(1, win("o", "org.example.Other", 0));
+        windows.insert(2, win("f", "org.example.Fourth", 0));
+        let mut small = dock();
+        let order = shown(&mut small, &apps, &windows);
+        assert!(small.move_tile(&order[1], 0));
+        let order = shown(&mut small, &apps, &windows);
+        let width = small.size().0;
+        for icon in ICON_SIZES {
+            let mut d = small.remade(Side::Bottom, icon);
+            assert_eq!(
+                shown(&mut d, &apps, &windows),
+                order,
+                "{icon}: the order kept"
+            );
+            assert_eq!(d.size().1, (icon + 2 * PADDING) as u32, "{icon}: thickness");
+            assert_eq!(d.zone(), icon + 2 * PADDING + MARGIN);
+            for item in d.items() {
+                let r = d.tile_rect(&item).expect("a tile");
+                assert_eq!((r.w, r.h), (icon, icon), "{icon}: a square tile");
+                assert_eq!(r.y, PADDING, "{icon}: 21 from the dock's edge");
+            }
+            // Larger icons, a longer dock.
+            assert_eq!(d.size().0 > width, icon > ICON, "{icon}");
+            let mut side = small.remade(Side::Left, icon);
+            let _ = shown(&mut side, &apps, &windows);
+            assert_eq!(side.size().0, (icon + 2 * PADDING) as u32, "{icon}: across");
+        }
+    }
+
+    /// `dock.tray` off (owner, 2026-12-16): no capsule and no chevron; the items are
+    /// kept, so on again they show at once.
+    #[test]
+    fn the_tray_can_be_hidden_and_keeps_its_items() {
+        let apps = apps();
+        let windows = HashMap::new();
+        let mut d = dock();
+        let loader = Rc::new(RefCell::new(IconLoader::system()));
+        let tile = |key| TrayTile {
+            key,
+            icon: SymbolIcon::new(loader.clone(), Symbol::App),
+            name: "Item".into(),
+        };
+        d.set_tray(vec![tile(1), tile(2)], true);
+        let _ = shown(&mut d, &apps, &windows);
+        let with = d.size().0;
+        assert_eq!(d.tray_rects().0.len(), 2);
+        assert!(d.tray_rects().1.is_some(), "the chevron");
+        d.set_tray_shown(false);
+        let _ = shown(&mut d, &apps, &windows);
+        assert_eq!(d.tray_rects(), (Vec::new(), None), "nothing of the tray");
+        assert!(d.size().0 < with, "the dock is shorter");
+        d.set_tray_shown(true);
+        let _ = shown(&mut d, &apps, &windows);
+        assert_eq!(d.tray_rects().0.len(), 2, "back at once");
+        assert_eq!(d.size().0, with);
     }
 
     /// The app list read again with a new app sorted in front (CLAUDE.md, "Software"):

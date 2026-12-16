@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The Calculator in sash-wm (owner, 2026-12-15; docs/plan.md "Calculator"): its small
-//! role (tests/shell_protocol.rs), sash_shell_v1.start_calculator (version 11): one
-//! instance, and a second start brings its window forward.
+//! role (tests/shell_protocol.rs), sash_shell_v1.start_calculator (version 11): a
+//! second start brings its window forward (another copy is start_new: new_instances).
 
 use wayland_client::Connection;
 

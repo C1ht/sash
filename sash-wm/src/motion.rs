@@ -228,6 +228,8 @@ pub struct Motion {
     now: Instant,
     /// The duration for changes seen at the next update (a keyboard step).
     next: Option<Duration>,
+    /// The next update jumps (a workspace switch: its windows are not opening).
+    jump_next: bool,
     /// Tests: the clock, moved by hand.
     #[cfg(test)]
     fake: Option<Instant>,
@@ -248,6 +250,7 @@ impl Default for Motion {
             output: None,
             now: Instant::now(),
             next: None,
+            jump_next: false,
             #[cfg(test)]
             fake: None,
         }
@@ -287,6 +290,11 @@ impl Motion {
         self.next = Some(duration);
     }
 
+    /// Everything seen at the next update jumps (a workspace switch).
+    pub fn next_jumps(&mut self) {
+        self.jump_next = true;
+    }
+
     fn clock(&self) -> Instant {
         #[cfg(test)]
         if let Some(fake) = self.fake {
@@ -318,7 +326,8 @@ impl Motion {
         let first = self.output.is_none();
         let output_changed = self.output.replace(output).is_some_and(|o| o != output);
         let duration = self.next.take().unwrap_or(TRAVEL);
-        let jump = instant || first || output_changed || !self.enabled;
+        let jump_next = std::mem::take(&mut self.jump_next);
+        let jump = instant || first || output_changed || !self.enabled || jump_next;
         let mut last = HashMap::with_capacity(windows.len());
         let mut last_focus = HashMap::with_capacity(windows.len());
         self.focus_started.clear();

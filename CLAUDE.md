@@ -96,7 +96,10 @@ change this file without the owner's approval.
     rounded and every edge has the hairline border.
   - The dock's zone is 13 + 97 = 110 px for a dock at the bottom, left or
     right; windows start 123 px from that screen edge (zone plus outer
-    gap).
+    gap). At other `dock.icon_size` values the zone is the icon
+    + 55; with `dock.autohide` on the dock reserves none: it slides across its
+    edge only (drawn by sash-wm), a 1 px edge strip brings it back, and it never
+    comes over a fullscreen window (owner, 2026-12-16).
   - Unfocused windows are dimmed: 14% in the dark theme, 4% in the light
     theme.
 - Two new settings on the closed list (see "Settings and
@@ -429,8 +432,7 @@ change this file without the owner's approval.
 - Started by sash-wm like Settings (owner, after the answers): /usr/bin/sash-files on
   the fixed list, with its own privileged role that may only read the settings and
   ask for blur (never change a setting, never layer-shell or the window list). The
-  shell asks sash-wm to start it (a request with no path or string); one instance,
-  as Settings. Started any other way it is an ordinary client: the default dark
+  shell asks sash-wm to start it (a request with no path or string); several windows (owner, 2026-12-16: every app but Settings). Started any other way it is an ordinary client: the default dark
   theme, no blur. Apps it opens are ordinary clients.
 - The top row: Sash's server-side bar as for Settings (option A); the tabs and
   toolbar inside the window.
@@ -442,6 +444,12 @@ change this file without the owner's approval.
   a file of mode 0600 under ~/.local/state/sash/, never folder contents or names.
 - .desktop parsing, the default-app rules and launching move from sash-shell into
   sash-ui (no new crate).
+- Opening a folder in Files (owner, 2026-12-16): Files offers itself for folders in
+  Settings > Apps; when it is the folder's default, the shell sends the folder through
+  sash-wm (`sash_files_v1`, version 1, like the Text Editor's open: only the shell may
+  send; sash-wm checks only an absolute path of bounded length, starts Files if
+  needed, and never opens, logs or records it) and Files goes there. The path bar can
+  be typed in (a click on it or Ctrl+L; `~` and absolute paths).
 - File names and paths are untrusted text (client text): never logged or recorded.
 - Steps F1 (browsing), F2 (file operations, Trash with Undo, drag and drop), F3 (tabs
   and drives); a report and a STOP after each.
@@ -451,7 +459,7 @@ change this file without the owner's approval.
 - docs/app-store-investigation.md, with the owner's answers. The crate and binary
   sash-software, shown as "Software", to mockup 16 (values in docs/design.md).
 - Started by sash-wm like Files: /usr/bin/sash-software on the fixed list, with the
-  same small role as Files (read the settings, ask for blur); one instance; the shell
+  same small role as Files (read the settings, ask for blur); several windows; the shell
   asks sash-wm to start it. Sash's server-side bar (option A); the search, Updates and
   the sidebar inside the window.
 - Flatpak is always supported: installs go to the user's installation (`--user`: no
@@ -491,7 +499,7 @@ change this file without the owner's approval.
   sash-text-editor, shown as "Text Editor", to the design 17 (values in
   docs/design.md).
 - Started by sash-wm like Files (option b): /usr/bin/sash-text-editor on the fixed
-  list, with Files' small role (read the settings, ask for blur); one instance. Opening
+  list, with Files' small role (read the settings, ask for blur); several windows. Opening
   a file goes through sash-wm: a privileged request carrying the file's path, sent only
   by the shell and Files; sash-wm relays it to the editor (starting it when it is not
   running) and never opens, logs or records the path. A text file opened any other way
@@ -530,7 +538,7 @@ change this file without the owner's approval.
 
 - The crate and binary sash-gallery, shown as "Gallery", to mockup 25 (library,
   viewer, video, edit); its icon is the owner's photos.svg. Started by sash-wm like
-  Software (fixed list, Files' small role), one instance.
+  Software (fixed list, Files' small role), several windows.
 - Video through GStreamer with the gstreamer-rs crates (MIT/Apache; the GStreamer
   libraries are LGPL). Not mpv or FFmpeg (GPL in Debian).
 - jpeg-encoder (saving edited copies) and kamadak-exif (camera details) approved.
@@ -541,7 +549,7 @@ change this file without the owner's approval.
 
 - The crate and binary sash-system-monitor, shown as "System monitor", to mockups
   26, 27 and 28; its icon is the owner's system-monitor.svg. Started by sash-wm like
-  Software (fixed list, Files' small role), one instance.
+  Software (fixed list, Files' small role), several windows.
 - Left out for now: "Everyone" (other users' processes; it needs polkit).
 - Built: "Not responding" (sash-wm pings windows and tells the monitor which do not
   answer, a privileged path), graphics usage where the driver reports it (else
@@ -555,7 +563,7 @@ change this file without the owner's approval.
 
 - The crate and binary sash-calculator, shown as "Calculator", to mockup 32 (basic,
   scientific, history, convert). Started by sash-wm like Gallery (fixed list, Files'
-  small role), one instance; Sash's server-side bar (option A).
+  small role), several windows; Sash's server-side bar (option A).
 - Currency is online and can be turned off completely: the European Central Bank's
   daily euro reference rates, fetched at most once a day and cached. One setting,
   `calculator.online` (on by default), on the closed list and in Settings > Privacy;
@@ -605,10 +613,143 @@ change this file without the owner's approval.
   keybind off but the VT switch, no state written.
 - A list of users (UID 1000 and up, a real shell; pictures from AccountsService) with
   the last one picked; a session picker over /usr/share/wayland-sessions with the last
-  one picked; a built-in wallpaper; the lock screen's power buttons.
+  one picked; the chosen user's lock screen picture (owner, 2026-12-16: their shell
+  keeps it as the lock screen draws it, blurred or a colour as a PNG, in
+  /var/lib/sash/greeter/<uid>/, a 1777 folder the owner makes once; the
+  greeter takes it only from a folder and file owned by that uid), else a built-in
+  wallpaper; the lock screen's power buttons.
 - User names, passwords and PAM messages are client text: never logged or recorded.
 - Tests use a fake greetd socket; the first real run is the owner's. Claude never
   enables or disables a login service. A `sash.desktop` session file comes with it.
+
+## Several windows of an app (owner, 2026-12-16)
+
+- Every first-party app but Settings may have several windows (each its own process,
+  started by sash-wm through sash_shell_v1 `start_new`, version 13, at most 16 per
+  app). A path sent to an app goes to its most recently focused window.
+- A middle-click or a Shift+click on a dock icon, or the dock menu's New window, opens
+  another window of any app (a third-party app is started again). A plain click is
+  unchanged. Settings is only brought forward.
+
+## Settings to the mockups 40 to 47 (owner, 2026-12-16)
+
+- Settings matches the mockups 40 to 47 (values in docs/design.md). Kept as before
+  (owner): fixed gaps, window buttons on the left, no minimise button, three blur
+  choices, and no notification text on the lock screen (its choices: hidden, count only).
+- New: dock icon size, dock auto-hide, show the tray, the launcher key; the lock preset
+  gains the picture source, its blur, the clock position, the date, what notifications
+  show and widgets in three places (replacing one row of 6 cells).
+- Built now (docs/system-settings-investigation.md, docs/privacy-updates-investigation.md):
+  a Wi-Fi hotspot and VPN on/off with WireGuard import (user-owned connections), read-only
+  disk encryption and firewall status, the user list with your own name and picture,
+  Updates (Flatpak updates and a read-only system line). Shown as "Not available": firewall
+  on/off, adding users, screen recording. Left out: crash reports, "ask for the password".
+  "Lock when the computer goes to sleep" shows as always (Sash always locks first).
+- New keys on the closed list: `privacy.recent_files` (off hides and clears Recent in the
+  launcher and Files, with Undo) and global camera, location and microphone switches
+  through the portal's lockdown (they stop only apps that ask through the portal).
+- The launcher's app menu gets New window while the app has a window (not Settings).
+- Workspaces next (docs/display-workspaces-investigation.md), then scale, rotation, VRR
+  and more than one display, each its own milestone.
+- As built (2026-12-16):
+  - Slow reads (Users, Privacy, Keyboard, Storage, Updates, About) run on a worker
+    thread in Settings. Users changes only your own name and picture through
+    AccountsService. Updates lists Flatpak user updates by `/usr/bin/flatpak remote-ls
+    --updates --user` and opens Software there. Names, app ids and paths are client text.
+  - Settings opens Software at Updates or at an app's page through sash-wm
+    (`sash_software_v1`, version 1, like Files' open): only Settings sends; sash-wm
+    accepts only "updates" or an app id, starts Software if needed, keeps at most 16
+    places waiting and never logs or records one.
+  - Apps lists the user's Flatpak apps with their size; Uninstall asks first and goes
+    through sash-software's flatpak worker (sash-settings depends on sash-software).
+  - Displays: sash-wm sends `monitor.connector` and `monitor.size_mm` (read-only, not
+    settings); Identify sets `monitor.identify`, which sash-wm relays once (never at
+    bind, never stored) and the shell shows as the display's number for 2 s, never while
+    locked. Night light in Settings is a switch, a schedule (Always on, Manual), hours on
+    a sub-page and warmth in three stops, all on the existing `night_light` keys. Scale,
+    Orientation and Variable refresh rate show Not available; Balance, the input meter
+    and Alerts are not built. The time zone is one long dropdown with search.
+  - Network and Bluetooth (mockups 40, 41, 44, 45): Add a VPN lists the .conf files in
+    ~/Downloads and ~ (no file picker); Sash parses WireGuard files itself and never runs
+    their hooks; the connection is the user's only. VPNs that need a password show but
+    cannot be switched on (no secret agent). The hotspot is "Sash hotspot", WPA2, a
+    generated 12-letter password, the user's only; while it runs Wi-Fi counts as not
+    connected. Proxy and Bluetooth file receiving show Not available. Battery comes from
+    BlueZ Battery1. Pages that do not scroll keep to 12 rows and say how many are cut.
+  - Lock screen page (mockup 46): a live preview, one row for the presets (Use, Delete
+    with Undo, a dropdown ending in New preset), Picture, Clock and "Shown when locked";
+    the widget editor (mockup 47) places widgets on the zoomed places by mouse and by
+    keyboard.
+  - Notifications: Do not disturb is relayed by sash-wm as `notifications.dnd` (never
+    stored, off at each login, set by the shell and Settings only). A per-app rule is
+    matched by the desktop-entry hint, else the app name read as an id, else the
+    installed entry; Panel only keeps it with no banner, Off closes it as expired,
+    whatever the urgency.
+
+## Screenshots, X11 apps and screen sharing (owner, 2026-12-16)
+
+- docs/capture-x11-investigation.md, with the owner's answers.
+- Screenshots: built in. Print the whole screen, Shift+Print a region, Alt+Print a window;
+  sash-wm captures in-process (a release module) and hands the shell the picture; the shell
+  draws the region selector, saves a PNG (0600) in ~/Pictures/Screenshots, copies it to the
+  clipboard (a shell-only request may set the selection without focus: a narrow exception)
+  and shows a notification with Open.
+- The Screenshot and Access portals are served by the shell with Sash's own consent dialogs;
+  Settings > Privacy lists the granted apps and can remove them.
+- X11 apps: Smithay's X11 window manager (the `xwayland` feature) with one shared Xwayland
+  (/usr/bin/Xwayland, root-owned, started with PATH=/usr/bin) at login, restarted when it
+  exits. The X11 clipboard bridge is allowed: an exception to "sash-wm never touches a
+  payload", for X11 transfers only. X11 apps can see each other (inherent), never Wayland
+  windows. An X11 window's pid is not trusted for the focus rules.
+- As built (2026-12-16): sash_shell_v1 version 17 (`screenshot`, `screenshot_failed`,
+  `take_screenshot`, `set_screenshot_selection`); the keys are global and do nothing while
+  locked; the capture module is `sash-wm/src/screenshot.rs` (a release module); pictures
+  for apps go to `$XDG_RUNTIME_DIR/sash-screenshots`; the Access (1) and Screenshot (2)
+  backends answer only the owner of `org.freedesktop.portal.Desktop`; an unanswered dialog
+  stores nothing.
+- Xwayland as built (2026-12-16): never in greeter mode; restarted 0.5 s after an exit;
+  an exit within 5 s of ready or a start error is a failure, retried after 0.5, 1, 2 and
+  4 s, and after 5 in 60 s it is not started again. DISPLAY goes to the shell, the apps it
+  starts and the recovery terminal. Transients, dialogs, utility, splash, toolbar, modal
+  and fixed-size X11 windows float; override-redirect windows are placed as asked and
+  never managed; Motif "no decorations" means no bar; title and WM_CLASS are client text.
+  A second seat with no global (`sash-x11-focus`) only gives X input focus. The clipboard:
+  CLIPBOARD only, set, announced or read only while an X11 window has the keyboard, the
+  M10 caps, X reads sharing one rate; `smithay::xwayland` logs capped at error. Scale 1
+  only.
+- Screen sharing after screenshots: ext-image-copy-capture-v1 for the shell only, the shell
+  serves ScreenCast and produces the PipeWire stream (the pipewire crate, MIT; trixie
+  libpipewire-0.3-dev, libspa-0.2-dev, libclang-dev to build); a picker every time; a dock
+  indicator with Stop.
+
+## Workspaces (owner, 2026-12-16; W1 built)
+
+- docs/display-workspaces-investigation.md. Dynamic per monitor: one empty workspace at the
+  end; an emptied workspace closes when left (never while shown); numbers are positions.
+- Each workspace has its own tree, floating windows, focus history, snapped groups and
+  fullscreen. The default mode stays per monitor; float all, tile all and the quick
+  settings Layout switch act on the shown workspace (superseding "per monitor").
+- Windows on a hidden workspace are not drawn, get no frame callbacks, get the xdg
+  suspended state, hold no idle inhibition; their popups are dismissed.
+- An xdg-activation for a window on another workspace marks it needs-attention and does
+  not switch; a dock click or a second start of the app switches.
+- Keys: mod+1..9 go to a workspace (past the end: the empty one), mod+Shift+1..9 send the
+  focused window there, mod+scroll steps. Alt+Tab lists the shown workspace. No switch
+  animation yet. A dialog moves with its parent's family.
+- Known limit: a window that unmaps on a hidden workspace and maps again returns on the
+  shown one.
+- W2 (built): sash_shell_v1 version 16: `workspaces` and `window_workspace` events, sent
+  only on change; `activate_workspace` and `move_to_workspace`. The dock shows a capsule of
+  workspace chips after the tray and lists windows from every workspace; an app only on
+  other workspaces shows a hollow dot, and a click on it shows its workspace. A single
+  window's menu has "Move to workspace N".
+- W3 (built): the workspace switcher on Super+Tab and Super+Shift+Tab (nested:
+  mod+Ctrl+Tab and mod+Ctrl+Shift+Tab, every build), like the window switcher: sash-wm
+  draws each workspace's live windows into the cards the shell's panel reports. It opens
+  on the next workspace, wraps, switches on a tap under 120 ms and when the key is let
+  go; Esc cancels; pointing selects, a click switches. mod+1 to mod+9 show it for 600 ms
+  without input. Not built: icons on the tiles, dragging onto a card, the swipe, other
+  workspaces' windows in the window switcher.
 
 ## Window switcher (owner, 2026-12-15)
 
@@ -618,8 +759,7 @@ change this file without the owner's approval.
   cancels; letting go of Alt switches; pointing selects, a click switches.
 - sash-wm owns the switcher and draws the live previews into the rectangles the
   shell's panel reports (sash_shell_v1 version 10); the shell draws the panel.
-- Super+Tab does nothing until workspaces. The workspace switcher (docs/design.md,
-  "WORKSPACE SWITCHER") is saved, not built.
+- Superseded (owner, after W3): Super+Tab is the workspace switcher ("Workspaces").
 
 ## A comprehensive Settings (owner, 2026-12-13)
 
@@ -667,12 +807,17 @@ change this file without the owner's approval.
   (a lock wallpaper, "also the desktop wallpaper", widgets) are made, edited, used and
   deleted only in Settings (a Lock screen page with live previews); a new preset
   starts empty; at most 8.
-- The widgets sit in one row of 6 cells where the media card was (the bottom block);
-  sizes 1 x 1, 2 x 1 and 3 x 1, as many as fit. Only the music widget takes input
+- Superseded (owner, 2026-12-16, mockup 47): the widgets sit in three places (left and
+  right 3 x 2 cells, the centre one 2 x 1 under the cards), side sizes 1x1, 1x2, 1x3,
+  2x1 and 2x2 (rows x columns); old one-row presets are moved into the places.
+- The preset also holds the picture source (desktop, colour, folder, its own), its blur,
+  the clock position (top, middle, bottom left), the date, and what notifications show
+  (count or hidden). Only the music widget takes input
   while locked. The preset format leaves room for the clock's style later.
 - New keys on the closed settings list: `lock.preset` and `lock.preset.1` to
   `lock.preset.8` (validated by sash-wm, which never opens their paths).
-- The lock screen shows no account name; the avatar sits in the bottom left corner.
+- The lock screen shows no account name; the avatar sits in the bottom left corner
+  (centred above the password field when the clock is in the bottom left).
 - Weather is a widget that can be turned off completely; its provider is investigated
   and reported first (K4). Steps K1 to K4, a report and a STOP after each.
 
@@ -2307,6 +2452,20 @@ change this file without the owner's approval.
   Do not claim full xdg-shell spec conformance.
 - Negative `xdg_toplevel` min/max sizes are rejected by sash-wm before
   Smithay sees them (Smithay 0.7 panics on them in debug builds).
+- From 2026-12-16, unprivileged, version 1 each:
+  - `zwp_pointer_constraints_v1` and `zwp_relative_pointer_manager_v1`: a lock or
+    confinement holds only while its surface has the pointer and its window the keyboard,
+    and no grab, drag, grabbed popup, switcher, exclusive layer surface or session lock is
+    up; a locked pointer sends only relative motion (no motion, frame or focus change); the
+    cursor hint is honoured on unlock when it lies on the surface. Nested: relative motion
+    comes from absolute positions (known limit).
+  - `xdg_wm_dialog_v1`: focus moving to the parent of a shown modal dialog goes to the
+    dialog and raises it; the typing guard still wins.
+  - `zxdg_exporter_v2` / `zxdg_importer_v2`: an imported parent makes a window its dialog
+    under the forced-floating rules; a parent change (also set_parent) applies at once.
+  - `wp_single_pixel_buffer_manager_v1` (1 x 1 without a viewporter, which sash-wm does
+    not offer), `wp_content_type_v1` (kept, unused) and `wp_fractional_scale_manager_v1`
+    (the output's scale, 1).
 
 ## Backends and frame pacing
 
@@ -2347,6 +2506,16 @@ change this file without the owner's approval.
   - desktop items, `desktop.icons` (default on; owner, 2026-12-15)
   - power, `power.screen_off`, `power.lock` (never, 1, 2, 5, 10, 15, 30 min;
     default 5; owner, 2026-12-16) and `power.sleep`
+  - the dock (owner, 2026-12-16): `dock.icon_size` (34, 44, 55, 72, 89; default 55),
+    `dock.autohide` (default off), `dock.tray` (default on); the launcher key,
+    `launcher.key` (super_space, super, alt_f1; default super_space)
+  - privacy (owner, 2026-12-16): `privacy.location`, `privacy.camera`,
+    `privacy.microphone` (on, off; default on: off turns that portal off for every app
+    through the shell's Lockdown backend) and `privacy.recent_files` (default on: off
+    hides Recent in the launcher and Files and clears the list once, with Undo)
+  - per-app notification rules, `notifications.apps` (`id=panel|off`, comma-separated,
+    ids ascending, at most 34 apps and 2048 bytes; the default, toasts, never stored;
+    owner, 2026-12-16)
 - Input (owner decision after M8, the "middle ground"): fixed defaults
   for now. The keyboard keymap honours XKB_DEFAULT_LAYOUT,
   XKB_DEFAULT_VARIANT, XKB_DEFAULT_OPTIONS and the other XKB_DEFAULT_*

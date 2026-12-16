@@ -707,7 +707,15 @@ fn layer_elements(
             out.extend(launcher_elements(state, renderer, &surface, origin, scale));
             continue;
         }
-        let blur = crate::blur::Slot::for_surface(state, &surface, origin.to_f64(), scale, 1.0);
+        // The shell's dock glides across its edge when it hides and shows.
+        let dock = (level == Level::Top && state.motion.enabled())
+            .then(|| state.shell_dock_axis(&surface))
+            .flatten();
+        let drawn = match dock {
+            Some(across_y) => dock_origin(state, &surface, across_y, origin),
+            None => origin.to_f64(),
+        };
+        let blur = crate::blur::Slot::for_surface(state, &surface, drawn, scale, 1.0);
         // The window switcher's previews go above the shell's panel.
         if level == Level::Overlay {
             out.extend(
@@ -715,12 +723,19 @@ fn layer_elements(
                     .into_iter()
                     .map(OutputElement::Preview),
             );
+            out.extend(
+                crate::workspace_switcher::preview_elements(
+                    state, renderer, &surface, origin, scale,
+                )
+                .into_iter()
+                .map(OutputElement::Preview),
+            );
         }
         let surfaces: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
             render_elements_from_surface_tree(
                 renderer,
                 &surface,
-                origin.to_physical_precise_round(scale),
+                drawn.to_physical_precise_round(scale),
                 scale,
                 1.0,
                 Kind::Unspecified,
@@ -732,6 +747,36 @@ fn layer_elements(
         out.extend(closing_launcher_elements(state, renderer, scale));
     }
     out
+}
+
+/// Where the shell's dock is drawn (logical): its place `origin`, reached by a glide
+/// across its edge (`across_y`: a bottom dock) over 233 ms when that place moved across
+/// it (ghosts::DockMotion). A new dock surface or output size starts at its place.
+fn dock_origin(
+    state: &Sash,
+    surface: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
+    across_y: bool,
+    origin: Point<i32, smithay::utils::Logical>,
+) -> Point<f64, smithay::utils::Logical> {
+    use smithay::reexports::wayland_server::Resource;
+    use std::hash::{Hash, Hasher};
+    let now = state.motion.frame_time();
+    let output = state.windows.layout.output();
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    surface.id().hash(&mut hasher);
+    (output.w, output.h).hash(&mut hasher);
+    let key = hasher.finish();
+    let ((x, y), started) =
+        state
+            .ghosts
+            .borrow_mut()
+            .dock
+            .drawn(key, across_y, (origin.x, origin.y), now);
+    if started {
+        // motion.rs did not know: the next frames are wanted.
+        state.request_redraw();
+    }
+    Point::from((x, y))
 }
 
 /// One logical pixel towards the dock, as (x, y): the launcher rises from the dock's
@@ -888,17 +933,17 @@ pub fn output_elements(
     if state.session_lock.active() {
         use crate::session_lock::Arrival;
         return match state.lock_arrival() {
-            Arrival::Waiting => session_elements(state, renderer, scale),
+            Arrival::Waiting => session_elements(state, renderer, scale, Shot::Live),
             Arrival::Dropping(lift) => {
                 let mut out = lock_surface_elements(state, renderer, scale, lift);
-                out.extend(session_elements(state, renderer, scale));
+                out.extend(session_elements(state, renderer, scale, Shot::Live));
                 out
             }
             Arrival::InPlace => locked_elements(state, renderer, scale),
         };
     }
     let mut out = leaving_lock_elements(state, renderer, scale);
-    out.extend(session_elements(state, renderer, scale));
+    out.extend(session_elements(state, renderer, scale, Shot::Live));
     out
 }
 
@@ -997,16 +1042,50 @@ fn snap_elements(
         .collect()
 }
 
-/// Everything of the session, front to back (see `output_elements`).
+/// What `session_elements` draws: a frame for the screen, or a screenshot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shot {
+    /// The frame on screen (keeps what motion and ghosts need for the next frame).
+    Live,
+    /// A screenshot of the session as shown: nothing kept for later frames.
+    Screen,
+    /// A screenshot of one window alone (its surfaces, frame and popups).
+    Window(crate::layout::WindowId),
+}
+
+/// A screenshot's elements (screenshot.rs): the session only, never the lock surface or
+/// the lock screen's leaving picture; nothing at all while the session lock is active.
+pub fn shot_elements(
+    state: &Sash,
+    renderer: &mut GlesRenderer,
+    scale: f64,
+    shot: Shot,
+) -> Vec<OutputElement> {
+    if state.session_lock.active() || shot == Shot::Live {
+        return Vec::new();
+    }
+    session_elements(state, renderer, Scale::from(scale), shot)
+}
+
+/// Everything of the session, front to back (see `output_elements`); with
+/// `Shot::Window`, that window alone.
 fn session_elements(
     state: &Sash,
     renderer: &mut GlesRenderer,
     scale: Scale<f64>,
+    shot: Shot,
 ) -> Vec<OutputElement> {
-    let dragged = state.dragged_window();
+    let live = shot == Shot::Live;
+    let only = match shot {
+        Shot::Window(id) => Some(id),
+        Shot::Live | Shot::Screen => None,
+    };
+    let dragged = state.dragged_window().filter(|_| only.is_none());
     let mut elements = Vec::new();
     // A drag-and-drop icon is above everything: windows, popups and overlays.
-    if let Some((icon, origin)) = state.drag_icon() {
+    if only.is_none()
+        && let Some((icon, origin)) = state.drag_icon()
+    {
         let surfaces: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
             render_elements_from_surface_tree(
                 renderer,
@@ -1018,19 +1097,31 @@ fn session_elements(
             );
         elements.extend(surfaces.into_iter().map(OutputElement::Window));
     }
-    elements.extend(layer_elements(state, renderer, Level::Overlay, scale));
-    // The top layer goes below a fullscreen window and above every other window.
-    let mut top_drawn = false;
+    if only.is_none() {
+        elements.extend(layer_elements(state, renderer, Level::Overlay, scale));
+    }
+    // X11 menus and tooltips (override-redirect, xwayland.rs): above a fullscreen
+    // window; else above the windows and below the top layer (spliced in below).
+    let overlay_end = elements.len();
+    // The top layer goes below a fullscreen window and above every other window (a
+    // window shot has no layers: drawn as if done).
+    let mut top_drawn = only.is_some();
     let mut windows_start = elements.len();
     let mut preview_drawn = false;
-    let visible_windows = state.visible_windows();
-    // Each window as drawn is kept, so it can fade out if it closes (ghosts.rs).
-    let keep_ghosts = state.motion.enabled();
+    let mut visible_windows = state.visible_windows();
+    if let Some(id) = only {
+        visible_windows.retain(|v| v.id == id);
+    }
+    // Each window as drawn is kept, so it can fade out if it closes (ghosts.rs); a
+    // screenshot keeps nothing.
+    let keep_ghosts = live && state.motion.enabled();
     if keep_ghosts {
         state.ghosts.borrow_mut().begin_frame();
     }
-    let drawn: Vec<_> = visible_windows.iter().map(|v| v.id).collect();
-    state.decorations.retain(&drawn);
+    if live {
+        let drawn: Vec<_> = visible_windows.iter().map(|v| v.id).collect();
+        state.decorations.retain(&drawn);
+    }
     let popup_elements = |renderer: &mut GlesRenderer, visible: &Visible<'_>| {
         let mut out = Vec::new();
         for (popup, origin) in popups_of(visible.window, visible.rect) {
@@ -1079,10 +1170,10 @@ fn session_elements(
             .shape
             .and_then(|shape| crate::rounded::programs(renderer).map(|p| (p.mask, shape)));
         let surfaces: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
-            match visible.window.toplevel() {
-                Some(toplevel) => render_elements_from_surface_tree(
+            match crate::xwayland::surface_of(visible.window) {
+                Some(surface) => render_elements_from_surface_tree(
                     renderer,
-                    toplevel.wl_surface(),
+                    &surface,
                     placed.surface_at,
                     scale,
                     fade,
@@ -1161,7 +1252,7 @@ fn session_elements(
         };
         // A glass window (Settings): the blur under its whole shape, bar included.
         let blur = placed.shape.and_then(|shape| {
-            let surface = visible.window.toplevel()?.wl_surface().clone();
+            let surface = crate::xwayland::surface_of(visible.window)?;
             crate::blur::Slot::with_shape(state, &surface, shape, fade)
         });
         match visible.layer {
@@ -1181,7 +1272,7 @@ fn session_elements(
             }
         }
         elements.extend(blur.map(OutputElement::Blur));
-        if visible.layer == Layer::Fullscreen {
+        if visible.layer == Layer::Fullscreen && only.is_none() {
             elements.extend(
                 state
                     .overlay
@@ -1210,6 +1301,10 @@ fn session_elements(
     if keep_ghosts {
         state.ghosts.borrow_mut().end_frame();
     }
+    if only.is_some() {
+        crate::blur::fill(state, renderer, &mut elements, scale);
+        return elements;
+    }
     // The launcher: drawn last frame and not now, it closes from its last frame.
     if keep_ghosts {
         let mut ghosts = state.ghosts.borrow_mut();
@@ -1236,6 +1331,29 @@ fn session_elements(
             .preview_elements(renderer, scale, theme, radius, &state.motion);
         elements.splice(windows_start..windows_start, preview);
     }
+    let unmanaged: Vec<OutputElement> = state
+        .unmanaged_surfaces()
+        .into_iter()
+        // A window shot holds only its window.
+        .filter(|_| only.is_none())
+        .flat_map(|(surface, origin)| {
+            render_elements_from_surface_tree::<_, WaylandSurfaceRenderElement<GlesRenderer>>(
+                renderer,
+                &surface,
+                origin.to_physical_precise_round(scale),
+                scale,
+                1.0,
+                Kind::Unspecified,
+            )
+        })
+        .map(OutputElement::Window)
+        .collect();
+    let at = if state.windows.layout.fullscreen().is_some() {
+        overlay_end
+    } else {
+        windows_start
+    };
+    elements.splice(at..at, unmanaged);
     elements.extend(layer_elements(state, renderer, Level::Bottom, scale));
     elements.extend(layer_elements(state, renderer, Level::Background, scale));
     crate::blur::fill(state, renderer, &mut elements, scale);

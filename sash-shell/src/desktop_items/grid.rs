@@ -43,18 +43,19 @@ pub struct Grid {
 }
 
 impl Grid {
-    /// The grid on an output of `size` (logical) with the dock on `side`: the usable
-    /// area is the output less the dock's zone on its edge, and the cells start the
-    /// outer gap inside it; as many whole cells as fit.
-    pub fn new(size: (i32, i32), side: dock::Side) -> Self {
+    /// The grid on an output of `size` (logical) with the dock on `side` and its zone
+    /// `zone` deep (110 at the default icon size): the usable area is the output less
+    /// the dock's zone on its edge, and the cells start the outer gap inside it; as
+    /// many whole cells as fit.
+    pub fn new(size: (i32, i32), side: dock::Side, zone: i32) -> Self {
         let (mut x, mut y, mut w, mut h) = (0, 0, size.0, size.1);
         match side {
-            dock::Side::Bottom => h -= dock::ZONE,
+            dock::Side::Bottom => h -= zone,
             dock::Side::Left => {
-                x += dock::ZONE;
-                w -= dock::ZONE;
+                x += zone;
+                w -= zone;
             }
-            dock::Side::Right => w -= dock::ZONE,
+            dock::Side::Right => w -= zone,
         }
         x += OUTER;
         y += OUTER;
@@ -254,7 +255,7 @@ mod tests {
     use super::*;
 
     fn grid() -> Grid {
-        Grid::new((800, 600), dock::Side::Bottom)
+        Grid::new((800, 600), dock::Side::Bottom, dock::ZONE)
     }
 
     #[test]
@@ -266,13 +267,18 @@ mod tests {
         // 600 - 110 - 26 = 464 high: 4 cells of 110 with 8 between (4 * 118 - 8 = 464).
         assert_eq!(g.rows, 4);
         assert!(g.bounds().bottom() <= 600 - dock::ZONE - OUTER);
-        let left = Grid::new((800, 600), dock::Side::Left);
+        let left = Grid::new((800, 600), dock::Side::Left, dock::ZONE);
         assert_eq!(left.origin, (dock::ZONE + OUTER, 13));
         // 600 - 26 = 574 high: 4 rows; 800 - 110 - 26 = 664 wide: 6 columns.
         assert_eq!((left.cols, left.rows), (6, 4));
-        let right = Grid::new((800, 600), dock::Side::Right);
+        let right = Grid::new((800, 600), dock::Side::Right, dock::ZONE);
         assert_eq!(right.origin, (13, 13));
         assert!(right.bounds().right() <= 800 - dock::ZONE - OUTER);
+        // A larger dock (89 px icons: a zone of 13 + 131 = 144) leaves fewer rows.
+        let big = Grid::new((800, 600), dock::Side::Bottom, dock::zone(89));
+        assert_eq!(dock::zone(89), 144);
+        assert!(big.bounds().bottom() <= 600 - 144 - OUTER);
+        assert_eq!(big.rows, 3);
     }
 
     #[test]

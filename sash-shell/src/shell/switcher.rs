@@ -49,7 +49,7 @@ impl Shell {
         let screen = if self.wallpaper_size.0 > 0 {
             let dock = match self.dock.side {
                 crate::dock::Side::Bottom => 0,
-                _ => crate::dock::ZONE,
+                _ => self.dock.zone(),
             };
             self.wallpaper_size.0 as i32 - dock
         } else {

@@ -1,0 +1,928 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Form controls made of the tree's nodes (docs/design.md, "SETTINGS, mockups 40 to
+//! 47"): the dropdown and its menu (a plain list with a tick, a long list with a search
+//! box that scrolls, rows with icons and a last row that leaves the list, rows with a
+//! second line), the segmented control, a slider with its value, buttons in three
+//! tones, a modal dialog (a checkbox, a password field with an eye, a large code, a
+//! "press keys" capture row) and a sub-page header with a back button.
+//!
+//! Each `add_*` adds its nodes under a parent and returns the ids the app acts on; the
+//! app keeps the state (which menu is open, what is chosen) and builds them again when
+//! it changes. Menus and dialogs go in a layer: a stack over the window's content,
+//! added after it (drawn above it and hit first). While one is open the app makes the
+//! content inert, so the keyboard and the pointer stay in the layer; a press outside
+//! the menu is reported by [`Ui::take_press_away`].
+
+use std::{cell::RefCell, rc::Rc};
+
+use sash_text::ClientText;
+
+use crate::{
+    geometry::Rect,
+    icon::{IconLoader, IconSource, Symbol, SymbolIcon},
+    theme::{Overlay, TextLevel},
+    tree::{Align, Insets, Node, NodeId, Paint, Size, Text, TextStyle},
+    ui::Ui,
+};
+
+/// Where the controls' glyphs come from (the app's loader).
+pub type Icons = Rc<RefCell<IconLoader>>;
+
+/// Height of a dropdown, a button, the segmented control and a menu row.
+pub const CONTROL_HEIGHT: i32 = 34;
+/// Their radius.
+pub const CONTROL_RADIUS: f32 = 8.0;
+/// Glyphs in controls: the chevron, the tick, the eye.
+pub const GLYPH: i32 = 15;
+/// An app's icon in a dropdown or a menu row.
+pub const ITEM_ICON: i32 = 21;
+/// The gap between a dropdown's parts and a menu row's parts.
+pub const GAP: i32 = 8;
+/// The menu: its padding, radius, distance from its control, a row with a second line,
+/// the divider's margins, the rows shown before it scrolls.
+pub const MENU_PADDING: i32 = 5;
+pub const MENU_RADIUS: f32 = 13.0;
+pub const MENU_GAP: i32 = 5;
+pub const MENU_ROW_TWO_LINES: i32 = 48;
+pub const MENU_DIVIDER: (i32, i32) = (5, 8);
+pub const MENU_ROWS: usize = 6;
+/// The scroll bar of a long menu.
+pub const MENU_BAR: i32 = 3;
+/// The segmented control: its padding, gap, a segment's height, radius and padding.
+pub const SEGMENTS_PADDING: i32 = 3;
+pub const SEGMENTS_GAP: i32 = 2;
+pub const SEGMENT_HEIGHT: i32 = 28;
+pub const SEGMENT_RADIUS: f32 = 6.0;
+pub const SEGMENT_PADDING: i32 = 12;
+/// A slider with its value: the whole width, the gap and the value's width.
+pub const SLIDER_ROW: i32 = 291;
+pub const SLIDER_GAP: i32 = 10;
+pub const SLIDER_VALUE: i32 = 48;
+/// A dialog: width, padding, radius, the message's distances, the content's spacing,
+/// the buttons' distance, width and gap.
+pub const DIALOG_WIDTH: i32 = 440;
+pub const DIALOG_PADDING: i32 = 26;
+pub const DIALOG_RADIUS: f32 = 21.0;
+pub const DIALOG_MESSAGE: (i32, i32) = (8, 21);
+pub const DIALOG_SPACING: i32 = 13;
+pub const DIALOG_BUTTONS_ABOVE: i32 = 26;
+pub const DIALOG_BUTTON: i32 = 96;
+pub const DIALOG_BUTTONS_GAP: i32 = 10;
+/// Lines of a dialog's message at most, and the space between them (line height 1.5).
+pub const DIALOG_LINES: usize = 3;
+pub const DIALOG_LINE_GAP: i32 = 3;
+/// The checkbox: its box, radius, tick and gap.
+pub const CHECKBOX: i32 = 17;
+pub const CHECKBOX_RADIUS: f32 = 5.0;
+pub const CHECKBOX_TICK: i32 = 12;
+pub const CHECKBOX_GAP: i32 = 10;
+/// A code's cells.
+pub const CODE_CELL: (i32, i32) = (44, 55);
+pub const CODE_RADIUS: f32 = 10.0;
+/// The capture row: a key cap's height, radius and padding, the row's gap and padding,
+/// the gap before "Esc to cancel".
+pub const KEYCAP: i32 = 25;
+pub const KEYCAP_RADIUS: f32 = 6.0;
+pub const KEYCAP_PADDING: i32 = 8;
+pub const CAPTURE_GAP: i32 = 5;
+pub const CAPTURE_PADDING: i32 = 10;
+/// The sub-page header: the back button and the gap to the titles.
+pub const BACK: i32 = 34;
+pub const BACK_GAP: i32 = 13;
+
+fn glyph(icons: &Icons, symbol: Symbol) -> Rc<dyn IconSource> {
+    SymbolIcon::new(icons.clone(), symbol)
+}
+
+fn sides(top: i32, right: i32, bottom: i32, left: i32) -> Insets {
+    Insets {
+        top,
+        right,
+        bottom,
+        left,
+    }
+}
+
+/// An empty box of a fixed size.
+fn gap(width: i32, height: i32) -> Node {
+    Node::row()
+        .width(Size::Fixed(width))
+        .height(Size::Fixed(height))
+}
+
+/// The closed dropdown: the value (an app's icon before it, when given) and a
+/// chevron in a 34-high box of white 8%; open, white 12% with a hairline. It is a
+/// button named `name` (the row's title); Enter, Space or a click opens its menu.
+pub struct Dropdown {
+    pub name: Text,
+    pub value: Text,
+    pub icon: Option<Rc<dyn IconSource>>,
+    pub width: i32,
+    pub open: bool,
+}
+
+pub fn add_dropdown(ui: &mut Ui, parent: NodeId, d: Dropdown, icons: &Icons) -> NodeId {
+    let mut node = Node::row()
+        .width(Size::Fixed(d.width))
+        .height(Size::Fixed(CONTROL_HEIGHT))
+        .padding(sides(0, 8, 0, 13))
+        .spacing(GAP)
+        .align(Align::Center)
+        .radius(CONTROL_RADIUS)
+        .pressable(d.name)
+        .checked(d.open);
+    node = if d.open {
+        node.fill(Paint::Overlay(Overlay::Strong))
+            .ring(Paint::Hairline, 1.0)
+    } else {
+        node.fill(Paint::Overlay(Overlay::Pressed))
+    };
+    let id = ui.add(parent, node);
+    if let Some(icon) = d.icon {
+        ui.add(id, Node::icon(icon).icon_size(ITEM_ICON));
+    }
+    ui.add(
+        id,
+        Node::label(d.value)
+            .text_style(TextStyle::LABEL)
+            .width(Size::Flex(1)),
+    );
+    ui.add(
+        id,
+        Node::icon(glyph(icons, Symbol::ChevronDown))
+            .icon_size(GLYPH)
+            .level(TextLevel::Secondary),
+    );
+    id
+}
+
+/// One choice of a menu.
+#[derive(Clone)]
+pub struct MenuItem {
+    pub label: Text,
+    /// A second line (13/400 secondary): the row is 48 high.
+    pub detail: Option<Text>,
+    pub icon: Option<Rc<dyn IconSource>>,
+    /// The current choice: a tick before it.
+    pub chosen: bool,
+    /// An action that leaves the list ("Choose another app"): after a divider, at the
+    /// end, never filtered out by the search.
+    pub leaves: bool,
+}
+
+impl MenuItem {
+    pub fn new(label: impl Into<Text>) -> Self {
+        Self {
+            label: label.into(),
+            detail: None,
+            icon: None,
+            chosen: false,
+            leaves: false,
+        }
+    }
+
+    pub fn detail(mut self, detail: impl Into<Text>) -> Self {
+        self.detail = Some(detail.into());
+        self
+    }
+
+    pub fn icon(mut self, icon: Rc<dyn IconSource>) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+
+    pub fn chosen(mut self, chosen: bool) -> Self {
+        self.chosen = chosen;
+        self
+    }
+
+    pub fn leaves(mut self) -> Self {
+        self.leaves = true;
+        self
+    }
+
+    fn matches(&self, query: &str) -> bool {
+        let query = query.trim();
+        if query.is_empty() || self.leaves {
+            return true;
+        }
+        let hit = |t: &Text| match t {
+            Text::Own(s) => s.to_lowercase().contains(&query.to_lowercase()),
+            Text::Client(c) => c.contains_caseless(query),
+        };
+        hit(&self.label) || self.detail.as_ref().is_some_and(hit)
+    }
+
+    fn height(&self) -> i32 {
+        if self.detail.is_some() {
+            MENU_ROW_TWO_LINES
+        } else {
+            CONTROL_HEIGHT
+        }
+    }
+}
+
+/// The items a search shows, in order (indices into `items`; the leaving ones last).
+pub fn menu_matches(items: &[MenuItem], query: &str) -> Vec<usize> {
+    let mut shown: Vec<usize> = (0..items.len())
+        .filter(|&i| !items[i].leaves && items[i].matches(query))
+        .collect();
+    shown.extend((0..items.len()).filter(|&i| items[i].leaves));
+    shown
+}
+
+/// A menu to show under its control.
+pub struct Menu<'a> {
+    /// The list's accessible name (the dropdown's).
+    pub name: Text,
+    pub items: &'a [MenuItem],
+    /// A long list: a search box on top with this text (the app keeps it).
+    pub search: Option<&'a str>,
+    /// The search box's placeholder and name.
+    pub search_name: Text,
+    /// The first shown row (of the matches; the list scrolls by it).
+    pub first: usize,
+    /// Rows shown at most before it scrolls.
+    pub rows: usize,
+    /// At least this wide (else the control's width).
+    pub width: i32,
+}
+
+/// What `add_menu` made: the menu, its rows (node, item index), the search box.
+pub struct MenuNodes {
+    pub menu: NodeId,
+    pub rows: Vec<(NodeId, usize)>,
+    pub search: Option<NodeId>,
+    /// The matches (item indices), all of them, and the first one shown.
+    pub shown: Vec<usize>,
+    pub first: usize,
+}
+
+/// The menu's height for `shown` rows of `items` (a search box, dividers).
+fn menu_height(items: &[MenuItem], shown: &[usize], search: bool) -> i32 {
+    let mut h = 2 * MENU_PADDING;
+    if search {
+        h += CONTROL_HEIGHT + MENU_GAP;
+    }
+    let mut divided = false;
+    for &i in shown {
+        if items[i].leaves && !divided {
+            h += 1 + 2 * MENU_DIVIDER.0;
+            divided = true;
+        }
+        h += items[i].height();
+    }
+    h
+}
+
+/// Adds the menu to `layer` (a stack over the window) under `anchor` (the control's
+/// rectangle, logical), its right edge on the control's, 5 below it, or above it when
+/// it does not fit below.
+pub fn add_menu(ui: &mut Ui, layer: NodeId, anchor: Rect, menu: Menu, icons: &Icons) -> MenuNodes {
+    let area = ui.tree().get(layer).map(|n| n.rect()).unwrap_or_default();
+    let shown_all = menu_matches(menu.items, menu.search.unwrap_or(""));
+    let rows = menu.rows.max(1);
+    // The leaving rows always show; the choices scroll above them.
+    let choices: Vec<usize> = shown_all
+        .iter()
+        .copied()
+        .filter(|&i| !menu.items[i].leaves)
+        .collect();
+    let leaving: Vec<usize> = shown_all
+        .iter()
+        .copied()
+        .filter(|&i| menu.items[i].leaves)
+        .collect();
+    let first = menu.first.min(choices.len().saturating_sub(rows));
+    let mut visible: Vec<usize> = choices.iter().copied().skip(first).take(rows).collect();
+    let scrolls = choices.len() > rows;
+    visible.extend(leaving.iter().copied());
+    let width = menu.width.max(anchor.w);
+    let height = menu_height(menu.items, &visible, menu.search.is_some());
+    let x = (anchor.right() - width).max(0).min((area.w - width).max(0));
+    let below = anchor.bottom() + MENU_GAP - area.y;
+    let y = if below + height <= area.h {
+        below
+    } else {
+        (anchor.y - MENU_GAP - height - area.y).max(0)
+    };
+    let id = ui.add(
+        layer,
+        Node::column()
+            .at(x - area.x, y)
+            .width(Size::Fixed(width))
+            .padding(Insets::all(MENU_PADDING))
+            .fill(Paint::Popover)
+            .radius(MENU_RADIUS)
+            .ring(Paint::Hairline, 1.0),
+    );
+    let search = menu.search.map(|text| {
+        let field = ui.add(
+            id,
+            Node::text_field(menu.search_name.clone(), Some(glyph(icons, Symbol::Search)))
+                .small()
+                .named(menu.search_name.clone())
+                .width(Size::Flex(1)),
+        );
+        ui.set_field_text(field, text);
+        ui.add(id, gap(1, MENU_GAP));
+        field
+    });
+    let body = ui.add(id, Node::row().width(Size::Flex(1)).spacing(MENU_GAP));
+    let list = ui.add(
+        body,
+        Node::column()
+            .width(Size::Flex(1))
+            .group()
+            .named(menu.name.clone()),
+    );
+    let mut out = Vec::new();
+    let mut divided = false;
+    for &i in &visible {
+        let item = &menu.items[i];
+        if item.leaves && !divided {
+            divided = true;
+            let line = ui.add(
+                list,
+                Node::row().width(Size::Flex(1)).padding(sides(
+                    MENU_DIVIDER.0,
+                    MENU_DIVIDER.1,
+                    MENU_DIVIDER.0,
+                    MENU_DIVIDER.1,
+                )),
+            );
+            ui.add(
+                line,
+                Node::row()
+                    .width(Size::Flex(1))
+                    .height(Size::Fixed(1))
+                    .fill(Paint::Hairline)
+                    .radius(0.0),
+            );
+        }
+        let row = ui.add(
+            list,
+            Node::row()
+                .width(Size::Flex(1))
+                .height(Size::Fixed(item.height()))
+                .padding(sides(0, 10, 0, 8))
+                .spacing(GAP)
+                .align(Align::Center)
+                .radius(CONTROL_RADIUS)
+                .pressable(item.label.clone())
+                .checked(item.chosen),
+        );
+        if item.chosen {
+            ui.add(
+                row,
+                Node::icon(glyph(icons, Symbol::Check))
+                    .icon_size(GLYPH)
+                    .level(TextLevel::Primary),
+            );
+        } else {
+            ui.add(row, gap(GLYPH, 1));
+        }
+        if let Some(icon) = &item.icon {
+            ui.add(row, Node::icon(icon.clone()).icon_size(ITEM_ICON));
+        }
+        let text = ui.add(row, Node::column().width(Size::Flex(1)).spacing(2));
+        ui.add(
+            text,
+            Node::label(item.label.clone()).text_style(TextStyle::LABEL),
+        );
+        if let Some(detail) = &item.detail {
+            ui.add(
+                text,
+                Node::label(detail.clone()).level(TextLevel::Secondary),
+            );
+        }
+        out.push((row, i));
+    }
+    if scrolls {
+        // The scroll bar: a thumb as long as the shown part, where it is.
+        let track = choices
+            .iter()
+            .skip(first)
+            .take(rows)
+            .map(|&i| menu.items[i].height())
+            .sum::<i32>();
+        let n = choices.len() as i32;
+        let thumb = (track * rows as i32 / n).max(MENU_BAR * 4);
+        let top = (track - thumb) * first as i32 / (n - rows as i32).max(1);
+        let bar = ui.add(
+            body,
+            Node::stack()
+                .width(Size::Fixed(MENU_BAR))
+                .height(Size::Fixed(track)),
+        );
+        ui.add(
+            bar,
+            Node::row()
+                .at(0, top)
+                .width(Size::Fixed(MENU_BAR))
+                .height(Size::Fixed(thumb))
+                .fill(Paint::Text(TextLevel::Faint))
+                .radius(MENU_BAR as f32 / 2.0),
+        );
+    }
+    MenuNodes {
+        menu: id,
+        rows: out,
+        search,
+        shown: shown_all,
+        first,
+    }
+}
+
+/// The first row a long menu shows after the wheel or the keyboard moved it: `first`
+/// moved by `by` rows, kept within the `count` choices with `rows` shown.
+pub fn scrolled(first: usize, by: i32, count: usize, rows: usize) -> usize {
+    let last = count.saturating_sub(rows) as i64;
+    (first as i64 + i64::from(by)).clamp(0, last) as usize
+}
+
+/// The first row to show so that choice `index` is shown.
+pub fn revealing(first: usize, index: usize, rows: usize) -> usize {
+    if index < first {
+        index
+    } else if index >= first + rows {
+        index + 1 - rows
+    } else {
+        first
+    }
+}
+
+/// The segmented control: one choice of a few, each a segment in a 34-high box of white
+/// 8%; the chosen one white 12% with the primary text (the others secondary). One tab
+/// stop; the arrows move between segments, Enter or Space chooses. Returns the
+/// segments in order.
+pub fn add_segmented(
+    ui: &mut Ui,
+    parent: NodeId,
+    name: impl Into<Text>,
+    options: &[Text],
+    chosen: Option<usize>,
+) -> Vec<NodeId> {
+    let group = ui.add(
+        parent,
+        Node::row()
+            .height(Size::Fixed(CONTROL_HEIGHT))
+            .padding(sides(0, SEGMENTS_PADDING, 0, SEGMENTS_PADDING))
+            .spacing(SEGMENTS_GAP)
+            .align(Align::Center)
+            .fill(Paint::Overlay(Overlay::Pressed))
+            .radius(CONTROL_RADIUS)
+            .group()
+            .named(name),
+    );
+    options
+        .iter()
+        .enumerate()
+        .map(|(i, label)| {
+            let on = chosen == Some(i);
+            let mut node = Node::row()
+                .height(Size::Fixed(SEGMENT_HEIGHT))
+                .padding(sides(0, SEGMENT_PADDING, 0, SEGMENT_PADDING))
+                .align(Align::Center)
+                .radius(SEGMENT_RADIUS)
+                .pressable(label.clone())
+                .checked(on);
+            if on {
+                node = node.fill(Paint::Overlay(Overlay::Strong));
+            }
+            let id = ui.add(group, node);
+            ui.add(
+                id,
+                Node::label(label.clone())
+                    .text_style(TextStyle::LABEL)
+                    .level(if on {
+                        TextLevel::Primary
+                    } else {
+                        TextLevel::Secondary
+                    }),
+            );
+            id
+        })
+        .collect()
+}
+
+/// A slider with its value after it ("55 px"): 291 wide, the value 48 wide, right
+/// aligned, 13 secondary. Returns the slider and the value's label (the app changes
+/// its text as the slider moves).
+pub fn add_slider_value(
+    ui: &mut Ui,
+    parent: NodeId,
+    name: impl Into<Text>,
+    value: u16,
+    stops: u16,
+    shown: impl Into<Text>,
+) -> (NodeId, NodeId) {
+    let row = ui.add(
+        parent,
+        Node::row()
+            .width(Size::Fixed(SLIDER_ROW))
+            .spacing(SLIDER_GAP)
+            .align(Align::Center),
+    );
+    let slider = ui.add(
+        row,
+        Node::slider(value, stops).named(name).width(Size::Flex(1)),
+    );
+    let value_box = ui.add(
+        row,
+        Node::row()
+            .width(Size::Fixed(SLIDER_VALUE))
+            .align(Align::Center),
+    );
+    ui.add(value_box, Node::spacer().height(Size::Fixed(1)));
+    let label = ui.add(value_box, Node::label(shown).level(TextLevel::Secondary));
+    (slider, label)
+}
+
+/// A button's tone: white 8% (Cancel), the accent (the one action a dialog suggests),
+/// or the danger colour at 16% with danger text (an action that cannot be undone).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tone {
+    Plain,
+    Accent,
+    Danger,
+}
+
+/// A 34-high button of radius 8, its label centred (13/500; 13/600 on the accent and
+/// danger tones), `width` wide or as wide as its label.
+pub fn add_button(
+    ui: &mut Ui,
+    parent: NodeId,
+    label: impl Into<Text>,
+    tone: Tone,
+    width: Option<i32>,
+) -> NodeId {
+    let label = label.into();
+    let (fill, ring, level, style) = match tone {
+        Tone::Plain => (
+            Paint::Overlay(Overlay::Pressed),
+            None,
+            TextLevel::Primary,
+            TextStyle::LABEL,
+        ),
+        // The outline marks the shape (interactive shapes are never only a fill).
+        Tone::Accent => (
+            Paint::Accent,
+            Some(Paint::Accent),
+            TextLevel::OnAccent,
+            TextStyle::HEADER,
+        ),
+        Tone::Danger => (
+            Paint::DangerAt(16),
+            Some(Paint::DangerAt(16)),
+            TextLevel::Danger,
+            TextStyle::HEADER,
+        ),
+    };
+    let mut node = Node::row()
+        .height(Size::Fixed(CONTROL_HEIGHT))
+        .padding(sides(0, 16, 0, 16))
+        .align(Align::Center)
+        .fill(fill)
+        .radius(CONTROL_RADIUS)
+        .pressable(label.clone());
+    if let Some(ring) = ring {
+        node = node.ring(ring, 1.0);
+    }
+    if let Some(w) = width {
+        node = node.width(Size::Fixed(w));
+    }
+    let id = ui.add(parent, node);
+    ui.add(id, Node::spacer().height(Size::Fixed(1)));
+    ui.add(id, Node::label(label).text_style(style).level(level));
+    ui.add(id, Node::spacer().height(Size::Fixed(1)));
+    id
+}
+
+/// What `add_dialog` made: the dim behind it, the card, the column the app adds its
+/// fields to (13 apart) and the row the buttons go in (right aligned).
+pub struct DialogNodes {
+    pub scrim: NodeId,
+    pub card: NodeId,
+    pub body: NodeId,
+    pub buttons: NodeId,
+}
+
+/// A modal dialog in `layer` (a stack over the window): the window dimmed, a card 440
+/// wide centred on it with its title (21/600) and message (13 secondary, at most three
+/// lines). The app adds its fields to `body`, then its buttons with `add_dialog_buttons`,
+/// and makes the window's content inert while it shows.
+pub fn add_dialog(
+    ui: &mut Ui,
+    layer: NodeId,
+    title: impl Into<Text>,
+    message: Option<Text>,
+) -> DialogNodes {
+    let title: Text = title.into();
+    let scrim = ui.add(
+        layer,
+        Node::stack()
+            .width(Size::Flex(1))
+            .height(Size::Flex(1))
+            .align(Align::Center)
+            .fill(Paint::Scrim)
+            .radius(0.0),
+    );
+    let card = ui.add(
+        scrim,
+        Node::column()
+            .width(Size::Fixed(DIALOG_WIDTH))
+            .padding(Insets::all(DIALOG_PADDING))
+            .fill(Paint::Popover)
+            .radius(DIALOG_RADIUS)
+            .ring(Paint::Hairline, 1.0)
+            .group()
+            .named(title.clone()),
+    );
+    ui.add(card, Node::label(title).text_style(TextStyle::TITLE));
+    if let Some(message) = message {
+        let inner = DIALOG_WIDTH - 2 * DIALOG_PADDING;
+        let lines = ui.wrap(&message.shaped(), TextStyle::SMALL, inner, DIALOG_LINES);
+        let text = ui.add(
+            card,
+            Node::column()
+                .width(Size::Flex(1))
+                .padding(sides(DIALOG_MESSAGE.0, 0, 0, 0))
+                .spacing(DIALOG_LINE_GAP),
+        );
+        for line in lines {
+            ui.add(
+                text,
+                Node::label(line)
+                    .level(TextLevel::Secondary)
+                    .width(Size::Fixed(inner)),
+            );
+        }
+    }
+    ui.add(card, gap(1, DIALOG_MESSAGE.1));
+    let body = ui.add(
+        card,
+        Node::column().width(Size::Flex(1)).spacing(DIALOG_SPACING),
+    );
+    let buttons = ui.add(
+        card,
+        Node::row()
+            .width(Size::Flex(1))
+            .padding(sides(DIALOG_BUTTONS_ABOVE, 0, 0, 0))
+            .spacing(DIALOG_BUTTONS_GAP),
+    );
+    ui.add(buttons, Node::spacer().height(Size::Fixed(1)));
+    DialogNodes {
+        scrim,
+        card,
+        body,
+        buttons,
+    }
+}
+
+/// Cancel and the dialog's action (96 wide each, 10 apart, at the end of the last row).
+/// Returns (cancel, action).
+pub fn add_dialog_buttons(
+    ui: &mut Ui,
+    dialog: &DialogNodes,
+    cancel: impl Into<Text>,
+    action: impl Into<Text>,
+    tone: Tone,
+) -> (NodeId, NodeId) {
+    let c = add_button(ui, dialog.buttons, cancel, Tone::Plain, Some(DIALOG_BUTTON));
+    let a = add_button(ui, dialog.buttons, action, tone, Some(DIALOG_BUTTON));
+    (c, a)
+}
+
+/// A checkbox and its label (13): a 17 box of radius 5, on: the accent with a tick
+/// (text on the accent); off: a 1.5 px ring of the muted text. It is one pressable
+/// named by its label, announced as checked or not.
+pub fn add_checkbox(
+    ui: &mut Ui,
+    parent: NodeId,
+    label: impl Into<Text>,
+    on: bool,
+    icons: &Icons,
+) -> NodeId {
+    let label = label.into();
+    let id = ui.add(
+        parent,
+        Node::row()
+            .spacing(CHECKBOX_GAP)
+            .align(Align::Center)
+            .radius(CHECKBOX_RADIUS)
+            .pressable(label.clone())
+            .checked(on),
+    );
+    let mut mark = Node::stack()
+        .width(Size::Fixed(CHECKBOX))
+        .height(Size::Fixed(CHECKBOX))
+        .align(Align::Center)
+        .radius(CHECKBOX_RADIUS);
+    mark = if on {
+        mark.fill(Paint::Accent)
+    } else {
+        mark.ring(Paint::Text(TextLevel::Muted), 1.5)
+    };
+    let mark = ui.add(id, mark);
+    if on {
+        ui.add(
+            mark,
+            Node::icon(glyph(icons, Symbol::Check))
+                .icon_size(CHECKBOX_TICK)
+                .level(TextLevel::OnAccent),
+        );
+    }
+    ui.add(id, Node::label(label));
+    id
+}
+
+/// A password field with an eye at its right end that shows or hides what is typed.
+/// Returns (the field, the eye). The app keeps whether it shows and calls
+/// `Ui::set_field_masked` (or builds again) when the eye is pressed.
+pub fn add_password(
+    ui: &mut Ui,
+    parent: NodeId,
+    name: impl Into<Text>,
+    shown: bool,
+    icons: &Icons,
+) -> (NodeId, NodeId) {
+    let name = name.into();
+    let stack = ui.add(
+        parent,
+        Node::stack()
+            .width(Size::Flex(1))
+            .height(Size::Fixed(CONTROL_HEIGHT))
+            .align(Align::End),
+    );
+    let mut field = Node::text_field(name.clone(), None)
+        .small()
+        .named(name)
+        .width(Size::Flex(1));
+    if !shown {
+        field = field.masked();
+    }
+    let field = ui.add(stack, field);
+    let eye = ui.add(
+        stack,
+        Node::icon_button(
+            glyph(icons, Symbol::Eye),
+            if shown {
+                "Hide password"
+            } else {
+                "Show password"
+            },
+        )
+        .icon_size(GLYPH)
+        .height(Size::Fixed(CONTROL_HEIGHT)),
+    );
+    (field, eye)
+}
+
+/// A code to compare at a glance (a pairing code): each character in a 44 x 55 cell of
+/// white 8%, radius 10, 26/500, 8 apart, centred.
+pub fn add_code(ui: &mut Ui, parent: NodeId, code: &str) -> NodeId {
+    let row = ui.add(
+        parent,
+        Node::row()
+            .width(Size::Flex(1))
+            .spacing(GAP)
+            .align(Align::Center),
+    );
+    ui.add(row, Node::spacer().height(Size::Fixed(1)));
+    for c in code.chars().filter(|c| !c.is_whitespace()) {
+        let cell = ui.add(
+            row,
+            Node::stack()
+                .width(Size::Fixed(CODE_CELL.0))
+                .height(Size::Fixed(CODE_CELL.1))
+                .align(Align::Center)
+                .fill(Paint::Overlay(Overlay::Pressed))
+                .radius(CODE_RADIUS),
+        );
+        ui.add(cell, Node::label(c.to_string()).text_style(TextStyle::CODE));
+    }
+    ui.add(row, Node::spacer().height(Size::Fixed(1)));
+    row
+}
+
+/// A key cap (25 high, radius 6, white 8% with an edge of white 8%, 13/500).
+pub fn add_keycap(ui: &mut Ui, parent: NodeId, key: impl Into<Text>) -> NodeId {
+    let cap = ui.add(
+        parent,
+        Node::row()
+            .height(Size::Fixed(KEYCAP))
+            .padding(sides(0, KEYCAP_PADDING, 0, KEYCAP_PADDING))
+            .align(Align::Center)
+            .fill(Paint::Overlay(Overlay::Pressed))
+            .ring(Paint::Overlay(Overlay::Pressed), 1.0)
+            .radius(KEYCAP_RADIUS),
+    );
+    ui.add(cap, Node::label(key).text_style(TextStyle::LABEL));
+    cap
+}
+
+/// A row waiting for keys: the keys held so far as caps and a hint ("then the next
+/// key") in a box with a 2 px accent ring over the accent at 12%, then the way out
+/// ("Esc to cancel", muted). The app takes the keys itself while it shows; Escape backs
+/// out. Returns the box.
+pub fn add_capture(
+    ui: &mut Ui,
+    parent: NodeId,
+    held: &[Text],
+    hint: impl Into<Text>,
+    cancel: impl Into<Text>,
+) -> NodeId {
+    let row = ui.add(parent, Node::row().spacing(SLIDER_GAP).align(Align::Center));
+    let field = ui.add(
+        row,
+        Node::row()
+            .height(Size::Fixed(CONTROL_HEIGHT))
+            .padding(sides(0, CAPTURE_PADDING, 0, CAPTURE_PADDING))
+            .spacing(CAPTURE_GAP)
+            .align(Align::Center)
+            .fill(Paint::AccentAt(12))
+            .ring(Paint::Accent, 2.0)
+            .radius(CONTROL_RADIUS),
+    );
+    for key in held {
+        add_keycap(ui, field, key.clone());
+    }
+    ui.add(field, Node::label(hint).level(TextLevel::Secondary));
+    ui.add(row, Node::label(cancel).level(TextLevel::Muted));
+    field
+}
+
+/// A sub-page's header: a 34 back button (white 8%, chevron left) named "Back to
+/// <parent>", then the parent page's name (13 secondary) over the sub-page's title
+/// (21/600), 13 apart. Returns the back button.
+pub fn add_back_header(
+    ui: &mut Ui,
+    parent: NodeId,
+    from: &'static str,
+    title: impl Into<Text>,
+    icons: &Icons,
+) -> NodeId {
+    let row = ui.add(
+        parent,
+        Node::row()
+            .width(Size::Flex(1))
+            .spacing(BACK_GAP)
+            .align(Align::Center),
+    );
+    let back = ui.add(
+        row,
+        Node::stack()
+            .width(Size::Fixed(BACK))
+            .height(Size::Fixed(BACK))
+            .align(Align::Center)
+            .fill(Paint::Overlay(Overlay::Pressed))
+            .radius(CONTROL_RADIUS)
+            .pressable(format!("Back to {from}")),
+    );
+    ui.add(
+        back,
+        Node::icon(glyph(icons, Symbol::ChevronLeft))
+            .icon_size(GLYPH)
+            .level(TextLevel::Primary),
+    );
+    let titles = ui.add(row, Node::column().width(Size::Flex(1)));
+    ui.add(titles, Node::label(from).level(TextLevel::Secondary));
+    ui.add(titles, Node::label(title).text_style(TextStyle::TITLE));
+    back
+}
+
+/// The client text a menu row or a dropdown shows for an app's string.
+pub fn client(text: &str) -> Text {
+    Text::Client(ClientText::from(text))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_long_list_scrolls_within_its_choices() {
+        assert_eq!(scrolled(0, -3, 20, 6), 0);
+        assert_eq!(scrolled(0, 3, 20, 6), 3);
+        assert_eq!(scrolled(13, 3, 20, 6), 14);
+        assert_eq!(scrolled(0, 3, 4, 6), 0);
+        assert_eq!(revealing(0, 7, 6), 2);
+        assert_eq!(revealing(5, 2, 6), 2);
+        assert_eq!(revealing(2, 4, 6), 2);
+    }
+
+    #[test]
+    fn a_search_keeps_the_rows_that_leave_the_list() {
+        let items = [
+            MenuItem::new("Inter"),
+            MenuItem::new("Noto Sans").detail("Google"),
+            MenuItem::new("Choose another").leaves(),
+        ];
+        assert_eq!(menu_matches(&items, ""), vec![0, 1, 2]);
+        assert_eq!(menu_matches(&items, "noto"), vec![1, 2]);
+        assert_eq!(menu_matches(&items, "goo"), vec![1, 2]);
+        assert_eq!(menu_matches(&items, "zzz"), vec![2]);
+    }
+}

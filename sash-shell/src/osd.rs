@@ -275,7 +275,7 @@ fn name(kind: Kind, muted: bool) -> &'static str {
 /// The indicator's layer surface: centred on the screen (it ignores the dock's
 /// reservation) with its card 8 above a bottom dock, or 34 above the bottom edge
 /// with the dock on a side.
-pub fn spec(side: dock::Side) -> PanelSpec {
+pub fn spec(side: dock::Side, zone: i32) -> PanelSpec {
     PanelSpec {
         layer: Layer::Top,
         anchor: Edges {
@@ -287,7 +287,7 @@ pub fn spec(side: dock::Side) -> PanelSpec {
         size: Osd::size(),
         exclusive_zone: -1,
         margin: 0,
-        margins: Some([0, 0, bottom(side), 0]),
+        margins: Some([0, 0, bottom(side, zone), 0]),
         namespace: "osd".into(),
         keyboard: Keyboard::None,
     }
@@ -295,9 +295,9 @@ pub fn spec(side: dock::Side) -> PanelSpec {
 
 /// The surface's margin from the bottom edge: the card's place minus the rise below
 /// it.
-pub fn bottom(side: dock::Side) -> i32 {
+pub fn bottom(side: dock::Side, zone: i32) -> i32 {
     let card = match side {
-        dock::Side::Bottom => dock::ZONE + ABOVE_DOCK,
+        dock::Side::Bottom => zone + ABOVE_DOCK,
         dock::Side::Left | dock::Side::Right => ABOVE_EDGE,
     };
     card - RISE
@@ -310,10 +310,12 @@ mod tests {
     #[test]
     fn it_sits_where_the_mockup_puts_it() {
         // The card's bottom: 8 above the dock's zone (13 + 97), or 34 above the edge.
-        assert_eq!(bottom(dock::Side::Bottom) + RISE, 110 + 8);
-        assert_eq!(bottom(dock::Side::Left) + RISE, 34);
-        assert_eq!(bottom(dock::Side::Right) + RISE, 34);
-        let s = spec(dock::Side::Bottom);
+        assert_eq!(bottom(dock::Side::Bottom, dock::ZONE) + RISE, 110 + 8);
+        assert_eq!(bottom(dock::Side::Left, dock::ZONE) + RISE, 34);
+        assert_eq!(bottom(dock::Side::Right, dock::ZONE) + RISE, 34);
+        // A larger dock (89 px icons): 8 above its zone of 144.
+        assert_eq!(bottom(dock::Side::Bottom, dock::zone(89)) + RISE, 144 + 8);
+        let s = spec(dock::Side::Bottom, dock::ZONE);
         assert_eq!(s.exclusive_zone, -1);
         assert_eq!(s.keyboard, Keyboard::None);
         assert_eq!(s.size, (377, 63));

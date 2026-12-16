@@ -1025,3 +1025,342 @@ fn the_drag_picture() {
         "a cell's corner is off the picture"
     );
 }
+
+/// Input as the window gets it (App::event: the widgets, then the focus-left check).
+fn ev(app: &mut FilesApp, input: Input, now: Duration) {
+    let mut ctl = sash_ui::app::Ctl::detached();
+    sash_ui::app::App::event(
+        app,
+        sash_ui::app::Event::Input {
+            surface: 0,
+            input,
+            now,
+        },
+        &mut ctl,
+    );
+}
+
+fn click_ev(app: &mut FilesApp, node: sash_ui::tree::NodeId, now: Duration) {
+    let r = app.ui.tree().get(node).expect("node").rect();
+    let (x, y) = (
+        f64::from(r.x) + f64::from(r.w) / 2.0,
+        f64::from(r.y) + f64::from(r.h) / 2.0,
+    );
+    ev(app, Input::Pointer(Pointer::Motion { x, y }), now);
+    ev(app, Input::Pointer(Pointer::Press { x, y }), now);
+    ev(app, Input::Pointer(Pointer::Release { x, y }), now);
+}
+
+/// The path bar's node (the crumbs' row, pressable as "Path").
+fn path_bar(app: &FilesApp) -> sash_ui::tree::NodeId {
+    app.control("Path").expect("the path bar")
+}
+
+/// A press on the path bar's empty part (its right end: the crumbs sit on the left).
+fn click_path_bar(app: &mut FilesApp, now: Duration) {
+    let r = app.ui.tree().get(path_bar(app)).unwrap().rect();
+    let (x, y) = (
+        f64::from(r.right() - 8),
+        f64::from(r.y) + f64::from(r.h) / 2.0,
+    );
+    assert_eq!(app.ui.hit(x, y), Some(path_bar(app)), "no crumb there");
+    ev(app, Input::Pointer(Pointer::Motion { x, y }), now);
+    ev(app, Input::Pointer(Pointer::Press { x, y }), now);
+    ev(app, Input::Pointer(Pointer::Release { x, y }), now);
+}
+
+fn type_path(app: &mut FilesApp, text: &str) {
+    ev(app, Input::Text(text.into()), Duration::ZERO);
+}
+
+fn folder_of(app: &FilesApp) -> PathBuf {
+    match &app.place {
+        Place::Folder(dir) => dir.clone(),
+        Place::Recent => panic!("Recent"),
+    }
+}
+
+/// A click on the path's empty part, and Ctrl+L, turn the crumbs into a field holding
+/// the folder's path ("~" for home), all of it selected and the keyboard in it; a
+/// crumb still opens its folder; Escape brings the crumbs back.
+#[test]
+fn a_click_or_ctrl_l_opens_the_path_field_and_escape_closes_it() {
+    let s = Scratch::new("path-open");
+    let (loader, mime) = fixtures(&s.0);
+    let home = home(&s.0);
+    let mut app = app(&s.0, &home, mime, loader);
+    assert!(!app.path_open());
+    click_path_bar(&mut app, Duration::ZERO);
+    assert!(app.path_open(), "a click opens the field");
+    assert_eq!(app.path_text().as_deref(), Some("~/Documents"));
+    let field = app.control("Type a path").expect("the field is named");
+    assert_eq!(app.ui.focused(), Some(field), "the keyboard is in it");
+    assert!(app.ui.field_all_selected(field), "the path is selected");
+    // Keys that act on files do nothing to them while typing.
+    let before = app.shown.len();
+    ev(&mut app, Input::Key(Key::Delete), Duration::ZERO);
+    ev(&mut app, Input::Key(Key::Backspace), Duration::ZERO);
+    assert_eq!(folder_of(&app), home.join("Documents"), "Backspace edits");
+    assert_eq!(app.path_text().as_deref(), Some(""), "the selection went");
+    assert_eq!(app.shown.len(), before);
+    // The arrows, Home and End keep the keyboard (and what was typed) in the field.
+    type_path(&mut app, "~/Doc");
+    for key in [
+        Key::Left,
+        Key::Left,
+        Key::Right,
+        Key::Home,
+        Key::End,
+        Key::Up,
+        Key::Down,
+    ] {
+        ev(&mut app, Input::Key(key), Duration::ZERO);
+        assert!(app.path_open(), "{key:?} keeps the field");
+        assert_eq!(app.path_text().as_deref(), Some("~/Doc"));
+    }
+    ev(&mut app, Input::Key(Key::Escape), Duration::ZERO);
+    assert!(!app.path_open(), "Escape: the crumbs");
+    assert_eq!(app.ui.focused(), Some(path_bar(&app)));
+    assert!(app.ui.issues().is_empty(), "{:?}", app.ui.issues());
+
+    // Ctrl+L, also from the search field.
+    let search = app.control("Search").unwrap();
+    click_ev(&mut app, search, Duration::ZERO);
+    assert!(app.search_open);
+    ev(
+        &mut app,
+        Input::Modifiers(Modifiers {
+            ctrl: true,
+            shift: false,
+            alt: false,
+        }),
+        Duration::ZERO,
+    );
+    ev(&mut app, Input::Shortcut('l'), Duration::ZERO);
+    ev(
+        &mut app,
+        Input::Modifiers(Modifiers::default()),
+        Duration::ZERO,
+    );
+    assert!(app.path_open() && !app.search_open, "Ctrl+L");
+    let field = app.control("Type a path").unwrap();
+    assert!(app.ui.field_all_selected(field));
+    // Tab moves the keyboard out: the crumbs again.
+    ev(&mut app, Input::Key(Key::Tab), Duration::ZERO);
+    assert!(!app.path_open(), "focus left: the crumbs");
+    // Enter on the path bar opens the field too.
+    let bar = path_bar(&app);
+    app.ui.set_focus(Some(bar));
+    ev(&mut app, Input::Key(Key::Enter), Duration::ZERO);
+    assert!(app.path_open(), "Enter on the bar");
+    // A click on the content closes it.
+    let node = app.item_node(0).unwrap();
+    click_ev(&mut app, node, Duration::from_secs(2));
+    assert!(!app.path_open(), "a click elsewhere");
+}
+
+/// Enter goes to a folder typed over the selection; "~" and "~/x" are the home
+/// folder's; a file opens its folder with it selected; where the window is already
+/// just closes the field.
+#[test]
+fn enter_goes_to_the_typed_folder() {
+    let s = Scratch::new("path-go");
+    let (loader, mime) = fixtures(&s.0);
+    let home = home(&s.0);
+    let mut app = app(&s.0, &home, mime, loader);
+    app.inline = true;
+    let invoices = home.join("Documents/Invoices");
+    ev(&mut app, Input::Shortcut('l'), Duration::ZERO);
+    type_path(&mut app, invoices.to_str().unwrap());
+    assert_eq!(
+        app.path_text().as_deref(),
+        invoices.to_str(),
+        "typing replaced it"
+    );
+    ev(&mut app, Input::Key(Key::Enter), Duration::ZERO);
+    assert!(!app.path_open());
+    assert_eq!(folder_of(&app), invoices);
+    assert_eq!(app.shown.len(), 2, "listed");
+
+    ev(&mut app, Input::Shortcut('l'), Duration::ZERO);
+    assert_eq!(app.path_text().as_deref(), Some("~/Documents/Invoices"));
+    type_path(&mut app, "~");
+    ev(&mut app, Input::Key(Key::Enter), Duration::ZERO);
+    assert_eq!(folder_of(&app), home, "~ is home");
+
+    ev(&mut app, Input::Shortcut('l'), Duration::ZERO);
+    type_path(&mut app, "~/Documents/Letters");
+    ev(&mut app, Input::Key(Key::Enter), Duration::ZERO);
+    assert_eq!(folder_of(&app), home.join("Documents/Letters"), "~/x");
+
+    ev(&mut app, Input::Shortcut('l'), Duration::ZERO);
+    type_path(&mut app, "~/Documents/Notes.txt");
+    ev(&mut app, Input::Key(Key::Enter), Duration::ZERO);
+    assert_eq!(
+        folder_of(&app),
+        home.join("Documents"),
+        "a file: its folder"
+    );
+    let notes = index_of(&app, "Notes.txt");
+    assert_eq!(app.selected.iter().copied().collect::<Vec<_>>(), [notes]);
+    assert_eq!(app.cursor, Some(notes), "the file selected");
+
+    // "." and ".." go where they say, written plainly.
+    ev(&mut app, Input::Shortcut('l'), Duration::ZERO);
+    type_path(&mut app, "~/Documents/./Letters/..");
+    ev(&mut app, Input::Key(Key::Enter), Duration::ZERO);
+    assert_eq!(
+        folder_of(&app),
+        home.join("Documents"),
+        "no .. in the place"
+    );
+    ev(&mut app, Input::Shortcut('l'), Duration::ZERO);
+    ev(&mut app, Input::Key(Key::Enter), Duration::ZERO);
+    assert!(!app.path_open(), "the same place: the field closes");
+    assert_eq!(folder_of(&app), home.join("Documents"));
+}
+
+/// A path that is not there, or not a path, says so in the message row (no path in
+/// it) and keeps the field with what was typed; typing again clears the message.
+#[test]
+fn a_bad_path_shows_a_message_and_keeps_the_field() {
+    let s = Scratch::new("path-bad");
+    let (loader, mime) = fixtures(&s.0);
+    let home = home(&s.0);
+    let mut app = app(&s.0, &home, mime, loader);
+    app.inline = true;
+    ev(&mut app, Input::Shortcut('l'), Duration::ZERO);
+    type_path(&mut app, "~/Nowhere-91c4");
+    ev(&mut app, Input::Key(Key::Enter), Duration::ZERO);
+    assert!(app.path_open(), "the field stays");
+    assert_eq!(app.path_text().as_deref(), Some("~/Nowhere-91c4"));
+    assert!(
+        app.control("There is nothing at that path").is_some()
+            || named(&app, "There is nothing at that path").is_some()
+            || semantics_text(&app).contains("There is nothing at that path"),
+        "the message shows"
+    );
+    assert_eq!(folder_of(&app), home.join("Documents"), "nowhere went");
+    let field = app.control("Type a path").unwrap();
+    assert_eq!(app.ui.focused(), Some(field), "the keyboard stays in it");
+    // Not a path at all.
+    ev(&mut app, Input::Key(Key::Backspace), Duration::ZERO);
+    assert!(
+        !semantics_text(&app).contains("There is nothing"),
+        "typing cleared it"
+    );
+    for _ in 0..20 {
+        ev(&mut app, Input::Key(Key::Backspace), Duration::ZERO);
+    }
+    type_path(&mut app, "Documents");
+    ev(&mut app, Input::Key(Key::Enter), Duration::ZERO);
+    assert!(app.path_open());
+    assert!(semantics_text(&app).contains("Type a path starting with / or ~"));
+    ev(&mut app, Input::Key(Key::Escape), Duration::ZERO);
+    assert!(
+        !semantics_text(&app).contains("Type a path starting"),
+        "gone with it"
+    );
+}
+
+/// Every label's text, own or client, joined (tests: the made-up names only).
+fn semantics_text(app: &FilesApp) -> String {
+    app.ui
+        .semantics()
+        .into_iter()
+        .filter_map(|s| match s.name {
+            Some(sash_ui::Text::Own(o)) => Some(o.to_string()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// sash-wm's open (sash_files_v1): a folder opens in the shown tab; a file opens its
+/// folder with it selected.
+#[test]
+fn the_shells_open_navigates() {
+    let s = Scratch::new("path-event");
+    let (loader, mime) = fixtures(&s.0);
+    let home = home(&s.0);
+    let mut app = app(&s.0, &home, mime, loader);
+    app.inline = true;
+    let mut ctl = sash_ui::app::Ctl::detached();
+    let letters = home.join("Documents/Letters");
+    sash_ui::app::App::event(
+        &mut app,
+        sash_ui::app::Event::Files(sash_ui::app::FolderToOpen(letters.clone())),
+        &mut ctl,
+    );
+    assert_eq!(folder_of(&app), letters);
+    assert_eq!(app.tabs(), (1, 0), "the shown tab");
+    sash_ui::app::App::event(
+        &mut app,
+        sash_ui::app::Event::Files(sash_ui::app::FolderToOpen(
+            home.join("Documents/Budget 2026.ods"),
+        )),
+        &mut ctl,
+    );
+    assert_eq!(folder_of(&app), home.join("Documents"));
+    let budget = index_of(&app, "Budget 2026.ods");
+    assert_eq!(app.cursor, Some(budget), "the file selected");
+    app.go_back();
+    assert_eq!(folder_of(&app), letters, "a step in the history");
+    // Started with a folder as its argument (an ordinary client): opens there.
+    let (loader, mime) = fixtures(&s.0);
+    let started = FilesApp::new(Some(home.clone()), Place::Folder(home.clone()), None)
+        .with_mime(mime)
+        .with_loader(loader)
+        .at(&home.join("Documents/Scans"));
+    assert_eq!(folder_of(&started), home.join("Documents/Scans"));
+}
+
+/// Goldens of the open field (the path selected), dark and light, at x1.
+#[test]
+fn goldens_of_the_path_field() {
+    let s = Scratch::new("path-goldens");
+    let home = home(&s.0);
+    for light in [false, true] {
+        let (loader, mime) = fixtures(&s.0);
+        let mut app = app(&s.0, &home, mime, loader);
+        if light {
+            app.set_value_for_tests("appearance", "light");
+        }
+        ev(&mut app, Input::Shortcut('l'), Duration::ZERO);
+        assert_eq!(app.path_text().as_deref(), Some("~/Documents"));
+        let (pixels, w, h) = render(&mut app, 1.0);
+        let name = format!("files-path-{}-x1", if light { "light" } else { "dark" });
+        golden(&name, &pixels, w, h);
+    }
+}
+
+/// `privacy.recent_files` (owner, 2026-12-16): on, Recent is in the sidebar and opens;
+/// off, it leaves the sidebar, a tab showing it goes home, the history forgets it and
+/// it cannot be opened; on again, it is back.
+#[test]
+fn recent_follows_the_privacy_setting() {
+    let s = Scratch::new("recent-privacy");
+    let (loader, mime) = fixtures(&s.0);
+    let home = home(&s.0);
+    let mut app = app(&s.0, &home, mime, loader);
+    app.inline = true;
+    assert!(app.recent_on(), "on by default");
+    assert!(named(&app, "Recent").is_some(), "in the sidebar");
+    app.go(Place::Recent);
+    assert_eq!(app.place, Place::Recent);
+
+    app.set_value_for_tests("privacy.recent_files", "off");
+    assert!(!app.recent_on());
+    assert!(named(&app, "Recent").is_none(), "not in the sidebar");
+    assert_eq!(app.place, Place::Folder(home.clone()), "home instead");
+    app.go(Place::Recent);
+    assert_ne!(app.place, Place::Recent, "cannot be opened");
+    app.go_back();
+    assert_ne!(app.place, Place::Recent, "not in the history");
+
+    app.set_value_for_tests("privacy.recent_files", "on");
+    assert!(named(&app, "Recent").is_some(), "back in the sidebar");
+    app.go(Place::Recent);
+    assert_eq!(app.place, Place::Recent);
+    assert!(app.ui.issues().is_empty(), "{:?}", app.ui.issues());
+}

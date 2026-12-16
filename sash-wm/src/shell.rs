@@ -73,6 +73,12 @@ impl XdgShellHandler for Sash {
         self.forget_toplevel(surface.wl_surface());
     }
 
+    /// set_parent, or an imported parent (xdg-foreign): the forced-floating rule is
+    /// applied at once, not at the next commit (xdg_hints.rs).
+    fn parent_changed(&mut self, surface: ToplevelSurface) {
+        self.toplevel_parent_changed(surface.wl_surface());
+    }
+
     /// Only recorded (debug recording); Smithay tracks acknowledged configures.
     #[cfg_attr(not(feature = "debug-record"), expect(unused_variables))]
     fn ack_configure(

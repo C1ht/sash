@@ -19,10 +19,15 @@
     start_files; version 4 adds start_software; version 5 adds lock; version 6 adds
     media_key; version 7 adds set_layout and layout; version 8 adds start_gallery;
     version 9 adds start_system_monitor; version 10 adds the window switcher; version
-    11 adds start_calculator; version 12 adds sleep and set_keep_awake.
+    11 adds start_calculator; version 12 adds sleep and set_keep_awake; version 13 adds
+    start_new and press_modifiers (more than one window of Sash's own apps); version 16
+    adds the workspaces (workspaces, window_workspace, activate_workspace,
+    move_to_workspace) and the workspace switcher; version 17 adds the screenshot tool
+    (screenshot, screenshot_failed, take_screenshot and set_screenshot_selection).
+    Versions 14 and 15 are other features' numbers.
   </description>
 
-  <interface name="sash_shell_v1" version="12">
+  <interface name="sash_shell_v1" version="17">
     <description summary="window state and actions for the shell">
       Bound once by the shell. Right after the bind, sash-wm sends window_state
       for every listed window. Unknown identifiers in requests are ignored.
@@ -173,6 +178,107 @@
       </description>
     </request>
 
+    <enum name="app" since="13">
+      <description summary="Sash's own apps sash-wm starts"/>
+      <entry name="settings" value="0" summary="Settings: one window only"/>
+      <entry name="files" value="1"/>
+      <entry name="software" value="2"/>
+      <entry name="text_editor" value="3"/>
+      <entry name="gallery" value="4"/>
+      <entry name="system_monitor" value="5"/>
+      <entry name="calculator" value="6"/>
+    </enum>
+
+    <request name="start_new" since="13">
+      <description summary="start another instance of one of Sash's own apps">
+        A new window of an app that may already run (owner, 2026-12-16): the dock's
+        New window row, a middle-click or a Shift+click on its tile. sash-wm starts
+        another copy of the app from its fixed list of programs, with its own
+        privileged connection of the app's role, whether or not one runs already.
+        At most 16 copies of an app run at once; beyond that nothing is started (and
+        sash-wm logs it). Settings has one window only: for settings this is
+        start_settings (started when it is not running, else its window is brought
+        forward). An unknown value is ignored. The start_* requests keep their
+        meaning (start when not running).
+      </description>
+      <arg name="app" type="uint" enum="app"/>
+    </request>
+
+    <enum name="modifiers" bitfield="true" since="13">
+      <entry name="shift" value="1"/>
+      <entry name="ctrl" value="2"/>
+      <entry name="alt" value="4"/>
+    </enum>
+
+    <event name="press_modifiers" since="13">
+      <description summary="the modifier keys held at a press on the shell's surfaces">
+        Sent right before a pointer button press is delivered to one of the shell's
+        own surfaces (the dock), with the modifier keys held at that moment: the
+        shell's surfaces do not take the keyboard, so wl_keyboard never tells them
+        (a Shift+click on a dock tile opens a new window). Never sent for a press
+        anywhere else.
+      </description>
+      <arg name="modifiers" type="uint" enum="modifiers"/>
+    </event>
+
+    <enum name="screenshot_kind" since="17">
+      <description summary="what a screenshot shows"/>
+      <entry name="screen" value="0" summary="the whole monitor"/>
+      <entry name="region" value="1"
+             summary="the whole monitor, frozen, for the shell's region selector"/>
+      <entry name="window" value="2"
+             summary="one window alone (its bar, outline and popups), transparent around it"/>
+    </enum>
+
+    <event name="screenshot" since="17">
+      <description summary="a screenshot, as pixels">
+        Print (screen), Shift+Print (region) or Alt+Print (window) was pressed, or the
+        shell asked with take_screenshot. sash-wm drew the picture offscreen (never
+        the cursor, never anything while the session is locked) and passes it as a
+        sealed memfd: width x height pixels, 4 bytes each in the order R, G, B, A,
+        premultiplied alpha, rows top to bottom with no padding (stride width x 4).
+        Read it from offset 0 (the file offset is shared). id is 0 for a key press,
+        else the take_screenshot's id. Pixels in buffer pixels (the output's scale).
+        Only the shell gets it; the pixels go nowhere else.
+      </description>
+      <arg name="id" type="uint"/>
+      <arg name="kind" type="uint" enum="screenshot_kind"/>
+      <arg name="picture" type="fd"/>
+      <arg name="width" type="int"/>
+      <arg name="height" type="int"/>
+    </event>
+
+    <event name="screenshot_failed" since="17">
+      <description summary="the screenshot asked for could not be taken">
+        The session is locked, there is no window for a window shot, no output is
+        shown, or drawing failed. id as in screenshot.
+      </description>
+      <arg name="id" type="uint"/>
+    </event>
+
+    <request name="take_screenshot" since="17">
+      <description summary="take a screenshot for the shell (the Screenshot portal)">
+        Answered with screenshot or screenshot_failed carrying the same id (0 is
+        reserved for the keys and is ignored). A window shot is of the focused window.
+        Refused (screenshot_failed) while the session is locked. The shell sends it
+        only after the user agreed.
+      </description>
+      <arg name="id" type="uint"/>
+      <arg name="kind" type="uint" enum="screenshot_kind"/>
+    </request>
+
+    <request name="set_screenshot_selection" since="17">
+      <description summary="put a screenshot on the clipboard without the keyboard">
+        The one exception to "only the client with the keyboard sets the selection"
+        (owner, 2026-12-16): the source becomes the selection whether or not the shell
+        has the keyboard. It must be the shell's own wl_data_source, not used for a
+        drag, offering image/png and nothing else; any other source is ignored.
+        sash-wm never reads the picture: readers get it from the shell's pipe as for
+        any selection.
+      </description>
+      <arg name="source" type="object" interface="wl_data_source"/>
+    </request>
+
     <event name="window_state">
       <description summary="a window's state changed (or is sent after the bind)"/>
       <arg name="identifier" type="string"/>
@@ -294,6 +400,98 @@
       <description summary="a click on a window of the switcher">
         Switches to that window at once and ends the switcher. An index outside the
         list is ignored.
+      </description>
+      <arg name="index" type="uint"/>
+    </request>
+
+    <event name="workspaces" since="16">
+      <description summary="the monitor's workspaces (sent after the bind and on change)">
+        How many workspaces the shell's monitor has and which one is shown (0 is
+        workspace 1). Workspaces are dynamic: the last one is always empty, a
+        workspace emptied while hidden closes and the ones after it move down a
+        number. Sent only when either value changed since it was last sent.
+      </description>
+      <arg name="count" type="uint" summary="the number of workspaces, the empty one at the end included"/>
+      <arg name="active" type="uint" summary="the shown workspace's index"/>
+    </event>
+
+    <event name="window_workspace" since="16">
+      <description summary="the workspace a window is on (sent after the bind and on change)">
+        Sent for every listed window after the bind, and again when its workspace's
+        index changed (it was moved, or a workspace before it closed). The window's
+        window_state is that of its own workspace.
+      </description>
+      <arg name="identifier" type="string" summary="the window's foreign toplevel identifier"/>
+      <arg name="workspace" type="uint" summary="the workspace's index"/>
+    </event>
+
+    <request name="activate_workspace" since="16">
+      <description summary="show a workspace">
+        As mod+1 to mod+9: shows workspace `index` (0 is workspace 1); an index past
+        the last is the empty one at the end. Nothing during a drag.
+      </description>
+      <arg name="index" type="uint"/>
+    </request>
+
+    <request name="move_to_workspace" since="16">
+      <description summary="send a window to another workspace">
+        As mod+Shift+1 to mod+Shift+9 for this window: it moves with its dialogs to
+        workspace `index` (past the last: the empty one at the end); the shown
+        workspace stays. Unknown identifiers are ignored.
+      </description>
+      <arg name="identifier" type="string"/>
+      <arg name="index" type="uint"/>
+    </request>
+
+    <event name="workspace_switcher_show" since="16">
+      <description summary="show the workspace switcher">
+        Super+Tab opened the workspace switcher (or mod+1 to mod+9 switched: then
+        it is only shown for a moment, with `held` 0, and takes no pointer input).
+        One card per workspace of the last workspaces event, in order; `selected`
+        is where letting go switches to. Width and height are the screen's size
+        (logical pixels), for the cards' shape. Sent again when the workspaces
+        change while it shows.
+      </description>
+      <arg name="selected" type="uint"/>
+      <arg name="width" type="int"/>
+      <arg name="height" type="int"/>
+      <arg name="held" type="uint" summary="1 while Super is held (pointing selects), 0 for a glimpse"/>
+    </event>
+
+    <event name="workspace_switcher_select" since="16">
+      <description summary="the selection moved (Tab, the arrows or the pointer)"/>
+      <arg name="selected" type="uint"/>
+    </event>
+
+    <event name="workspace_switcher_hide" since="16">
+      <description summary="the workspace switcher ended (chosen, cancelled or timed out)">
+        The shell hides it. sash-wm forgets the previews.
+      </description>
+    </event>
+
+    <request name="set_workspace_previews" since="16">
+      <description summary="where sash-wm draws each workspace's live picture">
+        On the shell's layer surface showing the workspace switcher: one rectangle
+        per workspace, in order, as four ints each (x, y, width, height; logical,
+        the surface's coordinates). sash-wm draws each window of that workspace
+        there, at its place scaled to the card; no window's pixels reach the shell.
+        A rectangle of zero size draws nothing.
+      </description>
+      <arg name="surface" type="object" interface="wl_surface"/>
+      <arg name="rectangles" type="array"/>
+    </request>
+
+    <request name="workspace_switcher_point" since="16">
+      <description summary="the pointer points at a card">
+        Pointing selects. An index outside the list is ignored.
+      </description>
+      <arg name="index" type="uint"/>
+    </request>
+
+    <request name="workspace_switcher_choose" since="16">
+      <description summary="a click on a card">
+        Switches to that workspace at once and ends the switcher. An index outside
+        the list is ignored.
       </description>
       <arg name="index" type="uint"/>
     </request>

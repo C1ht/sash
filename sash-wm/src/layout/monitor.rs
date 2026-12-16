@@ -115,6 +115,16 @@ impl WindowState {
     }
 }
 
+/// A window on its way to another workspace (`MonitorLayout::take` and `adopt`).
+#[derive(Clone, Debug)]
+pub struct Departing {
+    state: WindowState,
+    /// Its floating rectangle (a snapped window's pre-snap one), or for a tile the
+    /// visible rectangle it floats from if the target has no room.
+    rect: Option<Rect>,
+    fullscreen: bool,
+}
+
 /// A mouse resize of a tiled window: the split on each moving axis and the length of its
 /// first part when the drag started.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -437,6 +447,106 @@ impl MonitorLayout {
 
     pub fn contains(&self, window: WindowId) -> bool {
         self.windows.contains_key(&window)
+    }
+
+    /// The window's parent (a dialog's), if it is here.
+    pub fn parent_of(&self, window: WindowId) -> Option<WindowId> {
+        self.windows.get(&window)?.parent
+    }
+
+    /// No window at all (workspaces.rs: an empty workspace).
+    pub fn is_empty(&self) -> bool {
+        self.windows.is_empty()
+    }
+
+    /// A layout with no windows and this one's monitor settings: the output, the
+    /// usable area, the default mode, the snap zones, the gaps and the radius (a new
+    /// workspace on the same monitor).
+    pub fn empty_like(&self) -> Self {
+        let mut empty = Self::new(self.output);
+        empty.area = self.area;
+        empty.tree.set_area(self.area);
+        empty.floating.set_output(self.output);
+        empty.floating.set_area(self.area);
+        empty.default_mode = self.default_mode;
+        empty.zones = self.zones.clone();
+        empty.gaps = self.gaps;
+        empty.radius = self.radius;
+        #[cfg(test)]
+        {
+            empty.rule_a = self.rule_a;
+            empty.no_drop_rule = self.no_drop_rule;
+            empty.strict_top = self.strict_top;
+        }
+        empty
+    }
+
+    /// Takes a window out to move it to another workspace (workspaces.rs): it leaves
+    /// like a close (a tile's sibling takes the space; focus moves on as after a
+    /// close), keeping what it is: tiled or floating, its floating rectangle (a
+    /// snapped window leaves its group with its pre-snap rectangle), maximized,
+    /// fullscreen or minimized. None if the window is not here.
+    pub fn take(&mut self, window: WindowId) -> Option<Departing> {
+        let mut state = self.windows.get(&window)?.clone();
+        let fullscreen = self.fullscreen == Some(window);
+        let mut rect = self.floating.rect_of(window);
+        if let Some(snap) = state.snap.take()
+            && state.mode() == Mode::Floating
+        {
+            rect = Some(snap.restore);
+        }
+        if state.mode() == Mode::Tiled {
+            // Its tile as it shows now: where it floats from if the target has no room.
+            rect = self.tree.rect_of(window).map(|r| self.inset(r));
+        }
+        state.floated_for_size = None;
+        self.close(window);
+        Some(Departing {
+            state,
+            rect,
+            fullscreen,
+        })
+    }
+
+    /// Puts a window taken from another workspace here (workspaces.rs): a tile splits
+    /// the focused tile by the M19b rules (the minimum, the other axis, else it
+    /// floats where it was); a floating window keeps its rectangle; a minimized window
+    /// keeps its placeholder; a fullscreen one is this workspace's fullscreen window
+    /// now (the old one keeps its previous state). It is the most recently focused
+    /// window here unless it is minimized.
+    pub fn adopt(&mut self, window: WindowId, departing: Departing) {
+        debug_assert!(!self.contains(window), "{window:?} adopted twice");
+        let Departing {
+            mut state,
+            rect,
+            fullscreen,
+        } = departing;
+        state.parent = state.parent.filter(|p| self.contains(*p));
+        let minimized = state.minimized.is_some();
+        let mode = state.mode();
+        self.windows.insert(window, state);
+        match mode {
+            Mode::Tiled => self.place_tiled(window, None),
+            Mode::Floating => self
+                .tree
+                .insert_with_mode(window, self.focused, Mode::Floating),
+        }
+        if !minimized
+            && self.mode(window) == Some(Mode::Floating)
+            && !self.floating.contains(window)
+        {
+            let state = &self.windows[&window];
+            if let Some(rect) = rect.or(state.last_floating) {
+                self.floating.insert_at(window, rect);
+            }
+        }
+        if minimized {
+            return;
+        }
+        if fullscreen {
+            self.fullscreen = Some(window);
+        }
+        self.focus(window);
     }
 
     /// The effective mode.
@@ -849,6 +959,10 @@ impl MonitorLayout {
     }
 
     /// All windows, most recently focused first.
+    #[cfg_attr(
+        not(any(test, feature = "debug-record")),
+        expect(dead_code, reason = "the recorder's snapshots and tests use it")
+    )]
     pub fn recent_first(&self) -> Vec<WindowId> {
         let mut order = self.recent_first_all();
         order.retain(|w| !self.is_minimized(*w));

@@ -399,6 +399,35 @@ impl<A: App> Inner<A> {
         }
     }
 
+    /// A screenshot on the clipboard through sash_shell_v1.set_screenshot_selection
+    /// (the shell only, version 17): no keyboard or serial needed.
+    pub(super) fn set_screenshot_clipboard(
+        &mut self,
+        shell: &crate::protocols::shell::sash_shell_v1::SashShellV1,
+        transfer: Transfer,
+    ) {
+        let Some(manager) = self.transfers.manager.clone() else {
+            return;
+        };
+        let source = manager.create_data_source(&self.qh, ());
+        for (mime, _) in transfer.data.iter().take(MAX_MIMES) {
+            source.offer(mime.clone());
+        }
+        self.transfers.sources.insert(
+            source.id(),
+            Source {
+                data: Arc::new(transfer),
+                drag: false,
+                action: None,
+            },
+        );
+        shell.set_screenshot_selection(&source);
+        if let Some(old) = self.transfers.clipboard.replace(source) {
+            self.transfers.sources.remove(&old.id());
+            old.destroy();
+        }
+    }
+
     /// Takes the app's own data off the clipboard (only if it is still there:
     /// destroying the source ends the selection for every client).
     pub(super) fn clear_clipboard(&mut self) {

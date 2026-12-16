@@ -223,6 +223,18 @@ fn code_of(sym: smithay::input::keyboard::Keysym) -> u32 {
         K::XF86_MonBrightnessDown => BRIGHTNESS_DOWN,
         K::XF86_MonBrightnessUp => BRIGHTNESS_UP,
         K::XF86_AudioMicMute => MIC_MUTE,
+        // The digit row: evdev 2 (1) to 10 (9).
+        K::_1 => 2,
+        K::_2 => 3,
+        K::_3 => 4,
+        K::_4 => 5,
+        K::_5 => 6,
+        K::_6 => 7,
+        K::_7 => 8,
+        K::_8 => 9,
+        K::_9 => 10,
+        // KEY_SYSRQ.
+        K::Print => 99,
         other => panic!("no evdev code for {other:?} in this test"),
     }
 }
@@ -257,6 +269,9 @@ fn every_keybind_is_off_while_locked() {
                 Mods::ModShift => keys.push(SHIFT),
                 Mods::ModCtrl => keys.push(CTRL),
                 Mods::ModCtrlShift => keys.extend([CTRL, SHIFT]),
+                // The screenshot keys: Print alone, Shift+Print.
+                Mods::Bare => keys = vec![],
+                Mods::Shift => keys = vec![SHIFT],
                 _ => {}
             }
             let key = code_of(sym);

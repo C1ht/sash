@@ -114,7 +114,16 @@ impl XdgActivationHandler for Sash {
         };
         let valid = token_data.user_data.get::<Origin>().is_some()
             && token_data.timestamp.elapsed() <= TOKEN_LIFETIME;
-        if valid {
+        if valid && !self.windows.layout.is_on_active(id) {
+            // On a hidden workspace: it needs attention; the workspace does not change
+            // (owner, 2026-12-16).
+            tracing::debug!(
+                window = id.0,
+                "activation on another workspace: needs attention"
+            );
+            self.window_list.attention.insert(id);
+            self.refresh_window_list();
+        } else if valid {
             tracing::debug!(window = id.0, "activation granted");
             if self.windows.layout.is_minimized(id) {
                 self.restore_minimized(id);

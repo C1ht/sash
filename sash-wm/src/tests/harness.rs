@@ -251,6 +251,12 @@ impl Harness {
         self.server.state.windows.layout.mode(WindowId(id))
     }
 
+    /// Whether a frame was requested since the last call (or the last frame drawn);
+    /// clears the request.
+    pub fn take_redraw(&self) -> bool {
+        self.redraw_requested.replace(false)
+    }
+
     pub fn pointer_grabbed(&self) -> bool {
         self.server
             .state
@@ -275,6 +281,13 @@ impl Harness {
                 .key(Keycode::new(key + 8), KeyState::Released, time);
         }
         self.server.flush();
+    }
+}
+
+/// A test's Xwayland (xwayland.rs) ends with its harness, display files included.
+impl Drop for Harness {
+    fn drop(&mut self) {
+        self.server.state.stop_xwayland();
     }
 }
 
@@ -338,6 +351,12 @@ impl Harness {
 /// Evdev key codes used by the keybind tests.
 pub mod keys {
     pub const ALT: u32 = 56;
+    /// KEY_LEFTMETA (Super).
+    pub const SUPER: u32 = 125;
+    pub const ONE: u32 = 2;
+    pub const TWO: u32 = 3;
+    pub const THREE: u32 = 4;
+    pub const NINE: u32 = 10;
     pub const SHIFT: u32 = 42;
     pub const H: u32 = 35;
     pub const J: u32 = 36;
@@ -362,6 +381,7 @@ pub mod keys {
     pub const M: u32 = 50;
     pub const SPACE: u32 = 57;
     pub const ESC: u32 = 1;
+    pub const F1: u32 = 59;
     // Media and level keys (evdev: KEY_MUTE, KEY_VOLUMEDOWN, KEY_VOLUMEUP,
     // KEY_NEXTSONG, KEY_PREVIOUSSONG, KEY_PLAYCD, KEY_PAUSECD, KEY_BRIGHTNESSDOWN,
     // KEY_BRIGHTNESSUP, KEY_MICMUTE).

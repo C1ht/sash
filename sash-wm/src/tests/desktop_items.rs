@@ -20,7 +20,7 @@ use super::{
     client::TestClient,
     harness::{
         Harness, Remote,
-        keys::{ALT, DOWN},
+        keys::{ALT, DOWN, ENTER},
     },
 };
 use crate::{seat::BTN_LEFT, trust::Role};
@@ -478,5 +478,69 @@ fn a_click_in_a_gap_between_tiles_does_not_reach_the_desktop() {
         });
         assert_eq!(rx.recv().unwrap(), focused);
         assert!(selected(&rt).is_empty());
+    });
+}
+
+/// A folder on the desktop whose default app is Files (the only app claiming folders
+/// here) opens in Files through sash-wm (sash_files_v1, owner 2026-12-16): Files is
+/// asked to show that folder, not just brought forward.
+#[test]
+fn a_desktop_folder_opens_in_files_at_that_folder() {
+    let root =
+        std::env::temp_dir().join(format!("sash-wm-desktop-files-open-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let _scratch = Scratch(root.clone());
+    let desk = root.join("Desktop");
+    let data = root.join("data");
+    std::fs::create_dir_all(desk.join("Projects")).unwrap();
+    std::fs::create_dir_all(&data).unwrap();
+    let folder = desk.join("Projects");
+    let mut harness = Harness::new();
+    harness.timeout = Duration::from_secs(30);
+    let stream = harness.server.state.privileged_connection_for_tests();
+    let files = harness
+        .server
+        .state
+        .privileged_connection_for_tests_as(Role::Files);
+    // As if Files ran (nothing is spawned in tests).
+    harness
+        .server
+        .state
+        .trust
+        .running
+        .push((u32::MAX, Role::Files));
+    harness.run_with_remote(move |server| {
+        let mut files = TestClient::from_connection(
+            wayland_client::Connection::from_socket(files).expect("connection"),
+        );
+        files.roundtrip();
+        assert!(files.events.files.object.is_some(), "Files bound it");
+        let mut apps = apps();
+        apps.add_files();
+        let shell = Shell::new(apps, None).with_desktop(desk, None, Some(data));
+        let mut rt = Runtime::connect(stream, shell, |s, ctl| s.start(ctl)).expect("the shell");
+        pump(&mut rt, "the desktop's items", |rt| {
+            rt.app().desktop().is_some_and(|d| d.items.len() == 1)
+        });
+        assert!(
+            rt.app().apps.files_app.is_some(),
+            "Files is an app the shell knows"
+        );
+        // mod+D: the desktop has the keyboard, its first item under the cursor; Enter
+        // opens it.
+        server.on_server(|h| h.chord(&[ALT, D]));
+        settle(&mut rt);
+        assert!(wallpaper_has_keyboard(&server), "mod+D");
+        server.on_server(|h| {
+            h.key(ENTER, KeyState::Pressed);
+            h.key(ENTER, KeyState::Released);
+        });
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while files.events.files.got.is_empty() {
+            assert!(Instant::now() < deadline, "timed out waiting for the open");
+            rt.dispatch(Some(Duration::from_millis(5))).expect("shell");
+            files.roundtrip();
+        }
+        assert_eq!(files.events.files.got, [folder.to_str().unwrap()]);
     });
 }

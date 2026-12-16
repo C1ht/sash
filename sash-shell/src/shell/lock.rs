@@ -390,6 +390,10 @@ impl Shell {
         if self.lock.phase != LockPhase::Unlocked {
             return;
         }
+        // A screenshot being chosen, or an app's question, is cancelled: nothing of
+        // it stays over the lock.
+        self.close_selector(ctl);
+        self.portal_lock(ctl);
         if !ctl.can_lock() {
             eprintln!("sash-shell: the compositor offers no session lock");
             self.release_sleep();
@@ -406,11 +410,13 @@ impl Shell {
         self.lock.message = None;
         self.lock.last_input = Instant::now();
         let shown = self.lock_shown();
-        let mut screen = LockScreen::new(self.loader.clone(), shown);
+        let mut screen = LockScreen::with_look(self.loader.clone(), shown, self.lock_look);
         screen.set_animated(self.animations());
         screen.set_cities(self.lock_cities.clone());
-        if let Some(widgets) = self.lock_widgets.clone() {
-            screen.set_widgets(widgets);
+        if let Some(row) = self.lock_row.clone() {
+            screen.set_widgets(row);
+        } else if let Some(layout) = self.lock_layout.clone() {
+            screen.set_layout(layout);
         }
         // The glass made in advance: the first picture does not wait for the blur.
         let source = self.lock_source();
@@ -581,6 +587,10 @@ impl Shell {
     pub(super) fn lock_finished(&mut self) {
         // Refused or ended: logind need not wait for it.
         self.release_sleep();
+        // A folder's next picture for the next lock (made now, so it never waits).
+        if self.lock.screen.is_some() {
+            self.next_folder_picture();
+        }
         self.lock.unlock_when_locked = false;
         self.lock.phase = LockPhase::Unlocked;
         self.lock.surface = None;

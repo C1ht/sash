@@ -25,8 +25,7 @@ use crate::{
     theme::{Overlay, Surface, TextLevel, Theme},
     tree::{
         BUTTON_PADDING, Button, ButtonStyle, CAPTION_HEIGHT, DOT, ICON_GAP, INDICATOR_GAP, Icon,
-        Indicator, Issue, Kind, MAX_FIELD_CHARS, Node, NodeId, PILL, Semantics, TILE_TOP, Text,
-        TextStyle, Tree,
+        Indicator, Issue, Kind, Node, NodeId, PILL, Semantics, TILE_TOP, Text, TextStyle, Tree,
     },
 };
 
@@ -87,6 +86,8 @@ pub struct Ui {
     /// Draws the widgets over what the caller drew first (no background, nothing
     /// cleared): the lock screen's wallpaper.
     overlay: bool,
+    /// A press reached no interactive widget (`take_press_away`).
+    pressed_away: bool,
     scale: f32,
     /// Logical size.
     size: (i32, i32),
@@ -138,6 +139,7 @@ impl Ui {
             glass: false,
             transparent: false,
             overlay: false,
+            pressed_away: false,
             scale: 1.0,
             size: (0, 0),
             text: TextStack::new(),
@@ -279,6 +281,28 @@ impl Ui {
         self.settle();
     }
 
+    /// Changes a widget's fill, ring and radius (an outline that marks it) and draws it
+    /// again.
+    pub fn set_paint(
+        &mut self,
+        id: NodeId,
+        fill: Option<crate::tree::Paint>,
+        ring: Option<(crate::tree::Paint, f32)>,
+        radius: Option<f32>,
+    ) {
+        let Some(node) = self.tree.get_mut(id) else {
+            return;
+        };
+        let crate::tree::Kind::Container(c) = &mut node.kind else {
+            return;
+        };
+        c.decor.fill = fill;
+        c.decor.ring = ring;
+        c.decor.radius = radius;
+        let rect = node.rect();
+        self.mark(rect);
+    }
+
     /// Changes a widget's height and lays the tree out again (at once: a caller that
     /// wants the move drawn slides what moved, `slide_by`).
     pub fn set_height(&mut self, id: NodeId, height: crate::tree::Size) {
@@ -289,6 +313,18 @@ impl Ui {
             return;
         }
         node.height = height;
+        self.settle();
+    }
+
+    /// Changes a widget's width and lays the tree out again (as `set_height`).
+    pub fn set_width(&mut self, id: NodeId, width: crate::tree::Size) {
+        let Some(node) = self.tree.get_mut(id) else {
+            return;
+        };
+        if node.width == width {
+            return;
+        }
+        node.width = width;
         self.settle();
     }
 
@@ -471,6 +507,12 @@ impl Ui {
             Paint::Hairline => theme.hairline(),
             Paint::Text(level) => theme.text(level),
             Paint::Token(token) => crate::theme::color(token),
+            Paint::Popover => crate::theme::color(theme.tokens.popover),
+            Paint::DangerAt(percent) => {
+                let c = crate::theme::color(theme.tokens.danger);
+                c.with_alpha(f32::from(c.a) / 255.0 * f32::from(percent.min(100)) / 100.0)
+            }
+            Paint::Scrim => crate::theme::color(sash_theme::DIALOG_SCRIM),
         }
     }
 
@@ -779,6 +821,12 @@ impl Ui {
             .collect()
     }
 
+    /// Whether a press reached no interactive widget since the last call (an open
+    /// menu closes on it).
+    pub fn take_press_away(&mut self) -> bool {
+        std::mem::take(&mut self.pressed_away)
+    }
+
     pub fn take_events(&mut self) -> Vec<UiEvent> {
         std::mem::take(&mut self.events)
     }
@@ -951,6 +999,17 @@ impl Ui {
                 self.move_slider(id, to, true);
                 self.move_focus(Some(id), true);
             }
+            // In a field whose text is all selected, these only end the selection (the
+            // caret stays at the end; the field has no other caret position).
+            Key::Left | Key::Right | Key::Home | Key::End
+                if self
+                    .focused_field()
+                    .is_some_and(|f| self.field_all_selected(f)) =>
+            {
+                if let Some(id) = self.focused_field() {
+                    self.set_all_selected(id, false);
+                }
+            }
             Key::Left | Key::Right | Key::Up | Key::Down | Key::Home | Key::End => {
                 let to = self.focus.and_then(|f| focus::arrow(&self.tree, f, key));
                 // An arrow shows the ring even when it moves nothing.
@@ -971,9 +1030,14 @@ impl Ui {
             // end: Backspace removes the last character).
             Key::Backspace => {
                 if let Some(id) = self.focused_field() {
-                    self.edit_field(id, |text| {
-                        text.pop();
-                    });
+                    if self.field_all_selected(id) {
+                        self.set_all_selected(id, false);
+                        self.edit_field(id, String::clear);
+                    } else {
+                        self.edit_field(id, |text| {
+                            text.pop();
+                        });
+                    }
                 }
             }
             // Apps act on these themselves (Files: Delete moves to the Trash in F2, the
@@ -995,17 +1059,20 @@ impl Ui {
         let Kind::TextField(field) = &mut node.kind else {
             return;
         };
-        let before = field.text.len();
+        // Compared by content: a text replaced by one of the same length ("~" by "/")
+        // changed too.
+        let before = field.text.clone();
         change(&mut field.text);
-        if field.text.chars().count() > MAX_FIELD_CHARS {
+        let limit = field.limit;
+        if field.text.chars().count() > limit {
             let end = field
                 .text
                 .char_indices()
-                .nth(MAX_FIELD_CHARS)
+                .nth(limit)
                 .map_or(field.text.len(), |(i, _)| i);
             field.text.truncate(end);
         }
-        let changed = field.text.len() != before;
+        let changed = field.text != before;
         let rect = node.rect;
         if changed {
             self.texts.remove(&id);
@@ -1018,7 +1085,43 @@ impl Ui {
     pub fn type_text(&mut self, text: &str, now: Duration) {
         self.advance(now);
         if let Some(id) = self.focused_field() {
-            self.edit_field(id, |t| t.push_str(text));
+            // Typing over a selected text replaces it.
+            let replace = self.field_all_selected(id);
+            self.set_all_selected(id, false);
+            self.edit_field(id, |t| {
+                if replace {
+                    t.clear();
+                }
+                t.push_str(text);
+            });
+        }
+    }
+
+    /// Selects a text field's whole text (Files' path bar when it opens); typing then
+    /// replaces it. Ends when the text is edited or the selection is ended by a key.
+    pub fn select_all_field(&mut self, id: NodeId) {
+        self.set_all_selected(id, true);
+    }
+
+    /// Whether a text field's whole text is selected.
+    pub fn field_all_selected(&self, id: NodeId) -> bool {
+        matches!(
+            self.tree.get(id).map(|n| &n.kind),
+            Some(Kind::TextField(f)) if f.all_selected
+        )
+    }
+
+    fn set_all_selected(&mut self, id: NodeId, on: bool) {
+        let Some(node) = self.tree.get_mut(id) else {
+            return;
+        };
+        let Kind::TextField(field) = &mut node.kind else {
+            return;
+        };
+        if field.all_selected != on {
+            field.all_selected = on;
+            let rect = node.rect;
+            self.mark(rect);
         }
     }
 
@@ -1090,11 +1193,15 @@ impl Ui {
                     if let Some(stop) = self.slider_stop(id, x) {
                         self.move_slider(id, stop, true);
                     }
+                } else {
+                    self.pressed_away = true;
                 }
             }
             Pointer::Scroll { dy } => self.events.push(UiEvent::Scroll(dy.round() as i32)),
             // Apps act on it themselves (the Text Editor's long lines).
             Pointer::ScrollSideways { .. } => {}
+            // Apps act on it themselves (the dock's new window).
+            Pointer::Middle { .. } => {}
             Pointer::Menu { x, y } => {
                 let hit = self.hit(x, y);
                 self.set_hover(hit);
@@ -1139,7 +1246,8 @@ impl Ui {
         }
     }
 
-    fn is_within(&self, node: NodeId, ancestor: NodeId) -> bool {
+    /// Whether `node` is `ancestor` or inside it.
+    pub fn is_within(&self, node: NodeId, ancestor: NodeId) -> bool {
         let mut next = Some(node);
         while let Some(n) = next {
             if n == ancestor {
@@ -1966,7 +2074,7 @@ impl Ui {
         // Below the icon, or on the dock's outer edge (a pill turned upright).
         let (w, h) = match (b.indicator, b.indicator_side) {
             (Indicator::None, _) => return,
-            (Indicator::Dot, _) => (DOT, DOT),
+            (Indicator::Dot | Indicator::Elsewhere, _) => (DOT, DOT),
             (Indicator::Pill, crate::tree::IndicatorSide::Below) => PILL,
             (Indicator::Pill, _) => (PILL.1, PILL.0),
         };
@@ -1996,7 +2104,11 @@ impl Ui {
         } else {
             theme.text(TextLevel::Secondary)
         };
-        canvas.fill_rounded(mark, w.min(h) as f32 * s / 2.0, color);
+        if b.indicator == Indicator::Elsewhere {
+            canvas.ring(mark, w.min(h) as f32 * s / 2.0, px(1), color);
+        } else {
+            canvas.fill_rounded(mark, w.min(h) as f32 * s / 2.0, color);
+        }
     }
 
     /// A list row: hover and pressed as flat buttons; the icon (on the plate when it is
@@ -2106,6 +2218,22 @@ impl Ui {
             } else {
                 Text::from(f.text.clone())
             };
+            // The caret after the text.
+            let (width, height) = {
+                let line = self
+                    .text
+                    .line(&typed.shaped(), style.text(), Some(slot.w as f32));
+                (line.width().ceil() as i32, line.height().ceil() as i32)
+            };
+            // The whole text selected: the selection (the accent at 35%, as the Text
+            // Editor's) behind it, the text's line high (docs/design.md, "FILES").
+            if f.all_selected && focused && !f.masked {
+                let top = rect.y + (rect.h - height) / 2;
+                canvas.fill(
+                    to_device(Rect::new(slot.x, top, width.min(slot.w), height), s),
+                    crate::theme::color(theme.tokens.code().selection),
+                );
+            }
             self.draw_text(
                 canvas,
                 id,
@@ -2114,12 +2242,6 @@ impl Ui {
                 theme.text(TextLevel::Primary),
                 style,
             );
-            // The caret after the text.
-            let width = self
-                .text
-                .line(&typed.shaped(), style.text(), Some(slot.w as f32))
-                .width()
-                .ceil() as i32;
             if focused {
                 canvas.fill(caret(slot.x + width + 1), theme.accent());
             }

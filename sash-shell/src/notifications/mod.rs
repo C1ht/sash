@@ -34,6 +34,9 @@ pub const IMAGE_SIDE: i32 = 1024;
 /// image-data is kept at most this large (pixels per side; the banner's 21 px icon
 /// up to scale 4): 89 kept notes hold at most 89 x 89 x 89 x 4 bytes of pictures.
 pub const IMAGE_KEPT: u32 = 89;
+/// An app id (the `desktop-entry` hint, or a rule's id) longer than this (bytes) is
+/// not used (sash-wm's cap for `notifications.apps`).
+pub const APP_ID_BYTES: usize = 96;
 /// An action key or label longer than this (bytes) is not shown.
 const ACTION_KEY_BYTES: usize = 64;
 const ACTION_LABEL_BYTES: usize = 64;
@@ -44,6 +47,66 @@ pub enum Urgency {
     Low,
     Normal,
     Critical,
+}
+
+/// What an app's notifications do (`notifications.apps`; owner, 2026-12-16). The rule
+/// holds whatever the urgency: an app turned off stays off, critical or not.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Rule {
+    /// Banners, and kept in the list (the default; never stored).
+    #[default]
+    Banner,
+    /// Kept in the list, no banner (`panel`).
+    Panel,
+    /// Neither shown nor kept: answered as expired at once (`off`).
+    Off,
+}
+
+/// An app id as rules name it: a desktop file id without ".desktop", from a strict
+/// alphabet (sash-wm checks the same).
+pub fn app_id(id: &str) -> Option<&str> {
+    let id = id.strip_suffix(".desktop").unwrap_or(id);
+    let ok = !id.is_empty()
+        && id.len() <= APP_ID_BYTES
+        && id.as_bytes()[0].is_ascii_alphanumeric()
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
+    ok.then_some(id)
+}
+
+/// The rules in a `notifications.apps` value (`id=rule` joined by `,`); entries that do
+/// not read are skipped.
+pub fn rules(value: &str) -> HashMap<String, Rule> {
+    value
+        .split(',')
+        .filter_map(|entry| {
+            let (id, rule) = entry.split_once('=')?;
+            let rule = match rule {
+                "panel" => Rule::Panel,
+                "off" => Rule::Off,
+                _ => return None,
+            };
+            Some((app_id(id)?.to_owned(), rule))
+        })
+        .collect()
+}
+
+/// The `notifications.apps` value for `rules` (ascending ids, the default left out).
+pub fn rules_value(rules: &HashMap<String, Rule>) -> String {
+    let mut entries: Vec<(&String, &Rule)> = rules
+        .iter()
+        .filter(|(id, r)| **r != Rule::Banner && app_id(id) == Some(id.as_str()))
+        .collect();
+    entries.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
+    entries
+        .iter()
+        .map(|(id, r)| {
+            let rule = if **r == Rule::Panel { "panel" } else { "off" };
+            format!("{id}={rule}")
+        })
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 /// The icon a banner shows.
@@ -95,6 +158,9 @@ pub struct Note {
     pub resident: bool,
     /// When it arrived (seconds since the epoch), for the banner's time.
     pub arrived: i64,
+    /// The app as it names itself, for its rule: the `desktop-entry` hint, else the app
+    /// name when it reads as an id ("discord"); checked by [`app_id`]. Never logged.
+    pub entry: Option<String>,
 }
 
 impl std::fmt::Debug for Note {
@@ -299,6 +365,11 @@ impl Note {
             transient: hint::<bool>(hints, "transient").unwrap_or(false),
             resident: hint::<bool>(hints, "resident").unwrap_or(false),
             arrived,
+            entry: hint::<String>(hints, "desktop-entry")
+                .as_deref()
+                .and_then(app_id)
+                .or_else(|| app_id(&request.app_name))
+                .map(str::to_owned),
         }
     }
 }
@@ -438,14 +509,36 @@ impl Center {
 
     /// A new notification, or a replacement of one with the same id.
     pub fn add(&mut self, note: Note, now: Duration) {
+        self.add_ruled(note, Rule::Banner, now);
+    }
+
+    /// A new notification or a replacement, under its app's rule: `Panel` keeps it
+    /// with no banner, `Off` answers it as expired and keeps nothing (a replacement
+    /// takes the old one away).
+    pub fn add_ruled(&mut self, note: Note, rule: Rule, now: Duration) {
         self.revision += 1;
-        let quiet = self.quiet(&note);
+        if rule == Rule::Off {
+            if let Some(i) = self.index(note.id) {
+                self.remove(i, Reason::Expired);
+            } else {
+                self.signals.push(Signal::Closed(note.id, Reason::Expired));
+                self.forget.push(note.id);
+            }
+            self.fill(now);
+            return;
+        }
+        let quiet = self.quiet(&note) || rule == Rule::Panel;
         if let Some(i) = self.index(note.id) {
             let id = note.id;
             let timeout = note.timeout;
             let entry = &mut self.entries[i];
             entry.note = note;
             match &mut entry.state {
+                State::Shown { .. } if rule == Rule::Panel => {
+                    self.changes.push(Change::Hidden(id));
+                    entry.state = State::Kept;
+                }
+                State::Waiting if rule == Rule::Panel => entry.state = State::Kept,
                 State::Shown { deadline, hovered } => {
                     if !*hovered {
                         *deadline = timeout.map(|t| now + t);

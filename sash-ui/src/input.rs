@@ -40,8 +40,8 @@ pub struct Modifiers {
     pub alt: bool,
 }
 
-/// The primary pointer button, and the secondary button's press (a context menu);
-/// other buttons are ignored.
+/// The primary pointer button, the secondary button's press (a context menu) and the
+/// middle button's press (the dock: a new window); other buttons are ignored.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Pointer {
     Motion {
@@ -59,6 +59,12 @@ pub enum Pointer {
     },
     /// The secondary (right) button went down: a context menu.
     Menu {
+        x: f64,
+        y: f64,
+    },
+    /// The middle button went down. Widgets ignore it; apps act on it themselves (the
+    /// dock opens a new window of the app under it).
+    Middle {
         x: f64,
         y: f64,
     },

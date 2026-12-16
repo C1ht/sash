@@ -14,7 +14,7 @@ use sash_ui::{
 
 use super::Shell;
 use crate::notifications::{
-    Change,
+    Change, Note, Rule, Signal,
     banner::{self, Banner, Pressed},
     server::{Incoming, Notifications},
 };
@@ -75,7 +75,10 @@ impl Shell {
         let now = self.notify_now();
         for incoming in n.take() {
             match incoming {
-                Incoming::Notify(note) => self.center.add(note, now),
+                Incoming::Notify(note) => {
+                    let rule = self.note_rule(&note);
+                    self.center.add_ruled(*note, rule, now);
+                }
                 Incoming::Close(id) => self.center.close(id, now),
             }
         }
@@ -86,9 +89,25 @@ impl Shell {
     pub(super) fn apply_center(&mut self, ctl: &mut Ctl) {
         self.refresh_lock(ctl);
         let outcome = self.center.take();
+        // The shell's own notes (a screenshot's) never reach the bus: Open opens the
+        // picture here.
+        let (own, signals): (Vec<_>, Vec<_>) = outcome.signals.into_iter().partition(|s| {
+            let id = match s {
+                Signal::Closed(id, _) | Signal::Action { id, .. } => *id,
+            };
+            self.own_note(id)
+        });
+        for signal in own {
+            match signal {
+                Signal::Action { id, token, .. } => self.open_own_note(id, &token, ctl),
+                Signal::Closed(id, _) => {
+                    self.forget_own_note(id);
+                }
+            }
+        }
         if let Some(n) = &self.notifications {
             // Signals first: they are addressed by the sender of a live id.
-            for signal in outcome.signals {
+            for signal in signals {
                 n.send(signal);
             }
             n.forget(&outcome.forget);
@@ -293,6 +312,27 @@ impl Shell {
         self.center.press(b.banner.id, now);
         // The center's Hidden finds no banner left to remove.
         self.apply_center(ctl);
+    }
+
+    /// The rule for a note's app (`notifications.apps`): by the id it gives (the
+    /// desktop-entry hint, else its name when it reads as one), else by the installed
+    /// app that id finds (its desktop file id). Nothing about the app is logged.
+    pub(super) fn note_rule(&self, note: &Note) -> Rule {
+        let Some(id) = note.entry.as_deref() else {
+            return Rule::Banner;
+        };
+        if self.notification_rules.is_empty() {
+            return Rule::Banner;
+        }
+        if let Some(rule) = self.notification_rules.get(id) {
+            return *rule;
+        }
+        self.apps
+            .for_app_id(id)
+            .and_then(|i| crate::notifications::app_id(&self.apps.entries[i].id))
+            .and_then(|stem| self.notification_rules.get(stem))
+            .copied()
+            .unwrap_or_default()
     }
 
     pub(super) fn set_dnd(&mut self, on: bool, ctl: &mut Ctl) {

@@ -67,21 +67,33 @@ stays enabled; nothing changes at boot.
 2. Install greetd: `sudo pacman -S greetd`. Do not enable `greetd.service`.
    Check its user: `getent passwd greeter` (if the package names it differently, put
    that name in tools/greetd/config.toml's `user`).
-3. Install the binaries root-owned (sash-wm only starts root-owned programs from
-   /usr/bin):
-   `sudo install -o root -g root -m 0755 target/release/sash-wm target/release/sash-shell target/release/sash-greeter /usr/bin/`
+3. Install every Sash program root-owned (sash-wm only starts root-owned programs from
+   /usr/bin; Settings, Files and the other apps too, or they do not appear):
+   `cargo build --release --workspace`, then
+   `tools/install-sash.sh` (it builds the release binaries and asks for sudo once to install them, the session file and the portal files; run it again after every update so the session uses the newest build)
+   Make the folder where your shell shares the lock screen's picture with the login
+   screen (once; like /tmp, each user writes only their own folder in it):
+   `sudo install -d -m 1777 /var/lib/sash/greeter`
+   Then log in to Sash once (as before, or through the login screen): the shell copies
+   the picture there, and the login screen shows it from then on. A blurred picture or
+   a plain colour (the lock preset's) is kept as the lock screen draws it, a PNG at the
+   lock screen's size, so the login screen matches it.
 4. Install the session file:
    `sudo install -o root -g root -m 0644 data/sash.desktop /usr/share/wayland-sessions/sash.desktop`
-5. Switch to a free text console (Ctrl+Alt+F3), log in, go to the repository and run:
-   `sudo greetd --config tools/greetd/config.toml`
-   (`-c`/`--config` and `--vt` are greetd's flags per greetd(1); the VT is 8 from the
-   file). greetd switches to VT 8 and the login screen shows.
+5. Start greetd as a one-off system service (not from your shell), from the repository:
+   `sudo systemd-run --unit=sash-greetd-test -p KeyringMode=shared -p SendSIGHUP=yes /usr/sbin/greetd --config "$PWD/tools/greetd/config.toml"`
+   greetd switches to VT 8 and the login screen shows. Nothing is enabled at boot; the
+   unit is gone once stopped.
+   Not `sudo greetd ...` from a logged-in console (found in the first run, 2026-12-16):
+   greetd then runs inside your own login session, logind refuses to open the greeter's
+   session inside it, and the greeter user gets no `XDG_RUNTIME_DIR` (sash-wm stops
+   with "XDG_RUNTIME_DIR is not set"), no seat and no session id. As a service it runs
+   outside any session, as greetd.service would.
 6. Pick yourself and a session (Sash or Hyprland), type the password, Enter. A wrong
    password shows the message and the field again.
-7. Getting back at any time: Ctrl+Alt+F3 is the console where greetd runs; Ctrl+C there
-   stops greetd (and the login screen). If that does not answer, from another console
-   find greetd's PID (`pgrep -x greetd` lists it; do not use pkill or killall) and
-   `sudo kill <pid>`. ly is still on its own VT (Ctrl+Alt+F2 on most setups).
+7. Getting back at any time: Ctrl+Alt+F3 (or any console), log in, and
+   `sudo systemctl stop sash-greetd-test` stops greetd and the login screen. Its output
+   is in `journalctl -u sash-greetd-test`. ly is still on its own VT.
 8. To undo: `sudo rm /usr/bin/sash-greeter /usr/share/wayland-sessions/sash.desktop`
    (and the other binaries if you like); `sudo pacman -R greetd`.
 

@@ -38,6 +38,8 @@ enum Intercepted {
     CancelDrag,
     /// A key for the open window switcher.
     Switcher(SwitcherKey),
+    /// A key for the held workspace switcher (Q is nothing there).
+    WorkspaceSwitcher(SwitcherKey),
 }
 
 /// What a key does while the window switcher is open (docs/design.md, "WINDOW
@@ -80,13 +82,38 @@ smithay::reexports::wayland_server::delegate_dispatch!(Sash: [smithay::reexports
 smithay::reexports::wayland_server::delegate_dispatch!(Sash: [smithay::reexports::wayland_server::protocol::wl_touch::WlTouch: smithay::wayland::seat::TouchUserData<Sash>] => smithay::input::SeatState<Sash>);
 
 impl Sash {
-    /// Moves the pointer to `location` (global logical coordinates) and updates pointer focus.
+    /// Moves the pointer to `location` (global logical coordinates) and updates pointer
+    /// focus. An absolute position: its relative motion is the change since the last one.
     pub fn pointer_moved_to(&mut self, location: Point<f64, Logical>, time_msec: u32) {
+        let delta = self.relative_of_absolute(location);
+        self.pointer_motion(
+            location,
+            (delta, delta),
+            time_msec,
+            u64::from(time_msec) * 1000,
+        );
+    }
+
+    /// One pointer motion: `relative` (accelerated, unaccelerated) goes to relative
+    /// pointers, then a pointer constraint (pointer_lock.rs) decides where the pointer
+    /// goes; a locked pointer stays (no motion, no frame, no focus change).
+    fn pointer_motion(
+        &mut self,
+        location: Point<f64, Logical>,
+        relative: (Point<f64, Logical>, Point<f64, Logical>),
+        time_msec: u32,
+        utime: u64,
+    ) {
         // Motion that turns the screen back on (idle.rs) moves nothing.
         if self.idle_input() {
             return;
         }
         let Some(pointer) = self.seat.get_pointer() else {
+            return;
+        };
+        self.send_relative_motion(relative.0, relative.1, utime);
+        let Some(location) = self.constrained_motion(location) else {
+            pointer.frame(self);
             return;
         };
         // While a popup chain is grabbed, other clients get no pointer events.
@@ -145,11 +172,28 @@ impl Sash {
             }
             self.request_redraw();
         }
+        self.refresh_pointer_constraint();
     }
 
     /// Relative motion (libinput): moves the pointer by `delta`, kept on the output. At
-    /// an edge the clamped position stays where it was, which is no motion.
+    /// an edge the clamped position stays where it was, which is no motion. (Tests; the
+    /// backend gives the unaccelerated delta too, `pointer_moved_relative`.)
+    #[cfg(test)]
     pub fn pointer_moved_by(&mut self, delta: Point<f64, Logical>, time_msec: u32) {
+        self.pointer_moved_relative(delta, delta, time_msec, u64::from(time_msec) * 1000);
+    }
+
+    /// Relative motion with its unaccelerated delta and its time in microseconds (for
+    /// relative pointers). Pinned at an edge the pointer does not move, but relative
+    /// motion is still sent.
+    pub fn pointer_moved_relative(
+        &mut self,
+        delta: Point<f64, Logical>,
+        unaccelerated: Point<f64, Logical>,
+        time_msec: u32,
+        utime: u64,
+    ) {
+        self.note_relative_input();
         let (Some(pointer), Some(output)) = (self.seat.get_pointer(), self.output.clone()) else {
             return;
         };
@@ -163,12 +207,19 @@ impl Sash {
         let y = moved
             .y
             .clamp(area.loc.y as f64, (area.loc.y + area.size.h) as f64 - 1.0);
-        self.pointer_moved_to((x, y).into(), time_msec);
+        self.pointer_motion((x, y).into(), (delta, unaccelerated), time_msec, utime);
     }
 
     /// Handles a key press or release: runs a keybind, or forwards it to the focused
     /// client. A key whose press ran a keybind has its release swallowed too.
+    /// A key can open or close the window switcher or move focus: the pointer
+    /// constraint is decided again.
     pub fn key(&mut self, code: Keycode, key_state: KeyState, time_msec: u32) {
+        self.key_unconstrained(code, key_state, time_msec);
+        self.refresh_pointer_constraint();
+    }
+
+    fn key_unconstrained(&mut self, code: Keycode, key_state: KeyState, time_msec: u32) {
         let Some(keyboard) = self.seat.get_keyboard() else {
             return;
         };
@@ -206,6 +257,12 @@ impl Sash {
                 }
                 match key_state {
                     KeyState::Pressed => {
+                        // The launcher's "mod tapped alone" (launcher.key): the mod key
+                        // pressed with nothing else held arms it; any other key disarms it.
+                        state.keybinds.tap = (modifier.is_key(key.modified_sym())
+                            && modifier.alone(mods)
+                            && !wake)
+                            .then_some(code);
                         // Ctrl+Alt+F1..F12 (the keymap's VT switch keys) go to the session
                         // first, so the keyboard can never be trapped (DRM backend only).
                         let sym = key.modified_sym().raw();
@@ -260,6 +317,24 @@ impl Sash {
                             state.keybinds.swallowed.push(code);
                             return FilterResult::Intercept(Some(Intercepted::Switcher(op)));
                         }
+                        // The held workspace switcher likewise: Tab, the arrows, Esc.
+                        if state.workspace_switcher.is_held() {
+                            if key.modified_sym().is_modifier_key() {
+                                return FilterResult::Forward;
+                            }
+                            let back = if mods.shift { -1 } else { 1 };
+                            let op = match key.raw_latin_sym_or_raw_current_sym() {
+                                Some(Keysym::Tab) => SwitcherKey::Step(back),
+                                Some(Keysym::Right | Keysym::Down) => SwitcherKey::Step(1),
+                                Some(Keysym::Left | Keysym::Up) => SwitcherKey::Step(-1),
+                                Some(Keysym::Escape) => SwitcherKey::Cancel,
+                                _ => SwitcherKey::Nothing,
+                            };
+                            state.keybinds.swallowed.push(code);
+                            return FilterResult::Intercept(Some(
+                                Intercepted::WorkspaceSwitcher(op),
+                            ));
+                        }
                         // Escape cancels a drag and drop (never delivered).
                         if state.clipboard.drag.is_some() && key.modified_sym() == Keysym::Escape {
                             state.keybinds.swallowed.push(code);
@@ -274,11 +349,14 @@ impl Sash {
                             state.keybinds.swallowed.push(code);
                             return FilterResult::Intercept(Some(Intercepted::DebugMark));
                         }
-                        match keybinds::lookup(
-                            modifier,
+                        let sym = key.raw_latin_sym_or_raw_current_sym();
+                        let found = keybinds::with_launcher_key(
+                            state.settings.values.launcher_key,
                             mods,
-                            key.raw_latin_sym_or_raw_current_sym(),
-                        ) {
+                            sym,
+                            keybinds::lookup(modifier, mods, sym),
+                        );
+                        match found {
                             // While an exclusive layer surface holds the keyboard,
                             // window keybinds do nothing (the key is still kept).
                             Some(action)
@@ -304,6 +382,18 @@ impl Sash {
                         }
                     }
                     KeyState::Released => {
+                        // The mod key let go with nothing pressed since: the launcher,
+                        // once the release went to the client (it saw the press).
+                        if state.keybinds.tap.take() == Some(code)
+                            && state.settings.values.launcher_key
+                                == crate::settings::LauncherKey::Super
+                            && !state.session_lock.active()
+                            && !state.greeter_mode()
+                            && !state.switcher.is_open()
+                            && !state.workspace_switcher.is_held()
+                        {
+                            state.keybinds.tapped = true;
+                        }
                         let swallowed = &mut state.keybinds.swallowed;
                         match swallowed.iter().position(|c| *c == code) {
                             Some(index) => {
@@ -335,6 +425,15 @@ impl Sash {
                 SwitcherKey::Cancel => self.switcher_cancel(),
                 SwitcherKey::Nothing => {}
             },
+            Some(Intercepted::WorkspaceSwitcher(op)) => match op {
+                SwitcherKey::Step(step) => {
+                    if let Some(hold) = self.workspace_switcher.hold() {
+                        self.workspace_switcher_step(step, hold);
+                    }
+                }
+                SwitcherKey::Cancel => self.workspace_switcher_cancel(),
+                SwitcherKey::Close | SwitcherKey::Nothing => {}
+            },
             #[cfg(feature = "debug-record")]
             Some(Intercepted::DebugMark) => crate::record::mark(self),
             Some(Intercepted::Vt(vt)) => {
@@ -345,9 +444,24 @@ impl Sash {
             }
             None => {}
         }
+        if std::mem::take(&mut self.keybinds.tapped) {
+            record!(self, "keybind", "action" => format!("{:?}", keybinds::Action::ToggleLauncher));
+            self.run_action(keybinds::Action::ToggleLauncher);
+        }
         // Letting go of Alt switches to the selected window.
         if self.switcher.is_open() && !keyboard.modifier_state().alt {
             self.switcher_commit();
+        }
+        // Letting go of the key that holds the workspace switcher switches.
+        let mods = keyboard.modifier_state();
+        match self.workspace_switcher.hold() {
+            Some(crate::workspace_switcher::Hold::Logo) if !mods.logo => {
+                self.workspace_switcher_commit();
+            }
+            Some(crate::workspace_switcher::Hold::Alt) if !mods.alt => {
+                self.workspace_switcher_commit();
+            }
+            _ => {}
         }
     }
 
@@ -363,7 +477,17 @@ impl Sash {
     /// delivered, nor are their releases. While a popup chain is grabbed, a press
     /// outside it dismisses it and is not delivered; a mod+click dismisses it too,
     /// except a resize of its own window.
+    /// A button can start or end a grab: the pointer constraint is decided again.
     pub fn pointer_button(&mut self, button: u32, state: ButtonState, time_msec: u32) {
+        self.pointer_button_unconstrained(button, state, time_msec);
+        self.refresh_pointer_constraint();
+    }
+
+    fn pointer_button_unconstrained(&mut self, button: u32, state: ButtonState, time_msec: u32) {
+        // A click while mod is held is no tap of it (mod+drag).
+        if state == ButtonState::Pressed {
+            self.keybinds.tap = None;
+        }
         // A press that turns the screen back on (idle.rs) reaches nothing, nor its
         // release.
         if self.idle_input() && state == ButtonState::Pressed {
@@ -391,6 +515,13 @@ impl Sash {
             // binding, no focus); any other press reaches nothing.
             ButtonState::Pressed if self.switcher.shown() => {
                 if !self.on_switcher(location) {
+                    self.windows.swallowed_buttons.push(button);
+                    return;
+                }
+            }
+            // The held workspace switcher likewise.
+            ButtonState::Pressed if self.workspace_switcher.held_shown() => {
+                if !self.on_workspace_switcher(location) {
                     self.windows.swallowed_buttons.push(button);
                     return;
                 }
@@ -507,6 +638,17 @@ impl Sash {
             }
             ButtonState::Pressed => {}
         }
+        if state == ButtonState::Pressed
+            && !pointer.is_grabbed()
+            && let Some(focus) = pointer.current_focus()
+        {
+            let mods = self
+                .seat
+                .get_keyboard()
+                .map(|k| k.modifier_state())
+                .unwrap_or_default();
+            self.send_press_modifiers(&focus, mods.shift, mods.ctrl, mods.alt);
+        }
         let event = ButtonEvent {
             button,
             state,
@@ -554,7 +696,12 @@ impl Sash {
                     "dx_unaccel" => event.delta_x_unaccel(),
                     "dy_unaccel" => event.delta_y_unaccel(),
                 );
-                self.pointer_moved_by(event.delta(), event.time_msec());
+                self.pointer_moved_relative(
+                    event.delta(),
+                    event.delta_unaccel(),
+                    event.time_msec(),
+                    event.time(),
+                );
             }
             InputEvent::PointerButton { event } => {
                 self.count_pointer_in();
@@ -610,7 +757,13 @@ impl Sash {
     /// Scrolling, to the client under the pointer; scrolling that turns the screen
     /// back on (idle.rs) reaches nothing.
     pub fn pointer_axis(&mut self, frame: AxisFrame) {
+        // Scrolling while mod is held is no tap of it.
+        self.keybinds.tap = None;
         if self.idle_input() {
+            return;
+        }
+        // mod+scroll wheel switches workspaces and reaches no client.
+        if self.workspace_scroll(&frame) {
             return;
         }
         let Some(pointer) = self.seat.get_pointer() else {

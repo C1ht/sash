@@ -4,4 +4,5 @@
 //! (it sees sash_settings_v1 and nothing else privileged).
 
 pub mod app;
+pub mod probe;
 pub mod sources;

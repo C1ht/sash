@@ -100,7 +100,9 @@ impl Remembered {
         let dir = path.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
         std::fs::create_dir_all(dir)?;
         std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
-        let tmp = dir.join(format!(".{FILE}.tmp"));
+        // Per process: two copies of the app saving at once never share a temporary
+        // file (owner, 2026-12-16: more than one window); the last rename wins.
+        let tmp = dir.join(format!(".{FILE}.{}", std::process::id()));
         {
             let mut file = std::fs::OpenOptions::new()
                 .write(true)

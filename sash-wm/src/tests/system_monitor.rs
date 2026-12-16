@@ -173,7 +173,8 @@ fn a_client_that_never_answers_is_reported_by_pid_and_recovers() {
     });
 }
 
-/// A monitor that binds while a client is silent is told at once.
+/// A monitor that binds while a client is silent is told at once; with two bound, both
+/// hear every event.
 #[test]
 fn a_new_monitor_hears_who_is_silent_now() {
     let mut harness = Harness::new();
@@ -194,6 +195,20 @@ fn a_new_monitor_hears_who_is_silent_now() {
         second.roundtrip();
         assert_eq!(second.events.monitor.got.len(), 1);
         assert_eq!(second.events.monitor.got[0].0, std::process::id());
+        // Two copies of the monitor (owner, 2026-12-16): each hears every event.
+        first.roundtrip();
+        assert_eq!(
+            first.events.monitor.got.len(),
+            1,
+            "the first copy heard it too"
+        );
+        hung.pong_last();
+        hung.roundtrip();
+        first.roundtrip();
+        second.roundtrip();
+        let back = (std::process::id(), None);
+        assert_eq!(first.events.monitor.got.last(), Some(&back));
+        assert_eq!(second.events.monitor.got.last(), Some(&back));
     });
 }
 

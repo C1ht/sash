@@ -157,6 +157,12 @@ pub enum Paint {
     Hairline,
     Text(TextLevel),
     Token(sash_theme::Color),
+    /// Menus and dialogs inside a window (the popover token).
+    Popover,
+    /// The danger colour at a percentage of its alpha (a destructive button's 16%).
+    DangerAt(u8),
+    /// Behind a dialog inside a window (sash-theme's DIALOG_SCRIM).
+    Scrim,
 }
 
 /// How a container is painted under its children (docs/design.md, "PANELS": fills of
@@ -311,6 +317,8 @@ impl TextStyle {
     pub const LARGE: TextStyle = TextStyle::new(21.0, 500);
     /// Display, empty states.
     pub const DISPLAY: TextStyle = TextStyle::new(34.0, 600);
+    /// A pairing code's digits (docs/design.md, "SETTINGS, mockups 40 to 47": 26/500).
+    pub const CODE: TextStyle = TextStyle::new(26.0, 500);
     /// The calendar's time (docs/design.md, "PANELS": 34/500).
     pub const TIME: TextStyle = TextStyle::new(34.0, 500);
     /// Settings' page titles (21/600).
@@ -351,6 +359,9 @@ pub enum Indicator {
     Dot,
     /// Focused (also the launcher open): a 21 x 5 accent pill.
     Pill,
+    /// Running only on other workspaces (PROPOSAL, owner 2026-12-16): the dot hollow,
+    /// a 5 px ring of 1 px.
+    Elsewhere,
 }
 
 /// Where a tile's indicator sits: below the icon, or on the dock's outer edge for a
@@ -504,6 +515,14 @@ pub struct TextField {
     pub small: bool,
     /// A password: drawn as one dot per character, never shown.
     pub masked: bool,
+    /// The most characters it holds (`MAX_FIELD_CHARS` unless the app says: Files' path
+    /// bar holds a whole path).
+    pub limit: usize,
+    /// The whole text is selected (`Ui::select_all_field`; owner, 2026-12-16: Files'
+    /// path bar opens with the path selected): typing replaces it, Backspace empties
+    /// the field, an arrow or Home or End only ends the selection. The field has no
+    /// other selection.
+    pub all_selected: bool,
 }
 
 impl fmt::Debug for TextField {
@@ -514,7 +533,7 @@ impl fmt::Debug for TextField {
     }
 }
 
-/// A text field holds at most this many characters.
+/// A text field holds at most this many characters (unless `Node::limit` says).
 pub const MAX_FIELD_CHARS: usize = 256;
 /// The search field's height and radius (docs/design.md: 55, radius 13).
 pub const FIELD_HEIGHT: i32 = 55;
@@ -562,6 +581,10 @@ pub struct Node {
     pub(crate) children: Vec<NodeId>,
     /// Where layout put it, logical pixels.
     pub(crate) rect: Rect,
+    /// Placed at this offset from its stack parent's inner corner, at its own size,
+    /// above the parent's other children and taking no room in it (a menu under its
+    /// control: `Node::at`).
+    pub(crate) at: Option<(i32, i32)>,
 }
 
 /// Logical metrics of the widgets (docs/design.md; owner, M18c).
@@ -599,6 +622,7 @@ impl Node {
             parent: None,
             children: Vec::new(),
             rect: Rect::default(),
+            at: None,
         }
     }
 
@@ -756,6 +780,8 @@ impl Node {
                 }),
                 small: false,
                 masked: false,
+                limit: MAX_FIELD_CHARS,
+                all_selected: false,
             }),
             Size::Flex(1),
             Size::Fixed(FIELD_HEIGHT),
@@ -771,6 +797,15 @@ impl Node {
                 i.size = 15;
             }
             self.height = Size::Fixed(SMALL_FIELD_HEIGHT);
+        }
+        self
+    }
+
+    /// A field holding at most `chars` characters instead of `MAX_FIELD_CHARS` (Files'
+    /// path bar: a path of up to 4096 bytes).
+    pub fn limit(mut self, chars: usize) -> Self {
+        if let Kind::TextField(f) = &mut self.kind {
+            f.limit = chars;
         }
         self
     }
@@ -1027,6 +1062,13 @@ impl Node {
         if let Kind::Button(b) = &mut self.kind {
             b.minimized = minimized;
         }
+        self
+    }
+
+    /// Placed at (x, y) from its parent's inner corner (the parent is a stack), at its
+    /// own size; it takes no room in the parent. Menus under their control.
+    pub fn at(mut self, x: i32, y: i32) -> Self {
+        self.at = Some((x, y));
         self
     }
 

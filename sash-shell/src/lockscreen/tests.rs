@@ -955,30 +955,200 @@ fn the_avatar_sits_bottom_left_and_no_name_shows() {
     assert!(!all.iter().any(|n| n.contains("Alex")), "{all:?}");
 }
 
-/// The row: widgets in their cells (182 each, 13 apart), centred on the cells in use;
-/// an empty cell between two keeps its place.
+/// A wide screen (1920 x 1080): room for the three places (1631 inside 34 margins).
+fn wide(mode: Mode) -> LockScreen {
+    let mut s = LockScreen::new(loader(), shown());
+    s.set_mode(mode, Duration::ZERO);
+    s.configure((1920, 1080));
+    s
+}
+
+fn placed(
+    kind: crate::lock_presets::Kind,
+    place: crate::lock_presets::Place,
+    (col, row): (u8, u8),
+    (cols, rows): (u8, u8),
+) -> Placed {
+    Placed {
+        kind,
+        place,
+        col,
+        row,
+        cols,
+        rows,
+    }
+}
+
+/// The places (mockup 47): the centre's widget under the cards, centred; the side
+/// places 55 to either side, 3 x 2 cells of 182 x 156, 13 apart, their lower row level
+/// with the centre's widget; a widget takes its cells, one or two rows high.
 #[test]
 fn widgets_take_their_cells() {
-    for (size, width) in [(1, 182), (2, 377), (3, 572)] {
-        let mut s = tall(Mode::Idle);
-        s.set_widgets(vec![music(size, 0)]);
-        s.set_media(Some(media(true)), Duration::ZERO);
-        assert_eq!(s.ui.issues(), vec![]);
-        let card = rect_of(&s, s.parts.card.unwrap());
-        assert_eq!((card.w, card.h), (width, WIDGET_HEIGHT), "{size} x 1");
-        assert!(((card.x + card.w / 2) - 640).abs() <= 1, "centred");
-        assert!(node_named(&s, "Next") != node_named(&s, "Previous"));
-    }
-    // 1 x 1: the buttons inside the cell, a click there works the card.
-    let mut s = tall(Mode::Idle);
-    s.set_widgets(vec![music(1, 4)]);
+    use crate::lock_presets::{Kind, Place};
+    let mut s = wide(Mode::Idle);
     s.set_media(Some(media(true)), Duration::ZERO);
+    assert_eq!(s.ui.issues(), vec![]);
+    let centre = rect_of(&s, s.parts.card.unwrap());
+    assert_eq!((centre.w, centre.h), (377, 156), "the media card");
+    assert!(((centre.x + centre.w / 2) - 960).abs() <= 1, "centred");
+    s.set_layout(vec![
+        placed(Kind::Music, Place::Centre, (0, 0), (2, 1)),
+        placed(Kind::Calendar, Place::Left, (1, 0), (2, 2)),
+        placed(Kind::WorldClock, Place::Right, (0, 1), (1, 1)),
+    ]);
+    assert_eq!(s.ui.issues(), vec![]);
+    let music = rect_of(&s, s.parts.card.unwrap());
+    assert_eq!(music, centre, "the centre does not move for the sides");
+    let calendar = rect_of(&s, node_named(&s, "Calendar"));
+    let clock = rect_of(&s, node_named(&s, "World clock"));
+    // The band's origin: the left place's left edge, the places' top.
+    let band = (music.x - 627, music.y - 169);
+    let at = |r: Rect| (r.x - band.0, r.y - band.1, r.w, r.h);
+    assert_eq!(
+        at(calendar),
+        (195, 0, 377, 325),
+        "2x2 at the left place's right"
+    );
+    assert_eq!(
+        at(clock),
+        (1059, 169, 182, 156),
+        "1x1 in the right place's lower row"
+    );
+    assert_eq!(
+        music.y + music.h,
+        clock.y + clock.h,
+        "the lower rows line up"
+    );
+    // The same rectangles as the editor's geometry.
+    for (r, w) in [
+        (calendar, s.layout[1]),
+        (clock, s.layout[2]),
+        (music, s.layout[0]),
+    ] {
+        assert_eq!(at(r), geometry::widget(&w));
+    }
+    // 1 x 1 music: the buttons inside the cell, a click there works the card.
+    s.set_layout(vec![placed(Kind::Music, Place::Right, (2, 1), (1, 1))]);
     let card = rect_of(&s, s.parts.card.unwrap());
+    assert_eq!((card.w, card.h), (182, 156));
     for n in ["Previous", "Pause", "Next"] {
         let b = rect_of(&s, node_named(&s, n));
         assert!(b.x >= card.x && b.x + b.w <= card.x + card.w, "{n} inside");
     }
     assert!(s.on_widget(f64::from(card.x + 5), f64::from(card.y + 5)));
+}
+
+/// Only the music widget takes input while locked, in whichever place it is: a click
+/// on it acts (and never wakes); a click on another widget, an empty spot of a place
+/// or between the places wakes.
+#[test]
+fn only_music_takes_clicks_in_every_place() {
+    use crate::lock_presets::{Kind, Place};
+    for (place, cell, span) in [
+        (Place::Centre, (0, 0), (2, 1)),
+        (Place::Left, (0, 0), (1, 2)),
+        (Place::Left, (2, 1), (1, 1)),
+        (Place::Right, (0, 1), (3, 1)),
+        (Place::Right, (1, 0), (2, 2)),
+    ] {
+        let mut s = wide(Mode::Idle);
+        s.set_media(Some(media(true)), Duration::ZERO);
+        let other = if place == Place::Left {
+            Place::Right
+        } else {
+            Place::Left
+        };
+        s.set_layout(vec![
+            placed(Kind::Music, place, cell, span),
+            placed(Kind::Calendar, other, (0, 1), (1, 1)),
+        ]);
+        assert_eq!(s.ui.issues(), vec![], "{place:?}");
+        let card = rect_of(&s, s.parts.card.unwrap());
+        let (cols, rows) = span;
+        assert_eq!(
+            (card.w, card.h),
+            (geometry::span(cols), geometry::span_high(rows)),
+            "{place:?}"
+        );
+        assert!(s.on_widget(f64::from(card.x + 3), f64::from(card.y + 3)));
+        let play = rect_of(&s, node_named(&s, "Pause"));
+        assert!(s.on_widget(
+            f64::from(play.x + play.w / 2),
+            f64::from(play.y + play.h / 2)
+        ));
+        let calendar = rect_of(&s, node_named(&s, "Calendar"));
+        assert!(!s.on_widget(f64::from(calendar.x + 20), f64::from(calendar.y + 20)));
+        // Just outside the card (the gap beside it), and far away.
+        assert!(!s.on_widget(f64::from(card.x - 5), f64::from(card.y + 20)));
+        assert!(!s.on_widget(10.0, 10.0));
+        // A click on the play button works the card in the idle view.
+        let pressed = press(&mut s, "Pause");
+        assert_eq!(pressed, [Pressed::Media(MediaCall::PlayPause)], "{place:?}");
+        assert_eq!(s.mode(), Mode::Idle, "never wakes");
+    }
+}
+
+/// No room for the three places inside the side margins: the centre only (PROPOSAL);
+/// an old row shows as it did.
+#[test]
+fn a_narrow_screen_keeps_the_centre() {
+    use crate::lock_presets::{Kind, Place};
+    let layout = vec![
+        placed(Kind::Music, Place::Centre, (0, 0), (2, 1)),
+        placed(Kind::Calendar, Place::Left, (0, 1), (1, 1)),
+    ];
+    let mut s = LockScreen::new(loader(), shown());
+    s.set_layout(layout.clone());
+    s.set_media(Some(media(true)), Duration::ZERO);
+    s.configure((1631 + 68, 1000));
+    assert!(names(&s).iter().any(|n| n == "Calendar") || labels(&s).iter().any(|l| l == "Tuesday"));
+    s.configure((1631 + 67, 1000));
+    assert!(s.parts.card.is_some(), "the centre stays");
+    assert!(
+        !labels(&s).iter().any(|l| l == "Tuesday"),
+        "the left place goes"
+    );
+    s.configure((500, 1000));
+    assert!(s.parts.card.is_some());
+    // An old row on a screen too narrow for the places shows as the old row did, so
+    // nothing it showed goes (1366 x 768: a 2-cell calendar and the 2-cell music).
+    let mut s = LockScreen::new(loader(), shown());
+    s.set_widgets(vec![widget(Kind::Calendar, 2, 0), music(2, 2)]);
+    s.set_media(Some(media(true)), Duration::ZERO);
+    s.configure((1366, 1000));
+    assert_eq!(s.ui.issues(), vec![]);
+    let calendar = rect_of(&s, node_named(&s, "Calendar"));
+    let card = rect_of(&s, s.parts.card.unwrap());
+    assert_eq!(
+        card.x - (calendar.x + calendar.w),
+        CELL_GAP,
+        "the old row: {calendar:?} {card:?}"
+    );
+    assert!(
+        ((calendar.x + card.x + card.w) / 2 - 683).abs() <= 1,
+        "centred"
+    );
+    // Wide enough, the same preset shows in the places.
+    s.configure((1920, 1000));
+    let calendar = rect_of(&s, node_named(&s, "Calendar"));
+    let card = rect_of(&s, s.parts.card.unwrap());
+    assert_eq!(
+        card.x - (calendar.x + calendar.w),
+        geometry::PLACE_GAP,
+        "nearest the centre"
+    );
+    // Settings' old editor still lays the old row out: from the right.
+    let row = vec![music(1, 0), music(2, 2), music(1, 5)];
+    let cells = |room| {
+        fit_row(row.clone(), room)
+            .iter()
+            .map(|w| w.cell)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(cells(1157), [0, 2, 5], "all six cells");
+    assert_eq!(cells(1156), [0, 2]);
+    assert_eq!(cells(766), [0]);
+    assert_eq!(cells(0), [0, 2, 5], "unknown width: all");
 }
 
 /// A preset without the music widget shows no card and no gap while music plays.
@@ -1008,32 +1178,111 @@ fn no_music_widget_no_card() {
     assert_eq!(gap.h, 0, "no gap above the view");
 }
 
-/// A screen narrower than the row: widgets go from the right until it fits inside the
-/// side margins (34 each); the first always shows.
+/// The clock at the top, in the middle and in the bottom left, with and without the
+/// date (mockup 46). Waking moves nothing above the field and the field itself stays
+/// put, in every place; the bottom-left clock sits 110 from the left with its bottom
+/// 89 from the bottom, and the avatar moves to the middle above the field.
 #[test]
-fn a_narrow_screen_keeps_what_fits() {
-    let mut s = LockScreen::new(loader(), shown());
-    s.set_widgets(vec![music(3, 3)]);
-    s.set_media(Some(media(true)), Duration::ZERO);
-    s.configure((600, 1000));
-    let card = rect_of(&s, s.parts.card.unwrap());
-    assert_eq!(card.w, 572, "one widget always shows");
-    s.configure((500, 1000));
-    assert!(s.parts.card.is_some());
-    // The rule with several widgets (the kinds of K2 and later): from the right.
-    let row = vec![music(1, 0), music(2, 2), music(1, 5)];
-    let cells = |room| {
-        fit_row(row.clone(), room)
+fn the_clock_in_its_three_places() {
+    use crate::lock_presets::ClockPlace;
+    for clock in ClockPlace::ALL {
+        for date in [true, false] {
+            let look = Look {
+                clock,
+                date,
+                notices: crate::lock_presets::Notices::Count,
+            };
+            let mut s = LockScreen::with_look(loader(), shown(), look);
+            s.set_media(Some(media(true)), Duration::ZERO);
+            s.configure((1920, 1080));
+            assert_eq!(s.ui.issues(), vec![], "{clock:?} {date}");
+            let time = rect_of(&s, s.parts.time.unwrap());
+            assert_eq!(s.parts.date.is_some(), date);
+            let laid = |s: &LockScreen, id: NodeId| s.ui.tree().get(id).unwrap().rect();
+            let field = laid(&s, s.field().unwrap());
+            let block = laid(&s, s.parts.block.unwrap());
+            let avatar = laid(&s, s.parts.avatar.unwrap());
+            match clock {
+                ClockPlace::Top => {
+                    if date {
+                        assert!(time.y > DATE_TOP);
+                    } else {
+                        assert_eq!(time.y, DATE_TOP);
+                    }
+                    assert!(((time.x + time.w / 2) - 960).abs() <= 1);
+                }
+                ClockPlace::Middle => {
+                    assert_eq!(time.y, 405, "3/8 of 1080");
+                    assert!(time.y + time.h + CLOCK_TO_BLOCK <= block.y);
+                    assert!(((time.x + time.w / 2) - 960).abs() <= 1);
+                }
+                ClockPlace::BottomLeft => {
+                    assert_eq!(time.x, 110);
+                    assert_eq!(time.y + time.h, 1080 - 89);
+                    // The avatar above the field, centred.
+                    assert!(((avatar.x + avatar.w / 2) - 960).abs() <= 1);
+                    assert_eq!(field.y - (avatar.y + avatar.h), 13, "13 above the field");
+                }
+            }
+            if clock != ClockPlace::BottomLeft {
+                assert_eq!(avatar.x, STATUS_RIGHT, "bottom left corner");
+            }
+            if let Some(d) = s.parts.date {
+                let d = rect_of(&s, d);
+                assert_eq!(d.y + d.h + DATE_TO_TIME, time.y, "5 above the time");
+            }
+            let others: Vec<(NodeId, Rect)> = [
+                s.parts.time,
+                s.parts.date,
+                s.parts.block,
+                s.parts.avatar,
+                s.parts.card,
+                s.field(),
+            ]
+            .into_iter()
+            .flatten()
+            .map(|id| (id, laid(&s, id)))
+            .collect();
+            for mode in [Mode::Active, Mode::Idle, Mode::Confirm(Power::Restart)] {
+                s.set_mode(mode, Duration::ZERO);
+                for &(id, r) in &others {
+                    assert_eq!(laid(&s, id), r, "{clock:?} {date} {mode:?}: nothing moves");
+                }
+            }
+        }
+    }
+}
+
+/// "Hide": no notification cards (and no room kept for them); "Count only": today's.
+#[test]
+fn notifications_hidden_show_nothing() {
+    use crate::lock_presets::Notices;
+    let mut s = LockScreen::with_look(
+        loader(),
+        shown(),
+        Look {
+            notices: Notices::Hidden,
+            ..Look::standard()
+        },
+    );
+    s.configure((1280, 1000));
+    assert!(!labels(&s).iter().any(|l| l.contains("new notification")));
+    assert!(!labels(&s).iter().any(|l| l == "Messages"));
+    let gap = rect_of(&s, s.parts.gap.unwrap());
+    assert_eq!(gap.h, 0);
+    s.update(Shown {
+        notes: vec![note("Mail", 9, "14:30")],
+        ..shown()
+    });
+    assert!(!labels(&s).iter().any(|l| l.contains("new notification")));
+    let s = tall(Mode::Idle);
+    assert_eq!(
+        labels(&s)
             .iter()
-            .map(|w| w.cell)
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(cells(1157), [0, 2, 5], "all six cells");
-    assert_eq!(cells(1156), [0, 2]);
-    assert_eq!(cells(767), [0, 2], "four cells");
-    assert_eq!(cells(766), [0]);
-    assert_eq!(cells(100), [0], "the first stays");
-    assert_eq!(cells(0), [0, 2, 5], "unknown width: all");
+            .filter(|l| l.contains("new notification"))
+            .count(),
+        2
+    );
 }
 
 /// How long a Settings preview takes (ignored: a measurement): the list's 182 x 89 and
@@ -1098,13 +1347,13 @@ fn widget(kind: crate::lock_presets::Kind, size: u8, cell: u8) -> crate::lock_pr
     crate::lock_presets::Widget { kind, size, cell }
 }
 
-/// The calendar and the world clock fill the row (6 cells at 1280 wide): today's
-/// weekday, day and month, this month and the next; London, New York and Tokyo at
-/// 12:00 UTC on 15 December 2026.
+/// The calendar and the world clock fill the lower rows of the side places (an old
+/// row of two 3-cell widgets, moved): today's weekday, day and month, this month and
+/// the next; London, New York and Tokyo at 12:00 UTC on 15 December 2026.
 #[test]
 fn the_calendar_and_the_world_clock() {
     use crate::lock_presets::Kind;
-    let mut s = tall(Mode::Idle);
+    let mut s = wide(Mode::Idle);
     s.set_widgets(vec![
         widget(Kind::Calendar, 3, 0),
         widget(Kind::WorldClock, 3, 3),
@@ -1117,7 +1366,11 @@ fn the_calendar_and_the_world_clock() {
     let calendar = rect_of(&s, node_named(&s, "Calendar"));
     let clock = rect_of(&s, node_named(&s, "World clock"));
     assert_eq!((calendar.w, calendar.h), (572, WIDGET_HEIGHT));
-    assert_eq!(clock.x - (calendar.x + calendar.w), CELL_GAP);
+    assert_eq!(
+        clock.x - (calendar.x + calendar.w),
+        2 * geometry::PLACE_GAP + geometry::CENTRE.0,
+        "the centre between"
+    );
     if !std::path::Path::new("/usr/share/zoneinfo/Asia/Tokyo").exists() {
         println!("  skipped: tzdata not installed");
         return;
@@ -1144,7 +1397,7 @@ fn the_clocks_tick_and_the_calendar_turns() {
         println!("  skipped: tzdata not installed");
         return;
     }
-    let mut s = tall(Mode::Idle);
+    let mut s = wide(Mode::Idle);
     s.set_widgets(vec![
         widget(Kind::Calendar, 1, 0),
         widget(Kind::WorldClock, 1, 1),
@@ -1187,7 +1440,7 @@ fn every_month_fits() {
         (t.month, t.day) = (month, 1);
         t.weekday = sash_ui::clock::weekday(2026, month, 1);
         let mut s = LockScreen::new(loader(), sh);
-        s.configure((1280, 1000));
+        s.configure((1920, 1000));
         s.set_widgets(vec![
             widget(Kind::Calendar, 3, 0),
             widget(Kind::WorldClock, 3, 3),
@@ -1195,7 +1448,7 @@ fn every_month_fits() {
         assert_eq!(s.ui.issues(), vec![], "month {month}");
     }
     for scale in [1.0, 1.5, 2.0] {
-        let (w, h) = ((1280.0 * scale) as u32, (1000.0 * scale) as u32);
+        let (w, h) = ((1920.0 * scale) as u32, (1000.0 * scale) as u32);
         let mut s = LockScreen::new(loader(), shown());
         s.set_widgets(vec![
             widget(Kind::Calendar, 3, 0),
@@ -1232,7 +1485,7 @@ fn a_presets_own_cities() {
         println!("  skipped: tzdata not installed");
         return;
     }
-    let mut s = tall(Mode::Idle);
+    let mut s = wide(Mode::Idle);
     s.set_cities(vec!["Asia/Kolkata".into(), "Pacific/Chatham".into()]);
     s.set_widgets(vec![widget(Kind::WorldClock, 3, 0)]);
     assert_eq!(s.ui.issues(), vec![]);
@@ -1253,7 +1506,7 @@ fn a_presets_own_cities() {
         ..shown()
     };
     let mut s = LockScreen::new(loader(), far);
-    s.configure((1280, 1000));
+    s.configure((1920, 1000));
     s.set_cities(vec!["Pacific/Chatham".into()]);
     s.set_widgets(vec![widget(Kind::WorldClock, 1, 0)]);
     assert_eq!(s.ui.issues(), vec![]);
@@ -1269,11 +1522,11 @@ fn a_presets_own_cities() {
 }
 
 /// The calendar and the clock always show (unlike music), so short screens are checked
-/// with them: three notification cards, 1280 x 800 and 1366 x 768, both views; the
-/// password view fits, the cards go before the row. Neither card takes a click or the
-/// focus (only music works while locked).
+/// with them: three notification cards, two-row places, wide screens of several
+/// heights, both views; the password view fits, the cards go before the widgets.
+/// Neither card takes a click or the focus (only music works while locked).
 #[test]
-fn the_row_on_short_screens() {
+fn the_places_on_short_screens() {
     use crate::lock_presets::Kind;
     let three = Shown {
         notes: vec![
@@ -1283,11 +1536,24 @@ fn the_row_on_short_screens() {
         ],
         ..shown()
     };
-    let row = vec![widget(Kind::Calendar, 3, 0), widget(Kind::WorldClock, 3, 3)];
-    for size in [(1280, 800), (1366, 768), (1280, 600)] {
+    let layout = vec![
+        placed(
+            Kind::Calendar,
+            crate::lock_presets::Place::Left,
+            (0, 0),
+            (2, 2),
+        ),
+        placed(
+            Kind::WorldClock,
+            crate::lock_presets::Place::Right,
+            (0, 0),
+            (1, 2),
+        ),
+    ];
+    for size in [(1920, 1080), (1920, 800), (1920, 600)] {
         for mode in [Mode::Idle, Mode::Active] {
             let mut s = LockScreen::new(loader(), three.clone());
-            s.set_widgets(row.clone());
+            s.set_layout(layout.clone());
             s.set_mode(mode, Duration::ZERO);
             s.configure(size);
             assert_eq!(s.ui.issues(), vec![], "{size:?} {mode:?}");
@@ -1310,8 +1576,8 @@ fn the_row_on_short_screens() {
             );
         }
     }
-    let mut s = tall(Mode::Idle);
-    s.set_widgets(row);
+    let mut s = wide(Mode::Idle);
+    s.set_layout(layout);
     let calendar = rect_of(&s, node_named(&s, "Calendar"));
     let clock = rect_of(&s, node_named(&s, "World clock"));
     for r in [calendar, clock] {
@@ -1323,4 +1589,196 @@ fn the_row_on_short_screens() {
             .any(|n| n == "Calendar" || n == "World clock"),
         "not focusable"
     );
+}
+
+/// Compares `pixels` with tests/golden/`name`.png as sash-shell's other goldens do
+/// (within 2 on all but 0.5% of the pixels, none beyond 32); SASH_UI_BLESS=1 writes it.
+fn golden(name: &str, pixels: &[u8], (w, h): (u32, u32)) {
+    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/golden")
+        .join(format!("{name}.png"));
+    if std::env::var_os("SASH_UI_BLESS").is_some() {
+        let bytes = sash_ui::wallpaper::encode_png(pixels, (w, h)).expect("png");
+        std::fs::write(&path, bytes).expect("golden file");
+        return;
+    }
+    let data = sash_ui::wallpaper::load(&path, (w, h)).expect("golden (SASH_UI_BLESS=1)");
+    assert_eq!(data.len(), pixels.len(), "{name}: size");
+    let mut off = 0usize;
+    let mut worst = 0u8;
+    for (a, b) in pixels.chunks(4).zip(data.chunks(4)) {
+        let d = a
+            .iter()
+            .zip(b)
+            .map(|(x, y)| x.abs_diff(*y))
+            .max()
+            .unwrap_or(0);
+        off += usize::from(d > 2);
+        worst = worst.max(d);
+    }
+    assert!(
+        off <= (w * h) as usize / 200 && worst <= 32,
+        "{name}: {off} off, worst {worst}"
+    );
+}
+
+/// The test wallpaper with sharp thin lines, so a blur shows.
+fn lined_wallpaper(w: u32, h: u32) -> Vec<u8> {
+    let mut out = wallpaper(w, h);
+    for y in 0..h {
+        for x in 0..w {
+            if x % 24 < 2 || y % 24 < 2 {
+                let i = ((y * w + x) * 4) as usize;
+                out[i..i + 3].copy_from_slice(&[230, 230, 230]);
+            }
+        }
+    }
+    out
+}
+
+/// The lock screen as it locks (the idle view), 1920 x 1080 drawn at scale 0.5, with
+/// widgets in the three places (a 2 x 2 calendar on the left, music in the centre, a
+/// 1 x 3 world clock on the right): the clock at the top, in the middle and in the
+/// bottom left, with and without the date; the picture blurred (34, 21 px), as it is,
+/// or a plain colour (mockups 46 and 47). Goldens; SASH_LOCK_RENDER=<dir> also writes
+/// them to look at.
+#[test]
+fn the_lock_screen_looks() {
+    use crate::lock_presets::{ClockPlace, Kind, Notices, Place, Preset, Source, Span, Swatch};
+    let logical = (1920u32, 1080u32);
+    let scale = 0.5f32;
+    let size = (
+        (logical.0 as f32 * scale) as u32,
+        (logical.1 as f32 * scale) as u32,
+    );
+    let picture = lined_wallpaper(size.0, size.1);
+    for (name, clock, date, source, blur) in [
+        ("lock-top-date", ClockPlace::Top, true, Source::Desktop, 0),
+        (
+            "lock-top-nodate-blur34",
+            ClockPlace::Top,
+            false,
+            Source::Desktop,
+            34,
+        ),
+        (
+            "lock-middle-date",
+            ClockPlace::Middle,
+            true,
+            Source::Desktop,
+            0,
+        ),
+        (
+            "lock-middle-nodate-blur34",
+            ClockPlace::Middle,
+            false,
+            Source::Desktop,
+            34,
+        ),
+        (
+            "lock-bottom-left-date-blur21",
+            ClockPlace::BottomLeft,
+            true,
+            Source::Desktop,
+            21,
+        ),
+        (
+            "lock-bottom-left-nodate-teal",
+            ClockPlace::BottomLeft,
+            false,
+            Source::Colour(Swatch::Teal),
+            0,
+        ),
+    ] {
+        let mut preset = Preset::empty();
+        preset.reset();
+        preset
+            .add_at(Kind::Calendar, Place::Left, 1, 0, Span { cols: 2, rows: 2 })
+            .expect("left");
+        preset
+            .add_at(
+                Kind::WorldClock,
+                Place::Right,
+                0,
+                1,
+                Span { cols: 3, rows: 1 },
+            )
+            .expect("right");
+        (preset.clock, preset.date, preset.source, preset.blur) = (clock, date, source, blur);
+        preset.notices = Notices::Count;
+        let mut s = LockScreen::with_look(loader(), shown(), preset.look());
+        s.set_layout(preset.layout());
+        s.set_media(Some(media(true)), Duration::ZERO);
+        s.ui.set_scale(scale);
+        s.configure(size);
+        assert_eq!(s.ui.issues(), vec![], "{name}");
+        let made = match preset.source {
+            Source::Colour(c) => colour_picture(c.color(), size),
+            _ if blur > 0 => blur_picture(&picture, size, f32::from(blur) * scale),
+            _ => picture.clone(),
+        };
+        let mut pixels = vec![0u8; (size.0 * size.1 * 4) as usize];
+        let mut canvas = Canvas::new(
+            &mut pixels,
+            size.0,
+            size.1,
+            Rect::new(0, 0, size.0 as i32, size.1 as i32),
+        )
+        .expect("canvas")
+        .with_scale(scale);
+        s.draw(&mut canvas, Wallpaper::Pixels(&made, size));
+        if let Some(dir) = std::env::var_os("SASH_LOCK_RENDER") {
+            let bytes = sash_ui::wallpaper::encode_png(&pixels, size).expect("png");
+            std::fs::write(
+                std::path::Path::new(&dir).join(format!("{name}.png")),
+                bytes,
+            )
+            .expect("render file");
+        }
+        golden(name, &pixels, size);
+    }
+}
+
+/// The bottom-left clock and the left place: the place shows only clear of the clock
+/// (55 to its right, or 13 above it), judged on the real rectangles.
+#[test]
+fn the_left_place_stays_clear_of_the_corner_clock() {
+    use crate::lock_presets::{ClockPlace, Kind, Notices, Place};
+    let layout = vec![
+        placed(Kind::Music, Place::Centre, (0, 0), (2, 1)),
+        placed(Kind::Calendar, Place::Left, (0, 1), (1, 1)),
+    ];
+    for (size, date) in [
+        ((1920, 1080), true),
+        ((1920, 1080), false),
+        ((2560, 1440), true),
+        ((3440, 1440), true),
+        ((5120, 1440), true),
+    ] {
+        let look = Look {
+            clock: ClockPlace::BottomLeft,
+            date,
+            notices: Notices::Count,
+        };
+        let mut s = LockScreen::with_look(loader(), shown(), look);
+        s.set_layout(layout.clone());
+        s.set_media(Some(media(true)), Duration::ZERO);
+        s.configure(size);
+        assert_eq!(s.ui.issues(), vec![], "{size:?}");
+        let clock = rect_of(&s, s.parts.corner_clock.unwrap());
+        let shown = labels(&s).iter().any(|l| l == "Tuesday");
+        if shown {
+            let calendar = rect_of(&s, node_named(&s, "Calendar"));
+            let beside = calendar.x >= clock.x + clock.w + 55;
+            let above = calendar.y + calendar.h + 13 <= clock.y;
+            assert!(beside || above, "{size:?} {date}: {calendar:?} {clock:?}");
+        }
+        println!(
+            "  {size:?} date {date}: the left place {}",
+            if shown { "shows" } else { "yields" }
+        );
+        if size.0 >= 3440 {
+            assert!(shown, "{size:?}: room beside the clock");
+        }
+    }
 }

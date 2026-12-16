@@ -54,6 +54,7 @@ use wayland_protocols::xdg::shell::client::{
 };
 
 pub mod data;
+pub mod hints;
 pub mod layer;
 pub mod lock;
 pub mod shell;
@@ -103,6 +104,11 @@ pub struct Events {
     /// Evdev codes of wl_keyboard.key presses received.
     pub keys_pressed: Vec<u32>,
     pub pointer_entered: bool,
+    /// wl_pointer.motion events received, and the last position (surface coordinates).
+    pub pointer_motions: u32,
+    pub pointer_at: Option<(f64, f64)>,
+    /// Pointer constraints, relative motion and the other hints (client/hints.rs).
+    pub hints: hints::HintEvents,
     /// Serial of the last wl_pointer.enter (for set_cursor and cursor shapes).
     pub pointer_enter_serial: Option<u32>,
     pub frames_done: u32,
@@ -120,6 +126,11 @@ pub struct Events {
     pub buttons_pressed: Vec<u32>,
     /// wl_pointer.axis events received (scrolling; tests/power.rs).
     pub axes: u32,
+    /// The xdg_wm_base version to bind (3 unless `connect_xdg6`).
+    xdg_version: u32,
+    /// Per window (by xdg_toplevel): the suspended state of its last configure
+    /// (xdg-shell 6; workspaces).
+    pub suspended: HashMap<ObjectId, bool>,
     /// The surface each button press went to.
     pub button_surfaces: Vec<ObjectId>,
     /// The surfaces with keyboard and pointer focus now.
@@ -157,6 +168,10 @@ pub struct Events {
     pub text_editor: shell::EditorEvents,
     /// sash_gallery_v1 (the shell, Files and Gallery only).
     pub gallery: shell::GalleryEvents,
+    /// sash_files_v1 (the shell and Files only).
+    pub files: shell::FilesEvents,
+    /// sash_software_v1 (Settings and Software only).
+    pub software: shell::SoftwareEvents,
     /// sash_system_monitor_v1 (the System monitor only).
     pub monitor: shell::MonitorEvents,
     /// Pings are left unanswered (a client that hangs); false by default.
@@ -227,14 +242,29 @@ impl TestClient {
         Self::from_connection(conn)
     }
 
+    /// A client that binds xdg_wm_base at version 6 (the suspended state; others bind
+    /// 3).
+    pub fn connect_xdg6(socket: &Path) -> Self {
+        let stream = UnixStream::connect(socket).expect("connect to sash-wm");
+        let conn = Connection::from_socket(stream).expect("wayland connection");
+        Self::with_xdg_version(conn, 6)
+    }
+
     /// A client on an existing connection (a spawned helper's WAYLAND_SOCKET).
     pub fn from_connection(conn: Connection) -> Self {
+        Self::with_xdg_version(conn, 3)
+    }
+
+    fn with_xdg_version(conn: Connection, xdg_version: u32) -> Self {
         let queue = conn.new_event_queue();
         let registry = conn.display().get_registry(&queue.handle(), ());
         let mut client = Self {
             conn,
             queue,
-            events: Events::default(),
+            events: Events {
+                xdg_version,
+                ..Events::default()
+            },
             dmabuf_buffers: false,
             abgr_buffers: false,
         };
@@ -840,7 +870,10 @@ impl Dispatch<WlRegistry, ()> for Events {
             "zwp_linux_dmabuf_v1" => {
                 events.dmabuf = Some(registry.bind(name, version.min(5), qh, ()))
             }
-            "xdg_wm_base" => events.wm_base = Some(registry.bind(name, version.min(3), qh, ())),
+            "xdg_wm_base" => {
+                let want = events.xdg_version.max(3);
+                events.wm_base = Some(registry.bind(name, version.min(want), qh, ()));
+            }
             "zxdg_decoration_manager_v1" => {
                 events.decoration_manager = Some(registry.bind(name, 1, qh, ()))
             }
@@ -862,7 +895,7 @@ impl Dispatch<WlRegistry, ()> for Events {
             }
             "sash_shell_v1" => {
                 tracing::trace!("{}", shell::MARKER);
-                events.shell.shell = Some(registry.bind(name, 12, qh, ()))
+                events.shell.shell = Some(registry.bind(name, version.min(17), qh, ()))
             }
             "xdg_activation_v1" => events.activation.manager = Some(registry.bind(name, 1, qh, ())),
             "zwp_idle_inhibit_manager_v1" => {
@@ -873,6 +906,8 @@ impl Dispatch<WlRegistry, ()> for Events {
                 events.text_editor.object = Some(registry.bind(name, 1, qh, ()))
             }
             "sash_gallery_v1" => events.gallery.object = Some(registry.bind(name, 1, qh, ())),
+            "sash_files_v1" => events.files.object = Some(registry.bind(name, 1, qh, ())),
+            "sash_software_v1" => events.software.object = Some(registry.bind(name, 1, qh, ())),
             "sash_system_monitor_v1" => {
                 events.monitor.object = Some(registry.bind(name, 1, qh, ()))
             }
@@ -955,6 +990,14 @@ impl Dispatch<WlPointer, ()> for Events {
                 events.pointer_focus = Some(surface.id());
             }
             wl_pointer::Event::Leave { .. } => events.pointer_focus = None,
+            wl_pointer::Event::Motion {
+                surface_x,
+                surface_y,
+                ..
+            } => {
+                events.pointer_motions += 1;
+                events.pointer_at = Some((surface_x, surface_y));
+            }
             wl_pointer::Event::Axis { .. } => events.axes += 1,
             wl_pointer::Event::Button {
                 serial,
@@ -1043,6 +1086,8 @@ impl Dispatch<XdgToplevel, ()> for Events {
                     fullscreen: states.contains(&2),
                 };
                 events.configs.insert(toplevel.id(), config);
+                // 9 is suspended (xdg-shell 6).
+                events.suspended.insert(toplevel.id(), states.contains(&9));
                 // 4 is activated.
                 events
                     .activated

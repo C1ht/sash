@@ -84,7 +84,9 @@ use smithay_client_toolkit::{
 
 use std::path::PathBuf;
 
+use crate::protocols::files::sash_files_v1::{self, SashFilesV1};
 use crate::protocols::gallery::sash_gallery_v1::{self, SashGalleryV1};
+use crate::protocols::software::sash_software_v1::{self, SashSoftwareV1};
 use crate::{
     canvas::Canvas,
     damage::Damage,
@@ -168,6 +170,104 @@ pub enum ShellEvent {
     SwitcherSelect(usize),
     /// The switcher ended: hide it.
     SwitcherHide,
+    /// The modifier keys held at the pointer press about to reach one of the shell's
+    /// surfaces (sash_shell_v1 version 13: they never take the keyboard).
+    PressModifiers(crate::input::Modifiers),
+    /// The monitor's workspaces (sash_shell_v1 version 16): how many (the empty one at
+    /// the end included) and the shown one's index.
+    Workspaces {
+        count: usize,
+        active: usize,
+    },
+    /// The workspace a window is on (version 16).
+    WindowWorkspace {
+        identifier: String,
+        workspace: usize,
+    },
+    /// Super+Tab (or a glimpse after mod+1 to mod+9, `held` false): show the workspace
+    /// switcher with `selected` chosen; the cards take the shape of a screen `width` x
+    /// `height` (logical).
+    WorkspaceSwitcher {
+        selected: usize,
+        width: i32,
+        height: i32,
+        held: bool,
+    },
+    /// The workspace switcher's selection moved.
+    WorkspaceSwitcherSelect(usize),
+    /// The workspace switcher ended: hide it.
+    WorkspaceSwitcherHide,
+    /// A screenshot from sash-wm (sash_shell_v1 version 17): a key, or `take_screenshot`.
+    Screenshot(Screenshot),
+    /// The screenshot `take_screenshot` asked for with `id` could not be taken.
+    ScreenshotFailed {
+        id: u32,
+    },
+}
+
+/// What a screenshot shows (sash_shell_v1 version 17).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScreenshotKind {
+    /// The whole monitor.
+    Screen,
+    /// The whole monitor, frozen, for the region selector.
+    Region,
+    /// One window alone, transparent around it.
+    Window,
+}
+
+/// A screenshot's pixels: RGBA, premultiplied, rows top to bottom, `width` x `height`
+/// buffer pixels. The user's data: its Debug shows the size only.
+#[derive(Clone)]
+pub struct Screenshot {
+    /// 0 for a key, else `take_screenshot`'s id.
+    pub id: u32,
+    pub kind: ScreenshotKind,
+    pub width: u32,
+    pub height: u32,
+    pub pixels: Vec<u8>,
+}
+
+impl std::fmt::Debug for Screenshot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Screenshot({}, {:?}, {} x {})",
+            self.id, self.kind, self.width, self.height
+        )
+    }
+}
+
+/// The largest screenshot side read from sash-wm (pixels).
+const SCREENSHOT_MAX_SIDE: i32 = 16384;
+
+/// Reads a screenshot's sealed memfd from offset 0 (the offset is shared with sash-wm):
+/// None when the size is out of bounds or the file holds less than it says.
+fn read_screenshot(fd: std::os::fd::OwnedFd, width: i32, height: i32) -> Option<Vec<u8>> {
+    use std::os::unix::fs::FileExt;
+    if !(1..=SCREENSHOT_MAX_SIDE).contains(&width) || !(1..=SCREENSHOT_MAX_SIDE).contains(&height) {
+        return None;
+    }
+    let len = width as usize * height as usize * 4;
+    let file = std::fs::File::from(fd);
+    if file.metadata().ok()?.len() < len as u64 {
+        return None;
+    }
+    let mut pixels = vec![0u8; len];
+    file.read_exact_at(&mut pixels, 0).ok()?;
+    Some(pixels)
+}
+
+/// Sash's own apps sash-wm starts (`Ctl::start_new`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OwnApp {
+    Settings,
+    Files,
+    Software,
+    TextEditor,
+    Gallery,
+    SystemMonitor,
+    Calculator,
 }
 
 /// One window of the window switcher: its foreign toplevel identifier and its size
@@ -214,6 +314,21 @@ impl std::fmt::Debug for ShellEvent {
             }
             ShellEvent::SwitcherSelect(i) => write!(f, "SwitcherSelect({i})"),
             ShellEvent::SwitcherHide => write!(f, "SwitcherHide"),
+            ShellEvent::PressModifiers(m) => write!(f, "PressModifiers({m:?})"),
+            ShellEvent::Screenshot(shot) => write!(f, "{shot:?}"),
+            ShellEvent::ScreenshotFailed { id } => write!(f, "ScreenshotFailed({id})"),
+            ShellEvent::Workspaces { count, active } => write!(f, "Workspaces({count}, {active})"),
+            ShellEvent::WindowWorkspace { workspace, .. } => {
+                write!(f, "WindowWorkspace({workspace})")
+            }
+            ShellEvent::WorkspaceSwitcher {
+                selected,
+                width,
+                height,
+                held,
+            } => write!(f, "WorkspaceSwitcher({selected}, {width}x{height}, {held})"),
+            ShellEvent::WorkspaceSwitcherSelect(i) => write!(f, "WorkspaceSwitcherSelect({i})"),
+            ShellEvent::WorkspaceSwitcherHide => write!(f, "WorkspaceSwitcherHide"),
         }
     }
 }
@@ -259,6 +374,33 @@ impl std::fmt::Debug for PictureToOpen {
     }
 }
 
+/// A folder sash-wm passes to Files (sash_files_v1): an absolute path, the user's own
+/// data, so no Debug output of it.
+pub struct FolderToOpen(pub PathBuf);
+
+impl std::fmt::Debug for FolderToOpen {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "FolderToOpen")
+    }
+}
+
+/// Where sash-wm asks Software to go (sash_software_v1): its Updates, or one app's
+/// page. The app id may name an app the user has, so no Debug output of it.
+#[derive(Clone, PartialEq, Eq)]
+pub enum SoftwarePlace {
+    Updates,
+    App(String),
+}
+
+impl std::fmt::Debug for SoftwarePlace {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SoftwarePlace::Updates => write!(f, "Updates"),
+            SoftwarePlace::App(_) => write!(f, "App"),
+        }
+    }
+}
+
 /// How the compositor shows a window (from its configure).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct WindowLook {
@@ -297,6 +439,10 @@ pub enum Event {
     Editor(EditorEvent),
     /// sash_gallery_v1, to Gallery: show this picture.
     Gallery(PictureToOpen),
+    /// sash_files_v1, to Files: show this folder.
+    Files(FolderToOpen),
+    /// sash_software_v1, to Software: go to this place.
+    Software(SoftwarePlace),
     /// sash_system_monitor_v1, to the System monitor.
     Monitor(MonitorEvent),
     /// A window's look changed (maximized, focused, its own top row granted).
@@ -417,10 +563,18 @@ enum Command {
     SwitcherPreviews(SurfaceId, Vec<Rect>),
     SwitcherPoint(usize),
     SwitcherChoose(usize),
+    ActivateWorkspace(usize),
+    MoveToWorkspace(String, usize),
+    WorkspacePreviews(SurfaceId, Vec<Rect>),
+    WorkspaceSwitcherPoint(usize),
+    WorkspaceSwitcherChoose(usize),
     StartGallery,
     OpenInGallery(String),
+    OpenInFiles(String),
+    OpenSoftware(String),
     StartSystemMonitor,
     StartCalculator,
+    StartNew(OwnApp),
     WindowSize(SurfaceId, (u32, u32)),
     StartTextEditor,
     OpenInTextEditor(String),
@@ -433,6 +587,8 @@ enum Command {
     Timer(u64, Duration),
     SetSetting(String, String),
     SetClipboard(Transfer),
+    TakeScreenshot(u32, ScreenshotKind),
+    ScreenshotClipboard(Transfer),
     ClearClipboard,
     Paste(u64, Vec<String>),
     StartDrag(SurfaceId, Transfer, (bool, bool), Option<DragIcon>),
@@ -448,11 +604,15 @@ pub struct Ctl {
     commands: Vec<Command>,
     next_surface: SurfaceId,
     shell_bound: bool,
+    /// The bound sash_shell_v1 version (0: none).
+    shell_version: u32,
     settings_bound: bool,
     blur_bound: bool,
     lock_bound: bool,
     text_editor_bound: bool,
     gallery_bound: bool,
+    files_bound: bool,
+    software_bound: bool,
     monitor_bound: bool,
     waker: Waker,
     /// The runtime's clock (what inputs, frames and timers carry as `now`).
@@ -480,11 +640,14 @@ impl Ctl {
             commands: Vec::new(),
             next_surface: 1,
             shell_bound: false,
+            shell_version: 0,
             settings_bound: false,
             blur_bound: false,
             lock_bound: false,
             text_editor_bound: false,
             gallery_bound: false,
+            files_bound: false,
+            software_bound: false,
             monitor_bound: false,
             waker: Waker(tx),
             epoch: Instant::now(),
@@ -661,6 +824,35 @@ impl Ctl {
         self.commands.push(Command::SwitcherChoose(index));
     }
 
+    /// Shows workspace `index` (0 is workspace 1; past the last, the empty one at the
+    /// end; sash_shell_v1 version 16, nothing on an older compositor).
+    pub fn activate_workspace(&mut self, index: usize) {
+        self.commands.push(Command::ActivateWorkspace(index));
+    }
+
+    /// Sends window `identifier` to workspace `index` (version 16).
+    pub fn move_to_workspace(&mut self, identifier: &str, index: usize) {
+        self.commands
+            .push(Command::MoveToWorkspace(identifier.to_owned(), index));
+    }
+
+    /// Where sash-wm draws the workspace switcher's cards on `surface` (logical, the
+    /// surface's coordinates; one per workspace, in order; version 16).
+    pub fn set_workspace_previews(&mut self, surface: SurfaceId, rects: Vec<Rect>) {
+        self.commands
+            .push(Command::WorkspacePreviews(surface, rects));
+    }
+
+    /// The pointer points at the workspace switcher's card `index`.
+    pub fn workspace_switcher_point(&mut self, index: usize) {
+        self.commands.push(Command::WorkspaceSwitcherPoint(index));
+    }
+
+    /// A click on the workspace switcher's card `index`: switch there now.
+    pub fn workspace_switcher_choose(&mut self, index: usize) {
+        self.commands.push(Command::WorkspaceSwitcherChoose(index));
+    }
+
     /// Asks sash-wm to start Gallery (sash_shell_v1 version 8; nothing on an older
     /// compositor).
     pub fn start_gallery(&mut self) {
@@ -678,6 +870,33 @@ impl Ctl {
         self.commands.push(Command::OpenInGallery(path.to_owned()));
     }
 
+    /// Whether folders can be opened in Files through sash-wm (sash_files_v1 bound: the
+    /// shell).
+    pub fn has_files(&self) -> bool {
+        self.files_bound
+    }
+
+    /// Asks sash-wm to show the folder `path` (absolute, UTF-8) in Files, starting it
+    /// when it is not running.
+    pub fn open_in_files(&mut self, path: &str) {
+        self.commands.push(Command::OpenInFiles(path.to_owned()));
+    }
+
+    /// Whether Software can be opened at a place through sash-wm (sash_software_v1
+    /// bound: Settings and Software).
+    pub fn has_software(&self) -> bool {
+        self.software_bound
+    }
+
+    /// Asks sash-wm to open Software at `place`: "updates" (its Updates) or a Flatpak
+    /// app id (that app's page), starting Software when it is not running. sash-wm
+    /// ignores anything else; nothing happens when the protocol is not bound.
+    pub fn open_software(&mut self, place: &str) {
+        if self.software_bound {
+            self.commands.push(Command::OpenSoftware(place.to_owned()));
+        }
+    }
+
     /// Asks sash-wm to start the System monitor, or to bring its window forward
     /// (sash_shell_v1 version 9; nothing on an older compositor).
     pub fn start_system_monitor(&mut self) {
@@ -688,6 +907,14 @@ impl Ctl {
     /// (sash_shell_v1 version 11; nothing on an older compositor).
     pub fn start_calculator(&mut self) {
         self.commands.push(Command::StartCalculator);
+    }
+
+    /// Asks sash-wm to start another copy of one of Sash's own apps, whether or not one
+    /// runs (a new window; sash_shell_v1 version 13). For Settings (one window) it is
+    /// started when it is not running, else brought forward. Nothing on an older
+    /// compositor.
+    pub fn start_new(&mut self, app: OwnApp) {
+        self.commands.push(Command::StartNew(app));
     }
 
     /// Asks for a window of this size (logical; the Calculator growing for Scientific
@@ -788,6 +1015,25 @@ impl Ctl {
     /// compositor takes it only from the client with the keyboard).
     pub fn set_clipboard(&mut self, transfer: Transfer) {
         self.commands.push(Command::SetClipboard(transfer));
+    }
+
+    /// Asks sash-wm for a screenshot (the shell only; sash_shell_v1 version 17):
+    /// `ShellEvent::Screenshot` or `ScreenshotFailed` with this `id` (not 0) follows.
+    /// Nothing on an older compositor (`can_take_screenshots`).
+    pub fn take_screenshot(&mut self, id: u32, kind: ScreenshotKind) {
+        self.commands.push(Command::TakeScreenshot(id, kind));
+    }
+
+    /// Whether sash-wm takes screenshots for this app (the shell, version 17).
+    pub fn can_take_screenshots(&self) -> bool {
+        self.shell_version >= 17
+    }
+
+    /// Puts a screenshot on the clipboard without the keyboard (the shell only;
+    /// sash_shell_v1 version 17): `transfer` must offer image/png and nothing else, or
+    /// sash-wm ignores it.
+    pub fn set_screenshot_clipboard(&mut self, transfer: Transfer) {
+        self.commands.push(Command::ScreenshotClipboard(transfer));
     }
 
     /// Takes what the app put on the clipboard off it, if it is still there (another
@@ -964,6 +1210,8 @@ struct Inner<A: App> {
     blur: Option<SashBlurV1>,
     text_editor: Option<SashTextEditorV1>,
     gallery: Option<SashGalleryV1>,
+    files: Option<SashFilesV1>,
+    software: Option<SashSoftwareV1>,
     _monitor: Option<SashSystemMonitorV1>,
     activation: Option<XdgActivationV1>,
     _list: Option<ExtForeignToplevelListV1>,
@@ -1037,15 +1285,17 @@ impl<A: App> Runtime<A> {
         let pool = SlotPool::new(4096, &shm).map_err(|err| Error::Io(io::Error::other(err)))?;
         // Version 2 adds set_icon_rect, 3 start_files, 4 start_software, 5 the lock
         // event, 6 media keys, 7 the layout, 8 start_gallery, 9 start_system_monitor, 10
-        // the window switcher and 11 start_calculator; an older compositor never gets
-        // them.
-        let shell = globals.bind::<SashShellV1, _, _>(&qh, 1..=12, ()).ok();
+        // the window switcher, 11 start_calculator, 12 sleep and keep awake, 13
+        // start_new and press_modifiers; an older compositor never gets them.
+        let shell = globals.bind::<SashShellV1, _, _>(&qh, 1..=17, ()).ok();
         let list = bind_optional::<ExtForeignToplevelListV1, A>(&globals, &qh);
         let activation = bind_optional::<XdgActivationV1, A>(&globals, &qh);
         let settings = bind_optional::<SashSettingsV1, A>(&globals, &qh);
         let blur = bind_optional::<SashBlurV1, A>(&globals, &qh);
         let text_editor = bind_optional::<SashTextEditorV1, A>(&globals, &qh);
         let gallery = bind_optional::<SashGalleryV1, A>(&globals, &qh);
+        let files = bind_optional::<SashFilesV1, A>(&globals, &qh);
+        let software = bind_optional::<SashSoftwareV1, A>(&globals, &qh);
         let monitor = bind_optional::<SashSystemMonitorV1, A>(&globals, &qh);
         let data_manager = transfer::Transfers::bind::<A>(&globals, &qh);
         let epoch = Instant::now();
@@ -1088,11 +1338,14 @@ impl<A: App> Runtime<A> {
                 commands: Vec::new(),
                 next_surface: 0,
                 shell_bound: shell.is_some(),
+                shell_version: shell.as_ref().map_or(0, |s| s.version()),
                 settings_bound: settings.is_some(),
                 blur_bound: blur.is_some(),
                 lock_bound: can_lock,
                 text_editor_bound: text_editor.is_some(),
                 gallery_bound: gallery.is_some(),
+                files_bound: files.is_some(),
+                software_bound: software.is_some(),
                 monitor_bound: monitor.is_some(),
                 waker: Waker(wake_tx),
             },
@@ -1118,6 +1371,8 @@ impl<A: App> Runtime<A> {
             blur,
             text_editor,
             gallery,
+            files,
+            software,
             _monitor: monitor,
             activation,
             _list: list,
@@ -1426,6 +1681,46 @@ impl<A: App> Inner<A> {
                     shell.switcher_choose(index as u32);
                 }
             }
+            Command::ActivateWorkspace(index) => {
+                if let Some(shell) = &self.shell
+                    && shell.version() >= 16
+                {
+                    shell.activate_workspace(u32::try_from(index).unwrap_or(u32::MAX));
+                }
+            }
+            Command::MoveToWorkspace(identifier, index) => {
+                if let Some(shell) = &self.shell
+                    && shell.version() >= 16
+                {
+                    shell.move_to_workspace(identifier, u32::try_from(index).unwrap_or(u32::MAX));
+                }
+            }
+            Command::WorkspacePreviews(id, rects) => {
+                if let (Some(shell), Some(s)) = (&self.shell, self.surfaces.get(&id))
+                    && shell.version() >= 16
+                {
+                    let raw: Vec<u8> = rects
+                        .iter()
+                        .flat_map(|r| [r.x, r.y, r.w, r.h])
+                        .flat_map(i32::to_ne_bytes)
+                        .collect();
+                    shell.set_workspace_previews(s.layer.wl_surface(), raw);
+                }
+            }
+            Command::WorkspaceSwitcherPoint(index) => {
+                if let Some(shell) = &self.shell
+                    && shell.version() >= 16
+                {
+                    shell.workspace_switcher_point(index as u32);
+                }
+            }
+            Command::WorkspaceSwitcherChoose(index) => {
+                if let Some(shell) = &self.shell
+                    && shell.version() >= 16
+                {
+                    shell.workspace_switcher_choose(index as u32);
+                }
+            }
             Command::StartGallery => {
                 if let Some(shell) = &self.shell
                     && shell.version() >= 8
@@ -1436,6 +1731,16 @@ impl<A: App> Inner<A> {
             Command::OpenInGallery(path) => {
                 if let Some(gallery) = &self.gallery {
                     gallery.open(path);
+                }
+            }
+            Command::OpenInFiles(path) => {
+                if let Some(files) = &self.files {
+                    files.open(path);
+                }
+            }
+            Command::OpenSoftware(place) => {
+                if let Some(software) = &self.software {
+                    software.open(place);
                 }
             }
             Command::StartSystemMonitor => {
@@ -1450,6 +1755,22 @@ impl<A: App> Inner<A> {
                     && shell.version() >= 11
                 {
                     shell.start_calculator();
+                }
+            }
+            Command::StartNew(app) => {
+                if let Some(shell) = &self.shell
+                    && shell.version() >= 13
+                {
+                    use sash_shell_v1::App as P;
+                    shell.start_new(match app {
+                        OwnApp::Settings => P::Settings,
+                        OwnApp::Files => P::Files,
+                        OwnApp::Software => P::Software,
+                        OwnApp::TextEditor => P::TextEditor,
+                        OwnApp::Gallery => P::Gallery,
+                        OwnApp::SystemMonitor => P::SystemMonitor,
+                        OwnApp::Calculator => P::Calculator,
+                    });
                 }
             }
             Command::WindowSize(id, size) => {
@@ -1564,6 +1885,28 @@ impl<A: App> Inner<A> {
                 }
             }
             Command::SetClipboard(t) => self.set_clipboard(t),
+            Command::TakeScreenshot(id, kind) => {
+                if let Some(shell) = &self.shell
+                    && shell.version() >= 17
+                {
+                    use sash_shell_v1::ScreenshotKind as P;
+                    shell.take_screenshot(
+                        id,
+                        match kind {
+                            ScreenshotKind::Screen => P::Screen,
+                            ScreenshotKind::Region => P::Region,
+                            ScreenshotKind::Window => P::Window,
+                        },
+                    );
+                }
+            }
+            Command::ScreenshotClipboard(t) => {
+                if let Some(shell) = self.shell.clone()
+                    && shell.version() >= 17
+                {
+                    self.set_screenshot_clipboard(&shell, t);
+                }
+            }
             Command::ClearClipboard => self.clear_clipboard(),
             Command::Paste(tag, mimes) => self.paste(tag, mimes),
             Command::StartDrag(surface, t, actions, icon) => {
@@ -2276,9 +2619,10 @@ impl<A: App> PointerHandler for Inner<A> {
         _: &wl_pointer::WlPointer,
         events: &[PointerEvent],
     ) {
-        /// BTN_LEFT and BTN_RIGHT (linux/input-event-codes.h).
+        /// BTN_LEFT, BTN_RIGHT and BTN_MIDDLE (linux/input-event-codes.h).
         const PRIMARY: u32 = 0x110;
         const SECONDARY: u32 = 0x111;
+        const MIDDLE: u32 = 0x112;
         for event in events {
             let Some(surface) = self.id_of(&event.surface) else {
                 continue;
@@ -2305,6 +2649,10 @@ impl<A: App> PointerHandler for Inner<A> {
                     // A context menu's popup grabs with this press's serial.
                     self.serial = Some(serial);
                     Pointer::Menu { x, y }
+                }
+                PointerEventKind::Press { button, serial, .. } if button == MIDDLE => {
+                    self.serial = Some(serial);
+                    Pointer::Middle { x, y }
                 }
                 PointerEventKind::Axis { vertical, .. } if vertical.absolute != 0.0 => {
                     Pointer::Scroll {
@@ -2589,6 +2937,78 @@ impl<A: App> Dispatch<SashShellV1, ()> for Inner<A> {
                     P::BrightnessDown => MediaKey::BrightnessDown,
                 })
             }
+            sash_shell_v1::Event::PressModifiers { modifiers } => {
+                use sash_shell_v1::Modifiers as M;
+                let bits = match modifiers {
+                    smithay_client_toolkit::reexports::client::WEnum::Value(m) => m,
+                    smithay_client_toolkit::reexports::client::WEnum::Unknown(u) => {
+                        M::from_bits_truncate(u)
+                    }
+                };
+                ShellEvent::PressModifiers(crate::input::Modifiers {
+                    shift: bits.contains(M::Shift),
+                    ctrl: bits.contains(M::Ctrl),
+                    alt: bits.contains(M::Alt),
+                })
+            }
+            sash_shell_v1::Event::Screenshot {
+                id,
+                kind,
+                picture,
+                width,
+                height,
+            } => {
+                use sash_shell_v1::ScreenshotKind as P;
+                let kind = match kind {
+                    smithay_client_toolkit::reexports::client::WEnum::Value(P::Screen) => {
+                        ScreenshotKind::Screen
+                    }
+                    smithay_client_toolkit::reexports::client::WEnum::Value(P::Region) => {
+                        ScreenshotKind::Region
+                    }
+                    smithay_client_toolkit::reexports::client::WEnum::Value(P::Window) => {
+                        ScreenshotKind::Window
+                    }
+                    _ => return,
+                };
+                match read_screenshot(picture, width, height) {
+                    Some(pixels) => ShellEvent::Screenshot(Screenshot {
+                        id,
+                        kind,
+                        width: width as u32,
+                        height: height as u32,
+                        pixels,
+                    }),
+                    None => ShellEvent::ScreenshotFailed { id },
+                }
+            }
+            sash_shell_v1::Event::ScreenshotFailed { id } => ShellEvent::ScreenshotFailed { id },
+            sash_shell_v1::Event::Workspaces { count, active } => ShellEvent::Workspaces {
+                count: count as usize,
+                active: active as usize,
+            },
+            sash_shell_v1::Event::WindowWorkspace {
+                identifier,
+                workspace,
+            } => ShellEvent::WindowWorkspace {
+                identifier,
+                workspace: workspace as usize,
+            },
+            sash_shell_v1::Event::WorkspaceSwitcherShow {
+                selected,
+                width,
+                height,
+                held,
+            } => ShellEvent::WorkspaceSwitcher {
+                selected: selected as usize,
+                width,
+                height,
+                held: held != 0,
+            },
+            sash_shell_v1::Event::WorkspaceSwitcherSelect { selected } => {
+                ShellEvent::WorkspaceSwitcherSelect(selected as usize)
+            }
+            sash_shell_v1::Event::WorkspaceSwitcherHide => ShellEvent::WorkspaceSwitcherHide,
             sash_shell_v1::Event::Layout { layout } => ShellEvent::Layout {
                 floating: matches!(
                     layout,
@@ -2702,6 +3122,45 @@ impl<A: App> Dispatch<SashGalleryV1, ()> for Inner<A> {
         match event {
             sash_gallery_v1::Event::Open { path } => {
                 inner.tell(Event::Gallery(PictureToOpen(PathBuf::from(path))));
+            }
+        }
+    }
+}
+
+impl<A: App> Dispatch<SashFilesV1, ()> for Inner<A> {
+    fn event(
+        inner: &mut Self,
+        _: &SashFilesV1,
+        event: sash_files_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            sash_files_v1::Event::Open { path } => {
+                inner.tell(Event::Files(FolderToOpen(PathBuf::from(path))));
+            }
+        }
+    }
+}
+
+impl<A: App> Dispatch<SashSoftwareV1, ()> for Inner<A> {
+    fn event(
+        inner: &mut Self,
+        _: &SashSoftwareV1,
+        event: sash_software_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            sash_software_v1::Event::Open { place } => {
+                let place = if place == "updates" {
+                    SoftwarePlace::Updates
+                } else {
+                    SoftwarePlace::App(place)
+                };
+                inner.tell(Event::Software(place));
             }
         }
     }

@@ -1,42 +1,48 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! The Displays page for one monitor (docs/settings-investigation.md, S3): the
-//! resolution and the refresh rate, chosen from what sash-wm offers (sash-wm's
+//! The Displays page (mockup 40's Displays view, docs/design.md, "SETTINGS, mockups
+//! 40 to 47"): the arrangement drawing of the one display Sash drives (its number, its
+//! size in inches from the physical size sash-wm reads, Identify), then that display's
+//! resolution and refresh rate as dropdowns, chosen from what sash-wm offers (sash-wm's
 //! display_mode.rs, over sash_settings_v1). A new mode is tried by sash-wm, which goes
-//! back to the old one by itself after 15 s unless Keep is pressed (undo, not a
-//! dialog; the timer runs in sash-wm, so a black screen never needs Settings).
-//! Nested, sash-wm shows its window's size only. Scale and arrangement come later.
+//! back to the old one by itself after 15 s unless Keep is pressed (undo, not a dialog;
+//! the timer runs in sash-wm, so a black screen never needs Settings); while it is on
+//! trial, the question takes the drawing's place. Nested, sash-wm shows its window's
+//! size only. Scale, orientation and variable refresh rate say "Not available" (each a
+//! milestone of its own: docs/display-workspaces-investigation.md).
 //!
-//! Night light (owner, 2026-12-14; sash-wm's night_light.rs): off, always on or
-//! scheduled, the schedule's two times (half hours, shown as the clock setting writes
-//! them) and the warmth. sash-wm sends `night_light.available`; "no" (nested, or a
-//! display with no colour ramp) is said under the choices, which still apply where it
-//! is available.
+//! Night light (owner, 2026-12-14; sash-wm's night_light.rs): a switch, the schedule
+//! (Always on, or Manual: the hours on a sub-page, half hours written as the clock
+//! setting writes them) and the warmth as a slider of its three stops. The switch and
+//! the schedule are one setting, `night_light` (off, on, scheduled): the schedule
+//! chosen while the switch is off is kept by the page until it is switched on. Sunset
+//! to sunrise is not offered (it needs a location). sash-wm sends
+//! `night_light.available`; "no" (nested, or a display with no colour ramp) is said in
+//! the section's note; the choices still apply where it is available.
 
-use sash_ui::{Node, NodeId, Size, Text, TextLevel};
+use sash_ui::{Align, Node, NodeId, Paint, Size, Text, TextLevel, TextStyle, controls};
 
-use super::{Choice, SettingsApp, Target, hairline};
+#[allow(unused_imports)]
+use super::*;
+use super::{SettingsApp, Target, hairline};
 
-const NIGHT_LIGHT: Choice = Choice {
-    key: "night_light",
-    title: "Night light",
-    detail: "Warmer colours, easier on the eyes at night",
-    options: &[
-        ("off", "Off"),
-        ("on", "Always on"),
-        ("scheduled", "Scheduled"),
-    ],
-};
-const WARMTH: Choice = Choice {
-    key: "night_light.warmth",
-    title: "Warmth",
-    detail: "How warm the colours become",
-    options: &[("4500", "Mild"), ("4000", "Medium"), ("3400", "Strong")],
-};
-/// The schedule's times: half hours, a slot per button ("12:30 PM" with its padding),
-/// TIME_LINES lines a page (pages cannot scroll), the page with the chosen time first.
-const TIME_SLOT: i32 = 84;
-const TIME_LINES: usize = 2;
+/// The warmth's three stops, mildest first (sash-wm's values).
+const WARMTH: [(&str, &str); 3] = [("4500", "Mild"), ("4000", "Medium"), ("3400", "Strong")];
+/// The schedules offered: Sunset to sunrise needs a location (not offered).
+const SCHEDULES: [(&str, &str); 2] = [("on", "Always on"), ("scheduled", "Manual")];
+
+/// The arrangement drawing (mockup 40): the card 199 high; a display fits 384 x 108
+/// keeping its shape (radius 8, the accent at 14% inside a 2 px accent ring), its
+/// number 21/600 over its size 13 secondary, 2 apart; the hint 16 from the left, the
+/// Identify button 13 from the right and 10 from the bottom.
+const DRAWING: i32 = 199;
+const DRAWN: (i32, i32) = (384, 108);
+const DRAWN_RADIUS: f32 = 8.0;
+const DRAWN_FILL: u8 = 14;
+const DRAWN_RING: f32 = 2.0;
+/// The Hours row's two dropdowns (PROPOSAL: a time is short; their menus are long
+/// lists, 233 wide, with a search box).
+const TIME_DROPDOWN: i32 = 110;
 
 /// "HH:MM" as minutes after midnight.
 fn minutes(text: &str) -> Option<u32> {
@@ -58,12 +64,6 @@ fn time_label(minutes: u32, twenty_four: bool) -> String {
     };
     format!("{h12}:{m:02} {half}")
 }
-
-/// The resolution choices: a slot per button ("5120 × 1440" with its padding) and
-/// lines a page (pages cannot scroll; what fits the window's least height with the
-/// trial notice showing).
-const SIZE_SLOT: i32 = 110;
-const SIZE_LINES: usize = 2;
 
 /// A mode as sash-wm sends it: "WxH@mHz".
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -107,6 +107,41 @@ pub(super) fn rate(mhz: u32) -> String {
     format!("{} Hz", text.trim_end_matches('0').trim_end_matches('.'))
 }
 
+/// The diagonal in whole inches from sash-wm's "WxH" millimetres (None: unknown).
+fn inches(size_mm: &str) -> Option<u32> {
+    let (w, h) = size_mm.split_once('x')?;
+    let (w, h): (f64, f64) = (w.parse().ok()?, h.parse().ok()?);
+    if w <= 0.0 || h <= 0.0 || w > 10_000.0 || h > 10_000.0 {
+        return None;
+    }
+    Some(((w * w + h * h).sqrt() / 25.4).round() as u32)
+}
+
+/// The connector's kind as people know it, from the kernel's short name (unknown:
+/// None, and nothing is said).
+fn connector(kind: &str) -> Option<&'static str> {
+    Some(match kind {
+        "DP" => "DisplayPort",
+        "HDMI-A" | "HDMI-B" => "HDMI",
+        "eDP" | "LVDS" | "DSI" => "Built-in",
+        "DVI-I" | "DVI-D" | "DVI-A" => "DVI",
+        "VGA" => "VGA",
+        "USB" => "USB",
+        "Virtual" => "Virtual",
+        _ => return None,
+    })
+}
+
+/// The display drawn at most `DRAWN`, keeping the shape of its resolution.
+fn drawn_size(size: Option<(u16, u16)>) -> (i32, i32) {
+    let Some((w, h)) = size.filter(|(w, h)| *w > 0 && *h > 0) else {
+        return (DRAWN.1 * 16 / 9, DRAWN.1);
+    };
+    let (w, h) = (f64::from(w), f64::from(h));
+    let scale = (f64::from(DRAWN.0) / w).min(f64::from(DRAWN.1) / h);
+    ((w * scale).round() as i32, (h * scale).round() as i32)
+}
+
 impl SettingsApp {
     fn modes(&self) -> Vec<Mode> {
         self.value("monitor.modes")
@@ -115,54 +150,170 @@ impl SettingsApp {
             .collect()
     }
 
-    pub(super) fn displays_page(&mut self, column: NodeId) {
-        let modes = self.modes();
-        let current = Mode::parse(self.value("monitor.current"));
-        let recommended = Mode::parse(self.value("monitor.recommended"));
-        let on_trial = self.value("monitor.trial") == "on";
-        if on_trial {
-            self.section(column, "New display settings", None);
-            let group = self.group(column);
-            let row = self.ui.add(group, self.row_node());
-            self.text_pair(
-                row,
-                "Keep these display settings?",
-                Some("Otherwise they go back by themselves in 15 seconds."),
-            );
-            let buttons = self.ui.add(row, Node::row().spacing(8));
-            let back = self.ui.add(
-                buttons,
-                Node::button("Go back").named("Go back to the previous display settings"),
-            );
-            self.targets
-                .push((back, Target::Set("monitor.trial", "revert".into())));
-            let keep = self.ui.add(
-                buttons,
-                Node::button("Keep")
-                    .accent()
-                    .named("Keep the new display settings"),
-            );
-            self.targets
-                .push((keep, Target::Set("monitor.trial", "keep".into())));
+    /// "49 inch", "49 inch, DisplayPort" (the parts known).
+    fn display_facts(&self, with_connector: bool) -> Vec<String> {
+        let mut facts = Vec::new();
+        if let Some(i) = inches(self.value("monitor.size_mm")) {
+            facts.push(format!("{i} inch"));
         }
-        self.section(
-            column,
-            "Display",
-            Some("Scale and more than one display come in a later version.".into()),
-        );
+        if with_connector && let Some(c) = connector(self.value("monitor.connector")) {
+            facts.push(c.to_owned());
+        }
+        facts
+    }
+
+    pub(super) fn displays_page(&mut self, column: NodeId) {
+        let current = Mode::parse(self.value("monitor.current"));
+        let on_trial = self.value("monitor.trial") == "on";
+        self.ui.add(column, super::space(21));
+        if on_trial {
+            self.trial_card(column);
+        } else {
+            self.arrangement(column, current);
+        }
+        let facts = self.display_facts(true);
+        let note = (!facts.is_empty()).then(|| Text::from(facts.join(", ")));
+        // The section's own spacing follows the card.
+        self.section(column, "Display 1", note);
         let group = self.group(column);
+        self.display_rows(group, current, on_trial);
+        if self.mode_refused {
+            self.ui.add(column, super::space(10));
+            self.ui.add(
+                column,
+                Node::label("That mode did not pass the display's test. Nothing changed.")
+                    .level(TextLevel::Secondary),
+            );
+        }
+        self.night_light_section(column);
+    }
+
+    /// The drawing of the one display, the hint and Identify.
+    fn arrangement(&mut self, column: NodeId, current: Option<Mode>) {
+        let card = self.ui.add(
+            column,
+            Node::stack()
+                .width(Size::Flex(1))
+                .height(Size::Fixed(DRAWING))
+                .align(Align::Center)
+                .fill(Paint::Surface(Surface::Raised))
+                .radius(CARD_RADIUS)
+                .ring(Paint::Hairline, 1.0),
+        );
+        let (w, h) = drawn_size(current.map(|m| m.size()));
+        let display = self.ui.add(
+            card,
+            Node::column()
+                .width(Size::Fixed(w))
+                .height(Size::Fixed(h))
+                .spacing(2)
+                .align(Align::Center)
+                .fill(Paint::AccentAt(DRAWN_FILL))
+                .ring(Paint::Accent, DRAWN_RING)
+                .radius(DRAWN_RADIUS),
+        );
+        self.ui.add(display, Node::spacer());
+        self.ui
+            .add(display, Node::label("1").text_style(TextStyle::TITLE));
+        let mut facts = self.display_facts(false);
+        facts.push("main".into());
+        let line = facts.join(", ");
+        let line = format!("{}{}", line[..1].to_uppercase(), &line[1..]);
+        self.ui
+            .add(display, Node::label(line).level(TextLevel::Secondary));
+        self.ui.add(display, Node::spacer());
+        let over = self.ui.add(
+            card,
+            Node::column().width(Size::Flex(1)).height(Size::Flex(1)),
+        );
+        self.ui.add(over, Node::spacer());
+        let bottom = self.ui.add(
+            over,
+            Node::row()
+                .width(Size::Flex(1))
+                .padding(insets(0, 13, 10, 16))
+                .spacing(13)
+                .align(Align::Center),
+        );
+        self.ui.add(
+            bottom,
+            Node::label("Sash drives one display, so there is nothing to drag yet.")
+                .level(TextLevel::Muted)
+                .width(Size::Flex(1)),
+        );
+        let identify = controls::add_button(
+            &mut self.ui,
+            bottom,
+            "Identify",
+            controls::Tone::Plain,
+            None,
+        );
+        self.targets.push((
+            identify,
+            Target::Act(PageAction::Displays(Action::Identify)),
+        ));
+    }
+
+    /// While a new mode is on trial, its question in the drawing's place.
+    fn trial_card(&mut self, column: NodeId) {
+        let card = self.ui.add(
+            column,
+            Node::column()
+                .width(Size::Flex(1))
+                .height(Size::Fixed(DRAWING))
+                .spacing(13)
+                .align(Align::Center)
+                .fill(Paint::Surface(Surface::Raised))
+                .radius(CARD_RADIUS)
+                .ring(Paint::Hairline, 1.0),
+        );
+        self.ui.add(card, Node::spacer());
+        self.ui.add(
+            card,
+            Node::label("Keep these display settings?").text_style(TextStyle::TITLE),
+        );
+        self.ui.add(
+            card,
+            Node::label("Otherwise they go back by themselves in 15 seconds.")
+                .level(TextLevel::Secondary),
+        );
+        let buttons = self.ui.add(card, Node::row().spacing(10));
+        let back = controls::add_button(
+            &mut self.ui,
+            buttons,
+            "Go back",
+            controls::Tone::Plain,
+            None,
+        );
+        self.ui
+            .set_name(back, "Go back to the previous display settings");
+        self.targets
+            .push((back, Target::Set("monitor.trial", "revert".into())));
+        let keep =
+            controls::add_button(&mut self.ui, buttons, "Keep", controls::Tone::Accent, None);
+        self.ui.set_name(keep, "Keep the new display settings");
+        self.targets
+            .push((keep, Target::Set("monitor.trial", "keep".into())));
+        self.ui.add(card, Node::spacer());
+    }
+
+    /// Resolution and refresh rate (or the window's size, nested), then the rows that
+    /// are not available yet.
+    fn display_rows(&mut self, group: NodeId, current: Option<Mode>, on_trial: bool) {
+        let modes = self.modes();
         if modes.is_empty() {
             // Nested: the window's size, set by the desktop around it.
             let row = self.ui.add(group, self.row_node());
             self.text_pair(
                 row,
                 "Size",
-                Some("Sash runs in a window here; its size is set by the desktop around it."),
+                Some("Sash runs in a window here; the desktop around it sets its size"),
             );
             let size = current.map_or_else(String::new, |m| resolution(m.size()));
             self.ui
                 .add(row, Node::label(size).level(TextLevel::Secondary));
         } else {
+            let recommended = Mode::parse(self.value("monitor.recommended"));
             let automatic = self.value("monitor.mode") == "automatic" && !on_trial;
             // Resolutions, largest first, each once.
             let mut sizes: Vec<(u16, u16)> = Vec::new();
@@ -195,59 +346,36 @@ impl SettingsApp {
                     on,
                 ));
             }
-            // Pages of whole lines that fit the width (pages cannot scroll).
-            let per_line = ((self.content_width - 2 * 16 + 8) / (SIZE_SLOT + 8)).max(1) as usize;
-            let per_page = per_line * SIZE_LINES;
-            let pages = options.len().div_ceil(per_page);
-            let page = self.sizes_page.min(pages - 1);
-            let shown_options: Vec<_> = options
-                .into_iter()
-                .skip(page * per_page)
-                .take(per_page)
-                .collect();
             let shown = match (automatic, current) {
                 (true, Some(c)) => format!("Automatic, {}", resolution(c.size())),
                 (_, Some(c)) => resolution(c.size()),
                 _ => String::new(),
             };
-            let list = self.picker_with(
-                group,
+            // A long dropdown (233; "Automatic, 5120 × 1440" fits), with its search box
+            // from 9 choices.
+            let row = self.ui.add(group, self.row_node());
+            self.text_pair(
+                row,
+                "Resolution",
+                Some("Automatic is the sharpest this display can show"),
+            );
+            let items = options
+                .iter()
+                .map(|(_, label, on)| controls::MenuItem::new(label.clone()).chosen(*on))
+                .collect();
+            let targets = options.into_iter().map(|(t, _, _)| t).collect();
+            let long = super::overlay::MENU_LONG;
+            self.dropdown_in(
+                row,
                 "display.resolution",
                 "Resolution",
-                None,
+                "Resolution".into(),
                 shown.into(),
-                shown_options,
-                per_line,
+                None,
+                items,
+                targets,
+                Some((long, long)),
             );
-            if let Some(list) = list
-                && pages > 1
-            {
-                let nav = self
-                    .ui
-                    .add(list, Node::row().spacing(13).align(sash_ui::Align::Center));
-                let previous = self.ui.add(
-                    nav,
-                    Node::button("Previous")
-                        .disabled(page == 0)
-                        .named("Previous sizes"),
-                );
-                self.targets
-                    .push((previous, Target::SizesPage(page.saturating_sub(1))));
-                let next = self.ui.add(
-                    nav,
-                    Node::button("More")
-                        .disabled(page + 1 == pages)
-                        .named("More sizes"),
-                );
-                self.targets
-                    .push((next, Target::SizesPage((page + 1).min(pages - 1))));
-                self.gallery_nav = Some((previous, next));
-                self.ui.add(
-                    nav,
-                    Node::label(format!("Page {} of {}", page + 1, pages))
-                        .level(TextLevel::Secondary),
-                );
-            }
             self.ui.add(group, hairline());
             let rates: Vec<(Target, Text, bool)> = modes
                 .iter()
@@ -261,183 +389,168 @@ impl SettingsApp {
                 })
                 .collect();
             let shown = current.map_or_else(String::new, |c| rate(c.mhz));
-            self.picker_with(
+            self.dropdown_row(
                 group,
                 "display.rate",
                 "Refresh rate",
                 None,
                 shown.into(),
                 rates,
-                5,
             );
         }
-        if self.mode_refused {
-            self.ui.add(column, super::space(10));
-            self.ui.add(
-                column,
-                Node::label("That mode did not pass the display's test. Nothing changed.")
-                    .level(TextLevel::Secondary),
-            );
-        }
-        self.night_light_row(column);
-    }
-
-    /// The Displays page's way into the night light view: what is chosen, and Change.
-    fn night_light_row(&mut self, column: NodeId) {
-        self.section(column, "Night light", None);
-        let group = self.group(column);
-        let row = self.ui.add(group, self.row_node());
-        let twenty_four = self.value("clock.24_hour") != "off";
-        let warmth = WARMTH
-            .options
-            .iter()
-            .find(|(v, _)| *v == self.value("night_light.warmth"))
-            .map_or("", |(_, l)| l);
-        let summary = match self.value("night_light") {
-            "on" => format!("Always on, {}", warmth.to_lowercase()),
-            "scheduled" => {
-                let at = |key| minutes(self.value(key)).map(|m| time_label(m, twenty_four));
-                match (at("night_light.from"), at("night_light.to")) {
-                    (Some(from), Some(to)) => {
-                        format!("{from} to {to}, {}", warmth.to_lowercase())
-                    }
-                    _ => "Scheduled".into(),
-                }
-            }
-            _ => "Off".into(),
-        };
-        self.text_pair(
-            row,
-            "Night light",
-            Some("Warmer colours, easier on the eyes at night"),
-        );
-        let value = self
-            .ui
-            .add(row, Node::row().spacing(13).align(sash_ui::Align::Center));
-        self.ui
-            .add(value, Node::label(summary).level(TextLevel::Secondary));
-        let change = self
-            .ui
-            .add(value, Node::button("Change").named("Change night light"));
-        self.targets.push((change, Target::NightLight(true)));
-    }
-
-    /// The night light view, in place of the Displays page (the page does not scroll,
-    /// so its four pickers have a view of their own): Back, then the mode, the
-    /// schedule's two times (paged) and the warmth.
-    pub(super) fn build_night_light(&mut self, column: NodeId) {
-        let top = self.ui.add(
-            column,
-            Node::row()
-                .spacing(13)
-                .align(sash_ui::Align::Center)
-                .width(Size::Flex(1)),
-        );
-        let back = self.ui.add(
-            top,
-            Node::button("Back").with_icon(sash_ui::icon::SymbolIcon::new(
-                self.loader.clone(),
-                sash_ui::icon::Symbol::ChevronLeft,
-            )),
-        );
-        self.targets.push((back, Target::NightLight(false)));
-        self.ui.add(
-            top,
-            Node::label("Night light").text_style(sash_ui::TextStyle::TITLE),
-        );
-        self.ui.add(column, super::space(2));
-        let available = self.value("night_light.available") == "yes";
-        self.ui.add(
-            column,
-            Node::label(if available {
-                "Warmer colours, easier on the eyes at night."
-            } else {
-                "This display cannot be warmed: it needs the colour ramp a monitor has \
-                 when Sash runs on it directly. The choices are kept."
-            })
-            .level(TextLevel::Secondary),
-        );
-        self.ui.add(column, super::space(21));
-        let group = self.group(column);
-        self.choice(group, &NIGHT_LIGHT);
-        let twenty_four = self.value("clock.24_hour") != "off";
-        for (key, title, detail) in [
-            ("night_light.from", "From", "When it starts, if scheduled"),
-            ("night_light.to", "To", "When it ends, if scheduled"),
+        for (title, detail) in [
+            ("Scale", Some("Size of text and controls")),
+            ("Orientation", None),
+            (
+                "Variable refresh rate",
+                Some("Smoother motion in games and video"),
+            ),
         ] {
             self.ui.add(group, hairline());
-            self.time_picker(group, key, title, detail, twenty_four);
+            let row = self.ui.add(group, self.row_node());
+            self.text_pair(row, title, detail);
+            self.ui
+                .add(row, Node::label("Not available").level(TextLevel::Muted));
         }
-        self.ui.add(group, hairline());
-        self.choice(group, &WARMTH);
     }
 
-    /// A time of the schedule: half hours in pages of TIME_LINES lines.
-    fn time_picker(
-        &mut self,
-        group: NodeId,
-        key: &'static str,
-        title: &'static str,
-        detail: &'static str,
-        twenty_four: bool,
-    ) {
-        let chosen = minutes(self.value(key));
-        let per_line = ((self.content_width - 2 * 16 + 8) / (TIME_SLOT + 8)).max(1) as usize;
-        let per_page = per_line * TIME_LINES;
-        let pages = 48usize.div_ceil(per_page);
-        let page = self
-            .times_page
-            .unwrap_or_else(|| chosen.map_or(0, |m| (m / 30) as usize / per_page))
-            .min(pages - 1);
-        let options = (0..48u32)
-            .map(|n| n * 30)
-            .skip(page * per_page)
-            .take(per_page)
-            .map(|m| {
-                let text = format!("{:02}:{:02}", m / 60, m % 60);
+    /// The schedule shown: the setting while night light is on, else the one the page
+    /// keeps for when it is switched on.
+    fn schedule(&self) -> &'static str {
+        match self.value("night_light") {
+            "on" => "on",
+            "scheduled" => "scheduled",
+            _ => self.own.displays.schedule.unwrap_or("scheduled"),
+        }
+    }
+
+    /// Night light: the switch, the schedule, the hours (Manual) and the warmth.
+    fn night_light_section(&mut self, column: NodeId) {
+        let available = self.value("night_light.available") != "no";
+        self.section(
+            column,
+            "Night light",
+            (!available).then(|| Text::from("This display cannot be warmed; the choices are kept")),
+        );
+        let group = self.group(column);
+        let row = self.ui.add(group, self.row_node());
+        self.text_pair(row, "Warmer colours in the evening", None);
+        let on = matches!(self.value("night_light"), "on" | "scheduled");
+        let id = self.ui.add(row, Node::toggle(on).named("Night light"));
+        self.targets
+            .push((id, Target::Act(PageAction::Displays(Action::Switch))));
+        self.ui.add(group, hairline());
+        let schedule = self.schedule();
+        let current = SCHEDULES
+            .iter()
+            .find(|(v, _)| *v == schedule)
+            .map_or("", |(_, l)| l);
+        let options = SCHEDULES
+            .iter()
+            .map(|(v, l)| {
                 (
-                    Target::Set(key, text),
-                    Text::from(time_label(m, twenty_four)),
-                    chosen == Some(m),
+                    Target::Act(PageAction::Displays(Action::Schedule(v))),
+                    Text::from(*l),
+                    *v == schedule,
                 )
             })
             .collect();
-        let shown = chosen.map_or_else(String::new, |m| time_label(m, twenty_four));
-        let list = self.picker_with(
+        self.dropdown_row(
             group,
-            key,
-            title,
-            Some(detail),
-            shown.into(),
+            "night_light.schedule",
+            "Schedule",
+            None,
+            current.into(),
             options,
-            per_line,
         );
-        if let Some(list) = list
-            && pages > 1
+        if schedule == "scheduled" {
+            self.ui.add(group, hairline());
+            let twenty_four = self.value("clock.24_hour") != "off";
+            let at =
+                |app: &Self, key: &str| minutes(app.value(key)).map(|m| time_label(m, twenty_four));
+            let hours = match (at(self, "night_light.from"), at(self, "night_light.to")) {
+                (Some(from), Some(to)) => format!("{from} to {to}"),
+                _ => String::new(),
+            };
+            self.sub_row(
+                group,
+                "Hours",
+                None,
+                Some(hours.into()),
+                Target::Sub(Some(NIGHT_LIGHT_VIEW)),
+            );
+        }
+        self.ui.add(group, hairline());
+        let warmth = self.value("night_light.warmth").to_owned();
+        let stop = WARMTH.iter().position(|(v, _)| *v == warmth).unwrap_or(1);
+        let row = self.ui.add(group, self.row_node());
+        // The title and the stop's word (changed in place as the slider moves).
+        self.outline(row, "Warmth");
+        let text = self
+            .ui
+            .add(row, Node::column().spacing(2).width(Size::Flex(1)));
+        self.ui
+            .add(text, Node::label("Warmth").text_style(TextStyle::LABEL));
+        let word = self.ui.add(
+            text,
+            Node::label(WARMTH[stop].1).level(TextLevel::Secondary),
+        );
+        self.own.displays.warmth_word = Some(word);
+        let slider = self.ui.add(
+            row,
+            Node::slider(stop as u16, WARMTH.len() as u16)
+                .width(Size::Fixed(SLIDER_WIDTH))
+                .named("Warmth"),
+        );
+        self.targets
+            .push((slider, Target::Act(PageAction::Displays(Action::Warmth))));
+        self.own.displays.warmth = Some(slider);
+    }
+
+    /// The hours of a Manual schedule (a sub-page, mockup 47): From and To, half hours.
+    fn night_light_hours(&mut self, column: NodeId) {
+        self.sub_header(column, Target::Sub(None), "Night light hours");
+        let group = self.group(column);
+        let twenty_four = self.value("clock.24_hour") != "off";
+        for (i, (key, title, detail)) in [
+            ("night_light.from", "From", "When it starts"),
+            ("night_light.to", "To", "When it ends"),
+        ]
+        .into_iter()
+        .enumerate()
         {
-            let nav = self
-                .ui
-                .add(list, Node::row().spacing(13).align(sash_ui::Align::Center));
-            let previous = self.ui.add(
-                nav,
-                Node::button("Earlier")
-                    .disabled(page == 0)
-                    .named("Earlier times"),
-            );
-            self.targets
-                .push((previous, Target::TimesPage(page.saturating_sub(1))));
-            let next = self.ui.add(
-                nav,
-                Node::button("Later")
-                    .disabled(page + 1 == pages)
-                    .named("Later times"),
-            );
-            self.targets
-                .push((next, Target::TimesPage((page + 1).min(pages - 1))));
-            self.gallery_nav = Some((previous, next));
-            self.ui.add(
-                nav,
-                Node::label(format!("Page {} of {}", page + 1, pages)).level(TextLevel::Secondary),
+            if i > 0 {
+                self.ui.add(group, hairline());
+            }
+            let chosen = minutes(self.value(key));
+            let options: Vec<(Target, Text, bool)> = (0..48u32)
+                .map(|n| n * 30)
+                .map(|m| {
+                    (
+                        Target::Set(key, format!("{:02}:{:02}", m / 60, m % 60)),
+                        Text::from(time_label(m, twenty_four)),
+                        chosen == Some(m),
+                    )
+                })
+                .collect();
+            let shown = chosen.map_or_else(String::new, |m| time_label(m, twenty_four));
+            let row = self.ui.add(group, self.row_node());
+            self.text_pair(row, title, Some(detail));
+            let items: Vec<controls::MenuItem> = options
+                .iter()
+                .map(|(_, label, on)| controls::MenuItem::new(label.clone()).chosen(*on))
+                .collect();
+            let targets = options.into_iter().map(|(t, _, _)| t).collect();
+            self.dropdown_in(
+                row,
+                key,
+                title,
+                title.into(),
+                shown.into(),
+                None,
+                items,
+                targets,
+                Some((TIME_DROPDOWN, super::overlay::MENU_LONG)),
             );
         }
     }
@@ -469,5 +582,126 @@ mod tests {
             "5120x1440@239761"
         );
         assert_eq!(Mode::parse("garbage"), None);
+    }
+
+    /// The panel as people know it: whole inches from millimetres, the connector's
+    /// kind in words, and the drawing's shape.
+    #[test]
+    fn the_panel_reads_well() {
+        assert_eq!(inches("1190x340"), Some(49));
+        assert_eq!(inches("597x336"), Some(27));
+        assert_eq!(inches("344x194"), Some(16));
+        for bad in ["", "0x0", "x", "12", "-5x3", "99999x1"] {
+            assert_eq!(inches(bad), None, "{bad}");
+        }
+        assert_eq!(connector("DP"), Some("DisplayPort"));
+        assert_eq!(connector("HDMI-A"), Some("HDMI"));
+        assert_eq!(connector("eDP"), Some("Built-in"));
+        assert_eq!(connector("Unknown"), None);
+        assert_eq!(drawn_size(Some((5120, 1440))), (384, 108));
+        assert_eq!(drawn_size(Some((2560, 1440))), (192, 108));
+        assert_eq!(drawn_size(Some((1080, 1920))), (61, 108));
+        assert_eq!(drawn_size(None), (192, 108));
+    }
+}
+
+/// The page in the sidebar and in search.
+pub(super) const PAGE: PageInfo = PageInfo::new(
+    Page::Displays,
+    "Displays",
+    Symbol::Desktop,
+    "Arrangement, resolution and night light.",
+    build,
+)
+.terms("monitors resolution refresh rate hz scale screen night light warm blue identify")
+.rows(&[
+    find("Resolution", "size monitor screen"),
+    find("Refresh rate", "hz monitor screen"),
+    find("Scale", "zoom dpi hidpi bigger"),
+    find("Orientation", "rotate portrait landscape"),
+    find("Variable refresh rate", "vrr freesync gsync adaptive"),
+    find("Night light", "warm blue evening"),
+    find("Warmth", "night light warm"),
+]);
+
+/// What this page's own controls do (`Target::Act(PageAction::Displays(..))`).
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Action {
+    /// Night light's switch.
+    Switch,
+    /// A schedule chosen (sash-wm's value).
+    Schedule(&'static str),
+    /// The warmth slider moved.
+    Warmth,
+    /// The display's number on the screen for a moment (the shell draws it).
+    Identify,
+}
+
+/// Acts on one of the page's own controls; true: the page is built again.
+pub(super) fn act(app: &mut SettingsApp, action: Action, out: &mut Reaction) -> bool {
+    match action {
+        Action::Switch => {
+            if matches!(app.value("night_light"), "on" | "scheduled") {
+                app.own.displays.schedule = Some(app.schedule());
+                app.set("night_light", "off".into(), out);
+            } else {
+                let schedule = app.schedule();
+                app.set("night_light", schedule.into(), out);
+            }
+            true
+        }
+        Action::Schedule(schedule) => {
+            app.own.displays.schedule = Some(schedule);
+            if matches!(app.value("night_light"), "on" | "scheduled") {
+                app.set("night_light", schedule.into(), out);
+            }
+            app.open = None;
+            true
+        }
+        Action::Warmth => {
+            let stop = app
+                .own
+                .displays
+                .warmth
+                .and_then(|n| app.ui.slider_value(n))
+                .map_or(1, usize::from)
+                .min(WARMTH.len() - 1);
+            let value = WARMTH[stop].0;
+            if app.value("night_light.warmth") == value {
+                return false;
+            }
+            app.set("night_light.warmth", value.into(), out);
+            // In place: the word under the title follows; a drag goes on.
+            if let Some(word) = app.own.displays.warmth_word {
+                app.ui.set_text(word, WARMTH[stop].1);
+            }
+            false
+        }
+        Action::Identify => {
+            out.settings.push(("monitor.identify", "now".into()));
+            false
+        }
+    }
+}
+
+/// The page's own state (`SettingsApp::own.displays`).
+#[derive(Default)]
+pub(super) struct State {
+    /// The schedule chosen while night light is off (None: Manual).
+    pub schedule: Option<&'static str>,
+    /// The warmth slider and its word, while the page shows.
+    pub warmth: Option<NodeId>,
+    pub warmth_word: Option<NodeId>,
+}
+
+/// The night light hours: the page's sub-page.
+pub(super) const NIGHT_LIGHT_VIEW: u16 = 0;
+
+/// The page, or the night light hours in its place.
+fn build(app: &mut SettingsApp, column: NodeId) {
+    if app.sub == Some(NIGHT_LIGHT_VIEW) {
+        app.night_light_hours(column);
+    } else {
+        app.displays_page(column);
     }
 }

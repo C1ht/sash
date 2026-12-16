@@ -4,6 +4,7 @@
 //! sash-wm with the shell's privileged connection (owner, after M16).
 
 pub mod authenticate;
+pub mod consent;
 pub mod desktop_items;
 pub mod dock;
 pub mod greetd;
@@ -12,6 +13,7 @@ pub mod launcher;
 pub mod lock_presets;
 pub mod lockscreen;
 pub mod login;
+pub mod login_background;
 pub mod menu;
 pub mod notifications;
 pub mod osd;
@@ -20,8 +22,10 @@ pub mod pins;
 pub mod polkit;
 pub mod popover;
 pub mod portal;
+pub mod portal_access;
 pub mod power;
 pub mod recents;
+pub mod screenshot;
 pub mod shell;
 pub mod switcher;
 pub mod system;
@@ -31,6 +35,7 @@ mod test_bus;
 mod test_script;
 pub mod tray;
 pub mod wallpaper;
+pub mod workspace_switcher;
 
 // Shared with Files (owner, 2026-12-13): they live in sash-ui now.
 pub use sash_ui::{apps, clock, desktop, recent_files};

@@ -454,6 +454,14 @@ fn replay_with(bundle: &Path, force_follows_pointer: Option<bool>) -> Result<Rep
                         }
                     }
                 }
+                // mod+scroll wheel (workspaces, owner 2026-12-16): the notches it used.
+                "workspace_scroll" => {
+                    let notches = event.get("notches").and_then(Json::as_i64).unwrap_or(0) as i32;
+                    server.on_server(move |h| {
+                        h.server.state.scroll_workspaces(notches);
+                        h.server.flush();
+                    });
+                }
                 "destroy" => {
                     let w = event.get("window").and_then(Json::as_i64).unwrap_or(0);
                     if let Some((mut client, Some(win), _)) = windows.remove(&w) {
@@ -633,6 +641,104 @@ fn a_recorded_session_replays_to_the_same_layouts() {
     fs::write(bundle.join("events.jsonl"), cut).unwrap();
     let err = replay(&bundle).unwrap_err();
     assert!(err.contains("open before the bundle starts"), "{err}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A session with workspaces (owner, 2026-12-16): windows sent to workspace 2, a
+/// switch by key and by the scroll wheel; it replays to the same layouts, and the
+/// workspace events carry indices and window ids only.
+#[test]
+fn a_session_with_workspaces_replays_to_the_same_layouts() {
+    use smithay::{
+        backend::input::{Axis, AxisSource},
+        input::pointer::AxisFrame,
+    };
+    const ALT: u32 = 56;
+    const SHIFT: u32 = 42;
+    const KEY_1: u32 = 2;
+    const KEY_2: u32 = 3;
+    let dir = record::tests::scratch_dir("workspaces");
+    let mut harness = Harness::new();
+    let socket = harness.socket_path();
+    let recording = dir.clone();
+    harness.run_with_remote(move |server| {
+        server.on_server(move |h| {
+            let config = Config {
+                dir: recording,
+                session: false,
+                keys_full: false,
+                screenshots_full: false,
+            };
+            h.server.state.recorder = Some(Recorder::new(config, Instant::now()).unwrap());
+        });
+        let mut clients = Vec::new();
+        for at in [(10.0, 10.0), (100.0, 100.0), (600.0, 300.0)] {
+            server.on_server(move |h| h.pointer_to(at.0, at.1));
+            let mut c = TestClient::connect(&socket);
+            let w = c.map_window();
+            clients.push((c, w));
+        }
+        server.on_server(|h| {
+            h.chord(&[ALT, SHIFT, KEY_2]);
+            h.chord(&[ALT, KEY_2]);
+            h.chord(&[ALT, KEY_1]);
+            h.chord(&[ALT, SHIFT, KEY_2]);
+            h.key(ALT, KeyState::Pressed);
+            let frame = AxisFrame::new(0)
+                .source(AxisSource::Wheel)
+                .value(Axis::Vertical, 15.0)
+                .v120(Axis::Vertical, 120);
+            h.server.state.pointer_axis(frame);
+            h.key(ALT, KeyState::Released);
+            assert_eq!(h.server.state.windows.layout.active(), 1);
+            h.chord(&[ALT, 87]); // mod+F11: the bundle
+        });
+        for (c, _) in clients.iter_mut() {
+            c.roundtrip();
+        }
+    });
+    let bundle = fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| {
+            p.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("bundle-")
+        })
+        .expect("a bundle");
+    let events = fs::read_to_string(bundle.join("events.jsonl")).unwrap();
+    for line in events.lines() {
+        if line.contains(r#""kind":"workspace_switch""#) {
+            assert!(
+                line.contains(r#""from":"#) && line.contains(r#""to":"#),
+                "{line}"
+            );
+        }
+    }
+    assert!(
+        events.contains(r#""kind":"workspace_switch","from":0,"to":1"#),
+        "{events}"
+    );
+    assert!(
+        events.contains(r#""kind":"window_workspace","window":3,"to":1"#),
+        "{events}"
+    );
+    assert!(
+        events.contains(r#""kind":"workspace_scroll","notches":1"#),
+        "{events}"
+    );
+    let report = replay(&bundle).unwrap();
+    assert!(report.mismatches.is_empty(), "{:#?}", report.mismatches);
+    assert!(report.compared >= 6, "{report:?}");
+    assert!(
+        report.replayed.get("keybind").is_some_and(|n| *n >= 4),
+        "{report:?}"
+    );
+    assert!(
+        report.replayed.get("workspace_scroll") == Some(&1),
+        "{report:?}"
+    );
     let _ = fs::remove_dir_all(&dir);
 }
 

@@ -10,14 +10,17 @@
 //! per device is made (a slider drag never queues a run per step), then the state is
 //! read again and sent back.
 
+pub mod accounts;
 pub mod audio;
 pub mod bluetooth;
 pub mod brightness;
 pub mod host;
 pub mod media;
 pub mod pairing;
+pub mod privacy;
 pub mod session;
 pub mod wifi;
+pub mod wireguard;
 
 use std::{
     collections::HashMap,
@@ -32,7 +35,9 @@ use audio::{Backend, Device, Endpoints, Level};
 use bluetooth::{Bluetooth, BluetoothState, DeviceId};
 use brightness::Brightness;
 use host::{Host, HostReply, HostRequest};
-use wifi::{Join, Progress, Refused, Secret, Ssid, Wifi, WifiState};
+use wifi::{
+    HotspotRefused, Join, JoinOptions, Progress, Refused, Secret, Ssid, VpnId, Wifi, WifiState,
+};
 
 /// While a Wi-Fi view is open, the state is read again this often.
 pub const WIFI_POLL: Duration = Duration::from_secs(3);
@@ -73,6 +78,24 @@ pub enum WifiRequest {
     Disconnect,
     /// Delete the saved network with this SSID.
     Forget(Ssid),
+    /// Join with options (Settings' dialogs: "Join automatically", a hidden network,
+    /// saved for every user).
+    JoinWith(Ssid, Option<Secret>, JoinOptions),
+    /// Start or stop a VPN.
+    Vpn(VpnId, bool),
+    /// Save a WireGuard connection for this user (parsed by `wireguard`).
+    AddWireGuard(Box<wireguard::WireGuard>),
+    /// Start or stop the hotspot.
+    Hotspot(bool),
+}
+
+/// How a VPN, WireGuard or hotspot request ended.
+#[derive(Clone, Debug, PartialEq)]
+pub enum NetworkDone {
+    /// A VPN start or stop (false: NetworkManager refused it).
+    Vpn(bool),
+    WireGuard(bool),
+    Hotspot(Result<(), HotspotRefused>),
 }
 
 /// How a join ended.
@@ -180,6 +203,8 @@ pub enum Reply {
     Joined(Ssid, Joined),
     /// A forget of a saved network ended (false: refused, e.g. saved for all users).
     WifiForgot(bool),
+    /// A VPN, WireGuard or hotspot request ended.
+    Network(NetworkDone),
     /// Bluetooth (None: no BlueZ or no adapter).
     Bluetooth(Option<BluetoothState>),
     /// A connect or disconnect of this device ended (false: it failed).
@@ -594,6 +619,23 @@ fn wifi_worker(
                 WifiRequest::Forget(ssid) => {
                     sent.push(Reply::WifiForgot(backend.forget(&ssid.0)));
                 }
+                WifiRequest::JoinWith(ssid, password, options) => {
+                    let started = backend.join_with(&ssid.0, password.as_ref(), options);
+                    start_join(started, ssid, password.is_some(), &mut joining, &mut sent);
+                }
+                WifiRequest::Vpn(id, on) => {
+                    sent.push(Reply::Network(NetworkDone::Vpn(backend.set_vpn(&id, on))));
+                }
+                WifiRequest::AddWireGuard(wg) => {
+                    sent.push(Reply::Network(NetworkDone::WireGuard(
+                        backend.add_wireguard(&wg),
+                    )));
+                }
+                WifiRequest::Hotspot(on) => {
+                    sent.push(Reply::Network(NetworkDone::Hotspot(
+                        backend.set_hotspot(on),
+                    )));
+                }
             }
         }
         if scan {
@@ -988,6 +1030,9 @@ mod tests {
                 hardware: true,
                 link,
                 networks: Vec::new(),
+                bitrate: None,
+                vpns: Vec::new(),
+                hotspot: wifi::Hotspot::default(),
             })
         }
         fn set_enabled(&mut self, on: bool) -> bool {
@@ -1098,6 +1143,42 @@ mod tests {
         assert!(matches!(next_wifi(&replies), Reply::Wifi(Some(_))));
     }
 
+    /// Settings' join with options for every user goes the same way: a polkit refusal
+    /// is said as NotAllowed.
+    #[test]
+    fn a_refused_join_with_options_for_everyone() {
+        let (tx, replies) = run_wifi(Slow::default());
+        tx.send(WifiRequest::JoinWith(
+            wifi::Ssid(b"Library".to_vec()),
+            Some(Secret::new("password1".into())),
+            JoinOptions {
+                everyone: true,
+                ..JoinOptions::default()
+            },
+        ))
+        .unwrap();
+        assert_eq!(
+            next_wifi(&replies),
+            Reply::Joined(wifi::Ssid(b"Library".to_vec()), Joined::NotAllowed)
+        );
+    }
+
+    /// VPN, WireGuard and hotspot requests are answered (here by a backend that has
+    /// none of them), then the state is read back.
+    #[test]
+    fn sharing_requests_are_answered() {
+        let (tx, replies) = run_wifi(Slow::default());
+        tx.send(WifiRequest::Hotspot(true)).unwrap();
+        assert_eq!(
+            next_wifi(&replies),
+            Reply::Network(NetworkDone::Hotspot(Err(HotspotRefused::Failed)))
+        );
+        assert!(matches!(next_wifi(&replies), Reply::Wifi(Some(_))));
+        tx.send(WifiRequest::Vpn(VpnId::for_tests("/x"), true))
+            .unwrap();
+        assert_eq!(next_wifi(&replies), Reply::Network(NetworkDone::Vpn(false)));
+    }
+
     /// A stand-in adapter: powered as asked; connecting the mouse fails.
     #[derive(Default)]
     struct Adapter {
@@ -1115,6 +1196,7 @@ mod tests {
                 devices: Vec::new(),
                 discovering: false,
                 nearby: Vec::new(),
+                alias: None,
             })
         }
         fn set_powered(&mut self, on: bool) -> bool {

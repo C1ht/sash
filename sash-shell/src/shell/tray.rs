@@ -94,11 +94,11 @@ pub(super) fn name(item: &Item) -> Text {
 
 /// A tray control's rectangle widened across the dock to the tiles' extent, so its
 /// menu opens where the tiles' menus do (not over the dock).
-fn as_tile(side: dock::Side, r: Rect) -> Rect {
+fn as_tile(side: dock::Side, icon: i32, r: Rect) -> Rect {
     if side.vertical() {
-        Rect::new(dock::PADDING, r.y, dock::ICON, r.h)
+        Rect::new(dock::PADDING, r.y, icon, r.h)
     } else {
-        Rect::new(r.x, dock::PADDING, r.w, dock::ICON)
+        Rect::new(r.x, dock::PADDING, r.w, icon)
     }
 }
 
@@ -259,7 +259,7 @@ impl Shell {
         let Some(anchor) = anchor.or_else(|| self.tray_anchor(key)) else {
             return;
         };
-        let anchor = as_tile(self.dock.side, anchor);
+        let anchor = as_tile(self.dock.side, self.dock.icon(), anchor);
         t.menu(key);
         self.tray_menu = Some(TrayMenu {
             key,
@@ -353,7 +353,7 @@ impl Shell {
         let (_, hidden) = tray::split(&self.tray_items);
         let rows: Vec<(u64, Text)> = hidden.iter().map(|i| (i.key, name(i))).collect();
         let menu = Menu::for_tray(self.theme, &rows);
-        let anchor = as_tile(self.dock.side, anchor);
+        let anchor = as_tile(self.dock.side, self.dock.icon(), anchor);
         let side = match self.dock.side {
             dock::Side::Bottom => PopupSide::Above,
             dock::Side::Left => PopupSide::Right,

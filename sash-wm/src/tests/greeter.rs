@@ -46,6 +46,7 @@ fn the_greeter_sees_layer_shell_and_nothing_else_privileged() {
             "sash_blur_v1",
             "sash_text_editor_v1",
             "sash_gallery_v1",
+            "sash_files_v1",
             "sash_system_monitor_v1",
         ] {
             assert!(!sees(name), "the greeter does not see {name}");

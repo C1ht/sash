@@ -104,8 +104,11 @@ pub struct Greeter {
     /// Typed before greetd asked: answers its first secret prompt.
     early: Option<Secret>,
     message: Option<Message>,
-    /// The built-in wallpaper at the surface's size.
-    paper: Option<(Vec<u8>, (u32, u32))>,
+    /// The wallpaper at the surface's size, for the user it was made for: the user's
+    /// lock screen picture (login_background), else the built-in one.
+    paper: Option<Paper>,
+    /// Where users' lock screen pictures are shared (main.rs only; None in tests).
+    backgrounds: Option<PathBuf>,
     pictures: Option<Receiver<(usize, Art)>>,
     /// Asks AccountsService for pictures (main.rs only; never in tests).
     fetch_pictures: bool,
@@ -117,6 +120,9 @@ pub struct Greeter {
     /// A fixed time and date (goldens); None: the clock's.
     fixed_clock: Option<(String, String)>,
 }
+
+/// A drawn wallpaper: its pixels, size, and the user it was made for.
+type Paper = (Vec<u8>, (u32, u32), Option<u32>);
 
 impl Greeter {
     /// The greeter for `accounts` and `sessions`, remembering in `memory`, talking to
@@ -149,6 +155,7 @@ impl Greeter {
             early: None,
             message: None,
             paper: None,
+            backgrounds: None,
             pictures: None,
             fetch_pictures: false,
             last_input: Duration::ZERO,
@@ -166,6 +173,12 @@ impl Greeter {
     }
 
     /// Power actions through `run` instead of systemctl (tests).
+    /// Shows each user's lock screen picture from `dir` (login_background).
+    pub fn with_backgrounds(mut self, dir: Option<PathBuf>) -> Self {
+        self.backgrounds = dir;
+        self
+    }
+
     pub fn with_power(mut self, run: PowerAction) -> Self {
         self.power = run;
         self
@@ -589,13 +602,26 @@ impl Greeter {
         self.damage(ctl);
     }
 
-    /// Draws the screen over the built-in wallpaper (made once per size).
+    /// Draws the screen over the chosen user's lock screen picture, else the built-in
+    /// wallpaper (made once per size and user).
     pub fn draw_screen(&mut self, canvas: &mut Canvas) {
         let size = canvas.size();
-        if self.paper.as_ref().is_none_or(|(_, s)| *s != size) {
-            self.paper = Some((built_in_wallpaper(size), size));
+        let uid = self.account().map(|a| a.uid);
+        if self
+            .paper
+            .as_ref()
+            .is_none_or(|(_, s, u)| *s != size || *u != uid)
+        {
+            let shared = self
+                .backgrounds
+                .as_deref()
+                .zip(uid)
+                .and_then(|(dir, uid)| crate::login_background::find(dir, uid))
+                .and_then(|path| sash_ui::wallpaper::load(&path, size).ok());
+            let pixels = shared.unwrap_or_else(|| built_in_wallpaper(size));
+            self.paper = Some((pixels, size, uid));
         }
-        let (Some(screen), Some((paper, size))) = (&mut self.screen, &self.paper) else {
+        let (Some(screen), Some((paper, size, _))) = (&mut self.screen, &self.paper) else {
             return;
         };
         screen.draw(canvas, Wallpaper::Pixels(paper, *size));

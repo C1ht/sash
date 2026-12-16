@@ -104,6 +104,7 @@ use crate::{
 
 #[cfg(debug_assertions)]
 pub use self::mode::ModeRequest;
+pub use self::mode::physical_size_known;
 
 /// Start options of the DRM backend.
 #[derive(Debug, Default)]
@@ -457,6 +458,7 @@ pub fn start(
         let current = mode_name_of(&d.mode);
         drop(d);
         state.set_monitor(names, Some(current), recommended);
+        state.set_panel(info.interface().as_str(), info.size().unwrap_or((0, 0)));
     }
     let drm_for_modes = Rc::downgrade(&drm);
     state.monitor.set_mode = Some(Box::new(move |state, change| {
@@ -1066,6 +1068,10 @@ impl Drm {
         state.schedule_cursor_animation();
         #[cfg(feature = "debug-record")]
         self.record_frame(state, queued, cursor, start.elapsed(), (drawn, committed));
+        // Screenshots asked for since the last frame (screenshot.rs): drawn offscreen
+        // on the same renderer, between frames; nothing reaches the screen.
+        let (w, h) = self.mode.size();
+        crate::screenshot::serve(state, &mut self.renderer, (w as i32, h as i32).into());
         if queued {
             self.queued = Some(QueuedFrame {
                 render_us: start.elapsed().as_micros() as u64,
@@ -1263,9 +1269,9 @@ impl Drm {
             return feedback;
         }
         for window in state.space.elements() {
-            if let Some(toplevel) = window.toplevel() {
+            if let Some(surface) = crate::xwayland::surface_of(window) {
                 take_presentation_feedback_surface_tree(
-                    toplevel.wl_surface(),
+                    &surface,
                     &mut feedback,
                     surface_primary_scanout_output,
                     |_, _| wp_presentation_feedback::Kind::Vsync,
@@ -1482,6 +1488,8 @@ impl Drm {
                 state.set_output_dark(true);
             }
             (false, true) => {
+                // Another display may be on the connector now.
+                state.set_panel(info.interface().as_str(), info.size().unwrap_or((0, 0)));
                 self.offered = offered_modes(&info);
                 let names = self.offered.iter().map(|(n, _)| *n).collect();
                 let recommended = choose_output_recommended(&info);

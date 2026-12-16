@@ -374,7 +374,7 @@ impl Sash {
         }
         self.windows
             .by_surface(&root)
-            .is_some_and(|m| m.mapped && !self.windows.layout.is_minimized(m.id))
+            .is_some_and(|m| self.is_shown(m.id))
     }
 }
 

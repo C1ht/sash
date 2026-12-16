@@ -24,10 +24,12 @@ impl CompositorHandler for Sash {
     }
 
     fn client_compositor_state<'a>(&self, client: &'a Client) -> &'a CompositorClientState {
-        &client
-            .get_data::<ClientState>()
-            .expect("every client is inserted with ClientState")
-            .compositor
+        match client.get_data::<ClientState>() {
+            Some(state) => &state.compositor,
+            // Xwayland's connection carries Smithay's client data (xwayland.rs).
+            None => crate::xwayland::compositor_state_of(client)
+                .expect("every client is inserted with ClientState, or is Xwayland"),
+        }
     }
 
     fn destroyed(&mut self, surface: &WlSurface) {
@@ -57,6 +59,8 @@ impl CompositorHandler for Sash {
             // A layer surface (layer_shell.rs).
         } else if self.lock_surface_committed(&root) {
             // The lock surface (session_lock.rs).
+        } else if self.x11_committed(&root) {
+            // An X11 window (xwayland.rs).
         } else {
             self.root_committed(&root);
         }

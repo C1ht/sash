@@ -663,6 +663,54 @@ fn settings_are_read_by_the_shell_and_set_by_settings() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Do not disturb (owner, 2026-12-16): relayed through sash_settings_v1 between quick
+/// settings (the shell) and Settings, sent at the bind (off at start), never written to
+/// the state file; other values are refused.
+#[test]
+fn do_not_disturb_is_relayed_and_never_kept() {
+    const INVALID: u32 = 1;
+    let dir = std::env::temp_dir().join(format!("sash-dnd-test-{}", std::process::id()));
+    let path = dir.join("sash/settings");
+    let mut harness = Harness::new();
+    harness.server.state.settings.path = Some(path.clone());
+    let shell = privileged(&mut harness, Role::Shell);
+    let settings = privileged(&mut harness, Role::Settings);
+    harness.run_with_remote(move |server| {
+        let mut shell = client(shell);
+        let mut settings = client(settings);
+        shell.roundtrip();
+        settings.roundtrip();
+        for c in [&shell, &settings] {
+            assert_eq!(c.events.settings.values["notifications.dnd"], "off");
+        }
+        // Quick settings turns it on: Settings hears it.
+        let from_shell = shell.events.settings.object.clone().unwrap();
+        from_shell.set("notifications.dnd".into(), "on".into());
+        shell.roundtrip();
+        settings.roundtrip();
+        assert!(shell.events.settings.refused.is_empty());
+        assert_eq!(settings.events.settings.values["notifications.dnd"], "on");
+        // Settings turns it off: the shell hears it.
+        let from_settings = settings.events.settings.object.clone().unwrap();
+        from_settings.set("notifications.dnd".into(), "off".into());
+        from_settings.set("notifications.dnd".into(), "yes".into());
+        settings.roundtrip();
+        shell.roundtrip();
+        assert_eq!(shell.events.settings.values["notifications.dnd"], "off");
+        assert_eq!(
+            settings.events.settings.refused,
+            vec![("notifications.dnd".into(), INVALID)]
+        );
+        // A setting change writes the file: Do not disturb is not in it.
+        from_settings.set("effects.dim".into(), "off".into());
+        settings.roundtrip();
+        server.on_server(|h| assert!(!h.server.state.settings.dnd));
+        let kept = std::fs::read_to_string(&path).expect("the state file");
+        assert!(!kept.contains("notifications.dnd"), "never stored");
+    });
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// set_icon_rect (version 2, owner 2026-12-12): only on a layer surface of the shell's
 /// own; a non-positive size forgets the tile; out-of-range values, unknown windows and
 /// other surfaces are refused without an error; random values never break sash-wm.

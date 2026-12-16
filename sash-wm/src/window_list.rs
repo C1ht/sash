@@ -46,12 +46,18 @@ const TITLE_BYTES: usize = 1024;
 const APP_ID_BYTES: usize = 256;
 /// Dismiss grabs at most (one launcher; a few for safety).
 const GRABS: usize = 4;
+/// The version of sash_shell_v1 sash-wm offers.
+const VERSION: u32 = 17;
+/// The first version with workspaces (events, requests and the workspace switcher).
+pub(crate) const WORKSPACES_SINCE: u32 = 16;
 
 /// One listed window.
 struct Listed {
     handle: ForeignToplevelHandle,
     /// The state last sent to the shells.
     sent: Option<State>,
+    /// The workspace index last sent to the shells (version 16).
+    sent_workspace: Option<u32>,
 }
 
 /// A dismiss grab: the surface it guards.
@@ -81,11 +87,13 @@ pub struct WindowList {
     /// The last Layout choice from quick settings, and the layout last sent.
     pub chosen_layout: Option<crate::layout::Mode>,
     sent_layout: Option<crate::layout::Mode>,
+    /// The workspaces' count and the shown one, as last sent (version 16).
+    sent_workspaces: Option<(u32, u32)>,
 }
 
 impl WindowList {
     pub fn new(display: &DisplayHandle) -> Self {
-        display.create_global::<Sash, SashShellV1, ()>(12, ());
+        display.create_global::<Sash, SashShellV1, ()>(VERSION, ());
         Self {
             list: ForeignToplevelListState::new_with_filter::<Sash>(
                 display,
@@ -101,6 +109,7 @@ impl WindowList {
             icons: HashMap::new(),
             chosen_layout: None,
             sent_layout: None,
+            sent_workspaces: None,
         }
     }
 
@@ -143,6 +152,21 @@ fn cut(mut text: String, max: usize) -> String {
     text
 }
 
+/// A window's title and app id, cut to the limits. An X11 window's app id is the class
+/// of its WM_CLASS (client text, like everything else here).
+fn window_strings(window: &smithay::desktop::Window) -> (String, String) {
+    if let Some(x11) = window.x11_surface() {
+        return (
+            cut(x11.title(), TITLE_BYTES),
+            cut(x11.class(), APP_ID_BYTES),
+        );
+    }
+    window
+        .toplevel()
+        .map(|t| strings_of(t.wl_surface()))
+        .unwrap_or_default()
+}
+
 /// A toplevel's title and app id, cut to the limits.
 fn strings_of(surface: &WlSurface) -> (String, String) {
     compositor::with_states(surface, |states| {
@@ -176,18 +200,26 @@ impl Sash {
         if self.window_list.listed.contains_key(&id) {
             return;
         }
-        let Some(surface) = self
-            .windows
-            .by_id(id)
-            .and_then(|m| m.window.toplevel().map(|t| t.wl_surface().clone()))
+        let Some((title, app_id)) = self.windows.by_id(id).map(|m| window_strings(&m.window))
         else {
             return;
         };
-        let (title, app_id) = strings_of(&surface);
         let handle = self.window_list.list.new_toplevel::<Sash>(title, app_id);
-        self.window_list
-            .listed
-            .insert(id, Listed { handle, sent: None });
+        self.window_list.listed.insert(
+            id,
+            Listed {
+                handle,
+                sent: None,
+                sent_workspace: None,
+            },
+        );
+    }
+
+    /// The title and app id the list has for window `id` (tests).
+    #[cfg(test)]
+    pub fn listed_strings(&self, id: WindowId) -> Option<(String, String)> {
+        let listed = self.window_list.listed.get(&id)?;
+        Some((listed.handle.title(), listed.handle.app_id()))
     }
 
     /// A window unmapped or was destroyed: it leaves the list.
@@ -228,7 +260,9 @@ impl Sash {
         if let Some(from) = from {
             self.motion.restore_from(id, from);
         }
-        self.windows.layout.restore(id, pointer);
+        if let Some(layout) = self.windows.layout.layout_of_mut(id) {
+            layout.restore(id, pointer);
+        }
     }
 
     /// The title or app id of a window changed: sent with the next refresh.
@@ -242,7 +276,10 @@ impl Sash {
 
     /// What the shell is told about a window.
     fn shell_state(&self, id: WindowId) -> State {
-        let layout = &self.windows.layout;
+        // Its own workspace's state (a window on a hidden workspace too).
+        let Some(layout) = self.windows.layout.layout_of(id) else {
+            return State::empty();
+        };
         let mut state = State::empty();
         if self.activated_window() == Some(id) {
             state |= State::Focused;
@@ -270,14 +307,10 @@ impl Sash {
             self.window_list.attention.remove(&focused);
         }
         for id in std::mem::take(&mut self.window_list.dirty) {
-            let Some(surface) = self
-                .windows
-                .by_id(id)
-                .and_then(|m| m.window.toplevel().map(|t| t.wl_surface().clone()))
+            let Some((title, app_id)) = self.windows.by_id(id).map(|m| window_strings(&m.window))
             else {
                 continue;
             };
-            let (title, app_id) = strings_of(&surface);
             if let Some(listed) = self.window_list.listed.get(&id) {
                 let handle = &listed.handle;
                 let changed = handle.title() != title || handle.app_id() != app_id;
@@ -298,9 +331,34 @@ impl Sash {
                 shell.layout(shell_layout(layout));
             }
         }
+        // The workspaces before the windows' places in them (version 16).
+        let workspaces = self.shell_workspaces();
+        if self.window_list.sent_workspaces != Some(workspaces) {
+            self.window_list.sent_workspaces = Some(workspaces);
+            for shell in self.window_list.shells_since(WORKSPACES_SINCE) {
+                shell.workspaces(workspaces.0, workspaces.1);
+            }
+            self.workspace_switcher_changed();
+        }
         let ids: Vec<WindowId> = self.window_list.listed.keys().copied().collect();
         for id in ids {
             let state = self.shell_state(id);
+            let workspace = self.windows.layout.workspace_of(id).map(|w| w as u32);
+            let listed = self.window_list.listed.get_mut(&id).expect("listed");
+            if let Some(workspace) = workspace
+                && listed.sent_workspace != Some(workspace)
+            {
+                listed.sent_workspace = Some(workspace);
+                let identifier = listed.handle.identifier();
+                for shell in self
+                    .window_list
+                    .shells
+                    .iter()
+                    .filter(|s| s.version() >= WORKSPACES_SINCE)
+                {
+                    shell.window_workspace(identifier.clone(), workspace);
+                }
+            }
             let listed = self.window_list.listed.get_mut(&id).expect("listed");
             if listed.sent == Some(state) {
                 continue;
@@ -311,6 +369,14 @@ impl Sash {
                 shell.window_state(identifier.clone(), state);
             }
         }
+    }
+
+    /// The workspaces' count and the shown one's index, as the shell is told.
+    fn shell_workspaces(&self) -> (u32, u32) {
+        (
+            self.windows.layout.count() as u32,
+            self.windows.layout.active() as u32,
+        )
     }
 
     /// The dismiss grab objects sash-wm holds (tests: none outlive their launcher).
@@ -360,6 +426,27 @@ impl Sash {
     /// on): sash-wm animates it opening and closing.
     pub fn is_launcher(&self, surface: &WlSurface) -> bool {
         self.window_list.launchers.contains(surface)
+    }
+
+    /// A pointer button press is about to reach `surface`: when it is one of the
+    /// shell's own, the shell is told the modifier keys held (sash_shell_v1 version
+    /// 13; its surfaces never take the keyboard, so wl_keyboard does not tell it).
+    pub fn send_press_modifiers(&self, surface: &WlSurface, shift: bool, ctrl: bool, alt: bool) {
+        let Some(client) = surface.client() else {
+            return;
+        };
+        if crate::trust::role_of(&client) != Some(crate::trust::Role::Shell) {
+            return;
+        }
+        let mut mods = sash_shell_v1::Modifiers::empty();
+        mods.set(sash_shell_v1::Modifiers::Shift, shift);
+        mods.set(sash_shell_v1::Modifiers::Ctrl, ctrl);
+        mods.set(sash_shell_v1::Modifiers::Alt, alt);
+        for shell in self.window_list.shells_since(13) {
+            if shell.client().is_some_and(|c| c.id() == client.id()) {
+                shell.press_modifiers(mods);
+            }
+        }
     }
 
     /// The launcher keybind: tells the shells to open or close the launcher.
@@ -429,8 +516,10 @@ impl Sash {
         }
     }
 
-    /// sash_shell_v1.activate: restore, focus and raise.
+    /// sash_shell_v1.activate: restore, focus and raise; a window on another workspace
+    /// shows its workspace first (a dock click is the user's choice).
     fn shell_activate(&mut self, id: WindowId) {
+        self.show_workspace_of(id);
         if self.windows.layout.is_minimized(id) {
             self.restore_minimized(id);
         }
@@ -452,10 +541,17 @@ impl Sash {
     /// Minimizes a window (the shell, the bar's button, the keybind).
     pub fn minimize_window(&mut self, id: WindowId) {
         self.dismiss_popups(id);
-        if self.windows.layout.minimize(id) {
+        let shown = self.windows.layout.is_on_active(id);
+        if self
+            .windows
+            .layout
+            .layout_of_mut(id)
+            .is_some_and(|l| l.minimize(id))
+        {
             // It travels into its dock tile from how it was last drawn (docs/design.md,
-            // "Motion": 233 ms); the layout has already changed.
-            if self.motion.enabled() {
+            // "Motion": 233 ms); the layout has already changed. Not from a hidden
+            // workspace (it was not drawn).
+            if self.motion.enabled() && shown {
                 let now = self.motion.clock_now();
                 let tile = self.icon_rect(id);
                 self.ghosts.borrow_mut().minimize(id, now, tile);
@@ -484,11 +580,20 @@ impl GlobalDispatch<SashShellV1, ()> for Sash {
     ) {
         let shell = data_init.init(resource, ());
         crate::limits::count_bind(dh, client);
-        // Every listed window's state, right away.
+        // The workspaces, then every listed window's workspace and state, right away.
+        if shell.version() >= WORKSPACES_SINCE {
+            let (count, active) = state.shell_workspaces();
+            shell.workspaces(count, active);
+        }
         let ids: Vec<WindowId> = state.window_list.listed.keys().copied().collect();
         for id in ids {
             let s = state.shell_state(id);
             let identifier = state.window_list.listed[&id].handle.identifier();
+            if shell.version() >= WORKSPACES_SINCE
+                && let Some(workspace) = state.windows.layout.workspace_of(id)
+            {
+                shell.window_workspace(identifier.clone(), workspace as u32);
+            }
             shell.window_state(identifier, s);
         }
         if shell.version() >= 7 {
@@ -598,6 +703,42 @@ impl Dispatch<SashShellV1, ()> for Sash {
             Request::StartGallery => state.start_gallery(),
             Request::StartSystemMonitor => state.start_system_monitor(),
             Request::StartCalculator => state.start_calculator(),
+            Request::StartNew { app } => {
+                use crate::trust::App;
+                let app = match app.into_result() {
+                    Ok(sash_shell_v1::App::Settings) => App::Settings,
+                    Ok(sash_shell_v1::App::Files) => App::Files,
+                    Ok(sash_shell_v1::App::Software) => App::Software,
+                    Ok(sash_shell_v1::App::TextEditor) => App::TextEditor,
+                    Ok(sash_shell_v1::App::Gallery) => App::Gallery,
+                    Ok(sash_shell_v1::App::SystemMonitor) => App::SystemMonitor,
+                    Ok(sash_shell_v1::App::Calculator) => App::Calculator,
+                    // An unknown value starts nothing.
+                    _ => return,
+                };
+                state.start_app(app, true);
+            }
+            Request::TakeScreenshot { id, kind } => {
+                // 0 is the keys' id: ignored.
+                if id != 0 {
+                    match kind.into_result() {
+                        Ok(kind) => {
+                            state.want_screenshot(id, crate::screenshot::Kind::from_wire(kind))
+                        }
+                        Err(_) => state.screenshot_failed(id),
+                    }
+                }
+            }
+            Request::SetScreenshotSelection { source } => {
+                let ours = source.client().map(|c| c.id()) == resource.client().map(|c| c.id());
+                if ours {
+                    state.shell_set_selection(source);
+                } else {
+                    tracing::debug!(
+                        "set_screenshot_selection with another client's source ignored"
+                    );
+                }
+            }
             Request::SetKeepAwake { on } => {
                 state.window_list.keep_awake = (on != 0).then(|| resource.clone());
                 state.idle.keep_awake = on != 0;
@@ -614,6 +755,28 @@ impl Dispatch<SashShellV1, ()> for Sash {
                 }
             }
             Request::SwitcherPoint { index } => state.switcher_point(index),
+            Request::ActivateWorkspace { index } => {
+                // Bounded: past the last is the empty one at the end.
+                state.switch_workspace(index.min(u32::from(u16::MAX)) as usize);
+            }
+            Request::MoveToWorkspace { identifier, index } => {
+                if let Some(id) = state.window_list.window(&identifier) {
+                    state.move_window_to_workspace(id, index.min(u32::from(u16::MAX)) as usize);
+                }
+            }
+            Request::SetWorkspacePreviews {
+                surface,
+                rectangles,
+            } => {
+                let ours = surface.client().map(|c| c.id()) == resource.client().map(|c| c.id());
+                if ours && state.layer_roots().contains(&surface) {
+                    state.set_workspace_previews(surface, &rectangles);
+                }
+            }
+            Request::WorkspaceSwitcherPoint { index } => state.workspace_switcher_point(index),
+            Request::WorkspaceSwitcherChoose { index } => {
+                state.workspace_switcher_choose(index);
+            }
             Request::SwitcherChoose { index } => state.switcher_choose(index),
             Request::ExitSession => {
                 tracing::info!("the shell ended the session");

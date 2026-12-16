@@ -360,54 +360,88 @@ pub fn preview_elements(
     let mut ids = state.switcher.ids.borrow_mut();
     let mut out = Vec::new();
     for (id, rect) in open.order.iter().zip(rects) {
-        if rect.w <= 0 || rect.h <= 0 {
-            continue;
-        }
-        let Some(managed) = state.windows.by_id(*id) else {
-            continue;
-        };
-        let Some(toplevel) = managed.window.toplevel() else {
-            continue;
-        };
-        let geometry = managed.window.geometry();
-        if geometry.size.w <= 0 || geometry.size.h <= 0 {
-            continue;
-        }
         let target = Rect::new(origin.x + rect.x, origin.y + rect.y, rect.w, rect.h);
-        let physical = crate::layout::gaps::to_physical(target, scale.x);
-        let kx = physical.size.w as f64 / (geometry.size.w as f64 * scale.x);
-        let ky = physical.size.h as f64 / (geometry.size.h as f64 * scale.x);
-        // Drawn at its own size with the client area's corner on the preview's corner,
-        // then scaled about that corner.
-        let offset = geometry.loc.to_physical_precise_round(scale);
-        let surfaces: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
-            render_elements_from_surface_tree(
-                renderer,
-                toplevel.wl_surface(),
-                physical.loc - offset,
-                scale,
-                1.0,
-                Kind::Unspecified,
-            );
-        let shape =
-            crate::layout::shape::Shape::from_physical(physical, PREVIEW_RADIUS, scale.x as f32);
-        for element in surfaces {
-            let own = ids
-                .entry(element.id().clone())
-                .or_insert_with(Id::new)
-                .clone();
-            let masked = MaskedSurface::scaled(
-                element,
-                physical.loc,
-                Scale::from((kx, ky)),
-                program.clone().map(|p| (p, shape)),
-            );
-            if let Some(cropped) = CropRenderElement::from_element(masked, scale, physical) {
-                out.push(Preview {
-                    id: own,
-                    inner: cropped,
-                });
-            }
+        out.extend(window_into(
+            state,
+            renderer,
+            *id,
+            target,
+            target,
+            PREVIEW_RADIUS,
+            program.clone(),
+            scale,
+            &mut ids,
+        ));
+    }
+    out
+}
+
+/// Window `id`'s surface tree (no popups) scaled into `target` (logical, the output's
+/// coordinates), rounded by `radius` and cropped to `clip`: a preview of the window
+/// switcher, or a window on a card of the workspace switcher. Each element gets an id
+/// of its own (from `ids`): the same surface may be drawn in its window this frame.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn window_into(
+    state: &Sash,
+    renderer: &mut GlesRenderer,
+    id: WindowId,
+    target: Rect,
+    clip: Rect,
+    radius: i32,
+    program: Option<smithay::backend::renderer::gles::GlesTexProgram>,
+    scale: Scale<f64>,
+    ids: &mut HashMap<Id, Id>,
+) -> Vec<Preview> {
+    let mut out = Vec::new();
+    if target.w <= 0 || target.h <= 0 || clip.w <= 0 || clip.h <= 0 {
+        return out;
+    }
+    let Some(managed) = state.windows.by_id(id) else {
+        return out;
+    };
+    let Some(surface) = crate::xwayland::surface_of(&managed.window) else {
+        return out;
+    };
+    let geometry = managed.window.geometry();
+    if geometry.size.w <= 0 || geometry.size.h <= 0 {
+        return out;
+    }
+    let physical = crate::layout::gaps::to_physical(target, scale.x);
+    let crop = crate::layout::gaps::to_physical(clip, scale.x);
+    let kx = physical.size.w as f64 / (geometry.size.w as f64 * scale.x);
+    let ky = physical.size.h as f64 / (geometry.size.h as f64 * scale.x);
+    // Drawn at its own size with the client area's corner on the preview's corner,
+    // then scaled about that corner.
+    let offset = geometry.loc.to_physical_precise_round(scale);
+    let surfaces: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
+        render_elements_from_surface_tree(
+            renderer,
+            &surface,
+            physical.loc - offset,
+            scale,
+            1.0,
+            Kind::Unspecified,
+        );
+    let shape = crate::layout::shape::Shape::from_physical(physical, radius, scale.x as f32);
+    for element in surfaces {
+        let own = ids
+            .entry(element.id().clone())
+            .or_insert_with(Id::new)
+            .clone();
+        let masked = MaskedSurface::scaled(
+            element,
+            physical.loc,
+            Scale::from((kx, ky)),
+            program.clone().map(|p| (p, shape)),
+        );
+        let Some(area) = physical.intersection(crop) else {
+            continue;
+        };
+        if let Some(cropped) = CropRenderElement::from_element(masked, scale, area) {
+            out.push(Preview {
+                id: own,
+                inner: cropped,
+            });
         }
     }
     out

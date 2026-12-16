@@ -287,3 +287,51 @@ fn the_kept_mode_is_read_back_and_garbage_ignored() {
         );
     }
 }
+
+/// The panel (Settings > Displays): the connector's kind and the physical size reach
+/// Settings; a placeholder size and a name that is not a short kernel name are sent
+/// empty. Identify: Settings asks, every bound object (the shell) is told the
+/// display's number once; it is never sent at bind, and only Settings may ask.
+#[test]
+fn the_panel_and_identify() {
+    let mut harness = Harness::new();
+    harness.server.state.set_panel("DP", (1190, 340));
+    let settings = client(&mut harness, Role::Settings);
+    let shell = client(&mut harness, Role::Shell);
+    harness.run_with_remote(move |server| {
+        let mut settings = connect(settings);
+        let mut shell = connect(shell);
+        settings.roundtrip();
+        shell.roundtrip();
+        assert_eq!(value(&settings, "monitor.connector"), "DP");
+        assert_eq!(value(&settings, "monitor.size_mm"), "1190x340");
+        assert!(
+            !shell
+                .events
+                .settings
+                .values
+                .contains_key("monitor.identify"),
+            "nothing at bind"
+        );
+        let object = settings.events.settings.object.clone().unwrap();
+        object.set("monitor.identify".into(), "now".into());
+        settings.roundtrip();
+        wait(&mut shell, "identify reaches the shell", |c| {
+            value(c, "monitor.identify") == "1"
+        });
+        // The shell may not ask.
+        let shell_object = shell.events.settings.object.clone().unwrap();
+        shell_object.set("monitor.identify".into(), "now".into());
+        shell.roundtrip();
+        assert_eq!(
+            shell.events.settings.refused,
+            [("monitor.identify".into(), READ_ONLY)]
+        );
+        // A placeholder size and a strange name: empty.
+        server.on_server(|h| h.server.state.set_panel("not a name!", (160, 90)));
+        wait(&mut settings, "the panel again", |c| {
+            value(c, "monitor.size_mm").is_empty()
+        });
+        assert_eq!(value(&settings, "monitor.connector"), "");
+    });
+}

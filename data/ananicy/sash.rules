@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: Apache-2.0
+# ananicy-cpp rules for Sash (installed by tools/install-sash.sh where ananicy is used,
+# as /etc/ananicy.d/sash.rules). The compositor and the shell get what Hyprland's rule
+# gives Hyprland: started from a display manager typed "Launcher" (ly: nice 16, idle
+# IO), they would otherwise inherit its low priority, and so would every app they start.
+{ "name": "sash-wm", "type": "LowLatency_RT" }
+{ "name": "sash-shell", "type": "LowLatency_RT" }

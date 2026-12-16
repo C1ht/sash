@@ -95,6 +95,38 @@ pub mod gallery {
     wayland_scanner::generate_server_code!("../protocols/sash-gallery-v1.xml");
 }
 
+/// sash_files_v1: opening folders in Files (CLAUDE.md, "Files").
+pub mod files {
+    use smithay::reexports::wayland_server;
+    use smithay::reexports::wayland_server::backend as wayland_backend;
+    use smithay::reexports::wayland_server::protocol::*;
+
+    pub mod __interfaces {
+        use smithay::reexports::wayland_server::backend as wayland_backend;
+        use smithay::reexports::wayland_server::protocol::__interfaces::*;
+        wayland_scanner::generate_interfaces!("../protocols/sash-files-v1.xml");
+    }
+    use self::__interfaces::*;
+
+    wayland_scanner::generate_server_code!("../protocols/sash-files-v1.xml");
+}
+
+/// sash_software_v1: opening Software at a place (CLAUDE.md, "Software").
+pub mod software {
+    use smithay::reexports::wayland_server;
+    use smithay::reexports::wayland_server::backend as wayland_backend;
+    use smithay::reexports::wayland_server::protocol::*;
+
+    pub mod __interfaces {
+        use smithay::reexports::wayland_server::backend as wayland_backend;
+        use smithay::reexports::wayland_server::protocol::__interfaces::*;
+        wayland_scanner::generate_interfaces!("../protocols/sash-software-v1.xml");
+    }
+    use self::__interfaces::*;
+
+    wayland_scanner::generate_server_code!("../protocols/sash-software-v1.xml");
+}
+
 /// sash_system_monitor_v1: which apps do not answer (CLAUDE.md, "System monitor").
 pub mod system_monitor {
     use smithay::reexports::wayland_server;

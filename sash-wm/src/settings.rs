@@ -51,6 +51,45 @@ pub const BLUR_STRENGTHS: [u32; 5] = [13, 21, 34, 55, 89];
 pub const FONT_SIZES: [u32; 3] = [13, 14, 15];
 /// Pointer speeds in quarters of libinput's range (-1 to 1).
 pub const SPEEDS: std::ops::RangeInclusive<i8> = -4..=4;
+/// The dock's icon sizes in logical pixels (owner, 2026-12-16: the Settings mockup's
+/// slider "Icon size 55 px"; docs/design.md, "Dock", PROPOSAL): 34, 55 and 89 from the
+/// Fibonacci scale, with 44 (the launcher glyph's size in the dock) and 72 (the clock's
+/// width) between them. 55, today's size, is the default.
+pub const DOCK_ICON_SIZES: [u32; 5] = [34, 44, 55, 72, 89];
+
+/// What opens the launcher (`launcher.key`; owner, 2026-12-16: the Settings mockup's
+/// "Open the launcher with"). Pickers, never free text. mod is Super on a real session
+/// and Alt nested, as for every keybind.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LauncherKey {
+    /// mod+Space (the keybind table's row; the default, as before).
+    #[default]
+    SuperSpace,
+    /// mod pressed and let go alone: no other key, button or scroll between.
+    Super,
+    /// Alt+F1 (Alt with neither Ctrl nor Super).
+    AltF1,
+}
+
+impl LauncherKey {
+    pub const ALL: [LauncherKey; 3] = [
+        LauncherKey::SuperSpace,
+        LauncherKey::Super,
+        LauncherKey::AltF1,
+    ];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            LauncherKey::SuperSpace => "super_space",
+            LauncherKey::Super => "super",
+            LauncherKey::AltF1 => "alt_f1",
+        }
+    }
+
+    pub fn from_key(value: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|k| k.key() == value)
+    }
+}
 
 /// The dock's edge (a setting the shell applies).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -114,6 +153,17 @@ pub struct Settings {
     /// `desktop.icons`, on or off, default on). The shell applies it; sash-wm only
     /// keeps it (and gives the desktop the keyboard on mod+D only while it is on).
     pub desktop_icons: bool,
+    /// What apps may use through the portals (owner, 2026-12-16: keys
+    /// `privacy.location`, `privacy.camera`, `privacy.microphone`, on or off, default
+    /// on). The shell's portal Lockdown backend applies them (off disables that portal
+    /// for every app); sash-wm only keeps them.
+    pub privacy_location: bool,
+    pub privacy_camera: bool,
+    pub privacy_microphone: bool,
+    /// Remember recently opened files (owner, 2026-12-16: key `privacy.recent_files`,
+    /// on or off, default on). Off, the launcher and Files show no Recent; sash-wm only
+    /// keeps it.
+    pub privacy_recent_files: bool,
     /// The lock screen preset in use (1 to LOCK_PRESETS) and the presets
     /// (docs/lock-screen-customization-investigation.md; owner, 2026-12-15): each an
     /// empty value (no preset) or `lock_preset_value`'s form. The shell shows them,
@@ -125,6 +175,18 @@ pub struct Settings {
     pub power_screen_off: Option<u32>,
     pub power_lock: Option<u32>,
     pub power_sleep: Option<u32>,
+    /// The dock (owner, 2026-12-16; the shell applies them, sash-wm only keeps them):
+    /// its icon size (one of DOCK_ICON_SIZES), whether it hides until the pointer
+    /// reaches its edge, and whether it shows the tray.
+    pub dock_icon_size: u32,
+    pub dock_autohide: bool,
+    pub dock_tray: bool,
+    /// What opens the launcher (seat.rs applies it).
+    pub launcher_key: LauncherKey,
+    /// A rule per app for its notifications (owner, 2026-12-16: the Settings mockup's
+    /// Notifications page): `notification_rules`' form, only the apps whose rule is not
+    /// the default. The shell applies it; sash-wm only checks it.
+    pub notification_apps: String,
 }
 
 impl Default for Settings {
@@ -161,6 +223,10 @@ impl Default for Settings {
             software_online: true,
             calculator_online: true,
             desktop_icons: true,
+            privacy_location: true,
+            privacy_camera: true,
+            privacy_microphone: true,
+            privacy_recent_files: true,
             lock_preset: 1,
             lock_presets: std::array::from_fn(|i| {
                 // The first preset is today's lock screen: the music card in the middle
@@ -174,12 +240,17 @@ impl Default for Settings {
             power_screen_off: Some(10),
             power_lock: Some(5),
             power_sleep: None,
+            dock_icon_size: 55,
+            dock_autohide: false,
+            dock_tray: true,
+            launcher_key: LauncherKey::SuperSpace,
+            notification_apps: String::new(),
         }
     }
 }
 
 /// Every key, in the order they are sent.
-pub const KEYS: [&str; 41] = [
+pub const KEYS: [&str; 50] = [
     "appearance",
     "accent",
     "effects.dim",
@@ -209,6 +280,10 @@ pub const KEYS: [&str; 41] = [
     "software.online",
     "calculator.online",
     "desktop.icons",
+    "privacy.location",
+    "privacy.camera",
+    "privacy.microphone",
+    "privacy.recent_files",
     "lock.preset",
     "lock.preset.1",
     "lock.preset.2",
@@ -221,6 +296,11 @@ pub const KEYS: [&str; 41] = [
     "power.screen_off",
     "power.lock",
     "power.sleep",
+    "dock.icon_size",
+    "dock.autohide",
+    "dock.tray",
+    "launcher.key",
+    "notifications.apps",
 ];
 
 /// The minutes offered for `power.screen_off` and `power.lock`, and for `power.sleep`
@@ -259,6 +339,19 @@ pub const LOCK_SIZES: std::ops::RangeInclusive<u8> = 1..=3;
 pub const LOCK_WIDGETS: [&str; 3] = ["music", "calendar", "clock"];
 /// A world clock's cities at most.
 pub const LOCK_CITIES: usize = 3;
+/// The three places' grids (cols, rows) and the sizes a widget may take there (cols,
+/// rows; mockup 47): the centre holds one 2 x 1 widget, the sides 3 x 2 cells.
+type LockPlace = (&'static str, (u8, u8), &'static [(u8, u8)]);
+const LOCK_PLACES: [LockPlace; 3] = [
+    ("left", (3, 2), &LOCK_SIDE_SIZES),
+    ("centre", (2, 1), &[(2, 1)]),
+    ("right", (3, 2), &LOCK_SIDE_SIZES),
+];
+const LOCK_SIDE_SIZES: [(u8, u8); 5] = [(1, 1), (2, 1), (3, 1), (1, 2), (2, 2)];
+/// The lock screen picture's blur stops, px (mockup 46's slider).
+const LOCK_BLUR: [&str; 5] = ["0", "13", "21", "34", "55"];
+/// The plain colours a lock screen may show (sash_theme::LOCK_COLOUR_*).
+const LOCK_COLOURS: [&str; 6] = ["dark", "graphite", "teal", "blue", "plum", "ember"];
 
 /// A time zone name as tzdata spells it ("Europe/Copenhagen"): 1 to 64 bytes of
 /// `[A-Za-z0-9_+-/]`, no "..", no empty part. Never opened by sash-wm.
@@ -273,11 +366,14 @@ fn zone_name(name: &str) -> bool {
 }
 
 /// A lock preset's value: empty, or fields `name=value` joined by `|`, each at most
-/// once, in this order: `widgets` (`kind:size:cell` joined by `,`, the cells inside
-/// the row and not overlapping), `desktop` (`on` or `off`: the preset also sets the
-/// desktop wallpaper), then `wallpaper` (a wallpaper value; it takes the rest of the
-/// line, so a path may hold any character `wallpaper` allows). Later fields (the
-/// clock's style) go before `wallpaper`.
+/// once, in this order: `widgets` (the old row: `kind:size:cell` joined by `,`, the
+/// cells inside the row and not overlapping) or `places` (`kind:place:col:row:cols:rows`
+/// joined by `,`, inside their place and not overlapping), `desktop` (`on` or `off`: the
+/// preset also sets the desktop wallpaper), `picture` (`folder` or `colour:<name>`),
+/// `blur` (a stop, px), `clock` (`top`, `middle`, `bottom-left`), `date` (`on`, `off`),
+/// `notifications` (`count`, `hidden`), then `wallpaper` (a wallpaper value, or with
+/// `picture=folder` a folder's absolute path; it takes the rest of the line, so a path
+/// may hold any character `wallpaper` allows). sash-wm never opens either path.
 pub fn lock_preset_value(value: &str) -> bool {
     if value.is_empty() {
         return true;
@@ -293,7 +389,15 @@ pub fn lock_preset_value(value: &str) -> bool {
         Some(_) => return false,
         None => (value, None),
     };
-    if wallpaper.is_some_and(|w| w.is_empty() || !wallpaper_value(w)) {
+    let folder = head.split('|').any(|f| f == "picture=folder");
+    let path_ok = |w: &str| {
+        if folder {
+            folder_value(w)
+        } else {
+            !w.is_empty() && wallpaper_value(w)
+        }
+    };
+    if wallpaper.is_some_and(|w| !path_ok(w)) || (folder && wallpaper.is_none()) {
         return false;
     }
     let mut order = 0;
@@ -304,21 +408,95 @@ pub fn lock_preset_value(value: &str) -> bool {
         let Some((name, v)) = field.split_once('=') else {
             return false;
         };
-        let at = match name {
-            "widgets" => 1,
-            "desktop" => 2,
-            _ => return false,
+        let Some(at) = LOCK_FIELDS.iter().position(|f| *f == name) else {
+            return false;
         };
+        // `widgets` and `places` share a slot: one or the other.
+        let at = at.max(1);
         if at <= order {
             return false;
         }
         order = at;
         let ok = match name {
             "widgets" => lock_widgets(v),
+            "places" => lock_places(v),
+            "picture" => {
+                v == "folder"
+                    || v.strip_prefix("colour:")
+                        .is_some_and(|c| LOCK_COLOURS.contains(&c))
+            }
+            "blur" => LOCK_BLUR.contains(&v),
+            "clock" => matches!(v, "top" | "middle" | "bottom-left"),
+            "notifications" => matches!(v, "count" | "hidden"),
             _ => parse_on_off(v).is_some(),
         };
         if !ok {
             return false;
+        }
+    }
+    true
+}
+
+/// A lock preset's fields in their order (`widgets` and `places` share the first slot).
+const LOCK_FIELDS: [&str; 9] = [
+    "widgets",
+    "places",
+    "desktop",
+    "picture",
+    "blur",
+    "clock",
+    "date",
+    "notifications",
+    "wallpaper",
+];
+
+/// A folder of lock screen pictures: an absolute path without control characters
+/// (the shell lists it; sash-wm never opens it).
+fn folder_value(value: &str) -> bool {
+    value.starts_with('/') && value.len() <= 4096 && !value.chars().any(char::is_control)
+}
+
+/// `kind:place:col:row:cols:rows` widgets joined by `,` (empty: none), each a size its
+/// place allows, inside the place and over no other; a world clock may add its cities
+/// as in `lock_widgets`.
+fn lock_places(value: &str) -> bool {
+    if value.is_empty() {
+        return true;
+    }
+    let mut taken: Vec<(&str, u8, u8)> = Vec::new();
+    for widget in value.split(',') {
+        let parts: Vec<&str> = widget.split(':').collect();
+        if !(6..=7).contains(&parts.len()) || !LOCK_WIDGETS.contains(&parts[0]) {
+            return false;
+        }
+        if let Some(cities) = parts.get(6) {
+            let n = cities.split(';').count();
+            if parts[0] != "clock" || n > LOCK_CITIES || !cities.split(';').all(zone_name) {
+                return false;
+            }
+        }
+        let Some(&(place, (gc, gr), sizes)) = LOCK_PLACES.iter().find(|p| p.0 == parts[1]) else {
+            return false;
+        };
+        let mut n = parts[2..6].iter().map(|p| p.parse::<u8>().ok());
+        let (Some(Some(col)), Some(Some(row)), Some(Some(cols)), Some(Some(rows))) =
+            (n.next(), n.next(), n.next(), n.next())
+        else {
+            return false;
+        };
+        if !sizes.contains(&(cols, rows))
+            || u16::from(col) + u16::from(cols) > u16::from(gc)
+            || u16::from(row) + u16::from(rows) > u16::from(gr)
+        {
+            return false;
+        }
+        for c in col..col + cols {
+            for r in row..row + rows {
+                if taken.contains(&(place, c, r)) {
+                    return false;
+                }
+                taken.push((place, c, r));
+            }
         }
     }
     true
@@ -366,10 +544,67 @@ fn lock_widgets(value: &str) -> bool {
     true
 }
 
+/// The per-app notification rules (`notifications.apps`; owner, 2026-12-16): the value
+/// at most (one settings event stays well under a Wayland message's 4096 bytes), the
+/// apps at most, and an app id's length at most.
+pub const NOTIFICATION_RULES_BYTES: usize = 2048;
+pub const NOTIFICATION_APPS: usize = 34;
+pub const NOTIFICATION_ID_BYTES: usize = 96;
+/// The rules besides the default (banners, and the list): `panel` (kept in the list,
+/// no banner) and `off` (neither). The default is never stored.
+pub const NOTIFICATION_RULES: [&str; 2] = ["panel", "off"];
+
+/// An app id as a desktop file names it without ".desktop" ("org.example.App"): 1 to
+/// NOTIFICATION_ID_BYTES of `[A-Za-z0-9._-]`, starting with a letter or a digit.
+fn notification_app_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= NOTIFICATION_ID_BYTES
+        && id.as_bytes()[0].is_ascii_alphanumeric()
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+/// The per-app rules: empty, or `id=rule` joined by `,`, the ids in ascending byte
+/// order (so each app once, and one spelling per set of rules), at most
+/// NOTIFICATION_APPS, each rule one of NOTIFICATION_RULES.
+pub fn notification_rules(value: &str) -> bool {
+    if value.is_empty() {
+        return true;
+    }
+    if value.len() > NOTIFICATION_RULES_BYTES {
+        return false;
+    }
+    let mut last: Option<&str> = None;
+    let mut count = 0;
+    for entry in value.split(',') {
+        let Some((id, rule)) = entry.split_once('=') else {
+            return false;
+        };
+        if !notification_app_id(id)
+            || !NOTIFICATION_RULES.contains(&rule)
+            || last.is_some_and(|l| l >= id)
+        {
+            return false;
+        }
+        last = Some(id);
+        count += 1;
+        if count > NOTIFICATION_APPS {
+            return false;
+        }
+    }
+    true
+}
+
+/// Do not disturb (owner, 2026-12-16): session state the shell (quick settings) and
+/// Settings set and both follow. sash-wm relays it like a setting but never stores it:
+/// it is off when sash-wm starts (each login), as the shell's own state was.
+pub const DND_KEY: &str = "notifications.dnd";
+
 /// Tests: how many keys a bind receives (the stored settings, the monitor's keys and
 /// night_light.available).
 #[cfg(test)]
-pub const SENT_KEYS: usize = KEYS.len() + crate::display_mode::KEYS.len() + 1;
+pub const SENT_KEYS: usize = KEYS.len() + crate::display_mode::KEYS.len() + 2;
 
 fn on_off(on: bool) -> String {
     if on { "on" } else { "off" }.into()
@@ -462,10 +697,19 @@ impl Settings {
             "software.online" => on_off(self.software_online),
             "calculator.online" => on_off(self.calculator_online),
             "desktop.icons" => on_off(self.desktop_icons),
+            "privacy.location" => on_off(self.privacy_location),
+            "privacy.camera" => on_off(self.privacy_camera),
+            "privacy.microphone" => on_off(self.privacy_microphone),
+            "privacy.recent_files" => on_off(self.privacy_recent_files),
             "lock.preset" => self.lock_preset.to_string(),
             "power.screen_off" => minutes_text(self.power_screen_off),
             "power.lock" => minutes_text(self.power_lock),
             "power.sleep" => minutes_text(self.power_sleep),
+            "dock.icon_size" => self.dock_icon_size.to_string(),
+            "dock.autohide" => on_off(self.dock_autohide),
+            "dock.tray" => on_off(self.dock_tray),
+            "launcher.key" => self.launcher_key.key().into(),
+            "notifications.apps" => self.notification_apps.clone(),
             k if k.starts_with("lock.preset.") => {
                 let n: usize = k["lock.preset.".len()..].parse().ok()?;
                 self.lock_presets.get(n.checked_sub(1)?)?.clone()
@@ -560,6 +804,25 @@ impl Settings {
             "software.online" => self.software_online = parse_on_off(value).ok_or(invalid)?,
             "calculator.online" => self.calculator_online = parse_on_off(value).ok_or(invalid)?,
             "desktop.icons" => self.desktop_icons = parse_on_off(value).ok_or(invalid)?,
+            "privacy.location" => self.privacy_location = parse_on_off(value).ok_or(invalid)?,
+            "privacy.camera" => self.privacy_camera = parse_on_off(value).ok_or(invalid)?,
+            "privacy.microphone" => self.privacy_microphone = parse_on_off(value).ok_or(invalid)?,
+            "privacy.recent_files" => {
+                self.privacy_recent_files = parse_on_off(value).ok_or(invalid)?
+            }
+            "dock.icon_size" => {
+                let size = value.parse::<u32>().map_err(|_| invalid)?;
+                if !DOCK_ICON_SIZES.contains(&size) || value != size.to_string() {
+                    return Err(invalid);
+                }
+                self.dock_icon_size = size;
+            }
+            "dock.autohide" => self.dock_autohide = parse_on_off(value).ok_or(invalid)?,
+            "dock.tray" => self.dock_tray = parse_on_off(value).ok_or(invalid)?,
+            "launcher.key" => self.launcher_key = LauncherKey::from_key(value).ok_or(invalid)?,
+            "notifications.apps" if notification_rules(value) => {
+                self.notification_apps = value.into()
+            }
             "power.screen_off" => {
                 self.power_screen_off = parse_minutes(value, &SCREEN_OFF_MINUTES).ok_or(invalid)?
             }
@@ -608,7 +871,8 @@ impl Settings {
                 }
                 self.font_size = v;
             }
-            "wallpaper" | "keyboard.layout" | "keyboard.variant" | "icon_theme" => {
+            "wallpaper" | "keyboard.layout" | "keyboard.variant" | "icon_theme"
+            | "notifications.apps" => {
                 return Err(invalid);
             }
             _ => return Err(Refusal::UnknownKey),
@@ -691,6 +955,8 @@ pub struct SettingsState {
     pub values: Settings,
     /// None: not kept (the tests, unless they give a path).
     pub path: Option<PathBuf>,
+    /// Do not disturb (DND_KEY): relayed, never stored.
+    pub dnd: bool,
     bound: Vec<SashSettingsV1>,
 }
 
@@ -797,6 +1063,7 @@ impl Sash {
             crate::night_light::AVAILABLE_KEY.into(),
             crate::night_light::available_text(self.night_light.available),
         );
+        to.setting(DND_KEY.into(), on_off(self.settings.dnd));
         to.done();
     }
 
@@ -882,6 +1149,17 @@ impl Dispatch<SashSettingsV1, ()> for Sash {
                     resource.refused(key, Refusal::ReadOnly);
                     return;
                 }
+                // Do not disturb: relayed to every bound client, never stored.
+                if key == DND_KEY {
+                    match parse_on_off(&value) {
+                        Some(on) => {
+                            state.settings.dnd = on;
+                            state.broadcast_settings(&[(key, value)]);
+                        }
+                        None => resource.refused(key, Refusal::InvalidValue),
+                    }
+                    return;
+                }
                 // The monitor's mode goes through its trial (display_mode.rs).
                 if key.starts_with("monitor.") {
                     state.monitor_request(resource, &key, &value);
@@ -908,7 +1186,7 @@ impl Dispatch<SashSettingsV1, ()> for Sash {
 }
 
 /// Who may change a setting: Settings any; the shell only the appearance (quick
-/// settings' Dark mode, owner 2026-12-13); Gallery only the wallpaper ("Set as
+/// settings' Dark mode, owner 2026-12-13) and Do not disturb (2026-12-16); Gallery only the wallpaper ("Set as
 /// wallpaper", 2026-12-15); every other client none.
 fn may_set(role: Option<Role>, key: &str) -> bool {
     match role {
@@ -920,7 +1198,7 @@ fn may_set(role: Option<Role>, key: &str) -> bool {
 }
 
 /// The settings the shell may change.
-const SHELL_KEYS: [&str; 1] = ["appearance"];
+const SHELL_KEYS: [&str; 2] = ["appearance", DND_KEY];
 
 /// The settings Gallery may change.
 const GALLERY_KEYS: [&str; 1] = ["wallpaper"];
@@ -959,6 +1237,14 @@ mod tests {
             "desktop=on|wallpaper=/home/a/Pictures/a|b;c.jpg",
             "wallpaper=/usr/share/backgrounds/x.png",
             "widgets=music:1:5",
+            // The places, the picture, the clock (mockups 46 and 47).
+            "places=|desktop=on",
+            "places=music:centre:0:0:2:1,calendar:left:1:0:2:2,clock:right:0:1:3:1:Asia/Tokyo",
+            "places=music:left:0:0:1:2,calendar:left:1:1:1:1|desktop=off",
+            "places=|desktop=on|picture=colour:teal|wallpaper=/kept.jpg",
+            "places=|picture=folder|wallpaper=/home/a/Pictures/Lock folder",
+            "widgets=music:2:2|desktop=on|blur=34|clock=bottom-left|date=off|notifications=hidden",
+            "clock=middle|wallpaper=/a.png",
         ] {
             assert!(lock_preset_value(good), "{good}");
         }
@@ -984,6 +1270,32 @@ mod tests {
             "widgets=music:1:0xwallpaper=/a.png",
             "widgets=music:1:0|desktop=on|desktop=off",
             "widgets=music:1:0\n",
+            "widgets=music:2:2|places=music:centre:0:0:2:1",
+            "places=|widgets=music:2:2",
+            "places=music:middle:0:0:2:1",
+            "places=music:centre:0:0:1:1",
+            "places=music:centre:1:0:2:1",
+            "places=music:left:2:0:2:1",
+            "places=music:left:0:1:1:2",
+            "places=music:left:0:0:3:2",
+            "places=music:left:0:0:1:1,calendar:left:0:0:2:1",
+            "places=music:left:0:0:1",
+            "places=music:left:0:0:1:1:9",
+            "places=weather:left:0:0:1:1",
+            "places=clock:left:0:0:1:1:../x",
+            "places=music:left:-1:0:1:1",
+            "picture=colour:red",
+            "picture=own|wallpaper=/a.png",
+            "picture=desktop",
+            "picture=folder",
+            "picture=folder|wallpaper=relative",
+            "blur=12",
+            "blur=034",
+            "clock=bottom",
+            "date=maybe",
+            "notifications=full",
+            "blur=13|picture=colour:teal",
+            "clock=top|clock=top",
         ] {
             let bad = bad.replace("\\n", "\n");
             assert!(!lock_preset_value(&bad), "{bad:?}");
@@ -1038,12 +1350,55 @@ mod tests {
         assert!(q.add(Kind::Calendar, 1));
         assert!(lock_preset_value(&q.value()), "{}", q.value());
         assert_eq!(Preset::parse(&q.value()).as_ref(), Some(&q));
+        // The places' editor and the look: whatever it writes is accepted and reads back.
+        use sash_shell::lock_presets::{ClockPlace, Notices, Place, Source, Span, Swatch};
+        let mut r = Preset::empty();
+        r.reset();
+        assert!(lock_preset_value(&r.value()), "{}", r.value());
+        r.add_at(Kind::Calendar, Place::Left, 1, 0, Span { cols: 2, rows: 2 })
+            .expect("room");
+        r.add_at(
+            Kind::WorldClock,
+            Place::Right,
+            0,
+            1,
+            Span { cols: 3, rows: 1 },
+        )
+        .expect("room");
+        r.cities = vec!["Asia/Tokyo".into()];
+        r.blur = 55;
+        r.clock = ClockPlace::BottomLeft;
+        r.date = false;
+        r.notices = Notices::Hidden;
+        for source in [
+            Source::Colour(Swatch::Ember),
+            Source::Folder,
+            Source::Desktop,
+        ] {
+            r.source = source;
+            r.folder = "/home/a/Pictures/Lock".into();
+            r.wallpaper = "/home/a/x.png".into();
+            assert!(lock_preset_value(&r.value()), "{}", r.value());
+            assert!(Preset::parse(&r.value()).is_some(), "{}", r.value());
+        }
+        for value in [
+            "places=calendar:left:1:0:2:2,music:centre:0:0:2:1|desktop=on|blur=21",
+            "places=|picture=folder|wallpaper=/p",
+            "widgets=music:2:2|clock=middle|notifications=hidden",
+        ] {
+            assert!(lock_preset_value(value), "{value}");
+            assert!(Preset::parse(value).is_some(), "{value}");
+        }
         for value in [
             "widgets=music:1:255",
             "widgets=music:255:1",
             "widgets=music:2:5",
             "widgets=clock:1:0:../x",
             "widgets=calendar:1:0:Europe/London",
+            "places=music:left:0:0:2:2,clock:left:1:1:1:1",
+            "places=music:right:0:0:3:2",
+            "picture=colour:pink",
+            "blur=8",
         ] {
             assert!(!lock_preset_value(value), "{value}");
             assert!(Preset::parse(value).is_none(), "{value}");
@@ -1079,6 +1434,14 @@ mod tests {
             ("calculator.online", ""),
             ("desktop.icons", "yes"),
             ("desktop.icons", ""),
+            ("privacy.location", "yes"),
+            ("privacy.location", ""),
+            ("privacy.camera", "true"),
+            ("privacy.camera", "ON"),
+            ("privacy.microphone", "1"),
+            ("privacy.microphone", ""),
+            ("privacy.recent_files", "no"),
+            ("privacy.recent_files", ""),
             ("power.screen_off", "3"),
             ("power.screen_off", "0"),
             ("power.screen_off", "010"),
@@ -1090,6 +1453,19 @@ mod tests {
             ("power.sleep", "10"),
             ("power.sleep", "1"),
             ("power.sleep", "off"),
+            ("dock.icon_size", "56"),
+            ("dock.icon_size", "055"),
+            ("dock.icon_size", "+55"),
+            ("dock.icon_size", "55px"),
+            ("dock.icon_size", ""),
+            ("dock.autohide", "yes"),
+            ("dock.autohide", ""),
+            ("dock.tray", "true"),
+            ("dock.tray", ""),
+            ("launcher.key", "Super"),
+            ("launcher.key", "super+space"),
+            ("launcher.key", "ctrl_escape"),
+            ("launcher.key", ""),
         ] {
             assert_eq!(s.set(key, bad), Err(Refusal::InvalidValue), "{key}={bad}");
         }
@@ -1136,6 +1512,141 @@ mod tests {
         assert_eq!(s.power_sleep, None);
         s.set("power.sleep", "120").unwrap();
         assert_eq!(s.power_sleep, Some(120));
+    }
+
+    /// The dock and the launcher key (owner, 2026-12-16): today's dock and mod+Space by
+    /// default; every offered value is taken and kept.
+    #[test]
+    fn dock_settings_and_the_launcher_key_are_pickers() {
+        let mut s = Settings::default();
+        assert_eq!(s.get("dock.icon_size").as_deref(), Some("55"));
+        assert_eq!(s.get("dock.autohide").as_deref(), Some("off"));
+        assert_eq!(s.get("dock.tray").as_deref(), Some("on"));
+        assert_eq!(s.get("launcher.key").as_deref(), Some("super_space"));
+        let sizes = DOCK_ICON_SIZES.map(|n| n.to_string());
+        let keys = LauncherKey::ALL.map(|k| k.key().to_owned());
+        let on_off = ["on".to_owned(), "off".to_owned()];
+        for (key, values) in [
+            ("dock.icon_size", &sizes[..]),
+            ("dock.autohide", &on_off[..]),
+            ("dock.tray", &on_off[..]),
+            ("launcher.key", &keys[..]),
+        ] {
+            for value in values {
+                assert_eq!(s.set(key, value), Ok(()), "{key}={value}");
+                assert_eq!(s.get(key).as_deref(), Some(value.as_str()));
+                assert_eq!(
+                    Settings::parse(&s.serialize()).get(key).as_ref(),
+                    Some(value)
+                );
+            }
+        }
+        assert_eq!(s.dock_icon_size, 89);
+        // The shell offers the same sizes (it reads any other as the default).
+        assert_eq!(
+            DOCK_ICON_SIZES.map(|n| n as i32),
+            sash_shell::dock::ICON_SIZES
+        );
+        assert!(!s.dock_autohide && !s.dock_tray);
+        assert_eq!(s.launcher_key, LauncherKey::AltF1);
+        // Only Settings may change them.
+        for key in [
+            "dock.icon_size",
+            "dock.autohide",
+            "dock.tray",
+            "launcher.key",
+        ] {
+            assert!(may_set(Some(Role::Settings), key));
+            assert!(!may_set(Some(Role::Shell), key));
+            assert!(!may_set(None, key));
+        }
+    }
+
+    /// The per-app notification rules (owner, 2026-12-16): ascending ids, each once, a
+    /// strict alphabet, two rules, capped in apps, id length and bytes; kept in the file.
+    #[test]
+    fn notification_rules_are_checked() {
+        for good in [
+            "",
+            "com.discordapp.Discord=panel",
+            "a=off,b=panel,org.telegram.desktop=off",
+            "9app=off,A-b_c.d=panel",
+        ] {
+            assert!(notification_rules(good), "{good}");
+        }
+        for bad in [
+            "b=off,a=off",
+            "a=off,a=panel",
+            "a=banner",
+            "a=",
+            "=off",
+            "a",
+            "a=off,",
+            ",a=off",
+            ".a=off",
+            "-a=off",
+            "a b=off",
+            "a/b=off",
+            "../a=off",
+            "a=off\nb=off",
+            "a=off;b=off",
+            "a=off=off",
+            "a=OFF",
+        ] {
+            let bad = bad.replace("\\n", "\n");
+            assert!(!notification_rules(&bad), "{bad:?}");
+        }
+        let long_id = format!("{}=off", "a".repeat(NOTIFICATION_ID_BYTES + 1));
+        assert!(!notification_rules(&long_id), "an id over its cap");
+        let at_cap = format!("{}=off", "a".repeat(NOTIFICATION_ID_BYTES));
+        assert!(notification_rules(&at_cap));
+        let many = |n: usize| {
+            (0..n)
+                .map(|i| format!("app{i:03}=off"))
+                .collect::<Vec<_>>()
+                .join(",")
+        };
+        assert!(notification_rules(&many(NOTIFICATION_APPS)));
+        assert!(
+            !notification_rules(&many(NOTIFICATION_APPS + 1)),
+            "too many apps"
+        );
+        let bytes = (0..20)
+            .map(|i| format!("{}{i:02}=panel", "b".repeat(NOTIFICATION_ID_BYTES - 2)))
+            .collect::<Vec<_>>()
+            .join(",");
+        assert!(bytes.len() > NOTIFICATION_RULES_BYTES);
+        assert!(!notification_rules(&bytes), "over the byte cap");
+        let mut s = Settings::default();
+        assert_eq!(s.get("notifications.apps").as_deref(), Some(""));
+        assert_eq!(
+            s.set("notifications.apps", "b=panel,a=off"),
+            Err(Refusal::InvalidValue)
+        );
+        assert_eq!(s.set("notifications.apps", "a=off,b=panel"), Ok(()));
+        let again = Settings::parse(&s.serialize());
+        assert_eq!(
+            again.get("notifications.apps").as_deref(),
+            Some("a=off,b=panel")
+        );
+        assert!(may_set(Some(Role::Settings), "notifications.apps"));
+        assert!(!may_set(Some(Role::Shell), "notifications.apps"));
+        assert!(!may_set(None, "notifications.apps"));
+    }
+
+    /// Do not disturb is relayed, never stored: not a setting of the file, settable by
+    /// Settings and the shell only.
+    #[test]
+    fn do_not_disturb_is_never_stored() {
+        let mut s = Settings::default();
+        assert_eq!(s.set(DND_KEY, "on"), Err(Refusal::UnknownKey));
+        assert!(!s.serialize().contains(DND_KEY));
+        let read = Settings::parse(&format!("{DND_KEY}=on\n"));
+        assert_eq!(read, Settings::default());
+        assert!(may_set(Some(Role::Settings), DND_KEY));
+        assert!(may_set(Some(Role::Shell), DND_KEY));
+        assert!(!may_set(Some(Role::Gallery), DND_KEY));
+        assert!(!may_set(None, DND_KEY));
     }
 
     #[test]

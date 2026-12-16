@@ -71,6 +71,38 @@ pub mod gallery {
     wayland_scanner::generate_client_code!("../protocols/sash-gallery-v1.xml");
 }
 
+/// sash_files_v1, as the shell and Files use it.
+pub mod files {
+    use wayland_client;
+    use wayland_client::backend as wayland_backend;
+    use wayland_client::protocol::*;
+
+    pub mod __interfaces {
+        use wayland_client::backend as wayland_backend;
+        use wayland_client::protocol::__interfaces::*;
+        wayland_scanner::generate_interfaces!("../protocols/sash-files-v1.xml");
+    }
+    use self::__interfaces::*;
+
+    wayland_scanner::generate_client_code!("../protocols/sash-files-v1.xml");
+}
+
+/// sash_software_v1, as Settings and Software use it.
+pub mod software {
+    use wayland_client;
+    use wayland_client::backend as wayland_backend;
+    use wayland_client::protocol::*;
+
+    pub mod __interfaces {
+        use wayland_client::backend as wayland_backend;
+        use wayland_client::protocol::__interfaces::*;
+        wayland_scanner::generate_interfaces!("../protocols/sash-software-v1.xml");
+    }
+    use self::__interfaces::*;
+
+    wayland_scanner::generate_client_code!("../protocols/sash-software-v1.xml");
+}
+
 pub mod system_monitor {
     use wayland_client;
     use wayland_client::backend as wayland_backend;

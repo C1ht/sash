@@ -16,11 +16,9 @@ use sash_shell::system::{
 use sash_text::ClientText;
 use sash_ui::{Node, NodeId, Text, TextLevel};
 
+#[allow(unused_imports)]
+use super::*;
 use super::{FocusAfter, Reaction, SettingsApp, Switch, Target, hairline};
-
-/// The time zone choices: a slot per button and lines a page (pages cannot scroll).
-const ZONE_SLOT: i32 = 150;
-const ZONE_LINES: usize = 4;
 
 const CLOCK: Switch = Switch {
     key: "clock.24_hour",
@@ -28,15 +26,8 @@ const CLOCK: Switch = Switch {
     detail: "14:30 instead of 2:30 PM, in the dock and notifications",
 };
 
-/// Zones with no region ("UTC").
-const OTHER: &str = "Other";
-
-/// "Europe/Copenhagen" -> ("Europe", "Copenhagen"); "UTC" -> ("Other", "UTC").
-fn split_zone(zone: &str) -> (&str, &str) {
-    zone.split_once('/').unwrap_or((OTHER, zone))
-}
-
-/// "Argentina/Buenos_Aires" -> "Argentina / Buenos Aires".
+/// "America/Argentina/Buenos_Aires" -> "America / Argentina / Buenos Aires" (the
+/// region stays in the label, so the menu's search finds a zone by it too).
 fn place(name: &str) -> String {
     name.replace('_', " ").replace('/', " / ")
 }
@@ -52,9 +43,6 @@ pub(super) struct HostView {
     /// A change waiting for its answer (the password prompt shows meanwhile).
     pub busy: Option<Change>,
     pub note: Option<&'static str>,
-    /// The region whose zones the picker lists (None: the current zone's).
-    pub region: Option<String>,
-    pub zones_page: usize,
     pub renaming: bool,
     pub name_field: Option<NodeId>,
     pub name_note: Option<&'static str>,
@@ -159,108 +147,48 @@ impl SettingsApp {
         self.targets.push((toggle, Target::AutomaticTime(!on)));
         self.ui.add(group, hairline());
 
-        // Region, then the zone within it.
+        // The time zone: one long list with a search box (mockup 41's long menu).
         let current = state.timezone.clone().unwrap_or_default();
-        let (current_region, _) = split_zone(&current);
-        let mut regions: Vec<&str> = Vec::new();
-        for zone in &state.zones {
-            let (region, _) = split_zone(zone);
-            if !regions.contains(&region) {
-                regions.push(region);
-            }
-        }
-        let region = self
-            .host
-            .region
-            .clone()
-            .unwrap_or_else(|| current_region.to_owned());
-        let options: Vec<(Target, Text, bool)> = regions
-            .iter()
-            .map(|r| {
-                (
-                    Target::ZoneRegion((*r).to_owned()),
-                    Text::from((*r).replace('_', " ")),
-                    *r == region,
-                )
-            })
-            .collect();
-        let _ = self.picker_with(
-            group,
-            "time.region",
-            "Region",
-            None,
-            Text::from(region.replace('_', " ")),
-            options,
-            5,
-        );
-        self.ui.add(group, hairline());
-        let zones: Vec<&String> = state
+        let options: Vec<(Target, Text, bool)> = state
             .zones
-            .iter()
-            .filter(|z| split_zone(z).0 == region)
-            .collect();
-        let options: Vec<(Target, Text, bool)> = zones
             .iter()
             .map(|z| {
                 (
-                    Target::SetZone((*z).clone()),
-                    Text::from(place(split_zone(z).1)),
-                    **z == current,
+                    Target::SetZone(z.clone()),
+                    Text::from(place(z)),
+                    *z == current,
                 )
             })
-            .collect();
-        let per_line = ((self.content_width - 2 * 16 + 8) / (ZONE_SLOT + 8)).max(1) as usize;
-        let per_page = per_line * ZONE_LINES;
-        let pages = options.len().div_ceil(per_page).max(1);
-        let page = self.host.zones_page.min(pages - 1);
-        let shown: Vec<_> = options
-            .into_iter()
-            .skip(page * per_page)
-            .take(per_page)
             .collect();
         let current_text = if current.is_empty() {
             String::from("Unknown")
         } else {
             place(&current)
         };
-        let list = self.picker_with(
-            group,
+        let row = self.ui.add(group, self.row_node());
+        self.text_pair(row, "Time zone", None);
+        let width = if options.len() >= super::overlay::LONG_MENU {
+            super::overlay::MENU_LONG
+        } else {
+            super::overlay::DROPDOWN
+        };
+        let items = options
+            .iter()
+            .map(|(_, label, on)| sash_ui::controls::MenuItem::new(label.clone()).chosen(*on))
+            .collect();
+        let targets = options.into_iter().map(|(t, _, _)| t).collect();
+        // Waiting for the password, a choice does nothing (the keyboard stays here).
+        self.dropdown_in(
+            row,
             "time.zone",
             "Time zone",
-            None,
+            "Time zone".into(),
             Text::from(current_text),
-            if busy { Vec::new() } else { shown },
-            per_line,
+            None,
+            items,
+            targets,
+            Some((width, width)),
         );
-        if let Some(list) = list
-            && pages > 1
-            && !busy
-        {
-            let nav = self
-                .ui
-                .add(list, Node::row().spacing(13).align(sash_ui::Align::Center));
-            let previous = self.ui.add(
-                nav,
-                Node::button("Previous")
-                    .disabled(page == 0)
-                    .named("Previous time zones"),
-            );
-            self.targets
-                .push((previous, Target::ZonesPage(page.saturating_sub(1))));
-            let next = self.ui.add(
-                nav,
-                Node::button("More")
-                    .disabled(page + 1 == pages)
-                    .named("More time zones"),
-            );
-            self.targets
-                .push((next, Target::ZonesPage((page + 1).min(pages - 1))));
-            self.gallery_nav = Some((previous, next));
-            self.ui.add(
-                nav,
-                Node::label(format!("Page {} of {}", page + 1, pages)).level(TextLevel::Secondary),
-            );
-        }
         let note = if matches!(
             self.host.busy,
             Some(Change::Timezone | Change::AutomaticTime)
@@ -276,8 +204,9 @@ impl SettingsApp {
         }
     }
 
-    /// About's first section: the computer's name, with Rename.
-    pub(super) fn computer_name(&mut self, column: NodeId) -> bool {
+    /// The computer's name as the first row of `group` (About's "This computer"), its
+    /// note under the group in `column`; false when the name is not known.
+    pub(super) fn computer_name(&mut self, column: NodeId, group: NodeId) -> bool {
         let Some(name) = self
             .host
             .state
@@ -286,8 +215,6 @@ impl SettingsApp {
         else {
             return false;
         };
-        self.section(column, "Computer name", None);
-        let group = self.group(column);
         let busy = self.host.busy == Some(Change::ComputerName);
         if self.host.renaming {
             let row = self.ui.add(group, self.row_node());
@@ -339,19 +266,9 @@ impl SettingsApp {
                 out.audio
                     .push(SystemRequest::Host(HostRequest::SetAutomaticTime(*on)));
             }
-            Target::ZoneRegion(region) => {
-                self.host.region = Some(region.clone());
-                self.host.zones_page = 0;
-                self.open = Some("time.zone");
+            Target::SetZone(_) if self.host.busy.is_some() => {
+                self.open = None;
                 self.focus_after = Some(FocusAfter::Opener("time.zone"));
-            }
-            Target::ZonesPage(page) => {
-                self.focus_after = Some(if *page < self.host.zones_page {
-                    FocusAfter::Previous
-                } else {
-                    FocusAfter::Next
-                });
-                self.host.zones_page = *page;
             }
             Target::SetZone(zone) => {
                 self.host.busy = Some(Change::Timezone);
@@ -420,3 +337,31 @@ pub fn made_up_state(timezone: &str, zones: &[&str], automatic: bool, name: &str
         computer_name: Some(ClientText::from(name)),
     }
 }
+
+/// The page in the sidebar and in search.
+pub(super) const PAGE: PageInfo = PageInfo::new(
+    Page::DateTime,
+    "Date and time",
+    Symbol::Clock,
+    "The time zone, automatic time and the clock.",
+    SettingsApp::date_time_page,
+)
+.terms("clock time zone timezone ntp 24-hour hours")
+.rows(&[
+    find("Set the time automatically", "ntp network time"),
+    find("Time zone", "timezone region city zone"),
+    find("24-hour clock", "am pm hours"),
+]);
+
+/// What this page's own controls do (`Target::Act(PageAction::DateTime(..))`).
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Action {}
+
+/// Acts on one of the page's own controls; true: the page is built again.
+pub(super) fn act(_app: &mut SettingsApp, action: Action, _out: &mut Reaction) -> bool {
+    match action {}
+}
+
+/// The page's own state (`SettingsApp::own.datetime`).
+#[derive(Default)]
+pub(super) struct State {}

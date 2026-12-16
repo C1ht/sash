@@ -42,6 +42,7 @@ use crate::{
         decor::{Decoration, Part},
         layers::{self, LayerSurface},
         resize_rect, resize_zone,
+        workspaces::Workspaces,
     },
     popups::popups_of,
     state::Sash,
@@ -92,6 +93,8 @@ struct Sent {
     resizing: bool,
     /// The xdg activated state: the window has keyboard focus (owner, M19a).
     activated: bool,
+    /// The xdg suspended state: on a workspace that is not shown (owner, 2026-12-16).
+    suspended: bool,
 }
 
 impl Sent {
@@ -158,7 +161,9 @@ struct Retile {
 }
 
 pub struct Windows {
-    pub layout: MonitorLayout,
+    /// The monitor's workspaces; dereferences to the shown one's layout
+    /// (layout/workspaces.rs), so `layout.*` acts on the current workspace.
+    pub layout: Workspaces,
     list: Vec<Managed>,
     next_id: u64,
     /// The drag in progress.
@@ -170,6 +175,8 @@ pub struct Windows {
     /// Buttons whose press started a drag or was mod+click; their release is not
     /// delivered either.
     pub swallowed_buttons: Vec<u32>,
+    /// mod+scroll wheel: the part of a notch not used yet (v120 units; workspace.rs).
+    pub scroll_v120: i32,
     /// When the oldest input whose effect is not on screen yet arrived (latency logging).
     pub input_pending_since: Option<Instant>,
     /// The output in logical pixels.
@@ -186,13 +193,14 @@ impl Windows {
         layout.set_gaps(gaps());
         layout.set_radius(radius_px());
         Self {
-            layout,
+            layout: Workspaces::new(layout),
             list: Vec::new(),
             next_id: 1,
             drag: None,
             arrange_pending: false,
             fallback_armed: false,
             swallowed_buttons: Vec::new(),
+            scroll_v120: 0,
             input_pending_since: None,
             output: Rect::default(),
             layer_surfaces: Vec::new(),
@@ -224,7 +232,7 @@ impl Windows {
         self.list.iter().find(|m| m.id == id)
     }
 
-    fn by_id_mut(&mut self, id: WindowId) -> Option<&mut Managed> {
+    pub(crate) fn by_id_mut(&mut self, id: WindowId) -> Option<&mut Managed> {
         self.list.iter_mut().find(|m| m.id == id)
     }
 
@@ -264,9 +272,8 @@ impl Windows {
 }
 
 fn is_toplevel_of(window: &Window, surface: &WlSurface) -> bool {
-    window
-        .toplevel()
-        .is_some_and(|toplevel| toplevel.wl_surface() == surface)
+    // An X11 window's wl_surface too, once Xwayland associated it (xwayland.rs).
+    crate::xwayland::surface_of(window).is_some_and(|s| s == *surface)
 }
 
 const TILED: [xdg_toplevel::State; 4] = [
@@ -312,7 +319,7 @@ pub struct Visible<'a> {
 
 impl Sash {
     /// A new toplevel: known, but not in the layout until its initial commit.
-    pub fn add_toplevel(&mut self, window: Window) {
+    pub fn add_toplevel(&mut self, window: Window) -> WindowId {
         let id = WindowId(self.windows.next_id);
         self.windows.next_id += 1;
         self.windows.list.push(Managed {
@@ -325,6 +332,7 @@ impl Sash {
             reply_due: false,
             resize_sent_at: None,
         });
+        id
     }
 
     /// Forced floating: a parent (dialog) or a fixed size. Returns (forced, parent, limits).
@@ -336,6 +344,22 @@ impl Sash {
             .and_then(|p| self.windows.by_surface(&p))
             .map(|m| m.id);
         (parent.is_some() || limits.is_fixed(), parent, limits)
+    }
+
+    /// A toplevel's parent changed (set_parent, xdg-foreign): forced floating and the
+    /// parent it is centred over follow at once.
+    pub fn toplevel_parent_changed(&mut self, surface: &WlSurface) {
+        let Some(managed) = self.windows.by_surface(surface) else {
+            return;
+        };
+        let (id, window) = (managed.id, managed.window.clone());
+        if !self.windows.layout.contains(id) {
+            return;
+        }
+        let (forced, parent, _) = self.classify(&window);
+        if self.windows.layout.set_forced(id, forced, parent) {
+            self.arrange();
+        }
     }
 
     /// Handles a commit on a toplevel's root surface (after the buffer was imported).
@@ -396,32 +420,15 @@ impl Sash {
             return;
         }
         let mut changed = false;
-        if self.windows.layout.contains(id) {
-            self.windows.layout.set_limits(id, limits);
-            changed |= self.windows.layout.set_forced(id, forced, parent);
+        // Its own workspace's layout: a window may commit while its workspace is hidden.
+        if let Some(layout) = self.windows.layout.layout_of_mut(id) {
+            layout.set_limits(id, limits);
+            changed |= layout.set_forced(id, forced, parent);
         }
         if !mapped {
             if has_buffer {
-                self.windows.by_id_mut(id).expect("managed").mapped = true;
-                self.list_window(id);
-                record!(self, "map", "window" => id);
-                record_context!(self, "map");
                 let geometry = window.geometry().size;
-                self.windows.layout.place(id, (geometry.w, geometry.h));
-                // A new window gets focus when it maps (the last one to map wins),
-                // unless keyboard input came in the last TYPING_GUARD: then it maps
-                // unfocused in its place. A window the shell launched has focus
-                // already (its token, before the map) and keeps it whatever was typed
-                // (owner, 2026-12-13). The guard is asked either way, so a launch's
-                // spawn exemption is used up by its own window.
-                let guarded = self.focus.guard_on_map();
-                let has_focus = self.windows.layout.focused() == Some(id);
-                if guarded && !has_focus {
-                    record!(self, "map_unfocused", "window" => id, "reason" => "typing");
-                    tracing::debug!(window = id.0, "mapped unfocused: keyboard input just now");
-                } else {
-                    self.windows.layout.focus(id);
-                }
+                self.window_mapped(id, (geometry.w, geometry.h));
                 changed = true;
             }
         } else if !has_buffer {
@@ -441,6 +448,40 @@ impl Sash {
             self.position(id);
             self.schedule_pointer_refresh();
             self.request_redraw();
+        }
+    }
+
+    /// Window `id`'s first buffer arrived (`size`: its client size): it joins the window
+    /// list, is placed, and takes focus by the rules below. The caller arranges.
+    pub(crate) fn window_mapped(&mut self, id: WindowId, size: (i32, i32)) {
+        self.windows.by_id_mut(id).expect("managed").mapped = true;
+        self.list_window(id);
+        record!(self, "map", "window" => id);
+        record_context!(self, "map");
+        if let Some(layout) = self.windows.layout.layout_of_mut(id) {
+            layout.place(id, size);
+        }
+        let shown = self.windows.layout.is_on_active(id);
+        // A new window gets focus when it maps (the last one to map wins), unless
+        // keyboard input came in the last TYPING_GUARD: then it maps unfocused in its
+        // place. A window the shell launched has focus already (its token, before the
+        // map) and keeps it whatever was typed (owner, 2026-12-13). The guard is asked
+        // either way, so a launch's spawn exemption is used up by its own window.
+        let guarded = self.focus.guard_on_map();
+        let has_focus = self.windows.layout.focused() == Some(id);
+        if !shown {
+            // It opened on a workspace that was left before it mapped: it is the most
+            // recent window there, and needs attention in the dock.
+            if let Some(layout) = self.windows.layout.layout_of_mut(id) {
+                layout.focus(id);
+            }
+            self.window_list.attention.insert(id);
+            record!(self, "map_unfocused", "window" => id, "reason" => "hidden workspace");
+        } else if guarded && !has_focus {
+            record!(self, "map_unfocused", "window" => id, "reason" => "typing");
+            tracing::debug!(window = id.0, "mapped unfocused: keyboard input just now");
+        } else {
+            self.windows.layout.focus(id);
         }
     }
 
@@ -516,16 +557,21 @@ impl Sash {
 
     /// The toplevel was destroyed (or its client disconnected).
     pub fn forget_toplevel(&mut self, surface: &WlSurface) {
-        let Some(id) = self.windows.by_surface(surface).map(|m| m.id) else {
-            return;
-        };
+        if let Some(id) = self.windows.by_surface(surface).map(|m| m.id) {
+            self.forget_window(id);
+        }
+    }
+
+    /// Window `id` is gone for good (an xdg toplevel destroyed, an X11 window unmapped
+    /// or destroyed).
+    pub fn forget_window(&mut self, id: WindowId) {
         record!(self, "destroy", "window" => id);
         self.leave_layout(id);
         self.windows.list.retain(|m| m.id != id);
         self.titles.forget(id);
     }
 
-    fn leave_layout(&mut self, id: WindowId) {
+    pub(crate) fn leave_layout(&mut self, id: WindowId) {
         record_context!(self, "window left the layout");
         self.unlist_window(id);
         self.dismiss_popups(id);
@@ -546,13 +592,16 @@ impl Sash {
         managed.sent = None;
         let window = managed.window.clone();
         self.space.unmap_elem(&window);
-        // It fades out from how it was last drawn (ghosts.rs; owner, 2026-12-10).
-        if self.motion.enabled() {
+        // It fades out from how it was last drawn (ghosts.rs; owner, 2026-12-10), if it
+        // was drawn: not from a hidden workspace.
+        if self.motion.enabled() && self.windows.layout.is_on_active(id) {
             let now = self.motion.clock_now();
             self.ghosts.get_mut().close(id, now);
             self.request_redraw();
         }
-        self.windows.layout.close(id);
+        if let Some(layout) = self.windows.layout.layout_of_mut(id) {
+            layout.close(id);
+        }
         self.arrange();
     }
 
@@ -602,26 +651,47 @@ impl Sash {
     /// Applies the layout: configures every window whose size or state changed (one
     /// batch), moves mapped windows into place and updates keyboard focus.
     pub fn arrange(&mut self) {
+        // The dynamic rule (layout/workspaces.rs): one empty workspace at the end, no
+        // other empty one but the shown one.
+        self.windows.layout.normalize();
         let ids: Vec<WindowId> = self.windows.list.iter().map(|m| m.id).collect();
         let active = self.activated_window();
         for id in ids {
             // The size is None (client chooses) for floating windows without a
             // rectangle yet; tiles on tiny outputs can be 0 wide and are sent as 1.
-            let Some(presentation) = self.windows.layout.presentation(id) else {
+            // A window on a hidden workspace keeps its size and is suspended.
+            let suspended = !self.windows.layout.is_on_active(id);
+            let Some(presentation) = self
+                .windows
+                .layout
+                .layout_of(id)
+                .and_then(|l| l.presentation(id))
+            else {
                 continue;
             };
             let want = Sent {
                 presentation,
                 resizing: self.windows.resizing(id).is_some(),
                 activated: active == Some(id),
+                suspended,
             };
             let managed = self.windows.by_id_mut(id).expect("listed");
+            let reply = std::mem::take(&mut managed.reply_due);
+            // An X11 window: its states as _NET_WM_STATE, its rectangle by
+            // configure_x11 (xwayland.rs).
+            if let Some(x11) = managed.window.x11_surface().cloned() {
+                if managed.sent != Some(want) || reply {
+                    managed.sent = Some(want);
+                    crate::xwayland::send_states(&x11, &presentation, want.activated);
+                }
+                self.configure_x11(id);
+                continue;
+            }
             let toplevel = managed
                 .window
                 .toplevel()
                 .expect("only toplevels are tracked")
                 .clone();
-            let reply = std::mem::take(&mut managed.reply_due);
             if managed.sent != Some(want) || reply || !toplevel.is_initial_configure_sent() {
                 if managed.mapped && managed.sent.map(|s| s.size()) != Some(want.size()) {
                     managed.resize_sent_at.get_or_insert_with(Instant::now);
@@ -666,6 +736,11 @@ impl Sash {
                         xdg_toplevel::State::Activated,
                         want.activated,
                     );
+                    set_state(
+                        &mut state.states,
+                        xdg_toplevel::State::Suspended,
+                        want.suspended,
+                    );
                 });
                 #[cfg_attr(not(feature = "debug-record"), expect(unused_variables))]
                 // A reply is owed (a state request, granted or not: xdg-shell says
@@ -686,9 +761,14 @@ impl Sash {
                     "fullscreen" => presentation.fullscreen,
                     "resizing" => want.resizing,
                     "activated" => want.activated,
+                    "suspended" => want.suspended,
                 );
             }
-            self.position(id);
+            if suspended {
+                self.hide(id);
+            } else {
+                self.position(id);
+            }
         }
         let backdrop = self.windows.layout.fullscreen_backdrop();
         self.overlay.set_backdrop(backdrop);
@@ -710,7 +790,7 @@ impl Sash {
 
     /// Puts a mapped window at its rectangle in the space (output enter/leave, frame
     /// callbacks). Drawing order comes from the layout, not the space.
-    fn position(&mut self, id: WindowId) {
+    pub(crate) fn position(&mut self, id: WindowId) {
         let Some(managed) = self.windows.by_id(id).filter(|m| m.mapped) else {
             return;
         };
@@ -722,6 +802,15 @@ impl Sash {
         }
     }
 
+    /// Takes a window on a hidden workspace out of the space: not drawn, no frame
+    /// callbacks, no presentation feedback, no output enter.
+    fn hide(&mut self, id: WindowId) {
+        if let Some(managed) = self.windows.by_id(id).filter(|m| m.mapped) {
+            let window = managed.window.clone();
+            self.space.unmap_elem(&window);
+        }
+    }
+
     /// Gives keyboard focus to the layout's focused window if it is mapped, else to
     /// nothing. While that window has a grabbed popup chain, its topmost popup gets
     /// it; a grab on any other window ends.
@@ -730,6 +819,10 @@ impl Sash {
         // (session_lock.rs); else a layer surface holding the keyboard comes first
         // (layer_shell.rs).
         let locked = self.session_lock.active();
+        if !locked {
+            // A modal dialog keeps focus from its parent (xdg_hints.rs).
+            self.keep_focus_on_modal_dialogs();
+        }
         let focused = if locked {
             self.lock_keyboard_target()
         } else {
@@ -744,7 +837,7 @@ impl Sash {
                 .focused()
                 .and_then(|id| self.windows.by_id(id))
                 .filter(|m| m.mapped)
-                .and_then(|m| m.window.toplevel().map(|t| t.wl_surface().clone()))
+                .and_then(|m| crate::xwayland::surface_of(&m.window))
         });
         let popup_target = if locked {
             None
@@ -775,10 +868,14 @@ impl Sash {
                     "reason" => reason,
                 );
             }
-            keyboard.set_focus(self, target, SERIAL_COUNTER.next_serial());
+            let previous = keyboard.current_focus();
+            keyboard.set_focus(self, target.clone(), SERIAL_COUNTER.next_serial());
+            // X11 input focus follows (xwayland.rs).
+            self.x11_focus_moved(previous.as_ref(), target.as_ref());
         }
         self.sync_activated();
         self.refresh_window_list();
+        self.schedule_pointer_constraint();
     }
 
     /// Sends the activated state where it changed outside `arrange` (a layer surface
@@ -795,6 +892,10 @@ impl Sash {
                 continue;
             }
             sent.activated = want;
+            if let Some(x11) = managed.window.x11_surface() {
+                crate::xwayland::send_activated(x11, want);
+                continue;
+            }
             let Some(toplevel) = managed.window.toplevel() else {
                 continue;
             };
@@ -858,7 +959,7 @@ impl Sash {
         };
         let id = self.windows.layout.gap_owner(x, y).or_else(decorated)?;
         let visible = self.visible_windows().into_iter().find(|v| v.id == id)?;
-        let surface = visible.window.toplevel()?.wl_surface().clone();
+        let surface = crate::xwayland::surface_of(visible.window)?;
         let r = visible.rect;
         let clamped = Point::<f64, Logical>::from((
             location
@@ -893,6 +994,10 @@ impl Sash {
     /// window itself (tiled windows only inside their tile). Returns the window and
     /// the surface under the point with its origin.
     pub fn hit(&self, location: Point<f64, Logical>) -> Option<(WindowId, Option<SurfaceHit>)> {
+        // X11 menus and tooltips (override-redirect) are above every window.
+        if let Some(hit) = self.unmanaged_hit(location) {
+            return Some(hit);
+        }
         let (x, y) = (location.x.floor() as i32, location.y.floor() as i32);
         let layout = &self.windows.layout;
         let target = layout.window_at(x, y);
@@ -1278,15 +1383,22 @@ impl Sash {
     /// draws its own top row (`Managed::integrated`) asks only from its own maximize
     /// button, so its request is the bar's button (owner, 2026-12-14).
     pub fn client_state_request(&mut self, surface: &WlSurface, request: StateRequest) {
-        let Some((id, mapped, integrated)) = self
-            .windows
-            .by_surface(surface)
-            .map(|m| (m.id, m.mapped, m.integrated))
+        if let Some(id) = self.windows.by_surface(surface).map(|m| m.id) {
+            self.window_state_request(id, request);
+        }
+    }
+
+    /// `client_state_request` for window `id` (an X11 window asks by its X id).
+    pub fn window_state_request(&mut self, id: WindowId, request: StateRequest) {
+        let Some((mapped, integrated)) = self.windows.by_id(id).map(|m| (m.mapped, m.integrated))
         else {
             return;
         };
         record_context!(self, format!("client request {request:?}"));
-        let layout = &mut self.windows.layout;
+        // Its own workspace's layout (a hidden window may ask too).
+        let Some(layout) = self.windows.layout.layout_of_mut(id) else {
+            return;
+        };
         match request {
             StateRequest::Maximize(true)
                 if !mapped
@@ -1333,6 +1445,7 @@ impl Sash {
                 | Action::ToggleDefaultMode
                 | Action::Media(_)
                 | Action::StartSystemMonitor
+                | Action::Screenshot(_)
         ) && let Some(id) = focused
         {
             self.dismiss_popups(id);
@@ -1362,6 +1475,8 @@ impl Sash {
             }
             Action::StartShell => self.restart_shell_by_hand(),
             Action::StartSystemMonitor => self.start_system_monitor(),
+            // Its menus stay open: they are part of the picture.
+            Action::Screenshot(kind) => self.want_screenshot(0, kind),
             Action::FocusDesktop => {
                 self.focus_desktop();
             }
@@ -1431,8 +1546,28 @@ impl Sash {
                 layout.set_default_mode(mode);
                 tracing::info!(?mode, "default mode");
             }
-            // Pointer rows of the table; seat.rs handles them on button presses.
-            Action::MoveDrag | Action::ResizeDrag | Action::ClickFocus => return,
+            Action::Workspace(n) => {
+                self.switch_workspace(usize::from(n));
+                // The switcher shows where you are for a moment (docs/design.md).
+                self.workspace_glimpse();
+            }
+            Action::WorkspaceSwitchNext => {
+                let hold = self.workspace_switcher_hold();
+                self.workspace_switcher_step(1, hold);
+            }
+            Action::WorkspaceSwitchPrevious => {
+                let hold = self.workspace_switcher_hold();
+                self.workspace_switcher_step(-1, hold);
+            }
+            Action::MoveToWorkspace(n) => self.move_focused_to_workspace(usize::from(n)),
+            // Pointer rows of the table; seat.rs handles them on button presses and
+            // the scroll wheel.
+            Action::MoveDrag
+            | Action::ResizeDrag
+            | Action::ClickFocus
+            | Action::WorkspaceScroll => {
+                return;
+            }
         }
         self.windows.note_input(start);
         tracing::debug!(
@@ -1447,6 +1582,8 @@ impl Sash {
     pub fn request_close(&self, window: &Window) {
         if let Some(toplevel) = window.toplevel() {
             toplevel.send_close();
+        } else if let Some(x11) = window.x11_surface() {
+            crate::xwayland::close(x11);
         }
     }
 
@@ -1460,6 +1597,10 @@ impl Sash {
         };
         let mut command = Command::new(path);
         crate::trust::clean_environment(&mut command);
+        crate::trust::new_session(&mut command);
+        if let Some(display) = self.xwayland.display_name() {
+            command.env("DISPLAY", display);
+        }
         let spawned = command
             .env("WAYLAND_DISPLAY", &self.keybinds.display_name)
             .spawn();

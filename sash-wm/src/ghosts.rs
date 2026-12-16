@@ -13,6 +13,10 @@
 //! while it fades, over 233 ms (docs/design.md, "Motion"). Without a tile it fades
 //! out like a closing window.
 //!
+//! The shell's dock sliding in and out (`dock.autohide`; owner, 2026-12-16) is here too
+//! (`DockMotion`): the shell moves it at once by its margin, sash-wm draws it gliding
+//! across its edge over 233 ms; its place along the edge never glides.
+//!
 //! Limits: at most `MAX_CLOSING` ghosts at once (the oldest goes first); a ghost made
 //! with another GL context (a rebuilt renderer, an offscreen capture) is not drawn by
 //! this one and simply runs out.
@@ -193,9 +197,81 @@ pub fn travel(from: Rect, to: Rect, t: f64) -> Rect {
     Rect::new(x0, y0, (x1 - x0).max(1), (y1 - y0).max(1))
 }
 
+/// The dock gliding across its edge (`dock.autohide` hiding and showing it, or a new
+/// icon size): where it is drawn follows its place on the axis across its edge over
+/// TRAVEL, on the design's curve; along the edge it is always at its place. Only the
+/// drawing moves: hit-testing and the usable area use its place at once.
+#[derive(Default)]
+pub struct DockMotion {
+    /// What it was last drawn as: a key of its surface and the output's size (a new
+    /// surface, edge or output size starts at its place: no glide across the screen),
+    /// the axis across its edge (a bottom dock: y), and its place then (logical).
+    key: Option<(u64, bool)>,
+    target: Option<(i32, i32)>,
+    /// Where the glide started (the axis across the edge) and when.
+    from: f64,
+    start: Option<Instant>,
+}
+
+impl DockMotion {
+    /// Where to draw the dock whose place is `to` (logical) at `now`, gliding across
+    /// its edge (`across_y`: a bottom dock) when that place moved; and whether a glide
+    /// started (another frame is wanted). `key` names its surface and the output's size.
+    pub fn drawn(
+        &mut self,
+        key: u64,
+        across_y: bool,
+        to: (i32, i32),
+        now: Instant,
+    ) -> ((f64, f64), bool) {
+        let across = |p: (i32, i32)| f64::from(if across_y { p.1 } else { p.0 });
+        let at = |x: f64| {
+            if across_y {
+                (f64::from(to.0), x)
+            } else {
+                (x, f64::from(to.1))
+            }
+        };
+        let Some(target) = self.target.filter(|_| self.key == Some((key, across_y))) else {
+            // First drawn, another surface (another edge) or output size: at its place.
+            self.key = Some((key, across_y));
+            self.target = Some(to);
+            self.start = None;
+            return (at(across(to)), false);
+        };
+        let mut started = false;
+        if across(to) != across(target) {
+            // Interruptible: the new glide starts where it is drawn now.
+            self.from = self.across_at(across(target), now);
+            self.start = Some(now);
+            started = true;
+        }
+        self.target = Some(to);
+        (at(self.across_at(across(to), now)), started)
+    }
+
+    /// The drawn position across the edge at `now`, gliding to `to`.
+    fn across_at(&self, to: f64, now: Instant) -> f64 {
+        match self.start {
+            Some(start) => {
+                let t = ease(progress(start, now, TRAVEL));
+                self.from + (to - self.from) * t
+            }
+            None => to,
+        }
+    }
+
+    /// Whether it still glides at `now`.
+    pub fn active(&self, now: Instant) -> bool {
+        self.start
+            .is_some_and(|start| progress(start, now, TRAVEL) < 1.0)
+    }
+}
+
 #[derive(Default)]
 pub struct Ghosts {
     pub launcher: LauncherMotion,
+    pub dock: DockMotion,
     pub lock: LockMotion,
     /// Every window drawn in the last frame.
     last: HashMap<WindowId, Ghost>,
@@ -304,6 +380,7 @@ impl Ghosts {
                     .asked
                     .is_some_and(|asked| now.saturating_duration_since(asked) < LOCK_WAIT))
             || self.closing.iter().any(|l| l.progress(now) < 1.0)
+            || self.dock.active(now)
             || launcher
                 .opened
                 .is_some_and(|start| launcher.drawn_last && progress(start, now, FADE) < 1.0)
@@ -319,6 +396,7 @@ impl Ghosts {
         self.closing.clear();
         self.titles.clear();
         self.launcher = LauncherMotion::default();
+        self.dock = DockMotion::default();
         self.lock = LockMotion::default();
     }
 
@@ -371,5 +449,63 @@ mod tests {
         assert_eq!(travel(from, to, 0.0), from);
         assert_eq!(travel(from, to, 1.0), to);
         assert_eq!(travel(from, to, 0.5), Rect::new(50, 250, 110, 55));
+    }
+
+    /// The hiding dock (owner, 2026-12-16): drawn gliding across its edge over 233 ms
+    /// on the design's curve, interruptible from where it is drawn; along the edge it
+    /// is at its place at once; the first drawing, a new surface (the dock moved to
+    /// another edge) or a new output size is at its place.
+    #[test]
+    fn the_dock_glides_across_its_edge_only() {
+        let t0 = Instant::now();
+        let ms = |n: u64| t0 + std::time::Duration::from_millis(n);
+        let mut dock = DockMotion::default();
+        // A bottom dock at y 490 (600 high output, 97 high, 13 up).
+        assert_eq!(dock.drawn(1, true, (300, 490), t0), ((300.0, 490.0), false));
+        assert!(!dock.active(t0));
+        // Hidden: its place goes to 600 (off the edge); drawn gliding there.
+        let (at, started) = dock.drawn(1, true, (300, 600), t0);
+        assert!(started);
+        assert_eq!(at, (300.0, 490.0), "starts where it was");
+        let (mid, _) = dock.drawn(1, true, (300, 600), ms(116));
+        assert!(
+            mid.1 > 490.0 + 55.0 && mid.1 < 600.0,
+            "ease-out: past half way"
+        );
+        assert!(dock.active(ms(116)));
+        // Its width changes along the way (a new tile): along the edge, no glide.
+        let (moved, started) = dock.drawn(1, true, (280, 600), ms(116));
+        assert!(!started);
+        assert_eq!(moved.0, 280.0);
+        assert_eq!(moved.1, mid.1, "across: unchanged");
+        // Shown again before the end: back from where it is drawn.
+        let (back, started) = dock.drawn(1, true, (280, 490), ms(150));
+        assert!(started);
+        assert!(back.1 > 490.0 && back.1 < 600.0, "{back:?}");
+        assert_eq!(
+            dock.drawn(1, true, (280, 490), ms(150 + 233)).0,
+            (280.0, 490.0)
+        );
+        assert!(!dock.active(ms(150 + 233)));
+        // Another output size (key 2): at its place at once.
+        assert_eq!(
+            dock.drawn(2, true, (280, 890), ms(400)),
+            ((280.0, 890.0), false)
+        );
+        // A left dock (a new surface, key 3) glides on x.
+        assert_eq!(
+            dock.drawn(3, false, (13, 200), ms(400)),
+            ((13.0, 200.0), false)
+        );
+        let (left, started) = dock.drawn(3, false, (-97, 200), ms(400));
+        assert!(started);
+        assert_eq!(left, (13.0, 200.0));
+        assert_eq!(dock.drawn(3, false, (-97, 200), ms(633)).0, (-97.0, 200.0));
+        // Moved to the right edge (another surface, key 4): never across the screen.
+        assert_eq!(
+            dock.drawn(4, false, (690, 200), ms(700)),
+            ((690.0, 200.0), false)
+        );
+        assert!(!dock.active(ms(700)));
     }
 }

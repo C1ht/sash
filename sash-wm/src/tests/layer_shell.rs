@@ -264,9 +264,10 @@ fn window_keybinds_do_nothing_while_an_exclusive_surface_holds_the_keyboard() {
                     | Action::Lock
                     | Action::Media(_)
                     | Action::StartSystemMonitor
+                    | Action::Screenshot(_)
             )),
-        "quit, the launcher, the shell restart, lock, the media keys and the System monitor are the only global \
-         table actions"
+        "quit, the launcher, the shell restart, lock, the media keys, the System monitor and the screenshot \
+         keys are the only global table actions"
     );
     let mut harness = Harness::new();
     let stream = privileged(&mut harness);

@@ -322,6 +322,9 @@ impl Nested {
         let locked = state.take_lock_drawn();
         state.lock_frame_presented(locked);
         state.frame_presented(&self.output);
+        // Screenshots asked for since the last frame (screenshot.rs), between frames.
+        let size = self.backend.window_size();
+        crate::screenshot::serve(state, self.backend.renderer(), size);
     }
 
     /// A frame failed: retry on a timer, rebuild the renderer, or give up.

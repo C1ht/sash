@@ -7,8 +7,16 @@
 //! (the offered modes, "WxH@mHz" joined by commas; empty when the backend cannot change
 //! the mode, as nested), `monitor.current`, `monitor.recommended` (the M9 rule's
 //! choice), `monitor.trial` ("on" while a new mode waits to be kept) and `monitor.mode`
-//! (the kept choice: "automatic" or a mode). Settings sets `monitor.try` (a mode or
-//! "automatic") and `monitor.trial` ("keep" or "revert").
+//! (the kept choice: "automatic" or a mode), `monitor.connector` (the kernel's short
+//! name of the connector's kind: "DP", "HDMI-A", "eDP"...; empty nested) and
+//! `monitor.size_mm` (the panel's physical size, "WxH" in millimetres; empty when
+//! unknown or a placeholder). Settings sets `monitor.try` (a mode or "automatic") and
+//! `monitor.trial` ("keep" or "revert").
+//!
+//! Identify (Settings > Displays): Settings sets `monitor.identify`; sash-wm stores
+//! nothing and sends `monitor.identify` with the display's number ("1") to every bound
+//! object once, so the shell shows the number on the screen for a moment. It is never
+//! sent at bind (only on the request), so nothing shows at login.
 //!
 //! A tried mode is validated by the backend (a TEST_ONLY commit, as at startup) before
 //! anything changes; refused, nothing changes. Then it is on trial: unless kept within
@@ -32,13 +40,23 @@ pub const TRIAL: Duration = Duration::from_secs(15);
 pub const MAX_MODES: usize = 64;
 
 /// The keys sent besides the stored settings, in order.
-pub const KEYS: [&str; 5] = [
+pub const KEYS: [&str; 7] = [
     "monitor.modes",
     "monitor.current",
     "monitor.recommended",
     "monitor.trial",
     "monitor.mode",
+    "monitor.connector",
+    "monitor.size_mm",
 ];
+
+/// Settings asks for the display's number on the screen (never stored, never sent at
+/// bind).
+pub const IDENTIFY: &str = "monitor.identify";
+/// The number of the one display Sash drives.
+pub const DISPLAY_NUMBER: &str = "1";
+/// The longest connector name sent (the kernel's are short).
+const CONNECTOR_LEN: usize = 16;
 
 /// A mode as Settings sees it: its size and exact refresh rate in mHz.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -123,6 +141,10 @@ pub struct Monitor {
     pub modes: Vec<ModeName>,
     pub current: Option<ModeName>,
     pub recommended: Option<ModeName>,
+    /// The connector's kind ("DP"; empty: not known, as nested).
+    pub connector: String,
+    /// The panel's physical size in millimetres (None: unknown or a placeholder).
+    pub size_mm: Option<(u32, u32)>,
     /// Set by the DRM backend.
     pub set_mode: Option<SetMode>,
     /// TRIAL, shorter in tests.
@@ -137,6 +159,8 @@ impl Default for Monitor {
             modes: Vec::new(),
             current: None,
             recommended: None,
+            connector: String::new(),
+            size_mm: None,
             set_mode: None,
             trial_length: TRIAL,
             trial: None,
@@ -167,6 +191,11 @@ impl Monitor {
             "monitor.current" => name(self.current),
             "monitor.recommended" => name(self.recommended),
             "monitor.trial" => if self.trial.is_some() { "on" } else { "off" }.into(),
+            "monitor.connector" => self.connector.clone(),
+            "monitor.size_mm" => self
+                .size_mm
+                .map(|(w, h)| format!("{w}x{h}"))
+                .unwrap_or_default(),
             _ => String::new(),
         }
     }
@@ -198,6 +227,29 @@ impl Sash {
         m.current = current;
         m.recommended = recommended;
         self.send_monitor(&["monitor.modes", "monitor.current", "monitor.recommended"]);
+    }
+
+    /// The connector's kind and the panel's physical size (DRM, at startup and after a
+    /// reconnect). A connector name that is not short ASCII is dropped; a size that is
+    /// a placeholder is unknown. Sent to Settings when it changes.
+    pub fn set_panel(&mut self, connector: &str, size_mm: (u32, u32)) {
+        let connector = if connector.len() <= CONNECTOR_LEN
+            && connector
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        {
+            connector.to_owned()
+        } else {
+            String::new()
+        };
+        let size_mm = crate::backend::drm::physical_size_known(size_mm).then_some(size_mm);
+        let m = &mut self.monitor;
+        if m.connector == connector && m.size_mm == size_mm {
+            return;
+        }
+        m.connector = connector;
+        m.size_mm = size_mm;
+        self.send_monitor(&["monitor.connector", "monitor.size_mm"]);
     }
 
     /// Nested: no modes to choose, only the window's size.
@@ -236,6 +288,12 @@ impl Sash {
                 }
                 _ => Err(Refusal::InvalidValue),
             },
+            // The display's number on the screen for a moment (the shell draws it).
+            IDENTIFY => {
+                tracing::info!("identify the display");
+                self.broadcast_settings(&[(IDENTIFY.to_owned(), DISPLAY_NUMBER.to_owned())]);
+                Ok(())
+            }
             // Sent by sash-wm, never set.
             k if KEYS.contains(&k) => Err(Refusal::InvalidValue),
             _ => Err(Refusal::UnknownKey),

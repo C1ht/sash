@@ -112,6 +112,9 @@ pub struct DesktopEntry {
     pub mime_types: Vec<String>,
     pub startup_notify: bool,
     pub startup_wm_class: Option<String>,
+    /// The app says it sends notifications (`X-GNOME-UsesNotifications=true`): Settings'
+    /// Notifications page lists it. Anything but "true" is false (never an error).
+    pub uses_notifications: bool,
     pub actions: Vec<Action>,
     /// The translated Name as plain text, for `%c`.
     name_raw: String,
@@ -265,6 +268,7 @@ pub(crate) fn parse_with(
         mime_types: main.list("MimeType"),
         startup_notify,
         startup_wm_class: opt("StartupWMClass"),
+        uses_notifications: main.raw("X-GNOME-UsesNotifications") == Some("true"),
         actions: parse_actions(main, &groups, locale),
         name_raw,
         source: source.map(Path::to_path_buf),
@@ -366,6 +370,23 @@ mod tests {
             e.command(&[]),
             ["p", "My App", "/d/a.desktop", "--icon", "ico"]
         );
+    }
+
+    /// X-GNOME-UsesNotifications: "true" lists the app on Settings' Notifications page;
+    /// any other value is false and never fails the entry.
+    #[test]
+    fn uses_notifications() {
+        let t = |v: &str| {
+            format!(
+                "[Desktop Entry]\nType=Application\nName=x\nExec=p\nX-GNOME-UsesNotifications={v}\n"
+            )
+        };
+        assert!(entry(&t("true")).unwrap().uses_notifications);
+        for other in ["false", "True", "1", ""] {
+            assert!(!entry(&t(other)).unwrap().uses_notifications, "{other}");
+        }
+        let plain = "[Desktop Entry]\nType=Application\nName=x\nExec=p\n";
+        assert!(!entry(plain).unwrap().uses_notifications);
     }
 
     #[test]

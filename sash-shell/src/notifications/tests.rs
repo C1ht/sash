@@ -313,7 +313,7 @@ fn debug_output_shows_no_content() {
         token: "TOKEN-MARK".into(),
     };
     let pressed = banner::Pressed::Action("KEY-MARK".into());
-    let incoming = server::Incoming::Notify(n.clone());
+    let incoming = server::Incoming::Notify(Box::new(n.clone()));
     for text in [
         format!("{n:?}"),
         format!("{signal:?}"),
@@ -365,4 +365,83 @@ fn the_list_is_newest_first_and_clear_all_dismisses_everything() {
     let mut forget = out.forget;
     forget.sort();
     assert_eq!(forget, [1, 2, 3, 4, 5]);
+}
+
+/// The per-app rules (owner, 2026-12-16): read from the setting's value and written
+/// back in its canonical form; the desktop-entry hint names the app only when it
+/// passes the id check.
+#[test]
+fn rules_read_and_write_the_setting() {
+    let r = rules("a.b=panel,c=off,bad id=off,d=banner,=off,e");
+    assert_eq!(r.len(), 2);
+    assert_eq!(r["a.b"], Rule::Panel);
+    assert_eq!(r["c"], Rule::Off);
+    let mut r = r;
+    r.insert("Z".into(), Rule::Off);
+    r.insert("m".into(), Rule::Banner);
+    assert_eq!(rules_value(&r), "Z=off,a.b=panel,c=off");
+    assert_eq!(rules_value(&HashMap::new()), "");
+    for (hint, want) in [
+        ("org.example.Chat.desktop", Some("org.example.Chat")),
+        ("org.example.Chat", Some("org.example.Chat")),
+        ("../etc/passwd", None),
+        ("a b", None),
+        ("", None),
+    ] {
+        let mut q = request("Hi");
+        q.app_name = "Mail app".into();
+        q.hints
+            .insert("desktop-entry".into(), value(Value::from(hint)));
+        assert_eq!(Note::new(1, q, 0).entry.as_deref(), want, "{hint:?}");
+    }
+    // No hint: the app name, when it reads as an id.
+    let mut q = request("Hi");
+    q.app_name = "discord".into();
+    assert_eq!(Note::new(1, q, 0).entry.as_deref(), Some("discord"));
+    let mut q = request("Hi");
+    q.app_name = "Mail app".into();
+    assert_eq!(Note::new(1, q, 0).entry, None);
+    let long = "a".repeat(APP_ID_BYTES + 1);
+    assert_eq!(app_id(&long), None);
+}
+
+/// Panel only keeps a note in the list with no banner (also a critical one, and a
+/// replacement of a shown banner takes the banner away); Off keeps nothing and answers
+/// "expired" at once (a replacement removes the old one).
+#[test]
+fn a_rule_keeps_banners_or_notes_away() {
+    let mut c = Center::default();
+    c.add_ruled(note(1), Rule::Panel, secs(0));
+    let out = c.take();
+    assert!(out.changes.is_empty(), "no banner");
+    assert!(out.signals.is_empty());
+    assert_eq!(c.len(), 1, "kept for the list");
+    let mut critical = request("Hi");
+    critical.hints.insert("urgency".into(), value(Value::U8(2)));
+    c.add_ruled(Note::new(2, critical, 0), Rule::Panel, secs(0));
+    assert!(
+        c.take().changes.is_empty(),
+        "the rule holds for critical ones"
+    );
+    // A shown banner replaced under Panel only goes.
+    c.add(note(3), secs(0));
+    assert_eq!(c.take().changes, vec![Change::Shown(3)]);
+    c.add_ruled(note(3), Rule::Panel, secs(1));
+    assert_eq!(c.take().changes, vec![Change::Hidden(3)]);
+    assert_eq!(c.len(), 3);
+    // Off: nothing kept, closed as expired; the id is forgotten.
+    c.add_ruled(note(4), Rule::Off, secs(1));
+    let out = c.take();
+    assert!(out.changes.is_empty());
+    assert_eq!(out.signals, vec![Signal::Closed(4, Reason::Expired)]);
+    assert_eq!(out.forget, vec![4]);
+    assert_eq!(c.len(), 3);
+    // A replacement under Off removes the old note.
+    c.add_ruled(note(1), Rule::Off, secs(2));
+    let out = c.take();
+    assert_eq!(out.signals, vec![Signal::Closed(1, Reason::Expired)]);
+    assert!(c.note(1).is_none());
+    // Banner is the plain path.
+    c.add_ruled(note(5), Rule::Banner, secs(2));
+    assert_eq!(c.take().changes, vec![Change::Shown(5)]);
 }

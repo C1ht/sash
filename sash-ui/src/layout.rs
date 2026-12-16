@@ -81,9 +81,16 @@ fn content_size(
             let mut main = 0;
             let mut cross = 0;
             let children = node.children.clone();
-            for (i, &child) in children.iter().enumerate() {
+            let mut i = 0;
+            for &child in &children {
                 let (cw, ch) = content_size(tree, child, measure, out);
                 let Some(cn) = tree.get(child) else { continue };
+                // A placed child takes no room.
+                if cn.at.is_some() {
+                    continue;
+                }
+                i += 1;
+                let i = i - 1;
                 let w = fixed_or(cn.width, cw);
                 let h = fixed_or(cn.height, ch);
                 match c.axis {
@@ -155,6 +162,10 @@ fn place(tree: &mut Tree, id: NodeId, rect: Rect, content: &HashMap<NodeId, (i32
     let (axis, spacing, align) = (c.axis, c.spacing, c.align);
     let area = inner(rect, c.padding);
     let children = node.children.clone();
+    // Placed children (`Node::at`) are laid out last, at their own size.
+    let (placed, children): (Vec<NodeId>, Vec<NodeId>) = children
+        .into_iter()
+        .partition(|&child| tree.get(child).is_some_and(|n| n.at.is_some()));
     let sizes: Vec<(Size, Size, (i32, i32))> = children
         .iter()
         .map(|&child| {
@@ -248,6 +259,18 @@ fn place(tree: &mut Tree, id: NodeId, rect: Rect, content: &HashMap<NodeId, (i32
         }
     }
     for (&child, rect) in children.iter().zip(rects) {
+        place(tree, child, clip(rect, area), content);
+    }
+    for child in placed {
+        let Some(n) = tree.get(child) else { continue };
+        let (x, y) = n.at.unwrap_or_default();
+        let (cw, ch) = content[&child];
+        let rect = Rect::new(
+            area.x + x,
+            area.y + y,
+            fixed_or(n.width, cw),
+            fixed_or(n.height, ch),
+        );
         place(tree, child, clip(rect, area), content);
     }
 }

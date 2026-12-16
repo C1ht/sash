@@ -27,6 +27,7 @@ pub mod placement;
 pub(crate) mod proptests;
 pub mod shape;
 mod snap;
+pub mod workspaces;
 
 pub use bsp::MIN_TILE_SIZE;
 #[cfg(any(test, feature = "debug-record"))]

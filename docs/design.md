@@ -23,7 +23,8 @@ headers 13/600. Clock 17/500 tabular, date 13/400. Terminal 13 on 17.
 
 Gaps: outer 13, inner 8 (each interior edge insets 4), everywhere:
 tiling, snap zones, maximize. Fullscreen none. Dock margin 13, dock zone
-13 + 97 = 110 from the screen edge; windows start 123 from the screen
+13 + 97 = 110 from the screen edge (at the default icon size; `dock.icon_size` changes
+it, `dock.autohide` reserves none); windows start 123 from the screen
 edge (zone 110 + outer gap 13), so 13 px from the dock. Every tile is a
 fully rounded rectangle with a hairline on all edges (the old corner rule
 and the no-border-on-screen-edge rule are removed). Minimum tile 233 x 144.
@@ -66,6 +67,24 @@ text on glass. Reduce transparency: opaque chrome colour. A tint below
 about 68% fails 4.5:1 over a white wallpaper (my calculation, to be
 confirmed by a test). Glass A (82%, blur 55, saturation 110%) was rejected.
 
+Dock (PROPOSAL, owner 2026-12-16, `dock.icon_size`): the icon size is a setting,
+34, 44, 55 (default), 72 or 89; the tile is the icon, the dock is icon + 2 x 21 thick
+and its zone 13 more (76/89, 86/99, 97/110, 114/127, 131/144); padding, gap, margin,
+radius 34, separator, badge and the right zone keep their sizes. The values below are
+at the default size.
+Dock (PROPOSAL, owner 2026-12-16, `dock.autohide`): hiding, it reserves no zone and
+sits off its edge; a 1 px strip along the edge brings it back; it hides 377 ms after
+the pointer left it (unless a menu, a popover, the launcher or a drag holds it) and
+slides across its edge in 233 ms on the motion curve (at once with Animations off).
+Dock (PROPOSAL, W2, 2026-12-16, workspaces): in the right zone after the tray, a
+capsule as the tray's (34 across, radius 13, fill 8%, ends 8, gap 8) with a chip per
+workspace in use: 21 square, radius 6, the number 13/600; the shown workspace's chip
+the accent fill with the on-accent text, the others no fill and the secondary text;
+then a + chip (the glyph 15, secondary) for the empty workspace at the end (absent
+while that one is shown: it has its number). A click shows that workspace. The dock
+lists the windows of every workspace; an app (or a window tile) whose windows are all
+on other workspaces shows a hollow dot, a 5 px ring of 1 px in the running dot's
+colour, instead of the filled one; a click on it shows its workspace.
 Dock: 97 high (55 icon + 2 x 21), radius 34, gap 8, one separator, then
 minimized windows (dimmed icon plus a 21 px window badge), tray glyphs
 24 px at 1.75 stroke, clock. Indicators: none (not running), 5 px dot
@@ -231,30 +250,58 @@ glass; the bar is the window glass (no separate bar tone), title 13/500.
 - Sidebar 233 wide, padding 13 10 13 13, on the glass. Search 34 high,
   radius 8, fill 8%, padding 0 10, gap 10, 13/400 at 62%, 8 below it the
   account card: radius 13, fill 8%, padding 10, gap 10, avatar 34 (accent
-  at 22%), name 13/600, "Account and sync" 13/400 at 45%, chevron; 8.
+  at 22%; your AccountsService picture when there is one, else your initials),
+  your name 13/600, "Your account" 13/400 at 45% (owner, 2026-12-16; the mockups say
+  "Account and sync": there is no sync), chevron; opens Users; 8.
 - Rows 34 high, radius 8, padding 0 10, gap 10, glyph, label 13/500 at
-  62%, trailing value 13/400 at 45%; selected: fill white 12%, label 92%.
-  Group headers padding 16 10 6, 13/600 at 45%. Order: Network, Bluetooth,
-  Displays, Sound; Personal: Appearance, Desktop and dock, Notifications,
-  Apps; System: Users, Privacy and security, Keyboard and mouse, Storage,
-  Updates, About. PROPOSAL (owner, 2026-12-16, "Power"): Power after Displays,
-  with the Power symbol.
+  62%, trailing value 13/400 muted (white 58%; mockups 40 to 47); selected: fill white 12%, label 92%.
+  Group headers padding 16 10 6, 13/600 at 45%. Order (mockups 40 to 47,
+  owner 2026-12-16): Network, Bluetooth, Displays, Power, Sound; Personal:
+  Appearance, Desktop and dock, Lock screen, Notifications, Apps; System: Users,
+  Privacy and security, Keyboard and mouse, Date and time, Storage, Updates, About.
+  Power (after Displays, the Power symbol) and Date and time (after Keyboard and
+  mouse) are not in the mockups; they keep these places.
 - Page card: margin 8 8 8 0, radius 10, page colour, 1 px hairline, shadow
   0 1 2 black 25%; padding 29 34; content at most 780 wide, centred.
   Title 21/600; description 13/400 at 62%, 2 below. Section header 13/600,
   21 above and 10 below, with an optional note 13/400 at 45%, 8 after it.
 - Power page (owner, 2026-12-16), PROPOSAL: the existing section header, grouped rows
-  and pickers, no new value. Section "When you are away" with the note "Apps playing
+  and dropdowns, no new value. Section "When you are away" with the note "Apps playing
   video can keep the screen on"; one group of three picker rows with hairlines between:
   "Turn the screen off after" (1, 2, 5, 10, 15, 30 minutes, Never), "Lock after" (the
   same), "Sleep after" (15 minutes, 30 minutes, 1 hour, 2 hours, Never).
-- Date and time page (polkit P2), PROPOSAL: the existing rows, pickers and switches;
-  the sidebar entry under System after Keyboard and mouse, the Clock symbol; time
-  zones a picker of 150-wide slots, 4 lines a page with Previous and More (as the
-  Displays sizes); notes 13/400 secondary 10 below the card. About's "Computer name"
+- Date and time page (polkit P2), PROPOSAL: the existing rows and switches;
+  the sidebar entry under System after Keyboard and mouse, the Clock symbol; the time
+  zone a long dropdown (233, the search box, every zone as "Region / City" so the
+  search finds it by either; mockups 40 to 47, 2026-12-16); notes 13/400 secondary 10
+  below the card. About's "Computer name"
   card: the name with Rename, or a small field with Save (accent) and Cancel. The
   Network page's password row is followed by a "Save for everyone on this computer"
-  switch row.
+  switch row (since 2026-12-16 a checkbox in the password dialog).
+- System pages (mockups 41 and 42, owner 2026-12-16), PROPOSAL where the mockups
+  give no value:
+  - Users: your card a group row 34 higher than a row, avatar 55 (initials 17/600 on
+    the accent at 22%), name 17/600, "Administrator, logged in" secondary, "Change
+    picture" a plain button; the full name field 233 wide with Save (accent); other
+    people's avatars 29; the add row's glyph on the pressed overlay. The picture
+    chooser is the wallpaper gallery's grid (the same cells), SVGs left out.
+  - Privacy: rows with a 15 glyph before the title (Location, Camera, Microphone,
+    Screen) and a trailing count ("1 app", "Off"); read-only rows end in a value 13/400
+    secondary, a check glyph in the accent before an "On" value.
+  - Storage: the hero is a group with padding 16 and gap 13: the used size 34/600,
+    "used of … on this computer" and "… free" 13/400 secondary, the bar 13 high,
+    radius 6.5, on the pressed overlay, 2 between pieces, each piece radius 6.5. Piece
+    colours are the accent presets in the current appearance: Apps teal, Photos and
+    video blue, Documents purple, System amber, Other graphite. The key's dots 8. A
+    drive's small bar 144 x 5 in the accent.
+  - Updates: the hero a group row 34 higher than a row with a 44 tile (radius 13, the
+    accent at 22%, the Updates glyph in the accent), the title 17/600, Check again
+    (plain) and Update all (accent); app rows with the app's icon at 29.
+  - About: the Sash card a group row 55 higher than a row, padding 0 21, gap 21, the
+    word "sash" 34/600, the version 13/500, Copy details a plain button.
+  - Keyboard and mouse: step settings (repeat delay, repeat rate, pointer speed) as
+    the slider with its value (sash-ui's); a missing device's section header carries
+    the note "None connected" and its rows are muted and disabled.
 - Authentication prompt (polkit P1), PROPOSAL: a full-screen overlay dimmed with
   black 55% (sash-theme SCRIM, both appearances); a card 377 wide, radius 21,
   padding 21, rows 13 apart, the chrome surface; title 21/600 "Authentication
@@ -262,10 +309,27 @@ glass; the bar is the window glass (no separate bar tone), title 13/500.
   "Password for" 13/400 secondary; whose password as buttons (the chosen one accent,
   at most 4); the password field with dots; the helper's messages 13/400; Cancel and
   Authenticate (accent) at the end of the last row.
-- Displays as built (S3): the existing rows, pickers and buttons; the trial notice is
-  a group row with Go back and Keep (accent). PROPOSAL: the resolution choices are
-  paged, 2 lines a page, as many 110 px slots a line as fit the content width, with
-  Previous and More buttons and "Page 1 of 3" after them (pages cannot scroll).
+- Displays (mockup 40, 2026-12-16): the arrangement card 199 high (radius 13, raised,
+  hairline), 21 below the description; the display drawn at most 384 x 108 keeping
+  its resolution's shape, radius 8, the accent at 14% inside a 2 px accent ring, its
+  number 21/600 over "49 inch, main" 13 secondary, 2 apart; the hint 13 muted 16 from
+  the left, Identify (a plain button) 13 from the right and 10 from the bottom.
+  "Display 1" with the note "49 inch, DisplayPort"; Resolution a long dropdown (233),
+  Refresh rate a dropdown (180); Scale, Orientation and Variable refresh rate say
+  "Not available" (13 muted) at the row's end. Night light: the switch row "Warmer
+  colours in the evening", Schedule a dropdown (Always on, Manual), Hours a row that
+  opens a sub-page (mockup 47) while the schedule is Manual, Warmth a slider 233 wide
+  of three stops with the stop's word as the row's detail. PROPOSAL: while a mode is
+  on trial its question takes the arrangement card's place (the same card: "Keep these
+  display settings?" 21/600, the line 13 secondary, Go back and Keep (accent) 10
+  apart, 13 between them); the Hours sub-page "Night light hours" holds From and To,
+  each a dropdown 110 wide whose menu is a long list (233, the search box); the hint
+  says "Sash drives one display, so there is nothing to drag yet."
+- Identify, PROPOSAL (2026-12-16): the shell shows the display's number for 2 s: a
+  card 144 x 144, radius 34, in the volume indicator's glass (opaque chrome with the
+  glass off), the number 89/600 centred; centred on the screen on the top layer, no
+  keyboard, no input; it fades in 120 ms and out 200 ms as the indicator (at once with
+  Animations off).
 - Theme cards: three, gap 21; preview 131 high, radius 13, 1 px hairline,
   selected 2 px accent; radio 17 (off: inset 1.5 px white 45%; on: accent
   with a check), label 13/500 at 62% (selected 13/600 at 92%), 10 below,
@@ -277,17 +341,159 @@ glass; the bar is the window glass (no separate bar tone), title 13/500.
   13/400 at 62%. Toggle 44 x 25 radius 13 (on: accent; off: white 12%),
   knob 21 white, inset 2, shadow 0 1 2 black 35%. Slider 233 wide: track 5
   radius 3 white 12%, accent fill, knob 17 white shadow 0 1 3 black 40%,
-  value 42 wide right aligned 13 at 62%. Picker: the value 13 at 62% and a
-  chevron, gap 8.
+  value 42 wide right aligned 13 at 62%. Picker in place (lists a page pages
+  through itself: time zones, resolutions, the night light times): the value 13 at
+  62% and a chevron, gap 8; other choices are dropdowns or segmented controls
+  ("SETTINGS, mockups 40 to 47").
 - PROPOSALS, not in the mockup (for the owner): the blur slider has five
   stops, 13, 21, 34, 55 and 89 px (the mockup shows only "55 px" with the
   knob at 55% of the track, which suggests 0 to 100); the interface font
-  offers Manrope at 13, 14 and 15 px. A picker row opens its choices in
-  place, below it (the mockup shows the closed row only). The theme cards
+  offers Manrope at 13, 14 and 15 px. A picker in place opens its choices
+  below its row (superseded for every other choice by the dropdown and its menu,
+  mockups 40 to 47). The theme cards
   draw a small window in each appearance's tokens over the stand-in
   wallpaper (the mockup's preview gradients are not in this spec).
+SETTINGS, mockups 40 to 47 (owner, 2026-12-16): the shared values of the redesign.
+Every page uses them; the mockups' sample text (names, networks, fonts, counts) is
+sample data, and the mockups' chrome font (DM Sans) is not taken: Settings keeps
+Manrope.
+- Tokens added (sash-theme): popover #262C31 (light #FFFFFF, PROPOSAL), the menus'
+  and dialogs' surface; danger #F2879B (light #B4233F, PROPOSAL), its fill the danger
+  at 16%, for actions that cannot be undone; muted text white 58% (light the
+  secondary), for sidebar values, search counts and pages, hints; dialog scrim
+  #080A0C at 50%, over the window while a dialog shows. Ramp addition: 26/500 (a code
+  to compare, tabular).
+- Sidebar: rows as above; the value at the right is the page's state at a glance
+  (Network: the network in use, "Wired" or "Off"; Bluetooth: On or Off; Storage: "62%
+  used"), 13/400 muted; a page with nothing to say shows none.
+- Search (mockup 46): while the field holds text the results replace the account
+  card and the pages: the count ("3 results", "No settings match") padding 8 10 6,
+  13/600 muted; results 48 high, radius 8, padding 0 10, gap 10, the page's glyph 17
+  at 62%, the setting 13/500 over its page 13/400 muted (a page found by its name
+  says "Page"). Every word typed must match a row's title or its other words. A
+  result opens its page with the row (or section title) outlined: the accent at 14%
+  inside a 2 px accent ring, radius 8 (the mockup's square ring would cross the
+  card's rounded corners), until another page opens. Escape ends the search.
+- Section titles and grouped rows: as above (13/600, 21 above, 10 below; rows 55).
+- Dropdown (mockups 40, 41): 34 high, radius 8, white 8%, padding 0 8 0 13, gap 8;
+  the value 13/500, a chevron down 15 at 62%; 180 wide (a long list 233); open: white
+  12% with a hairline. An app's icon 21 before the value where the choices are apps.
+- Menu: under its dropdown, 5 below (above it when it does not fit), its right edge
+  on the dropdown's, at least as wide; padding 5, radius 13, the popover colour, a
+  hairline ring. Rows 34 high (48 with a second line, 13/400 at 62%), radius 8,
+  padding 0 10 0 8, gap 8: a tick column 15 (the chosen row's check, primary), an
+  icon 21 where there are icons, the label 13/500; hover white 8%. A row that leaves
+  the list ("Choose another app") comes last after a divider (a hairline, margins 5
+  8) and is never filtered. Up to 8 choices show at once; a long list (9 or more) has
+  a search box on top (34 high, 5 above the rows) and shows 6 rows that scroll (the
+  arrows at the edge, the wheel) with a bar 3 wide, faint, 5 right of the rows, as
+  long as the part shown.
+  One tab stop: the arrows move, Enter chooses (the keyboard goes back to the
+  dropdown), Escape or a press outside closes it.
+- Segmented control (mockup 41): 34 high, white 8%, radius 8, padding 0 3, gap 2;
+  segments 28 high, radius 6, padding 0 12, 13/500; the chosen one white 12% with
+  the primary text, the others 62%. One tab stop, the arrows move. A setting of up to
+  three values is segmented (Dock position, New windows, Blur strength, Transparency,
+  Night light, Warmth, Cursor size), more a dropdown.
+- Slider with its value: 291 wide, the slider then the value 48 wide, 10 apart,
+  right aligned, 13 at 62%.
+- Buttons: 34 high, radius 8, padding 0 16. Plain: white 8%, 13/500. Accent: the
+  accent with a 1 px accent ring, text on the accent fill 13/600. Danger: the danger
+  at 16% with its ring, danger text 13/600.
+- Dialog (mockups 43, 44): the window dimmed by the dialog scrim; a card 440 wide,
+  padding 26, radius 21, the popover colour, a hairline ring, centred; title 21/600;
+  message 13 at 62%, at most 3 lines (line height 1.5: 3 between lines), 8 below the title and 21 above the content;
+  content 13 apart; buttons 96 wide, 10 apart, at the end of the last row, 26 below
+  the content: Cancel (plain) and one action (accent, or danger for one that cannot
+  be undone). The window under it takes no input; Escape is Cancel.
+- Checkbox: 17, radius 5; on: the accent with a check 12 in text on the accent fill;
+  off: a 1.5 px ring of the muted text; the label 13, 10 after it; the focus ring
+  goes round both, radius 5.
+- Password field: the field 34 with an eye 15 at its right end ("Show password",
+  "Hide password").
+- A code to compare (mockup 44): one cell per character, 44 x 55, radius 10, white
+  8%, 26/500, 8 apart, centred.
+- Press keys (mockup 45): a box 34 high, radius 8, the accent at 12% inside a 2 px
+  accent ring, padding 0 10, gap 5: the keys held as caps (25 high, radius 6,
+  padding 0 8, white 8% with a white 8% ring, 13/500) and the hint 13 at 62%; then
+  "Esc to cancel" muted, 10 after it. Escape backs out.
+- Sub-page header (mockup 47): a back button 34 x 34, radius 8, white 8%, a chevron
+  left 15, named "Back to <page>"; 13 after it the page's name 13 at 62% over the
+  sub-page's title 21/600; the content 21 below. A row that opens a sub-page ends in
+  its value (muted) and a chevron right 15 at 62%.
 - Wallpaper thumbnails: 89 high, radius 13, gap 13, padding 4; selected:
   2 px page ring then 2 px accent; others 1 px hairline.
+- Lock screen page (owner's mockup 46, 2026-12-16): the title's line "What you see
+  before you unlock. The login screen follows it."; 21 below it a live preview, the
+  content's width and a 5120 x 1440 screen's shape (780 x 219), radius 13, a hairline,
+  the lock screen drawn by its own code (every change shows at once). PROPOSAL: under it
+  (13) one row for the presets: "Preset N of M" over "The lock screen shows this one"
+  (else "Not in use: Use shows it when locked"), Use, Delete ("Preset N deleted" and
+  Undo after it) and a dropdown of the presets ending in "New preset" (at most 8).
+  "Picture": Use, a dropdown ("Same as wallpaper" / "Changes when the desktop does", "A
+  plain colour" / "Dark, or any colour you pick", "Pictures from a folder" / "A new one
+  each time it locks", the last picture of its own, "Choose a picture" opening the
+  gallery); then by the choice a row of the six lock colours (the accent swatches'
+  style), "Folder" (a dropdown of the folders the gallery found pictures in; PROPOSAL),
+  or "Also the desktop wallpaper" with its switch; "Blur the picture" / "Keeps the
+  clock easy to read on a busy picture", a slider over BLUR_STOPS with its value ("Off",
+  "34 px"). "Clock": Position (Top, Middle, Bottom left, segmented), Show the date.
+  "Shown when locked": Notifications (Count only, Hide), Widgets (a sub-page row, its
+  value the one widget's name, "N placed" or "None").
+- Widget editor (owner's mockup 47): the sub-page header ("Widgets"), 21, the screen
+  preview, 21, the band of the places zoomed (the content's width x 250: the screen's
+  1751 x 561 px from 60 left of the band and 34 above it; PROPOSAL), radius 13, a
+  hairline, drawn with the free cells' plates; on each free spot (the centre as one 2 x 1
+  spot) a plus 21 in white 96%. The places' names under it, 8 below, 13 muted, centred
+  on each place ("Left, 6 spots", "Centre, one wide widget", "Right, 6 spots"); 13 below
+  the help (13 secondary) and a line on the keys (PROPOSAL); 21 below a group with
+  "Start over" / "Back to Music only" and Reset (and "World clock cities" while a world
+  clock is placed). A plus opens a menu 291 wide (PROPOSAL) under it: "Add a widget",
+  each kind that fits there (its glyph 15, its name, a line on it), then "Pick a size"
+  with the sizes that fit ("1x2" over "1 row, 2 cells wide") and "Back to the widgets".
+  The selected widget: a 2 px accent ring of radius 11; handles white with a 1.5 px
+  accent ring, 10 round on the corners, 6 x 20 on the sides, 20 x 6 on the top; above it
+  (6 off, under it when there is no room) a label 30 high, radius 9, the popover colour
+  with a hairline: its size 13/600, a divider 1 x 15, a bin 24, radius 6, the danger at
+  20% with the trash glyph 15; while resizing the label shows only the size on the
+  accent. A handle within 13 px takes the press; a press moves past 4 px before it drags
+  (PROPOSALS).
+- World clock cities (K2, PROPOSAL; from the widget editor): a row per city (its name
+  15/500, its zone secondary; Change and Remove, Remove off for the last) and "Add a
+  city" while under 3. Change and Add open "Choose a city": Back; "Region" with a chip
+  per region (34 high, radius 8, the chosen with a 2 px accent ring and a check; "Other"
+  for UTC); "City" with the region, its cities as chips 4 a line, 6 lines a page
+  (Previous, More, "Page N of M"), the city being changed chosen, the clock's other
+  cities off.
+- Appearance (mockup 41, 2026-12-16): the wallpaper's section title has the chosen
+  picture's name (13 tertiary) and a plain "Choose a picture" button at its right
+  end (it opens the gallery); the row shows the default and up to four pictures (no
+  Add tile). "Interface font" shows the bundled font's name (13 at 62%) before the
+  size dropdown (the font itself is fixed). Icons on the desktop moved to Desktop and
+  dock.
+- Desktop and dock (mockup 41, 2026-12-16): the dock position is three cards like the
+  theme cards (radio and name under each), each the stand-in wallpaper 89 high, radius
+  13, with the dock drawn on its edge: PROPOSAL, a bar 99 x 8 at the bottom (8 x 34 on
+  a side), 10 in from that edge, radius 4, the text token at 75%. Then a group: Icon
+  size (a slider with its value, five stops), the hide and tray switches. Workspaces
+  says how to reach them ("Super+1 to 9, Super+Tab", 13 at 62%) under the line "One
+  empty workspace is always at the end". No gap sliders and no
+  window-button side (owner, 2026-12-16).
+- Notifications (mockup 41, 2026-12-16): Do not disturb and "On the lock screen" (a
+  plain row saying what the lock screen shows: it has no setting, so not the mockup's
+  sub-page row) in one group 21 below the description; Toasts as two read-only rows
+  (Top right, 5 seconds: fixed, so no dropdown); Apps: a row per installed app (those
+  with a rule first, then those that say they notify, then the rest) with its icon 21
+  (ITEM_ICON), its name 13/500 and a dropdown (Toasts, Panel only, Off), six a page
+  with Previous and Next. Not drawn
+  (nothing behind them yet): "Turn it on by itself", "Play a sound" and the "and
+  sound" choices.
+- Apps (mockup 41, 2026-12-16): "Opens by default" dropdowns with the app's icon 21
+  before the name and in each menu row; "Installed" with its count (13 tertiary) and
+  "See all" (plain button) when more than four; rows: icon 21, name 13/500, size
+  13 muted, then PROPOSAL a plain "Uninstall" button (the mockup's chevron to a
+  detail page is not built; Uninstall asks first, danger action). "When you log in":
+  one sub-page row, "Apps that start by themselves", its value "N on".
 - Lock screen page (owner, 2026-12-15; PROPOSAL, from the parts above): "Presets" with
   "N of 8"; the presets as previews in the wallpaper thumbnails' style (89 high, 4 a
   line, gap 13), each the lock screen drawn small as a screen 720 high (the picture's
@@ -307,16 +513,50 @@ glass; the bar is the window glass (no separate bar tone), title 13/500.
   "Region" with a chip per region (the chips above; "Other" for UTC); "City" with the
   region, its cities as chips 4 a line, 6 lines a page (Previous, More, "Page N of M"),
   the city being changed chosen, the clock's other cities off.
+- Network and Bluetooth pages (mockups 40, 41, 44 and 45, 2026-12-16; supersede the
+  Settings parts of B2 and B3 below; the quick settings tiles are unchanged). From the
+  mockups: rows 55; a row's glyph 17 (secondary), the lock 15 (tertiary); the network in
+  use with its glyph in the accent, "Connected, <speed> Mb/s", the lock, "Details" and a
+  chevron; sections "Other networks", "Wired and VPN", "Sharing" (Network) and "My
+  devices", "Nearby" (with "Looking for devices" while searching), "Files" (Bluetooth); a
+  device's tile 28 x 28, radius 8, white 8% (the pressed overlay) with its glyph 17; the
+  battery an outline 19 x 11 (radius 3, 1.4 wide, secondary) around a fill 7 high
+  (radius 1.5, primary) as wide as the charge, 6 to its percentage; Connect and Pair as
+  plain filled buttons; the password dialog (title "Password for <name>", the message,
+  the password field with its eye, "Join automatically from now on", Cancel and an
+  accent Connect); the pairing dialog ("Pair with <name>?", the message, the code in
+  the large cells, Cancel and an accent Pair); Forget asks in the red dialog. PROPOSALS
+  (not in the mockups): the signal as a word (Strong, Good, Weak) at the right of each
+  network; a More button (the dots glyph, 15) with a menu (Forget; Disconnect and Forget
+  for a device) in place of inline Forget buttons; "Save for everyone on this computer"
+  as a second checkbox in the password dialog; the hidden-network dialog (a "Network
+  name" field over the password rows); the network's Details sub-page (Signal,
+  Security, Speed, IP address, Router; Disconnect and a red Forget); "Add a VPN" as a
+  sub-page listing the .conf files in Downloads and the home folder (newest first,
+  at most 50), a dialog "Add <file>?" saying where it connects, whether all traffic
+  goes through it and that PreUp and PostUp are never run, then Cancel and an accent
+  Add; a VPN's row glyph the shield (Privacy), a hotspot's the Wi-Fi glyph and a
+  device's the nearest of the set (Volume for audio, Keyboard for keyboards and mice,
+  Desktop for computers and displays, Bluetooth otherwise: Tabler's headphones, mouse,
+  phone and broadcast glyphs are not in Sash's set); while the hotspot runs its row
+  says "Join <name> with the password <dots>" with Show or Hide; Proxy and "Receive files"
+  say why they are not available, with their controls disabled; a "Search for devices"
+  row with Search or Stop under Nearby; at most 12 rows a page (Settings does not
+  scroll): the weakest networks or the last paired devices are cut with a line saying
+  how many; the hotspot's network name "Sash hotspot" and a 12-letter password without
+  look-alike letters.
 - PROPOSALS (B3, 2026-12-12; the mockups show only the connected device): the
   quick settings Bluetooth tile's second line is the connected device's name,
-  "2 devices", "On" or "Off", and a press switches Bluetooth. The Settings
+  "2 devices", "On" or "Off", and a press switches Bluetooth. Superseded for Settings
+  (2026-12-16, "Network and Bluetooth pages" above): the Settings
   Bluetooth page uses the Network page's parts: a "Bluetooth" group (title,
   status, the switch), a "Paired devices" group (the name at 13/500, "Connected"
   or "Not connected" and the kind as a word at 13/400 secondary, a plain Connect
   or Disconnect button), and a secondary line saying pairing is not built.
 - PROPOSALS (B2, 2026-12-12; the mockups show only the network in use): the
   quick settings Wi-Fi tile's second line is the network's name, "Connecting…",
-  "Not connected" or "Off", and a press switches Wi-Fi. The Settings Network
+  "Not connected" or "Off", and a press switches Wi-Fi. Superseded for Settings
+  (2026-12-16, "Network and Bluetooth pages" above): the Settings Network
   page uses the existing page parts only: a "Wi-Fi" group (title, status, the
   switch), a "Networks" group of grouped rows (the name at 13/500; "Connected",
   "Saved", "Password", "Open" or "Not supported (enterprise or WEP)" and the
@@ -333,7 +573,8 @@ glass; the bar is the window glass (no separate bar tone), title 13/500.
   2026-12-15; the step PROPOSAL); no on-screen indicator yet. The level bar's glyph
   is drawn in the on-accent text colour
   once the level covers it. A muted output shows the muted glyph.
-- PROPOSAL (night light, 2026-12-14): the warmth stops Mild 4500 K, Medium
+- PROPOSAL (night light, 2026-12-14; its Settings rows superseded by mockup 40,
+  "Displays" above): the warmth stops Mild 4500 K, Medium
   4000 K (default), Strong 3400 K; each channel of the gamma ramp scaled by
   the black-body colour relative to 6500 K (red 1.00; green 0.86, 0.81,
   0.75; blue 0.75, 0.66, 0.54). No fade: the change is at once. Settings'
@@ -349,8 +590,16 @@ glass; the bar is the window glass (no separate bar tone), title 13/500.
   line says so. The Displays page's "Not available yet" group became the
   Display heading's note (tertiary), so the page fits its least size with a
   mode on trial.
-- PROPOSAL (per-app volume, 2026-12-14): the Sound page ends in an "Apps"
-  section, a group with one row per app playing sound (wpctl's stream
+- Sound (mockup 40, 2026-12-16): Output: "Play sound through" a dropdown, Volume (the
+  slider with its value, "Muted" while muted), Mute (a switch; the mockup's Balance is
+  not built); Input: "Record with", "Input volume", Mute (the mockup's level meter is
+  not built); Apps with the note "The same list the volume arrow opens in quick
+  settings": each row the app's icon 21 (a press mutes or unmutes it, as in quick
+  settings), the name 13/500 (secondary while muted), the slider with its value
+  ("Muted" while muted). The mockup's Alerts section is not built (no alert sounds,
+  no volume over 100%).
+- PROPOSAL (per-app volume, 2026-12-14; its row superseded by "Sound" above): the
+  Sound page ends in an "Apps" section, a group with one row per app playing sound (wpctl's stream
   name, client text, in the label style): the name, the same slider and
   value as the device rows (5% steps), and a mute switch; hairlines
   between rows; with none, "No app is playing sound." (secondary). The list
@@ -484,6 +733,19 @@ with tabs (F3).
   - Search: the search button puts a search field (34 high, as the path) in the
     path's place; it filters the folder by name as typed; Escape or the button
     again closes it.
+  - Typing a path (owner, 2026-12-16; values PROPOSAL): a click on the path's empty
+    part (not on a crumb), Enter on the path or Ctrl+L puts the compact text field
+    (as the search field: 34 high, radius 8, white 8%, padding 0 10, 13/400; no
+    glyph; placeholder "Type a path") in the path's place, holding the folder's path
+    ("~" for the home folder) with all of it selected: the selection is the Text
+    Editor's (the accent at 35%), behind the text, the text's line high; typing
+    replaces it, Backspace empties the field, an arrow, Home or End only ends it.
+    Enter goes there ("~", "~/x" and absolute paths; a file opens its folder with it
+    selected); a path that is not there, not readable or not a path says "There is
+    nothing at that path", "This folder cannot be opened" or "Type a path starting
+    with / or ~" as the message row's error, and the field stays; Escape, a click
+    elsewhere or the keyboard leaving it brings the crumbs back. The field holds
+    up to 4096 characters.
   - The menu button: a menu in the dock menus' style with Sort by name, modified
     or size, and ascending or descending (the list's header sorts too).
   - An empty folder says "This folder is empty", one that cannot be read "This
@@ -491,8 +753,8 @@ with tabs (F3).
   - Keys: the arrows move the cursor (Shift extends the selection, Ctrl moves it
     alone), Space selects, Enter opens, Backspace goes to the parent folder,
     Ctrl+A selects all, Ctrl+F searches, Page Up and Page Down move a screen,
-    Home and End to the first and last, Alt+Left and Alt+Right go back and
-    forward (also the toolbar's buttons: in a nested session Alt is Sash's
+    Home and End to the first and last, Ctrl+L types a path (PROPOSAL, 2026-12-16),
+    Alt+Left and Alt+Right go back and forward (also the toolbar's buttons: in a nested session Alt is Sash's
     modifier and never reaches Files).
 - File operations (all PROPOSAL, F2; the mockup draws none of them, so every
   surface reuses a style already in this section or the dock's):
@@ -795,16 +1057,51 @@ The idle state (the clock alone; owner: after 15 s with no input the password fi
 and the rest hide, any key or click shows them again):
 - Background: the user's wallpaper, cover, with no scrim (owner, 2026-12-14: the
   mockup's top and bottom darkening is removed; the text shadows carry the contrast).
+  Owner, 2026-12-16 (mockup 46, "Lock screen" settings; the lock preset decides):
+  - The picture: "Same as wallpaper" (the desktop's), "A plain colour", "Pictures
+    from a folder" ("A new one each time it locks") or one picture of its own.
+  - The plain colours (PROPOSAL; sash-theme's LOCK_COLOUR_*, each under the lock
+    screen's text at 4.5:1 or more): Dark #101316, Graphite #2B3138, Teal #0F3B3A,
+    Blue #14284A, Plum #2E2142, Ember #45261A. Dark is the first.
+  - A folder (PROPOSAL): its own picture files only (not its subfolders, not hidden
+    files; .png, .jpg, .jpeg and .svg in any case, read by the wallpaper loader with
+    its caps), in name order, at most 1000; each lock shows the next, and over again.
+    Where it is in the folder is kept in memory only (a new session starts at the
+    first). The next picture is made after an unlock, so locking never waits.
+  - "Blur the picture": a slider from Off to 55 px (the mockup: 34 px at 62% of the
+    track); its stops (PROPOSAL) Off, 13, 21, 34, 55. The blur is CSS blur(): the
+    value is the sigma, in logical px. The glass samples the blurred picture.
 - Date and time, centred, the block's top 110 from the top: the date 21/600 white 88%
   ("Saturday 7 November"); 5 below it the time 144/600, line height 1, letter spacing
   -2, white 92%, tabular figures (the clock setting decides 24 or 12 hours). Text
   shadow 0 2 21 black 35% on all text drawn straight on the wallpaper.
+- The clock's place (owner, 2026-12-16, mockup 46: "Clock position" Top, Middle,
+  Bottom left; "Show the date" on or off; the lock preset decides). Without the date
+  the time takes the date's place (the time's top 110 from the top at Top).
+  - Top: as above.
+  - Middle: centred; the time's top at 3/8 of the screen's height (the mockup: 540
+    of 1440), but never closer than 34 to the bottom block, nor higher than at Top
+    (PROPOSAL: the rule for other heights).
+  - Bottom left: left-aligned, 110 from the left, the time's bottom 89 from the bottom
+    (the mockup's left 110, bottom 89), the date above it as at Top. The avatar then
+    sits centred above the password field's line, 13 above it (as every mockup draws
+    it; PROPOSAL: the place), in both views, and the bottom-left corner is empty. The
+    left place of widgets shows only clear of the clock: starting 55 or more to its
+    right, or ending 13 or more above it (PROPOSAL); otherwise it is left out on that
+    screen (at 1920 x 1080 with the date, and 2560 x 1440: left out; 3440 and 5120
+    wide: shown).
+  - The clock never moves between the views (the motion rule below).
 - Top right, 34 from the right and 29 from the top, gap 21, white 96%: the keyboard
   layout 13/600 ("EN"), then the Wi-Fi and volume glyphs 19 at a 1.8 stroke (status
   only; nothing opens).
-- The bottom block, centred, 76 from the bottom: the notification cards, the widget
-  row, a 55 space, the hint. (Owner, 2026-12-15: no account name; the avatar moved to
-  the bottom left corner, below.)
+- The bottom block, centred, 76 from the bottom: the notification cards, the centre
+  place's widget, a 55 space, the hint. (Owner, 2026-12-15: no account name; the
+  avatar moved to the bottom left corner, below.)
+- Notifications (owner, 2026-12-16, mockup 46 "Notifications"; the lock preset
+  decides): "Count only" ("Just how many are waiting", the cards below; the default)
+  or "Hide" ("Nothing until you unlock": no cards, no room kept for them). "Show in
+  full" (who it is from and what it says) is not built: the lock screen never shows a
+  notification's text (CLAUDE.md, "Session lock and lock screen").
   - A card: 377 x 55, radius 17, rgba(21, 25, 28, 0.5) over blur 34 at saturation
     140%, an inner 1 px edge white 14% (owner, 2026-12-14: the export with the media
     card; was white 16% over blur 21, edge 20%); padding 0 16 0 10, gap 13; the app icon 34; two lines 13/600
@@ -814,19 +1111,38 @@ and the rest hide, any key or click shows them again):
     1 px edge white 16%, shadow 0 8 21 black 35%, the initial 22/600 white 96%. Owner,
     2026-12-15: it sits in the bottom left corner, in the band under the block (76
     high), 34 from the left, level with the power buttons (PROPOSAL: the place);
-    in both views.
+    in both views. With the clock in the bottom left it sits centred above the
+    field's line instead (above).
   - The user name: not shown (owner, 2026-12-15).
   - The hint 13/400 white 78%: "Press any key to unlock", centred on the password
     field's line (13 below the 55 space, a 34 row), so the field comes in where it was;
     the message line's room under it stays empty (owner, 2026-12-15: waking moves
     nothing; the block sits 26 higher than the mockup's idle place).
-- The widget row (owner, 2026-12-15; docs/lock-screen-customization-investigation.md),
-  where the media card was: 6 cells of 182 x 156, 13 apart (a 2 x 1 widget is 377, the
-  media card's width; 3 x 1 is 572; the row 1157); a widget is 1, 2 or 3 cells wide,
-  156 high (the full media card's height). The row is centred on the cells its widgets
-  use; an empty cell between two keeps its place. The widgets come from the lock preset
-  in use (Settings). A screen too narrow for the row (inside 34 margins) drops widgets
-  from the right; the first always shows (PROPOSAL). Values PROPOSAL except the 2 x 1.
+- The widgets in three places (owner, 2026-12-16, mockup 47 "Lock screen widgets";
+  they replace the one row of 6 cells of 2026-12-15): a band 1631 wide, centred, its
+  bottom level with the centre widget's bottom:
+  - Cells 182 x 156, 13 apart; places 55 apart.
+  - The left and right places: 3 x 2 cells each (572 x 325); the left from 0, the
+    right from 1059 in the band. A widget there is 1 x 1, 1 x 2, 1 x 3, 2 x 1 or 2 x 2
+    (rows x columns, as the mockup labels them: a 1 x 3 is one row of three cells,
+    572 x 156; a 2 x 2 is 377 x 325).
+  - The centre place: one widget 2 cells wide, one row (377 x 156, the media card's
+    size), under the notification cards (8 apart), at 627 in the band; the cards stack
+    above it.
+  - A side place shows its lower row level with the centre's widget; its upper row only
+    when a widget uses it (then the place is 325 high and the block above it does not
+    move: the band grows upwards, beside the cards).
+  - Widgets never overlap; an empty side keeps its width, so the centre stays centred.
+  - A screen too narrow for the band inside the 34 side margins shows the centre place
+    only; a preset still in the old row's form shows there as the old row did (centred
+    on its cells, from the right until it fits), so nothing it showed goes (PROPOSAL).
+    The old row's presets are moved into the places: a 2-cell widget
+    on the middle cells goes to the centre; the others go to the side their middle
+    lies on, on the lower row nearest the centre, then further out, then the upper
+    row, then the other side.
+  - A widget's look: the values below; a widget 2 rows high keeps its content at the
+    top and its buttons or lower lines at the bottom (PROPOSAL).
+  - "Start over" (mockup 47) puts back the music widget in the centre and nothing else.
   - Music (MPRIS, the media card): 2 x 1 is the media card; 3 x 1 the same, wider; a
     card with no time row keeps the 156 height, the buttons at the bottom. 1 x 1
     (PROPOSAL): padding as the card's, the art 44 (radius 13) and the player's icon 21
@@ -846,10 +1162,16 @@ and the rest hide, any key or click shows them again):
     13/400 white 78%, the difference from this computer's zone. A zone with no file
     shows "–" and "Not known here". New clocks start with London, New York and Tokyo.
     One per preset.
-  - Settings' editor draws the row's empty cells as plates of white 8%, radius 21 (the
-    grid; PROPOSAL); the lock screen itself never shows empty cells.
+  - Settings' editor draws the empty cells as plates of white 8%, radius 21 (the
+    grid; PROPOSAL), the old row's or, in the new editor, every place's free cells
+    (the centre's as one 377 x 156 plate); the lock screen itself never shows empty
+    cells.
+  - Left out for now (mockup 47): the Weather, Batteries, Timer, Notes and Photo
+    widgets, and "Hide details until you unlock".
 - A click on the media card works the card in both views and never brings up the
-  password view (owner, 2026-12-14); a key, or a click anywhere else, does.
+  password view (owner, 2026-12-14); a key, or a click anywhere else, does. This holds
+  in every place: the music widget is the only one that takes input while locked; a
+  click on another widget, or on an empty spot of a place, wakes.
 - The type is DM Sans (owner, 2026-12-14), bundled beside Manrope (sash-text/fonts,
   OFL), at the sizes and weights above; its optical-size axis follows the size.
   Tabular figures are not applied yet (sash-text has no feature switch): known limit.
@@ -875,7 +1197,7 @@ and the rest hide, any key or click shows them again):
   - No art (none, or not a local file): the player's icon 34 centred in the art's place
     on a plate of white 8%, and none at the top right (PROPOSAL).
 - A short screen (PROPOSAL): when the bottom block does not fit, the notification cards
-  go first (the oldest app first), then the widget row; the clock and the password
+  go first (the oldest app first), then the widgets; the clock and the password
   view always fit, measured with the password view while idle.
 
 The active state (PROPOSAL, L2, designed from the values above; any key or click on
@@ -917,9 +1239,15 @@ LOGIN SCREEN (owner, 2026-12-16: "looks like the lock screen"; sash-greeter, the
 greetd greeter; docs/display-manager-investigation.md, part 1). Every value is the
 lock screen's (above) unless marked PROPOSAL.
 
-- Background: the built-in wallpaper, the dark stand-in gradient (the chrome colour to
-  the accent tile, top left to bottom right): the greeter runs as greetd's user and
-  cannot read anyone's wallpaper. The glass samples it blurred, as on the lock screen.
+- Background: the chosen user's lock screen picture (owner, 2026-12-16), from the copy
+  their shell keeps in /var/lib/sash/greeter/<uid>/ (sash-shell's login_background):
+  the picture as their lock screen draws it (blurred, or the plain colour, kept as a
+  PNG at the lock screen's size; the file itself when it shows unblurred), so the two
+  screens match (mockup 46). The clock's place and the notification choice are the
+  lock screen's only; the login screen keeps its own layout;
+  without one, the built-in wallpaper, the dark stand-in gradient (the chrome colour to
+  the accent tile, top left to bottom right). The glass samples it blurred, as on the
+  lock screen.
 - The date and the time, the text shadows, the glass, the field (233 wide, then the
   34 round "Unlock" button), the message line and the power buttons (Sleep, Restart,
   Power off; 34 round, 13 apart, glyphs 19) as on the lock screen. Restart and power
@@ -1001,8 +1329,9 @@ switchers close-up with dimensions"; logical px at 1x)
   windows, the other workspaces' windows with a 21 square number (and the setting to
   turn them off).
 
-WORKSPACE SWITCHER (owner, 2026-12-15, from the mockup 31; NOT BUILT: saved for when
-workspaces are built, each value then checked again with the owner)
+WORKSPACE SWITCHER (owner, 2026-12-15, from the mockup 31; built in W3, 2026-12-16;
+the values are still to be checked again with the owner, and those marked PROPOSAL
+are Claude's)
 
 - Super+Tab opens it (hold Super, Tab moves, let go to switch); Super+1 to 9 goes
   straight to a workspace and shows it for 600 ms; Super and the scroll wheel, or a
@@ -1018,6 +1347,27 @@ workspaces are built, each value then checked again with the owner)
 - One empty workspace always waits at the end ("New workspace"); using it adds
   another; emptied workspaces close.
 - Sending a window: Super+Shift+1 to 9, or dragging its tile onto another card.
+- As built (PROPOSAL): Super+Tab opens it on the next workspace, Super+Shift+Tab on
+  the one before; Tab, Shift+Tab and the arrows move and wrap over every card, the
+  empty one at the end included; Esc cancels; let go within 120 ms (as Alt+Tab) and
+  it switches without showing. Nested, where the host keeps Super, mod+Ctrl+Tab and
+  mod+Ctrl+Shift+Tab stand in (held by mod). The 600 ms showing after Super+1 to 9
+  takes no key and no click; Super+Tab during it holds it.
+- Card (PROPOSAL): white 8% (the fill token) under the windows; each window, not
+  minimized, is its live picture (drawn by sash-wm, its last picture on a hidden
+  workspace) in its place, the client area under its bar, radius 3, cropped to the
+  card. This replaces the mockup's tile with the app's icon (the previews cover what
+  the shell draws); icons on the tiles are not built.
+- Label (PROPOSAL): the apps DM Sans 13/500 (the text token on the selected card, the
+  secondary token on the others), at most two names: "Files", "Files and Mail",
+  "Files, Mail and 3 more"; an empty workspace "New workspace" at the end, "Empty"
+  elsewhere. The chip: where you are now the text token's fill with the on-accent
+  number 13/600; the others white 8% with the secondary number.
+- Too many to fit (PROPOSAL): the cards get narrower, down to 144, then the row
+  scrolls to keep the selected card shown. At least 55 from the screen's sides.
+- Not built: dragging a tile onto another card (Super+Shift+1 to 9 does it), the
+  three-finger swipe, the window switcher's divider and other workspaces' windows (they
+  need their setting first).
 
 QUICK SETTINGS CLOSE-UP (owner, 2026-12-15, mockup 11c; supersedes mockup 12's
 quick settings where they differ). Panel 377 wide, padding 21, radius 21, as tall as
@@ -1389,7 +1739,47 @@ a PROPOSAL.
 - The menus: the shared menu style (an overlay surface with the keyboard, closed by a
   press outside). An item: Open, Open with (the apps that take the type, at most 5,
   by name under a header), Rename, Move to Trash, Copy, Cut, Show in Files. The empty
-  desktop: New folder, Paste, then Arrange, Open the desktop folder in Files, then
+  desktop: New folder, Paste, then Arrange, Open desktop folder, then
   Wallpaper… (Settings).
 - Rename: in place, the cell's name replaced by sash-ui's small text field.
 - Changes to the folder within 144 ms (PROPOSAL) are read as one.
+
+SCREENSHOTS (owner, 2026-12-16; docs/capture-x11-investigation.md; logical px at 1x)
+
+No mockup: every value below not taken from another section is a PROPOSAL.
+- Keys: Print the whole screen, Shift+Print a region, Alt+Print the focused window
+  (its visible rectangle with its bar and rounded corners; outside the corners is
+  transparent). Nothing is shown while sash-wm takes the picture (no flash, no sound).
+- The region selector: a full-screen overlay surface with the keyboard showing the
+  frozen picture; outside the selection the scrim token (black 55%, as the polkit
+  prompt's); the selection's edge 2 px of the accent just outside it (the focus ring's
+  width); inside it the picture as it is. Square corners (PROPOSAL: a picture is cut
+  square).
+- The hint: a chrome-surface pill at the top centre, 21 from the top edge (PROPOSAL),
+  34 high, radius 17, padding 0 13, the small text style in the text token: "Drag a
+  region, or use the arrows (Shift+arrows resize). Enter takes it, Escape cancels".
+- The keyboard: the first arrow shows a centred rectangle half the screen's size
+  (PROPOSAL); the arrows move it 34 (the keyboard move step), Shift with the arrows
+  resizes it from its bottom right corner (never under 34); Enter takes it (the whole
+  screen when nothing is chosen), Escape cancels. Letting go of a drag takes it; a
+  drag under 3 px on both axes is a click and takes nothing (PROPOSAL).
+- Saved as "YYYY-MM-DD HH-MM-SS.png" (the local time only; " (2)" up to " (99)" when
+  the name exists) in the pictures folder's Screenshots folder, created with mode 0700;
+  the file 0600. No motion.
+- The notification: the shared banner, app name "Screenshots", the picture fitted in
+  89 x 89 as its image; "Screenshot saved" / "In Pictures, Screenshots, and copied to
+  the clipboard" with Open (Gallery, else the default app for PNG pictures). When it
+  could not be saved: "Screenshot copied" / "It could not be saved in Pictures,
+  Screenshots".
+- The consent dialog (the Access portal, every "Allow …?" an app's portal asks): the
+  polkit prompt's overlay and card ("Authentication prompt": 377 wide, padding 21,
+  radius 21, 13 apart, the scrim), the portal's title in the title style (at most two
+  lines), its subtitle in the label style (at most three, PROPOSAL), its body in the
+  small style, secondary (at most four, PROPOSAL); Deny and Allow (the accent) at the
+  right, 8 apart, the portal's own labels when it gives them. The keyboard starts on
+  Deny (Enter alone never allows); Left and Right move between the two; Escape is
+  Deny. The surface going away (or the session locking) answers nothing: the portal
+  remembers nothing and asks again next time.
+- An app's interactive screenshot (the Screenshot portal) is the same region selector;
+  Enter gives the whole screen, Escape gives nothing. An app allowed "at any time"
+  gets the whole screen with nothing shown.

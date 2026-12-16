@@ -23,7 +23,8 @@ fn main() {
         std::env::var_os(sash_shell::greetd::SOCKET_VARIABLE).map(Into::into),
     )
     // The users' pictures from AccountsService (the system bus); only here.
-    .with_pictures(true);
+    .with_pictures(true)
+    .with_backgrounds(Some(sash_shell::login_background::DIR.into()));
     let started = greeter.started();
     let result =
         Runtime::connect_env(greeter, |greeter, ctl| greeter.start(ctl)).and_then(Runtime::run);

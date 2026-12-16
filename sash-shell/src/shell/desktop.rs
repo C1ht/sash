@@ -100,7 +100,8 @@ impl Shell {
                 d.desktop.animated = animated;
                 let size = (self.wallpaper_size.0 as i32, self.wallpaper_size.1 as i32);
                 if size.0 > 0 {
-                    d.desktop.set_area(size, self.dock.side, &self.apps);
+                    d.desktop
+                        .set_area(size, self.dock.side, self.dock.zone(), &self.apps);
                 }
             }
             self.flush_desktop(ctl);
@@ -145,7 +146,8 @@ impl Shell {
         if let Some(d) = &mut self.desktop
             && size.0 > 0
         {
-            d.desktop.set_area(size, self.dock.side, &self.apps);
+            d.desktop
+                .set_area(size, self.dock.side, self.dock.zone(), &self.apps);
         }
         self.flush_desktop(ctl);
     }
@@ -197,7 +199,18 @@ impl Shell {
                 desktop_items::PASTE_TAG,
                 &[uri::GNOME_COPIED, uri::URI_LIST],
             ),
-            Request::ShowInFiles => self.open_files(ctl),
+            Request::ShowInFiles => {
+                // Sash's Files at the desktop folder (owner, 2026-12-16), whatever the
+                // default file manager is; an older compositor only brings Files forward.
+                let folder = self
+                    .desktop_config
+                    .as_ref()
+                    .and_then(|c| c.folder.to_str().map(str::to_owned));
+                match folder {
+                    Some(folder) if ctl.has_files() => ctl.open_in_files(&folder),
+                    _ => self.open_files(ctl),
+                }
+            }
             // Settings cannot be asked for a page yet: it opens where it was.
             Request::Wallpaper => self.open_settings(ctl),
         }
@@ -230,9 +243,7 @@ impl Shell {
                 return;
             }
             Open::Folder(path) => (
-                // Files cannot be pointed at a folder through sash-wm yet: the
-                // folder's default app (Files as an ordinary client when it is the
-                // default).
+                // The folder's default app; Files is pointed at it through sash-wm.
                 recent_files::default_app(&self.apps, sash_files::mime::FOLDER, &lists),
                 path,
             ),
@@ -245,7 +256,7 @@ impl Shell {
             return;
         };
         // A path that is not UTF-8 cannot go through the Exec field codes (nor through
-        // sash-wm to the Text Editor or Gallery).
+        // sash-wm to the Text Editor, Gallery or Files).
         let Some(path) = path.to_str().map(str::to_owned) else {
             return;
         };
@@ -255,6 +266,10 @@ impl Shell {
         }
         if self.apps.gallery == Some(app) && ctl.has_gallery() {
             ctl.open_in_gallery(&path);
+            return;
+        }
+        if self.apps.files_app == Some(app) && ctl.has_files() {
+            ctl.open_in_files(&path);
             return;
         }
         if self.apps.is_built_in(app) {

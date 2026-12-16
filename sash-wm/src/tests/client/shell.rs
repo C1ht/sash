@@ -59,9 +59,43 @@ pub struct ShellEvents {
     pub switcher_selects: Vec<u32>,
     pub switcher_hides: u32,
     pub dismissed: u32,
+    /// press_modifiers events (version 13), in order: their bits.
+    pub press_modifiers: Vec<u32>,
+    /// workspaces events (version 16), in order: (count, active).
+    pub workspaces: Vec<(u32, u32)>,
+    /// window_workspace events (version 16), in order: (identifier, workspace).
+    pub window_workspaces: Vec<(String, u32)>,
+    /// workspace_switcher_show events: (selected, width, height, held).
+    pub ws_shown: Vec<(u32, i32, i32, u32)>,
+    pub ws_selects: Vec<u32>,
+    pub ws_hides: u32,
+    /// screenshot events (version 17), in order: (id, kind, width, height, pixels read
+    /// from offset 0, the memfd's seals).
+    pub screenshots: Vec<Screenshot>,
+    /// screenshot_failed events (version 17), their ids in order.
+    pub screenshots_failed: Vec<u32>,
+}
+
+/// One screenshot event as the test shell read it.
+pub struct Screenshot {
+    pub id: u32,
+    pub kind: u32,
+    pub width: i32,
+    pub height: i32,
+    pub pixels: Vec<u8>,
+    pub seals: i32,
 }
 
 impl ShellEvents {
+    /// The last workspace sash-wm said the window is on.
+    pub fn workspace_of(&self, identifier: &str) -> Option<u32> {
+        self.window_workspaces
+            .iter()
+            .rev()
+            .find(|(id, _)| id == identifier)
+            .map(|(_, w)| *w)
+    }
+
     /// The identifier of the listed window with this title.
     pub fn identifier(&self, title: &str) -> Option<String> {
         self.windows
@@ -188,6 +222,59 @@ impl Dispatch<SashShellV1, ()> for Events {
                 events.shell.switcher_selects.push(selected);
             }
             sash_shell_v1::Event::SwitcherHide => events.shell.switcher_hides += 1,
+            sash_shell_v1::Event::PressModifiers { modifiers } => {
+                let bits = match modifiers {
+                    wayland_client::WEnum::Value(m) => m.bits(),
+                    wayland_client::WEnum::Unknown(u) => u,
+                };
+                events.shell.press_modifiers.push(bits);
+            }
+            sash_shell_v1::Event::Screenshot {
+                id,
+                kind,
+                picture,
+                width,
+                height,
+            } => {
+                use std::os::unix::fs::FileExt;
+                let kind = match kind {
+                    wayland_client::WEnum::Value(k) => k as u32,
+                    wayland_client::WEnum::Unknown(u) => u,
+                };
+                let seals =
+                    nix::fcntl::fcntl(&picture, nix::fcntl::FcntlArg::F_GET_SEALS).unwrap_or(-1);
+                let file = std::fs::File::from(picture);
+                let mut pixels = vec![0u8; (width.max(0) * height.max(0) * 4) as usize];
+                file.read_exact_at(&mut pixels, 0).expect("the picture");
+                events.shell.screenshots.push(Screenshot {
+                    id,
+                    kind,
+                    width,
+                    height,
+                    pixels,
+                    seals,
+                });
+            }
+            sash_shell_v1::Event::ScreenshotFailed { id } => {
+                events.shell.screenshots_failed.push(id);
+            }
+            sash_shell_v1::Event::Workspaces { count, active } => {
+                events.shell.workspaces.push((count, active));
+            }
+            sash_shell_v1::Event::WindowWorkspace {
+                identifier,
+                workspace,
+            } => events.shell.window_workspaces.push((identifier, workspace)),
+            sash_shell_v1::Event::WorkspaceSwitcherShow {
+                selected,
+                width,
+                height,
+                held,
+            } => events.shell.ws_shown.push((selected, width, height, held)),
+            sash_shell_v1::Event::WorkspaceSwitcherSelect { selected } => {
+                events.shell.ws_selects.push(selected);
+            }
+            sash_shell_v1::Event::WorkspaceSwitcherHide => events.shell.ws_hides += 1,
         }
     }
 }
@@ -369,6 +456,58 @@ impl Dispatch<SashGalleryV1, ()> for Events {
     ) {
         match event {
             sash_gallery_v1::Event::Open { path } => events.gallery.got.push(path),
+        }
+    }
+}
+
+// sash_files_v1, as the shell and Files use it.
+
+use crate::tests::sash_client::files::sash_files_v1::{self, SashFilesV1};
+
+/// The folders Files was told to show.
+#[derive(Default)]
+pub struct FilesEvents {
+    pub object: Option<SashFilesV1>,
+    pub got: Vec<String>,
+}
+
+impl Dispatch<SashFilesV1, ()> for Events {
+    fn event(
+        events: &mut Self,
+        _: &SashFilesV1,
+        event: sash_files_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            sash_files_v1::Event::Open { path } => events.files.got.push(path),
+        }
+    }
+}
+
+// sash_software_v1, as Settings and Software use it.
+
+use crate::tests::sash_client::software::sash_software_v1::{self, SashSoftwareV1};
+
+/// The places Software was told to go to.
+#[derive(Default)]
+pub struct SoftwareEvents {
+    pub object: Option<SashSoftwareV1>,
+    pub got: Vec<String>,
+}
+
+impl Dispatch<SashSoftwareV1, ()> for Events {
+    fn event(
+        events: &mut Self,
+        _: &SashSoftwareV1,
+        event: sash_software_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            sash_software_v1::Event::Open { place } => events.software.got.push(place),
         }
     }
 }

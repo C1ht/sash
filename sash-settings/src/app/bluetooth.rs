@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! The Bluetooth page's newer parts (docs/settings-investigation.md, S1): forgetting a
-//! paired device (asked first: it must be paired again to be used), searching for
-//! devices nearby, pairing one, and the pairing agent's questions (confirm a code,
-//! type a code shown here on the device, type a PIN or a code the device shows).
+//! The Bluetooth page (mockup 41; docs/design.md, "Network and Bluetooth pages"):
+//! Bluetooth on or off with the name others see, "My devices" (a tile with the kind's
+//! glyph, the state, the battery where the device reports it, Connect, and a More menu
+//! with Disconnect and Forget), "Nearby" (searching and pairing, the pairing questions
+//! in the dialog of mockup 45 with the large code), and "Files" (receiving files: not
+//! available, Sash has no OBEX service).
 //!
 //! Device names are client text (anyone nearby names their device): shown and used in
 //! accessible names, never logged. A typed PIN is never logged and survives the page
@@ -11,12 +13,38 @@
 
 use sash_shell::system::{
     BluetoothRequest, Reply, Request as SystemRequest,
-    bluetooth::{BluetoothState, Device, DeviceId},
+    bluetooth::{BluetoothState, Device, DeviceId, Kind},
     pairing::{Answer, Ask, valid_passkey, valid_pin},
 };
-use sash_ui::{Align, Node, NodeId, Size, Text, TextLevel, TextStyle};
+use sash_ui::{
+    Align, Insets, Node, NodeId, Paint, Size, Text, TextLevel,
+    controls::{self, Tone},
+    icon::Symbol,
+    theme::Overlay,
+};
 
-use super::{FocusAfter, Reaction, SettingsApp, Target, hairline, space};
+#[allow(unused_imports)]
+use super::*;
+use super::{
+    FocusAfter, Reaction, SettingsApp, Target, hairline,
+    network::{PAGE_ROWS, ROW_GLYPH},
+    space,
+};
+
+/// A device's tile: 28 x 28, radius 8, white 8% (docs/design.md, "Network and
+/// Bluetooth pages").
+const TILE: i32 = 28;
+const TILE_RADIUS: f32 = 8.0;
+/// The battery: an outline 19 x 11 (radius 3, 1.4 wide, secondary) and a fill 7 high
+/// (radius 1.5, primary) as wide as the charge, at most 15; 6 to the percentage.
+const BATTERY: (i32, i32) = (19, 11);
+const BATTERY_RADIUS: f32 = 3.0;
+const BATTERY_RING: f32 = 1.4;
+const BATTERY_INSET: i32 = 2;
+const BATTERY_FILL_RADIUS: f32 = 1.5;
+const BATTERY_GAP: i32 = 6;
+/// The devices' More menu (one open at a time).
+const MORE: &str = "bluetooth.more";
 
 /// A six-digit code as people read it: "123 456".
 pub(super) fn code(n: u32) -> String {
@@ -34,6 +62,43 @@ fn names(d: &Device, label: &str) -> (Text, Text) {
             Text::from(format!("{label} unnamed device")),
         ),
     }
+}
+
+/// The glyph of a kind of device (Tabler has no headphones, mouse or phone glyph in
+/// Sash's set: the nearest ones, docs/design.md).
+fn kind_symbol(kind: Kind) -> Symbol {
+    match kind {
+        Kind::Audio => Symbol::Volume,
+        Kind::Keyboard | Kind::Mouse => Symbol::Keyboard,
+        Kind::Computer | Kind::Display => Symbol::Desktop,
+        Kind::Phone | Kind::Other => Symbol::Bluetooth,
+    }
+}
+
+/// What this page's own controls do (`Target::Act(PageAction::Bluetooth(..))`).
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Action {
+    /// A paired device's More button (its menu: Disconnect, Forget).
+    More(usize),
+}
+
+/// The page's own state (`SettingsApp::own.bluetooth`).
+#[derive(Default)]
+pub(super) struct State {
+    /// The device whose More menu is open.
+    more: Option<usize>,
+}
+
+/// Acts on one of the page's own controls; true: the page is built again.
+pub(super) fn act(app: &mut SettingsApp, action: Action, _out: &mut Reaction) -> bool {
+    match action {
+        Action::More(number) => {
+            let same = app.open == Some(MORE) && app.own.bluetooth.more == Some(number);
+            app.own.bluetooth.more = Some(number);
+            app.open = (!same).then_some(MORE);
+        }
+    }
+    true
 }
 
 impl SettingsApp {
@@ -57,46 +122,182 @@ impl SettingsApp {
         list.iter().find(|d| &d.id == id).cloned()
     }
 
-    /// A paired device's Forget button and, when asked, the question under its row.
-    pub(super) fn forget_controls(&mut self, row: NodeId, group: NodeId, d: &Device) {
-        let number = self.device_number(&d.id);
-        let busy = self.device_busy.is_some() || self.pair_busy.is_some();
-        let (_, name) = names(d, "Forget");
-        let forget = self
-            .ui
-            .add(row, Node::button("Forget").disabled(busy).named(name));
-        self.targets.push((forget, Target::Forget(number)));
-        if self.forget_asking.as_ref() != Some(&d.id) {
-            return;
-        }
-        self.ui.add(group, hairline());
-        let row = self.ui.add(group, self.row_node());
-        self.ui.add(
-            row,
-            Node::label("Forget this device? It has to be paired again to be used.")
-                .level(TextLevel::Secondary)
-                .width(Size::Flex(1)),
-        );
-        let (_, yes) = names(d, "Yes, forget");
-        let yes = self
-            .ui
-            .add(row, Node::button("Yes, forget").accent().named(yes));
-        self.targets.push((yes, Target::ForgetConfirm));
-        let no = self.ui.add(row, Node::button("Cancel"));
-        self.targets.push((no, Target::ForgetCancel));
+    /// A device known by id, paired or nearby.
+    fn device_by_id(&self, id: &DeviceId) -> Option<Device> {
+        let Some(Some(b)) = &self.bluetooth else {
+            return None;
+        };
+        b.devices
+            .iter()
+            .chain(&b.nearby)
+            .find(|d| &d.id == id)
+            .cloned()
     }
 
-    /// "Add a device": Search or Stop, the devices found, and the pairing questions.
-    pub(super) fn add_device_section(&mut self, column: NodeId, state: &BluetoothState) {
-        self.section(column, "Add a device", None);
-        let group = self.group(column);
+    /// A filled button (mockup 41's Connect and Pair) announced as `name`.
+    fn plain_button(
+        &mut self,
+        row: NodeId,
+        label: &'static str,
+        name: Text,
+        disabled: bool,
+    ) -> NodeId {
+        let button = controls::add_button(&mut self.ui, row, label, Tone::Plain, None);
+        self.ui.set_name(button, name);
+        self.ui.set_disabled(button, disabled);
+        button
+    }
+
+    /// The tile with the kind's glyph at the start of a device's row.
+    fn device_tile(&mut self, row: NodeId, kind: Kind) {
+        let tile = self.ui.add(
+            row,
+            Node::stack()
+                .width(Size::Fixed(TILE))
+                .height(Size::Fixed(TILE))
+                .align(Align::Center)
+                .fill(Paint::Overlay(Overlay::Pressed))
+                .radius(TILE_RADIUS),
+        );
+        self.ui.add(
+            tile,
+            Node::icon(self.symbol(kind_symbol(kind)))
+                .icon_size(ROW_GLYPH)
+                .level(TextLevel::Primary),
+        );
+    }
+
+    /// The battery drawn from shapes, then its percentage.
+    fn battery(&mut self, row: NodeId, percent: u8) {
+        let inner = BATTERY.0 - 2 * BATTERY_INSET;
+        let width = ((inner * i32::from(percent.min(100)) + 50) / 100).max(1);
+        let pair = self
+            .ui
+            .add(row, Node::row().spacing(BATTERY_GAP).align(Align::Center));
+        let outline = self.ui.add(
+            pair,
+            Node::row()
+                .width(Size::Fixed(BATTERY.0))
+                .height(Size::Fixed(BATTERY.1))
+                .padding(Insets::all(BATTERY_INSET))
+                .align(Align::Center)
+                .ring(Paint::Text(TextLevel::Secondary), BATTERY_RING)
+                .radius(BATTERY_RADIUS),
+        );
+        self.ui.add(
+            outline,
+            Node::stack()
+                .width(Size::Fixed(width))
+                .height(Size::Fixed(BATTERY.1 - 2 * BATTERY_INSET))
+                .fill(Paint::Text(TextLevel::Primary))
+                .radius(BATTERY_FILL_RADIUS),
+        );
+        self.ui.add(
+            pair,
+            Node::label(format!("{percent}%"))
+                .level(TextLevel::Secondary)
+                .named(format!("Battery {percent}%")),
+        );
+    }
+
+    /// A paired device: its tile, name and state, the battery, Connect when it is not
+    /// connected, and its More menu.
+    fn paired_row(&mut self, group: NodeId, d: &Device) {
+        let number = self.device_number(&d.id);
+        let busy = self.device_busy.as_ref() == Some(&d.id);
+        let any_busy = self.device_busy.is_some() || self.pair_busy.is_some();
         let row = self.ui.add(group, self.row_node());
+        self.device_tile(row, d.kind);
+        let (title, _) = names(d, "");
+        let status = if busy {
+            "Working\u{2026}".to_owned()
+        } else if d.connected && d.kind == Kind::Audio {
+            "Connected, used for sound".to_owned()
+        } else if d.connected {
+            "Connected".to_owned()
+        } else {
+            format!("Not connected, {}", d.kind.word().to_lowercase())
+        };
+        self.pair(row, title, Some(status.into()));
+        if let Some(percent) = d.battery.filter(|_| d.connected) {
+            self.battery(row, percent);
+        }
+        if !d.connected {
+            let (_, name) = names(d, "Connect");
+            let button = self.plain_button(row, "Connect", name, any_busy);
+            self.targets.push((button, Target::Device(number)));
+        }
+        let open = self.open == Some(MORE) && self.own.bluetooth.more == Some(number);
+        let mut items = Vec::new();
+        if d.connected {
+            items.push((Text::from("Disconnect"), Target::Device(number)));
+        }
+        items.push((Text::from("Forget"), Target::Forget(number)));
+        let (_, more) = names(d, "More for");
+        self.more_button(
+            row,
+            more,
+            Target::Act(PageAction::Bluetooth(Action::More(number))),
+            (open && !any_busy).then_some((MORE, items)),
+        );
+    }
+
+    /// "Nearby": the devices found while searching, each with Pair, and Search.
+    fn nearby_section(&mut self, column: NodeId, state: &BluetoothState) {
         let searching = state.discovering;
+        self.section(
+            column,
+            "Nearby",
+            searching.then(|| Text::from("Looking for devices")),
+        );
+        let group = self.group(column);
+        let pairing = self.pair_busy.clone();
+        // What fits below My devices (PAGE_ROWS); the device being paired always shows.
+        let room = PAGE_ROWS
+            .saturating_sub(3 + state.devices.len().min(PAGE_ROWS - 4))
+            .max(1);
+        let shown: Vec<Device> = state
+            .nearby
+            .iter()
+            .filter(|d| match &pairing {
+                Some(p) => &d.id == p,
+                None => searching,
+            })
+            .take(room)
+            .cloned()
+            .collect();
+        for d in &shown {
+            let number = self.device_number(&d.id);
+            let this = pairing.as_ref() == Some(&d.id);
+            let row = self.ui.add(group, self.row_node());
+            self.device_tile(row, d.kind);
+            let (title, button_name) = names(d, "Pair with");
+            let detail = if this {
+                "Pairing\u{2026}"
+            } else {
+                d.kind.word()
+            };
+            self.pair(row, title, Some(detail.into()));
+            let busy = pairing.is_some() || self.device_busy.is_some();
+            let button = self.plain_button(row, "Pair", button_name, busy);
+            self.targets.push((button, Target::Pair(number)));
+            self.ui.add(group, hairline());
+        }
+        let row = self.ui.add(group, self.row_node());
+        self.row_glyph(row, Symbol::Search);
         self.text_pair(
             row,
-            "Search for devices",
+            if searching {
+                "Searching"
+            } else {
+                "Search for devices"
+            },
             Some(if searching {
-                "Searching. Put the device in pairing mode."
+                if shown.is_empty() {
+                    "Nothing found yet. Put the device in pairing mode."
+                } else {
+                    "Put the device in pairing mode."
+                }
             } else {
                 "Find devices nearby to pair."
             }),
@@ -117,113 +318,6 @@ impl SettingsApp {
                 }),
         );
         self.targets.push((button, target));
-        let pairing = self.pair_busy.clone();
-        let shown: Vec<Device> = state
-            .nearby
-            .iter()
-            .filter(|d| searching || pairing.as_ref() == Some(&d.id))
-            .cloned()
-            .collect();
-        if searching && shown.is_empty() {
-            self.ui.add(group, hairline());
-            let row = self.ui.add(group, self.row_node());
-            self.ui.add(
-                row,
-                Node::label("No devices found yet.").level(TextLevel::Secondary),
-            );
-        }
-        for d in &shown {
-            self.ui.add(group, hairline());
-            let number = self.device_number(&d.id);
-            let this = pairing.as_ref() == Some(&d.id);
-            let row = self.ui.add(group, self.row_node());
-            let text = self
-                .ui
-                .add(row, Node::column().spacing(2).width(Size::Flex(1)));
-            let (title, button_name) = names(d, "Pair");
-            self.ui
-                .add(text, Node::label(title).text_style(TextStyle::LABEL));
-            let detail = if this {
-                "Pairing\u{2026}".to_owned()
-            } else {
-                d.kind.word().to_owned()
-            };
-            self.ui
-                .add(text, Node::label(detail).level(TextLevel::Secondary));
-            let button = self.ui.add(
-                row,
-                Node::button("Pair")
-                    .disabled(pairing.is_some() || self.device_busy.is_some())
-                    .named(button_name),
-            );
-            self.targets.push((button, Target::Pair(number)));
-            if this {
-                self.pairing_question(group);
-            }
-        }
-    }
-
-    /// The agent's open question, under the device being paired.
-    fn pairing_question(&mut self, group: NodeId) {
-        let ask = self.pair_ask.clone();
-        if ask == Ask::None {
-            return;
-        }
-        self.ui.add(group, hairline());
-        let row = self.ui.add(group, self.row_node());
-        let say = |app: &mut Self, row: NodeId, text: String| {
-            app.ui.add(
-                row,
-                Node::label(text)
-                    .text_style(TextStyle::LABEL)
-                    .width(Size::Flex(1)),
-            );
-        };
-        match ask {
-            Ask::None => {}
-            Ask::Confirm(n) => {
-                say(self, row, format!("Does the device show {}?", code(n)));
-                let yes = self.ui.add(row, Node::button("Yes, pair").accent());
-                self.targets.push((yes, Target::PairAnswer(true)));
-                let no = self.ui.add(row, Node::button("No"));
-                self.targets.push((no, Target::PairAnswer(false)));
-            }
-            Ask::Show(n) => say(
-                self,
-                row,
-                format!("Type {} on the device, then press Enter.", code(n)),
-            ),
-            Ask::ShowPin(pin) => say(
-                self,
-                row,
-                format!("Type {pin} on the device, then press Enter."),
-            ),
-            Ask::Pin | Ask::Passkey => {
-                let (label, hint) = if ask == Ask::Pin {
-                    ("PIN", "Type the PIN the device shows or its manual gives.")
-                } else {
-                    ("Code", "Type the code the device shows.")
-                };
-                let column = self.ui.add(
-                    row,
-                    Node::column()
-                        .spacing(8)
-                        .width(Size::Flex(1))
-                        .align(Align::Start),
-                );
-                self.ui
-                    .add(column, Node::label(hint).text_style(TextStyle::LABEL));
-                let line = self
-                    .ui
-                    .add(column, Node::row().spacing(8).align(Align::Center));
-                let field = self.ui.add(line, Node::text_field(label, None).small());
-                self.pin_field = Some(field);
-                let send = self.ui.add(line, Node::button("Pair").accent());
-                self.targets.push((send, Target::PairCode));
-                let cancel = self.ui.add(line, Node::button("Cancel"));
-                self.targets.push((cancel, Target::PairAnswer(false)));
-            }
-        }
     }
 
     /// A Bluetooth control on this page was used; true: the page is made again.
@@ -254,6 +348,8 @@ impl SettingsApp {
             }
             Target::PairAnswer(yes) => {
                 self.pair_ask = Ask::None;
+                // The device's row waits while pairing: the keyboard goes to the top.
+                self.focus_after = Some(FocusAfter::Target(Target::BluetoothSwitch));
                 send(
                     out,
                     BluetoothRequest::Answer(if yes { Answer::Yes } else { Answer::No }),
@@ -284,6 +380,7 @@ impl SettingsApp {
                 }
                 self.bluetooth_note = None;
                 self.pair_ask = Ask::None;
+                self.focus_after = Some(FocusAfter::Target(Target::BluetoothSwitch));
                 send(out, BluetoothRequest::Answer(Answer::Text(typed)));
             }
             Target::Forget(number) => {
@@ -291,6 +388,7 @@ impl SettingsApp {
                     return false;
                 };
                 self.bluetooth_note = None;
+                self.open = None;
                 self.forget_asking = Some(d.id);
             }
             Target::ForgetConfirm => {
@@ -300,7 +398,14 @@ impl SettingsApp {
                 self.device_busy = Some(id.clone());
                 send(out, BluetoothRequest::Forget(id));
             }
-            Target::ForgetCancel => self.forget_asking = None,
+            Target::ForgetCancel => {
+                if let Some(id) = self.forget_asking.take() {
+                    let number = self.device_number(&id);
+                    self.focus_after = Some(FocusAfter::Target(Target::Act(
+                        PageAction::Bluetooth(Action::More(number)),
+                    )));
+                }
+            }
             _ => return false,
         }
         true
@@ -339,11 +444,309 @@ impl SettingsApp {
             self.rebuild();
         }
     }
+
+    /// Bluetooth (main.rs: BlueZ).
+    pub fn with_bluetooth(mut self, backend: Option<Box<dyn Bluetooth>>) -> Self {
+        self.bluetooth_offered = backend.is_some();
+        self.bluetooth_backend = backend;
+        self.rebuild();
+        self
+    }
+
+    /// A new Bluetooth state (from the system thread; tests call it directly).
+    pub fn set_bluetooth(&mut self, state: Option<BluetoothState>) {
+        let new = Some(state);
+        if new == self.bluetooth {
+            return;
+        }
+        self.bluetooth = new;
+        if self.page == Page::Bluetooth {
+            self.rebuild();
+        }
+    }
+
+    /// A connect or disconnect ended (from the system thread; tests call it).
+    pub fn device_done(&mut self, device: DeviceId, ok: bool) {
+        if self.device_busy.as_ref() == Some(&device) {
+            self.device_busy = None;
+        }
+        self.bluetooth_note = (!ok).then_some(
+            "Could not reach the device. Check that it is on and nearby, then try again.",
+        );
+        if self.page == Page::Bluetooth {
+            self.rebuild();
+        }
+    }
+
+    /// The Bluetooth page.
+    pub(super) fn bluetooth_page(&mut self, column: NodeId) {
+        if !self.bluetooth_offered {
+            self.section(column, "Not available yet", None);
+            let group = self.group(column);
+            self.sentence_row(group, "Bluetooth needs BlueZ.");
+            return;
+        }
+        let Some(state) = self.bluetooth.clone() else {
+            self.section(column, "Bluetooth", None);
+            let group = self.group(column);
+            self.sentence_row(group, "Reading\u{2026}");
+            return;
+        };
+        let Some(state) = state else {
+            self.section(column, "Not available", None);
+            let group = self.group(column);
+            self.sentence_row(
+                group,
+                "Bluetooth needs BlueZ and a Bluetooth adapter; neither answered.",
+            );
+            return;
+        };
+        self.ui.add(column, space(21));
+        let group = self.group(column);
+        let row = self.ui.add(group, self.row_node());
+        let detail: Text = if state.blocked {
+            "Turned off by a switch".into()
+        } else if !state.powered {
+            "Off".into()
+        } else if let Some(alias) = &state.alias {
+            Text::Client(alias.prefixed("Other devices see this computer as"))
+        } else {
+            "On".into()
+        };
+        self.pair(row, "Bluetooth".into(), Some(detail));
+        // Not "Bluetooth": the sidebar's page has that name.
+        let switch = Node::toggle(state.powered)
+            .named("Bluetooth power")
+            .disabled(state.blocked);
+        let id = self.ui.add(row, switch);
+        self.targets.push((id, Target::BluetoothSwitch));
+        if !state.powered {
+            return;
+        }
+        self.section(column, "My devices", None);
+        let group = self.group(column);
+        if state.devices.is_empty() {
+            self.sentence_row(group, "No paired devices yet. Search for them below.");
+        }
+        // What fits (PAGE_ROWS): the switch, Search, Files and one nearby row first.
+        let room = PAGE_ROWS - 4;
+        let visible = if state.devices.len() > room {
+            room - 1
+        } else {
+            room
+        };
+        for (i, d) in state.devices.iter().take(visible).enumerate() {
+            if i > 0 {
+                self.ui.add(group, hairline());
+            }
+            self.paired_row(group, d);
+        }
+        let more = state.devices.len().saturating_sub(visible);
+        if more > 0 {
+            self.ui.add(group, hairline());
+            self.sentence_row(
+                group,
+                if more == 1 {
+                    "1 more paired device is not listed."
+                } else {
+                    "More paired devices are not listed."
+                },
+            );
+        }
+        self.nearby_section(column, &state);
+        if let Some(text) = self.bluetooth_note
+            && self.pair_ask == Ask::None
+        {
+            self.note_below(column, text);
+        }
+        self.section(column, "Files", None);
+        let group = self.group(column);
+        let row = self.ui.add(group, self.row_node());
+        self.text_pair(
+            row,
+            "Receive files from paired devices",
+            Some("Not available: Sash has no Bluetooth file service yet"),
+        );
+        let id = self.ui.add(
+            row,
+            Node::toggle(false)
+                .named("Receive files from paired devices")
+                .disabled(true),
+        );
+        let _ = id;
+    }
+
+    /// The page's dialog: Forget (red, asked first) or the pairing question.
+    fn bluetooth_dialog(&mut self, layer: NodeId) -> bool {
+        if let Some(id) = self.forget_asking.clone() {
+            let Some(d) = self.device_by_id(&id) else {
+                return false;
+            };
+            let (_, title) = names(&d, "Forget");
+            let title = match title {
+                Text::Client(c) => Text::Client(c.suffixed("?")),
+                Text::Own(o) => Text::from(format!("{o}?")),
+            };
+            let dialog = controls::add_dialog(
+                &mut self.ui,
+                layer,
+                title,
+                Some("It has to be paired again before it can be used.".into()),
+            );
+            let (cancel, forget) = controls::add_dialog_buttons(
+                &mut self.ui,
+                &dialog,
+                "Cancel",
+                "Forget",
+                Tone::Danger,
+            );
+            self.targets.push((cancel, Target::ForgetCancel));
+            self.targets.push((forget, Target::ForgetConfirm));
+            return true;
+        }
+        let ask = self.pair_ask.clone();
+        let Some(id) = self.pair_busy.clone().filter(|_| ask != Ask::None) else {
+            return false;
+        };
+        let Some(d) = self.device_by_id(&id) else {
+            return false;
+        };
+        let (_, title) = names(&d, "Pair with");
+        let (title, message): (Text, &'static str) = match (&ask, title) {
+            (Ask::Confirm(_), Text::Client(c)) => (
+                Text::Client(c.suffixed("?")),
+                "Check that the device shows the same code, then confirm on both.",
+            ),
+            (Ask::Confirm(_), Text::Own(o)) => (
+                Text::from(format!("{o}?")),
+                "Check that the device shows the same code, then confirm on both.",
+            ),
+            (Ask::Show(_) | Ask::ShowPin(_), t) => {
+                (t, "Type this code on the device, then press Enter on it.")
+            }
+            (Ask::Pin, t) => (t, "Type the PIN the device shows or its manual gives."),
+            (_, t) => (t, "Type the code the device shows."),
+        };
+        let dialog = controls::add_dialog(&mut self.ui, layer, title, Some(message.into()));
+        match &ask {
+            Ask::Confirm(n) | Ask::Show(n) => {
+                controls::add_code(&mut self.ui, dialog.body, &code(*n));
+            }
+            Ask::ShowPin(pin) => {
+                self.ui.add(
+                    dialog.body,
+                    Node::label(pin.clone()).text_style(sash_ui::TextStyle::CODE),
+                );
+            }
+            Ask::Pin | Ask::Passkey => {
+                let label = if ask == Ask::Pin { "PIN" } else { "Code" };
+                let field = self.ui.add(
+                    dialog.body,
+                    Node::text_field(label, None)
+                        .small()
+                        .named(label)
+                        .width(Size::Flex(1)),
+                );
+                self.pin_field = Some(field);
+                self.targets.push((field, Target::PairCode));
+                if let Some(text) = self.bluetooth_note {
+                    self.ui
+                        .add(dialog.body, Node::label(text).level(TextLevel::Secondary));
+                }
+            }
+            Ask::None => {}
+        }
+        match ask {
+            Ask::Show(_) | Ask::ShowPin(_) => {
+                let cancel =
+                    controls::add_button(&mut self.ui, dialog.buttons, "Cancel", Tone::Plain, None);
+                self.targets.push((cancel, Target::PairAnswer(false)));
+            }
+            Ask::Pin | Ask::Passkey => {
+                let (cancel, pair) = controls::add_dialog_buttons(
+                    &mut self.ui,
+                    &dialog,
+                    "Cancel",
+                    "Pair",
+                    Tone::Accent,
+                );
+                self.targets.push((cancel, Target::PairAnswer(false)));
+                self.targets.push((pair, Target::PairCode));
+            }
+            _ => {
+                let (cancel, pair) = controls::add_dialog_buttons(
+                    &mut self.ui,
+                    &dialog,
+                    "Cancel",
+                    "Pair",
+                    Tone::Accent,
+                );
+                self.targets.push((cancel, Target::PairAnswer(false)));
+                self.targets.push((pair, Target::PairAnswer(true)));
+            }
+        }
+        true
+    }
 }
 
-/// Space under the lists before a note.
-pub(super) fn gap() -> Node {
-    space(10)
+/// The page in the sidebar and in search.
+pub(super) const PAGE: PageInfo = PageInfo::new(
+    Page::Bluetooth,
+    "Bluetooth",
+    Symbol::Bluetooth,
+    "Mice, keyboards, headphones and phones.",
+    SettingsApp::bluetooth_page,
+)
+.status(status)
+.leave(leave)
+.escape(escape)
+.dialog(dialog)
+.terms("devices headphones mouse keyboard phone pair battery")
+.rows(&[
+    find("Bluetooth", "devices on off"),
+    find("My devices", "paired headphones mouse keyboard battery"),
+    find(
+        "Search for devices",
+        "pair add nearby headphones mouse keyboard",
+    ),
+    find("Receive files from paired devices", "obex send transfer"),
+]);
+
+fn leave(app: &mut SettingsApp, _to: Page, _out: &mut Reaction) {
+    app.own.bluetooth.more = None;
+}
+
+/// Escape closes the open dialog: Forget is cancelled, a pairing question is answered
+/// No (the pairing ends).
+fn escape(app: &mut SettingsApp) -> bool {
+    if let Some(id) = app.forget_asking.take() {
+        let number = app.device_number(&id);
+        app.focus_after = Some(FocusAfter::Target(Target::Act(PageAction::Bluetooth(
+            Action::More(number),
+        ))));
+        return true;
+    }
+    if app.pair_busy.is_some() && app.pair_ask != Ask::None {
+        app.pair_ask = Ask::None;
+        app.focus_after = Some(FocusAfter::Target(Target::BluetoothSwitch));
+        if let Some(system) = &app.system {
+            system.send(SystemRequest::Bluetooth(BluetoothRequest::Answer(
+                Answer::No,
+            )));
+        }
+        return true;
+    }
+    false
+}
+
+fn dialog(app: &mut SettingsApp, layer: NodeId) -> bool {
+    app.bluetooth_dialog(layer)
+}
+
+/// The sidebar's value: On or Off (nothing without an adapter or a first reading).
+fn status(app: &SettingsApp) -> Option<Text> {
+    let state = app.bluetooth.as_ref()?.as_ref()?;
+    Some(if state.powered { "On" } else { "Off" }.into())
 }
 
 #[cfg(test)]

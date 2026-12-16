@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<protocol name="sash_files_v1">
+  <copyright>
+    Copyright The Sash Authors. Licensed under the Apache License, Version 2.0.
+  </copyright>
+
+  <description summary="open folders in Files">
+    Files is started by the compositor with a small privileged role (it reads the
+    settings and asks for blur); several copies may run (owner, 2026-12-16). When
+    Files is the default app for folders, the shell opens a folder in it through the
+    compositor: it sends the path, the compositor starts Files when it is not running
+    and passes the path on (owner, 2026-12-16; as sash_text_editor_v1 and
+    sash_gallery_v1 do for the Text Editor and Gallery). This privileged protocol is
+    offered only to the shell and Files; every other client neither sees nor can bind
+    it. Version 1. Changes are made by adding a new version.
+
+    With several copies running, a path goes to the copy whose window was focused most
+    recently (else the copy that bound last), and that window is brought forward.
+
+    A path is the user's own data: the compositor never opens, logs or records it, and
+    passes it on unchanged.
+  </description>
+
+  <interface name="sash_files_v1" version="1">
+    <description summary="open folders in Files"/>
+
+    <request name="destroy" type="destructor">
+      <description summary="stop using the protocol"/>
+    </request>
+
+    <request name="open">
+      <description summary="open a folder in Files">
+        Sent by the shell: the absolute path of a folder to show, at most 4096 bytes.
+        Files is started when it is not running; the path waits for it (at most 16
+        paths wait; more are dropped). A path that is empty, relative or longer is
+        ignored. Ignored from Files itself.
+      </description>
+      <arg name="path" type="string"/>
+    </request>
+
+    <event name="open">
+      <description summary="show a folder">
+        Sent to Files only: show this folder (an absolute path, as the shell sent it).
+        A path that is not a folder shows its parent folder with it selected.
+      </description>
+      <arg name="path" type="string"/>
+    </event>
+  </interface>
+</protocol>

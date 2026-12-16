@@ -88,10 +88,13 @@ pub enum Symbol {
     RotateRight,
     Flip,
     Movie,
+    Location,
+    Camera,
+    Shield,
 }
 
 impl Symbol {
-    pub const ALL: [Symbol; 75] = [
+    pub const ALL: [Symbol; 78] = [
         Symbol::Power,
         Symbol::Restart,
         Symbol::Suspend,
@@ -167,6 +170,9 @@ impl Symbol {
         Symbol::RotateRight,
         Symbol::Flip,
         Symbol::Movie,
+        Symbol::Location,
+        Symbol::Camera,
+        Symbol::Shield,
     ];
 
     /// The Tabler file name (without ".svg").
@@ -247,6 +253,9 @@ impl Symbol {
             Symbol::RotateRight => "rotate-clockwise",
             Symbol::Flip => "flip-horizontal",
             Symbol::Movie => "movie",
+            Symbol::Location => "map-pin",
+            Symbol::Camera => "camera",
+            Symbol::Shield => "shield",
         }
     }
 
@@ -328,6 +337,9 @@ impl Symbol {
             Symbol::RotateRight => "Rotate",
             Symbol::Flip => "Flip",
             Symbol::Movie => "Video",
+            Symbol::Location => "Location",
+            Symbol::Camera => "Camera",
+            Symbol::Shield => "Shield",
         }
     }
 
@@ -410,6 +422,9 @@ impl Symbol {
             Symbol::RotateRight => include_bytes!("../../icons/tabler/rotate-clockwise.svg"),
             Symbol::Flip => include_bytes!("../../icons/tabler/flip-horizontal.svg"),
             Symbol::Movie => include_bytes!("../../icons/tabler/movie.svg"),
+            Symbol::Location => include_bytes!("../../icons/tabler/map-pin.svg"),
+            Symbol::Camera => include_bytes!("../../icons/tabler/camera.svg"),
+            Symbol::Shield => include_bytes!("../../icons/tabler/shield.svg"),
         }
     }
 }

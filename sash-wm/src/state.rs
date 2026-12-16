@@ -91,6 +91,8 @@ pub struct Sash {
     pub layers: crate::layer_shell::Layers,
     /// Clipboard and drag and drop (M10).
     pub clipboard: crate::data_device::DataDevices,
+    /// Xwayland and the X11 window manager (xwayland.rs).
+    pub xwayland: crate::xwayland::Xwayland,
     pub dmabufs: Dmabufs,
     pub cursor: Cursor,
     /// Set when sash-wm must exit with an error (renderer recovery gave up).
@@ -138,15 +140,27 @@ pub struct Sash {
     pub text_editor: crate::text_editor::Relay,
     /// Gallery's bindings and the pictures waiting for it (gallery.rs).
     pub gallery: crate::gallery::Relay,
+    /// Files' bindings and the folders waiting for it (files.rs).
+    pub files: crate::files::Relay,
+    /// Software's bindings and the places waiting for it (software.rs).
+    pub software: crate::software::Relay,
     /// The System monitor's bindings and who does not answer pings (system_monitor.rs).
     pub system_monitor: crate::system_monitor::Monitor,
     pub switcher: crate::switcher::Switcher,
+    /// Screenshots waiting for a frame (screenshot.rs).
+    pub screenshots: crate::screenshot::Screenshots,
+    /// The workspace switcher (Super+Tab; workspace_switcher.rs).
+    pub workspace_switcher: crate::workspace_switcher::WorkspaceSwitcher,
     /// sash-shell's process (shell_process.rs).
     pub shell_process: crate::shell_process::ShellProcess,
     /// `sash-wm --greeter` (greeter.rs): the login screen's process; None otherwise.
     pub greeter: Option<crate::greeter::Greeter>,
     /// xdg-activation tokens (activation.rs).
     pub activation: smithay::wayland::xdg_activation::XdgActivationState,
+    /// Pointer lock and confinement (pointer_lock.rs).
+    pub pointer_lock: crate::pointer_lock::PointerLock,
+    /// xdg-foreign's exported windows and the modal-dialog focus rule (xdg_hints.rs).
+    pub xdg_hints: crate::xdg_hints::XdgHints,
     pub keybinds: Keybinds,
 
     /// Process start; the clock for frame callback timestamps and startup time.
@@ -195,11 +209,17 @@ impl Sash {
         crate::blur::advertise(&display_handle);
         crate::text_editor::advertise(&display_handle);
         crate::gallery::advertise(&display_handle);
+        crate::files::advertise(&display_handle);
+        crate::software::advertise(&display_handle);
         crate::system_monitor::advertise(&display_handle);
         crate::session_lock::advertise(&display_handle);
         let activation =
             smithay::wayland::xdg_activation::XdgActivationState::new::<Sash>(&display_handle);
         let clipboard = crate::data_device::DataDevices::new(&display_handle);
+        crate::pointer_lock::advertise(&display_handle);
+        crate::surface_hints::advertise(&display_handle);
+        let xdg_hints = crate::xdg_hints::advertise(&display_handle);
+        let xwayland = crate::xwayland::Xwayland::new(&display_handle);
         let mut idle = crate::idle::Idle::default();
         idle.advertise(&display_handle);
         let mut seat = protocols.seat.new_wl_seat(&display_handle, "seat0");
@@ -220,6 +240,7 @@ impl Sash {
             popups: Popups::default(),
             layers: Default::default(),
             clipboard,
+            xwayland,
             dmabufs: Dmabufs::default(),
             cursor: Cursor::default(),
             cursor_theme: crate::cursor_theme::CursorTheme::system(),
@@ -243,9 +264,15 @@ impl Sash {
             window_list,
             text_editor: crate::text_editor::Relay::default(),
             gallery: crate::gallery::Relay::default(),
+            files: crate::files::Relay::default(),
+            software: crate::software::Relay::default(),
             system_monitor: Default::default(),
             switcher: Default::default(),
+            screenshots: Default::default(),
+            workspace_switcher: Default::default(),
             activation,
+            pointer_lock: Default::default(),
+            xdg_hints,
             shell_process: Default::default(),
             greeter: None,
             keybinds: Keybinds::new(modifier, socket_name),

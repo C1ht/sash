@@ -66,21 +66,48 @@ pub fn to_device(rect: Rect, scale: f32) -> Rect {
     Rect::new(x, y, edge(rect.right()) - x, edge(rect.bottom()) - y)
 }
 
-/// A rectangle with rounded corners, `radius` clamped to half the shorter side.
+/// The step every point of a rounded shape is put on: 1/256 of a pixel, the finest
+/// position tiny-skia's anti-aliasing tells apart (its edges are fixed point at 4 x 64
+/// steps a pixel, the float cut down, not rounded).
+const PATH_GRID: f32 = 256.0;
+
+/// `v` cut down to the path grid. A rounded shape is rasterised in a scratch pixmap of
+/// its bounds, and the split shapes rasterise each corner in one of its own, so the
+/// same path is moved by different whole pixels. tiny-skia looks for a curve's turning
+/// points in floating point on the moved coordinates, and a quarter circle has one
+/// exactly at its end: off the grid, the rounding of the move decided whether that end
+/// was cut off as a separate piece, and a corner pixel came out a level apart from the
+/// whole shape's (found by the property test: a 2 px ring of radius 48.7, a fill of
+/// radius 44.2). On the grid every point moves exactly, tiny-skia's turning-point sums
+/// of them are exact too (for coordinates under 2^15, past any output), an end stays an
+/// end in every pixmap, and the shape draws the same wherever it is.
+fn on_grid(v: f32) -> f32 {
+    (v * PATH_GRID).floor() / PATH_GRID
+}
+
+/// A rectangle with rounded corners, `radius` clamped to half the shorter side, every
+/// point on the path grid.
 fn rounded(rect: Rect, radius: f32, pb: &mut PathBuilder) {
     let (x, y, w, h) = (rect.x as f32, rect.y as f32, rect.w as f32, rect.h as f32);
     let r = radius.clamp(0.0, w.min(h) / 2.0);
     // The cubic Bezier approximation of a quarter circle.
     let k = r * 0.552_284_8;
-    pb.move_to(x + r, y);
-    pb.line_to(x + w - r, y);
-    pb.cubic_to(x + w - r + k, y, x + w, y + r - k, x + w, y + r);
-    pb.line_to(x + w, y + h - r);
-    pb.cubic_to(x + w, y + h - r + k, x + w - r + k, y + h, x + w - r, y + h);
-    pb.line_to(x + r, y + h);
-    pb.cubic_to(x + r - k, y + h, x, y + h - r + k, x, y + h - r);
-    pb.line_to(x, y + r);
-    pb.cubic_to(x, y + r - k, x + r - k, y, x + r, y);
+    let g = on_grid;
+    let cubic = |pb: &mut PathBuilder, p: [f32; 6]| {
+        pb.cubic_to(g(p[0]), g(p[1]), g(p[2]), g(p[3]), g(p[4]), g(p[5]));
+    };
+    pb.move_to(g(x + r), g(y));
+    pb.line_to(g(x + w - r), g(y));
+    cubic(pb, [x + w - r + k, y, x + w, y + r - k, x + w, y + r]);
+    pb.line_to(g(x + w), g(y + h - r));
+    cubic(
+        pb,
+        [x + w, y + h - r + k, x + w - r + k, y + h, x + w - r, y + h],
+    );
+    pb.line_to(g(x + r), g(y + h));
+    cubic(pb, [x + r - k, y + h, x, y + h - r + k, x, y + h - r]);
+    pb.line_to(g(x), g(y + r));
+    cubic(pb, [x, y + r - k, x + r - k, y, x + r, y]);
     pb.close();
 }
 
@@ -928,6 +955,56 @@ mod tests {
                 c.fill_rounded_whole(rect, 9.5, color)
             });
             assert!(split == whole, "alpha {a}");
+        }
+    }
+
+    /// The paths of a rounded fill and a ring rasterise to the same pixels, moved, when
+    /// tiny-skia moves them by whole pixels: what the split shapes rely on, since each
+    /// corner is rasterised moved by the shape's size less the corner. Off the path grid
+    /// the fill the property test found (radius 44.2) differs at most of these offsets
+    /// (from 9 to 47 pixels down: its corner's coordinates then cross 64).
+    #[test]
+    fn a_rounded_path_draws_the_same_moved_by_whole_pixels() {
+        let cases = [
+            (Rect::sized(90, 100), 44.235_027, 0),
+            (Rect::sized(151, 112), 48.721_622, 2),
+            (Rect::sized(57, 116), 60.973_785, 1),
+            (Rect::sized(83, 19), 10.177_534, 0),
+        ];
+        let pad = 70;
+        for (rect, radius, width) in cases {
+            let (path, rule) = if width == 0 {
+                let mut pb = PathBuilder::new();
+                rounded(rect, radius, &mut pb);
+                (pb.finish().unwrap(), FillRule::Winding)
+            } else {
+                (ring_path(rect, radius, width).unwrap(), FillRule::EvenOdd)
+            };
+            let (pw, ph) = ((rect.w + pad) as u32, (rect.h + pad) as u32);
+            let drawn_at = |dx: i32, dy: i32| {
+                let mut pixmap = Pixmap::new(pw, ph).unwrap();
+                let mut paint = Paint::default();
+                paint.set_color_rgba8(0, 0, 0, 255);
+                paint.anti_alias = true;
+                let shift = Transform::from_translate(dx as f32, dy as f32);
+                pixmap.fill_path(&path, &paint, rule, shift, None);
+                (0..rect.h)
+                    .flat_map(|y| (0..rect.w).map(move |x| (x, y)))
+                    .map(|(x, y)| {
+                        let p = pixmap.pixel((x + dx) as u32, (y + dy) as u32).unwrap();
+                        p.alpha()
+                    })
+                    .collect::<Vec<u8>>()
+            };
+            let home = drawn_at(0, 0);
+            for d in 1..pad {
+                for (dx, dy) in [(d, 0), (0, d), (d, d)] {
+                    assert!(
+                        drawn_at(dx, dy) == home,
+                        "r {radius} w {width} moved by {dx}, {dy}"
+                    );
+                }
+            }
         }
     }
 

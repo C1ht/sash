@@ -11,7 +11,9 @@ mod desktop_items;
 mod display_modes;
 mod dmabuf;
 mod dnd;
+mod dock_settings;
 mod files_app;
+mod files_open;
 mod floating;
 mod focus;
 mod gallery;
@@ -24,11 +26,13 @@ mod limits;
 mod lock_screen;
 mod look;
 mod motion;
+mod new_instances;
 mod night_light;
 mod panel;
 mod placement;
 mod popups;
 mod power;
+mod protocols;
 mod real_clients;
 #[cfg(feature = "debug-record")]
 mod record;
@@ -36,11 +40,13 @@ mod reference;
 #[cfg(feature = "debug-record")]
 mod replay;
 mod sash_client;
+mod screenshots;
 mod session_lock;
 mod settings_app;
 mod shell_app;
 mod shell_protocol;
 mod snapping;
+mod software_open;
 mod switcher;
 mod system_monitor;
 mod text_editor;
@@ -51,6 +57,9 @@ mod trust;
 mod usable_area;
 mod widgets;
 mod window_size;
+mod workspace_shell;
+mod workspaces;
+mod xwayland;
 
 use std::{sync::mpsc, thread};
 

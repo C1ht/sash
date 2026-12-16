@@ -123,6 +123,10 @@ pub struct Launcher {
     all_slot: NodeId,
     grid: NodeId,
     files: NodeId,
+    /// The "Recent files" header (empty while the section is hidden).
+    files_head: NodeId,
+    /// Whether the recent files show (`privacy.recent_files` on; owner, 2026-12-16).
+    recent_shown: bool,
     footer: NodeId,
     targets: Vec<(NodeId, Target)>,
     mode: Mode,
@@ -223,10 +227,6 @@ impl Launcher {
                 .padding(inset_left(HEADER_INSET))
                 .align(Align::Center),
         );
-        ui.add(
-            files_head,
-            Node::label("Recent files").text_style(TextStyle::HEADER),
-        );
         ui.add(root, space(GAP));
         let files = ui.add(
             root,
@@ -264,6 +264,8 @@ impl Launcher {
             all_slot,
             grid,
             files,
+            files_head,
+            recent_shown: true,
             footer,
             targets: Vec::new(),
             mode: Mode::Pinned,
@@ -374,12 +376,34 @@ impl Launcher {
         self.footer_state = Footer::Normal;
         self.recent = files
             .into_iter()
+            .filter(|_| self.recent_shown)
             .take(crate::recent_files::SHOWN)
             .map(|(file, app)| Shown { file, app })
             .collect();
         self.rebuild(apps);
         self.ui.set_focus(Some(self.field));
         let _ = self.ui.take_events();
+    }
+
+    /// Shows the recent files section, or hides it (`privacy.recent_files` off: no
+    /// header, no list, nothing read). Takes effect at the next `reset` or `rebuild`.
+    pub fn set_recent_shown(&mut self, shown: bool) {
+        self.recent_shown = shown;
+        let (head, list) = if shown {
+            (Size::Fixed(SECTION), Size::Fixed(2 * ROW + GAP))
+        } else {
+            (Size::Fixed(0), Size::Fixed(0))
+        };
+        self.ui.set_height(self.files_head, head);
+        self.ui.set_height(self.files, list);
+        if !shown {
+            self.recent.clear();
+        }
+    }
+
+    /// Whether the recent files section shows (tests).
+    pub fn recent_shown(&self) -> bool {
+        self.recent_shown
     }
 
     /// Rebuilds the grid, the recent files and the footer from the state.
@@ -394,7 +418,14 @@ impl Launcher {
         let focused = self.ui.focused();
         let focused_target = focused.and_then(|f| self.target(f));
         self.targets.clear();
-        for parent in [self.hint, self.all_slot, self.grid, self.files, self.footer] {
+        for parent in [
+            self.hint,
+            self.all_slot,
+            self.grid,
+            self.files_head,
+            self.files,
+            self.footer,
+        ] {
             let children = self
                 .ui
                 .tree()
@@ -485,7 +516,13 @@ impl Launcher {
         }
         // The recent files, two to a row.
         let now = crate::recents::now();
-        if self.recent.is_empty() {
+        if self.recent_shown {
+            self.ui.add(
+                self.files_head,
+                Node::label("Recent files").text_style(TextStyle::HEADER),
+            );
+        }
+        if self.recent.is_empty() && self.recent_shown {
             let empty = self
                 .ui
                 .add(self.files, Node::row().padding(inset_left(HEADER_INSET)));

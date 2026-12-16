@@ -2443,6 +2443,14 @@ impl GalleryApp {
     }
 
     fn toggle_favourite(&mut self, paths: Vec<PathBuf>, on: bool) {
+        // Another copy of Gallery may have changed the favourites since this one read
+        // them (owner, 2026-12-16: more than one window): the change is made to what
+        // the file holds now, so neither undoes the other's.
+        if let Some(file) = &self.places.store
+            && file.exists()
+        {
+            self.store = Store::load(file);
+        }
         for p in &paths {
             self.store.set_favourite(p, on);
         }

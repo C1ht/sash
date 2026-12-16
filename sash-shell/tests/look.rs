@@ -32,6 +32,7 @@ fn win(identifier: &str, app_id: &str, state: u32) -> Win {
         app_id: app_id.into(),
         state,
         focused_at: 0,
+        workspace: 0,
     }
 }
 
@@ -102,6 +103,169 @@ fn the_dock() {
         Canvas::new(&mut pixels, w, h, Rect::new(0, 0, w as i32, h as i32)).expect("canvas");
     dock.ui.draw(&mut canvas);
     golden("dock-dark-x1", &pixels, w, h);
+}
+
+/// The dock with workspaces (owner, 2026-12-16; step W2, PROPOSAL values): three in
+/// use with the second shown, and the empty one at the end as +; the terminal focused
+/// here, the browser only on workspace 3 (the hollow dot), a minimized Files window.
+/// Dark and light; a side dock stacks the chips.
+#[test]
+fn the_dock_with_workspaces() {
+    let apps = apps();
+    let mut windows = HashMap::new();
+    windows.insert(
+        1,
+        Win {
+            workspace: 1,
+            ..win("t", "foot", dock::FOCUSED)
+        },
+    );
+    windows.insert(
+        2,
+        Win {
+            workspace: 2,
+            ..win("b", "firefox", 0)
+        },
+    );
+    windows.insert(3, win("f", "org.gnome.Nautilus", dock::MINIMIZED));
+    let clock = Local {
+        hour: 14,
+        minute: 32,
+        second: 0,
+        weekday: 6,
+        day: 7,
+        month: 10,
+        year: 2026,
+    };
+    for (name, theme) in [
+        ("dock-workspaces-dark-x1", Theme::dark()),
+        ("dock-workspaces-light-x1", Theme::light()),
+    ] {
+        let loader = Rc::new(RefCell::new(IconLoader::system()));
+        let mut dock = Dock::new(theme, loader, dock::Side::Bottom);
+        dock.set_workspaces(4, 1);
+        dock.update(&apps, &windows, false, Some(clock));
+        assert_eq!(
+            dock.workspace_chips(),
+            [(0, false), (1, true), (2, false), (3, false)]
+        );
+        assert!(dock.ui.issues().is_empty(), "every chip is named");
+        let w = dock.width();
+        let h = dock::HEIGHT as u32;
+        View::configure(&mut dock.ui, (w, h));
+        let mut pixels = vec![0u8; (w * h * 4) as usize];
+        let mut canvas =
+            Canvas::new(&mut pixels, w, h, Rect::new(0, 0, w as i32, h as i32)).expect("canvas");
+        dock.ui.draw(&mut canvas);
+        golden(name, &pixels, w, h);
+        // A click on chip 3 asks for workspace 3.
+        let r = dock.workspace_rect(2).expect("chip 3");
+        let (x, y) = (f64::from(r.x + r.w / 2), f64::from(r.y + r.h / 2));
+        for input in [
+            sash_ui::Input::Pointer(sash_ui::input::Pointer::Motion { x, y }),
+            sash_ui::Input::Pointer(sash_ui::input::Pointer::Press { x, y }),
+            sash_ui::Input::Pointer(sash_ui::input::Pointer::Release { x, y }),
+        ] {
+            View::input(&mut dock.ui, input, std::time::Duration::ZERO);
+        }
+        assert_eq!(dock.take_events(), [dock::DockEvent::Workspace(2)]);
+    }
+    // The empty one at the end shown: its number, no +.
+    let loader = Rc::new(RefCell::new(IconLoader::system()));
+    let mut dock = Dock::new(Theme::dark(), loader, dock::Side::Left);
+    dock.set_workspaces(3, 2);
+    dock.update(&apps, &windows, false, Some(clock));
+    assert_eq!(dock.workspace_chips(), [(0, false), (1, false), (2, true)]);
+    let (w, h) = dock.size();
+    View::configure(&mut dock.ui, (w, h));
+    let mut pixels = vec![0u8; (w * h * 4) as usize];
+    let mut canvas =
+        Canvas::new(&mut pixels, w, h, Rect::new(0, 0, w as i32, h as i32)).expect("canvas");
+    dock.ui.draw(&mut canvas);
+    golden("dock-workspaces-left-dark-x1", &pixels, w, h);
+}
+
+/// The workspace switcher's panel (the owner's mockup 31; step W3): three workspaces
+/// on a 5120 x 1440 screen, the second selected, the first where you are; the last one
+/// empty ("New workspace"). Dark and light at 1, dark at 2. Drawn over nothing; sash-wm
+/// draws the windows into the cards.
+#[test]
+fn the_workspace_switcher() {
+    use sash_shell::workspace_switcher::{Card, Panel};
+    let cards = || {
+        vec![
+            Card {
+                apps: vec!["Terminal".into(), "Files".into()],
+            },
+            Card {
+                apps: vec![
+                    "Browser".into(),
+                    "Mail".into(),
+                    "Music".into(),
+                    "Calendar".into(),
+                ],
+            },
+            Card::default(),
+        ]
+    };
+    let draw = |theme: Theme, scale: f32| {
+        let mut panel = Panel::new(theme, true, cards(), 0, 1, true, (5120, 1440), 5120);
+        assert!(panel.ui.issues().is_empty(), "every control is named");
+        let (w, h) = panel.size();
+        let (pw, ph) = (
+            (w as f32 * scale).round() as u32,
+            (h as f32 * scale).round() as u32,
+        );
+        panel.ui.set_scale(scale);
+        View::configure(&mut panel.ui, (pw, ph));
+        let mut pixels = vec![0u8; (pw * ph * 4) as usize];
+        let mut canvas = Canvas::new(&mut pixels, pw, ph, Rect::new(0, 0, pw as i32, ph as i32))
+            .expect("canvas")
+            .with_scale(scale);
+        panel.ui.draw(&mut canvas);
+        (pixels, pw, ph)
+    };
+    let (dark, w, h) = draw(Theme::dark(), 1.0);
+    assert_eq!((w, h), (2 * 21 + 3 * 393 + 2 * 8, 2 * 21 + 16 + 106 + 31));
+    golden("workspace-switcher-dark-x1", &dark, w, h);
+    let (light, w, h) = draw(Theme::light(), 1.0);
+    golden("workspace-switcher-light-x1", &light, w, h);
+    let (pixels, w, h) = draw(Theme::dark(), 2.0);
+    golden("workspace-switcher-dark-x2", &pixels, w, h);
+}
+
+/// The dock at the smallest and the largest icon size (`dock.icon_size`; owner,
+/// 2026-12-16): the tiles, the thickness and the indicators follow the icons; the right
+/// zone (tray, glyphs, clock) keeps its size.
+#[test]
+fn the_dock_at_other_icon_sizes() {
+    let apps = apps();
+    let mut windows = HashMap::new();
+    windows.insert(1, win("t", "foot", dock::FOCUSED));
+    windows.insert(2, win("b", "firefox", 0));
+    windows.insert(3, win("f", "org.gnome.Nautilus", dock::MINIMIZED));
+    let clock = Local {
+        hour: 14,
+        minute: 32,
+        second: 0,
+        weekday: 6,
+        day: 7,
+        month: 10,
+        year: 2026,
+    };
+    for icon in [34, 89] {
+        let loader = Rc::new(RefCell::new(IconLoader::system()));
+        let mut dock = Dock::sized(Theme::dark(), loader, dock::Side::Bottom, icon);
+        dock.update(&apps, &windows, false, Some(clock));
+        let (w, h) = dock.size();
+        assert_eq!(h, dock::height(icon) as u32);
+        View::configure(&mut dock.ui, (w, h));
+        let mut pixels = vec![0u8; (w * h * 4) as usize];
+        let mut canvas =
+            Canvas::new(&mut pixels, w, h, Rect::new(0, 0, w as i32, h as i32)).expect("canvas");
+        dock.ui.draw(&mut canvas);
+        golden(&format!("dock-{icon}-dark-x1"), &pixels, w, h);
+    }
 }
 
 #[test]
@@ -439,6 +603,68 @@ fn a_recent_file_opens_with_its_app() {
             2
         )]
     );
+}
+
+/// `privacy.recent_files` off (owner, 2026-12-16): the launcher shows no Recent files
+/// section (no header, no rows, no "No recent files"); on again, it is back.
+#[test]
+fn the_recent_files_section_follows_the_privacy_setting() {
+    use sash_shell::{launcher::Launcher, recent_files};
+    let apps = apps();
+    let loader = Rc::new(RefCell::new(IconLoader::system()));
+    let mut launcher = Launcher::new(Theme::dark(), loader);
+    launcher.set_account("Alex Doe");
+    let xbel = r#"<bookmark href="file:///home/alex/Documents/Plan.txt" visited="2026-11-01T12:00:00Z"><mime:mime-type type="text/plain"/></bookmark>"#;
+    let files = || -> Vec<_> {
+        recent_files::parse(xbel)
+            .into_iter()
+            .map(|f| (f, Some(2)))
+            .collect()
+    };
+    View::configure(
+        &mut launcher.ui,
+        (
+            sash_shell::launcher::WIDTH as u32,
+            sash_shell::launcher::HEIGHT as u32,
+        ),
+    );
+    let texts = |launcher: &Launcher| -> String {
+        launcher
+            .ui
+            .semantics()
+            .into_iter()
+            .filter_map(|s| s.name.map(|n| format!("{n:?}")))
+            .collect::<Vec<_>>()
+            .join("|")
+    };
+    let row = sash_ui::Text::from(sash_text::ClientText::from("Plan.txt"));
+    let has_row = |launcher: &Launcher| {
+        launcher
+            .ui
+            .semantics()
+            .into_iter()
+            .any(|s| s.name == Some(&row))
+    };
+    launcher.reset(&apps, files());
+    assert!(launcher.recent_shown());
+    assert!(has_row(&launcher), "shown: {}", texts(&launcher));
+    launcher.set_recent_shown(false);
+    launcher.reset(&apps, files());
+    assert!(!launcher.recent_shown());
+    assert!(!has_row(&launcher), "hidden");
+    assert!(
+        !texts(&launcher).contains("Recent files"),
+        "no section: {}",
+        texts(&launcher)
+    );
+    assert!(
+        launcher.ui.issues().is_empty(),
+        "{:?}",
+        launcher.ui.issues()
+    );
+    launcher.set_recent_shown(true);
+    launcher.reset(&apps, files());
+    assert!(has_row(&launcher), "back");
 }
 
 /// A short output keeps the search, the recent files and the footer whole with fewer
@@ -1034,7 +1260,7 @@ fn desktop_scene(theme: Theme, scale: f32, drag: bool) -> (Vec<u8>, u32, u32) {
     d.animated = false;
     d.set_scale(scale);
     let size = (640, 420);
-    d.set_area(size, dock::Side::Bottom, &apps);
+    d.set_area(size, dock::Side::Bottom, dock::ZONE, &apps);
     let center = |d: &Desktop, c: u16, r: u16| {
         let rect = d.grid.rect(Cell::new(c, r));
         (
@@ -1189,6 +1415,141 @@ mod login_screen {
         }
     }
 
+    /// The login screen shows the chosen user's shared lock screen picture
+    /// (login_background), else the built-in gradient.
+    #[test]
+    fn the_login_screen_shows_the_users_lock_picture() {
+        use std::os::unix::fs::PermissionsExt;
+        let uid = sash_shell::login_background::own_uid().unwrap();
+        let dir = std::env::temp_dir().join(format!("sash-login-bg-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mine = dir.join(uid.to_string());
+        std::fs::create_dir_all(&mine).unwrap();
+        std::fs::set_permissions(&mine, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // A plain red picture.
+        let (w, h) = (16u32, 16u32);
+        let mut bytes = Vec::new();
+        {
+            let mut enc = png::Encoder::new(&mut bytes, w, h);
+            enc.set_color(png::ColorType::Rgba);
+            enc.set_depth(png::BitDepth::Eight);
+            let mut writer = enc.write_header().unwrap();
+            writer
+                .write_image_data(&[255, 0, 0, 255].repeat((w * h) as usize))
+                .unwrap();
+        }
+        let file = mine.join("background.png");
+        std::fs::write(&file, bytes).unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        let make = |shared: Option<std::path::PathBuf>| {
+            let accounts = vec![Account {
+                name: "alice".into(),
+                real: "Alice Example".into(),
+                uid,
+            }];
+            let mut g = Greeter::new(accounts, Vec::new(), None, None)
+                .with_animations(false)
+                .with_fixed_clock("14:32", "Wednesday 16 December")
+                .with_backgrounds(shared);
+            let mut ctl = Ctl::detached();
+            g.start(&mut ctl);
+            let surface = g.surface().unwrap();
+            g.event(
+                Event::Configured {
+                    surface,
+                    size: (320, 200),
+                },
+                &mut ctl,
+            );
+            draw(&mut g, (320, 200))
+        };
+        let with = make(Some(dir.clone()));
+        let without = make(None);
+        // The top-left corner is wallpaper in both.
+        let at = |p: &[u8]| p[..4].to_vec();
+        assert_ne!(
+            at(&with),
+            at(&without),
+            "the shared picture, not the gradient"
+        );
+        assert_eq!(
+            without,
+            make(Some(dir.join("missing"))),
+            "no picture: the gradient"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The lock screen's blurred picture, shared by the shell (login_background::
+    /// share_pixels), is what the login screen draws: the same pixels as the lock screen
+    /// where only the picture shows (mockup 46: the greeter matches the lock screen).
+    #[test]
+    fn the_login_screen_shows_the_blurred_picture() {
+        use sash_shell::lockscreen::{blur_picture, colour_picture};
+        let uid = sash_shell::login_background::own_uid().unwrap();
+        let dir = std::env::temp_dir().join(format!("sash-login-blur-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let size = (320u32, 200u32);
+        // Sharp stripes 8 px wide, black and white.
+        let sharp: Vec<u8> = (0..size.0 * size.1)
+            .flat_map(|i| {
+                let v = if ((i % size.0) / 8).is_multiple_of(2) {
+                    0
+                } else {
+                    255
+                };
+                [v, v, v, 255]
+            })
+            .collect();
+        let blurred = blur_picture(&sharp, size, 34.0);
+        // Blurred: the stripes are gone away from the edges (which extend their last
+        // stripe), every pixel near the middle grey; opaque everywhere.
+        assert!(blurred.chunks(4).all(|p| p[3] == 255), "opaque");
+        for (i, p) in blurred.chunks(4).enumerate() {
+            let x = i as u32 % size.0;
+            if (80..240).contains(&x) {
+                assert!((i32::from(p[0]) - 128).abs() < 24, "blurred at {x}: {p:?}");
+            }
+        }
+        assert_eq!(blur_picture(&sharp, size, 0.0), sharp, "no blur: as it is");
+        sash_shell::login_background::share_pixels(&dir, uid, &blurred, size).unwrap();
+        let shared = sash_shell::login_background::find(&dir, uid).expect("shared");
+        assert_eq!(
+            sash_ui::wallpaper::load(&shared, size).unwrap(),
+            blurred,
+            "kept exactly"
+        );
+        let accounts = vec![Account {
+            name: "alice".into(),
+            real: "Alice Example".into(),
+            uid,
+        }];
+        let mut g = Greeter::new(accounts, Vec::new(), None, None)
+            .with_animations(false)
+            .with_fixed_clock("14:32", "Wednesday 16 December")
+            .with_backgrounds(Some(dir.clone()));
+        let mut ctl = Ctl::detached();
+        g.start(&mut ctl);
+        let surface = g.surface().unwrap();
+        g.event(Event::Configured { surface, size }, &mut ctl);
+        let login = draw(&mut g, size);
+        // The top rows are picture only on both screens.
+        let row = (size.0 * 4) as usize;
+        assert_eq!(
+            &login[..row * 8],
+            &blurred[..row * 8],
+            "the blurred picture"
+        );
+        // A plain colour is shared the same way (it has no file).
+        let teal = colour_picture(sash_theme::LOCK_COLOUR_TEAL, size);
+        sash_shell::login_background::share_pixels(&dir, uid, &teal, size).unwrap();
+        let shared = sash_shell::login_background::find(&dir, uid).expect("shared");
+        assert_eq!(sash_ui::wallpaper::load(&shared, size).unwrap(), teal);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn the_login_screen_with_the_users_open() {
         let (mut g, mut ctl, size) = greeter("users", 1.0, (1024, 640));
@@ -1215,5 +1576,86 @@ mod login_screen {
         g.screen.as_mut().unwrap().frame_damage(later);
         let pixels = draw(&mut g, size);
         super::golden("login-users-dark-x1", &pixels, size.0, size.1);
+    }
+}
+
+/// Sash's consent dialog (the Access portal, owner 2026-12-16): the polkit prompt's
+/// dimmed overlay and card, the portal's own words for a screenshot request. Dark and
+/// light at scale 1, dark at 1.5 and 2; no accessibility issue.
+#[test]
+fn the_consent_dialog() {
+    use sash_shell::consent::{Asked, Consent};
+    use sash_text::ClientText;
+    let asked = Asked {
+        title: ClientText::from("Allow Made-up Paint to Take Screenshots?"),
+        subtitle: ClientText::from(
+            "Made-up Paint wants to be able to take screenshots at any time.",
+        ),
+        body: ClientText::from(
+            "This permission can be changed at any time from the privacy settings.",
+        ),
+        deny: Some(ClientText::from("Deny")),
+        grant: Some(ClientText::from("Allow")),
+    };
+    let (w, h) = (900u32, 600u32);
+    let draw = |c: &mut Consent, scale: f32| {
+        let (pw, ph) = ((w as f32 * scale) as u32, (h as f32 * scale) as u32);
+        c.ui.set_scale(scale);
+        View::configure(&mut c.ui, (pw, ph));
+        let mut pixels = vec![0u8; (pw * ph * 4) as usize];
+        let mut canvas = Canvas::new(&mut pixels, pw, ph, Rect::new(0, 0, pw as i32, ph as i32))
+            .expect("canvas")
+            .with_scale(scale);
+        c.ui.draw(&mut canvas);
+        (pixels, pw, ph)
+    };
+    let mut consent = Consent::new(Theme::dark(), &asked);
+    let (pixels, pw, ph) = draw(&mut consent, 1.0);
+    assert!(consent.ui.issues().is_empty(), "{:?}", consent.ui.issues());
+    golden("consent-dark-x1", &pixels, pw, ph);
+    for (scale, name) in [(1.5, "consent-dark-x1_5"), (2.0, "consent-dark-x2")] {
+        let (pixels, pw, ph) = draw(&mut consent, scale);
+        golden(name, &pixels, pw, ph);
+    }
+    let mut consent = Consent::new(Theme::light(), &asked);
+    let (pixels, pw, ph) = draw(&mut consent, 1.0);
+    golden("consent-light-x1", &pixels, pw, ph);
+}
+
+/// The screenshot tool's region selector over a made-up picture (stripes): the scrim
+/// outside the selection, the accent edge, the hint pill. Dark and light.
+#[test]
+fn the_screenshot_selector() {
+    use sash_shell::screenshot::Selector;
+    use sash_ui::{
+        Input, Pointer,
+        app::{Screenshot, ScreenshotKind},
+    };
+    let (w, h) = (900u32, 600u32);
+    let picture = Screenshot {
+        id: 0,
+        kind: ScreenshotKind::Region,
+        width: w,
+        height: h,
+        pixels: (0..w * h)
+            .flat_map(|i| {
+                let band = ((i % w) / 60) as u8;
+                [band * 16, 120, 255 - band * 16, 255]
+            })
+            .collect(),
+    };
+    for (theme, name) in [
+        (Theme::dark(), "screenshot-selector-dark-x1"),
+        (Theme::light(), "screenshot-selector-light-x1"),
+    ] {
+        let mut s = Selector::new(theme, picture.clone());
+        s.configure((w, h));
+        s.input(Input::Pointer(Pointer::Press { x: 200.0, y: 150.0 }));
+        s.input(Input::Pointer(Pointer::Motion { x: 600.0, y: 420.0 }));
+        let mut pixels = vec![0u8; (w * h * 4) as usize];
+        let mut canvas =
+            Canvas::new(&mut pixels, w, h, Rect::new(0, 0, w as i32, h as i32)).expect("canvas");
+        s.ui.draw(&mut canvas);
+        golden(name, &pixels, w, h);
     }
 }

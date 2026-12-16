@@ -24,6 +24,9 @@
 use std::collections::HashMap;
 
 use sash_text::ClientText;
+
+mod sharing;
+pub use sharing::{HOTSPOT_NAME, hotspot_password};
 use zbus::{
     blocking::Connection,
     zvariant::{OwnedObjectPath, OwnedValue, Value},
@@ -66,6 +69,12 @@ pub struct Secret(String);
 impl Secret {
     pub fn new(text: String) -> Self {
         Self(text)
+    }
+
+    /// The text, for the one place that shows it on purpose (the hotspot's password,
+    /// for the user to type on another device).
+    pub fn reveal(&self) -> &str {
+        &self.0
     }
 
     /// A WPA passphrase NetworkManager accepts: 8 to 63 printable ASCII characters,
@@ -175,6 +184,138 @@ pub struct Ipv4 {
 pub struct Wired {
     pub link: Link,
     pub address: Option<Ipv4>,
+    /// A cable is in (the device is not "unavailable", NMDeviceState 20).
+    pub plugged: bool,
+}
+
+/// A VPN connection's NetworkManager path: kept, compared, never printed.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct VpnId(pub(crate) String);
+
+impl std::fmt::Debug for VpnId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("VpnId(hidden)")
+    }
+}
+
+impl VpnId {
+    /// For stand-ins in tests.
+    pub fn for_tests(path: &str) -> Self {
+        Self(path.to_owned())
+    }
+}
+
+/// What kind of VPN, as a word for the page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VpnKind {
+    WireGuard,
+    OpenVpn,
+    OpenConnect,
+    Other,
+}
+
+impl VpnKind {
+    /// From a VPN plugin's service type ("org.freedesktop.NetworkManager.openvpn").
+    pub fn from_service(service: &str) -> Self {
+        match service.rsplit('.').next().unwrap_or("") {
+            "openvpn" => VpnKind::OpenVpn,
+            "openconnect" => VpnKind::OpenConnect,
+            _ => VpnKind::Other,
+        }
+    }
+
+    pub fn word(self) -> &'static str {
+        match self {
+            VpnKind::WireGuard => "WireGuard",
+            VpnKind::OpenVpn => "OpenVPN",
+            VpnKind::OpenConnect => "OpenConnect",
+            VpnKind::Other => "VPN",
+        }
+    }
+}
+
+/// A VPN connection this user can see (WireGuard, or a VPN plugin's).
+#[derive(Clone, PartialEq)]
+pub struct Vpn {
+    pub id: VpnId,
+    /// The connection's name (client text: whoever made it chose it).
+    pub name: ClientText,
+    pub kind: VpnKind,
+    /// Off, connecting or on.
+    pub link: Link,
+    /// A secret is asked for each time (agent-owned or not saved): it needs a secret
+    /// agent, which Sash does not have yet.
+    pub needs_secret: bool,
+}
+
+impl std::fmt::Debug for Vpn {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Vpn")
+            .field("kind", &self.kind)
+            .field("link", &self.link)
+            .field("needs_secret", &self.needs_secret)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Whether this computer can share its connection as a Wi-Fi hotspot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HotspotSupport {
+    Ready,
+    /// No Wi-Fi device.
+    NoDevice,
+    /// The Wi-Fi card cannot be an access point.
+    NoApMode,
+    /// dnsmasq (DHCP and DNS for the devices that join) is not installed.
+    NoDnsmasq,
+}
+
+/// The hotspot: whether it can run, whether it runs, and while it runs its name and
+/// password (for the user to type on the other device).
+#[derive(Clone, PartialEq)]
+pub struct Hotspot {
+    pub support: HotspotSupport,
+    pub link: Link,
+    pub name: Option<ClientText>,
+    pub password: Option<Secret>,
+}
+
+impl std::fmt::Debug for Hotspot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Hotspot")
+            .field("support", &self.support)
+            .field("link", &self.link)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Default for Hotspot {
+    fn default() -> Self {
+        Self {
+            support: HotspotSupport::NoDevice,
+            link: Link::Disconnected,
+            name: None,
+            password: None,
+        }
+    }
+}
+
+/// How a new network is saved when it is joined.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct JoinOptions {
+    /// Saved for every user (an administrator's password is asked for).
+    pub everyone: bool,
+    /// Not joined by itself later ("Join automatically" off).
+    pub manual: bool,
+    /// A network that does not broadcast its name.
+    pub hidden: bool,
+}
+
+/// Why the hotspot did not start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HotspotRefused {
+    Unsupported(HotspotSupport),
+    Failed,
 }
 
 /// What quick settings and the Network page show.
@@ -191,6 +332,11 @@ pub struct WifiState {
     pub link: Link,
     /// Strongest first, the active one first of all, one per name.
     pub networks: Vec<Network>,
+    /// The Wi-Fi link's speed in Mb/s, when connected.
+    pub bitrate: Option<u32>,
+    /// The VPN connections this user can see, by name.
+    pub vpns: Vec<Vpn>,
+    pub hotspot: Hotspot,
 }
 
 impl WifiState {
@@ -243,6 +389,18 @@ pub fn new_connection(
     password: Option<&Secret>,
     sae_only: bool,
 ) -> HashMap<&'static str, HashMap<&'static str, OwnedValue>> {
+    new_connection_with(ssid, user, password, sae_only, JoinOptions::default())
+}
+
+/// `new_connection`, not joined by itself later (`manual`) or for a network that hides
+/// its name (`hidden`).
+pub fn new_connection_with(
+    ssid: &[u8],
+    user: Option<&str>,
+    password: Option<&Secret>,
+    sae_only: bool,
+    options: JoinOptions,
+) -> HashMap<&'static str, HashMap<&'static str, OwnedValue>> {
     let value = |v: Value<'_>| OwnedValue::try_from(v).expect("a plain value");
     let mut settings = HashMap::new();
     settings.insert(
@@ -261,6 +419,7 @@ pub fn new_connection(
                     user.map(|u| vec![format!("user:{u}:")]).unwrap_or_default(),
                 )),
             ),
+            ("autoconnect", value(Value::from(!options.manual))),
         ]),
     );
     settings.insert(
@@ -268,6 +427,7 @@ pub fn new_connection(
         HashMap::from([
             ("ssid", value(Value::from(ssid.to_vec()))),
             ("mode", value(Value::from("infrastructure"))),
+            ("hidden", value(Value::from(options.hidden))),
         ]),
     );
     if let Some(password) = password {
@@ -366,6 +526,34 @@ pub trait Wifi: Send {
     fn forget(&mut self, _ssid: &[u8]) -> bool {
         false
     }
+    /// `connect` with options: saved for every user, not joined by itself later, or a
+    /// network that hides its name (joined by name, without a listed access point).
+    fn join_with(
+        &mut self,
+        ssid: &[u8],
+        password: Option<&Secret>,
+        options: JoinOptions,
+    ) -> Result<Join, Refused> {
+        if options.hidden || options.manual {
+            Err(Refused::Failed)
+        } else if options.everyone {
+            self.connect_for_everyone(ssid, password)
+        } else {
+            self.connect(ssid, password)
+        }
+    }
+    /// Starts or stops a VPN connection (true: NetworkManager took the request).
+    fn set_vpn(&mut self, _id: &VpnId, _on: bool) -> bool {
+        false
+    }
+    /// Saves a WireGuard connection for this user (not started).
+    fn add_wireguard(&mut self, _wg: &super::wireguard::WireGuard) -> bool {
+        false
+    }
+    /// Starts or stops the hotspot.
+    fn set_hotspot(&mut self, _on: bool) -> Result<(), HotspotRefused> {
+        Err(HotspotRefused::Failed)
+    }
 }
 
 type Props = HashMap<String, OwnedValue>;
@@ -414,6 +602,11 @@ struct Snapshot {
     aps: Vec<Ap>,
     /// Wi-Fi connections this user can see: path and SSID.
     saved: Vec<(OwnedObjectPath, Vec<u8>)>,
+    /// The Wi-Fi link's speed (Kb/s) and capabilities (NMDeviceWifiCapabilities).
+    bitrate: u32,
+    capabilities: u32,
+    /// VPNs, the hotspot's connection and the active connections (sharing.rs).
+    extra: sharing::Extra,
 }
 
 /// NetworkManager over the system bus (opened on first use).
@@ -424,6 +617,8 @@ pub struct NetworkManager {
     user: String,
     /// Whether to open the system bus (false with a given test connection).
     system: bool,
+    /// dnsmasq, which a hotspot needs (NetworkManager's path on Debian).
+    dnsmasq: std::path::PathBuf,
 }
 
 impl NetworkManager {
@@ -438,6 +633,7 @@ impl NetworkManager {
             asks: None,
             user,
             system: true,
+            dnsmasq: sharing::DNSMASQ.into(),
         })
     }
 
@@ -448,6 +644,7 @@ impl NetworkManager {
             connection: Some(connection),
             user: user.to_owned(),
             system: false,
+            dnsmasq: sharing::DNSMASQ.into(),
         }
     }
 
@@ -459,7 +656,14 @@ impl NetworkManager {
             asks: Some(asks),
             user: user.to_owned(),
             system: false,
+            dnsmasq: sharing::DNSMASQ.into(),
         }
+    }
+
+    /// Where dnsmasq is looked for (tests: a file that exists or not).
+    pub fn with_dnsmasq(mut self, path: impl Into<std::path::PathBuf>) -> Self {
+        self.dnsmasq = path.into();
+        self
     }
 
     /// A call that may wait for a password prompt, on its own connection.
@@ -535,6 +739,11 @@ impl NetworkManager {
                     .unwrap_or(0),
             ),
             address: ipv4(&objects, ifaces),
+            plugged: ifaces
+                .get(DEVICE)
+                .and_then(|d| prop::<u32>(d, "State"))
+                .unwrap_or(0)
+                >= 30,
         });
         if wifi.is_none() && wired.is_none() {
             return Err(Fail::Refused);
@@ -572,6 +781,7 @@ impl NetworkManager {
         connections.sort_by(|a, b| a.as_str().cmp(b.as_str()));
         connections.truncate(64);
         let mut saved = Vec::new();
+        let mut extra = sharing::Extra::read_active(&objects);
         for path in connections {
             let settings: Settings = match self.call(path.as_str(), CONNECTION, "GetSettings", &())
             {
@@ -580,6 +790,9 @@ impl NetworkManager {
                 Err(Fail::Refused) => continue,
                 Err(Fail::Down) => return Err(Fail::Down),
             };
+            if extra.note(&path, &settings) {
+                continue;
+            }
             let Some(ssid) = settings
                 .get("802-11-wireless")
                 .and_then(|w| prop::<Vec<u8>>(w, "ssid"))
@@ -597,10 +810,13 @@ impl NetworkManager {
             active_ap: prop::<OwnedObjectPath>(&wireless, "ActiveAccessPoint")
                 .filter(|p| p.as_str() != "/"),
             address: ipv4(&objects, dev),
+            bitrate: prop(&wireless, "Bitrate").unwrap_or(0),
+            capabilities: prop(&wireless, "WirelessCapabilities").unwrap_or(0),
             device,
             wired,
             aps,
             saved,
+            extra,
         })
     }
 
@@ -620,25 +836,39 @@ impl NetworkManager {
         })
     }
 
-    /// `connect`, for this user only or (`everyone`) for every user.
+    /// `connect`, for this user only or (`options.everyone`) for every user; a hidden
+    /// network is joined by name (no access point listed: WPA2 with a password, else
+    /// open).
     fn join(
         &mut self,
         ssid: &[u8],
         password: Option<&Secret>,
-        everyone: bool,
+        options: JoinOptions,
     ) -> Result<Join, Refused> {
+        let everyone = options.everyone;
         if ssid.is_empty() || ssid.len() > SSID_MAX {
             return Err(Refused::Unsupported);
         }
         let snap = self.snapshot().map_err(|_| Refused::Failed)?;
         let device = snap.device.clone().ok_or(Refused::Failed)?;
-        let ap = snap
+        let listed = snap
             .aps
             .iter()
             .filter(|a| a.ssid == ssid)
-            .max_by_key(|a| a.strength)
-            .ok_or(Refused::Unsupported)?;
-        let (ap_path, security, sae_only) = (ap.path.clone(), ap.security, ap.sae_only);
+            .max_by_key(|a| a.strength);
+        let (ap_path, security, sae_only) = match (listed, options.hidden) {
+            (Some(ap), _) => (ap.path.clone(), ap.security, ap.sae_only),
+            (None, true) => (
+                OwnedObjectPath::try_from("/").map_err(|_| Refused::Failed)?,
+                if password.is_some() {
+                    Security::Personal
+                } else {
+                    Security::Open
+                },
+                false,
+            ),
+            (None, false) => return Err(Refused::Unsupported),
+        };
         let password = match (security, password) {
             (Security::Unsupported, _) => return Err(Refused::Unsupported),
             (Security::Open, _) => None,
@@ -687,7 +917,7 @@ impl NetworkManager {
             (None, None) if security == Security::Personal => Err(Refused::NeedsPassword),
             // New: saved for every user (asks for a password)...
             (None, password) if everyone => {
-                let settings = new_connection(ssid, None, password, sae_only);
+                let settings = new_connection_with(ssid, None, password, sae_only, options);
                 let (created, active): (OwnedObjectPath, OwnedObjectPath) = self
                     .ask(
                         NM_PATH,
@@ -705,7 +935,7 @@ impl NetworkManager {
             // ...or for this user only.
             (None, password) => {
                 let user = self.user.clone();
-                let settings = new_connection(ssid, Some(&user), password, sae_only);
+                let settings = new_connection_with(ssid, Some(&user), password, sae_only, options);
                 let (created, active): (OwnedObjectPath, OwnedObjectPath) = self
                     .call(
                         NM_PATH,
@@ -728,10 +958,16 @@ impl Wifi for NetworkManager {
     fn state(&mut self) -> Option<WifiState> {
         let snap = self.snapshot().ok()?;
         let saved: Vec<&Vec<u8>> = snap.saved.iter().map(|(_, s)| s).collect();
-        let connected = link(snap.state) != Link::Disconnected;
+        let hotspot = self.hotspot_state(&snap);
+        // While the card serves the hotspot it is joined to no network: its own access
+        // point is not a network to show, and the Wi-Fi link is not "connected".
+        let serving = hotspot.link != Link::Disconnected;
+        let state = if serving { 0 } else { snap.state };
+        let connected = link(state) != Link::Disconnected;
         let networks = snap
             .aps
             .iter()
+            .filter(|ap| !(serving && snap.active_ap.as_ref() == Some(&ap.path)))
             .map(|ap| Network {
                 name: ClientText::new(&ap.ssid),
                 ssid: ap.ssid.clone(),
@@ -741,14 +977,20 @@ impl Wifi for NetworkManager {
                 active: connected && snap.active_ap.as_ref() == Some(&ap.path),
             })
             .collect();
+        let bitrate =
+            (link(state) == Link::Connected && snap.bitrate > 0).then_some(snap.bitrate / 1000);
         Some(WifiState {
             wifi: snap.device.is_some(),
-            address: snap.address,
+            // The hotspot's own address is not a connection's.
+            address: snap.address.filter(|_| !serving),
             wired: snap.wired,
             enabled: snap.enabled,
             hardware: snap.hardware,
-            link: link(snap.state),
+            link: link(state),
             networks: arrange(networks),
+            bitrate,
+            vpns: snap.extra.vpns(),
+            hotspot,
         })
     }
 
@@ -775,7 +1017,7 @@ impl Wifi for NetworkManager {
     }
 
     fn connect(&mut self, ssid: &[u8], password: Option<&Secret>) -> Result<Join, Refused> {
-        self.join(ssid, password, false)
+        self.join(ssid, password, JoinOptions::default())
     }
 
     fn connect_for_everyone(
@@ -783,7 +1025,35 @@ impl Wifi for NetworkManager {
         ssid: &[u8],
         password: Option<&Secret>,
     ) -> Result<Join, Refused> {
-        self.join(ssid, password, true)
+        self.join(
+            ssid,
+            password,
+            JoinOptions {
+                everyone: true,
+                ..JoinOptions::default()
+            },
+        )
+    }
+
+    fn join_with(
+        &mut self,
+        ssid: &[u8],
+        password: Option<&Secret>,
+        options: JoinOptions,
+    ) -> Result<Join, Refused> {
+        self.join(ssid, password, options)
+    }
+
+    fn set_vpn(&mut self, id: &VpnId, on: bool) -> bool {
+        self.vpn(id, on)
+    }
+
+    fn add_wireguard(&mut self, wg: &super::wireguard::WireGuard) -> bool {
+        self.add_wg(wg)
+    }
+
+    fn set_hotspot(&mut self, on: bool) -> Result<(), HotspotRefused> {
+        self.hotspot(on)
     }
 
     fn progress(&mut self, join: &Join) -> Progress {
@@ -1417,7 +1687,8 @@ mod stand_in {
             s.wired,
             Some(Wired {
                 link: Link::Disconnected,
-                address: None
+                address: None,
+                plugged: true,
             })
         );
         take(&log);

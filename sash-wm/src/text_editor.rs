@@ -32,7 +32,7 @@ enum Ask {
 /// The editor's bindings and what waits for it.
 #[derive(Default)]
 pub struct Relay {
-    /// The Text Editor's own bindings (events go to the newest live one).
+    /// The Text Editor's own bindings (a path goes to the copy focused most recently: `relay_target`).
     editors: Vec<SashTextEditorV1>,
     /// Asked for before the editor bound.
     waiting: Vec<Ask>,
@@ -68,12 +68,12 @@ impl Sash {
     /// or start the editor and keep it until the editor binds.
     fn ask_editor(&mut self, ask: Ask) {
         self.text_editor.editors.retain(|e| e.is_alive());
-        if let Some(editor) = self.text_editor.editors.last().cloned() {
+        let live = self.text_editor.editors.clone();
+        if let Some(editor) = self.relay_target(&live) {
             match &ask {
                 Ask::New => editor.new_document(),
                 Ask::Open(path) => editor.open(path.clone()),
             }
-            self.bring_forward(Role::TextEditor);
             return;
         }
         if self.text_editor.waiting.len() >= MAX_WAITING {

@@ -54,9 +54,20 @@ Therefore:
   role each gets: /usr/bin/sash-shell (the shell: layer-shell, the window list,
   sash_shell_v1, reading the settings, changing the appearance only (quick settings'
   Dark mode, owner 2026-12-13), blur), /usr/bin/sash-settings (Settings: the settings
-  protocol, the only one that may change any setting, blur),
-  /usr/bin/sash-files (Files, owner 2026-12-13: reading the settings and blur, nothing
-  else), /usr/bin/sash-software (Software, owner 2026-12-14: the same role as Files),
+  protocol, the only one that may change any setting, blur; owner 2026-12-16: it
+  sends sash_software_v1's `open`, below),
+  /usr/bin/sash-files (Files, owner 2026-12-13: reading the settings and blur; owner
+  2026-12-16: it also gets sash_files_v1's events, the folders the shell opens in it
+  when Files is the default app for folders: an absolute path of at most 4096 bytes, at
+  most 16 waiting while Files starts, sent by the shell only (Files' own requests are
+  ignored); sash-wm never opens, logs or records them; tested by tests::files_open and
+  `files_paths_never_reach_a_bundle`), /usr/bin/sash-software (Software, owner 2026-12-14: the same role as Files; owner
+  2026-12-16: it also gets sash_software_v1's events, the places Settings opens it at:
+  exactly "updates" or a Flatpak app id by Software's own rule (3 to 255 bytes of
+  `[A-Za-z0-9._-]`, a letter first, at least three non-empty parts), anything else
+  ignored; at most 16 waiting while Software starts; sent by Settings only (Software's
+  own requests are ignored); the protocol is seen by Settings and Software only;
+  sash-wm never logs or records a place; tested by tests::software_open),
   /usr/bin/sash-text-editor (Text Editor, owner 2026-12-14: the same role as Files; it
   also gets sash_text_editor_v1's events, the paths the shell and Files send),
   /usr/bin/sash-gallery (Gallery, owner 2026-12-15: the same role as Files, and it may
@@ -70,15 +81,32 @@ Therefore:
   path), /usr/bin/sash-system-monitor (System monitor, owner 2026-12-15: the same role as
   Files, and sash_system_monitor_v1, below; started by the shell's
   `start_system_monitor` (sash_shell_v1 version 9) or the global keybind
-  Ctrl+Shift+Escape, one instance: a second start brings its window forward),
+  Ctrl+Shift+Escape: a second start brings its window forward),
   /usr/bin/sash-calculator (Calculator, owner 2026-12-15: the same role as Files;
   started by the shell's `start_calculator` (sash_shell_v1 version 11, a request with
-  no argument), one instance: a second start brings its window forward; tested by
+  no argument): a second start brings its window forward; tested by
   `the_calculator_reads_the_settings_and_blurs_and_nothing_more` and
   `the_calculator_started_for_real_reads_settings_and_its_apps_get_nothing`),
   /usr/bin/sash-greeter (the login screen, owner 2026-12-16: in `sash-wm --greeter`
   only, below; layer-shell and nothing else privileged), and a terminal for recovery
   (/usr/bin/foot or x-terminal-emulator, unprivileged; never in greeter mode).
+- More than one copy (owner, 2026-12-16): every app above but Settings may run as
+  several processes, each with its own privileged connection of the app's role (the
+  same small role; nothing more is granted to a second copy). The start_* requests
+  still start a program only when none of its role runs; sash_shell_v1 version 13 adds
+  `start_new(app)`, an enum naming one of Sash's own apps (never a path or a string),
+  which starts another copy from the same fixed list. Settings never gets a second
+  copy (start_new for it is start_settings). At most 16 copies of one app run at once
+  (`MAX_INSTANCES`); a start beyond it is refused and logged (warn). A path relayed by
+  sash_files_v1, sash_text_editor_v1, sash_gallery_v1 or sash_software_v1 goes to the copy whose window
+  was focused most recently (else the copy that bound last); what waits for an app is
+  dropped only when its last copy goes away. sash_system_monitor_v1 already sends every
+  event to every binding. Version 13 also adds the `press_modifiers` event: the
+  modifier keys (Shift, Ctrl, Alt) held at a pointer press, sent to the shell only,
+  only for a press about to reach one of the shell's own surfaces (its surfaces never
+  take the keyboard, so wl_keyboard cannot tell it about a Shift+click on the dock);
+  no key identity and nothing about presses elsewhere. Tested by
+  tests::new_instances.
 - sash-wm never turns a descriptor it receives in a request into a connection. A
   privileged client that passes its own connection's descriptor to a request taking
   an fd gains nothing: `wl_shm.create_pool` fails to map it (a protocol error for
