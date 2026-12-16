@@ -77,6 +77,7 @@ fn defaults() -> SettingsApp {
         ("focus_follows_cursor", "on"),
         ("software.online", "on"),
         ("calculator.online", "on"),
+        ("media.online", "on"),
         ("desktop.icons", "on"),
         ("default_mode", "tiled"),
         ("dock_position", "bottom"),
@@ -2065,6 +2066,8 @@ fn software_online_switch_deletes_the_cache_when_turned_off() {
     app.rebuild();
     let _ = draw(&mut app);
     assert!(app.ui.issues().is_empty(), "{:?}", app.ui.issues());
+    // On the Privacy page's "Online information" sub-page.
+    let _ = press_named(&mut app, "Ratings, currency rates and covers");
     let out = press_named(&mut app, "Ratings, reviews and screenshots");
     assert_eq!(out.settings, [("software.online", "off".to_owned())]);
     assert!(!cache.exists(), "off deletes Software's cache");
@@ -2093,6 +2096,8 @@ fn calculator_online_switch_deletes_the_rates_when_turned_off() {
     app.rebuild();
     let _ = draw(&mut app);
     assert!(app.ui.issues().is_empty(), "{:?}", app.ui.issues());
+    // On the Privacy page's "Online information" sub-page.
+    let _ = press_named(&mut app, "Ratings, currency rates and covers");
     let out = press_named(&mut app, "Currency rates");
     assert_eq!(out.settings, [("calculator.online", "off".to_owned())]);
     assert!(!cache.exists(), "off deletes the Calculator's rates");
@@ -3009,4 +3014,40 @@ fn the_apps_page_to_the_mockup() {
     golden("settings-apps-light-x1", &draw(&mut light), w, h);
     std::fs::remove_dir_all(&dir).unwrap();
     std::fs::remove_dir_all(&dir2).unwrap();
+}
+
+/// Media covers online (owner, 2026-12-16): the Privacy page's online row says how many
+/// of its three switches are on and opens them; "Album covers" sends `media.online`.
+#[test]
+fn the_album_covers_switch_sends_media_online() {
+    let mut app = defaults();
+    app.values.insert("media.online".into(), "on".into());
+    app.values.insert("software.online".into(), "off".into());
+    app.page = Page::Privacy;
+    app.rebuild();
+    let _ = draw(&mut app);
+    assert!(
+        texts(&app).iter().any(|t| t == "2 of 3 on"),
+        "the online row counts the switches that are on"
+    );
+    let _ = press_named(&mut app, "Ratings, currency rates and covers");
+    let _ = draw(&mut app);
+    assert!(app.ui.issues().is_empty(), "{:?}", app.ui.issues());
+    let out = press_named(&mut app, "Album covers");
+    assert_eq!(out.settings, [("media.online", "off".to_owned())]);
+}
+
+/// The "Online information" sub-page: Software's, the Calculator's and the media covers'
+/// switches, each saying where it fetches from.
+#[test]
+fn the_online_information_sub_page() {
+    let (w, h) = WINDOW;
+    let mut app = sample();
+    app.open_for_tests(Page::Privacy);
+    let _ = press_named(&mut app, "Ratings, currency rates and covers");
+    // The focus ring's move finished.
+    let _ = draw(&mut app);
+    app.ui.advance(std::time::Duration::from_secs(5));
+    golden("settings-privacy-online-dark-x1", &draw(&mut app), w, h);
+    assert!(app.ui.issues().is_empty(), "{:?}", app.ui.issues());
 }

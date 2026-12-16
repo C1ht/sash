@@ -1103,6 +1103,10 @@ impl Shell {
                 get("privacy.microphone"),
             ));
         }
+        // Media covers from the internet (owner, 2026-12-16): only once read "on".
+        if let Some(media) = &self.lock.media {
+            media.set_online(get("media.online") == "on");
+        }
         let side = dock::Side::parse(get("dock_position")).unwrap_or_default();
         // The dock's icon size, whether it hides by itself and whether it shows the tray
         // (owner, 2026-12-16).

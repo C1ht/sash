@@ -44,6 +44,10 @@
     European Central Bank's euro reference rates; it fetches nothing until it has
     read "on".
 
+    media.online ("on" or "off") says whether the shell may fetch the covers media
+    players name by https URL (the lock screen and quick settings); it fetches nothing
+    until it has read "on", and off forgets the covers it kept.
+
     desktop.icons ("on" or "off") says whether the shell shows the desktop folder's
     items on the wallpaper; off, the shell reads and draws nothing of the folder.
 

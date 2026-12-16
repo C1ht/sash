@@ -900,7 +900,14 @@ change this file without the owner's approval.
   client text, never logged or recorded. The icon comes from the player's
   DesktopEntry through the existing app lookup.
 - Art only from `file://` URLs to regular files, with size and pixel caps; never
-  fetched over the network (no https covers: the player's icon instead).
+  fetched over the network (no https covers: the player's icon instead). Superseded
+  (owner, 2026-12-16): covers a player names by `https://` URL are fetched while
+  `media.online` is on (Settings > Privacy > Online information, default on); off,
+  nothing is fetched and the covers kept are forgotten. HTTPS only (redirects too, at
+  most 3), 10 s, the same byte and pixel caps, a generic user agent, two fetches at a
+  time on their own threads; covers kept in memory only (16), never on disk; URLs never
+  logged. HTTP through ureq and rustls as Software uses them (sash-shell's own
+  dependency). The lock screen and quick settings share it.
 - The notification cards take the export's glass too: rgba(21, 25, 28, 0.5) over blur
   34 at saturation 140%, an inner edge white 14% (owner).
 - Tests use a stand-in player on a private bus, never the owner's session bus.
@@ -2518,6 +2525,7 @@ change this file without the owner's approval.
   - the Calculator's online currency rates, `calculator.online` (default on; owner,
     2026-12-15)
   - desktop items, `desktop.icons` (default on; owner, 2026-12-15)
+  - media covers from the internet, `media.online` (default on; owner, 2026-12-16)
   - power, `power.screen_off`, `power.lock` (never, 1, 2, 5, 10, 15, 30 min;
     default 5; owner, 2026-12-16) and `power.sleep`
   - the dock (owner, 2026-12-16): `dock.icon_size` (34, 44, 55, 72, 89; default 55),

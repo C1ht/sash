@@ -33,6 +33,13 @@ use crate::probe::{Encryption, Firewall, Grant, Resource};
 const SUB_LOCATION: u16 = 1;
 const SUB_CAMERA: u16 = 2;
 const SUB_MICROPHONE: u16 = 3;
+/// What Sash fetches online: Software's, the Calculator's and the media covers'
+/// switches (owner, 2026-12-16: the page has no room for a third row of its own).
+const SUB_ONLINE: u16 = 4;
+/// The row that opens it.
+const ONLINE_ROW: &str = "Ratings, currency rates and covers";
+/// The switches on that sub-page.
+const ONLINE: [&Switch; 3] = [&SOFTWARE_ONLINE, &CALCULATOR_ONLINE, &MEDIA_ONLINE];
 
 /// The recent-files key (owner, 2026-12-16).
 pub(super) const RECENT_FILES: &str = "privacy.recent_files";
@@ -165,6 +172,9 @@ impl SettingsApp {
     }
 
     pub(super) fn privacy_page(&mut self, column: NodeId) {
+        if self.sub == Some(SUB_ONLINE) {
+            return self.online_page(column);
+        }
         if let Some(sub) = self.sub {
             return self.permission_page(column, sub);
         }
@@ -306,9 +316,33 @@ impl SettingsApp {
 
         self.section(column, "Online information", None);
         let group = self.group(column);
-        self.switch(group, &SOFTWARE_ONLINE);
-        self.ui.add(group, hairline());
-        self.switch(group, &CALCULATOR_ONLINE);
+        let on = ONLINE.iter().filter(|s| self.value(s.key) == "on").count();
+        let value = match on {
+            0 => "Off".to_owned(),
+            n if n == ONLINE.len() => "On".to_owned(),
+            n => format!("{n} of {} on", ONLINE.len()),
+        };
+        let row = self.sub_row(
+            group,
+            ONLINE_ROW,
+            Some("What Software, the Calculator and media players fetch"),
+            Some(value.into()),
+            Target::Sub(Some(SUB_ONLINE)),
+        );
+        self.outline(row, ONLINE_ROW);
+    }
+
+    /// What Sash fetches online: one switch each, each saying where from.
+    fn online_page(&mut self, column: NodeId) {
+        self.sub_header(column, Target::Sub(None), "Online information");
+        self.ui.add(column, space(21));
+        let group = self.group(column);
+        for (i, s) in ONLINE.iter().enumerate() {
+            if i > 0 {
+                self.ui.add(group, hairline());
+            }
+            self.switch(group, s);
+        }
     }
 
     /// A resource's sub-page: its switch, what it covers, the apps that asked.
@@ -427,7 +461,7 @@ pub(super) const PAGE: PageInfo = PageInfo::new(
     "The lock screen, what apps can reach, and protection.",
     SettingsApp::privacy_page,
 )
-.terms("recent files history clear lock permissions location camera microphone encryption firewall software ratings reviews screenshots online network")
+.terms("recent files history clear lock permissions location camera microphone encryption firewall software ratings reviews screenshots online network media album covers")
 .enter(enter)
 .rows(&[
     find("Lock after", "screen lock idle"),
@@ -439,8 +473,7 @@ pub(super) const PAGE: PageInfo = PageInfo::new(
     find("Firewall", "network protection"),
     find("Remember recently opened files", "recent history"),
     find("Recent files", "history clear"),
-    find("Ratings, reviews and screenshots", "software online"),
-    find("Currency rates", "calculator online"),
+    find(ONLINE_ROW, "software ratings reviews screenshots calculator currency online media music album cover art"),
 ]);
 
 /// What this page's own controls do (`Target::Act(PageAction::Privacy(..))`).

@@ -35,6 +35,14 @@ pub(super) const CALCULATOR_ONLINE: Switch = Switch {
     detail: "Fetched from ecb.europa.eu once a day. Off: no currencies, nothing is fetched and the kept rates are deleted.",
 };
 
+/// Media covers from the internet (owner, 2026-12-16): off, the lock screen and quick
+/// settings show only covers on this computer, and those fetched are forgotten.
+pub(super) const MEDIA_ONLINE: Switch = Switch {
+    key: "media.online",
+    title: "Album covers",
+    detail: "From the address the media app gives. Off: only covers on this computer; nothing is fetched.",
+};
+
 #[allow(unused_imports)]
 use crate::sources::{self, memory_size, size};
 

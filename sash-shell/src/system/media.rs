@@ -20,8 +20,15 @@
 //!
 //! Untrusted: every name, title, artist and URL comes from another program. Text is
 //! client text (never logged or recorded); the desktop entry is an id, never a path; art
-//! is read only from `file://` URLs to regular files, with a byte cap and a pixel cap,
-//! never fetched over the network. Position is not signalled (MPRIS): it is read when
+//! is read from `file://` URLs to regular files, with a byte cap and a pixel cap.
+//!
+//! Covers online (owner, 2026-12-16): an `https://` art URL is fetched only while
+//! `media.online` is on (Settings > Privacy; nothing until the shell has read "on"):
+//! HTTPS only (redirects too), at most MAX_REDIRECTS, FETCH_TIMEOUT, the same byte and
+//! pixel caps, a generic user agent, FETCHES_AT_ONCE at a time on threads of their own.
+//! Covers are kept in memory only (REMOTE_KEPT), never on disk; off forgets them and
+//! drops what is in flight. A URL that failed is not tried again until turned off and
+//! on. URLs are never logged. Position is not signalled (MPRIS): it is read when
 //! a player appears, when its track, status or rate changes, and when asked (`refresh`),
 //! and the UI extrapolates it.
 
@@ -63,6 +70,21 @@ pub const ART_BYTES: u64 = 8 * 1024 * 1024;
 pub const ART_SIDE: u32 = 1024;
 /// Art is kept at this side: the card's 55 at scales up to 4.
 pub const ART_KEPT: u32 = 220;
+/// Covers fetched online: the time limit of one fetch, the redirects followed, how many
+/// run at once, how many wait, how many covers are kept in memory and how many failed
+/// URLs are remembered.
+pub const FETCH_TIMEOUT: Duration = Duration::from_secs(10);
+pub const MAX_REDIRECTS: u32 = 3;
+pub const FETCHES_AT_ONCE: usize = 2;
+const FETCHES_WAITING: usize = 8;
+pub const REMOTE_KEPT: usize = 16;
+const FAILED_KEPT: usize = 64;
+/// An online art URL is at most this long.
+const URL_BYTES: usize = 4096;
+const USER_AGENT: &str = "sash-shell";
+
+/// How covers are fetched (main: HTTPS; tests: a stand-in; none: never).
+pub type Fetcher = Arc<dyn Fn(&str) -> Option<Vec<u8>> + Send + Sync>;
 
 // Opening art never blocks (a FIFO) and never makes a terminal the shell's controlling
 // terminal. Linux's values (asm-generic; mips and sparc have their own).
@@ -214,7 +236,8 @@ impl Media {
                 let built = zbus::blocking::connection::Builder::session()
                     .and_then(|b| b.method_timeout(TIMEOUT).build());
                 if let Ok(conn) = built {
-                    run(conn, rx, t, s);
+                    let fetch: Fetcher = Arc::new(fetch_https);
+                    run(conn, rx, t, s, Some(fetch));
                 }
             });
         Self {
@@ -224,15 +247,24 @@ impl Media {
         }
     }
 
-    /// Follows the players on the bus `builder` connects to (tests: a private bus).
+    /// Follows the players on the bus `builder` connects to (tests: a private bus);
+    /// never fetches a cover.
     pub fn serve(builder: zbus::blocking::connection::Builder<'static>) -> Self {
+        Self::serve_with_fetch(builder, None)
+    }
+
+    /// As `serve`, fetching online covers through `fetch` (tests: a stand-in).
+    pub fn serve_with_fetch(
+        builder: zbus::blocking::connection::Builder<'static>,
+        fetch: Option<Fetcher>,
+    ) -> Self {
         let slot = Arc::new(Mutex::new(Slot::default()));
         let (tx, rx) = sync_channel(QUEUE);
         let (s, t) = (slot.clone(), tx.clone());
         let conn = builder.method_timeout(TIMEOUT).build().expect("the bus");
         let _ = std::thread::Builder::new()
             .name("sash-media".into())
-            .spawn(move || run(conn, rx, t, s));
+            .spawn(move || run(conn, rx, t, s, fetch));
         Self {
             slot,
             work: Some(tx),
@@ -266,6 +298,14 @@ impl Media {
         self.slot.lock().unwrap().waiting.take()
     }
 
+    /// `media.online` (on: online covers may be fetched; off: none, and those kept are
+    /// forgotten).
+    pub fn set_online(&self, on: bool) {
+        if let Some(tx) = &self.work {
+            let _ = tx.try_send(Input::Online(on));
+        }
+    }
+
     pub fn call(&self, call: MediaCall) {
         if let Some(tx) = &self.test_calls {
             let _ = tx.send(call);
@@ -296,6 +336,10 @@ enum Input {
     /// A player jumped (sender, position in µs).
     Seeked(String, i64),
     Call(MediaCall),
+    /// `media.online` as the shell read it.
+    Online(bool),
+    /// A fetch ended (the URL, the cover if it was one).
+    Fetched(String, Option<Arc<Art>>),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -335,6 +379,20 @@ struct Worker {
     players: Vec<Player>,
     next_key: u64,
     tick: u64,
+    covers: Covers,
+}
+
+/// Covers online (the module's notes).
+struct Covers {
+    online: bool,
+    fetch: Option<Fetcher>,
+    /// Where finished fetches report.
+    feed: SyncSender<Input>,
+    /// Kept covers, the most recently used last.
+    kept: Vec<(String, Arc<Art>)>,
+    fetching: Vec<String>,
+    waiting: std::collections::VecDeque<String>,
+    failed: Vec<String>,
 }
 
 fn run(
@@ -342,14 +400,24 @@ fn run(
     inputs: Receiver<Input>,
     feed: SyncSender<Input>,
     slot: Arc<Mutex<Slot>>,
+    fetch: Option<Fetcher>,
 ) {
     let lost = Arc::new(AtomicBool::new(false));
-    listen(&conn, feed, &lost);
+    listen(&conn, feed.clone(), &lost);
     let mut worker = Worker {
         conn,
         players: Vec::new(),
         next_key: 1,
         tick: 0,
+        covers: Covers {
+            online: false,
+            fetch,
+            feed,
+            kept: Vec::new(),
+            fetching: Vec::new(),
+            waiting: Default::default(),
+            failed: Vec::new(),
+        },
     };
     worker.find_players();
     let mut sent: Option<Option<NowPlaying>> = None;
@@ -538,6 +606,115 @@ impl Worker {
                 }
             }
             Input::Call(call) => self.call(call),
+            Input::Online(on) => self.set_online(on),
+            Input::Fetched(url, art) => self.fetched(url, art),
+        }
+    }
+
+    fn set_online(&mut self, on: bool) {
+        if on == self.covers.online {
+            return;
+        }
+        self.covers.online = on;
+        let c = &mut self.covers;
+        c.kept.clear();
+        c.waiting.clear();
+        c.failed.clear();
+        if on {
+            let wanted: Vec<String> = self
+                .players
+                .iter()
+                .filter(|p| p.art.is_none() && remote_url(&p.art_url))
+                .map(|p| p.art_url.clone())
+                .collect();
+            for url in wanted {
+                self.want_cover(url);
+            }
+        } else {
+            for p in &mut self.players {
+                if remote_url(&p.art_url) {
+                    p.art = None;
+                }
+            }
+        }
+    }
+
+    /// A player shows the online cover at `url`: kept, or fetched (or waiting).
+    fn want_cover(&mut self, url: String) {
+        let c = &mut self.covers;
+        if !c.online || c.fetch.is_none() {
+            return;
+        }
+        if let Some(i) = c.kept.iter().position(|(u, _)| *u == url) {
+            let entry = c.kept.remove(i);
+            let art = entry.1.clone();
+            c.kept.push(entry);
+            self.show_cover(&url, art);
+            return;
+        }
+        if c.fetching.contains(&url) || c.waiting.contains(&url) || c.failed.contains(&url) {
+            return;
+        }
+        if c.fetching.len() < FETCHES_AT_ONCE {
+            self.start_fetch(url);
+        } else if c.waiting.len() < FETCHES_WAITING {
+            c.waiting.push_back(url);
+        }
+    }
+
+    fn start_fetch(&mut self, url: String) {
+        let c = &mut self.covers;
+        let Some(fetch) = c.fetch.clone() else {
+            return;
+        };
+        c.fetching.push(url.clone());
+        let feed = c.feed.clone();
+        let spawned = std::thread::Builder::new()
+            .name("sash-media-cover".into())
+            .spawn(move || {
+                let art = fetch(&url).and_then(|bytes| decode_art(&bytes));
+                // Waits for room: this thread only reports.
+                let _ = feed.send(Input::Fetched(url, art));
+            });
+        if spawned.is_err() {
+            c.fetching.pop();
+        }
+    }
+
+    fn fetched(&mut self, url: String, art: Option<Arc<Art>>) {
+        let c = &mut self.covers;
+        c.fetching.retain(|u| *u != url);
+        if c.online {
+            match art {
+                Some(art) => {
+                    if c.kept.len() >= REMOTE_KEPT {
+                        c.kept.remove(0);
+                    }
+                    c.kept.push((url.clone(), art.clone()));
+                    self.show_cover(&url, art);
+                }
+                None => {
+                    if c.failed.len() >= FAILED_KEPT {
+                        c.failed.remove(0);
+                    }
+                    c.failed.push(url);
+                }
+            }
+        }
+        // The next one still wanted.
+        while self.covers.fetching.len() < FETCHES_AT_ONCE {
+            let Some(next) = self.covers.waiting.pop_front() else {
+                break;
+            };
+            if self.players.iter().any(|p| p.art_url == next) {
+                self.start_fetch(next);
+            }
+        }
+    }
+
+    fn show_cover(&mut self, url: &str, art: Arc<Art>) {
+        for p in self.players.iter_mut().filter(|p| p.art_url == url) {
+            p.art = Some(art.clone());
         }
     }
 
@@ -695,8 +872,15 @@ impl Worker {
                 _ => {}
             }
         }
+        let mut online = None;
         if let Some(url) = new_art {
             p.art = load_art(&url);
+            if p.art.is_none() && remote_url(&url) {
+                online = Some(url);
+            }
+        }
+        if let Some(url) = online {
+            self.want_cover(url);
         }
         if reread && !props.contains_key("Position") {
             self.read_position(key);
@@ -858,14 +1042,75 @@ pub fn load_art(url: &str) -> Option<Arc<Art>> {
     }
     let mut bytes = Vec::with_capacity(meta.len() as usize);
     file.take(ART_BYTES + 1).read_to_end(&mut bytes).ok()?;
+    decode_art(&bytes)
+}
+
+/// A cover from a file's bytes: at most ART_BYTES, decoded up to ART_SIDE, kept at
+/// ART_KEPT.
+fn decode_art(bytes: &[u8]) -> Option<Arc<Art>> {
     if bytes.len() as u64 > ART_BYTES {
         return None;
     }
-    let rgba = sash_ui::wallpaper::cover_bytes(&bytes, (ART_KEPT, ART_KEPT), ART_SIDE).ok()?;
+    let rgba = sash_ui::wallpaper::cover_bytes(bytes, (ART_KEPT, ART_KEPT), ART_SIDE).ok()?;
     Some(Arc::new(Art {
         rgba,
         side: ART_KEPT,
     }))
+}
+
+/// An art URL that may be fetched online: `https://`, at most URL_BYTES, no spaces or
+/// control characters.
+pub fn remote_url(url: &str) -> bool {
+    url.len() <= URL_BYTES
+        && url.len() > "https://".len()
+        && url.starts_with("https://")
+        && !url.bytes().any(|b| b <= b' ' || b == 0x7f)
+}
+
+/// One GET of `url` (sash-shell's main only): HTTPS only, redirects included, at most
+/// MAX_REDIRECTS, FETCH_TIMEOUT, ART_BYTES. Never logged.
+pub fn fetch_https(url: &str) -> Option<Vec<u8>> {
+    if !remote_url(url) {
+        return None;
+    }
+    static AGENT: std::sync::OnceLock<ureq::Agent> = std::sync::OnceLock::new();
+    let mut response = AGENT.get_or_init(agent).get(url).call().ok()?;
+    if response.status() != 200 {
+        return None;
+    }
+    response
+        .body_mut()
+        .with_config()
+        .limit(ART_BYTES)
+        .read_to_vec()
+        .ok()
+}
+
+/// As the Calculator's and Software's: ring's provider, the system's certificates.
+fn agent() -> ureq::Agent {
+    use ureq::tls::{Certificate, RootCerts, TlsConfig, TlsProvider};
+    let certs: Vec<Certificate<'static>> = rustls_native_certs::load_native_certs()
+        .certs
+        .iter()
+        .map(|c| Certificate::from_der(c.as_ref()).to_owned())
+        .collect();
+    // ring's provider is marked deprecated in rustls 0.23.48; the other provider's
+    // licence is outside deny.toml's list (sash-software/src/online.rs).
+    #[allow(deprecated)]
+    let crypto = rustls::crypto::ring::default_provider();
+    let tls = TlsConfig::builder()
+        .provider(TlsProvider::Rustls)
+        .root_certs(RootCerts::Specific(Arc::new(certs)))
+        .unversioned_rustls_crypto_provider(Arc::new(crypto))
+        .build();
+    ureq::Agent::config_builder()
+        .tls_config(tls)
+        .https_only(true)
+        .max_redirects(MAX_REDIRECTS)
+        .timeout_global(Some(FETCH_TIMEOUT))
+        .user_agent(USER_AGENT)
+        .build()
+        .new_agent()
 }
 
 /// The path of a local `file://` URL (an empty or "localhost" host), percent-decoded;

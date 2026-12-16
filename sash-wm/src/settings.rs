@@ -149,6 +149,9 @@ pub struct Settings {
     /// The Calculator's currency rates (owner, 2026-12-15: key `calculator.online`,
     /// on or off, default on). The Calculator applies it; sash-wm only keeps it.
     pub calculator_online: bool,
+    /// Media covers from the internet (owner, 2026-12-16: key `media.online`, on or off,
+    /// default on). The shell applies it; sash-wm only keeps it.
+    pub media_online: bool,
     /// The desktop folder's items on the wallpaper (owner, 2026-12-15: key
     /// `desktop.icons`, on or off, default on). The shell applies it; sash-wm only
     /// keeps it (and gives the desktop the keyboard on mod+D only while it is on).
@@ -222,6 +225,7 @@ impl Default for Settings {
             monitor_mode: "automatic".into(),
             software_online: true,
             calculator_online: true,
+            media_online: true,
             desktop_icons: true,
             privacy_location: true,
             privacy_camera: true,
@@ -250,7 +254,7 @@ impl Default for Settings {
 }
 
 /// Every key, in the order they are sent.
-pub const KEYS: [&str; 50] = [
+pub const KEYS: [&str; 51] = [
     "appearance",
     "accent",
     "effects.dim",
@@ -279,6 +283,7 @@ pub const KEYS: [&str; 50] = [
     "night_light.warmth",
     "software.online",
     "calculator.online",
+    "media.online",
     "desktop.icons",
     "privacy.location",
     "privacy.camera",
@@ -696,6 +701,7 @@ impl Settings {
             "night_light.warmth" => self.night_light_warmth.to_string(),
             "software.online" => on_off(self.software_online),
             "calculator.online" => on_off(self.calculator_online),
+            "media.online" => on_off(self.media_online),
             "desktop.icons" => on_off(self.desktop_icons),
             "privacy.location" => on_off(self.privacy_location),
             "privacy.camera" => on_off(self.privacy_camera),
@@ -803,6 +809,7 @@ impl Settings {
             "clock.24_hour" => self.clock_24_hour = parse_on_off(value).ok_or(invalid)?,
             "software.online" => self.software_online = parse_on_off(value).ok_or(invalid)?,
             "calculator.online" => self.calculator_online = parse_on_off(value).ok_or(invalid)?,
+            "media.online" => self.media_online = parse_on_off(value).ok_or(invalid)?,
             "desktop.icons" => self.desktop_icons = parse_on_off(value).ok_or(invalid)?,
             "privacy.location" => self.privacy_location = parse_on_off(value).ok_or(invalid)?,
             "privacy.camera" => self.privacy_camera = parse_on_off(value).ok_or(invalid)?,
@@ -1432,6 +1439,8 @@ mod tests {
             ("software.online", ""),
             ("calculator.online", "yes"),
             ("calculator.online", ""),
+            ("media.online", "yes"),
+            ("media.online", ""),
             ("desktop.icons", "yes"),
             ("desktop.icons", ""),
             ("privacy.location", "yes"),

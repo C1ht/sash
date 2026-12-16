@@ -27,6 +27,11 @@ sash-ui = { path = "../sash-ui" }
 # D-Bus (CLAUDE.md, "Wallpapers and D-Bus"): the stack AccessKit uses; client side,
 # blocking calls on the system thread only.
 zbus = { version = "=5.19.0", default-features = false, features = ["async-io", "blocking-api"] }
+# Media covers online (owner, 2026-12-16; `media.online`): HTTPS through ureq and rustls
+# exactly as Software and the Calculator use them.
+ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider"] }
+rustls-native-certs = "0.8"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 # Watching the desktop folder (owner, 2026-12-15): inotify, on the nix version the
 # workspace already uses.
 nix = { version = "0.31", default-features = false, features = ["inotify"] }

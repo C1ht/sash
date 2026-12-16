@@ -528,3 +528,73 @@ fn art_only_from_local_regular_pictures() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Covers online (owner, 2026-12-16): an https cover is fetched only once `media.online`
+/// was read "on", shown on the card, forgotten when turned off (no card art, nothing
+/// kept) and fetched again when turned back on. A stand-in fetcher: never the network.
+#[test]
+fn online_covers_only_while_media_online_is_on() {
+    let Some(bus) = PrivateBus::start() else {
+        return;
+    };
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let png = std::fs::read(root.join("sash-ui/tests/golden/icons-contact-x1.png")).unwrap();
+    let asked: Arc<Mutex<Vec<String>>> = Arc::default();
+    let fetch: Fetcher = {
+        let asked = asked.clone();
+        Arc::new(move |url: &str| {
+            asked.lock().unwrap().push(url.to_owned());
+            Some(png.clone())
+        })
+    };
+    let _player = StandIn::start(&bus, "standin", Said::playing("Night Route"));
+    let media = Media::serve_with_fetch(bus.builder(), Some(fetch));
+    let now = until(&media, "the player", |s| titled(s, "Night Route")).unwrap();
+    assert!(now.art.is_none());
+    // Not read "on" yet: nothing is fetched.
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(
+        asked.lock().unwrap().is_empty(),
+        "fetched before the setting"
+    );
+    media.set_online(true);
+    let now = until(&media, "the cover", |s| {
+        s.as_ref().is_some_and(|n| n.art.is_some())
+    })
+    .unwrap();
+    assert_eq!(now.art.unwrap().side, ART_KEPT);
+    assert_eq!(*asked.lock().unwrap(), ["https://example.invalid/a.jpg"]);
+    // Off: the cover goes.
+    media.set_online(false);
+    until(&media, "no cover", |s| {
+        s.as_ref().is_some_and(|n| n.art.is_none())
+    });
+    // On again: nothing was kept, so it is fetched again.
+    media.set_online(true);
+    until(&media, "the cover again", |s| {
+        s.as_ref().is_some_and(|n| n.art.is_some())
+    });
+    assert_eq!(asked.lock().unwrap().len(), 2);
+}
+
+/// Only https URLs, bounded, with no spaces or control characters, may be fetched.
+#[test]
+fn only_https_art_urls_go_online() {
+    assert!(remote_url("https://i.example.com/cover.jpg"));
+    for url in [
+        "http://i.example.com/cover.jpg",
+        "file:///home/u/cover.png",
+        "https://",
+        "HTTPS://i.example.com/x",
+        "https://i.example.com/a b.jpg",
+        "https://i.example.com/a\nb.jpg",
+        "ftp://x/y",
+        "",
+    ] {
+        assert!(!remote_url(url), "{url:?}");
+    }
+    let long = format!("https://x/{}", "a".repeat(5000));
+    assert!(!remote_url(&long));
+    // The real fetcher refuses the same URLs before any connection.
+    assert!(fetch_https("http://127.0.0.1:9/x").is_none());
+}
