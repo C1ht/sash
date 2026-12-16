@@ -272,8 +272,14 @@ fn the_dock_at_other_icon_sizes() {
 fn the_launcher() {
     use sash_shell::{launcher::Launcher, recent_files};
     let apps = apps();
-    let loader = Rc::new(RefCell::new(IconLoader::system()));
+    // The made-up icon theme and types of the desktop's goldens: the recent files'
+    // type icons never depend on the host's.
+    let fixtures = std::env::temp_dir().join(format!("sash-launcher-look-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&fixtures);
+    let (loader, mime) = desktop_fixtures(&fixtures);
+    let loader = Rc::new(RefCell::new(loader));
     let mut launcher = Launcher::new(Theme::dark(), loader);
+    launcher.set_mime(mime);
     // A made-up account and made-up files (never the machine's own): used on 1 Nov
     // and 20 Oct 2026 at noon UTC, so their dates hold in any zone.
     launcher.set_account("Alex Doe");
@@ -305,6 +311,7 @@ fn the_launcher() {
         Canvas::new(&mut pixels, w, h, Rect::new(0, 0, w as i32, h as i32)).expect("canvas");
     launcher.ui.draw(&mut canvas);
     golden("launcher-light-x1", &pixels, w, h);
+    let _ = std::fs::remove_dir_all(&fixtures);
 }
 
 /// A dock tile's menu (owner, 2026-12-12), dark and light: two windows of the app
@@ -338,6 +345,144 @@ fn the_dock_menu() {
         menu.ui.draw(&mut canvas);
         golden(name, &pixels, w, h);
     }
+}
+
+/// The launcher's power menu (owner, 2026-12-16; the launcher close-up 09): 208 x 191,
+/// Lock and Log out, a line, Sleep, Restart and Shut down; the keyboard starts on Lock.
+#[test]
+fn the_power_menu() {
+    use sash_shell::{
+        launcher::Power,
+        menu::{Action, Menu},
+    };
+    for (name, theme) in [
+        ("power-menu-dark-x1", Theme::dark()),
+        (
+            "power-menu-light-x1",
+            Theme::with(sash_theme::Mode::Light, sash_theme::Accent::Teal),
+        ),
+    ] {
+        let loader = Rc::new(RefCell::new(IconLoader::system()));
+        let mut menu = Menu::for_power(theme, &loader);
+        assert_eq!(
+            menu.actions(),
+            [
+                Power::Lock,
+                Power::LogOut,
+                Power::Suspend,
+                Power::Restart,
+                Power::PowerOff
+            ]
+            .map(Action::Power)
+        );
+        let (w, h) = menu.size();
+        assert_eq!((w, h), (208, 191), "the mockup's size");
+        View::configure(&mut menu.ui, (w, h));
+        assert!(menu.ui.issues().is_empty(), "{:?}", menu.ui.issues());
+        let mut pixels = vec![0u8; (w * h * 4) as usize];
+        let mut canvas =
+            Canvas::new(&mut pixels, w, h, Rect::new(0, 0, w as i32, h as i32)).expect("canvas");
+        menu.ui.draw(&mut canvas);
+        golden(name, &pixels, w, h);
+        // Outside the rounded corner the surface is clear.
+        assert_eq!(pixels[3], 0, "a clear corner");
+        // Down moves from Lock to Log out; Enter picks it and closes the menu.
+        let now = std::time::Duration::ZERO;
+        menu.ui.key(sash_ui::Key::Down, now);
+        menu.ui.key(sash_ui::Key::Enter, now);
+        let outcome = menu.take();
+        assert_eq!(outcome.actions, vec![Action::Power(Power::LogOut)]);
+        assert!(outcome.close);
+        // Escape closes it, doing nothing.
+        menu.ui.key(sash_ui::Key::Escape, now);
+        let outcome = menu.take();
+        assert!(outcome.actions.is_empty() && outcome.close);
+    }
+}
+
+/// The launcher's footer (the launcher close-up 09): the account and one power button,
+/// which asks the shell for its menu above it; Restart and Shut down from the menu ask
+/// first in the footer, with the focus on Cancel; Escape goes back.
+#[test]
+fn the_power_button_opens_its_menu() {
+    use sash_shell::launcher::{Launcher, Power, Request};
+    let apps = apps();
+    let loader = Rc::new(RefCell::new(IconLoader::system()));
+    let mut launcher = Launcher::new(Theme::dark(), loader);
+    launcher.set_account("Alex Doe");
+    launcher.reset(&apps, Vec::new());
+    let (w, h) = (
+        sash_shell::launcher::WIDTH as u32,
+        sash_shell::launcher::HEIGHT as u32,
+    );
+    View::configure(&mut launcher.ui, (w, h));
+    fn named(
+        launcher: &Launcher,
+        name: &'static str,
+    ) -> Option<(sash_ui::NodeId, Rect, Option<bool>)> {
+        let want = sash_ui::Text::from(name);
+        launcher
+            .ui
+            .semantics()
+            .into_iter()
+            .find(|s| s.name == Some(&want) && s.focusable)
+            .map(|s| (s.id, s.rect, s.checked))
+    }
+    fn texts(launcher: &Launcher) -> String {
+        launcher
+            .ui
+            .semantics()
+            .into_iter()
+            .filter_map(|s| s.name.map(|n| format!("{n:?}")))
+            .collect::<Vec<_>>()
+            .join("|")
+    }
+    for gone in ["Lock", "Sleep"] {
+        assert!(
+            named(&launcher, gone).is_none(),
+            "{gone} is in the menu now"
+        );
+    }
+    let (power, rect, _) = named(&launcher, "Power").expect("the power button");
+    assert_eq!((rect.w, rect.h), (34, 34));
+    assert_eq!(rect.right(), w as i32 - 21, "at the right of the footer");
+    let now = std::time::Duration::ZERO;
+    launcher.ui.set_focus(Some(power));
+    launcher.ui.key(sash_ui::Key::Enter, now);
+    assert_eq!(launcher.handle(&apps), vec![Request::PowerMenu(rect)]);
+    // While the menu is open the button says so (and is filled 12%).
+    launcher.set_power_open(true, &apps);
+    View::configure(&mut launcher.ui, (w, h));
+    assert_eq!(named(&launcher, "Power").map(|p| p.2), Some(Some(true)));
+    // Restart from the menu: the question, Cancel focused.
+    launcher.ask(Power::Restart, &apps);
+    View::configure(&mut launcher.ui, (w, h));
+    assert!(named(&launcher, "Power").is_none(), "{}", texts(&launcher));
+    let (cancel, _, _) = named(&launcher, "Cancel").expect("Cancel");
+    assert!(
+        launcher
+            .ui
+            .semantics()
+            .into_iter()
+            .any(|s| s.id == cancel && s.focused),
+        "the focus on Cancel"
+    );
+    let (restart, _, _) = named(&launcher, "Restart").expect("Restart");
+    launcher.ui.set_focus(Some(restart));
+    launcher.ui.key(sash_ui::Key::Enter, now);
+    assert_eq!(launcher.handle(&apps), vec![Request::Power(Power::Restart)]);
+    // Shut down asks too; Escape goes back to the account and the power button.
+    launcher.ask(Power::PowerOff, &apps);
+    View::configure(&mut launcher.ui, (w, h));
+    assert!(
+        named(&launcher, "Shut down").is_some(),
+        "{}",
+        texts(&launcher)
+    );
+    launcher.ui.key(sash_ui::Key::Escape, now);
+    assert_eq!(launcher.handle(&apps), vec![]);
+    View::configure(&mut launcher.ui, (w, h));
+    assert_eq!(named(&launcher, "Power").map(|p| p.2), Some(Some(false)));
 }
 
 /// The stand-in wallpaper has no visible steps: neighbours differ by at most one level

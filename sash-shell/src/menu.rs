@@ -21,9 +21,12 @@
 //! most 21); width between 144 and 377 (the Fibonacci scale), titles cut with an
 //! ellipsis. Titles are untrusted (client text) and never logged.
 
+use std::{cell::RefCell, rc::Rc};
+
 use sash_ui::{
-    Align, Insets, Node, NodeId, Size, TextStyle, Ui, UiEvent,
+    Align, Insets, Node, NodeId, Paint, Size, TextStyle, Ui, UiEvent, controls,
     geometry::Rect,
+    icon::{IconLoader, Symbol, SymbolIcon},
     theme::{Surface, TextLevel, Theme},
     ui::radius,
 };
@@ -45,6 +48,13 @@ pub const GAP: i32 = 8;
 pub const MAX_WINDOWS: usize = 13;
 /// "Move to workspace N" rows, at most (mod+Shift+1 to 9 reach as many).
 pub const MAX_WORKSPACE_ROWS: usize = 9;
+/// The launcher's power menu (docs/design.md, the launcher close-up 09): 208 wide,
+/// rows 34 with a 17 glyph, 10 from the edge and 10 before the label; it opens 8
+/// above the power button.
+pub const POWER_WIDTH: i32 = 208;
+const POWER_GLYPH: i32 = 17;
+const POWER_ROW_GAP: i32 = 10;
+pub const POWER_GAP: i32 = 8;
 
 /// What a row does.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -77,6 +87,8 @@ pub enum Action {
     TraySubmenu(usize),
     /// A tray item's menu: back to the level above.
     TrayBack,
+    /// The launcher's power menu.
+    Power(crate::launcher::Power),
 }
 
 /// What the menu stands for (to find it again, and in tests).
@@ -91,6 +103,8 @@ pub enum Owner {
     TrayMenu(u64),
     /// The desktop's menu (its items, or the empty desktop).
     Desktop,
+    /// The launcher's power button.
+    LauncherPower,
 }
 
 pub struct Menu {
@@ -487,9 +501,93 @@ impl Menu {
         menu
     }
 
+    /// The launcher's power menu (owner, 2026-12-16; the launcher close-up 09): Lock
+    /// and Log out, a line, then Sleep, Restart and Shut down, on the popover token
+    /// with a hairline inside its edge.
+    pub fn for_power(theme: Theme, loader: &Rc<RefCell<IconLoader>>) -> Self {
+        use crate::launcher::Power;
+        let (padding, line) = (controls::MENU_PADDING, controls::MENU_DIVIDER);
+        let root = Node::column()
+            .width(Size::Fixed(POWER_WIDTH))
+            .padding(Insets::all(padding))
+            .align(Align::Stretch)
+            .fill(Paint::Popover)
+            .radius(controls::MENU_RADIUS)
+            .ring(Paint::Hairline, 1.0)
+            .group()
+            .named("Power");
+        let mut ui = Ui::new(root, theme, Surface::Raised);
+        // Outside the rounded panel the surface is clear.
+        ui.set_transparent();
+        let mut menu = Self {
+            ui,
+            owner: Owner::LauncherPower,
+            rows: Vec::new(),
+        };
+        let rows = [
+            (Symbol::Lock, "Lock", Power::Lock),
+            (Symbol::LogOut, "Log out", Power::LogOut),
+            (Symbol::Suspend, "Sleep", Power::Suspend),
+            (Symbol::Restart, "Restart", Power::Restart),
+            (Symbol::Power, "Shut down", Power::PowerOff),
+        ];
+        for (i, (symbol, label, power)) in rows.into_iter().enumerate() {
+            let root = menu.ui.root();
+            if i == 2 {
+                let around = menu.ui.add(
+                    root,
+                    Node::column().padding(Insets {
+                        top: line.0,
+                        right: line.1,
+                        bottom: line.0,
+                        left: line.1,
+                    }),
+                );
+                menu.ui.add(
+                    around,
+                    Node::row()
+                        .width(Size::Flex(1))
+                        .height(Size::Fixed(1))
+                        .fill(Paint::Hairline)
+                        .radius(0.0),
+                );
+            }
+            let row = menu.ui.add(
+                root,
+                Node::row()
+                    .height(Size::Fixed(controls::CONTROL_HEIGHT))
+                    .padding(Insets {
+                        top: 0,
+                        right: POWER_ROW_GAP,
+                        bottom: 0,
+                        left: POWER_ROW_GAP,
+                    })
+                    .spacing(POWER_ROW_GAP)
+                    .align(Align::Center)
+                    .radius(controls::CONTROL_RADIUS)
+                    .pressable(label),
+            );
+            menu.ui.add(
+                row,
+                Node::icon(SymbolIcon::new(loader.clone(), symbol)).icon_size(POWER_GLYPH),
+            );
+            menu.ui
+                .add(row, Node::label(label).text_style(TextStyle::LABEL));
+            menu.rows.push((row, Action::Power(power)));
+        }
+        // Up and Down move through the rows from the start (no ring until a key).
+        let first = menu.rows.first().map(|(n, _)| *n);
+        menu.ui.refocus(first);
+        menu
+    }
+
     /// The size the menu asks for (logical): its rows, between the width limits.
     pub fn size(&mut self) -> (u32, u32) {
         let (w, h) = self.ui.natural_size();
+        if self.owner == Owner::LauncherPower {
+            // Its own width and panel (drawn by its root).
+            return (w.max(1) as u32, h.max(1) as u32);
+        }
         let w = w.clamp(MIN_WIDTH, MAX_WIDTH);
         // The panel's corners follow the spec's rule for this size.
         self.ui.set_panel(radius(Rect::sized(w, h), 1.0));

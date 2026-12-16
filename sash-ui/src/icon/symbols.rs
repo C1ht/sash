@@ -91,10 +91,12 @@ pub enum Symbol {
     Location,
     Camera,
     Shield,
+    // The launcher's power menu (owner, 2026-12-16).
+    LogOut,
 }
 
 impl Symbol {
-    pub const ALL: [Symbol; 78] = [
+    pub const ALL: [Symbol; 79] = [
         Symbol::Power,
         Symbol::Restart,
         Symbol::Suspend,
@@ -173,6 +175,7 @@ impl Symbol {
         Symbol::Location,
         Symbol::Camera,
         Symbol::Shield,
+        Symbol::LogOut,
     ];
 
     /// The Tabler file name (without ".svg").
@@ -256,6 +259,7 @@ impl Symbol {
             Symbol::Location => "map-pin",
             Symbol::Camera => "camera",
             Symbol::Shield => "shield",
+            Symbol::LogOut => "logout",
         }
     }
 
@@ -340,6 +344,7 @@ impl Symbol {
             Symbol::Location => "Location",
             Symbol::Camera => "Camera",
             Symbol::Shield => "Shield",
+            Symbol::LogOut => "Log out",
         }
     }
 
@@ -425,6 +430,7 @@ impl Symbol {
             Symbol::Location => include_bytes!("../../icons/tabler/map-pin.svg"),
             Symbol::Camera => include_bytes!("../../icons/tabler/camera.svg"),
             Symbol::Shield => include_bytes!("../../icons/tabler/shield.svg"),
+            Symbol::LogOut => include_bytes!("../../icons/tabler/logout.svg"),
         }
     }
 }

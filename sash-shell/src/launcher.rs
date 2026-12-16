@@ -8,8 +8,10 @@
 //! 97 high, icons 55), All apps a row at
 //! a time on the wheel, search results; "Recent files" (2 x 2 rows of 55: the last
 //! files of the standard recent-files list, opened with their default app); a divider
-//! and the footer: the account (avatar, name), Lock, Sleep and Power.
-//! Power asks before power off and restart (and only then).
+//! and the footer: the account (avatar, name) and the power button, whose menu (a
+//! popup, menu.rs; the launcher close-up 09) has Lock, Log out, Sleep, Restart and
+//! Shut down. Restart and Shut down ask first, in the footer's place (and only they).
+//! A recent file shows its type's own icon, as Files shows it.
 //!
 //! A right-click (or the Menu key) on an app opens its menu: Open, Pin to dock or
 //! Unpin from dock (menu.rs).
@@ -51,8 +53,8 @@ const BUTTON: i32 = 34;
 const BUTTON_RADIUS: f32 = 8.0;
 const ROW: i32 = 55;
 const ROW_RADIUS: f32 = 13.0;
-const FILE_BOX: i32 = 34;
-const FILE_GLYPH: i32 = 21;
+/// A recent file's type icon (the launcher close-up 09: 34, no box behind it).
+const FILE_ICON: i32 = 34;
 const FOOTER_GLYPH: i32 = 15;
 const HEADER_INSET: i32 = 8;
 /// 21 above the dock (docs/design.md). With exclusive zone 0 the compositor places it
@@ -70,7 +72,6 @@ enum Mode {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Footer {
     Normal,
-    Power,
     Confirm(Power),
 }
 
@@ -91,6 +92,8 @@ pub enum Request {
     /// Open a file with app `usize` (its default app).
     OpenFile(PathBuf, usize),
     Power(Power),
+    /// The power menu, above the power button (the launcher surface's coordinates).
+    PowerMenu(sash_ui::Rect),
     Close,
     /// An app's menu (a right-click or the Menu key), next to its tile (the launcher
     /// surface's coordinates).
@@ -103,7 +106,6 @@ enum Target {
     AllApps,
     File(usize),
     Power,
-    Action(Power),
     Confirm(Power),
     Cancel,
 }
@@ -136,6 +138,10 @@ pub struct Launcher {
     recent: Vec<Shown>,
     /// The account's display name and initials (set by the shell).
     account: (ClientText, String),
+    /// The power menu is open (the button's fill is 12%).
+    power_open: bool,
+    /// The MIME database for the recent files' icons, read when first needed.
+    mime: Option<sash_files::mime::Mime>,
 }
 
 /// A run of `height` logical pixels (the spec's vertical rhythm).
@@ -273,6 +279,8 @@ impl Launcher {
             rows: ROWS,
             recent: Vec::new(),
             account: (ClientText::from(""), String::new()),
+            power_open: false,
+            mime: None,
         };
         launcher.ui.set_focus(Some(field));
         launcher
@@ -374,12 +382,16 @@ impl Launcher {
         self.ui.clear_field(self.field);
         self.mode = Mode::Pinned;
         self.footer_state = Footer::Normal;
+        self.power_open = false;
         self.recent = files
             .into_iter()
             .filter(|_| self.recent_shown)
             .take(crate::recent_files::SHOWN)
             .map(|(file, app)| Shown { file, app })
             .collect();
+        if !self.recent.is_empty() && self.mime.is_none() {
+            self.mime = Some(sash_files::mime::Mime::system());
+        }
         self.rebuild(apps);
         self.ui.set_focus(Some(self.field));
         let _ = self.ui.take_events();
@@ -399,6 +411,34 @@ impl Launcher {
         if !shown {
             self.recent.clear();
         }
+    }
+
+    /// The MIME database for the recent files' icons (tests use a made-up one).
+    pub fn set_mime(&mut self, mime: sash_files::mime::Mime) {
+        self.mime = Some(mime);
+    }
+
+    /// The power menu opened or closed (the shell owns it): the button shows it.
+    pub fn set_power_open(&mut self, open: bool, apps: &Apps) {
+        if self.power_open != open {
+            self.power_open = open;
+            self.rebuild(apps);
+        }
+    }
+
+    /// Restart or Shut down was chosen in the power menu: the footer asks first.
+    /// Every other action needs no question (the shell runs it).
+    pub fn ask(&mut self, action: Power, apps: &Apps) {
+        self.footer_state = Footer::Confirm(action);
+        self.power_open = false;
+        self.rebuild(apps);
+        // The question opens with the focus on Cancel.
+        let cancel = self
+            .targets
+            .iter()
+            .find(|(_, t)| *t == Target::Cancel)
+            .map(|(n, _)| *n);
+        self.ui.set_focus(cancel);
     }
 
     /// Whether the recent files section shows (tests).
@@ -546,7 +586,6 @@ impl Launcher {
         // The footer.
         match self.footer_state {
             Footer::Normal => self.account_row(),
-            Footer::Power => self.power_row(),
             Footer::Confirm(action) => self.confirm_row(action),
         }
         // Focus stays on the same control when it is still there.
@@ -561,17 +600,20 @@ impl Launcher {
         }
     }
 
-    /// One recent file: the type glyph in a 34 box, the name, "folder · when".
+    /// One recent file: its type's icon (34, as Files shows it), the name,
+    /// "folder · when".
     fn file_row(&mut self, parent: NodeId, i: usize, now: i64) {
         let shown = &self.recent[i];
         let name = shown.file.name.clone();
         let folder = shown.file.folder.clone();
         let detail = format!("\u{b7} {}", when(shown.file.at, now));
-        let symbol = match shown.file.mime.split('/').next() {
-            Some("image") => Symbol::Photo,
-            Some("text") => Symbol::FileText,
-            _ => Symbol::File,
-        };
+        let mime = shown.file.mime.clone();
+        let icon = sash_files::app::type_icon(
+            &self.loader,
+            self.mime.as_ref(),
+            mime == sash_files::mime::FOLDER,
+            &mime,
+        );
         let opens = shown.app.is_some();
         let mut node = Node::row()
             .width(Size::Flex(1))
@@ -587,19 +629,7 @@ impl Launcher {
             node.disabled(true).named(name.clone())
         };
         let row = self.ui.add(parent, node);
-        let glyph_box = self.ui.add(
-            row,
-            Node::stack()
-                .width(Size::Fixed(FILE_BOX))
-                .height(Size::Fixed(FILE_BOX))
-                .align(Align::Center)
-                .fill(Paint::Overlay(Overlay::Pressed))
-                .radius(BUTTON_RADIUS),
-        );
-        self.ui.add(
-            glyph_box,
-            Node::icon(self.symbol(symbol)).icon_size(FILE_GLYPH),
-        );
+        self.ui.add(row, Node::icon(icon).icon_size(FILE_ICON));
         let text = self
             .ui
             .add(row, Node::column().spacing(2).width(Size::Flex(1)));
@@ -616,14 +646,26 @@ impl Launcher {
         }
     }
 
-    /// A 34 x 34 glyph button (radius 8, fill 8%).
-    fn small_button(&mut self, symbol: Symbol, name: &'static str, target: Option<Target>) {
+    /// A 34 x 34 glyph button (radius 8, fill 8%; 12% while what it opens is open).
+    fn small_button(
+        &mut self,
+        symbol: Symbol,
+        name: &'static str,
+        target: Option<Target>,
+        open: bool,
+    ) {
+        let fill = if open {
+            Overlay::Strong
+        } else {
+            Overlay::Pressed
+        };
         let mut node = Node::stack()
             .width(Size::Fixed(BUTTON))
             .height(Size::Fixed(BUTTON))
             .align(Align::Center)
-            .fill(Paint::Overlay(Overlay::Pressed))
-            .radius(BUTTON_RADIUS);
+            .fill(Paint::Overlay(fill))
+            .radius(BUTTON_RADIUS)
+            .checked(open);
         node = match target {
             Some(_) => node.pressable(name),
             None => node.disabled(true).named(name),
@@ -667,7 +709,7 @@ impl Launcher {
         self.targets.push((button, target));
     }
 
-    /// The account (an avatar with initials, the name), then Lock, Sleep and Power.
+    /// The account (an avatar with initials, the name), then the power button.
     fn account_row(&mut self) {
         let account = self.ui.add(
             self.footer,
@@ -694,38 +736,15 @@ impl Launcher {
         );
         self.ui
             .add(account, Node::label(name).text_style(TextStyle::BODY));
-        self.small_button(Symbol::Lock, "Lock", Some(Target::Action(Power::Lock)));
-        self.small_button(
-            Symbol::Suspend,
-            "Sleep",
-            Some(Target::Action(Power::Suspend)),
-        );
-        self.small_button(Symbol::Power, "Power", Some(Target::Power));
+        let open = self.power_open;
+        self.small_button(Symbol::Power, "Power", Some(Target::Power), open);
     }
 
-    /// Power's choices in the footer's place.
-    fn power_row(&mut self) {
-        let row = self
-            .ui
-            .add(self.footer, Node::row().spacing(GAP).group().named("Power"));
-        for (symbol, label, action) in [
-            (Symbol::Suspend, "Sleep", Power::Suspend),
-            (Symbol::Restart, "Restart", Power::Restart),
-            (Symbol::Power, "Power off", Power::PowerOff),
-            (Symbol::Close, "Log out", Power::LogOut),
-        ] {
-            self.text_button(row, Some(symbol), label, Target::Action(action));
-        }
-        self.ui
-            .add(self.footer, Node::spacer().height(Size::Fixed(1)));
-        self.small_button(Symbol::Close, "Cancel", Some(Target::Cancel));
-    }
-
-    /// Power off and restart ask first (a destructive action).
+    /// Restart and Shut down ask first (a destructive action).
     fn confirm_row(&mut self, action: Power) {
         let (question, verb) = match action {
             Power::Restart => ("Restart now? Open windows close.", "Restart"),
-            _ => ("Power off now? Open windows close.", "Power off"),
+            _ => ("Shut down now? Open windows close.", "Shut down"),
         };
         self.ui
             .add(self.footer, Node::label(question).width(Size::Flex(1)));
@@ -807,14 +826,11 @@ impl Launcher {
                         }
                     }
                     Some(Target::Power) => {
-                        self.footer_state = Footer::Power;
-                        rebuild = true;
+                        if let Some(rect) = self.ui.tree().get(node).map(|n| n.rect()) {
+                            out.push(Request::PowerMenu(rect));
+                        }
                     }
-                    Some(Target::Action(action @ (Power::Restart | Power::PowerOff))) => {
-                        self.footer_state = Footer::Confirm(action);
-                        rebuild = true;
-                    }
-                    Some(Target::Action(action)) | Some(Target::Confirm(action)) => {
+                    Some(Target::Confirm(action)) => {
                         self.footer_state = Footer::Normal;
                         rebuild = true;
                         out.push(Request::Power(action));

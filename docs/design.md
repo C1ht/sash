@@ -184,10 +184,23 @@ Launcher: 987 x 885, radius 34, padding 34, glass.
   2 x 2, 455.5 x 55, gap 8, fill 8%, radius 13, padding 0 13, gap 13; icon
   box 34 radius 8 fill 8%, glyph 21; name 17/400; location · time 13/400
   at 62%.
+  Superseded (owner, 2026-12-16, the launcher close-up 09): the icon is the file
+  type's own, 34, from the icon theme (the one Files shows for that file), with no
+  box behind it.
 - Divider 21 below the rows: 1 px white 12%. Footer 20 below it, 34 high:
   avatar 34 (circle, accent at 20%, initials 13/600 in the accent), user
   name 17/400, gap 13; on the right lock, sleep and power: 34 x 34,
   radius 8, fill 8%, glyph 15, gap 8.
+  Superseded (owner, 2026-12-16, the launcher close-up 09): on the right one power
+  button only, 34 x 34, radius 8, glyph 15, fill 8% (12% while its menu is open).
+  It opens the power menu above it, right edges in line, 8 apart: 208 wide,
+  padding 5, radius 13, the popover token (#262C31) with a 1 px inner line at
+  white 10%; rows Lock, Log out, a line, Sleep, Restart, Shut down; rows 34 high,
+  radius 8, padding 0 10, glyph 17 (the chrome set's lock, logout, moon, refresh,
+  power), gap 10, label 13/500; the row under the pointer fill 8%; the line 1 px
+  white 10%, 5 above and below, 8 in from the sides. Esc, a press outside or a
+  row closes it; Up and Down move through the rows. Restart and Shut down still
+  ask first, in the footer's place ("Restart now?" / "Shut down now?").
 - Bottom dock: centred, 21 above the dock (unchanged).
 
 Dock: hugs its content, centred, 13 from the screen edge; 97 high, radius

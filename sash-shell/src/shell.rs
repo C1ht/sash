@@ -850,11 +850,56 @@ impl Shell {
     }
 
     fn close_menu(&mut self, ctl: &mut Ctl) {
+        let power = self.power_menu_open();
         if let Some(surface) = self.menu_surface.take() {
             ctl.destroy(surface);
         }
         self.menu = None;
+        if power {
+            self.power_menu_closed(ctl);
+        }
         self.sync_autohide(ctl);
+    }
+
+    fn power_menu_open(&self) -> bool {
+        matches!(
+            self.menu.as_ref().map(|m| &m.owner),
+            Some(Owner::LauncherPower)
+        )
+    }
+
+    /// The launcher's power menu closed: its button shows it.
+    fn power_menu_closed(&mut self, ctl: &mut Ctl) {
+        if self.launcher_open {
+            self.launcher.set_power_open(false, &self.apps);
+            self.damage_launcher(ctl);
+        }
+    }
+
+    fn damage_launcher(&mut self, ctl: &mut Ctl) {
+        if let Some(surface) = self.launcher_surface {
+            for rect in self.launcher.ui.take_damage().rects() {
+                ctl.damage(surface, *rect);
+            }
+        }
+    }
+
+    /// A row of the launcher's power menu: Restart and Shut down ask first in the
+    /// footer; Sleep closes the launcher; the rest run at once.
+    fn launcher_power(&mut self, power: Power, ctl: &mut Ctl) {
+        match power {
+            Power::Restart | Power::PowerOff => {
+                if self.launcher_open {
+                    self.launcher.ask(power, &self.apps);
+                    self.damage_launcher(ctl);
+                }
+            }
+            Power::Suspend => {
+                self.close_launcher(ctl);
+                self.power(power, ctl);
+            }
+            Power::Lock | Power::LogOut => self.power(power, ctl),
+        }
     }
 
     /// A dock tile's menu.
@@ -950,6 +995,7 @@ impl Shell {
                     ctl.move_to_workspace(&identifier, index);
                 }
                 Action::Tray(key) => self.tray_click(key, ctl),
+                Action::Power(power) => self.launcher_power(power, ctl),
                 Action::AddToDesktop(index) => {
                     self.add_to_desktop(index, ctl);
                     if matches!(owner, Owner::LauncherApp(_)) {
@@ -2083,7 +2129,7 @@ impl Shell {
         // Its menu goes first (a popup never outlives its parent).
         if matches!(
             self.menu.as_ref().map(|m| &m.owner),
-            Some(Owner::LauncherApp(_))
+            Some(Owner::LauncherApp(_) | Owner::LauncherPower)
         ) {
             self.close_menu(ctl);
         }
@@ -2292,6 +2338,21 @@ impl Shell {
                         self.close_launcher(ctl);
                     }
                     self.power(power, ctl);
+                }
+                Request::PowerMenu(button) => {
+                    if let Some(parent) = self.launcher_surface {
+                        let menu = Menu::for_power(self.theme, &self.loader);
+                        // Centred on an anchor as wide as the menu whose right edge is
+                        // the button's: their right edges line up.
+                        let anchor = Rect {
+                            x: button.right() - menu::POWER_WIDTH,
+                            y: button.y,
+                            w: menu::POWER_WIDTH,
+                            h: button.h,
+                        };
+                        self.open_menu(menu, parent, anchor, PopupSide::Above, ctl);
+                        self.launcher.set_power_open(true, &self.apps);
+                    }
                 }
                 Request::Close => self.close_launcher(ctl),
                 Request::Menu(index, anchor) => {
@@ -2867,8 +2928,12 @@ impl Shell {
             Event::Closed { surface } => {
                 if Some(surface) == self.menu_surface {
                     // Dismissed by the compositor (a press outside it).
+                    let power = self.power_menu_open();
                     self.menu_surface = None;
                     self.menu = None;
+                    if power {
+                        self.power_menu_closed(ctl);
+                    }
                 }
                 if Some(surface) == self.dock_surface {
                     self.dock_surface = None;
