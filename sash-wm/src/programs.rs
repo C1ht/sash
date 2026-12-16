@@ -30,6 +30,8 @@ pub enum Program {
     SystemMonitor,
     /// The Calculator (privileged: Files' role).
     Calculator,
+    /// The login screen (privileged: the greeter role), in `sash-wm --greeter` only.
+    Greeter,
     /// A terminal for recovery (unprivileged).
     #[cfg_attr(test, expect(dead_code, reason = "tests start no terminal"))]
     Terminal,
@@ -46,6 +48,7 @@ fn candidates(program: Program) -> &'static [&'static str] {
         Program::Gallery => &["/usr/bin/sash-gallery"],
         Program::SystemMonitor => &["/usr/bin/sash-system-monitor"],
         Program::Calculator => &["/usr/bin/sash-calculator"],
+        Program::Greeter => &["/usr/bin/sash-greeter"],
         // Debian's alternatives link is checked after it is resolved.
         Program::Terminal => &["/usr/bin/foot", "/usr/bin/x-terminal-emulator"],
     }

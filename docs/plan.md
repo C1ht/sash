@@ -3039,3 +3039,133 @@ Known limits:
 Open questions (for the owner): a StartFiles request carrying a folder (sash_shell_v1
 12); opening Settings at a page; whether the desktop should keep sloppy focus paused
 while it holds the keyboard.
+
+## Power, as built (owner, 2026-12-16)
+
+docs/display-manager-investigation.md, part 2, with the owner's answers 6 and 7; rules
+in CLAUDE.md, "Power (owner, 2026-12-16)".
+
+- **Settings** (sash-wm's settings.rs, pickers in Settings > Power): `power.screen_off`
+  (never, 1, 2, 5, 10, 15, 30 min; default 10), `power.lock` (the same; default 5),
+  `power.sleep` (never, 15, 30, 60, 120 min; default never). Values are "never" or the
+  minutes; anything else is refused.
+- **The idle clock** (sash-wm's idle.rs): every input resets it: keys (presses and
+  releases), motion, buttons, scrolling, and touch, gestures and tablets (otherwise
+  unhandled). One calloop timer, armed for the earliest time still to come; input only
+  moves the clock's start (no timer churn per motion), and a timer that fires early
+  re-arms. Each time fires once per idle period. When several are due at once they go
+  in the order screen off, lock, sleep. While the session is locked, screen off and
+  sleep still run; the lock is not sent (it counts as done). While the session is
+  switched to another VT (DRM pause) the clock is held, since the user's input goes
+  elsewhere; coming back counts as input. The debug synthetic socket feeds the same
+  handlers, so in debug builds it counts as input too.
+- **Screen off**: DRM turns the CRTC, its planes and connector off (Smithay's
+  `DrmSurface::clear`, the call the reconnect path already used) and stops rendering
+  through a third pacer flag (`blanked`, next to the session and the connector): no
+  frames, no frame callbacks, the flip watchdog reset and quiet, renderer retries
+  skipped, gamma deferred. A frame waiting for its flip turns the CRTC off when the
+  flip completes (an atomic modeset during a pending flip would be refused). The output
+  counts as dark for the session lock, so a lock (or the shell's lock before sleep) is
+  confirmed at once. If the driver refuses to turn the CRTC off, nothing is blanked
+  and the output is not marked dark (a stale frame of the session is never left up
+  looking locked); the same for a refusal after a pending flip, which also redraws.
+  On: the reconnect recipe (CRTC cleared, state reset, buffers reset, a full modeset,
+  gamma read and set again, a full redraw). A reconnect while blanked does not light
+  it; coming back from another VT counts as input and turns it on. Nested: nothing is
+  turned off, only the state is kept, the next input is delivered as usual, and no
+  `sleep` is sent (the computer is the host's; sash-wm only sees the input that
+  reaches its window).
+- **The waking input reaches nothing**: the key press (and its release), the button
+  press (and its release), the motion (the pointer does not move) or the scroll that
+  turns the screen on reaches no client and runs no keybind. Exception: Ctrl+Alt+Fn
+  still switches VT (the keyboard is never trapped). A release whose press was
+  delivered before the screen went off is still delivered.
+- **Lock**: the existing `lock` event, the same path as mod+L.
+- **Sleep**: a new sash_shell_v1 event `sleep` (version 12; the shell binds up to 12).
+  The shell locks (`suspend_after`, as the launcher's Sleep) and runs
+  `systemctl suspend` once locked; already locked, at once; no lock possible, at once.
+  The shell's power actions go through a runner given only by main.rs
+  (`with_power(power::systemctl)`); every other Shell (all tests) has one that runs
+  nothing, so no test can suspend, restart or power off the machine.
+- **idle-inhibit**: zwp_idle_inhibit_manager_v1 (Smithay 0.7's `idle_inhibit`, binds
+  counted), open to every client. An inhibitor holds all three times while its surface
+  (its root surface) is a mapped, not minimized window and the session is not locked.
+  Re-checked on inhibit and uninhibit, after every arrange, and when the session locks
+  or unlocks; dead surfaces are dropped. When the hold ends the clock starts again from
+  that moment (a film that ends does not blank the screen at once).
+  ext-idle-notify-v1 is not offered (docs/trust.md).
+
+Tests: sash-wm idle.rs (each time once at its minute, never, locked, inhibited),
+settings.rs (`power_times_are_pickers`, bad values refused), pacing.rs
+(`blanked_stops_and_unblanked_redraws`), tests::power (the defaults' order; every kind
+of input holds the clock off; no frame while off; sleep at its minute and once;
+redrawn when on; never fires nothing; the waking key, media key, click, motion and
+scroll reach nothing and the next ones do; an inhibitor holds everything, its end and
+a minimized window restart the clock, a bare surface's holds nothing, every client sees
+the manager and nobody sees idle-notify; the real shell with the screen off gets
+`sleep`, locks at once and asks its runner for `suspend`). sash-settings: the Power
+page goldens (dark and light at x1) and its pickers; the other Settings goldens
+changed only in the sidebar (checked pixel by pixel: every difference is at x < 233),
+except the wallpaper gallery, whose thumbnails' circles also differ (6315 pixels, at
+most 16 levels): that is older drift hidden by the golden's tolerance; the base commit
+renders them exactly as the new golden does (0 pixels differ at x >= 233), and with
+the sidebar's change on top the old golden went past the tolerance.
+Also tests::power: the clock waits while the session is away and counts from the
+return; nested, the input is delivered and no `sleep` is sent.
+
+Known limits and open points:
+- Quick settings' Keep awake (owner's rule, 2026-12-12, "Panels from the mockups"):
+  besides its logind inhibitor, the shell sends sash_shell_v1 `set_keep_awake` (version
+  12) whenever Keep awake turns on or off or its inhibitor ends; sash-wm holds the idle
+  clock while it is on, as a shown window's inhibitor does, and lets go when the shell
+  goes away (tests::power::keep_awake_holds_the_clock_until_off_or_the_shell_goes).
+- Turning a real screen off and on is seen only on hardware (docs/m9-stage-c.md, run
+  6).
+- The desktop items' open question about a StartFiles request with a folder
+  mentioned sash_shell_v1 version 12; `sleep` took 12, so that would be 13.
+
+## The login screen, as built (owner, 2026-12-16)
+
+docs/display-manager-investigation.md, part 1, option A; details in
+docs/login-screen.md, trust in docs/trust.md, design in docs/design.md ("LOGIN
+SCREEN").
+
+- sash-wm `--greeter` (sash-wm/src/greeter.rs): only /usr/bin/sash-greeter starts
+  (programs.rs; role `Greeter`: layer-shell only, plus `GREETD_SOCK` in its clean
+  environment); no shell, apps, terminal or autostart; no settings read or written;
+  every keybind and mouse binding off but the VT switch (quit in debug builds); no
+  keys recorded; no synthetic input socket. sash-greeter's exit code comes back
+  through the privileged reaper (`Trust::exited`, greeter mode only): 0 stops
+  sash-wm, anything else restarts it with the shell's backoff; 5 starts in 60 s and
+  sash-wm exits with an error.
+- sash-greeter, a second binary of sash-shell (src/greeter_main.rs, src/greeter/,
+  src/greetd.rs): the lock screen (crate::lockscreen) with its login parts
+  (src/lockscreen/login.rs: the user and session pickers, the prompt in the field,
+  the user's picture in the avatar); the built-in wallpaper (the dark stand-in);
+  greetd's protocol on a worker thread; replies paired with their requests in order,
+  so a reply to something a later cancel ended is dropped. sash-ui gains
+  `Ui::set_field_masked` (a visible PAM question).
+- New dependency of sash-shell: serde_json (approved for Software; its Value type
+  only, no derive). Not in sash-wm's normal or build tree.
+- greetd runs `start_session`'s `cmd` as `/bin/sh -c "exec <cmd joined by spaces>"`
+  (its session/worker.rs, read 2026-12-16), so `greetd::shell_words` single-quotes each
+  argument; a test runs the result through the real /bin/sh.
+- Files for installation (never installed by Claude): data/sash.desktop and
+  tools/greetd/config.toml.
+
+Tests: sash-wm tests::greeter (the role's globals; keybinds and mouse bindings off;
+no settings path and no shell; exits: 0 stops, others restart, the cap stops with an
+error), args_tests::greeter_flag; sash-shell greetd's encoding, decoding and framing
+(the length cap), greeter::data (passwd, session folders, memory, the shipped session
+file, pictures only from AccountsService's folder), greeter::tests against a fake
+greetd (the right password starts the chosen session and remembers it; a wrong one
+shows the message, cancels and asks again; info and error messages answered with null,
+a visible question unmasks the field; another user cancels and starts over; no greetd
+says so and the power buttons work; every control named; nothing typed or named is
+printed, run in a child process), goldens login-dark-x1, login-dark-x2 and
+login-users-dark-x1; the lock screen's renders are byte-identical before and after.
+
+Known limits: one output (the greeter's surface goes where sash-wm puts it); no
+keyboard layout picker (XKB_DEFAULT_* from greetd's environment); no accessibility
+adapter (as the lock screen); pictures only from AccountsService; at most 8 users and
+8 sessions; the greetd details listed as unverified in docs/login-screen.md.

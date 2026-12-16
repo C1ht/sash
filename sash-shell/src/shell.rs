@@ -149,6 +149,8 @@ pub struct Shell {
     popover_size: (u32, u32),
     /// Keep awake's inhibitor, while on.
     keep_awake: Option<crate::power::KeepAwake>,
+    /// What sash-wm was last told about Keep awake (set_keep_awake).
+    keep_awake_sent: bool,
     /// Do not disturb: shell state (resets at login; CLAUDE.md, "Notifications").
     pub do_not_disturb: bool,
     /// The notification server (main.rs; None in tests unless they give a feed).
@@ -333,6 +335,7 @@ impl Shell {
             popover_surface: None,
             popover_size: (0, 0),
             keep_awake: None,
+            keep_awake_sent: false,
             do_not_disturb: false,
             notifications: None,
             tray: None,
@@ -1076,6 +1079,16 @@ impl Shell {
         }
     }
 
+    /// Tells sash-wm when Keep awake changed (started, stopped, or its logind
+    /// inhibitor went away), so its idle clock is held exactly while it is on.
+    fn sync_keep_awake(&mut self, ctl: &mut Ctl) {
+        let on = self.keep_awake.as_mut().is_some_and(|k| k.alive());
+        if on != self.keep_awake_sent {
+            self.keep_awake_sent = on;
+            ctl.set_keep_awake(on);
+        }
+    }
+
     /// What quick settings shows now.
     fn quick(&mut self) -> popover::Quick {
         if self.keep_awake.as_mut().is_some_and(|k| !k.alive()) {
@@ -1323,6 +1336,7 @@ impl Shell {
                     } else {
                         self.keep_awake = None;
                     }
+                    self.sync_keep_awake(ctl);
                 }
                 Request::DoNotDisturb(on) => self.set_dnd(on, ctl),
                 Request::Settings => {
@@ -1435,13 +1449,13 @@ impl Shell {
                 self.lock_now(ctl);
             }
             Power::Suspend => {
-                crate::power::systemctl("suspend");
+                self.run_power("suspend");
             }
             Power::Restart => {
-                crate::power::systemctl("reboot");
+                self.run_power("reboot");
             }
             Power::PowerOff => {
-                crate::power::systemctl("poweroff");
+                self.run_power("poweroff");
             }
         }
     }
@@ -1989,6 +2003,7 @@ impl App for Shell {
             Event::Shell(shell) => {
                 match shell {
                     ShellEvent::LockAsked => self.lock_now(ctl),
+                    ShellEvent::SleepAsked => self.sleep_now(ctl),
                     ShellEvent::MediaKey(key) => self.media_key(key),
                     ShellEvent::Switcher { windows, selected } => {
                         self.show_switcher(windows, selected, ctl)
@@ -2117,6 +2132,7 @@ impl App for Shell {
                 }
                 if tag == KEEP_AWAKE_TIMER {
                     let quick = self.quick();
+                    self.sync_keep_awake(ctl);
                     if let Some(p) = &mut self.popover {
                         p.set_quick(quick);
                     }

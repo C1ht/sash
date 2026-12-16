@@ -1038,6 +1038,25 @@ impl Ui {
         });
     }
 
+    /// Makes a text field a password field (dots) or a plain one, with `placeholder`
+    /// (its accessible name too): the login screen's prompts, secret or visible.
+    pub fn set_field_masked(&mut self, id: NodeId, masked: bool, placeholder: Text) {
+        let Some(node) = self.tree.get_mut(id) else {
+            return;
+        };
+        let Kind::TextField(field) = &mut node.kind else {
+            return;
+        };
+        if field.masked == masked && field.placeholder == placeholder {
+            return;
+        }
+        field.masked = masked;
+        field.placeholder = placeholder;
+        let rect = node.rect;
+        self.texts.remove(&id);
+        self.mark(rect);
+    }
+
     /// Empties a text field (the launcher on closing).
     pub fn clear_field(&mut self, id: NodeId) {
         self.edit_field(id, String::clear);

@@ -414,6 +414,8 @@ impl Sash {
         self.set_cursor(smithay::input::pointer::CursorImageStatus::default_named());
         self.sync_keyboard_focus();
         self.refresh_pointer();
+        // Nothing of the session is shown: no window's inhibitor holds the idle clock.
+        self.idle_refresh();
         self.request_redraw();
     }
 
@@ -446,6 +448,7 @@ impl Sash {
         }
         self.sync_keyboard_focus();
         self.refresh_pointer();
+        self.idle_refresh();
         self.request_redraw();
     }
 

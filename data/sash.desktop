@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: Apache-2.0
+# The Sash session for display managers (greetd's sash-greeter, ly, GDM, SDDM):
+# installed as /usr/share/wayland-sessions/sash.desktop (docs/login-screen.md).
+# The display manager has made a logind session on a VT, so the DRM backend is used;
+# `--backend drm` says so instead of guessing it from XDG_SESSION_ID, XDG_SEAT and
+# XDG_VTNR (the same as tools/stage-c.sh).
+[Desktop Entry]
+Type=Application
+Name=Sash
+Comment=The Sash desktop
+Exec=/usr/bin/sash-wm --backend drm
+TryExec=/usr/bin/sash-wm
+DesktopNames=Sash

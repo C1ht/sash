@@ -46,6 +46,8 @@ pub struct ShellEvents {
     pub launcher_toggles: Vec<u32>,
     /// sash_shell_v1.lock events received.
     pub lock_asked: u32,
+    /// sash_shell_v1.sleep events received (version 12).
+    pub sleep_asked: u32,
     /// media_key events, in order.
     pub media_keys: Vec<sash_shell_v1::MediaKey>,
     /// layout events, in order.
@@ -159,6 +161,7 @@ impl Dispatch<SashShellV1, ()> for Events {
                 events.shell.launcher_toggles.push(serial);
             }
             sash_shell_v1::Event::Lock => events.shell.lock_asked += 1,
+            sash_shell_v1::Event::Sleep => events.shell.sleep_asked += 1,
             sash_shell_v1::Event::MediaKey { key } => {
                 if let wayland_client::WEnum::Value(k) = key {
                     events.shell.media_keys.push(k);
@@ -399,5 +402,38 @@ impl Dispatch<SashSystemMonitorV1, ()> for Events {
                 events.monitor.got.push((pid, None))
             }
         }
+    }
+}
+
+impl Dispatch<
+    wayland_protocols::wp::idle_inhibit::zv1::client::zwp_idle_inhibit_manager_v1::ZwpIdleInhibitManagerV1,
+    (),
+> for Events
+{
+    fn event(
+        _: &mut Self,
+        _: &wayland_protocols::wp::idle_inhibit::zv1::client::zwp_idle_inhibit_manager_v1::ZwpIdleInhibitManagerV1,
+        _: wayland_protocols::wp::idle_inhibit::zv1::client::zwp_idle_inhibit_manager_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl
+    Dispatch<
+        wayland_protocols::wp::idle_inhibit::zv1::client::zwp_idle_inhibitor_v1::ZwpIdleInhibitorV1,
+        (),
+    > for Events
+{
+    fn event(
+        _: &mut Self,
+        _: &wayland_protocols::wp::idle_inhibit::zv1::client::zwp_idle_inhibitor_v1::ZwpIdleInhibitorV1,
+        _: wayland_protocols::wp::idle_inhibit::zv1::client::zwp_idle_inhibitor_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
     }
 }

@@ -5,6 +5,16 @@
 
 use std::process::{Command, Stdio};
 
+/// How the shell runs a power action (`suspend`, `reboot`, `poweroff`): `systemctl`
+/// (main.rs), or a stand-in (tests: nothing is ever suspended or restarted). True if
+/// it started.
+pub type Runner = fn(&str) -> bool;
+
+/// A shell's runner until main.rs gives it `systemctl`: nothing runs.
+pub fn nothing(_verb: &str) -> bool {
+    false
+}
+
 /// Runs a power action: `/usr/bin/systemctl <verb>` by absolute path, no shell, its
 /// output dropped, reaped (owner, M17).
 pub fn systemctl(verb: &str) -> bool {

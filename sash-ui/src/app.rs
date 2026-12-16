@@ -141,6 +141,9 @@ pub enum ShellEvent {
     /// sash-wm asks the shell to lock the session (the lock keybind, or a shell started
     /// again while the session stayed locked).
     LockAsked,
+    /// sash-wm asks the shell to put the computer to sleep (`power.sleep` passed with
+    /// no input; sash_shell_v1 version 12): the shell locks first, then suspends.
+    SleepAsked,
     /// The session lock asked for with `Ctl::lock_session` is in place (sash-wm showed a
     /// frame with nothing of the session): `surface` is its lock surface, made with the
     /// request and drawn once configured (the output's size).
@@ -203,6 +206,7 @@ impl std::fmt::Debug for ShellEvent {
             ShellEvent::Locked { surface } => write!(f, "Locked({surface})"),
             ShellEvent::LockFinished => write!(f, "LockFinished"),
             ShellEvent::LockAsked => write!(f, "LockAsked"),
+            ShellEvent::SleepAsked => write!(f, "SleepAsked"),
             ShellEvent::MediaKey(key) => write!(f, "MediaKey({key:?})"),
             ShellEvent::Layout { floating } => write!(f, "Layout({floating})"),
             ShellEvent::Switcher { windows, selected } => {
@@ -409,6 +413,7 @@ enum Command {
     StartFiles,
     StartSoftware,
     SetLayout(bool),
+    KeepAwake(bool),
     SwitcherPreviews(SurfaceId, Vec<Rect>),
     SwitcherPoint(usize),
     SwitcherChoose(usize),
@@ -630,6 +635,12 @@ impl Ctl {
     /// Layout switch; sash_shell_v1 version 7, nothing on an older compositor).
     pub fn set_layout(&mut self, floating: bool) {
         self.commands.push(Command::SetLayout(floating));
+    }
+
+    /// Quick settings' Keep awake: sash-wm's idle clock is held while on
+    /// (sash_shell_v1 version 12; nothing on an older compositor).
+    pub fn set_keep_awake(&mut self, on: bool) {
+        self.commands.push(Command::KeepAwake(on));
     }
 
     /// Where sash-wm draws the window switcher's previews on `surface` (logical, the
@@ -1028,7 +1039,7 @@ impl<A: App> Runtime<A> {
         // event, 6 media keys, 7 the layout, 8 start_gallery, 9 start_system_monitor, 10
         // the window switcher and 11 start_calculator; an older compositor never gets
         // them.
-        let shell = globals.bind::<SashShellV1, _, _>(&qh, 1..=11, ()).ok();
+        let shell = globals.bind::<SashShellV1, _, _>(&qh, 1..=12, ()).ok();
         let list = bind_optional::<ExtForeignToplevelListV1, A>(&globals, &qh);
         let activation = bind_optional::<XdgActivationV1, A>(&globals, &qh);
         let settings = bind_optional::<SashSettingsV1, A>(&globals, &qh);
@@ -1380,6 +1391,13 @@ impl<A: App> Inner<A> {
                     } else {
                         sash_shell_v1::Layout::Tiled
                     });
+                }
+            }
+            Command::KeepAwake(on) => {
+                if let Some(shell) = &self.shell
+                    && shell.version() >= 12
+                {
+                    shell.set_keep_awake(u32::from(on));
                 }
             }
             Command::SwitcherPreviews(id, rects) => {
@@ -2520,6 +2538,7 @@ impl<A: App> Dispatch<SashShellV1, ()> for Inner<A> {
                 ShellEvent::ToggleLauncher { serial }
             }
             sash_shell_v1::Event::Lock => ShellEvent::LockAsked,
+            sash_shell_v1::Event::Sleep => ShellEvent::SleepAsked,
             sash_shell_v1::Event::SwitcherWindow {
                 identifier,
                 width,

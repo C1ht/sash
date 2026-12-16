@@ -116,6 +116,12 @@ impl Harness {
         // Likewise no window motion (owner, 2026-12-10): tests written before expect
         // windows drawn at their rectangle at once; the motion tests turn it on.
         server.state.motion.set_enabled(false);
+        // The screen's power as the DRM backend has it (idle.rs): off, nothing is shown
+        // (`step` presents nothing) and a lock is confirmed at once.
+        server.state.idle.set_screen = Some(Box::new(|state, off| {
+            state.set_output_dark(off);
+            off
+        }));
         let output = output::create(&mut server.state, "headless", (800, 600).into());
         server.state.set_layout_area((800, 600).into());
 
@@ -148,7 +154,8 @@ impl Harness {
         self.event_loop
             .dispatch(Some(Duration::from_millis(2)), &mut self.server)
             .expect("event loop dispatch");
-        if self.presenting && self.redraw_requested.replace(false) {
+        let shown = self.presenting && !self.server.state.idle.screen_off();
+        if shown && self.redraw_requested.replace(false) {
             self.server.state.frame_started();
             self.server.state.flush_pending_arrange();
             // What drawing does for the bars' titles (shaping, the rate limit).

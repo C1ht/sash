@@ -95,6 +95,7 @@ pub enum Page {
     Network,
     Bluetooth,
     Displays,
+    Power,
     Sound,
     Appearance,
     LockScreen,
@@ -111,10 +112,11 @@ pub enum Page {
 }
 
 /// Every page, in sidebar order.
-pub const PAGES: [Page; 16] = [
+pub const PAGES: [Page; 17] = [
     Page::Network,
     Page::Bluetooth,
     Page::Displays,
+    Page::Power,
     Page::Sound,
     Page::Appearance,
     Page::LockScreen,
@@ -192,6 +194,14 @@ const GROUPS: [(Option<&str>, &[PageInfo]); 3] = [
                 Symbol::Desktop,
                 "Resolution, refresh rate and night light.",
                 "monitors resolution refresh rate hz scale screen night light warm blue",
+                None,
+            ),
+            info(
+                Page::Power,
+                "Power",
+                Symbol::Power,
+                "When the screen turns off, the session locks and the computer sleeps.",
+                "screen off blank idle lock sleep suspend timeout minutes",
                 None,
             ),
             info(
@@ -426,6 +436,50 @@ const POINTER_SWITCHES: [Switch; 2] = [
         key: "pointer.tap_to_click",
         title: "Tap to click",
         detail: "A tap on the touchpad clicks",
+    },
+];
+/// Power (owner, 2026-12-16): sash-wm's idle clock. The values are sash-wm's
+/// (settings.rs: SCREEN_OFF_MINUTES, LOCK_MINUTES, SLEEP_MINUTES).
+const POWER: [Choice; 3] = [
+    Choice {
+        key: "power.screen_off",
+        title: "Turn the screen off after",
+        detail: "With no keyboard or mouse use",
+        options: &[
+            ("1", "1 minute"),
+            ("2", "2 minutes"),
+            ("5", "5 minutes"),
+            ("10", "10 minutes"),
+            ("15", "15 minutes"),
+            ("30", "30 minutes"),
+            ("never", "Never"),
+        ],
+    },
+    Choice {
+        key: "power.lock",
+        title: "Lock after",
+        detail: "The lock screen asks for your password",
+        options: &[
+            ("1", "1 minute"),
+            ("2", "2 minutes"),
+            ("5", "5 minutes"),
+            ("10", "10 minutes"),
+            ("15", "15 minutes"),
+            ("30", "30 minutes"),
+            ("never", "Never"),
+        ],
+    },
+    Choice {
+        key: "power.sleep",
+        title: "Sleep after",
+        detail: "Locked first, then the computer sleeps",
+        options: &[
+            ("15", "15 minutes"),
+            ("30", "30 minutes"),
+            ("60", "1 hour"),
+            ("120", "2 hours"),
+            ("never", "Never"),
+        ],
     },
 ];
 const CURSOR: Choice = Choice {
@@ -2035,6 +2089,20 @@ impl SettingsApp {
                 self.ui.add(group, hairline());
                 self.choice(group, &CURSOR);
                 self.shortcuts_row(column);
+            }
+            Page::Power => {
+                self.section(
+                    column,
+                    "When you are away",
+                    Some("Apps playing video can keep the screen on".into()),
+                );
+                let group = self.group(column);
+                for (i, c) in POWER.iter().enumerate() {
+                    if i > 0 {
+                        self.ui.add(group, hairline());
+                    }
+                    self.choice(group, c);
+                }
             }
             Page::Storage => self.storage_page(column),
             Page::Apps => self.apps_page(column),

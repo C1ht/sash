@@ -9,8 +9,8 @@
 //! inactive dim and window animations (effect toggles), the default mode, focus follows cursor, the dock's
 //! position and the wallpaper (the shell applies those two), and the input group:
 //! keyboard layout and variant, key repeat, cursor size, pointer speed, natural
-//! scrolling and tap-to-click (the last three on real devices, DRM), and night light
-//! (night_light.rs; DRM only).
+//! scrolling and tap-to-click (the last three on real devices, DRM), night light
+//! (night_light.rs; DRM only) and the power times (idle.rs).
 //!
 //! The state file: `$XDG_STATE_HOME/sash/settings` (default `~/.local/state/sash/`),
 //! "key=value" lines, mode 0600 in a 0700 directory, written through a temporary file
@@ -120,6 +120,11 @@ pub struct Settings {
     /// Settings writes them; sash-wm only checks them and never opens a path.
     pub lock_preset: u8,
     pub lock_presets: [String; LOCK_PRESETS],
+    /// Power (owner, 2026-12-16; idle.rs): minutes of no input before the screen turns
+    /// off, the session locks and the computer sleeps; None is "never".
+    pub power_screen_off: Option<u32>,
+    pub power_lock: Option<u32>,
+    pub power_sleep: Option<u32>,
 }
 
 impl Default for Settings {
@@ -166,12 +171,15 @@ impl Default for Settings {
                     String::new()
                 }
             }),
+            power_screen_off: Some(10),
+            power_lock: Some(5),
+            power_sleep: None,
         }
     }
 }
 
 /// Every key, in the order they are sent.
-pub const KEYS: [&str; 38] = [
+pub const KEYS: [&str; 41] = [
     "appearance",
     "accent",
     "effects.dim",
@@ -210,7 +218,34 @@ pub const KEYS: [&str; 38] = [
     "lock.preset.6",
     "lock.preset.7",
     "lock.preset.8",
+    "power.screen_off",
+    "power.lock",
+    "power.sleep",
 ];
+
+/// The minutes offered for `power.screen_off` and `power.lock`, and for `power.sleep`
+/// (owner, 2026-12-14 and 2026-12-16); "never" is the other choice of each. Pickers,
+/// never free text.
+pub const SCREEN_OFF_MINUTES: [u32; 6] = [1, 2, 5, 10, 15, 30];
+pub const LOCK_MINUTES: [u32; 6] = [1, 2, 5, 10, 15, 30];
+pub const SLEEP_MINUTES: [u32; 4] = [15, 30, 60, 120];
+
+/// A power time's value: "never" or the minutes.
+fn minutes_text(minutes: Option<u32>) -> String {
+    minutes.map_or_else(|| "never".into(), |m| m.to_string())
+}
+
+/// Reads "never" or one of `offered`'s minutes (no sign, no leading zero).
+fn parse_minutes(value: &str, offered: &[u32]) -> Option<Option<u32>> {
+    if value == "never" {
+        return Some(None);
+    }
+    offered
+        .iter()
+        .copied()
+        .find(|m| m.to_string() == value)
+        .map(Some)
+}
 
 /// A preset's value at most (a wallpaper path and the widgets; one settings event must
 /// stay well under a Wayland message's 4096 bytes).
@@ -428,6 +463,9 @@ impl Settings {
             "calculator.online" => on_off(self.calculator_online),
             "desktop.icons" => on_off(self.desktop_icons),
             "lock.preset" => self.lock_preset.to_string(),
+            "power.screen_off" => minutes_text(self.power_screen_off),
+            "power.lock" => minutes_text(self.power_lock),
+            "power.sleep" => minutes_text(self.power_sleep),
             k if k.starts_with("lock.preset.") => {
                 let n: usize = k["lock.preset.".len()..].parse().ok()?;
                 self.lock_presets.get(n.checked_sub(1)?)?.clone()
@@ -522,6 +560,13 @@ impl Settings {
             "software.online" => self.software_online = parse_on_off(value).ok_or(invalid)?,
             "calculator.online" => self.calculator_online = parse_on_off(value).ok_or(invalid)?,
             "desktop.icons" => self.desktop_icons = parse_on_off(value).ok_or(invalid)?,
+            "power.screen_off" => {
+                self.power_screen_off = parse_minutes(value, &SCREEN_OFF_MINUTES).ok_or(invalid)?
+            }
+            "power.lock" => self.power_lock = parse_minutes(value, &LOCK_MINUTES).ok_or(invalid)?,
+            "power.sleep" => {
+                self.power_sleep = parse_minutes(value, &SLEEP_MINUTES).ok_or(invalid)?
+            }
             "lock.preset" => {
                 let v: u8 = value.parse().map_err(|_| invalid)?;
                 if !(1..=LOCK_PRESETS as u8).contains(&v) {
@@ -700,6 +745,11 @@ impl Sash {
             "night_light" | "night_light.from" | "night_light.to" | "night_light.warmth" => {
                 // The ramp only: no frame is drawn for it.
                 self.update_night_light();
+                return;
+            }
+            "power.screen_off" | "power.lock" | "power.sleep" => {
+                // The idle clock's timer follows the new times; nothing is drawn.
+                self.idle_settings_changed();
                 return;
             }
             "font.size" => {
@@ -1029,6 +1079,17 @@ mod tests {
             ("calculator.online", ""),
             ("desktop.icons", "yes"),
             ("desktop.icons", ""),
+            ("power.screen_off", "3"),
+            ("power.screen_off", "0"),
+            ("power.screen_off", "010"),
+            ("power.screen_off", "+10"),
+            ("power.screen_off", "Never"),
+            ("power.screen_off", ""),
+            ("power.lock", "60"),
+            ("power.lock", "-1"),
+            ("power.sleep", "10"),
+            ("power.sleep", "1"),
+            ("power.sleep", "off"),
         ] {
             assert_eq!(s.set(key, bad), Err(Refusal::InvalidValue), "{key}={bad}");
         }
@@ -1047,6 +1108,34 @@ mod tests {
                 ..Settings::default()
             }
         );
+    }
+
+    /// Power (owner, 2026-12-16): screen off after 10 minutes, lock after 5, never
+    /// sleep by default; every offered choice and "never" is taken and kept.
+    #[test]
+    fn power_times_are_pickers() {
+        let mut s = Settings::default();
+        assert_eq!(s.get("power.screen_off").as_deref(), Some("10"));
+        assert_eq!(s.get("power.lock").as_deref(), Some("5"));
+        assert_eq!(s.get("power.sleep").as_deref(), Some("never"));
+        for (key, offered) in [
+            ("power.screen_off", &SCREEN_OFF_MINUTES[..]),
+            ("power.lock", &LOCK_MINUTES[..]),
+            ("power.sleep", &SLEEP_MINUTES[..]),
+        ] {
+            let values = offered
+                .iter()
+                .map(u32::to_string)
+                .chain(["never".to_owned()]);
+            for value in values {
+                assert_eq!(s.set(key, &value), Ok(()), "{key}={value}");
+                assert_eq!(s.get(key).as_deref(), Some(value.as_str()));
+                assert_eq!(Settings::parse(&s.serialize()).get(key), Some(value));
+            }
+        }
+        assert_eq!(s.power_sleep, None);
+        s.set("power.sleep", "120").unwrap();
+        assert_eq!(s.power_sleep, Some(120));
     }
 
     #[test]

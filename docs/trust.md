@@ -13,6 +13,13 @@ shell's role only) are built; the rest are not. Their globals are advertised onl
 other client does not see them in its registry, and a bind by a guessed name is a
 protocol error for that client only. Idle-inhibit is open to every client.
 
+Idle (owner, 2026-12-16, "Power"): zwp_idle_inhibit_manager_v1 is offered to every
+client; an inhibitor counts only while its surface belongs to a shown window (mapped,
+not minimized, the session not locked), so a hidden or background client cannot keep
+the screen on. ext-idle-notify-v1 is deliberately not offered to anyone: it would tell
+any app when the user is away, and nothing Sash ships needs it (sash-wm keeps the
+idle clock itself and tells the shell through sash_shell_v1's `lock` and `sleep`).
+
 ## How a first-party client is started
 
 1. sash-wm creates a connected socket pair.
@@ -69,8 +76,9 @@ Therefore:
   no argument), one instance: a second start brings its window forward; tested by
   `the_calculator_reads_the_settings_and_blurs_and_nothing_more` and
   `the_calculator_started_for_real_reads_settings_and_its_apps_get_nothing`),
-  and a terminal for recovery (/usr/bin/foot or x-terminal-emulator,
-  unprivileged).
+  /usr/bin/sash-greeter (the login screen, owner 2026-12-16: in `sash-wm --greeter`
+  only, below; layer-shell and nothing else privileged), and a terminal for recovery
+  (/usr/bin/foot or x-terminal-emulator, unprivileged; never in greeter mode).
 - sash-wm never turns a descriptor it receives in a request into a connection. A
   privileged client that passes its own connection's descriptor to a request taking
   an fd gains nothing: `wl_shm.create_pool` fails to map it (a protocol error for
@@ -80,6 +88,37 @@ Therefore:
   shows both paths and that no connection is added.
 
 Cost (recorded by the owner): no third-party bars, launchers or wallpaper tools.
+
+## The login screen: `sash-wm --greeter` (owner, 2026-12-16)
+
+greetd (root) does PAM, the logind session and the switch to the user; it starts
+`sash-wm --greeter` as its own unprivileged user (`greeter` on Arch, `_greetd` on
+Debian). In that mode:
+
+- sash-wm starts exactly one program, /usr/bin/sash-greeter, from the fixed list, with
+  the role `Greeter`: it sees layer-shell (its surface) and nothing else privileged (no
+  sash_shell_v1, so it cannot start Settings, Files or a terminal; no window list, no
+  session lock, no settings, no blur). Tested by
+  `the_greeter_sees_layer_shell_and_nothing_else_privileged`. greetd's socket path
+  (`GREETD_SOCK`) is added to its clean environment; no other program gets it.
+- No sash-shell, no Settings or other app, no recovery terminal (a terminal running as
+  greetd's user before anyone logged in would be a hole), no autostart (SASH_LOGIN is
+  never set).
+- Every keybind is off except the VT switch (and quit in debug builds); every mouse
+  binding is off; the debug recorder records no key. Tested by
+  `every_keybind_and_mouse_binding_is_off`.
+- No settings file is read or written (the defaults are used; `settings.path` stays
+  unset).
+- The debug-only synthetic input socket is not opened in greeter mode, even in a debug
+  build; release builds have neither it nor `--exit-after` (tools/check-release.sh).
+- sash-greeter exits with 0 only after greetd accepted `start_session`; sash-wm then
+  exits, and greetd starts the session as the user. Any other exit starts sash-greeter
+  again with the shell's backoff; 5 starts in 60 s and sash-wm exits with an error.
+- What the greeter handles is client text, never logged or recorded: user names, the
+  password (a `Secret`, wiped when dropped, written to greetd's socket from a buffer
+  that is wiped too), PAM's messages and greetd's error descriptions. The test
+  `nothing_typed_or_named_is_printed` runs a whole conversation with marker strings in
+  a child process and reads all of its output.
 
 ## The System monitor's protocol (owner, 2026-12-15)
 

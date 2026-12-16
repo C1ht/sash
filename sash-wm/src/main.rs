@@ -47,6 +47,8 @@ mod gallery;
 mod ghosts;
 mod glyphs;
 mod grab;
+mod greeter;
+mod idle;
 mod keybinds;
 mod layer_shell;
 mod layout;
@@ -103,6 +105,8 @@ enum Backend {
 struct Args {
     /// `--backend`; without it, `choose_backend` decides.
     backend: Option<Backend>,
+    /// `--greeter`: the login screen's compositor (greeter.rs).
+    greeter: bool,
     /// Debug builds: quit after this long (a watchdog for the first DRM runs).
     exit_after: Option<Duration>,
     /// Debug builds: `--mode WxH@R`, the DRM mode to use instead of the selection rule.
@@ -111,13 +115,15 @@ struct Args {
 }
 
 #[cfg(debug_assertions)]
-const USAGE: &str = "usage: sash-wm [--backend winit|drm] [--exit-after <seconds>] [--mode WxH@R]";
+const USAGE: &str =
+    "usage: sash-wm [--backend winit|drm] [--greeter] [--exit-after <seconds>] [--mode WxH@R]";
 #[cfg(not(debug_assertions))]
-const USAGE: &str = "usage: sash-wm [--backend winit|drm]";
+const USAGE: &str = "usage: sash-wm [--backend winit|drm] [--greeter]";
 
 fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
     let mut parsed = Args {
         backend: None,
+        greeter: false,
         exit_after: None,
         #[cfg(debug_assertions)]
         mode: None,
@@ -132,6 +138,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
                     _ => return Err(format!("--backend takes winit or drm\n{USAGE}")),
                 }
             }
+            "--greeter" => parsed.greeter = true,
             "--exit-after" if cfg!(debug_assertions) => {
                 let seconds: u64 = args
                     .next()
@@ -251,8 +258,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .map_err(|err| err.error)?;
     }
 
+    // Debug builds: synthetic input, never while a login screen takes passwords.
     #[cfg(debug_assertions)]
-    {
+    if !args.greeter {
         let path = synthetic::listen(&event_loop, &server.socket_name)?;
         tracing::info!(path = %path.display(), "synthetic input socket (debug build)");
     }
@@ -266,11 +274,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // The kept settings (settings.rs), then the dock, the launcher and the wallpaper
     // (programs.rs: the fixed list).
-    server.state.load_settings();
-    // Only a session on the console is a login (autostart entries start once).
-    server.state.shell_process.login = matches!(backend, Backend::Drm);
-    server.state.shell_process.own_session = matches!(backend, Backend::Drm);
-    server.state.start_shell();
+    if args.greeter {
+        // The login screen only: no settings read or written, no shell (greeter.rs).
+        server
+            .state
+            .enter_greeter_mode(std::env::var_os(greeter::GREETD_SOCK));
+        server.state.start_greeter();
+    } else {
+        server.state.load_settings();
+        // Only a session on the console is a login (autostart entries start once).
+        server.state.shell_process.login = matches!(backend, Backend::Drm);
+        server.state.shell_process.own_session = matches!(backend, Backend::Drm);
+        server.state.start_shell();
+    }
     event_loop.run(None, &mut server, Server::flush)?;
     if let Some(reason) = server.state.fatal.take() {
         // Everything is dropped on the way out (the session gives the display back).
@@ -330,6 +346,16 @@ mod args_tests {
             .expect("a default feature list");
         assert_eq!(default.trim(), "default = []", "nothing is on by default");
         assert!(features.contains("debug-record = []"));
+    }
+
+    /// --greeter is a release flag; it never brings --exit-after into a release build.
+    #[test]
+    fn greeter_flag() {
+        assert!(!parse(&[]).unwrap().greeter);
+        assert!(parse(&["--greeter"]).unwrap().greeter);
+        assert!(parse(&["--greeter", "--backend", "drm"]).unwrap().greeter);
+        let watchdog = parse(&["--greeter", "--exit-after", "20"]);
+        assert_eq!(watchdog.is_ok(), cfg!(debug_assertions));
     }
 
     #[test]

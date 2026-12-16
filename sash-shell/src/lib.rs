@@ -6,6 +6,8 @@
 pub mod authenticate;
 pub mod desktop_items;
 pub mod dock;
+pub mod greetd;
+pub mod greeter;
 pub mod launcher;
 pub mod lock_presets;
 pub mod lockscreen;

@@ -1083,3 +1083,137 @@ fn the_desktop() {
     let (pixels, w, h) = desktop_scene(Theme::dark(), 2.0, true);
     golden("desktop-drag-dark-x2", &pixels, w, h);
 }
+
+/// The login screen (sash-greeter; docs/design.md, "LOGIN SCREEN") as drawn: the
+/// password view over the built-in wallpaper at scales 1 and 2, and the users' choices
+/// open, against a fake greetd that asks for a password (a socket in a temporary
+/// folder; never a real greetd). Made-up people and sessions.
+mod login_screen {
+    use std::{os::unix::net::UnixListener, path::PathBuf, time::Duration};
+
+    use sash_shell::{
+        greetd::{read_message, write_message},
+        greeter::{
+            Greeter, Phase,
+            data::{Account, Session},
+        },
+    };
+    use sash_text::ClientText;
+    use sash_ui::{
+        Canvas, Input, Key, Rect,
+        app::{App, Ctl, Event},
+    };
+
+    fn fake_greetd(tag: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("sash-look-greetd-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("greetd.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        std::thread::spawn(move || {
+            let Ok((mut s, _)) = listener.accept() else {
+                return;
+            };
+            while read_message(&mut s).is_some() {
+                let reply = br#"{"type":"auth_message","auth_message_type":"secret","auth_message":"Password: "}"#;
+                if write_message(&mut s, reply).is_err() {
+                    return;
+                }
+            }
+        });
+        path
+    }
+
+    fn greeter(tag: &str, scale: f32, logical: (u32, u32)) -> (Greeter, Ctl, (u32, u32)) {
+        let accounts = vec![
+            Account {
+                name: "alice".into(),
+                real: "Alice Example".into(),
+                uid: 1000,
+            },
+            Account {
+                name: "bob".into(),
+                real: "Bob Builder".into(),
+                uid: 1001,
+            },
+        ];
+        let sessions = vec![
+            Session {
+                id: "hyprland.desktop".into(),
+                name: ClientText::from("Hyprland"),
+                cmd: vec!["Hyprland".into()],
+            },
+            Session {
+                id: "sash.desktop".into(),
+                name: ClientText::from("Sash"),
+                cmd: vec!["/usr/bin/sash-wm".into()],
+            },
+        ];
+        let mut g = Greeter::new(accounts, sessions, None, Some(fake_greetd(tag)))
+            .with_animations(false)
+            .with_fixed_clock("14:32", "Wednesday 16 December");
+        let mut ctl = Ctl::detached();
+        g.start(&mut ctl);
+        let size = (
+            (logical.0 as f32 * scale) as u32,
+            (logical.1 as f32 * scale) as u32,
+        );
+        g.screen.as_mut().unwrap().ui.set_scale(scale);
+        let surface = g.surface().unwrap();
+        g.event(Event::Configured { surface, size }, &mut ctl);
+        let end = std::time::Instant::now() + Duration::from_secs(10);
+        while g.phase() != Phase::Asking {
+            assert!(std::time::Instant::now() < end, "greetd's prompt");
+            std::thread::sleep(Duration::from_millis(2));
+            g.greetd_arrived(&mut ctl);
+        }
+        (g, ctl, size)
+    }
+
+    fn draw(g: &mut Greeter, (w, h): (u32, u32)) -> Vec<u8> {
+        let mut pixels = vec![0u8; (w * h * 4) as usize];
+        let mut canvas = Canvas::new(&mut pixels, w, h, Rect::new(0, 0, w as i32, h as i32))
+            .expect("canvas")
+            .with_scale(g.screen.as_ref().unwrap().ui.scale());
+        g.draw_screen(&mut canvas);
+        pixels
+    }
+
+    #[test]
+    fn the_login_screen() {
+        for (scale, name) in [(1.0, "login-dark-x1"), (2.0, "login-dark-x2")] {
+            let (mut g, _ctl, size) = greeter(name, scale, (1024, 640));
+            let pixels = draw(&mut g, size);
+            super::golden(name, &pixels, size.0, size.1);
+        }
+    }
+
+    #[test]
+    fn the_login_screen_with_the_users_open() {
+        let (mut g, mut ctl, size) = greeter("users", 1.0, (1024, 640));
+        let surface = g.surface().unwrap();
+        let screen = g.screen.as_mut().unwrap();
+        let user = screen
+            .ui
+            .semantics()
+            .iter()
+            .find(|x| x.focusable && matches!(&x.name, Some(sash_ui::Text::Own(n)) if n == "User"))
+            .map(|x| x.id)
+            .unwrap();
+        screen.ui.set_focus(Some(user));
+        g.event(
+            Event::Input {
+                surface,
+                input: Input::Key(Key::Enter),
+                now: ctl.now(),
+            },
+            &mut ctl,
+        );
+        // The focus ring glides to the chosen user: drawn where it ends.
+        let later = ctl.now() + Duration::from_secs(1);
+        g.screen.as_mut().unwrap().frame_damage(later);
+        let pixels = draw(&mut g, size);
+        super::golden("login-users-dark-x1", &pixels, size.0, size.1);
+    }
+}

@@ -56,6 +56,7 @@ fn main() {
         // here. logind's lock-session and sleep (the system bus) only when sash-wm runs
         // the session itself: nested, they are the host desktop's.
         .with_lock_pam(Some(sash_shell::pam::Service::system()))
+        .with_power(sash_shell::power::systemctl)
         .with_logind(std::env::var_os("SASH_OWN_SESSION").is_some_and(|v| v == "1"))
         // What plays, for the lock screen's media card (MPRIS on the session bus,
         // CLAUDE.md, "The media card"); only here, never in tests.

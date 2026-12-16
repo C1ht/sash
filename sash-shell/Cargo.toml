@@ -12,6 +12,11 @@ description = "The dock, the launcher and the wallpaper (one process, started by
 name = "sash-shell"
 path = "src/main.rs"
 
+# The login screen (owner, 2026-12-16): greetd's greeter, a second binary of this crate.
+[[bin]]
+name = "sash-greeter"
+path = "src/greeter_main.rs"
+
 [dependencies]
 # The desktop's items (owner, 2026-12-15): listing, types, operations and URIs from
 # Files' library (first-party; no new crate).
@@ -25,6 +30,9 @@ zbus = { version = "=5.19.0", default-features = false, features = ["async-io", 
 # Watching the desktop folder (owner, 2026-12-15): inotify, on the nix version the
 # workspace already uses.
 nix = { version = "0.31", default-features = false, features = ["inotify"] }
+# greetd's socket speaks JSON (the login screen, owner 2026-12-16): serde_json as
+# Software uses it (approved), through its Value type only (no derive).
+serde_json = "1.0"
 
 [dev-dependencies]
 # A stand-in logind over a socket pair (tests only).

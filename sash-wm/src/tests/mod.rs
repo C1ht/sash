@@ -17,6 +17,7 @@ mod focus;
 mod gallery;
 mod gaps;
 mod gpu;
+mod greeter;
 mod harness;
 mod layer_shell;
 mod limits;
@@ -27,6 +28,7 @@ mod night_light;
 mod panel;
 mod placement;
 mod popups;
+mod power;
 mod real_clients;
 #[cfg(feature = "debug-record")]
 mod record;

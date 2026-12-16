@@ -52,6 +52,9 @@ pub struct Pacer {
     active: bool,
     /// The connector has a display.
     connected: bool,
+    /// The screen is off because the user is away (idle.rs): as disconnected, but the
+    /// display is still there.
+    blanked: bool,
     /// Flips complete without vblank pacing.
     unpaced: bool,
     /// The next flip is the first after a modeset or resume: not used to classify.
@@ -74,6 +77,7 @@ impl Pacer {
             wanted: true,
             active: true,
             connected: true,
+            blanked: false,
             unpaced: false,
             skip_flip: true,
             short_run: 0,
@@ -113,7 +117,7 @@ impl Pacer {
     /// timestamp, or the time it was seen); `now` is the current time. A late flip
     /// event after a pause or a disconnect is ignored.
     pub fn flip_complete(&mut self, flipped: Duration, now: Duration) -> Next {
-        if !self.active || !self.connected {
+        if !self.is_active() {
             return Next::Wait;
         }
         self.flip_pending = false;
@@ -169,6 +173,22 @@ impl Pacer {
         self.restart()
     }
 
+    /// The screen was turned off (true) or on again (false) for idleness. Returns true
+    /// if the backend should render now (on again, connected, the session active).
+    pub fn set_blanked(&mut self, blanked: bool) -> bool {
+        self.blanked = blanked;
+        if blanked {
+            self.flip_pending = false;
+            false
+        } else {
+            self.restart()
+        }
+    }
+
+    pub fn is_blanked(&self) -> bool {
+        self.blanked
+    }
+
     /// The connector lost its display (false) or has one again (true). Returns true if
     /// the backend should render now (connected again while the session is active).
     pub fn set_connected(&mut self, connected: bool) -> bool {
@@ -182,7 +202,7 @@ impl Pacer {
     }
 
     pub fn is_active(&self) -> bool {
-        self.active && self.connected
+        self.active && self.connected && !self.blanked
     }
 
     /// The mode changed (a reconnect at another mode).
@@ -336,6 +356,32 @@ mod tests {
         assert!(!pacer.set_connected(false));
         assert!(!pacer.set_connected(true));
         assert!(pacer.resume());
+    }
+
+    /// The screen off for idleness (idle.rs): as a pulled cable, nothing renders and a
+    /// late flip is ignored; on again, a full frame at once; a VT switch or a
+    /// reconnect while it is off renders nothing.
+    #[test]
+    fn blanked_stops_and_unblanked_redraws() {
+        let mut pacer = pacer();
+        assert_eq!(pacer.want_frame(ms(0)), Next::Render);
+        pacer.rendered(true, ms(0));
+        assert!(!pacer.set_blanked(true));
+        assert!(pacer.is_blanked());
+        assert!(!pacer.is_active());
+        assert_eq!(pacer.want_frame(ms(5)), Next::Wait);
+        assert_eq!(pacer.flip_complete(ms(16), ms(16)), Next::Wait);
+        pacer.pause();
+        assert!(!pacer.resume(), "back from another VT: still off");
+        assert!(!pacer.set_connected(false));
+        assert!(!pacer.set_connected(true), "plugged in again: still off");
+        assert!(pacer.set_blanked(false));
+        assert_eq!(pacer.want_frame(ms(200)), Next::Render);
+        // On again while disconnected: nothing until the display is back.
+        assert!(!pacer.set_blanked(true));
+        assert!(!pacer.set_connected(false));
+        assert!(!pacer.set_blanked(false));
+        assert!(pacer.set_connected(true));
     }
 
     /// Hardware: flips complete at vblank, one refresh apart. Input right after a flip

@@ -213,6 +213,8 @@ pub enum Message {
     /// PAM's own words (pam_faillock's lockout notice): client text.
     Pam(ClientText),
     Unavailable,
+    /// The login screen: greetd cannot be reached (or failed).
+    LoginUnavailable,
 }
 
 /// What the lock screen shows.
@@ -293,6 +295,10 @@ pub enum Pressed {
     Power(Power),
     /// Previous, play/pause or next on the media card.
     Media(MediaCall),
+    /// The login screen: this user (an index of `Login::users`) was picked.
+    User(usize),
+    /// The login screen: this session (an index of `Login::sessions`) was picked.
+    Session(usize),
 }
 
 impl std::fmt::Debug for Pressed {
@@ -301,6 +307,8 @@ impl std::fmt::Debug for Pressed {
             Pressed::Unlock(_) => f.write_str("Unlock"),
             Pressed::Power(p) => write!(f, "Power({p:?})"),
             Pressed::Media(m) => write!(f, "Media({m:?})"),
+            Pressed::User(i) => write!(f, "User({i})"),
+            Pressed::Session(i) => write!(f, "Session({i})"),
         }
     }
 }
@@ -311,6 +319,10 @@ pub enum Mode {
     Active,
     /// Restart or power off asked; waiting for the answer.
     Confirm(Power),
+    /// The login screen: the user picker's choices are open.
+    Users,
+    /// The login screen: the session picker's choices are open.
+    Sessions,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -320,6 +332,10 @@ enum Target {
     Confirm(Power),
     Cancel,
     Media(MediaCall),
+    OpenUsers,
+    OpenSessions,
+    User(usize),
+    Session(usize),
 }
 
 /// The parts that change, by node.
@@ -363,6 +379,14 @@ struct Parts {
     shadowed: Vec<NodeId>,
     /// Glass under these (cards, the field, the round buttons), with their radius.
     glass: Vec<(NodeId, f32)>,
+    /// The login screen's pickers (login.rs): the user's pill and its choices, the
+    /// session's pill and its choices.
+    user_pill: Option<NodeId>,
+    user_label: Option<NodeId>,
+    users: Option<NodeId>,
+    session_pill: Option<NodeId>,
+    session_label: Option<NodeId>,
+    sessions: Option<NodeId>,
 }
 
 pub struct LockScreen {
@@ -407,6 +431,10 @@ pub struct LockScreen {
     cities: Vec<String>,
     clock_parts: Vec<(NodeId, NodeId, String)>,
     calendar_day: Option<(i32, u32, u32)>,
+    /// The login screen's users and sessions (sash-greeter); None on the lock screen.
+    login: Option<login::Login>,
+    /// The chosen user's picture at the avatar's device size (its key and side).
+    picture_drawn: Option<(usize, u32, Vec<u8>)>,
 }
 
 /// A premultiplied RGBA image and where its top-left corner goes (device px).
@@ -421,6 +449,14 @@ struct Layer {
 impl LockScreen {
     /// The lock screen showing the idle view.
     pub fn new(loader: Rc<RefCell<IconLoader>>, shown: Shown) -> Self {
+        Self::new_with(loader, shown, None)
+    }
+
+    fn new_with(
+        loader: Rc<RefCell<IconLoader>>,
+        shown: Shown,
+        login: Option<login::Login>,
+    ) -> Self {
         let root = Node::column()
             .width(Size::Flex(1))
             .height(Size::Flex(1))
@@ -458,6 +494,8 @@ impl LockScreen {
             cities: Vec::new(),
             clock_parts: Vec::new(),
             calendar_day: None,
+            login,
+            picture_drawn: None,
         };
         screen.build();
         // Only the idle view shows.
@@ -465,6 +503,9 @@ impl LockScreen {
             screen.parts.active,
             screen.parts.power,
             screen.parts.confirm,
+            screen.parts.user_pill,
+            screen.parts.users,
+            screen.parts.sessions,
         ]
         .into_iter()
         .flatten()
@@ -689,10 +730,14 @@ impl LockScreen {
         }
         let before = self.mode;
         self.mode = mode;
+        // What each view shows: the hint, the password view, the power buttons, the
+        // question, and the login screen's user pill, its users and its sessions.
         let shows = |m: Mode| match m {
-            Mode::Idle => (true, false, false, false),
-            Mode::Active => (false, true, true, false),
-            Mode::Confirm(_) => (false, true, false, true),
+            Mode::Idle => [true, false, false, false, false, false, false],
+            Mode::Active => [false, true, true, false, true, false, false],
+            Mode::Confirm(_) => [false, true, false, true, true, false, false],
+            Mode::Users => [false, true, true, false, false, true, false],
+            Mode::Sessions => [false, true, false, false, true, false, true],
         };
         if let Mode::Confirm(power) = mode {
             self.fill_confirm(power);
@@ -713,19 +758,28 @@ impl LockScreen {
             (Duration::ZERO, Duration::ZERO)
         };
         let parts = [
-            (self.parts.hint, was.0, will.0),
-            (self.parts.active, was.1, will.1),
-            (self.parts.power, was.2, will.2),
-            (self.parts.confirm, was.3, will.3),
+            self.parts.hint,
+            self.parts.active,
+            self.parts.power,
+            self.parts.confirm,
+            self.parts.user_pill,
+            self.parts.users,
+            self.parts.sessions,
         ];
-        for (part, was, will) in parts {
+        for ((part, was), will) in parts.into_iter().zip(was).zip(will) {
             let Some(part) = part else { continue };
             if will && !was {
                 self.ui.set_inert(part, false);
                 self.ui.fade(part, 1.0, now, in_for);
                 // The power buttons rise into place; the hint and the password view
                 // only fade, where the other was.
-                let rises = [self.parts.power, self.parts.confirm].contains(&Some(part));
+                let rises = [
+                    self.parts.power,
+                    self.parts.confirm,
+                    self.parts.users,
+                    self.parts.sessions,
+                ]
+                .contains(&Some(part));
                 if self.animated && rises {
                     // With the block's own glide, if it moves.
                     self.ui.slide_by(part, (0, RISE), now, IN);
@@ -751,6 +805,8 @@ impl LockScreen {
                     .map(|(n, _)| *n);
                 self.ui.set_focus(cancel);
             }
+            // The choices open on the one chosen now.
+            Mode::Users | Mode::Sessions => self.focus_choice(mode),
             Mode::Idle => {}
         }
         // A change of view is drawn whole.
@@ -790,6 +846,9 @@ impl LockScreen {
             self.parts.active,
             self.parts.power,
             self.parts.confirm,
+            self.parts.user_pill,
+            self.parts.users,
+            self.parts.sessions,
         ]
         .into_iter()
         .flatten()
@@ -893,9 +952,13 @@ impl LockScreen {
         );
         let hint = self.ui.add(
             line,
-            Node::label("Press any key to unlock")
-                .text_style(HINT)
-                .level(fixed(tokens::LOCK_HINT)),
+            Node::label(if self.login.is_some() {
+                "Press any key to log in"
+            } else {
+                "Press any key to unlock"
+            })
+            .text_style(HINT)
+            .level(fixed(tokens::LOCK_HINT)),
         );
         self.parts.shadowed.push(hint);
         self.parts.hint = Some(hint_view);
@@ -933,6 +996,8 @@ impl LockScreen {
             ),
         );
         self.parts.avatar = Some(avatar);
+        // The login screen: whose password it asks for, a picker (login.rs).
+        self.build_user_picker(band);
         self.ui.add(
             band,
             Node::spacer().width(Size::Flex(1)).height(Size::Fixed(1)),
@@ -949,6 +1014,8 @@ impl LockScreen {
                 .group()
                 .named("Power"),
         );
+        // The login screen: the session picker before the power buttons (login.rs).
+        self.build_session_picker(power);
         self.round_button(
             power,
             Symbol::Suspend,
@@ -973,6 +1040,7 @@ impl LockScreen {
             .add(corner, Node::row().spacing(POWER_GAP).align(Align::Center));
         self.parts.confirm = Some(confirm);
         self.fill_confirm(Power::Restart);
+        self.build_choices(corner);
     }
 
     /// The active view: the field and Unlock, the message line under them.
@@ -1041,6 +1109,7 @@ impl LockScreen {
             Some(Message::Wrong) => "That password didn\u{2019}t work. Try again.".into(),
             Some(Message::Pam(text)) => Text::Client(text.clone()),
             Some(Message::Unavailable) => "The password can\u{2019}t be checked here.".into(),
+            Some(Message::LoginUnavailable) => "The login service can\u{2019}t be reached.".into(),
         }
     }
 
@@ -1949,9 +2018,12 @@ impl LockScreen {
             return;
         };
         self.clear(row);
-        let question = match power {
-            Power::Restart => "Restart now? Open windows close.",
-            _ => "Power off now? Open windows close.",
+        let question = match (power, self.login.is_some()) {
+            (Power::Restart, false) => "Restart now? Open windows close.",
+            (_, false) => "Power off now? Open windows close.",
+            // Nobody is logged in here: no windows to close.
+            (Power::Restart, true) => "Restart now?",
+            (_, true) => "Power off now?",
         };
         let label = self.ui.add(
             row,
@@ -1992,7 +2064,9 @@ impl LockScreen {
                         .and_then(|f| self.ui.field_text(f))
                         .is_some_and(|t| !t.is_empty());
                     match self.mode {
-                        Mode::Confirm(_) => self.set_mode(Mode::Active, now),
+                        Mode::Confirm(_) | Mode::Users | Mode::Sessions => {
+                            self.set_mode(Mode::Active, now)
+                        }
                         _ if typed => {
                             if let Some(f) = self.parts.field {
                                 self.ui.set_field_text(f, "");
@@ -2021,6 +2095,32 @@ impl LockScreen {
                 Some(Target::Confirm(power)) => out.push(Pressed::Power(power)),
                 Some(Target::Cancel) => self.set_mode(Mode::Active, now),
                 Some(Target::Media(call)) => out.push(Pressed::Media(call)),
+                Some(Target::OpenUsers) => self.set_mode(
+                    if self.mode == Mode::Users {
+                        Mode::Active
+                    } else {
+                        Mode::Users
+                    },
+                    now,
+                ),
+                Some(Target::OpenSessions) => self.set_mode(
+                    if self.mode == Mode::Sessions {
+                        Mode::Active
+                    } else {
+                        Mode::Sessions
+                    },
+                    now,
+                ),
+                Some(Target::User(i)) => {
+                    self.choose_user(i);
+                    self.set_mode(Mode::Active, now);
+                    out.push(Pressed::User(i));
+                }
+                Some(Target::Session(i)) => {
+                    self.choose_session(i);
+                    self.set_mode(Mode::Active, now);
+                    out.push(Pressed::Session(i));
+                }
                 _ => {}
             }
         }
@@ -2126,6 +2226,8 @@ impl LockScreen {
                 color(tokens::LOCK_AVATAR_FROM),
                 color(tokens::LOCK_AVATAR_TO),
             );
+            // The login screen: the user's picture over it, cut to the circle.
+            self.draw_picture(canvas, d);
             canvas.ring(d, radius, hairline(s), color(tokens::LOCK_AVATAR_EDGE));
         }
         // Text shadows (0 2 21, black 35%) under every text on the wallpaper.
@@ -2468,6 +2570,9 @@ fn padded(image: &sash_text::Image, pad: u32) -> (Vec<u8>, u32, u32) {
     }
     (out, w, h)
 }
+
+mod login;
+pub use login::{Login, LoginUser};
 
 #[cfg(test)]
 mod tests;

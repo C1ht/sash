@@ -40,6 +40,12 @@
 
     desktop.icons ("on" or "off") says whether the shell shows the desktop folder's
     items on the wallpaper; off, the shell reads and draws nothing of the folder.
+
+    Power (sash-wm's idle.rs) is three settings, each "never" or minutes with no
+    input: power.screen_off ("1", "2", "5", "10", "15", "30"; default "10") turns the
+    output off, power.lock (the same choices; default "5") asks the shell to lock,
+    power.sleep ("15", "30", "60", "120"; default "never") asks the shell to lock and
+    suspend.
   </description>
 
   <interface name="sash_settings_v1" version="1">

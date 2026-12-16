@@ -82,6 +82,10 @@ smithay::reexports::wayland_server::delegate_dispatch!(Sash: [smithay::reexports
 impl Sash {
     /// Moves the pointer to `location` (global logical coordinates) and updates pointer focus.
     pub fn pointer_moved_to(&mut self, location: Point<f64, Logical>, time_msec: u32) {
+        // Motion that turns the screen back on (idle.rs) moves nothing.
+        if self.idle_input() {
+            return;
+        }
         let Some(pointer) = self.seat.get_pointer() else {
             return;
         };
@@ -168,6 +172,9 @@ impl Sash {
         let Some(keyboard) = self.seat.get_keyboard() else {
             return;
         };
+        // A press that turns the screen back on (idle.rs) reaches no client and runs no
+        // keybind (only the VT switch, below, still works); its release is kept too.
+        let wake = self.idle_input() && key_state == KeyState::Pressed;
         let modifier = self.keybinds.modifier;
         let serial = SERIAL_COUNTER.next_serial();
         let focus = keyboard.current_focus();
@@ -181,7 +188,7 @@ impl Sash {
                 // While the session lock is active (a password being typed) no key is
                 // recorded at all, not even as "printable" with its time.
                 #[cfg(feature = "debug-record")]
-                let recording = !state.session_lock.active();
+                let recording = !state.session_lock.active() && !state.greeter_mode();
                 #[cfg(not(feature = "debug-record"))]
                 let recording = false;
                 if recording {
@@ -209,9 +216,30 @@ impl Sash {
                                 (sym - first + 1) as i32,
                             )));
                         }
+                        if wake {
+                            state.keybinds.swallowed.push(code);
+                            return FilterResult::Intercept(None);
+                        }
                         // While the session lock is active every key but the VT
                         // switch goes to the lock surface: no keybind, global or not.
                         if state.session_lock.active() {
+                            return FilterResult::Forward;
+                        }
+                        // The login screen (greeter mode) likewise: every key goes to
+                        // it, but quit in debug builds.
+                        if state.greeter_mode() {
+                            if cfg!(debug_assertions)
+                                && keybinds::lookup(
+                                    modifier,
+                                    mods,
+                                    key.raw_latin_sym_or_raw_current_sym(),
+                                ) == Some(keybinds::Action::Quit)
+                            {
+                                state.keybinds.swallowed.push(code);
+                                return FilterResult::Intercept(Some(Intercepted::Action(
+                                    keybinds::Action::Quit,
+                                )));
+                            }
                             return FilterResult::Forward;
                         }
                         // The open window switcher takes Tab, the arrows, Q and Esc; any
@@ -336,6 +364,12 @@ impl Sash {
     /// outside it dismisses it and is not delivered; a mod+click dismisses it too,
     /// except a resize of its own window.
     pub fn pointer_button(&mut self, button: u32, state: ButtonState, time_msec: u32) {
+        // A press that turns the screen back on (idle.rs) reaches nothing, nor its
+        // release.
+        if self.idle_input() && state == ButtonState::Pressed {
+            self.windows.swallowed_buttons.push(button);
+            return;
+        }
         let Some(pointer) = self.seat.get_pointer() else {
             return;
         };
@@ -352,7 +386,7 @@ impl Sash {
         match state {
             // While the session lock is active a press goes to the lock surface, and
             // nothing else happens (no mouse binding, no focus, no decoration).
-            ButtonState::Pressed if self.session_lock.active() => {}
+            ButtonState::Pressed if self.session_lock.active() || self.greeter_mode() => {}
             // While the window switcher shows, a press on its panel is the shell's (no
             // binding, no focus); any other press reaches nothing.
             ButtonState::Pressed if self.switcher.shown() => {
@@ -542,9 +576,6 @@ impl Sash {
                     "vertical" => event.amount(Axis::Vertical),
                     "horizontal" => event.amount(Axis::Horizontal),
                 );
-                let Some(pointer) = self.seat.get_pointer() else {
-                    return;
-                };
                 let mut frame = AxisFrame::new(event.time_msec()).source(event.source());
                 for axis in [Axis::Horizontal, Axis::Vertical] {
                     if let Some(amount) = event.amount(axis) {
@@ -554,10 +585,38 @@ impl Sash {
                         frame = frame.v120(axis, steps as i32);
                     }
                 }
-                pointer.axis(self, frame);
-                pointer.frame(self);
+                self.pointer_axis(frame);
+            }
+            // Not handled otherwise, but input all the same: the idle clock starts again
+            // (and the screen turns on).
+            InputEvent::TouchDown { .. }
+            | InputEvent::TouchMotion { .. }
+            | InputEvent::TouchUp { .. }
+            | InputEvent::GestureSwipeBegin { .. }
+            | InputEvent::GestureSwipeUpdate { .. }
+            | InputEvent::GesturePinchBegin { .. }
+            | InputEvent::GesturePinchUpdate { .. }
+            | InputEvent::GestureHoldBegin { .. }
+            | InputEvent::TabletToolAxis { .. }
+            | InputEvent::TabletToolProximity { .. }
+            | InputEvent::TabletToolTip { .. }
+            | InputEvent::TabletToolButton { .. } => {
+                self.idle_input();
             }
             _ => {}
         }
+    }
+
+    /// Scrolling, to the client under the pointer; scrolling that turns the screen
+    /// back on (idle.rs) reaches nothing.
+    pub fn pointer_axis(&mut self, frame: AxisFrame) {
+        if self.idle_input() {
+            return;
+        }
+        let Some(pointer) = self.seat.get_pointer() else {
+            return;
+        };
+        pointer.axis(self, frame);
+        pointer.frame(self);
     }
 }

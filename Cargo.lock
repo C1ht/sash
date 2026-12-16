@@ -2138,6 +2138,7 @@ dependencies = [
  "sash-text",
  "sash-theme",
  "sash-ui",
+ "serde_json",
  "zbus",
 ]
 

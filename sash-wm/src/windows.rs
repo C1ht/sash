@@ -696,6 +696,8 @@ impl Sash {
         self.sync_keyboard_focus();
         // What is under a still pointer may have changed (it never changes focus).
         self.schedule_pointer_refresh();
+        // A window shown or hidden may hold an idle inhibitor (idle.rs).
+        self.idle_refresh();
         self.request_redraw();
         #[cfg(feature = "debug-record")]
         if self.recorder.is_some() {

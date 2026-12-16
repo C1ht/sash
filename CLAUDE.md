@@ -50,7 +50,8 @@ change this file without the owner's approval.
 
 - Use only: sash, sash-wm, sash-ui, sash-text, sash-theme, sash-shell,
   sash-settings, sash-files, sash-software, sash-text-editor, sash-gallery,
-  sash-system-monitor, sash-calculator.
+  sash-system-monitor, sash-calculator, sash-greeter (a binary of sash-shell;
+  owner, 2026-12-16).
 - Binary names are sash-<role> (owner, after M16); what the user sees is
   the plain name (the dock, the launcher, Settings).
 - First-party apps get plain, unbranded names: Settings, Files,
@@ -582,6 +583,32 @@ change this file without the owner's approval.
   plain press in a gap between tiles, with no layer surface above it, reaches
   nothing (not the wallpaper); a drop over a gap goes to the tile it borders even
   when the wallpaper is below.
+
+## Power (owner, 2026-12-16)
+
+- docs/display-manager-investigation.md, part 2. sash-wm keeps the idle clock (real
+  input resets it); `power.screen_off` turns the output off (DRM: the CRTC off, frames,
+  the flip watchdog and recovery quiet), `power.lock` sends the existing `lock` event,
+  `power.sleep` sends a new sash_shell_v1 `sleep` event (version 12) and the shell locks,
+  then runs /usr/bin/systemctl suspend. The input that wakes the screen reaches no
+  client. idle-inhibit is open to every client (a visible window's inhibitor stops the
+  timers); ext-idle-notify is not offered. A Power page in Settings with three pickers.
+  No battery, profiles or dimming.
+
+## Login screen (owner, 2026-12-16)
+
+- docs/display-manager-investigation.md, part 1. greetd (root) does PAM, the session and
+  the user switch; Sash's greeter `sash-greeter` (a second binary of the sash-shell
+  crate, no new crate) talks to it over its socket and looks like the lock screen.
+  greetd starts `sash-wm --greeter` as its user: it starts only /usr/bin/sash-greeter
+  (privileged, on the fixed list), no shell, no Settings, no recovery terminal, every
+  keybind off but the VT switch, no state written.
+- A list of users (UID 1000 and up, a real shell; pictures from AccountsService) with
+  the last one picked; a session picker over /usr/share/wayland-sessions with the last
+  one picked; a built-in wallpaper; the lock screen's power buttons.
+- User names, passwords and PAM messages are client text: never logged or recorded.
+- Tests use a fake greetd socket; the first real run is the owner's. Claude never
+  enables or disables a login service. A `sash.desktop` session file comes with it.
 
 ## Window switcher (owner, 2026-12-15)
 
@@ -2318,6 +2345,8 @@ change this file without the owner's approval.
   - the Calculator's online currency rates, `calculator.online` (default on; owner,
     2026-12-15)
   - desktop items, `desktop.icons` (default on; owner, 2026-12-15)
+  - power, `power.screen_off`, `power.lock` (never, 1, 2, 5, 10, 15, 30 min;
+    default 5; owner, 2026-12-16) and `power.sleep`
 - Input (owner decision after M8, the "middle ground"): fixed defaults
   for now. The keyboard keymap honours XKB_DEFAULT_LAYOUT,
   XKB_DEFAULT_VARIANT, XKB_DEFAULT_OPTIONS and the other XKB_DEFAULT_*

@@ -237,11 +237,17 @@ glass; the bar is the window glass (no separate bar tone), title 13/500.
   Group headers padding 16 10 6, 13/600 at 45%. Order: Network, Bluetooth,
   Displays, Sound; Personal: Appearance, Desktop and dock, Notifications,
   Apps; System: Users, Privacy and security, Keyboard and mouse, Storage,
-  Updates, About.
+  Updates, About. PROPOSAL (owner, 2026-12-16, "Power"): Power after Displays,
+  with the Power symbol.
 - Page card: margin 8 8 8 0, radius 10, page colour, 1 px hairline, shadow
   0 1 2 black 25%; padding 29 34; content at most 780 wide, centred.
   Title 21/600; description 13/400 at 62%, 2 below. Section header 13/600,
   21 above and 10 below, with an optional note 13/400 at 45%, 8 after it.
+- Power page (owner, 2026-12-16), PROPOSAL: the existing section header, grouped rows
+  and pickers, no new value. Section "When you are away" with the note "Apps playing
+  video can keep the screen on"; one group of three picker rows with hairlines between:
+  "Turn the screen off after" (1, 2, 5, 10, 15, 30 minutes, Never), "Lock after" (the
+  same), "Sleep after" (15 minutes, 30 minutes, 1 hour, 2 hours, Never).
 - Date and time page (polkit P2), PROPOSAL: the existing rows, pickers and switches;
   the sidebar entry under System after Keyboard and mouse, the Clock symbol; time
   zones a picker of 150-wide slots, 4 lines a page with Previous and More (as the
@@ -906,6 +912,41 @@ from "Motion" above; with Animations off everything jumps):
   view only fade, in the same place; the power buttons or the question also rise
   13 px.
 - A question (Restart, Power off) opens with the focus on Cancel.
+
+LOGIN SCREEN (owner, 2026-12-16: "looks like the lock screen"; sash-greeter, the
+greetd greeter; docs/display-manager-investigation.md, part 1). Every value is the
+lock screen's (above) unless marked PROPOSAL.
+
+- Background: the built-in wallpaper, the dark stand-in gradient (the chrome colour to
+  the accent tile, top left to bottom right): the greeter runs as greetd's user and
+  cannot read anyone's wallpaper. The glass samples it blurred, as on the lock screen.
+- The date and the time, the text shadows, the glass, the field (233 wide, then the
+  34 round "Unlock" button), the message line and the power buttons (Sleep, Restart,
+  Power off; 34 round, 13 apart, glyphs 19) as on the lock screen. Restart and power
+  off ask first: "Restart now?" and "Power off now?" (PROPOSAL: nobody is logged in,
+  so there are no windows to close).
+- No status, notification cards, media card or widgets (there is no session yet).
+- The hint: "Press any key to log in" (PROPOSAL); the password view shows first (there
+  is nothing to wake from), and after 15 s with no input only the clock shows, as on
+  the lock screen.
+- The avatar 55 bottom left as on the lock screen: the chosen user's picture from
+  AccountsService cut to the circle when there is one, else the initial.
+- The user picker (PROPOSAL), 13 right of the avatar, on its line: a glass pill 34
+  high (radius 17), padding 13 each side, the name 13/600 white 96% (the real name,
+  else the login name), 8 to a chevron-down 13 white 96%. Pressed, the users replace
+  it on that line as a row of buttons 13 apart (the chosen one filled with the
+  accent), like Settings' picker choices; a choice, Escape or the pill closes them.
+- The session picker (PROPOSAL): the same pill, first in the power row (13 before
+  Sleep), with the session's name ("Sash", "Hyprland"). Pressed, the sessions replace
+  the power row as a row of buttons, like the restart question.
+- At most 8 users and 8 sessions are offered (PROPOSAL).
+- The field's placeholder is PAM's question without its colon ("Password" for
+  "Password:"); a visible question (a code) shows what is typed. PAM's information and
+  errors and greetd's error text show on the message line (13/400 white 78%); a wrong
+  password shows "That password didn't work. Try again."; no greetd: "The login
+  service can't be reached." (PROPOSAL).
+- Motion: the lock screen's fades (what leaves 144 ms, what arrives 233 ms and rises
+  13); the pickers' choices fade and rise like the restart question.
 
 VOLUME AND BRIGHTNESS INDICATOR (owner, 2026-12-15, from the mockup 23 "Volume OSD
 close-up with dimensions"; logical px at 1x)

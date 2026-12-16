@@ -92,6 +92,9 @@ fn defaults() -> SettingsApp {
         ("night_light.to", "07:00"),
         ("night_light.warmth", "4000"),
         ("night_light.available", "yes"),
+        ("power.screen_off", "10"),
+        ("power.lock", "5"),
+        ("power.sleep", "never"),
     ] {
         app.values.insert(k.into(), v.into());
     }
@@ -312,6 +315,70 @@ fn the_appearance_page_in_light() {
     app.apply_settings_for_tests();
     let (w, h) = WINDOW;
     golden("settings-appearance-light-x1", &draw(&mut app), w, h);
+}
+
+/// Power (owner, 2026-12-16): three pickers, the defaults shown by name.
+#[test]
+fn the_power_page() {
+    let mut app = defaults();
+    app.page = Page::Power;
+    app.rebuild();
+    let (w, h) = WINDOW;
+    golden("settings-power-dark-x1", &draw(&mut app), w, h);
+    let said = texts(&app);
+    for text in [
+        "Turn the screen off after",
+        "10 minutes",
+        "Lock after",
+        "5 minutes",
+        "Sleep after",
+        "Never",
+    ] {
+        assert!(said.iter().any(|t| t == text), "{text}: {said:?}");
+    }
+    let mut light = defaults();
+    light.page = Page::Power;
+    light.values.insert("appearance".into(), "light".into());
+    light.apply_settings_for_tests();
+    golden("settings-power-light-x1", &draw(&mut light), w, h);
+}
+
+/// Each power row opens its choices; a choice sends sash-wm's value (minutes, or
+/// "never"), never free text.
+#[test]
+fn the_power_pickers_send_their_values() {
+    let mut app = defaults();
+    app.page = Page::Power;
+    app.rebuild();
+    for (row, choice, key, value) in [
+        (
+            "Turn the screen off after",
+            "2 minutes",
+            "power.screen_off",
+            "2",
+        ),
+        (
+            "Turn the screen off after",
+            "Never",
+            "power.screen_off",
+            "never",
+        ),
+        ("Lock after", "30 minutes", "power.lock", "30"),
+        ("Lock after", "1 minute", "power.lock", "1"),
+        ("Sleep after", "1 hour", "power.sleep", "60"),
+        ("Sleep after", "2 hours", "power.sleep", "120"),
+        ("Sleep after", "Never", "power.sleep", "never"),
+    ] {
+        let opened = press_named(&mut app, row).settings;
+        assert!(opened.is_empty(), "{row} only opens");
+        let sent = press_named(&mut app, choice).settings;
+        assert_eq!(
+            sent.last().map(|(k, v)| (*k, v.as_str())),
+            Some((key, value)),
+            "{row}: {choice}"
+        );
+        assert_eq!(app.values.get(key).map(String::as_str), Some(value));
+    }
 }
 
 /// The keyboard reaches the theme cards from a fresh window: Tab to the search, Tab to

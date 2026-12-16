@@ -762,3 +762,31 @@ fn the_real_shell_gets_privilege_and_the_apps_it_starts_do_not() {
         );
     }
 }
+
+/// The login screen as a real process (owner, 2026-12-16): in greeter mode a program
+/// started with the greeter role sees layer-shell, and its exit with 0 comes back
+/// through the real reaper (`Trust::exited`) and ends greeter mode, so sash-wm stops
+/// for greetd's session.
+#[test]
+fn a_real_greeter_exiting_with_0_ends_greeter_mode() {
+    let dir = Scratch::new();
+    let mut harness = process_harness();
+    harness.server.state.enter_greeter_mode(None);
+    let out = dir.file("greeter");
+    let command = helper("spawned", &out, &harness);
+    let pid = harness
+        .server
+        .state
+        .spawn_privileged(command, crate::trust::Role::Greeter)
+        .expect("spawn");
+    harness.server.state.greeter.as_mut().unwrap().pid = Some(pid);
+    let globals = wait_for_list(&mut harness, &out);
+    assert!(
+        globals.iter().any(|i| i == "zwlr_layer_shell_v1"),
+        "{globals:?}"
+    );
+    harness.run_until("the greeter's exit is reported", |h| {
+        h.server.state.greeter.as_ref().unwrap().done
+    });
+    assert!(harness.server.state.fatal.is_none());
+}

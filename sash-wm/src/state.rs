@@ -69,7 +69,7 @@ impl Protocols {
             layer_shell: smithay::wayland::shell::wlr_layer::WlrLayerShellState::new_with_filter::<
                 Sash,
                 _,
-            >(display, crate::trust::shell_only),
+            >(display, crate::trust::layer_shell_allowed),
         }
     }
 }
@@ -128,6 +128,8 @@ pub struct Sash {
     pub night_light: crate::night_light::NightLight,
     /// The session lock (session_lock.rs).
     pub session_lock: crate::session_lock::SessionLock,
+    /// The idle clock, the screen's power and idle-inhibit (idle.rs).
+    pub idle: crate::idle::Idle,
     /// Privileged connections (trust.rs).
     pub trust: crate::trust::Trust,
     /// The shell's window list and sash_shell_v1 (window_list.rs).
@@ -141,6 +143,8 @@ pub struct Sash {
     pub switcher: crate::switcher::Switcher,
     /// sash-shell's process (shell_process.rs).
     pub shell_process: crate::shell_process::ShellProcess,
+    /// `sash-wm --greeter` (greeter.rs): the login screen's process; None otherwise.
+    pub greeter: Option<crate::greeter::Greeter>,
     /// xdg-activation tokens (activation.rs).
     pub activation: smithay::wayland::xdg_activation::XdgActivationState,
     pub keybinds: Keybinds,
@@ -196,6 +200,8 @@ impl Sash {
         let activation =
             smithay::wayland::xdg_activation::XdgActivationState::new::<Sash>(&display_handle);
         let clipboard = crate::data_device::DataDevices::new(&display_handle);
+        let mut idle = crate::idle::Idle::default();
+        idle.advertise(&display_handle);
         let mut seat = protocols.seat.new_wl_seat(&display_handle, "seat0");
         if let Err(err) =
             seat.add_keyboard(XkbConfig::default(), KEY_REPEAT_DELAY_MS, KEY_REPEAT_RATE)
@@ -232,6 +238,7 @@ impl Sash {
             monitor: crate::display_mode::Monitor::default(),
             night_light: crate::night_light::NightLight::default(),
             session_lock: Default::default(),
+            idle,
             trust: crate::trust::Trust::new(&loop_handle),
             window_list,
             text_editor: crate::text_editor::Relay::default(),
@@ -240,6 +247,7 @@ impl Sash {
             switcher: Default::default(),
             activation,
             shell_process: Default::default(),
+            greeter: None,
             keybinds: Keybinds::new(modifier, socket_name),
             started,
             loop_signal,

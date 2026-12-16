@@ -171,6 +171,40 @@ Expected:
 
 Send me the five logs. Stage C continues from there.
 
+## Run 6: the screen turns off when idle, and on again (owner, 2026-12-16, "Power")
+
+```sh
+tools/stage-c.sh 300 run6 -- kitty --config NONE
+```
+
+1. Open Settings (the launcher) > Power: "Turn the screen off after" **1 minute**,
+   "Lock after" **Never**, "Sleep after" **Never**. Close Settings.
+2. In kitty, start something that runs: `seq 1000000 | while read l; do sleep 0.01; done`
+   (a busy client must not keep the screen on). Do not touch the keyboard or the mouse.
+3. After 1 minute the monitor goes dark (it may say "no signal" and go to standby).
+4. Wait 30 seconds, then **press Shift** (a key that types nothing).
+5. Turn the screen off again (wait 1 minute), then **click in kitty** to wake it.
+6. Super+Shift+E quits.
+
+Expected:
+
+- [ ] The log shows `idle: the screen turns off` and `screen off: the CRTC is turned
+  off, windows are kept` at about 1 minute, and nothing like `no page flip for 2 s`,
+  `renderer failure`, `renderer rebuilt` or an exit while it is off.
+- [ ] Shift turns the screen on (`input: the screen turns on`, `screen on: full
+  modeset`) with the same windows in the same places, kitty still counting; the
+  picture is right within about a second (the monitor's own wake-up may take longer).
+- [ ] The click that wakes it does not reach kitty (no selection starts, no focus
+  change); the next click does.
+- [ ] Night light, if on, is still on after the wake.
+- [ ] Not expected (report it): the screen stays dark after the key, the picture is
+  garbage, the mouse moves but nothing redraws, or sash-wm exits. Super+Shift+E, then
+  the escape steps.
+- [ ] Optional: Lock after 1 minute and Turn the screen off after 2 minutes: the lock
+  screen is there when the screen comes on; with Sleep after 15 minutes (run with
+  SECONDS 0) the computer locks and suspends (wake it with its power button; the lock
+  screen is shown).
+
 ## Needs sudo
 
 - Only the optional `sudo sysctl kernel.sysrq=1` (prepare, step 4). Nothing else: the

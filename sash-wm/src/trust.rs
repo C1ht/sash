@@ -67,6 +67,10 @@ pub enum Role {
     /// The Calculator (owner, 2026-12-15): Files' small role (reads the settings, never
     /// changes one, asks for blur; nothing else privileged).
     Calculator,
+    /// The login screen, sash-greeter, in `sash-wm --greeter` only (owner, 2026-12-16;
+    /// greeter.rs): layer-shell and nothing else privileged (no sash_shell_v1, no
+    /// window list, no session lock, no settings, no blur).
+    Greeter,
 }
 
 /// What sash-wm knows about a privileged connection.
@@ -89,6 +93,9 @@ impl Privileged {
 /// Bookkeeping of privileged connections.
 pub struct Trust {
     closed: Sender<Closed>,
+    /// Where a privileged program's exit (its pid and whether it exited with 0) is
+    /// told, when set (greeter mode only: greeter.rs).
+    pub exited: Option<Sender<(u32, bool)>>,
     /// Privileged connections open now.
     pub open: usize,
     /// The pid and role of each privileged program running now.
@@ -111,6 +118,7 @@ impl Trust {
         }
         Self {
             closed,
+            exited: None,
             open: 0,
             running: Vec::new(),
             cut_off: Arc::default(),
@@ -129,6 +137,12 @@ pub fn role_of(client: &Client) -> Option<Role> {
 /// A global filter: the shell only (layer-shell, the window list, `sash_shell_v1`).
 pub fn shell_only(client: &Client) -> bool {
     role_of(client) == Some(Role::Shell)
+}
+
+/// A global filter for layer-shell: the shell, and the login screen in greeter mode
+/// (its only privileged global).
+pub fn layer_shell_allowed(client: &Client) -> bool {
+    matches!(role_of(client), Some(Role::Shell | Role::Greeter))
 }
 
 /// A global filter: the first-party programs sash-wm started (the settings protocol,
@@ -191,9 +205,21 @@ impl Sash {
         tracing::info!(program, pid, ?role, "started a privileged client");
         record!(self, "client_spawned", "program" => program.clone(), "pid" => pid);
         // Reap it when it exits so it does not linger as a zombie.
-        std::thread::spawn(move || match child.wait() {
-            Ok(status) => tracing::debug!(program, pid, %status, "privileged client exited"),
-            Err(err) => tracing::warn!(program, pid, %err, "privileged client lost"),
+        let exited = self.trust.exited.clone();
+        std::thread::spawn(move || {
+            let success = match child.wait() {
+                Ok(status) => {
+                    tracing::debug!(program, pid, %status, "privileged client exited");
+                    status.success()
+                }
+                Err(err) => {
+                    tracing::warn!(program, pid, %err, "privileged client lost");
+                    false
+                }
+            };
+            if let Some(exited) = exited {
+                let _ = exited.send((pid, success));
+            }
         });
         Ok(pid)
     }

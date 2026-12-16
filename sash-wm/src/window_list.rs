@@ -65,6 +65,8 @@ pub struct WindowList {
     listed: HashMap<WindowId, Listed>,
     /// Bound sash_shell_v1 objects.
     shells: Vec<SashShellV1>,
+    /// The shell holding Keep awake (set_keep_awake), until it says off or goes.
+    keep_awake: Option<SashShellV1>,
     /// Windows that asked for attention (activation refused) since their last focus.
     pub attention: HashSet<WindowId>,
     grabs: Vec<Grab>,
@@ -83,7 +85,7 @@ pub struct WindowList {
 
 impl WindowList {
     pub fn new(display: &DisplayHandle) -> Self {
-        display.create_global::<Sash, SashShellV1, ()>(11, ());
+        display.create_global::<Sash, SashShellV1, ()>(12, ());
         Self {
             list: ForeignToplevelListState::new_with_filter::<Sash>(
                 display,
@@ -91,6 +93,7 @@ impl WindowList {
             ),
             listed: HashMap::new(),
             shells: Vec::new(),
+            keep_awake: None,
             attention: HashSet::new(),
             grabs: Vec::new(),
             launchers: Vec::new(),
@@ -371,13 +374,32 @@ impl Sash {
         let mut timing = self.session_lock.timing.get();
         timing.key = Some(std::time::Instant::now());
         self.session_lock.timing.set(timing);
+        if !self.send_lock_to_shells() {
+            tracing::warn!("lock keybind: no shell to lock the session");
+        }
+    }
+
+    /// sash_shell_v1's `lock` to every shell that knows it (the keybind, and the idle
+    /// clock's `power.lock`). False if there was none.
+    pub fn send_lock_to_shells(&mut self) -> bool {
         let mut told = false;
         for shell in self.window_list.shells.iter().filter(|s| s.version() >= 5) {
             shell.lock();
             told = true;
         }
+        told
+    }
+
+    /// sash_shell_v1's `sleep` (version 12) to every shell that knows it (the idle
+    /// clock's `power.sleep`).
+    pub fn ask_shell_to_sleep(&mut self) {
+        let mut told = false;
+        for shell in self.window_list.shells.iter().filter(|s| s.version() >= 12) {
+            shell.sleep();
+            told = true;
+        }
         if !told {
-            tracing::warn!("lock keybind: no shell to lock the session");
+            tracing::warn!("idle sleep: no shell to suspend the computer");
         }
     }
 
@@ -576,6 +598,11 @@ impl Dispatch<SashShellV1, ()> for Sash {
             Request::StartGallery => state.start_gallery(),
             Request::StartSystemMonitor => state.start_system_monitor(),
             Request::StartCalculator => state.start_calculator(),
+            Request::SetKeepAwake { on } => {
+                state.window_list.keep_awake = (on != 0).then(|| resource.clone());
+                state.idle.keep_awake = on != 0;
+                state.idle_refresh();
+            }
             Request::SetSwitcherPreviews {
                 surface,
                 rectangles,
@@ -633,6 +660,11 @@ impl Dispatch<SashShellV1, ()> for Sash {
 
     fn destroyed(state: &mut Self, _client: ClientId, resource: &SashShellV1, _: &()) {
         state.window_list.shells.retain(|s| s != resource);
+        if state.window_list.keep_awake.as_ref() == Some(resource) {
+            state.window_list.keep_awake = None;
+            state.idle.keep_awake = false;
+            state.idle_refresh();
+        }
     }
 }
 

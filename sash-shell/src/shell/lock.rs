@@ -67,8 +67,11 @@ pub(super) struct LockState {
     pub pam: Option<Service>,
     pub answers: Option<Receiver<Answer>>,
     pub message: Option<Message>,
-    /// The machine sleeps once the screen is locked (the launcher's Sleep).
+    /// The machine sleeps once the screen is locked (the launcher's Sleep, sash-wm's
+    /// `sleep`).
     pub suspend_after: bool,
+    /// Runs the power actions (main.rs: systemctl; otherwise nothing runs).
+    pub power: crate::power::Runner,
     /// logind is waiting to sleep: its delay inhibitor goes once locked (or when the
     /// lock cannot happen). Never let go otherwise: the next sleep must wait too.
     pub sleep_waiting: bool,
@@ -102,6 +105,7 @@ impl Default for LockState {
             message: None,
             drawn: String::new(),
             suspend_after: false,
+            power: crate::power::nothing,
             sleep_waiting: false,
             unlock_when_locked: false,
             session: None,
@@ -124,6 +128,35 @@ impl Shell {
     pub fn with_lock_pam(mut self, service: Option<Service>) -> Self {
         self.lock.pam = service;
         self
+    }
+
+    /// Power actions through /usr/bin/systemctl (main.rs only, never tests: they give a
+    /// stand-in that records the verb).
+    pub fn with_power(mut self, power: crate::power::Runner) -> Self {
+        self.lock.power = power;
+        self
+    }
+
+    /// Runs a power action (`suspend`, `reboot`, `poweroff`).
+    pub(super) fn run_power(&self, verb: &str) -> bool {
+        (self.lock.power)(verb)
+    }
+
+    /// sash-wm's `sleep` (the idle clock's `power.sleep`): locked first, then the
+    /// computer suspends (as the launcher's Sleep); already locked, at once.
+    pub(super) fn sleep_now(&mut self, ctl: &mut Ctl) {
+        match self.lock.phase {
+            LockPhase::Unlocked if ctl.can_lock() => {
+                self.lock.suspend_after = true;
+                self.lock_now(ctl);
+            }
+            // Locked already, or no lock to be had (as the launcher's Sleep).
+            LockPhase::Locked | LockPhase::Unlocked => {
+                self.run_power("suspend");
+            }
+            // Locking now: it suspends once the lock is in place.
+            LockPhase::Asked => self.lock.suspend_after = true,
+        }
     }
 
     /// logind's lock-session and sleep on the system bus (main.rs only, never tests).
@@ -538,7 +571,7 @@ impl Shell {
             return;
         }
         if std::mem::take(&mut self.lock.suspend_after) {
-            crate::power::systemctl("suspend");
+            self.run_power("suspend");
         }
         self.damage_lock(ctl);
     }
@@ -594,7 +627,7 @@ impl Shell {
             match p {
                 Pressed::Unlock(text) => self.check_password(text, ctl),
                 Pressed::Power(Power::Suspend) => {
-                    crate::power::systemctl("suspend");
+                    self.run_power("suspend");
                 }
                 Pressed::Power(power) => self.power(power, ctl),
                 Pressed::Media(call) => {
@@ -602,6 +635,8 @@ impl Shell {
                         media.call(call);
                     }
                 }
+                // The login screen's pickers (sash-greeter only).
+                Pressed::User(_) | Pressed::Session(_) => {}
             }
         }
     }

@@ -19,10 +19,10 @@
     start_files; version 4 adds start_software; version 5 adds lock; version 6 adds
     media_key; version 7 adds set_layout and layout; version 8 adds start_gallery;
     version 9 adds start_system_monitor; version 10 adds the window switcher; version
-    11 adds start_calculator.
+    11 adds start_calculator; version 12 adds sleep and set_keep_awake.
   </description>
 
-  <interface name="sash_shell_v1" version="11">
+  <interface name="sash_shell_v1" version="12">
     <description summary="window state and actions for the shell">
       Bound once by the shell. Right after the bind, sash-wm sends window_state
       for every listed window. Unknown identifiers in requests are ignored.
@@ -206,6 +206,25 @@
         session is locked with no lock client (the shell that held the lock went
         away). The shell locks the session with ext-session-lock-v1 and shows its
         lock screen. Sent while the session is locked by this shell, it is ignored.
+      </description>
+    </event>
+
+    <request name="set_keep_awake" since="12">
+      <description summary="quick settings' Keep awake is on or off">
+        While on (1), sash-wm's idle clock is held as by a shown window's idle
+        inhibitor: the screen does not turn off, and the session neither locks nor
+        sleeps by itself. Off (0) starts the clock again from that moment. The hold
+        ends when this object is destroyed (the shell went away).
+      </description>
+      <arg name="on" type="uint" summary="1 on, 0 off"/>
+    </request>
+
+    <event name="sleep" since="12">
+      <description summary="the computer has been idle long enough to sleep">
+        Sent once when the power.sleep time has passed with no input (and no shown
+        window holding an idle inhibitor); sent again only after new input. The shell
+        locks the session first, then suspends the computer (/usr/bin/systemctl
+        suspend). Sent while the session is locked, the shell suspends at once.
       </description>
     </event>
 

@@ -23,6 +23,12 @@
 //! is re-probed. Disconnected, rendering stops (windows stay); connected again, the
 //! CRTC is cleared and the next frame is a full modeset, at the same mode if the display
 //! still offers it, else at the one mode.rs chooses.
+//!
+//! Screen off for idleness (idle.rs; owner, 2026-12-16): the CRTC is turned off and
+//! rendering stops as for a pulled cable (no frames, no frame callbacks, the flip
+//! watchdog and renderer recovery quiet); the next input turns it on with a full
+//! modeset, as a reconnect does. Coming back to the session from another VT counts as
+//! input.
 
 mod input;
 mod mode;
@@ -146,6 +152,9 @@ struct Drm {
     cap_timer: bool,
     /// The connector came back: the next frame is a full modeset.
     modeset_pending: bool,
+    /// The screen was turned off with a frame waiting for its flip: the CRTC goes off
+    /// when that flip completes (an atomic modeset now would be refused as busy).
+    blank_after_flip: bool,
     /// The modes Settings may choose (display_mode.rs), with their timings.
     offered: Vec<(ModeName, Mode)>,
     /// A revert asked for while the session was paused or the display off: applied
@@ -420,6 +429,7 @@ pub fn start(
             idle_callbacks: Rc::new(Cell::new(false)),
             cap_timer: false,
             modeset_pending: false,
+            blank_after_flip: false,
             offered: Vec::new(),
             revert_pending: None,
             recheck: recheck::Recheck::default(),
@@ -463,6 +473,12 @@ pub fn start(
         let mut drm = drm.borrow_mut();
         drm.gamma.wanted = wanted;
         drm.apply_gamma()
+    }));
+    // The screen's power (idle.rs): off for idleness, on at the next input.
+    let drm_for_screen = Rc::downgrade(&drm);
+    state.idle.set_screen = Some(Box::new(move |state, off| match drm_for_screen.upgrade() {
+        Some(drm) => drm.borrow_mut().set_screen_off(off, state),
+        None => false,
     }));
     // The pointer settings (settings.rs) reach every libinput device.
     let drm_for_settings = Rc::downgrade(&drm);
@@ -1301,6 +1317,13 @@ impl Drm {
             Err(err) => tracing::warn!(%err, "page flip completion failed"),
         }
         let flipped = self.queued.take();
+        // The screen went off while this frame waited: off now, between flips. If that
+        // fails the screen stays on and is drawn again (never a stale frame left up).
+        if std::mem::take(&mut self.blank_after_flip) && !self.turn_crtc_off() {
+            self.pacer.set_blanked(false);
+            state.set_output_dark(self.tracker.is_paused() || !self.pacer.is_connected());
+            state.idle_screen_stayed_on();
+        }
         // Between flips: a ramp waiting for one goes on now.
         self.apply_gamma();
         if let Some(frame) = &flipped {
@@ -1493,8 +1516,8 @@ impl Drm {
                 );
                 self.modeset_pending = true;
                 self.gamma.reset();
-                // Still dark while the session is switched away.
-                state.set_output_dark(self.tracker.is_paused());
+                // Still dark while the session is switched away or the screen is off.
+                state.set_output_dark(self.tracker.is_paused() || self.pacer.is_blanked());
                 if self.pacer.set_connected(true) {
                     self.render(state);
                 }
@@ -1527,7 +1550,10 @@ impl Drm {
     /// pending (else at the next completed flip; called after every flip, so it does
     /// nothing at all when nothing changed). True if this output can be warmed.
     fn apply_gamma(&mut self) -> bool {
-        let busy = self.queued.is_some() || self.tracker.is_paused() || !self.pacer.is_connected();
+        let busy = self.queued.is_some()
+            || self.tracker.is_paused()
+            || !self.pacer.is_connected()
+            || self.pacer.is_blanked();
         match gamma_step(&self.gamma, busy) {
             GammaStep::Nothing => return self.gamma.refused.is_none(),
             GammaStep::Wait => return self.gamma.refused.is_none() && self.gamma_size() >= 2,
@@ -1651,6 +1677,53 @@ impl Drm {
         Some(mode_name_of(&self.mode))
     }
 
+    /// The screen off for idleness (true) or on again (false). Off: rendering stops as
+    /// for a pulled cable and the CRTC is turned off (after a pending flip). On: the
+    /// next frame is a full modeset, as after a reconnect, and everything is redrawn.
+    /// Returns whether the screen is off now.
+    fn set_screen_off(&mut self, off: bool, state: &mut Sash) -> bool {
+        if off == self.pacer.is_blanked() {
+            return off;
+        }
+        if off {
+            let shown = self.pacer.is_active();
+            if shown && self.queued.is_none() && !self.turn_crtc_off() {
+                // Still showing the session: nothing changes.
+                return false;
+            }
+            tracing::info!("screen off: the CRTC is turned off, windows are kept");
+            self.pacer.set_blanked(true);
+            self.watchdog.reset();
+            // A frame waits for its flip: the CRTC goes off when it completes.
+            self.blank_after_flip = shown && self.queued.is_some();
+            // Nothing is shown: a lock asked for now is confirmed at once.
+            state.set_output_dark(true);
+            true
+        } else {
+            tracing::info!("screen on: full modeset");
+            self.blank_after_flip = false;
+            self.modeset_pending = true;
+            self.gamma.reset();
+            state.set_output_dark(self.tracker.is_paused() || !self.pacer.is_connected());
+            if self.pacer.set_blanked(false) {
+                self.render(state);
+            }
+            false
+        }
+    }
+
+    /// Turns the CRTC, its planes and its connector off (the display goes to standby).
+    /// False if the driver refused (the screen stays on).
+    fn turn_crtc_off(&mut self) -> bool {
+        match self.compositor.surface().clear() {
+            Ok(()) => true,
+            Err(err) => {
+                tracing::warn!(%err, "turning the CRTC off failed: the screen stays on");
+                false
+            }
+        }
+    }
+
     /// Clears the CRTC, so that the next frame commits a full modeset (a plain page flip
     /// would leave a reconnected display dark, e.g. with a bad link status).
     fn force_modeset(&mut self) {
@@ -1668,6 +1741,8 @@ impl Drm {
             Step::StopRendering => {
                 self.pacer.pause();
                 self.watchdog.reset();
+                // The user's input goes to another VT: the idle clock waits.
+                state.idle_session_active(false);
                 // Nothing is shown while switched away: a lock asked for now is
                 // confirmed at once, and the first frame after the resume is locked.
                 state.set_output_dark(true);
@@ -1714,6 +1789,15 @@ impl Drm {
                     state.set_monitor(modes, Some(mode_name_of(&self.mode)), recommended);
                 }
                 self.compositor.reset_buffers();
+                // Back from another VT: the user is here (input for the idle clock), so a
+                // screen turned off for idleness comes on (the reset state above means a
+                // full modeset).
+                if self.pacer.is_blanked() {
+                    tracing::info!("session resumed: the screen turns on");
+                    self.pacer.set_blanked(false);
+                    self.blank_after_flip = false;
+                }
+                state.idle_session_active(true);
                 // Still dark if the display is gone.
                 state.set_output_dark(!self.pacer.is_connected());
                 if self.pacer.resume() {

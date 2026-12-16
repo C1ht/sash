@@ -90,7 +90,7 @@ impl ShellProcess {
             .or_else(|| locked.then_some(RESTART_DELAYS[RESTART_DELAYS.len() - 1]))
     }
 
-    fn started(&mut self, pid: u32, now: Instant) {
+    pub(crate) fn started(&mut self, pid: u32, now: Instant) {
         self.pid = Some(pid);
         self.starts.push_back(now);
         self.pending = false;

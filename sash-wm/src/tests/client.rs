@@ -118,6 +118,8 @@ pub struct Events {
     /// The serial of the last key press delivered to this client.
     pub key_serial: Option<u32>,
     pub buttons_pressed: Vec<u32>,
+    /// wl_pointer.axis events received (scrolling; tests/power.rs).
+    pub axes: u32,
     /// The surface each button press went to.
     pub button_surfaces: Vec<ObjectId>,
     /// The surfaces with keyboard and pointer focus now.
@@ -143,6 +145,10 @@ pub struct Events {
     pub shell: shell::ShellEvents,
     /// xdg-activation-v1.
     pub activation: shell::ActivationEvents,
+    /// zwp_idle_inhibit_manager_v1 (open to every client; tests/power.rs).
+    pub idle_inhibit: Option<
+        wayland_protocols::wp::idle_inhibit::zv1::client::zwp_idle_inhibit_manager_v1::ZwpIdleInhibitManagerV1,
+    >,
     /// sash_settings_v1 (the shell and Settings only).
     pub settings: shell::SettingsEvents,
     /// ext-session-lock-v1 (the shell only).
@@ -856,9 +862,12 @@ impl Dispatch<WlRegistry, ()> for Events {
             }
             "sash_shell_v1" => {
                 tracing::trace!("{}", shell::MARKER);
-                events.shell.shell = Some(registry.bind(name, 11, qh, ()))
+                events.shell.shell = Some(registry.bind(name, 12, qh, ()))
             }
             "xdg_activation_v1" => events.activation.manager = Some(registry.bind(name, 1, qh, ())),
+            "zwp_idle_inhibit_manager_v1" => {
+                events.idle_inhibit = Some(registry.bind(name, 1, qh, ()))
+            }
             "sash_settings_v1" => events.settings.object = Some(registry.bind(name, 1, qh, ())),
             "sash_text_editor_v1" => {
                 events.text_editor.object = Some(registry.bind(name, 1, qh, ()))
@@ -946,6 +955,7 @@ impl Dispatch<WlPointer, ()> for Events {
                 events.pointer_focus = Some(surface.id());
             }
             wl_pointer::Event::Leave { .. } => events.pointer_focus = None,
+            wl_pointer::Event::Axis { .. } => events.axes += 1,
             wl_pointer::Event::Button {
                 serial,
                 button,
