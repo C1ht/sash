@@ -614,3 +614,55 @@ fn pointer_drags() {
     );
     assert_eq!(app.edit().angle, -30, "three degrees left");
 }
+
+/// Panning moves what was drawn and draws only the strips that come into view: the
+/// result is the picture drawn afresh at the same place (give or take one level).
+#[test]
+fn a_pan_draws_what_a_fresh_drawing_does() {
+    let s = Scratch::new("pan");
+    let drag = |app: &mut GalleryApp, steps: &[(f64, f64)], draw_between: bool| {
+        click(app, "IMG_0411.png");
+        click(app, "Zoom in");
+        click(app, "Zoom in");
+        click(app, "Zoom in");
+        if draw_between {
+            render(app);
+        }
+        let (mut x, mut y) = (f64::from(SIZE.0) / 2.0, f64::from(SIZE.1) / 2.0 - 60.0);
+        send(app, Input::Pointer(Pointer::Motion { x, y }));
+        send(app, Input::Pointer(Pointer::Press { x, y }));
+        for (dx, dy) in steps {
+            x += dx;
+            y += dy;
+            send(app, Input::Pointer(Pointer::Motion { x, y }));
+            if draw_between {
+                render(app);
+            }
+        }
+        send(app, Input::Pointer(Pointer::Release { x, y }));
+        render(app).0
+    };
+    let steps = [
+        (7.0, 3.0),
+        (13.0, -2.0),
+        (-40.0, 25.0),
+        (90.0, 0.0),
+        (0.0, -70.0),
+        (-3.0, 1.0),
+    ];
+    let mut moved = app(&s.0);
+    let a = drag(&mut moved, &steps, true);
+    let total = steps
+        .iter()
+        .fold((0.0, 0.0), |(x, y), (dx, dy)| (x + dx, y + dy));
+    let mut fresh = app(&s.0);
+    let b = drag(&mut fresh, &[total], false);
+    let off = a
+        .chunks(4)
+        .zip(b.chunks(4))
+        .filter(|(p, q)| p.iter().zip(q.iter()).any(|(u, v)| u.abs_diff(*v) > 1))
+        .count();
+    assert_eq!(off, 0, "{off} pixels differ");
+    let still = drag(&mut app(&s.0), &[], false);
+    assert_ne!(a, still, "the pan moved the picture");
+}

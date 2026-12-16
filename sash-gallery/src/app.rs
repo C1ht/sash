@@ -12,7 +12,7 @@
 //! camera's details are the user's data: shown as client text, never logged.
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet, HashMap},
     path::{Path, PathBuf},
     rc::Rc,
@@ -34,7 +34,7 @@ use sash_ui::{
     theme::{Overlay, Surface, TextLevel, Theme},
     tree::{Align, Insets, Node, NodeId, Paint, Painter, PictureSource, Size, TextStyle},
 };
-use tiny_skia::{FilterQuality, PixmapMut, PixmapPaint, PixmapRef, Transform};
+use tiny_skia::FilterQuality;
 
 use crate::{
     dates::{self, Civil},
@@ -281,68 +281,177 @@ impl PictureSource for Thumb {
     }
 }
 
-/// Draws `image` scaled to `dest` (device px), the part inside `clip`, rounded.
+/// What the viewer drew last: the picture's visible part, scaled, before the rounding
+/// (device px). Panning moves it and draws only the strips that came into view; it is
+/// drawn again whole only when the picture or its scale changes.
+struct Viewport {
+    src: Rc<Image>,
+    scale: (u32, u32),
+    quality: FilterQuality,
+    /// Where the picture's top-left corner was (whole device px).
+    origin: (i32, i32),
+    /// The visible part (device px) and its pixels.
+    region: Rect,
+    pixels: Vec<u8>,
+    /// The previous buffer, reused for the next pan.
+    spare: Vec<u8>,
+}
+
+/// Kept by the window across rebuilds.
+type ViewportCache = Rc<RefCell<Option<Viewport>>>;
+
+/// Copies the rows of `rect` (in `from`'s coordinates, `fw` wide, offset by `at`
+/// in `to`'s, `tw` wide).
+fn copy_rect(from: &[u8], fw: u32, rect: Rect, to: &mut [u8], tw: u32, at: (i32, i32)) {
+    let n = rect.w as usize * 4;
+    for row in 0..rect.h {
+        let s = ((rect.y + row) as usize * fw as usize + rect.x as usize) * 4;
+        let d = ((at.1 + row) as usize * tw as usize + at.0 as usize) * 4;
+        to[d..d + n].copy_from_slice(&from[s..s + n]);
+    }
+}
+
+/// Draws `image` scaled to `dest` (device px), the part inside `clip`, rounded,
+/// through `cache`: what was drawn before at the same scale is moved, not drawn again.
 fn draw_scaled(
     canvas: &mut Canvas,
-    image: &Image,
+    cache: &ViewportCache,
+    image: &Rc<Image>,
     dest: (f32, f32, f32, f32),
     clip: Rect,
     radius: f32,
 ) {
-    let (dx, dy, dw, dh) = dest;
-    let x0 = (dx.round() as i32).max(clip.x);
-    let y0 = (dy.round() as i32).max(clip.y);
+    // The corner on whole pixels, so a moved drawing lines up with a new one.
+    let (dx, dy, dw, dh) = (dest.0.round(), dest.1.round(), dest.2, dest.3);
+    let x0 = (dx as i32).max(clip.x);
+    let y0 = (dy as i32).max(clip.y);
     let x1 = ((dx + dw).round() as i32).min(clip.right());
     let y1 = ((dy + dh).round() as i32).min(clip.bottom());
     if x1 <= x0 || y1 <= y0 || image.width == 0 || image.height == 0 {
         return;
     }
-    let (vw, vh) = ((x1 - x0) as u32, (y1 - y0) as u32);
-    let mut out = vec![0u8; (vw * vh * 4) as usize];
-    let Some(src) = PixmapRef::from_bytes(&image.pixels, image.width, image.height) else {
-        return;
-    };
-    let Some(mut pm) = PixmapMut::from_bytes(&mut out, vw, vh) else {
-        return;
-    };
+    let region = Rect::new(x0, y0, x1 - x0, y1 - y0);
+    let (vw, vh) = (region.w as u32, region.h as u32);
     let quality = if dw < image.width as f32 * 0.75 {
         FilterQuality::Bilinear
     } else {
         FilterQuality::Bicubic
     };
-    let t = Transform::from_scale(dw / image.width as f32, dh / image.height as f32)
-        .post_translate(dx - x0 as f32, dy - y0 as f32);
-    pm.draw_pixmap(
-        0,
-        0,
-        src,
-        &PixmapPaint {
+    let scale = (dw / image.width as f32, dh / image.height as f32);
+    let key = (scale.0.to_bits(), scale.1.to_bits());
+    let origin = (dx as i32, dy as i32);
+    let mut cache = cache.borrow_mut();
+    let same = cache
+        .as_ref()
+        .is_some_and(|v| Rc::ptr_eq(&v.src, image) && v.scale == key && v.quality == quality);
+    if same {
+        let v = cache.as_mut().expect("a viewport");
+        if v.origin != origin || v.region != region {
+            let mut out = std::mem::take(&mut v.spare);
+            out.truncate((vw * vh * 4) as usize);
+            out.resize((vw * vh * 4) as usize, 0);
+            // The old drawing, moved: device p shows what device p - shift showed.
+            let shift = (origin.0 - v.origin.0, origin.1 - v.origin.1);
+            let old = v.region;
+            let moved = Rect::new(old.x + shift.0, old.y + shift.1, old.w, old.h);
+            let keep = moved.intersect(&region);
+            if !keep.is_empty() {
+                copy_rect(
+                    &v.pixels,
+                    old.w as u32,
+                    Rect::new(keep.x - moved.x, keep.y - moved.y, keep.w, keep.h),
+                    &mut out,
+                    vw,
+                    (keep.x - region.x, keep.y - region.y),
+                );
+            }
+            // The strips that came into view: above, below, then left and right.
+            let mut strips = Vec::new();
+            if keep.is_empty() {
+                strips.push(region);
+            } else {
+                strips.push(Rect::new(region.x, region.y, region.w, keep.y - region.y));
+                strips.push(Rect::new(
+                    region.x,
+                    keep.bottom(),
+                    region.w,
+                    region.bottom() - keep.bottom(),
+                ));
+                strips.push(Rect::new(region.x, keep.y, keep.x - region.x, keep.h));
+                strips.push(Rect::new(
+                    keep.right(),
+                    keep.y,
+                    region.right() - keep.right(),
+                    keep.h,
+                ));
+            }
+            for s in strips.into_iter().filter(|s| !s.is_empty()) {
+                let mut part = vec![0u8; (s.w * s.h * 4) as usize];
+                picture::render(
+                    image,
+                    quality,
+                    scale,
+                    (dx - s.x as f32, dy - s.y as f32),
+                    &mut part,
+                    (s.w as u32, s.h as u32),
+                    picture::threads(),
+                );
+                copy_rect(
+                    &part,
+                    s.w as u32,
+                    Rect::new(0, 0, s.w, s.h),
+                    &mut out,
+                    vw,
+                    (s.x - region.x, s.y - region.y),
+                );
+            }
+            v.spare = std::mem::replace(&mut v.pixels, out);
+            v.origin = origin;
+            v.region = region;
+        }
+    } else {
+        let mut pixels = vec![0u8; (vw * vh * 4) as usize];
+        picture::render(
+            image,
             quality,
-            ..PixmapPaint::default()
-        },
-        t,
-        None,
-    );
-    canvas.pixels_rounded(&out, vw, vh, x0, y0, radius);
+            scale,
+            (dx - x0 as f32, dy - y0 as f32),
+            &mut pixels,
+            (vw, vh),
+            picture::threads(),
+        );
+        *cache = Some(Viewport {
+            src: image.clone(),
+            scale: key,
+            quality,
+            origin,
+            region,
+            pixels,
+            spare: Vec::new(),
+        });
+    }
+    let v = cache.as_ref().expect("a viewport");
+    canvas.pixels_rounded(&v.pixels, vw, vh, x0, y0, radius);
 }
 
 /// A picture shrunk once to about the size it is shown (a large picture scaled down
-/// in one step skips pixels). Kept across rebuilds by the window.
-type Prepared = Rc<RefCell<Option<(PathBuf, (u32, u32), Rc<Image>)>>>;
+/// in one step skips pixels), with what it was made from. Kept across rebuilds by the
+/// window.
+type Prepared = Rc<RefCell<Option<(Rc<Image>, (u32, u32), Rc<Image>)>>>;
 
-fn prepared(cache: &Prepared, path: &Path, image: &Image, size: (u32, u32)) -> Rc<Image> {
-    if let Some((p, s, i)) = &*cache.borrow()
-        && p == path
+fn prepared(cache: &Prepared, image: &Rc<Image>, size: (u32, u32)) -> Rc<Image> {
+    if let Some((from, s, i)) = &*cache.borrow()
+        && Rc::ptr_eq(from, image)
         && *s == size
     {
         return i.clone();
     }
     let out = if image.width > size.0 * 2 {
-        Rc::new(picture::scaled(image, size).unwrap_or_else(|| image.clone()))
+        picture::scaled_on_threads(image, size).map_or_else(|| image.clone(), Rc::new)
     } else {
-        Rc::new(image.clone())
+        image.clone()
     };
-    *cache.borrow_mut() = Some((path.to_path_buf(), size, out.clone()));
+    *cache.borrow_mut() = Some((image.clone(), size, out.clone()));
     out
 }
 
@@ -352,8 +461,10 @@ struct Stage {
     loader: Rc<Loader>,
     item: Item,
     zoom: f32,
-    pan: (f32, f32),
+    /// Shared with the window: a pan redraws the stage without building again.
+    pan: Rc<Cell<(f32, f32)>>,
     cache: Prepared,
+    view: ViewportCache,
     plate: Color,
 }
 
@@ -386,19 +497,19 @@ impl Painter for Stage {
         };
         let (x, y, w, h) = fit_in(area, inset, size);
         let (zw, zh) = (w * self.zoom, h * self.zoom);
+        let pan = self.pan.get();
         let dest = (
-            x + (w - zw) / 2.0 + self.pan.0 * s,
-            y + (h - zh) / 2.0 + self.pan.1 * s,
+            x + (w - zw) / 2.0 + pan.0 * s,
+            y + (h - zh) / 2.0 + pan.1 * s,
             zw,
             zh,
         );
         let shown = prepared(
             &self.cache,
-            &self.item.path,
             &image,
             (zw.round().max(1.0) as u32, zh.round().max(1.0) as u32),
         );
-        draw_scaled(canvas, &shown, dest, rect, PICTURE_RADIUS * s);
+        draw_scaled(canvas, &self.view, &shown, dest, rect, PICTURE_RADIUS * s);
     }
 }
 
@@ -624,7 +735,10 @@ pub struct GalleryApp {
     info: bool,
     view_zoom: usize,
     pan: (f32, f32),
+    /// The pan as the stage draws it (moved in place while a picture is dragged).
+    pan_live: Rc<Cell<(f32, f32)>>,
     view_cache: Prepared,
+    viewport: ViewportCache,
     histograms: RefCell<HashMap<PathBuf, Rc<Vec<f32>>>>,
     /// The editor: the picture (shrunk for the preview), the edit.
     edit: Edit,
@@ -695,7 +809,9 @@ impl GalleryApp {
             info: true,
             view_zoom: 0,
             pan: (0.0, 0.0),
+            pan_live: Rc::new(Cell::new((0.0, 0.0))),
             view_cache: Rc::new(RefCell::new(None)),
+            viewport: Rc::new(RefCell::new(None)),
             histograms: RefCell::new(HashMap::new()),
             edit: Edit::default(),
             edit_base: None,
@@ -1016,6 +1132,7 @@ impl GalleryApp {
         self.edit_buttons.clear();
         self.body = None;
         self.edit_live.set(self.edit);
+        self.pan_live.set(self.pan);
         self.zoom_slider = None;
         let root = self.ui.root();
         let children = self
@@ -1819,8 +1936,9 @@ impl GalleryApp {
                     loader: self.loader.clone(),
                     item: item.clone(),
                     zoom: ZOOMS[self.view_zoom],
-                    pan: self.pan,
+                    pan: self.pan_live.clone(),
                     cache: self.view_cache.clone(),
+                    view: self.viewport.clone(),
                     plate: color(g.plate),
                 }))
                 .named(client(&item.name())),
@@ -2645,7 +2763,7 @@ impl GalleryApp {
                         self.pan.0 += (x - px) as f32;
                         self.pan.1 += (y - py) as f32;
                         self.drag = Some(Drag::Pan(*x, *y));
-                        self.rebuild();
+                        self.panned();
                     }
                     None => {}
                 }
@@ -2731,7 +2849,7 @@ impl GalleryApp {
                     };
                     self.pan.0 += dx;
                     self.pan.1 += dy;
-                    self.rebuild();
+                    self.panned();
                     return false;
                 }
                 // The strip's thumbnails and the buttons keep their arrows (focus
@@ -2753,6 +2871,18 @@ impl GalleryApp {
             _ => {}
         }
         true
+    }
+
+    /// The pan changed: only the stage is drawn again (nothing is built).
+    fn panned(&mut self) {
+        self.pan_live.set(self.pan);
+        if let Some(r) = self
+            .stage
+            .and_then(|s| self.ui.tree().get(s))
+            .map(|n| n.rect())
+        {
+            self.ui.repaint(r);
+        }
     }
 
     fn scroll_lines(&mut self, by: isize) {
@@ -2852,6 +2982,8 @@ impl GalleryApp {
     fn back_to_library(&mut self) {
         self.screen = Screen::Library;
         self.note = None;
+        // The viewer's drawing (two window-sized buffers) is not kept.
+        *self.viewport.borrow_mut() = None;
         // From a picture opened from Files with no library yet, the library shows
         // what is indexed (or is being indexed).
         let path = self.current().map(|i| i.path.clone());

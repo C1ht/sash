@@ -77,6 +77,7 @@ fn golden(name: &str, pixels: &[u8], w: u32, h: u32) {
 
 #[test]
 fn the_dock() {
+    use sash_shell::status::{Network, Power, Status, Volume};
     let apps = apps();
     let loader = Rc::new(RefCell::new(IconLoader::system()));
     let mut dock = Dock::new(Theme::dark(), loader, dock::Side::Bottom);
@@ -95,6 +96,18 @@ fn the_dock() {
         year: 2026,
     };
     dock.update(&apps, &windows, false, Some(clock));
+    // The status button (the bottom dock close-up 10): on Wi-Fi, on battery.
+    dock.set_status(Status {
+        network: Network::Wifi(62),
+        volume: Some(Volume {
+            percent: 70,
+            muted: false,
+        }),
+        power: Power::Battery {
+            percent: 76,
+            charging: false,
+        },
+    });
     let w = dock.width();
     let h = dock::HEIGHT as u32;
     View::configure(&mut dock.ui, (w, h));
@@ -103,6 +116,143 @@ fn the_dock() {
         Canvas::new(&mut pixels, w, h, Rect::new(0, 0, w as i32, h as i32)).expect("canvas");
     dock.ui.draw(&mut canvas);
     golden("dock-dark-x1", &pixels, w, h);
+    // A click on the status button asks for quick settings over it.
+    let want = sash_ui::Text::from(dock.status().name());
+    let r = dock
+        .ui
+        .semantics()
+        .into_iter()
+        .find(|s| s.name == Some(&want) && s.focusable)
+        .map(|s| s.rect)
+        .expect("the status button");
+    let (x, y) = (f64::from(r.x + r.w / 2), f64::from(r.y + r.h / 2));
+    for input in [
+        sash_ui::Input::Pointer(sash_ui::input::Pointer::Motion { x, y }),
+        sash_ui::Input::Pointer(sash_ui::input::Pointer::Press { x, y }),
+        sash_ui::Input::Pointer(sash_ui::input::Pointer::Release { x, y }),
+    ] {
+        View::input(&mut dock.ui, input, std::time::Duration::ZERO);
+    }
+    assert_eq!(dock.take_events(), [dock::DockEvent::QuickSettings(r)]);
+}
+
+/// The status button's cases from the bottom dock close-up 10, at 3x, dark and light:
+/// on Wi-Fi on battery; wired and charging; a desktop (the plug); offline, muted and a
+/// low battery (red); then a weak Wi-Fi and a low volume; the last one while quick
+/// settings is open (the 12% fill). Its name says what it shows.
+#[test]
+fn the_status_button() {
+    use sash_shell::status::{Network, Power, Status, Volume};
+    let cases = [
+        Status {
+            network: Network::Wifi(90),
+            volume: Some(Volume {
+                percent: 80,
+                muted: false,
+            }),
+            power: Power::Battery {
+                percent: 76,
+                charging: false,
+            },
+        },
+        Status {
+            network: Network::Wired,
+            volume: Some(Volume {
+                percent: 80,
+                muted: false,
+            }),
+            power: Power::Battery {
+                percent: 40,
+                charging: true,
+            },
+        },
+        Status {
+            network: Network::Wired,
+            volume: Some(Volume {
+                percent: 80,
+                muted: false,
+            }),
+            power: Power::Mains,
+        },
+        Status {
+            network: Network::Offline,
+            volume: Some(Volume {
+                percent: 80,
+                muted: true,
+            }),
+            power: Power::Battery {
+                percent: 9,
+                charging: false,
+            },
+        },
+        Status {
+            network: Network::Wifi(20),
+            volume: Some(Volume {
+                percent: 20,
+                muted: false,
+            }),
+            power: Power::Battery {
+                percent: 100,
+                charging: false,
+            },
+        },
+    ];
+    for (name, theme) in [
+        ("status-button-dark-x3", Theme::dark()),
+        (
+            "status-button-light-x3",
+            Theme::with(sash_theme::Mode::Light, sash_theme::Accent::Teal),
+        ),
+    ] {
+        let mut strip = Vec::new();
+        let mut w = 0;
+        let mut h = 0;
+        for (i, status) in cases.iter().enumerate() {
+            let loader = Rc::new(RefCell::new(IconLoader::system()));
+            let mut dock = Dock::new(theme, loader, dock::Side::Bottom);
+            dock.update(&apps(), &HashMap::new(), false, None);
+            dock.set_status(*status);
+            dock.set_quick_open(i == cases.len() - 1);
+            let (dw, dh) = (dock.width(), dock::HEIGHT as u32);
+            View::configure(&mut dock.ui, (dw, dh));
+            let want = sash_ui::Text::from(status.name());
+            let button = dock
+                .ui
+                .semantics()
+                .into_iter()
+                .find(|s| s.name == Some(&want) && s.focusable)
+                .map(|s| s.rect)
+                .expect("the status button, named for what it shows");
+            // The dock drawn at 3x, then the button's square cut out of it.
+            dock.ui.set_scale(3.0);
+            let (pw, ph) = (dw * 3, dh * 3);
+            View::configure(&mut dock.ui, (pw, ph));
+            let mut pixels = vec![0u8; (pw * ph * 4) as usize];
+            let mut canvas =
+                Canvas::new(&mut pixels, pw, ph, Rect::new(0, 0, pw as i32, ph as i32))
+                    .expect("canvas")
+                    .with_scale(3.0);
+            dock.ui.draw(&mut canvas);
+            let r = button;
+            let side = (r.w * 3) as u32;
+            let rows: Vec<Vec<u8>> = (0..side)
+                .map(|y| {
+                    let start = (((r.y * 3) as u32 + y) * pw + (r.x * 3) as u32) as usize * 4;
+                    pixels[start..start + side as usize * 4].to_vec()
+                })
+                .collect();
+            strip.push(rows);
+            w += side;
+            h = side;
+        }
+        let mut pixels = Vec::with_capacity((w * h * 4) as usize);
+        for y in 0..h as usize {
+            for rows in &strip {
+                pixels.extend_from_slice(&rows[y]);
+            }
+        }
+        golden(name, &pixels, w, h);
+    }
 }
 
 /// The dock with workspaces (owner, 2026-12-16; step W2, PROPOSAL values): three in

@@ -12,7 +12,7 @@ use std::{
     path::Path,
 };
 
-use tiny_skia::{FilterQuality, IntSize, Pixmap, PixmapPaint, Transform};
+use tiny_skia::{FilterQuality, PixmapMut, PixmapPaint, PixmapRef, Transform};
 
 use crate::meta::{self, Format};
 
@@ -50,22 +50,6 @@ impl std::fmt::Debug for Image {
 impl Image {
     pub fn size(&self) -> (u32, u32) {
         (self.width, self.height)
-    }
-
-    fn pixmap(&self) -> Option<Pixmap> {
-        Pixmap::from_vec(
-            self.pixels.clone(),
-            IntSize::from_wh(self.width, self.height)?,
-        )
-    }
-
-    fn from_pixmap(p: Pixmap) -> Self {
-        let (width, height) = (p.width(), p.height());
-        Self {
-            pixels: p.take(),
-            width,
-            height,
-        }
     }
 }
 
@@ -169,47 +153,119 @@ pub fn fit_size(from: (u32, u32), inside: (u32, u32)) -> (u32, u32) {
 
 /// `image` scaled to exactly `size` (its proportions are the caller's business).
 pub fn scaled(image: &Image, size: (u32, u32)) -> Option<Image> {
+    scale_with(image, size, 1)
+}
+
+/// As `scaled`, on several threads at once (the same pixels, give or take one level of
+/// rounding): the viewer, which waits for it on the window's thread.
+pub fn scaled_on_threads(image: &Image, size: (u32, u32)) -> Option<Image> {
+    scale_with(image, size, threads())
+}
+
+fn scale_with(image: &Image, size: (u32, u32), threads: usize) -> Option<Image> {
     if image.size() == size {
         return Some(image.clone());
     }
-    let src = image.pixmap()?;
-    let mut out = Pixmap::new(size.0.max(1), size.1.max(1))?;
+    let (w, h) = (size.0.max(1), size.1.max(1));
+    // Bicubic shrinking more than about half skips pixels: halve first.
+    let mut halved: Option<Image> = None;
+    loop {
+        let src = halved.as_ref().unwrap_or(image);
+        if !(src.width / 2 >= size.0 && src.height / 2 >= size.1 && src.width > 1) {
+            break;
+        }
+        let (hw, hh) = ((src.width / 2).max(1), (src.height / 2).max(1));
+        let mut half = vec![0u8; hw as usize * hh as usize * 4];
+        render(
+            src,
+            FilterQuality::Bilinear,
+            (hw as f32 / src.width as f32, hh as f32 / src.height as f32),
+            (0.0, 0.0),
+            &mut half,
+            (hw, hh),
+            threads,
+        )?;
+        halved = Some(Image {
+            pixels: half,
+            width: hw,
+            height: hh,
+        });
+    }
+    let src = halved.as_ref().unwrap_or(image);
+    let mut out = vec![0u8; w as usize * h as usize * 4];
+    render(
+        src,
+        FilterQuality::Bicubic,
+        (w as f32 / src.width as f32, h as f32 / src.height as f32),
+        (0.0, 0.0),
+        &mut out,
+        (w, h),
+        threads,
+    )?;
+    Some(Image {
+        pixels: out,
+        width: w,
+        height: h,
+    })
+}
+
+/// Threads a picture is drawn on at most when the window waits for it, and the
+/// output size from which more than one is used (PROPOSAL).
+const MAX_THREADS: usize = 8;
+const PARALLEL_FROM: u64 = 256 * 1024;
+
+/// The threads `render` may use when the window waits for it.
+pub fn threads() -> usize {
+    static THREADS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *THREADS.get_or_init(|| {
+        std::thread::available_parallelism().map_or(1, |n| n.get().min(MAX_THREADS))
+    })
+}
+
+/// Draws `src` scaled by `scale` with its top-left corner at `origin` (in the output's
+/// pixels) over `out` (`size`, premultiplied). A large output is split into bands of
+/// rows drawn on up to `threads` threads at once: each band sees the picture at a
+/// whole-pixel offset, so its pixels are the ones one pass draws (give or take one
+/// level where the offset's float rounding differs). None if a size is
+/// zero or `out` is not `size`.
+pub fn render(
+    src: &Image,
+    quality: FilterQuality,
+    scale: (f32, f32),
+    origin: (f32, f32),
+    out: &mut [u8],
+    size: (u32, u32),
+    threads: usize,
+) -> Option<()> {
+    let (w, h) = size;
+    let pixmap = PixmapRef::from_bytes(&src.pixels, src.width, src.height)?;
+    if w == 0 || h == 0 || out.len() != w as usize * h as usize * 4 {
+        return None;
+    }
     let paint = PixmapPaint {
-        quality: FilterQuality::Bicubic,
+        quality,
         ..PixmapPaint::default()
     };
-    // Bicubic shrinking more than about half skips pixels: halve first.
-    let mut src = src;
-    while src.width() / 2 >= size.0 && src.height() / 2 >= size.1 && src.width() > 1 {
-        let mut half = Pixmap::new((src.width() / 2).max(1), (src.height() / 2).max(1))?;
-        half.draw_pixmap(
-            0,
-            0,
-            src.as_ref(),
-            &PixmapPaint {
-                quality: FilterQuality::Bilinear,
-                ..PixmapPaint::default()
-            },
-            Transform::from_scale(
-                half.width() as f32 / src.width() as f32,
-                half.height() as f32 / src.height() as f32,
-            ),
-            None,
-        );
-        src = half;
+    let band = |rows: &mut [u8], top: u32| {
+        let n = (rows.len() / (w as usize * 4)) as u32;
+        if let Some(mut pm) = PixmapMut::from_bytes(rows, w, n) {
+            let t = Transform::from_scale(scale.0, scale.1)
+                .post_translate(origin.0, origin.1 - top as f32);
+            pm.draw_pixmap(0, 0, pixmap, &paint, t, None);
+        }
+    };
+    if threads < 2 || u64::from(w) * u64::from(h) < PARALLEL_FROM {
+        band(out, 0);
+        return Some(());
     }
-    out.draw_pixmap(
-        0,
-        0,
-        src.as_ref(),
-        &paint,
-        Transform::from_scale(
-            size.0 as f32 / src.width() as f32,
-            size.1 as f32 / src.height() as f32,
-        ),
-        None,
-    );
-    Some(Image::from_pixmap(out))
+    let rows = h.div_ceil(threads as u32).max(1);
+    std::thread::scope(|scope| {
+        for (i, chunk) in out.chunks_mut(rows as usize * w as usize * 4).enumerate() {
+            let band = &band;
+            scope.spawn(move || band(chunk, i as u32 * rows));
+        }
+    });
+    Some(())
 }
 
 /// `image` fitted inside `inside` (shrunk, never enlarged).
@@ -252,6 +308,36 @@ mod tests {
 
     fn at(image: &Image, x: u32, y: u32) -> u8 {
         image.pixels[((y * image.width + x) * 4) as usize]
+    }
+
+    /// Drawing in bands on threads gives the pixels one pass gives, give or take one
+    /// level of rounding, at fractional scales and corners, for both filters.
+    #[test]
+    fn banded_rendering_matches_one_pass() {
+        let (w, h) = (97u32, 61u32);
+        let mut pixels = Vec::new();
+        for i in 0..w * h {
+            let a = (i * 7 % 256) as u8;
+            pixels.extend_from_slice(&[a / 2, a / 3, a, a]);
+        }
+        let src = Image {
+            pixels,
+            width: w,
+            height: h,
+        };
+        let size = (733u32, 619u32);
+        for quality in [FilterQuality::Bilinear, FilterQuality::Bicubic] {
+            for (scale, origin) in [((7.31, 9.77), (-3.4, 12.6)), ((0.83, 1.9), (0.5, -0.25))] {
+                let draw = |threads| {
+                    let mut out = vec![0u8; (size.0 * size.1 * 4) as usize];
+                    render(&src, quality, scale, origin, &mut out, size, threads).unwrap();
+                    out
+                };
+                let (a, b) = (draw(1), draw(8));
+                let worst = a.iter().zip(&b).map(|(x, y)| x.abs_diff(*y)).max().unwrap();
+                assert!(worst <= 1, "{quality:?} at {scale:?}: {worst} levels off");
+            }
+        }
     }
 
     /// Each orientation puts the stored top-left pixel where EXIF says it is seen.

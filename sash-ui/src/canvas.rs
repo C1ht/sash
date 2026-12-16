@@ -637,6 +637,34 @@ impl<'a> Canvas<'a> {
         let data = self.pixmap.data_mut();
         for py in area.y..area.bottom() {
             let ly = (py - y) as f32 + 0.5;
+            if ly >= r && ly <= h as f32 - r {
+                // A row clear of the corners: every pixel is fully covered, so the
+                // source goes over as it is (the same values as the general case).
+                let s0 = ((py - y) as usize * w as usize + (area.x - x) as usize) * 4;
+                let d0 = py as usize * stride + area.x as usize * 4;
+                let n = area.w as usize * 4;
+                let src = &rgba[s0..s0 + n];
+                let dst = &mut data[d0..d0 + n];
+                for (s, d) in src
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .zip(dst.as_chunks_mut::<4>().0)
+                {
+                    match s[3] {
+                        255 => d.copy_from_slice(s),
+                        0 => {}
+                        a => {
+                            let keep = 255 - u32::from(a);
+                            for i in 0..4 {
+                                let v = u32::from(s[i]) + (u32::from(d[i]) * keep + 127) / 255;
+                                d[i] = v.min(255) as u8;
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
             for px in area.x..area.right() {
                 let lx = (px - x) as f32 + 0.5;
                 // Coverage: 1 inside, falling off over one pixel past a corner's arc.

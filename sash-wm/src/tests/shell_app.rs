@@ -1686,34 +1686,48 @@ fn dark_mode_in_quick_settings_is_the_appearance_everywhere() {
             assert!(Instant::now() < deadline, "Settings' window");
             both(&mut rt, &mut settings);
         }
-        let (left, top) = dock_settled(&mut rt, &server);
-        let (x, y) = {
-            let dock = &rt.app().dock.ui;
-            let button = dock
-                .semantics()
-                .iter()
-                .find(|s| {
-                    matches!(&s.name, Some(sash_ui::Text::Own(n)) if n == "Volume: quick settings")
-                })
-                .map(|s| s.id)
-                .expect("the volume button");
-            let r = dock.tree().get(button).unwrap().rect();
-            (
-                f64::from(left + r.x + r.w / 2),
-                f64::from(top + r.y + r.h / 2),
-            )
-        };
-        server.on_server(move |h| {
-            h.pointer_to(x, y);
-            h.button(BTN_LEFT, ButtonState::Pressed);
-            h.button(BTN_LEFT, ButtonState::Released);
-        });
-        pump(&mut rt, "quick settings", |rt| {
-            rt.app()
-                .popover
-                .as_ref()
-                .is_some_and(|p| p.kind == sash_shell::popover::Kind::QuickSettings)
-        });
+        // The status button's centre, clicked until quick settings opens: the dock
+        // can still be showing its previous, narrower buffer when its new size is
+        // already arranged (a missed click opens nothing, so trying again is safe).
+        let mut opened = false;
+        for _ in 0..5 {
+            let (left, top) = dock_settled(&mut rt, &server);
+            let (x, y) = {
+                let dock = &rt.app().dock.ui;
+                let button = dock
+                    .semantics()
+                    .iter()
+                    .find(|s| {
+                        matches!(&s.name, Some(sash_ui::Text::Own(n)) if n.starts_with("Quick settings"))
+                            && s.focusable
+                    })
+                    .map(|s| s.id)
+                    .expect("the status button");
+                let r = dock.tree().get(button).unwrap().rect();
+                (
+                    f64::from(left + r.x + r.w / 2),
+                    f64::from(top + r.y + r.h / 2),
+                )
+            };
+            server.on_server(move |h| {
+                h.pointer_to(x, y);
+                h.button(BTN_LEFT, ButtonState::Pressed);
+                h.button(BTN_LEFT, ButtonState::Released);
+            });
+            let deadline = Instant::now() + Duration::from_secs(1);
+            while Instant::now() < deadline && !opened {
+                rt.dispatch(Some(Duration::from_millis(5))).expect("shell");
+                opened = rt
+                    .app()
+                    .popover
+                    .as_ref()
+                    .is_some_and(|p| p.kind == sash_shell::popover::Kind::QuickSettings);
+            }
+            if opened {
+                break;
+            }
+        }
+        assert!(opened, "quick settings opens from the status button");
 
         // Automatic means dark: the switch is on; Enter turns it off (light).
         use super::harness::keys::{DOWN, ENTER, TAB};

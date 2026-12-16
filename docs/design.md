@@ -225,6 +225,20 @@ the check glyph (15) before a chosen check or radio entry, chevron-right before
 an entry with a submenu, a Back row with chevron-left first in a submenu. The network glyph 21; the volume glyph 21; the
 clock 72 wide, centred, 17/500 + 13/400 at 62%. The network and
 volume glyphs open quick settings; the clock opens the calendar.
+Superseded (owner, 2026-12-16, the bottom dock close-up 10): the network and volume
+glyphs become one status button, 55 x 55, radius 13, that opens quick settings: no
+fill at rest, the hover under the pointer, 12% while quick settings is open. Network
+(21 at 5,8) and volume (21 at 29,8) side by side, 3 apart, power (21 x 11 at 17,31)
+centred beneath them, 2 lower; the mockup's own glyphs (stroke 1.7 on a 24 grid, the
+battery 1.63 on 23 x 12), in the text token at 85%, dim parts at 40%. Network shows
+the connection in use: the wired glyph whenever a cable is in, even with Wi-Fi on;
+otherwise Wi-Fi, its arcs lit by strength (PROPOSAL: one from any signal, two from
+40%, three from 70%; the rest dim); otherwise offline (dim arcs, a slash). Volume
+(PROPOSAL): the speaker's two waves lit by the level (none at 0, one to 49%, two from
+50%), a cross while muted. Power: the battery filled to its level (the inside 13.6
+wide), the danger token under 15%, a bolt while it charges, a plug with no battery.
+Read every 5 s (the network every 10 s; PROPOSAL); the volume keys and quick
+settings show at once.
 
 Dock popovers (quick settings, calendar): 377 wide, padding 21, radius 21,
 glass; 8 above the dock zone (118 from a bottom screen edge), centred on

@@ -27,6 +27,7 @@ pub mod power;
 pub mod recents;
 pub mod screenshot;
 pub mod shell;
+pub mod status;
 pub mod switcher;
 pub mod system;
 #[cfg(test)]

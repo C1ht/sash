@@ -70,6 +70,9 @@ fn main() {
         // exits when its program file is replaced and sash-wm starts the new one. Only
         // here, never in tests.
         .with_update_watch(std::env::current_exe().ok())
+        // The battery for the dock's status button, read from the kernel (only here:
+        // tests read no power supplies).
+        .with_status_watch(Some(sash_shell::system::battery::SYSFS.into()))
         .with_brightness(
             sash_shell::system::brightness::Logind::system()
                 .map(|l| Box::new(l) as Box<dyn sash_shell::system::brightness::Brightness>),

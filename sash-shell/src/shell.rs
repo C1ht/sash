@@ -50,6 +50,7 @@ mod notify;
 mod osd;
 mod portal_ui;
 mod screenshot;
+mod status;
 mod switcher;
 mod tray;
 mod update;
@@ -378,6 +379,10 @@ pub struct Shell {
     update_path: Option<std::path::PathBuf>,
     /// Restarting for a newly installed shell (update.rs).
     update: Option<update::Update>,
+    /// The power supplies to read for the dock's status button (status.rs; tests
+    /// give none and read nothing), and the status timer's count.
+    status_watch: Option<std::path::PathBuf>,
+    status_ticks: u32,
 }
 
 /// The dock's layer surface on `side`: anchored to that edge only (centred along it),
@@ -575,6 +580,8 @@ impl Shell {
             portal_ui: Default::default(),
             update_path: None,
             update: None,
+            status_watch: None,
+            status_ticks: 0,
             apps,
             theme,
             dock: Dock::new(theme, loader.clone(), dock::Side::Bottom),
@@ -645,6 +652,7 @@ impl Shell {
             keyboard: Keyboard::None,
         }));
         self.refresh_dock(ctl);
+        self.start_status(ctl);
         self.make_dock_surface(ctl);
         self.tick(ctl);
         self.start_notifications(ctl);
@@ -1771,6 +1779,7 @@ impl Shell {
         }
         self.flush_popover(ctl);
         self.osd_replied(read_audio, read_brightness, ctl);
+        self.sync_status(ctl);
     }
 
     /// A media or level key from sash-wm (owner, 2026-12-15): playback to the player
@@ -1844,6 +1853,10 @@ impl Shell {
         );
         let surface = ctl.create_layer(spec);
         ctl.dismiss_grab(surface);
+        if kind == popover::Kind::QuickSettings {
+            self.dock.set_quick_open(true);
+            self.flush_dock(ctl);
+        }
         self.popover = Some(p);
         self.popover_surface = Some(surface);
         self.popover_size = size;
@@ -1855,12 +1868,15 @@ impl Shell {
             self.blurred.remove(&surface);
             ctl.destroy(surface);
         }
-        if self
+        let quick = self
             .popover
             .take()
-            .is_some_and(|p| p.kind == popover::Kind::QuickSettings)
-            && let Some(system) = &self.system
-        {
+            .is_some_and(|p| p.kind == popover::Kind::QuickSettings);
+        if quick {
+            self.dock.set_quick_open(false);
+            self.flush_dock(ctl);
+        }
+        if quick && let Some(system) = &self.system {
             system.send(SystemRequest::Wifi(WifiRequest::Watch(false)));
             system.send(SystemRequest::Bluetooth(BluetoothRequest::Watch(false)));
             system.send(SystemRequest::WatchStreams(false));
@@ -2969,12 +2985,15 @@ impl Shell {
                 }
                 if Some(surface) == self.popover_surface {
                     self.popover_surface = None;
-                    if self
+                    let quick = self
                         .popover
                         .take()
-                        .is_some_and(|p| p.kind == popover::Kind::QuickSettings)
-                        && let Some(system) = &self.system
-                    {
+                        .is_some_and(|p| p.kind == popover::Kind::QuickSettings);
+                    if quick {
+                        self.dock.set_quick_open(false);
+                        self.flush_dock(ctl);
+                    }
+                    if quick && let Some(system) = &self.system {
                         system.send(SystemRequest::Wifi(WifiRequest::Watch(false)));
                         system.send(SystemRequest::Bluetooth(BluetoothRequest::Watch(false)));
                         system.send(SystemRequest::WatchStreams(false));
@@ -3257,6 +3276,9 @@ impl Shell {
                 }
                 if tag == update::UPDATE_TIMER {
                     self.update_timer(ctl);
+                }
+                if tag == status::STATUS_TIMER {
+                    self.status_timer(ctl);
                 }
                 if tag == KEEP_AWAKE_TIMER {
                     let quick = self.quick();

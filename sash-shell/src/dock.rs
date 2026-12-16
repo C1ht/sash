@@ -8,7 +8,8 @@
 //! minimized windows, the clock. Indicators: none (not running), a 5 px dot (running),
 //! a 21 x 5 accent pill (focused; the launcher while it is open). The right zone holds
 //! the tray capsule (only while there are tray items; CLAUDE.md, "The tray"), the
-//! network and volume glyphs and the clock.
+//! status button (status.rs: the network, the volume and the power source, one button
+//! that opens quick settings; the bottom dock close-up 10) and the clock.
 //!
 //! Workspaces (owner, 2026-12-16; step W2; docs/design.md, "Dock", PROPOSAL): once
 //! sash-wm has told the workspaces, the right zone shows a capsule after the tray with
@@ -41,9 +42,14 @@ use sash_ui::{
     anim::TRAVEL,
     icon::{IconLoader, IconName, IconSource, Symbol, SymbolIcon, ThemedIcon},
     theme::{Overlay, Surface, TextLevel, Theme},
+    tree::Decor,
 };
 
-use crate::{apps::Apps, clock::Local};
+use crate::{
+    apps::Apps,
+    clock::Local,
+    status::{self, Status, StatusIcon},
+};
 
 /// Metrics (docs/design.md), at the default icon size; `dock.icon_size` (owner,
 /// 2026-12-16) changes the icon, and with it the tile, the dock's thickness and its
@@ -130,7 +136,7 @@ pub enum DockEvent {
     Activated(Item),
     /// A tile's menu, with the tile's rectangle (the dock surface's coordinates).
     Menu(Item, Rect),
-    /// The network or the volume glyph: quick settings, over that control's rectangle.
+    /// The status button: quick settings, over its rectangle.
     QuickSettings(Rect),
     /// The clock: the calendar, over the clock's rectangle.
     Calendar(Rect),
@@ -203,9 +209,14 @@ pub struct Dock {
     time: Option<NodeId>,
     date: Option<NodeId>,
     /// The right zone's controls.
-    network: Option<NodeId>,
-    volume: Option<NodeId>,
+    status_button: Option<NodeId>,
+    status_icon: Option<NodeId>,
     clock: Option<NodeId>,
+    /// What the status button shows, whether quick settings is open (its fill is 12%),
+    /// and what its picture was drawn from (the state and the theme's colours).
+    status: Status,
+    quick_open: bool,
+    status_drawn: Option<(Status, sash_theme::Color, sash_theme::Color)>,
     /// The tray: what the shell wants shown (the capsule's items, and whether the
     /// chevron shows), and what is built (keys and names; a change rebuilds the dock,
     /// a new icon only swaps the picture).
@@ -256,9 +267,12 @@ impl Dock {
             held: None,
             time: None,
             date: None,
-            network: None,
-            volume: None,
+            status_button: None,
+            status_icon: None,
             clock: None,
+            status: Status::default(),
+            quick_open: false,
+            status_drawn: None,
             tray: (Vec::new(), false),
             tray_built: (Vec::new(), false),
             tray_nodes: Vec::new(),
@@ -279,6 +293,8 @@ impl Dock {
         dock.tray = self.tray.clone();
         dock.tray_shown = self.tray_shown;
         dock.workspaces = self.workspaces;
+        dock.status = self.status;
+        dock.quick_open = self.quick_open;
         dock.ui.set_glass(self.ui.glass());
         dock
     }
@@ -560,34 +576,41 @@ impl Dock {
             self.tray_built = tray_now;
             self.build_workspaces(zone, reach, vertical);
             self.workspaces_built = self.workspaces;
-            let glyph_button = |ui: &mut Ui, symbol: Symbol, name: &'static str| {
-                let button = ui.add(
-                    zone,
-                    Node::stack()
-                        .width(Size::Fixed(ZONE_BUTTON))
-                        .height(Size::Fixed(ZONE_BUTTON))
-                        .align(Align::Center)
-                        .radius(8.0)
-                        .pressable(name),
-                );
-                ui.add(
-                    button,
-                    Node::icon(SymbolIcon::new(self.loader.clone(), symbol)).icon_size(ZONE_GLYPH),
-                );
-                button
+            // The status button, with `reach` on both sides like the other items, so
+            // its own edge is ZONE_GAP from its neighbours'.
+            let around = if vertical {
+                Insets {
+                    top: reach,
+                    bottom: reach,
+                    ..Insets::default()
+                }
+            } else {
+                Insets {
+                    left: reach,
+                    right: reach,
+                    ..Insets::default()
+                }
             };
-            self.network = Some(glyph_button(
-                &mut self.ui,
-                Symbol::Wifi,
-                "Network: quick settings",
-            ));
-            self.volume = Some(glyph_button(
-                &mut self.ui,
-                Symbol::Volume,
-                "Volume: quick settings",
-            ));
-            // The clock is ZONE_GAP from the volume glyph itself: the zone's spacing
-            // reaches the glyph's box, the clock's leading inset the rest.
+            let wrap = self.ui.add(zone, Node::stack().padding(around));
+            let button = self.ui.add(
+                wrap,
+                Node::stack()
+                    .width(Size::Fixed(status::BUTTON))
+                    .height(Size::Fixed(status::BUTTON))
+                    .align(Align::Center)
+                    .radius(status::RADIUS)
+                    .pressable(self.status.name()),
+            );
+            let icon = self.ui.add(
+                button,
+                Node::icon(SymbolIcon::new(self.loader.clone(), Symbol::Wifi))
+                    .icon_size(status::BUTTON),
+            );
+            self.status_button = Some(button);
+            self.status_icon = Some(icon);
+            self.status_drawn = None;
+            // The clock is ZONE_GAP from the status button: the zone's spacing reaches
+            // the button's wrap, the clock's leading inset the rest.
             let (width, inset) = if vertical {
                 (
                     CLOCK_WIDTH,
@@ -683,7 +706,52 @@ impl Dock {
         if rebuilt {
             self.show_held();
         }
+        self.sync_status();
         rebuilt
+    }
+
+    /// What the status button shows (the shell reads it).
+    pub fn set_status(&mut self, status: Status) {
+        self.status = status;
+        self.sync_status();
+    }
+
+    pub fn status(&self) -> Status {
+        self.status
+    }
+
+    /// Quick settings opened or closed: the status button's fill says so.
+    pub fn set_quick_open(&mut self, open: bool) {
+        self.quick_open = open;
+        self.sync_status();
+    }
+
+    /// The status button's picture (drawn again only when the state or the theme's
+    /// colours changed), its name, and its fill: none at rest, 12% while quick
+    /// settings is open.
+    fn sync_status(&mut self) {
+        let (Some(button), Some(icon)) = (self.status_button, self.status_icon) else {
+            return;
+        };
+        let theme = *self.ui.theme();
+        let text = theme.text_token(TextLevel::Primary);
+        let danger = theme.text_token(TextLevel::Danger);
+        let drawn = (self.status, text, danger);
+        if self.status_drawn != Some(drawn) {
+            self.ui
+                .set_icon(icon, StatusIcon::new(&self.status, text, danger));
+            self.ui.set_name(button, self.status.name());
+            self.status_drawn = Some(drawn);
+        }
+        self.ui.set_checked(button, self.quick_open);
+        self.ui.set_decor(
+            button,
+            Decor {
+                fill: self.quick_open.then_some(Paint::Overlay(Overlay::Strong)),
+                radius: Some(status::RADIUS),
+                ring: None,
+            },
+        );
     }
 
     /// What the tray shows: the capsule's items (at most `tray::SHOWN`) and whether the
@@ -908,14 +976,11 @@ impl Dock {
             .take_events()
             .into_iter()
             .filter_map(|e| match e {
-                UiEvent::Activated(node)
-                    if Some(node) == self.network || Some(node) == self.volume =>
-                {
-                    self.ui
-                        .tree()
-                        .get(node)
-                        .map(|n| DockEvent::QuickSettings(n.rect()))
-                }
+                UiEvent::Activated(node) if Some(node) == self.status_button => self
+                    .ui
+                    .tree()
+                    .get(node)
+                    .map(|n| DockEvent::QuickSettings(n.rect())),
                 UiEvent::Activated(node) if Some(node) == self.clock => self
                     .ui
                     .tree()
