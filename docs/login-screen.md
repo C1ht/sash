@@ -70,7 +70,7 @@ stays enabled; nothing changes at boot.
 3. Install every Sash program root-owned (sash-wm only starts root-owned programs from
    /usr/bin; Settings, Files and the other apps too, or they do not appear):
    `cargo build --release --workspace`, then
-   `tools/install-sash.sh` (it builds the release binaries and asks for sudo once to install them, the session file and the portal files; run it again after every update so the session uses the newest build)
+   `tools/install-sash.sh` (it builds the release binaries and asks for sudo once to install them, the session file and the portal files; run it again after every update so the session uses the newest build). It installs only the programs that changed. Apps take the new build at their next window, and the shell restarts by itself a couple of seconds later (once unlocked). sash-wm and the login screen take it at the next login. `tools/install-sash.sh gallery shell` builds and installs only those programs.
    Make the folder where your shell shares the lock screen's picture with the login
    screen (once; like /tmp, each user writes only their own folder in it):
    `sudo install -d -m 1777 /var/lib/sash/greeter`

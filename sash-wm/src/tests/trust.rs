@@ -10,6 +10,7 @@ use std::{
     os::{fd::FromRawFd, unix::net::UnixStream},
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    time::{Duration, Instant},
 };
 
 use wayland_client::Connection;
@@ -790,3 +791,85 @@ fn a_real_greeter_exiting_with_0_ends_greeter_mode() {
     });
     assert!(harness.server.state.fatal.is_none());
 }
+
+/// Updating the shell in place (owner, 2026-12-16): the real sash-shell, started from a
+/// copy in a scratch folder, exits by itself once a new file is renamed over its
+/// program (as tools/install-sash.sh does), so sash-wm's restart starts the new one.
+#[test]
+fn the_real_shell_exits_when_its_program_is_replaced() {
+    use std::os::unix::fs::PermissionsExt;
+    let built = shell_binary();
+    let dir = Scratch::new();
+    let bin = dir.file("bin");
+    std::fs::create_dir_all(&bin).expect("bin");
+    std::fs::create_dir_all(dir.file("home")).expect("home");
+    let program = bin.join("sash-shell");
+    std::fs::copy(&built, &program).expect("copy the shell");
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    let mut harness = process_harness();
+    let mut command = Command::new(&program);
+    command
+        .env_clear()
+        .env("HOME", dir.file("home"))
+        .env("XDG_DATA_HOME", dir.file("no-data-home"))
+        .env("XDG_DATA_DIRS", dir.file("no-data"))
+        .env("XDG_CONFIG_HOME", dir.file("config"))
+        .env("PATH", "/usr/bin:/bin")
+        .env(
+            "XDG_RUNTIME_DIR",
+            std::env::var_os("XDG_RUNTIME_DIR").expect("XDG_RUNTIME_DIR"),
+        )
+        // Never the owner's buses (see the tests above).
+        .env(
+            "DBUS_SESSION_BUS_ADDRESS",
+            format!("unix:path={}", dir.file("no-bus").display()),
+        )
+        .env(
+            "DBUS_SYSTEM_BUS_ADDRESS",
+            format!("unix:path={}", dir.file("no-bus").display()),
+        )
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let pid = harness
+        .server
+        .state
+        .spawn_privileged(command, crate::trust::Role::Shell)
+        .expect("spawn the shell");
+    let dock_mapped = |h: &mut Harness| {
+        h.server
+            .state
+            .layers
+            .entries
+            .iter()
+            .any(|e| e.namespace == "dock" && e.mapped.is_some())
+    };
+    harness.run_until("the shell's dock", dock_mapped);
+    // A new program: complete under a temporary name, then one rename.
+    let next = bin.join(".sash-shell.new");
+    std::fs::copy(&built, &next).expect("copy the new shell");
+    std::fs::set_permissions(&next, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    std::fs::rename(&next, &program).expect("rename over the old one");
+    let asked = Instant::now();
+    harness.run_until("the shell to exit for the new program", |h| {
+        !h.server
+            .state
+            .layers
+            .entries
+            .iter()
+            .any(|e| e.namespace == "dock")
+    });
+    let waited = asked.elapsed();
+    // Only what sash-wm recorded starting is signalled, in case it is still going.
+    let _ = nix::sys::signal::kill(
+        nix::unistd::Pid::from_raw(pid as i32),
+        nix::sys::signal::Signal::SIGTERM,
+    );
+    assert!(
+        waited >= SETTLE_FLOOR,
+        "it waited for the file to settle: {waited:?}"
+    );
+}
+
+/// The shell waits 2 s after the last change (sash-shell's update::SETTLE); a little
+/// less, for timer slack.
+const SETTLE_FLOOR: Duration = Duration::from_millis(1500);

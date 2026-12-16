@@ -66,6 +66,10 @@ fn main() {
         // Screenshots go to the user's Pictures, Screenshots (only here: tests pass
         // their own folder or none).
         .with_screenshots(sash_shell::screenshot::user_folder())
+        // A newly installed sash-shell replaces this one (owner, 2026-12-16): the shell
+        // exits when its program file is replaced and sash-wm starts the new one. Only
+        // here, never in tests.
+        .with_update_watch(std::env::current_exe().ok())
         .with_brightness(
             sash_shell::system::brightness::Logind::system()
                 .map(|l| Box::new(l) as Box<dyn sash_shell::system::brightness::Brightness>),

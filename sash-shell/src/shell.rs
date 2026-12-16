@@ -52,6 +52,7 @@ mod portal_ui;
 mod screenshot;
 mod switcher;
 mod tray;
+mod update;
 mod workspaces;
 
 use identify::IDENTIFY_TIMER;
@@ -373,6 +374,10 @@ pub struct Shell {
     shots: screenshot::Shots,
     /// The portal's consent dialogs and screenshot requests (portal_ui.rs).
     portal_ui: portal_ui::PortalUi,
+    /// The shell's own program file, until the watch starts (update.rs).
+    update_path: Option<std::path::PathBuf>,
+    /// Restarting for a newly installed shell (update.rs).
+    update: Option<update::Update>,
 }
 
 /// The dock's layer surface on `side`: anchored to that edge only (centred along it),
@@ -568,6 +573,8 @@ impl Shell {
             dock_hide_at: None,
             shots: Default::default(),
             portal_ui: Default::default(),
+            update_path: None,
+            update: None,
             apps,
             theme,
             dock: Dock::new(theme, loader.clone(), dock::Side::Bottom),
@@ -646,6 +653,7 @@ impl Shell {
         self.start_portal(ctl);
         self.start_logind(ctl);
         self.start_media(ctl);
+        self.start_update_watch(ctl);
     }
 
     fn tick(&mut self, ctl: &mut Ctl) {
@@ -2467,6 +2475,344 @@ impl App for Shell {
     }
 
     fn event(&mut self, event: Event, ctl: &mut Ctl) {
+        self.handle_event(event, ctl);
+        // A new shell waiting for the lock or a dialog to go (update.rs).
+        self.update_if_free(ctl);
+    }
+
+    fn animating(&self, surface: SurfaceId) -> bool {
+        (Some(surface) == self.lock.surface
+            && self.lock.screen.as_ref().is_some_and(|l| l.animating()))
+            || (Some(surface) == self.dock_surface && self.dock.ui.animating())
+            || (Some(surface) == self.launcher_surface && self.launcher.ui.animating())
+            || (Some(surface) == self.menu_surface
+                && self.menu.as_ref().is_some_and(|m| m.ui.animating()))
+            || (Some(surface) == self.popover_surface
+                && self.popover.as_ref().is_some_and(|p| p.ui.animating()))
+            || self
+                .banner_index(surface)
+                .is_some_and(|i| self.banners[i].banner.ui.animating())
+            || self
+                .osd
+                .as_ref()
+                .is_some_and(|s| s.surface == surface && s.osd.ui.animating())
+            || self
+                .identify
+                .as_ref()
+                .is_some_and(|s| s.surface == surface && s.ui.animating())
+            || self
+                .auth
+                .surface
+                .as_ref()
+                .is_some_and(|s| s.surface == surface && s.prompt.ui.animating())
+            || (Some(surface) == self.wallpaper_surface && self.desktop_animating())
+    }
+
+    fn frame(&mut self, surface: SurfaceId, now: Duration, ctl: &mut Ctl) {
+        if Some(surface) == self.wallpaper_surface {
+            self.desktop_frame(now, ctl);
+            return;
+        }
+        let ui = if Some(surface) == self.dock_surface {
+            &mut self.dock.ui
+        } else if Some(surface) == self.launcher_surface {
+            &mut self.launcher.ui
+        } else if Some(surface) == self.menu_surface
+            && let Some(menu) = &mut self.menu
+        {
+            &mut menu.ui
+        } else if Some(surface) == self.popover_surface
+            && let Some(p) = &mut self.popover
+        {
+            &mut p.ui
+        } else if let Some(i) = self.banner_index(surface) {
+            &mut self.banners[i].banner.ui
+        } else if let Some(s) = self.osd.as_mut().filter(|s| s.surface == surface) {
+            &mut s.osd.ui
+        } else if let Some(s) = self.identify.as_mut().filter(|s| s.surface == surface) {
+            &mut s.ui
+        } else if let Some(s) = self.auth.surface.as_mut().filter(|s| s.surface == surface) {
+            &mut s.prompt.ui
+        } else if Some(surface) == self.lock.surface
+            && let Some(screen) = &mut self.lock.screen
+        {
+            // What the tree marks, and the glass and shadows under it: where they were
+            // drawn and where they go.
+            let damage = screen.frame_damage(now);
+            for rect in damage {
+                ctl.damage(surface, rect);
+            }
+            return;
+        } else {
+            return;
+        };
+        let damage = View::frame(ui, now);
+        for rect in damage.rects() {
+            ctl.damage(surface, *rect);
+        }
+    }
+}
+
+/// Which indicator a key shows (the microphone and playback have none).
+fn osd_kind(key: sash_ui::app::MediaKey) -> Option<crate::osd::Kind> {
+    use sash_ui::app::MediaKey as K;
+    match key {
+        K::VolumeUp | K::VolumeDown | K::Mute => Some(crate::osd::Kind::Volume),
+        K::BrightnessUp | K::BrightnessDown => Some(crate::osd::Kind::Brightness),
+        K::MicMute | K::PlayPause | K::Next | K::Previous => None,
+    }
+}
+
+/// What a media key does: a call to the player, or requests to the system worker (5%
+/// a press, the sliders' step; every volume key unmutes, the mockup 23; brightness
+/// stops at the bar's 5%, never off).
+fn media_key_requests(
+    key: sash_ui::app::MediaKey,
+) -> (Option<crate::system::media::MediaCall>, Vec<SystemRequest>) {
+    use crate::system::media::MediaCall;
+    use sash_ui::app::MediaKey as K;
+    let step = crate::system::audio::STEP as i8;
+    match key {
+        K::PlayPause => (Some(MediaCall::PlayPause), Vec::new()),
+        K::Next => (Some(MediaCall::Next), Vec::new()),
+        K::Previous => (Some(MediaCall::Previous), Vec::new()),
+        K::VolumeUp => (
+            None,
+            vec![
+                SystemRequest::SetMute(Device::Output, false),
+                SystemRequest::StepVolume(Device::Output, step),
+            ],
+        ),
+        K::VolumeDown => (
+            None,
+            vec![
+                SystemRequest::SetMute(Device::Output, false),
+                SystemRequest::StepVolume(Device::Output, -step),
+            ],
+        ),
+        K::Mute => (None, vec![SystemRequest::ToggleMute(Device::Output)]),
+        K::MicMute => (None, vec![SystemRequest::ToggleMute(Device::Input)]),
+        K::BrightnessUp => (None, vec![SystemRequest::StepBrightness(step)]),
+        K::BrightnessDown => (None, vec![SystemRequest::StepBrightness(-step)]),
+    }
+}
+
+#[cfg(test)]
+mod media_key_tests {
+    use super::*;
+    use crate::system::media::MediaCall;
+    use sash_ui::app::MediaKey as K;
+
+    /// Each key: one player call or the worker's requests, never both.
+    #[test]
+    fn each_key_does_one_thing() {
+        assert_eq!(
+            media_key_requests(K::PlayPause),
+            (Some(MediaCall::PlayPause), vec![])
+        );
+        assert_eq!(media_key_requests(K::Next).0, Some(MediaCall::Next));
+        assert_eq!(media_key_requests(K::Previous).0, Some(MediaCall::Previous));
+        assert_eq!(
+            media_key_requests(K::VolumeUp),
+            (
+                None,
+                vec![
+                    SystemRequest::SetMute(Device::Output, false),
+                    SystemRequest::StepVolume(Device::Output, 5),
+                ]
+            )
+        );
+        assert_eq!(
+            media_key_requests(K::VolumeDown).1,
+            [
+                SystemRequest::SetMute(Device::Output, false),
+                SystemRequest::StepVolume(Device::Output, -5),
+            ]
+        );
+        assert_eq!(
+            media_key_requests(K::Mute).1,
+            [SystemRequest::ToggleMute(Device::Output)]
+        );
+        assert_eq!(
+            media_key_requests(K::MicMute).1,
+            [SystemRequest::ToggleMute(Device::Input)]
+        );
+        assert_eq!(
+            media_key_requests(K::BrightnessDown).1,
+            [SystemRequest::StepBrightness(-5)]
+        );
+    }
+}
+
+#[cfg(test)]
+mod lock_picture_tests {
+    use super::*;
+    use crate::lock_presets::{Preset, Source, Swatch};
+
+    fn temp(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("sash-lock-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// A folder gives its own picture files only (not hidden ones, not subfolders, not
+    /// other files; the extension in any case), in name order, over again.
+    #[test]
+    fn a_folder_turns_through_its_pictures() {
+        let dir = temp("folder");
+        for name in [
+            "b.png",
+            "a.JPG",
+            "c.svg",
+            ".hidden.png",
+            "notes.txt",
+            "d.jpeg",
+        ] {
+            std::fs::write(dir.join(name), b"x").unwrap();
+        }
+        std::fs::create_dir(dir.join("sub.png")).unwrap();
+        let names: Vec<String> = (0..6)
+            .map(|turn| {
+                folder_pick(&dir, turn)
+                    .unwrap()
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        assert_eq!(
+            names,
+            ["a.JPG", "b.png", "c.svg", "d.jpeg", "a.JPG", "b.png"]
+        );
+        let empty = temp("folder-empty");
+        assert_eq!(folder_pick(&empty, 0), None, "no pictures");
+        assert_eq!(folder_pick(&dir.join("missing"), 0), None, "no folder");
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&empty);
+    }
+
+    /// The picture as made: a colour filled (no file), a file as it is (the file kept
+    /// for the login screen), a blur over it (no file: the pixels are shared).
+    #[test]
+    fn the_picture_is_made_from_its_source() {
+        let dir = temp("make");
+        let size = (32u32, 20u32);
+        let file = dir.join("p.png");
+        let stripes: Vec<u8> = (0..size.0 * size.1)
+            .flat_map(|i| {
+                if (i % size.0).is_multiple_of(2) {
+                    [0, 0, 0, 255]
+                } else {
+                    [255; 4]
+                }
+            })
+            .collect();
+        std::fs::write(
+            &file,
+            sash_ui::wallpaper::encode_png(&stripes, size).unwrap(),
+        )
+        .unwrap();
+        let mut preset = Preset::empty();
+        preset.source = Source::Colour(Swatch::Plum);
+        let (pixels, kept) = LockPicture::of(&preset)
+            .make(None, 0, size, 1.0)
+            .expect("a colour");
+        assert_eq!(kept, None);
+        assert_eq!(
+            pixels,
+            crate::lockscreen::colour_picture(sash_theme::LOCK_COLOUR_PLUM, size)
+        );
+        let mut preset = Preset::empty();
+        preset.wallpaper = file.to_string_lossy().into_owned();
+        let picture = LockPicture::of(&preset);
+        assert_eq!(picture.from, PictureFrom::Own(preset.wallpaper.clone()));
+        let (pixels, kept) = picture.make(None, 0, size, 1.0).expect("its own");
+        assert_eq!(
+            kept.as_deref(),
+            Some(file.as_path()),
+            "the file for the login screen"
+        );
+        assert_eq!(pixels, stripes);
+        preset.blur = 13;
+        let (pixels, kept) = LockPicture::of(&preset)
+            .make(None, 0, size, 1.0)
+            .expect("blurred");
+        assert_eq!(kept, None, "the pixels are shared, not the file");
+        assert_eq!(
+            pixels,
+            crate::lockscreen::blur_picture(&stripes, size, 13.0)
+        );
+        assert_ne!(pixels, stripes);
+        // The desktop's: the given pixels; none given, nothing.
+        let mut preset = Preset::empty();
+        preset.blur = 21;
+        let picture = LockPicture::of(&preset);
+        assert_eq!(picture.from, PictureFrom::Desktop);
+        assert_eq!(picture.make(None, 0, size, 1.0), None);
+        let (pixels, _) = picture.make(Some(stripes.clone()), 0, size, 2.0).unwrap();
+        assert_eq!(
+            pixels,
+            crate::lockscreen::blur_picture(&stripes, size, 42.0)
+        );
+        // A folder's turn picks its picture.
+        let mut preset = Preset::empty();
+        preset.source = Source::Folder;
+        preset.folder = dir.to_string_lossy().into_owned();
+        let (pixels, kept) = LockPicture::of(&preset).make(None, 5, size, 1.0).unwrap();
+        assert_eq!((pixels, kept.as_deref()), (stripes, Some(file.as_path())));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The folder moves on after each unlock (and only with a folder), and its key
+    /// changes, so the next picture is made before the next lock.
+    #[test]
+    fn the_folder_moves_on_after_an_unlock() {
+        let mut shell = Shell::new(crate::apps::Apps::from_entries(Vec::new()), None);
+        let loader = Rc::new(RefCell::new(sash_ui::IconLoader::new(
+            Vec::new(),
+            Vec::new(),
+            "",
+            false,
+        )));
+        let screen = || {
+            crate::lockscreen::LockScreen::new(
+                loader.clone(),
+                crate::lockscreen::Shown {
+                    date: String::new(),
+                    time: String::new(),
+                    status: Default::default(),
+                    notes: Vec::new(),
+                    initial: String::new(),
+                    message: None,
+                    today: None,
+                    epoch: 0,
+                    here: 0,
+                },
+            )
+        };
+        shell.lock.screen = Some(screen());
+        shell.lock_finished();
+        assert_eq!(shell.lock_folder_turn(), 0, "not a folder: nothing turns");
+        let mut preset = Preset::empty();
+        preset.source = Source::Folder;
+        preset.folder = "/nowhere".into();
+        shell.lock_picture = LockPicture::of(&preset);
+        let before = shell.lock_source();
+        shell.lock.screen = Some(screen());
+        shell.lock_finished();
+        assert_eq!(shell.lock_folder_turn(), 1);
+        assert_ne!(shell.lock_source(), before, "a new picture is made");
+        // A lock refused before it showed anything does not turn it.
+        shell.lock_finished();
+        assert_eq!(shell.lock_folder_turn(), 1);
+    }
+}
+
+impl Shell {
+    /// Every event the App trait's `event` gets.
+    fn handle_event(&mut self, event: Event, ctl: &mut Ctl) {
         match event {
             Event::Configured { surface, size } => {
                 if Some(surface) == self.lock.surface {
@@ -2840,6 +3186,9 @@ impl App for Shell {
                 if tag == DOCK_TIMER {
                     self.dock_timer(ctl);
                 }
+                if tag == update::UPDATE_TIMER {
+                    self.update_timer(ctl);
+                }
                 if tag == KEEP_AWAKE_TIMER {
                     let quick = self.quick();
                     self.sync_keep_awake(ctl);
@@ -2905,336 +3254,10 @@ impl App for Shell {
                 if tag == portal_ui::PORTAL_WAKE {
                     self.portal_arrived(ctl);
                 }
-            }
-        }
-    }
-
-    fn animating(&self, surface: SurfaceId) -> bool {
-        (Some(surface) == self.lock.surface
-            && self.lock.screen.as_ref().is_some_and(|l| l.animating()))
-            || (Some(surface) == self.dock_surface && self.dock.ui.animating())
-            || (Some(surface) == self.launcher_surface && self.launcher.ui.animating())
-            || (Some(surface) == self.menu_surface
-                && self.menu.as_ref().is_some_and(|m| m.ui.animating()))
-            || (Some(surface) == self.popover_surface
-                && self.popover.as_ref().is_some_and(|p| p.ui.animating()))
-            || self
-                .banner_index(surface)
-                .is_some_and(|i| self.banners[i].banner.ui.animating())
-            || self
-                .osd
-                .as_ref()
-                .is_some_and(|s| s.surface == surface && s.osd.ui.animating())
-            || self
-                .identify
-                .as_ref()
-                .is_some_and(|s| s.surface == surface && s.ui.animating())
-            || self
-                .auth
-                .surface
-                .as_ref()
-                .is_some_and(|s| s.surface == surface && s.prompt.ui.animating())
-            || (Some(surface) == self.wallpaper_surface && self.desktop_animating())
-    }
-
-    fn frame(&mut self, surface: SurfaceId, now: Duration, ctl: &mut Ctl) {
-        if Some(surface) == self.wallpaper_surface {
-            self.desktop_frame(now, ctl);
-            return;
-        }
-        let ui = if Some(surface) == self.dock_surface {
-            &mut self.dock.ui
-        } else if Some(surface) == self.launcher_surface {
-            &mut self.launcher.ui
-        } else if Some(surface) == self.menu_surface
-            && let Some(menu) = &mut self.menu
-        {
-            &mut menu.ui
-        } else if Some(surface) == self.popover_surface
-            && let Some(p) = &mut self.popover
-        {
-            &mut p.ui
-        } else if let Some(i) = self.banner_index(surface) {
-            &mut self.banners[i].banner.ui
-        } else if let Some(s) = self.osd.as_mut().filter(|s| s.surface == surface) {
-            &mut s.osd.ui
-        } else if let Some(s) = self.identify.as_mut().filter(|s| s.surface == surface) {
-            &mut s.ui
-        } else if let Some(s) = self.auth.surface.as_mut().filter(|s| s.surface == surface) {
-            &mut s.prompt.ui
-        } else if Some(surface) == self.lock.surface
-            && let Some(screen) = &mut self.lock.screen
-        {
-            // What the tree marks, and the glass and shadows under it: where they were
-            // drawn and where they go.
-            let damage = screen.frame_damage(now);
-            for rect in damage {
-                ctl.damage(surface, rect);
-            }
-            return;
-        } else {
-            return;
-        };
-        let damage = View::frame(ui, now);
-        for rect in damage.rects() {
-            ctl.damage(surface, *rect);
-        }
-    }
-}
-
-/// Which indicator a key shows (the microphone and playback have none).
-fn osd_kind(key: sash_ui::app::MediaKey) -> Option<crate::osd::Kind> {
-    use sash_ui::app::MediaKey as K;
-    match key {
-        K::VolumeUp | K::VolumeDown | K::Mute => Some(crate::osd::Kind::Volume),
-        K::BrightnessUp | K::BrightnessDown => Some(crate::osd::Kind::Brightness),
-        K::MicMute | K::PlayPause | K::Next | K::Previous => None,
-    }
-}
-
-/// What a media key does: a call to the player, or requests to the system worker (5%
-/// a press, the sliders' step; every volume key unmutes, the mockup 23; brightness
-/// stops at the bar's 5%, never off).
-fn media_key_requests(
-    key: sash_ui::app::MediaKey,
-) -> (Option<crate::system::media::MediaCall>, Vec<SystemRequest>) {
-    use crate::system::media::MediaCall;
-    use sash_ui::app::MediaKey as K;
-    let step = crate::system::audio::STEP as i8;
-    match key {
-        K::PlayPause => (Some(MediaCall::PlayPause), Vec::new()),
-        K::Next => (Some(MediaCall::Next), Vec::new()),
-        K::Previous => (Some(MediaCall::Previous), Vec::new()),
-        K::VolumeUp => (
-            None,
-            vec![
-                SystemRequest::SetMute(Device::Output, false),
-                SystemRequest::StepVolume(Device::Output, step),
-            ],
-        ),
-        K::VolumeDown => (
-            None,
-            vec![
-                SystemRequest::SetMute(Device::Output, false),
-                SystemRequest::StepVolume(Device::Output, -step),
-            ],
-        ),
-        K::Mute => (None, vec![SystemRequest::ToggleMute(Device::Output)]),
-        K::MicMute => (None, vec![SystemRequest::ToggleMute(Device::Input)]),
-        K::BrightnessUp => (None, vec![SystemRequest::StepBrightness(step)]),
-        K::BrightnessDown => (None, vec![SystemRequest::StepBrightness(-step)]),
-    }
-}
-
-#[cfg(test)]
-mod media_key_tests {
-    use super::*;
-    use crate::system::media::MediaCall;
-    use sash_ui::app::MediaKey as K;
-
-    /// Each key: one player call or the worker's requests, never both.
-    #[test]
-    fn each_key_does_one_thing() {
-        assert_eq!(
-            media_key_requests(K::PlayPause),
-            (Some(MediaCall::PlayPause), vec![])
-        );
-        assert_eq!(media_key_requests(K::Next).0, Some(MediaCall::Next));
-        assert_eq!(media_key_requests(K::Previous).0, Some(MediaCall::Previous));
-        assert_eq!(
-            media_key_requests(K::VolumeUp),
-            (
-                None,
-                vec![
-                    SystemRequest::SetMute(Device::Output, false),
-                    SystemRequest::StepVolume(Device::Output, 5),
-                ]
-            )
-        );
-        assert_eq!(
-            media_key_requests(K::VolumeDown).1,
-            [
-                SystemRequest::SetMute(Device::Output, false),
-                SystemRequest::StepVolume(Device::Output, -5),
-            ]
-        );
-        assert_eq!(
-            media_key_requests(K::Mute).1,
-            [SystemRequest::ToggleMute(Device::Output)]
-        );
-        assert_eq!(
-            media_key_requests(K::MicMute).1,
-            [SystemRequest::ToggleMute(Device::Input)]
-        );
-        assert_eq!(
-            media_key_requests(K::BrightnessDown).1,
-            [SystemRequest::StepBrightness(-5)]
-        );
-    }
-}
-
-#[cfg(test)]
-mod lock_picture_tests {
-    use super::*;
-    use crate::lock_presets::{Preset, Source, Swatch};
-
-    fn temp(tag: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("sash-lock-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
-    }
-
-    /// A folder gives its own picture files only (not hidden ones, not subfolders, not
-    /// other files; the extension in any case), in name order, over again.
-    #[test]
-    fn a_folder_turns_through_its_pictures() {
-        let dir = temp("folder");
-        for name in [
-            "b.png",
-            "a.JPG",
-            "c.svg",
-            ".hidden.png",
-            "notes.txt",
-            "d.jpeg",
-        ] {
-            std::fs::write(dir.join(name), b"x").unwrap();
-        }
-        std::fs::create_dir(dir.join("sub.png")).unwrap();
-        let names: Vec<String> = (0..6)
-            .map(|turn| {
-                folder_pick(&dir, turn)
-                    .unwrap()
-                    .file_name()
-                    .unwrap()
-                    .to_string_lossy()
-                    .into_owned()
-            })
-            .collect();
-        assert_eq!(
-            names,
-            ["a.JPG", "b.png", "c.svg", "d.jpeg", "a.JPG", "b.png"]
-        );
-        let empty = temp("folder-empty");
-        assert_eq!(folder_pick(&empty, 0), None, "no pictures");
-        assert_eq!(folder_pick(&dir.join("missing"), 0), None, "no folder");
-        let _ = std::fs::remove_dir_all(&dir);
-        let _ = std::fs::remove_dir_all(&empty);
-    }
-
-    /// The picture as made: a colour filled (no file), a file as it is (the file kept
-    /// for the login screen), a blur over it (no file: the pixels are shared).
-    #[test]
-    fn the_picture_is_made_from_its_source() {
-        let dir = temp("make");
-        let size = (32u32, 20u32);
-        let file = dir.join("p.png");
-        let stripes: Vec<u8> = (0..size.0 * size.1)
-            .flat_map(|i| {
-                if (i % size.0).is_multiple_of(2) {
-                    [0, 0, 0, 255]
-                } else {
-                    [255; 4]
+                if tag == update::UPDATE_WAKE {
+                    self.update_woken(ctl);
                 }
-            })
-            .collect();
-        std::fs::write(
-            &file,
-            sash_ui::wallpaper::encode_png(&stripes, size).unwrap(),
-        )
-        .unwrap();
-        let mut preset = Preset::empty();
-        preset.source = Source::Colour(Swatch::Plum);
-        let (pixels, kept) = LockPicture::of(&preset)
-            .make(None, 0, size, 1.0)
-            .expect("a colour");
-        assert_eq!(kept, None);
-        assert_eq!(
-            pixels,
-            crate::lockscreen::colour_picture(sash_theme::LOCK_COLOUR_PLUM, size)
-        );
-        let mut preset = Preset::empty();
-        preset.wallpaper = file.to_string_lossy().into_owned();
-        let picture = LockPicture::of(&preset);
-        assert_eq!(picture.from, PictureFrom::Own(preset.wallpaper.clone()));
-        let (pixels, kept) = picture.make(None, 0, size, 1.0).expect("its own");
-        assert_eq!(
-            kept.as_deref(),
-            Some(file.as_path()),
-            "the file for the login screen"
-        );
-        assert_eq!(pixels, stripes);
-        preset.blur = 13;
-        let (pixels, kept) = LockPicture::of(&preset)
-            .make(None, 0, size, 1.0)
-            .expect("blurred");
-        assert_eq!(kept, None, "the pixels are shared, not the file");
-        assert_eq!(
-            pixels,
-            crate::lockscreen::blur_picture(&stripes, size, 13.0)
-        );
-        assert_ne!(pixels, stripes);
-        // The desktop's: the given pixels; none given, nothing.
-        let mut preset = Preset::empty();
-        preset.blur = 21;
-        let picture = LockPicture::of(&preset);
-        assert_eq!(picture.from, PictureFrom::Desktop);
-        assert_eq!(picture.make(None, 0, size, 1.0), None);
-        let (pixels, _) = picture.make(Some(stripes.clone()), 0, size, 2.0).unwrap();
-        assert_eq!(
-            pixels,
-            crate::lockscreen::blur_picture(&stripes, size, 42.0)
-        );
-        // A folder's turn picks its picture.
-        let mut preset = Preset::empty();
-        preset.source = Source::Folder;
-        preset.folder = dir.to_string_lossy().into_owned();
-        let (pixels, kept) = LockPicture::of(&preset).make(None, 5, size, 1.0).unwrap();
-        assert_eq!((pixels, kept.as_deref()), (stripes, Some(file.as_path())));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// The folder moves on after each unlock (and only with a folder), and its key
-    /// changes, so the next picture is made before the next lock.
-    #[test]
-    fn the_folder_moves_on_after_an_unlock() {
-        let mut shell = Shell::new(crate::apps::Apps::from_entries(Vec::new()), None);
-        let loader = Rc::new(RefCell::new(sash_ui::IconLoader::new(
-            Vec::new(),
-            Vec::new(),
-            "",
-            false,
-        )));
-        let screen = || {
-            crate::lockscreen::LockScreen::new(
-                loader.clone(),
-                crate::lockscreen::Shown {
-                    date: String::new(),
-                    time: String::new(),
-                    status: Default::default(),
-                    notes: Vec::new(),
-                    initial: String::new(),
-                    message: None,
-                    today: None,
-                    epoch: 0,
-                    here: 0,
-                },
-            )
-        };
-        shell.lock.screen = Some(screen());
-        shell.lock_finished();
-        assert_eq!(shell.lock_folder_turn(), 0, "not a folder: nothing turns");
-        let mut preset = Preset::empty();
-        preset.source = Source::Folder;
-        preset.folder = "/nowhere".into();
-        shell.lock_picture = LockPicture::of(&preset);
-        let before = shell.lock_source();
-        shell.lock.screen = Some(screen());
-        shell.lock_finished();
-        assert_eq!(shell.lock_folder_turn(), 1);
-        assert_ne!(shell.lock_source(), before, "a new picture is made");
-        // A lock refused before it showed anything does not turn it.
-        shell.lock_finished();
-        assert_eq!(shell.lock_folder_turn(), 1);
+            }
+        }
     }
 }

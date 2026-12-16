@@ -622,6 +622,20 @@ change this file without the owner's approval.
 - Tests use a fake greetd socket; the first real run is the owner's. Claude never
   enables or disables a login service. A `sash.desktop` session file comes with it.
 
+## Updating while the session runs (owner, 2026-12-16)
+
+- Apps take a new build at their next window (each window is its own process started
+  from /usr/bin); open windows keep theirs until closed.
+- sash-shell watches its own program file (inotify on its folder, only events naming
+  it) and exits once a complete new file has settled there for 2 s (another inode,
+  executable, the same owner, not writable by group or others); sash-wm's restart starts
+  the new one. Never while locked or being locked, or while a password or consent
+  dialog is up: it waits until they are gone. No protocol request, keybind or setting.
+- sash-wm and sash-greeter take a new build at the next login.
+- tools/install-sash.sh installs only the programs that differ from /usr/bin, each as a
+  root-owned temporary file renamed over the old one; names on the command line build
+  and install only those.
+
 ## Several windows of an app (owner, 2026-12-16)
 
 - Every first-party app but Settings may have several windows (each its own process,
