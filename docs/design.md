@@ -201,6 +201,26 @@ Launcher: 987 x 885, radius 34, padding 34, glass.
   white 10%, 5 above and below, 8 in from the sides. Esc, a press outside or a
   row closes it; Up and Down move through the rows. Restart and Shut down still
   ask first, in the footer's place ("Restart now?" / "Shut down now?").
+- The keyboard (owner, 2026-12-17; PROPOSAL): the selected item is the one with the
+  keyboard focus, shown by sash-ui's focus ring (2 px accent, 3 off), no other style.
+  From the search field Down selects the grid's first app; in the grid Left and Right
+  move within the row, Up and Down a row (into a shorter row: its last app), Up from
+  the top row back to the field, Home and End the first and last app, Page Up and
+  Page Down a page of rows; All apps scrolls a row at a time to keep the selected app
+  shown. Down from the grid's last row goes to the recent files (the left row under
+  columns 1 to 3, the right under 4 to 6), then the footer; Up comes back the same
+  way. Enter opens, the Menu key or Shift+F10 opens the app's menu, Escape closes, Tab
+  and Shift+Tab go through the sections. Typing (Space and Backspace included) always
+  edits the search: with an item selected, the first result is selected after it.
+- Dragging an app out (owner, 2026-12-17; PROPOSAL): a press on an app that moves 8
+  (the desktop's drag start) drags it, only while the desktop shows its items. The
+  launcher gets out of the way at once (it closes when the drag ends); the drag
+  picture is the app's icon at the desktop's 55, held by its middle, no badge; over
+  the desktop the flashlight shows where it lands (folders are not targets); a drop
+  there adds the shortcut on that cell, or the next free one. Anywhere else, or
+  Escape, makes nothing. If the drag has not been heard of 144 ms after it took the
+  pointer (it started over another app's window), the launcher gets out of the way
+  then.
 - Bottom dock: centred, 21 above the dock (unchanged).
 
 Dock: hugs its content, centred, 13 from the screen edge; 97 high, radius
@@ -837,6 +857,36 @@ with tabs (F3).
   - The clipboard holds the selection as text/uri-list (file:// URIs) and
     x-special/gnome-copied-files ("copy" or "cut", for other file managers); a paste
     takes local file:// URIs only.
+- Favourites that can be changed (owner, 2026-12-17; the values PROPOSAL): kept in the
+  shared GTK bookmarks file ($XDG_CONFIG_HOME/gtk-3.0/bookmarks). Home stays first and
+  fixed; with no file the rows are Documents, Downloads and Pictures, as before.
+  - A favourite is a sidebar row as the others: the standard folders keep their glyphs,
+    any other folder the folder glyph; its label is the file's label, else the
+    standard folder's name, else the folder's own name (client text). At most 34 show.
+  - A favourite whose folder is gone stays: its glyph and label at the tertiary token
+    and "Missing" as its trailing value (13/400 at 58%, as the sidebar's trailing
+    values), so it never shows by colour alone; its name ends in ", missing".
+  - Its menu (the right button, the Menu key): Move up, Move down, Remove from
+    Favourites (each disabled where it cannot act). An item's menu gains "Add to
+    Favourites" (folders only, disabled when every chosen folder is one already).
+    Removing says "Removed from Favourites" in the message row with Undo (Ctrl+Z
+    too), which puts it back where it was ("Put back in Favourites"); adding says
+    "Added to Favourites" ("Added 3 folders to Favourites").
+  - Alt+Up and Alt+Down move the favourite with the keyboard (it keeps it).
+  - Dragging a favourite moves it: after 8 px of motion (as a file drag) its row shows
+    the selected style and the insertion marker shows at the edge nearest the pointer
+    between Home and Recent; the release puts it there; Escape, or the pointer leaving
+    the window, leaves it where it was.
+  - Folders dragged from the listing (or another app) onto the Favourites: within 8 px
+    of the edge between two rows (Home's bottom to Recent's top) the marker shows and
+    the drop adds them there (asked for as a copy: nothing moves); nearer a row's
+    middle the drop goes into that folder, as before.
+  - The insertion marker: a line 2 high, radius 1, in the accent, the rows' width
+    (210), centred on the edge between two rows, over them (nothing moves).
+  - Errors in the message row: "The favourites could not be saved.", "Favourites
+    cannot be changed: the bookmarks file is too large" (over 64 KiB or 4096 lines:
+    the defaults show and the file is never written), "Favourites cannot be changed:
+    the bookmarks file is a link" (a link is never replaced by a file).
 
 SOFTWARE (owner, 2026-12-14, from the mockup 16; logical px at 1x)
 

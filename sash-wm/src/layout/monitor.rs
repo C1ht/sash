@@ -1741,12 +1741,17 @@ impl MonitorLayout {
                 Restore::Float(rect) => rect,
                 Restore::Tile => None,
             };
+            // An unsnapped window is never restored empty: a tile floated from a
+            // degenerate area (a 1 px high usable area split in two gives a tile 0 px
+            // high) could not be kept visible otherwise.
+            let unsnapped = saved
+                .or(state.last_floating)
+                .or(tile_rect)
+                .map(|r| Rect::new(r.x, r.y, r.w.max(1), r.h.max(1)));
             let rect = state
                 .snap
                 .and_then(|z| self.zone_rect(z.zone))
-                .or(saved)
-                .or(state.last_floating)
-                .or(tile_rect);
+                .or(unsnapped);
             if let Some(rect) = rect {
                 self.floating.insert_at(window, rect);
             }

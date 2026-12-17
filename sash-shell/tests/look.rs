@@ -461,6 +461,22 @@ fn the_launcher() {
         Canvas::new(&mut pixels, w, h, Rect::new(0, 0, w as i32, h as i32)).expect("canvas");
     launcher.ui.draw(&mut canvas);
     golden("launcher-light-x1", &pixels, w, h);
+    // Down from the search field: the first pinned app selected (the focus ring, once
+    // its glide has ended).
+    launcher.ui.set_theme(Theme::dark());
+    launcher.input(
+        sash_ui::Input::Key(sash_ui::Key::Down),
+        std::time::Duration::ZERO,
+        &apps,
+    );
+    assert_eq!(launcher.handle(&apps), vec![]);
+    launcher.ui.advance(std::time::Duration::from_secs(1));
+    assert!(launcher_selected(&launcher, "Terminal"));
+    let mut pixels = vec![0u8; (w * h * 4) as usize];
+    let mut canvas =
+        Canvas::new(&mut pixels, w, h, Rect::new(0, 0, w as i32, h as i32)).expect("canvas");
+    launcher.ui.draw(&mut canvas);
+    golden("launcher-selected-dark-x1", &pixels, w, h);
     let _ = std::fs::remove_dir_all(&fixtures);
 }
 
@@ -960,6 +976,235 @@ fn the_recent_files_section_follows_the_privacy_setting() {
     launcher.set_recent_shown(true);
     launcher.reset(&apps, files());
     assert!(has_row(&launcher), "back");
+}
+
+/// Many made-up apps ("App 01" to "App 26"), none pinned: All apps has five rows.
+fn many_apps() -> Apps {
+    let entries = (1..=26)
+        .map(|i| {
+            let text =
+                format!("[Desktop Entry]\nType=Application\nName=App {i:02}\nExec=/bin/true\n");
+            desktop::parse(text.as_bytes(), &format!("app{i:02}.desktop"), "", None).expect("entry")
+        })
+        .collect();
+    Apps::from_entries(entries)
+}
+
+/// The focusable control named `name` (an app's name, or one of the launcher's own).
+fn launcher_node(launcher: &sash_shell::launcher::Launcher, name: &str) -> sash_ui::NodeId {
+    let client = sash_ui::Text::from(sash_text::ClientText::from(name));
+    launcher
+        .ui
+        .semantics()
+        .into_iter()
+        .find(|s| {
+            s.focusable
+                && (s.name == Some(&client)
+                    || matches!(s.name, Some(sash_ui::Text::Own(n)) if n == name))
+        })
+        .map(|s| s.id)
+        .unwrap_or_else(|| panic!("no control named {name}"))
+}
+
+/// Whether the control named `name` has the keyboard (as assistive technologies see
+/// it, with the focus ring shown).
+fn launcher_selected(launcher: &sash_shell::launcher::Launcher, name: &str) -> bool {
+    let id = launcher_node(launcher, name);
+    launcher.ui.focus_visible()
+        && launcher
+            .ui
+            .semantics()
+            .into_iter()
+            .any(|s| s.id == id && s.focused)
+}
+
+/// The launcher by keyboard (owner, 2026-12-17): Down from the search field enters the
+/// grid, the arrows move by position (rows of six), All apps scrolls to keep the
+/// selected app shown, Up from the top row goes back to the field, Down past the grid
+/// goes on to the footer; typing with an app selected narrows the search and selects
+/// the first result; Space types; Enter opens, the Menu key opens the app's menu.
+#[test]
+fn the_launcher_moves_by_keyboard() {
+    use sash_shell::launcher::{Launcher, Request};
+    use sash_ui::{Input, Key};
+    let apps = many_apps();
+    let loader = Rc::new(RefCell::new(IconLoader::system()));
+    let mut launcher = Launcher::new(Theme::dark(), loader);
+    launcher.set_account("Alex Doe");
+    launcher.reset(&apps, Vec::new());
+    let size = (
+        sash_shell::launcher::WIDTH as u32,
+        sash_shell::launcher::HEIGHT as u32,
+    );
+    View::configure(&mut launcher.ui, size);
+    let now = std::time::Duration::ZERO;
+    let press = |launcher: &mut Launcher, key: Key| {
+        launcher.input(Input::Key(key), now, &apps);
+        let out = launcher.handle(&apps);
+        View::configure(&mut launcher.ui, size);
+        out
+    };
+    let search = "Search apps and files";
+    // Nothing pinned: Down from the field goes past the empty grid to the footer.
+    assert!(launcher_selected(&launcher, search));
+    press(&mut launcher, Key::Down);
+    assert!(launcher_selected(&launcher, "Power"));
+    // All apps (Enter on its button); Down enters the grid at the first app.
+    let all = launcher_node(&launcher, "All apps");
+    launcher.ui.set_focus(Some(all));
+    assert_eq!(press(&mut launcher, Key::Enter), vec![]);
+    assert!(launcher_selected(&launcher, "Pinned"), "the button again");
+    press(&mut launcher, Key::Down);
+    assert!(launcher_selected(&launcher, "App 01"));
+    for (key, then) in [
+        (Key::Right, "App 02"),
+        (Key::Down, "App 08"),
+        (Key::Left, "App 07"),
+        // Left and Right stay in the row.
+        (Key::Left, "App 07"),
+        (Key::Up, "App 01"),
+        (Key::End, "App 26"),
+        (Key::Right, "App 26"),
+        (Key::Home, "App 01"),
+        (Key::Right, "App 02"),
+        (Key::Right, "App 03"),
+        (Key::Right, "App 04"),
+        (Key::Right, "App 05"),
+        (Key::Right, "App 06"),
+        (Key::Right, "App 06"),
+        (Key::Left, "App 05"),
+        (Key::Home, "App 01"),
+        (Key::Up, search),
+        (Key::Down, "App 01"),
+        // The last app is on row five: the grid scrolls to show it.
+        (Key::End, "App 26"),
+        (Key::Up, "App 20"),
+        (Key::Right, "App 21"),
+        (Key::Right, "App 22"),
+        (Key::Right, "App 23"),
+        // The row below is shorter: its last app.
+        (Key::Down, "App 26"),
+        // Below the grid: no recent files, so the footer; Up comes back to the last row.
+        (Key::Down, "Power"),
+        (Key::Up, "App 25"),
+        (Key::Home, "App 01"),
+        (Key::PageDown, "App 19"),
+        (Key::PageUp, "App 01"),
+    ] {
+        press(&mut launcher, key);
+        assert!(launcher_selected(&launcher, then), "{key:?} to {then}");
+    }
+    // Enter opens the selected app; the Menu key (and Shift+F10) opens its menu.
+    let first = apps.listed()[0];
+    assert_eq!(
+        press(&mut launcher, Key::Enter),
+        vec![Request::Launch(first)]
+    );
+    let rect = launcher
+        .ui
+        .tree()
+        .get(launcher_node(&launcher, "App 01"))
+        .map(|n| n.rect())
+        .expect("the tile");
+    assert_eq!(
+        press(&mut launcher, Key::Menu),
+        vec![Request::Menu(first, rect)]
+    );
+    // Typing with an app selected: into the search, the first result selected.
+    press(&mut launcher, Key::Right);
+    launcher.input(Input::Text("2".into()), now, &apps);
+    assert_eq!(launcher.handle(&apps), vec![]);
+    View::configure(&mut launcher.ui, size);
+    assert_eq!(launcher.search_text(), "2");
+    assert!(launcher_selected(&launcher, "App 02"), "the first result");
+    // Space types (it would open the app otherwise), Backspace edits the search.
+    assert_eq!(press(&mut launcher, Key::Space), vec![]);
+    assert_eq!(launcher.search_text(), "2 ");
+    assert_eq!(press(&mut launcher, Key::Backspace), vec![]);
+    assert_eq!(launcher.search_text(), "2");
+    assert!(launcher_selected(&launcher, "App 02"));
+    press(&mut launcher, Key::Right);
+    assert!(launcher_selected(&launcher, "App 12"));
+    let twelve = apps.listed()[11];
+    assert_eq!(
+        press(&mut launcher, Key::Enter),
+        vec![Request::Launch(twelve)]
+    );
+    // In the search field Space is typed and opens nothing.
+    press(&mut launcher, Key::Up);
+    assert!(launcher_selected(&launcher, search));
+    assert_eq!(press(&mut launcher, Key::Space), vec![]);
+    assert_eq!(launcher.search_text(), "2 ");
+    // Escape closes.
+    assert_eq!(press(&mut launcher, Key::Escape), vec![Request::Close]);
+    assert!(
+        launcher.ui.issues().is_empty(),
+        "{:?}",
+        launcher.ui.issues()
+    );
+}
+
+/// An app tile pressed and moved past 8 px asks the shell to drag it out (only while
+/// the desktop shows its items); the release then opens nothing. A smaller wobble is
+/// still a click.
+#[test]
+fn an_app_dragged_out_of_the_launcher() {
+    use sash_shell::launcher::{Launcher, Request};
+    use sash_ui::{Input, Pointer};
+    let apps = many_apps();
+    let loader = Rc::new(RefCell::new(IconLoader::system()));
+    let mut launcher = Launcher::new(Theme::dark(), loader);
+    launcher.reset(&apps, Vec::new());
+    let size = (
+        sash_shell::launcher::WIDTH as u32,
+        sash_shell::launcher::HEIGHT as u32,
+    );
+    View::configure(&mut launcher.ui, size);
+    let all = launcher_node(&launcher, "All apps");
+    let now = std::time::Duration::ZERO;
+    launcher.ui.set_focus(Some(all));
+    launcher.input(Input::Key(sash_ui::Key::Enter), now, &apps);
+    launcher.handle(&apps);
+    View::configure(&mut launcher.ui, size);
+    let tile = launcher
+        .ui
+        .tree()
+        .get(launcher_node(&launcher, "App 03"))
+        .map(|n| n.rect())
+        .expect("the tile");
+    let (x, y) = (
+        f64::from(tile.x + tile.w / 2),
+        f64::from(tile.y + tile.h / 2),
+    );
+    let index = apps.listed()[2];
+    let gesture = |launcher: &mut Launcher, by: f64| {
+        let mut out = Vec::new();
+        for p in [
+            Pointer::Motion { x, y },
+            Pointer::Press { x, y },
+            Pointer::Motion { x: x + by, y },
+        ] {
+            launcher.input(Input::Pointer(p), now, &apps);
+            out.extend(launcher.handle(&apps));
+        }
+        let released = Pointer::Release { x: x + by, y };
+        launcher.input(Input::Pointer(released), now, &apps);
+        (out, launcher.handle(&apps))
+    };
+    // The desktop's items off: no drag, the release on the tile opens it.
+    assert_eq!(
+        gesture(&mut launcher, 13.0),
+        (vec![], vec![Request::Launch(index)])
+    );
+    launcher.set_drag_out(true);
+    assert_eq!(
+        gesture(&mut launcher, 13.0),
+        (vec![Request::Drag(index)], vec![])
+    );
+    assert_eq!(
+        gesture(&mut launcher, 5.0),
+        (vec![], vec![Request::Launch(index)])
+    );
 }
 
 /// A short output keeps the search, the recent files and the footer whole with fewer

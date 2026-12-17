@@ -13,19 +13,36 @@
 //! Shut down. Restart and Shut down ask first, in the footer's place (and only they).
 //! A recent file shows its type's own icon, as Files shows it.
 //!
-//! A right-click (or the Menu key) on an app opens its menu: Open, Pin to dock or
-//! Unpin from dock (menu.rs).
+//! A right-click (or the Menu key, or Shift+F10) on an app opens its menu: Open, Pin
+//! to dock or Unpin from dock, Add to desktop (menu.rs).
+//!
+//! The keyboard (owner, 2026-12-17): the selection is sash-ui's keyboard focus (the
+//! focus ring, and the focused state for assistive technologies). From the search
+//! field Down enters the grid at its first app; in the grid the arrows move by
+//! position (Left and Right within the row, Up and Down a row; Up from the top row
+//! back to the search field), Home and End go to the first and last app, Page Up and
+//! Page Down a page of rows; in All apps the grid scrolls to keep the app shown. Down
+//! from the grid's last row goes to the recent files, then to the footer. Enter opens
+//! the selected item, Escape closes, Tab and Shift+Tab go through the sections. Typed
+//! text always goes to the search field: typed with an app selected, it narrows the
+//! search and the selection goes to the first result.
+//!
+//! Dragging an app (past `DRAG_START`) while the desktop shows its items asks the shell
+//! to drag it onto the desktop (`Request::Drag`): the launcher gets out of the way
+//! (closing when the drag ends), the app's icon follows the pointer and a drop on the
+//! desktop adds a shortcut at that cell.
 //!
 //! It closes on Escape, on a press outside it (sash_shell_v1's dismiss grab), on the
 //! launcher keybind, and after it starts something. Every interactive widget has a
 //! name; the keyboard reaches everything. File names are client text: shown, never
 //! logged.
 
-use std::{cell::RefCell, path::PathBuf, rc::Rc};
+use std::{cell::RefCell, path::PathBuf, rc::Rc, time::Duration};
 
 use sash_text::ClientText;
 use sash_ui::{
-    Align, Insets, Node, NodeId, Paint, Size, TextStyle, Ui, UiEvent,
+    Align, Damage, Input, Insets, Key, Node, NodeId, Paint, Pointer, Size, TextStyle, Ui, UiEvent,
+    View,
     icon::{IconLoader, IconName, IconSource, Symbol, SymbolIcon, ThemedIcon},
     theme::{Overlay, Surface, TextLevel, Theme},
 };
@@ -98,6 +115,9 @@ pub enum Request {
     /// An app's menu (a right-click or the Menu key), next to its tile (the launcher
     /// surface's coordinates).
     Menu(usize, sash_ui::Rect),
+    /// App `usize` is being dragged out (the pointer still held): the shell starts the
+    /// compositor's drag towards the desktop.
+    Drag(usize),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -142,6 +162,30 @@ pub struct Launcher {
     power_open: bool,
     /// The MIME database for the recent files' icons, read when first needed.
     mime: Option<sash_files::mime::Mime>,
+    /// An app tile pressed (where, and the app) while it may still become a drag.
+    press: Option<((f64, f64), usize)>,
+    /// Apps may be dragged out (the desktop shows its items; set by the shell).
+    drag_out: bool,
+    /// What the launcher asks for that did not come from a widget's event.
+    pending: Vec<Request>,
+    /// After the next rebuild the selection goes to the first result (text typed with
+    /// an app selected).
+    select_first: bool,
+}
+
+/// Where the keyboard is in the launcher, for the arrows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Spot {
+    Field,
+    /// The header's All apps (or Pinned) button.
+    Header,
+    /// The app at this position of the grid's whole list (All apps: past the rows
+    /// scrolled away).
+    App(usize),
+    /// The recent file at this index.
+    File(usize),
+    /// The footer's control at this index among its targets.
+    Footer(usize),
 }
 
 /// A run of `height` logical pixels (the spec's vertical rhythm).
@@ -281,6 +325,10 @@ impl Launcher {
             account: (ClientText::from(""), String::new()),
             power_open: false,
             mime: None,
+            press: None,
+            drag_out: false,
+            pending: Vec::new(),
+            select_first: false,
         };
         launcher.ui.set_focus(Some(field));
         launcher
@@ -392,9 +440,328 @@ impl Launcher {
         if !self.recent.is_empty() && self.mime.is_none() {
             self.mime = Some(sash_files::mime::Mime::system());
         }
+        self.press = None;
+        self.pending.clear();
+        self.select_first = false;
         self.rebuild(apps);
         self.ui.set_focus(Some(self.field));
         let _ = self.ui.take_events();
+    }
+
+    /// Whether an app may be dragged out onto the desktop (it shows its items).
+    pub fn set_drag_out(&mut self, on: bool) {
+        self.drag_out = on;
+        if !on {
+            self.press = None;
+        }
+    }
+
+    /// Input for the launcher's surface: the keyboard's moves through the sections and
+    /// typed text to the search field (see the module's notes), a drag out of an app
+    /// tile, the rest to the widgets. Returns what changed (then `handle`).
+    pub fn input(&mut self, input: Input, now: Duration, apps: &Apps) -> Damage {
+        let input = match input {
+            Input::Key(key) => {
+                if self.key(key, now, apps) {
+                    None
+                } else {
+                    Some(Input::Key(key))
+                }
+            }
+            Input::Text(text) if self.ui.focused() != Some(self.field) => {
+                let mut query = self.search_text();
+                query.push_str(&text);
+                self.type_query(&query);
+                None
+            }
+            Input::Pointer(pointer) => Some(Input::Pointer(self.pointer(pointer))),
+            other => Some(other),
+        };
+        match input {
+            Some(input) => View::input(&mut self.ui, input, now),
+            None => self.ui.take_damage(),
+        }
+    }
+
+    /// A drag out of an app tile: past `DRAG_START` from its press, the shell is asked
+    /// to drag it and the widgets see the pointer leave (no activation at release).
+    fn pointer(&mut self, pointer: Pointer) -> Pointer {
+        match pointer {
+            Pointer::Press { x, y } => {
+                self.press =
+                    self.ui
+                        .hit(x, y)
+                        .filter(|_| self.drag_out)
+                        .and_then(|node| match self.target(node) {
+                            Some(Target::App(index)) => Some(((x, y), index)),
+                            _ => None,
+                        });
+            }
+            Pointer::Motion { x, y } => {
+                if let Some(((px, py), index)) = self.press
+                    && (x - px).hypot(y - py) >= crate::desktop_items::DRAG_START
+                {
+                    self.press = None;
+                    self.pending.push(Request::Drag(index));
+                    return Pointer::Leave;
+                }
+            }
+            Pointer::Release { .. } | Pointer::Leave | Pointer::Menu { .. } => {
+                self.press = None;
+            }
+            Pointer::Middle { .. } | Pointer::Scroll { .. } | Pointer::ScrollSideways { .. } => {}
+        }
+        pointer
+    }
+
+    /// Puts `query` in the search field (typed with something else selected); the
+    /// selection goes to the first result.
+    fn type_query(&mut self, query: &str) {
+        self.ui.set_field_text(self.field, query);
+        self.select_first = true;
+    }
+
+    /// The apps the grid's keyboard moves through, and the position of the first one
+    /// shown (All apps: the rows scrolled away).
+    fn nav_list(&self, apps: &Apps) -> (Vec<usize>, usize) {
+        match (self.query().is_empty(), self.mode) {
+            (true, Mode::All { offset }) => (apps.listed(), offset * COLUMNS),
+            _ => (self.shown(apps), 0),
+        }
+    }
+
+    /// The footer's controls in order.
+    fn footer_targets(&self) -> Vec<NodeId> {
+        self.targets
+            .iter()
+            .filter(|(_, t)| matches!(t, Target::Power | Target::Confirm(_) | Target::Cancel))
+            .map(|(n, _)| *n)
+            .collect()
+    }
+
+    /// Where the keyboard is.
+    fn spot(&self, apps: &Apps) -> Option<Spot> {
+        let focused = self.ui.focused()?;
+        if focused == self.field {
+            return Some(Spot::Field);
+        }
+        match self.target(focused)? {
+            Target::App(index) => {
+                let (list, first) = self.nav_list(apps);
+                let shown = list.get(first..).unwrap_or_default();
+                shown
+                    .iter()
+                    .take(COLUMNS * self.rows)
+                    .position(|&i| i == index)
+                    .map(|k| Spot::App(first + k))
+            }
+            Target::AllApps => Some(Spot::Header),
+            Target::File(i) => Some(Spot::File(i)),
+            Target::Power | Target::Confirm(_) | Target::Cancel => self
+                .footer_targets()
+                .iter()
+                .position(|&n| n == focused)
+                .map(Spot::Footer),
+        }
+    }
+
+    /// The node of a target, if it is shown.
+    fn node_of(&self, target: &Target) -> Option<NodeId> {
+        self.targets
+            .iter()
+            .find(|(_, t)| t == target)
+            .map(|(n, _)| *n)
+    }
+
+    /// Selects the app at position `at` of the grid's list, scrolling All apps to show
+    /// its row.
+    fn select_app(&mut self, at: usize, apps: &Apps) {
+        let (list, _) = self.nav_list(apps);
+        let Some(&index) = list.get(at) else {
+            return;
+        };
+        if let (true, Mode::All { offset }) = (self.query().is_empty(), self.mode) {
+            let row = at / COLUMNS;
+            let next = if row < offset {
+                row
+            } else if row >= offset + self.rows {
+                row + 1 - self.rows
+            } else {
+                offset
+            };
+            if next != offset {
+                self.mode = Mode::All { offset: next };
+                self.rebuild(apps);
+            }
+        }
+        let node = self.node_of(&Target::App(index));
+        self.ui.set_focus(node);
+    }
+
+    /// The last row of the grid as shown: its first position and its length.
+    fn last_shown_row(&self, apps: &Apps) -> Option<(usize, usize)> {
+        let (list, first) = self.nav_list(apps);
+        let end = list.len().min(first + COLUMNS * self.rows);
+        (end > first).then(|| {
+            let start = first + (end - 1 - first) / COLUMNS * COLUMNS;
+            (start, end - start)
+        })
+    }
+
+    /// The recent file in the `right` column of the first row with one, else any.
+    fn first_file(&self, right: bool) -> Option<NodeId> {
+        self.node_of(&Target::File(usize::from(right)))
+            .or_else(|| self.node_of(&Target::File(usize::from(!right))))
+            .or_else(|| {
+                self.targets
+                    .iter()
+                    .find(|(_, t)| matches!(t, Target::File(_)))
+                    .map(|(n, _)| *n)
+            })
+    }
+
+    /// Below the grid: the recent files, else the footer.
+    fn below_grid(&self, right: bool) -> Option<NodeId> {
+        self.first_file(right)
+            .or_else(|| self.footer_targets().first().copied())
+    }
+
+    /// The keyboard's own moves; true when the key was used here (the widgets never
+    /// see it).
+    fn key(&mut self, key: Key, now: Duration, apps: &Apps) -> bool {
+        let Some(spot) = self.spot(apps) else {
+            return false;
+        };
+        let searching = !self.query().is_empty();
+        let (list, first) = self.nav_list(apps);
+        let page = COLUMNS * self.rows;
+        let to_field = |l: &mut Self| {
+            let field = l.field;
+            l.ui.set_focus(Some(field));
+        };
+        match (spot, key) {
+            // A space is typed (sash-ui would activate the field).
+            (Spot::Field, Key::Space) => {
+                self.ui.type_text(" ", now);
+                true
+            }
+            (Spot::App(_), Key::Space) if searching => {
+                let query = format!("{} ", self.search_text());
+                self.type_query(&query);
+                true
+            }
+            // Editing keys always edit the search.
+            (Spot::Field, _) if !matches!(key, Key::Down | Key::Up) => false,
+            (_, Key::Backspace) => {
+                let mut query = self.search_text();
+                if query.pop().is_some() {
+                    self.type_query(&query);
+                }
+                true
+            }
+            (Spot::Field, Key::Down) | (Spot::Header, Key::Down) => {
+                if list.len() > first {
+                    self.select_app(first, apps);
+                } else if let Some(node) = self.below_grid(false) {
+                    self.ui.set_focus(Some(node));
+                }
+                true
+            }
+            (Spot::Field, Key::Up) => true,
+            (Spot::Header, Key::Up) => {
+                to_field(self);
+                true
+            }
+            (Spot::App(a), _) => {
+                let last = list.len().saturating_sub(1);
+                let column = a % COLUMNS;
+                let to = match key {
+                    // Within the row.
+                    Key::Left => (column > 0).then(|| a - 1),
+                    Key::Right => (column + 1 < COLUMNS && a < last).then_some(a + 1),
+                    Key::Home => Some(0),
+                    Key::End => Some(last),
+                    Key::PageUp => Some(if a >= page { a - page } else { column }),
+                    Key::PageDown => Some((a + page).min(last)),
+                    Key::Up => {
+                        if a >= COLUMNS {
+                            Some(a - COLUMNS)
+                        } else {
+                            to_field(self);
+                            return true;
+                        }
+                    }
+                    Key::Down => {
+                        if a + COLUMNS <= last {
+                            Some(a + COLUMNS)
+                        } else if a / COLUMNS < last / COLUMNS {
+                            // The next row is shorter: its last app.
+                            Some(last)
+                        } else {
+                            if let Some(node) = self.below_grid(column >= COLUMNS / 2) {
+                                self.ui.set_focus(Some(node));
+                            }
+                            return true;
+                        }
+                    }
+                    _ => return false,
+                };
+                if let Some(to) = to {
+                    self.select_app(to, apps);
+                }
+                true
+            }
+            (Spot::File(i), Key::Left | Key::Right | Key::Up | Key::Down) => {
+                let to = match key {
+                    Key::Left if i % 2 == 1 => self.node_of(&Target::File(i - 1)),
+                    Key::Right if i % 2 == 0 => self.node_of(&Target::File(i + 1)),
+                    Key::Down => self
+                        .node_of(&Target::File(i + 2))
+                        .or_else(|| self.footer_targets().first().copied()),
+                    Key::Up if i >= 2 => self.node_of(&Target::File(i - 2)),
+                    Key::Up => {
+                        // Into the grid's last row, on the same side.
+                        if let Some((start, len)) = self.last_shown_row(apps) {
+                            let column = if i % 2 == 1 { COLUMNS / 2 } else { 0 };
+                            self.select_app(start + column.min(len - 1), apps);
+                        } else {
+                            to_field(self);
+                        }
+                        return true;
+                    }
+                    _ => None,
+                };
+                if to.is_some() {
+                    self.ui.set_focus(to);
+                }
+                true
+            }
+            (Spot::Footer(k), Key::Left | Key::Right | Key::Up) => {
+                let footer = self.footer_targets();
+                match key {
+                    Key::Left if k > 0 => self.ui.set_focus(Some(footer[k - 1])),
+                    Key::Right if k + 1 < footer.len() => self.ui.set_focus(Some(footer[k + 1])),
+                    Key::Up => {
+                        let file = self
+                            .targets
+                            .iter()
+                            .rev()
+                            .find(|(_, t)| matches!(t, Target::File(_)))
+                            .map(|(n, _)| *n);
+                        if file.is_some() {
+                            self.ui.set_focus(file);
+                        } else if let Some((start, _)) = self.last_shown_row(apps) {
+                            self.select_app(start, apps);
+                        } else {
+                            to_field(self);
+                        }
+                    }
+                    _ => {}
+                }
+                true
+            }
+            _ => false,
+        }
     }
 
     /// Shows the recent files section, or hides it (`privacy.recent_files` off: no
@@ -763,8 +1130,9 @@ impl Launcher {
 
     /// Handles what the widgets reported; returns what the shell must do.
     pub fn handle(&mut self, apps: &Apps) -> Vec<Request> {
-        let mut out = Vec::new();
+        let mut out = std::mem::take(&mut self.pending);
         let mut rebuild = false;
+        let select_first = std::mem::take(&mut self.select_first);
         for event in self.ui.take_events() {
             match event {
                 UiEvent::Escape => match self.footer_state {
@@ -845,6 +1213,17 @@ impl Launcher {
         }
         if rebuild {
             self.rebuild(apps);
+        }
+        if select_first {
+            // Typed with something else selected: the first result, else the field.
+            let first = self
+                .targets
+                .iter()
+                .find(|(_, t)| matches!(t, Target::App(_)))
+                .map(|(n, _)| *n)
+                .filter(|_| !self.query().is_empty())
+                .unwrap_or(self.field);
+            self.ui.set_focus(Some(first));
         }
         out
     }

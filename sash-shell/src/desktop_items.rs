@@ -83,6 +83,10 @@ pub const GLIDE: Duration = Duration::from_millis(233);
 pub const UNDO_KEPT: usize = 34;
 /// The paste's reply tag (the shell's other tags are small or token tags).
 pub const PASTE_TAG: u64 = u64::MAX - 1;
+/// The MIME type of an app dragged out of the launcher (the shell's own drag; owner,
+/// 2026-12-17). Only a marker: what is dropped is the app the shell holds, never what
+/// the data says, and no other app takes it.
+pub const APP_MIME: &str = "application/x-sash-app";
 /// The drag picture: the icon and room for the count badge (Files' rule at 55).
 const BADGE_OUT: i32 = 8;
 const BADGE_HEIGHT: i32 = 19;
@@ -277,6 +281,9 @@ pub struct Desktop {
     own_drag: Option<OwnDrag>,
     /// The desktop's own drag was dropped on the desktop (and handled there).
     landed: bool,
+    /// An app from the launcher is being dragged: folders are no drop targets (it
+    /// lands on the grid).
+    app_drag: bool,
     /// The item being renamed and its field.
     renaming: Option<(usize, NodeId)>,
     rename_text: String,
@@ -377,6 +384,7 @@ impl Desktop {
             drop_target: None,
             own_drag: None,
             landed: false,
+            app_drag: false,
             renaming: None,
             rename_text: String::new(),
             nodes: Vec::new(),
@@ -1592,7 +1600,75 @@ impl Desktop {
             .own_drag
             .as_ref()
             .is_some_and(|d| d.items.iter().any(|(n, _)| *n == item.name));
-        (item.folder && !dragged).then_some(i)
+        (item.folder && !dragged && !self.app_drag).then_some(i)
+    }
+
+    /// An app from the launcher is dragged (true) or that drag ended (false).
+    pub fn set_app_drag(&mut self, on: bool, apps: &Apps) {
+        self.app_drag = on;
+        if !on {
+            self.drag_left(apps);
+        }
+    }
+
+    /// The app at `index` (launcher) was dropped at (x, y): a shortcut to it, placed at
+    /// the cell under the pointer or the next free one (what Add to desktop makes).
+    /// Returns whether it was made.
+    pub fn app_dropped(&mut self, x: f64, y: f64, index: usize, apps: &Apps) -> bool {
+        self.set_flash(None);
+        if self.drop_target.take().is_some() {
+            self.rebuild(apps);
+        }
+        if !self.ensure_folder() {
+            return false;
+        }
+        let cell = self.grid.nearest(x, y).and_then(|c| {
+            self.grid
+                .free_from(c, |c| self.items.iter().any(|it| it.cell == c))
+        });
+        let path = match shortcut::add(&self.folder, apps, index) {
+            Ok(path) => path,
+            Err(e) => {
+                eprintln!("sash-shell: the shortcut was not added ({})", e.kind());
+                return false;
+            }
+        };
+        if let (Some(cell), Some(name)) = (cell, path.file_name()) {
+            self.positions.set(name, cell);
+            self.positions.save();
+        }
+        self.reload(apps);
+        true
+    }
+
+    /// The picture that follows the pointer while app `index` is dragged out of the
+    /// launcher: its icon as a shortcut shows it (55), held by its middle.
+    pub fn app_drag_picture(&mut self, index: usize, apps: &Apps) -> Option<DragIcon> {
+        let id = apps.entries.get(index)?.id.clone();
+        let item = Item {
+            name: OsString::from(&id),
+            path: self.folder.join(&id),
+            folder: false,
+            mime: String::new(),
+            app: Some(id),
+            cell: Cell::new(0, 0),
+        };
+        let mut ui = Ui::new(
+            Node::stack().named("Drag picture"),
+            *self.ui.theme(),
+            Surface::Chrome,
+        );
+        let root = ui.root();
+        let holder = ui.add(
+            root,
+            Node::stack()
+                .width(Size::Fixed(ICON))
+                .height(Size::Fixed(ICON))
+                .align(Align::Center),
+        );
+        self.picture(&mut ui, holder, &item, apps);
+        let scale = (self.ui.scale().ceil() as i32).max(1);
+        DragIcon::from_ui(&mut ui, (ICON, ICON), scale, (ICON / 2, ICON / 2))
     }
 
     /// Where the held item lands for a pointer at `cell` (own drags: the group's

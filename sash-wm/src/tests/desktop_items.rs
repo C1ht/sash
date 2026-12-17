@@ -544,3 +544,150 @@ fn a_desktop_folder_opens_in_files_at_that_folder() {
         assert_eq!(files.events.files.got, [folder.to_str().unwrap()]);
     });
 }
+
+/// The launcher's app tile, pressed: its middle on the output (the launcher open).
+fn launcher_tile(rt: &Runtime<Shell>, server: &Remote, name: &str) -> (f64, f64) {
+    let (tx, rx) = std::sync::mpsc::channel();
+    server.on_server(move |h| {
+        let rect = h
+            .server
+            .state
+            .layers
+            .entries
+            .iter()
+            .find(|e| e.namespace == "launcher" && e.mapped.is_some())
+            .map(|e| (e.rect.x, e.rect.y));
+        tx.send(rect).unwrap();
+    });
+    let (lx, ly) = rx.recv().unwrap().expect("the launcher mapped");
+    let want = sash_ui::Text::from(sash_text::ClientText::from(name));
+    let tile = rt
+        .app()
+        .launcher
+        .ui
+        .semantics()
+        .into_iter()
+        .find(|s| s.focusable && s.name == Some(&want))
+        .map(|s| s.rect)
+        .expect("the app's tile");
+    (
+        f64::from(lx + tile.x + tile.w / 2),
+        f64::from(ly + tile.y + tile.h / 2),
+    )
+}
+
+/// An app dragged out of the launcher (owner, 2026-12-17): the launcher closes at once,
+/// the compositor's drag carries the app's icon, and a drop on the desktop adds the
+/// shortcut at the cell under the pointer (what Add to desktop makes, there). Escape
+/// during the drag makes nothing.
+#[test]
+fn an_app_dragged_from_the_launcher_lands_on_the_desktop() {
+    use super::harness::keys::{ESC, SPACE};
+    use sash_shell::desktop_items::{grid::Cell, shortcut};
+    let (_scratch, desk, data) = scratch("launcher-drag");
+    let mut harness = Harness::new();
+    harness.timeout = Duration::from_secs(30);
+    let stream = harness.server.state.privileged_connection_for_tests();
+    let into = desk.clone();
+    harness.run_with_remote(move |server| {
+        let shell = Shell::new(apps(), None).with_desktop(desk, None, Some(data));
+        let mut rt = Runtime::connect(stream, shell, |s, ctl| s.start(ctl)).expect("the shell");
+        pump(&mut rt, "the desktop's items", |rt| {
+            rt.app().desktop().is_some_and(|d| d.items.len() == 2)
+        });
+        settle(&mut rt);
+        let compositor_drag = |server: &Remote| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            server.on_server(move |h| {
+                let _ = tx.send(h.server.state.clipboard.drag.is_some());
+            });
+            rx.recv().unwrap()
+        };
+        let open = |rt: &mut Runtime<Shell>| {
+            server.on_server(|h| h.chord(&[ALT, SPACE]));
+            pump(rt, "the launcher", |rt| rt.app().launcher_open);
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                settle(rt);
+                let (tx, rx) = std::sync::mpsc::channel();
+                server.on_server(move |h| {
+                    let mapped = h
+                        .server
+                        .state
+                        .layers
+                        .entries
+                        .iter()
+                        .any(|e| e.namespace == "launcher" && e.mapped.is_some());
+                    let _ = tx.send(mapped);
+                });
+                if rx.recv().unwrap() {
+                    break;
+                }
+                assert!(Instant::now() < deadline, "the launcher mapped");
+            }
+        };
+        // Press on Terminal's tile and pull it out over an empty cell of the desktop.
+        let target = Cell::new(3, 2);
+        assert!(
+            rt.app()
+                .desktop()
+                .is_some_and(|d| d.items.iter().all(|it| it.cell != target))
+        );
+        let to = centre_of_cell(&rt, target);
+        let pull = |rt: &mut Runtime<Shell>| {
+            let from = launcher_tile(rt, &server, "Terminal");
+            server.on_server(move |h| {
+                h.pointer_to(from.0, from.1);
+                h.button(BTN_LEFT, ButtonState::Pressed);
+            });
+            settle(rt);
+            for k in 1..=8 {
+                let t = f64::from(k) / 8.0;
+                let at = (from.0 + (to.0 - from.0) * t, from.1 + (to.1 - from.1) * t);
+                server.on_server(move |h| h.pointer_to(at.0, at.1));
+                settle(rt);
+            }
+        };
+        open(&mut rt);
+        pull(&mut rt);
+        assert!(compositor_drag(&server), "the compositor's drag");
+        assert!(!rt.app().launcher_shown(), "the launcher out of the way");
+        assert!(
+            rt.app().desktop().is_some_and(|d| d.flash.is_some()),
+            "the flashlight over the desktop"
+        );
+        server.on_server(|h| h.button(BTN_LEFT, ButtonState::Released));
+        pump(&mut rt, "the shortcut on its cell", |rt| {
+            rt.app()
+                .desktop()
+                .is_some_and(|d| d.cell_of("foot.desktop") == Some(target))
+        });
+        let text = std::fs::read_to_string(into.join("foot.desktop")).expect("the shortcut");
+        assert_eq!(shortcut::named_id(&text).as_deref(), Some("foot.desktop"));
+        settle(&mut rt);
+        assert!(!compositor_drag(&server), "the drag ended");
+        assert!(!rt.app().launcher_open, "closed when the drag ended");
+        assert!(rt.app().desktop().is_some_and(|d| d.flash.is_none()));
+
+        // Again, then Escape: nothing made.
+        open(&mut rt);
+        pull(&mut rt);
+        assert!(compositor_drag(&server), "the second drag");
+        assert!(!rt.app().launcher_shown());
+        server.on_server(|h| {
+            h.key(ESC, KeyState::Pressed);
+            h.key(ESC, KeyState::Released);
+            h.button(BTN_LEFT, ButtonState::Released);
+        });
+        settle(&mut rt);
+        settle(&mut rt);
+        assert!(!compositor_drag(&server));
+        assert!(!rt.app().launcher_open);
+        assert!(!into.join("foot 2.desktop").exists(), "nothing made");
+        assert!(
+            rt.app()
+                .desktop()
+                .is_some_and(|d| d.items.len() == 3 && d.flash.is_none())
+        );
+    });
+}

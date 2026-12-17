@@ -30,20 +30,22 @@ use sash_ui::{
 
 mod actions;
 mod devices;
+mod favourites;
 mod path_bar;
 mod tabs;
 pub use tabs::MAX_TABS;
 
 /// A menu row: label, action, checked (a sort choice), enabled.
 type MenuOption = (&'static str, MenuAction, Option<bool>, bool);
+use actions::Undo;
 pub use actions::{Clip, MenuKind, Message, UNDO_KEPT};
+pub use favourites::INSERT_BAND;
 
 use crate::{
     format,
     io::{self, Io, Item, Reply, Request, ThumbKey, ThumbPicture},
     listing::{self, Kind, SortBy},
     mime,
-    ops::Done,
     places::{self, Usage},
     remember::{self, Remembered},
 };
@@ -139,6 +141,8 @@ enum Target {
     /// The sidebar's other drives (F3): open one (mounting it), eject one.
     Drive(usize),
     Eject(usize),
+    /// A favourite after Home (its place in the shown list).
+    Favourite(usize),
 }
 
 /// A line of the content: a heading, a row of grid cells, or a list row.
@@ -164,6 +168,10 @@ enum MenuAction {
     Restore,
     DeleteForGood,
     EmptyTrash,
+    AddFavourite,
+    FavouriteUp(usize),
+    FavouriteDown(usize),
+    RemoveFavourite(usize),
 }
 
 struct Menu {
@@ -245,7 +253,6 @@ pub struct FilesApp {
     /// Logical window size.
     size: (i32, i32),
     home: Option<PathBuf>,
-    favourites: Vec<(Symbol, &'static str, PathBuf)>,
     trash: Option<PathBuf>,
     usage: Option<Usage>,
     me: u32,
@@ -301,7 +308,7 @@ pub struct FilesApp {
     /// Tests without the disk thread: folders are read at once, on this thread.
     pub inline: bool,
     // F2: file operations (actions.rs).
-    undo: Vec<Done>,
+    undo: Vec<Undo>,
     clip: Option<Clip>,
     /// The clipboard changed and the session's selection should follow.
     clip_changed: bool,
@@ -333,6 +340,8 @@ pub struct FilesApp {
     pending_top: Option<usize>,
     // F3: other drives (devices.rs).
     devices: devices::DeviceState,
+    // The Favourites (favourites.rs).
+    favs: favourites::FavState,
 }
 
 /// Where `path` is shown: the folder to open and what to select in it. A folder is
@@ -414,17 +423,19 @@ impl FilesApp {
             .as_deref()
             .map(Remembered::load)
             .unwrap_or_default();
-        let mut favourites = Vec::new();
+        let mut favs = favourites::FavState::default();
         let mut trash = None;
         if let Some(home) = &home {
-            favourites.push((Symbol::Home, "Home", home.clone()));
             let text = places::user_dirs_text(home);
             let symbols = [Symbol::FileText, Symbol::Download, Symbol::Photo];
             for ((key, default), symbol) in places::FAVOURITES.iter().zip(symbols) {
                 if let Some(path) = places::user_dir(text.as_deref(), home, key, default) {
-                    favourites.push((symbol, *default, path));
+                    favs.defaults.push(path.clone());
+                    favs.standard.push((path, symbol, *default));
                 }
             }
+            // The home's own config folder (the session's is set by `system`).
+            favs.file = Some(crate::bookmarks::path_in(&home.join(".config")));
             trash = Some(places::trash(&home.join(".local/share")).join("files"));
         }
         let me = std::os::unix::fs::MetadataExt::uid(
@@ -442,7 +453,6 @@ impl FilesApp {
             scale: 1.0,
             size: (WINDOW.0 as i32, WINDOW.1 as i32),
             home,
-            favourites,
             trash,
             usage: None,
             me,
@@ -509,8 +519,10 @@ impl FilesApp {
             active_tab: 0,
             pending_top: None,
             devices: devices::DeviceState::default(),
+            favs,
         };
         app.tabs.push(tabs::Tab::at(app.place.clone()));
+        app.reread_favourites();
         app.rebuild();
         app
     }
@@ -527,8 +539,10 @@ impl FilesApp {
         ctl.accept_drops(&[crate::uri::URI_LIST]);
         let waker = ctl.waker();
         let drives_waker = waker.clone();
+        let favourites_waker = waker.clone();
         self.io = Some(Io::start(move |tag| waker.wake(tag)));
         self.start_drives(move || drives_waker.wake(crate::drives::DRIVES_WAKE));
+        self.watch_favourites(favourites_waker);
         self.blur = ctl.has_blur();
         self.apply_theme();
         self.load();
@@ -1569,16 +1583,26 @@ impl FilesApp {
         }
     }
 
+    /// A sidebar row; `missing` (a favourite whose folder is gone): the label at the
+    /// tertiary level and "Missing" after it.
     fn side_row(
         &mut self,
         parent: NodeId,
         symbol: Symbol,
-        label: &'static str,
+        label: impl Into<sash_ui::Text>,
         target: Target,
         selected: bool,
+        missing: bool,
     ) -> NodeId {
+        let label: sash_ui::Text = label.into();
+        // Its name says it is missing too (the row shows "Missing").
+        let name = match (&label, missing) {
+            (sash_ui::Text::Own(s), true) => format!("{s}, missing").into(),
+            (sash_ui::Text::Client(c), true) => c.suffixed(", missing").into(),
+            _ => label.clone(),
+        };
         let selected = selected
-            || matches!((&target, &self.drop_target), (Target::Go(Place::Folder(p)), Some(d)) if p == d);
+            || self.drop_target.is_some() && self.target_folder(&target) == self.drop_target;
         let mut row = Node::row()
             .width(Size::Flex(1))
             .height(Size::Fixed(ROW))
@@ -1586,7 +1610,7 @@ impl FilesApp {
             .spacing(10)
             .align(Align::Center)
             .radius(RADIUS)
-            .pressable(label)
+            .pressable(name)
             .checked(selected);
         if selected {
             row = row.fill(Paint::Overlay(Overlay::Strong));
@@ -1594,6 +1618,8 @@ impl FilesApp {
         let id = self.ui.add(parent, row);
         let level = if selected {
             TextLevel::Primary
+        } else if missing {
+            TextLevel::Tertiary
         } else {
             TextLevel::Secondary
         };
@@ -1610,8 +1636,25 @@ impl FilesApp {
                 .level(level)
                 .width(Size::Flex(1)),
         );
+        if missing {
+            self.missing_mark(id);
+        }
         self.targets.push((id, target));
         id
+    }
+
+    /// The folder a sidebar target opens (a drop goes into it).
+    fn target_folder(&self, target: &Target) -> Option<PathBuf> {
+        match target {
+            Target::Go(Place::Folder(p)) | Target::Crumb(p) => Some(p.clone()),
+            Target::Favourite(i) => self
+                .favs
+                .shown
+                .get(*i)
+                .filter(|f| !f.missing)
+                .map(|f| f.path.clone()),
+            _ => None,
+        }
     }
 
     fn side_header(&mut self, parent: NodeId, text: &'static str, top: i32) {
@@ -1637,12 +1680,7 @@ impl FilesApp {
                 .group(),
         );
         self.side_header(side, "Favourites", 8);
-        let favourites = self.favourites.clone();
-        for (symbol, label, path) in favourites {
-            let place = Place::Folder(path);
-            let selected = self.place == place;
-            self.side_row(side, symbol, label, Target::Go(place), selected);
-        }
+        self.build_favourites(side);
         if self.recent_on() {
             let recent = self.place == Place::Recent;
             self.side_row(
@@ -1651,6 +1689,7 @@ impl FilesApp {
                 "Recent",
                 Target::Go(Place::Recent),
                 recent,
+                false,
             );
         }
         self.side_header(side, "Devices", 16);
@@ -1662,7 +1701,14 @@ impl FilesApp {
                 .width(Size::Flex(1))
                 .padding(insets(0, 10, 8, 0)),
         );
-        self.side_row(drive, Symbol::Drive, "System", Target::Go(system), selected);
+        self.side_row(
+            drive,
+            Symbol::Drive,
+            "System",
+            Target::Go(system),
+            selected,
+            false,
+        );
         if let Some(usage) = self.usage {
             self.usage_bar(drive, usage);
         }
@@ -1671,7 +1717,14 @@ impl FilesApp {
         if let Some(trash) = self.trash.clone() {
             let place = Place::Folder(trash);
             let selected = self.place == place;
-            self.side_row(side, Symbol::Trash, "Trash", Target::Go(place), selected);
+            self.side_row(
+                side,
+                Symbol::Trash,
+                "Trash",
+                Target::Go(place),
+                selected,
+                false,
+            );
         }
     }
 
@@ -2454,6 +2507,7 @@ impl FilesApp {
                     MenuKind::Toolbar => "Folder actions",
                     MenuKind::Items => "Item actions",
                     MenuKind::Background => "Folder actions",
+                    MenuKind::Favourite(_) => "Favourite actions",
                 }),
             self.theme,
             Surface::Raised,
@@ -2685,6 +2739,12 @@ impl FilesApp {
                             self.rebuild();
                         }
                         Target::Drive(i) => self.open_drive(i),
+                        Target::Favourite(i) => {
+                            if let Some(f) = self.favs.shown.get(i) {
+                                let place = Place::Folder(f.path.clone());
+                                self.go(place);
+                            }
+                        }
                         Target::Eject(i) => self.eject_drive(i),
                         Target::NewTab => {
                             self.new_tab(None);
@@ -2879,6 +2939,24 @@ impl FilesApp {
             Input::Pointer(Pointer::Press { .. } | Pointer::Menu { .. }) => self.ring = false,
             _ => {}
         }
+        // A favourite: Alt+Up and Alt+Down move it; Escape stops a drag of one.
+        if let Input::Key(key @ (Key::Up | Key::Down)) = input
+            && self.modifiers.alt
+            && !in_field
+            && let Some(i) = self.focused_favourite()
+        {
+            if *key == Key::Up {
+                self.favourite_up(i);
+            } else {
+                self.favourite_down(i);
+            }
+            return false;
+        }
+        if let Input::Key(Key::Escape) = input
+            && self.fav_cancel()
+        {
+            return false;
+        }
         match input {
             Input::Modifiers(m) => {
                 self.modifiers = *m;
@@ -2954,21 +3032,35 @@ impl FilesApp {
                     Some(Target::Item(i)) => Some(i),
                     _ => None,
                 };
+                let favourite = match hit {
+                    Some(Target::Favourite(i)) => Some(i),
+                    _ => None,
+                };
                 if let Some(i) = item {
                     self.press_item(i, now, ctl);
                     // The widgets still see the press (focus moves to the item).
                 }
                 self.note_press(*x, *y, item);
+                self.fav_press(*x, *y, favourite);
                 true
             }
             Input::Pointer(Pointer::Motion { x, y }) => {
+                if self.fav_motion(*x, *y) {
+                    return false;
+                }
                 if let (Some(ctl), Some(surface)) = (ctl, self.surface) {
                     self.maybe_drag(*x, *y, surface, ctl);
                 }
                 true
             }
-            Input::Pointer(Pointer::Release { .. } | Pointer::Leave) => {
+            Input::Pointer(Pointer::Release { .. }) => {
                 self.note_release();
+                // A favourite moved: the release is not a click on what is under it.
+                !self.fav_release()
+            }
+            Input::Pointer(Pointer::Leave) => {
+                self.note_release();
+                self.fav_cancel();
                 true
             }
             _ => true,
@@ -2981,10 +3073,20 @@ impl FilesApp {
         let item = match at {
             Some((x, y)) => match self.ui.hit(x, y).and_then(|n| self.target(n)) {
                 Some(Target::Item(i)) => Some(i),
+                Some(Target::Favourite(i)) => {
+                    self.favourite_menu(i, ctl);
+                    return;
+                }
                 Some(_) => return,
                 None => None,
             },
-            None => self.focused_item().or(self.cursor),
+            None => {
+                if let Some(i) = self.focused_favourite() {
+                    self.favourite_menu(i, ctl);
+                    return;
+                }
+                self.focused_item().or(self.cursor)
+            }
         };
         if let Some(i) = item
             && !self.selected.contains(&i)
@@ -3185,6 +3287,12 @@ impl App for FilesApp {
                 self.flush(ctl);
             }
             Event::KeyboardFocus { surface, focused } => {
+                // Back in the window: the favourites again (another app may have
+                // changed them while the folder could not be watched).
+                if focused && Some(surface) == self.surface {
+                    self.reread_favourites();
+                    self.flush(ctl);
+                }
                 // Back in the window: read the place again (no folder watching in F1).
                 if focused && Some(surface) == self.surface && !self.loading {
                     self.generation += 1;
@@ -3244,6 +3352,7 @@ impl App for FilesApp {
             Event::Woken { .. } => {
                 self.drain_io();
                 self.drain_drives();
+                self.drain_favourites();
                 self.flush(ctl);
             }
             Event::Setting { key, value } => {
@@ -3309,7 +3418,10 @@ fn system_home() -> FilesApp {
     let place = Place::Folder(home.clone().unwrap_or_else(|| PathBuf::from("/")));
     let state = remember::state_dir().map(|d| d.join(remember::FILE));
     let data = home.as_deref().map(places::data_home);
-    let app = FilesApp::new(home, place, state).with_mime(mime::Mime::system());
+    let bookmarks = home.as_deref().map(crate::bookmarks::session_path);
+    let app = FilesApp::new(home, place, state)
+        .with_mime(mime::Mime::system())
+        .with_bookmarks(bookmarks);
     match data {
         Some(data) => app.with_data_home(&data),
         None => app,

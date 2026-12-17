@@ -681,3 +681,62 @@ fn a_press_on_another_item_after_a_reading_is_never_a_double_click() {
     assert!(d.take_requests().is_empty());
     assert_eq!(d.selected.iter().copied().collect::<Vec<_>>(), vec![0]);
 }
+
+/// An app dragged out of the launcher (owner, 2026-12-17): folders are no targets while
+/// it is over the desktop, and the drop makes the shortcut on the cell under the
+/// pointer, or the next free one when that cell is taken.
+#[test]
+fn an_app_from_the_launcher_lands_on_the_grid() {
+    let apps = apps();
+    let (desk, state, data) = scratch("app-drop");
+    touch(&desk, &["a.txt"]);
+    std::fs::create_dir_all(desk.join("box")).unwrap();
+    let mut d = desktop(&desk, &state, &data, &apps);
+    d.reload(&apps);
+    let folder = d.cell_of("box").expect("the folder");
+    let over_folder = {
+        let r = d.grid.rect(folder);
+        (f64::from(r.x + r.w / 2), f64::from(r.y + r.h / 2))
+    };
+    d.set_app_drag(true, &apps);
+    assert_eq!(
+        d.drag_over(over_folder.0, over_folder.1, &apps),
+        Some(DropAction::Copy)
+    );
+    assert_eq!(d.drop_target, None, "a folder is no target for an app");
+    assert!(
+        d.flash.is_some_and(|f| f.landing.is_some()),
+        "a landing cell"
+    );
+    let picture = d.app_drag_picture(0, &apps).expect("the drag picture");
+    assert_eq!((picture.width, picture.height), (55, 55));
+    assert_eq!(picture.hotspot, (27, 27), "held by its middle");
+    // Dropped on the folder's cell: the next free cell.
+    let next = d
+        .grid
+        .free_from(folder, |c| d.items.iter().any(|it| it.cell == c))
+        .expect("a free cell");
+    assert!(d.app_dropped(over_folder.0, over_folder.1, 0, &apps));
+    assert!(d.flash.is_none());
+    assert_eq!(d.cell_of("foot.desktop"), Some(next));
+    assert_eq!(d.cell_of("box"), Some(folder), "the folder stays");
+    assert!(!desk.join("box").join("foot.desktop").exists());
+    assert_eq!(
+        d.items
+            .iter()
+            .find(|it| it.name == "foot.desktop")
+            .and_then(|it| it.app.clone()),
+        Some("foot.desktop".to_owned()),
+        "a shortcut to the installed app"
+    );
+    // On an empty cell: there, beside the first one (never over it).
+    let p = at(&d, 3, 2);
+    assert!(d.app_dropped(p.0, p.1, 0, &apps));
+    assert_eq!(d.cell_of("foot 2.desktop"), Some(Cell::new(3, 2)));
+    // The drag over: folders are targets again.
+    d.set_app_drag(false, &apps);
+    d.drag_over(over_folder.0, over_folder.1, &apps);
+    assert_eq!(d.drop_target, d.index_of("box"));
+    d.drag_left(&apps);
+    let _ = std::fs::remove_dir_all(desk.parent().unwrap());
+}

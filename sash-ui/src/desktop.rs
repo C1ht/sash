@@ -30,8 +30,9 @@ use ini::{Group, parse_groups};
 pub const MAX_FILE_BYTES: usize = 64 * 1024;
 /// Longest line in bytes.
 pub const MAX_LINE_BYTES: usize = 4096;
-/// Most keys in one group.
-pub const MAX_KEYS_PER_GROUP: usize = 256;
+/// Most keys in one group. Firefox's entry has 567 (a name, comment, generic name and
+/// keywords per language); the file cap bounds the work anyway.
+pub const MAX_KEYS_PER_GROUP: usize = 2048;
 /// Most groups in one file.
 pub const MAX_GROUPS: usize = 64;
 /// Most actions kept per entry.
@@ -478,6 +479,12 @@ mod tests {
             keys.push_str(&format!("X-K{i}=1\n"));
         }
         assert_eq!(entry(&keys).unwrap_err(), ParseError::TooManyKeys);
+        // A translated entry like Firefox's (567 keys in its main group) is read.
+        let mut translated = String::from(head);
+        for i in 0..567 {
+            translated.push_str(&format!("Name[x{i}]=Firefox\n"));
+        }
+        assert!(entry(&translated).is_ok(), "a heavily translated entry");
         let mut groups = String::from(head);
         for i in 0..MAX_GROUPS {
             groups.push_str(&format!("[G{i}]\n"));

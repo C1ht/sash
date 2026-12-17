@@ -4,6 +4,7 @@
 //! docs/design.md "FILES"). F1: browsing.
 
 pub mod app;
+pub mod bookmarks;
 pub mod drives;
 pub mod format;
 pub mod io;

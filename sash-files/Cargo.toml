@@ -17,8 +17,9 @@ sash-text = { path = "../sash-text" }
 sash-theme = { path = "../sash-theme" }
 sash-ui = { path = "../sash-ui" }
 # statvfs for the drives' free space (owner, 2026-12-13); the crate and feature
-# sash-wm already uses.
-nix = { version = "0.31", default-features = false, features = ["fs"] }
+# sash-wm already uses; inotify for the bookmarks file (2026-12-17), as sash-shell
+# watches the desktop folder.
+nix = { version = "0.31", default-features = false, features = ["fs", "inotify"] }
 # UDisks2 for other drives (CLAUDE.md, "Files": through the same zbus as sash-shell).
 zbus = { version = "=5.19.0", default-features = false, features = ["async-io", "blocking-api"] }
 

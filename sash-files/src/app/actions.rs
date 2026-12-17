@@ -18,9 +18,10 @@ use sash_ui::{
 
 use super::{FilesApp, Place, Target};
 use crate::{
+    bookmarks::Taken,
     io::{self, Finished, Job, OpReply},
     listing::Kind,
-    ops::Roots,
+    ops::{Done, Roots},
     uri,
 };
 
@@ -74,13 +75,24 @@ impl std::fmt::Debug for Clip {
     }
 }
 
-/// Which menu: the toolbar's (the folder's actions and the sort), an item's, or the
-/// folder background's.
+/// Which menu: the toolbar's (the folder's actions and the sort), an item's, the
+/// folder background's, or a favourite's (its place after Home).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MenuKind {
     Toolbar,
     Items,
     Background,
+    Favourite(usize),
+}
+
+/// What Ctrl+Z undoes: a file operation, or a favourite removed (put back before the
+/// favourite that followed it, None: after the last).
+pub(super) enum Undo {
+    Op(Done),
+    Favourite {
+        taken: Taken,
+        before: Option<PathBuf>,
+    },
 }
 
 fn same_device(a: &Path, b: &Path) -> bool {
@@ -198,7 +210,7 @@ impl FilesApp {
             },
         };
         if let (Some(done), false) = (f.done, undoing) {
-            self.undo.push(done);
+            self.undo.push(Undo::Op(done));
             if self.undo.len() > UNDO_KEPT {
                 self.undo.remove(0);
             }
@@ -372,7 +384,9 @@ impl FilesApp {
                     self.folder().filter(|_| !self.in_trash())
                 }
             }
-            Some(Target::Go(Place::Folder(p)) | Target::Crumb(p)) => Some(p),
+            Some(t @ (Target::Go(Place::Folder(_)) | Target::Crumb(_) | Target::Favourite(_))) => {
+                self.target_folder(&t)
+            }
             Some(_) => None,
             None => {
                 let inside = self
@@ -432,8 +446,47 @@ impl FilesApp {
         Some((dest, trash, action))
     }
 
-    /// A drag over the window: the answer, and the folder it would go to drawn chosen.
+    /// Where a drop at (x, y) would add folders to the Favourites (between two rows
+    /// of them): a drag from Files only when it carries folders only, one at least not
+    /// a favourite yet; another app's drag is looked at when it drops.
+    pub(super) fn drop_insert(&self, x: f64, y: f64) -> Option<usize> {
+        let at = self.fav_band(x, y)?;
+        // Files' own drag: its folders are in the listing (no disk access per motion).
+        let folder = |p: &PathBuf| {
+            self.all
+                .iter()
+                .find(|it| &it.path == p)
+                .is_some_and(|it| it.entry.kind == Kind::Folder)
+        };
+        if let Some(from) = &self.dragging
+            && (from.is_empty()
+                || !from.iter().all(folder)
+                || from.iter().all(|p| self.is_favourite(p)))
+        {
+            return None;
+        }
+        Some(at)
+    }
+
+    /// A drag over the window: the answer, and the folder it would go to drawn chosen
+    /// (between two favourites: the insertion marker, and a copy, so the source never
+    /// takes its folders away).
     pub fn drag_over(&mut self, x: f64, y: f64, ctl: Option<&mut Ctl>) {
+        let insert = self.drop_insert(x, y);
+        if insert.is_some() {
+            if let Some(ctl) = ctl {
+                ctl.drop_action(Some(DropAction::Copy));
+            }
+            if insert != self.favs.insert || self.drop_target.is_some() {
+                self.favs.insert = insert;
+                self.drop_target = None;
+                self.rebuild();
+            }
+            return;
+        }
+        if self.favs.insert.take().is_some() {
+            self.rebuild();
+        }
         let choice = self.drop_choice(x, y);
         if let Some(ctl) = ctl {
             ctl.drop_action(choice.as_ref().map(|c| c.2));
@@ -446,7 +499,8 @@ impl FilesApp {
     }
 
     pub fn drag_left(&mut self) {
-        if self.drop_target.take().is_some() {
+        let marker = self.favs.insert.take().is_some();
+        if self.drop_target.take().is_some() || marker {
             self.rebuild();
         }
     }
@@ -454,11 +508,18 @@ impl FilesApp {
     /// Something dropped: its paths go to the folder under the drop (Trash: trashed).
     pub fn dropped(&mut self, x: f64, y: f64, action: DropAction, data: Option<Received>) {
         self.drop_target = None;
+        self.favs.insert = None;
         let paths = data
             .filter(|d| d.mime == uri::URI_LIST)
             .map(|d| uri::parse_uri_list(&d.bytes))
             .unwrap_or_default();
         let paths = self.movable(paths);
+        // Between two favourites: the folders are added there (nothing is moved).
+        if let Some(at) = self.drop_insert(x, y) {
+            self.add_favourites(paths, Some(at));
+            self.rebuild();
+            return;
+        }
         let choice = self.drop_dest(x, y);
         let (Some((dest, trash)), false) = (choice, paths.is_empty()) else {
             self.rebuild();
@@ -585,8 +646,10 @@ impl FilesApp {
         if self.busy {
             return;
         }
-        if let Some(done) = self.undo.pop() {
-            self.run(Job::Undo(done));
+        match self.undo.pop() {
+            Some(Undo::Op(done)) => self.run(Job::Undo(done)),
+            Some(Undo::Favourite { taken, before }) => self.put_back_favourite(taken, before),
+            None => {}
         }
     }
 
@@ -654,13 +717,22 @@ impl FilesApp {
         let any = !self.chosen().is_empty();
         let folder = matches!(self.place, Place::Folder(_));
         let paste = self.clip.is_some() && folder && !self.in_trash();
+        if let MenuKind::Favourite(i) = kind {
+            let n = self.favs.shown.len();
+            let editable = !self.favs.unusable;
+            return vec![
+                ("Move up", A::FavouriteUp(i), editable && i > 0),
+                ("Move down", A::FavouriteDown(i), editable && i + 1 < n),
+                ("Remove from Favourites", A::RemoveFavourite(i), editable),
+            ];
+        }
         if self.in_trash() {
             return match kind {
                 MenuKind::Items => vec![
                     ("Restore", A::Restore, any),
                     ("Delete for good", A::DeleteForGood, any),
                 ],
-                MenuKind::Background | MenuKind::Toolbar => {
+                MenuKind::Background | MenuKind::Toolbar | MenuKind::Favourite(_) => {
                     vec![("Empty Trash", A::EmptyTrash, !self.shown.is_empty())]
                 }
             };
@@ -689,9 +761,14 @@ impl FilesApp {
                     ("Copy", A::Copy, any),
                     ("Rename", A::Rename, any && folder),
                     ("Move to Trash", A::Trash, any && folder),
+                    (
+                        "Add to Favourites",
+                        A::AddFavourite,
+                        self.can_add_favourites(),
+                    ),
                 ]
             }
-            MenuKind::Background | MenuKind::Toolbar => vec![
+            MenuKind::Background | MenuKind::Toolbar | MenuKind::Favourite(_) => vec![
                 ("New folder", A::NewFolder, folder),
                 ("Paste", A::Paste, paste),
             ],
@@ -753,6 +830,56 @@ impl FilesApp {
             A::Restore => self.restore_selection(),
             A::DeleteForGood => self.trash_selection(true),
             A::EmptyTrash => self.empty_trash(),
+            A::AddFavourite => self.add_favourites(self.chosen(), None),
+            A::FavouriteUp(i) => {
+                if let Some(i) = self.menu_favourite(i) {
+                    self.favourite_up(i);
+                }
+            }
+            A::FavouriteDown(i) => {
+                if let Some(i) = self.menu_favourite(i) {
+                    self.favourite_down(i);
+                }
+            }
+            A::RemoveFavourite(i) => {
+                if let Some(i) = self.menu_favourite(i) {
+                    self.remove_favourite(i);
+                }
+            }
+        }
+    }
+
+    /// Whether "Add to Favourites" can act: every chosen item is a folder and one at
+    /// least is not a favourite yet (never in the Trash or Recent).
+    fn can_add_favourites(&self) -> bool {
+        if self.favs.unusable || self.in_trash() {
+            return false;
+        }
+        let chosen = self.chosen();
+        !chosen.is_empty()
+            && chosen.iter().all(|p| {
+                self.all
+                    .iter()
+                    .find(|it| &it.path == p)
+                    .is_some_and(|it| it.entry.kind == Kind::Folder)
+            })
+            && chosen.iter().any(|p| !self.is_favourite(p))
+    }
+
+    /// The rows of a menu as it would open now: label and enabled (tests).
+    pub fn menu_labels(&self, kind: MenuKind) -> Vec<(&'static str, bool)> {
+        self.menu_rows(kind)
+            .into_iter()
+            .map(|(l, _, on)| (l, on))
+            .collect()
+    }
+
+    /// Does the action of the menu row `label` of a menu of `kind` (tests).
+    pub fn menu_choose(&mut self, kind: MenuKind, label: &str) {
+        if let Some((_, action, true)) =
+            self.menu_rows(kind).into_iter().find(|(l, ..)| *l == label)
+        {
+            self.menu_action(action, None);
         }
     }
 

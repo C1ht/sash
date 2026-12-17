@@ -462,6 +462,15 @@ change this file without the owner's approval.
   the same zbus; text from it is client text.
 - What Files remembers (grid or list, density, the details pane, the sort) is kept in
   a file of mode 0600 under ~/.local/state/sash/, never folder contents or names.
+- Favourites (owner, 2026-12-17): the sidebar's Favourites are the shared GTK bookmarks
+  file ($XDG_CONFIG_HOME/gtk-3.0/bookmarks), so other apps' file dialogs show the same
+  folders. Home stays first and fixed; with no file, Documents, Downloads and Pictures
+  show and the first change writes them. Only local file:// folders show; every other
+  line is kept as it is. Add (a folder's menu, or a drop between rows), remove (with
+  Undo), reorder (drag, the menu's Move up and Move down, Alt+Up and Alt+Down). Written
+  atomically keeping the file's mode (new: 0600, its folder 0700); a link is never
+  replaced; read with caps (64 KiB, 4096 lines, 34 shown). Paths and labels are client
+  text, never logged or recorded; Files' own state file still holds no folder names.
 - .desktop parsing, the default-app rules and launching move from sash-shell into
   sash-ui (no new crate).
 - Opening a folder in Files (owner, 2026-12-16): Files offers itself for folders in
@@ -591,6 +600,22 @@ change this file without the owner's approval.
   network.
 - Expressions, results and the history are the user's data: never logged or
   recorded.
+
+## The launcher by keyboard and dragging apps to the desktop (owner, 2026-12-17)
+
+- The selection is sash-ui's keyboard focus (its focus ring and state). From the search
+  field Down enters the grid; arrows move by position (Left and Right within a row, Up
+  and Down by row, then the recent files and the footer); Home, End, Page Up and Page
+  Down; Enter opens, the Menu key or Shift+F10 opens the app's menu, Escape closes.
+  Typing always edits the search and selects the first result; Space in the field types
+  a space.
+- An app pressed and moved 8 px in the launcher, while desktop items are on, starts the
+  compositor's drag of a private marker type from the launcher's surface; the launcher
+  is hidden (not closed) until the drag ends, because a drag ends when the surface it
+  started on goes away. A drop on the desktop adds the app's shortcut at the cell under
+  the pointer (else the next free cell), like Add to desktop; anywhere else, or Escape,
+  makes nothing.
+- Desktop entries may have up to 2048 keys in a group (Firefox's has 567).
 
 ## Desktop items (owner, 2026-12-15)
 

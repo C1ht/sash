@@ -233,6 +233,12 @@ pub struct Shell {
     dock_size: (u32, u32),
     pub launcher: Launcher,
     launcher_surface: Option<SurfaceId>,
+    /// An app dragged out of the launcher towards the desktop: its desktop file id
+    /// (indices change when the apps are read again), until the drag ends.
+    launcher_drag: Option<String>,
+    /// The launcher is out of the way of its drag: 1 x 1, drawing nothing, until the
+    /// drag ends (destroying it at once ended the compositor's drag in the tests).
+    launcher_hidden: bool,
     pub recents: Vec<Recent>,
     loader: Rc<RefCell<IconLoader>>,
     /// The settings as the compositor sent them (sash_settings_v1).
@@ -603,6 +609,8 @@ impl Shell {
             glass_job: None,
             lock_scale: 1.0,
             launcher_surface: None,
+            launcher_drag: None,
+            launcher_hidden: false,
             recents,
             dock_surface: None,
             wallpaper_surface: None,
@@ -680,7 +688,7 @@ impl Shell {
     fn refresh_dock(&mut self, ctl: &mut Ctl) {
         let now = clock::now();
         self.dock
-            .update(&self.apps, &self.windows, self.launcher_open, now);
+            .update(&self.apps, &self.windows, self.launcher_shown(), now);
         let size = self.dock.size();
         if size != self.dock_size {
             self.dock_size = size;
@@ -739,7 +747,7 @@ impl Shell {
             self.menu.as_ref().map(|m| &m.owner),
             Some(Owner::DockApp(_) | Owner::DockWindow(_) | Owner::TrayMore | Owner::TrayMenu(_))
         );
-        dock_menu || self.popover.is_some() || self.launcher_open || self.drag.is_some()
+        dock_menu || self.popover.is_some() || self.launcher_shown() || self.drag.is_some()
     }
 
     /// The hiding dock (`dock.autohide`): shown at once while the pointer is on it or
@@ -2091,6 +2099,8 @@ impl Shell {
             })
             .collect();
         self.launcher.reset(&self.apps, files);
+        // Apps are dragged out only onto the desktop's items (none while they are off).
+        self.launcher.set_drag_out(self.desktop.is_some());
         // Beside the dock: above a bottom dock, next to a side one (vertically centred).
         let surface = ctl.create_layer(PanelSpec {
             layer: Layer::Overlay,
@@ -2154,7 +2164,13 @@ impl Shell {
             ctl.destroy(surface);
         }
         self.launcher_open = false;
+        self.launcher_hidden = false;
         self.refresh_dock(ctl);
+    }
+
+    /// Whether the launcher shows (open, and not out of the way of a drag).
+    pub fn launcher_shown(&self) -> bool {
+        self.launcher_open && !self.launcher_hidden
     }
 
     /// Starts app `index` (with an activation token) and remembers it in Recent.
@@ -2371,6 +2387,7 @@ impl Shell {
                     }
                 }
                 Request::Close => self.close_launcher(ctl),
+                Request::Drag(index) => self.drag_from_launcher(index, ctl),
                 Request::Menu(index, anchor) => {
                     if let Some(parent) = self.launcher_surface {
                         let desktop = self.desktop.is_some();
@@ -2498,7 +2515,11 @@ impl App for Shell {
             // Nothing to see: it only notices the pointer.
             canvas.clear();
         } else if Some(surface) == self.launcher_surface {
-            self.launcher.ui.draw(canvas);
+            if self.launcher_hidden {
+                canvas.clear();
+            } else {
+                self.launcher.ui.draw(canvas);
+            }
         } else if Some(surface) == self.menu_surface {
             if let Some(menu) = &mut self.menu {
                 menu.ui.draw(canvas);
@@ -2912,9 +2933,12 @@ impl Shell {
                         View::configure(&mut menu.ui, size);
                     }
                 } else if Some(surface) == self.launcher_surface {
-                    // A short output gives a shorter launcher: fewer grid rows.
-                    self.launcher.fit(size.1 as i32, &self.apps);
-                    View::configure(&mut self.launcher.ui, size);
+                    // Hidden for its drag (1 x 1): its page keeps its size.
+                    if !self.launcher_hidden {
+                        // A short output gives a shorter launcher: fewer grid rows.
+                        self.launcher.fit(size.1 as i32, &self.apps);
+                        View::configure(&mut self.launcher.ui, size);
+                    }
                 } else if let Some(i) = self.banner_index(surface) {
                     self.banners[i].pixels = size;
                     View::configure(&mut self.banners[i].banner.ui, size);
@@ -2982,6 +3006,7 @@ impl Shell {
                 if Some(surface) == self.launcher_surface {
                     self.launcher_surface = None;
                     self.launcher_open = false;
+                    self.launcher_hidden = false;
                 }
                 if Some(surface) == self.popover_surface {
                     self.popover_surface = None;
@@ -3097,7 +3122,12 @@ impl Shell {
                 } else if Some(surface) == self.consent_surface() {
                     self.consent_input(input, now, ctl);
                 } else if Some(surface) == self.launcher_surface {
-                    let damage = View::input(&mut self.launcher.ui, input, now);
+                    self.launcher_drag_input(&input, ctl);
+                    if self.launcher_hidden {
+                        // Out of the way of its drag: it takes nothing.
+                        return;
+                    }
+                    let damage = self.launcher.input(input, now, &self.apps);
                     for rect in damage.rects() {
                         ctl.damage(surface, *rect);
                     }
@@ -3249,6 +3279,9 @@ impl Shell {
                 if tag == CLOCK_TIMER {
                     self.tick(ctl);
                 }
+                if tag == desktop::LAUNCHER_DRAG_TIMER {
+                    self.launcher_drag_seen(ctl);
+                }
                 if tag == NOTIFY_TIMER {
                     self.notify_timer(ctl);
                 }
@@ -3304,16 +3337,33 @@ impl Shell {
                     self.desktop_pasted(data, ctl);
                 }
             }
-            Event::DragOver { surface, x, y } => self.desktop_drag_over(surface, x, y, ctl),
-            Event::DragLeft { .. } => self.desktop_drag_left(ctl),
+            Event::DragOver { surface, x, y } => {
+                self.launcher_drag_seen(ctl);
+                self.desktop_drag_over(surface, x, y, ctl);
+            }
+            Event::DragLeft { .. } => {
+                self.launcher_drag_seen(ctl);
+                self.desktop_drag_left(ctl);
+            }
             Event::Dropped {
                 surface,
                 x,
                 y,
                 action,
                 data,
-            } => self.desktop_dropped(surface, (x, y), action, data, ctl),
-            Event::DragEnded { .. } => self.desktop_drag_ended(ctl),
+            } => {
+                self.launcher_drag_seen(ctl);
+                if self.launcher_drag.is_some() {
+                    self.launcher_dropped(surface, (x, y), ctl);
+                } else {
+                    self.desktop_dropped(surface, (x, y), action, data, ctl);
+                }
+            }
+            Event::DragEnded { .. } => {
+                self.launcher_drag_seen(ctl);
+                self.launcher_drag_ended(ctl);
+                self.desktop_drag_ended(ctl);
+            }
             Event::Woken { tag } => {
                 if tag == SYSTEM_WAKE {
                     self.system_replies(ctl);

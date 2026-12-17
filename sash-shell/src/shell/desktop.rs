@@ -14,7 +14,7 @@ use std::{
 use sash_files::uri;
 use sash_ui::{
     Edges, Keyboard, Layer, PanelSpec,
-    app::{Ctl, DropAction, Received},
+    app::{Ctl, DropAction, Received, Transfer},
 };
 
 use super::Shell;
@@ -29,6 +29,10 @@ use crate::{
 /// watch's bursts merged into one reading of the folder).
 pub(super) const DESKTOP_WAKE: u64 = 14;
 pub(super) const DESKTOP_TIMER: u64 = 15;
+/// The launcher gets out of the way this long after its drag took the pointer, if no
+/// event of the drag came first (the motion's 144, as the folder's merging).
+pub(super) const LAUNCHER_DRAG_TIMER: u64 = 23;
+const LAUNCHER_DRAG_WAIT: Duration = Duration::from_millis(144);
 /// Changes to the folder within this time are read as one (docs/design.md, "DESKTOP":
 /// PROPOSAL).
 const COALESCE: Duration = Duration::from_millis(144);
@@ -141,7 +145,8 @@ impl Shell {
             dragging: false,
         });
         ctl.set_keyboard(wallpaper, Keyboard::OnDemand);
-        ctl.accept_drops(&[uri::URI_LIST]);
+        // Files from other apps, and apps dragged out of the launcher.
+        ctl.accept_drops(&[uri::URI_LIST, desktop_items::APP_MIME]);
         let size = (self.wallpaper_size.0 as i32, self.wallpaper_size.1 as i32);
         if let Some(d) = &mut self.desktop
             && size.0 > 0
@@ -364,6 +369,117 @@ impl Shell {
         }
         // The watch reads it; without one it is read now.
         self.desktop_changed(ctl);
+    }
+
+    /// An app tile dragged out of the launcher (owner, 2026-12-17): the compositor's
+    /// drag from the launcher's surface, with the app's icon under the pointer and only
+    /// the shell's own marker type (no other app takes it); the launcher closes so the
+    /// desktop shows. A drop on the desktop adds the shortcut there; anywhere else, or
+    /// Escape, ends it with nothing made.
+    pub(super) fn drag_from_launcher(&mut self, index: usize, ctl: &mut Ctl) {
+        let Some(surface) = self.launcher_surface else {
+            return;
+        };
+        let Some(d) = &mut self.desktop else {
+            return;
+        };
+        let Some(id) = self.apps.entries.get(index).map(|e| e.id.clone()) else {
+            return;
+        };
+        let icon = d.desktop.app_drag_picture(index, &self.apps);
+        d.desktop.set_app_drag(true, &self.apps);
+        let transfer = Transfer {
+            data: vec![(desktop_items::APP_MIME.to_owned(), id.clone().into_bytes())],
+        };
+        ctl.start_drag(surface, transfer, true, false, icon);
+        self.launcher_drag = Some(id);
+        // The launcher gets out of the way at the drag's first event
+        // (`launcher_drag_seen`), not here, and is destroyed only when the drag ends.
+        // Seen in sash-wm's tests: destroyed in this batch, the compositor's first
+        // `enter` named a surface the shell no longer had and the connection broke;
+        // destroyed after that `enter`, the drag ended at once (sash-wm's cancel and
+        // drop paths did not run: the pointer grab went with the surface).
+    }
+
+    /// The drag the launcher started has been heard of (an event of the compositor's
+    /// drag, or the pointer taken from the launcher a while ago): the launcher gets out
+    /// of the way (1 x 1, nothing drawn, no blur, no input) so the desktop shows; it
+    /// closes when the drag ends.
+    pub(super) fn launcher_drag_seen(&mut self, ctl: &mut Ctl) {
+        if self.launcher_drag.is_none() || !self.launcher_open || self.launcher_hidden {
+            return;
+        }
+        let Some(surface) = self.launcher_surface else {
+            return;
+        };
+        // Its menu goes first (a popup never outlives its parent's place).
+        if matches!(
+            self.menu.as_ref().map(|m| &m.owner),
+            Some(Owner::LauncherApp(_) | Owner::LauncherPower)
+        ) {
+            self.close_menu(ctl);
+        }
+        self.launcher_hidden = true;
+        self.blur(Some(surface), (0, 0), 0, ctl);
+        ctl.resize(surface, (1, 1), 0);
+        ctl.damage_all(surface);
+        self.refresh_dock(ctl);
+    }
+
+    /// Input on the launcher while its drag starts: the compositor's drag takes the
+    /// pointer from it (a leave), so a release reaching it means the drag was refused
+    /// (nothing is dragged); a leave hides it after LAUNCHER_DRAG_WAIT unless the
+    /// drag's first event hides it before (the drag went over another app's window).
+    pub(super) fn launcher_drag_input(&mut self, input: &sash_ui::Input, ctl: &mut Ctl) {
+        if self.launcher_drag.is_none() {
+            return;
+        }
+        match input {
+            sash_ui::Input::Pointer(sash_ui::Pointer::Release { .. }) => {
+                self.launcher_drag = None;
+                if let Some(d) = &mut self.desktop {
+                    d.desktop.set_app_drag(false, &self.apps);
+                }
+                self.flush_desktop(ctl);
+            }
+            sash_ui::Input::Pointer(sash_ui::Pointer::Leave) => {
+                ctl.timer(LAUNCHER_DRAG_TIMER, LAUNCHER_DRAG_WAIT);
+            }
+            _ => {}
+        }
+    }
+
+    /// The launcher's app was dropped on one of the shell's surfaces.
+    pub(super) fn launcher_dropped(
+        &mut self,
+        surface: sash_ui::app::SurfaceId,
+        (x, y): (f64, f64),
+        ctl: &mut Ctl,
+    ) {
+        let index = self
+            .launcher_drag
+            .as_deref()
+            .and_then(|id| self.apps.by_id(id));
+        if let Some(d) = &mut self.desktop
+            && let Some(index) = index
+            && Some(surface) == self.wallpaper_surface
+        {
+            d.desktop.app_dropped(x, y, index, &self.apps);
+        }
+        self.flush_desktop(ctl);
+    }
+
+    /// A drag the shell started ended: the launcher's, if it was one.
+    pub(super) fn launcher_drag_ended(&mut self, ctl: &mut Ctl) {
+        if self.launcher_drag.take().is_some() {
+            if let Some(d) = &mut self.desktop {
+                d.desktop.set_app_drag(false, &self.apps);
+            }
+            self.flush_desktop(ctl);
+        }
+        if self.launcher_hidden {
+            self.close_launcher(ctl);
+        }
     }
 
     /// The folder changed (the watch, or an operation): read it again soon, merged.
