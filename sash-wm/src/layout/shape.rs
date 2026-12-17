@@ -16,7 +16,7 @@ use super::Rect;
 
 /// The window corner radius (owner, M18a: 13, was 10): a constant; debug builds may
 /// override it.
-pub const RADIUS: i32 = 13;
+pub const RADIUS: i32 = sash_theme::WINDOW_RADIUS;
 
 /// A rectangle with a radius per corner, in physical pixels.
 #[derive(Clone, Copy, Debug, PartialEq)]

@@ -5,10 +5,11 @@
 use std::{
     ffi::OsString,
     io::{ErrorKind, Read},
+    os::fd::AsRawFd,
     os::unix::net::UnixStream,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicI32, AtomicUsize, Ordering},
     },
 };
 
@@ -24,6 +25,7 @@ use smithay::{
 use crate::{
     limits::{self, Slot},
     server::Server,
+    traffic::Traffic,
     trust::Privileged,
 };
 
@@ -39,6 +41,11 @@ pub struct ClientState {
     pub binds: AtomicUsize,
     /// Taken when the client disconnects.
     watch: Mutex<Option<Watch>>,
+    /// The client's process id from the socket's credentials, for the logs (0: not
+    /// known). Never used to decide anything.
+    pub pid: AtomicI32,
+    /// What sash-wm sent it, counted by kind (traffic.rs).
+    pub traffic: Traffic,
 }
 
 /// What sash-wm keeps per connection to tell why it ended, and its slot in the
@@ -61,6 +68,24 @@ impl Watch {
             _slot: slot,
             cut_off,
         })
+    }
+
+    /// Bytes the client has not read yet, as the kernel counts them (with its
+    /// per-write overhead), and bytes of requests sash-wm has not read: (out, in).
+    fn queued(&self) -> (i32, i32) {
+        let fd = self.peer.as_raw_fd();
+        let (mut out, mut inq) = (-1i32, -1i32);
+        // SAFETY: both ioctls only write one int through a valid pointer, on a socket
+        // descriptor this struct owns.
+        unsafe {
+            if nix::libc::ioctl(fd, nix::libc::TIOCOUTQ, &mut out) != 0 {
+                out = -1;
+            }
+            if nix::libc::ioctl(fd, nix::libc::FIONREAD, &mut inq) != 0 {
+                inq = -1;
+            }
+        }
+        (out, inq)
     }
 
     /// Whether the client still holds its end of the connection (it may also have
@@ -91,6 +116,18 @@ impl ClientState {
         }
     }
 
+    /// Who the client is, for logs: a privileged program's name and pid, else "app"
+    /// and its pid. Never a title or an app id.
+    pub fn who(&self) -> String {
+        match &self.privileged {
+            Some(p) => format!("{} (pid {})", p.program, p.pid),
+            None => match self.pid.load(Ordering::Relaxed) {
+                0 => "app (pid unknown)".into(),
+                pid => format!("app (pid {pid})"),
+            },
+        }
+    }
+
     pub fn xdg_wm_base(&self) -> Option<XdgWmBase> {
         self.xdg_wm_base.lock().ok()?.clone()
     }
@@ -114,14 +151,25 @@ impl ClientData for ClientState {
         let watch = self.watch.lock().ok().and_then(|mut watch| watch.take());
         if let Some(watch) = watch
             && matches!(reason, DisconnectReason::ConnectionClosed)
-            && watch.client_end_open()
         {
-            watch.cut_off.fetch_add(1, Ordering::Relaxed);
-            tracing::warn!(
-                ?client,
-                limit = limits::EVENT_BUFFER,
-                "client cut off: its unread events filled the buffer, or it sent malformed data"
-            );
+            // Taken before `client_end_open` reads from the connection.
+            let (unread_by_client, unread_requests) = watch.queued();
+            if watch.client_end_open() {
+                watch.cut_off.fetch_add(1, Ordering::Relaxed);
+                let (recent, total) = self.traffic.recent();
+                // Unread bytes near the socket's whole buffer: it stopped reading; few:
+                // it sent something malformed (or the server failed to write).
+                tracing::warn!(
+                    ?client,
+                    who = %self.who(),
+                    limit = limits::EVENT_BUFFER,
+                    unread_by_client,
+                    unread_requests,
+                    "client cut off: its unread events filled the buffer, or it sent \
+                     malformed data; sent in the last 2 s: {recent}; since it connected: \
+                     {total}"
+                );
+            }
         }
         if let Some(privileged) = &self.privileged {
             privileged.closed();
@@ -153,8 +201,14 @@ pub fn listen(
             };
             let watch = Watch::new(&stream, Some(slot), server.connections.cut_off.clone());
             let data = Arc::new(ClientState::watched(watch));
-            if let Err(err) = server.display.handle().insert_client(stream, data) {
-                tracing::warn!(%err, "could not add client");
+            let handle = server.display.handle();
+            match handle.clone().insert_client(stream, data.clone()) {
+                Ok(client) => {
+                    if let Ok(credentials) = client.get_credentials(&handle) {
+                        data.pid.store(credentials.pid, Ordering::Relaxed);
+                    }
+                }
+                Err(err) => tracing::warn!(%err, "could not add client"),
             }
         })
         .map_err(|err| err.error)?;

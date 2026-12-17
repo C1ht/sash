@@ -48,7 +48,12 @@ impl XdgShellHandler for Sash {
     }
 
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
-        self.add_toplevel(Window::new_wayland_window(surface));
+        let kde = self.take_kde_pending(surface.wl_surface());
+        self.add_toplevel(Window::new_wayland_window(surface.clone()));
+        // A KDE server-decoration mode asked for before the toplevel existed.
+        if let Some(server_side) = kde {
+            self.set_server_side(&surface, server_side, false);
+        }
     }
 
     /// The title is untrusted client text: kept for the bar, never logged (titles.rs).

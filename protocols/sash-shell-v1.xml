@@ -27,7 +27,7 @@
     Versions 14 and 15 are other features' numbers.
   </description>
 
-  <interface name="sash_shell_v1" version="17">
+  <interface name="sash_shell_v1" version="18">
     <description summary="window state and actions for the shell">
       Bound once by the shell. Right after the bind, sash-wm sends window_state
       for every listed window. Unknown identifiers in requests are ignored.
@@ -278,6 +278,16 @@
       </description>
       <arg name="source" type="object" interface="wl_data_source"/>
     </request>
+
+    <event name="capture_sessions" since="18">
+      <description summary="how many screen capture sessions are live">
+        Sent after the bind and whenever the number changes: the
+        ext-image-copy-capture-v1 sessions sash-wm serves (screen sharing), counted
+        by sash-wm itself, so the shell's recording indicator never depends on the
+        shell's own bookkeeping. A single screenshot is not a session.
+      </description>
+      <arg name="count" type="uint"/>
+    </event>
 
     <event name="window_state">
       <description summary="a window's state changed (or is sent after the bind)"/>

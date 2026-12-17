@@ -259,5 +259,5 @@ impl Dispatch<ZwlrLayerSurfaceV1, ()> for Events {
     }
 }
 
-delegate_noop!(Events: ignore WlOutput);
+// wl_output events: client/hints.rs (the scale).
 delegate_noop!(Events: ignore WlRegion);

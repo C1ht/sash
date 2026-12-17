@@ -11,8 +11,15 @@
 //!   another owner (as the notification server).
 //! - Keys: `color-scheme` (u: 1 dark, 2 light; "automatic" is dark until a source
 //!   exists, as in Sash) and `accent-color` ((ddd), sRGB 0 to 1, the accent of the
-//!   current mode). Nothing else is answered: an unknown namespace or key is the
-//!   portal's NotFound error.
+//!   current mode). For GTK (owner, 2026-12-17; docs/gtk-theme-investigation.md):
+//!   `org.gnome.desktop.interface` `gtk-theme` (Sash's GTK theme for the appearance
+//!   and accent, `sash_theme::gtk_theme_name`) and `font-name` (Manrope at the
+//!   interface font size, `sash_theme::gtk_font_name`), and
+//!   `org.gnome.desktop.wm.preferences` `button-layout` (`close,maximize:`: Sash's
+//!   buttons on the left). Nothing else is answered: an unknown namespace or key is the
+//!   portal's NotFound error, and xdg-desktop-portal then asks the next backend (gtk)
+//!   for it, key by key (its Read falls through; its ReadAll merges per key, this
+//!   backend winning).
 //! - `org.freedesktop.impl.portal.Lockdown` on the same name and path (owner,
 //!   2026-12-16): `disable-location`, `disable-camera` and `disable-microphone` are
 //!   true while `privacy.location`, `privacy.camera` and `privacy.microphone` are off,
@@ -50,6 +57,19 @@ pub const LOCKDOWN: &str = "org.freedesktop.impl.portal.Lockdown";
 pub const APPEARANCE: &str = "org.freedesktop.appearance";
 const COLOR_SCHEME: &str = "color-scheme";
 const ACCENT_COLOR: &str = "accent-color";
+pub const GNOME_INTERFACE: &str = "org.gnome.desktop.interface";
+pub const GNOME_WM: &str = "org.gnome.desktop.wm.preferences";
+const GTK_THEME: &str = "gtk-theme";
+const FONT_NAME: &str = "font-name";
+const BUTTON_LAYOUT: &str = "button-layout";
+/// Every key answered, by namespace.
+const KEYS: [(&str, &str); 5] = [
+    (APPEARANCE, COLOR_SCHEME),
+    (APPEARANCE, ACCENT_COLOR),
+    (GNOME_INTERFACE, GTK_THEME),
+    (GNOME_INTERFACE, FONT_NAME),
+    (GNOME_WM, BUTTON_LAYOUT),
+];
 /// A call that takes longer than this is given up (the portal waits on us).
 const TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -59,22 +79,22 @@ pub struct Appearance {
     pub dark: bool,
     /// sRGB, each 0 to 1.
     pub accent: (f64, f64, f64),
+    /// The GTK theme for the appearance and accent.
+    pub gtk_theme: &'static str,
+    /// The interface font size (the setting font.size), in px.
+    pub font_px: u32,
 }
 
 impl Default for Appearance {
     fn default() -> Self {
-        Self {
-            dark: true,
-            accent: rgb(sash_theme::Accent::default()
-                .color(sash_theme::Mode::Dark)
-                .rgb),
-        }
+        Self::from_settings("dark", "", "")
     }
 }
 
 impl Appearance {
-    /// From the settings' values ("appearance", "accent"), as the shell reads them.
-    pub fn from_settings(appearance: &str, accent: &str) -> Self {
+    /// From the settings' values ("appearance", "accent", "font.size"), as the shell
+    /// reads them; an unknown accent is the default one, an unknown size the base size.
+    pub fn from_settings(appearance: &str, accent: &str, font_size: &str) -> Self {
         let dark = appearance != "light";
         let mode = if dark {
             sash_theme::Mode::Dark
@@ -82,9 +102,16 @@ impl Appearance {
             sash_theme::Mode::Light
         };
         let accent = sash_theme::Accent::from_key(accent).unwrap_or_default();
+        // As the shell reads it (sash-wm validates the value; the family is Manrope,
+        // Sash's interface font: there is no family setting).
+        let font_px = font_size
+            .parse::<u32>()
+            .unwrap_or(sash_ui::tree::BASE_FONT_SIZE);
         Self {
             dark,
             accent: rgb(accent.color(mode).rgb),
+            gtk_theme: sash_theme::gtk_theme_name(mode, accent),
+            font_px,
         }
     }
 
@@ -92,19 +119,31 @@ impl Appearance {
         if self.dark { 1 } else { 2 }
     }
 
-    fn value(&self, key: &str) -> Option<OwnedValue> {
-        match key {
-            COLOR_SCHEME => Some(OwnedValue::from(self.color_scheme())),
-            ACCENT_COLOR => OwnedValue::try_from(Value::from(self.accent)).ok(),
+    fn value(&self, namespace: &str, key: &str) -> Option<OwnedValue> {
+        let string = |s: &str| OwnedValue::try_from(Value::from(s)).ok();
+        match (namespace, key) {
+            (APPEARANCE, COLOR_SCHEME) => Some(OwnedValue::from(self.color_scheme())),
+            (APPEARANCE, ACCENT_COLOR) => OwnedValue::try_from(Value::from(self.accent)).ok(),
+            (GNOME_INTERFACE, GTK_THEME) => string(self.gtk_theme),
+            (GNOME_INTERFACE, FONT_NAME) => string(&sash_theme::gtk_font_name(self.font_px)),
+            (GNOME_WM, BUTTON_LAYOUT) => string(sash_theme::GTK_BUTTON_LAYOUT),
             _ => None,
         }
     }
 
-    fn all(&self) -> HashMap<String, OwnedValue> {
-        [COLOR_SCHEME, ACCENT_COLOR]
-            .into_iter()
-            .filter_map(|k| self.value(k).map(|v| (k.to_owned(), v)))
-            .collect()
+    /// Every namespace `patterns` matches, with its keys.
+    fn all(&self, patterns: &[String]) -> HashMap<String, HashMap<String, OwnedValue>> {
+        let mut out: HashMap<String, HashMap<String, OwnedValue>> = HashMap::new();
+        for (ns, key) in KEYS {
+            if (patterns.is_empty() || patterns.iter().any(|p| matches(p, ns)))
+                && let Some(v) = self.value(ns, key)
+            {
+                out.entry(ns.to_owned())
+                    .or_default()
+                    .insert(key.to_owned(), v);
+            }
+        }
+        out
     }
 }
 
@@ -177,19 +216,12 @@ struct Interface(Arc<Mutex<Appearance>>);
 impl Interface {
     #[zbus(name = "ReadAll")]
     fn read_all(&self, namespaces: Vec<String>) -> HashMap<String, HashMap<String, OwnedValue>> {
-        let wanted = namespaces.is_empty() || namespaces.iter().any(|p| matches(p, APPEARANCE));
-        let mut out = HashMap::new();
-        if wanted {
-            out.insert(APPEARANCE.to_owned(), self.0.lock().unwrap().all());
-        }
-        out
+        self.0.lock().unwrap().all(&namespaces)
     }
 
     #[zbus(name = "Read")]
     fn read(&self, namespace: &str, key: &str) -> Result<OwnedValue, PortalError> {
-        let value = (namespace == APPEARANCE)
-            .then(|| self.0.lock().unwrap().value(key))
-            .flatten();
+        let value = self.0.lock().unwrap().value(namespace, key);
         // The error text names no app data: only the fixed words.
         value.ok_or_else(|| PortalError::NotFound("Requested setting not found".into()))
     }
@@ -243,7 +275,10 @@ impl LockdownInterface {
 
 /// What the UI thread hands the sending thread.
 enum Outgoing {
-    Setting(&'static str, OwnedValue),
+    /// The shell ended a screen cast: its session's Closed signal (crate::screencast).
+    CastEnded(String),
+    /// A namespace, a key and its new value.
+    Setting(&'static str, &'static str, OwnedValue),
     Lockdown(Vec<(&'static str, bool)>),
 }
 
@@ -263,6 +298,8 @@ pub struct Portal {
     lockdown: Arc<Mutex<Lockdown>>,
     /// The Screenshot and Access backends' requests (crate::portal_access).
     pub requests: crate::portal_access::Requests,
+    /// The ScreenCast backend's sessions and requests (crate::screencast).
+    pub casts: crate::screencast::Casts,
     outgoing: Option<Sender<Outgoing>>,
     status: Arc<Mutex<Status>>,
 }
@@ -279,11 +316,13 @@ impl Portal {
         let locked = lockdown.clone();
         let requests = crate::portal_access::Requests::session();
         let asked = requests.clone();
+        let casts = crate::screencast::Casts::default();
+        let cast = casts.clone();
         let spawned = std::thread::Builder::new()
             .name("sash-portal".into())
             .spawn(move || {
                 let Ok(connection) = zbus::blocking::connection::Builder::session()
-                    .and_then(|b| build(b, served, locked, asked))
+                    .and_then(|b| build(b, served, locked, asked, cast))
                 else {
                     *set.lock().unwrap() = Status::NoBus;
                     return;
@@ -301,6 +340,7 @@ impl Portal {
             shared,
             lockdown,
             requests,
+            casts,
             outgoing: Some(tx),
             status,
         }
@@ -313,15 +353,21 @@ impl Portal {
         let lockdown = Arc::new(Mutex::new(Lockdown::default()));
         // Tests set their own folder for pictures (`requests.set_pictures`).
         let requests = crate::portal_access::Requests::default();
-        let (connection, status) =
-            match build(builder, shared.clone(), lockdown.clone(), requests.clone()) {
-                Ok(c) if take_name => {
-                    let status = claim(&c);
-                    (Some(c), status)
-                }
-                Ok(c) => (Some(c), Status::Serving),
-                Err(_) => (None, Status::NoBus),
-            };
+        let casts = crate::screencast::Casts::default();
+        let (connection, status) = match build(
+            builder,
+            shared.clone(),
+            lockdown.clone(),
+            requests.clone(),
+            casts.clone(),
+        ) {
+            Ok(c) if take_name => {
+                let status = claim(&c);
+                (Some(c), status)
+            }
+            Ok(c) => (Some(c), Status::Serving),
+            Err(_) => (None, Status::NoBus),
+        };
         let outgoing = connection
             .filter(|_| status == Status::Serving)
             .and_then(|connection| {
@@ -336,6 +382,7 @@ impl Portal {
             shared,
             lockdown,
             requests,
+            casts,
             outgoing,
             status: Arc::new(Mutex::new(status)),
         }
@@ -348,6 +395,7 @@ impl Portal {
             shared: Arc::new(Mutex::new(Appearance::default())),
             lockdown: Arc::new(Mutex::new(Lockdown::default())),
             requests: crate::portal_access::Requests::default(),
+            casts: crate::screencast::Casts::default(),
             outgoing: None,
             status: Arc::new(Mutex::new(Status::NoBus)),
         }
@@ -357,6 +405,14 @@ impl Portal {
         *self.status.lock().unwrap()
     }
 
+    /// The shell ended screen cast `id` (Stop in the dock, its source gone): the app's
+    /// session is closed (its Closed signal), so the portal tells the app.
+    pub fn cast_ended(&self, id: u64) {
+        if let (Some(path), Some(tx)) = (self.casts.ended(id), &self.outgoing) {
+            let _ = tx.send(Outgoing::CastEnded(path));
+        }
+    }
+
     /// The appearance now: kept for the next calls, and SettingChanged for each key
     /// that changed.
     pub fn set(&self, now: Appearance) {
@@ -364,11 +420,11 @@ impl Portal {
         let Some(tx) = &self.outgoing else {
             return;
         };
-        for key in [COLOR_SCHEME, ACCENT_COLOR] {
-            if before.value(key) != now.value(key)
-                && let Some(v) = now.value(key)
+        for (ns, key) in KEYS {
+            if before.value(ns, key) != now.value(ns, key)
+                && let Some(v) = now.value(ns, key)
             {
-                let _ = tx.send(Outgoing::Setting(key, v));
+                let _ = tx.send(Outgoing::Setting(ns, key, v));
             }
         }
     }
@@ -398,6 +454,7 @@ fn build(
     shared: Arc<Mutex<Appearance>>,
     lockdown: Arc<Mutex<Lockdown>>,
     requests: crate::portal_access::Requests,
+    casts: crate::screencast::Casts,
 ) -> zbus::Result<zbus::blocking::Connection> {
     use crate::portal_access::{AccessInterface, ScreenshotInterface};
     builder
@@ -406,6 +463,7 @@ fn build(
         .serve_at(PATH, LockdownInterface(lockdown))?
         .serve_at(PATH, ScreenshotInterface(requests.clone()))?
         .serve_at(PATH, AccessInterface(requests))?
+        .serve_at(PATH, crate::screencast::ScreenCastInterface(casts))?
         .build()
 }
 
@@ -422,6 +480,7 @@ fn claim(connection: &zbus::blocking::Connection) -> Status {
             let _ = server.remove::<LockdownInterface, _>(PATH);
             let _ = server.remove::<ScreenshotInterface, _>(PATH);
             let _ = server.remove::<AccessInterface, _>(PATH);
+            let _ = server.remove::<crate::screencast::ScreenCastInterface, _>(PATH);
             Status::Taken
         }
     }
@@ -431,13 +490,14 @@ fn claim(connection: &zbus::blocking::Connection) -> Status {
 fn send_all(connection: &zbus::blocking::Connection, rx: Receiver<Outgoing>) {
     for message in rx {
         match message {
-            Outgoing::Setting(key, value) => {
+            Outgoing::CastEnded(path) => crate::screencast::emit_closed(connection, &path),
+            Outgoing::Setting(ns, key, value) => {
                 let _ = connection.emit_signal(
                     None::<zbus::names::BusName<'_>>,
                     PATH,
                     INTERFACE,
                     "SettingChanged",
-                    &(APPEARANCE, key, Value::from(value)),
+                    &(ns, key, Value::from(value)),
                 );
             }
             Outgoing::Lockdown(changed) => {
@@ -507,35 +567,41 @@ mod tests {
 
     #[test]
     fn the_values_follow_the_settings() {
-        assert_eq!(Appearance::from_settings("dark", "teal").color_scheme(), 1);
         assert_eq!(
-            Appearance::from_settings("automatic", "teal").color_scheme(),
+            Appearance::from_settings("dark", "teal", "13").color_scheme(),
             1
         );
-        assert_eq!(Appearance::from_settings("light", "teal").color_scheme(), 2);
+        assert_eq!(
+            Appearance::from_settings("automatic", "teal", "13").color_scheme(),
+            1
+        );
+        assert_eq!(
+            Appearance::from_settings("light", "teal", "13").color_scheme(),
+            2
+        );
         // Teal is #5EC4BE dark and #0B6E6E light (docs/design.md).
         let close = |a: (f64, f64, f64), b: (f64, f64, f64)| {
             (a.0 - b.0).abs() < 1e-9 && (a.1 - b.1).abs() < 1e-9 && (a.2 - b.2).abs() < 1e-9
         };
         assert!(close(
-            Appearance::from_settings("dark", "teal").accent,
+            Appearance::from_settings("dark", "teal", "13").accent,
             (94.0 / 255.0, 196.0 / 255.0, 190.0 / 255.0)
         ));
         assert!(close(
-            Appearance::from_settings("light", "teal").accent,
+            Appearance::from_settings("light", "teal", "13").accent,
             (11.0 / 255.0, 110.0 / 255.0, 110.0 / 255.0)
         ));
         // An unknown accent is the default one.
         assert_eq!(
-            Appearance::from_settings("dark", "nonsense"),
-            Appearance::from_settings("dark", "teal")
+            Appearance::from_settings("dark", "nonsense", "13"),
+            Appearance::from_settings("dark", "teal", "13")
         );
     }
 
     #[test]
     fn read_and_read_all_answer_as_the_spec_says() {
         let (portal, client) = pair();
-        portal.set(Appearance::from_settings("light", "teal"));
+        portal.set(Appearance::from_settings("light", "teal", "13"));
         assert_eq!(
             scheme(&read(&client, APPEARANCE, "color-scheme").unwrap()),
             2
@@ -548,7 +614,9 @@ mod tests {
         // Unknown keys and namespaces: the portal's NotFound.
         for (ns, key) in [
             (APPEARANCE, "contrast"),
-            ("org.gnome.desktop.interface", "gtk-theme"),
+            ("org.gnome.desktop.interface", "icon-theme"),
+            ("org.gnome.desktop.wm.preferences", "theme"),
+            ("org.kde.kdeglobals", "gtk-theme"),
         ] {
             match read(&client, ns, key) {
                 Err(zbus::Error::MethodError(name, _, _)) => {
@@ -564,7 +632,7 @@ mod tests {
             assert_eq!(scheme(&ns["color-scheme"]), 2, "{patterns:?}");
             assert!(ns.contains_key("accent-color"));
         }
-        assert!(read_all(&client, &["org.gnome.*", "org.kde.kdeglobals"]).is_empty());
+        assert!(read_all(&client, &["org.kde.*", "org.freedesktop.other"]).is_empty());
         // The version property.
         let version: u32 = client
             .call_method(
@@ -589,30 +657,101 @@ mod tests {
         let proxy =
             zbus::blocking::Proxy::new(&client, "org.example.None", PATH, INTERFACE).unwrap();
         let mut changes = proxy.receive_signal("SettingChanged").unwrap();
-        portal.set(Appearance::from_settings("dark", "teal"));
+        portal.set(Appearance::from_settings("dark", "teal", "13"));
         // Light: both the scheme and the accent (teal differs per mode) change.
-        portal.set(Appearance::from_settings("light", "teal"));
+        portal.set(Appearance::from_settings("light", "teal", "13"));
         // The same again: nothing.
-        portal.set(Appearance::from_settings("light", "teal"));
+        portal.set(Appearance::from_settings("light", "teal", "13"));
         // Dark again: both change back.
-        portal.set(Appearance::from_settings("dark", "teal"));
+        portal.set(Appearance::from_settings("dark", "teal", "13"));
+        // The font size: only font-name changes.
+        portal.set(Appearance::from_settings("dark", "teal", "15"));
         let mut seen = Vec::new();
-        for _ in 0..4 {
+        for _ in 0..7 {
             let message = changes.next().expect("a signal");
             let (ns, key, value): (String, String, OwnedValue) =
                 message.body().deserialize().unwrap();
-            assert_eq!(ns, APPEARANCE);
-            seen.push((key.clone(), (key == "color-scheme").then(|| scheme(&value))));
+            let shown = match key.as_str() {
+                "color-scheme" => scheme(&value).to_string(),
+                "accent-color" => String::new(),
+                _ => String::try_from(value).unwrap(),
+            };
+            seen.push(format!("{ns} {key} {shown}"));
         }
         assert_eq!(
             seen,
             [
-                ("color-scheme".to_string(), Some(2)),
-                ("accent-color".to_string(), None),
-                ("color-scheme".to_string(), Some(1)),
-                ("accent-color".to_string(), None),
+                "org.freedesktop.appearance color-scheme 2",
+                "org.freedesktop.appearance accent-color ",
+                "org.gnome.desktop.interface gtk-theme Sash",
+                "org.freedesktop.appearance color-scheme 1",
+                "org.freedesktop.appearance accent-color ",
+                "org.gnome.desktop.interface gtk-theme Sash-dark",
+                "org.gnome.desktop.interface font-name Manrope 11.25",
             ]
         );
+    }
+
+    fn string(v: zbus::Result<OwnedValue>) -> String {
+        String::try_from(v.unwrap()).unwrap()
+    }
+
+    /// GTK's keys (owner, 2026-12-17): the theme follows the appearance and the accent,
+    /// the font the interface size, and the buttons are on the left.
+    #[test]
+    fn gtk_reads_the_theme_the_font_and_the_button_layout() {
+        let (portal, client) = pair();
+        for (appearance, accent, theme) in [
+            ("dark", "teal", "Sash-dark"),
+            ("automatic", "teal", "Sash-dark"),
+            ("light", "teal", "Sash"),
+            ("dark", "blue", "Sash-blue-dark"),
+            ("light", "graphite", "Sash-graphite"),
+            ("light", "nonsense", "Sash"),
+        ] {
+            portal.set(Appearance::from_settings(appearance, accent, "14"));
+            let read_theme = string(read(&client, GNOME_INTERFACE, "gtk-theme"));
+            assert_eq!(read_theme, theme, "{appearance} {accent}");
+            assert_eq!(
+                string(read(&client, GNOME_INTERFACE, "font-name")),
+                "Manrope 10.5"
+            );
+            assert_eq!(
+                string(read(&client, GNOME_WM, "button-layout")),
+                "close,maximize:"
+            );
+            // What GTK 3 asks (org.gnome.*) and GTK 4 (and the appearance).
+            for patterns in [&["org.gnome.*"][..], &["org.gnome.*", APPEARANCE]] {
+                let all = read_all(&client, patterns);
+                assert_eq!(
+                    String::try_from(all[GNOME_INTERFACE]["gtk-theme"].try_clone().unwrap())
+                        .unwrap(),
+                    theme
+                );
+                assert!(all[GNOME_INTERFACE].contains_key("font-name"));
+                assert_eq!(
+                    all[GNOME_INTERFACE].len(),
+                    2,
+                    "no other key of the namespace"
+                );
+                assert!(all[GNOME_WM].contains_key("button-layout"));
+                assert_eq!(all.contains_key(APPEARANCE), patterns.len() == 2);
+            }
+        }
+        // Every theme the portal can answer is committed (data/gtk/themes).
+        let themes = concat!(env!("CARGO_MANIFEST_DIR"), "/../data/gtk/themes");
+        for mode in [sash_theme::Mode::Dark, sash_theme::Mode::Light] {
+            for accent in sash_theme::Accent::ALL {
+                let name = sash_theme::gtk_theme_name(mode, accent);
+                for gtk in sash_theme::Gtk::ALL {
+                    let css = std::path::Path::new(themes)
+                        .join(name)
+                        .join(gtk.folder())
+                        .join("gtk.css");
+                    assert!(css.is_file(), "{}", css.display());
+                }
+            }
+        }
     }
 
     fn lockdown_get(c: &zbus::blocking::Connection, name: &str) -> zbus::Result<bool> {
@@ -742,7 +881,7 @@ mod tests {
         );
         // A client finds the backend by its name.
         let client = bus.connect();
-        first.set(Appearance::from_settings("light", "blue"));
+        first.set(Appearance::from_settings("light", "blue", "13"));
         let v: OwnedValue = client
             .call_method(
                 Some(NAME),
@@ -846,6 +985,22 @@ mod tests {
             include_str!("../data/sash-portals.conf"),
         )
         .unwrap();
+        // A stand-in for the gtk backend, the second Settings backend of
+        // sash-portals.conf: it answers GNOME's keys as a user's dconf would. It is on
+        // the bus before the portal starts (nothing is activated on a private bus).
+        std::fs::write(
+            dir.join("portals/gtk.portal"),
+            "[portal]\nDBusName=org.freedesktop.impl.portal.desktop.gtk\nInterfaces=org.freedesktop.impl.portal.Settings;\nUseIn=gnome\n",
+        )
+        .unwrap();
+        let _gtk = bus
+            .builder()
+            .name("org.freedesktop.impl.portal.desktop.gtk")
+            .unwrap()
+            .serve_at(PATH, GtkStandIn)
+            .unwrap()
+            .build()
+            .unwrap();
         let mut child = std::process::Command::new(binary)
             .env_clear()
             .env("DBUS_SESSION_BUS_ADDRESS", bus.address())
@@ -893,7 +1048,7 @@ mod tests {
         // The backend comes up after the portal.
         let backend = Portal::serve(bus.builder(), true);
         assert_eq!(backend.status(), Status::Serving);
-        backend.set(Appearance::from_settings("light", "teal"));
+        backend.set(Appearance::from_settings("light", "teal", "13"));
         let read_one = || -> Option<u32> {
             client
                 .call_method(
@@ -915,7 +1070,7 @@ mod tests {
             zbus::blocking::Proxy::new(&client, desktop, PATH, "org.freedesktop.portal.Settings")
                 .unwrap();
         let mut changes = proxy.receive_signal("SettingChanged").unwrap();
-        backend.set(Appearance::from_settings("dark", "teal"));
+        backend.set(Appearance::from_settings("dark", "teal", "13"));
         let (ns, key, value): (String, String, OwnedValue) = loop {
             let m = changes.next().expect("SettingChanged from the portal");
             let body: (String, String, OwnedValue) = m.body().deserialize().unwrap();
@@ -928,6 +1083,81 @@ mod tests {
         assert_eq!((ns.as_str(), key.as_str()), (APPEARANCE, "color-scheme"));
         assert_eq!(scheme(&value), 1);
         assert_eq!(read_one(), Some(1));
+        // GTK's keys: Sash's win, key by key; the gtk backend's other keys still come
+        // through (ReadAll merges per key, Read falls through on NotFound).
+        let portal_read = |ns: &str, key: &str| -> String {
+            let v: OwnedValue = client
+                .call_method(
+                    Some(desktop),
+                    PATH,
+                    Some("org.freedesktop.portal.Settings"),
+                    "ReadOne",
+                    &(ns, key),
+                )
+                .unwrap()
+                .body()
+                .deserialize()
+                .unwrap();
+            String::try_from(v).unwrap()
+        };
+        assert_eq!(portal_read(GNOME_INTERFACE, "gtk-theme"), "Sash-dark");
+        assert_eq!(portal_read(GNOME_INTERFACE, "font-name"), "Manrope 9.75");
+        assert_eq!(portal_read(GNOME_WM, "button-layout"), "close,maximize:");
+        assert_eq!(portal_read(GNOME_INTERFACE, "icon-theme"), "StandIn");
+        let all: HashMap<String, HashMap<String, OwnedValue>> = client
+            .call_method(
+                Some(desktop),
+                PATH,
+                Some("org.freedesktop.portal.Settings"),
+                "ReadAll",
+                &(vec!["org.gnome.*"],),
+            )
+            .unwrap()
+            .body()
+            .deserialize()
+            .unwrap();
+        let get =
+            |ns: &str, key: &str| String::try_from(all[ns][key].try_clone().unwrap()).unwrap();
+        assert_eq!(get(GNOME_INTERFACE, "gtk-theme"), "Sash-dark");
+        assert_eq!(get(GNOME_INTERFACE, "icon-theme"), "StandIn");
+        assert_eq!(get(GNOME_WM, "button-layout"), "close,maximize:");
         drop(stop);
+    }
+
+    /// The gtk backend as a user's dconf would answer it (the real portal test).
+    struct GtkStandIn;
+
+    #[zbus::interface(name = "org.freedesktop.impl.portal.Settings")]
+    impl GtkStandIn {
+        #[zbus(name = "ReadAll")]
+        fn read_all(
+            &self,
+            _namespaces: Vec<String>,
+        ) -> HashMap<String, HashMap<String, OwnedValue>> {
+            let s = |v: &str| OwnedValue::try_from(Value::from(v)).unwrap();
+            let interface = HashMap::from([
+                ("gtk-theme".to_owned(), s("Adwaita")),
+                ("icon-theme".to_owned(), s("StandIn")),
+                ("font-name".to_owned(), s("Cantarell 11")),
+            ]);
+            let wm = HashMap::from([("button-layout".to_owned(), s("appmenu:close"))]);
+            HashMap::from([
+                (GNOME_INTERFACE.to_owned(), interface),
+                (GNOME_WM.to_owned(), wm),
+            ])
+        }
+
+        #[zbus(name = "Read")]
+        fn read(&self, namespace: &str, key: &str) -> Result<OwnedValue, PortalError> {
+            self.read_all(Vec::new())
+                .remove(namespace)
+                .and_then(|mut keys| keys.remove(key))
+                .ok_or_else(|| PortalError::NotFound("Requested setting not found".into()))
+        }
+
+        #[zbus(property, name = "version")]
+        fn version(&self) -> u32 {
+            1
+        }
     }
 }

@@ -217,3 +217,46 @@ fn a_client_that_never_reads_is_cut_off_without_stalling_the_others() {
     });
     assert_compositor_alive(&mut harness);
 }
+
+/// Stability fixes (owner, 2026-12-17): the owner's 8000 Hz mouse moving over a client
+/// that is busy for a moment (kitty starting, the shell loading) cut that client off,
+/// because each motion goes out in its own flush and a Unix socket holds only about 280
+/// small writes. A client that stops reading for 3000 single-motion flushes (under half
+/// a second at 8000 Hz) and then reads again must still be connected, and must get
+/// every motion.
+#[test]
+fn a_client_busy_for_a_moment_under_a_fast_mouse_is_not_cut_off() {
+    const MOTIONS: usize = 3000;
+    let mut harness = Harness::new();
+    harness.timeout = Duration::from_secs(60);
+    let socket = harness.socket_path();
+    harness.run_with_remote(move |server| {
+        let mut client = TestClient::connect(&socket);
+        let _window = client.map_window();
+        server.on_server(|h| h.pointer_to(400.0, 300.0));
+        client.roundtrip();
+        let before = client.events.pointer_motions;
+        // The client is busy: it reads nothing while the server flushes each motion.
+        server.on_server(|h| {
+            for i in 0..MOTIONS {
+                let x = 100.0 + (i % 600) as f64;
+                h.pointer_to(x, 300.0 + (i % 2) as f64);
+            }
+        });
+        assert!(
+            client.try_roundtrip().is_ok(),
+            "the client was cut off while it was busy"
+        );
+        assert_eq!(
+            (client.events.pointer_motions - before) as usize,
+            MOTIONS,
+            "every motion arrived"
+        );
+    });
+    assert_eq!(
+        harness.server.connections.cut_off.load(Ordering::Relaxed),
+        0,
+        "no client was cut off"
+    );
+    assert_compositor_alive(&mut harness);
+}

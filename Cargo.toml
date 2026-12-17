@@ -17,6 +17,12 @@ publish = false
 [profile.dev.package.swash]
 overflow-checks = false
 
+# Debug builds keep only line tables (owner, 2026-12-17): full debug info made the test
+# binaries tens of GB per build folder, and writing them stalled the owner's SSD. Panics
+# and backtraces still name files and lines; a debugger shows no local variables.
+[profile.dev]
+debug = "line-tables-only"
+
 # Debug builds optimise every dependency (not the workspace's own crates, which keep
 # their debug builds): unoptimised tiny-skia, resvg and swash made the shell's CPU
 # drawing ~35x slower (the launcher took ~245 ms to draw, ~13 ms with this, ~7 ms in

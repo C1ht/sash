@@ -35,15 +35,7 @@ const MAX_INHERITS: usize = 8;
 
 /// One image of a cursor shape, ready to draw.
 pub struct Frame {
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the plane-size tests check them")
-    )]
     pub width: u32,
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the plane-size tests check them")
-    )]
     pub height: u32,
     pub hotspot: (i32, i32),
     /// How long it is shown (animations; zero for a static shape).
@@ -55,6 +47,9 @@ pub struct Frame {
 /// A loaded shape: one frame, or several for an animation.
 pub struct CursorImage {
     pub frames: Vec<Frame>,
+    /// The theme's nominal size of these images (the file's size picked for the
+    /// theme's size).
+    pub nominal: u32,
 }
 
 impl CursorImage {
@@ -122,6 +117,18 @@ impl CursorTheme {
     /// Adwaita at `size` (the cursor size setting: 24, 36 or 48).
     pub fn with_size(size: u32) -> Self {
         Self::load(Path::new(THEME_ROOT), THEME, size)
+    }
+
+    /// Adwaita for the cursor size setting `size` (logical) on an output at `scale`
+    /// (Scale S1): the theme's images for `pixel_size(size, scale)` pixels.
+    pub fn at_scale(size: u32, scale: f64) -> Self {
+        Self::with_size(pixel_size(size, scale))
+    }
+
+    /// The size in pixels the cursor is drawn at (images of another nominal size are
+    /// scaled to it).
+    pub fn size(&self) -> u32 {
+        self.size
     }
 
     /// The theme `name` under `root`, following its Inherits= within `root`.
@@ -201,8 +208,14 @@ fn theme_dirs(root: &Path, name: &str) -> Vec<PathBuf> {
     dirs
 }
 
-/// One cursor file at the nominal size nearest to `size`: its frames, or None if the
-/// file is too large, unreadable, truncated or has no usable image.
+/// The cursor's size in pixels for the logical size `size` at `scale`: rounded up.
+pub fn pixel_size(size: u32, scale: f64) -> u32 {
+    (f64::from(size) * scale).ceil() as u32
+}
+
+/// One cursor file at the nominal size `size`, else the next larger one (drawn scaled
+/// down to `size`), else the largest: its frames, or None if the file is too large,
+/// unreadable, truncated or has no usable image.
 fn load_file(path: &Path, size: u32) -> Option<CursorImage> {
     if fs::metadata(path).ok()?.len() > MAX_FILE_BYTES {
         return None;
@@ -216,11 +229,11 @@ fn load_file(path: &Path, size: u32) -> Option<CursorImage> {
             && i.height <= MAX_IMAGE
             && i.pixels_rgba.len() == (i.width * i.height * 4) as usize
     };
-    let nominal = images
-        .iter()
-        .filter(usable)
-        .map(|i| i.size)
-        .min_by_key(|s| (s.abs_diff(size), u32::MAX - s))?;
+    let sizes = || images.iter().filter(usable).map(|i| i.size);
+    let nominal = sizes()
+        .filter(|s| *s >= size)
+        .min()
+        .or_else(|| sizes().max())?;
     let frames: Vec<Frame> = images
         .iter()
         .filter(usable)
@@ -250,7 +263,7 @@ fn load_file(path: &Path, size: u32) -> Option<CursorImage> {
             }
         })
         .collect();
-    (!frames.is_empty()).then_some(CursorImage { frames })
+    (!frames.is_empty()).then_some(CursorImage { frames, nominal })
 }
 
 #[cfg(test)]
@@ -328,6 +341,42 @@ pub mod tests {
         let t = CursorTheme::load(&root, "T", 24);
         let image = t.image(CursorIcon::Default).unwrap();
         assert_eq!(image.frames[0].hotspot, (3, 4));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Scale S1: the cursor size times the scale, rounded up; the theme's size for it, or
+    /// the next larger one (scaled down when drawn).
+    #[test]
+    fn at_a_scale_the_next_larger_size_is_loaded() {
+        let root = scratch("scaled");
+        let file = xcursor_file(&[
+            (24, 24, 24, 3, 4, 0),
+            (30, 30, 30, 4, 5, 0),
+            (36, 36, 36, 4, 5, 0),
+            (48, 48, 48, 6, 7, 0),
+            (72, 72, 72, 9, 10, 0),
+            (96, 96, 96, 12, 13, 0),
+        ]);
+        theme(&root, "T", None, &[("default", file)]);
+        for (scale, want, nominal) in [
+            (1.0, 24, 24),
+            (1.25, 30, 30),
+            (1.5, 36, 36),
+            (1.75, 42, 48),
+            (2.0, 48, 48),
+        ] {
+            let size = pixel_size(SIZE, scale);
+            assert_eq!(size, want, "x{scale}");
+            let t = CursorTheme::load(&root, "T", size);
+            assert_eq!(
+                t.image(CursorIcon::Default).unwrap().nominal,
+                nominal,
+                "x{scale}"
+            );
+        }
+        // The largest setting at 2: 96, within the largest cursor plane.
+        assert_eq!(pixel_size(48, 2.0), 96);
+        assert!(pixel_size(48, 2.0) <= MAX_IMAGE);
         let _ = fs::remove_dir_all(&root);
     }
 

@@ -394,6 +394,7 @@ impl Shell {
         // it stays over the lock.
         self.close_selector(ctl);
         self.portal_lock(ctl);
+        self.cast_lock(ctl);
         if !ctl.can_lock() {
             eprintln!("sash-shell: the compositor offers no session lock");
             self.release_sleep();

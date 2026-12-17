@@ -106,10 +106,18 @@ pub enum Piece {
     /// A hovered button's square (HOVER_SQUARE, rounded by HOVER_RADIUS), centred in
     /// this button area.
     Square(Rect, Color),
-    /// The outline as one ring along the rounded shape, on these edges.
+    /// The outline as one ring along the rounded shape, on these edges: one physical
+    /// pixel wide at every scale (`OUTLINE_PX`; Scale S1, owner default proposed).
     Ring(Edges, Color),
-    /// A strip of the outline of a square window.
-    Outline(Rect, Color),
+    /// Under the ring, the rest of the 1 logical px border band in the bar's tone, so
+    /// nothing behind the window shows between a one-pixel outline and the client at
+    /// scales where the band is wider than a pixel (drawn only there: at 1 and 1.25 the
+    /// band is one pixel and the outline covers it).
+    Band(Edges, Color),
+    /// A strip of the outline of a square window on this side: its outermost physical
+    /// pixel in the first colour, the rest of the strip (where it is wider than a pixel)
+    /// in the second, the bar's tone (Scale S1, as `Ring` and `Band`).
+    Outline(Rect, Outer, Color, Color),
     /// A glyph centred in this button area, in this ink.
     Glyph(Glyph, Rect, Color),
 }
@@ -179,7 +187,12 @@ pub fn pieces(theme: &Theme, outer: Rect, decoration: Decoration, look: Look) ->
     // the window (in the bar the pixel is the same either way).
     let opaque = |focused: bool| sash_theme::over(theme.outline(focused), theme.bar(focused));
     let outline = mix(opaque(false), opaque(true), focus);
+    let under = match look.glass {
+        Some(t) => t.tint(theme.glass),
+        None => mix(theme.bar(false), theme.bar(true), focus),
+    };
     if edges != Edges::NONE && look.rounded {
+        out.push(Piece::Band(edges, under));
         out.push(Piece::Ring(edges, outline));
     } else if edges != Edges::NONE {
         let b = crate::layout::decor::BORDER;
@@ -188,25 +201,67 @@ pub fn pieces(theme: &Theme, outer: Rect, decoration: Decoration, look: Look) ->
         let bottom = if edges.bottom { b.min(outer.h) } else { 0 };
         let side_h = (outer.h - top - bottom).max(0);
         let strips = [
-            (edges.top, Rect::new(outer.x, outer.y, outer.w, top)),
+            (
+                edges.top,
+                Outer::Top,
+                Rect::new(outer.x, outer.y, outer.w, top),
+            ),
             (
                 edges.bottom,
+                Outer::Bottom,
                 Rect::new(outer.x, outer.bottom() - bottom, outer.w, bottom),
             ),
             (
                 edges.left,
+                Outer::Left,
                 Rect::new(outer.x, outer.y + top, b.min(outer.w), side_h),
             ),
             (
                 edges.right,
+                Outer::Right,
                 Rect::new(outer.right() - b, outer.y + top, b.min(outer.w), side_h),
             ),
         ];
-        for (_, rect) in strips.into_iter().filter(|(on, _)| *on) {
-            out.push(Piece::Outline(rect, outline));
+        for (_, side, rect) in strips.into_iter().filter(|(on, ..)| *on) {
+            out.push(Piece::Outline(rect, side, outline, under));
         }
     }
     out
+}
+
+/// The outline's width in physical pixels, at every scale (Scale S1).
+pub const OUTLINE_PX: f32 = 1.0;
+
+/// Which side of a square window an outline strip is on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outer {
+    Top,
+    Bottom,
+    Left,
+    Right,
+}
+
+/// The outermost physical pixel of an outline strip drawn at `strip` on `side`
+/// (`OUTLINE_PX` wide); the strip itself when it is no wider.
+pub fn outer_pixel(strip: Rectangle<i32, Physical>, side: Outer) -> Rectangle<i32, Physical> {
+    let (x, y, w, h) = (strip.loc.x, strip.loc.y, strip.size.w, strip.size.h);
+    let (x, y, w, h) = match side {
+        Outer::Top => (x, y, w, h.min(1)),
+        Outer::Bottom => (x, y + (h - 1).max(0), w, h.min(1)),
+        Outer::Left => (x, y, w.min(1), h),
+        Outer::Right => (x + (w - 1).max(0), y, w.min(1), h),
+    };
+    Rectangle::new((x, y).into(), (w, h).into())
+}
+
+/// The fill cache key of the bar-tone part of an outline strip (beside the strip's own).
+const UNDER_KEY: usize = 1 << 20;
+
+/// How wide the border band (`BORDER` logical px) is in physical pixels at `scale`,
+/// when it is wider than the outline (else None: the outline covers it).
+pub fn band_px(scale: f64) -> Option<f32> {
+    let band = crate::layout::gaps::physical_edge(crate::layout::decor::BORDER, scale) as f32;
+    (band > OUTLINE_PX).then_some(band)
 }
 
 /// A `size` square centred in the physical rectangle `area` (the hover square and the
@@ -441,7 +496,10 @@ pub fn decoration_elements(
     // The title goes above the bar and glyphs, below the outline.
     let mut title_at = None;
     for (index, piece) in pieces.into_iter().enumerate() {
-        if matches!(piece, Piece::Ring(..) | Piece::Outline(..)) {
+        if matches!(
+            piece,
+            Piece::Ring(..) | Piece::Band(..) | Piece::Outline(..)
+        ) {
             title_at.get_or_insert(out.len());
         }
         match (piece, &shaped) {
@@ -457,9 +515,23 @@ pub fn decoration_elements(
                     color,
                 ));
             }
+            (Piece::Band(edges, color), Some((program, shape))) => {
+                if let Some(width) = band_px(scale.x) {
+                    let paint = crate::rounded::Paint::Ring { width, edges };
+                    out.push(shader(
+                        index,
+                        outer,
+                        frame.physical,
+                        shape,
+                        program,
+                        paint,
+                        color,
+                    ));
+                }
+            }
             (Piece::Ring(edges, color), Some((program, shape))) => {
                 let paint = crate::rounded::Paint::Ring {
-                    width: crate::layout::decor::BORDER,
+                    width: OUTLINE_PX,
                     edges,
                 };
                 out.push(shader(
@@ -497,19 +569,30 @@ pub fn decoration_elements(
                     }
                 }
             }
-            (
-                Piece::Fill(rect, color)
-                | Piece::ShapeFill(rect, color)
-                | Piece::Outline(rect, color),
-                _,
-            ) => {
+            (Piece::Outline(rect, side, color, under), _) => {
+                let strip = frame.map(rect);
+                let thin = outer_pixel(strip, side);
+                if thin != strip {
+                    let band = fills
+                        .entry((id, index | UNDER_KEY))
+                        .or_insert_with(|| Fill::new(rect, under.rgba_f32()));
+                    band.update(rect, under.rgba_f32());
+                    out.push(OutputElement::Solid(band.element_at(strip, fade)));
+                }
+                let solid = fills
+                    .entry((id, index))
+                    .or_insert_with(|| Fill::new(rect, color.rgba_f32()));
+                solid.update(rect, color.rgba_f32());
+                out.push(OutputElement::Solid(solid.element_at(thin, fade)));
+            }
+            (Piece::Fill(rect, color) | Piece::ShapeFill(rect, color), _) => {
                 let solid = fills
                     .entry((id, index))
                     .or_insert_with(|| Fill::new(rect, color.rgba_f32()));
                 solid.update(rect, color.rgba_f32());
                 out.push(OutputElement::Solid(solid.element_in(&frame, fade)));
             }
-            (Piece::Ring(..), None) => {}
+            (Piece::Ring(..) | Piece::Band(..), None) => {}
             (Piece::Glyph(glyph, area, ink), _) => {
                 let size = crate::glyphs::size_px(scale.x);
                 let at = centred_px(frame.map(area), size);
@@ -649,7 +732,12 @@ impl Sash {
 
     /// The client negotiated xdg-decoration (or destroyed its decoration object);
     /// `integrated`: a first-party app draws its own top row.
-    fn set_server_side(&mut self, toplevel: &ToplevelSurface, server_side: bool, integrated: bool) {
+    pub(crate) fn set_server_side(
+        &mut self,
+        toplevel: &ToplevelSurface,
+        server_side: bool,
+        integrated: bool,
+    ) {
         let Some(id) = self.windows.by_surface(toplevel.wl_surface()).map(|m| m.id) else {
             return;
         };
@@ -962,9 +1050,41 @@ mod tests {
         assert!(
             border
                 .iter()
-                .all(|p| matches!(p, Piece::Outline(_, c) if *c == sash_theme::over(t.outline_focused, t.chrome)))
+                .all(|p| matches!(p, Piece::Outline(_, _, c, _) if *c == sash_theme::over(t.outline_focused, t.chrome)))
         );
         assert!(pieces(t, OUTER, Decoration::NONE, look(false)).is_empty());
+        // Scale S1: at 2 each strip is two pixels; only the outer one is the outline, the
+        // inner one the bar's tone.
+        let frame = crate::layout::gaps::Frame::plain(OUTER, 2.0);
+        for p in &border {
+            let Piece::Outline(rect, side, c, under) = *p else {
+                unreachable!()
+            };
+            assert_eq!(under, t.bar(true));
+            assert_ne!(under, c);
+            let strip = frame.map(rect);
+            let thin = outer_pixel(strip, side);
+            let (across, thin_across) = match side {
+                Outer::Top | Outer::Bottom => (strip.size.h, thin.size.h),
+                Outer::Left | Outer::Right => (strip.size.w, thin.size.w),
+            };
+            assert_eq!((across, thin_across), (2, 1), "{side:?}");
+            let outside = match side {
+                Outer::Top => thin.loc.y == strip.loc.y,
+                Outer::Bottom => thin.loc.y == strip.loc.y + 1,
+                Outer::Left => thin.loc.x == strip.loc.x,
+                Outer::Right => thin.loc.x == strip.loc.x + 1,
+            };
+            assert!(outside, "{side:?}");
+        }
+        // At 1 the strip is the outline.
+        let one = crate::layout::gaps::Frame::plain(OUTER, 1.0);
+        for p in &border {
+            let Piece::Outline(rect, side, ..) = *p else {
+                unreachable!()
+            };
+            assert_eq!(outer_pixel(one.map(rect), side), one.map(rect));
+        }
         // A window too small for its glyphs still draws its bar, without glyphs.
         let tiny = pieces(t, Rect::new(0, 0, 10, 40), Decoration::FULL, square);
         assert!(

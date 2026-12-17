@@ -11,11 +11,11 @@ use sash_theme::{Color, Theme};
 use smithay::utils::{Physical, Rectangle};
 
 use crate::{
-    decorations::{Look, Piece, centred_px, pieces},
+    decorations::{Look, Piece, centred_px, outer_pixel, pieces},
     glyphs,
     layout::{
         Rect,
-        decor::{BORDER, Decoration, HOVER_RADIUS, HOVER_SQUARE},
+        decor::{Decoration, HOVER_RADIUS, HOVER_SQUARE},
         gaps::{Frame, physical_gap},
         shape::{RADIUS, Shape},
     },
@@ -116,15 +116,10 @@ pub fn compose(
     };
     // The client's buffer: at the frame's point for the client's corner, its own size.
     let inner = window.decoration.inner(window.outer);
-    let at = frame.point(inner.x, inner.y);
-    let client = Rectangle::<i32, Physical>::new(
-        at,
-        (
-            (f64::from(inner.w) * scale).round() as i32,
-            (f64::from(inner.h) * scale).round() as i32,
-        )
-            .into(),
-    );
+    // Drawn into the frame's client rectangle (Scale S1: stretched or shrunk by at
+    // most a pixel at fractional scales, as render.rs does).
+    let client = frame.map(inner);
+    let at = client.loc;
     for (x, y) in pixels(client) {
         let c = (window.client)(x - at.x, y - at.y);
         picture.blend(x, y, c, cover(x, y));
@@ -132,13 +127,29 @@ pub fn compose(
     let all = pieces(theme, window.outer, window.decoration, window.look);
     let mut title_done = false;
     for piece in all {
-        if matches!(piece, Piece::Ring(..) | Piece::Outline(..)) && !title_done {
+        if matches!(
+            piece,
+            Piece::Ring(..) | Piece::Band(..) | Piece::Outline(..)
+        ) && !title_done
+        {
             title_done = true;
             draw_title(picture, stack, theme, frame, window);
         }
         match piece {
-            Piece::Fill(r, c) | Piece::Outline(r, c) => {
+            Piece::Fill(r, c) => {
                 for (x, y) in pixels(frame.map(r)) {
+                    picture.blend(x, y, rgb(c), alpha(c));
+                }
+            }
+            Piece::Outline(r, side, c, under) => {
+                let strip = frame.map(r);
+                let thin = outer_pixel(strip, side);
+                if thin != strip {
+                    for (x, y) in pixels(strip) {
+                        picture.blend(x, y, rgb(under), alpha(under));
+                    }
+                }
+                for (x, y) in pixels(thin) {
                     picture.blend(x, y, rgb(c), alpha(c));
                 }
             }
@@ -175,9 +186,19 @@ pub fn compose(
                     }
                 }
             }
+            Piece::Band(edges, c) => {
+                let Some(width) = crate::decorations::band_px(scale) else {
+                    continue;
+                };
+                let s = shape.as_ref().expect("a band needs the shape");
+                for (x, y) in pixels(p) {
+                    let k = s.ring_coverage(x as f32 + 0.5, y as f32 + 0.5, width, edges);
+                    picture.blend(x, y, rgb(c), alpha(c) * k);
+                }
+            }
             Piece::Ring(edges, c) => {
                 let s = shape.as_ref().expect("a ring needs the shape");
-                let width = BORDER as f32 * scale as f32;
+                let width = crate::decorations::OUTLINE_PX;
                 for (x, y) in pixels(p) {
                     let k = s.ring_coverage(x as f32 + 0.5, y as f32 + 0.5, width, edges);
                     picture.blend(x, y, rgb(c), alpha(c) * k);

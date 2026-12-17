@@ -231,6 +231,26 @@ pub struct MaskedSurface {
     inner: RescaleRenderElement<Content>,
     /// The mask program and the window's shape in output pixels.
     mask: Option<(GlesTexProgram, Shape)>,
+    /// The whole texture's size in buffer pixels: texture coordinates span it, whatever
+    /// part of it the element draws (a wp_viewporter source crop; Scale S1).
+    texture: Option<smithay::utils::Size<f64, BufferCoords>>,
+}
+
+/// The size of the texture `content` samples, in buffer pixels (None for a solid
+/// colour, which samples nothing).
+fn texture_size(content: &Content) -> Option<smithay::utils::Size<f64, BufferCoords>> {
+    use smithay::backend::renderer::{Texture, element::surface::WaylandSurfaceTexture};
+    match content {
+        Content::Surface(surface) => match surface.texture() {
+            WaylandSurfaceTexture::Texture(texture) => Some(texture.size().to_f64()),
+            WaylandSurfaceTexture::SolidColor(_) => None,
+        },
+        // sash-wm's own texture elements are made with the whole texture as their src
+        // (or say otherwise with `with_texture_size`).
+        Content::Texture(_) => None,
+        #[allow(unreachable_patterns)]
+        _ => None,
+    }
 }
 
 impl MaskedSurface {
@@ -246,8 +266,22 @@ impl MaskedSurface {
         // Only buffers drawn untransformed are masked (the texture-to-pixel map below
         // assumes it); clients practically never set a buffer transform.
         let mask = mask.filter(|_| inner.transform() == Transform::Normal);
+        let texture = texture_size(&inner);
         let inner = RescaleRenderElement::from_element(inner, origin, scale);
-        Self { inner, mask }
+        Self {
+            inner,
+            mask,
+            texture,
+        }
+    }
+}
+
+impl MaskedSurface {
+    /// The texture the element samples is `size` buffer pixels (a kept texture drawn
+    /// from a part of it).
+    pub fn with_texture_size(mut self, size: smithay::utils::Size<f64, BufferCoords>) -> Self {
+        self.texture = Some(size);
+        self
     }
 }
 
@@ -335,14 +369,17 @@ impl RenderElement<GlesRenderer> for MaskedSurface {
         let Some((program, shape)) = &self.mask else {
             return self.inner.draw(frame, src, dst, damage, opaque_regions);
         };
-        // Texture coordinates are buffer coordinates over the whole buffer (the
-        // element's full src): v = buffer / buffer size. The drawn part `src` maps to
-        // `dst`: p = dst.loc + (v * buffer size - src.loc) * dst.size / src.size.
-        let full = self.inner.src();
-        let (bw, bh) = (full.size.w.max(1e-6), full.size.h.max(1e-6));
+        // Texture coordinates are buffer coordinates over the whole texture: v = buffer
+        // / texture size, also when the element draws only a part of it (a viewport's
+        // source crop). The drawn part `src` maps to `dst`:
+        // p = dst.loc + (v * texture size - src.loc) * dst.size / src.size.
+        let full = self.texture.unwrap_or_else(|| {
+            let src = self.inner.src();
+            (src.loc.x + src.size.w, src.loc.y + src.size.h).into()
+        });
+        let (bw, bh) = (full.w.max(1e-6), full.h.max(1e-6));
         let kx = dst.size.w as f64 / src.size.w.max(1e-6);
         let ky = dst.size.h as f64 / src.size.h.max(1e-6);
-        // The full src starts at the buffer's origin (sash-wm offers no viewporter).
         let map = [
             (bw * kx) as f32,
             (bh * ky) as f32,
@@ -375,8 +412,9 @@ impl RenderElement<GlesRenderer> for MaskedSurface {
 pub enum Paint {
     /// A fill of `area` clipped by the shape.
     Fill,
-    /// The border ring, `width` logical pixels, along `edges`.
-    Ring { width: i32, edges: Edges },
+    /// A ring `width` physical pixels wide along `edges` (the window's outline is one
+    /// physical pixel at every scale, Scale S1).
+    Ring { width: f32, edges: Edges },
 }
 
 /// The pixel-shader element for a fill or ring over `clip` (output pixels, from the
@@ -406,7 +444,7 @@ pub fn shape_element(
     let (ring, edges) = match paint {
         Paint::Fill => (0.0, [0.0; 4]),
         Paint::Ring { width, edges } => (
-            width as f32 * scale as f32,
+            width,
             [edges.left, edges.top, edges.right, edges.bottom].map(|e| if e { 1.0 } else { 0.0 }),
         ),
     };

@@ -37,8 +37,8 @@ use crate::{
 
 /// The weight of a focused window's title, and of an unfocused one's (owner, M18b: 500
 /// and 400); the ink is the theme's (text focused, secondary not).
-pub const FOCUSED_WEIGHT: u16 = 500;
-pub const UNFOCUSED_WEIGHT: u16 = 400;
+pub const FOCUSED_WEIGHT: u16 = sash_theme::BAR.title_weight_focused as u16;
+pub const UNFOCUSED_WEIGHT: u16 = sash_theme::BAR.title_weight_unfocused as u16;
 /// New titles shaped per second and window, at most.
 pub const SHAPINGS_PER_SECOND: u32 = 20;
 const SHAPING_INTERVAL: Duration = Duration::from_millis(1000 / SHAPINGS_PER_SECOND as u64);
@@ -333,7 +333,7 @@ impl Sash {
         decoration: Decoration,
         scale: Scale<f64>,
     ) -> Option<(Drawn, Rectangle<i32, Physical>)> {
-        let frame = self.windows.layout.frame(id, scale.x)?;
+        let frame = self.windows.layout.frame(id, self.px(scale.x))?;
         self.bar_title_in(id, outer, outer, decoration, &frame)
     }
 

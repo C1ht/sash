@@ -16,6 +16,15 @@
 //! So the outer gap is the same on every side and every inner gap is the same, at any
 //! scale and wherever the output is. Everything drawn inside a window goes through its
 //! [`Frame`], so it lines up with those edges.
+//!
+//! The output's own edges (Scale S1, owner 2026-12-17): at a fractional scale the
+//! logical output is round(physical / scale) on each axis, which does not always land
+//! on the physical size when multiplied back (5120 at 1.75 is 2926 logical, and 2926 x
+//! 1.75 rounds to 5121). A [`Px`] made with [`Px::pinned`] pins the output's outer
+//! edges to 0 and the physical size and maps every other absolute edge from the nearer
+//! end of the output (the same rule a [`Frame`] uses inside a window), so whatever
+//! covers the logical output covers the physical one exactly at every scale. At scale
+//! 1, and at 2 on an even size, the mapping is the plain rounding.
 
 use smithay::utils::{Physical, Rectangle};
 
@@ -85,6 +94,75 @@ pub fn physical_gap(gap: i32, scale: f64) -> i32 {
     physical_edge(gap, scale)
 }
 
+/// How absolute logical edges become physical pixels: the scale, and (on the output)
+/// the output's logical and physical sizes, whose outer edges are pinned. A bare scale
+/// (`From<f64>`) rounds each edge on its own, as before Scale S1.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Px {
+    pub scale: f64,
+    pin: Option<Pin>,
+}
+
+/// The output at the origin: its logical and physical size, per axis.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Pin {
+    logical: (i32, i32),
+    physical: (i32, i32),
+}
+
+impl From<f64> for Px {
+    fn from(scale: f64) -> Self {
+        Self { scale, pin: None }
+    }
+}
+
+impl From<f32> for Px {
+    fn from(scale: f32) -> Self {
+        f64::from(scale).into()
+    }
+}
+
+impl Px {
+    /// The output at the origin, `logical` and `physical` (w, h) at `scale`.
+    pub fn pinned(scale: f64, logical: (i32, i32), physical: (i32, i32)) -> Self {
+        Self {
+            scale,
+            pin: Some(Pin { logical, physical }),
+        }
+    }
+
+    /// An absolute logical x in physical pixels.
+    pub fn x(&self, v: i32) -> i32 {
+        match self.pin {
+            Some(pin) => map_edge(v, 0, pin.logical.0, 0, pin.physical.0, self.scale),
+            None => physical_edge(v, self.scale),
+        }
+    }
+
+    /// An absolute logical y in physical pixels.
+    pub fn y(&self, v: i32) -> i32 {
+        match self.pin {
+            Some(pin) => map_edge(v, 0, pin.logical.1, 0, pin.physical.1, self.scale),
+            None => physical_edge(v, self.scale),
+        }
+    }
+
+    /// An absolute logical point in physical pixels.
+    pub fn point(
+        &self,
+        p: smithay::utils::Point<i32, smithay::utils::Logical>,
+    ) -> smithay::utils::Point<i32, Physical> {
+        (self.x(p.x), self.y(p.y)).into()
+    }
+}
+
+/// The logical size of an output of `physical` pixels at `scale`: each axis
+/// round(physical / scale) (halves up), at least 1.
+pub fn logical_output_size(physical: (i32, i32), scale: f64) -> (i32, i32) {
+    let axis = |p: i32| ((f64::from(p) / scale + 0.5).floor() as i32).max(1);
+    (axis(physical.0), axis(physical.1))
+}
+
 /// What a window in `cell` shows, in physical pixels at `scale`: the cell's edges
 /// rounded each on its own, then inset by the gaps rounded once per scale (the outer
 /// gap on boundary edges, the inner gap's floor half on leading interior edges and the
@@ -93,14 +171,14 @@ pub fn visible_physical(
     cell: Rect,
     usable: Rect,
     gaps: Gaps,
-    scale: f64,
+    px: impl Into<Px>,
 ) -> Rectangle<i32, Physical> {
-    let edge = |v: i32| physical_edge(v, scale);
+    let px: Px = px.into();
+    let scale = px.scale;
     let outer = physical_gap(gaps.outer, scale);
     let inner = physical_gap(gaps.inner, scale);
     let (head, tail) = (inner / 2, inner - inner / 2);
-    let axis = |start: i32, end: i32, lead_on_boundary: bool, trail_on_boundary: bool| {
-        let (p0, p1) = (edge(start), edge(end));
+    let axis = |(p0, p1): (i32, i32), lead_on_boundary: bool, trail_on_boundary: bool| {
         let len = p1 - p0;
         let a = if lead_on_boundary { outer } else { head };
         let b = if trail_on_boundary { outer } else { tail };
@@ -108,14 +186,12 @@ pub fn visible_physical(
         (p0 + a.min(len - shrunk), shrunk)
     };
     let (x, w) = axis(
-        cell.x,
-        cell.right(),
+        (px.x(cell.x), px.x(cell.right())),
         cell.x <= usable.x,
         cell.right() >= usable.right(),
     );
     let (y, h) = axis(
-        cell.y,
-        cell.bottom(),
+        (px.y(cell.y), px.y(cell.bottom())),
         cell.y <= usable.y,
         cell.bottom() >= usable.bottom(),
     );
@@ -136,11 +212,12 @@ impl Gapped {
         visible(self.cell, self.usable, self.gaps)
     }
 
-    pub fn frame(&self, scale: f64) -> Frame {
+    pub fn frame(&self, px: impl Into<Px>) -> Frame {
+        let px: Px = px.into();
         Frame {
             logical: self.logical(),
-            physical: visible_physical(self.cell, self.usable, self.gaps, scale),
-            scale,
+            physical: visible_physical(self.cell, self.usable, self.gaps, px),
+            scale: px.scale,
         }
     }
 }
@@ -158,17 +235,18 @@ pub struct Frame {
 
 impl Frame {
     /// A window with no gaps: each edge rounded on its own.
-    pub fn plain(rect: Rect, scale: f64) -> Self {
+    pub fn plain(rect: Rect, px: impl Into<Px>) -> Self {
+        let px: Px = px.into();
         Self {
             logical: rect,
-            physical: to_physical(rect, scale),
-            scale,
+            physical: to_physical(rect, px),
+            scale: px.scale,
         }
     }
 
     /// A gapped window: `gaps::visible` and `visible_physical` of its cell.
-    pub fn gapped(cell: Rect, usable: Rect, gaps: Gaps, scale: f64) -> Self {
-        Gapped { cell, usable, gaps }.frame(scale)
+    pub fn gapped(cell: Rect, usable: Rect, gaps: Gaps, px: impl Into<Px>) -> Self {
+        Gapped { cell, usable, gaps }.frame(px)
     }
 
     fn map_x(&self, v: i32) -> i32 {
@@ -215,10 +293,10 @@ fn map_edge(v: i32, l0: i32, l1: i32, p0: i32, p1: i32, scale: f64) -> i32 {
 /// `rect` in physical pixels at `scale`, each edge rounded on its own (Smithay's
 /// `to_physical_precise_round` rounds the position and the size separately, which
 /// can move an edge by a pixel).
-pub fn to_physical(rect: Rect, scale: f64) -> Rectangle<i32, Physical> {
-    let edge = |v: i32| physical_edge(v, scale);
-    let (x0, y0) = (edge(rect.x), edge(rect.y));
-    let (x1, y1) = (edge(rect.right()), edge(rect.bottom()));
+pub fn to_physical(rect: Rect, px: impl Into<Px>) -> Rectangle<i32, Physical> {
+    let px: Px = px.into();
+    let (x0, y0) = (px.x(rect.x), px.y(rect.y));
+    let (x1, y1) = (px.x(rect.right()), px.y(rect.bottom()));
     Rectangle::new((x0, y0).into(), (x1 - x0, y1 - y0).into())
 }
 
@@ -344,6 +422,92 @@ mod tests {
             let right = frame.map(Rect::new(l.right() - 1, l.y, 1, l.h));
             assert_eq!(left.size.w, right.size.w, "x{scale}");
             assert_eq!(left.size.w, physical_edge(1, scale), "x{scale}");
+        }
+    }
+
+    /// Scale S1 (owner, 2026-12-17): the logical output covers the physical one exactly
+    /// at every offered scale and common size. The outer edges land on 0 and the
+    /// physical size; every edge in between is within a pixel of its exact place and
+    /// never goes backwards; cells that share a logical edge share the physical one, so
+    /// any split of the output covers it with no seam and no overlap.
+    #[test]
+    fn the_logical_output_covers_the_physical_one_at_every_scale() {
+        const SIZES: [(i32, i32); 5] = [
+            (5120, 1440),
+            (3440, 1440),
+            (3840, 2160),
+            (2560, 1440),
+            (1920, 1080),
+        ];
+        for scale in SCALES {
+            for physical in SIZES {
+                let logical = logical_output_size(physical, scale);
+                let px = Px::pinned(scale, logical, physical);
+                let what = format!("{physical:?} at x{scale} ({logical:?} logical)");
+                assert_eq!((px.x(0), px.y(0)), (0, 0), "{what}");
+                assert_eq!(
+                    (px.x(logical.0), px.y(logical.1)),
+                    physical,
+                    "{what}: the far edges"
+                );
+                for (len, map) in [
+                    (logical.0, &(|v| px.x(v)) as &dyn Fn(i32) -> i32),
+                    (logical.1, &|v| px.y(v)),
+                ] {
+                    let mut last = map(0);
+                    for v in 1..=len {
+                        let p = map(v);
+                        assert!(p >= last, "{what}: edge {v} goes backwards");
+                        let exact = f64::from(v) * scale;
+                        assert!((f64::from(p) - exact).abs() <= 1.0, "{what}: edge {v}");
+                        last = p;
+                    }
+                }
+                // A split into columns and rows covers the output exactly.
+                let cols = [0, logical.0 / 3, logical.0 / 2 + 7, logical.0];
+                let rows = [0, logical.1 / 3 + 1, logical.1];
+                let mut covered = 0i64;
+                for c in cols.windows(2) {
+                    for r in rows.windows(2) {
+                        let cell = to_physical(Rect::new(c[0], r[0], c[1] - c[0], r[1] - r[0]), px);
+                        covered += i64::from(cell.size.w) * i64::from(cell.size.h);
+                    }
+                }
+                assert_eq!(
+                    covered,
+                    i64::from(physical.0) * i64::from(physical.1),
+                    "{what}: covered"
+                );
+            }
+        }
+    }
+
+    /// The 175% cases the investigation named: plain rounding of the logical size goes
+    /// one pixel past the screen; the pinned map does not.
+    #[test]
+    fn at_175_percent_5120_and_3440_wide_land_on_the_screen_edge() {
+        for (physical, logical_w, plain) in [((5120, 1440), 2926, 5121), ((3440, 1440), 1966, 3441)]
+        {
+            let logical = logical_output_size(physical, 1.75);
+            assert_eq!(logical.0, logical_w);
+            assert_eq!(physical_edge(logical.0, 1.75), plain, "plain rounding");
+            assert_eq!(Px::pinned(1.75, logical, physical).x(logical.0), physical.0);
+        }
+        // 5120 x 1440 at 1.75 is 2926 x 823 logical; 1440 / 1.75 = 822.86.
+        assert_eq!(logical_output_size((5120, 1440), 1.75), (2926, 823));
+        assert_eq!(logical_output_size((5120, 1440), 1.5), (3413, 960));
+    }
+
+    /// At scale 1, and at 2 on even sizes, the pinned map is the plain rounding (scale 1
+    /// stays pixel-identical).
+    #[test]
+    fn the_pinned_map_is_plain_rounding_at_one_and_two() {
+        for (scale, physical) in [(1.0, (1920, 1080)), (2.0, (5120, 1440)), (1.0, (1001, 777))] {
+            let px = Px::pinned(scale, logical_output_size(physical, scale), physical);
+            for v in -50..3000 {
+                assert_eq!(px.x(v), physical_edge(v, scale));
+                assert_eq!(px.y(v), physical_edge(v, scale));
+            }
         }
     }
 }

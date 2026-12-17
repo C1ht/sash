@@ -53,6 +53,7 @@ use wayland_protocols::xdg::shell::client::{
     xdg_wm_base::{self, XdgWmBase},
 };
 
+pub mod capture;
 pub mod data;
 pub mod hints;
 pub mod layer;
@@ -80,7 +81,7 @@ pub struct Events {
     pub compositor: Option<WlCompositor>,
     seat: Option<WlSeat>,
     shm: Option<WlShm>,
-    wm_base: Option<XdgWmBase>,
+    pub wm_base: Option<XdgWmBase>,
     subcompositor: Option<WlSubcompositor>,
     dmabuf: Option<ZwpLinuxDmabufV1>,
     cursor_shape: Option<WpCursorShapeManagerV1>,
@@ -164,6 +165,8 @@ pub struct Events {
     pub settings: shell::SettingsEvents,
     /// ext-session-lock-v1 (the shell only).
     pub lock: lock::LockEvents,
+    /// ext-image-copy-capture-v1 and its sources (the shell only).
+    pub capture: capture::CaptureEvents,
     /// sash_text_editor_v1 (the shell, Files and the Text Editor only).
     pub text_editor: shell::EditorEvents,
     /// sash_gallery_v1 (the shell, Files and Gallery only).
@@ -741,6 +744,41 @@ impl TestClient {
         self.buffer(size, 0)
     }
 
+    /// A wl_shm ARGB8888 buffer of `size`: `left` left of column `split`, `right` from
+    /// it (viewport cropping, tests/scale.rs).
+    #[cfg(debug_assertions)]
+    pub fn buffer_split(
+        &mut self,
+        (width, height): (i32, i32),
+        split: i32,
+        left: u32,
+        right: u32,
+    ) -> WlBuffer {
+        use std::io::Write;
+        let stride = width * 4;
+        let size = stride * height;
+        let file = buffer_file(size as u64);
+        let row: Vec<u8> = (0..width)
+            .flat_map(|x| if x < split { left } else { right }.to_le_bytes())
+            .collect();
+        let mut writer = std::io::BufWriter::new(&file);
+        for _ in 0..height {
+            writer.write_all(&row).expect("fill shm file");
+        }
+        drop(writer);
+        let qh = self.qh();
+        let pool =
+            self.events
+                .shm
+                .as_ref()
+                .expect("wl_shm")
+                .create_pool(file.as_fd(), size, &qh, ());
+        let buffer =
+            pool.create_buffer(0, width, height, stride, wl_shm::Format::Argb8888, &qh, ());
+        pool.destroy();
+        buffer
+    }
+
     fn buffer(&mut self, (width, height): (i32, i32), color: u32) -> WlBuffer {
         if self.dmabuf_buffers {
             let file = buffer_file((width * 4 * height) as u64);
@@ -890,12 +928,21 @@ impl Dispatch<WlRegistry, ()> for Events {
             "ext_session_lock_manager_v1" => {
                 events.lock.manager = Some(registry.bind(name, 1, qh, ()))
             }
+            "ext_image_copy_capture_manager_v1" => {
+                events.capture.manager = Some(registry.bind(name, 1, qh, ()))
+            }
+            "ext_output_image_capture_source_manager_v1" => {
+                events.capture.outputs = Some(registry.bind(name, 1, qh, ()))
+            }
+            "ext_foreign_toplevel_image_capture_source_manager_v1" => {
+                events.capture.toplevels = Some(registry.bind(name, 1, qh, ()))
+            }
             "ext_foreign_toplevel_list_v1" => {
                 events.shell.list = Some(registry.bind(name, 1, qh, ()))
             }
             "sash_shell_v1" => {
                 tracing::trace!("{}", shell::MARKER);
-                events.shell.shell = Some(registry.bind(name, version.min(17), qh, ()))
+                events.shell.shell = Some(registry.bind(name, version.min(18), qh, ()))
             }
             "xdg_activation_v1" => events.activation.manager = Some(registry.bind(name, 1, qh, ())),
             "zwp_idle_inhibit_manager_v1" => {

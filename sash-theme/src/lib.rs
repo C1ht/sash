@@ -68,6 +68,12 @@ impl Color {
 }
 
 /// The spec's white and black (text, overlays, outlines, the inactive dim).
+mod gtk;
+pub use gtk::{
+    BAR, Bar, COMMON as GTK_COMMON, GTK_BUTTON_LAYOUT, Gtk, WINDOW_RADIUS, css_colour,
+    gtk_font_name, gtk_theme_files, gtk_theme_name, mode_key,
+};
+
 pub const WHITE: Color = Color::hex(0xFFFFFF);
 pub const BLACK: Color = Color::hex(0x000000);
 

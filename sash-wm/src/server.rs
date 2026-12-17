@@ -28,6 +28,10 @@ impl Server {
         modifier: Modifier,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let mut display = Display::<Sash>::new()?;
+        // Before any client connects: the limit is taken when a connection is made.
+        display
+            .handle()
+            .set_default_max_buffer_size(limits::EVENT_BUFFER);
         let socket_name = clients::listen(event_loop)?;
         let state = Sash::new(
             display.handle(),

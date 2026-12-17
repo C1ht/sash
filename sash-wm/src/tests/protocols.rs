@@ -668,3 +668,16 @@ fn the_preferred_scale_is_the_outputs() {
         assert_eq!(client.preferred_scale(&scale), Some(120));
     });
 }
+
+/// Explicit sync (syncobj.rs, owner 2026-12-17) needs a DRM device that can wait on its
+/// points: the headless harness has none, so it never offers the global.
+#[test]
+fn explicit_sync_is_offered_only_with_a_drm_device() {
+    let mut harness = Harness::new();
+    let socket = harness.socket_path();
+    harness.run_with_remote(move |server| {
+        server.on_server(|h| assert!(h.server.state.syncobj.is_none()));
+        let client = TestClient::connect(&socket);
+        assert!(!client.advertised("wp_linux_drm_syncobj_manager_v1"));
+    });
+}

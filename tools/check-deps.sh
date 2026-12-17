@@ -67,8 +67,9 @@ if grep -q '^sash-wm@' <<< "$ui_all"; then
     failed=1
 fi
 # D-Bus (CLAUDE.md, "Wallpapers and D-Bus"): only sash-shell and sash-settings connect;
-# sash-wm's normal and build tree holds neither them nor zbus or its runtime.
-for crate in sash-shell sash-settings sash-files sash-software sash-text-editor sash-gallery sash-system-monitor sash-calculator zbus zbus_names zvariant async-io async-executor; do
+# sash-wm's normal and build tree holds neither them nor zbus or its runtime. PipeWire
+# (screen sharing, owner 2026-12-17): only sash-shell; sash-wm never connects.
+for crate in sash-shell sash-settings sash-files sash-software sash-text-editor sash-gallery sash-system-monitor sash-calculator zbus zbus_names zvariant async-io async-executor pipewire pipewire-sys libspa libspa-sys; do
     if grep -q "^$crate@" <<< "$wm"; then
         echo "FAIL: sash-wm's normal or build tree contains $crate"
         failed=1
@@ -80,6 +81,10 @@ done
 shell_tree=$(tree sash-shell normal,build)
 if ! grep -q '^zbus@' <<< "$shell_tree"; then
     echo "FAIL: control: sash-shell has no zbus, the D-Bus check is stale"
+    failed=1
+fi
+if ! grep -q '^pipewire@' <<< "$shell_tree"; then
+    echo "FAIL: control: sash-shell has no pipewire, the PipeWire check is stale"
     failed=1
 fi
 # Control: the dev-dependency is there, so the edge check above is not vacuous.
@@ -98,4 +103,4 @@ fi
 if [ "$failed" -ne 0 ]; then
     exit 1
 fi
-echo "ok: sash-wm's normal and build tree holds no sash-ui and none of its ${#CLIENT_ONLY[@]} client-only crates, no sash-shell, no sash-files, no sash-software, no sash-text-editor, no sash-gallery, no sash-system-monitor and no zbus; sash-ui does not depend on sash-wm"
+echo "ok: sash-wm's normal and build tree holds no sash-ui and none of its ${#CLIENT_ONLY[@]} client-only crates, no sash-shell, no sash-files, no sash-software, no sash-text-editor, no sash-gallery, no sash-system-monitor, no zbus and no pipewire; sash-ui does not depend on sash-wm"

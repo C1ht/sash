@@ -224,22 +224,29 @@ impl Sash {
         self.screenshots.pending = kept;
     }
 
-    /// Where a window shot is cut from the output picture (buffer pixels at scale 1),
-    /// clamped to the output. None when the window is gone or off the output.
+    /// Where a window shot is cut from the output picture (buffer pixels at the output's
+    /// scale, placed as the window is drawn), clamped to the output. None when the
+    /// window is gone or off the output.
     pub fn window_shot_rect(&self, id: WindowId, size: Size<i32, Physical>) -> Option<Rect> {
         let visible = self.visible_windows().into_iter().find(|v| v.id == id)?;
-        let o = visible.outer;
-        let x0 = o.x.max(0);
-        let y0 = o.y.max(0);
-        let x1 = (o.x + o.w).min(size.w);
-        let y1 = (o.y + o.h).min(size.h);
+        let px = self.px(self.output_scale());
+        let o = self.windows.layout.frame(id, px).map_or_else(
+            || crate::layout::gaps::to_physical(visible.outer, px),
+            |f| f.physical,
+        );
+        let x0 = o.loc.x.max(0);
+        let y0 = o.loc.y.max(0);
+        let x1 = (o.loc.x + o.size.w).min(size.w);
+        let y1 = (o.loc.y + o.size.h).min(size.h);
         (x1 > x0 && y1 > y0).then(|| Rect::new(x0, y0, x1 - x0, y1 - y0))
     }
 }
 
 /// Serves the waiting screenshots with the backend's renderer, after a frame (both
-/// backends; `size` is the output in physical pixels, drawn at scale 1).
+/// backends; `size` is the output in physical pixels, drawn at the output's scale).
 pub fn serve(state: &mut Sash, renderer: &mut GlesRenderer, size: Size<i32, Physical>) {
+    // Screen capture frames waiting for this frame (image_capture.rs).
+    crate::image_capture::serve(state, renderer, size);
     if !state.screenshots.is_pending() {
         return;
     }
@@ -295,7 +302,7 @@ pub fn take(
     let buffer_size = Size::<i32, Buffer>::from((size.w, size.h));
     // ABGR8888 is R, G, B, A in memory.
     let mut target: GlesTexture = renderer.create_buffer(Fourcc::Abgr8888, buffer_size)?;
-    let elements = render::shot_elements(state, renderer, 1.0, shot);
+    let elements = render::shot_elements(state, renderer, state.output_scale(), shot);
     // A window alone has transparent corners; the screen has the page colour where
     // nothing is, as on screen.
     let clear = match shot {
@@ -304,7 +311,7 @@ pub fn take(
     };
     let mapping = {
         let mut framebuffer = renderer.bind(&mut target)?;
-        let mut damage = OutputDamageTracker::new(size, 1.0, Transform::Normal);
+        let mut damage = OutputDamageTracker::new(size, state.output_scale(), Transform::Normal);
         damage.render_output(renderer, &mut framebuffer, 0, &elements, clear)?;
         renderer.copy_framebuffer(
             &framebuffer,

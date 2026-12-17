@@ -10,23 +10,24 @@
 
 use super::{Edges, Rect, SizeLimits};
 
+// The bar's metrics live in sash-theme (owner, 2026-12-17), shared with the GTK theme.
 /// Height of the bar (owner, M18b: 34).
-pub const BAR: i32 = 34;
+pub const BAR: i32 = sash_theme::BAR.height;
 /// Width of the border (the outline) on every side.
-pub const BORDER: i32 = 1;
+pub const BORDER: i32 = sash_theme::BAR.border;
 /// A button's hit area is BUTTON x BUTTON, starting at the bar's corner (34).
-pub const BUTTON: i32 = 34;
+pub const BUTTON: i32 = sash_theme::BAR.button;
 /// Size of the glyph drawn in a button (15), and its stroke (2).
-pub const GLYPH: i32 = 15;
-pub const GLYPH_STROKE: i32 = 2;
+pub const GLYPH: i32 = sash_theme::BAR.glyph;
+pub const GLYPH_STROKE: i32 = sash_theme::BAR.glyph_stroke;
 /// The square a hovered button shows behind its glyph: 21 px, radius 5.
-pub const HOVER_SQUARE: i32 = 21;
-pub const HOVER_RADIUS: i32 = 5;
+pub const HOVER_SQUARE: i32 = sash_theme::BAR.hover_square;
+pub const HOVER_RADIUS: i32 = sash_theme::BAR.hover_radius;
 /// Button slots: close, maximize, minimize (docs/design.md; minimize since the usable
 /// desktop step, owner 2026-12-02).
-pub const SLOTS: i32 = 3;
+pub const SLOTS: i32 = sash_theme::BAR.slots;
 /// Between the slots and the title's area.
-pub const TITLE_MARGIN: i32 = 8;
+pub const TITLE_MARGIN: i32 = sash_theme::BAR.title_margin;
 /// A resize zone reaches this far inside the border (docs/design.md: 8).
 pub const ZONE: i32 = 8;
 /// A corner zone is CORNER x CORNER from the outer corner (docs/design.md: 21).

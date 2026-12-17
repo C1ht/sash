@@ -207,35 +207,50 @@ pub fn arrow_buffer() -> MemoryRenderBuffer {
 /// A named cursor shape at the pointer (DRM backend): the theme's image (the current
 /// frame of an animation) at the pointer minus its hotspot, or the built-in arrow when
 /// the theme has none.
+///
+/// At a scale (Scale S1) the theme was loaded for the cursor size times the scale; an
+/// image of a larger nominal size is scaled down to it (the built-in arrow is scaled up
+/// by the scale). The pointer is logical, the element is placed in physical pixels.
 pub fn arrow_element(
     state: &Sash,
     renderer: &mut GlesRenderer,
     arrow: &MemoryRenderBuffer,
+    scale: f64,
 ) -> Option<OutputElement> {
     if !matches!(state.cursor.image(), CursorImageStatus::Named(_)) {
         return None;
     }
     let location = state.seat.get_pointer()?.current_location();
     let themed = state.themed_cursor();
-    let (buffer, at) = match &themed {
+    // The buffer, its hotspot and size in buffer pixels, and how much it is scaled.
+    let (buffer, hotspot, size, k) = match &themed {
         Some(image) => {
             let (index, _) = image.frame_at(state.cursor.shown_for());
             let frame = &image.frames[index];
-            let at = (
-                location.x - frame.hotspot.0 as f64,
-                location.y - frame.hotspot.1 as f64,
-            );
-            (&frame.buffer, at)
+            let k = f64::from(state.cursor_theme.size()) / f64::from(image.nominal.max(1));
+            let size = (frame.width as i32, frame.height as i32);
+            (&frame.buffer, frame.hotspot, size, k)
         }
-        None => (arrow, (location.x, location.y)),
+        None => (arrow, (0, 0), ARROW, scale),
     };
+    let at = (
+        location.x * scale - f64::from(hotspot.0) * k,
+        location.y * scale - f64::from(hotspot.1) * k,
+    );
+    // Smithay draws the element at its logical size times the output scale.
+    let logical = (
+        (f64::from(size.0) * k / scale).round() as i32,
+        (f64::from(size.1) * k / scale).round() as i32,
+    );
     MemoryRenderBufferRenderElement::from_buffer(
         renderer,
         at,
         buffer,
         None,
-        None,
-        None,
+        Some(Rectangle::from_size(
+            (f64::from(size.0), f64::from(size.1)).into(),
+        )),
+        Some(logical.into()),
         Kind::Cursor,
     )
     .ok()
@@ -269,10 +284,6 @@ impl Solid {
             (self.rect, self.color) = (rect, color);
             self.commit.increment();
         }
-    }
-
-    pub fn element(&self, scale: Scale<f64>, alpha: f32) -> SolidColorRenderElement {
-        self.element_at(crate::layout::gaps::to_physical(self.rect, scale.x), alpha)
     }
 
     /// Drawn inside a window: placed by the window's frame.
@@ -374,27 +385,26 @@ impl Overlay {
     fn preview_elements(
         &self,
         renderer: &mut GlesRenderer,
-        scale: Scale<f64>,
+        px: crate::layout::gaps::Px,
         theme: &sash_theme::Theme,
         radius: i32,
         motion: &crate::motion::Motion,
     ) -> Vec<OutputElement> {
+        let scale = Scale::from(px.scale);
         // Where and how opaque it is drawn: motion fades it in, slides it between zones
         // and fades it out (motion.rs); at rest, or with motion off, the zone's frame.
         let (frame, alpha) = if !motion.enabled() {
             let Some(zone) = self.preview else {
                 return Vec::new();
             };
-            (zone.frame(scale.x), 1.0)
+            (zone.frame(px), 1.0)
         } else {
             match (motion.preview(), self.preview) {
                 (None, _) => return Vec::new(),
                 (Some((rect, _, true)), Some(zone)) if zone.logical() == rect => {
-                    (zone.frame(scale.x), 1.0)
+                    (zone.frame(px), 1.0)
                 }
-                (Some((rect, alpha, _)), _) => {
-                    (crate::layout::gaps::Frame::plain(rect, scale.x), alpha)
-                }
+                (Some((rect, alpha, _)), _) => (crate::layout::gaps::Frame::plain(rect, px), alpha),
             }
         };
         let mut fill = theme.accent.at(PREVIEW_FILL).rgba_f32();
@@ -407,7 +417,7 @@ impl Overlay {
             let paints = [
                 (
                     crate::rounded::Paint::Ring {
-                        width: PREVIEW_EDGE_PX,
+                        width: PREVIEW_EDGE_PX as f32 * scale.x as f32,
                         edges: crate::layout::Edges::ALL,
                     },
                     edge,
@@ -468,10 +478,10 @@ impl Overlay {
             .collect()
     }
 
-    fn backdrop_element(&self, scale: Scale<f64>) -> Option<SolidColorRenderElement> {
+    fn backdrop_element(&self, px: crate::layout::gaps::Px) -> Option<SolidColorRenderElement> {
         self.backdrop
             .as_ref()
-            .map(|solid| solid.element(scale, 1.0))
+            .map(|solid| solid.element_at(crate::layout::gaps::to_physical(solid.rect, px), 1.0))
     }
 }
 
@@ -492,28 +502,37 @@ struct Placed {
 impl Placed {
     fn of(state: &Sash, visible: &Visible<'_>, scale: f64) -> Self {
         let layout = &state.windows.layout;
-        let shaped = layout.shape(visible.id, scale as f32).is_some();
+        let px = state.px(scale);
+        let shaped = layout.shape(visible.id, px).is_some();
         let Some(drawn) = state.motion.drawn(visible.id) else {
-            let frame = layout.frame(visible.id, scale);
+            let frame = layout.frame(visible.id, px);
             let surface_at = frame.map_or_else(
-                || visible.position.to_physical_precise_round(scale),
+                || px.point(visible.position),
                 |f| f.point(visible.position.x, visible.position.y),
             );
             let clip = frame.map_or_else(
-                || crate::layout::gaps::to_physical(visible.rect, scale),
+                || crate::layout::gaps::to_physical(visible.rect, px),
                 |f| f.map(visible.rect),
             );
+            // The client's buffer fills the frame's client rectangle (Scale S1): at a
+            // fractional scale Smithay draws it round(w x scale) wide, which can be a
+            // pixel or two off the frame's (each edge rounded on its own, and edges in
+            // the output's far half placed from its far edge); it is stretched or shrunk
+            // by those pixels, about the client area's corner. Only when the client is at
+            // the size it was given (a buffer still at an old size is drawn as it is,
+            // clipped); exactly 1 at scale 1 and 2.
+            let content_scale = fill_scale(visible, surface_at, clip, scale);
             return Self {
                 outer: visible.outer,
                 frame,
-                shape: layout.shape(visible.id, scale as f32),
+                shape: layout.shape(visible.id, px),
                 surface_at,
-                scale_origin: surface_at,
-                content_scale: Scale::from(1.0),
+                scale_origin: clip.loc,
+                content_scale,
                 clip,
             };
         };
-        let frame = crate::layout::gaps::Frame::plain(drawn, scale);
+        let frame = crate::layout::gaps::Frame::plain(drawn, px);
         let shape = shaped
             .then(|| {
                 crate::layout::shape::Shape::from_physical(
@@ -547,6 +566,44 @@ impl Placed {
     }
 }
 
+/// The most a client's drawn size may differ from its frame's client rectangle and
+/// still be stretched to it: half a pixel from Smithay's rounding of the size, half from
+/// the near edge's, and up to one more for an edge placed from the output's far edge.
+const FILL_SLACK: i32 = 2;
+
+/// How much a still window's client surface is scaled so its client area (Smithay's
+/// round(w x scale) from `surface_at`) fills `clip`, the frame's client rectangle: by at
+/// most FILL_SLACK pixels on each axis, and only when the client's own geometry is the size of
+/// its rectangle (else 1: a buffer at an old size stays as it is, clipped).
+fn fill_scale(
+    visible: &Visible<'_>,
+    surface_at: Point<i32, Physical>,
+    clip: Rectangle<i32, Physical>,
+    scale: f64,
+) -> Scale<f64> {
+    let geometry = visible.window.geometry();
+    if geometry.size.w != visible.rect.w || geometry.size.h != visible.rect.h {
+        return Scale::from(1.0);
+    }
+    // Where Smithay puts the client area's far edges (its own rounding of the size).
+    let offset = geometry.loc.to_f64().to_physical(scale);
+    let drawn = |at: i32, start: f64, len: i32| {
+        let far = (f64::from(at) + start + f64::from(len) * scale).round() as i32;
+        let near = (f64::from(at) + start).round() as i32;
+        far - near
+    };
+    let w = drawn(surface_at.x, offset.x, geometry.size.w);
+    let h = drawn(surface_at.y, offset.y, geometry.size.h);
+    let axis = |drawn: i32, want: i32| {
+        if drawn > 0 && drawn != want && (drawn - want).abs() <= FILL_SLACK {
+            f64::from(want) / f64::from(drawn)
+        } else {
+            1.0
+        }
+    };
+    Scale::from((axis(w, clip.size.w), axis(h, clip.size.h)))
+}
+
 /// Closing windows (ghosts.rs), newest on top: each fades out (ease-in) and shrinks to
 /// 95% about its centre over 144 ms, its last frame and decorations drawn by the same
 /// code as a live window. Ghosts of another GL context are skipped.
@@ -577,7 +634,7 @@ fn ghost_elements(
             Some(into) => leaving.outer_at(now, state.icon_rect(ghost.id).unwrap_or(into)),
             None => scaled_about_centre(ghost.outer, 1.0 - (1.0 - GROW_FROM) * ease(t)),
         };
-        let frame = crate::layout::gaps::Frame::plain(outer, scale.x);
+        let frame = crate::layout::gaps::Frame::plain(outer, state.px(scale.x));
         let shape = ghost
             .shaped
             .then(|| {
@@ -651,7 +708,8 @@ fn ghost_elements(
                 None,
                 Kind::Unspecified,
             );
-            let masked = MaskedSurface::scaled(element, corner, content_scale, mask.clone());
+            let masked = MaskedSurface::scaled(element, corner, content_scale, mask.clone())
+                .with_texture_size(texture_size);
             out.extend(
                 CropRenderElement::from_element(masked, scale, clip).map(OutputElement::Tiled),
             );
@@ -684,7 +742,7 @@ pub fn cursor_elements(
         render_elements_from_surface_tree(
             renderer,
             &surface,
-            origin.to_physical_precise_round(scale),
+            state.px(scale.x).point(origin),
             scale,
             1.0,
             Kind::Cursor,
@@ -731,11 +789,17 @@ fn layer_elements(
                 .map(OutputElement::Preview),
             );
         }
+        // At rest on the output's pinned edges (a dock's far edge lands on the screen's).
+        let at = if dock.is_none() || drawn == origin.to_f64() {
+            state.px(scale.x).point(origin)
+        } else {
+            drawn.to_physical_precise_round(scale)
+        };
         let surfaces: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
             render_elements_from_surface_tree(
                 renderer,
                 &surface,
-                drawn.to_physical_precise_round(scale),
+                at,
                 scale,
                 1.0,
                 Kind::Unspecified,
@@ -818,7 +882,7 @@ fn launcher_elements(
     };
     let (dx, dy) = towards_dock(state);
     let lift = LAUNCHER_RISE * (1.0 - t) * scale.x;
-    let at = origin.to_physical_precise_round(scale)
+    let at = state.px(scale.x).point(origin)
         + Point::from(((dx * lift).round() as i32, (dy * lift).round() as i32));
     let surfaces: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
         render_elements_from_surface_tree(
@@ -901,7 +965,7 @@ fn locked_elements(
         render_elements_from_surface_tree(
             renderer,
             &surface,
-            origin.to_physical_precise_round(scale),
+            state.px(scale.x).point(origin),
             scale,
             1.0,
             Kind::Unspecified,
@@ -967,7 +1031,7 @@ fn lock_surface_elements(
         render_elements_from_surface_tree(
             renderer,
             &surface,
-            origin.to_physical_precise_round(scale) + lifted_by(state, scale, lift),
+            state.px(scale.x).point(origin) + lifted_by(state, scale, lift),
             scale,
             1.0,
             Kind::Unspecified,
@@ -1090,7 +1154,7 @@ fn session_elements(
             render_elements_from_surface_tree(
                 renderer,
                 &icon,
-                origin.to_physical_precise_round(scale),
+                state.px(scale.x).point(origin),
                 scale,
                 1.0,
                 Kind::Unspecified,
@@ -1129,7 +1193,7 @@ fn session_elements(
                 render_elements_from_surface_tree(
                     renderer,
                     popup.wl_surface(),
-                    origin.to_physical_precise_round(scale),
+                    state.px(scale.x).point(origin),
                     scale,
                     1.0,
                     Kind::Unspecified,
@@ -1276,7 +1340,7 @@ fn session_elements(
             elements.extend(
                 state
                     .overlay
-                    .backdrop_element(scale)
+                    .backdrop_element(state.px(scale.x))
                     .map(OutputElement::Solid),
             );
         }
@@ -1286,7 +1350,7 @@ fn session_elements(
             let radius = state.windows.layout.radius();
             elements.extend(state.overlay.preview_elements(
                 renderer,
-                scale,
+                state.px(scale.x),
                 theme,
                 radius,
                 &state.motion,
@@ -1326,9 +1390,13 @@ fn session_elements(
         // Above the windows, below the top layer.
         let theme = state.theme();
         let radius = state.windows.layout.radius();
-        let preview = state
-            .overlay
-            .preview_elements(renderer, scale, theme, radius, &state.motion);
+        let preview = state.overlay.preview_elements(
+            renderer,
+            state.px(scale.x),
+            theme,
+            radius,
+            &state.motion,
+        );
         elements.splice(windows_start..windows_start, preview);
     }
     let unmanaged: Vec<OutputElement> = state
@@ -1340,7 +1408,7 @@ fn session_elements(
             render_elements_from_surface_tree::<_, WaylandSurfaceRenderElement<GlesRenderer>>(
                 renderer,
                 &surface,
-                origin.to_physical_precise_round(scale),
+                state.px(scale.x).point(origin),
                 scale,
                 1.0,
                 Kind::Unspecified,

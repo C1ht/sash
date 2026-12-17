@@ -85,6 +85,8 @@ pub struct Sash {
     /// enter/leave and frame callbacks; drawing and hit-testing go through `windows`.
     pub space: Space<Window>,
     pub output: Option<Output>,
+    /// Surfaces told the output's scale (surface_hints.rs).
+    pub scaled: crate::surface_hints::Scaled,
     pub windows: Windows,
     pub popups: Popups,
     /// Layer-shell surfaces (layer_shell.rs).
@@ -94,6 +96,9 @@ pub struct Sash {
     /// Xwayland and the X11 window manager (xwayland.rs).
     pub xwayland: crate::xwayland::Xwayland,
     pub dmabufs: Dmabufs,
+    /// Explicit sync (syncobj.rs): set by the DRM backend when the device can wait on
+    /// syncobj points; None nested and on devices without it.
+    pub syncobj: Option<smithay::wayland::drm_syncobj::DrmSyncobjState>,
     pub cursor: Cursor,
     /// Set when sash-wm must exit with an error (renderer recovery gave up).
     pub fatal: Option<String>,
@@ -103,6 +108,8 @@ pub struct Sash {
     pub overlay: Overlay,
     /// Server-side decorations: the pointer on them and their buffers.
     pub decorations: crate::decorations::Decorations,
+    /// KDE's server-decoration protocol, for GTK (kde_decoration.rs).
+    pub kde_decorations: crate::kde_decoration::KdeDecorations,
     /// Window titles for the bars (titles.rs).
     pub titles: crate::titles::Titles,
     /// The appearance setting (owner, M18b); until the settings protocol exists, a value
@@ -149,6 +156,8 @@ pub struct Sash {
     pub switcher: crate::switcher::Switcher,
     /// Screenshots waiting for a frame (screenshot.rs).
     pub screenshots: crate::screenshot::Screenshots,
+    /// Screen capture for the shell (image_capture.rs).
+    pub image_capture: crate::image_capture::ImageCapture,
     /// The workspace switcher (Super+Tab; workspace_switcher.rs).
     pub workspace_switcher: crate::workspace_switcher::WorkspaceSwitcher,
     /// sash-shell's process (shell_process.rs).
@@ -213,6 +222,7 @@ impl Sash {
         crate::software::advertise(&display_handle);
         crate::system_monitor::advertise(&display_handle);
         crate::session_lock::advertise(&display_handle);
+        crate::image_capture::advertise(&display_handle);
         let activation =
             smithay::wayland::xdg_activation::XdgActivationState::new::<Sash>(&display_handle);
         let clipboard = crate::data_device::DataDevices::new(&display_handle);
@@ -222,6 +232,7 @@ impl Sash {
         let xwayland = crate::xwayland::Xwayland::new(&display_handle);
         let mut idle = crate::idle::Idle::default();
         idle.advertise(&display_handle);
+        let kde_decorations = crate::kde_decoration::KdeDecorations::advertise(&display_handle);
         let mut seat = protocols.seat.new_wl_seat(&display_handle, "seat0");
         if let Err(err) =
             seat.add_keyboard(XkbConfig::default(), KEY_REPEAT_DELAY_MS, KEY_REPEAT_RATE)
@@ -236,17 +247,20 @@ impl Sash {
             seat,
             space: Space::default(),
             output: None,
+            scaled: Default::default(),
             windows: Windows::new(),
             popups: Popups::default(),
             layers: Default::default(),
             clipboard,
             xwayland,
             dmabufs: Dmabufs::default(),
+            syncobj: None,
             cursor: Cursor::default(),
             cursor_theme: crate::cursor_theme::CursorTheme::system(),
             fatal: None,
             overlay: Overlay::new(),
             decorations: crate::decorations::Decorations::new(),
+            kde_decorations,
             titles: Default::default(),
             appearance: sash_theme::Appearance::default(),
             dim: true,
@@ -269,6 +283,7 @@ impl Sash {
             system_monitor: Default::default(),
             switcher: Default::default(),
             screenshots: Default::default(),
+            image_capture: Default::default(),
             workspace_switcher: Default::default(),
             activation,
             pointer_lock: Default::default(),
@@ -371,6 +386,9 @@ impl Sash {
         }
         for window in self.space.elements() {
             window.send_frame(output, time, None, |_, _| Some(output.clone()));
+            if let Some(surface) = smithay::wayland::seat::WaylandFocus::wl_surface(window) {
+                crate::traffic::note(&surface, crate::traffic::Kind::Frame);
+            }
         }
         if let Some((surface, _)) = self.cursor_surface() {
             send_frames_surface_tree(&surface, output, time, None, |_, _| Some(output.clone()));
@@ -380,8 +398,56 @@ impl Sash {
         }
         for surface in self.layer_surfaces_shown() {
             send_frames_surface_tree(&surface, output, time, None, |_, _| Some(output.clone()));
+            crate::traffic::note(&surface, crate::traffic::Kind::Frame);
         }
         self.space.refresh();
+    }
+
+    /// The output's scale (Scale S1): 1 without an output.
+    pub fn output_scale(&self) -> f64 {
+        self.output.as_ref().map_or(1.0, crate::output::scale_of)
+    }
+
+    /// How absolute logical edges become physical pixels at `scale`: pinned to the
+    /// output's edges when `scale` is the output's and the layout is on its logical size
+    /// (layout::gaps::Px), else plain rounding (an offscreen picture at another scale;
+    /// tests that set a layout area of their own).
+    pub fn px(&self, scale: f64) -> crate::layout::gaps::Px {
+        let output = self.windows.layout.output();
+        match &self.output {
+            Some(o)
+                if crate::output::scale_of(o) == scale
+                    && crate::output::logical_size(o) == (output.w, output.h).into() =>
+            {
+                let physical = crate::output::physical_size(o);
+                crate::layout::gaps::Px::pinned(
+                    scale,
+                    (output.w, output.h),
+                    (physical.w, physical.h),
+                )
+            }
+            _ => scale.into(),
+        }
+    }
+
+    /// Sets the output's scale (one of output::SCALES) and lays out again on the new
+    /// logical size; every surface is told the new preferred scale.
+    pub fn set_output_scale(&mut self, scale: f64) {
+        let Some(output) = self.output.clone() else {
+            return;
+        };
+        let before = crate::output::scale_of(&output);
+        crate::output::set_scale(&output, scale);
+        let scale = crate::output::scale_of(&output);
+        self.set_layout_area(crate::output::logical_size(&output));
+        self.send_preferred_scale_to_all();
+        // The cursor's images for the new scale (kept as they are when it did not
+        // change: a debug theme override stays).
+        if before != scale {
+            self.cursor_theme =
+                crate::cursor_theme::CursorTheme::at_scale(self.settings.values.cursor_size, scale);
+        }
+        self.request_redraw();
     }
 }
 

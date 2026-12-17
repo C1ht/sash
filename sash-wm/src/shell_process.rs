@@ -109,6 +109,12 @@ impl Sash {
         };
         let mut command = Command::new(path);
         clean_environment(&mut command);
+        // The shell's stderr goes where sash-wm logs (its stdout): a display manager
+        // may send stderr elsewhere (ly sends it to the VT), and the shell's stall
+        // watchdog and errors belong in the session log (stability fixes, 2026-12-17).
+        if let Ok(log) = std::os::fd::AsFd::as_fd(&std::io::stdout()).try_clone_to_owned() {
+            command.stderr(log);
+        }
         if std::mem::take(&mut self.shell_process.login) {
             command.env(LOGIN_VARIABLE, "1");
         }

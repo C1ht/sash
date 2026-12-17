@@ -43,11 +43,14 @@ fn helper(mode: &str, out: &Path, harness: &Harness) -> Command {
 }
 
 /// A harness for tests that start real processes (each starts this test binary, twice
-/// with a child): 30 s, as the other real-process tests, since the full parallel run
-/// can hold a process start past the default (seen in the check runs of P2 and W2).
+/// with a child): the full parallel run can hold a process start past the default
+/// (seen in the check runs of P2 and W2). 90 s since 2026-12-17: at 30 s the Software and
+/// Calculator cases (a parent and a child, each a start of this test binary) timed out
+/// in most full runs while the real-shell tests beside them took over 60 s; alone they
+/// take under 2 s.
 fn process_harness() -> Harness {
     let mut harness = Harness::new();
-    harness.timeout = std::time::Duration::from_secs(30);
+    harness.timeout = std::time::Duration::from_secs(90);
     harness
 }
 

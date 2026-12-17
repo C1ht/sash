@@ -869,6 +869,26 @@ impl Sash {
                 );
             }
             let previous = keyboard.current_focus();
+            // The kind of holder changing (window, layer surface, lock screen) is
+            // logged with the keys held, so "focused but cannot type" can be told
+            // apart from the log (stability fixes, 2026-12-17). Never a title.
+            let (from, to) = (
+                self.keyboard_holder(previous.as_ref()),
+                self.keyboard_holder(target.as_ref()),
+            );
+            if from != to {
+                let mods = keyboard.modifier_state();
+                tracing::info!(
+                    from,
+                    to,
+                    keys_held = keyboard.pressed_keys().len(),
+                    shift = mods.shift,
+                    ctrl = mods.ctrl,
+                    alt = mods.alt,
+                    logo = mods.logo,
+                    "keyboard focus moved"
+                );
+            }
             keyboard.set_focus(self, target.clone(), SERIAL_COUNTER.next_serial());
             // X11 input focus follows (xwayland.rs).
             self.x11_focus_moved(previous.as_ref(), target.as_ref());
@@ -876,6 +896,27 @@ impl Sash {
         self.sync_activated();
         self.refresh_window_list();
         self.schedule_pointer_constraint();
+    }
+
+    /// What kind of surface holds (or would hold) the keyboard, for the log.
+    fn keyboard_holder(&self, surface: Option<&WlSurface>) -> &'static str {
+        let Some(surface) = surface else {
+            return "nothing";
+        };
+        if self.windows.by_surface(surface).is_some() {
+            "a window"
+        } else if self.lock_keyboard_target().as_ref() == Some(surface) {
+            "the lock screen"
+        } else if self
+            .layers
+            .entries
+            .iter()
+            .any(|e| e.handle.wl_surface() == surface)
+        {
+            "a layer surface"
+        } else {
+            "a popup or another surface"
+        }
     }
 
     /// Sends the activated state where it changed outside `arrange` (a layer surface

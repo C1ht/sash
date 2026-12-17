@@ -3,6 +3,7 @@
 //! End-to-end tests: a real wayland-client talks to sash-wm over a socket.
 
 mod calculator;
+mod capture;
 mod client;
 mod clipboard;
 mod clipboard_props;
@@ -20,7 +21,10 @@ mod gallery;
 mod gaps;
 mod gpu;
 mod greeter;
+mod gtk_glyphs;
+mod gtk_probe;
 mod harness;
+mod kde_decoration;
 mod layer_shell;
 mod limits;
 mod lock_screen;
@@ -40,6 +44,8 @@ mod reference;
 #[cfg(feature = "debug-record")]
 mod replay;
 mod sash_client;
+mod scale;
+mod screen_sharing;
 mod screenshots;
 mod session_lock;
 mod settings_app;

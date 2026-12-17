@@ -148,6 +148,8 @@ pub enum DockEvent {
     Workspace(usize),
     /// A tray item's menu (a right click, or the Menu key), over its rectangle.
     TrayMenu(u64, Rect),
+    /// The screen sharing indicator: what is shared, with Stop, over its rectangle.
+    Sharing(Rect),
 }
 
 /// A window as the dock knows it.
@@ -231,6 +233,11 @@ pub struct Dock {
     workspaces: Option<(usize, usize)>,
     workspaces_built: Option<(usize, usize)>,
     workspace_nodes: Vec<(NodeId, usize)>,
+    /// The screen sharing indicator (sash-wm's count of capture sessions above 0), what
+    /// is built, and its button.
+    sharing: bool,
+    sharing_built: bool,
+    sharing_button: Option<NodeId>,
     loader: Rc<RefCell<IconLoader>>,
 }
 
@@ -281,6 +288,9 @@ impl Dock {
             workspaces: None,
             workspaces_built: None,
             workspace_nodes: Vec::new(),
+            sharing: false,
+            sharing_built: false,
+            sharing_button: None,
             loader,
         }
     }
@@ -293,6 +303,7 @@ impl Dock {
         dock.tray = self.tray.clone();
         dock.tray_shown = self.tray_shown;
         dock.workspaces = self.workspaces;
+        dock.sharing = self.sharing;
         dock.status = self.status;
         dock.quick_open = self.quick_open;
         dock.ui.set_glass(self.ui.glass());
@@ -463,7 +474,8 @@ impl Dock {
         let rebuilt = wanted != current
             || self.time.is_none()
             || tray_now != self.tray_built
-            || self.workspaces != self.workspaces_built;
+            || self.workspaces != self.workspaces_built
+            || self.sharing != self.sharing_built;
         if rebuilt {
             for child in self
                 .ui
@@ -576,6 +588,8 @@ impl Dock {
             self.tray_built = tray_now;
             self.build_workspaces(zone, reach, vertical);
             self.workspaces_built = self.workspaces;
+            self.build_sharing(zone, reach, vertical);
+            self.sharing_built = self.sharing;
             // The status button, with `reach` on both sides like the other items, so
             // its own edge is ZONE_GAP from its neighbours'.
             let around = if vertical {
@@ -708,6 +722,60 @@ impl Dock {
         }
         self.sync_status();
         rebuilt
+    }
+
+    /// Whether the screen sharing indicator shows (sash-wm says capture sessions are
+    /// live). Takes effect at `update`.
+    pub fn set_sharing(&mut self, on: bool) {
+        self.sharing = on;
+    }
+
+    /// The indicator's button, while it shows (tests).
+    pub fn sharing_button(&self) -> Option<NodeId> {
+        self.sharing_button
+    }
+
+    /// The screen sharing indicator (owner, 2026-12-17; docs/design.md, "Dock",
+    /// PROPOSAL): while sash-wm serves capture sessions, a button the size of the status
+    /// button, before it: the desktop glyph in the danger token on the danger colour at
+    /// 16% (the destructive button's fill), named "Screen sharing". It cannot be hidden
+    /// by apps (it follows sash-wm's count); a click lists what is shared, with Stop.
+    fn build_sharing(&mut self, zone: NodeId, reach: i32, vertical: bool) {
+        self.sharing_button = None;
+        if !self.sharing {
+            return;
+        }
+        let around = if vertical {
+            Insets {
+                top: reach,
+                bottom: reach,
+                ..Insets::default()
+            }
+        } else {
+            Insets {
+                left: reach,
+                right: reach,
+                ..Insets::default()
+            }
+        };
+        let wrap = self.ui.add(zone, Node::stack().padding(around));
+        let button = self.ui.add(
+            wrap,
+            Node::stack()
+                .width(Size::Fixed(status::BUTTON))
+                .height(Size::Fixed(status::BUTTON))
+                .align(Align::Center)
+                .radius(status::RADIUS)
+                .fill(Paint::DangerAt(16))
+                .pressable("Screen sharing: show what is shared"),
+        );
+        self.ui.add(
+            button,
+            Node::icon(SymbolIcon::new(self.loader.clone(), Symbol::Desktop))
+                .icon_size(ZONE_GLYPH)
+                .level(TextLevel::Danger),
+        );
+        self.sharing_button = Some(button);
     }
 
     /// What the status button shows (the shell reads it).
@@ -981,6 +1049,11 @@ impl Dock {
                     .tree()
                     .get(node)
                     .map(|n| DockEvent::QuickSettings(n.rect())),
+                UiEvent::Activated(node) if Some(node) == self.sharing_button => self
+                    .ui
+                    .tree()
+                    .get(node)
+                    .map(|n| DockEvent::Sharing(n.rect())),
                 UiEvent::Activated(node) if Some(node) == self.clock => self
                     .ui
                     .tree()

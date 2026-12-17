@@ -8,11 +8,20 @@
 //! - global binds per connection: the bind beyond `BINDS` disconnects the client with
 //!   wl_display's no_memory error;
 //! - events not yet read by a client: wayland-backend buffers at most `EVENT_BUFFER`
-//!   bytes per client beyond what the socket holds, then cuts the client off. The value
-//!   is the library's own: changing it needs a wayland-server feature that pulls in
-//!   wayland-sys (a new crate). The library gives no reason for the cut, so
+//!   bytes per client beyond what the socket holds, then cuts the client off. Set with
+//!   wayland-server's `libwayland_1_23` feature (wayland-sys was already in the tree
+//!   through winit: no new crate). The library gives no reason for the cut, so
 //!   `clients.rs` keeps a duplicate of every connection and tells a cut from a close by
 //!   whether the client's end is still open.
+//!
+//!   Why 1 MiB, not the library's 4 KiB (stability fixes, owner, 2026-12-17): sash-wm
+//!   flushes after every event loop iteration, so each pointer motion is its own small
+//!   write, and a Unix socket takes only about 280 small writes (about 8 KB; the kernel
+//!   charges each write's overhead) before it is full. With 4 KiB on top, a client was
+//!   cut off after about 400 motions without reading: 50 ms with an 8000 Hz mouse.
+//!   Kitty starting, an app loading, or the shell busy for a moment were cut off and
+//!   closed. 1 MiB is several seconds of the fastest mouse; the buffer grows only as
+//!   needed, and a client that never reads is still cut off.
 
 use std::sync::{
     Arc,
@@ -27,9 +36,9 @@ use crate::clients::ClientState;
 pub const CONNECTIONS: usize = 256;
 /// Global binds one connection may make over its lifetime.
 pub const BINDS: usize = 1024;
-/// Bytes of unread events kept per client, beyond the socket's own buffer
-/// (wayland-backend 0.3's fixed default, stated here for the logs and docs).
-pub const EVENT_BUFFER: usize = 4096;
+/// Bytes of unread events kept per client, beyond the socket's own buffer (a power of
+/// two: wayland-backend rounds up to one). Was the library's 4096 until 2026-12-17.
+pub const EVENT_BUFFER: usize = 1 << 20;
 
 /// Open connections on the public socket.
 #[derive(Clone)]

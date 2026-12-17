@@ -47,7 +47,7 @@ const APP_ID_BYTES: usize = 256;
 /// Dismiss grabs at most (one launcher; a few for safety).
 const GRABS: usize = 4;
 /// The version of sash_shell_v1 sash-wm offers.
-const VERSION: u32 = 17;
+const VERSION: u32 = 18;
 /// The first version with workspaces (events, requests and the workspace switcher).
 pub(crate) const WORKSPACES_SINCE: u32 = 16;
 
@@ -129,7 +129,7 @@ impl WindowList {
     }
 
     /// The window a foreign toplevel identifier names.
-    fn window(&self, identifier: &str) -> Option<WindowId> {
+    pub(crate) fn window(&self, identifier: &str) -> Option<WindowId> {
         self.listed
             .iter()
             .find(|(_, l)| l.handle.identifier() == identifier)
@@ -231,6 +231,7 @@ impl Sash {
         self.window_list.dirty.remove(&id);
         self.window_list.icons.remove(&id);
         self.switcher_forget(id);
+        self.capture_window_gone(id);
     }
 
     /// Window `id`'s dock tile on the output (logical), if the shell reported one and
@@ -606,6 +607,10 @@ impl GlobalDispatch<SashShellV1, ()> for Sash {
         // A shell started again while the session stays locked locks it again first.
         if state.session_lock.needs_locker() && shell.version() >= 5 {
             shell.lock();
+        }
+        // The live capture sessions (the recording indicator), right away.
+        if shell.version() >= crate::image_capture::SHELL_VERSION {
+            shell.capture_sessions(state.image_capture.live() as u32);
         }
         state.window_list.shells.push(shell);
     }

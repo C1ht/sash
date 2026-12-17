@@ -406,8 +406,9 @@ pub(crate) fn window_into(
     if geometry.size.w <= 0 || geometry.size.h <= 0 {
         return out;
     }
-    let physical = crate::layout::gaps::to_physical(target, scale.x);
-    let crop = crate::layout::gaps::to_physical(clip, scale.x);
+    let px = state.px(scale.x);
+    let physical = crate::layout::gaps::to_physical(target, px);
+    let crop = crate::layout::gaps::to_physical(clip, px);
     let kx = physical.size.w as f64 / (geometry.size.w as f64 * scale.x);
     let ky = physical.size.h as f64 / (geometry.size.h as f64 * scale.x);
     // Drawn at its own size with the client area's corner on the preview's corner,

@@ -89,6 +89,10 @@ pub enum Action {
     TrayBack,
     /// The launcher's power menu.
     Power(crate::launcher::Power),
+    /// Stop this screen cast (the sharing indicator's menu).
+    StopSharing(u64),
+    /// Stop every capture (the indicator shows with none the shell knows of).
+    StopAllSharing,
 }
 
 /// What the menu stands for (to find it again, and in tests).
@@ -105,6 +109,8 @@ pub enum Owner {
     Desktop,
     /// The launcher's power button.
     LauncherPower,
+    /// The dock's screen sharing indicator.
+    Sharing,
 }
 
 pub struct Menu {
@@ -424,6 +430,27 @@ impl Menu {
                 Node::button(text).width(Size::Flex(1)).disabled(!enabled),
             );
             menu.rows.push((node, Action::Desktop(action)));
+        }
+        menu
+    }
+
+    /// The screen sharing indicator's list (owner, 2026-12-17): "Sharing with" and a
+    /// "Stop sharing with «app»" row per cast (the app id as the portal gave it: client
+    /// text; "an app" when empty). With no cast the shell knows of (sash-wm still
+    /// counts sessions), one "Stop sharing" row stops every capture.
+    pub fn for_sharing(theme: Theme, casts: &[(u64, sash_text::ClientText)]) -> Self {
+        let mut menu = Self::new(theme, Owner::Sharing, "Screen sharing");
+        menu.header("Sharing your screen");
+        if casts.is_empty() {
+            menu.row("Stop sharing", Action::StopAllSharing);
+        }
+        for (id, app) in casts {
+            let label = if app.is_empty() {
+                sash_ui::Text::Own("Stop sharing with an app".into())
+            } else {
+                sash_ui::Text::Client(app.prefixed("Stop sharing with"))
+            };
+            menu.row(label, Action::StopSharing(*id));
         }
         menu
     }

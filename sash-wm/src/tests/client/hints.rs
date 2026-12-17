@@ -10,7 +10,11 @@ use wayland_client::{
     Connection, Dispatch, Proxy, QueueHandle,
     backend::ObjectId,
     delegate_noop,
-    protocol::{wl_buffer::WlBuffer, wl_region::WlRegion},
+    protocol::{
+        wl_buffer::WlBuffer,
+        wl_output::{self, WlOutput},
+        wl_region::WlRegion,
+    },
 };
 use wayland_protocols::wp::{
     content_type::v1::client::{
@@ -31,6 +35,7 @@ use wayland_protocols::wp::{
         zwp_relative_pointer_v1::{self, ZwpRelativePointerV1},
     },
     single_pixel_buffer::v1::client::wp_single_pixel_buffer_manager_v1::WpSinglePixelBufferManagerV1,
+    viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter},
 };
 use wayland_protocols::xdg::{
     dialog::v1::client::{xdg_dialog_v1::XdgDialogV1, xdg_wm_dialog_v1::XdgWmDialogV1},
@@ -58,6 +63,8 @@ pub struct HintEvents {
     pub imports_destroyed: Vec<ObjectId>,
     /// Per fractional-scale object: the last preferred scale (120ths).
     pub preferred_scale: HashMap<ObjectId, u32>,
+    /// The last wl_output.scale (Scale S1).
+    pub output_scale: Option<i32>,
 }
 
 impl TestClient {
@@ -227,7 +234,59 @@ impl TestClient {
     pub fn preferred_scale(&self, scale: &WpFractionalScaleV1) -> Option<u32> {
         self.events.hints.preferred_scale.get(&scale.id()).copied()
     }
+
+    /// Binds wl_output at version 2 (the first with the scale event) and waits for its
+    /// events: what a client that knows only integer scales sees.
+    pub fn bind_output_v2(&mut self) -> WlOutput {
+        let name = self
+            .events
+            .globals
+            .iter()
+            .find(|(_, i)| i == "wl_output")
+            .map(|(n, _)| *n)
+            .expect("wl_output");
+        let qh = self.qh();
+        let output = self
+            .events
+            .registry
+            .as_ref()
+            .expect("registry")
+            .bind(name, 2, &qh, ());
+        self.roundtrip();
+        output
+    }
+
+    /// A viewport for `surface` (wp_viewporter, bound on first use).
+    #[cfg(debug_assertions)]
+    pub fn viewport(
+        &mut self,
+        surface: &wayland_client::protocol::wl_surface::WlSurface,
+    ) -> WpViewport {
+        let viewporter: WpViewporter = self.bind_hint("wp_viewporter");
+        let qh = self.qh();
+        let viewport = viewporter.get_viewport(surface, &qh, ());
+        self.roundtrip();
+        viewport
+    }
 }
+
+impl Dispatch<WlOutput, ()> for Events {
+    fn event(
+        events: &mut Self,
+        _: &WlOutput,
+        event: wl_output::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_output::Event::Scale { factor } = event {
+            events.hints.output_scale = Some(factor);
+        }
+    }
+}
+
+delegate_noop!(Events: WpViewporter);
+delegate_noop!(Events: WpViewport);
 
 fn set_active(events: &mut Events, id: ObjectId, active: bool) {
     events.hints.constraint_active.insert(id.clone(), active);

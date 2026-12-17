@@ -36,7 +36,7 @@ use super::harness::Harness;
 use crate::layout::{WindowId, gaps::Gaps};
 
 /// Every surface of window `id` with a shm buffer: (surface index, width, height, RGB).
-fn pixels(h: &Harness, id: u64) -> Vec<(usize, i32, i32, Vec<u8>)> {
+pub(super) fn pixels(h: &Harness, id: u64) -> Vec<(usize, i32, i32, Vec<u8>)> {
     let Some(managed) = h.server.state.windows.by_id(WindowId(id)) else {
         return Vec::new();
     };
@@ -80,7 +80,7 @@ fn pixels(h: &Harness, id: u64) -> Vec<(usize, i32, i32, Vec<u8>)> {
     out
 }
 
-fn write_png(path: &PathBuf, w: i32, h: i32, rgb: &[u8]) {
+pub(super) fn write_png(path: &PathBuf, w: i32, h: i32, rgb: &[u8]) {
     let file = std::fs::File::create(path).unwrap();
     let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), w as u32, h as u32);
     encoder.set_color(png::ColorType::Rgb);

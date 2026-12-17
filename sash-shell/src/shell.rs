@@ -42,6 +42,7 @@ use crate::{
 };
 
 mod auth;
+mod cast;
 mod desktop;
 mod identify;
 mod lock;
@@ -240,6 +241,8 @@ pub struct Shell {
     /// drag ends (destroying it at once ended the compositor's drag in the tests).
     launcher_hidden: bool,
     pub recents: Vec<Recent>,
+    /// Writes the recents off the main loop (recents.rs).
+    saver: recents::Saver,
     loader: Rc<RefCell<IconLoader>>,
     /// The settings as the compositor sent them (sash_settings_v1).
     pub settings: HashMap<String, String>,
@@ -381,6 +384,11 @@ pub struct Shell {
     shots: screenshot::Shots,
     /// The portal's consent dialogs and screenshot requests (portal_ui.rs).
     portal_ui: portal_ui::PortalUi,
+    /// Screen sharing: the picker, the casts, sash-wm's count (cast.rs).
+    cast_ui: cast::CastUi,
+    /// Where casts' frames go (crate::screencast): PipeWire in the session; until the
+    /// PipeWire producer is built, none can be made.
+    producer: Box<dyn crate::screencast::Producer>,
     /// The shell's own program file, until the watch starts (update.rs).
     update_path: Option<std::path::PathBuf>,
     /// Restarting for a newly installed shell (update.rs).
@@ -492,6 +500,12 @@ impl Shell {
         self
     }
 
+    /// Where screen casts' frames go (tests: a fake; no PipeWire).
+    pub fn with_producer(mut self, producer: Box<dyn crate::screencast::Producer>) -> Self {
+        self.producer = producer;
+        self
+    }
+
     pub fn new(mut apps: Apps, state_dir: Option<PathBuf>) -> Self {
         let theme = Theme::dark();
         let loader = Rc::new(RefCell::new(IconLoader::system()));
@@ -584,6 +598,8 @@ impl Shell {
             dock_hide_at: None,
             shots: Default::default(),
             portal_ui: Default::default(),
+            cast_ui: Default::default(),
+            producer: Box::new(crate::screencast::Unavailable),
             update_path: None,
             update: None,
             status_watch: None,
@@ -612,6 +628,7 @@ impl Shell {
             launcher_drag: None,
             launcher_hidden: false,
             recents,
+            saver: recents::Saver::default(),
             dock_surface: None,
             wallpaper_surface: None,
             wallpaper_size: (0, 0),
@@ -667,6 +684,7 @@ impl Shell {
         self.start_tray(ctl);
         self.start_polkit(ctl);
         self.start_portal(ctl);
+        self.start_casts(ctl);
         self.start_logind(ctl);
         self.start_media(ctl);
         self.start_update_watch(ctl);
@@ -741,13 +759,25 @@ impl Shell {
     }
 
     /// Whether the dock stays shown whatever the pointer does: its menu, a popover or
-    /// the launcher is open, or a tile is being dragged.
+    /// the launcher is open, a tile is being dragged, or the screen is shared (owner,
+    /// 2026-12-17: the indicator stays in sight, also with `dock.autohide` on; over a
+    /// fullscreen window sash-wm still never shows the dock).
     fn dock_held(&self) -> bool {
         let dock_menu = matches!(
             self.menu.as_ref().map(|m| &m.owner),
-            Some(Owner::DockApp(_) | Owner::DockWindow(_) | Owner::TrayMore | Owner::TrayMenu(_))
+            Some(
+                Owner::DockApp(_)
+                    | Owner::DockWindow(_)
+                    | Owner::TrayMore
+                    | Owner::TrayMenu(_)
+                    | Owner::Sharing
+            )
         );
-        dock_menu || self.popover.is_some() || self.launcher_shown() || self.drag.is_some()
+        dock_menu
+            || self.popover.is_some()
+            || self.launcher_shown()
+            || self.drag.is_some()
+            || self.cast_ui.live > 0
     }
 
     /// The hiding dock (`dock.autohide`): shown at once while the pointer is on it or
@@ -1012,6 +1042,8 @@ impl Shell {
                 }
                 Action::Tray(key) => self.tray_click(key, ctl),
                 Action::Power(power) => self.launcher_power(power, ctl),
+                Action::StopSharing(id) => self.cast_stop_from_dock(Some(id), ctl),
+                Action::StopAllSharing => self.cast_stop_from_dock(None, ctl),
                 Action::AddToDesktop(index) => {
                     self.add_to_desktop(index, ctl);
                     if matches!(owner, Owner::LauncherApp(_)) {
@@ -1157,6 +1189,7 @@ impl Shell {
             portal.set(crate::portal::Appearance::from_settings(
                 get("appearance"),
                 get("accent"),
+                get("font.size"),
             ));
             // What apps may use through the portals (the privacy keys).
             portal.set_lockdown(crate::portal::Lockdown::from_settings(
@@ -2332,11 +2365,10 @@ impl Shell {
         }
     }
 
-    fn save_recents(&self) {
-        if let Some(dir) = &self.state_dir
-            && let Err(err) = recents::save(&dir.join("recents"), &self.recents)
-        {
-            eprintln!("sash-shell: recents not saved: {err}");
+    fn save_recents(&mut self) {
+        if let Some(dir) = &self.state_dir {
+            let path = dir.join("recents");
+            self.saver.save(path, recents::text(&self.recents));
         }
     }
 
@@ -2558,6 +2590,7 @@ impl App for Shell {
             .filter(|s| s.surface == surface)
         {
             s.consent.ui.draw(canvas);
+        } else if self.cast_picker_draw(surface, canvas) {
         } else if Some(surface) == self.wallpaper_surface {
             match &self.wallpaper_pixels {
                 Some(pixels) => {
@@ -2952,6 +2985,8 @@ impl Shell {
                     self.selector_configured(size);
                 } else if Some(surface) == self.consent_surface() {
                     self.consent_configured(size);
+                } else if Some(surface) == self.cast_picker_surface() {
+                    self.cast_picker_configured(size);
                 } else if Some(surface) == self.workspace_switcher_surface() {
                     self.workspace_switcher_configured(size, ctl);
                 } else if Some(surface) == self.auth_surface() {
@@ -3002,6 +3037,9 @@ impl Shell {
                 }
                 if Some(surface) == self.consent_surface() {
                     self.consent_closed(ctl);
+                }
+                if Some(surface) == self.cast_picker_surface() {
+                    self.cast_picker_closed(ctl);
                 }
                 if Some(surface) == self.launcher_surface {
                     self.launcher_surface = None;
@@ -3081,6 +3119,7 @@ impl Shell {
                             DockEvent::TrayMore(rect) => self.tray_more(rect, ctl),
                             DockEvent::TrayMenu(key, rect) => self.open_tray_menu(key, Some(rect)),
                             DockEvent::Workspace(index) => ctl.activate_workspace(index),
+                            DockEvent::Sharing(rect) => self.sharing_menu(rect, ctl),
                         }
                     }
                 } else if Some(surface) == self.menu_surface {
@@ -3121,6 +3160,8 @@ impl Shell {
                     self.selector_input(input, ctl);
                 } else if Some(surface) == self.consent_surface() {
                     self.consent_input(input, now, ctl);
+                } else if Some(surface) == self.cast_picker_surface() {
+                    self.cast_picker_input(input, now, ctl);
                 } else if Some(surface) == self.launcher_surface {
                     self.launcher_drag_input(&input, ctl);
                     if self.launcher_hidden {
@@ -3172,6 +3213,13 @@ impl Shell {
                     ShellEvent::PressModifiers(m) => self.press_modifiers = m,
                     ShellEvent::Screenshot(shot) => self.screenshot_arrived(shot, ctl),
                     ShellEvent::ScreenshotFailed { id } => self.portal_failed(id),
+                    ShellEvent::CaptureSessions(count) => self.cast_sessions(count, ctl),
+                    ShellEvent::CaptureFrame(frame) => {
+                        // Frames change nothing in the dock: no refresh for them.
+                        self.cast_frame(frame, ctl);
+                        return;
+                    }
+                    ShellEvent::CaptureStopped { id } => self.cast_capture_stopped(id, ctl),
                     ShellEvent::Layout { floating } => {
                         self.layout_floating = floating;
                         let quick = self.quick();
@@ -3394,6 +3442,9 @@ impl Shell {
                 }
                 if tag == portal_ui::PORTAL_WAKE {
                     self.portal_arrived(ctl);
+                }
+                if tag == cast::CAST_WAKE {
+                    self.cast_arrived(ctl);
                 }
                 if tag == update::UPDATE_WAKE {
                     self.update_woken(ctl);

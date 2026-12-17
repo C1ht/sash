@@ -256,29 +256,37 @@ impl MonitorLayout {
         self.radius = radius.max(0);
     }
 
-    /// A window's rounded shape at `scale` (owner, M15b step 2): windows with
-    /// server-side decorations, not fullscreen; its visible rectangle with the radius
-    /// on all four corners (owner, M18a: the corner rule is removed). None for a
-    /// square window (no decorations of ours, fullscreen, or radius 0).
-    pub fn shape(&self, window: WindowId, scale: f32) -> Option<super::shape::Shape> {
-        let state = self.windows.get(&window)?;
-        if !state.server_side || self.fullscreen == Some(window) || self.radius == 0 {
+    /// A window's rounded shape at `scale` (owner, M15b step 2): every window but a
+    /// fullscreen one, also one that draws its own decorations (owner, 2026-12-17: GTK's
+    /// header bars get Sash's rounding and outline); its visible rectangle with the
+    /// radius on all four corners (owner, M18a: the corner rule is removed). None for a
+    /// square window (fullscreen, or radius 0).
+    pub fn shape(
+        &self,
+        window: WindowId,
+        px: impl Into<super::gaps::Px>,
+    ) -> Option<super::shape::Shape> {
+        let px: super::gaps::Px = px.into();
+        self.windows.get(&window)?;
+        if self.fullscreen == Some(window) || self.radius == 0 {
             return None;
         }
-        let frame = self.frame(window, f64::from(scale))?;
-        let shape = super::shape::Shape::from_physical(frame.physical, self.radius, scale);
+        let frame = self.frame(window, px)?;
+        let shape =
+            super::shape::Shape::from_physical(frame.physical, self.radius, px.scale as f32);
         (!shape.is_square()).then_some(shape)
     }
 
     /// A window's rectangle in logical and physical pixels at `scale`: gapped windows
     /// through `gaps::visible_physical` (each gap rounded once per scale), others with
     /// each edge rounded on its own.
-    pub fn frame(&self, window: WindowId, scale: f64) -> Option<Frame> {
+    pub fn frame(&self, window: WindowId, px: impl Into<super::gaps::Px>) -> Option<Frame> {
+        let px: super::gaps::Px = px.into();
         if self.gapped(window) {
             let cell = self.cell(window)?;
-            return Some(Frame::gapped(cell, self.area, self.gaps, scale));
+            return Some(Frame::gapped(cell, self.area, self.gaps, px));
         }
-        Some(Frame::plain(self.shown_rect(window)?, scale))
+        Some(Frame::plain(self.shown_rect(window)?, px))
     }
 
     /// What a window snapped to `zone` shows, at any scale (the snap preview).
@@ -3880,12 +3888,13 @@ mod tests {
         }
         layout.set_floating_rect(id(1), Rect::new(100, 100, 300, 200));
         assert_eq!(corners(&layout, 1), all, "floating");
-        // Fullscreen is square; so are windows with their own decorations.
+        // Fullscreen is square; windows with their own decorations are rounded too
+        // (owner, 2026-12-17).
         assert!(layout.set_fullscreen(id(1), true));
         assert_eq!(corners(&layout, 1), None, "fullscreen");
         assert!(layout.set_fullscreen(id(1), false));
         layout.set_server_side(id(2), false);
-        assert_eq!(corners(&layout, 2), None, "client-side decorations");
+        assert_eq!(corners(&layout, 2), all, "client-side decorations");
         // Radius 0 (SASH_DEBUG_RADIUS_PX=0): everything square.
         layout.set_radius(0);
         assert_eq!(corners(&layout, 3), None, "radius 0");

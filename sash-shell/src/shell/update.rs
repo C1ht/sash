@@ -197,7 +197,8 @@ impl Shell {
         }
         let busy = self.lock.phase != LockPhase::Unlocked
             || self.auth_surface().is_some()
-            || self.consent_surface().is_some();
+            || self.consent_surface().is_some()
+            || self.cast_picker_surface().is_some();
         if busy {
             return;
         }

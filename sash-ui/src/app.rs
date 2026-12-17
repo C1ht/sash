@@ -203,6 +203,15 @@ pub enum ShellEvent {
     ScreenshotFailed {
         id: u32,
     },
+    /// How many screen capture sessions sash-wm serves (sash_shell_v1 version 18):
+    /// sash-wm's own count, for the recording indicator.
+    CaptureSessions(u32),
+    /// A frame of the capture `Ctl::start_capture` started with this id.
+    CaptureFrame(CaptureFrame),
+    /// That capture ended (its source went away, or it could not start).
+    CaptureStopped {
+        id: u32,
+    },
 }
 
 /// What a screenshot shows (sash_shell_v1 version 17).
@@ -317,6 +326,9 @@ impl std::fmt::Debug for ShellEvent {
             ShellEvent::PressModifiers(m) => write!(f, "PressModifiers({m:?})"),
             ShellEvent::Screenshot(shot) => write!(f, "{shot:?}"),
             ShellEvent::ScreenshotFailed { id } => write!(f, "ScreenshotFailed({id})"),
+            ShellEvent::CaptureSessions(n) => write!(f, "CaptureSessions({n})"),
+            ShellEvent::CaptureFrame(frame) => write!(f, "{frame:?}"),
+            ShellEvent::CaptureStopped { id } => write!(f, "CaptureStopped({id})"),
             ShellEvent::Workspaces { count, active } => write!(f, "Workspaces({count}, {active})"),
             ShellEvent::WindowWorkspace { workspace, .. } => {
                 write!(f, "WindowWorkspace({workspace})")
@@ -333,7 +345,9 @@ impl std::fmt::Debug for ShellEvent {
     }
 }
 
+mod capture;
 mod transfer;
+pub use capture::{CaptureFrame, CaptureSource};
 pub use transfer::{DragIcon, DropAction, Received, Transfer};
 
 /// What sash-wm passes to the Text Editor (sash_text_editor_v1). A path is the user's
@@ -511,6 +525,49 @@ pub enum Event {
     },
 }
 
+impl Event {
+    /// The event's kind for the stall watchdog (stall.rs): the variant's name and, for
+    /// timers and wakes, the app's tag. Never anything the event carries besides.
+    pub fn phase(&self) -> crate::stall::Phase {
+        use crate::stall::Phase;
+        let name = match self {
+            Event::Configured { .. } => "Configured",
+            Event::Closed { .. } => "Closed",
+            Event::Input { .. } => "Input",
+            Event::KeyboardFocus { .. } => "KeyboardFocus",
+            Event::Shell(_) => "Shell",
+            Event::Editor(_) => "Editor",
+            Event::Gallery(_) => "Gallery",
+            Event::Files(_) => "Files",
+            Event::Software(_) => "Software",
+            Event::Monitor(_) => "Monitor",
+            Event::WindowLook { .. } => "WindowLook",
+            Event::Token { .. } => "Token",
+            Event::Timer { tag, .. } => {
+                return Phase {
+                    name: "Timer",
+                    tag: Some(*tag),
+                };
+            }
+            Event::Woken { tag } => {
+                return Phase {
+                    name: "Woken",
+                    tag: Some(*tag),
+                };
+            }
+            Event::Setting { .. } => "Setting",
+            Event::SettingsDone => "SettingsDone",
+            Event::SettingRefused { .. } => "SettingRefused",
+            Event::Pasted { .. } => "Pasted",
+            Event::DragOver { .. } => "DragOver",
+            Event::DragLeft { .. } => "DragLeft",
+            Event::Dropped { .. } => "Dropped",
+            Event::DragEnded { .. } => "DragEnded",
+        };
+        Phase::named(name)
+    }
+}
+
 /// Which side of its anchor rectangle a popup opens on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PopupSide {
@@ -588,6 +645,8 @@ enum Command {
     SetSetting(String, String),
     SetClipboard(Transfer),
     TakeScreenshot(u32, ScreenshotKind),
+    StartCapture(u32, CaptureSource),
+    StopCapture(u32),
     ScreenshotClipboard(Transfer),
     ClearClipboard,
     Paste(u64, Vec<String>),
@@ -614,6 +673,8 @@ pub struct Ctl {
     files_bound: bool,
     software_bound: bool,
     monitor_bound: bool,
+    /// ext-image-copy-capture-v1 is bound (the shell's privileged connection).
+    capture_bound: bool,
     waker: Waker,
     /// The runtime's clock (what inputs, frames and timers carry as `now`).
     epoch: Instant,
@@ -649,6 +710,7 @@ impl Ctl {
             files_bound: false,
             software_bound: false,
             monitor_bound: false,
+            capture_bound: false,
             waker: Waker(tx),
             epoch: Instant::now(),
         }
@@ -1029,6 +1091,23 @@ impl Ctl {
         self.shell_version >= 17
     }
 
+    /// Starts capturing the screen or a window (the shell only; screen sharing):
+    /// `ShellEvent::CaptureFrame` with this `id` for each frame, `CaptureStopped` when it
+    /// ends or could not start.
+    pub fn start_capture(&mut self, id: u32, source: CaptureSource) {
+        self.commands.push(Command::StartCapture(id, source));
+    }
+
+    /// Stops capture `id` (no event follows).
+    pub fn stop_capture(&mut self, id: u32) {
+        self.commands.push(Command::StopCapture(id));
+    }
+
+    /// Whether sash-wm offers screen capture to this app (the shell, version 18).
+    pub fn can_capture(&self) -> bool {
+        self.capture_bound && self.shell_version >= 18
+    }
+
     /// Puts a screenshot on the clipboard without the keyboard (the shell only;
     /// sash_shell_v1 version 17): `transfer` must offer image/png and nothing else, or
     /// sash-wm ignores it.
@@ -1204,6 +1283,7 @@ struct Inner<A: App> {
     held: Option<u32>,
     no_repeat: Option<u32>,
     transfers: transfer::Transfers,
+    captures: capture::Captures,
     epoch: Instant,
     shell: Option<SashShellV1>,
     settings: Option<SashSettingsV1>,
@@ -1287,7 +1367,7 @@ impl<A: App> Runtime<A> {
         // event, 6 media keys, 7 the layout, 8 start_gallery, 9 start_system_monitor, 10
         // the window switcher, 11 start_calculator, 12 sleep and keep awake, 13
         // start_new and press_modifiers; an older compositor never gets them.
-        let shell = globals.bind::<SashShellV1, _, _>(&qh, 1..=17, ()).ok();
+        let shell = globals.bind::<SashShellV1, _, _>(&qh, 1..=18, ()).ok();
         let list = bind_optional::<ExtForeignToplevelListV1, A>(&globals, &qh);
         let activation = bind_optional::<XdgActivationV1, A>(&globals, &qh);
         let settings = bind_optional::<SashSettingsV1, A>(&globals, &qh);
@@ -1298,6 +1378,7 @@ impl<A: App> Runtime<A> {
         let software = bind_optional::<SashSoftwareV1, A>(&globals, &qh);
         let monitor = bind_optional::<SashSystemMonitorV1, A>(&globals, &qh);
         let data_manager = transfer::Transfers::bind::<A>(&globals, &qh);
+        let captures = capture::Captures::bind::<A>(&globals, &qh);
         let epoch = Instant::now();
         let event_loop = EventLoop::try_new().map_err(|err| Error::Io(io::Error::other(err)))?;
         let (wake_tx, wake_rx) = channel::channel::<u64>();
@@ -1347,6 +1428,7 @@ impl<A: App> Runtime<A> {
                 files_bound: files.is_some(),
                 software_bound: software.is_some(),
                 monitor_bound: monitor.is_some(),
+                capture_bound: captures.available(),
                 waker: Waker(wake_tx),
             },
             surfaces: HashMap::new(),
@@ -1365,6 +1447,7 @@ impl<A: App> Runtime<A> {
             held: None,
             no_repeat: None,
             transfers: transfer::Transfers::new(data_manager, arrived_tx),
+            captures,
             epoch,
             shell,
             settings,
@@ -1406,11 +1489,20 @@ impl<A: App> Runtime<A> {
     /// Handles events for up to `timeout` (None: until one arrives) and draws what is
     /// due. Ok(false) once the app quit.
     pub fn dispatch(&mut self, timeout: Option<Duration>) -> Result<bool, Error> {
+        // The watchdog (stall.rs) times from the first handler on: waiting for events
+        // is no stall.
+        let _dispatch = crate::stall::dispatch();
         self.event_loop
             .dispatch(timeout, &mut self.inner)
             .map_err(|err| Error::Io(io::Error::other(err)))?;
-        self.inner.run_commands();
-        self.inner.draw_all();
+        {
+            let _phase = crate::stall::phase(crate::stall::Phase::named("commands"));
+            self.inner.run_commands();
+        }
+        {
+            let _phase = crate::stall::phase(crate::stall::Phase::named("drawing"));
+            self.inner.draw_all();
+        }
         Ok(!self.inner.quit)
     }
 
@@ -1460,6 +1552,7 @@ impl<A: App> Inner<A> {
 
     /// Gives `event` to the app, then runs what it asked for.
     fn tell(&mut self, event: Event) {
+        let _phase = crate::stall::phase(event.phase());
         self.app.event(event, &mut self.ctl);
         self.run_commands();
     }
@@ -1885,6 +1978,11 @@ impl<A: App> Inner<A> {
                 }
             }
             Command::SetClipboard(t) => self.set_clipboard(t),
+            Command::StartCapture(id, source) => {
+                let output = self.outputs.outputs().next();
+                self.start_capture(id, source, output);
+            }
+            Command::StopCapture(id) => self.stop_capture(id),
             Command::TakeScreenshot(id, kind) => {
                 if let Some(shell) = &self.shell
                     && shell.version() >= 17
@@ -2113,6 +2211,7 @@ impl<A: App> Inner<A> {
         }
         if self.app.animating(id) {
             let now = self.now();
+            let _phase = crate::stall::phase(crate::stall::Phase::named("animation frame"));
             self.app.frame(id, now, &mut self.ctl);
             self.run_commands();
         }
@@ -2983,6 +3082,7 @@ impl<A: App> Dispatch<SashShellV1, ()> for Inner<A> {
                 }
             }
             sash_shell_v1::Event::ScreenshotFailed { id } => ShellEvent::ScreenshotFailed { id },
+            sash_shell_v1::Event::CaptureSessions { count } => ShellEvent::CaptureSessions(count),
             sash_shell_v1::Event::Workspaces { count, active } => ShellEvent::Workspaces {
                 count: count as usize,
                 active: active as usize,

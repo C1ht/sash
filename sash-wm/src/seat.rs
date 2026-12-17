@@ -136,6 +136,9 @@ impl Sash {
         };
         pointer.motion(self, focus, &motion);
         pointer.frame(self);
+        if let Some(focus) = pointer.current_focus() {
+            crate::traffic::note(&focus, crate::traffic::Kind::Pointer);
+        }
         if pointer.current_focus() != previous {
             self.pointer_focus_changed();
         }
@@ -194,19 +197,15 @@ impl Sash {
         utime: u64,
     ) {
         self.note_relative_input();
-        let (Some(pointer), Some(output)) = (self.seat.get_pointer(), self.output.clone()) else {
+        let (Some(pointer), Some(_)) = (self.seat.get_pointer(), self.output.as_ref()) else {
             return;
         };
-        let Some(area) = self.space.output_geometry(&output) else {
-            return;
-        };
+        // The layout's logical output (round(physical / scale); Smithay's own output
+        // geometry rounds up).
+        let area = self.windows.layout.output();
         let moved = pointer.current_location() + delta;
-        let x = moved
-            .x
-            .clamp(area.loc.x as f64, (area.loc.x + area.size.w) as f64 - 1.0);
-        let y = moved
-            .y
-            .clamp(area.loc.y as f64, (area.loc.y + area.size.h) as f64 - 1.0);
+        let x = moved.x.clamp(area.x as f64, (area.x + area.w) as f64 - 1.0);
+        let y = moved.y.clamp(area.y as f64, (area.y + area.h) as f64 - 1.0);
         self.pointer_motion((x, y).into(), (delta, unaccelerated), time_msec, utime);
     }
 
@@ -409,6 +408,12 @@ impl Sash {
                 }
             },
         );
+        // Forwarded to the focused client: counted (traffic.rs).
+        if action.is_none()
+            && let Some(focus) = &focus
+        {
+            crate::traffic::note(focus, crate::traffic::Kind::Keyboard);
+        }
         match action.flatten() {
             Some(Intercepted::Action(action)) => {
                 record!(self, "keybind", "action" => format!("{action:?}"));
@@ -657,6 +662,9 @@ impl Sash {
         };
         pointer.button(self, &event);
         pointer.frame(self);
+        if let Some(focus) = pointer.current_focus() {
+            crate::traffic::note(&focus, crate::traffic::Kind::Pointer);
+        }
     }
 
     /// Counts a pointer event from the backend (debug recording).
@@ -674,13 +682,13 @@ impl Sash {
                 self.key(event.key_code(), event.state(), event.time_msec());
             }
             InputEvent::PointerMotionAbsolute { event } => {
-                let Some(output) = self.output.clone() else {
+                if self.output.is_none() {
                     return;
-                };
-                let Some(area) = self.space.output_geometry(&output) else {
-                    return;
-                };
-                let location = event.position_transformed(area.size) + area.loc.to_f64();
+                }
+                // The layout's logical output (see `pointer_moved_relative`).
+                let area = self.windows.layout.output();
+                let location = event.position_transformed((area.w, area.h).into())
+                    + Point::<f64, Logical>::from((area.x as f64, area.y as f64));
                 self.count_pointer_in();
                 record!(self, "pointer_in", "type" => "absolute", "x" => event.x(), "y" => event.y());
                 self.pointer_moved_to(location, event.time_msec());
@@ -771,5 +779,8 @@ impl Sash {
         };
         pointer.axis(self, frame);
         pointer.frame(self);
+        if let Some(focus) = pointer.current_focus() {
+            crate::traffic::note(&focus, crate::traffic::Kind::Pointer);
+        }
     }
 }

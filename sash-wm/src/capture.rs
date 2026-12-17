@@ -22,7 +22,8 @@ use crate::{render, state::Sash};
 
 pub const CAPTURE_DIR_VAR: &str = "SASH_CAPTURE_DIR";
 
-/// Renders what the output shows right now (`size` in physical pixels, scale 1) and
+/// Renders what the output shows right now (`size` in physical pixels, at the output's
+/// scale) and
 /// writes it to `path` as an 8-bit RGBA PNG.
 pub fn write_png(
     renderer: &mut GlesRenderer,
@@ -46,11 +47,11 @@ pub fn render_rgba(
     let buffer_size = Size::<i32, Buffer>::from((size.w, size.h));
     // ABGR8888 is R, G, B, A in memory: PNG's RGBA byte order.
     let mut target: GlesTexture = renderer.create_buffer(Fourcc::Abgr8888, buffer_size)?;
-    let elements = render::output_elements(state, renderer, 1.0);
+    let elements = render::output_elements(state, renderer, state.output_scale());
     let mapping = {
         let mut framebuffer = renderer.bind(&mut target)?;
         // A fresh tracker: no previous frame, so everything is drawn.
-        let mut damage = OutputDamageTracker::new(size, 1.0, Transform::Normal);
+        let mut damage = OutputDamageTracker::new(size, state.output_scale(), Transform::Normal);
         damage.render_output(
             renderer,
             &mut framebuffer,

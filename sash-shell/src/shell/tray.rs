@@ -94,7 +94,7 @@ pub(super) fn name(item: &Item) -> Text {
 
 /// A tray control's rectangle widened across the dock to the tiles' extent, so its
 /// menu opens where the tiles' menus do (not over the dock).
-fn as_tile(side: dock::Side, icon: i32, r: Rect) -> Rect {
+pub(super) fn as_tile(side: dock::Side, icon: i32, r: Rect) -> Rect {
     if side.vertical() {
         Rect::new(dock::PADDING, r.y, icon, r.h)
     } else {

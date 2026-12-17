@@ -2199,3 +2199,99 @@ fn the_screenshot_selector() {
         golden(name, &pixels, w, h);
     }
 }
+
+/// The screen sharing picker (owner, 2026-12-17; docs/design.md, "Screen sharing",
+/// PROPOSAL): the consent dialog's overlay and card, the entire screen and two windows
+/// to choose from (the screen chosen), Cancel and Share. Dark and light at scale 1,
+/// dark at 1.5 and 2; no accessibility issue.
+#[test]
+fn the_cast_picker() {
+    use sash_shell::cast_picker::{CastPicker, Offered};
+    use sash_shell::screencast::{MONITOR, WINDOW};
+    use sash_text::ClientText;
+    let windows = [
+        Offered {
+            key: 1,
+            title: ClientText::from("Quarterly slides"),
+        },
+        Offered {
+            key: 2,
+            title: ClientText::from("Terminal"),
+        },
+    ];
+    let (w, h) = (900u32, 600u32);
+    let draw = |c: &mut CastPicker, scale: f32| {
+        let (pw, ph) = ((w as f32 * scale) as u32, (h as f32 * scale) as u32);
+        c.ui.set_scale(scale);
+        View::configure(&mut c.ui, (pw, ph));
+        let mut pixels = vec![0u8; (pw * ph * 4) as usize];
+        let mut canvas = Canvas::new(&mut pixels, pw, ph, Rect::new(0, 0, pw as i32, ph as i32))
+            .expect("canvas")
+            .with_scale(scale);
+        c.ui.draw(&mut canvas);
+        (pixels, pw, ph)
+    };
+    let app = ClientText::from("org.example.Call");
+    let mut picker = CastPicker::new(Theme::dark(), &app, MONITOR | WINDOW, &windows);
+    let (pixels, pw, ph) = draw(&mut picker, 1.0);
+    assert!(picker.ui.issues().is_empty(), "{:?}", picker.ui.issues());
+    golden("cast-picker-dark-x1", &pixels, pw, ph);
+    for (scale, name) in [(1.5, "cast-picker-dark-x1_5"), (2.0, "cast-picker-dark-x2")] {
+        let (pixels, pw, ph) = draw(&mut picker, scale);
+        golden(name, &pixels, pw, ph);
+    }
+    let mut picker = CastPicker::new(Theme::light(), &app, MONITOR | WINDOW, &windows);
+    let (pixels, pw, ph) = draw(&mut picker, 1.0);
+    golden("cast-picker-light-x1", &pixels, pw, ph);
+}
+
+/// The dock while the screen is shared: the indicator before the status button (the
+/// danger tone, the desktop glyph), named; a click asks for its menu over it.
+#[test]
+fn the_dock_while_sharing() {
+    let apps = apps();
+    let loader = Rc::new(RefCell::new(IconLoader::system()));
+    for (name, theme) in [
+        ("dock-sharing-dark-x1", Theme::dark()),
+        ("dock-sharing-light-x1", Theme::light()),
+    ] {
+        let mut dock = Dock::new(theme, loader.clone(), dock::Side::Bottom);
+        let mut windows = HashMap::new();
+        windows.insert(1, win("t", "foot", dock::FOCUSED));
+        let clock = Local {
+            hour: 14,
+            minute: 32,
+            second: 0,
+            weekday: 6,
+            day: 7,
+            month: 10,
+            year: 2026,
+        };
+        dock.set_sharing(true);
+        dock.update(&apps, &windows, false, Some(clock));
+        let w = dock.width();
+        let h = dock::HEIGHT as u32;
+        View::configure(&mut dock.ui, (w, h));
+        assert!(dock.ui.issues().is_empty(), "{:?}", dock.ui.issues());
+        let mut pixels = vec![0u8; (w * h * 4) as usize];
+        let mut canvas =
+            Canvas::new(&mut pixels, w, h, Rect::new(0, 0, w as i32, h as i32)).expect("canvas");
+        dock.ui.draw(&mut canvas);
+        golden(name, &pixels, w, h);
+        let node = dock.sharing_button().expect("the indicator");
+        let r = dock.ui.tree().get(node).unwrap().rect();
+        let (x, y) = (f64::from(r.x + r.w / 2), f64::from(r.y + r.h / 2));
+        for input in [
+            sash_ui::Input::Pointer(sash_ui::input::Pointer::Motion { x, y }),
+            sash_ui::Input::Pointer(sash_ui::input::Pointer::Press { x, y }),
+            sash_ui::Input::Pointer(sash_ui::input::Pointer::Release { x, y }),
+        ] {
+            View::input(&mut dock.ui, input, std::time::Duration::ZERO);
+        }
+        assert_eq!(dock.take_events(), [dock::DockEvent::Sharing(r)]);
+        // Sharing ends: the indicator goes.
+        dock.set_sharing(false);
+        dock.update(&apps, &windows, false, Some(clock));
+        assert!(dock.sharing_button().is_none());
+    }
+}

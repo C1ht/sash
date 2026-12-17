@@ -188,7 +188,7 @@ Constants in `sash-wm/src/limits.rs`, each logged when hit:
 |---|---|---|---|
 | open connections on the public socket | 256 | the new connection is closed at once | warn on the first refusal, debug after; info with the count when accepting again |
 | global binds per connection | 1024 | the client is disconnected with `wl_display.error` no_memory | warn |
-| unread events per client, beyond the socket's own buffer | 4096 bytes (wayland-backend's fixed value; changing it needs wayland-sys, a new crate) | the library cuts the client off | warn (`client cut off`): sash-wm keeps a duplicate of each connection and sees the client's end still open |
+| unread events per client, beyond the socket's own buffer | 1 MiB (was wayland-backend's 4096 until 2026-12-17; set through wayland-server's `libwayland_1_23` feature, no new crate; docs/plan.md, "Stability fixes") | the library cuts the client off | warn (`client cut off`, with who it was, the bytes it left unread and the events sent to it in the last 2 s by kind): sash-wm keeps a duplicate of each connection and sees the client's end still open |
 
 The cut-off log also fires for a client that sent malformed data, which the library
 ends the same way. Objects a live connection creates other than binds (surfaces,

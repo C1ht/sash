@@ -475,10 +475,11 @@ impl Sash {
     /// The lock surface gets the output's size.
     fn configure_lock_surface(&mut self) {
         let size = self.session_lock.output_size.or_else(|| {
-            self.output
-                .as_ref()
-                .and_then(|o| self.space.output_geometry(o))
-                .map(|g| g.size)
+            // The layout's logical output (Smithay's own output geometry rounds up).
+            self.output.as_ref().map(|_| {
+                let o = self.windows.layout.output();
+                (o.w, o.h).into()
+            })
         });
         let (Some(size), Some(lock_surface)) = (size, self.session_lock.surface.as_mut()) else {
             return;

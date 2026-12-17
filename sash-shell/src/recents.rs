@@ -100,11 +100,54 @@ pub fn note(list: &mut Vec<Recent>, id: &str, at: i64) {
 
 /// Writes the list: the directory 0700, the file 0600, through a temporary file.
 pub fn save(path: &Path, list: &[Recent]) -> std::io::Result<()> {
-    let text: String = list
-        .iter()
+    write_private(path, &text(list))
+}
+
+/// Writes the shell's state files on a thread of its own, one after another, so a slow
+/// disk (each write is synced) never holds the shell's main loop: a launch saves the
+/// recents (stability fixes, owner, 2026-12-17). Writes to one file keep their order;
+/// a write that fails is reported on stderr (never the list itself).
+#[derive(Default)]
+pub struct Saver {
+    to_writer: Option<std::sync::mpsc::Sender<(PathBuf, String)>>,
+}
+
+impl Saver {
+    /// Queues `text` for `path` (written as `write_private` does).
+    pub fn save(&mut self, path: PathBuf, text: String) {
+        if self.to_writer.is_none() {
+            let (tx, rx) = std::sync::mpsc::channel::<(PathBuf, String)>();
+            let spawned = std::thread::Builder::new()
+                .name("state-writer".into())
+                .spawn(move || {
+                    for (path, text) in rx {
+                        if let Err(err) = write_private(&path, &text) {
+                            eprintln!("sash-shell: a state file was not saved: {err}");
+                        }
+                    }
+                });
+            if spawned.is_ok() {
+                self.to_writer = Some(tx);
+            }
+        }
+        let unsent = match &self.to_writer {
+            Some(tx) => tx.send((path, text)).err().map(|e| e.0),
+            None => Some((path, text)),
+        };
+        // No writer thread: written here, as before.
+        if let Some((path, text)) = unsent
+            && let Err(err) = write_private(&path, &text)
+        {
+            eprintln!("sash-shell: a state file was not saved: {err}");
+        }
+    }
+}
+
+/// The text `save` writes.
+pub fn text(list: &[Recent]) -> String {
+    list.iter()
         .map(|r| format!("{}\t{}\n", r.at, r.id))
-        .collect();
-    write_private(path, &text)
+        .collect()
 }
 
 /// Writes `text` to `path`: the directory 0700, the file 0600, through a temporary

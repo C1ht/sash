@@ -1007,7 +1007,8 @@ impl Sash {
                 }
             }
             "cursor.size" => {
-                self.cursor_theme = crate::cursor_theme::CursorTheme::with_size(s.cursor_size);
+                self.cursor_theme =
+                    crate::cursor_theme::CursorTheme::at_scale(s.cursor_size, self.output_scale());
             }
             "pointer.speed" | "pointer.natural_scrolling" | "pointer.tap_to_click" => {
                 if let Some(apply) = self.input_settings.as_mut() {

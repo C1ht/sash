@@ -158,15 +158,23 @@ fn golden(name: &str, picture: &Picture) {
     assert!(worst <= 2, "{name}: differs by {worst}");
 }
 
-/// The goldens the owner looks at: dark and light, at scales 1, 1.5 and 2; each sheet
+/// The goldens the owner looks at: dark and light, at scales 1, 1.25, 1.5, 1.75 and 2
+/// (Scale S1 added 1.25 and 1.75; the outline is one physical pixel and the client fills
+/// the frame's client rectangle at every scale); each sheet
 /// has, left to right and top to bottom: focused, unfocused, hovered close, hovered
 /// maximize, maximized (the restore glyph), and a tile focused, unfocused with the dim,
 /// unfocused without it.
 #[test]
-fn contact_sheets_dark_and_light_at_three_scales() {
+fn contact_sheets_dark_and_light_at_every_scale() {
     let mut stack = TextStack::new();
     for (theme, mode) in [(&Theme::DARK, "dark"), (&Theme::LIGHT, "light")] {
-        for (scale, tag) in [(1.0, "1"), (1.5, "1.5"), (2.0, "2")] {
+        for (scale, tag) in [
+            (1.0, "1"),
+            (1.25, "1.25"),
+            (1.5, "1.5"),
+            (1.75, "1.75"),
+            (2.0, "2"),
+        ] {
             golden(
                 &format!("windows-{mode}-x{tag}"),
                 &sheet(&mut stack, theme, scale),

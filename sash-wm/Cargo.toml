@@ -32,6 +32,10 @@ bitflags = "2"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 # Cursor theme files (owner, M11a; MIT, already in the tree through Smithay).
 xcursor = "=0.3.11"
+# The per-client buffer of unread events (limits.rs, EVENT_BUFFER; stability fixes,
+# 2026-12-17): already in the tree through Smithay; the feature only turns on
+# `set_default_max_buffer_size` (wayland-sys is already built for winit: no new crate).
+wayland-server = { version = "0.31", default-features = false, features = ["libwayland_1_23"] }
 
 [dev-dependencies]
 proptest = "1"
@@ -47,3 +51,6 @@ wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
 # The layer-shell test client (tests only; already in the tree through Smithay).
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+# The KDE server-decoration test client (tests only; already in the tree through Smithay,
+# which uses its server side).
+wayland-protocols-misc = { version = "0.3", features = ["client"] }

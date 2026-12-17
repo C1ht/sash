@@ -4,6 +4,8 @@
 //! sash-wm with the shell's privileged connection (owner, after M16).
 
 pub mod authenticate;
+pub mod cast_picker;
+pub mod cast_stream;
 pub mod consent;
 pub mod desktop_items;
 pub mod dock;
@@ -25,6 +27,7 @@ pub mod portal;
 pub mod portal_access;
 pub mod power;
 pub mod recents;
+pub mod screencast;
 pub mod screenshot;
 pub mod shell;
 pub mod status;

@@ -32,6 +32,13 @@ impl CompositorHandler for Sash {
         }
     }
 
+    fn new_surface(&mut self, surface: &WlSurface) {
+        // A commit bringing a GPU buffer waits until the buffer is drawn (syncobj.rs).
+        crate::syncobj::watch_surface(surface);
+        // Told the output's integer scale (surface_hints.rs).
+        self.surface_created(surface);
+    }
+
     fn destroyed(&mut self, surface: &WlSurface) {
         // A layer surface's wl_surface gone before its layer_surface: unmapped.
         self.forget_layer(surface);

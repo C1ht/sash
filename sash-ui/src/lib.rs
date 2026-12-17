@@ -29,6 +29,7 @@ mod layout;
 pub mod panel;
 pub mod protocols;
 pub mod recent_files;
+pub mod stall;
 pub mod theme;
 pub mod tree;
 pub mod ui;

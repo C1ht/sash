@@ -20,7 +20,8 @@ set -eo pipefail
 apt-get update -qq
 DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends build-essential \
     pkg-config curl ca-certificates libxkbcommon-dev libwayland-client0 libseat-dev \
-    libinput-dev libudev-dev libgbm-dev libpam0g-dev > /dev/null
+    libinput-dev libudev-dev libgbm-dev libpam0g-dev \
+    libpipewire-0.3-dev libspa-0.2-dev libclang-dev > /dev/null
 curl -sSf https://sh.rustup.rs | sh -s -- -y -q --default-toolchain none --profile minimal \
     > /dev/null 2>&1
 . "$HOME/.cargo/env"

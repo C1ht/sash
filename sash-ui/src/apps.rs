@@ -200,6 +200,14 @@ const KEPT: &[&str] = &[
 /// default for an unknown desktop never does (docs/appearance-investigation.md).
 const QT_THEME: (&str, &str) = ("QT_QPA_PLATFORMTHEME", "xdgdesktopportal");
 
+/// GTK's settings through the desktop portal for launched apps, unless the session sets
+/// its own (owner, 2026-12-17; docs/gtk-theme-investigation.md): GTK 3 reads the portal
+/// with GTK_USE_PORTAL=1, GTK 4 with GDK_DEBUG=portals (4.24 reads GSettings without
+/// it); sash-shell's portal backend answers Sash's GTK theme, font and button layout.
+/// Their file choosers then go through the portal too, as in Flatpak. Never GTK_THEME
+/// (it turns libadwaita's own stylesheet off).
+const GTK_PORTAL: [(&str, &str); 2] = [("GTK_USE_PORTAL", "1"), ("GDK_DEBUG", "portals")];
+
 /// The session bus variable. sash-wm's clean environment drops it, and some apps
 /// (Chromium) never look for the bus without it, so they never hear the portal.
 const BUS: &str = "DBUS_SESSION_BUS_ADDRESS";
@@ -218,8 +226,8 @@ fn standard_bus() -> Option<OsString> {
 }
 
 /// The environment a launched app gets from the shell's `vars`: `KEPT`, the locale
-/// (`LC_*`), the XKB defaults, `QT_THEME` unless `vars` already has that variable, and
-/// the session bus address (the shell's, else `bus`).
+/// (`LC_*`), the XKB defaults, `QT_THEME` and `GTK_PORTAL` unless `vars` already has
+/// that variable, and the session bus address (the shell's, else `bus`).
 fn app_environment(
     vars: impl IntoIterator<Item = (OsString, OsString)>,
     bus: Option<OsString>,
@@ -230,14 +238,17 @@ fn app_environment(
             key.to_str().is_some_and(|name| {
                 KEPT.contains(&name)
                     || name == QT_THEME.0
+                    || GTK_PORTAL.iter().any(|(gtk, _)| *gtk == name)
                     || name == BUS
                     || name.starts_with("LC_")
                     || name.starts_with("XKB_DEFAULT_")
             })
         })
         .collect();
-    if !kept.iter().any(|(key, _)| key == QT_THEME.0) {
-        kept.push((QT_THEME.0.into(), QT_THEME.1.into()));
+    for (name, value) in std::iter::once(QT_THEME).chain(GTK_PORTAL) {
+        if !kept.iter().any(|(key, _)| key == name) {
+            kept.push((name.into(), value.into()));
+        }
     }
     if let Some(bus) = bus.filter(|_| !kept.iter().any(|(key, _)| key == BUS)) {
         kept.push((BUS.into(), bus));
@@ -837,6 +848,8 @@ mod tests {
                 ("LC_TIME", "da_DK.UTF-8"),
                 ("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nowhere"),
                 ("QT_QPA_PLATFORMTHEME", "xdgdesktopportal"),
+                ("GTK_USE_PORTAL", "1"),
+                ("GDK_DEBUG", "portals"),
             ])
         );
     }
@@ -844,7 +857,39 @@ mod tests {
     #[test]
     fn a_qt_theme_the_session_chose_is_kept() {
         let got = app_environment(env(&[("QT_QPA_PLATFORMTHEME", "qt6ct")]), None);
-        assert_eq!(got, env(&[("QT_QPA_PLATFORMTHEME", "qt6ct")]));
+        assert_eq!(
+            got,
+            env(&[
+                ("QT_QPA_PLATFORMTHEME", "qt6ct"),
+                ("GTK_USE_PORTAL", "1"),
+                ("GDK_DEBUG", "portals")
+            ])
+        );
+    }
+
+    /// GTK reads Sash's theme through the portal unless the session chose otherwise;
+    /// GTK_THEME is never added (owner, 2026-12-17).
+    #[test]
+    fn gtk_apps_read_the_portal_unless_the_session_chose() {
+        let got = app_environment(env(&[]), None);
+        assert!(got.contains(&("GTK_USE_PORTAL".into(), "1".into())));
+        assert!(got.contains(&("GDK_DEBUG".into(), "portals".into())));
+        assert!(!got.iter().any(|(k, _)| k == "GTK_THEME"));
+        let session = env(&[
+            ("GTK_USE_PORTAL", "0"),
+            ("GDK_DEBUG", "gl-disable"),
+            ("GTK_THEME", "Adwaita:dark"),
+        ]);
+        let got = app_environment(session, None);
+        assert_eq!(
+            got,
+            env(&[
+                ("GTK_USE_PORTAL", "0"),
+                ("GDK_DEBUG", "gl-disable"),
+                ("QT_QPA_PLATFORMTHEME", "xdgdesktopportal"),
+            ]),
+            "the session's own values are kept; its GTK_THEME is not passed on"
+        );
     }
 
     /// sash-wm drops the bus address before it starts the shell: apps still get the

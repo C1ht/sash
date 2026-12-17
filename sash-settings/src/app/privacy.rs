@@ -13,7 +13,9 @@
 //!   Lockdown backend); a sub-page lists the Flatpak apps in the portal's permission
 //!   store and opens Software at each. Apps installed outside Flatpak are not
 //!   restricted, and the page says so.
-//! - Screen recording: not available yet (no capture path is built).
+//! - Screen recording (owner, 2026-12-17): nothing to switch; apps ask every time
+//!   (Sash's picker) and the dock shows what is shared, with Stop (docs/plan.md,
+//!   "Screen sharing").
 //! - Disk encryption and the firewall are read only (crate::probe).
 //! - "Remember recently opened files", `privacy.recent_files`: off hides Recent in the
 //!   launcher and Files and clears the list once, with Undo (Undo also turns it back
@@ -221,10 +223,12 @@ impl SettingsApp {
         self.text_pair(
             row,
             "Screen recording",
-            Some("Sash does not let apps record the screen yet"),
+            Some("The dock shows what is shared, with Stop"),
         );
-        self.ui
-            .add(row, Node::label("Not available").level(TextLevel::Muted));
+        self.ui.add(
+            row,
+            Node::label("Ask every time").level(TextLevel::Secondary),
+        );
 
         self.section(column, "This computer", None);
         let group = self.group(column);

@@ -273,7 +273,7 @@ pub const PORTAL_NAME: &str = "org.freedesktop.portal.Desktop";
 /// other program on the session bus calling the backend directly would otherwise get
 /// the screen without the consent step, or raise a dialog with its own words. (A
 /// peer-to-peer connection, the tests', has no bus and no other caller.)
-async fn from_the_portal(
+pub(crate) async fn from_the_portal(
     connection: &zbus::Connection,
     header: &zbus::message::Header<'_>,
 ) -> bool {
@@ -294,7 +294,7 @@ async fn from_the_portal(
         .is_ok_and(|owner| owner.as_str() == sender.as_str())
 }
 
-fn not_the_portal() -> zbus::fdo::Error {
+pub(crate) fn not_the_portal() -> zbus::fdo::Error {
     zbus::fdo::Error::AccessDenied("Only the desktop portal may ask".into())
 }
 

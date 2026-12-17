@@ -24,6 +24,9 @@ fn desktop_dirs() -> Option<(
 }
 
 fn main() {
+    // A main loop busy for more than half a second is logged (stderr, which sash-wm
+    // sends to its own log): stability fixes, 2026-12-17.
+    sash_ui::stall::watch("sash-shell");
     let mut shell = Shell::new(Apps::scan(), recents::state_dir())
         .with_user(recent_files::path(), &launcher::account_name())
         .with_audio(
@@ -48,6 +51,17 @@ fn main() {
         // Other apps' light or dark through xdg-desktop-portal (owner, 2026-12-13);
         // only here.
         .with_portal(Some(sash_shell::portal::Portal::session()))
+        // Screen casts' streams on the session's PipeWire (owner, 2026-12-17); none
+        // reachable: no sharing is offered. Only here, never in tests.
+        .with_producer(
+            sash_shell::cast_stream::PipeWireProducer::connect().map_or_else(
+                || {
+                    Box::new(sash_shell::screencast::Unavailable)
+                        as Box<dyn sash_shell::screencast::Producer>
+                },
+                |p| Box::new(p) as Box<dyn sash_shell::screencast::Producer>,
+            ),
+        )
         // The session's polkit agent (docs/polkit-investigation.md): the system bus,
         // only here, never in tests, and only when sash-wm runs the session itself
         // (nested, the session and its password prompts are another desktop's).

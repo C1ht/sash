@@ -3536,9 +3536,9 @@ tests/client/hints.rs).
   (Smithay 0.7): when the export is destroyed the import is not sent
   `zxdg_imported_v2.destroyed`; the relationship still ends.
 - **wp_single_pixel_buffer_manager_v1** (version 1): Smithay draws such a buffer as a
-  solid colour (nothing is imported). Known limits: sash-wm offers no wp_viewporter, so
-  a single-pixel buffer is a 1 x 1 surface (its usual use, a scaled background, needs
-  the viewporter: a separate question); a window whose own buffer is single-pixel is
+  solid colour (nothing is imported). Known limits: until Scale S1 sash-wm offered no
+  wp_viewporter, so a single-pixel buffer was a 1 x 1 surface (since S1, 2026-12-17, the
+  viewporter stretches it); a window whose own buffer is single-pixel is
   probably drawn without the rounded mask (a solid colour does not go through the
   texture shader; read from the code, not verified on a GPU).
 - **wp_content_type_v1** (version 1): accepted and kept in Smithay's double-buffered
@@ -3547,10 +3547,11 @@ tests/client/hints.rs).
   timers/screen-off away from a playing `video`, and skipping the inactive dim or night
   light's tint on `photo`.
 - **wp_fractional_scale_manager_v1** (version 1): each fractional-scale object gets
-  the output's scale at once (`Output::current_scale`), which is 1 on every output
-  sash-wm makes (output.rs): preferred_scale 120. Trivially correct at scale 1; when
-  fractional scale arrives, the value must be resent on scale changes and output
-  enter, and wp_viewporter is needed for clients to use it.
+  the output's scale at once (`Output::current_scale`). Until Scale S1 that was 1 on
+  every output (preferred_scale 120); since S1 (2026-12-17) it is the output's scale
+  (1 to 2, chosen in debug builds by SASH_DEBUG_SCALE until the setting, S3), resent to
+  every live surface when the scale changes, with wp_viewporter offered beside it (see
+  "Scale S1 (owner, 2026-12-17), as built").
 
 Lines for CLAUDE.md's "Protocol support and known limits" (proposed; not edited):
 
@@ -3568,8 +3569,9 @@ Lines for CLAUDE.md's "Protocol support and known limits" (proposed; not edited)
   (also set_parent) applies at once.
 - `wp_single_pixel_buffer_manager_v1`, `wp_content_type_v1` and
   `wp_fractional_scale_manager_v1` (version 1 each) from 2026-12-16: single-pixel
-  buffers draw as a colour (1 x 1 without a viewporter, which sash-wm does not offer);
-  the content type is kept, unused; the preferred scale is the output's (1).
+  buffers draw as a colour (stretched by wp_viewporter since Scale S1); the content type
+  is kept, unused; the preferred scale is the output's (1 until Scale S1; since S1 the
+  output's scale, resent on a change).
 
 ## Moving tiles (owner, 2026-12-16), as built
 
@@ -3596,3 +3598,433 @@ swap it. Proposed lines for CLAUDE.md, waiting for the owner's approval:
   nothing happens if none is left (the window never floats from a key). Focus stays on
   it. Supersedes "mod+Shift+arrows swap tiled windows" and "Swap exchanges the windows
   in two leaves" (the tree swap is removed).
+
+## GTK theme (owner, 2026-12-17), as built
+
+Plan: docs/gtk-theme-investigation.md, with the owner's answers (theme names; KDE's
+server-decoration protocol; rounding and the outline for windows that draw their own
+decorations; GNOME keys from the portal; GTK_USE_PORTAL and GDK_DEBUG for launched
+apps; no gtk.css or dconf written; the install script; window chrome and the accent
+only).
+
+Probe (tools/gtk-theme/run-probe.sh: sash-wm's headless harness, a private D-Bus with a
+stand-in portal, throwaway HOME and XDG folders, the memory GSettings backend; nothing
+on the owner's display or buses), GTK 3.24.52 and 4.24.2 (Arch) and 3.24.49 and 4.18.6
+(a debian:trixie container):
+
+| Question | Found |
+|---|---|
+| GTK 3 and settings.ini | GSettings wins over settings.ini (Adwaita, `menu:close`) |
+| GTK 3 and the portal | only with GTK_USE_PORTAL=1 (ReadAll `org.gnome.*`), live changes apply; GDK_DEBUG=portals has no effect on it |
+| GTK 4.24 and the portal | reads GSettings unless GDK_DEBUG=portals (the investigation said the reverse) |
+| GTK 4.18 (trixie) and the portal | reads the portal with or without the flag; GSettings only with no bus |
+| Portal merge (xdg-desktop-portal) | ReadAll merges per key, the first backend of `sash;gtk` winning; Read falls through on NotFound; SettingChanged comes from every backend |
+| GTK 4 with a dark colour scheme | 4.24 loads only `gtk-dark.css` of the theme, no fallback to `gtk.css`, so every theme has one; 4.18 goes by the theme name (the portal always sends the name matching the mode, so both come out right) |
+| KDE server decoration, GTK 3 | the object after get_toplevel: request_mode(Server) for plain windows, request_mode(Client) for header-bar windows |
+| KDE server decoration, GTK 4 | the object and request_mode(Server) before get_toplevel for plain windows (a pending mode is kept for the toplevel); header-bar windows create none |
+| GTK 3 header bar height | 36 px: GTK 3 reserves a title and a subtitle line measured on a detached `label.subtitle` with no header-bar ancestor, so only an unscoped `label.subtitle` rule brings it to 34 (it would also shrink every other subtitle label in the app: not done, for the owner). GTK 4's is 34 |
+| The themes on trixie (3.24.49, 4.18.6) | parse with 0 errors and draw the same chrome; the glyph SVGs need librsvg2-common (a Recommends of both GTKs) |
+
+As built:
+
+- sash-wm offers `org_kde_kwin_server_decoration_manager` (version 1, default mode
+  Server), open to every client like xdg-decoration (`sash-wm/src/kde_decoration.rs`).
+  Server mode gets Sash's bar; Client (and None) is honoured, because GTK draws its
+  header bar whatever the answer (answering Server would give two bars). A mode asked
+  before the toplevel exists is kept for it.
+- Windows that draw their own decorations get the rounding (13) and the outline like
+  every other window (MonitorLayout::shape); fullscreen stays square. The dim is
+  unchanged: sash-wm cannot know where a client's header bar ends, so it dims the whole
+  window as before (known limit).
+- sash-theme holds the bar metrics (`BAR`, `WINDOW_RADIUS`), used by sash-wm's bar and the
+  GTK themes, and the generator (`sash-theme/src/gtk.rs`): a pure function from the
+  tokens to CSS. A template with `@@name@@` placeholders and no colour literal (tested)
+  styles the header bar (bar tones focused and not, no border or shadow), the title
+  (Manrope 13 px, 500 and 400), the window buttons (34 px, Sash's glyphs as SVGs, the 21 px
+  hover squares, restore when maximized, the backdrop ink), the CSD window (radius 13, no
+  shadow) and the accent (selection, focus outlines, suggested buttons, switches, checks
+  and radios). It imports GTK's own Adwaita (GTK 3) or Default (GTK 4) first; everything
+  else is GTK's.
+- data/gtk/themes: Sash, Sash-dark and Sash-<accent>[-dark] for the 8 accents (teal is
+  the plain name), each with gtk-3.0 and gtk-4.0 (`gtk.css`, `gtk-dark.css`), and
+  Sash-common with the mode's chrome and the glyph SVGs. Generated by
+  `SASH_WRITE_GTK_THEME=1 cargo test -p sash-theme -p sash-wm gtk`; tests fail when a
+  committed file differs or a stale one is left. The glyph SVGs are compared with
+  sash-wm's own glyph coverage at 30 px (mean difference under 6 of 255).
+- sash-shell's portal backend answers `org.gnome.desktop.interface` `gtk-theme` and
+  `font-name` (`Manrope <size x 0.75>`, PROPOSAL: 13 px is 9.75 pt) and
+  `org.gnome.desktop.wm.preferences` `button-layout` (`close,maximize:`), following the
+  appearance, the accent and the font size live (one SettingChanged per key that
+  changed). Every other GNOME key comes from the gtk backend (tested with the real
+  portal and a stand-in gtk backend on a private bus).
+- sash_ui::apps gives launched apps GTK_USE_PORTAL=1 and GDK_DEBUG=portals unless the
+  session sets them; never GTK_THEME.
+- tools/install-sash.sh installs the themes into /usr/share/themes and Manrope with its
+  licence into /usr/share/fonts/sash (every run).
+
+Known limits: GTK 3 header bars are 36 px (see the table); the GTK body colours are Adwaita's (out of
+scope); libadwaita apps ignore the theme (only the button layout reaches them); Flatpak
+apps do not see /usr/share/themes; apps not started by Sash (a terminal's) read
+GSettings unless they get the two variables.
+
+## Stability fixes (owner, 2026-12-17)
+
+The owner's report: kitty or Resonance sometimes does not open; a few seconds later the
+shell stops answering (typing in the launcher does nothing), then the wallpaper and the
+dock go white and the shell comes back; and sometimes kitty shows focus but takes no
+typing.
+
+### What the session log showed
+
+`~/.local/state/ly-session.log` (sash-wm's stdout; no client text in it), 2026-12-17:
+"client cut off: its unread events filled the buffer" for two apps at 12:57:58 and
+12:57:59, the shell at 12:58:58 (restarted: the white flash), an app at 13:30:37, the
+shell at 13:30:43, and the restarted shell again 21 s later (13:31:04). Every cut came
+within a minute of the owner coming back (unlock after the screen was off) and starting
+to work. No session pause (VT switch) is logged; the logged "switching VT vt=2" was a
+switch to Sash's own VT. The headphones' media-key device ("WH-1000XM6 (AVRCP)") was
+added before two of the episodes; sash-wm only applies the input settings to a new
+device (backend/drm/input.rs), so it is not the cause in sash-wm. The machine's mouse is
+a "Pulsar 8K" (up to 8000 reports a second).
+
+### Cause found: the unread-event buffer was tiny for a fast mouse
+
+- sash-wm flushes clients after every event loop iteration (server.rs), so with a
+  high-rate mouse each pointer motion (wl_pointer.motion and frame, 28 bytes) is its own
+  `sendmsg`. A Unix stream socket charges each write its kernel overhead: measured on the
+  development machine, a socketpair takes 278 writes of 28 bytes (7.8 KB) before
+  `EAGAIN`, against 180 KB in 4 KiB writes.
+- wayland-backend then kept at most 4096 more bytes and cut the client off. So a client
+  under the pointer was cut after about 420 motions without reading: about 50 ms at
+  8000 Hz, 0.4 s at 1000 Hz.
+- New windows open at the pointer (M19b), so a starting app (kitty, Resonance) has the
+  pointer over it while it loads fonts and shaders: cut off, it exits ("it does not
+  open"). The shell has the pointer over its wallpaper, dock or launcher almost always;
+  any moment it is busy (a launch, icons, the restart's wallpaper decode) was enough.
+  The restarted shell, loading everything again, was cut again.
+- Fix: the per-client buffer is 1 MiB (limits.rs `EVENT_BUFFER`, set with
+  `set_default_max_buffer_size`; wayland-server's `libwayland_1_23` feature. wayland-sys
+  was already in sash-wm's tree through winit, so the crate list is unchanged:
+  `cargo tree -p sash-wm -e normal,build` gives the same crates before and after;
+  Cargo.lock only gains the direct dependency line). That is several seconds of the
+  fastest mouse; the buffer grows only as needed and a client that never reads is still
+  cut off (`a_client_that_never_reads_is_cut_off_without_stalling_the_others` passes).
+  The owner-listed constant changed from 4096 to 1 MiB: for the owner to confirm.
+- Test: `tests::limits::a_client_busy_for_a_moment_under_a_fast_mouse_is_not_cut_off`
+  (3000 motions, each flushed alone, while the client reads nothing; then it reads them
+  all). It fails with the old 4096 (checked) and passes with 1 MiB.
+
+### Shell: a launch no longer syncs a file on the main loop
+
+`start_app_from` saved the recents with `sync_all` on the shell's main thread at every
+launch; a slow disk could hold the loop. The recents are now written by a writer thread
+(recents.rs `Saver`, writes in order, errors to stderr). Not shown to be a cause; removed
+because it is the one blocking write on the launch path.
+
+### Diagnostics added
+
+- Cut-off line (clients.rs): who it was (`sash-shell (pid N)`, or `app (pid N)` from the
+  socket's credentials), the bytes it left unread in the socket (`unread_by_client`;
+  near the socket's size means it stopped reading, few means malformed data) and the
+  requests sash-wm had not read, and what sash-wm sent it in the last 2 s and since it
+  connected: pointer events, keys, frames shown (traffic.rs). Never contents.
+- Rate warning (traffic.rs): more than 10 000 counted events in one second to one
+  client is logged, at most once a minute per client (above any input device: a loop).
+- Keyboard focus (windows.rs): when the kind of holder changes (a window, a layer
+  surface, the lock screen, a popup, nothing), one info line with the modifiers Smithay
+  holds as pressed and the number of keys held. A "focused but cannot type" moment then
+  shows whether the keyboard was on a window and whether Ctrl, Alt or Super were stuck.
+- The shell's stall watchdog (sash-ui stall.rs, turned on in sash-shell's main): a
+  main-loop dispatch busy for more than 500 ms writes one line while it is still stuck
+  (so a stall that ends in a cut-off is logged) and one when it ends, naming the phase:
+  the event kind (an `Event` variant; for timers and wakes the shell's tag number, listed
+  as the `*_TIMER` and `*_WAKE` constants in sash-shell/src/shell.rs and shell/*.rs),
+  commands, drawing or an animation frame. Waiting for events does not count.
+- The shell's stderr: ly sends a session's stdout to the log and its stderr to the VT,
+  so the shell's errors were lost. sash-wm now starts the shell with its stderr on
+  sash-wm's stdout (shell_process.rs): the shell's lines are in the session log.
+
+### Still unexplained
+
+- Kitty focused but taking no keys: not reproduced. sash-wm sets the xdg activated
+  state from the same focus it gives the keyboard (sync_keyboard_focus), takes no
+  keyboard grabs, and the window and workspace switchers end on the release of their
+  modifier at every key event. Candidates left: a modifier Smithay still holds as
+  pressed (a release lost while sash-wm was blocked: the 12:56:43 "screen on" modeset
+  held the main loop about 9 s before the connector came back), or kitty itself. The
+  new "keyboard focus moved" lines say which.
+- Why the shell or an app was busy at each cut: the watchdog and the cut-off line will
+  say next time.
+- Not fixed, for the owner: at 12:57:09 the display came back without the mode in use
+  and sash-wm switched to 5120x1440@60 (it had run at 240); nothing in the log shows it
+  going back to 240 afterwards.
+
+### What the owner can do next time
+
+After an episode, copy `~/.local/state/ly-session.log` and note the time. Look for
+`client cut off` (who, `unread_by_client`, the counts), `sash-shell: main loop stalled`
+and `stall watchdog` lines just before it, `more than 10000 events`, and, for typing
+that does not arrive, the last `keyboard focus moved` line before it (`to="a window"`
+with `ctrl`, `alt` or `logo` true means a stuck modifier: pressing and releasing that
+key frees it).
+
+## Explicit sync (owner, 2026-12-17), as built
+
+The owner saw the Claude desktop app (Electron, native Wayland, GPU process) and
+sometimes the right side of the dock flicker under Sash on an NVIDIA card (driver
+620.85.02), never under Hyprland. NVIDIA's driver relies on explicit sync; without
+it sash-wm could sample a buffer the client's GPU was still drawing. The dock is CPU
+drawn, but its glass blurs what lies below it, so a GPU window under it may reach it
+through the blur (not confirmed: the owner can tell by turning glass off).
+
+- `sash-wm/src/syncobj.rs`: `wp_linux_drm_syncobj_manager_v1` v1 through Smithay's
+  `DrmSyncobjState`, created by the DRM backend on its device when
+  `supports_syncobj_eventfd` holds (logged either way); bind counted like every global.
+- Every surface gets a pre-commit hook: a commit with a new dmabuf is blocked until its
+  acquire point is signalled (`DrmSyncPoint::generate_blocker`, an eventfd source in the
+  loop), or, with no acquire point, until the dmabuf is readable
+  (`Dmabuf::generate_blocker(READ)`, implicit sync); the client's commits apply when the
+  wait ends (`blocker_cleared`).
+- Test: tests::protocols::explicit_sync_is_offered_only_with_a_drm_device (the headless
+  harness has no DRM device). The hardware path is checked by the owner by use: the
+  log says "explicit sync offered" at login.
+
+## Scale S1 (owner, 2026-12-17), as built
+
+Step S1 of docs/display-workspaces-investigation.md, "2. Scale (fractional)": sash-wm
+only; sash-ui and the first-party apps are not changed (S2), so they look soft at 1.25,
+1.5 and 1.75 (they draw at the integer scale, 2, and are scaled down). There is no
+setting yet (S3).
+
+- **The scale.** The output has one of 1, 1.25, 1.5, 1.75, 2 (`output::SCALES`). Until
+  S3 it is 1; in debug builds `SASH_DEBUG_SCALE` chooses it at startup (both backends;
+  anything else is ignored with a log line). The variable is not compiled into release
+  builds: tools/check-release.sh lists it with the other debug markers and checks the
+  debug build has it. Whole scales stay Smithay `Scale::Integer` (scale 1 is what it was);
+  the others are `Scale::Fractional`. `Sash::set_output_scale` sets it, lays out again on
+  the new logical size, resends every surface its preferred scale and reloads the cursor
+  images (S3 will call it).
+- **Globals.** wp_viewporter (version 1) is now offered to every client, beside
+  wp_fractional_scale_manager_v1 (already offered at 1), counted like every global
+  (limits.rs). Smithay's commit handler checks viewports (`ensure_viewport_valid`) and
+  its surface elements draw the source crop at the destination size.
+- **What clients are told.** The fractional-scale object's preferred scale (120ths) when
+  it is made and again on a change, to every live surface (a weak list in
+  surface_hints.rs). wl_output.scale is the ceiling (Smithay's integer scale: 2 at 1.25,
+  1.5 and 1.75), and every new wl_surface of version 6 or later gets
+  wl_surface.preferred_buffer_scale with it (sent only when it is not 1), so a client that
+  knows only integer scales draws at 2 and is scaled down.
+- **The logical output.** round(physical / scale) on each axis (halves up): 5120 x 1440
+  is 4096 x 1152 at 1.25, 3413 x 960 at 1.5, 2926 x 823 at 1.75, 2560 x 720 at 2. The
+  layout, the pointer clamp (both backends) and the lock surface use it; Smithay's own
+  output geometry (which rounds up: 3414 at 1.5) is no longer used for them.
+- **Exact coverage.** `layout::gaps::Px` maps absolute logical edges to physical pixels
+  for the output: its outer edges pinned to 0 and the physical size, every other edge
+  measured from the nearer output edge (the `map_edge` rule a window frame uses inside
+  itself). Plain rounding would put 2926 x 1.75 at 5121, one pixel past the screen. Tile
+  and snap cells, floating and maximized frames, the snap preview, the fullscreen
+  backdrop, the switcher previews, window screenshots and the origins of layer surfaces
+  (at rest), popups, the lock surface, the drag icon and X11 override-redirect windows all
+  go through it, so a dock anchored to the bottom ends on the last row. At scale 1 (and 2
+  on even sizes) it is the plain rounding: scale 1 is pixel-identical (every golden at 1
+  unchanged). Tests: every scale at 5120 x 1440, 3440 x 1440, 3840 x 2160, 2560 x 1440,
+  1920 x 1080 (outer edges on 0 and the physical size, every edge within a pixel of exact
+  and monotonic, a split covering the output exactly), the two 175% cases named
+  (5120 -> 2926, 3440 -> 1966), and plain rounding equal to the pinned map at 1 and 2.
+- **Client buffers.** A still window's buffer is drawn into its frame's physical client
+  rectangle: Smithay draws it round(w x scale) wide, which can be one or two pixels off
+  (each edge rounded on its own, plus an edge placed from the output's far edge); it is
+  scaled by that much about the client area's corner (the existing "newest buffer scaled
+  to the drawn rectangle" path, `RescaleRenderElement`), only when the client is at the
+  size it was given (a buffer still at an old size is drawn as it is, clipped) and only up
+  to 2 px (FILL_SLACK). The factor is exactly 1 at scale 1 and 2. The brief said "off by
+  at most one pixel"; 2 px is routine at 1.25 to 1.75 (at 1.5 Smithay draws 246 rows into
+  a 244-row client rectangle), so a fractional-scale client's buffer is resampled by up
+  to 2 px on most decorated windows there (for the owner to confirm).
+- **Rounded masks.** The mask maps texture coordinates over the whole texture (its size
+  from the surface's texture), so a viewport source crop (or a crop of a kept ghost
+  texture) is masked where it is drawn; before, it assumed the source started at the
+  buffer's origin.
+- **The outline (owner default proposed):** one physical pixel at every scale (was 1
+  logical px x scale: 1.5 px at 1.5, 2 px at 2). The client still sits inside the
+  1 logical px border band (frame.map), so where the band is wider than a pixel (1.5,
+  1.75, 2) the rest of it is filled with the bar's tone under the outline (a new
+  `Piece::Band`, drawn only there). Edges therefore show a 1 px outline and a 1 px
+  bar-tone line at 2. The x1.5 and x2 decoration goldens changed for this and for the
+  client filling its rectangle; x1.25 and x1.75 are new (all ten looked at). Square
+  windows (those that draw their own decorations, and every window when the shaders are
+  missing) follow the same rule: each outline strip draws its outermost physical pixel
+  in the outline and the rest in the bar's tone (`Piece::Outline` carries its side).
+  Pixel-identical at 1.
+- **Blur slots** use the same pinned map as the surface over them (a dock's glass never
+  sits a pixel off its panel); a gliding dock keeps plain rounding for both.
+- **Blur** was already at the physical scale (sigma x scale, the output's physical
+  size); the passes now run at the output's scale. Titles and glyphs were already drawn
+  at 13 x scale through the frame.
+- **The cursor.** Loaded for `cursor.size` x scale, rounded up (24: 24, 30, 36, 42, 48);
+  the theme's file size picked is that size, else the next larger one, else the largest
+  (the existing test's cases are unchanged; at 1.75, 48 drawn at 42). The image is drawn
+  at that pixel size (scaled from the file's nominal size) with its hotspot scaled alike;
+  the built-in arrow is scaled by the scale. The largest, 48 at 2, is 96 px: within the
+  256 x 256 cursor plane. Client cursor surfaces are Smithay surfaces at the scale.
+- **The debug offscreen capture and screenshots** render at the output's scale into the
+  physical size; a window shot is cut at the window's physical frame.
+- **Hit-testing and resize zones** stay logical (pointer positions are logical);
+  a test checks the same parts at the same logical points at every scale.
+- **Tests added.** layout/gaps.rs (coverage, the 175% cases, identity at 1 and 2);
+  output.rs (the scale on a mode change, the debug variable's values); cursor_theme.rs
+  (sizes per scale); tests/scale.rs (the logical output and the pointer clamp at every
+  scale; wl_output.scale 2 and preferred scale 180 at 1.5, 150 and 120 after a change;
+  hit-testing and zones at every scale; GPU: a buffer one or two pixels off its frame
+  fills it with no seam at 1.25, 1.5, 1.75, and a viewport crop of a larger buffer is
+  masked like a whole buffer at 1 and 1.5, each with a mutation check made by hand);
+  tests/look.rs (contact sheets at 1.25 and 1.75 too).
+- **Known limits.** sash-ui surfaces are soft until S2. Clients without fractional-scale
+  are soft at 1.25 to 1.75 (as on every compositor). The cursor surface's origin is a
+  whole logical pixel (the pointer can be between them at a fractional scale). A layer
+  surface gliding (the dock hiding) is placed by plain rounding until it rests. The
+  closing (ghost) animation of a cropped surface masks by the kept texture's size.
+  Render time at 1.5 with 10 windows (5120 x 1440) is not measured yet. Linear filtering
+  reads one texel past a viewport crop's edge when it is scaled (Smithay's renderer).
+  X11 apps are soft above scale 1 (Xwayland at scale 1 only). A region screenshot's
+  picture is physical while the shell's selector is logical (S2). A full-output surface
+  is drawn round(logical x scale) wide, which can be a pixel short of the physical edge
+  at 1.75 on some widths (1280 for one); none of the five tested sizes is. The cursor
+  now loads the next larger theme size and scales it down (before: the nearest); at
+  scale 1 that differs only when the theme lacks size 24. The rounded-mask goldens
+  (src/tests/fixtures/rounded) stay at 1, 1.5 and 2.
+
+Proposed lines for CLAUDE.md (not edited):
+
+- "Protocol support and known limits": `wp_viewporter` (version 1) from Scale S1
+  (2026-12-17), open to every client; `wp_fractional_scale_manager_v1` sends the output's
+  scale (1, 1.25, 1.5, 1.75 or 2) and resends it on a change; wl_output.scale and
+  wl_surface.preferred_buffer_scale carry its ceiling. Replaces "(the output's scale,
+  1)" and "1 x 1 without a viewporter, which sash-wm does not offer".
+- "Gaps and geometry (M18a, owner)": the output's logical size is round(physical /
+  scale); its outer edges are pinned to 0 and the physical size and every other absolute
+  edge is placed from the nearer output edge, so coverage is exact at every scale.
+- "Theme, decorations and focus (M18b, owner)": the outline is one physical pixel at every
+  scale; where the 1 logical px border band is wider, the rest is the bar's tone (owner
+  to confirm).
+- "Debug-only tools": SASH_DEBUG_SCALE (1, 1.25, 1.5, 1.75, 2) chooses the output scale
+  in debug builds until the setting exists; tools/check-release.sh proves it absent from
+  release builds.
+
+
+## Screen sharing (owner, 2026-12-17), as built
+
+docs/capture-x11-investigation.md, section 3, option A, as approved in CLAUDE.md
+("Screenshots, X11 apps and screen sharing"): ext-image-copy-capture-v1 for the shell
+only; the shell serves ScreenCast and produces the stream; a picker every time; a dock
+indicator with Stop.
+
+- **The stream** (`sash-shell/src/cast_stream.rs`, the pipewire crate 0.10.1 with its
+  sys crates; trixie builds need libpipewire-0.3-dev, libspa-0.2-dev and libclang-dev).
+  Behind the trait `sash_shell::screencast::Producer` (open a stream for a cast and get
+  its node id; a frame; close):
+  - `PipeWireProducer`: connected at the shell's start to the session's PipeWire, on a
+    thread of its own running PipeWire's loop (commands through PipeWire's channel; the
+    node id comes back through a callback that wakes the shell's calloop loop). None
+    reachable: `Unavailable`, under which a Start fails at once (response 2) and no
+    picker is shown, so nobody is asked to choose what cannot be shared.
+  - One driving output stream per cast, media class Video/Source, raw BGRA or BGRx at
+    the capture's size, a variable rate up to 60 fps; PipeWire allocates the buffers
+    (memfd, mapped; 2 to 8, 4 preferred, one block of stride x height). The node id is
+    answered once the stream is ready (paused); an error answers no node. Only the
+    newest frame per cast waits for the PipeWire thread (a slow thread skips frames,
+    never queues them); each is copied into a free buffer and queued, and with none
+    free the frame is skipped. A new size renegotiates the format (that frame is
+    skipped). PipeWire going away ends every stream.
+  - `FakeProducer` (tests: node 100 + the cast's id, a log of what it was given).
+  - The licence of target-lexicon (build time, through system-deps), "Apache-2.0 WITH
+    LLVM-exception", was added to deny.toml's allow list with the owner's approval.
+- **sash-wm** (`sash-wm/src/image_capture.rs`, self-contained; it reuses the screenshot
+  path's offscreen render, `screenshot::take`):
+  - `ext_image_copy_capture_manager_v1`, `ext_output_image_capture_source_manager_v1`
+    and `ext_foreign_toplevel_image_capture_source_manager_v1`, version 1 each, visible
+    only to the shell's role (`trust::shell_only`, counted binds). Binding by guessing
+    fails for everyone else.
+  - Sources: the output (what Print's screenshot of the screen shows, without the
+    cursor), and a window from
+    the shell's window list handle (its visible rectangle with its bar and rounded
+    corners, alone, never what covers it; clipped to the output). A handle of a window
+    that is gone gives a stopped session.
+  - Buffers: shm only, ARGB8888 and XRGB8888 (dmabuf later). Constraints are the
+    source's size; a size change re-sends them and fails a waiting frame with
+    `buffer_constraints`.
+  - Frames: a capture waits until something changed since the last frame was sent (the
+    output was drawn); then it is drawn at the next frame, so a still screen gives 0
+    frames and idle stays at 0. Damage is the whole buffer (per-region damage later),
+    transform normal, presentation time the render time.
+  - While the session is locked (or being locked) no frame is sent: captures wait and
+    continue after unlocking; the lock screen is never captured.
+  - Cursor sessions (`get_pointer_cursor_session`) are accepted as the protocol wants
+    and their capture session is stopped at once: the pointer is never captured.
+  - Limits: 8 live sessions (more are stopped at once). Protocol errors as the XML says
+    (`invalid_option`, `duplicate_session`, `duplicate_frame`, `already_captured`,
+    `no_buffer`, `invalid_buffer_damage`).
+  - sash_shell_v1 version 18: the `capture_sessions(count)` event, sent at bind and on
+    every change, drives the dock's indicator, so a bug in the shell's portal code
+    cannot hide a live capture (the shell is still the only capturer).
+  - A window that closes stops its sessions; the shell's connection closing ends every
+    session (so a shell crash ends every stream). Contents are never logged or recorded.
+- **sash-ui** (`sash-ui/src/app/capture.rs`): `Ctl::start_capture(id, CaptureSource)`,
+  `Ctl::stop_capture(id)`, `Ctl::can_capture()`; `ShellEvent::CaptureFrame` (B, G, R, A
+  rows, no padding), `CaptureStopped` and `CaptureSessions`. One shm pool per capture,
+  the next frame asked as soon as one is ready (sash-wm paces them); at most 8 captures.
+- **sash-shell**:
+  - `screencast.rs`: `org.freedesktop.impl.portal.ScreenCast` version 5 on the shell's
+    portal connection, answering only the owner of org.freedesktop.portal.Desktop (as
+    Access and Screenshot). AvailableSourceTypes monitor and window, AvailableCursorModes
+    hidden only. CreateSession, SelectSources, Start; a Session object with Close and
+    the Closed signal (sent when the shell ends a cast). At most 8 sessions. Restore
+    tokens and `persist_mode` are not honoured: every Start asks. Start answers
+    `streams` with the node id, the size, the source type and (monitor) the position.
+  - `cast_picker.rs` and `shell/cast.rs`: the picker on a full-screen overlay
+    ("cast-picker", the keyboard), one at a time, in order; Share starts the capture;
+    the first frame opens the stream and its node answers the portal; a window that
+    closes, Stop in the dock, or the app closing its session ends the capture, the
+    stream and the session. Locking cancels the pickers waiting; streams stay (no
+    frames while locked).
+  - The dock's indicator and its menu (dock.rs, menu.rs; docs/design.md, "SCREEN
+    SHARING").
+  - `data/sash.portal` and `data/sash-portals.conf` list ScreenCast (Sash only).
+  - The dock is held shown while sharing (owner, 2026-12-17), also with `dock.autohide`
+    on, so the indicator stays in sight; over a fullscreen window it stays hidden
+    (sash-wm never shows the dock there), and the indicator shows again when the
+    fullscreen ends.
+  - The picker offers only windows shown now (not minimized, on the shown workspace):
+    sash-wm draws nothing of a hidden window, so its first frame (which opens the
+    stream) would never come. A shared window minimized later stalls its stream until
+    shown again. The asking app shows by its installed entry's name when its id names
+    one, else by its id.
+- **Settings > Privacy, "Screen recording"**: "Ask every time", "The dock shows what
+  is shared, with Stop". The list of apps sharing now, with Stop (the investigation's
+  proposal), is not built: Settings has no way to learn the shell's casts (it would
+  need a relay through sash-wm); the dock has the list.
+- **Tests**: sash-wm `tests::capture` (only the shell may capture; an output frame's
+  pixels and the count events; a still screen draws nothing; a window captured alone;
+  frames wait while locked; a buffer that does not fit; the protocol errors; cursor
+  sessions stop; these hand stand-in pictures in, with whole-buffer damage) plus
+  `gpu_capture_draws_the_screen` (ignored without a GPU; passed on the development
+  host: image_capture::serve with a real GLES renderer, a red window's colour in the
+  frame), `tests::screen_sharing` (the real shell with a bus-free portal and
+  the fake producer: Escape cancels; Share answers with the node and the first frame's
+  pixels; the indicator's menu stops the cast and the indicator goes; a shared window
+  closing ends its cast; the app ending its session ends the capture; with no producer
+  a Start fails with no picker; the hiding dock comes out while sharing and hides
+  after). sash-shell: the D-Bus backend over a private p2p
+  socket (Cancel is 1, a session starts once, closing a request cancels, Share answers
+  with the stream, the shell ending a cast emits Closed, the cap, no client text in
+  Debug), the picker's keyboard and names, goldens of the picker (dark and light at 1,
+  dark at 1.5 and 2) and of the dock with the indicator (dark and light); the stream's
+  format and buffer pods; and `a_private_pipewire_gets_a_node` (ignored: it starts a
+  private pipewire daemon with a throwaway configuration and runtime folder, killed by
+  its recorded PID; the producer connects to its socket, a cast gets a node id, frames
+  of two sizes and a close go through). No test reaches the session's PipeWire.
+- **Not built**: dmabuf; per-region damage; restore
+  tokens; a preview in the picker; "Include the pointer"; the Settings list of apps
+  sharing now; a test of frames reaching a consumer (a private daemon has no session
+  manager to link one); measurements (frame time with a 5120x1440 capture at 30 and 60
+  fps, the shell's CPU: on hardware).

@@ -1419,7 +1419,7 @@ change this file without the owner's approval.
   - The cursor resets to the arrow when the pointer moves to another
     surface (or off every surface), until that client sets its own.
   - Explicit sync is decided at the first bare-metal run (M9 stage C);
-    not built before.
+    not built before. Superseded (owner, 2026-12-17): built, see "Explicit sync".
 
 ## Quarter snapping (M8.1)
 
@@ -1906,6 +1906,14 @@ change this file without the owner's approval.
   Tests: thousands of connections and binds, and a client that never
   reads, neither stall the compositor nor grow memory without bound.
   The values are listed in docs/plan.md.
+- Superseded in part (owner, 2026-12-17): the unread-event buffer is 1 MiB per client
+  (was wayland-backend's 4096 bytes): at 4096 a client busy for ~50 ms under the
+  owner's 8000 Hz mouse was cut off (apps "not opening", the shell's white flash). A
+  client that never reads is still cut off. A cut-off is logged with who it was
+  (program and pid, or "app" and pid), the bytes it left unread and the kinds of events
+  sent to it (counts only); more than 10 000 events a second to one client is logged
+  (at most once a minute). The shell logs a main-loop dispatch over 500 ms with its
+  phase, and its stderr goes to sash-wm's stdout (the session log).
 
 ## Layer-shell (owner, after M12; built in M13b)
 
@@ -2085,7 +2093,9 @@ change this file without the owner's approval.
   cursor and layer surfaces are never clipped.
 - Masked: every window that negotiated server-side decorations, floating
   or tiled, with its whole surface tree (subsurfaces too). Windows that
-  draw their own decorations and fullscreen windows stay square.
+  draw their own decorations and fullscreen windows stay square. Superseded
+  (owner, 2026-12-17, "GTK theme"): windows that draw their own decorations are
+  rounded and outlined too (X11 ones included); fullscreen stays square.
 - Superseded (owner, M18a): the radius is 13 px ("Gaps and geometry
   (M18a, owner)").
 - Radius: a constant, 10 px. Debug builds only: SASH_DEBUG_RADIUS_PX
@@ -2501,8 +2511,8 @@ change this file without the owner's approval.
 - zwp_linux_dmabuf_v1 (version 5) and wp_cursor_shape_manager_v1 from M8.
   Smithay 0.7 renumbers dmabuf planes and checks neither a format's plane
   count nor the modifier, so sash-wm pre-checks zwp_linux_buffer_params_v1
-  creates (incomplete, invalid_format) before Smithay sees them. No explicit
-  sync (wp_linux_drm_syncobj_v1).
+  creates (incomplete, invalid_format) before Smithay sees them. Explicit sync
+  (wp_linux_drm_syncobj_v1) from 2026-12-17 (see "Explicit sync").
 - `wl_data_device_manager` (version 3) from M10: clipboard and drag and
   drop (see "Clipboard and drag and drop (M10)"). No primary selection,
   no data-control.
@@ -2531,9 +2541,79 @@ change this file without the owner's approval.
     dialog and raises it; the typing guard still wins.
   - `zxdg_exporter_v2` / `zxdg_importer_v2`: an imported parent makes a window its dialog
     under the forced-floating rules; a parent change (also set_parent) applies at once.
-  - `wp_single_pixel_buffer_manager_v1` (1 x 1 without a viewporter, which sash-wm does
-    not offer), `wp_content_type_v1` (kept, unused) and `wp_fractional_scale_manager_v1`
-    (the output's scale, 1).
+  - `wp_single_pixel_buffer_manager_v1`, `wp_content_type_v1` (kept, unused) and
+    `wp_fractional_scale_manager_v1`.
+- From 2026-12-17, open to every client: `wp_viewporter` (version 1);
+  `wp_fractional_scale_manager_v1` sends the output's scale (1, 1.25, 1.5, 1.75 or 2)
+  and resends it on a change; wl_output.scale and wl_surface.preferred_buffer_scale carry
+  its ceiling. `org_kde_kwin_server_decoration_manager` (version 1): Server mode gets
+  Sash's bar, Client mode is honoured (GTK asks Client for header-bar windows).
+- From 2026-12-17, the shell only: `ext_image_copy_capture_manager_v1` with the output
+  and toplevel capture sources (version 1; see "Screen sharing").
+
+## Scale S1 (owner, 2026-12-17)
+
+- docs/display-workspaces-investigation.md, section 2, step S1, built in sash-wm only:
+  S2 (fractional scale and viewporter in sash-ui and the apps) and S3 (the Settings
+  row, a `monitor.scale` key and the confirm-or-revert trial) are not started.
+- The output's logical size is round(physical / scale); its outer edges are pinned to
+  0 and the physical size and every other edge is placed from the nearer output edge,
+  so coverage is exact at every scale.
+- The outline is one physical pixel at every scale; where the 1 logical px border band
+  is wider, the rest is the bar's tone. A client buffer up to 2 px off its frame is
+  drawn stretched into the frame (no seam). The cursor loads the next larger theme size
+  and scales it down.
+- Debug builds only: SASH_DEBUG_SCALE (1, 1.25, 1.5, 1.75, 2) chooses the scale until
+  the setting exists; tools/check-release.sh proves it absent from release builds.
+
+## GTK theme (owner, 2026-12-17)
+
+- docs/gtk-theme-investigation.md, the owner's answers all as recommended. sash-theme
+  generates Sash, Sash-dark and Sash-<accent>[-dark] for GTK 3 and 4 from its tokens
+  (data/gtk/themes; a test fails if a committed file is out of date or a template holds
+  a colour literal): the window chrome (header bars, their buttons, the title) and the
+  accent only. tools/install-sash.sh installs them in /usr/share/themes and Manrope
+  with its licence in /usr/share/fonts/sash.
+- sash-shell's portal Settings backend also answers the GNOME keys gtk-theme, font-name
+  and button-layout (`close,maximize:`), following appearance and accent live. Apps Sash
+  starts get GTK_USE_PORTAL=1 and GDK_DEBUG=portals; GTK_THEME is never set. Nothing is
+  written to the user's gtk.css, settings.ini or dconf.
+- Known limits: libadwaita apps take only the button layout; Flatpak apps do not see
+  the theme; apps not started by Sash read GSettings; GTK 3 header bars are 36 px; the
+  dim covers a self-decorated window's header bar too.
+
+## Screen sharing (owner, 2026-12-17)
+
+- As built: ext-image-copy-capture-v1 with the output and toplevel sources, version 1,
+  for the shell only (shm, ARGB8888 and XRGB8888; no cursor; no frame while locked; at
+  most 8 sessions); sash_shell_v1 version 18 (`capture_sessions`) drives the dock's
+  indicator with Stop, and the dock stays shown while anything is shared (not over
+  fullscreen).
+- The shell serves ScreenCast version 5 (monitor and window, cursor hidden, no restore
+  tokens: a picker every time, starting on Cancel, shown windows only) and streams
+  through PipeWire (the pipewire crate in sash-shell only; sash-wm never connects;
+  tools/check-deps.sh proves it). With no PipeWire when the shell starts, a Start fails
+  with no picker. "Apache-2.0 WITH LLVM-exception" is allowed in deny.toml for
+  target-lexicon, a build-time dependency of pipewire (owner).
+
+## Build hygiene (owner, 2026-12-17)
+
+- One cargo build, test run or check-all at a time on the owner's machine: parallel
+  builds in helper worktrees stalled the owner's SSD (XFS blocked over 2 min). A
+  stopped background task's child processes are killed by PID. Build caches are not
+  deleted to free space without asking (rebuilds take hours).
+- Debug builds keep line tables only (`[profile.dev] debug = "line-tables-only"`).
+
+## Explicit sync (owner, 2026-12-17)
+
+- Electron apps flickered on the owner's NVIDIA card (driver 620) and not on
+  Hyprland: sash-wm sampled GPU buffers before they were drawn. sash-wm offers
+  `wp_linux_drm_syncobj_manager_v1` (version 1, open to every client, Smithay's
+  `drm_syncobj`) on the DRM backend when the device can wait on syncobj points
+  (`supports_syncobj_eventfd`); nested and in tests it is not offered.
+- A commit bringing a new dmabuf waits (a transaction blocker, syncobj.rs) for its
+  acquire point, else for the dmabuf's implicit fence. Release points are signalled
+  by Smithay when the buffer is no longer used.
 
 ## Backends and frame pacing
 

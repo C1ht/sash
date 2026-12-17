@@ -34,6 +34,10 @@ Windows: bar 34 (buttons 34, order close, maximize, minimize; glyphs 15 at
 not; no hairline under the bar). Focus is shown by bar tone (#15191C
 focused, #1B2024 not), outline, shadow and inactive dim, never a coloured
 outline. Tiled windows have no bar.
+Outline at fractional scales (PROPOSAL, Scale S1, 2026-12-17): the window outline is
+one physical pixel at every scale; where the 1 px (logical) border band is wider than a
+pixel (scales 1.5 to 2) the rest of the band is the bar's tone, under the outline;
+rounded and square windows alike.
 Shadows (only on things that float): window unfocused 0 1 2 black 20% +
 0 8 21 black 30%; focused 0 1 2 25% + 0 21 55 45%; glass panels 0 1 2 20%
 + 0 21 55 25%. Light theme: 10/14, 12/22, 10/14.
@@ -1860,3 +1864,34 @@ No mockup: every value below not taken from another section is a PROPOSAL.
 - An app's interactive screenshot (the Screenshot portal) is the same region selector;
   Enter gives the whole screen, Escape gives nothing. An app allowed "at any time"
   gets the whole screen with nothing shown.
+
+SCREEN SHARING (owner, 2026-12-17; docs/capture-x11-investigation.md, section 3; logical
+px at 1x)
+
+No mockup: every value below not taken from another section is a PROPOSAL.
+- The picker (every time an app asks through the ScreenCast portal): the consent
+  dialog's overlay and card (377 wide, padding 21, radius 21, 13 apart, the scrim).
+  "Share your screen?" in the title style; "Asked by «app id»" in the label style,
+  secondary ("An app wants to see what you choose." when the app has no id); then the
+  choices, one full-width button each (PROPOSAL): "Entire screen" when the app takes
+  monitors, then each window by title (its app's name, else its app id, when untitled),
+  most recently focused first, at most the dock menu's count. The chosen one is the
+  accent fill with its checked state (the polkit prompt's "Whose password" rows); the
+  screen is chosen first, else the first window. Cancel and Share (the accent; disabled
+  with nothing chosen) at the right, 8 apart. With nothing to offer: "There is nothing
+  to share" in the label style, secondary.
+- Its keyboard: it starts on Cancel (Enter alone never shares); Tab and Shift+Tab move;
+  Enter or Space on a choice chooses it; Escape cancels. The surface going away or the
+  session locking answers Cancel. No preview, no "Include the pointer" (PROPOSAL: the
+  pointer is never in the stream).
+- The indicator: while sash-wm serves any capture session, a button before the status
+  button in the dock's right zone, the status button's size (55, radius 13), filled
+  with the danger colour at 16% (the destructive button's fill) with the desktop glyph
+  (21) in the danger text token (PROPOSAL); named "Screen sharing: show what is
+  shared". It follows sash-wm's own count; no animation. While sharing the dock stays
+  shown, also with `dock.autohide` on (owner, 2026-12-17), except over a fullscreen
+  window.
+- Its menu (the dock's menu style, above it): the header "Sharing your screen", then
+  "Stop sharing with «app id»" per cast ("Stop sharing with an app" when the app has no
+  id); with no cast the shell knows of, one "Stop sharing" row that stops every
+  capture.

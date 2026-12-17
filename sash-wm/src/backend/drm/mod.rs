@@ -361,7 +361,6 @@ pub fn start(
     if let Err(err) = surface.use_vrr(false) {
         tracing::debug!(%err, "VRR could not be turned off (no VRR property?)");
     }
-    let (width, height) = drm_mode.size();
     tracing::info!(
         connector = name,
         mode = mode_name(&drm_mode),
@@ -369,6 +368,8 @@ pub fn start(
         "output"
     );
     let output = output::create_physical(state, &name, size_mm, drm_mode.into());
+    // Its scale (debug builds: SASH_DEBUG_SCALE) and the layout on its logical size.
+    state.set_output_scale(output::chosen_scale());
     // sash-wm draws the arrow here (cursor plane or composited).
     state.draws_named_cursor = true;
     // The theme's default shape is loaded at startup; every other one on first use.
@@ -379,7 +380,6 @@ pub fn start(
         Some(image) => tracing::info!(frames = image.frames.len(), "cursor theme loaded"),
         None => tracing::warn!("no cursor theme: the built-in arrow is drawn"),
     }
-    state.set_layout_area((width as i32, height as i32).into());
 
     let allocator = GbmAllocator::new(
         gbm.clone(),
@@ -489,6 +489,9 @@ pub fn start(
             drm.borrow_mut().devices.set(*settings);
         }
     }));
+
+    // Explicit sync on the device the clients' buffers are imported on (syncobj.rs).
+    state.enable_syncobj(fd.clone());
 
     if let Some((main_device, formats)) = dmabuf_offer {
         let for_imports = drm.clone();
@@ -993,15 +996,17 @@ impl Drm {
         if first_after_resume {
             self.timing_point(state, "first frame start", None);
         }
-        let mut elements = render::cursor_elements(state, &mut self.renderer, 1.0);
+        let scale = state.output_scale();
+        let mut elements = render::cursor_elements(state, &mut self.renderer, scale);
         elements.extend(render::arrow_element(
             state,
             &mut self.renderer,
             &self.arrow,
+            scale,
         ));
         #[cfg(feature = "debug-record")]
         let cursor_shown = !elements.is_empty();
-        elements.extend(render::output_elements(state, &mut self.renderer, 1.0));
+        elements.extend(render::output_elements(state, &mut self.renderer, scale));
         let locked_drawn = state.take_lock_drawn();
         let result = self.compositor.render_frame(
             &mut self.renderer,
@@ -1635,8 +1640,7 @@ impl Drm {
         self.refresh = refresh_period(&mode);
         self.pacer.set_refresh(self.refresh);
         output::set_mode(&self.output, mode.into());
-        let (width, height) = mode.size();
-        state.set_layout_area((width as i32, height as i32).into());
+        state.set_layout_area(output::logical_size(&self.output));
         // A modeset: the ramp is read and set again after the next flip.
         self.gamma.reset();
         true

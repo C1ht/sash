@@ -113,8 +113,8 @@ fn classify(err: &(dyn std::error::Error + 'static)) -> Failure {
 }
 
 /// The GL framebuffer of the winit window is upside down relative to the output.
-fn damage_tracker(size: Size<i32, Physical>) -> OutputDamageTracker {
-    OutputDamageTracker::new(size, 1.0, Transform::Flipped180)
+fn damage_tracker(size: Size<i32, Physical>, scale: f64) -> OutputDamageTracker {
+    OutputDamageTracker::new(size, scale, Transform::Flipped180)
 }
 
 /// Sets the EGL swap interval of the window surface to 0.
@@ -161,12 +161,13 @@ pub fn start(
 
     let size = backend.window_size();
     let output = output::create(state, "nested", size);
-    state.set_layout_area(size.to_logical(1));
+    // Its scale (debug builds: SASH_DEBUG_SCALE) and the layout on its logical size.
+    state.set_output_scale(output::chosen_scale());
     state.set_window_size(size.w, size.h);
     let nested = Rc::new_cyclic(|this| {
         RefCell::new(Nested {
             output,
-            damage: damage_tracker(size),
+            damage: damage_tracker(size, state.output_scale()),
             backend,
             counters: Counters::default(),
             cursor_applied: None,
@@ -257,9 +258,9 @@ impl Nested {
                 self.counters.resizes_received += 1;
                 tracing::debug!(w = size.w, h = size.h, counters = ?self.counters, "resize");
                 output::set_size(&self.output, size);
-                state.set_layout_area(size.to_logical(1));
+                state.set_layout_area(output::logical_size(&self.output));
                 state.set_window_size(size.w, size.h);
-                self.damage = damage_tracker(size);
+                self.damage = damage_tracker(size, state.output_scale());
                 self.backend.window().request_redraw();
             }
             WinitEvent::Redraw => {
@@ -370,7 +371,7 @@ impl Nested {
             })?;
         *self.backend.renderer() = unsafe { GlesRenderer::new(context) }?;
         disable_swap_wait(&mut self.backend)?;
-        self.damage = damage_tracker(self.backend.window_size());
+        self.damage = damage_tracker(self.backend.window_size(), output::scale_of(&self.output));
         Ok(())
     }
 
@@ -390,7 +391,7 @@ impl Nested {
                         tracing::info!("renderer retry");
                         record!(server.state, "renderer_retry");
                         let size = nested.backend.window_size();
-                        nested.damage = damage_tracker(size);
+                        nested.damage = damage_tracker(size, output::scale_of(&nested.output));
                         nested.redraw(&mut server.state);
                     }
                     TimeoutAction::Drop
@@ -456,8 +457,9 @@ impl Nested {
         let age = self.backend.buffer_age().unwrap_or(0);
         let damage = {
             let (renderer, mut framebuffer) = self.backend.bind()?;
-            let mut elements = render::cursor_elements(state, renderer, 1.0);
-            elements.extend(render::output_elements(state, renderer, 1.0));
+            let scale = state.output_scale();
+            let mut elements = render::cursor_elements(state, renderer, scale);
+            elements.extend(render::output_elements(state, renderer, scale));
             let result = self.damage.render_output(
                 renderer,
                 &mut framebuffer,

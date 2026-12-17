@@ -74,6 +74,10 @@ pub struct ShellEvents {
     pub screenshots: Vec<Screenshot>,
     /// screenshot_failed events (version 17), their ids in order.
     pub screenshots_failed: Vec<u32>,
+    /// capture_sessions events (version 18), the counts in order.
+    pub capture_counts: Vec<u32>,
+    /// The window list's handles by object (capture sources take them).
+    pub handles: HashMap<ObjectId, ExtForeignToplevelHandleV1>,
 }
 
 /// One screenshot event as the test shell read it.
@@ -150,6 +154,7 @@ impl Dispatch<ExtForeignToplevelHandleV1, ()> for Events {
     ) {
         use ext_foreign_toplevel_handle_v1::Event;
         let shell = &mut events.shell;
+        shell.handles.insert(handle.id(), handle.clone());
         let pending = shell
             .pending
             .entry(handle.id())
@@ -195,6 +200,9 @@ impl Dispatch<SashShellV1, ()> for Events {
                 events.shell.launcher_toggles.push(serial);
             }
             sash_shell_v1::Event::Lock => events.shell.lock_asked += 1,
+            sash_shell_v1::Event::CaptureSessions { count } => {
+                events.shell.capture_counts.push(count)
+            }
             sash_shell_v1::Event::Sleep => events.shell.sleep_asked += 1,
             sash_shell_v1::Event::MediaKey { key } => {
                 if let wayland_client::WEnum::Value(k) = key {

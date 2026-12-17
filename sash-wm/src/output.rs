@@ -1,6 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! wl_output: the single output sash-wm shows its windows on.
+//!
+//! Its scale (Scale S1, owner 2026-12-17): 1, 1.25, 1.5, 1.75 or 2. Until the setting
+//! exists (S3) it is 1, or in debug builds what SASH_DEBUG_SCALE says (never compiled
+//! into release builds; tools/check-release.sh proves it). A fractional scale is sent to
+//! clients as wp_fractional_scale_v1's preferred scale; wl_output.scale and
+//! wl_surface.preferred_buffer_scale carry its ceiling (Smithay's integer scale), so a
+//! client that knows only integer scales draws at 2 and is scaled down. The layout's
+//! logical output is round(physical / scale) on each axis, its outer edges pinned to
+//! the physical ones (layout::gaps::Px).
 
 use smithay::{
     output::{Mode, Output, PhysicalProperties, Scale, Subpixel},
@@ -22,6 +31,77 @@ crate::limits::counted_global!(smithay::reexports::wayland_protocols::xdg::xdg_o
 smithay::reexports::wayland_server::delegate_dispatch!(Sash: [smithay::reexports::wayland_server::protocol::wl_output::WlOutput: smithay::wayland::output::OutputUserData] => smithay::wayland::output::OutputManagerState);
 smithay::reexports::wayland_server::delegate_dispatch!(Sash: [smithay::reexports::wayland_protocols::xdg::xdg_output::zv1::server::zxdg_output_v1::ZxdgOutputV1: smithay::wayland::output::XdgOutputUserData] => smithay::wayland::output::OutputManagerState);
 smithay::reexports::wayland_server::delegate_dispatch!(Sash: [smithay::reexports::wayland_protocols::xdg::xdg_output::zv1::server::zxdg_output_manager_v1::ZxdgOutputManagerV1: ()] => smithay::wayland::output::OutputManagerState);
+
+/// The scales an output may have (docs/display-workspaces-investigation.md, "Scale").
+pub const SCALES: [f64; 5] = [1.0, 1.25, 1.5, 1.75, 2.0];
+
+/// The scale SASH_DEBUG_SCALE asks for (debug builds only; `var` reads the
+/// environment): one of SCALES, else 1 with a log line.
+#[cfg(debug_assertions)]
+pub fn debug_scale(var: impl Fn(&str) -> Option<String>) -> f64 {
+    let Some(value) = var("SASH_DEBUG_SCALE") else {
+        return 1.0;
+    };
+    match value.trim().parse::<f64>() {
+        Ok(scale) if SCALES.contains(&scale) => {
+            tracing::warn!(scale, "output scale from SASH_DEBUG_SCALE (debug build)");
+            scale
+        }
+        _ => {
+            tracing::warn!(
+                "SASH_DEBUG_SCALE ignored: not one of 1, 1.25, 1.5, 1.75, 2 (debug build)"
+            );
+            1.0
+        }
+    }
+}
+
+/// The scale the backends give the output: 1 in release builds (the setting is S3).
+pub fn chosen_scale() -> f64 {
+    #[cfg(debug_assertions)]
+    {
+        debug_scale(|name| std::env::var(name).ok())
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        1.0
+    }
+}
+
+/// `scale` as Smithay's output scale: whole scales stay integers (scale 1 as before).
+fn as_output_scale(scale: f64) -> Scale {
+    if scale.fract() == 0.0 {
+        Scale::Integer(scale as i32)
+    } else {
+        Scale::Fractional(scale)
+    }
+}
+
+/// Sets the output's scale (one of SCALES; any other value sets 1). The caller sets
+/// the layout area again (`logical_size`).
+pub fn set_scale(output: &Output, scale: f64) {
+    let scale = if SCALES.contains(&scale) { scale } else { 1.0 };
+    output.change_current_state(None, None, Some(as_output_scale(scale)), None);
+}
+
+/// The output's scale as a number.
+pub fn scale_of(output: &Output) -> f64 {
+    output.current_scale().fractional_scale()
+}
+
+/// The output's size in physical pixels (its mode), (0, 0) without one.
+pub fn physical_size(output: &Output) -> Size<i32, Physical> {
+    output
+        .current_mode()
+        .map_or_else(|| (0, 0).into(), |mode| mode.size)
+}
+
+/// The output's logical size: round(physical / scale) on each axis.
+pub fn logical_size(output: &Output) -> Size<i32, smithay::utils::Logical> {
+    let size = physical_size(output);
+    let (w, h) = crate::layout::gaps::logical_output_size((size.w, size.h), scale_of(output));
+    (w, h).into()
+}
 
 /// Creates the output, advertises it to clients and places it at the origin of the space.
 pub fn create(state: &mut Sash, name: &str, size: Size<i32, Physical>) -> Output {
@@ -78,10 +158,11 @@ pub fn set_mode(output: &Output, mode: Mode) {
     for old in output.modes().into_iter().filter(|old| *old != mode) {
         output.delete_mode(old);
     }
+    // The scale stays as it is (1 when the output is new).
     output.change_current_state(
         Some(mode),
         Some(Transform::Normal),
-        Some(Scale::Integer(1)),
+        None,
         Some((0, 0).into()),
     );
     output.set_preferred(mode);
@@ -111,5 +192,59 @@ mod tests {
             Some((1024, 768).into())
         );
         assert_eq!(output.preferred_mode(), output.current_mode());
+    }
+
+    fn output() -> Output {
+        Output::new(
+            "test".into(),
+            PhysicalProperties {
+                size: (0, 0).into(),
+                subpixel: Subpixel::Unknown,
+                make: "Sash".into(),
+                model: "test".into(),
+            },
+        )
+    }
+
+    #[test]
+    fn a_new_output_has_scale_one_and_a_mode_change_keeps_the_scale() {
+        let o = output();
+        set_size(&o, (5120, 1440).into());
+        assert!(matches!(o.current_scale(), Scale::Integer(1)));
+        assert_eq!(logical_size(&o), (5120, 1440).into());
+        set_scale(&o, 1.75);
+        set_size(&o, (3440, 1440).into());
+        assert_eq!(scale_of(&o), 1.75);
+        assert_eq!(logical_size(&o), (1966, 823).into());
+        // Clients that know only integer scales are told the ceiling.
+        assert_eq!(o.current_scale().integer_scale(), 2);
+        set_scale(&o, 2.0);
+        assert!(matches!(o.current_scale(), Scale::Integer(2)));
+        set_scale(&o, 1.0);
+        assert!(matches!(o.current_scale(), Scale::Integer(1)));
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn the_debug_scale_takes_only_the_offered_scales() {
+        let with = |v: &'static str| debug_scale(move |_| Some(v.to_string()));
+        assert_eq!(debug_scale(|_| None), 1.0);
+        for (v, want) in [
+            ("1", 1.0),
+            ("1.25", 1.25),
+            (" 1.5 ", 1.5),
+            ("1.75", 1.75),
+            ("2", 2.0),
+            ("2.0", 2.0),
+            ("1.3", 1.0),
+            ("3", 1.0),
+            ("0", 1.0),
+            ("-1.5", 1.0),
+            ("NaN", 1.0),
+            ("150%", 1.0),
+            ("", 1.0),
+        ] {
+            assert_eq!(with(v), want, "{v:?}");
+        }
     }
 }
