@@ -146,8 +146,8 @@ pub struct Drag {
     /// The last motion handled, with Shift's state: a motion that changes neither
     /// (the pointer pinned at a screen edge) changes nothing and draws no frame.
     last: Option<(Point<f64, Logical>, bool)>,
-    /// A move that started on a tile in the tiled default mode: tiled again at the
-    /// pointer on release (owner, M19c).
+    /// A move that started on a tile: tiled again at the pointer on release (owner,
+    /// M19c; in either default mode, owner 2026-12-16).
     retile: Option<Retile>,
 }
 
@@ -1125,9 +1125,11 @@ impl Sash {
         self.windows.layout.touch(id);
         match kind {
             DragKind::Move => {
+                // A tile dragged away is tiled again where it is released, whatever
+                // the default mode (owner, 2026-12-16; it only decides how new
+                // windows start).
                 let layout = &mut self.windows.layout;
-                let in_tiling = layout.default_mode() == Mode::Tiled;
-                if layout.float_in_place(id) && in_tiling {
+                if layout.float_in_place(id) {
                     // It floats from its visible rectangle: that is its rectangle now.
                     retile = layout.rect_of(id).map(|origin| Retile {
                         origin,
@@ -1337,6 +1339,9 @@ impl Sash {
             }
             _ => false,
         };
+        if matches!(drag.kind, DragKind::Move) && drag.last.is_some() && !retiled {
+            self.windows.layout.note_moved(drag.window);
+        }
         tracing::debug!(window = ?drag.window, retiled, "drag end");
         record!(
             self,
@@ -1459,8 +1464,8 @@ impl Sash {
             }
             Action::Lock => self.ask_shell_to_lock(),
             Action::Media(key) => self.send_media_key(key),
-            Action::Swap(direction) => {
-                if self.windows.layout.swap_focused(direction) {
+            Action::MoveTile(direction) => {
+                if self.windows.layout.move_focused_tile(direction) {
                     self.arrange();
                 }
             }

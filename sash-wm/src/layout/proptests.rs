@@ -109,7 +109,7 @@ enum Op {
     SetRect(usize, Rect),
     Focus(usize),
     FocusDirection(Direction),
-    Swap(Direction),
+    MoveTile(Direction),
     SetForced(usize, bool, Option<usize>),
     SetArea(Rect),
     SetDefault(Mode),
@@ -281,7 +281,7 @@ fn op() -> impl Strategy<Value = Op> {
             .prop_map(|(i, x, y, w, h)| Op::SetRect(i, Rect::new(x, y, w.max(0), h.max(0)))),
         2 => index.prop_map(Op::Focus),
         2 => direction().prop_map(Op::FocusDirection),
-        1 => direction().prop_map(Op::Swap),
+        1 => direction().prop_map(Op::MoveTile),
         1 => (index, any::<bool>(), prop::option::of(any::<usize>()))
             .prop_map(|(i, f, p)| Op::SetForced(i, f, p)),
         1 => area().prop_map(Op::SetArea),
@@ -415,7 +415,10 @@ fn apply(layout: &mut MonitorLayout, world: &mut World, op: &Op) {
                 } else if layout.mode(w) == Some(Mode::Floating) {
                     // Left floating only because tiling it would not fit.
                     let mut probe = layout.clone();
-                    assert!(!probe.toggle(w), "{w:?} would fit, yet stayed floating");
+                    assert!(
+                        !(!probe.is_minimized(w) && probe.try_tile(w)),
+                        "{w:?} would fit, yet stayed floating"
+                    );
                 }
             }
         }
@@ -485,10 +488,10 @@ fn apply(layout: &mut MonitorLayout, world: &mut World, op: &Op) {
                 layout.focus(n);
             }
         }
-        Op::Swap(d) => {
+        Op::MoveTile(d) => {
             let before = layout.focused();
-            layout.swap_focused(d);
-            assert_eq!(layout.focused(), before, "focus follows the swapped window");
+            layout.move_focused_tile(d);
+            assert_eq!(layout.focused(), before, "focus stays on the moved window");
         }
         Op::SetForced(i, forced, parent) => {
             if let Some(w) = pick(layout, i) {
@@ -718,7 +721,7 @@ proptest! {
             if expected.mode_of(w) == Some(Mode::Tiled) && layout.mode(w) == Some(Mode::Floating) {
                 expected.set_mode(w, Mode::Floating);
                 let mut probe = layout.clone();
-                prop_assert!(!probe.toggle(w), "{:?} would fit, yet stayed floating", w);
+                prop_assert!(!(!probe.is_minimized(w) && probe.try_tile(w)), "{:?} would fit, yet stayed floating", w);
             }
             // And the other way: one that did not fit before tiles now that it does.
             if expected.mode_of(w) == Some(Mode::Floating)

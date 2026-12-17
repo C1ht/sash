@@ -55,7 +55,7 @@ pub enum Action {
     CloseFocused,
     /// Locks the session: sash_shell_v1.lock to the shell (owner, 2026-12-14). Global.
     Lock,
-    Swap(Direction),
+    MoveTile(Direction),
     Quit,
     ToggleFloating,
     FloatAll,
@@ -149,7 +149,7 @@ impl Action {
                 | Action::WorkspaceSwitchNext
                 | Action::WorkspaceSwitchPrevious
                 | Action::CloseFocused
-                | Action::Swap(_)
+                | Action::MoveTile(_)
                 | Action::Quit
                 | Action::FocusDesktop
                 | Action::Workspace(_)
@@ -370,26 +370,26 @@ pub const TABLE: &[Binding] = &[
     key(
         ModShift,
         Keysym::Left,
-        Action::Swap(Left),
-        "Swap the tiled window with its neighbour to the left",
+        Action::MoveTile(Left),
+        "Move the tiled window one place to the left",
     ),
     key(
         ModShift,
         Keysym::Down,
-        Action::Swap(Down),
-        "Swap the tiled window with its neighbour below",
+        Action::MoveTile(Down),
+        "Move the tiled window one place down",
     ),
     key(
         ModShift,
         Keysym::Up,
-        Action::Swap(Up),
-        "Swap the tiled window with its neighbour above",
+        Action::MoveTile(Up),
+        "Move the tiled window one place up",
     ),
     key(
         ModShift,
         Keysym::Right,
-        Action::Swap(Right),
-        "Swap the tiled window with its neighbour to the right",
+        Action::MoveTile(Right),
+        "Move the tiled window one place to the right",
     ),
     key(
         Mod,
@@ -1071,7 +1071,7 @@ mod tests {
         );
         let arrow = |m| lookup(Modifier::Alt, &m, Some(Keysym::Left));
         assert_eq!(arrow(alt), Some(Action::FocusOrSnap(Direction::Left)));
-        assert_eq!(arrow(alt_shift), Some(Action::Swap(Direction::Left)));
+        assert_eq!(arrow(alt_shift), Some(Action::MoveTile(Direction::Left)));
         assert_eq!(l(alt_ctrl), Some(Action::Move(Direction::Left)));
         assert_eq!(l(alt_ctrl_shift), Some(Action::Resize(Direction::Left)));
         assert_eq!(l(mods(false, false, false, false)), None);
@@ -1131,7 +1131,7 @@ mod tests {
         );
         assert_eq!(
             lookup(Modifier::Alt, &alt_shift, Some(Keysym::Up)),
-            Some(Action::Swap(Direction::Up))
+            Some(Action::MoveTile(Direction::Up))
         );
     }
 

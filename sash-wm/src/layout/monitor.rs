@@ -47,6 +47,9 @@ struct WindowState {
     /// the order it was floated in; it returns to its leaf when there is room again,
     /// unless it was touched (`touch`) while floating.
     floated_for_size: Option<u64>,
+    /// Moved by the user (a mouse drag or a keyboard move) since it last floated: mod+F
+    /// tiles it where it is now, not back in its old leaf (owner, 2026-12-16).
+    moved: bool,
     /// Minimized (docs/plan.md, "Usable desktop", decision 6): not drawn, not hit, never
     /// focused; with where it returns to.
     minimized: Option<Restore>,
@@ -695,6 +698,7 @@ impl MonitorLayout {
             snap: None,
             maximized_tiled: false,
             floated_for_size: None,
+            moved: false,
             minimized: None,
         };
         let mode = state.mode();
@@ -1380,23 +1384,68 @@ impl MonitorLayout {
         pick_in_direction(from, candidates, direction, |w| self.recency(w))
     }
 
-    /// Swaps the focused window with its tiled neighbour in `direction`. Tiled windows
-    /// only: nothing happens if the focused window floats. Focus stays on the window.
-    pub fn swap_focused(&mut self, direction: Direction) -> bool {
+    /// Moves the focused tile one step in `direction` (owner, 2026-12-16): of every
+    /// place it could take by splitting another tile 50:50 along that axis (side by
+    /// side for left and right, stacked for up and down; before or after that tile),
+    /// worked out with the window first taken out of its leaf (its sibling takes the
+    /// space), the one whose centre moves the least distance that way, more than
+    /// zero, wins; ties go to the smallest move across, then to the most recently
+    /// focused tile. So it lands beside the nearest tile first and past it on the next
+    /// press. Places where any tile would go under the minimum are skipped; nothing
+    /// happens if none is left (it never floats). Tiled windows only; focus stays.
+    pub fn move_focused_tile(&mut self, direction: Direction) -> bool {
         let Some(focused) = self.focused.filter(|w| self.mode(*w) == Some(Mode::Tiled)) else {
             return false;
         };
         let Some(from) = self.tree.rect_of(focused) else {
             return false;
         };
-        let candidates = self
+        let mut without = self.clone();
+        if without.tree.remove_returning_sibling(focused).is_none() {
+            return false;
+        }
+        let side_by_side = matches!(direction, Direction::Left | Direction::Right);
+        // Twice the centre, so halves stay whole numbers.
+        let centre = |r: Rect| (2 * r.x + r.w, 2 * r.y + r.h);
+        let (cx, cy) = centre(from);
+        let targets: Vec<WindowId> = without
             .tiled_rects()
             .into_iter()
-            .filter(|(w, _)| *w != focused);
-        match pick_in_direction(from, candidates, direction, |w| self.recency(w)) {
-            Some(other) => self.tree.swap(focused, other),
-            None => false,
+            .map(|(w, _)| w)
+            .filter(|w| *w != focused)
+            .collect();
+        // (distance that way, distance across, older target last), and the plan.
+        type Score = (i32, i32, std::cmp::Reverse<u64>);
+        let mut best: Option<(Score, MonitorLayout)> = None;
+        for target in targets {
+            for first in [true, false] {
+                let mut plan = without.clone();
+                plan.tree.insert_split(focused, target, side_by_side, first);
+                let Some(to) = plan.tree.rect_of(focused) else {
+                    continue;
+                };
+                let (nx, ny) = centre(to);
+                let (along, across) = match direction {
+                    Direction::Left => (cx - nx, (ny - cy).abs()),
+                    Direction::Right => (nx - cx, (ny - cy).abs()),
+                    Direction::Up => (cy - ny, (nx - cx).abs()),
+                    Direction::Down => (ny - cy, (nx - cx).abs()),
+                };
+                if along <= 0 || !plan.tiles_fit() || !plan.holds_minimum(focused, true) {
+                    continue;
+                }
+                let score = (along, across, std::cmp::Reverse(self.recency(target)));
+                if best.as_ref().is_none_or(|(b, _)| score < *b) {
+                    best = Some((score, plan));
+                }
+            }
         }
+        let Some((_, mut plan)) = best else {
+            return false;
+        };
+        plan.touch(focused);
+        *self = plan;
+        true
     }
 
     fn set_own_mode(&mut self, window: WindowId, mode: Mode) {
@@ -1408,8 +1457,9 @@ impl MonitorLayout {
     }
 
     /// mod+F. A tiled window floats at its last floating rectangle (or, the first time,
-    /// where its tile is); a floating window returns to its leaf. Does nothing on a
-    /// forced-floating window.
+    /// where its tile is); a floating window returns to its leaf, or, if the user moved
+    /// it since it floated, is tiled at its centre by the drop rules (owner,
+    /// 2026-12-16). Does nothing on a forced-floating window.
     pub fn toggle(&mut self, window: WindowId) -> bool {
         // A minimized window is left alone until it is restored.
         if self.is_minimized(window) {
@@ -1438,16 +1488,50 @@ impl MonitorLayout {
                     self.floating.insert_at(window, rect);
                 }
             }
-            Mode::Floating => return self.try_tile(window),
+            Mode::Floating => {
+                if state.moved
+                    && let Some(rect) = self.floating.rect_of(window)
+                    && self.tile_at_centre(window, rect)
+                {
+                    return true;
+                }
+                return self.try_tile(window);
+            }
         }
         self.touch(window);
         true
     }
 
+    /// Tiles floating `window` (now at `rect`) by the drop rules at its centre (M19b:
+    /// the cell there, its zone, 50:50, the minimum). Returns false, changing nothing,
+    /// if it does not fit there.
+    fn tile_at_centre(&mut self, window: WindowId, rect: Rect) -> bool {
+        let centre = (rect.x + rect.w / 2, rect.y + rect.h / 2);
+        // An empty origin: never "home", so the old leaf does not win.
+        let Some(mut plan) = self.plan_drop(window, Some(centre), Rect::new(0, 0, 0, 0)) else {
+            return false;
+        };
+        // mod+F floats it here again later (`plan_drop` kept the older rectangle).
+        if let Some(state) = plan.windows.get_mut(&window) {
+            state.last_floating = Some(rect);
+        }
+        *self = plan;
+        true
+    }
+
+    /// The user moved `window` (a drag ended, a keyboard move): see `moved`.
+    pub fn note_moved(&mut self, window: WindowId) {
+        if self.mode(window) == Some(Mode::Floating)
+            && let Some(state) = self.windows.get_mut(&window)
+        {
+            state.moved = true;
+        }
+    }
+
     /// Returns a floating window to its leaf if every tile then still holds the
     /// minimum (and the window its client's); otherwise it stays floating where it is.
     /// Returns whether it was tiled.
-    fn try_tile(&mut self, window: WindowId) -> bool {
+    pub(super) fn try_tile(&mut self, window: WindowId) -> bool {
         let floating = self.floating.clone();
         let state = self.windows.get(&window).cloned();
         self.tile(window);
@@ -1469,6 +1553,9 @@ impl MonitorLayout {
             && let Some(state) = self.windows.get_mut(&window)
         {
             state.last_floating = Some(rect);
+        }
+        if let Some(state) = self.windows.get_mut(&window) {
+            state.moved = false;
         }
         self.floating.remove(window);
         self.set_own_mode(window, Mode::Tiled);
@@ -1883,7 +1970,9 @@ impl MonitorLayout {
         self.touch(window);
         self.float_in_place(window);
         let r = self.floating.rect_of(window)?;
-        self.set_floating_rect(window, Rect::new(r.x + dx, r.y + dy, r.w, r.h))
+        let moved = self.set_floating_rect(window, Rect::new(r.x + dx, r.y + dy, r.w, r.h));
+        self.note_moved(window);
+        moved
     }
 
     /// Keyboard resize by (dw, dh). A floating window keeps its top-left corner; a
@@ -2755,17 +2844,90 @@ mod tests {
     }
 
     #[test]
-    fn swap_is_for_tiled_windows_only() {
+    fn moving_a_tile_puts_it_past_its_neighbour() {
+        // 1 | (2 / 3): 1 moved right goes past 2, the top right tile (focused more
+        // recently than 3, so it is the neighbour that way).
+        let mut layout = layout_with(3);
+        let area = layout.tree().rect_of(id(1)).unwrap();
+        layout.focus(id(2));
+        layout.focus(id(1));
+        assert!(layout.move_focused_tile(Direction::Right));
+        assert_eq!(layout.focused(), Some(id(1)), "focus stays on the window");
+        let (r1, r2, r3) = (
+            layout.tree().rect_of(id(1)).unwrap(),
+            layout.tree().rect_of(id(2)).unwrap(),
+            layout.tree().rect_of(id(3)).unwrap(),
+        );
+        assert!(r2.x < r1.x && r1.y == r2.y, "1 right of 2: {r1:?} {r2:?}");
+        assert!(r3.y > r1.y && r3.x == r2.x, "3 below both: {r3:?}");
+        assert_eq!(r3.x, area.x, "the right column took the whole width");
+        // Nothing further right: nothing changes.
+        let tree = layout.tree().clone();
+        assert!(!layout.move_focused_tile(Direction::Right));
+        assert_eq!(layout.tree(), &tree);
+        // Two side by side: moving the left one right puts it on the right.
+        let mut layout = layout_with(2);
+        layout.focus(id(1));
+        assert!(layout.move_focused_tile(Direction::Right));
+        let (r1, r2) = (
+            layout.tree().rect_of(id(1)).unwrap(),
+            layout.tree().rect_of(id(2)).unwrap(),
+        );
+        assert!(r2.x < r1.x, "now 2 | 1");
+        layout.check_invariants();
+    }
+
+    #[test]
+    fn moving_a_tile_takes_one_step_at_a_time() {
+        // 1 | 2 | 3 on a wide output: 1 moved right goes past 2, then past 3's near
+        // side, then to the far right; each press moves it one place.
+        let mut layout = MonitorLayout::new(Rect::new(0, 0, 3000, 1000));
+        for i in 1..=3 {
+            layout.open(id(i), NewWindow::default());
+        }
+        layout.focus(id(1));
+        let x = |layout: &MonitorLayout, n: u64| layout.tree().rect_of(id(n)).unwrap().x;
+        let order = |layout: &MonitorLayout| {
+            let mut ids = vec![1, 2, 3];
+            ids.sort_by_key(|n| x(layout, *n));
+            ids
+        };
+        assert_eq!(order(&layout), [1, 2, 3]);
+        assert!(layout.move_focused_tile(Direction::Right));
+        assert_eq!(order(&layout), [2, 1, 3]);
+        assert!(layout.move_focused_tile(Direction::Right));
+        assert_eq!(
+            order(&layout),
+            [2, 1, 3],
+            "now beside 3, still in the middle"
+        );
+        assert!(x(&layout, 1) > 750, "but further right");
+        assert!(layout.move_focused_tile(Direction::Right));
+        assert_eq!(order(&layout), [2, 3, 1]);
+        assert!(
+            !layout.move_focused_tile(Direction::Right),
+            "nowhere further"
+        );
+        assert!(layout.move_focused_tile(Direction::Left));
+        assert_eq!(layout.focused(), Some(id(1)));
+        layout.check_invariants();
+    }
+
+    #[test]
+    fn moving_is_for_tiled_windows_only() {
         let mut layout = layout_with(3); // 1 | (2 / 3)
         layout.toggle(id(2));
         layout.focus(id(3)); // 3 fills the right half
         let tree = layout.tree().clone();
-        assert!(layout.swap_focused(Direction::Left), "3 swaps with tiled 1");
+        assert!(
+            layout.move_focused_tile(Direction::Left),
+            "3 moves past tiled 1"
+        );
         assert_ne!(layout.tree(), &tree);
         layout.focus(id(2));
         assert!(
-            !layout.swap_focused(Direction::Right),
-            "focused window floats: no swap"
+            !layout.move_focused_tile(Direction::Right),
+            "focused window floats: no move"
         );
         layout.check_invariants();
     }

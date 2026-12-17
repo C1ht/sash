@@ -105,7 +105,7 @@ fn three_windows_get_tile_sizes_and_refill_when_the_middle_closes() {
 }
 
 #[test]
-fn keybinds_move_focus_and_swap_without_reaching_clients() {
+fn keybinds_move_focus_and_tiles_without_reaching_clients() {
     let mut harness = Harness::new();
     let socket = harness.socket_path();
     harness.run_with_remote(move |server| {
@@ -134,24 +134,35 @@ fn keybinds_move_focus_and_swap_without_reaching_clients() {
             assert_eq!(h.keyboard_focus(), Some(3), "no wrap-around");
         });
 
-        // Alt+Shift+H on 3 swaps it with 1: positions and sizes change, structure stays,
-        // and focus follows window 3.
+        // Alt+Shift+Up on 3 moves it past 2 (owner, 2026-12-16; no longer a swap): it
+        // leaves its leaf (2 takes the right half) and splits 2's tile above it; focus
+        // stays on 3. Alt+Shift+Left would leave tiles under the minimum width at this
+        // size: nothing moves.
         server.on_server(|h| {
             h.chord(&[ALT, SHIFT, LEFT]);
             assert_tiles(
                 h,
                 &[
-                    (3, Rect::new(0, 0, 400, 600)),
+                    (1, Rect::new(0, 0, 400, 600)),
                     (2, Rect::new(400, 0, 400, 300)),
-                    (1, Rect::new(400, 300, 400, 300)),
+                    (3, Rect::new(400, 300, 400, 300)),
+                ],
+            );
+            h.chord(&[ALT, SHIFT, UP]);
+            assert_tiles(
+                h,
+                &[
+                    (1, Rect::new(0, 0, 400, 600)),
+                    (3, Rect::new(400, 0, 400, 300)),
+                    (2, Rect::new(400, 300, 400, 300)),
                 ],
             );
             assert_eq!(h.keyboard_focus(), Some(3));
         });
-        c1.roundtrip();
+        c2.roundtrip();
         c3.roundtrip();
-        assert_eq!(c3.events.toplevel_size, tile(400, 600));
-        assert_eq!(c1.events.toplevel_size, tile(400, 300));
+        assert_eq!(c3.events.toplevel_size, tile(400, 300));
+        assert_eq!(c2.events.toplevel_size, tile(400, 300));
 
         // Keybind keys never reach clients (Alt and Shift alone are forwarded).
         c2.roundtrip();
@@ -198,11 +209,15 @@ fn layout_updates_while_the_output_is_hidden() {
     harness.run_with_remote(move |server| {
         let [mut c1, _c2, mut c3] = open_three(&socket, &server);
         assert_eq!(c3.events.toplevel_size, tile(400, 300));
-        server.on_server(|h| h.chord(&[ALT, SHIFT, LEFT]));
+        // 3 moved up past 2: the tiles change while nothing is drawn.
+        server.on_server(|h| {
+            h.chord(&[ALT, SHIFT, UP]);
+            assert_tiles(h, &[(3, Rect::new(400, 0, 400, 300))]);
+        });
         c1.roundtrip();
         c3.roundtrip();
-        assert_eq!(c3.events.toplevel_size, tile(400, 600));
-        assert_eq!(c1.events.toplevel_size, tile(400, 300));
+        assert_eq!(c3.events.toplevel_size, tile(400, 300));
+        assert_eq!(c1.events.toplevel_size, tile(400, 600));
     });
     assert_eq!(harness.frames, 0, "no frames while hidden");
 }

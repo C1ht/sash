@@ -165,16 +165,6 @@ impl Node {
         }
     }
 
-    fn leaves_mut(&mut self, f: &mut impl FnMut(&mut Leaf)) {
-        match self {
-            Node::Leaf(leaf) => f(leaf),
-            Node::Split(split) => {
-                split.first.leaves_mut(f);
-                split.second.leaves_mut(f);
-            }
-        }
-    }
-
     /// The path (branches, true = second) to `window`'s leaf.
     fn path_to(&self, window: WindowId) -> Option<Vec<bool>> {
         match self {
@@ -511,23 +501,6 @@ impl BspTree {
             }
         }
     }
-
-    /// Exchanges the windows of two leaves (with their modes); structure stays.
-    pub fn swap(&mut self, a: WindowId, b: WindowId) -> bool {
-        if a == b || !self.contains(a) || !self.contains(b) {
-            return false;
-        }
-        if let Some(root) = &mut self.root {
-            root.leaves_mut(&mut |leaf| {
-                if leaf.window == a {
-                    leaf.window = b;
-                } else if leaf.window == b {
-                    leaf.window = a;
-                }
-            });
-        }
-        true
-    }
 }
 
 impl BspTree {
@@ -826,20 +799,6 @@ pub(crate) mod tests {
         assert!(tree.remove(id(2)));
         assert_eq!(rect_of(&tree, 1), Rect::new(0, 0, 400, 600));
         assert_eq!(rect_of(&tree, 3), Rect::new(400, 0, 400, 600));
-        check_invariants(&tree);
-    }
-
-    #[test]
-    fn swap_exchanges_windows_and_keeps_structure() {
-        let mut tree = tree_with(3); // 1 | (2 / 3)
-        let before = tree.root.clone();
-        assert!(tree.swap(id(1), id(3)));
-        assert_eq!(rect_of(&tree, 3), Rect::new(0, 0, 400, 600));
-        assert_eq!(rect_of(&tree, 1), Rect::new(400, 300, 400, 300));
-        assert!(tree.swap(id(1), id(3)));
-        assert_eq!(tree.root, before);
-        assert!(!tree.swap(id(1), id(1)));
-        assert!(!tree.swap(id(1), id(99)));
         check_invariants(&tree);
     }
 

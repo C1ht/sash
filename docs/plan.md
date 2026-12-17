@@ -3570,3 +3570,29 @@ Lines for CLAUDE.md's "Protocol support and known limits" (proposed; not edited)
   `wp_fractional_scale_manager_v1` (version 1 each) from 2026-12-16: single-pixel
   buffers draw as a colour (1 x 1 without a viewporter, which sash-wm does not offer);
   the content type is kept, unused; the preferred scale is the output's (1).
+
+## Moving tiles (owner, 2026-12-16), as built
+
+Asked by the owner: a mod+drag out of tiling should tile where it is let go, re-tiling
+should not fly back to the old place, and mod+Shift+arrows should move the window, not
+swap it. Proposed lines for CLAUDE.md, waiting for the owner's approval:
+
+- A dragged tile drops at the pointer (M19c) in either default mode; the default mode
+  only decides how new windows start. Supersedes "the floating default mode [is]
+  unchanged" in M19c.
+- mod+F on a floating window the user moved since it floated (a mouse move that had
+  motion, or a keyboard move) tiles it at its centre by the drop rules (the cell there,
+  its zone, 50:50, the minimum with the other axis); if it does not fit there it
+  returns to its leaf as before. A window not moved still returns to its leaf, and
+  tile-all is unchanged (lossless). Supersedes in part "Re-tiling returns the window to
+  its leaf".
+- mod+Shift+arrows move the focused tile one place that way (owner, after trying the
+  first version): of every place it could take by splitting another tile 50:50 along
+  that axis (side by side for left and right, stacked for up and down; before or after
+  that tile), worked out with the window taken out of its leaf, the one whose centre
+  moves the least that way (more than zero) wins; ties: the smallest move across, then
+  the most recently focused tile. So it lands beside the nearest tile first and past it
+  on the next press. Places where any tile would go under the minimum are skipped;
+  nothing happens if none is left (the window never floats from a key). Focus stays on
+  it. Supersedes "mod+Shift+arrows swap tiled windows" and "Swap exchanges the windows
+  in two leaves" (the tree swap is removed).

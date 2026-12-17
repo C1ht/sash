@@ -459,7 +459,7 @@ fn a_release_inside_its_own_rectangle_restores_its_leaf() {
 }
 
 /// A snap zone wins; Shift at release floats; mod+F during the drag switches between
-/// tiling and floating at release; the floating default mode keeps the old drag.
+/// tiling and floating at release; the floating default mode drops a tile too.
 #[test]
 fn snap_zones_shift_and_mod_f_float_instead() {
     // The left screen edge: the left-half zone, floating and snapped.
@@ -537,7 +537,8 @@ fn snap_zones_shift_and_mod_f_float_instead() {
         assert_eq!(mode(&server, 3), Some(Mode::Tiled));
         assert_eq!(cell(&server, 3), Some(Rect::new(1600, 600, 1600, 600)));
     });
-    // The floating default mode: a dragged tile stays floating, no preview.
+    // The floating default mode (owner, 2026-12-16): a dragged tile still drops
+    // at the pointer; the default mode only decides how new windows start.
     let mut harness = gapped(3200, 1200);
     let socket = harness.socket_path();
     harness.run_with_remote(move |server| {
@@ -551,9 +552,11 @@ fn snap_zones_shift_and_mod_f_float_instead() {
         });
         grab(&server, 400.0, 600.0);
         pointer_to(&server, 2000.0, 100.0);
-        assert_eq!(preview(&server), None);
+        let top = Rect::new(1600, 0, 800, 600);
+        assert_eq!(preview(&server), Some(visible(&server, top)));
         release(&server);
-        assert_eq!(mode(&server, 1), Some(Mode::Floating));
+        assert_eq!(mode(&server, 1), Some(Mode::Tiled));
+        assert_eq!(cell(&server, 1), Some(top));
     });
 }
 
@@ -577,5 +580,63 @@ fn a_tile_that_does_not_fit_stays_floating_where_dropped() {
         release(&server);
         assert_eq!(mode(&server, 1), Some(Mode::Floating));
         assert_eq!(cell(&server, 2), Some(Rect::new(0, 0, 800, 600)));
+    });
+}
+
+/// mod+F on a floating window the user moved tiles it where it is now (its centre, by
+/// the drop rules), not back in its old leaf; one never moved still returns to its
+/// leaf (owner, 2026-12-16).
+#[test]
+fn mod_f_tiles_a_moved_window_where_it_is() {
+    let mut harness = gapped(3200, 1200);
+    let socket = harness.socket_path();
+    harness.run_with_remote(move |server| {
+        let _columns = four_columns(&server, &socket);
+        let f = super::harness::keys::F;
+        let toggle = move |server: &Remote| {
+            server.on_server(move |h| {
+                h.key(ALT, KeyState::Pressed);
+                h.key(f, KeyState::Pressed);
+                h.key(f, KeyState::Released);
+                h.key(ALT, KeyState::Released);
+            });
+            check(server);
+        };
+        // Window 1 dragged with Shift held at release: floating, its centre over the
+        // top of column 3 (window 2).
+        grab(&server, 400.0, 600.0);
+        pointer_to(&server, 2000.0, 300.0);
+        server.on_server(|h| {
+            h.key(SHIFT, KeyState::Pressed);
+            h.button(BTN_LEFT, ButtonState::Released);
+            h.key(SHIFT, KeyState::Released);
+            h.key(ALT, KeyState::Released);
+        });
+        check(&server);
+        assert_eq!(mode(&server, 1), Some(Mode::Floating));
+        let centre = {
+            let (tx, rx) = std::sync::mpsc::channel();
+            server.on_server(move |h| {
+                let r = h.server.state.windows.layout.rect_of(WindowId(1)).unwrap();
+                let _ = tx.send((r.x + r.w / 2, r.y + r.h / 2));
+            });
+            rx.recv().unwrap()
+        };
+        assert!(
+            (1600..2400).contains(&centre.0),
+            "over column 3: {centre:?}"
+        );
+        server.on_server(|h| {
+            h.server.state.windows.layout.focus(WindowId(1));
+        });
+        toggle(&server);
+        assert_eq!(mode(&server, 1), Some(Mode::Tiled));
+        let c1 = cell(&server, 1).unwrap();
+        assert!(c1.x >= 1600 && c1.x + c1.w <= 2400, "in column 3: {c1:?}");
+        // Floated with mod+F and tiled again without moving: back in that leaf.
+        toggle(&server);
+        assert_eq!(mode(&server, 1), Some(Mode::Floating));
+        toggle(&server);
+        assert_eq!(cell(&server, 1), Some(c1));
     });
 }

@@ -15,10 +15,10 @@
 | Super+Shift+Tab | Super+Shift, no Ctrl or Alt | Workspace switcher: the workspace before (hold Super) | all |
 | mod+Ctrl+Tab | mod+Ctrl | Workspace switcher, also inside another desktop that keeps Super+Tab | all |
 | mod+Ctrl+Shift+Tab | mod+Ctrl+Shift | Workspace switcher: the workspace before, also inside another desktop | all |
-| mod+Shift+Left | mod+Shift | Swap the tiled window with its neighbour to the left | all |
-| mod+Shift+Down | mod+Shift | Swap the tiled window with its neighbour below | all |
-| mod+Shift+Up | mod+Shift | Swap the tiled window with its neighbour above | all |
-| mod+Shift+Right | mod+Shift | Swap the tiled window with its neighbour to the right | all |
+| mod+Shift+Left | mod+Shift | Move the tiled window one place to the left | all |
+| mod+Shift+Down | mod+Shift | Move the tiled window one place down | all |
+| mod+Shift+Up | mod+Shift | Move the tiled window one place up | all |
+| mod+Shift+Right | mod+Shift | Move the tiled window one place to the right | all |
 | mod+F | mod | Toggle floating for the focused window | all |
 | mod+M | mod | Minimize the focused window (the dock restores it) | all |
 | mod+XK_space | mod | Open or close the launcher | all |

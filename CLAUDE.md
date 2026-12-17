@@ -77,7 +77,8 @@ change this file without the owner's approval.
 - When a window floats, its sibling takes the freed space and the
   window keeps its leaf as a placeholder. Placeholders take no space.
   Geometry is computed over tiled leaves only. Re-tiling returns the
-  window to its leaf.
+  window to its leaf (superseded in part, owner 2026-12-16: a window the user
+  moved while floating tiles where it is; see "Moving tiles").
 - A new window opened while the default mode is floating gets a
   placeholder leaf next to the focused leaf, so nothing else moves.
 - Closing a floating window removes its placeholder; its sibling takes
@@ -302,7 +303,26 @@ change this file without the owner's approval.
 - In the tiled default mode, a move that starts on a tile (mod+drag or a client move) floats it on press as before; on release it is tiled again at the pointer by the M19b rules (cell, `drop_side`, 50:50, the minimum with the other axis). A release inside its own visible rectangle at the press restores its leaf exactly. No room: it stays floating where dropped.
 - Snap zones win. Shift at release floats instead; mod+F during the drag switches between tile and float at release (never tiles mid-drag).
 - While a release would tile, the snap preview shows the visible rectangle it would get (same code as the release); none with Shift, float at release, or no room.
-- Floating windows, resizes and the floating default mode are unchanged. Details: docs/plan.md (M19c rules).
+- Floating windows and resizes are unchanged. Details: docs/plan.md (M19c rules).
+  Superseded (owner, 2026-12-16): the floating default mode drops a dragged tile too
+  ("Moving tiles").
+
+## Moving tiles (owner, 2026-12-16)
+
+- A dragged tile drops at the pointer (M19c) in either default mode; the default mode
+  only decides how new windows start.
+- mod+F on a floating window the user moved since it floated (a mouse move with
+  motion, or a keyboard move) tiles it at its centre by the drop rules (cell, zone,
+  50:50, the minimum with the other axis); if it does not fit there it returns to its
+  leaf. A window not moved still returns to its leaf; tile-all is unchanged (lossless).
+- mod+Shift+arrows move the focused tile one place that way: of every place it could
+  take by splitting another tile 50:50 along that axis (side by side for left and
+  right, stacked for up and down; before or after that tile), with the window first
+  taken out of its leaf, the one whose centre moves the least that way (more than zero)
+  wins; ties: the smallest move across, then the most recently focused tile. Places
+  where a tile would go under the minimum are skipped; nothing happens if none is left
+  (never floats). Focus stays on it. There is no swap any more.
+- Details: docs/plan.md ("Moving tiles").
 
 ## Animations (owner, 2026-12-10)
 
@@ -876,7 +896,8 @@ change this file without the owner's approval.
   (owner, 2026-12-15; docs/design.md, "Motion of the lock screen").
 - Keys (owner): mod+L locks. mod+arrows move focus while the focused window is tiled
   (also when it is maximized; owner, after L2) and snap while it floats;
-  mod+Shift+arrows swap tiled windows. No key maximizes a tiled window (the bar's
+  mod+Shift+arrows swap tiled windows (superseded, owner 2026-12-16: they move the
+  focused tile one place, "Moving tiles"). No key maximizes a tiled window (the bar's
   button does; owner, after L2). Superseded: focus on
   mod+H/J/K/L, swap on mod+Shift+H/J/K/L, and mod+arrows floating a tiled window to snap
   it (M5, "mod+Left/Right on a tiled window floats it, then snaps").
@@ -962,6 +983,7 @@ change this file without the owner's approval.
   overlaps the focused leaf's span, nearest first, ties broken by most
   recently focused. No wrap-around.
 - Swap exchanges the windows in two leaves; the tree structure stays.
+  Superseded (owner, 2026-12-16): no swap; the keys move a tile ("Moving tiles").
 - Client min/max size hints are ignored while tiled (known limit);
   M4's forced-floating rule covers fixed-size windows.
 - No gaps, borders, resize-by-keybind or workspaces. Fixed constants
