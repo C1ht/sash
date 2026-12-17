@@ -876,3 +876,29 @@ fn the_real_shell_exits_when_its_program_is_replaced() {
 /// The shell waits 2 s after the last change (sash-shell's update::SETTLE); a little
 /// less, for timer slack.
 const SETTLE_FLOOR: Duration = Duration::from_millis(1500);
+
+/// A privileged program that exits while another process still holds its connection
+/// (an app the shell autostarted before connecting inherited it; owner, 2026-12-17):
+/// its connection is cut when the process exits, and the shell is restarted.
+#[test]
+fn a_privileged_program_that_exits_loses_its_connection_even_if_held() {
+    let mut h = Harness::new();
+    let pid = std::process::id();
+    // Held open by "another process": this end is never closed or read.
+    let held = h.server.state.privileged_connection_for_tests();
+    h.server.state.shell_process.started(pid, Instant::now());
+    for _ in 0..5 {
+        h.step();
+    }
+    assert_eq!(h.server.state.trust.open, 1, "connected");
+    h.server.state.privileged_exited(pid);
+    for _ in 0..20 {
+        h.step();
+    }
+    assert_eq!(h.server.state.trust.open, 0, "the connection was cut");
+    assert_eq!(
+        h.server.state.shell_process.pid, None,
+        "a restart is on its way"
+    );
+    drop(held);
+}

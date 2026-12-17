@@ -148,19 +148,32 @@ pub fn built_in_installed(program: &str) -> bool {
 
 unsafe extern "C" {
     fn setsid() -> i32;
+    fn close_range(first: u32, last: u32, flags: i32) -> i32;
 }
+
+/// close_range's flag: mark the descriptors close-on-exec instead of closing them (the
+/// standard library's own error pipe stays usable until exec).
+const CLOSE_RANGE_CLOEXEC: i32 = 1 << 2;
 
 /// The child starts a session of its own (setsid): no controlling terminal, so an app
 /// that touches the terminal sash-wm runs on (a display manager's VT) is never stopped
 /// by SIGTTIN or SIGTTOU, and the session's hangup never reaches it.
+///
+/// It also inherits no descriptor but stdin, stdout and stderr: every other one is
+/// marked close-on-exec. The shell starts the login's autostart apps before it has
+/// connected, while its privileged connection (WAYLAND_SOCKET) is still inheritable;
+/// an autostarted app kept it open, so sash-wm never saw the shell exit after an update
+/// and never restarted it (owner, 2026-12-17). Errors (a kernel without close_range)
+/// are ignored: the descriptors Rust opens are close-on-exec anyway.
 fn new_session(command: &mut Command) {
-    // SAFETY: setsid is async-signal-safe and touches no memory; it is the only call
-    // between fork and exec.
+    // SAFETY: setsid and close_range are async-signal-safe system calls and touch no
+    // memory; they are the only calls between fork and exec.
     unsafe {
         command.pre_exec(|| {
             if setsid() < 0 {
                 return Err(std::io::Error::last_os_error());
             }
+            let _ = close_range(3, u32::MAX, CLOSE_RANGE_CLOEXEC);
             Ok(())
         });
     }
@@ -639,6 +652,41 @@ mod tests {
         assert_eq!(fields[3], pid.to_string(), "its own session");
         assert_eq!(fields[2], pid.to_string(), "its own process group");
         assert_eq!(fields[4], "0", "no controlling terminal");
+    }
+
+    /// A launched app inherits no descriptor beyond the standard three, even one the
+    /// shell left inheritable (its privileged connection before it connects; owner,
+    /// 2026-12-17: an autostarted app held it and the shell was never restarted).
+    #[test]
+    fn a_launched_app_inherits_no_descriptor() {
+        unsafe extern "C" {
+            fn fcntl(fd: i32, cmd: i32, ...) -> i32;
+        }
+        const F_SETFD: i32 = 2;
+        let (kept, _other) = std::os::unix::net::UnixStream::pair().unwrap();
+        let fd = std::os::fd::AsRawFd::as_raw_fd(&kept);
+        // SAFETY: clears the close-on-exec flag of a descriptor this test owns.
+        assert_eq!(unsafe { fcntl(fd, F_SETFD, 0) }, 0);
+        let probe = |isolated: bool| {
+            let mut command = Command::new("/bin/sh");
+            command
+                .arg("-c")
+                .arg(format!(
+                    "if [ -e /proc/self/fd/{fd} ]; then echo open; else echo closed; fi"
+                ))
+                .stdout(Stdio::piped());
+            if isolated {
+                new_session(&mut command);
+            }
+            let out = command.spawn().unwrap().wait_with_output().unwrap().stdout;
+            String::from_utf8(out).unwrap().trim().to_string()
+        };
+        assert_eq!(
+            probe(false),
+            "open",
+            "the probe sees an inherited descriptor"
+        );
+        assert_eq!(probe(true), "closed", "a launched app inherits none");
     }
 
     fn env(pairs: &[(&str, &str)]) -> Vec<(OsString, OsString)> {

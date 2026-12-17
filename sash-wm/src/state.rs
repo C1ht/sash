@@ -151,6 +151,8 @@ pub struct Sash {
     pub files: crate::files::Relay,
     /// Software's bindings and the places waiting for it (software.rs).
     pub software: crate::software::Relay,
+    /// The file dialogs started for the shell and their X11 parents (file_chooser.rs).
+    pub file_chooser: crate::file_chooser::Choosers,
     /// The System monitor's bindings and who does not answer pings (system_monitor.rs).
     pub system_monitor: crate::system_monitor::Monitor,
     pub switcher: crate::switcher::Switcher,
@@ -280,6 +282,7 @@ impl Sash {
             gallery: crate::gallery::Relay::default(),
             files: crate::files::Relay::default(),
             software: crate::software::Relay::default(),
+            file_chooser: crate::file_chooser::Choosers::default(),
             system_monitor: Default::default(),
             switcher: Default::default(),
             screenshots: Default::default(),

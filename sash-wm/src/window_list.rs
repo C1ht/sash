@@ -47,7 +47,7 @@ const APP_ID_BYTES: usize = 256;
 /// Dismiss grabs at most (one launcher; a few for safety).
 const GRABS: usize = 4;
 /// The version of sash_shell_v1 sash-wm offers.
-const VERSION: u32 = 18;
+const VERSION: u32 = 19;
 /// The first version with workspaces (events, requests and the workspace switcher).
 pub(crate) const WORKSPACES_SINCE: u32 = 16;
 
@@ -704,6 +704,9 @@ impl Dispatch<SashShellV1, ()> for Sash {
                 }
                 state.arrange();
                 state.refresh_window_list();
+            }
+            Request::StartFileChooser { socket, x11_parent } => {
+                state.start_file_chooser(socket, x11_parent)
             }
             Request::StartGallery => state.start_gallery(),
             Request::StartSystemMonitor => state.start_system_monitor(),

@@ -10,9 +10,10 @@
 //! microphone (mute) and the volume (a level bar in 5% steps) work through wpctl
 //! (system/audio.rs) when it is there; brightness through logind on a laptop
 //! (system/brightness.rs); Wi-Fi switches on and off and shows the network in use
-//! (system/wifi.rs; the networks are chosen in Settings); Bluetooth switches on and
-//! off and shows the connected device (system/bluetooth.rs; devices are connected in
-//! Settings). There is no media card. The footer: All settings, Lock
+//! (system/wifi.rs); Bluetooth switches on and off and shows the connected device
+//! (system/bluetooth.rs). The arrow on each of those two tiles opens its list
+//! (mockup 50, `lists`): networks to join, devices to connect and pair. The Now
+//! playing card shows while something plays, its cover rounded. The footer: All settings, Lock
 //! and Power, which shows Sleep, Restart, Power off and Log out in its place (power off
 //! and restart ask first, as in the launcher).
 //!
@@ -22,6 +23,11 @@
 //! close button, and Clear all; Open Calendar starts a calendar app if one is
 //! installed.
 //! "Date and time settings" is shown unavailable: Settings has no such page yet.
+
+mod glyphs;
+mod lists;
+
+pub use lists::Page;
 
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
@@ -55,6 +61,9 @@ const TILE_RADIUS: f32 = 13.0;
 const BAR_HEIGHT: i32 = 34;
 const SMALL_BUTTON: i32 = 34;
 const SMALL_RADIUS: f32 = 8.0;
+/// A tile with an arrow: its text ends this far before the arrow (the mockup's gap 10
+/// less its margin 6).
+const TILE_TEXT_TO_ARROW: i32 = 4;
 const GAP: i32 = 8;
 /// Apps' volume rows shown at once; more scroll inside (mockup 11c: six).
 pub const APP_ROWS: usize = 6;
@@ -73,6 +82,9 @@ const SEGMENT: i32 = 28;
 const SEGMENT_RADIUS: f32 = 7.0;
 /// The Now playing card's cover and its controls (17, 21, 17; 10 apart).
 const COVER: i32 = 34;
+/// The cover's corners (docs/design.md, "QUICK SETTINGS CLOSE-UP", PROPOSAL: the
+/// radius rule, min(34 x 0.236, 21) = 8).
+const COVER_RADIUS: f32 = 8.0;
 const CONTROL: i32 = 17;
 const PLAY: i32 = 21;
 const SECTION: i32 = 13;
@@ -234,8 +246,8 @@ impl Quick {
     }
 }
 
-/// What a popover asks the shell for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// What a popover asks the shell for (names, passwords and devices never print).
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Request {
     Dark(bool),
     KeepAwake(bool),
@@ -268,6 +280,23 @@ pub enum Request {
     Dismiss(u32),
     /// Clear all.
     ClearAll,
+    /// The Wi-Fi list opened: a fresh list of networks.
+    WifiScan,
+    /// Join a network (a new one is saved for this user only), with its password.
+    Join(
+        crate::system::wifi::Ssid,
+        Option<crate::system::wifi::Secret>,
+    ),
+    /// Disconnect Wi-Fi.
+    WifiDisconnect,
+    /// Search for Bluetooth devices nearby (the list is open), or stop.
+    Discover(bool),
+    DeviceConnect(crate::system::bluetooth::DeviceId),
+    DeviceDisconnect(crate::system::bluetooth::DeviceId),
+    /// Pair a device found nearby (then trusted and connected).
+    Pair(crate::system::bluetooth::DeviceId),
+    /// The answer to the pairing agent's question.
+    PairAnswer(crate::system::pairing::Answer),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -308,6 +337,21 @@ enum Target {
     StreamsDown,
     /// New windows: floating (true) or tiled.
     Floating(bool),
+    /// The arrows on the Wi-Fi and Bluetooth tiles (mockup 50).
+    WifiList,
+    BluetoothList,
+    /// The list page's back button and its switch.
+    Back,
+    ListSwitch,
+    /// Disconnect in the Wi-Fi accent tile.
+    DisconnectWifi,
+    /// A row of a list (`Lists::rows`).
+    Row(usize),
+    /// The open row: its field, the eye, Cancel and its action.
+    Field,
+    ShowPassword,
+    CancelRow,
+    ConfirmRow,
 }
 
 pub struct Popover {
@@ -338,6 +382,13 @@ pub struct Popover {
     stream_icons: HashMap<u32, Rc<dyn sash_ui::IconSource>>,
     /// What plays (the Now playing card), if anything.
     media: Option<QuickMedia>,
+    /// The page shown: the panel, or the Wi-Fi or Bluetooth list.
+    page: Page,
+    lists: lists::Lists,
+    /// The tallest the panel may be (None: no limit known).
+    max_height: Option<i32>,
+    /// The control the focus goes to when the page is built next.
+    refocus_to: Option<Target>,
 }
 
 /// The Now playing card (mockup 11c): only while something plays or is paused.
@@ -380,14 +431,31 @@ impl QuickMedia {
     }
 }
 
-/// A cover as a full-colour icon, scaled to fill its square.
-struct Cover(std::sync::Arc<crate::system::media::Art>);
+/// A picture as last drawn: its size and pixels.
+type Drawn = (u32, u32, Rc<Vec<u8>>);
 
-impl sash_ui::IconSource for Cover {
-    fn raster(&self, px: u32, _scale: f32) -> Option<Rc<sash_ui::icon::IconRaster>> {
-        let art = &self.0;
-        sash_ui::wallpaper::cover_pixels(&art.rgba, (art.side, art.side), (px, px))
-            .map(|p| Rc::new(sash_ui::icon::IconRaster::Color(p)))
+/// A cover as a container's picture, scaled to fill its square (the container cuts
+/// it to its radius); kept at the last size drawn.
+struct Cover {
+    art: std::sync::Arc<crate::system::media::Art>,
+    drawn: RefCell<Option<Drawn>>,
+}
+
+impl sash_ui::tree::PictureSource for Cover {
+    fn raster(&self, width: u32, height: u32) -> Option<Rc<Vec<u8>>> {
+        if let Some((w, h, pixels)) = &*self.drawn.borrow()
+            && (*w, *h) == (width, height)
+        {
+            return Some(pixels.clone());
+        }
+        let art = &self.art;
+        let pixels = Rc::new(sash_ui::wallpaper::cover_pixels(
+            &art.rgba,
+            (art.side, art.side),
+            (width, height),
+        )?);
+        *self.drawn.borrow_mut() = Some((width, height, pixels.clone()));
+        Some(pixels)
     }
 }
 
@@ -473,7 +541,48 @@ impl Popover {
             stream_nodes: HashMap::new(),
             stream_icons: HashMap::new(),
             media: None,
+            page: Page::Main,
+            lists: lists::Lists::default(),
+            max_height: None,
+            refocus_to: None,
         }
+    }
+
+    /// The appearance changed: built again (the Disconnect fill comes from the theme).
+    pub fn set_theme(&mut self, theme: Theme) {
+        self.ui.set_theme(theme);
+        self.rebuild();
+    }
+
+    /// Input for the popover: as sash-ui takes it, but Space in a field types a space,
+    /// and the arrow keys past the lower list's first or last row scroll it.
+    pub fn input(&mut self, input: sash_ui::Input, now: std::time::Duration) -> sash_ui::Damage {
+        use sash_ui::{Input, Key};
+        let focused = self.ui.focused();
+        match &input {
+            Input::Key(Key::Space) if focused.is_some() && focused == self.lists.field => {
+                self.ui.type_text(" ", now);
+                return self.ui.take_damage();
+            }
+            Input::Key(Key::Down)
+                if focused.is_some()
+                    && focused == self.lists.lower_last
+                    && self.lists.more_below =>
+            {
+                self.scroll_list(1);
+                self.rebuild();
+            }
+            Input::Key(Key::Up)
+                if focused.is_some()
+                    && focused == self.lists.lower_first
+                    && self.lists.more_above =>
+            {
+                self.scroll_list(-1);
+                self.rebuild();
+            }
+            _ => {}
+        }
+        sash_ui::View::input(&mut self.ui, input, now)
     }
 
     fn symbol(&self, symbol: Symbol) -> Rc<dyn sash_ui::IconSource> {
@@ -609,8 +718,13 @@ impl Popover {
 
     fn rebuild_now(&mut self) {
         let focused = self.ui.focused();
-        // Focus stays on the same control (its node is made again).
+        // Focus stays on the same control (its node is made again); a row by what it
+        // is (rows may move).
         let focused_target = focused.and_then(|f| self.target(f));
+        let focused_row = match focused_target {
+            Some(Target::Row(i)) => self.lists.rows.get(i).cloned(),
+            _ => None,
+        };
         let root = self.ui.root();
         for child in self
             .ui
@@ -625,17 +739,35 @@ impl Popover {
         self.volume = None;
         self.brightness = None;
         self.stream_nodes.clear();
-        match self.kind {
-            Kind::QuickSettings => self.build_quick(root),
-            Kind::Calendar => self.build_calendar(root),
+        self.lists.rows.clear();
+        self.lists.field = None;
+        self.lists.lower_first = None;
+        self.lists.lower_last = None;
+        match (self.kind, self.page) {
+            (Kind::QuickSettings, Page::Main) => self.build_quick(root),
+            (Kind::QuickSettings, Page::Wifi) => self.build_wifi(root),
+            (Kind::QuickSettings, Page::Bluetooth) => self.build_bluetooth(root),
+            (Kind::Calendar, _) => self.build_calendar(root),
         }
-        let again = focused_target.and_then(|t| {
-            self.targets
+        let find = |p: &Self, t: Target| {
+            p.targets
                 .iter()
                 .find(|(_, target)| *target == t)
                 .map(|(n, _)| *n)
-        });
-        if let Some(n) = again {
+        };
+        let wanted = self.refocus_to.take().and_then(|t| find(self, t));
+        let again = match focused_row {
+            Some(row) => self
+                .lists
+                .rows
+                .iter()
+                .position(|r| *r == row)
+                .and_then(|i| find(self, Target::Row(i))),
+            None => focused_target.and_then(|t| find(self, t)),
+        };
+        if let Some(n) = wanted {
+            self.ui.refocus(Some(n));
+        } else if let Some(n) = again {
             self.ui.refocus(Some(n));
         } else if focused.is_some() {
             // The control is gone (the footer changed): the first one in its place.
@@ -645,7 +777,11 @@ impl Popover {
     }
 
     /// A quick settings tile (55 high, radius 13): on, the accent fill with the dark
-    /// text; off, white 8%; unavailable, white 8% with the state "Unavailable".
+    /// text; off, white 8%; unavailable, white 8% with the state "Unavailable". With
+    /// `arrow` (Wi-Fi and Bluetooth, mockup 50) its last 34 are a target of their own,
+    /// as tall as the tile, holding a 15 chevron that opens the list; the name and the
+    /// state get what is left (4 short of the arrow).
+    #[allow(clippy::too_many_arguments)]
     fn tile(
         &mut self,
         row: NodeId,
@@ -654,6 +790,7 @@ impl Popover {
         state: Option<bool>,
         target: Option<Target>,
         detail: Option<Text>,
+        arrow: Option<(Target, &'static str)>,
     ) {
         let on = state == Some(true);
         let (fill, title_level, state_level, glyph_level) = if on {
@@ -671,14 +808,35 @@ impl Popover {
                 TextLevel::Primary,
             )
         };
+        let arrow = arrow.filter(|_| target.is_some());
+        let outer = arrow.map(|_| {
+            self.ui.add(
+                row,
+                Node::row()
+                    .height(Size::Fixed(TILE_HEIGHT))
+                    .width(Size::Flex(1))
+                    .fill(fill)
+                    .radius(TILE_RADIUS),
+            )
+        });
         let mut node = Node::row()
             .height(Size::Fixed(TILE_HEIGHT))
             .width(Size::Flex(1))
-            .padding(symmetric(0, 13))
+            .padding(match outer {
+                Some(_) => Insets {
+                    top: 0,
+                    right: TILE_TEXT_TO_ARROW,
+                    bottom: 0,
+                    left: 13,
+                },
+                None => symmetric(0, 13),
+            })
             .spacing(10)
             .align(Align::Center)
-            .fill(fill)
             .radius(TILE_RADIUS);
+        if outer.is_none() {
+            node = node.fill(fill);
+        }
         let state_text: Text = detail.unwrap_or_else(|| {
             match state {
                 Some(true) => "On",
@@ -691,7 +849,7 @@ impl Popover {
             Some(_) => node = node.pressable(title).checked(on),
             None => node = node.disabled(true).named(title),
         }
-        let tile = self.ui.add(row, node);
+        let tile = self.ui.add(outer.unwrap_or(row), node);
         self.ui.add(
             tile,
             Node::icon(self.symbol(symbol))
@@ -709,6 +867,24 @@ impl Popover {
             .add(text, Node::label(state_text).level(state_level));
         if let Some(target) = target {
             self.targets.push((tile, target));
+        }
+        if let (Some(outer), Some((target, name))) = (outer, arrow) {
+            let button = self.ui.add(
+                outer,
+                Node::stack()
+                    .width(Size::Fixed(SMALL_BUTTON))
+                    .height(Size::Fixed(TILE_HEIGHT))
+                    .align(Align::Center)
+                    .radius(TILE_RADIUS)
+                    .pressable(name),
+            );
+            self.ui.add(
+                button,
+                Node::icon(self.symbol(Symbol::ChevronRight))
+                    .icon_size(FOOTER_GLYPH)
+                    .level(state_level),
+            );
+            self.targets.push((button, target));
         }
     }
 
@@ -879,7 +1055,12 @@ impl Popover {
                     }),
                     _ => None,
                 };
-                self.tile(row, symbol, title, state, target, detail);
+                let arrow = match target {
+                    Some(Target::Wifi) => Some((Target::WifiList, "Wi-Fi networks")),
+                    Some(Target::Bluetooth) => Some((Target::BluetoothList, "Bluetooth devices")),
+                    _ => None,
+                };
+                self.tile(row, symbol, title, state, target, detail, arrow);
             }
         }
         // Layout (mockup 11c): tile all or float all on this monitor.
@@ -1277,11 +1458,26 @@ impl Popover {
                 .group()
                 .named(Text::Client(m.player.clone())),
         );
-        let cover: Rc<dyn sash_ui::IconSource> = match &m.art {
-            Some(art) => Rc::new(Cover(art.clone())),
-            None => m.icon.clone().unwrap_or_else(|| self.symbol(Symbol::App)),
-        };
-        self.ui.add(card, Node::icon(cover).icon_size(COVER));
+        match &m.art {
+            // The cover, rounded (COVER_RADIUS, PROPOSAL).
+            Some(art) => {
+                self.ui.add(
+                    card,
+                    Node::stack()
+                        .width(Size::Fixed(COVER))
+                        .height(Size::Fixed(COVER))
+                        .radius(COVER_RADIUS)
+                        .picture(Rc::new(Cover {
+                            art: art.clone(),
+                            drawn: RefCell::new(None),
+                        })),
+                );
+            }
+            None => {
+                let icon = m.icon.clone().unwrap_or_else(|| self.symbol(Symbol::App));
+                self.ui.add(card, Node::icon(icon).icon_size(COVER));
+            }
+        }
         let text = self.ui.add(card, Node::column().width(Size::Flex(1)));
         self.ui.add(
             text,
@@ -1734,6 +1930,26 @@ impl Popover {
         }
     }
 
+    /// Opens a list page (from the tile's arrow).
+    fn open_list(&mut self, page: Page) {
+        self.page = page;
+        self.lists.reset();
+        self.refocus_to = Some(Target::Back);
+    }
+
+    /// Back to the panel; the focus goes to the arrow that opened the list.
+    fn leave_list(&mut self, out: &mut Vec<Request>) {
+        if self.page == Page::Bluetooth {
+            out.push(Request::Discover(false));
+        }
+        self.refocus_to = Some(match self.page {
+            Page::Bluetooth => Target::BluetoothList,
+            _ => Target::WifiList,
+        });
+        self.page = Page::Main;
+        self.lists.reset();
+    }
+
     fn target(&self, node: NodeId) -> Option<Target> {
         self.targets
             .iter()
@@ -1747,6 +1963,14 @@ impl Popover {
         let mut rebuild = false;
         for event in self.ui.take_events() {
             match event {
+                // The open row closes first, then the list goes back to the panel,
+                // then the panel closes.
+                UiEvent::Escape if self.page != Page::Main => {
+                    if !self.cancel_row(&mut out) {
+                        self.leave_list(&mut out);
+                    }
+                    rebuild = true;
+                }
                 UiEvent::Escape => match self.footer {
                     Footer::Normal => out.push(Request::Close),
                     _ => {
@@ -1846,14 +2070,66 @@ impl Popover {
                         }
                     }
                     Some(Target::Media(call)) => out.push(Request::Media(call)),
+                    Some(Target::WifiList) => {
+                        self.open_list(Page::Wifi);
+                        out.push(Request::WifiScan);
+                        rebuild = true;
+                    }
+                    Some(Target::BluetoothList) => {
+                        self.open_list(Page::Bluetooth);
+                        out.push(Request::Discover(true));
+                        rebuild = true;
+                    }
+                    Some(Target::Back) => {
+                        self.cancel_row(&mut out);
+                        self.leave_list(&mut out);
+                        rebuild = true;
+                    }
+                    Some(Target::ListSwitch) => match self.page {
+                        Page::Wifi => {
+                            if let Some(on) = self.lists.networks.as_ref().map(|s| s.enabled) {
+                                out.push(Request::Wifi(!on));
+                            }
+                        }
+                        Page::Bluetooth => {
+                            if let Some(on) = self.lists.devices.as_ref().map(|s| s.powered) {
+                                out.push(Request::Bluetooth(!on));
+                            }
+                        }
+                        Page::Main => {}
+                    },
+                    Some(Target::DisconnectWifi) => out.push(Request::WifiDisconnect),
+                    Some(Target::Row(i)) => {
+                        self.row_activated(i, &mut out);
+                        rebuild = true;
+                    }
+                    Some(Target::Field) | Some(Target::ConfirmRow) => {
+                        self.confirm_open_row(&mut out);
+                        rebuild = true;
+                    }
+                    Some(Target::ShowPassword) => {
+                        self.toggle_shown();
+                        rebuild = true;
+                    }
+                    Some(Target::CancelRow) => {
+                        self.cancel_row(&mut out);
+                        rebuild = true;
+                    }
                     None => {}
                 },
                 UiEvent::Scroll(dy) => {
-                    if self.apps_open {
+                    if self.page != Page::Main {
+                        rebuild |= self.scroll_list(dy.signum());
+                    } else if self.apps_open {
                         rebuild |= self.scroll_apps(dy.signum());
                     }
                 }
-                UiEvent::TextChanged(_) | UiEvent::Menu(_) => {}
+                UiEvent::TextChanged(node) => {
+                    if Some(node) == self.lists.field {
+                        self.field_changed();
+                    }
+                }
+                UiEvent::Menu(_) => {}
                 UiEvent::Changed(node) => {
                     if self.target(node) == Some(Target::Volume)
                         && let Some(stop) = self.ui.slider_value(node)
@@ -1889,6 +2165,18 @@ impl Popover {
         }
         out
     }
+}
+
+/// The tallest quick settings may grow (a list page with a row open, mockup 50): up
+/// to `lists::TOP` below the top of the screen. `output_height` is logical; `zone` the
+/// dock's zone (a bottom dock: the panel sits `ABOVE` over it; a side dock: it is kept
+/// `EDGE` from the bottom).
+pub fn max_height(side: Side, output_height: u32, zone: i32) -> i32 {
+    let below = match side {
+        Side::Bottom => zone + ABOVE,
+        Side::Left | Side::Right => EDGE,
+    };
+    (output_height as i32 - lists::TOP - below).max(lists::CONTENT + 2 * PADDING)
 }
 
 /// Where a popover goes: anchored to the dock's edge, `ABOVE` past the dock zone,

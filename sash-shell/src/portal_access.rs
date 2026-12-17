@@ -59,6 +59,15 @@ pub enum Request {
     /// Take a screenshot; answer with [`Answers::screenshot`]. `interactive`: the user
     /// chooses in the selector; else the whole screen at once.
     Screenshot { id: u64, interactive: bool },
+    /// Start the file dialog (crate::portal_chooser); answer with
+    /// [`Requests::chooser`]. `app_id` is the asking app's id (client text: only
+    /// compared with the focused window's), `x11` its X11 parent window (0: none).
+    FileChooser {
+        id: u64,
+        ask: Box<sash_files::chooser::wire::Ask>,
+        app_id: String,
+        x11: u32,
+    },
     /// The portal closed the request: take away what shows for it.
     Closed { id: u64 },
 }
@@ -70,6 +79,7 @@ impl std::fmt::Debug for Request {
             Request::Screenshot { id, interactive } => {
                 write!(f, "Screenshot({id}, interactive {interactive})")
             }
+            Request::FileChooser { id, .. } => write!(f, "FileChooser({id})"),
             Request::Closed { id } => write!(f, "Closed({id})"),
         }
     }
@@ -83,9 +93,17 @@ pub enum Shot {
     Failed,
 }
 
-enum Waiting {
+/// How a file dialog request ends (a Close from the portal drops it: cancelled).
+pub enum Chosen {
+    Answer(sash_files::chooser::wire::Answer),
+    /// The dialog could not start, broke the format or ended without an answer.
+    Failed,
+}
+
+pub(crate) enum Waiting {
     Access(oneshot::Sender<Answer>),
     Shot(oneshot::Sender<Shot>),
+    Chooser(oneshot::Sender<Chosen>),
 }
 
 #[derive(Default)]
@@ -155,13 +173,21 @@ impl Requests {
         }
     }
 
+    /// Answers the file dialog request `id` (any thread: the dialog's socket is read on
+    /// a worker).
+    pub fn chooser(&self, id: u64, chosen: Chosen) {
+        if let Some(Waiting::Chooser(tx)) = self.0.lock().unwrap().waiting.remove(&id) {
+            tx.send(chosen);
+        }
+    }
+
     /// Whether `id` still waits for an answer.
     pub fn is_waiting(&self, id: u64) -> bool {
         self.0.lock().unwrap().waiting.contains_key(&id)
     }
 
     /// Queues `make(id)` for the shell; None when too many wait.
-    fn ask(&self, make: impl FnOnce(u64) -> (Request, Waiting)) -> Option<u64> {
+    pub(crate) fn ask(&self, make: impl FnOnce(u64) -> (Request, Waiting)) -> Option<u64> {
         let mut inner = self.0.lock().unwrap();
         if inner.waiting.len() >= MAX_WAITING {
             return None;
@@ -253,7 +279,7 @@ pub fn file_uri(path: &std::path::Path) -> String {
 }
 
 /// The Request object of one call (the portal calls Close on it).
-struct RequestObject {
+pub(crate) struct RequestObject {
     id: u64,
     requests: Requests,
 }
@@ -303,7 +329,7 @@ fn unanswered() -> zbus::fdo::Error {
 }
 
 /// Exports the Request object, waits for `answer`, and takes the object away.
-async fn exported<T>(
+pub(crate) async fn exported<T>(
     server: &ObjectServer,
     handle: &OwnedObjectPath,
     id: u64,
@@ -783,7 +809,7 @@ mod real_portal {
                                     .unwrap();
                                 requests.screenshot(id, Shot::Png(png));
                             }
-                            Request::Closed { .. } => {}
+                            Request::FileChooser { .. } | Request::Closed { .. } => {}
                         }
                     }
                     std::thread::sleep(Duration::from_millis(10));

@@ -27,6 +27,11 @@ fn main() {
     // A main loop busy for more than half a second is logged (stderr, which sash-wm
     // sends to its own log): stability fixes, 2026-12-17.
     sash_ui::stall::watch("sash-shell");
+    // Services started on demand (the file chooser behind "Save as") need the session's
+    // display; only when sash-wm runs the session (session_env.rs).
+    if std::env::var_os("SASH_OWN_SESSION").is_some_and(|v| v == "1") {
+        sash_shell::session_env::export_session();
+    }
     let mut shell = Shell::new(Apps::scan(), recents::state_dir())
         .with_user(recent_files::path(), &launcher::account_name())
         .with_audio(

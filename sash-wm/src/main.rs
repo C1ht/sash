@@ -42,6 +42,7 @@ mod data_device;
 mod decorations;
 mod display_mode;
 mod dmabuf;
+mod file_chooser;
 mod files;
 mod focus;
 mod gallery;

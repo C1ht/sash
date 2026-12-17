@@ -52,6 +52,14 @@ use smithay_client_toolkit::{
                     xdg_activation_token_v1::{self, XdgActivationTokenV1},
                     xdg_activation_v1::{self, XdgActivationV1},
                 },
+                dialog::v1::client::{
+                    xdg_dialog_v1::{self, XdgDialogV1},
+                    xdg_wm_dialog_v1::{self, XdgWmDialogV1},
+                },
+                foreign::zv2::client::{
+                    zxdg_imported_v2::{self, ZxdgImportedV2},
+                    zxdg_importer_v2::{self, ZxdgImporterV2},
+                },
                 shell::client::xdg_positioner,
             },
         },
@@ -600,6 +608,8 @@ enum Command {
     StopRepeat,
     CreateLayer(SurfaceId, PanelSpec),
     CreateWindow(SurfaceId, WindowSpec),
+    CreateDialog(SurfaceId, WindowSpec, DialogSpec),
+    StartFileChooser(std::os::fd::OwnedFd, u32),
     SetTitle(SurfaceId, String),
     CreatePopup(SurfaceId, PopupSpec),
     SetIconRect(String, SurfaceId, Rect),
@@ -789,6 +799,17 @@ impl Ctl {
         self.next_surface += 1;
         let id = self.next_surface;
         self.commands.push(Command::CreateWindow(id, spec));
+        id
+    }
+
+    /// Makes a dialog window (the file dialog): as `create_window`, made a dialog of
+    /// another client's window first (an xdg-foreign handle, imported before the
+    /// window's first commit), modal or not; with `token`, it asks for focus with it
+    /// once it shows.
+    pub fn create_dialog(&mut self, spec: WindowSpec, dialog: DialogSpec) -> SurfaceId {
+        self.next_surface += 1;
+        let id = self.next_surface;
+        self.commands.push(Command::CreateDialog(id, spec, dialog));
         id
     }
 
@@ -1086,6 +1107,20 @@ impl Ctl {
         self.commands.push(Command::TakeScreenshot(id, kind));
     }
 
+    /// Asks sash-wm to start the file dialog with `socket` (the shell only; sash_shell_v1
+    /// version 19, `can_start_file_chooser`): sash-wm hands it on to the dialog it
+    /// starts, or closes it. `x11_parent` is the asking app's X11 window, else 0.
+    /// Nothing on an older compositor (the socket is closed: its other end sees EOF).
+    pub fn start_file_chooser(&mut self, socket: std::os::fd::OwnedFd, x11_parent: u32) {
+        self.commands
+            .push(Command::StartFileChooser(socket, x11_parent));
+    }
+
+    /// Whether sash-wm starts the file dialog for this app (the shell, version 19).
+    pub fn can_start_file_chooser(&self) -> bool {
+        self.shell_version >= 19
+    }
+
     /// Whether sash-wm takes screenshots for this app (the shell, version 17).
     pub fn can_take_screenshots(&self) -> bool {
         self.shell_version >= 17
@@ -1229,6 +1264,37 @@ pub struct WindowSpec {
     pub own_bar: bool,
 }
 
+/// What makes a window a dialog (`Ctl::create_dialog`). The handle and the token are
+/// other programs' strings: no Debug output of them.
+#[derive(Clone, Default)]
+pub struct DialogSpec {
+    /// An xdg-foreign (zxdg_exporter_v2) handle of the window it belongs to.
+    pub parent: Option<String>,
+    /// Keeps the keyboard from its parent while shown (xdg_dialog_v1.set_modal).
+    pub modal: bool,
+    /// An activation token to ask for focus with once the window shows.
+    pub token: Option<String>,
+}
+
+impl std::fmt::Debug for DialogSpec {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "DialogSpec(parent {}, modal {}, token {})",
+            self.parent.is_some(),
+            self.modal,
+            self.token.is_some()
+        )
+    }
+}
+
+/// A dialog window's objects (kept while it lives) and its token until it shows.
+struct Dialogged {
+    imported: Option<ZxdgImportedV2>,
+    dialog: Option<XdgDialogV1>,
+    token: Option<String>,
+}
+
 struct Surf {
     layer: Role,
     /// The size a window asked for (when the compositor leaves it the choice).
@@ -1294,6 +1360,10 @@ struct Inner<A: App> {
     software: Option<SashSoftwareV1>,
     _monitor: Option<SashSystemMonitorV1>,
     activation: Option<XdgActivationV1>,
+    importer: Option<ZxdgImporterV2>,
+    wm_dialog: Option<XdgWmDialogV1>,
+    /// Dialog windows (`Ctl::create_dialog`).
+    dialogs: HashMap<SurfaceId, Dialogged>,
     _list: Option<ExtForeignToplevelListV1>,
     /// Window list handles: their key and what they said since the last `done`.
     windows: HashMap<ObjectId, (WindowKey, Option<String>, Option<String>)>,
@@ -1366,10 +1436,13 @@ impl<A: App> Runtime<A> {
         // Version 2 adds set_icon_rect, 3 start_files, 4 start_software, 5 the lock
         // event, 6 media keys, 7 the layout, 8 start_gallery, 9 start_system_monitor, 10
         // the window switcher, 11 start_calculator, 12 sleep and keep awake, 13
-        // start_new and press_modifiers; an older compositor never gets them.
-        let shell = globals.bind::<SashShellV1, _, _>(&qh, 1..=18, ()).ok();
+        // start_new and press_modifiers, 19 start_file_chooser; an older compositor
+        // never gets them.
+        let shell = globals.bind::<SashShellV1, _, _>(&qh, 1..=19, ()).ok();
         let list = bind_optional::<ExtForeignToplevelListV1, A>(&globals, &qh);
         let activation = bind_optional::<XdgActivationV1, A>(&globals, &qh);
+        let importer = bind_optional::<ZxdgImporterV2, A>(&globals, &qh);
+        let wm_dialog = bind_optional::<XdgWmDialogV1, A>(&globals, &qh);
         let settings = bind_optional::<SashSettingsV1, A>(&globals, &qh);
         let blur = bind_optional::<SashBlurV1, A>(&globals, &qh);
         let text_editor = bind_optional::<SashTextEditorV1, A>(&globals, &qh);
@@ -1458,6 +1531,9 @@ impl<A: App> Runtime<A> {
             software,
             _monitor: monitor,
             activation,
+            importer,
+            wm_dialog,
+            dialogs: HashMap::new(),
             _list: list,
             windows: HashMap::new(),
             next_window: 0,
@@ -1568,7 +1644,19 @@ impl<A: App> Inner<A> {
     fn run(&mut self, command: Command) {
         match command {
             Command::CreateLayer(id, spec) => self.create_layer(id, &spec),
-            Command::CreateWindow(id, spec) => self.create_window(id, &spec),
+            Command::CreateWindow(id, spec) => self.create_window(id, &spec, None),
+            Command::CreateDialog(id, spec, dialog) => self.create_window(id, &spec, Some(dialog)),
+            Command::StartFileChooser(socket, x11_parent) => {
+                use std::os::fd::AsFd;
+                if let Some(shell) = &self.shell
+                    && shell.version() >= 19
+                {
+                    shell.start_file_chooser(socket.as_fd(), x11_parent);
+                    // Sent before our copy closes.
+                    let _ = self.conn.flush();
+                }
+                drop(socket);
+            }
             Command::CreatePopup(id, spec) => self.create_popup(id, &spec),
             Command::LockSession(id) => {
                 if self.lock.is_some() {
@@ -1640,6 +1728,15 @@ impl<A: App> Inner<A> {
             // The lock surface goes only with `unlock_session`.
             Command::Destroy(id) if self.lock.as_ref().is_some_and(|(_, l)| *l == id) => {}
             Command::Destroy(id) => {
+                // A dialog's objects go before its window.
+                if let Some(d) = self.dialogs.remove(&id) {
+                    if let Some(dialog) = d.dialog {
+                        dialog.destroy();
+                    }
+                    if let Some(imported) = d.imported {
+                        imported.destroy();
+                    }
+                }
                 // Its dismiss grabs go with it (the compositor counts live grabs).
                 self.grabs.retain(|_, (grab, surface)| {
                     let keep = *surface != id;
@@ -2017,7 +2114,7 @@ impl<A: App> Inner<A> {
         let _ = self.conn.flush();
     }
 
-    fn create_window(&mut self, id: SurfaceId, spec: &WindowSpec) {
+    fn create_window(&mut self, id: SurfaceId, spec: &WindowSpec, dialog: Option<DialogSpec>) {
         let Some(xdg) = &self.xdg else {
             return;
         };
@@ -2031,6 +2128,33 @@ impl<A: App> Inner<A> {
         window.set_title(spec.title.clone());
         window.set_app_id(spec.app_id.clone());
         window.set_min_size(Some(spec.min_size));
+        if let Some(d) = dialog {
+            // Parent and modality before the first commit, so the compositor places
+            // it as a dialog from the start.
+            let imported = match (&d.parent, &self.importer) {
+                (Some(handle), Some(importer)) => {
+                    let imported = importer.import_toplevel(handle.clone(), &self.qh, ());
+                    imported.set_parent_of(window.wl_surface());
+                    Some(imported)
+                }
+                _ => None,
+            };
+            let dialog_object = self.wm_dialog.as_ref().map(|wm| {
+                let object = wm.get_xdg_dialog(window.xdg_toplevel(), &self.qh, ());
+                if d.modal {
+                    object.set_modal();
+                }
+                object
+            });
+            self.dialogs.insert(
+                id,
+                Dialogged {
+                    imported,
+                    dialog: dialog_object,
+                    token: d.token,
+                },
+            );
+        }
         window.commit();
         self.surfaces.insert(
             id,
@@ -2259,6 +2383,13 @@ impl<A: App> Inner<A> {
         s.layer.commit();
         s.frame_pending = true;
         s.last = Some(index);
+        // A dialog shows: it asks for focus with its token (once).
+        if let (Some(token), Some(activation)) = (
+            self.dialogs.get_mut(&id).and_then(|d| d.token.take()),
+            &self.activation,
+        ) {
+            activation.activate(token, s.layer.wl_surface());
+        }
         let _ = self.conn.flush();
     }
 
@@ -3144,6 +3275,56 @@ impl<A: App> Dispatch<XdgActivationV1, ()> for Inner<A> {
         _: &mut Self,
         _: &XdgActivationV1,
         _: xdg_activation_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl<A: App> Dispatch<ZxdgImporterV2, ()> for Inner<A> {
+    fn event(
+        _: &mut Self,
+        _: &ZxdgImporterV2,
+        _: zxdg_importer_v2::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl<A: App> Dispatch<ZxdgImportedV2, ()> for Inner<A> {
+    /// The parent went away (or the handle was not valid): the compositor forgets the
+    /// relation; the window stays, without a parent.
+    fn event(
+        _: &mut Self,
+        _: &ZxdgImportedV2,
+        _: zxdg_imported_v2::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl<A: App> Dispatch<XdgWmDialogV1, ()> for Inner<A> {
+    fn event(
+        _: &mut Self,
+        _: &XdgWmDialogV1,
+        _: xdg_wm_dialog_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl<A: App> Dispatch<XdgDialogV1, ()> for Inner<A> {
+    fn event(
+        _: &mut Self,
+        _: &XdgDialogV1,
+        _: xdg_dialog_v1::Event,
         _: &(),
         _: &Connection,
         _: &QueueHandle<Self>,

@@ -28,7 +28,7 @@ use smithay::{
             decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode as DecorationMode,
             shell::server::xdg_toplevel,
         },
-        wayland_server::protocol::wl_surface::WlSurface,
+        wayland_server::{Resource, protocol::wl_surface::WlSurface},
     },
     utils::{Logical, Point, SERIAL_COUNTER, Size},
     wayland::{compositor, shell::xdg::SurfaceCachedState},
@@ -343,7 +343,22 @@ impl Sash {
             .parent()
             .and_then(|p| self.windows.by_surface(&p))
             .map(|m| m.id);
-        (parent.is_some() || limits.is_fixed(), parent, limits)
+        // A file dialog always floats (owner, 2026-12-17): over its xdg parent, else
+        // the X11 window the shell named, else centred on the output.
+        let chooser = toplevel
+            .wl_surface()
+            .client()
+            .filter(crate::file_chooser::is_chooser);
+        let parent = parent.or_else(|| {
+            chooser
+                .as_ref()
+                .and_then(|c| self.file_chooser_x11_parent(c))
+        });
+        (
+            parent.is_some() || limits.is_fixed() || chooser.is_some(),
+            parent,
+            limits,
+        )
     }
 
     /// A toplevel's parent changed (set_parent, xdg-foreign): forced floating and the

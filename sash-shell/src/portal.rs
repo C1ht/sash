@@ -462,7 +462,8 @@ fn build(
         .serve_at(PATH, Interface(shared))?
         .serve_at(PATH, LockdownInterface(lockdown))?
         .serve_at(PATH, ScreenshotInterface(requests.clone()))?
-        .serve_at(PATH, AccessInterface(requests))?
+        .serve_at(PATH, AccessInterface(requests.clone()))?
+        .serve_at(PATH, crate::portal_chooser::FileChooserInterface(requests))?
         .serve_at(PATH, crate::screencast::ScreenCastInterface(casts))?
         .build()
 }
@@ -480,6 +481,7 @@ fn claim(connection: &zbus::blocking::Connection) -> Status {
             let _ = server.remove::<LockdownInterface, _>(PATH);
             let _ = server.remove::<ScreenshotInterface, _>(PATH);
             let _ = server.remove::<AccessInterface, _>(PATH);
+            let _ = server.remove::<crate::portal_chooser::FileChooserInterface, _>(PATH);
             let _ = server.remove::<crate::screencast::ScreenCastInterface, _>(PATH);
             Status::Taken
         }

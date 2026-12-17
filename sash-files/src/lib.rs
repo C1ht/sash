@@ -5,6 +5,7 @@
 
 pub mod app;
 pub mod bookmarks;
+pub mod chooser;
 pub mod drives;
 pub mod format;
 pub mod io;

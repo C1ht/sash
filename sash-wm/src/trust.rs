@@ -26,7 +26,7 @@ use smithay::reexports::{
         LoopHandle,
         channel::{self, Channel, Event, Sender},
     },
-    wayland_server::{Client, Resource},
+    wayland_server::{Client, Resource, backend::ClientId},
 };
 
 use crate::{
@@ -68,6 +68,11 @@ pub enum Role {
     /// The Calculator (owner, 2026-12-15): Files' small role (reads the settings, never
     /// changes one, asks for blur; nothing else privileged).
     Calculator,
+    /// The file dialog (owner, 2026-12-17; file_chooser.rs): Files started for one
+    /// portal request. It reads the settings (never changes one) and asks for blur;
+    /// nothing else privileged: not sash_files_v1, no opens in other apps, not one of
+    /// Files' copies.
+    FileChooser,
     /// The login screen, sash-greeter, in `sash-wm --greeter` only (owner, 2026-12-16;
     /// greeter.rs): layer-shell and nothing else privileged (no sash_shell_v1, no
     /// window list, no session lock, no settings, no blur).
@@ -94,6 +99,11 @@ impl Privileged {
 /// Bookkeeping of privileged connections.
 pub struct Trust {
     closed: Sender<Closed>,
+    /// Where a privileged program's exit is told (every mode): its connection is then
+    /// cut, even when another process still holds the descriptor (privileged_exited).
+    ended: Sender<u32>,
+    /// The pid and connection of each privileged program started.
+    clients: Vec<(u32, ClientId)>,
     /// Where a privileged program's exit (its pid and whether it exited with 0) is
     /// told, when set (greeter mode only: greeter.rs).
     pub exited: Option<Sender<(u32, bool)>>,
@@ -122,8 +132,19 @@ impl Trust {
         if let Err(err) = inserted {
             tracing::warn!(%err, "cannot watch privileged connections");
         }
+        let (ended, exits): (Sender<u32>, Channel<u32>) = channel::channel();
+        let inserted = loop_handle.insert_source(exits, |event, _, server| {
+            if let Event::Msg(pid) = event {
+                server.state.privileged_exited(pid);
+            }
+        });
+        if let Err(err) = inserted {
+            tracing::warn!(%err, "cannot watch privileged programs exiting");
+        }
         Self {
             closed,
+            ended,
+            clients: Vec::new(),
             exited: None,
             open: 0,
             running: Vec::new(),
@@ -138,6 +159,14 @@ impl Trust {
     /// How many copies of the program with `role` run now.
     pub fn instances(&self, role: Role) -> usize {
         self.running.iter().filter(|(_, r)| *r == role).count()
+    }
+
+    /// Tests: a start recorded in `running` with a made-up pid, never spawned.
+    #[cfg(test)]
+    pub fn fake_start(&mut self, role: Role) -> u32 {
+        self.fake_pid -= 1;
+        self.running.push((self.fake_pid, role));
+        self.fake_pid
     }
 }
 
@@ -180,7 +209,7 @@ impl App {
             Role::Gallery => App::Gallery,
             Role::SystemMonitor => App::SystemMonitor,
             Role::Calculator => App::Calculator,
-            Role::Shell | Role::Greeter => return None,
+            Role::Shell | Role::Greeter | Role::FileChooser => return None,
         })
     }
 
@@ -250,6 +279,7 @@ pub fn first_party(client: &Client) -> bool {
                 | Role::Gallery
                 | Role::SystemMonitor
                 | Role::Calculator
+                | Role::FileChooser
         )
     )
 }
@@ -310,11 +340,14 @@ impl Sash {
         };
         let watch = Watch::new(&ours, None, self.trust.cut_off.clone());
         let data = Arc::new(ClientState::privileged(privileged, watch));
-        if let Err(err) = self.display_handle.insert_client(ours, data) {
-            tracing::warn!(%err, program, pid, "privileged client not added");
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(err);
+        match self.display_handle.insert_client(ours, data) {
+            Ok(client) => self.trust.clients.push((pid, client.id())),
+            Err(err) => {
+                tracing::warn!(%err, program, pid, "privileged client not added");
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(err);
+            }
         }
         self.trust.open += 1;
         self.trust.running.push((pid, role));
@@ -322,6 +355,7 @@ impl Sash {
         record!(self, "client_spawned", "program" => program.clone(), "pid" => pid);
         // Reap it when it exits so it does not linger as a zombie.
         let exited = self.trust.exited.clone();
+        let ended = self.trust.ended.clone();
         std::thread::spawn(move || {
             let success = match child.wait() {
                 Ok(status) => {
@@ -333,6 +367,7 @@ impl Sash {
                     false
                 }
             };
+            let _ = ended.send(pid);
             if let Some(exited) = exited {
                 let _ = exited.send((pid, success));
             }
@@ -513,6 +548,32 @@ impl Sash {
         target
     }
 
+    /// A privileged program's process exited: its connection is cut now. The privilege
+    /// belongs to the descriptor, and a child that inherited it (an app the shell
+    /// autostarted before connecting) kept the connection open after the shell exited,
+    /// so the shell was never restarted (owner, 2026-12-17). Cutting it runs
+    /// `privileged_closed` as for any closed connection; one already closed is only
+    /// forgotten.
+    pub fn privileged_exited(&mut self, pid: u32) {
+        let Some(at) = self.trust.clients.iter().position(|(p, _)| *p == pid) else {
+            return;
+        };
+        let (_, id) = self.trust.clients.swap_remove(at);
+        let backend = self.display_handle.backend_handle();
+        if backend.get_client_data(id.clone()).is_ok() {
+            if self.trust.running.iter().any(|(p, _)| *p == pid) {
+                tracing::warn!(
+                    pid,
+                    "a privileged program exited with its connection still open; cutting it"
+                );
+            }
+            backend.kill_client(
+                id,
+                smithay::reexports::wayland_server::backend::DisconnectReason::ConnectionClosed,
+            );
+        }
+    }
+
     /// A privileged connection closed: its privilege is gone with it.
     fn privileged_closed(&mut self, program: &str, pid: u32) {
         self.trust.open = self.trust.open.saturating_sub(1);
@@ -523,11 +584,13 @@ impl Sash {
             .find(|(p, _)| *p == pid)
             .map(|(_, r)| *r);
         self.trust.running.retain(|(p, _)| *p != pid);
+        self.trust.clients.retain(|(p, _)| *p != pid);
         // What waits for the app is dropped only when no other copy of it runs.
         if let Some(app) = role.and_then(App::of_role) {
             self.app_gone(app);
         }
         self.shell_closed(pid);
+        self.file_chooser_closed(pid);
         tracing::info!(program, pid, "privileged connection closed");
         record!(self, "privileged_closed", "program" => program, "pid" => pid);
     }
@@ -558,9 +621,11 @@ impl Sash {
         };
         let watch = Watch::new(&ours, None, self.trust.cut_off.clone());
         let data = Arc::new(ClientState::privileged(privileged, watch));
-        self.display_handle
+        let client = self
+            .display_handle
             .insert_client(ours, data)
             .expect("privileged test client");
+        self.trust.clients.push((std::process::id(), client.id()));
         self.trust.open += 1;
         theirs
     }

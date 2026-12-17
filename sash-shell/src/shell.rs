@@ -1260,7 +1260,7 @@ impl Shell {
         self.launcher.ui.set_glass(glass);
         if let Some(p) = &mut self.popover {
             p.ui.set_glass(glass);
-            p.ui.set_theme(theme);
+            p.set_theme(theme);
         }
         let dock_size = self.dock_size;
         self.blur(self.dock_surface, dock_size, dock::RADIUS as u32, ctl);
@@ -1774,7 +1774,6 @@ impl Shell {
             match reply {
                 Reply::Wifi(state) => self.wifi = state,
                 Reply::Bluetooth(state) => self.bluetooth = state,
-                // The shell connects, pairs and forgets no devices (Settings does).
                 // The apps playing sound, for quick settings' list (client text). Held
                 // still for a moment after a slider moved, as the levels are.
                 Reply::Endpoints(found) => {
@@ -1787,14 +1786,17 @@ impl Shell {
                         }
                     }
                 }
+                // Quick settings' lists connect, join and pair (mockup 50); Settings
+                // forgets.
                 Reply::DeviceDone(..)
-                | Reply::WifiForgot(..)
-                | Reply::Network(..)
                 | Reply::Paired(..)
-                | Reply::Forgot(..)
-                | Reply::PairAsk(..) => {}
-                // The shell starts no joins (Settings does).
-                Reply::Joined(..) => {}
+                | Reply::PairAsk(..)
+                | Reply::Joined(..) => {
+                    if let Some(p) = &mut self.popover {
+                        p.system_reply(&reply);
+                    }
+                }
+                Reply::WifiForgot(..) | Reply::Network(..) | Reply::Forgot(..) => {}
                 Reply::Brightness(percent) => {
                     read_brightness = true;
                     if !held || self.brightness.is_none() {
@@ -1817,6 +1819,7 @@ impl Shell {
         let quick = self.quick();
         if let Some(p) = &mut self.popover {
             p.set_quick(quick);
+            p.set_lists(self.wifi.as_ref(), self.bluetooth.as_ref());
         }
         self.flush_popover(ctl);
         self.osd_replied(read_audio, read_brightness, ctl);
@@ -1867,6 +1870,12 @@ impl Shell {
                 let media = self.quick_media();
                 let mut p = Popover::quick_settings(self.theme, glass, self.loader.clone(), quick);
                 p.set_media(media);
+                p.set_lists(self.wifi.as_ref(), self.bluetooth.as_ref());
+                p.set_max_height(popover::max_height(
+                    self.dock.side,
+                    self.wallpaper_size.1,
+                    self.dock.zone(),
+                ));
                 p
             }
             popover::Kind::Calendar => Popover::calendar(
@@ -2044,6 +2053,46 @@ impl Shell {
                         w.enabled = on;
                     }
                 }
+                Request::WifiScan => {
+                    if let Some(system) = &self.system {
+                        system.send(SystemRequest::Wifi(WifiRequest::Scan));
+                    }
+                }
+                Request::Join(ssid, password) => {
+                    if let Some(system) = &self.system {
+                        system.send(SystemRequest::Wifi(WifiRequest::Join(ssid, password)));
+                    }
+                }
+                Request::WifiDisconnect => {
+                    if let Some(system) = &self.system {
+                        system.send(SystemRequest::Wifi(WifiRequest::Disconnect));
+                    }
+                }
+                Request::Discover(on) => {
+                    if let Some(system) = &self.system {
+                        system.send(SystemRequest::Bluetooth(BluetoothRequest::Discover(on)));
+                    }
+                }
+                Request::DeviceConnect(id) => {
+                    if let Some(system) = &self.system {
+                        system.send(SystemRequest::Bluetooth(BluetoothRequest::Connect(id)));
+                    }
+                }
+                Request::DeviceDisconnect(id) => {
+                    if let Some(system) = &self.system {
+                        system.send(SystemRequest::Bluetooth(BluetoothRequest::Disconnect(id)));
+                    }
+                }
+                Request::Pair(id) => {
+                    if let Some(system) = &self.system {
+                        system.send(SystemRequest::Bluetooth(BluetoothRequest::Pair(id)));
+                    }
+                }
+                Request::PairAnswer(answer) => {
+                    if let Some(system) = &self.system {
+                        system.send(SystemRequest::Bluetooth(BluetoothRequest::Answer(answer)));
+                    }
+                }
                 Request::Brightness(percent) => {
                     if let Some(system) = &self.system {
                         system.send(SystemRequest::SetBrightness(percent));
@@ -2063,6 +2112,7 @@ impl Shell {
         let quick = self.quick();
         if let Some(p) = &mut self.popover {
             p.set_quick(quick);
+            p.set_lists(self.wifi.as_ref(), self.bluetooth.as_ref());
         }
         self.flush_popover(ctl);
     }
@@ -3140,7 +3190,7 @@ impl Shell {
                     let Some(p) = &mut self.popover else {
                         return;
                     };
-                    let damage = View::input(&mut p.ui, input, now);
+                    let damage = p.input(input, now);
                     for rect in damage.rects() {
                         ctl.damage(surface, *rect);
                     }
@@ -3310,6 +3360,9 @@ impl Shell {
             | Event::Monitor(_)
             | Event::WindowLook { .. } => {}
             Event::Token { tag, token } => {
+                if self.chooser_token(tag, Some(token.clone()), ctl) {
+                    return;
+                }
                 if self.banner_token(tag, token.clone(), ctl) {
                     return;
                 }
@@ -3340,6 +3393,7 @@ impl Shell {
                     self.identify_timer(ctl);
                 }
                 if tag >= 100 {
+                    self.chooser_token(tag, None, ctl);
                     self.token_waited(tag, ctl);
                     self.tray_token(tag, None);
                 }

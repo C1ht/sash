@@ -2295,3 +2295,193 @@ fn the_dock_while_sharing() {
         assert!(dock.sharing_button().is_none());
     }
 }
+
+/// Quick settings' Wi-Fi and Bluetooth lists (mockup 50; made-up names), dark and
+/// light, and the Now playing card's rounded cover.
+#[test]
+fn the_quick_settings_lists() {
+    use sash_shell::{
+        popover::{Popover, Quick, QuickBluetooth, QuickWifi},
+        system::{bluetooth, wifi},
+    };
+    use sash_text::ClientText;
+    let network = |name: &str, strength, security, saved, active| wifi::Network {
+        ssid: name.as_bytes().to_vec(),
+        name: ClientText::from(name),
+        strength,
+        security,
+        saved,
+        active,
+    };
+    let networks = wifi::WifiState {
+        wifi: true,
+        address: None,
+        wired: None,
+        enabled: true,
+        hardware: true,
+        link: wifi::Link::Connected,
+        networks: vec![
+            network("Hjem-5G", 90, wifi::Security::Personal, true, true),
+            network("Hjem-2.4G", 80, wifi::Security::Personal, true, false),
+            network("Gæstenet", 75, wifi::Security::Personal, true, false),
+            network("Værksted", 50, wifi::Security::Personal, true, false),
+            network("Nabo-Fiber", 60, wifi::Security::Personal, false, false),
+            network("Cafe Linden guests", 55, wifi::Security::Open, false, false),
+            network("Router-4F2A", 30, wifi::Security::Personal, false, false),
+        ],
+        bitrate: None,
+        vpns: Vec::new(),
+        hotspot: wifi::Hotspot::default(),
+    };
+    let device = |path: &str, name: &str, kind, connected, battery| bluetooth::Device {
+        id: bluetooth::DeviceId::for_tests(path),
+        name: Some(ClientText::from(name)),
+        kind,
+        connected,
+        battery,
+    };
+    let devices = bluetooth::BluetoothState {
+        powered: true,
+        blocked: false,
+        devices: vec![
+            device(
+                "/h",
+                "Studio headphones",
+                bluetooth::Kind::Audio,
+                true,
+                Some(80),
+            ),
+            device("/e", "Travel earbuds", bluetooth::Kind::Audio, false, None),
+            device(
+                "/k",
+                "Desk keyboard",
+                bluetooth::Kind::Keyboard,
+                false,
+                None,
+            ),
+            device("/m", "Desk mouse", bluetooth::Kind::Mouse, false, None),
+            device("/p", "Alex's phone", bluetooth::Kind::Phone, false, None),
+        ],
+        discovering: true,
+        nearby: vec![
+            device(
+                "/s",
+                "Living room speaker",
+                bluetooth::Kind::Audio,
+                false,
+                None,
+            ),
+            device("/t", "Bedroom TV", bluetooth::Kind::Display, false, None),
+        ],
+        alias: None,
+    };
+    let loader = Rc::new(RefCell::new(IconLoader::system()));
+    let open = |name: &str| {
+        let mut p = Popover::quick_settings(
+            Theme::dark(),
+            true,
+            loader.clone(),
+            Quick {
+                dark: true,
+                settings: true,
+                wifi: Some(QuickWifi::from_state(&networks)),
+                bluetooth: Some(QuickBluetooth::from_state(&devices)),
+                ..Quick::default()
+            },
+        );
+        p.set_lists(Some(&networks), Some(&devices));
+        let (w, h) = p.size();
+        View::configure(&mut p.ui, (w, h));
+        let arrow =
+            p.ui.semantics()
+                .iter()
+                .find(|s| matches!(s.name, Some(sash_ui::Text::Own(n)) if n == name))
+                .map(|s| s.id)
+                .expect("the arrow");
+        p.ui.set_focus(Some(arrow));
+        p.ui.key(sash_ui::Key::Enter, std::time::Duration::ZERO);
+        p.handle();
+        // No focus ring in the pictures.
+        p.ui.set_focus(None);
+        p
+    };
+    for (name, file) in [
+        ("Wi-Fi networks", "quick-settings-wifi"),
+        ("Bluetooth devices", "quick-settings-bluetooth"),
+    ] {
+        let mut p = open(name);
+        let (w, h) = p.size();
+        // The mockup: 377 x 490, the main panel's size.
+        assert_eq!((w, h), (377, 490), "{file}");
+        assert!(p.ui.issues().is_empty(), "{file}: every control is named");
+        let pixels = draw_over_ink(&mut p.ui, w, h);
+        golden(&format!("{file}-dark-x1"), &pixels, w, h);
+        p.set_theme(Theme::light());
+        let pixels = draw_over_ink(&mut p.ui, w, h);
+        golden(&format!("{file}-light-x1"), &pixels, w, h);
+    }
+
+    // A new network's row opened for its password (the mockup: the panel grows to
+    // 567), a made-up password typed.
+    let mut p = open("Wi-Fi networks");
+    let row = sash_ui::Text::from(ClientText::from("Nabo-Fiber"));
+    let id =
+        p.ui.semantics()
+            .iter()
+            .find(|s| s.focusable && s.name == Some(&row))
+            .map(|s| s.id)
+            .expect("the row");
+    p.ui.set_focus(Some(id));
+    p.ui.key(sash_ui::Key::Enter, std::time::Duration::ZERO);
+    p.handle();
+    p.input(
+        sash_ui::Input::Text("correcthorse".into()),
+        std::time::Duration::ZERO,
+    );
+    p.handle();
+    // The focus ring has moved onto the field (it glides from the row).
+    p.ui.advance(std::time::Duration::from_secs(1));
+    let (w, h) = p.size();
+    assert_eq!((w, h), (377, 567));
+    assert!(p.ui.issues().is_empty());
+    let pixels = draw_over_ink(&mut p.ui, w, h);
+    golden("quick-settings-wifi-password-dark-x1", &pixels, w, h);
+
+    // The Now playing card with a cover (a made-up picture: a diagonal ramp), its
+    // corners rounded (8, PROPOSAL).
+    let side = 64u32;
+    let mut rgba = Vec::with_capacity((side * side * 4) as usize);
+    for y in 0..side {
+        for x in 0..side {
+            rgba.extend_from_slice(&[(x * 4) as u8, (y * 4) as u8, 200, 255]);
+        }
+    }
+    let mut p = Popover::quick_settings(
+        Theme::dark(),
+        true,
+        loader.clone(),
+        Quick {
+            dark: true,
+            settings: true,
+            ..Quick::default()
+        },
+    );
+    p.set_media(Some(sash_shell::popover::QuickMedia {
+        key: 1,
+        title: ClientText::from("Night Drive"),
+        artist: ClientText::from("Low Tide"),
+        player: ClientText::from("Music"),
+        icon: None,
+        art: Some(std::sync::Arc::new(sash_shell::system::media::Art {
+            rgba,
+            side,
+        })),
+        playing: true,
+        can_previous: true,
+        can_next: true,
+        can_play_pause: true,
+    }));
+    let (w, h) = p.size();
+    let pixels = draw_over_ink(&mut p.ui, w, h);
+    golden("quick-settings-cover-dark-x1", &pixels, w, h);
+}

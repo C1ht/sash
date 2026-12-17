@@ -6,8 +6,18 @@
 //! 17, with a non-zero id). An interactive request opens the region selector, where
 //! the user chooses (Escape gives nothing); an allowed one takes the whole screen. The
 //! PNG is made on a worker that answers the portal itself. Nothing is logged.
+//!
+//! The file dialog (crate::portal_chooser, step C1): sash-wm starts it (sash_shell_v1
+//! version 19) with one end of a socket pair; a worker writes the request, reads the
+//! answer, vets it and answers the portal. An activation token goes with the request
+//! only when the asking app's window is the focused one (its app id is the portal's);
+//! the portal's Close shuts the socket, which ends the dialog.
 
-use std::collections::HashMap;
+use std::{
+    collections::HashMap,
+    os::{fd::OwnedFd, unix::net::UnixStream},
+    time::Duration,
+};
 
 use sash_ui::{
     Input, View,
@@ -17,8 +27,21 @@ use sash_ui::{
 use super::Shell;
 use crate::{
     consent::{self, Answer, Asked, Consent},
-    portal_access::{Request, Requests, Shot},
+    portal_access::{Chosen, Request, Requests, Shot},
+    portal_chooser::Vet,
 };
+use sash_files::chooser::wire::{self, Ask};
+
+/// How long a file dialog waits for its activation token before it starts without.
+const CHOOSER_TOKEN_WAIT: Duration = Duration::from_secs(1);
+
+/// A file dialog waiting for its token: the portal request, what it asks and the X11
+/// parent.
+pub(super) struct ChooserWaiting {
+    id: u64,
+    ask: Ask,
+    x11: u32,
+}
 
 /// A request arrived from the portal's thread.
 pub(super) const PORTAL_WAKE: u64 = 41;
@@ -39,6 +62,11 @@ pub(super) struct PortalUi {
     /// sash-wm's screenshot ids (never 0) to the portal's request ids.
     pub shots: HashMap<u32, u64>,
     next_shot: u32,
+    /// The file dialogs running: the portal request and the shell's end of the socket
+    /// (shut down on Close).
+    choosers: HashMap<u64, UnixStream>,
+    /// File dialogs waiting for their token, by the token's tag.
+    chooser_tokens: HashMap<u64, ChooserWaiting>,
 }
 
 impl Shell {
@@ -82,7 +110,17 @@ impl Shell {
                     };
                     ctl.take_screenshot(shot, kind);
                 }
+                Request::FileChooser {
+                    id,
+                    ask,
+                    app_id,
+                    x11,
+                } => self.chooser_asked(id, *ask, &app_id, x11, ctl),
                 Request::Closed { id } => {
+                    if let Some(socket) = self.portal_ui.choosers.remove(&id) {
+                        let _ = socket.shutdown(std::net::Shutdown::Both);
+                    }
+                    self.portal_ui.chooser_tokens.retain(|_, w| w.id != id);
                     self.portal_ui.asked.retain(|(a, _)| *a != id);
                     let shot = self
                         .portal_ui
@@ -190,6 +228,7 @@ impl Shell {
         for (id, _) in self.portal_ui.asked.drain(..) {
             requests.unanswered(id);
         }
+        self.chooser_lock();
         for (_, id) in self.portal_ui.shots.drain() {
             requests.screenshot(id, Shot::Cancelled);
         }
@@ -250,6 +289,109 @@ impl Shell {
             });
         if spawned.is_err() {
             requests.screenshot(id, Shot::Failed);
+        }
+    }
+}
+
+impl Shell {
+    /// Whether the focused window is the asking app's (the portal's app id, compared
+    /// with the window's; an empty id matches nothing).
+    fn asking_app_focused(&self, app_id: &str) -> bool {
+        crate::portal_chooser::asks_from_focus(
+            app_id,
+            self.windows
+                .values()
+                .map(|w| (w.app_id.as_str(), w.state & crate::dock::FOCUSED != 0)),
+        )
+    }
+
+    /// A file dialog request from the portal: started at once, or after a token when
+    /// the asking app's window is focused.
+    fn chooser_asked(&mut self, id: u64, ask: Ask, app_id: &str, x11: u32, ctl: &mut Ctl) {
+        let Some(requests) = self.portal_requests() else {
+            return;
+        };
+        self.portal_ui
+            .choosers
+            .retain(|id, _| requests.is_waiting(*id));
+        if !ctl.can_start_file_chooser() || self.lock.phase != super::lock::LockPhase::Unlocked {
+            requests.chooser(id, Chosen::Failed);
+            return;
+        }
+        if self.asking_app_focused(app_id) {
+            self.next_tag += 1;
+            let tag = self.next_tag;
+            self.portal_ui
+                .chooser_tokens
+                .insert(tag, ChooserWaiting { id, ask, x11 });
+            ctl.token(tag, None);
+            // The same tag as a timer: no token in time, the dialog starts without.
+            ctl.timer(tag, CHOOSER_TOKEN_WAIT);
+        } else {
+            self.start_chooser(id, ask, x11, None, ctl);
+        }
+    }
+
+    /// A token (or its timer, None) for a waiting file dialog: true if it was one.
+    pub(super) fn chooser_token(&mut self, tag: u64, token: Option<String>, ctl: &mut Ctl) -> bool {
+        let Some(w) = self.portal_ui.chooser_tokens.remove(&tag) else {
+            return false;
+        };
+        self.start_chooser(w.id, w.ask, w.x11, token, ctl);
+        true
+    }
+
+    /// Starts the dialog: the socket pair, the request written and the answer read on
+    /// a worker, the dialog's end to sash-wm.
+    fn start_chooser(
+        &mut self,
+        id: u64,
+        mut ask: Ask,
+        x11: u32,
+        token: Option<String>,
+        ctl: &mut Ctl,
+    ) {
+        let Some(requests) = self.portal_requests() else {
+            return;
+        };
+        if !requests.is_waiting(id) {
+            return;
+        }
+        ask.token = token.filter(|t| t.len() <= wire::MAX_HANDLE);
+        let vet = Vet::of(&ask);
+        let (Ok(framed), Ok((ours, theirs))) = (wire::encode_ask(&ask), UnixStream::pair()) else {
+            requests.chooser(id, Chosen::Failed);
+            return;
+        };
+        let Ok(kept) = ours.try_clone() else {
+            requests.chooser(id, Chosen::Failed);
+            return;
+        };
+        let spawned = std::thread::Builder::new()
+            .name("sash-portal-chooser".into())
+            .spawn({
+                let requests = requests.clone();
+                move || {
+                    let chosen = crate::portal_chooser::talk_to_chooser(ours, &framed)
+                        .map_or(Chosen::Failed, |answer| vet.check(answer));
+                    requests.chooser(id, chosen);
+                }
+            });
+        if spawned.is_err() {
+            requests.chooser(id, Chosen::Failed);
+            return;
+        }
+        self.portal_ui.choosers.insert(id, kept);
+        // sash-wm passes it to the dialog, or closes it (the worker then sees the end).
+        ctl.start_file_chooser(OwnedFd::from(theirs), x11);
+    }
+
+    /// The portal's requests that wait for a token end (the session locks).
+    pub(super) fn chooser_lock(&mut self) {
+        if let Some(requests) = self.portal_requests() {
+            for (_, w) in self.portal_ui.chooser_tokens.drain() {
+                requests.chooser(w.id, Chosen::Failed);
+            }
         }
     }
 }

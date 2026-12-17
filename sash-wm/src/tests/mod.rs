@@ -13,6 +13,7 @@ mod display_modes;
 mod dmabuf;
 mod dnd;
 mod dock_settings;
+mod file_chooser;
 mod files_app;
 mod files_open;
 mod floating;

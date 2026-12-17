@@ -23,11 +23,12 @@
     start_new and press_modifiers (more than one window of Sash's own apps); version 16
     adds the workspaces (workspaces, window_workspace, activate_workspace,
     move_to_workspace) and the workspace switcher; version 17 adds the screenshot tool
-    (screenshot, screenshot_failed, take_screenshot and set_screenshot_selection).
-    Versions 14 and 15 are other features' numbers.
+    (screenshot, screenshot_failed, take_screenshot and set_screenshot_selection);
+    version 18 adds capture_sessions; version 19 adds start_file_chooser (the file
+    dialog). Versions 14 and 15 are other features' numbers.
   </description>
 
-  <interface name="sash_shell_v1" version="18">
+  <interface name="sash_shell_v1" version="19">
     <description summary="window state and actions for the shell">
       Bound once by the shell. Right after the bind, sash-wm sends window_state
       for every listed window. Unknown identifiers in requests are ignored.
@@ -288,6 +289,28 @@
       </description>
       <arg name="count" type="uint"/>
     </event>
+
+    <request name="start_file_chooser" since="19">
+      <description summary="start the file dialog for a portal request">
+        The shell serves the desktop portal's FileChooser (owner, 2026-12-17;
+        docs/file-chooser-investigation.md). sash-wm starts Files from its fixed list
+        of programs in the file dialog role (it may read the settings and ask for
+        blur, nothing else privileged) and hands it the socket as an inherited
+        descriptor; the shell and the dialog talk over it directly. sash-wm never
+        reads, writes or keeps the socket and never turns it into a Wayland
+        connection: its own copy is closed once the dialog is started, or at once
+        when it is not (not a socket, the session locked, 8 dialogs running already,
+        Files not installed). The shell then sees the end of the socket.
+
+        x11_parent is the asking app's X11 window id when the portal named an X11
+        parent, else 0: the dialog's window is then made a dialog of that X11
+        window (centred over it). A dialog window with no parent floats, centred on
+        the output. Starting a dialog does not by itself give it focus: an
+        activation token does.
+      </description>
+      <arg name="socket" type="fd"/>
+      <arg name="x11_parent" type="uint"/>
+    </request>
 
     <event name="window_state">
       <description summary="a window's state changed (or is sent after the bind)"/>

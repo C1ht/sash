@@ -4028,3 +4028,143 @@ indicator with Stop.
   sharing now; a test of frames reaching a consumer (a private daemon has no session
   manager to link one); measurements (frame time with a 5120x1440 capture at 30 and 60
   fps, the shell's CPU: on hardware).
+
+## Quick settings lists and cover (owner, 2026-12-17), as built
+
+- The Now playing card's cover is cut to radius 8 (PROPOSAL in docs/design.md, the
+  radius rule at 34). It is drawn as a container picture (`PictureSource`), so sash-ui
+  cuts it with the same rounded-rectangle code as the rest of the panel. The lock screen's
+  art is unchanged: it was already rounded (13, at other sizes).
+- The Wi-Fi and Bluetooth lists from mockup 50 (values in docs/design.md, "QUICK
+  SETTINGS LISTS (mockup 50)", a PROPOSAL block): sash-shell/src/popover/lists.rs (the
+  pages, their state and actions) and popover/glyphs.rs (signal arcs, lock, busy, cable
+  and the device glyphs as SVG masks, tinted by the theme). The Wi-Fi and Bluetooth
+  tiles get an arrow (a second target); the arrow opens the page, and Back or Escape
+  return with the focus on the arrow.
+- The shell sends the requests to the existing system thread: Wi-Fi Scan, Join (with an
+  optional password, a `Secret`), Disconnect; Bluetooth Discover, Connect, Disconnect,
+  Pair and Answer (the pairing agent). `Joined`, `DeviceDone`, `Paired` and `PairAsk`,
+  which the shell used to drop, now go to the open popover. No new D-Bus code was
+  needed. The states are read again every 3 s while quick settings is open (WIFI_POLL).
+  The search stops on Back, on closing, or after DISCOVERY_LIMIT (120 s).
+- Client text: SSIDs and device names go into the tree only as client text. Rows are
+  keyed by the SSID bytes or a `DeviceId`; neither prints. The typed password lives in
+  the field and in `Lists::typed`, which are cleared when the row closes or a join
+  starts. A test checks that the tree, its semantics and the requests never print the
+  password or a network's name.
+- Height: the page is 377 x 490 like the panel. An open row makes it grow upward
+  (567 with the mockup's networks), up to `popover::max_height`: 21 below the top of
+  the screen. Past that the lower list shows what fits and scrolls one row at a time
+  (the wheel, or the arrow keys past its first or last row shown).
+- Known differences from the mockup:
+  - the arrow's hover is sash-ui's (overlay 5% and a hairline, every corner 13) instead
+    of on-accent 12% with only the right corners rounded;
+  - the password field is sash-ui's compact field (white 8%, the focus ring) instead of
+    black 22% with a 1.5 accent line, and the eye sits beside it rather than inside;
+  - "Network settings" and "Bluetooth settings" open Settings at its first page (no
+    request opens Settings at a page);
+  - BlueZ gives speakers and headphones the same kind (audio), so the speaker glyph is
+    not used: audio devices show earbuds in the lists and headphones once connected;
+  - the font is sash-ui's (Manrope);
+  - the mockup's glyph white 85% is drawn at the text level (92%).
+- Mockup colours with no token: black 22% (the field), the on-accent at 12% (taken from
+  the on-accent token's colour at 12% for Disconnect; not used for the arrow), white 30%
+  (the dim arcs: drawn at 35% of the glyph), white 85% (glyphs), and the 1.5 accent
+  focus line.
+- Tests: 9 unit tests in popover/lists.rs (opening and going back, joining, Escape
+  order, typing that survives a new state and prints nothing, join answers, connect and
+  pair, switched off, keyboard walk and scroll, and an end-to-end run with stand-in
+  backends on the system thread); a glyph test; the goldens quick-settings-wifi-{dark,
+  light}-x1, quick-settings-bluetooth-{dark,light}-x1, quick-settings-wifi-password-
+  dark-x1 and quick-settings-cover-dark-x1. The quick-settings sound and apps goldens
+  were blessed again for the tile arrows.
+
+## The shell not restarting after an update (owner, 2026-12-17), fixed
+
+After `tools/install-sash.sh` the shell exited ("a new version was installed;
+restarting") but sash-wm never restarted it. Cause: the shell starts the login's
+autostart apps before it connects, while its privileged connection (WAYLAND_SOCKET,
+passed by sash-wm without close-on-exec) is still inheritable; an autostarted app (an
+Electron app) inherited it and kept it open, so sash-wm never saw the connection close.
+That also handed the app a descriptor of the shell's privileged connection (unused).
+
+- sash-ui's launcher (`new_session`) marks every descriptor above 2 close-on-exec
+  (close_range with CLOSE_RANGE_CLOEXEC) in the child before exec: no launched or
+  autostarted app inherits anything but stdin, stdout and stderr.
+- sash-wm cuts a privileged program's connection when its process exits
+  (`privileged_exited`, from the reaper thread every spawn already has), so a held
+  descriptor can no longer keep a dead program's connection, or its privilege, alive;
+  the usual `privileged_closed` path (and the shell's restart) follows.
+- Tests: `apps::tests::a_launched_app_inherits_no_descriptor`,
+  `tests::trust::a_privileged_program_that_exits_loses_its_connection_even_if_held`.
+
+## File dialog C1 (owner, 2026-12-17), as built
+
+docs/file-chooser-investigation.md with the owner's answers (option b: Files in a new
+dialog role, the shell serving the portal). C1 is the plumbing and a minimal Open; the
+portal is not yet in sash.portal or sash-portals.conf (C3), so no app reaches it yet.
+
+- sash-wm: `Role::FileChooser` (trust.rs), first-party (the settings and blur) and
+  nothing else privileged: no sash_shell_v1, layer-shell, window list, capture, lock, no
+  sash_files_v1 or any app's relay; not one of Files' copies (`App::of_role` is None, so
+  not counted toward its 16 and never sent paths). `sash_shell_v1` version 19:
+  `start_file_chooser(fd socket, uint x11_parent)`, the shell only. file_chooser.rs:
+  refused (the descriptor closed at once, so the shell's worker sees the end) when it is
+  not a socket, while locked, with 8 dialogs running, or when /usr/bin/sash-files is not
+  installed; else /usr/bin/sash-files `--file-chooser` starts through spawn_privileged
+  with the clean environment, the socket inherited (CLOEXEC cleared on sash-wm's copy
+  before the spawn, its number in `SASH_FILE_CHOOSER_FD`) and sash-wm's copy closed
+  after it. sash-wm never reads or keeps it. The X11 parent (an X11 window id, 0 for
+  none) is kept by the dialog's pid until its connection closes.
+- Windows of the dialog role are always forced floating (windows.rs `classify`): with no
+  parent they centre on the output's usable area in either default mode; with an
+  xdg-foreign parent (zxdg_importer_v2) they centre over it; with an X11 parent the
+  X11 window is their parent (and a modal one gets the redirection of xdg_wm_dialog_v1,
+  xdg_hints.rs). Focus: no new rule. The shell's token (Origin::Shell) passes the typing
+  guard; without one the dialog is a normal window. start_file_chooser does not exempt it
+  (no `note_spawn`).
+- sash-ui: `Ctl::create_dialog(WindowSpec, DialogSpec { parent, modal, token })` imports
+  an xdg-foreign handle and sets it as the parent, asks xdg_wm_dialog_v1 for a modal
+  dialog before the first commit, and activates the window with the token after its
+  first buffer; `Ctl::start_file_chooser(OwnedFd, u32)` (shell, version 19). Through the
+  wayland-protocols SCTK already re-exports: Cargo.lock unchanged.
+- sash-shell: `org.freedesktop.impl.portal.FileChooser` (portal_chooser.rs) on the same
+  object as Access and Screenshot, with the same Request and Close pattern and the
+  same check that the caller owns org.freedesktop.portal.Desktop. OpenFile: options read
+  with the investigation's caps (over one, or the whole request over 64 KiB: "other"
+  at once, logged without content); the parent "wayland:<handle>" or "x11:<hex id>".
+  SaveFile and SaveFiles answer "other" (C3). On the UI thread (shell/portal_ui.rs): a
+  token is asked for only when a focused window's app id is the portal's app id (an
+  empty app id never matches), waited for at most 1 s; then a socket pair, a worker
+  writes the request and reads the answer (sash-files' wire format, chooser/wire.rs:
+  length-prefixed, capped both ways), the answer is vetted (only local file:// URIs,
+  one unless multiple, the filter and choices among those offered) and returned;
+  the dialog ending without an answer is "other"; Close shuts the shell's end down,
+  which ends the dialog. Locked, or sash-wm older than version 19: "other".
+- sash-files: `sash-files --file-chooser` (chooser.rs): takes the socket from
+  `SASH_FILE_CHOOSER_FD` (checked to be an open socket, then CLOEXEC), reads one request,
+  and shows a minimal Open: the toolbar (parent folder, the path, `~` under home), the
+  folder as a list (folders first, natural order, hidden files left out; folders only in
+  folder mode), Cancel and the accept button (the app's label, else Open or Select).
+  Keys Up, Down, Home, End, Enter, Backspace, Escape; double click. The answer is one
+  file:// URI (C1 has no multiple selection, filters or choices), written once, then the
+  dialog exits; the window closing is Cancel; the shell's end closing ends it. The
+  dialog's app id is "sash-files". Save and SaveFiles: an error (the shell answers
+  "other").
+- Deviation from the investigation: C1's dialog is its own small view (ChooserApp), not
+  a mode of FilesApp (the investigation's option i). A mode in FilesApp would have had
+  to gate every operation (rename, Trash, the clipboard, drag and drop, tabs, drives,
+  the state file, launching) for a minimal Open; the separate view has none of those
+  paths. C2 decides between folding it into FilesApp (i) or sharing components (ii).
+- Tests: sash-wm tests::file_chooser (6: the role's globals, exactly an ordinary client's plus the settings and blur, and a guessed bind; the real start path with this test binary standing in for Files (take_socket, the bytes both ways, the dialog role's connection); the
+  socket handed on unread, the cap, not-a-socket, the X11 parent kept; floating centred
+  without a parent; an imported parent and its export going; the real dialog parented
+  and focused with a token after typing, unfocused without one, choosing a file by
+  keys); sash-shell portal_chooser (9: no content in a printed request, the token only for the focused asking app, the parent strings, the caps, vetting answers,
+  the result codes; a stand-in dialog on a private dbus-daemon, a crashed or lying
+  dialog and a cap breach answering "other", Close mid-dialog); sash-files chooser/wire
+  (round trips, every cap, only local file URIs, hostile bytes never panic, no content
+  in Debug) and tests/chooser.rs (9, with goldens dark and light at scales 1, 1.5, 2).
+- Known limits (C1): the folder is read on the UI thread; no sidebar, filters, choices,
+  multiple selection or hidden-files toggle; the dock may group the dialog with Files
+  (its app id); X11 parenting has no test with a real Xwayland window.

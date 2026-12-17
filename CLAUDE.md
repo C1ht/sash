@@ -483,6 +483,29 @@ change this file without the owner's approval.
 - Steps F1 (browsing), F2 (file operations, Trash with Undo, drag and drop), F3 (tabs
   and drives); a report and a STOP after each.
 
+## File dialog (owner, 2026-12-17)
+
+- docs/file-chooser-investigation.md, the owner's answers all as recommended. sash-shell
+  serves org.freedesktop.impl.portal.FileChooser (the Access pattern); the dialog is
+  /usr/bin/sash-files --file-chooser, started by sash-wm in its own FileChooser role
+  (read the settings, ask for blur; no sash_files_v1, no relays, not counted in Files'
+  16 windows) through the shell-only `start_file_chooser(fd, x11_parent)` request
+  (sash_shell_v1 version 19). sash-wm hands the socket on unread; the shell and the
+  dialog talk over it in a capped format. At most 8 dialogs; none while locked.
+- The dialog is a modal child of the asking window (an imported xdg-foreign handle, or
+  an X11 window); a dialog-role window always floats, centred when it has no parent. It
+  takes focus with a token the shell asks for only when the asking app's window is
+  focused.
+- Only local file:// URIs of what the user chose are returned; `writable` is never
+  sent; paths, names, filters, choices and app ids are client text, never logged or
+  recorded. Recent only while privacy.recent_files is on; the dialog writes no recent
+  entry. Hidden files: a toggle in the dialog, off each time. Mounted drives only (no
+  UDisks2 in the dialog role). SaveFiles name clashes get unique names without asking;
+  "Replace <name>?" is the only confirmation.
+- FileChooser goes into sash.portal and sash-portals.conf (`sash;gtk`) only in C3.
+  Steps C1 (plumbing and a minimal Open, built), C2 (Open in full), C3 (Save and
+  SaveFiles); a report and a STOP after each.
+
 ## Software (owner, 2026-12-14)
 
 - docs/app-store-investigation.md, with the owner's answers. The crate and binary
@@ -1915,6 +1938,12 @@ change this file without the owner's approval.
   (at most once a minute). The shell logs a main-loop dispatch over 500 ms with its
   phase, and its stderr goes to sash-wm's stdout (the session log).
 
+- A launched or autostarted app inherits no descriptor but stdin, stdout and stderr
+  (sash-ui marks the rest close-on-exec), and sash-wm cuts a privileged program's
+  connection when its process exits, even if another process still holds the
+  descriptor (owner, 2026-12-17: an autostarted app held the shell's connection, so the
+  shell was never restarted after an update).
+
 ## Layer-shell (owner, after M12; built in M13b)
 
 - Usable area: the output minus the exclusive zones. Tiles, snap zones,
@@ -2548,6 +2577,10 @@ change this file without the owner's approval.
   and resends it on a change; wl_output.scale and wl_surface.preferred_buffer_scale carry
   its ceiling. `org_kde_kwin_server_decoration_manager` (version 1): Server mode gets
   Sash's bar, Client mode is honoured (GTK asks Client for header-bar windows).
+- The session's display (owner, 2026-12-17): the shell, when sash-wm runs the session,
+  sends WAYLAND_DISPLAY, DISPLAY, XDG_CURRENT_DESKTOP and XDG_SESSION_TYPE to the
+  bus's activation environment and systemd's user manager, so services started on
+  demand (the GTK file chooser behind "Save as") find the display.
 - From 2026-12-17, the shell only: `ext_image_copy_capture_manager_v1` with the output
   and toplevel capture sources (version 1; see "Screen sharing").
 

@@ -25,7 +25,7 @@ use smithay::{
                 zxdg_imported_v2::ZxdgImportedV2, zxdg_importer_v2::ZxdgImporterV2,
             },
         },
-        wayland_server::{DisplayHandle, protocol::wl_surface::WlSurface},
+        wayland_server::{DisplayHandle, Resource, protocol::wl_surface::WlSurface},
     },
     wayland::{
         compositor,
@@ -73,6 +73,7 @@ fn is_modal(surface: &WlSurface) -> bool {
 impl Sash {
     /// The modal dialog shown for `parent` (the newest), if any.
     fn modal_dialog_of(&self, parent: WindowId) -> Option<WindowId> {
+        let parent_id = parent;
         let parent = self
             .windows
             .by_id(parent)?
@@ -86,7 +87,14 @@ impl Sash {
             .filter(|m| m.mapped && layout.contains(m.id) && !layout.is_minimized(m.id))
             .filter(|m| {
                 m.window.toplevel().is_some_and(|t| {
-                    t.parent().as_ref() == Some(&parent) && is_modal(t.wl_surface())
+                    // A file dialog's X11 parent (file_chooser.rs) counts as its parent.
+                    let x11_child = || {
+                        t.wl_surface()
+                            .client()
+                            .is_some_and(|c| self.file_chooser_x11_parent(&c) == Some(parent_id))
+                    };
+                    (t.parent().as_ref() == Some(&parent) || x11_child())
+                        && is_modal(t.wl_surface())
                 })
             })
             .last()

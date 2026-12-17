@@ -114,6 +114,16 @@ Therefore:
   any pipe, which can then write on the privileged connection. A first-party client
   must never do that; the test `a_privileged_clients_own_descriptor_never_becomes_a_connection`
   shows both paths and that no connection is added.
+- The file dialog (owner, 2026-12-17; step C1): `sash_shell_v1.start_file_chooser`
+  (version 19, the shell only) takes a socket and hands it, as an inherited descriptor,
+  only to /usr/bin/sash-files started from the fixed list in the dialog role; sash-wm
+  checks that it is a socket and never reads, keeps or connects it (its copy is closed
+  after the spawn; refused ones are closed at once). It is the dialog's line to the
+  shell, not a Wayland connection: the dialog's Wayland connection is its own
+  privileged socket, made by sash-wm as for every started program. The dialog role
+  (`Role::FileChooser`) may read the settings and ask for blur, nothing else; it is not
+  one of Files' copies, so it gets no sash_files_v1 and no paths. Tested by
+  tests::file_chooser.
 
 Cost (recorded by the owner): no third-party bars, launchers or wallpaper tools.
 

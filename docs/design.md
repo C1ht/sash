@@ -892,6 +892,26 @@ with tabs (F3).
     the defaults show and the file is never written), "Favourites cannot be changed:
     the bookmarks file is a link" (a link is never replaced by a file).
 
+FILE DIALOG (PROPOSAL, owner 2026-12-17, docs/file-chooser-investigation.md; step C1
+as built; logical px at 1x)
+
+- Files' window in the dialog role, under Sash's bar (option A; the title is the
+  app's, as client text). 987 x 610, at least 610 x 377 (PROPOSAL). Window glass as
+  Files (radius 13; the glass-off surface without blur).
+- C1 (a minimal Open, until C2 brings Files' sidebar, list and path bar): the
+  toolbar as Files' (55 high, padding 0 13, gap 8, a hairline below) with a parent
+  folder button (34 x 34, radius 8, white 8%, glyph 17, 62% when there is no parent)
+  and the folder's path (13, the label style; under the home folder it starts with
+  `~`, as Files' path bar). The list: rows 34 high, radius 8, a symbol 21 (folder or
+  file) and the name (13), folders first, hidden files left out; the selected row
+  the selected overlay. In folder mode only folders show.
+- Footer 55 high (PROPOSAL), a hairline above, padding 0 21, gap 8: at the right
+  Cancel (a button 34 high) and the accent button (the app's label, else "Open", or
+  "Select" in folder mode), disabled while nothing is chosen. C2 adds the filter
+  picker on the left and, for Save, the name field.
+- Keys: Up, Down, Home, End move the selection; Enter opens a folder or chooses a
+  file; Backspace goes up; Escape cancels. A double click opens or chooses.
+
 SOFTWARE (owner, 2026-12-14, from the mockup 16; logical px at 1x)
 
 The window: the mockup draws 1500 x 1000 with its own 55-high top row holding the
@@ -1474,8 +1494,70 @@ arrow, [8, the app list], 8, brightness, 13, [Now playing, 13], the bottom row.
 - Now playing: 55 high, radius 13, white 8%, padding 0 13 0 10; cover 34 (the
   player's icon without one), title 13/600 over artist 13 secondary, then previous
   17, play or pause 21, next 17, 10 apart. Only while something plays or is paused.
+  The cover's corners: radius 8 (PROPOSAL, 2026-12-17: the radius rule, min(34 x
+  0.236, 21) = 8; the mockup gives none). The player's icon is not cut. The lock
+  screen's art keeps its own values (55, radius 13; the 1 x 1 widget 44, radius 13).
 - Not built: the 160 ms list opening and the panel growing upward as one motion
   (the panel takes its new height at once).
+
+QUICK SETTINGS LISTS (mockup 50, owner, 2026-12-17; PROPOSAL where the mockup gives no
+value; logical px at 1x)
+- The Wi-Fi and Bluetooth tiles each have an arrow: the tile's last 34, as tall as the
+  tile, a target of its own holding a 15 chevron (the tile's secondary text level); no
+  outline at rest. A click on the tile switches it, a click on the arrow opens the
+  list; the name and the state end 4 before the arrow (gap 10, margin -6) and shorten
+  with three dots. An off tile keeps its arrow. Under the pointer the arrow takes
+  sash-ui's hover (the overlay at 5% and a hairline) with radius 13 on all corners:
+  the mockup's on-accent 12% with only the right corners rounded is not drawn (known).
+- The page replaces the panel: 377 x 490 (padding 21, the content at least 448), the
+  same glass; it grows upward for an open row and stops 21 below the top of the screen.
+- Header 34 high, 10 apart: back 34 square, radius 13, white 8%, chevron 15; the title
+  17/600; the switch 44 x 25 (sash-ui's toggle).
+- 13 below, what is connected: an accent tile 55 high, radius 13, padding 0 13, gap 10:
+  the glyph 21 and the name 13/600 in the on-accent text, the state 13 in the on-accent
+  secondary ("Connected, secured", "Connected", "Connecting...", "Connected, battery
+  80%"), and Disconnect: 28 high, radius 7, padding 0 10, 13/600 on-accent, its fill the
+  on-accent token at 12%. Several connected devices: one tile each, 8 apart.
+- A section: 13 above, its name 13/500 at the secondary level, 21 high, padding 0 5;
+  then the list: white 8%, radius 13, padding 5; rows 34 high, radius 8, padding 0 8,
+  gap 10: the glyph 21 (the text level), the name 13/500 (one line, three dots), at the
+  end a 15 lock (the tertiary level) on a secured network, or a word at the secondary
+  level ("Pair", "Could not connect", "Not supported"), or the busy glyph 15 and
+  "Connecting" / "Pairing".
+- Signal: three arcs; the ones a network lacks at 35% of the glyph's opacity (the
+  mockup: white 30% next to 85%); one arc from any signal, two from 40%, three from 70%
+  (as the status button).
+- Wi-Fi: the connected tile, a Wired row in a list of its own while a cable is in (the
+  cable glyph, "Wired", its state), "Known networks", "Other networks". Bluetooth: the
+  connected tiles, "Your devices", "Nearby". Glyphs from the mockup: headphones
+  (connected audio), earbuds (audio in the lists), keyboard, mouse, phone, a screen
+  (display); a computer the Desktop symbol, anything else the Bluetooth symbol.
+- The open row (a password, or a pairing's question): white 8%, radius 8, padding 0 8
+  8; its name line 34 (the name 13/600), then the field 34 (sash-ui's compact field:
+  white 8%, radius 8; the mockup's black 22% with a 1.5 accent line has no token, the
+  focus ring shows focus), the eye 34 square beside it (glyph 17, secondary), 8, then
+  Cancel (white 8%, 13/500) and the action (the accent, 13/600 on-accent; Connect,
+  Pair, Confirm) 34 high, radius 8, 8 apart, sharing the width. A wrong password opens
+  the row again with the placeholder "Wrong password, try again". A pairing asks
+  "Does the device show 123456?" (Cancel, Confirm), or for the PIN or the code (a field,
+  Cancel, Pair), or shows "Type 123456 on the device, then Enter" (Cancel).
+- The bottom: "Network settings" / "Bluetooth settings", the All settings pill (34 high,
+  radius 8, glyph 15, padding 0 13, gap 8) at the bottom of the 448, at least 13 below
+  the lists. It opens Settings (there is no way yet to open it at a page).
+- Switched off: one line at the secondary level in the lists' place ("Wi-Fi is off.",
+  "Bluetooth is off.", or "... is off by a switch on the computer." with the switch
+  unavailable). Nothing found yet: "Looking for networks..." / "Looking for devices...".
+- Behaviour: opening the Wi-Fi page asks for a scan, the Bluetooth page starts a search
+  (stopped on Back, on closing, or after 120 s); both are read again every 3 s while
+  quick settings is open; rows keep the places they were first shown in while the page
+  is open. A known network joins with one click; a new open network at once; a new
+  secured one opens its row (Enter connects, Escape closes the row). A device of yours
+  connects with one click and moves into an accent tile once connected; Pair pairs,
+  trusts and connects. Back or Escape returns to the panel (the focus on the arrow); a
+  second Escape closes it.
+- Keyboard: each list is one tab stop, the arrows walk its rows (Tab walks the open row's
+  field and buttons); the lower list shows what fits and scrolls one row at a time with
+  the wheel, or with the arrow keys past its first or last row shown.
 
 GALLERY (owner, 2026-12-15, from the mockup 25 "Photos app": Library, Viewer, Video,
 Edit; the app is called Gallery; logical px at 1x)
