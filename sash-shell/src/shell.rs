@@ -88,6 +88,8 @@ const CLOCK_TIMER: u64 = 1;
 const KEEP_AWAKE_TIMER: u64 = 2;
 /// The system thread's wake (a reply is waiting).
 const SYSTEM_WAKE: u64 = 3;
+/// "Show in folder" arrived (file_manager.rs).
+const FILE_MANAGER_WAKE: u64 = 44;
 /// A level the user just set wins over replies this long (older reads in flight).
 const LEVEL_HOLD: Duration = Duration::from_secs(1);
 /// Do not disturb as sash-wm relays it (never stored; owner, 2026-12-16).
@@ -323,6 +325,8 @@ pub struct Shell {
     tray: Option<crate::tray::watcher::Tray>,
     /// The desktop portal's Settings backend (main only: the session bus).
     portal: Option<crate::portal::Portal>,
+    /// "Show in folder" (org.freedesktop.FileManager1; main.rs only).
+    file_manager: Option<crate::file_manager::FileManager>,
     /// The tray items, in registration order.
     tray_items: Vec<crate::tray::Item>,
     /// Activation tokens asked for by a tray click or a tray menu entry.
@@ -500,6 +504,12 @@ impl Shell {
         self
     }
 
+    /// "Show in folder" for apps (sash-shell's main: the session bus).
+    pub fn with_file_manager(mut self, fm: Option<crate::file_manager::FileManager>) -> Self {
+        self.file_manager = fm;
+        self
+    }
+
     /// Where screen casts' frames go (tests: a fake; no PipeWire).
     pub fn with_producer(mut self, producer: Box<dyn crate::screencast::Producer>) -> Self {
         self.producer = producer;
@@ -557,6 +567,7 @@ impl Shell {
             notifications: None,
             tray: None,
             portal: None,
+            file_manager: None,
             tray_items: Vec::new(),
             tray_clicks: HashMap::new(),
             tray_menu: None,
@@ -684,6 +695,7 @@ impl Shell {
         self.start_tray(ctl);
         self.start_polkit(ctl);
         self.start_portal(ctl);
+        self.start_file_manager(ctl);
         self.start_casts(ctl);
         self.start_logind(ctl);
         self.start_media(ctl);
@@ -2331,6 +2343,42 @@ impl Shell {
         }
     }
 
+    fn start_file_manager(&mut self, ctl: &mut Ctl) {
+        if let Some(fm) = &self.file_manager {
+            let waker = ctl.waker();
+            fm.set_wake(move || waker.wake(FILE_MANAGER_WAKE));
+        }
+        self.show_in_folder(ctl);
+    }
+
+    /// Shows what apps asked to show in a folder (owner, 2026-12-18): with the folder's
+    /// default app, Files through sash-wm (file_manager.rs).
+    fn show_in_folder(&mut self, ctl: &mut Ctl) {
+        use crate::file_manager::{Route, route};
+        let Some(fm) = &self.file_manager else {
+            return;
+        };
+        let shows = fm.take();
+        if shows.is_empty() {
+            return;
+        }
+        let lists = recent_files::mimeapps_lists();
+        for show in shows {
+            match route(&self.apps, &lists, ctl.has_files(), &show) {
+                Route::Files(path) => ctl.open_in_files(&path),
+                Route::StartFiles => self.open_files(ctl),
+                Route::Launch(app) => {
+                    apps::launch_with(
+                        &self.apps.entries[app],
+                        &[show.folder.as_str()],
+                        show.token.as_deref(),
+                    );
+                }
+                Route::BuiltIn(app) => self.start_app_from(app, None, ctl),
+            }
+        }
+    }
+
     /// Brings the Software window forward, or asks sash-wm to start Software.
     fn open_software(&mut self, ctl: &mut Ctl) {
         let open = self
@@ -3502,6 +3550,9 @@ impl Shell {
                 }
                 if tag == update::UPDATE_WAKE {
                     self.update_woken(ctl);
+                }
+                if tag == FILE_MANAGER_WAKE {
+                    self.show_in_folder(ctl);
                 }
             }
         }

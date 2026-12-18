@@ -31,7 +31,7 @@ use sash_ui::{
 mod actions;
 mod devices;
 mod favourites;
-mod path_bar;
+pub mod path_bar;
 mod tabs;
 pub use tabs::MAX_TABS;
 

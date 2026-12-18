@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! The file dialog (step C1) as drawn and driven (CPU, no compositor): the folder as a
-//! list (folders first, hidden files left out), the keys and the pointer, Open and
-//! Cancel, folder mode, hostile names, the answer over a socket, every control named,
-//! and goldens dark and light at scales 1, 1.5 and 2 (SASH_UI_BLESS=1 writes them; each
-//! is looked at before it is kept). Made-up folders under the temporary directory only.
+//! The file dialog (steps C1, C2 and C3) as drawn and driven (CPU, no compositor): the
+//! folder as a list or a grid (folders first, hidden files left out until shown), the
+//! keys and the pointer, Open and Cancel, folder mode, several files, filters, the
+//! app's choices, the path typed, search, the sidebar (favourites, Recent, drives),
+//! hostile names, a huge folder, the answer over a socket, every control named; Save
+//! (the name and its stem, the reasons, "Replace <name>?", New folder), SaveFiles'
+//! unique names; and goldens dark and light (SASH_UI_BLESS=1 writes them; each is
+//! looked at before it is kept). Made-up folders under the temporary directory only.
 
 use std::{
     ffi::OsString,
@@ -46,8 +49,25 @@ fn folder(root: &Path) -> PathBuf {
         std::fs::write(dir.join(f), b"x").unwrap();
     }
     std::fs::write(dir.join("Letters/Hello.txt"), b"x").unwrap();
+    // Fixed times (noon UTC, a past year: the same date in every time zone).
+    for name in [
+        "Letters",
+        "Invoices",
+        "Notes.txt",
+        "Budget 2026.ods",
+        "b.txt",
+        ".hidden",
+    ] {
+        std::fs::File::open(dir.join(name))
+            .unwrap()
+            .set_modified(std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(WHEN))
+            .unwrap();
+    }
     dir
 }
+
+/// 3 April 2025, 12:00 UTC (as Files' window tests use).
+const WHEN: u64 = 1_743_681_600;
 
 fn ask_in(dir: &Path) -> wire::Ask {
     wire::Ask {
@@ -82,14 +102,21 @@ fn key(app: &mut ChooserApp, k: Key) {
 
 fn named(app: &ChooserApp, name: &str) -> sash_ui::tree::NodeId {
     let client = sash_text::ClientText::new(name.as_bytes());
-    app.ui
-        .semantics()
-        .into_iter()
-        .find_map(|s| match s.name {
-            Some(sash_ui::Text::Own(o)) if o == name => Some(s.id),
-            Some(sash_ui::Text::Client(c)) if *c == client => Some(s.id),
-            _ => None,
+    let all = app.ui.semantics();
+    let matching: Vec<_> = all
+        .iter()
+        .filter(|s| match s.name {
+            Some(sash_ui::Text::Own(o)) => o == name,
+            Some(sash_ui::Text::Client(c)) => *c == client,
+            _ => false,
         })
+        .collect();
+    // A control before a label of the same name (a picker's label beside it).
+    matching
+        .iter()
+        .find(|s| s.focusable)
+        .or(matching.first())
+        .map(|s| s.id)
         .unwrap_or_else(|| panic!("a control named {name}"))
 }
 
@@ -134,7 +161,7 @@ fn keys_choose_a_file_and_enter_a_folder() {
     let s = Scratch::new("keys");
     let dir = folder(&s.0);
     let mut app = app(&s.0, ask_in(&dir));
-    assert!(app.chosen().is_none(), "nothing chosen: Open is off");
+    assert!(app.chosen().is_empty(), "nothing chosen: Open is off");
     // Enter on a folder goes into it; Backspace back up.
     key(&mut app, Key::Down);
     key(&mut app, Key::Down);
@@ -159,7 +186,7 @@ fn the_pointer_double_click_opens_and_the_buttons_answer() {
     // A single click selects; Open answers with it.
     let mut a = app(&s.0, ask_in(&dir));
     click(&mut a, "b.txt", Duration::from_secs(1));
-    assert_eq!(a.chosen(), Some(dir.join("b.txt")));
+    assert_eq!(a.chosen(), vec![dir.join("b.txt")]);
     assert!(a.answered.is_none());
     click(&mut a, "Open", Duration::from_secs(2));
     assert_eq!(uris(&a), vec![sash_files::uri::to_uri(&dir.join("b.txt"))]);
@@ -229,6 +256,9 @@ fn the_answer_goes_over_the_socket() {
     let s = Scratch::new("socket");
     let dir = folder(&s.0);
     let (mut shell, dialog) = UnixStream::pair().unwrap();
+    shell
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
     let mut a = ChooserApp::new(ask_in(&dir), None, Some(dialog)).with_loader(loader(&s.0));
     a.set_size(SIZE);
     key(&mut a, Key::End);
@@ -349,5 +379,784 @@ fn goldens_of_the_dialog() {
             );
             golden(&name, &pixels, w, h);
         }
+    }
+}
+
+fn modifiers(app: &mut ChooserApp, ctrl: bool, shift: bool) {
+    send(
+        app,
+        Input::Modifiers(sash_ui::Modifiers {
+            ctrl,
+            shift,
+            alt: false,
+        }),
+        Duration::ZERO,
+    );
+}
+
+fn glob(name: &str, pattern: &str) -> wire::Filter {
+    wire::Filter {
+        name: name.into(),
+        patterns: vec![wire::Pattern::Glob(pattern.into())],
+    }
+}
+
+/// Hidden files show with the toggle (and Ctrl+H), and every dialog starts without.
+#[test]
+fn hidden_files_show_only_when_asked() {
+    let s = Scratch::new("hidden");
+    let dir = folder(&s.0);
+    let mut a = app(&s.0, ask_in(&dir));
+    assert!(!a.names().contains(&".hidden".to_owned()));
+    click(&mut a, "Show hidden files", Duration::from_secs(1));
+    assert!(a.show_hidden);
+    assert!(a.names().contains(&".hidden".to_owned()));
+    send(&mut a, Input::Shortcut('h'), Duration::from_secs(2));
+    assert!(!a.names().contains(&".hidden".to_owned()));
+    let b = app(&s.0, ask_in(&dir));
+    assert!(!b.show_hidden, "off each time");
+}
+
+/// The app's filters: a picker (by keys and by the pointer), folders always shown, the
+/// chosen filter echoed in the answer; a MIME filter through Files' type database.
+#[test]
+fn filters_are_a_picker_and_echoed() {
+    let s = Scratch::new("filters");
+    let dir = folder(&s.0);
+    let mut ask = ask_in(&dir);
+    let text = glob("Text files", "*.txt");
+    let sheets = glob("Spreadsheets", "*.ods");
+    ask.filters = vec![text.clone(), sheets.clone()];
+    ask.current_filter = Some(sheets.clone());
+    let mut a = app(&s.0, ask);
+    assert_eq!(a.filter, Some(1), "the app's current filter");
+    assert_eq!(a.names(), ["Invoices", "Letters", "Budget 2026.ods"]);
+    // The picker by keys: Enter opens it, Up and Enter choose.
+    let picker = named(&a, "File type");
+    a.ui.set_focus(Some(picker));
+    key(&mut a, Key::Enter);
+    assert!(a.menu_open());
+    assert!(a.ui.issues().is_empty(), "{:?}", a.ui.issues());
+    key(&mut a, Key::Up);
+    key(&mut a, Key::Enter);
+    assert!(!a.menu_open());
+    assert_eq!(a.filter, Some(0));
+    assert_eq!(a.names(), ["Invoices", "Letters", "b.txt", "Notes.txt"]);
+    // And by the pointer; Escape closes it without a change; a press outside too.
+    click(&mut a, "File type", Duration::from_secs(1));
+    assert!(a.menu_open());
+    key(&mut a, Key::Escape);
+    assert!(!a.menu_open());
+    assert!(
+        a.answered.is_none(),
+        "Escape closed the menu, not the dialog"
+    );
+    click(&mut a, "File type", Duration::from_secs(2));
+    click(&mut a, "Spreadsheets", Duration::from_secs(3));
+    assert_eq!(a.filter, Some(1));
+    click(&mut a, "Budget 2026.ods", Duration::from_secs(4));
+    click(&mut a, "Open", Duration::from_secs(5));
+    match &a.answered {
+        Some(wire::Answer::Chosen { current_filter, .. }) => {
+            assert!(
+                current_filter.as_ref() == Some(&sheets),
+                "the chosen filter echoed"
+            )
+        }
+        other => panic!("not chosen: {other:?}"),
+    }
+
+    // A MIME filter, the type from the database.
+    let db = s.0.join("mime");
+    std::fs::create_dir_all(&db).unwrap();
+    std::fs::write(db.join("globs2"), "50:text/plain:*.txt\n").unwrap();
+    let mut ask = ask_in(&dir);
+    ask.current_filter = Some(wire::Filter {
+        name: "Text".into(),
+        patterns: vec![wire::Pattern::Mime("text/*".into())],
+    });
+    let a = ChooserApp::new(ask, None, None)
+        .with_loader(loader(&s.0))
+        .with_mime(sash_files::mime::Mime::load(&db));
+    assert_eq!(a.filter, Some(0), "a current filter alone is offered");
+    assert_eq!(a.names(), ["Invoices", "Letters", "b.txt", "Notes.txt"]);
+}
+
+/// Several files with Ctrl and Shift (and Ctrl+A) only when the app allows it.
+#[test]
+fn several_files_only_when_allowed() {
+    let s = Scratch::new("multiple");
+    let dir = folder(&s.0);
+    let mut ask = ask_in(&dir);
+    ask.multiple = true;
+    let mut a = app(&s.0, ask);
+    click(&mut a, "b.txt", Duration::from_secs(1));
+    modifiers(&mut a, true, false);
+    click(&mut a, "Notes.txt", Duration::from_secs(3));
+    modifiers(&mut a, false, false);
+    assert_eq!(a.chosen(), vec![dir.join("b.txt"), dir.join("Notes.txt")]);
+    // Shift: the range from the anchor; folders in it are not files.
+    click(&mut a, "Invoices", Duration::from_secs(5));
+    modifiers(&mut a, false, true);
+    click(&mut a, "Budget 2026.ods", Duration::from_secs(7));
+    modifiers(&mut a, false, false);
+    assert_eq!(a.selected.len(), 4);
+    assert_eq!(
+        a.chosen(),
+        vec![dir.join("b.txt"), dir.join("Budget 2026.ods")]
+    );
+    send(&mut a, Input::Shortcut('a'), Duration::from_secs(8));
+    assert_eq!(a.chosen().len(), 3);
+    key(&mut a, Key::Enter);
+    assert_eq!(uris(&a).len(), 3, "Enter answers with all of them");
+
+    // Not allowed: the modifiers choose one.
+    let mut a = app(&s.0, ask_in(&dir));
+    click(&mut a, "b.txt", Duration::from_secs(1));
+    modifiers(&mut a, true, false);
+    click(&mut a, "Notes.txt", Duration::from_secs(3));
+    send(&mut a, Input::Shortcut('a'), Duration::from_secs(4));
+    assert_eq!(a.chosen(), vec![dir.join("Notes.txt")]);
+}
+
+/// Folder mode with several: the chosen folders.
+#[test]
+fn several_folders_in_folder_mode() {
+    let s = Scratch::new("folders-multiple");
+    let dir = folder(&s.0);
+    let mut ask = ask_in(&dir);
+    ask.directory = true;
+    ask.multiple = true;
+    let mut a = app(&s.0, ask);
+    named(&a, "Select");
+    key(&mut a, Key::Down);
+    modifiers(&mut a, false, true);
+    key(&mut a, Key::Down);
+    modifiers(&mut a, false, false);
+    click(&mut a, "Select", Duration::from_secs(1));
+    assert_eq!(
+        uris(&a),
+        vec![
+            sash_files::uri::to_uri(&dir.join("Invoices")),
+            sash_files::uri::to_uri(&dir.join("Letters")),
+        ]
+    );
+}
+
+/// The app's choices: a checkbox and a picker, their values in the answer.
+#[test]
+fn choices_are_checkboxes_and_pickers() {
+    let s = Scratch::new("choices");
+    let dir = folder(&s.0);
+    let mut ask = ask_in(&dir);
+    ask.choices = vec![
+        wire::Choice {
+            id: "ro".into(),
+            label: "Open read only".into(),
+            options: Vec::new(),
+            initial: "".into(),
+        },
+        wire::Choice {
+            id: "enc".into(),
+            label: "Encoding".into(),
+            options: vec![
+                ("utf8".into(), "Unicode".into()),
+                ("latin1".into(), "Western".into()),
+            ],
+            initial: "latin1".into(),
+        },
+    ];
+    let mut a = app(&s.0, ask);
+    assert_eq!(a.choice_values, ["false", "latin1"]);
+    assert!(a.ui.issues().is_empty(), "{:?}", a.ui.issues());
+    click(&mut a, "Open read only", Duration::from_secs(1));
+    click(&mut a, "Encoding", Duration::from_secs(2));
+    assert!(a.menu_open());
+    click(&mut a, "Unicode", Duration::from_secs(3));
+    assert_eq!(a.choice_values, ["true", "utf8"]);
+    click(&mut a, "Notes.txt", Duration::from_secs(4));
+    click(&mut a, "Open", Duration::from_secs(5));
+    match &a.answered {
+        Some(wire::Answer::Chosen { choices, .. }) => assert_eq!(
+            choices,
+            &vec![
+                ("ro".to_owned(), "true".to_owned()),
+                ("enc".to_owned(), "utf8".to_owned())
+            ]
+        ),
+        other => panic!("not chosen: {other:?}"),
+    }
+}
+
+/// The path typed (Ctrl+L): `~`, absolute, a file chooses it, nonsense says so.
+#[test]
+fn a_typed_path_goes_there() {
+    let s = Scratch::new("path");
+    let dir = folder(&s.0);
+    let mut a = ChooserApp::new(ask_in(&dir), Some(s.0.clone()), None).with_loader(loader(&s.0));
+    a.set_size(SIZE);
+    send(&mut a, Input::Shortcut('l'), Duration::ZERO);
+    assert_eq!(a.path_text().as_deref(), Some("~/Documents"));
+    a.commit_path("~/Documents/Letters");
+    assert_eq!(a.folder, dir.join("Letters"));
+    a.commit_path(dir.join("Notes.txt").to_str().unwrap());
+    assert_eq!(a.folder, dir);
+    assert_eq!(a.chosen(), vec![dir.join("Notes.txt")]);
+    send(&mut a, Input::Shortcut('l'), Duration::ZERO);
+    a.commit_path("relative/path");
+    assert!(a.message().is_some());
+    assert_eq!(a.folder, dir, "stays");
+    a.commit_path("/nowhere/sash/made-up");
+    assert!(a.message().is_some());
+    // Escape: the crumbs again.
+    key(&mut a, Key::Escape);
+    assert!(a.path_text().is_none());
+    assert!(a.answered.is_none());
+}
+
+/// Search filters the folder by name.
+#[test]
+fn search_filters_by_name() {
+    let s = Scratch::new("search");
+    let dir = folder(&s.0);
+    let mut a = app(&s.0, ask_in(&dir));
+    send(&mut a, Input::Shortcut('f'), Duration::ZERO);
+    a.set_search("tXt");
+    assert_eq!(a.names(), ["b.txt", "Notes.txt"]);
+    a.set_search("nothing like it");
+    assert!(a.names().is_empty());
+    key(&mut a, Key::Escape);
+    assert_eq!(a.names().len(), 5, "Escape ends the search");
+}
+
+/// The sidebar: Home, the bookmarks file's folders (those that are there), Recent only
+/// while privacy.recent_files is on, System and the mounted drives.
+#[test]
+fn the_sidebar_shows_places() {
+    let s = Scratch::new("sidebar");
+    let dir = folder(&s.0);
+    let projects = s.0.join("Projects");
+    std::fs::create_dir_all(&projects).unwrap();
+    let book = s.0.join("bookmarks");
+    std::fs::write(
+        &book,
+        format!(
+            "{} Work\n{}\nfile:///nowhere/sash/gone\n",
+            sash_files::uri::to_uri(&projects),
+            sash_files::uri::to_uri(&dir)
+        ),
+    )
+    .unwrap();
+    let table = s.0.join("mounts");
+    std::fs::write(
+        &table,
+        "/dev/sda2 / ext4 rw 0 0\n/dev/sdb1 /run/media/someone/Stick\\040A vfat rw 0 0\n",
+    )
+    .unwrap();
+    let recent = s.0.join("recently-used.xbel");
+    std::fs::write(
+        &recent,
+        format!(
+            "<?xml version=\"1.0\"?><xbel version=\"1.0\"><bookmark href=\"{}\" \
+             added=\"2026-11-01T10:00:00Z\" modified=\"2026-11-01T10:00:00Z\" \
+             visited=\"2026-11-01T10:00:00Z\"></bookmark></xbel>",
+            sash_files::uri::to_uri(&dir.join("Notes.txt"))
+        ),
+    )
+    .unwrap();
+    let mut a = ChooserApp::new(ask_in(&dir), Some(s.0.clone()), None)
+        .with_loader(loader(&s.0))
+        .with_bookmarks(&book)
+        .with_mounts(&table)
+        .with_recent(Some(recent));
+    a.set_size(SIZE);
+    for name in ["Home", "Work", "Documents", "System", "Stick A", "Recent"] {
+        named(&a, name);
+    }
+    assert!(a.ui.issues().is_empty(), "{:?}", a.ui.issues());
+    click(&mut a, "Work", Duration::from_secs(1));
+    assert_eq!(a.folder, projects);
+    click(&mut a, "Recent", Duration::from_secs(2));
+    assert_eq!(a.names(), ["Notes.txt"]);
+    click(&mut a, "Back", Duration::from_secs(3));
+    assert_eq!(a.folder, projects);
+    click(&mut a, "Forward", Duration::from_secs(4));
+    assert_eq!(a.names(), ["Notes.txt"]);
+    // Recent turned off: it leaves the sidebar and the window.
+    a.set_value_for_tests("privacy.recent_files", "off");
+    assert_eq!(a.folder, projects);
+    assert_eq!(a.names(), Vec::<String>::new(), "the empty Projects folder");
+    let still =
+        a.ui.semantics()
+            .into_iter()
+            .any(|x| matches!(x.name, Some(sash_ui::Text::Own(o)) if o == "Recent"));
+    assert!(!still, "no Recent while off");
+}
+
+/// The grid and the keys in it.
+#[test]
+fn the_grid_and_its_keys() {
+    let s = Scratch::new("grid");
+    let dir = folder(&s.0);
+    let mut a = app(&s.0, ask_in(&dir));
+    click(&mut a, "Grid view", Duration::from_secs(1));
+    assert!(a.grid);
+    a.ui.set_focus(None);
+    // The first arrow takes the first item (Invoices), then one cell each.
+    for _ in 0..4 {
+        key(&mut a, Key::Right);
+    }
+    assert_eq!(a.chosen(), vec![dir.join("Budget 2026.ods")]);
+    assert!(a.ui.issues().is_empty(), "{:?}", a.ui.issues());
+    click(&mut a, "List view", Duration::from_secs(2));
+    assert!(!a.grid);
+}
+
+/// A folder of many thousands of entries: shown, scrolled, and the last one chosen.
+#[test]
+fn a_huge_folder() {
+    let s = Scratch::new("huge");
+    let dir = s.0.join("many");
+    std::fs::create_dir_all(&dir).unwrap();
+    for i in 0..5000 {
+        std::fs::write(dir.join(format!("file {i}.txt")), b"").unwrap();
+    }
+    let started = std::time::Instant::now();
+    let mut a = app(&s.0, ask_in(&dir));
+    assert_eq!(a.names().len(), 5000);
+    key(&mut a, Key::End);
+    key(&mut a, Key::Enter);
+    assert_eq!(
+        uris(&a),
+        vec![sash_files::uri::to_uri(&dir.join("file 4999.txt"))]
+    );
+    assert!(started.elapsed() < Duration::from_secs(30));
+}
+
+/// Before `start`, an unread dialog has read nothing (the worker reads after it).
+#[test]
+fn an_unread_dialog_reads_nothing_before_it_starts() {
+    let s = Scratch::new("unread");
+    let dir = folder(&s.0);
+    let a = ChooserApp::unread(ask_in(&dir), None, None).with_loader(loader(&s.0));
+    assert!(a.loading());
+    assert!(a.names().is_empty());
+}
+
+/// The fuller dialog (grid, a filter, choices, a drive), dark and light at scale 1;
+/// the filter's menu open, dark.
+#[test]
+fn goldens_of_the_full_dialog() {
+    let s = Scratch::new("golden-full");
+    let root = s.0.clone();
+    let dir = folder(&root);
+    let table = root.join("mounts");
+    std::fs::write(&table, "/dev/sdb1 /run/media/someone/Stick vfat rw 0 0\n").unwrap();
+    let mut ask = ask_in(&dir);
+    ask.multiple = true;
+    ask.filters = vec![glob("All files", "*"), glob("Text files", "*.txt")];
+    ask.choices = vec![wire::Choice {
+        id: "ro".into(),
+        label: "Open read only".into(),
+        options: Vec::new(),
+        initial: "true".into(),
+    }];
+    for (light, menu) in [(false, false), (true, false), (false, true)] {
+        let mut a = ChooserApp::new(ask.clone(), Some(root.clone()), None)
+            .with_loader(loader(&root))
+            .with_mounts(&table);
+        a.set_size(SIZE);
+        if light {
+            a.set_value_for_tests("appearance", "light");
+        }
+        click(&mut a, "Grid view", Duration::from_secs(1));
+        click(&mut a, "b.txt", Duration::from_secs(2));
+        modifiers(&mut a, true, false);
+        click(&mut a, "Notes.txt", Duration::from_secs(4));
+        modifiers(&mut a, false, false);
+        if menu {
+            click(&mut a, "File type", Duration::from_secs(6));
+        }
+        a.ui.advance(Duration::from_secs(10));
+        let (pixels, w, h) = render(&mut a, 1.0);
+        let name = format!(
+            "chooser-full-{}{}-x1",
+            if light { "light" } else { "dark" },
+            if menu { "-menu" } else { "" }
+        );
+        golden(&name, &pixels, w, h);
+    }
+}
+
+// ---- Step C3: Save and SaveFiles ----------------------------------------------------
+
+fn save_in(dir: &Path, name: Option<&str>) -> wire::Ask {
+    wire::Ask {
+        call: wire::Call::Save,
+        title: "Save a file".into(),
+        modal: true,
+        current_folder: Some(dir.as_os_str().as_encoded_bytes().to_vec()),
+        current_name: name.map(str::to_owned),
+        ..wire::Ask::default()
+    }
+}
+
+fn save_files_in(dir: &Path, names: &[&str]) -> wire::Ask {
+    wire::Ask {
+        call: wire::Call::SaveFiles,
+        title: "Save files".into(),
+        modal: true,
+        current_folder: Some(dir.as_os_str().as_encoded_bytes().to_vec()),
+        files: names.iter().map(|n| n.as_bytes().to_vec()).collect(),
+        ..wire::Ask::default()
+    }
+}
+
+fn typed(app: &mut ChooserApp, text: &str) {
+    send(app, Input::Text(text.into()), Duration::ZERO);
+}
+
+/// Save starts in the app's folder with its name, the part before the extension
+/// selected and the keyboard in the field; typing replaces only that part; the
+/// selection survives the folder being read again (a rebuild); the files show (the
+/// filter applies), folders first.
+#[test]
+fn save_starts_with_the_name_and_its_stem_selected() {
+    let s = Scratch::new("save-name");
+    let dir = folder(&s.0);
+    let mut a = app(&s.0, save_in(&dir, Some("Report.odt")));
+    assert_eq!(a.folder, dir);
+    assert_eq!(a.name(), "Report.odt");
+    assert_eq!(a.name_edit().selected_prefix, Some(6));
+    assert_eq!(
+        a.ui.focused(),
+        Some(named(&a, "Name")),
+        "the keyboard is in it"
+    );
+    assert_eq!(
+        a.names(),
+        [
+            "Invoices",
+            "Letters",
+            "b.txt",
+            "Budget 2026.ods",
+            "Notes.txt"
+        ]
+    );
+    // Read again (Ctrl+H twice): the name and its selection stay.
+    send(&mut a, Input::Shortcut('h'), Duration::ZERO);
+    send(&mut a, Input::Shortcut('h'), Duration::ZERO);
+    assert_eq!(a.name_edit().selected_prefix, Some(6));
+    a.ui.set_focus(Some(named(&a, "Name")));
+    typed(&mut a, "May");
+    assert_eq!(a.name(), "May.odt");
+    // A name with no extension: all of it selected.
+    let b = app(&s.0, save_in(&dir, Some("README")));
+    assert!(b.name_edit().all_selected);
+    // No name: empty, Save off until something is typed.
+    let mut c = app(&s.0, save_in(&dir, None));
+    assert_eq!(c.name(), "");
+    assert!(c.ui.tree().is_disabled(named(&c, "Save")));
+    typed(&mut c, "x");
+    assert!(!c.ui.tree().is_disabled(named(&c, "Save")));
+    assert!(c.ui.issues().is_empty(), "{:?}", c.ui.issues());
+}
+
+/// current_file (an existing file): its folder and its name.
+#[test]
+fn save_takes_the_current_file() {
+    let s = Scratch::new("save-current");
+    let dir = folder(&s.0);
+    let mut ask = save_in(&s.0, Some("ignored.txt"));
+    ask.current_file = Some(dir.join("Notes.txt").into_os_string().into_vec());
+    let a = app(&s.0, ask);
+    assert_eq!(a.folder, dir);
+    assert_eq!(a.name(), "Notes.txt");
+    assert_eq!(a.name_edit().selected_prefix, Some(5));
+    // A current file in a folder that is not there: the folder and name the app gave.
+    let mut ask = save_in(&dir, Some("Other.txt"));
+    ask.current_file = Some(b"/nowhere/at/all/x.txt".to_vec());
+    let a = app(&s.0, ask);
+    assert_eq!((a.folder.clone(), a.name()), (dir, "Other.txt".to_owned()));
+}
+
+/// A new name is answered at once with its one URI (Enter in the field or Save); the
+/// dialog makes no file.
+#[test]
+fn save_answers_one_uri_and_makes_nothing() {
+    let s = Scratch::new("save-new");
+    let dir = folder(&s.0);
+    let mut a = app(&s.0, save_in(&dir, Some("Report.odt")));
+    key(&mut a, Key::Enter);
+    assert_eq!(
+        uris(&a),
+        vec![sash_files::uri::to_uri(&dir.join("Report.odt"))]
+    );
+    assert!(!dir.join("Report.odt").exists(), "the app writes it");
+    let mut b = app(&s.0, save_in(&dir, Some("Ny fil æ.txt")));
+    click(&mut b, "Save", Duration::from_secs(1));
+    assert_eq!(
+        uris(&b),
+        vec![sash_files::uri::to_uri(&dir.join("Ny fil æ.txt"))]
+    );
+    // A file clicked gives its name; a double click asks to replace it.
+    let mut c = app(&s.0, save_in(&dir, Some("x.txt")));
+    click(&mut c, "b.txt", Duration::from_secs(1));
+    assert_eq!(c.name(), "b.txt");
+    assert!(c.answered.is_none());
+    click(&mut c, "b.txt", Duration::from_secs(1));
+    assert!(c.asks_to_replace());
+}
+
+/// Names that cannot be used say why in the footer and answer nothing; an existing
+/// folder's name is refused; typing again takes the reason away.
+#[test]
+fn save_refuses_names_with_a_reason() {
+    let s = Scratch::new("save-bad");
+    let dir = folder(&s.0);
+    for (name, reason) in [
+        ("a/b.txt", "A name cannot contain \"/\""),
+        ("..", "\".\" and \"..\" cannot be names"),
+        (".", "\".\" and \"..\" cannot be names"),
+        ("Letters", "A folder has this name"),
+    ] {
+        let mut a = app(&s.0, save_in(&dir, Some(name)));
+        key(&mut a, Key::Enter);
+        assert!(a.answered.is_none(), "{name}");
+        assert!(!a.asks_to_replace());
+        assert_eq!(a.message(), Some(reason), "{name}");
+        typed(&mut a, "x");
+        assert_eq!(a.message(), None, "typing takes it away");
+    }
+    // 200 characters (the field holds at most 255) but 400 bytes.
+    let long = "æ".repeat(200);
+    let mut a = app(&s.0, save_in(&dir, None));
+    a.set_name(&long);
+    assert_eq!(a.name(), long);
+    click(&mut a, "Save", Duration::from_secs(1));
+    assert!(a.answered.is_none());
+    assert_eq!(
+        a.message(),
+        Some("The name is too long (at most 255 bytes)")
+    );
+    // An empty name: Save is off; Enter in the field says why.
+    let mut a = app(&s.0, save_in(&dir, None));
+    key(&mut a, Key::Enter);
+    assert_eq!(a.message(), Some("Type a name"));
+}
+
+/// An existing file: "Replace <name>?" (the only question). Cancel (or Escape) goes
+/// back to the name with nothing answered; Replace answers with the file.
+#[test]
+fn save_asks_before_replacing() {
+    let s = Scratch::new("save-replace");
+    let dir = folder(&s.0);
+    let mut a = app(&s.0, save_in(&dir, Some("Notes.txt")));
+    key(&mut a, Key::Enter);
+    assert!(a.asks_to_replace());
+    named(&a, "Replace Notes.txt?");
+    assert!(a.ui.issues().is_empty(), "{:?}", a.ui.issues());
+    assert_eq!(
+        a.ui.focused(),
+        Some(named(&a, "Cancel")),
+        "the safe answer first"
+    );
+    click(&mut a, "Cancel", Duration::from_secs(1));
+    assert!(!a.asks_to_replace() && a.answered.is_none());
+    assert_eq!(a.ui.focused(), Some(named(&a, "Name")));
+    key(&mut a, Key::Enter);
+    assert!(a.asks_to_replace());
+    key(&mut a, Key::Escape);
+    assert!(!a.asks_to_replace() && a.answered.is_none(), "Escape: back");
+    key(&mut a, Key::Enter);
+    click(&mut a, "Replace", Duration::from_secs(2));
+    assert_eq!(
+        uris(&a),
+        vec![sash_files::uri::to_uri(&dir.join("Notes.txt"))]
+    );
+    assert_eq!(
+        std::fs::read(dir.join("Notes.txt")).unwrap(),
+        b"x",
+        "untouched"
+    );
+}
+
+/// New folder: a row with a free name selected; Enter makes it and Save goes into it;
+/// a taken or bad name says why and the row stays; Escape makes nothing.
+#[test]
+fn save_makes_a_new_folder() {
+    let s = Scratch::new("save-folder");
+    let dir = folder(&s.0);
+    std::fs::create_dir(dir.join("New folder")).unwrap();
+    let mut a = app(&s.0, save_in(&dir, Some("a.txt")));
+    click(&mut a, "New folder", Duration::from_secs(1));
+    assert!(a.new_folder_open());
+    let field = named(&a, "New folder name");
+    assert_eq!(a.ui.focused(), Some(field));
+    assert_eq!(a.ui.field_text(field), Some("New folder 2"), "a free name");
+    assert!(a.ui.field_all_selected(field));
+    typed(&mut a, "Letters");
+    key(&mut a, Key::Enter);
+    assert_eq!(a.message(), Some("That name is already taken"));
+    assert!(a.new_folder_open(), "the row stays");
+    a.ui.set_field_text(named(&a, "New folder name"), "x/y");
+    key(&mut a, Key::Enter);
+    assert_eq!(a.message(), Some("A name cannot contain \"/\""));
+    a.ui.set_field_text(named(&a, "New folder name"), "Drafts");
+    key(&mut a, Key::Enter);
+    assert!(dir.join("Drafts").is_dir());
+    assert_eq!(a.folder, dir.join("Drafts"), "entered");
+    assert_eq!(a.name(), "a.txt", "the name stays");
+    // Escape: nothing made, the dialog stays.
+    click(&mut a, "New folder", Duration::from_secs(2));
+    key(&mut a, Key::Escape);
+    assert!(!a.new_folder_open() && a.answered.is_none());
+    assert_eq!(std::fs::read_dir(dir.join("Drafts")).unwrap().count(), 0);
+    // Folder mode in Open offers it too (the folder is chosen); plain Open does not.
+    let mut ask = ask_in(&dir);
+    ask.directory = true;
+    let mut b = app(&s.0, ask);
+    click(&mut b, "New folder", Duration::from_secs(1));
+    key(&mut b, Key::Enter);
+    assert!(dir.join("New folder 2").is_dir());
+    assert_eq!(b.chosen(), vec![dir.join("New folder 2")]);
+    let c = app(&s.0, ask_in(&dir));
+    let has =
+        c.ui.semantics()
+            .iter()
+            .any(|x| matches!(x.name, Some(sash_ui::Text::Own(n)) if n == "New folder"));
+    assert!(!has, "not in plain Open");
+}
+
+/// SaveFiles: folders only; the shown folder (or the one chosen) with each name, a name
+/// taken in the folder or earlier in the call made unique without asking, in order.
+#[test]
+fn save_files_gives_unique_names_in_order() {
+    let s = Scratch::new("save-files");
+    let dir = folder(&s.0);
+    let mut a = app(
+        &s.0,
+        save_files_in(&dir, &["Notes.txt", "new.txt", "new.txt", "c"]),
+    );
+    assert_eq!(a.names(), ["Invoices", "Letters"], "folders only");
+    named(&a, "4 files to save");
+    click(&mut a, "Save", Duration::from_secs(1));
+    let want: Vec<String> = ["Notes (2).txt", "new.txt", "new (2).txt", "c"]
+        .iter()
+        .map(|n| sash_files::uri::to_uri(&dir.join(n)))
+        .collect();
+    assert_eq!(uris(&a), want);
+    assert!(!dir.join("new.txt").exists(), "nothing made");
+    // A folder chosen: saved there.
+    let mut b = app(&s.0, save_files_in(&dir, &["Hello.txt"]));
+    click(&mut b, "Letters", Duration::from_secs(1));
+    click(&mut b, "Save", Duration::from_secs(2));
+    assert_eq!(
+        uris(&b),
+        vec![sash_files::uri::to_uri(&dir.join("Letters/Hello (2).txt"))]
+    );
+    // More than the answer can carry: said in the footer, nothing answered.
+    let name = |i: usize| format!("{i:04} {}", "a b ".repeat(14));
+    let names: Vec<String> = (0..600).map(name).collect();
+    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    let ask = save_files_in(&dir, &refs);
+    assert!(wire::encode_ask(&ask).is_ok(), "the request itself fits");
+    let mut c = app(&s.0, ask);
+    click(&mut c, "Save", Duration::from_secs(1));
+    assert!(c.answered.is_none());
+    assert_eq!(
+        c.message(),
+        Some("Too many files or too long a path to answer")
+    );
+}
+
+/// A path typed in Save (Ctrl+L) to a file, there or not, fills both the folder and the
+/// name; a link to a folder is a folder (refused), not a file to replace.
+#[test]
+fn save_takes_a_typed_path_and_knows_links_to_folders() {
+    let s = Scratch::new("save-typed");
+    let dir = folder(&s.0);
+    let mut a = app(&s.0, save_in(&s.0, Some("x.txt")));
+    a.commit_path(&dir.join("Letters/New letter.txt").to_string_lossy());
+    assert_eq!(a.folder, dir.join("Letters"));
+    assert_eq!(a.name(), "New letter.txt");
+    assert_eq!(a.ui.focused(), Some(named(&a, "Name")));
+    a.commit_path(&dir.join("Notes.txt").to_string_lossy());
+    assert_eq!(
+        (a.folder.clone(), a.name()),
+        (dir.clone(), "Notes.txt".to_owned())
+    );
+    a.commit_path(&dir.join("Letters").to_string_lossy());
+    assert_eq!(a.folder, dir.join("Letters"), "a folder is entered");
+    assert_eq!(a.name(), "Notes.txt", "the name stays");
+    a.commit_path("/nowhere/at/all/x.txt");
+    assert!(a.message().is_some(), "a folder that is not there");
+    std::os::unix::fs::symlink(dir.join("Letters"), dir.join("Link")).unwrap();
+    let mut b = app(&s.0, save_in(&dir, Some("Link")));
+    key(&mut b, Key::Enter);
+    assert!(!b.asks_to_replace() && b.answered.is_none());
+    assert_eq!(b.message(), Some("A folder has this name"));
+    // A broken link is something there: asked first.
+    std::os::unix::fs::symlink(dir.join("gone"), dir.join("Broken")).unwrap();
+    let mut c = app(&s.0, save_in(&dir, Some("Broken")));
+    key(&mut c, Key::Enter);
+    assert!(c.asks_to_replace());
+}
+
+/// Save's answer goes over the socket like Open's, once.
+#[test]
+fn save_answers_over_the_socket() {
+    let s = Scratch::new("save-socket");
+    let dir = folder(&s.0);
+    let (mut shell, dialog) = UnixStream::pair().unwrap();
+    shell
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    let mut a = ChooserApp::new(save_in(&dir, Some("Out.txt")), None, Some(dialog))
+        .with_loader(loader(&s.0));
+    a.set_size(SIZE);
+    key(&mut a, Key::Enter);
+    let body = wire::read_message(&mut shell).unwrap().unwrap();
+    assert_eq!(
+        wire::decode_answer(&body).unwrap(),
+        wire::Answer::Chosen {
+            uris: vec![sash_files::uri::to_uri(&dir.join("Out.txt"))],
+            current_filter: None,
+            choices: Vec::new(),
+        }
+    );
+    a.cancel(None);
+    drop(a);
+    assert!(wire::read_message(&mut shell).unwrap().is_none(), "once");
+}
+
+/// Save with a filter, dark and light, and the Replace question, dark and light, at
+/// scale 1.
+#[test]
+fn goldens_of_save() {
+    let s = Scratch::new("golden-save");
+    let root = s.0.clone();
+    let dir = folder(&root);
+    let mut ask = save_in(&dir, Some("Budget 2026.ods"));
+    ask.filters = vec![glob("Spreadsheets", "*.ods"), glob("All files", "*")];
+    for (light, replace) in [(false, false), (true, false), (false, true), (true, true)] {
+        let mut a =
+            ChooserApp::new(ask.clone(), Some(root.clone()), None).with_loader(loader(&root));
+        a.set_size(SIZE);
+        if light {
+            a.set_value_for_tests("appearance", "light");
+        }
+        if replace {
+            key(&mut a, Key::Enter);
+            assert!(a.asks_to_replace());
+        }
+        a.ui.advance(Duration::from_secs(10));
+        let (pixels, w, h) = render(&mut a, 1.0);
+        let name = format!(
+            "chooser-{}-{}-x1",
+            if replace { "replace" } else { "save" },
+            if light { "light" } else { "dark" },
+        );
+        golden(&name, &pixels, w, h);
     }
 }

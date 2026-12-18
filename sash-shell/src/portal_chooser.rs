@@ -5,14 +5,18 @@
 //! backends (crate::portal_access) on the same name and path, with the same Request
 //! and Close pattern.
 //!
-//! - OpenFile: the options are read with the caps of the dialog's format
-//!   (sash_files::chooser::wire); a call over a cap answers "other" at once. The shell
-//!   asks sash-wm to start the dialog (Files in the file dialog role) and talks to it
-//!   over a socket of its own: one request in, one answer out (shell/portal_ui.rs).
-//! - The answer is checked again here: file:// URIs only, one unless `multiple`, the
-//!   filter one of those offered, the choices' values among their options.
-//! - SaveFile and SaveFiles answer "other" until step C3.
-//! - Not in sash.portal or sash-portals.conf yet (C3): the portal does not ask Sash.
+//! - OpenFile, SaveFile and SaveFiles (step C3, owner 2026-12-18): the options are read
+//!   with the caps of the dialog's format (sash_files::chooser::wire); a call over a
+//!   cap answers "other" at once. The shell asks sash-wm to start the dialog (Files in
+//!   the file dialog role) and talks to it over a socket of its own: one request in,
+//!   one answer out (shell/portal_ui.rs).
+//! - Save and SaveFiles ignore `multiple` and `directory`; SaveFiles' names must each
+//!   name a file in a folder (sash_files::chooser::save::check_name), or the call
+//!   answers "other" (the frontend checks them too).
+//! - The answer is checked again here: file:// URIs only; Open one unless `multiple`,
+//!   Save exactly one, SaveFiles one per name, all in one folder; the filter one of
+//!   those offered, the choices' values among their options. `writable` is never sent.
+//! - In sash.portal and sash-portals.conf (`sash;gtk`) from C3.
 //!
 //! Titles, labels, filters, names, paths and the app id are client text or the user's
 //! data: never logged or recorded (no Debug output of them).
@@ -136,27 +140,57 @@ pub fn ask_from(call: Call, title: &str, options: &Options, parent: Option<Strin
             None => Some(None),
         }
     };
+    // SaveFiles' names: each must name a file in a folder (one dropped would shift the
+    // answer's order); only SaveFiles reads them.
     let files_raw: Vec<Vec<u8>> = match options.get("files") {
-        Some(_) => get(options, "files")?,
-        None => Vec::new(),
+        Some(_) if call == Call::SaveFiles => get(options, "files")?,
+        _ => Vec::new(),
     };
     if files_raw.len() > wire::MAX_FILES {
         return None;
     }
+    let files = files_raw
+        .into_iter()
+        .map(|mut name| {
+            if name.last() == Some(&0) {
+                name.pop();
+            }
+            sash_files::chooser::save::check_name(&name).ok()?;
+            Some(name)
+        })
+        .collect::<Option<Vec<_>>>()?;
+    if call == Call::SaveFiles && files.is_empty() {
+        return None;
+    }
+    let open = call == Call::Open;
+    // SaveFiles has no filters (the portal's spec).
+    let (filters, current_filter) = if call == Call::SaveFiles {
+        (Vec::new(), None)
+    } else {
+        (filters, current_filter)
+    };
     let ask = Ask {
         call,
         title: title.to_owned(),
         accept_label: get(options, "accept_label"),
         modal: get(options, "modal").unwrap_or(true),
-        multiple: get(options, "multiple").unwrap_or(false),
-        directory: get(options, "directory").unwrap_or(false),
+        multiple: open && get(options, "multiple").unwrap_or(false),
+        directory: open && get(options, "directory").unwrap_or(false),
         filters,
         current_filter,
         choices,
-        current_name: get(options, "current_name"),
+        current_name: if call == Call::Save {
+            get(options, "current_name")
+        } else {
+            None
+        },
         current_folder: bytes("current_folder")?,
-        current_file: bytes("current_file")?,
-        files: files_raw.into_iter().filter_map(path_bytes).collect(),
+        current_file: if call == Call::Save {
+            bytes("current_file")?
+        } else {
+            None
+        },
+        files,
         parent,
         token: None,
     };
@@ -173,6 +207,8 @@ pub fn ask_from(call: Call, title: &str, options: &Options, parent: Option<Strin
 /// wrote something the request did not allow is a failure.
 #[derive(Clone)]
 pub struct Vet {
+    call: Call,
+    files: usize,
     multiple: bool,
     filters: Vec<Filter>,
     current_filter: Option<Filter>,
@@ -182,6 +218,8 @@ pub struct Vet {
 impl Vet {
     pub fn of(ask: &Ask) -> Self {
         Self {
+            call: ask.call,
+            files: ask.files.len(),
             multiple: ask.multiple,
             filters: ask.filters.clone(),
             current_filter: ask.current_filter.clone(),
@@ -198,8 +236,22 @@ impl Vet {
         else {
             return Chosen::Answer(answer);
         };
-        let count_ok = !uris.is_empty() && (self.multiple || uris.len() == 1);
-        let local = uris.iter().all(|u| sash_files::uri::from_uri(u).is_some());
+        let paths: Option<Vec<std::path::PathBuf>> =
+            uris.iter().map(|u| sash_files::uri::from_uri(u)).collect();
+        let local = paths.is_some();
+        let count_ok = match self.call {
+            Call::Open => !uris.is_empty() && (self.multiple || uris.len() == 1),
+            Call::Save => uris.len() == 1,
+            // One per name, every one in the same folder, no two the same.
+            Call::SaveFiles => {
+                uris.len() == self.files
+                    && paths.as_ref().is_some_and(|p| {
+                        let folder = p.first().and_then(|f| f.parent());
+                        let distinct: std::collections::HashSet<_> = p.iter().collect();
+                        distinct.len() == p.len() && p.iter().all(|f| f.parent() == folder)
+                    })
+            }
+        };
         let filter_ok = current_filter
             .as_ref()
             .is_none_or(|f| self.filters.contains(f) || self.current_filter.as_ref() == Some(f));
@@ -347,30 +399,46 @@ impl FileChooserInterface {
         Ok(self.serve(server, handle, app_id, ask, x11).await)
     }
 
-    /// Step C3.
     #[zbus(name = "SaveFile")]
-    fn save_file(
+    #[allow(clippy::too_many_arguments)]
+    async fn save_file(
         &self,
-        _handle: OwnedObjectPath,
-        _app_id: String,
-        _parent_window: String,
-        _title: String,
-        _options: HashMap<String, OwnedValue>,
-    ) -> (u32, Results) {
-        (OTHER, Results::new())
+        #[zbus(object_server)] server: &ObjectServer,
+        #[zbus(connection)] connection: &zbus::Connection,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+        handle: OwnedObjectPath,
+        app_id: String,
+        parent_window: String,
+        title: String,
+        options: HashMap<String, OwnedValue>,
+    ) -> zbus::fdo::Result<(u32, Results)> {
+        if !from_the_portal(connection, &header).await {
+            return Err(not_the_portal());
+        }
+        let (parent, x11) = parent_of(&parent_window);
+        let ask = ask_from(Call::Save, &title, &options, parent);
+        Ok(self.serve(server, handle, app_id, ask, x11).await)
     }
 
-    /// Step C3.
     #[zbus(name = "SaveFiles")]
-    fn save_files(
+    #[allow(clippy::too_many_arguments)]
+    async fn save_files(
         &self,
-        _handle: OwnedObjectPath,
-        _app_id: String,
-        _parent_window: String,
-        _title: String,
-        _options: HashMap<String, OwnedValue>,
-    ) -> (u32, Results) {
-        (OTHER, Results::new())
+        #[zbus(object_server)] server: &ObjectServer,
+        #[zbus(connection)] connection: &zbus::Connection,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+        handle: OwnedObjectPath,
+        app_id: String,
+        parent_window: String,
+        title: String,
+        options: HashMap<String, OwnedValue>,
+    ) -> zbus::fdo::Result<(u32, Results)> {
+        if !from_the_portal(connection, &header).await {
+            return Err(not_the_portal());
+        }
+        let (parent, x11) = parent_of(&parent_window);
+        let ask = ask_from(Call::SaveFiles, &title, &options, parent);
+        Ok(self.serve(server, handle, app_id, ask, x11).await)
     }
 }
 
@@ -693,6 +761,83 @@ mod tests {
         assert_eq!(uris, vec!["file:///tmp/a%20b.txt".to_owned()]);
     }
 
+    /// SaveFile and SaveFiles on a private bus (never the session's): only the caller
+    /// owning the portal's name may ask (a stranger is refused, nothing reaches the
+    /// shell); the frontend's SaveFiles gets one URI per name.
+    #[test]
+    fn save_calls_on_a_private_bus_only_from_the_portal() {
+        let Some(bus) = crate::test_bus::PrivateBus::start() else {
+            return;
+        };
+        let portal = crate::portal::Portal::serve(bus.builder(), true);
+        assert_eq!(portal.status(), crate::portal::Status::Serving);
+        let call = |client: &zbus::blocking::Connection, method: &str, token: &str| {
+            let handle = format!("/org/freedesktop/portal/desktop/request/1_1/{token}");
+            let mut options: HashMap<&str, Value<'_>> = HashMap::new();
+            options.insert("current_name", Value::from("a.txt"));
+            options.insert(
+                "files",
+                Value::from(vec![b"a.txt\0".to_vec(), b"b.txt\0".to_vec()]),
+            );
+            client
+                .call_method(
+                    Some(crate::portal::NAME),
+                    crate::portal::PATH,
+                    Some(INTERFACE),
+                    method,
+                    &(
+                        zbus::zvariant::ObjectPath::try_from(handle.as_str()).unwrap(),
+                        "org.example.App",
+                        "",
+                        "Save",
+                        options,
+                    ),
+                )?
+                .body()
+                .deserialize::<(u32, Results)>()
+        };
+        let stranger = bus.connect();
+        for method in ["SaveFile", "SaveFiles"] {
+            let refused = call(&stranger, method, "s");
+            assert!(
+                matches!(&refused, Err(zbus::Error::MethodError(name, _, _)) if name.as_str().ends_with("AccessDenied")),
+                "{method}: only the portal may ask"
+            );
+        }
+        assert!(
+            portal.requests.take().is_empty(),
+            "nothing reached the shell"
+        );
+        let frontend = bus.connect();
+        frontend
+            .request_name(crate::portal_access::PORTAL_NAME)
+            .unwrap();
+        let stand_in = serve_with_stand_in(portal.requests.clone(), |mut socket| {
+            socket
+                .set_read_timeout(Some(std::time::Duration::from_secs(10)))
+                .unwrap();
+            let body = wire::read_message(&mut socket).unwrap().unwrap();
+            let ask = wire::decode_ask(&body).unwrap();
+            assert_eq!(ask.call, Call::SaveFiles);
+            assert_eq!(ask.files, vec![b"a.txt".to_vec(), b"b.txt".to_vec()]);
+            assert!(ask.current_name.is_none(), "SaveFiles takes no name");
+            let a = Answer::Chosen {
+                uris: vec!["file:///tmp/a.txt".into(), "file:///tmp/b.txt".into()],
+                current_filter: None,
+                choices: Vec::new(),
+            };
+            wire::write_message(&mut socket, &wire::encode_answer(&a).unwrap()).unwrap();
+        });
+        let (code, results) = call(&frontend, "SaveFiles", "f1").unwrap();
+        assert!(
+            stand_in.join().unwrap().is_some(),
+            "the dialog was asked for"
+        );
+        assert_eq!(code, SUCCESS);
+        let uris: Vec<String> = results["uris"].try_clone().unwrap().try_into().unwrap();
+        assert_eq!(uris.len(), 2);
+    }
+
     fn pair() -> (crate::portal::Portal, zbus::blocking::Connection) {
         let (a, b) = std::os::unix::net::UnixStream::pair().unwrap();
         let guid = zbus::Guid::generate();
@@ -814,6 +959,224 @@ mod tests {
         shell_end.shutdown(std::net::Shutdown::Both).unwrap();
         let mut byte = [0u8; 1];
         assert_eq!(std::io::Read::read(&mut dialog_end, &mut byte).unwrap(), 0);
+    }
+
+    /// The session locking while a dialog is open (shell/portal_ui.rs, chooser_lock):
+    /// the shell answers "cancelled" first, then shuts the socket; the worker's later
+    /// "ended without an answer" finds nothing waiting. The app hears "cancelled".
+    #[test]
+    fn a_lock_cancels_an_open_dialog() {
+        let (portal, client) = pair();
+        let requests = portal.requests.clone();
+        let caller = client.clone();
+        let call = std::thread::spawn(move || call_open(&caller, None, "l1", ""));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let id = loop {
+            if let Some(Request::FileChooser { id, .. }) = requests.take().into_iter().next() {
+                break id;
+            }
+            assert!(std::time::Instant::now() < deadline, "asked for the dialog");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        requests.chooser(id, Chosen::Answer(Answer::Cancelled));
+        requests.chooser(id, Chosen::Failed);
+        assert_eq!(call.join().unwrap().unwrap().0, CANCELLED);
+        assert!(!requests.is_waiting(id), "forgotten at once");
+    }
+
+    /// Save and SaveFiles read only their own options: Save ignores `multiple` and
+    /// `directory` and keeps the name and the current file; SaveFiles' names each name a
+    /// file in a folder (else the whole call is refused), in order, the portal's trailing
+    /// NUL taken off; it has no filters. Open reads no name and no names.
+    #[test]
+    fn save_options_are_read_per_call() {
+        let filters = vec![("Text".to_owned(), vec![(0u32, "*.txt".to_owned())])];
+        let o = options(vec![
+            ("multiple", Value::from(true)),
+            ("directory", Value::from(true)),
+            ("current_name", Value::from("Report.odt")),
+            ("current_file", Value::from(b"/tmp/Old.odt\0".to_vec())),
+            ("filters", Value::from(filters.clone())),
+            ("files", Value::from(vec![b"a.txt\0".to_vec()])),
+        ]);
+        let save = ask_from(Call::Save, "Save", &o, None).unwrap();
+        assert!(!save.multiple && !save.directory);
+        assert_eq!(save.current_name.as_deref(), Some("Report.odt"));
+        assert_eq!(save.current_file.as_deref(), Some(&b"/tmp/Old.odt"[..]));
+        assert_eq!(save.filters.len(), 1);
+        assert!(save.files.is_empty(), "only SaveFiles reads names");
+        let open = ask_from(Call::Open, "Open", &o, None).unwrap();
+        assert!(open.current_name.is_none() && open.current_file.is_none());
+        assert!(open.multiple && open.files.is_empty());
+        let names = |n: Vec<&[u8]>| {
+            options(vec![(
+                "files",
+                Value::from(n.into_iter().map(<[u8]>::to_vec).collect::<Vec<_>>()),
+            )])
+        };
+        let many = ask_from(
+            Call::SaveFiles,
+            "",
+            &names(vec![b"b.txt\0", b"a.txt\0", b"b.txt"]),
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            many.files,
+            vec![b"b.txt".to_vec(), b"a.txt".to_vec(), b"b.txt".to_vec()],
+            "in order, repeats kept (the dialog makes them unique)"
+        );
+        assert!(many.filters.is_empty() && many.current_name.is_none());
+        for bad in [&b"a/b"[..], b"../x", b".", b"..\0", b"", b"\0", b"a\0b"] {
+            assert!(
+                ask_from(Call::SaveFiles, "", &names(vec![b"ok", bad]), None).is_none(),
+                "{bad:?}"
+            );
+        }
+        let long = vec![b'n'; wire::MAX_NAME + 1];
+        assert!(ask_from(Call::SaveFiles, "", &names(vec![&long]), None).is_none());
+        assert!(ask_from(Call::SaveFiles, "", &names(vec![]), None).is_none());
+        assert!(ask_from(Call::SaveFiles, "", &Options::new(), None).is_none());
+        let too_many = vec![&b"a"[..]; wire::MAX_FILES + 1];
+        assert!(ask_from(Call::SaveFiles, "", &names(too_many), None).is_none());
+    }
+
+    /// Save answers exactly one file; SaveFiles one per name, all in one folder, no two
+    /// the same.
+    #[test]
+    fn save_answers_are_vetted_per_call() {
+        let chosen = |uris: Vec<&str>| Answer::Chosen {
+            uris: uris.into_iter().map(str::to_owned).collect(),
+            current_filter: None,
+            choices: Vec::new(),
+        };
+        let ok = |vet: &Vet, a: Answer| matches!(vet.check(a), Chosen::Answer(_));
+        let save = Vet::of(&Ask {
+            call: Call::Save,
+            multiple: true,
+            ..Ask::default()
+        });
+        assert!(ok(&save, chosen(vec!["file:///tmp/a.txt"])));
+        assert!(!ok(&save, chosen(vec![])));
+        assert!(!ok(&save, chosen(vec!["file:///tmp/a", "file:///tmp/b"])));
+        let files = Vet::of(&Ask {
+            call: Call::SaveFiles,
+            files: vec![b"a".to_vec(), b"b".to_vec()],
+            ..Ask::default()
+        });
+        assert!(ok(
+            &files,
+            chosen(vec!["file:///tmp/a", "file:///tmp/b%20(2)"])
+        ));
+        assert!(!ok(&files, chosen(vec!["file:///tmp/a"])), "one short");
+        assert!(
+            !ok(&files, chosen(vec!["file:///tmp/a", "file:///var/b"])),
+            "two folders"
+        );
+        assert!(
+            !ok(&files, chosen(vec!["file:///tmp/a", "file:///tmp/a"])),
+            "the same twice"
+        );
+        assert!(!ok(&files, chosen(vec!["file:///tmp/a", "https://x/b"])));
+    }
+
+    /// SaveFile and SaveFiles through the bus as OpenFile: the stand-in dialog reads the
+    /// call and answers; the URIs come back. A SaveFiles answer with the wrong count is
+    /// "other".
+    #[test]
+    fn save_calls_reach_the_dialog_and_answer() {
+        let (portal, client) = pair();
+        let call = |method: &str, token: &str, options: HashMap<&str, Value<'_>>| {
+            let handle = format!("/org/freedesktop/portal/desktop/request/1_1/{token}");
+            client
+                .call_method(
+                    None::<&str>,
+                    crate::portal::PATH,
+                    Some(INTERFACE),
+                    method,
+                    &(
+                        zbus::zvariant::ObjectPath::try_from(handle.as_str()).unwrap(),
+                        "org.example.App",
+                        "",
+                        "Save",
+                        options,
+                    ),
+                )
+                .unwrap()
+                .body()
+                .deserialize::<(u32, Results)>()
+                .unwrap()
+        };
+        let answer = |uris: Vec<&'static str>| {
+            move |mut socket: std::os::unix::net::UnixStream| {
+                socket
+                    .set_read_timeout(Some(std::time::Duration::from_secs(10)))
+                    .unwrap();
+                let body = wire::read_message(&mut socket).unwrap().unwrap();
+                let _ = wire::decode_ask(&body).unwrap();
+                let a = Answer::Chosen {
+                    uris: uris.into_iter().map(str::to_owned).collect(),
+                    current_filter: None,
+                    choices: Vec::new(),
+                };
+                wire::write_message(&mut socket, &wire::encode_answer(&a).unwrap()).unwrap();
+            }
+        };
+        // SaveFile: the request carries the name; one URI back.
+        let stand_in = serve_with_stand_in(portal.requests.clone(), |mut socket| {
+            socket
+                .set_read_timeout(Some(std::time::Duration::from_secs(10)))
+                .unwrap();
+            let body = wire::read_message(&mut socket).unwrap().unwrap();
+            let ask = wire::decode_ask(&body).unwrap();
+            assert_eq!(ask.call, Call::Save);
+            assert_eq!(ask.current_name.as_deref(), Some("Report.odt"));
+            let a = Answer::Chosen {
+                uris: vec!["file:///tmp/Report.odt".into()],
+                current_filter: None,
+                choices: Vec::new(),
+            };
+            wire::write_message(&mut socket, &wire::encode_answer(&a).unwrap()).unwrap();
+        });
+        let mut o: HashMap<&str, Value<'_>> = HashMap::new();
+        o.insert("current_name", Value::from("Report.odt"));
+        let (code, results) = call("SaveFile", "s1", o);
+        stand_in.join().unwrap().unwrap();
+        assert_eq!(code, SUCCESS);
+        let uris: Vec<String> = results["uris"].try_clone().unwrap().try_into().unwrap();
+        assert_eq!(uris, vec!["file:///tmp/Report.odt".to_owned()]);
+        assert!(!results.contains_key("writable"));
+        // SaveFiles: one per name.
+        let names = || {
+            let mut o: HashMap<&str, Value<'_>> = HashMap::new();
+            o.insert(
+                "files",
+                Value::from(vec![b"a.txt\0".to_vec(), b"a.txt\0".to_vec()]),
+            );
+            o
+        };
+        let stand_in = serve_with_stand_in(
+            portal.requests.clone(),
+            answer(vec!["file:///tmp/a.txt", "file:///tmp/a%20(2).txt"]),
+        );
+        let (code, results) = call("SaveFiles", "s2", names());
+        stand_in.join().unwrap().unwrap();
+        assert_eq!(code, SUCCESS);
+        let uris: Vec<String> = results["uris"].try_clone().unwrap().try_into().unwrap();
+        assert_eq!(uris.len(), 2);
+        // The wrong count: "other".
+        let stand_in =
+            serve_with_stand_in(portal.requests.clone(), answer(vec!["file:///tmp/a.txt"]));
+        assert_eq!(call("SaveFiles", "s3", names()).0, OTHER);
+        stand_in.join().unwrap().unwrap();
+        // A name with "/": "other" at once, no dialog.
+        let mut bad: HashMap<&str, Value<'_>> = HashMap::new();
+        bad.insert("files", Value::from(vec![b"../x\0".to_vec()]));
+        assert_eq!(call("SaveFiles", "s4", bad).0, OTHER);
+        assert!(
+            portal.requests.take().is_empty(),
+            "nothing reached the shell"
+        );
     }
 
     /// What the shell might print of a request (its Debug) holds no title, path, app id

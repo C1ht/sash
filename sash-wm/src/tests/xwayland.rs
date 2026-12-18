@@ -38,7 +38,7 @@ const TEXT: &str = "text/plain;charset=utf-8";
 const WAIT: Duration = Duration::from_secs(30);
 
 /// A harness with Xwayland running, or None (and the skip line) where it is missing.
-fn harness_with_xwayland(test: &str) -> Option<(Harness, String)> {
+pub(super) fn harness_with_xwayland(test: &str) -> Option<(Harness, String)> {
     if !crate::programs::xwayland_trusted() {
         // Straight to stdout: the test harness captures only println!.
         let _ = writeln!(
@@ -58,7 +58,7 @@ fn harness_with_xwayland(test: &str) -> Option<(Harness, String)> {
 }
 
 /// Runs `check` on the server thread until it returns true.
-fn wait_for(
+pub(super) fn wait_for(
     server: &Remote,
     what: &str,
     check: impl Fn(&mut Harness) -> bool + Send + Clone + 'static,
@@ -96,7 +96,7 @@ fn wait_for(
 }
 
 /// A value computed on the server thread.
-fn ask<T: Send + 'static>(
+pub(super) fn ask<T: Send + 'static>(
     server: &Remote,
     f: impl FnOnce(&mut Harness) -> T + Send + 'static,
 ) -> T {
@@ -108,7 +108,7 @@ fn ask<T: Send + 'static>(
 }
 
 /// The managed X11 windows, oldest first.
-fn x11_windows(h: &Harness) -> Vec<WindowId> {
+pub(super) fn x11_windows(h: &Harness) -> Vec<WindowId> {
     let mut ids: Vec<WindowId> = h
         .server
         .state
@@ -122,14 +122,14 @@ fn x11_windows(h: &Harness) -> Vec<WindowId> {
 }
 
 /// A small X11 client.
-struct X {
+pub(super) struct X {
     conn: RustConnection,
     root: Window,
     white: u32,
 }
 
 impl X {
-    fn connect(display: &str) -> Self {
+    pub(super) fn connect(display: &str) -> Self {
         let (conn, screen) = RustConnection::connect(Some(display)).expect("connect to Xwayland");
         let screen = &conn.setup().roots[screen];
         let (root, white) = (screen.root, screen.white_pixel);
@@ -146,7 +146,7 @@ impl X {
     }
 
     /// A window (not yet mapped) with a background, so Xwayland commits a buffer.
-    fn window(&self, rect: (i16, i16, u16, u16), override_redirect: bool) -> Window {
+    pub(super) fn window(&self, rect: (i16, i16, u16, u16), override_redirect: bool) -> Window {
         let id = self.conn.generate_id().expect("id");
         let aux = CreateWindowAux::new()
             .background_pixel(self.white)
@@ -187,7 +187,7 @@ impl X {
             .expect("class");
     }
 
-    fn map(&self, window: Window) {
+    pub(super) fn map(&self, window: Window) {
         self.conn.map_window(window).expect("map");
         self.conn.flush().expect("flush");
     }

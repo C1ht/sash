@@ -999,15 +999,17 @@ impl Ui {
                 self.move_slider(id, to, true);
                 self.move_focus(Some(id), true);
             }
-            // In a field whose text is all selected, these only end the selection (the
-            // caret stays at the end; the field has no other caret position).
+            // In a field whose text is all selected (or its first part), these only end
+            // the selection (the caret goes to the end; the field has no other caret
+            // position a key can reach).
             Key::Left | Key::Right | Key::Home | Key::End
-                if self
-                    .focused_field()
-                    .is_some_and(|f| self.field_all_selected(f)) =>
+                if self.focused_field().is_some_and(|f| {
+                    self.field_edit(f)
+                        .is_some_and(|e| e.all_selected || e.selected_prefix.is_some())
+                }) =>
             {
                 if let Some(id) = self.focused_field() {
-                    self.set_all_selected(id, false);
+                    self.set_field_edit(id, crate::tree::FieldEdit::default());
                 }
             }
             Key::Left | Key::Right | Key::Up | Key::Down | Key::Home | Key::End => {
@@ -1026,13 +1028,28 @@ impl Ui {
                     self.events.push(UiEvent::Menu(f));
                 }
             }
-            // Editing keys act on a focused text field (the caret is always at the
-            // end: Backspace removes the last character).
+            // Editing keys act on a focused text field (the caret is at the end, or
+            // where a replaced first part ended: Backspace removes the character before
+            // it).
             Key::Backspace => {
                 if let Some(id) = self.focused_field() {
-                    if self.field_all_selected(id) {
+                    let edit = self.field_edit(id).unwrap_or_default();
+                    if edit.all_selected {
                         self.set_all_selected(id, false);
                         self.edit_field(id, String::clear);
+                    } else if let Some(n) = edit.selected_prefix {
+                        self.edit_field(id, |text| text.replace_range(..n.min(text.len()), ""));
+                        self.set_caret(id, Some(0));
+                    } else if let Some(at) = edit.caret {
+                        let mut to = at;
+                        self.edit_field(id, |text| {
+                            let at = at.min(text.len());
+                            if let Some(c) = text[..at].chars().next_back() {
+                                to = at - c.len_utf8();
+                                text.replace_range(to..at, "");
+                            }
+                        });
+                        self.set_caret(id, Some(to));
                     } else {
                         self.edit_field(id, |text| {
                             text.pop();
@@ -1073,6 +1090,10 @@ impl Ui {
             field.text.truncate(end);
         }
         let changed = field.text != before;
+        // Any change puts the caret back at the end (a caller that knows better sets it
+        // after: typing over a selected first part).
+        field.selected_prefix = None;
+        field.caret = None;
         let rect = node.rect;
         if changed {
             self.texts.remove(&id);
@@ -1086,15 +1107,99 @@ impl Ui {
         self.advance(now);
         if let Some(id) = self.focused_field() {
             // Typing over a selected text replaces it.
-            let replace = self.field_all_selected(id);
+            let edit = self.field_edit(id).unwrap_or_default();
             self.set_all_selected(id, false);
-            self.edit_field(id, |t| {
-                if replace {
-                    t.clear();
-                }
-                t.push_str(text);
-            });
+            if let Some(n) = edit.selected_prefix {
+                let mut end = 0;
+                self.edit_field(id, |t| {
+                    let n = n.min(t.len());
+                    t.replace_range(..n, text);
+                    end = text.len();
+                });
+                self.set_caret(id, Some(end));
+            } else if let Some(at) = edit.caret {
+                let mut end = at;
+                self.edit_field(id, |t| {
+                    let at = at.min(t.len());
+                    t.insert_str(at, text);
+                    end = at + text.len();
+                });
+                self.set_caret(id, Some(end));
+            } else {
+                self.edit_field(id, |t| {
+                    if edit.all_selected {
+                        t.clear();
+                    }
+                    t.push_str(text);
+                });
+            }
         }
+    }
+
+    /// A text field's selection and caret.
+    pub fn field_edit(&self, id: NodeId) -> Option<crate::tree::FieldEdit> {
+        match self.tree.get(id).map(|n| &n.kind) {
+            Some(Kind::TextField(f)) => Some(crate::tree::FieldEdit {
+                all_selected: f.all_selected,
+                selected_prefix: f.selected_prefix,
+                caret: f.caret,
+            }),
+            _ => None,
+        }
+    }
+
+    /// Sets a text field's selection and caret (an app making the field again after a
+    /// rebuild). A prefix or caret that is not on a character boundary of the text is
+    /// dropped (the end).
+    pub fn set_field_edit(&mut self, id: NodeId, edit: crate::tree::FieldEdit) {
+        let Some(node) = self.tree.get_mut(id) else {
+            return;
+        };
+        let Kind::TextField(field) = &mut node.kind else {
+            return;
+        };
+        let fits = |at: Option<usize>| {
+            at.filter(|&n| n <= field.text.len() && field.text.is_char_boundary(n))
+        };
+        let prefix = fits(edit.selected_prefix).filter(|&n| n > 0 && n < field.text.len());
+        let caret = fits(edit.caret).filter(|&n| n < field.text.len());
+        let all = edit.all_selected && prefix.is_none();
+        if (field.all_selected, field.selected_prefix, field.caret) != (all, prefix, caret) {
+            field.all_selected = all;
+            field.selected_prefix = prefix;
+            field.caret = caret;
+            let rect = node.rect;
+            self.mark(rect);
+        }
+    }
+
+    /// Selects only the first `bytes` of a text field's text (a file name without its
+    /// extension); typing replaces them. All of it when `bytes` covers the text; nothing
+    /// when it is 0 or not on a character boundary.
+    pub fn select_field_prefix(&mut self, id: NodeId, bytes: usize) {
+        let len = self.field_text(id).map_or(0, str::len);
+        let edit = if bytes >= len {
+            crate::tree::FieldEdit {
+                all_selected: len > 0,
+                ..Default::default()
+            }
+        } else {
+            crate::tree::FieldEdit {
+                selected_prefix: Some(bytes),
+                ..Default::default()
+            }
+        };
+        self.set_field_edit(id, edit);
+    }
+
+    fn set_caret(&mut self, id: NodeId, caret: Option<usize>) {
+        self.set_field_edit(
+            id,
+            crate::tree::FieldEdit {
+                caret,
+                ..Default::default()
+            },
+        );
     }
 
     /// Selects a text field's whole text (Files' path bar when it opens); typing then
@@ -1118,6 +1223,10 @@ impl Ui {
         let Kind::TextField(field) = &mut node.kind else {
             return;
         };
+        if on {
+            field.selected_prefix = None;
+            field.caret = None;
+        }
         if field.all_selected != on {
             field.all_selected = on;
             let rect = node.rect;
@@ -2234,6 +2343,31 @@ impl Ui {
                     crate::theme::color(theme.tokens.code().selection),
                 );
             }
+            // The width of the text's first `n` bytes (a selected first part, a caret
+            // inside the text); never for a password.
+            let mut width_to = |n: usize| -> i32 {
+                let part = Text::from(f.text[..n.min(f.text.len())].to_owned());
+                let line = self
+                    .text
+                    .line(&part.shaped(), style.text(), Some(slot.w as f32));
+                (line.width().ceil() as i32).min(slot.w)
+            };
+            let selected_part = f
+                .selected_prefix
+                .filter(|_| focused && !f.masked)
+                .map(&mut width_to);
+            let caret_at = match (selected_part, f.caret.filter(|_| !f.masked)) {
+                (Some(w), _) => w,
+                (None, Some(at)) => width_to(at),
+                (None, None) => width,
+            };
+            if let Some(w) = selected_part {
+                let top = rect.y + (rect.h - height) / 2;
+                canvas.fill(
+                    to_device(Rect::new(slot.x, top, w, height), s),
+                    crate::theme::color(theme.tokens.code().selection),
+                );
+            }
             self.draw_text(
                 canvas,
                 id,
@@ -2243,7 +2377,7 @@ impl Ui {
                 style,
             );
             if focused {
-                canvas.fill(caret(slot.x + width + 1), theme.accent());
+                canvas.fill(caret(slot.x + caret_at + 1), theme.accent());
             }
         }
     }

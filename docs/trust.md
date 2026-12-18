@@ -124,6 +124,17 @@ Therefore:
   (`Role::FileChooser`) may read the settings and ask for blur, nothing else; it is not
   one of Files' copies, so it gets no sash_files_v1 and no paths. Tested by
   tests::file_chooser.
+- The file dialog's X11 parent (owner, 2026-12-18; step C3): the shell names it from
+  the portal's `parent_window`, which comes from the asking app, and sash-wm cannot tell
+  which app an X11 window belongs to. So the `x11_parent` of `start_file_chooser` is kept
+  only when that X11 window is the focused toplevel when the request arrives (the window
+  with the keyboard, or the layout's focused window while the keyboard is on no window);
+  otherwise the dialog has no parent and opens centred. An app can thus only put a dialog
+  over the window the user is using. Tested by
+  tests::file_chooser::an_x11_parent_is_kept_only_while_it_is_focused.
+- What the dialog may do on disk (step C3): it lists folders as the user, and makes a
+  folder only when the user asks (New folder). It never makes, opens or writes the file
+  it answers with (the app does) and answers only file:// URIs of what the user chose.
 
 Cost (recorded by the owner): no third-party bars, launchers or wallpaper tools.
 

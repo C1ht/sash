@@ -520,9 +520,26 @@ pub struct TextField {
     pub limit: usize,
     /// The whole text is selected (`Ui::select_all_field`; owner, 2026-12-16: Files'
     /// path bar opens with the path selected): typing replaces it, Backspace empties
-    /// the field, an arrow or Home or End only ends the selection. The field has no
-    /// other selection.
+    /// the field, an arrow or Home or End only ends the selection. The only other
+    /// selection is `selected_prefix`.
     pub all_selected: bool,
+    /// Only the first this many bytes are selected (a file name's stem in the file
+    /// dialog's name field, its extension left out): typing replaces them and goes on
+    /// at that point; Backspace removes them; an arrow, Home or End only ends the
+    /// selection (the caret goes to the end).
+    pub selected_prefix: Option<usize>,
+    /// Where typing goes, in bytes, after a selected prefix was replaced (None: the
+    /// end, as everywhere else). Any other change of the text puts it at the end.
+    pub caret: Option<usize>,
+}
+
+/// A text field's selection and caret (`Ui::field_edit`), kept by an app across a
+/// rebuild that makes the field again.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FieldEdit {
+    pub all_selected: bool,
+    pub selected_prefix: Option<usize>,
+    pub caret: Option<usize>,
 }
 
 impl fmt::Debug for TextField {
@@ -782,6 +799,8 @@ impl Node {
                 masked: false,
                 limit: MAX_FIELD_CHARS,
                 all_selected: false,
+                selected_prefix: None,
+                caret: None,
             }),
             Size::Flex(1),
             Size::Fixed(FIELD_HEIGHT),

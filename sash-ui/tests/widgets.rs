@@ -632,6 +632,85 @@ fn a_field_with_all_its_text_selected() {
     assert_eq!(ui.field_text(id), Some("/home"));
 }
 
+/// A field's first part selected (the file dialog's name without its extension):
+/// drawn while focused; typing replaces only that part and goes on there; Backspace
+/// then removes before that point; an arrow ends the selection; a rebuild can carry
+/// the selection over; a prefix off a character boundary is refused.
+#[test]
+fn a_field_with_its_first_part_selected() {
+    let mut ui = Ui::new(Node::row(), Theme::dark(), Surface::Raised);
+    let root = ui.root();
+    let id = ui.add(root, Node::text_field("Name", None).small());
+    ui.resize(400, 60);
+    ui.set_focus(Some(id));
+    let draw = |ui: &mut Ui| {
+        let mut pixels = vec![0; 400 * 60 * 4];
+        let mut canvas = Canvas::new(&mut pixels, 400, 60, Rect::sized(400, 60)).expect("canvas");
+        ui.draw(&mut canvas);
+        pixels
+    };
+    ui.set_field_text(id, "Report.odt");
+    let plain = draw(&mut ui);
+    ui.select_field_prefix(id, 6);
+    let edit = ui.field_edit(id).unwrap();
+    assert_eq!(edit.selected_prefix, Some(6));
+    assert!(!edit.all_selected);
+    let prefix = draw(&mut ui);
+    assert_ne!(prefix, plain, "the selection shows");
+    ui.select_all_field(id);
+    assert_ne!(draw(&mut ui), prefix, "not the whole text");
+    ui.select_field_prefix(id, 6);
+    ui.type_text("Ma", ms(0));
+    ui.type_text("y", ms(0));
+    assert_eq!(
+        ui.field_text(id),
+        Some("May.odt"),
+        "typed where the stem was"
+    );
+    ui.key(Key::Backspace, ms(0));
+    assert_eq!(
+        ui.field_text(id),
+        Some("Ma.odt"),
+        "Backspace before the caret"
+    );
+    ui.key(Key::Backspace, ms(0));
+    ui.key(Key::Backspace, ms(0));
+    ui.key(Key::Backspace, ms(0));
+    assert_eq!(ui.field_text(id), Some(".odt"), "never past the start");
+    // Backspace over the selected part removes it.
+    ui.set_field_text(id, "Report.odt");
+    ui.select_field_prefix(id, 6);
+    ui.key(Key::Backspace, ms(0));
+    assert_eq!(ui.field_text(id), Some(".odt"));
+    ui.type_text("x", ms(0));
+    assert_eq!(ui.field_text(id), Some("x.odt"));
+    // An arrow ends the selection; typing then adds at the end.
+    ui.set_field_text(id, "Report.odt");
+    ui.select_field_prefix(id, 6);
+    ui.key(Key::Right, ms(0));
+    assert_eq!(ui.field_edit(id), Some(Default::default()));
+    assert_eq!(ui.focused(), Some(id), "the keyboard stays");
+    ui.type_text("!", ms(0));
+    assert_eq!(ui.field_text(id), Some("Report.odt!"));
+    // Carried over to a field made again (an app's rebuild).
+    ui.set_field_text(id, "Æble.txt");
+    ui.select_field_prefix(id, "Æble".len());
+    let kept = ui.field_edit(id).unwrap();
+    let again = ui.add(root, Node::text_field("Name", None).small());
+    ui.set_field_text(again, "Æble.txt");
+    ui.set_field_edit(again, kept);
+    assert_eq!(ui.field_edit(again), Some(kept));
+    // Off a character boundary, or covering the text: no part selected.
+    ui.select_field_prefix(id, 1);
+    assert_eq!(ui.field_edit(id).unwrap().selected_prefix, None);
+    ui.select_field_prefix(id, 100);
+    assert!(ui.field_edit(id).unwrap().all_selected, "all of it");
+    // Setting the text puts the caret at the end.
+    ui.select_field_prefix(id, 2);
+    ui.set_field_text(id, "b.txt");
+    assert_eq!(ui.field_edit(id), Some(Default::default()));
+}
+
 #[test]
 fn the_focus_ring_adds_a_shape_outside_the_widget() {
     let mut plain = dock(Theme::dark());

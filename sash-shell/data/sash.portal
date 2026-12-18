@@ -5,8 +5,9 @@
 # (Settings > Privacy: location, camera and microphone off for every app that asks
 # through the portal), the Screenshot portal (the region selector, or the whole screen
 # once allowed), the Access portal (Sash's own consent dialog) and the ScreenCast
-# portal (Sash's picker every time, a PipeWire stream, the dock's indicator). Installed to
-# /usr/share/xdg-desktop-portal/portals/sash.portal.
+# portal (Sash's picker every time, a PipeWire stream, the dock's indicator) and the
+# FileChooser portal (Sash's file dialog: Files in the dialog role; open, save, save
+# several). Installed to /usr/share/xdg-desktop-portal/portals/sash.portal.
 [portal]
 DBusName=org.freedesktop.impl.portal.desktop.sash
-Interfaces=org.freedesktop.impl.portal.Settings;org.freedesktop.impl.portal.Lockdown;org.freedesktop.impl.portal.Screenshot;org.freedesktop.impl.portal.Access;org.freedesktop.impl.portal.ScreenCast;
+Interfaces=org.freedesktop.impl.portal.Settings;org.freedesktop.impl.portal.Lockdown;org.freedesktop.impl.portal.Screenshot;org.freedesktop.impl.portal.Access;org.freedesktop.impl.portal.ScreenCast;org.freedesktop.impl.portal.FileChooser;

@@ -911,6 +911,53 @@ as built; logical px at 1x)
   picker on the left and, for Save, the name field.
 - Keys: Up, Down, Home, End move the selection; Enter opens a folder or chooses a
   file; Backspace goes up; Escape cancels. A double click opens or chooses.
+- C2 (owner 2026-12-18, as built; Files' values unless marked PROPOSAL): the toolbar
+  as Files' (back, forward, the parent folder, the path bar with crumbs, typed with a
+  click or Ctrl+L as Files' path field, the search field on Search or Ctrl+F, then
+  Search, "Show hidden files" (the Eye glyph; chosen: white 12% with the focused
+  outline, as Files' chosen view button; PROPOSAL), List view and Grid view). The
+  sidebar as Files' (233 wide, "Favourites": Home, the bookmarks' folders, Recent;
+  "Devices": System and the mounted drives with the removable glyph; no Trash, no usage
+  bar, no "Missing" rows: a favourite that is not there is left out). The content as
+  Files' list (rows 34, symbol 21, modified 170 and size 90 columns, no sort header:
+  PROPOSAL) and grid (cells 134 at least, icon 64, two name lines, the "Folders" and
+  "Files" headings with their counts); the page colour with a hairline on its left,
+  padding 8 (8 13 in the grid: PROPOSAL, the list's 8 above and below).
+- Footer (PROPOSAL): at the left the file type picker (Settings' dropdown, 233 wide,
+  named "File type"; its menu the dropdown's menu over the window), a message after it
+  at the secondary level when a typed path is not there; at the right Cancel and the
+  accent button. With the app's choices, a row 55 high above the footer, padding 0 21,
+  gap 21: a checkbox (Settings' checkbox) for a boolean choice, else its label (13/500)
+  and a dropdown 144 wide (Files' smallest menu, PROPOSAL), gap 8.
+- C3, Save and SaveFiles (owner 2026-12-18, as built; PROPOSAL unless noted):
+  - Save's footer starts with the label "Name" (13/500) and the name field (the compact
+    field, 34 high, 233 wide like the filter picker, named "Name"), then the file type
+    picker, the message, Cancel and the accent button ("Save" unless the app gives its
+    label). The field opens with the keyboard in it and the name without its extension
+    selected (the selection as Files' path field: the accent at 35%, the text's line
+    high; the caret at its end); typing replaces only that part. A name without an
+    extension (or starting with its only dot) is selected whole.
+  - Reasons in the footer's message (secondary level): "Type a name"; `"." and ".."
+    cannot be names`; `A name cannot contain "/"`; "A name cannot contain a null
+    character"; "The name is too long (at most 255 bytes)"; "A folder has this name";
+    for SaveFiles "No free name was found in this folder"; "Too many files or too long
+    a path to answer".
+  - "Replace <name>?" (the only question): Settings' dialog card (440 wide, title
+    21/600, the message 13 at the secondary level) over the window, the message "A file
+    with this name is already in this folder. Replacing it writes over its contents.",
+    Cancel (plain) and Replace (the danger tone: the danger colour at 16% with danger
+    text, as Settings' Forget); the keyboard starts on Cancel.
+  - SaveFiles: folders only; at the footer's left "N files to save" ("1 file to save")
+    at the secondary level. A taken name becomes "stem (2).ext", then (3) and so on up
+    to (9999) ("name (2)" with no extension; the number before the last dot), as the
+    screenshots' " (2)"; the stem is shortened to keep 255 bytes.
+  - New folder (Save, SaveFiles and folder mode): a toolbar button after the parent
+    folder (34 x 34, the Plus glyph 17, named "New folder"; 62% where there is no folder
+    to make it in). It shows a row at the top of the folder (34 high and 8 below,
+    padding 0 13, gap 13): the folder symbol 21 and the compact field 233 wide, named
+    "New folder name", holding a free name ("New folder", else "New folder 2" as Files)
+    selected. Enter makes it (a failure: its reason in the footer, Files' texts such as
+    "That name is already taken"); Escape takes the row away.
 
 SOFTWARE (owner, 2026-12-14, from the mockup 16; logical px at 1x)
 

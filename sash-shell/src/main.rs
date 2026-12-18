@@ -56,6 +56,14 @@ fn main() {
         // Other apps' light or dark through xdg-desktop-portal (owner, 2026-12-13);
         // only here.
         .with_portal(Some(sash_shell::portal::Portal::session()))
+        // "Show in folder" (org.freedesktop.FileManager1) with the user's file manager
+        // (owner, 2026-12-18); only here, never in tests, and only when sash-wm runs the
+        // session (nested, the bus is another desktop's).
+        .with_file_manager(
+            std::env::var_os("SASH_OWN_SESSION")
+                .is_some_and(|v| v == "1")
+                .then(sash_shell::file_manager::FileManager::session),
+        )
         // Screen casts' streams on the session's PipeWire (owner, 2026-12-17); none
         // reachable: no sharing is offered. Only here, never in tests.
         .with_producer(

@@ -13,7 +13,14 @@
 //!
 //! Window rules: a dialog-role window always floats (forced floating), centred over its
 //! parent: the xdg parent the dialog set itself (an imported xdg-foreign handle), else
-//! the X11 window the shell named, else none (centred on the output). Starting a dialog
+//! the X11 window the shell named, else none (centred on the output).
+//!
+//! The X11 parent (owner, 2026-12-18): sash-wm cannot tell which app an X11 window
+//! belongs to (one Xwayland connection for all; an X11 window's pid is not trusted), so
+//! the shell's `x11_parent` is kept only when that X11 window is the focused toplevel
+//! when the request arrives: the window holding the keyboard, or, while the keyboard is
+//! on no window (a layer surface such as the launcher has it), the window the layout
+//! still has focused. Otherwise the dialog has no parent and opens centred. Starting a dialog
 //! gives it no focus by itself: only the shell's activation token does (the shell asks
 //! for one only when the asking app's window is focused).
 
@@ -59,6 +66,14 @@ fn chooser_pid(client: &Client) -> Option<u32> {
     (privileged.role == Role::FileChooser).then_some(privileged.pid)
 }
 
+/// The owner's X11 parent rule as a decision: `xid` (non-zero) is kept only when it
+/// names the focused toplevel, given as that window's X11 ids (its id and the id of
+/// the frame it is mapped in) when it is an X11 window, None when the focused toplevel
+/// is not an X11 window or there is none.
+pub fn x11_parent_allowed(xid: u32, focused_x11: Option<(u32, Option<u32>)>) -> bool {
+    xid != 0 && focused_x11.is_some_and(|(id, mapped)| id == xid || mapped == Some(xid))
+}
+
 /// Whether `client` is a file dialog.
 pub fn is_chooser(client: &Client) -> bool {
     crate::trust::role_of(client) == Some(Role::FileChooser)
@@ -80,6 +95,14 @@ impl Sash {
             tracing::warn!(cap = MAX_CHOOSERS, "file dialog not started: too many open");
             return;
         }
+        let x11_parent = if x11_parent_allowed(x11_parent, self.focused_x11_ids()) {
+            x11_parent
+        } else {
+            if x11_parent != 0 {
+                tracing::debug!("file dialog: the X11 parent is not focused, none used");
+            }
+            0
+        };
         #[cfg(test)]
         if self.trust.fake_starts {
             let pid = self.trust.fake_start(Role::FileChooser);
@@ -124,6 +147,21 @@ impl Sash {
         }
     }
 
+    /// The focused toplevel's X11 ids (its window, and the frame it is mapped in), when
+    /// it is an X11 window: the window with the keyboard, else (the keyboard on a layer
+    /// surface, or nowhere) the layout's focused window.
+    fn focused_x11_ids(&self) -> Option<(u32, Option<u32>)> {
+        let by_keyboard = self
+            .seat
+            .get_keyboard()
+            .and_then(|k| k.current_focus())
+            .and_then(|surface| self.windows.by_surface(&surface).map(|m| m.id));
+        let id = by_keyboard.or_else(|| self.windows.layout.focused())?;
+        let managed = self.windows.all().find(|m| m.id == id)?;
+        let x11 = managed.window.x11_surface()?;
+        Some((x11.window_id(), x11.mapped_window_id()))
+    }
+
     /// A dialog's connection closed: its X11 parent is forgotten.
     pub fn file_chooser_closed(&mut self, pid: u32) {
         self.file_chooser.parents.retain(|(p, _)| *p != pid);
@@ -148,6 +186,12 @@ impl Sash {
             .map(|m| m.id)
     }
 
+    /// Tests: every X11 parent kept for a running dialog, oldest first.
+    #[cfg(test)]
+    pub fn file_chooser_parents_for_tests(&self) -> Vec<u32> {
+        self.file_chooser.parents.iter().map(|(_, x)| *x).collect()
+    }
+
     /// Tests: what a fake start recorded as the X11 parent of the dialog `pid`.
     #[cfg(test)]
     pub fn file_chooser_parent_for_tests(&self, pid: u32) -> Option<u32> {
@@ -156,5 +200,27 @@ impl Sash {
             .iter()
             .find(|(p, _)| *p == pid)
             .map(|(_, x)| *x)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::x11_parent_allowed;
+
+    /// The owner's rule (2026-12-18): the X11 parent only when it is the focused
+    /// toplevel (by its window or its frame), never 0, never for a Wayland window.
+    #[test]
+    fn the_x11_parent_needs_the_focused_x11_window() {
+        assert!(x11_parent_allowed(0x1a0_0003, Some((0x1a0_0003, None))));
+        assert!(x11_parent_allowed(0x40, Some((0x1a0_0003, Some(0x40)))));
+        assert!(!x11_parent_allowed(
+            0x1a0_0004,
+            Some((0x1a0_0003, Some(0x40)))
+        ));
+        assert!(
+            !x11_parent_allowed(0x1a0_0003, None),
+            "a Wayland window or none"
+        );
+        assert!(!x11_parent_allowed(0, Some((0, Some(0)))), "0 is no parent");
     }
 }

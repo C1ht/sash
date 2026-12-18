@@ -27,3 +27,5 @@ zbus = { version = "=5.19.0", default-features = false, features = ["async-io", 
 # A stand-in UDisks2 over a socket pair (tests only).
 zbus = { version = "=5.19.0", default-features = false, features = ["async-io", "blocking-api", "p2p"] }
 png = "0.18"
+# Property tests of the file dialog's glob matcher (as the other crates use it).
+proptest = "1"

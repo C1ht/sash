@@ -66,6 +66,12 @@ pub fn hidden(name: &OsString) -> bool {
 
 /// Reads `dir`: every entry that is not hidden, up to `cap`.
 pub fn read(dir: &Path, cap: usize) -> Listing {
+    read_with(dir, cap, false)
+}
+
+/// Reads `dir` up to `cap`, hidden entries too when `hidden` (the file dialog's
+/// toggle).
+pub fn read_with(dir: &Path, cap: usize, show_hidden: bool) -> Listing {
     let Ok(iter) = std::fs::read_dir(dir) else {
         return Listing {
             failed: true,
@@ -78,7 +84,7 @@ pub fn read(dir: &Path, cap: usize) -> Listing {
             continue;
         };
         let name = item.file_name();
-        if hidden(&name) {
+        if !show_hidden && hidden(&name) {
             continue;
         }
         if out.entries.len() >= cap {

@@ -15,13 +15,13 @@ use sash_ui::tree::{Node, NodeId};
 use super::{FilesApp, Place, Target, actions::Message};
 
 /// The field holds a whole path (PATH_MAX bytes; a character is at least one byte).
-pub(super) const PATH_CHARS: usize = 4096;
+pub const PATH_CHARS: usize = 4096;
 /// The field's placeholder and accessible name.
-pub(super) const PATH_NAME: &str = "Type a path";
+pub const PATH_NAME: &str = "Type a path";
 /// The messages (no path in them).
-pub(super) const NOT_THERE: &str = "There is nothing at that path";
-pub(super) const CANNOT_OPEN: &str = "This folder cannot be opened";
-pub(super) const NOT_A_PATH: &str = "Type a path starting with / or ~";
+pub const NOT_THERE: &str = "There is nothing at that path";
+pub const CANNOT_OPEN: &str = "This folder cannot be opened";
+pub const NOT_A_PATH: &str = "Type a path starting with / or ~";
 
 impl FilesApp {
     /// Whether the path bar is the text field (tests).

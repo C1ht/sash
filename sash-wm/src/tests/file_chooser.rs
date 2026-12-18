@@ -189,7 +189,9 @@ fn start_file_chooser_hands_the_socket_on_unread_and_is_capped() {
             )
         });
         assert_eq!((count, files), (1, 0), "a dialog, not a Files copy");
-        assert_eq!(parent, Some(0x1a0_0003));
+        // No X11 window has the keyboard: the X11 parent is not kept (owner,
+        // 2026-12-18; an_x11_parent_is_kept_only_while_it_is_focused).
+        assert_eq!(parent, None);
         let mut dialog = UnixStream::from(passed.expect("handed on"));
         dialog
             .set_read_timeout(Some(Duration::from_secs(2)))
@@ -234,6 +236,126 @@ fn start_file_chooser_hands_the_socket_on_unread_and_is_capped() {
         last.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
         let mut byte = [0u8; 1];
         assert_eq!(last.read(&mut byte).unwrap(), 0, "refused: closed at once");
+    });
+}
+
+/// The X11 parent the shell names is kept only when that X11 window is the focused
+/// toplevel when the request arrives (owner, 2026-12-18); another X11 window, or a
+/// Wayland window, focused: the dialog gets no parent. A real Xwayland (skipped, and
+/// said so, where it is not installed); nothing is spawned (`fake_starts`).
+#[test]
+fn an_x11_parent_is_kept_only_while_it_is_focused() {
+    use super::xwayland::{X, harness_with_xwayland, wait_for, x11_windows};
+    use smithay::backend::input::ButtonState;
+    let Some((mut harness, display)) =
+        harness_with_xwayland("an_x11_parent_is_kept_only_while_it_is_focused")
+    else {
+        return;
+    };
+    harness.server.state.trust.fake_starts = true;
+    let shell = privileged(&mut harness, Role::Shell);
+    let socket = harness.socket_path();
+    harness.run_with_remote(move |server| {
+        let mut shell = client(shell);
+        shell.roundtrip();
+        let x = X::connect(&display);
+        let first = x.window((0, 0, 300, 200), false);
+        x.map(first);
+        wait_for(&server, "the first window", |h| x11_windows(h).len() == 1);
+        let second = x.window((0, 0, 300, 200), false);
+        x.map(second);
+        wait_for(&server, "the second window", |h| x11_windows(h).len() == 2);
+        // A click gives the first window the keyboard.
+        let first_id = on(&server, |h| {
+            let id = x11_windows(h)[0];
+            let r = h.rect_of(id.0).expect("tile");
+            h.pointer_to((r.x + r.w / 2) as f64, (r.y + r.h / 2) as f64);
+            h.button(0x110, ButtonState::Pressed);
+            h.button(0x110, ButtonState::Released);
+            id
+        });
+        wait_for(&server, "the keyboard on the first window", move |h| {
+            h.keyboard_focus() == Some(first_id.0)
+        });
+        let start = |shell: &mut TestClient, xid: u32| {
+            let (ours, theirs) = UnixStream::pair().unwrap();
+            shell.shell().start_file_chooser(theirs.as_fd(), xid);
+            shell.roundtrip();
+            ours
+        };
+        // The unfocused one: no parent; the focused one: kept.
+        let _a = start(&mut shell, second);
+        let _b = start(&mut shell, first);
+        let (parents, dialogs) = on(&server, |h| {
+            (
+                h.server.state.file_chooser_parents_for_tests(),
+                h.server.state.trust.instances(Role::FileChooser),
+            )
+        });
+        assert_eq!(dialogs, 2, "both dialogs start");
+        assert_eq!(parents, vec![first], "only the focused window's id is kept");
+        // A Wayland window takes the keyboard: no X11 window is a parent.
+        let mut app = TestClient::connect(&socket);
+        let _w = app.map_window();
+        app.roundtrip();
+        wait_for(&server, "the Wayland window", |h| {
+            h.server
+                .state
+                .windows
+                .all()
+                .any(|m| m.mapped && !m.window.is_x11())
+        });
+        let wayland = on(&server, |h| {
+            let id = h
+                .server
+                .state
+                .windows
+                .all()
+                .find(|m| m.mapped && !m.window.is_x11())
+                .map(|m| m.id)
+                .expect("the Wayland window");
+            let r = h.rect_of(id.0).expect("tile");
+            h.pointer_to((r.x + r.w / 2) as f64, (r.y + r.h / 2) as f64);
+            h.button(0x110, ButtonState::Pressed);
+            h.button(0x110, ButtonState::Released);
+            id
+        });
+        wait_for(&server, "the keyboard on the Wayland window", move |h| {
+            h.keyboard_focus() == Some(wayland.0)
+        });
+        let _c = start(&mut shell, first);
+        let parents = on(&server, |h| h.server.state.file_chooser_parents_for_tests());
+        assert_eq!(parents, vec![first], "nothing new kept");
+    });
+}
+
+/// While the session is locked (asked for, or confirmed) no dialog starts: the socket is
+/// closed at once, so the shell's worker sees the end.
+#[test]
+fn no_dialog_starts_while_locked() {
+    let mut harness = Harness::new();
+    harness.server.state.trust.fake_starts = true;
+    let shell = privileged(&mut harness, Role::Shell);
+    harness.run_with_remote(move |server| {
+        let mut shell = client(shell);
+        shell.roundtrip();
+        let _lock = shell.lock();
+        shell.roundtrip();
+        assert!(on(&server, |h| h.server.state.session_lock.active()));
+        let (mut ours, theirs) = UnixStream::pair().unwrap();
+        shell.shell().start_file_chooser(theirs.as_fd(), 0);
+        shell.roundtrip();
+        drop(theirs);
+        let (count, held) = on(&server, |h| {
+            (
+                h.server.state.trust.instances(Role::FileChooser),
+                h.server.state.file_chooser.passed.len(),
+            )
+        });
+        assert_eq!((count, held), (0, 0), "nothing started while locked");
+        ours.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let mut byte = [0u8; 1];
+        assert_eq!(ours.read(&mut byte).unwrap(), 0, "refused: closed at once");
     });
 }
 
@@ -407,6 +529,8 @@ fn the_real_dialog_is_parented_and_takes_focus_only_with_a_token() {
                 return;
             }
             assert_eq!(focused, Some(dialog), "the shell's token gives it focus");
+            // The folder is read off the UI thread: wait for it.
+            pump(&mut rt, "the folder read", |rt| !rt.app().loading());
             assert_eq!(rt.app().names(), vec!["Notes 1.txt".to_owned()]);
             for key in [DOWN, ENTER] {
                 server.on_server(move |h| {

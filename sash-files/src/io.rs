@@ -495,52 +495,59 @@ pub fn run_job(
 /// Does one request (also called by tests, without the threads).
 pub fn serve(mime: &Mime, request: Request) -> Reply {
     match request {
-        Request::Folder { generation, dir } => {
-            let l = listing::read(&dir, listing::MAX_ENTRIES);
-            let Listing {
-                entries,
-                truncated,
-                failed,
-            } = l;
-            let mut counted = 0;
-            let items = entries
-                .into_iter()
-                .map(|entry| {
-                    let path = listing::child(&dir, &entry.name);
-                    item(mime, entry, path, &mut counted)
-                })
-                .collect();
-            Reply::Listed {
-                generation,
-                items,
-                truncated,
-                failed,
-            }
-        }
+        Request::Folder { generation, dir } => list_folder(mime, generation, &dir, false),
         Request::Recent { generation } => {
-            let files = sash_ui::recent_files::path()
-                .map(|p| sash_ui::recent_files::load_newest(&p, RECENT))
-                .unwrap_or_default();
-            let mut counted = 0;
-            let items = files
-                .into_iter()
-                .filter_map(|f| {
-                    let name: OsString = f.path.file_name()?.to_owned();
-                    let entry = listing::entry(&f.path, name);
-                    Some(item(mime, entry, f.path, &mut counted))
-                })
-                .collect();
-            Reply::Listed {
-                generation,
-                items,
-                truncated: false,
-                failed: false,
-            }
+            list_recent(mime, generation, sash_ui::recent_files::path().as_deref())
         }
         Request::Usage { path } => Reply::Usage {
             usage: places::usage(&path),
             path,
         },
+    }
+}
+
+/// The items of `dir` (hidden ones too when `hidden`), as a listing reply.
+pub fn list_folder(mime: &Mime, generation: u64, dir: &Path, hidden: bool) -> Reply {
+    let Listing {
+        entries,
+        truncated,
+        failed,
+    } = listing::read_with(dir, listing::MAX_ENTRIES, hidden);
+    let mut counted = 0;
+    let items = entries
+        .into_iter()
+        .map(|entry| {
+            let path = listing::child(dir, &entry.name);
+            item(mime, entry, path, &mut counted)
+        })
+        .collect();
+    Reply::Listed {
+        generation,
+        items,
+        truncated,
+        failed,
+    }
+}
+
+/// The newest recent files of the list at `recent` (none: nothing), as a listing reply.
+pub fn list_recent(mime: &Mime, generation: u64, recent: Option<&Path>) -> Reply {
+    let files = recent
+        .map(|p| sash_ui::recent_files::load_newest(p, RECENT))
+        .unwrap_or_default();
+    let mut counted = 0;
+    let items = files
+        .into_iter()
+        .filter_map(|f| {
+            let name: OsString = f.path.file_name()?.to_owned();
+            let entry = listing::entry(&f.path, name);
+            Some(item(mime, entry, f.path, &mut counted))
+        })
+        .collect();
+    Reply::Listed {
+        generation,
+        items,
+        truncated: false,
+        failed: false,
     }
 }
 

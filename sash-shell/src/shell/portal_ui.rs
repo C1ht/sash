@@ -90,6 +90,10 @@ impl Shell {
         let Some(requests) = self.portal_requests() else {
             return;
         };
+        // A dialog that answered (its worker wakes the shell) is forgotten at once.
+        self.portal_ui
+            .choosers
+            .retain(|id, _| requests.is_waiting(*id));
         for request in requests.take() {
             match request {
                 Request::Access { id, asked } => self.portal_ui.asked.push((id, asked)),
@@ -367,6 +371,7 @@ impl Shell {
             requests.chooser(id, Chosen::Failed);
             return;
         };
+        let waker = ctl.waker();
         let spawned = std::thread::Builder::new()
             .name("sash-portal-chooser".into())
             .spawn({
@@ -375,6 +380,8 @@ impl Shell {
                     let chosen = crate::portal_chooser::talk_to_chooser(ours, &framed)
                         .map_or(Chosen::Failed, |answer| vet.check(answer));
                     requests.chooser(id, chosen);
+                    // The shell forgets the dialog's socket now (portal_arrived).
+                    waker.wake(PORTAL_WAKE);
                 }
             });
         if spawned.is_err() {
@@ -386,12 +393,24 @@ impl Shell {
         ctl.start_file_chooser(OwnedFd::from(theirs), x11);
     }
 
-    /// The portal's requests that wait for a token end (the session locks).
+    /// The session locks: dialogs waiting for a token end unanswered ("other"), and the
+    /// dialogs open are cancelled (the app hears "cancelled") and closed: their socket
+    /// is shut down, so the dialog ends (nothing of it stays over the lock screen).
     pub(super) fn chooser_lock(&mut self) {
         if let Some(requests) = self.portal_requests() {
             for (_, w) in self.portal_ui.chooser_tokens.drain() {
                 requests.chooser(w.id, Chosen::Failed);
             }
+            for (id, socket) in self.portal_ui.choosers.drain() {
+                // First: the worker's "ended without an answer" then finds nothing.
+                requests.chooser(id, Chosen::Answer(wire::Answer::Cancelled));
+                let _ = socket.shutdown(std::net::Shutdown::Both);
+            }
         }
+    }
+
+    /// The file dialogs the shell keeps a socket for (tests).
+    pub fn choosers_running(&self) -> usize {
+        self.portal_ui.choosers.len()
     }
 }

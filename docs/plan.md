@@ -4168,3 +4168,207 @@ portal is not yet in sash.portal or sash-portals.conf (C3), so no app reaches it
 - Known limits (C1): the folder is read on the UI thread; no sidebar, filters, choices,
   multiple selection or hidden-files toggle; the dock may group the dialog with Files
   (its app id); X11 parenting has no test with a real Xwayland window.
+
+## Show in folder (owner, 2026-12-18), as built
+
+Firefox's "Open containing folder" (and many apps, and the OpenURI portal's
+OpenDirectory) call `org.freedesktop.FileManager1` on the session bus. Nothing in a Sash
+session owned it, so the bus started Dolphin by activation
+(/usr/share/dbus-1/services/org.kde.dolphin.FileManager1.service, `dolphin --daemon`)
+whatever the folder default was.
+
+- sash-shell serves `org.freedesktop.FileManager1` at /org/freedesktop/FileManager1
+  (file_manager.rs) on its own connection and thread ("sash-filemanager"), only from
+  main.rs and only when sash-wm runs the session (`SASH_OWN_SESSION=1`: nested, the bus
+  is the host desktop's). The name is asked for with no flag: never replacing another
+  owner and never replaceable; while another program holds it (a `dolphin --daemon`
+  started by activation earlier) Sash waits in the bus's queue and gets the name when
+  that program exits.
+- ShowFolders opens each folder; ShowItems and ShowItemProperties open each item's
+  folder with the item selected (Files' existing open path selects a path that is not a
+  folder); an item that is a folder opens its parent with no selection (Files would
+  enter it). Only `file://` URIs of local absolute paths (uri.rs's `from_uri`: no host
+  but localhost, no `.` or `..`, no NUL), UTF-8 (sash_files_v1 and the Exec field codes
+  take UTF-8), at most 4096 bytes; at most 64 URIs a call (the rest ignored, only their
+  count printed to stderr), one window per folder and at most 8 folders a call, at most
+  32 waiting for the UI thread. A call with nothing usable, or past the waiting cap, gets
+  an error (InvalidArgs, LimitsExceeded).
+- Where it goes: the default app for `inode/directory` by sash-ui's rules
+  (recent_files::default_app over the mimeapps lists). Files (the default, or none):
+  the path through sash-wm (`sash_files_v1`, the shell's existing `open_in_files`), so
+  Files starts if needed and goes there; with an older compositor Files is brought
+  forward. Another app: started with the folder (`apps::launch_with`), the app's
+  startup id passed as XDG_ACTIVATION_TOKEN / DESKTOP_STARTUP_ID (at most 256 printable
+  bytes, else dropped). sash_files_v1 takes no token: sash-wm brings Files forward
+  itself. A built-in app other than Files is brought forward.
+- Paths and startup ids are client text: no Debug output, never logged or recorded.
+- Tests (sash-shell file_manager, 8, on a private dbus-daemon, never the session bus):
+  calls arrive (folders, items, properties, the token); non-file, remote, relative,
+  `..` and NUL URIs refused; the caps; the waiting cap; another owner keeps the name
+  until it lets go, then Sash gets it; a folder item; the routing (Files the default,
+  another default, no default) and a call on the bus routed by the folder default.
+  The shell's own glue (`show_in_folder` in shell.rs) has no test of its own (no Ctl
+  harness in sash-shell's tests).
+
+## File dialog C2 (owner, 2026-12-18), as built
+
+docs/file-chooser-investigation.md, step C2 ("Open in full"). FileChooser is still not
+in sash.portal or sash-portals.conf (C3), so no app reaches the dialog yet.
+
+- The dialog (sash-files chooser.rs) stays a view of its own (the investigation's
+  option ii: Files' parts shared, not a mode of FilesApp): it uses Files' listing and
+  reader (io.rs `list_folder` and `list_recent`, listing.rs `read_with` for the hidden
+  files), its type icons (`app::type_icon`), its path field (app/path_bar.rs, its
+  constants now public), the bookmarks reader (Favourites) and its sizes, dates and
+  natural order. It has no rename, Trash, clipboard, drag and drop, tabs, details
+  pane, state file or launching.
+- Toolbar: back, forward, the parent folder; the path as crumbs, typed with a click or
+  Ctrl+L (`~` and absolute paths; not there, not a folder or not a path gives a message
+  in the footer); search (Ctrl+F, the shown folder's names, case-insensitive); "Show
+  hidden files" (Ctrl+H, off each time the dialog opens); list and grid (not
+  remembered). Alt+Left, Alt+Right and Alt+Up as in Files.
+- Sidebar: Home; the favourites of the shared GTK bookmarks file (read only; a folder
+  that is not there is left out); Recent only while a recent-files list is given and
+  `privacy.recent_files` is not off (turning it off while open leaves Recent); "System"
+  (the root) and the mounted drives from /proc/self/mounts (chooser/mounts.rs; 256 KiB
+  cap, octal escapes undone, at most Files' drive count). Shown mount points
+  (PROPOSAL): one level under /mnt and /media, under /media/<user>, and under
+  /run/media/<user>. Nothing is mounted, ejected or asked of UDisks2.
+- The folder is read on a worker thread ("chooser-io"; the newest request wins, the
+  window is woken when it lands). `ChooserApp::new` still reads at once (tests);
+  `run()` uses `unread` and the first read starts with the window.
+- Selection: one item, or with the app's `multiple` Ctrl+click, Shift+click,
+  Ctrl+Space and Ctrl+A. Folder mode (`directory`): folders only; the accept button
+  takes the chosen folders, else the shown folder. Open with one folder chosen enters
+  it. Enter opens the item under the keyboard, or answers when several are chosen;
+  Backspace goes up; arrows, Home, End and the page keys move by position in the list
+  and the grid (with nothing chosen End takes the last item, every other key the first).
+- Filters (chooser/filter.rs): the app's filters as a picker ("File type"); globs
+  (`*`, `?`, `[...]` with ranges and `!`/`^`, `\`; case-sensitive as GTK's) and MIME
+  types (`type/*`, `*/*`) against Files' MIME guess; folders always show. A
+  `current_filter` the app names is chosen first (offered alone when the app gives no
+  list); the chosen one is answered as `current_filter`. A glob is matched without
+  backtracking blow-up (a hostile pattern stays linear; a proptest checks it against a
+  reference matcher).
+- Choices: a checkbox for a boolean choice, else a picker of its options; answered as
+  `choices`, vetted by the shell as before.
+- Menus (the filter and the choices) are the Settings dropdown's menu drawn inside the
+  window (the dialog has no popup surface of its own); Up and Down move in it, Escape or
+  a press outside closes it, the rest of the window is inert meanwhile.
+- C1's gaps closed:
+  - A lock cancels every open dialog (shell/portal_ui.rs: the portal answers Cancelled
+    and the socket is shut down, so the dialog exits).
+  - sash-wm refuses `start_file_chooser` while locked (tested:
+    `no_dialog_starts_while_locked`, nothing started, the socket ends).
+  - The folder is read off the UI thread (above).
+  - The shell forgets a finished dialog at once (the worker wakes the UI thread after
+    answering, and the records of answered requests are dropped there).
+  - X11 parents: not tightened, reported instead. sash-wm cannot check that an X11
+    window belongs to the asking app: `start_file_chooser` comes from the shell and
+    names no client, every X11 window shares Xwayland's one connection, and an X11
+    window's pid is not trusted (owner, 2026-12-16). Proposal for the owner: accept
+    `x11_parent` only when that X11 window has the keyboard (or was the last focused
+    window) when the request arrives, else open the dialog without a parent, centred.
+    Today an unmanaged or unknown XID is already ignored.
+- Deviations: no thumbnails in the grid (type icons only); no sort header (Files' order:
+  folders first, natural order); no "Missing" rows for favourites; the dialog's view
+  modes are not remembered. Design values are in docs/design.md ("FILE DIALOG", C2),
+  new ones marked PROPOSAL.
+- Tests: sash-files tests/chooser.rs (21: the C1 tests plus hidden files, filters as a
+  picker and echoed, several files only when allowed, several folders in folder mode,
+  choices, a typed path, search, the sidebar, the grid and its keys, a folder of 5000
+  files, an unread dialog reading nothing before it starts; goldens dark and light at
+  scales 1, 1.5 and 2 of the list, and of the full dialog with choices, the grid and
+  the open filter menu at scale 1; fixtures have fixed times, made-up names and no
+  icon theme, so the goldens show the fallback type icon); chooser/filter.rs (4 tests
+  and 3 proptests); chooser/mounts.rs (2); sash-shell portal_chooser
+  `a_lock_cancels_an_open_dialog`; sash-wm tests::file_chooser
+  `no_dialog_starts_while_locked`, and the real-dialog test now waits for the folder
+  read. A socket test reads with a 10 s timeout (it hung once when no answer came).
+
+## File dialog C3 (owner, 2026-12-18), as built
+
+docs/file-chooser-investigation.md, step C3 ("Save and SaveFiles, then switch on"), all
+as recommended. FileChooser is now in sash.portal and sash-portals.conf
+(`org.freedesktop.impl.portal.FileChooser=sash;gtk`); tools/install-sash.sh already
+installs both files on every run (its comment now names FileChooser).
+
+- sash-shell (portal_chooser.rs): SaveFile and SaveFiles served like OpenFile (the
+  caller must own org.freedesktop.portal.Desktop; the same caps; "other" over a cap).
+  Options are read per call: Save and SaveFiles ignore `multiple` and `directory`;
+  `current_name` and `current_file` only for Save; `files` only for SaveFiles, each name
+  checked like a typed one (not empty, not "." or "..", no "/" or NUL, at most 255
+  bytes; the portal's trailing NUL taken off) and the whole call refused ("other") when
+  one fails or there are none (a dropped name would shift the answer's order); SaveFiles
+  takes no filters (the spec has none). The answer is vetted per call: Save exactly one
+  URI; SaveFiles one per name, all in one folder, no two the same; file:// only as
+  before. `writable` is never sent. Unchanged: the token rule, Close, the lock.
+- The dialog (sash-files chooser.rs, chooser/save.rs):
+  - Save: the footer's name field ("Name", 233 wide, PROPOSAL) holds `current_name`, or
+    the name of `current_file`, whose folder the dialog then starts in (current_file
+    wins when its folder is there; else current_folder when it is an absolute existing
+    folder, else home). The name without its extension is selected (a new opt-in
+    selection in sash-ui's text field, below); typing replaces only it. A file clicked
+    puts its name there (its stem selected); a double click or Enter on it saves to it.
+    Save (or Enter in the field) checks the name: a reason in the footer for an empty
+    name, "." or "..", "/", NUL, over 255 bytes, or an existing folder's name (refused,
+    not entered); an existing file (or anything else that is not a folder, a link
+    included; a link to a folder counts as a folder) asks "Replace <name>?" (Replace in
+    the danger tone, Cancel; the keyboard starts on Cancel; Escape is Cancel), the only
+    question. A path typed in the path field (Ctrl+L) to a file, there or not, in an
+    existing folder fills both: the folder is entered and the last part is the name. Else the answer is the one
+    URI. The dialog never makes, opens or writes the file. Recent is not offered in
+    Save or SaveFiles (no folder to save into).
+  - SaveFiles: folders only; "N files to save" in the footer; Save answers the chosen
+    folder (one folder clicked) else the shown one, with every name in order; a name
+    taken in the folder (anything there, a broken link too) or earlier in the call
+    becomes "stem (2).ext", "(3)" and so on up to 9999 (save.rs `unique_names`; the
+    number before the last dot; the stem shortened to keep 255 bytes, never cutting a
+    UTF-8 character). No question is asked. When the answer would not fit the socket's
+    64 KiB message (many names in a long path), the footer says so and nothing is
+    answered (the user can Cancel); when no free name is found, likewise.
+  - New folder (Save, SaveFiles and Open's folder mode; not plain Open): a toolbar
+    button; a row at the top of the folder with a free name selected ("New folder",
+    else Files' "New folder 2"); Enter makes it with the name checked as above (a failure
+    gives Files' reason in the footer, e.g. "That name is already taken", and the row
+    stays); then Save and SaveFiles go into it, folder mode chooses it. Escape takes the
+    row away. It is the only thing the dialog makes on disk.
+  - Keys: Enter in the name field saves; Ctrl+A, Backspace and the arrows stay in the
+    fields (name and new folder); Escape closes the question or the row first, then the
+    dialog.
+- sash-ui: a text field may have its first part selected (`Ui::select_field_prefix`;
+  `FieldEdit` with `field_edit` and `set_field_edit` to carry it over an app's
+  rebuild): drawn as the whole-text selection is, typing replaces the part and goes on
+  at that point (a caret inside the text, only ever set this way), Backspace removes
+  before it, an arrow, Home or End ends the selection (caret at the end, as before);
+  any other change of the text puts the caret at the end. Fields that never ask for it
+  are unchanged (every existing golden unchanged).
+- sash-wm, the X11 parent (owner, 2026-12-18): `start_file_chooser`'s `x11_parent` is
+  kept only when that X11 window (by its id or the frame it is mapped in) is the focused
+  toplevel when the request arrives: the window with the keyboard, or, while the
+  keyboard is on no window (a layer surface such as the launcher), the layout's focused
+  window. Otherwise the dialog gets no parent and opens centred. Decided before the
+  test-only fake start too. docs/trust.md says so.
+- Deviations: an existing folder's name typed in Save is refused with a reason, not
+  entered (the investigation left it open); choosing a file with the keyboard does not
+  fill the name (only a click, a double click or Enter on it); the filter does not
+  change the typed name's extension; SaveFiles shows the count, not the names.
+- Tests: sash-files chooser/save.rs (4 and a proptest of unique names: in order, valid,
+  distinct, free, a free name kept); tests/chooser.rs (10 more, 31 in all: the name and
+  its stem selection across a re-read, current_file, one URI and nothing made, the
+  reasons, the Replace question by pointer, keys and Escape, New folder in Save and
+  folder mode, SaveFiles' unique names, a chosen folder and an answer too large, a typed
+  path filling folder and name, links to folders and broken links, the answer over a
+  socket; goldens of Save and of the Replace question, dark and light at scale 1);
+  sash-ui tests/widgets.rs `a_field_with_its_first_part_selected`; sash-shell
+  portal_chooser (4 more: options per call and hostile SaveFiles names, answers vetted
+  per call, SaveFile and SaveFiles over a p2p bus with a stand-in dialog, a wrong count
+  and a "/" name answering "other", and on a private dbus-daemon a stranger's SaveFile
+  and SaveFiles refused while the frontend's SaveFiles is answered); sash-wm `file_chooser::tests` (the decision) and
+  tests::file_chooser `an_x11_parent_is_kept_only_while_it_is_focused` (a real Xwayland
+  with two X11 windows and a Wayland one; skipped, and said so, without Xwayland); the
+  C1 test that expected an unknown XID to be kept now expects none. Every socket read in
+  the new tests has a timeout.
+- Known limits: right-to-left names in the field (no bidi, as every field); the caret
+  inside a name cannot be moved by keys (the fields have no caret movement); a real GTK
+  app through the real portal is not tested (the VM, when VM tests resume).

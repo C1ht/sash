@@ -502,9 +502,25 @@ change this file without the owner's approval.
   entry. Hidden files: a toggle in the dialog, off each time. Mounted drives only (no
   UDisks2 in the dialog role). SaveFiles name clashes get unique names without asking;
   "Replace <name>?" is the only confirmation.
-- FileChooser goes into sash.portal and sash-portals.conf (`sash;gtk`) only in C3.
-  Steps C1 (plumbing and a minimal Open, built), C2 (Open in full), C3 (Save and
-  SaveFiles); a report and a STOP after each.
+- Steps C1 (plumbing and a minimal Open), C2 (Open in full) and C3 (Save and SaveFiles)
+  are built (owner, 2026-12-18: C2 straight on to C3). FileChooser is in sash.portal and
+  sash-portals.conf (`sash;gtk`).
+- C3 as built: Save has a name field with the name less its extension selected;
+  "Replace <name>?" is the only question; an existing folder's name is refused. SaveFiles
+  shows folders only; a taken name becomes "name (2).ext" without asking. New folder in
+  Save, SaveFiles and folder mode. The dialog never creates or writes the chosen file.
+- An X11 parent (owner, 2026-12-18) is kept only when that X11 window is the focused
+  toplevel when start_file_chooser arrives (the window with the keyboard, else the
+  layout's focused window); otherwise the dialog has no parent and opens centred.
+
+## Show in folder (owner, 2026-12-18)
+
+- sash-shell serves org.freedesktop.FileManager1 (only when sash-wm runs the session),
+  asking for the name without replacing another owner (queued behind it). Only file://
+  local paths, capped. ShowFolders opens the folder; ShowItems and ShowItemProperties
+  open the item's folder with it selected. Routed by the inode/directory default: Files
+  (also with no default) through sash_files_v1, else that app with the folder and the
+  startup id as its activation token. URIs and tokens are client text.
 
 ## Software (owner, 2026-12-14)
 
