@@ -120,7 +120,7 @@ fn focused() -> WindowLook {
     WindowLook {
         maximized: false,
         focused: true,
-        own_bar: true,
+        own_bar: false,
     }
 }
 
@@ -216,23 +216,6 @@ fn the_unsaved_question_golden() {
     assert!(app.asking_for_tests(1));
     let (w, h, px) = app.render_for_tests(1);
     golden("editor-unsaved-dark-x1", &px, w, h);
-}
-
-/// The top row without the app's own buttons (a compositor that draws a bar).
-#[test]
-fn without_its_own_top_row_the_buttons_go() {
-    let scratch = Scratch::new("bar");
-    let mut app = window(&scratch, "a.txt", "plain text\n", 1.0, false);
-    app.look_for_tests(
-        1,
-        WindowLook {
-            maximized: false,
-            focused: true,
-            own_bar: false,
-        },
-    );
-    let (w, h, px) = app.render_for_tests(1);
-    golden("editor-server-bar-dark-x1", &px, w, h);
 }
 
 #[test]
@@ -449,8 +432,7 @@ fn the_wheel_goes_where_the_pointer_is() {
 }
 
 /// Many tabs: names are cut, then the row scrolls (the wheel over it, its arrows) and
-/// Ctrl+Tab brings the next tab into view, as a browser's tab strip; the top row keeps
-/// room to move the window.
+/// Ctrl+Tab brings the next tab into view, as a browser's tab strip.
 #[test]
 fn many_tabs_scroll_like_a_browser() {
     use sash_ui::input::{Key, Pointer};
@@ -481,7 +463,7 @@ fn many_tabs_scroll_like_a_browser() {
     // The wheel over the tabs moves them a tab a notch; the text does not scroll.
     let (x0, _, _, _) = app.tab_rect_for_tests(1, 1).unwrap();
     for _ in 0..3 {
-        app.wheel_for_tests(1, 400.0, 27.0, 29.0);
+        app.wheel_for_tests(1, 400.0, 23.0, 29.0);
     }
     app.render_for_tests(1);
     assert!(app.tab_rect_for_tests(1, 0).is_none());
@@ -499,7 +481,8 @@ fn many_tabs_scroll_like_a_browser() {
             Pointer::Release { x, y },
         )
     };
-    let (m, pr, rl) = p(130.0, 27.0);
+    // The arrow is first in the row (the window buttons are on Sash's bar).
+    let (m, pr, rl) = p(23.0, 23.0);
     for e in [m, pr, rl] {
         app.pointer_for_tests(1, e);
     }

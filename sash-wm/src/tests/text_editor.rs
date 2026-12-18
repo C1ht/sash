@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! The Text Editor in sash-wm (owner, 2026-12-14; CLAUDE.md "Text Editor"): its own top
-//! row (integrated decorations: no bar, the outline and rounding kept), and
+//! The Text Editor in sash-wm (owner, 2026-12-14; CLAUDE.md "Text Editor"): Sash's bar
+//! (owner, 2026-12-18; integrated decorations stay for a first-party app that asks), and
 //! sash_text_editor_v1 (only the shell and Files send; paths wait for the editor and
 //! are passed on unchanged).
 
@@ -360,11 +360,12 @@ mod fuzz {
     }
 }
 
-/// The real Text Editor on its role's connection: its window draws its own top row
-/// (no bar from sash-wm, the outline kept), keys typed reach its text, and a path the
-/// shell sends opens in it. A made-up file under the temporary directory only.
+/// The real Text Editor on its role's connection: it has Sash's bar like Files (owner,
+/// 2026-12-18; the bar while floating, the outline while tiled), keys typed reach its
+/// text, and a path the shell sends opens in it. A made-up file under the temporary
+/// directory only.
 #[test]
-fn the_real_editor_draws_its_own_top_row_and_opens_what_the_shell_sends() {
+fn the_real_editor_has_sashs_bar_and_opens_what_the_shell_sends() {
     use std::time::{Duration, Instant};
 
     use sash_text_editor::app::EditorApp;
@@ -402,17 +403,23 @@ fn the_real_editor_draws_its_own_top_row_and_opens_what_the_shell_sends() {
         let (tx, rx) = std::sync::mpsc::channel();
         server.on_server(move |h| {
             let layout = &h.server.state.windows.layout;
-            tx.send((
+            let tiled = (
                 layout.is_integrated(WindowId(1)),
                 layout.decoration(WindowId(1)),
-            ))
-            .unwrap();
+            );
+            h.server
+                .state
+                .run_action(crate::keybinds::Action::ToggleFloating);
+            let floating = h.server.state.windows.layout.decoration(WindowId(1));
+            h.server
+                .state
+                .run_action(crate::keybinds::Action::ToggleFloating);
+            tx.send((tiled, floating)).unwrap();
         });
-        assert_eq!(
-            rx.recv().unwrap(),
-            (true, Decoration::BORDER),
-            "its own top row, sash-wm's outline"
-        );
+        let ((integrated, tiled), floating) = rx.recv().unwrap();
+        assert!(!integrated, "Sash's bar, not its own top row");
+        assert_eq!(tiled, Decoration::BORDER, "the outline while tiled");
+        assert_eq!(floating, Decoration::FULL, "the bar while floating");
         // Typed keys reach the text (the window has focus when it maps).
         for _ in 0..20 {
             rt.dispatch(Some(Duration::from_millis(5)))

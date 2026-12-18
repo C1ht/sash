@@ -1072,15 +1072,13 @@ config)"; logical px at 1x)
 
 - The window: 1500 x 960 (the compositor fits it to the output), the glass (as
   Settings: tint #15191C at 82%, blur 55, saturation 110%), radius 13 and the outline
-  (sash-wm's; the app draws its own top row, CLAUDE.md "Text Editor").
-- The top row, 55 high, padding 0 13 0 3, gap 5, a hairline (the hairline token)
-  under it:
-  - The window buttons: three 34 x 34 slots 2 apart (close, maximize, minimize; 5 to
-    the tabs), glyphs 15 at a 1.6 stroke in the text token (focused) or secondary
-    (not), the shapes of sash-wm's bar (an x, a square of radius 2, a dash); hovered,
-    a 21 square of radius 5 behind (close #FF453A, the others the overlay at 12%),
-    as sash-wm's bar. Shown only while the app draws its own top row; a press on the
-    row elsewhere moves the window.
+  (sash-wm's). Superseded (owner, 2026-12-18): Sash's server-side bar as for Files
+  (option A; the window buttons and the title on it, the title "<file> – Text
+  Editor"); the editor draws no window buttons of its own and no minimize.
+- The top row (the tabs and the tools, under Sash's bar), PROPOSAL (owner,
+  2026-12-18): 47 high (was 55), padding 0 13 (was 0 13 0 3), as Files' tab row; gap
+  5, a hairline (the hairline token) under it. (The window buttons that were here,
+  three 34 x 34 slots with 15 px glyphs and 21 px hover squares, are removed.)
   - A tab: 34 high, radius 8, padding 0 13 (0 8 0 13 with the dot), gap 8, a file
     glyph 15 (stroke 1.8), the name 13/500; the current tab white 12% (the overlay
     at 12%) with the text token, the others no fill and secondary. Unsaved: an accent
@@ -1095,8 +1093,8 @@ config)"; logical px at 1x)
     to the same width, down to 34; below that the row scrolls by tabs, with an arrow
     at each end (21 x 34, radius 8, chevrons 15 at 62%, 45% when there is nothing
     more that way; PROPOSAL); the wheel over the row moves it a tab a notch, and
-    Ctrl+Tab brings the tab it shows into view. At least 55 of the row stays empty
-    to move the window by.
+    Ctrl+Tab brings the tab it shows into view. (The 55 kept empty to move the
+    window by is removed with the editor's own top row: Sash's bar moves it.)
   - The right buttons, 34 x 34, radius 8, 8 apart, glyph 17 (stroke 1.8): Find (a
     magnifier), the sidebar (a panel; X2) and the menu (three lines); the overlay at
     8% with a secondary glyph; on (Find open, the sidebar shown): the overlay at 12%,

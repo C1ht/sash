@@ -4372,3 +4372,79 @@ installs both files on every run (its comment now names FileChooser).
 - Known limits: right-to-left names in the field (no bidi, as every field); the caret
   inside a name cannot be moved by keys (the fields have no caret movement); a real GTK
   app through the real portal is not tested (the VM, when VM tests resume).
+
+## Text Editor uses Sash's bar (owner, 2026-12-18)
+
+- The owner asked for the Text Editor to use the same window bar as the other apps.
+  sash-text-editor now asks for server-side decorations (`own_bar: false`, option A as
+  Files, Software, Gallery, System monitor, Calculator and Settings): sash-wm draws the
+  34 px bar (close and maximize on the left, the title) while it floats or is maximized,
+  and the outline only while it is tiled, as for every other app. The title is the shown
+  tab's name with " – Text Editor" (client text, never logged).
+- Removed from the editor: its own close, maximize and minimize buttons (Target::Close,
+  Maximize and Minimize, `ctl.set_maximized` and `ctl.minimize_window` from them), the
+  press on the empty row that moved the window (`ctl.move_window`), and the 55 px kept
+  empty for that. The tabs, "+", Find, the sidebar and the menu stay in one row under
+  the bar, now 47 high with padding 0 13 like Files' tab row (PROPOSAL, docs/design.md).
+  Closing a window stays on the bar's close, Ctrl+Shift+W and the menu; minimize has no
+  button (as for every app with Sash's bar; the keybind still minimizes).
+- sash-wm unchanged: integrated decorations (a first-party app asking client-side) stay
+  for a later app that asks; no app does now.
+- Tests: the editor's goldens re-blessed (looked at: no window buttons, the row 47
+  high); `without_its_own_top_row_the_buttons_go` and its golden removed (the normal
+  case now); the tab-row pointer positions in `many_tabs_scroll_like_a_browser` moved;
+  sash-wm `the_real_editor_has_sashs_bar_and_opens_what_the_shell_sends` (the real
+  editor is not integrated: the outline while tiled, the full bar while floating).
+
+## Tiling apps with a large minimum (owner, 2026-12-18), fixed
+
+- Reported: the Text Editor, Gallery and the System monitor did nothing on mod+F or on
+  quick settings' Layout switch to Tiled; other apps tiled.
+- Cause: not the apps. The owner's default mode is floating, so each new window gets a
+  placeholder leaf next to the focused window (`BspTree::insert_with_mode`). A floating
+  target has no tile, so the orientation is taken from the whole usable area, which is
+  wide: every placeholder splits the newest side by side and the leaves halve, 2560,
+  1280, 640, 320 on 5120 x 1440. mod+F on a window that was not moved, and tile-all,
+  return a window to its leaf (`try_tile`), which refuses when the leaf is under the
+  client's minimum (Files, Software, Gallery and the System monitor 720 x 480 plus the
+  bar, 722 x 516 outer; the Text Editor 640 x 400): a 640 leaf is under it, so nothing
+  happened, silently. It depends on the order windows were opened in, not on the app:
+  why it was those three on the owner's machine is not confirmed (likely they were
+  opened after the others; opening Files last would show it). Reproduced headless with
+  the real binaries (default floating, 5120 x 1440, five apps one after another, then
+  tile-all): the 4th and 5th stayed floating in either order (Files and Software when
+  the order was reversed). Apps with a small minimum (a terminal) fit a 640 or 320 leaf,
+  which may be why others seemed to tile.
+- Fix (sash-wm layout, `MonitorLayout::tile_elsewhere`): a window whose leaf cannot
+  hold it is tiled by the drop rules instead: at its floating rectangle's centre (the
+  M19b cell, zone, 50:50, the minimum with the other axis), else by splitting the
+  largest tile at its centre; if it fits nowhere nothing changes, as before.
+  - mod+F: after its leaf (and after a moved window's drop at its centre), for any
+    window.
+  - Tile-all: every window goes back to its leaf first (lossless where it fits); then
+    only windows whose own minimum is above the minimum tile (233 x 144) and whose leaf
+    cannot hold them are placed by the drop rules. A window with no such minimum keeps
+    the M19b rule (it stays floating; the existing lossless proptest and unit test are
+    unchanged and pass).
+  - `try_tile` itself is unchanged (forced-floating changes and the shrink rule's return
+    use it).
+- Deviation from "Moving tiles": "a window not moved still returns to its leaf" and
+  "tile-all restores the tree" now hold only where the leaf can hold the window; where
+  it cannot (an app's minimum for tile-all; any reason for mod+F), the window is placed
+  by the drop rules rather than left floating.
+- Tests: `layout::monitor::tests::tile_all_tiles_apps_whose_leaf_is_under_their_minimum`
+  (with a control: minimum 0 tiled before the fix) and
+  `toggle_tiles_an_app_whose_leaf_is_under_its_minimum` (and floating and tiling the
+  last one again keeps the tree); both failed before the fix (window 4 stayed
+  floating).
+- Found on the way (pre-existing, not fixed): proptest
+  `float_all_then_tile_all_is_lossless` fails at HEAD 5e41040 too for the input area
+  233 x 575 with a fixed-size 1 x 1 window, a top panel and the area then set to 1 x 361
+  and 1 x 1: a floating window ends at a 1 x 0 rectangle and breaks the visibility
+  rule. Its seed (`cc 7e4e06ce60cb6eb122f54f4b47318b94d013c09f3ac3568065ea79f6072959c7`)
+  was not added to proptest-regressions (it would fail the suite); it
+  is for the owner.
+- Not changed (for the owner): placeholders opened while the default mode is floating
+  still split side by side from the whole area, so the tree tile-all restores is a
+  chain; choosing the orientation from the focused window's floating rectangle, or
+  placing the placeholder by the M19b rules, would give a better tree.

@@ -42,11 +42,10 @@ use crate::{
 pub const WINDOW: (u32, u32) = (1500, 960);
 pub const MIN_WINDOW: (u32, u32) = (640, 400);
 const WINDOW_RADIUS: u32 = 13;
-const TOP_ROW: i32 = 55;
+/// The row of tabs and tools under Sash's bar (owner, 2026-12-18: the editor uses
+/// Sash's bar like Files; PROPOSAL: 47 high, as Files' tab row).
+const TOP_ROW: i32 = 47;
 const BUTTON: i32 = 34;
-const HOVER_SQUARE: i32 = 21;
-const HOVER_RADIUS: f32 = 5.0;
-const WINDOW_GLYPH: i32 = 15;
 const TOOL_GLYPH: i32 = 17;
 const RADIUS: f32 = 8.0;
 const TAB_GLYPH: i32 = 15;
@@ -87,8 +86,6 @@ const OUTLINE_BAR: (i32, i32) = (3, 15);
 const MAX_TREE_ROWS: usize = 4000;
 /// The minimap shows while the text keeps at least this width beside it (PROPOSAL).
 const MINIMAP_MIN_TEXT: i32 = 480;
-/// The top row keeps at least this much empty, to move the window by (PROPOSAL).
-const MIN_DRAG: i32 = 55;
 /// A tab's name is never cut shorter than this (PROPOSAL); tabs that do not fit
 /// then are not shown (Ctrl+Tab reaches them).
 const MIN_TAB_LABEL: i32 = 34;
@@ -118,9 +115,6 @@ const LIVE_OUTLINE: usize = 512 * 1024;
 /// What a pressable node does.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Target {
-    Close,
-    Maximize,
-    Minimize,
     /// A tab, by its id.
     Tab(u32),
     CloseTab(u32),
@@ -533,7 +527,7 @@ impl EditorApp {
             app_id: "sash-text-editor".into(),
             size: WINDOW,
             min_size: MIN_WINDOW,
-            own_bar: true,
+            own_bar: false,
         });
         let i = self.add_window(surface, file);
         self.active = Some(surface);
@@ -612,7 +606,7 @@ impl EditorApp {
             look: WindowLook {
                 maximized: false,
                 focused: true,
-                own_bar: true,
+                own_bar: false,
             },
             text: None,
             find_field: None,
@@ -1101,15 +1095,8 @@ impl EditorApp {
     }
 
     fn build_top_row(&mut self, i: usize, root: NodeId) {
-        let maximize = if self.windows[i].look.maximized {
-            Symbol::Restore
-        } else {
-            Symbol::Maximize
-        };
         let icons = [
             self.symbol(Symbol::Close),
-            self.symbol(maximize),
-            self.symbol(Symbol::Minimize),
             self.symbol(Symbol::FileText),
             self.symbol(Symbol::Search),
             self.symbol(Symbol::Menu),
@@ -1119,75 +1106,21 @@ impl EditorApp {
             self.symbol(Symbol::ChevronRight),
         ];
         let w = &mut self.windows[i];
-        let own = w.look.own_bar;
+        // Under Sash's bar, which has the window buttons and moves the window.
         let row = w.ui.add(
             root,
             Node::row()
                 .width(Size::Flex(1))
                 .height(Size::Fixed(TOP_ROW))
-                .padding(insets(0, 13, 0, if own { 3 } else { 13 }))
+                .padding(insets(0, 13, 0, 13))
                 .spacing(5)
                 .align(Align::Center),
         );
-        if own {
-            let buttons = w.ui.add(row, Node::row().spacing(2).align(Align::Center));
-            let maximize_name = if w.look.maximized {
-                "Restore"
-            } else {
-                "Maximize"
-            };
-            for (icon, name, target) in [
-                (icons[0].clone(), "Close", Target::Close),
-                (icons[1].clone(), maximize_name, Target::Maximize),
-                (icons[2].clone(), "Minimize", Target::Minimize),
-            ] {
-                let b = w.ui.add(
-                    buttons,
-                    Node::stack()
-                        .width(Size::Fixed(BUTTON))
-                        .height(Size::Fixed(BUTTON))
-                        .align(Align::Center)
-                        .pressable(name),
-                );
-                let square = w.ui.add(
-                    b,
-                    Node::stack()
-                        .width(Size::Fixed(HOVER_SQUARE))
-                        .height(Size::Fixed(HOVER_SQUARE))
-                        .radius(HOVER_RADIUS)
-                        .align(Align::Center)
-                        .shows_state(),
-                );
-                let level = if w.look.focused {
-                    TextLevel::Primary
-                } else {
-                    TextLevel::Secondary
-                };
-                w.ui.add(
-                    square,
-                    Node::icon(icon).icon_size(WINDOW_GLYPH).level(level),
-                );
-                w.targets.push((b, target));
-            }
-            w.ui.add(
-                row,
-                Node::row().width(Size::Fixed(5)).height(Size::Fixed(1)),
-            );
-        }
         // The tabs: the file's name, and a dot while it has unsaved changes; the
         // shown one on the overlay at 12% in the text token, the others bare in the
         // secondary token.
         let tabs = w.tab_list();
-        let reserved = if own {
-            3 + 3 * BUTTON + 2 * 2 + 5 + 5
-        } else {
-            13
-        } + 13
-            + 3 * BUTTON
-            + 2 * 8
-            + BUTTON
-            + MIN_DRAG
-            + 5 * 3;
+        let reserved = 13 + 13 + 3 * BUTTON + 2 * 8 + BUTTON + 5 * 3;
         let available = w.size.0 - reserved;
         let names: Vec<f32> = {
             let mut g = self.glyphs.borrow_mut();
@@ -1227,7 +1160,7 @@ impl EditorApp {
         };
         if layout.overflow {
             let back = layout.first > 0;
-            arrow(w, icons[8].clone(), "Earlier tabs", Target::TabsBack, back);
+            arrow(w, icons[6].clone(), "Earlier tabs", Target::TabsBack, back);
         }
         let hover = w.hover_tab;
         for (k, (id, name, unsaved, current)) in tabs.into_iter().enumerate() {
@@ -1253,7 +1186,7 @@ impl EditorApp {
             };
             w.ui.add(
                 tab,
-                Node::icon(icons[3].clone())
+                Node::icon(icons[1].clone())
                     .icon_size(TAB_GLYPH)
                     .level(level),
             );
@@ -1303,7 +1236,7 @@ impl EditorApp {
         }
         if layout.overflow {
             let on = layout.shown.last().is_some_and(|&k| k + 1 < names.len());
-            arrow(w, icons[9].clone(), "Later tabs", Target::TabsOn, on);
+            arrow(w, icons[7].clone(), "Later tabs", Target::TabsOn, on);
         }
         // "+": a new tab (the overlay at 8%, the glyph at 62%).
         let plus = w.ui.add(
@@ -1318,7 +1251,7 @@ impl EditorApp {
         );
         w.ui.add(
             plus,
-            Node::icon(icons[6].clone())
+            Node::icon(icons[4].clone())
                 .icon_size(TOOL_GLYPH)
                 .level(TextLevel::Secondary),
         );
@@ -1330,9 +1263,9 @@ impl EditorApp {
         let side_on = w.sidebar;
         let menu_on = w.menu;
         for (icon, name, target, on) in [
-            (icons[4].clone(), "Find", Target::Find, find_on),
-            (icons[7].clone(), "Sidebar", Target::Sidebar, side_on),
-            (icons[5].clone(), "Menu", Target::Menu, menu_on),
+            (icons[2].clone(), "Find", Target::Find, find_on),
+            (icons[5].clone(), "Sidebar", Target::Sidebar, side_on),
+            (icons[3].clone(), "Menu", Target::Menu, menu_on),
         ] {
             let mut node = Node::stack()
                 .width(Size::Fixed(BUTTON))
@@ -2525,14 +2458,7 @@ impl EditorApp {
         let in_top = focused.and_then(|f| w.target(f)).is_some_and(|t| {
             matches!(
                 t,
-                Target::Close
-                    | Target::Maximize
-                    | Target::Minimize
-                    | Target::Tab(_)
-                    | Target::NewTab
-                    | Target::Find
-                    | Target::Sidebar
-                    | Target::Menu
+                Target::Tab(_) | Target::NewTab | Target::Find | Target::Sidebar | Target::Menu
             )
         });
         let next = if w.text_focused() {
@@ -2755,11 +2681,6 @@ impl EditorApp {
                     // for the answer.
                     return;
                 }
-                // A press on the top row's empty part moves the window.
-                if hit.is_none() && y < f64::from(TOP_ROW) && w.look.own_bar {
-                    ctl.move_window(w.surface);
-                    return;
-                }
                 // A press outside the menu closes it.
                 if w.menu
                     && !hit
@@ -2826,9 +2747,7 @@ impl EditorApp {
     }
 
     fn activate(&mut self, ctl: &mut Ctl, i: usize, target: Target) {
-        let surface = self.windows[i].surface;
         match target {
-            Target::Close => self.request_close_window(ctl, i),
             Target::Tab(id) => {
                 let w = &self.windows[i];
                 if w.ask.is_none()
@@ -2876,11 +2795,6 @@ impl EditorApp {
                 w.ui.set_focus(w.text);
                 self.after_change(i, false);
             }
-            Target::Maximize => {
-                let on = !self.windows[i].look.maximized;
-                ctl.set_maximized(surface, on);
-            }
-            Target::Minimize => ctl.minimize_window(surface),
             Target::Find => {
                 if self.windows[i].find.is_some() {
                     self.close_find(i);

@@ -1503,7 +1503,7 @@ impl MonitorLayout {
                 {
                     return true;
                 }
-                return self.try_tile(window);
+                return self.try_tile(window) || self.tile_elsewhere(window);
             }
         }
         self.touch(window);
@@ -1515,8 +1515,14 @@ impl MonitorLayout {
     /// if it does not fit there.
     fn tile_at_centre(&mut self, window: WindowId, rect: Rect) -> bool {
         let centre = (rect.x + rect.w / 2, rect.y + rect.h / 2);
+        self.tile_at_point(window, centre, rect)
+    }
+
+    /// Tiles floating `window` (now at `rect`) by the drop rules at `at`; see
+    /// `tile_at_centre`.
+    fn tile_at_point(&mut self, window: WindowId, at: (i32, i32), rect: Rect) -> bool {
         // An empty origin: never "home", so the old leaf does not win.
-        let Some(mut plan) = self.plan_drop(window, Some(centre), Rect::new(0, 0, 0, 0)) else {
+        let Some(mut plan) = self.plan_drop(window, Some(at), Rect::new(0, 0, 0, 0)) else {
             return false;
         };
         // mod+F floats it here again later (`plan_drop` kept the older rectangle).
@@ -1525,6 +1531,30 @@ impl MonitorLayout {
         }
         *self = plan;
         true
+    }
+
+    /// A floating window whose leaf cannot hold it (under the minimum or its client's,
+    /// often a placeholder deep in a chain opened while the default mode was floating)
+    /// is tiled by the drop rules instead (owner, 2026-12-18): at its centre, else by
+    /// splitting the largest tile. Returns false, changing nothing, if it fits nowhere.
+    fn tile_elsewhere(&mut self, window: WindowId) -> bool {
+        let Some(rect) = self.floating.rect_of(window) else {
+            return false;
+        };
+        if self.tile_at_centre(window, rect) {
+            return true;
+        }
+        let largest = self
+            .tree
+            .rects()
+            .into_iter()
+            .filter(|(w, _)| *w != window)
+            .map(|(_, cell)| self.inset(cell))
+            .max_by_key(|r| i64::from(r.w) * i64::from(r.h));
+        let Some(tile) = largest else {
+            return false;
+        };
+        self.tile_at_point(window, (tile.x + tile.w / 2, tile.y + tile.h / 2), rect)
     }
 
     /// The user moved `window` (a drag ended, a keyboard move): see `moved`.
@@ -1829,8 +1859,19 @@ impl MonitorLayout {
             .filter(|(_, s)| s.mode() == Mode::Floating && !s.forced && s.minimized.is_none())
             .map(|(w, _)| *w)
             .collect();
-        for window in floating {
-            self.try_tile(window);
+        // Every window to its leaf first (lossless where it fits)...
+        let left: Vec<WindowId> = floating
+            .into_iter()
+            .filter(|w| !self.try_tile(*w))
+            .collect();
+        // ...then an app whose own minimum is above the minimum tile, and whose leaf
+        // cannot hold it, by the drop rules (owner, 2026-12-18: apps opened one after
+        // another while the default mode was floating did not tile). A window with no
+        // such minimum keeps the M19b rule: it stays floating.
+        for window in left {
+            if self.required(window, true) != self.required(window, false) {
+                self.tile_elsewhere(window);
+            }
         }
     }
 
@@ -3898,5 +3939,90 @@ mod tests {
         // Radius 0 (SASH_DEBUG_RADIUS_PX=0): everything square.
         layout.set_radius(0);
         assert_eq!(corners(&layout, 3), None, "radius 0");
+    }
+
+    /// Five app windows (each with Files' client minimum, 720 x 480 plus the bar) opened
+    /// one after another while the default mode is floating, on the owner's 5120 x 1440
+    /// with the dock: each placeholder splits the newest one side by side (a floating
+    /// target has no tile, so the whole area decides), so the leaves halve: 2560, 1280,
+    /// 640... The windows whose leaf is under their client's minimum did not tile
+    /// (owner, 2026-12-18: "Text Editor, Gallery and System monitor do nothing when
+    /// tiled"; it was the order they were opened in, not the apps).
+    fn floating_apps(min: (i32, i32)) -> MonitorLayout {
+        let mut layout = MonitorLayout::new(Rect::new(0, 0, 5120, 1330));
+        layout.set_default_mode(Mode::Floating);
+        for n in 1..=5 {
+            let new = NewWindow {
+                limits: SizeLimits { min, max: (0, 0) },
+                server_side: true,
+                ..Default::default()
+            };
+            layout.open(id(n), new);
+            layout.place(id(n), (1500, 1000));
+        }
+        layout
+    }
+
+    #[test]
+    fn tile_all_tiles_apps_whose_leaf_is_under_their_minimum() {
+        let mut control = floating_apps((0, 0));
+        control.tile_all();
+        assert!((1..=5).all(|n| control.mode(id(n)) == Some(Mode::Tiled)));
+        let mut layout = floating_apps((720, 480));
+        layout.tile_all();
+        for n in 1..=5 {
+            assert_eq!(layout.mode(id(n)), Some(Mode::Tiled), "window {n}");
+            assert!(
+                layout.holds_minimum(id(n), true),
+                "window {n} holds its minimum"
+            );
+        }
+        layout.check_invariants();
+        // Floating them all and tiling them again gives the same tree.
+        let tree = tree_text(&layout);
+        layout.float_all();
+        layout.tile_all();
+        assert_eq!(tree_text(&layout), tree);
+        // Where no tile can hold it, nothing changes.
+        let mut small = MonitorLayout::new(Rect::new(0, 0, 1000, 700));
+        small.set_default_mode(Mode::Floating);
+        for n in 1..=2 {
+            let new = NewWindow {
+                limits: SizeLimits {
+                    min: (720, 480),
+                    max: (0, 0),
+                },
+                server_side: true,
+                ..Default::default()
+            };
+            small.open(id(n), new);
+            small.place(id(n), (800, 500));
+        }
+        small.tile_all();
+        let before = (tree_text(&small), small.floating_rects());
+        assert_eq!(small.mode(id(2)), Some(Mode::Floating));
+        small.tile_all();
+        assert!(!small.toggle(id(2)));
+        assert_eq!((tree_text(&small), small.floating_rects()), before);
+        small.check_invariants();
+    }
+
+    #[test]
+    fn toggle_tiles_an_app_whose_leaf_is_under_its_minimum() {
+        let mut layout = floating_apps((720, 480));
+        for n in 1..=5 {
+            assert!(layout.toggle(id(n)), "mod+F tiles window {n}");
+            assert_eq!(layout.mode(id(n)), Some(Mode::Tiled), "window {n}");
+            assert!(
+                layout.holds_minimum(id(n), true),
+                "window {n} holds its minimum"
+            );
+            layout.check_invariants();
+        }
+        // Floating it again and back is lossless where it fits.
+        let tree = tree_text(&layout);
+        assert!(layout.toggle(id(5)));
+        assert!(layout.toggle(id(5)));
+        assert_eq!(tree_text(&layout), tree);
     }
 }

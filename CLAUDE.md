@@ -323,6 +323,11 @@ change this file without the owner's approval.
   where a tile would go under the minimum are skipped; nothing happens if none is left
   (never floats). Focus stays on it. There is no swap any more.
 - Details: docs/plan.md ("Moving tiles").
+- A window whose leaf cannot hold it (under the minimum tile or its client's minimum)
+  is tiled by the drop rules instead (at its centre, else splitting the largest tile):
+  always with mod+F, with tile-all only for apps whose own minimum is above the minimum
+  tile; elsewhere tile-all stays lossless (owner, 2026-12-18: windows opened late in the
+  floating default mode got leaves too small to tile).
 
 ## Animations (owner, 2026-12-10)
 
@@ -575,7 +580,9 @@ change this file without the owner's approval.
 - The top row as the design has it: the editor draws its own window buttons and tabs
   in one 55 px row (the owner wants the other apps changed the same way later, not
   now). sash-wm still draws the outline, the rounding and the dim, and keeps its
-  resize zones; it draws no bar for it.
+  resize zones; it draws no bar for it. Superseded (owner, 2026-12-18): the editor uses
+  Sash's server-side bar like Files (option A); its tabs and tools sit in one 47 px row
+  under the bar; it draws no window buttons.
 - JetBrains Mono (SIL OFL 1.1) is bundled for the text, like Manrope and DM Sans: the
   licence beside the font, listed in NOTICE.
 - Unsaved changes when a window or tab closes: ask "Save changes?" (Save, Don't save,
