@@ -124,6 +124,20 @@ Therefore:
   (`Role::FileChooser`) may read the settings and ask for blur, nothing else; it is not
   one of Files' copies, so it gets no sash_files_v1 and no paths. Tested by
   tests::file_chooser.
+- The dock menu's window pictures (owner, 2026-12-18; mockup 52): `sash_shell_v1`
+  version 20, the shell only (the interface is privileged). `set_menu_preview(surface,
+  window, slot)` makes sash-wm draw that window's live picture under one of the shell's
+  own shown layer surfaces or popups (any other surface is ignored; another client's
+  cannot even be named on the shell's connection), fitted into the slot (clamped like the switcher's rectangles); at most 4 at
+  a time, a 0 size removes one, `clear_menu_previews` removes all. No window's pixels
+  ever reach the shell: sash-wm only answers `menu_preview_placed` with the rectangle it
+  draws in. Nothing is drawn while the session is locked, and locking, the window
+  closing, the surface going away or the shell's object being destroyed forgets them.
+  `show_app_windows(window)` opens the window switcher on that window's app's windows
+  (what the switcher and the workspace switcher already show to the user), ignored while locked, during a drag,
+  while a switcher is open or for an unknown window. Titles stay client text on both
+  sides: never logged or recorded. Tested by tests::menu_previews and
+  tests::shell_app::the_dock_menu_pins_moves_and_handles_several_windows.
 - The file dialog's X11 parent (owner, 2026-12-18; step C3): the shell names it from
   the portal's `parent_window`, which comes from the asking app, and sash-wm cannot tell
   which app an X11 window belongs to. So the `x11_parent` of `start_file_chooser` is kept

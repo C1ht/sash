@@ -413,7 +413,7 @@ impl SettingsApp {
         self.lock.band.reset_nodes();
         if let Some(page) = self.lock.gallery {
             let slot = self.edited().0;
-            self.build_gallery(column, page, Some(slot));
+            self.build_gallery(column, page, slot);
             return;
         }
         if let Some(slot) = self.lock.editing {

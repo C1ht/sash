@@ -30,6 +30,7 @@ mod layer_shell;
 mod limits;
 mod lock_screen;
 mod look;
+mod menu_previews;
 mod motion;
 mod new_instances;
 mod night_light;

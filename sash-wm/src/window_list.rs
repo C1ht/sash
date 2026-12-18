@@ -47,7 +47,7 @@ const APP_ID_BYTES: usize = 256;
 /// Dismiss grabs at most (one launcher; a few for safety).
 const GRABS: usize = 4;
 /// The version of sash_shell_v1 sash-wm offers.
-const VERSION: u32 = 19;
+const VERSION: u32 = 20;
 /// The first version with workspaces (events, requests and the workspace switcher).
 pub(crate) const WORKSPACES_SINCE: u32 = 16;
 
@@ -215,6 +215,11 @@ impl Sash {
         );
     }
 
+    /// The app id the list has for window `id` (as the shell sees it).
+    pub fn listed_app_id(&self, id: WindowId) -> Option<String> {
+        Some(self.window_list.listed.get(&id)?.handle.app_id())
+    }
+
     /// The title and app id the list has for window `id` (tests).
     #[cfg(test)]
     pub fn listed_strings(&self, id: WindowId) -> Option<(String, String)> {
@@ -231,6 +236,7 @@ impl Sash {
         self.window_list.dirty.remove(&id);
         self.window_list.icons.remove(&id);
         self.switcher_forget(id);
+        self.menu_preview_forget(id);
         self.capture_window_gone(id);
     }
 
@@ -786,6 +792,32 @@ impl Dispatch<SashShellV1, ()> for Sash {
                 state.workspace_switcher_choose(index);
             }
             Request::SwitcherChoose { index } => state.switcher_choose(index),
+            Request::SetMenuPreview {
+                surface,
+                identifier,
+                x,
+                y,
+                width,
+                height,
+            } => {
+                // Only on the shell's own layer surface or one of its popups.
+                let ours = surface.client().map(|c| c.id()) == resource.client().map(|c| c.id());
+                let Some(id) = state.window_list.window(&identifier) else {
+                    return;
+                };
+                if !ours || !state.layer_surfaces_shown().contains(&surface) {
+                    return;
+                }
+                if let Some(at) = state.set_menu_preview(surface, id, (x, y, width, height)) {
+                    resource.menu_preview_placed(identifier, at.x, at.y, at.w, at.h);
+                }
+            }
+            Request::ClearMenuPreviews => state.clear_menu_previews(),
+            Request::ShowAppWindows { identifier } => {
+                if let Some(id) = state.window_list.window(&identifier) {
+                    state.show_app_windows(id);
+                }
+            }
             Request::ExitSession => {
                 tracing::info!("the shell ended the session");
                 state.loop_signal.stop();
@@ -831,6 +863,8 @@ impl Dispatch<SashShellV1, ()> for Sash {
 
     fn destroyed(state: &mut Self, _client: ClientId, resource: &SashShellV1, _: &()) {
         state.window_list.shells.retain(|s| s != resource);
+        // The shell's menu went with it.
+        state.clear_menu_previews();
         if state.window_list.keep_awake.as_ref() == Some(resource) {
             state.window_list.keep_awake = None;
             state.idle.keep_awake = false;

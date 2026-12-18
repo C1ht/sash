@@ -49,6 +49,8 @@ enum SwitcherKey {
     Step(isize),
     Close,
     Cancel,
+    /// Enter in the switcher the dock menu opened (no Alt to let go of).
+    Commit,
     /// Any other key: nothing (and it reaches no app).
     Nothing,
 }
@@ -299,16 +301,23 @@ impl Sash {
                             return FilterResult::Forward;
                         }
                         // The open window switcher takes Tab, the arrows, Q and Esc; any
-                        // other key does nothing. Modifiers still reach the app.
+                        // other key does nothing. Modifiers still reach the app. Opened
+                        // by the dock menu (sticky), Enter chooses and Up and Down move.
                         if state.switcher.is_open() {
                             if key.modified_sym().is_modifier_key() {
                                 return FilterResult::Forward;
                             }
                             let back = if mods.shift { -1 } else { 1 };
+                            let sticky = state.switcher.sticky();
                             let op = match key.raw_latin_sym_or_raw_current_sym() {
                                 Some(Keysym::Tab) => SwitcherKey::Step(back),
                                 Some(Keysym::Right) => SwitcherKey::Step(1),
                                 Some(Keysym::Left) => SwitcherKey::Step(-1),
+                                Some(Keysym::Down) if sticky => SwitcherKey::Step(1),
+                                Some(Keysym::Up) if sticky => SwitcherKey::Step(-1),
+                                Some(Keysym::Return | Keysym::KP_Enter) if sticky => {
+                                    SwitcherKey::Commit
+                                }
                                 Some(Keysym::q) => SwitcherKey::Close,
                                 Some(Keysym::Escape) => SwitcherKey::Cancel,
                                 _ => SwitcherKey::Nothing,
@@ -428,6 +437,7 @@ impl Sash {
                 SwitcherKey::Step(step) => self.switcher_step(step),
                 SwitcherKey::Close => self.switcher_close_selected(),
                 SwitcherKey::Cancel => self.switcher_cancel(),
+                SwitcherKey::Commit => self.switcher_commit(),
                 SwitcherKey::Nothing => {}
             },
             Some(Intercepted::WorkspaceSwitcher(op)) => match op {
@@ -437,7 +447,7 @@ impl Sash {
                     }
                 }
                 SwitcherKey::Cancel => self.workspace_switcher_cancel(),
-                SwitcherKey::Close | SwitcherKey::Nothing => {}
+                SwitcherKey::Close | SwitcherKey::Commit | SwitcherKey::Nothing => {}
             },
             #[cfg(feature = "debug-record")]
             Some(Intercepted::DebugMark) => crate::record::mark(self),
@@ -454,7 +464,7 @@ impl Sash {
             self.run_action(keybinds::Action::ToggleLauncher);
         }
         // Letting go of Alt switches to the selected window.
-        if self.switcher.is_open() && !keyboard.modifier_state().alt {
+        if self.switcher.is_open() && !self.switcher.sticky() && !keyboard.modifier_state().alt {
             self.switcher_commit();
         }
         // Letting go of the key that holds the workspace switcher switches.
@@ -521,6 +531,10 @@ impl Sash {
             ButtonState::Pressed if self.switcher.shown() => {
                 if !self.on_switcher(location) {
                     self.windows.swallowed_buttons.push(button);
+                    // The one the dock menu opened ends there (no Alt to let go of).
+                    if self.switcher.sticky() {
+                        self.switcher_cancel();
+                    }
                     return;
                 }
             }

@@ -57,6 +57,7 @@ mod keybinds;
 mod layer_shell;
 mod layout;
 mod limits;
+mod menu_previews;
 mod motion;
 mod night_light;
 mod output;

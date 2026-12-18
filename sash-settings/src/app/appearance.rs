@@ -1,10 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The Appearance page (mockup 41): the theme cards, the accent swatches, the glass,
-//! the icon theme, the interface font and the wallpaper ("Choose a picture" opens its
-//! gallery, shared with the Lock screen page).
+//! the icon theme, the interface font and the wallpaper: the default, the pictures you
+//! picked through the file dialog ("Add pictures"; kept until removed, crate::pick)
+//! and the system's. The Lock screen page's picture gallery lives here too.
+
+use std::sync::{Arc, mpsc::Receiver};
 
 use sash_ui::controls::{self, MenuItem};
+
+use crate::pick::{MAX_PICKS, Picked, Picks, Unavailable};
 
 #[allow(unused_imports)]
 use super::*;
@@ -18,8 +23,14 @@ pub(super) const BLUR: Choice = Choice {
     options: &[("34", "Soft"), ("55", "Medium"), ("89", "Strong")],
 };
 
-/// Pictures in the wallpaper row besides the default (the mockup's five tiles).
-const ROW_PICTURES: usize = 4;
+/// The wallpaper pictures' columns (the mockup's five tiles a line).
+const WALLPAPER_COLUMNS: usize = 5;
+/// The system's pictures shown at most (PROPOSAL: two lines).
+const SYSTEM_PICTURES: usize = 10;
+/// The name line under a picture and its Remove button (PROPOSAL).
+const REMOVE: i32 = 21;
+/// The pick finished (its thread's wake).
+pub(super) const WAKE: u64 = 6;
 
 pub(super) const TRANSPARENCY: Choice = Choice {
     key: "transparency",
@@ -154,14 +165,36 @@ impl SettingsApp {
             targets,
             None,
         );
-        // Wallpaper: the default and the pictures found.
+        self.wallpaper_section(column);
+    }
+
+    /// The wallpaper (owner, 2026-12-18): the section's title with the chosen picture's
+    /// name and "Add pictures" (the file dialog); a note (why Add did nothing, what was
+    /// left out); Undo after a removal; then the pictures in WALLPAPER_COLUMNS columns:
+    /// the default, the wallpaper in use when it is none of the others, the pictures you
+    /// picked (newest first, each with Remove) and the system's.
+    fn wallpaper_section(&mut self, column: NodeId) {
         let chosen = self.value("wallpaper").to_owned();
-        let note: Text = match self.wallpapers.iter().find(|w| w.path == chosen) {
-            Some(w) => w.name.clone().into(),
-            None => "Default".into(),
+        let state = &self.own.appearance;
+        let picked = state.present.clone();
+        let system: Vec<(String, ClientText)> = self
+            .wallpapers
+            .iter()
+            .filter(|w| sources::is_system(&w.path))
+            .take(SYSTEM_PICTURES)
+            .map(|w| (w.path.clone(), w.name.clone()))
+            .collect();
+        let name_of = |path: &str| {
+            Path::new(path)
+                .file_name()
+                .map(|n| ClientText::new(n.to_string_lossy().as_bytes()))
+                .unwrap_or_else(|| ClientText::new(b""))
         };
-        // The section's title and the chosen picture's name, "Choose a picture" (the
-        // gallery) at its end.
+        let note: Text = if chosen.is_empty() {
+            "Default".into()
+        } else {
+            name_of(&chosen).into()
+        };
         let header = self.ui.add(
             column,
             Node::row()
@@ -181,89 +214,137 @@ impl SettingsApp {
                 .level(TextLevel::Tertiary)
                 .width(Size::Flex(1)),
         );
-        let choose = controls::add_button(
+        let add = controls::add_button(
             &mut self.ui,
             header,
-            "Choose a picture",
+            "Add pictures",
             controls::Tone::Plain,
             None,
         );
-        self.targets.push((choose, Target::Gallery(Some(0))));
-        let row = self.ui.add(
+        self.targets
+            .push((add, Target::Act(PageAction::Appearance(Action::Add))));
+        if let Some(text) = self.own.appearance.note.clone() {
+            self.ui.add(
+                column,
+                Node::label(text)
+                    .level(TextLevel::Secondary)
+                    .width(Size::Flex(1)),
+            );
+            self.ui.add(column, space(10));
+        }
+        if self.own.appearance.removed.is_some() {
+            let group = self.group(column);
+            let row = self.ui.add(group, self.row_node());
+            self.text_pair(row, "Picture removed from the row", None);
+            let undo = self
+                .ui
+                .add(row, Node::button("Undo").named("Undo removing the picture"));
+            self.targets
+                .push((undo, Target::Act(PageAction::Appearance(Action::Undo))));
+            self.ui.add(column, space(13));
+        }
+        // (path, name, removable)
+        let mut cells: Vec<(String, Text, bool)> = vec![(String::new(), "Default".into(), false)];
+        let known = |p: &str| picked.iter().any(|x| x == p) || system.iter().any(|(x, _)| x == p);
+        if !chosen.is_empty() && !known(&chosen) {
+            cells.push((chosen.clone(), name_of(&chosen).into(), false));
+        }
+        for p in &picked {
+            cells.push((p.clone(), name_of(p).into(), true));
+        }
+        for (p, name) in system {
+            cells.push((p, name.into(), false));
+        }
+        let grid = self.ui.add(
             column,
-            Node::row()
-                .spacing(13 - 8)
+            Node::column()
+                .spacing(13)
                 .width(Size::Flex(1))
                 .group()
                 .named("Wallpaper"),
         );
-        let mut pictures: Vec<(String, Text, Rc<Thumb>)> =
-            vec![(String::new(), "Default".into(), self.thumb(String::new()))];
-        // The chosen picture first (it may come from the gallery), then the newest.
-        let mut found: Vec<(String, ClientText)> = self
-            .wallpapers
-            .iter()
-            .filter(|w| w.path == chosen)
-            .chain(self.wallpapers.iter().filter(|w| w.path != chosen))
-            .take(ROW_PICTURES)
-            .map(|w| (w.path.clone(), w.name.clone()))
-            .collect();
-        if !chosen.is_empty() && !self.wallpapers.iter().any(|w| w.path == chosen) {
-            // Chosen before but no longer found (moved, or past the scan's cap).
-            let name = Path::new(&chosen)
-                .file_name()
-                .map(|n| ClientText::new(n.to_string_lossy().as_bytes()))
-                .unwrap_or_else(|| ClientText::new(b""));
-            found.insert(0, (chosen.clone(), name));
-            found.truncate(ROW_PICTURES);
-        }
-        for (path, name) in found {
-            let thumb = self.thumb(path.clone());
-            pictures.push((path, name.into(), thumb));
-        }
-        let shown = pictures.len() - 1;
-        for (path, name, thumb) in pictures {
-            let selected = path == chosen;
-            let mut outer = Node::stack()
-                .width(Size::Flex(1))
-                .height(Size::Fixed(THUMB + 8))
-                .padding(Insets::all(4))
-                .radius(CARD_RADIUS + 4.0)
-                .pressable(name)
-                .checked(selected);
-            if selected {
-                outer = outer.ring(Paint::Accent, 2.0);
+        for chunk in cells.chunks(WALLPAPER_COLUMNS) {
+            let row = self
+                .ui
+                .add(grid, Node::row().spacing(13 - 8).width(Size::Flex(1)));
+            for (path, name, removable) in chunk {
+                let selected = *path == chosen;
+                let cell = self
+                    .ui
+                    .add(row, Node::column().spacing(4).width(Size::Flex(1)));
+                let mut outer = Node::stack()
+                    .width(Size::Flex(1))
+                    .height(Size::Fixed(THUMB + 8))
+                    .padding(Insets::all(4))
+                    .radius(CARD_RADIUS + 4.0)
+                    .pressable(name.clone())
+                    .checked(selected);
+                if selected {
+                    outer = outer.ring(Paint::Accent, 2.0);
+                }
+                let id = self.ui.add(cell, outer);
+                let thumb = self.thumb(path.clone());
+                let mut picture = Node::stack()
+                    .width(Size::Flex(1))
+                    .height(Size::Fixed(THUMB))
+                    .radius(CARD_RADIUS)
+                    .picture(thumb);
+                if !selected {
+                    picture = picture.ring(Paint::Hairline, 1.0);
+                }
+                self.ui.add(id, picture);
+                self.targets
+                    .push((id, Target::Set("wallpaper", path.clone())));
+                let line = self.ui.add(
+                    cell,
+                    Node::row()
+                        .width(Size::Flex(1))
+                        .height(Size::Fixed(REMOVE))
+                        .spacing(4)
+                        .padding(insets(0, 0, 0, 4))
+                        .align(Align::Center),
+                );
+                self.ui.add(
+                    line,
+                    Node::label(name.clone())
+                        .level(TextLevel::Secondary)
+                        .text_style(TextStyle::SMALL)
+                        .width(Size::Flex(1)),
+                );
+                if *removable {
+                    let label: Text = match name {
+                        Text::Client(c) => Text::Client(c.prefixed("Remove")),
+                        other => other.clone(),
+                    };
+                    let remove = self.ui.add(
+                        line,
+                        Node::icon_button(self.symbol(Symbol::Close), label)
+                            .width(Size::Fixed(REMOVE))
+                            .height(Size::Fixed(REMOVE))
+                            .icon_size(GLYPH),
+                    );
+                    self.targets.push((
+                        remove,
+                        Target::Act(PageAction::Appearance(Action::Remove(path.clone()))),
+                    ));
+                }
             }
-            let id = self.ui.add(row, outer);
-            let mut picture = Node::stack()
-                .width(Size::Flex(1))
-                .height(Size::Fixed(THUMB))
-                .radius(CARD_RADIUS)
-                .picture(thumb);
-            if !selected {
-                picture = picture.ring(Paint::Hairline, 1.0);
+            // Empty cells keep the tiles' width.
+            for _ in chunk.len()..WALLPAPER_COLUMNS {
+                self.ui
+                    .add(row, Node::row().width(Size::Flex(1)).height(Size::Fixed(1)));
             }
-            self.ui.add(id, picture);
-            self.targets.push((id, Target::Set("wallpaper", path)));
-        }
-        // Empty cells keep the tiles' width.
-        for _ in shown..ROW_PICTURES {
-            self.ui
-                .add(row, Node::row().width(Size::Flex(1)).height(Size::Fixed(1)));
         }
     }
 
-    /// The wallpaper gallery, in place of the Appearance page: every picture found
-    /// (the user's own first, newest first), GALLERY_COLUMNS x GALLERY_ROWS a page.
-    /// For a lock preset (`lock`: its slot) the pictures choose its picture instead.
-    pub(super) fn build_gallery(&mut self, column: NodeId, page: usize, lock: Option<usize>) {
+    /// The lock screen's picture gallery, in place of the Lock screen page: every
+    /// picture found (the user's own first, newest first), GALLERY_COLUMNS x
+    /// GALLERY_ROWS a page; a picture chooses the preset's (`slot`) picture.
+    pub(super) fn build_gallery(&mut self, column: NodeId, page: usize, slot: usize) {
         let per_page = GALLERY_COLUMNS * GALLERY_ROWS;
         let pages = self.wallpapers.len().div_ceil(per_page).max(1);
         let page = page.min(pages - 1);
-        let page_target = |p: Option<usize>| match lock {
-            Some(_) => Target::LockGallery(p),
-            None => Target::Gallery(p),
-        };
+        let page_target = Target::LockGallery;
         self.sub_header(column, page_target(None), "Choose a wallpaper");
         self.ui.add(column, space(2));
         self.ui.add(
@@ -287,13 +368,10 @@ impl SettingsApp {
             );
             return;
         }
-        let chosen = match lock {
-            Some(slot) => self.presets()[slot - 1]
-                .as_ref()
-                .map(|p| p.wallpaper.clone())
-                .unwrap_or_default(),
-            None => self.value("wallpaper").to_owned(),
-        };
+        let chosen = self.presets()[slot - 1]
+            .as_ref()
+            .map(|p| p.wallpaper.clone())
+            .unwrap_or_default();
         let grid = self.ui.add(
             column,
             Node::column()
@@ -346,13 +424,8 @@ impl SettingsApp {
                         .text_style(TextStyle::SMALL)
                         .width(Size::Flex(1)),
                 );
-                self.targets.push((
-                    id,
-                    match lock {
-                        Some(slot) => Target::LockWallpaper(slot, path.clone()),
-                        None => Target::Set("wallpaper", path.clone()),
-                    },
-                ));
+                self.targets
+                    .push((id, Target::LockWallpaper(slot, path.clone())));
             }
             for _ in chunk.len()..GALLERY_COLUMNS {
                 self.ui
@@ -544,7 +617,6 @@ pub(super) const PAGE: PageInfo = PageInfo::new(
     "Theme, colours and the glass effect for the whole desktop.",
     build,
 )
-.full(full)
 .terms("theme dark light accent colour glass blur icon font wallpaper")
 .rows(&[
     find("Theme", "dark light automatic appearance"),
@@ -554,31 +626,194 @@ pub(super) const PAGE: PageInfo = PageInfo::new(
     find("Transparency", "glass see-through"),
     find("Icon theme", "icons"),
     find("Interface font", "text size type"),
-    find("Wallpaper", "background picture choose"),
-]);
+    find("Wallpaper", "background picture choose add"),
+])
+.enter(enter)
+.leave(leave);
 
 /// What this page's own controls do (`Target::Act(PageAction::Appearance(..))`).
 #[derive(Clone, Debug, PartialEq)]
-pub(super) enum Action {}
+pub(super) enum Action {
+    /// Opens the file dialog to add pictures.
+    Add,
+    /// Takes a picked picture out of the row (its path), and Undo.
+    Remove(String),
+    Undo,
+}
 
 /// Acts on one of the page's own controls; true: the page is built again.
-pub(super) fn act(_app: &mut SettingsApp, action: Action, _out: &mut Reaction) -> bool {
-    match action {}
+pub(super) fn act(app: &mut SettingsApp, action: Action, out: &mut Reaction) -> bool {
+    let state = &mut app.own.appearance;
+    match action {
+        Action::Add => {
+            if state.answer.is_some() {
+                // A dialog is open already.
+                state.note = Some("Choose pictures in the file dialog.".into());
+            } else if state.picker.is_none() {
+                state.note = Some(Unavailable::NoBus.reason().into());
+            } else {
+                state.note = None;
+                out.pick_wallpapers = true;
+            }
+        }
+        Action::Remove(path) => {
+            let Some((at, path, unsaved)) = state.picks.remove(&path) else {
+                return false;
+            };
+            state.note = unsaved.then(|| UNSAVED.into());
+            state.removed = Some((at, path));
+            state.present = state.picks.present();
+            app.focus_after = Some(FocusAfter::Target(Target::Act(PageAction::Appearance(
+                Action::Undo,
+            ))));
+        }
+        Action::Undo => {
+            let Some((at, path)) = state.removed.take() else {
+                return false;
+            };
+            let saved = state.picks.restore(at, path.clone());
+            state.note = (!saved).then(|| UNSAVED.into());
+            state.present = state.picks.present();
+            app.focus_after = Some(FocusAfter::Target(Target::Set("wallpaper", path)));
+        }
+    }
+    true
 }
+
+/// Said when the list could not be written.
+const UNSAVED: &str = "The pictures could not be saved; they stay until Settings closes.";
 
 /// The page's own state (`SettingsApp::own.appearance`).
 #[derive(Default)]
-pub(super) struct State {}
+pub(super) struct State {
+    /// The pictures kept in the row, and those of them whose files are there (read
+    /// when the page opens and when the list changes, not on every build).
+    picks: Picks,
+    present: Vec<String>,
+    /// The last removal (Undo): its place and path.
+    removed: Option<(usize, String)>,
+    /// What the page says under the section's title.
+    note: Option<String>,
+    /// Opens the file dialog and waits for it (main.rs: the session bus; None: Add
+    /// says why it cannot), and the answer of the dialog open now.
+    picker: Option<Arc<dyn Fn() -> Picked + Send + Sync>>,
+    answer: Option<Receiver<Picked>>,
+}
 
-/// The page, or the wallpaper gallery in its place.
-fn build(app: &mut SettingsApp, column: NodeId) {
-    match app.gallery {
-        Some(page) => app.build_gallery(column, page, None),
-        None => app.appearance(column),
+impl SettingsApp {
+    /// Where the picked pictures are kept (None: in memory only).
+    pub fn with_wallpaper_picks(mut self, file: Option<PathBuf>) -> Self {
+        let state = &mut self.own.appearance;
+        state.picks = Picks::load(file);
+        state.present = state.picks.present();
+        self.rebuild();
+        self
+    }
+
+    /// How Add opens the file dialog (main.rs: the portal on the session bus).
+    pub fn with_wallpaper_picker(
+        mut self,
+        picker: Option<Arc<dyn Fn() -> Picked + Send + Sync>>,
+    ) -> Self {
+        self.own.appearance.picker = picker;
+        self
+    }
+
+    /// The pictures kept in the row (tests).
+    pub fn wallpaper_picks(&self) -> &[String] {
+        &self.own.appearance.picks.list
+    }
+
+    /// Whether a file dialog is open (tests).
+    pub fn picking_wallpapers(&self) -> bool {
+        self.own.appearance.answer.is_some()
+    }
+
+    /// Opens the file dialog on a thread of its own (a slow portal never holds the
+    /// window up); its answer wakes the loop.
+    pub(super) fn start_pick(&mut self, ctl: &mut Ctl) {
+        let Some(picker) = self.own.appearance.picker.clone() else {
+            return;
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        let waker = ctl.waker();
+        let spawned = std::thread::Builder::new()
+            .name("sash-pick".into())
+            .spawn(move || {
+                let _ = tx.send(picker());
+                waker.wake(WAKE);
+            });
+        match spawned {
+            Ok(_) => self.own.appearance.answer = Some(rx),
+            Err(_) => {
+                self.own.appearance.note = Some(Unavailable::Failed.reason().into());
+                self.rebuild();
+            }
+        }
+    }
+
+    /// The pick's answer, if it came (the wake).
+    pub(super) fn pick_answered(&mut self) {
+        let answer = self
+            .own
+            .appearance
+            .answer
+            .as_ref()
+            .and_then(|rx| rx.try_recv().ok());
+        if let Some(picked) = answer {
+            self.own.appearance.answer = None;
+            self.wallpapers_picked(picked);
+        }
+    }
+
+    /// What the file dialog gave (tests call it as the thread would): the pictures
+    /// join the row; the page says what was left out or why nothing showed.
+    pub fn wallpapers_picked(&mut self, picked: Picked) {
+        let state = &mut self.own.appearance;
+        state.answer = None;
+        state.note = match picked {
+            Picked::Cancelled => None,
+            Picked::Unavailable(why) => Some(why.reason().into()),
+            Picked::Files(paths, left_out) => {
+                let added = state.picks.add(&paths);
+                state.present = state.picks.present();
+                state.removed = None;
+                if added.unsaved {
+                    Some(UNSAVED.into())
+                } else if added.full > 0 {
+                    Some(format!(
+                        "The row keeps {MAX_PICKS} pictures; {} not added. Remove some to add more.",
+                        added.full
+                    ))
+                } else if left_out {
+                    Some("Only PNG, JPEG and SVG pictures can be wallpapers; the other files were left out.".into())
+                } else {
+                    None
+                }
+            }
+        };
+        if self.page == Page::Appearance {
+            self.rebuild();
+        }
     }
 }
 
-/// The gallery has its own header.
-fn full(app: &SettingsApp) -> bool {
-    app.gallery.is_some()
+/// The page opened: which kept pictures are there is read again.
+fn enter(app: &mut SettingsApp, _from: Page, _out: &mut Reaction) {
+    let state = &mut app.own.appearance;
+    state.present = state.picks.present();
+    state.removed = None;
+}
+
+/// The page closed: what it said is forgotten.
+fn leave(app: &mut SettingsApp, _to: Page, _out: &mut Reaction) {
+    let state = &mut app.own.appearance;
+    state.removed = None;
+    if state.answer.is_none() {
+        state.note = None;
+    }
+}
+
+fn build(app: &mut SettingsApp, column: NodeId) {
+    app.appearance(column);
 }

@@ -57,6 +57,9 @@ pub struct Open {
     /// The shell's surface and where each preview goes on it (logical, the surface's
     /// coordinates), in the order's order.
     previews: Option<(WlSurface, Vec<Rect>)>,
+    /// Opened by the dock menu's Show all windows (sash_shell_v1.show_app_windows): it
+    /// does not end when Alt is up; Enter, a click, Esc or a press outside end it.
+    sticky: bool,
 }
 
 #[derive(Default)]
@@ -77,6 +80,11 @@ impl Switcher {
     /// Whether the panel is up (the shell was told to show it).
     pub fn shown(&self) -> bool {
         self.open.as_ref().is_some_and(|o| o.shown)
+    }
+
+    /// Whether it was opened by the dock menu (no Alt holds it).
+    pub fn sticky(&self) -> bool {
+        self.open.as_ref().is_some_and(|o| o.sticky)
     }
 
     /// The shell's surface the previews are drawn on.
@@ -104,6 +112,7 @@ impl Sash {
                 index: 0,
                 shown: false,
                 previews: None,
+                sticky: false,
             });
             let armed = self.loop_handle.insert_source(
                 Timer::from_duration(QUICK_TAP),
@@ -140,6 +149,57 @@ impl Sash {
                 self.window_list.is_listed(*id) && self.windows.by_id(*id).is_some_and(|m| m.mapped)
             })
             .collect()
+    }
+
+    /// sash_shell_v1.show_app_windows (the dock menu's Show all windows): the switcher
+    /// shown at once with the windows of `id`'s app, most recently used first (the shown
+    /// workspace's, then the others'), the first selected; it stays until a choice, Esc or a press outside. Nothing while a
+    /// switcher is open, during a drag or while locked.
+    pub fn show_app_windows(&mut self, id: WindowId) {
+        if self.switcher.is_open()
+            || self.workspace_switcher.open.is_some()
+            || self.clipboard.drag.is_some()
+            || self.session_lock.active()
+            || self.greeter_mode()
+        {
+            return;
+        }
+        let Some(wanted) = self.listed_app_id(id).filter(|a| !a.is_empty()) else {
+            return;
+        };
+        // The shown workspace's first, then the other workspaces' in order (the menu
+        // counts them all; choosing one shows its workspace).
+        let active = self.windows.layout.active();
+        let elsewhere: Vec<WindowId> = self
+            .windows
+            .layout
+            .all()
+            .enumerate()
+            .filter(|(i, _)| *i != active)
+            .flat_map(|(_, l)| l.recent_first_all())
+            .collect();
+        let order: Vec<WindowId> = self
+            .switcher_order()
+            .into_iter()
+            .chain(elsewhere)
+            .filter(|w| {
+                self.window_list.is_listed(*w)
+                    && self.windows.by_id(*w).is_some_and(|m| m.mapped)
+                    && self.listed_app_id(*w).as_deref() == Some(wanted.as_str())
+            })
+            .collect();
+        if order.is_empty() {
+            return;
+        }
+        self.switcher.generation += 1;
+        self.switcher.open = Some(Open {
+            order,
+            index: 0,
+            shown: true,
+            previews: None,
+            sticky: true,
+        });
+        self.send_switcher_list();
     }
 
     /// QUICK_TAP passed with Alt still held: the shell shows the switcher.
@@ -188,6 +248,12 @@ impl Sash {
             return;
         };
         self.switcher_ended(open.shown);
+        // Show all windows lists other workspaces' windows too: choosing one shows it.
+        if open.sticky
+            && let Some(id) = open.order.get(open.index).copied()
+        {
+            self.show_workspace_of(id);
+        }
         if let Some(id) = open.order.get(open.index).copied()
             && self.windows.layout.contains(id)
         {

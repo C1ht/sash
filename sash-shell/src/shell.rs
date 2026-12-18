@@ -14,7 +14,7 @@ use std::{
 };
 
 use sash_ui::{
-    Canvas, Edges, Input, Keyboard, Layer, PanelSpec, Pointer, Rect, View,
+    Canvas, Edges, Input, Key, Keyboard, Layer, PanelSpec, Pointer, Rect, View,
     app::{App, Ctl, Event, OwnApp, PopupSide, PopupSpec, ShellEvent, SurfaceId},
     icon::IconLoader,
     theme::Theme,
@@ -226,7 +226,8 @@ pub struct Shell {
     workspace_switcher: Option<workspaces::WorkspaceSurface>,
     focus_counter: u64,
     /// Activation tokens asked for: what to start when each arrives.
-    launches: HashMap<u64, usize>,
+    /// Launches waiting for their token: the app, and one of its desktop actions.
+    launches: HashMap<u64, (usize, Option<usize>)>,
     next_tag: u64,
     /// The modifier keys held at the last pointer press on the shell's surfaces
     /// (sash-wm tells: the dock never takes the keyboard). Shift+click on a dock tile
@@ -909,6 +910,10 @@ impl Shell {
 
     fn close_menu(&mut self, ctl: &mut Ctl) {
         let power = self.power_menu_open();
+        // The dock app menu's window pictures go with it.
+        if self.menu.as_ref().is_some_and(|m| !m.previews().is_empty()) {
+            ctl.clear_menu_previews();
+        }
         if let Some(surface) = self.menu_surface.take() {
             ctl.destroy(surface);
         }
@@ -978,6 +983,7 @@ impl Shell {
                 let place = self.dock.place(&item);
                 Menu::for_app_in(
                     self.theme,
+                    &self.loader,
                     &self.apps,
                     *index,
                     &windows,
@@ -993,6 +999,7 @@ impl Shell {
                 };
                 Menu::for_window_in(
                     self.theme,
+                    &self.loader,
                     &self.apps,
                     win,
                     desktop,
@@ -1049,6 +1056,8 @@ impl Shell {
                         ctl.close(&identifier);
                     }
                 }
+                Action::ShowAll(identifier) => ctl.show_app_windows(&identifier),
+                Action::AppAction(index, action) => self.start_action(index, action, ctl),
                 Action::MoveToWorkspace(identifier, index) => {
                     ctl.move_to_workspace(&identifier, index);
                 }
@@ -2275,6 +2284,17 @@ impl Shell {
         self.start_app_from(index, surface, ctl);
     }
 
+    /// Starts app `index`'s desktop action `action` (the dock menu, mockup 52) with a
+    /// token asked for with the dock.
+    fn start_action(&mut self, index: usize, action: usize, ctl: &mut Ctl) {
+        if index >= self.apps.entries.len() {
+            return;
+        }
+        self.next_tag += 1;
+        self.launches.insert(self.next_tag, (index, Some(action)));
+        ctl.token(self.next_tag, self.dock_surface);
+    }
+
     /// Starts app `index` with a token asked for with `surface` (the launcher, the
     /// dock or the desktop).
     fn start_app_from(&mut self, index: usize, surface: Option<SurfaceId>, ctl: &mut Ctl) {
@@ -2300,7 +2320,7 @@ impl Shell {
             return;
         }
         self.next_tag += 1;
-        self.launches.insert(self.next_tag, index);
+        self.launches.insert(self.next_tag, (index, None));
         ctl.token(self.next_tag, surface);
         let id = self.apps.entries[index].id.clone();
         recents::note(&mut self.recents, &id, recents::now());
@@ -3062,6 +3082,10 @@ impl Shell {
                 } else if Some(surface) == self.menu_surface {
                     if let Some(menu) = &mut self.menu {
                         View::configure(&mut menu.ui, size);
+                        // The window rows' pictures, now that the slots have a place.
+                        for (identifier, slot) in menu.previews() {
+                            ctl.set_menu_preview(surface, &identifier, slot);
+                        }
                     }
                 } else if Some(surface) == self.launcher_surface {
                     // Hidden for its drag (1 x 1): its page keeps its size.
@@ -3224,8 +3248,16 @@ impl Shell {
                     let Some(menu) = &mut self.menu else {
                         return;
                     };
-                    let damage = View::input(&mut menu.ui, input, now);
-                    for rect in damage.rects() {
+                    let delete = matches!(input, Input::Key(Key::Delete)) && menu.delete_key();
+                    if !delete {
+                        let damage = View::input(&mut menu.ui, input, now);
+                        for rect in damage.rects() {
+                            ctl.damage(surface, *rect);
+                        }
+                    }
+                    // The close chip shows on the row under the pointer or the ring.
+                    menu.sync_chips(now);
+                    for rect in menu.ui.take_damage().rects() {
                         ctl.damage(surface, *rect);
                     }
                     let owner = menu.owner.clone();
@@ -3363,6 +3395,15 @@ impl Shell {
                             self.rescan_apps(ctl);
                         }
                     }
+                    ShellEvent::MenuPreviewPlaced { identifier, rect } => {
+                        if let (Some(menu), Some(surface)) = (&mut self.menu, self.menu_surface)
+                            && menu.placed(&identifier, rect)
+                        {
+                            for rect in menu.ui.take_damage().rects() {
+                                ctl.damage(surface, *rect);
+                            }
+                        }
+                    }
                     ShellEvent::WindowClosed { window } => {
                         self.windows.remove(&window);
                     }
@@ -3420,8 +3461,16 @@ impl Shell {
                 if self.desktop_token(tag, &token) {
                     return;
                 }
-                if let Some(index) = self.launches.remove(&tag) {
-                    apps::launch(&self.apps.entries[index], Some(&token));
+                match self.launches.remove(&tag) {
+                    Some((index, None)) => {
+                        apps::launch(&self.apps.entries[index], Some(&token));
+                    }
+                    Some((index, Some(action))) => {
+                        if let Some(entry) = self.apps.entries.get(index) {
+                            apps::launch_action(entry, action, Some(&token));
+                        }
+                    }
+                    None => {}
                 }
             }
             Event::Timer { tag, .. } => {

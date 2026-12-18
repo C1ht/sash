@@ -156,6 +156,8 @@ pub struct Sash {
     /// The System monitor's bindings and who does not answer pings (system_monitor.rs).
     pub system_monitor: crate::system_monitor::Monitor,
     pub switcher: crate::switcher::Switcher,
+    /// The dock menu's window previews (menu_previews.rs).
+    pub menu_previews: crate::menu_previews::MenuPreviews,
     /// Screenshots waiting for a frame (screenshot.rs).
     pub screenshots: crate::screenshot::Screenshots,
     /// Screen capture for the shell (image_capture.rs).
@@ -285,6 +287,7 @@ impl Sash {
             file_chooser: crate::file_chooser::Choosers::default(),
             system_monitor: Default::default(),
             switcher: Default::default(),
+            menu_previews: Default::default(),
             screenshots: Default::default(),
             image_capture: Default::default(),
             workspace_switcher: Default::default(),

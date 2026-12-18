@@ -480,36 +480,111 @@ fn the_launcher() {
     let _ = std::fs::remove_dir_all(&fixtures);
 }
 
-/// A dock tile's menu (owner, 2026-12-12), dark and light: two windows of the app
-/// (one minimized, under its header), New window, Unpin, Move right, Close all.
+/// The dock's menu on an app (owner, 2026-12-18; mockup 52), dark and light: an app
+/// with one window (no Windows section), with three (window rows: the pictures sash-wm
+/// draws are left clear here, a 16:9 one fitted into each slot; the pointer on the
+/// second row shows its close chip; the third is minimized) and with none (Open).
 #[test]
 fn the_dock_menu() {
     use sash_shell::menu::Menu;
+    use sash_ui::Pointer;
     let apps = apps();
     let foot = apps.pinned[0];
+    let browser = apps.pinned[1];
     let a = Win {
-        focused_at: 2,
+        focused_at: 3,
         ..win("Build log", "foot", dock::FOCUSED)
     };
     let b = Win {
+        focused_at: 2,
+        workspace: 1,
+        ..win(
+            "Release notes for the dock menu, the second draft",
+            "foot",
+            0,
+        )
+    };
+    let c = Win {
         focused_at: 1,
         ..win("Notes", "foot", dock::MINIMIZED)
     };
-    for (name, theme) in [
-        ("menu-dark-x1", Theme::dark()),
+    let loader = Rc::new(RefCell::new(IconLoader::system()));
+    for (mode, theme) in [
+        ("dark", Theme::dark()),
         (
-            "menu-light-x1",
+            "light",
             Theme::with(sash_theme::Mode::Light, sash_theme::Accent::Teal),
         ),
     ] {
-        let mut menu = Menu::for_app(theme, &apps, foot, &[&a, &b], Some((0, 2)), false, true);
-        let (w, h) = menu.size();
-        View::configure(&mut menu.ui, (w, h));
-        let mut pixels = vec![0u8; (w * h * 4) as usize];
-        let mut canvas =
-            Canvas::new(&mut pixels, w, h, Rect::new(0, 0, w as i32, h as i32)).expect("canvas");
-        menu.ui.draw(&mut canvas);
-        golden(name, &pixels, w, h);
+        let menus = [
+            (
+                "one",
+                Menu::for_app(
+                    theme,
+                    &loader,
+                    &apps,
+                    foot,
+                    &[&a],
+                    Some((0, 2)),
+                    false,
+                    true,
+                ),
+            ),
+            (
+                "several",
+                Menu::for_app(
+                    theme,
+                    &loader,
+                    &apps,
+                    foot,
+                    &[&a, &b, &c],
+                    Some((0, 2)),
+                    false,
+                    true,
+                ),
+            ),
+            (
+                "none",
+                Menu::for_app(
+                    theme,
+                    &loader,
+                    &apps,
+                    browser,
+                    &[],
+                    Some((1, 2)),
+                    false,
+                    false,
+                ),
+            ),
+        ];
+        for (what, mut menu) in menus {
+            let (w, h) = menu.size();
+            View::configure(&mut menu.ui, (w, h));
+            for (identifier, slot) in menu.previews() {
+                // A 16:9 window fitted into the 89 x 55 slot: 89 x 50, centred.
+                let ph = (slot.w * 9 + 8) / 16;
+                let picture = Rect::new(slot.x, slot.y + (slot.h - ph) / 2, slot.w, ph);
+                assert!(menu.placed(&identifier, picture));
+            }
+            if what == "several" {
+                let row = menu.window_row_node(&b.identifier).expect("the second row");
+                let r = menu.ui.drawn_rect(row).expect("laid out");
+                let (x, y) = (f64::from(r.x + r.w - 20), f64::from(r.y + r.h / 2));
+                View::input(
+                    &mut menu.ui,
+                    sash_ui::Input::Pointer(Pointer::Motion { x, y }),
+                    std::time::Duration::ZERO,
+                );
+                menu.sync_chips(std::time::Duration::ZERO);
+            }
+            let mut pixels = vec![0u8; (w * h * 4) as usize];
+            let mut canvas = Canvas::new(&mut pixels, w, h, Rect::new(0, 0, w as i32, h as i32))
+                .expect("canvas");
+            canvas.clear();
+            menu.ui.draw(&mut canvas);
+            assert_eq!(menu.ui.issues(), vec![], "every row has a name");
+            golden(&format!("dock-menu-{what}-{mode}-x1"), &pixels, w, h);
+        }
     }
 }
 

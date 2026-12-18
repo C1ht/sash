@@ -805,6 +805,12 @@ fn layer_elements(
                 Kind::Unspecified,
             );
         out.extend(surfaces.into_iter().map(OutputElement::Window));
+        // The dock menu's window previews go under its surface (it leaves them clear).
+        out.extend(
+            crate::menu_previews::preview_elements(state, renderer, &surface, origin, scale)
+                .into_iter()
+                .map(OutputElement::Preview),
+        );
         out.extend(blur.map(OutputElement::Blur));
     }
     if level == Level::Overlay && state.motion.enabled() {

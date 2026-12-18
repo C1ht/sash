@@ -335,7 +335,7 @@ glass; the bar is the window glass (no separate bar tone), title 13/500.
     the accent at 22%), name 17/600, "Administrator, logged in" secondary, "Change
     picture" a plain button; the full name field 233 wide with Save (accent); other
     people's avatars 29; the add row's glyph on the pressed overlay. The picture
-    chooser is the wallpaper gallery's grid (the same cells), SVGs left out.
+    chooser is the lock screen gallery's grid (the same cells), SVGs left out.
   - Privacy: rows with a 15 glyph before the title (Location, Camera, Microphone,
     Screen) and a trailing count ("1 app", "Off"); read-only rows end in a value 13/400
     secondary, a check glyph in the accent before an "On" value.
@@ -517,9 +517,8 @@ Manrope.
   (Previous, More, "Page N of M"), the city being changed chosen, the clock's other
   cities off.
 - Appearance (mockup 41, 2026-12-16): the wallpaper's section title has the chosen
-  picture's name (13 tertiary) and a plain "Choose a picture" button at its right
-  end (it opens the gallery); the row shows the default and up to four pictures (no
-  Add tile). "Interface font" shows the bundled font's name (13 at 62%) before the
+  picture's name (13 tertiary) and a plain button at its right end, "Add pictures"
+  since 2026-12-18 (it opens the file dialog; see "Wallpapers you pick" below). "Interface font" shows the bundled font's name (13 at 62%) before the
   size dropdown (the font itself is fixed). Icons on the desktop moved to Desktop and
   dock.
 - Desktop and dock (mockup 41, 2026-12-16): the dock position is three cards like the
@@ -655,13 +654,19 @@ Manrope.
   value as the device rows (5% steps), and a mute switch; hairlines
   between rows; with none, "No app is playing sound." (secondary). The list
   is read every 2 s while the page shows; at most 16 apps.
-- PROPOSAL, not in the mockup (owner asked for it, 2026-12-12): the
-  wallpaper row ends in an Add tile (the thumbnail's size, the hover
-  overlay fill, hairline, the plus glyph 21 px over "Add", secondary). It
-  opens a gallery in place of the page: Back and the title, a secondary
-  line, thumbnails as above in 5 columns and 4 rows with the name under
-  each (small, secondary), rows 13 apart, Previous, Next and "Page n of
-  m" 21 below.
+- Wallpapers you pick (owner, 2026-12-18; replaces the Appearance gallery of
+  2026-12-12, which the Lock screen page's "Choose a picture" still uses: Back and
+  the title, a secondary line, thumbnails in 5 columns and 4 rows with the name under
+  each, small, secondary, rows 13 apart, Previous, Next and "Page n of m" 21 below).
+  The Appearance wallpaper pictures are a grid of 5 columns, rows 13 apart, tiles 5
+  apart (the thumbnails as above): the default, the wallpaper in use when it is none
+  of the others, the pictures you picked (newest first) and at most 10 of the
+  system's (PROPOSAL). Under each tile, 4 below it, a line 21 high (PROPOSAL): the
+  name (small, secondary, 4 in from the left); a picked picture's line ends in a
+  Remove button 21 x 21 (PROPOSAL) with the close glyph 15. A note (13 secondary,
+  10 above the grid) says why Add showed no dialog, what was left out, or that the
+  row is full. After a removal a group row "Picture removed from the row" with Undo
+  sits 13 above the grid.
 - PROPOSALS (B4, notifications, 2026-12-12; the mockups draw none; the owner
   accepted docs/notifications-investigation.md): a banner is a glass card 377
   wide (the popover's glass, radius 21, padding 13), one top-layer surface per
@@ -2022,3 +2027,42 @@ No mockup: every value below not taken from another section is a PROPOSAL.
   "Stop sharing with «app id»" per cast ("Stop sharing with an app" when the app has no
   id); with no cast the shell knows of, one "Stop sharing" row that stops every
   capture.
+
+DOCK APP MENU (mockup 52 "Dock right-click menu on an app, version 2 with window
+previews", owner, 2026-12-18; logical px at 1x; PROPOSAL where marked)
+- The panel: the launcher's power menu's (padding 5, radius 13, the popover token with a
+  1 px inner line at white 10%), 233 wide whatever the titles. Rows as the power menu's:
+  34 high, radius 8, padding 0 10, glyph 17 (the chrome set; a row with no glyph keeps
+  its empty 17 place), gap 10, label 13/500; the row under the pointer fill 8%; the
+  keyboard's focus the 2 px accent ring. The line 1 px white 10%, 5 above and below, 8
+  in from the sides.
+- The section name "Windows": 21 high, padding 0 10, 13/500 in the labels colour.
+- A window row: 65 high, radius 8; 5 in, the preview 89 x 55 (radius 5, the preview
+  backdrop under it, a 1 px line in the preview edge colour around it), 10, the title
+  13/500 on at most two lines of 17 (then three dots), under it the status 13/400 in
+  the labels colour ("In front", "Minimized", else "Workspace N"), 10 before the edge
+  (the text 109 wide). The picture is the window's live picture drawn by sash-wm,
+  fitted into the preview keeping its shape and centred; a minimized window shows its
+  last picture at 50% and its title in the secondary token.
+- The close chip on the row under the pointer (or the row with the keyboard's focus):
+  21 square, radius 6, the close chip colour with a 1 px inner line in the preview edge
+  colour, the close glyph 13 in the text token, 3 in from the preview's top right
+  corner.
+- Colours: dark: labels white 72%, preview backdrop white 6%, preview edge white 14%,
+  close chip #15191C at 86% (the mockup's). PROPOSAL, light: labels #1B2126 at 72%,
+  preview backdrop #1B2126 at 6%, preview edge #1B2126 at 14%, close chip white 86%.
+- Glyphs: New window plus, Open app-window, Show all windows copy, Add to desktop the
+  desktop glyph, Move left and right (up and down) the arrows, Close the close glyph; an
+  app's own action its Icon from the theme. Pin and Unpin and Move to workspace have no
+  glyph in the chrome set (empty place, PROPOSAL).
+- Order: New window (Open when not running; none for Settings once open; an action
+  named "new-window" takes its place), the app's own actions from its desktop file (at
+  most 8), then from two windows up a line, "Windows", a row per window (the newest
+  first, at most 4), Show all windows ("Show all N windows" past 4); a line; Pin to dock
+  or Unpin from dock, Add to desktop (desktop items on), Move left and Move right (up
+  and down on a side dock), Move to workspace N (one window), Close window or Close all
+  windows. A window's own tile (minimized, or no known app): the app's rows, a line,
+  Restore (Show window when not minimized), the pin, Add to desktop and workspace
+  rows (kept from the earlier menu), Close window.
+- Keys: Up and Down move, Enter chooses, Delete closes the window on the row with the
+  focus, Esc closes the menu. A choice, a press outside or Esc closes it.

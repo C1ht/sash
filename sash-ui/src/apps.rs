@@ -565,7 +565,11 @@ impl Apps {
 /// The argument vector to start `entry` with `files` (in a terminal if it asks for
 /// one).
 pub fn command_line(entry: &DesktopEntry, files: &[&str]) -> Option<Vec<String>> {
-    let argv = entry.command(files);
+    in_terminal(entry, entry.command(files))
+}
+
+/// `argv` as `entry` starts it: in a terminal if it asks for one; None when empty.
+fn in_terminal(entry: &DesktopEntry, argv: Vec<String>) -> Option<Vec<String>> {
     if argv.is_empty() {
         return None;
     }
@@ -590,6 +594,24 @@ pub fn launch_with(entry: &DesktopEntry, files: &[&str], token: Option<&str>) ->
     let Some(argv) = command_line(entry, files) else {
         return false;
     };
+    spawn(entry, &argv, token)
+}
+
+/// Starts one of `entry`'s actions (`[Desktop Action <id>]`: the dock menu's rows for
+/// them, mockup 52), as `launch` starts the entry; `action` is its place in
+/// `entry.actions`.
+pub fn launch_action(entry: &DesktopEntry, action: usize, token: Option<&str>) -> bool {
+    let Some(action) = entry.actions.get(action) else {
+        return false;
+    };
+    let Some(argv) = in_terminal(entry, entry.action_command(action, &[])) else {
+        return false;
+    };
+    spawn(entry, &argv, token)
+}
+
+/// Spawns `argv` for `entry` (its Path, a clean environment, a session of its own).
+fn spawn(entry: &DesktopEntry, argv: &[String], token: Option<&str>) -> bool {
     let mut command = Command::new(&argv[0]);
     command.args(&argv[1..]);
     command.env_clear();

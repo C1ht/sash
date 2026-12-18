@@ -4448,3 +4448,114 @@ installs both files on every run (its comment now names FileChooser).
   still split side by side from the whole area, so the tree tile-all restores is a
   chain; choosing the orientation from the focused window's floating rectangle, or
   placing the placeholder by the M19b rules, would give a better tree.
+
+## Dock app menu to mockup 52 (owner, 2026-12-18)
+
+The dock's right-click menu on an app is rebuilt to mockup 52 ("Dock right-click menu on
+an app, version 2 with window previews"); values in docs/design.md, "DOCK APP MENU".
+Only the dock's app and window menus changed; the tray, desktop, sharing and launcher
+menus keep their look.
+
+- sash-shell (menu.rs): the dock menus sit on the power menu's panel, 233 wide, rows
+  with a 17 glyph slot. New window (or Open), the app's own Desktop Actions (sash-ui
+  `apps::launch_action`, through an activation token like a launch; at most 8), then from
+  two windows up "Windows" with a row per window (at most 4, newest first): a preview
+  slot 89 x 55, the title wrapped on two lines of 17, a status line (In front,
+  Minimized, Workspace N), a close chip on the row under the pointer or with the
+  keyboard's focus; then Show all windows (Show all N windows past 4). Then Pin or
+  Unpin, Add to desktop, Move left and right (up and down), Move to workspace N for a
+  single window, Close window or Close all windows. Delete on a window row closes that
+  window. A minimized window's own tile: the app's rows, Restore, then (kept from the
+  earlier menu, not in the mockup) the pin, Add to desktop and workspace rows, Close
+  window.
+- The pictures: after the menu's popup is configured the shell sends
+  `set_menu_preview(popup, window, slot)` for each window row (sash_shell_v1 version
+  20). sash-wm (menu_previews.rs) draws the window's live picture through the window
+  switcher's `window_into`, fitted into the slot keeping its shape, rounded 5, under the
+  popup, and answers `menu_preview_placed` with where. The shell then leaves exactly
+  that rectangle clear (its corners keep the backdrop, a minimized window's keeps half
+  of it, so its picture shows at 50%); the close chip is drawn by the shell on top.
+  Closing the menu sends `clear_menu_previews`. At most 4; nothing while locked;
+  forgotten on lock, on the window closing, the surface going and the shell's object
+  being destroyed.
+- Show all windows: `show_app_windows(window)` opens the window switcher at once with
+  only that window's app's windows (the same app id), most recent first, the shown
+  workspace's then the others' (choosing one elsewhere shows its workspace), and it stays (no Alt to let go):
+  Tab, the arrows and Q as usual, Up and Down too, Enter or a click chooses, Esc or a
+  press outside ends it.
+- Tests: sash-theme `the_dock_menu_colours_are_the_design`; sash-shell unit (the
+  mockup's order with three, one and no windows, at most four then Show all N, the
+  app's own actions and "new-window", a minimized window's menu, workspaces, the 233
+  width and the clear picture, the keyboard with Delete, the chip under the pointer);
+  goldens `dock-menu-{one,several,none}-{dark,light}-x1` (replacing `menu-dark-x1`
+  and `menu-light-x1`; they show the clear rectangles, not pictures, which only
+  sash-wm draws); sash-wm `tests::menu_previews` (kept, fitted, capped at 4, removed,
+  forgotten on close and lock, another client's surface ignored; the sticky switcher
+  of one app's windows, also from another workspace), the GPU test
+  `gpu_menu_preview_draws_the_window_where_it_said` (ignored without a GPU; run on the
+  development machine: the picture is drawn in the answered rectangle, nothing beside
+  it, gone after clear) and the real-shell test
+  `the_dock_menu_pins_moves_and_handles_several_windows` (the new order, both pictures
+  placed and cleared, rows chosen by keyboard, Show all windows opening the sticky
+  switcher, Delete closing only that window).
+- Not built (for the owner): Force quit and "Not responding" turning Close into Force
+  quit (sash-wm would kill a client: a new privileged capability, a trust question);
+  the long press; the 120 ms fade and 8 px rise on opening; SingleMainWindow (not parsed
+  from desktop files yet); a pin glyph (none in the chrome set). The menu is one
+  keyboard group like the power menu: Up and Down move, Tab does not; the close chip of
+  the focused row is a stop of its own. The status says "Minimized" (Sash's spelling;
+  the mockup has "Minimised"). The shell groups windows by desktop entry, sash-wm's Show
+  all by the exact app id: an app whose windows carry different app ids may list fewer
+  there. The menu closes after
+  a window's close chip or Delete instead of dropping the row. A picture keeps the
+  shape it had when the menu opened if the window is resized while it is open.
+
+## Wallpapers you pick (owner, 2026-12-18), as built
+
+The owner: in Settings, wallpapers are chosen by hand, not everything found in Pictures
+and Downloads ("Pick, then keep"). Settings' Appearance page no longer has the gallery.
+
+- "Add pictures" (the wallpaper section's button, where "Choose a picture" was) opens
+  Sash's file dialog through the portal: org.freedesktop.portal.FileChooser.OpenFile on
+  org.freedesktop.portal.Desktop, session bus, parent_window "", title "Add wallpapers",
+  `multiple` on, `accept_label` "Add", one filter "Pictures" (image/png, image/jpeg,
+  image/svg+xml and the globs `*.[pP][nN][gG]`, `*.[jJ][pP][gG]`, `*.[jJ][pP][eE][gG]`,
+  `*.[sS][vV][gG]`: the dialog's globs are case-sensitive, the loader is not).
+  sash-settings/src/pick.rs, on a thread of its own with its own connection (wake 6).
+- The Request pattern: the Response match rule on the path the `handle_token` predicts
+  is added before the call (a different returned handle is matched too); a Response
+  counts only from the connection that answered OpenFile; a NameOwnerChanged for that
+  connection (or it being gone already) ends the wait as a failure, so Add is never
+  stuck. A second Add while a dialog is open says "Choose pictures in the file dialog."
+- The answer is distrusted: only local `file://` URIs (no host or localhost), escapes
+  decoded, UTF-8, absolute, no `..`, no control characters, at most 4096 bytes, .png,
+  .jpg, .jpeg or .svg in any case (sash-wm's `wallpaper` rule); at most 1024 URIs read;
+  each once. Other files are left out and the page says so.
+- Kept: `$XDG_STATE_HOME/sash/wallpapers` (else ~/.local/state/sash/), one path a line,
+  newest pick first, at most 34 (the rest of a pick is not added and the page says how
+  many; nothing kept is dropped), the folder 0700, the file 0600, written through a
+  temporary file, fsync and a rename; read with a size cap, bad lines skipped. A kept
+  picture whose file is missing is hidden, not forgotten (a drive may be away); files
+  are checked when the page opens and when the list changes, not on every build.
+- The row (docs/design.md, "Wallpapers you pick"): the default, the wallpaper in use
+  when it is none of the others (a user file chosen before, or a picture removed while
+  in use: no Remove), the picks, then at most 10 of the system's (/usr/share/backgrounds,
+  /usr/share/wallpapers). Clicking a picture sets `wallpaper`. Remove (a button under
+  each pick, named "Remove <name>") takes it out at once with Undo; the keyboard goes to
+  Undo, and after Undo to the picture.
+- No bus, no portal, a portal that fails or goes away: the page says why under the title
+  (pick::Unavailable::reason). Paths are the user's data: never logged or recorded.
+- zbus is now a direct dependency of sash-settings (=5.19.0, the features sash-shell
+  uses; no new crate in Cargo.lock: one line for the dependency edge), as sash-files has
+  it, instead of putting the client in sash-shell's library.
+- Not changed: the Lock screen page's "Choose a picture" gallery and the Users picture
+  chooser still show the pictures scanned in ~/Pictures and ~/Downloads (and the
+  system's); the scan stays for them.
+- Tests: pick.rs unit tests (URIs, the filter, the list 0600 with the cap and Undo, a
+  missing file); tests/portal.rs on a private dbus-daemon with a stand-in portal
+  (pictures picked with the options checked, cancelled, "other", a forged Response from
+  another connection ignored, no portal, no bus, a portal that goes away); look.rs
+  `wallpapers_you_pick`, `adding_pictures_says_why_not`, `the_wallpaper_row_with_picks`
+  (goldens settings-appearance-picks-dark-x1 and -light-x1, looked at); the Appearance
+  goldens re-blessed. Removed: the four gallery tests and the goldens
+  settings-gallery-dark-x1 and settings-appearance-picture-dark-x1.

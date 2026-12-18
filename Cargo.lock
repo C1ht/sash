@@ -2340,6 +2340,7 @@ dependencies = [
  "sash-text",
  "sash-theme",
  "sash-ui",
+ "zbus",
 ]
 
 [[package]]

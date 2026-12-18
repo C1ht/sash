@@ -387,9 +387,15 @@ change this file without the owner's approval.
   wallpaper loader only: decoded in the shell and Settings, never in
   sash-wm (whose wallpaper value accepts .png, .jpg, .jpeg and .svg in any
   case and never opens the file).
-- Settings' wallpaper row ends in an Add tile that opens a gallery of the
-  pictures in ~/Pictures and ~/Downloads (newest first), then the
-  system's; 20 a page. No file picker (known limit).
+- Superseded (owner, 2026-12-18): Settings' wallpaper section has "Add pictures",
+  which opens the file dialog (the FileChooser portal on the session bus, pictures
+  only, several at once). The pictures picked stay in the row, newest first, until
+  removed (Remove with Undo), in a 0600 file under ~/.local/state/sash/ (at most 34,
+  paths of at most 4096 bytes; a missing file is hidden). The row shows the default,
+  the wallpaper in use, the picks and at most 10 of the system's; with no bus or
+  portal, Add says why. Paths are client text. The Lock screen and Users pickers
+  still list the pictures in ~/Pictures and ~/Downloads (newest first), then the
+  system's. sash-settings depends on zbus directly for this (no new crate).
 - D-Bus (docs/dbus-investigation.md; the owner left the choices to
   Claude): zbus 5.19 (the stack AccessKit uses), default features off,
   `async-io` and `blocking-api`. Only sash-shell and sash-settings connect,
@@ -726,6 +732,20 @@ change this file without the owner's approval.
 - tools/install-sash.sh installs only the programs that differ from /usr/bin, each as a
   root-owned temporary file renamed over the old one; names on the command line build
   and install only those.
+
+## Dock app menu (owner, 2026-12-18)
+
+- The dock's menu on an app matches mockup 52 (docs/design.md, "DOCK APP MENU"): New
+  window and the app's own actions; from two windows, up to 4 window rows with live
+  previews (newest first) and Show all windows; then Pin, Add to desktop, Move, Move to
+  workspace and Close window / Close all windows.
+- sash-wm draws the previews under the shell's own surface (sash_shell_v1 version 20:
+  `set_menu_preview`, `menu_preview_placed`, `clear_menu_previews`; shell only, at most
+  4, forgotten on lock, close or surface loss, nothing drawn while locked; no window
+  pixels reach the shell). `show_app_windows` opens the window switcher with one app's
+  windows from every workspace. Titles are client text.
+- Force quit is not built: letting the shell have sash-wm kill a client is a trust
+  question for the owner first.
 
 ## Several windows of an app (owner, 2026-12-16)
 

@@ -25,10 +25,12 @@
     move_to_workspace) and the workspace switcher; version 17 adds the screenshot tool
     (screenshot, screenshot_failed, take_screenshot and set_screenshot_selection);
     version 18 adds capture_sessions; version 19 adds start_file_chooser (the file
-    dialog). Versions 14 and 15 are other features' numbers.
+    dialog); version 20 adds the dock menu's window previews (set_menu_preview,
+    clear_menu_previews, menu_preview_placed) and show_app_windows. Versions 14 and
+    15 are other features' numbers.
   </description>
 
-  <interface name="sash_shell_v1" version="19">
+  <interface name="sash_shell_v1" version="20">
     <description summary="window state and actions for the shell">
       Bound once by the shell. Right after the bind, sash-wm sends window_state
       for every listed window. Unknown identifiers in requests are ignored.
@@ -527,6 +529,61 @@
         the list is ignored.
       </description>
       <arg name="index" type="uint"/>
+    </request>
+
+    <request name="set_menu_preview" since="20">
+      <description summary="draw a window's live picture under the dock menu">
+        The dock menu's row for a window (mockup 52): sash-wm draws the window's live
+        picture (its surfaces, no popups) under `surface`, a mapped layer surface of
+        the shell or one of its popups, fitted into the rectangle (x, y, width,
+        height; logical, the surface's coordinates) keeping the window's shape,
+        centred, with rounded corners. The shell leaves that part of its surface
+        clear; no window's pixels reach the shell. sash-wm answers with
+        menu_preview_placed. Setting a window again moves its picture; a width or
+        height of 0 removes it. At most 4 pictures are kept: a fifth window is
+        ignored. A surface that is not one of the shell's shown layer surfaces or
+        popups is ignored. Unknown identifiers are ignored. Nothing is
+        drawn while the session is locked; locking forgets them.
+      </description>
+      <arg name="surface" type="object" interface="wl_surface"/>
+      <arg name="identifier" type="string"/>
+      <arg name="x" type="int"/>
+      <arg name="y" type="int"/>
+      <arg name="width" type="int"/>
+      <arg name="height" type="int"/>
+    </request>
+
+    <request name="clear_menu_previews" since="20">
+      <description summary="forget every picture of set_menu_preview">
+        Sent when the menu closes. A destroyed surface's pictures are forgotten too.
+      </description>
+    </request>
+
+    <event name="menu_preview_placed" since="20">
+      <description summary="where a window's picture is drawn">
+        The answer to set_menu_preview: the part of the rectangle the picture
+        covers (logical, the surface's coordinates), so the shell leaves exactly
+        that clear. The picture keeps this shape until it is set again.
+      </description>
+      <arg name="identifier" type="string"/>
+      <arg name="x" type="int"/>
+      <arg name="y" type="int"/>
+      <arg name="width" type="int"/>
+      <arg name="height" type="int"/>
+    </event>
+
+    <request name="show_app_windows" since="20">
+      <description summary="the window switcher with only one app's windows">
+        The dock menu's Show all windows: sash-wm shows the window switcher at once
+        (switcher_window events, then switcher_show) with the windows whose app id
+        is that window's, most recently used first: the shown workspace's, then the
+        other workspaces' (choosing one of those shows its workspace). It stays
+        until a window is chosen (Enter or a click), Esc or a press outside it; Tab, Shift+Tab and
+        the arrows move and Q closes, as with Alt+Tab. Ignored while a switcher is
+        open, during a drag, while the session is locked, and for unknown
+        identifiers.
+      </description>
+      <arg name="identifier" type="string"/>
     </request>
   </interface>
 

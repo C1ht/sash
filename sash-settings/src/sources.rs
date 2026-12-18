@@ -65,6 +65,17 @@ pub fn layouts() -> Vec<Layout> {
     }
 }
 
+/// The system's wallpaper folders.
+const SYSTEM_FOLDERS: [&str; 2] = ["/usr/share/backgrounds", "/usr/share/wallpapers"];
+
+/// Whether a found picture is the system's (in SYSTEM_FOLDERS), not the user's own.
+pub fn is_system(path: &str) -> bool {
+    SYSTEM_FOLDERS.iter().any(|d| {
+        path.strip_prefix(d)
+            .is_some_and(|rest| rest.starts_with('/'))
+    })
+}
+
 /// A wallpaper file: its path and the name shown.
 pub struct Wallpaper {
     pub path: String,
@@ -82,10 +93,7 @@ pub fn wallpapers() -> Vec<Wallpaper> {
     let own: Vec<PathBuf> = home
         .map(|h| vec![h.join("Pictures"), h.join("Downloads")])
         .unwrap_or_default();
-    let system = [
-        PathBuf::from("/usr/share/backgrounds"),
-        PathBuf::from("/usr/share/wallpapers"),
-    ];
+    let system = SYSTEM_FOLDERS.map(PathBuf::from);
     wallpapers_in(&own, &system)
 }
 

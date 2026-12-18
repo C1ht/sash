@@ -196,8 +196,6 @@ enum Target {
     Open(&'static str),
     /// Make this output or input (PipeWire's id) the default (the Sound page).
     UseDevice(u32),
-    /// Opens the wallpaper gallery at a page, or closes it (None).
-    Gallery(Option<usize>),
     /// A device's volume slider and its mute switch (the Sound page).
     Level(Device),
     Mute(Device),
@@ -285,8 +283,6 @@ enum FocusAfter {
     /// A page turned forward or back: the same button, else the other one.
     Next,
     Previous,
-    /// The gallery closed without a choice: the Add tile.
-    Add,
     /// A network asked for its password: the password field.
     Password,
     /// A pairing asked for a PIN or code: its field.
@@ -318,6 +314,8 @@ pub struct Reaction {
     pub uninstall: Option<String>,
     /// Read the user's Flatpak apps again (the Apps page opened).
     pub read_installed: bool,
+    /// Open the file dialog to add wallpapers (the Appearance page's Add pictures).
+    pub pick_wallpapers: bool,
 }
 
 pub struct SettingsApp {
@@ -345,8 +343,6 @@ pub struct SettingsApp {
     /// The page's content width (at most CONTENT_MAX, by the window's width).
     content_width: i32,
     glass: bool,
-    /// The wallpaper gallery's page, while it is open (in place of the Appearance page).
-    pub gallery: Option<usize>,
     /// The shortcut list's page, while it is shown in place of the Keyboard page.
     pub shortcuts: Option<usize>,
     /// The gallery's Previous and Next buttons, when shown.
@@ -577,7 +573,6 @@ impl SettingsApp {
             account: String::new(),
             content_width: CONTENT_MAX,
             glass: true,
-            gallery: None,
             shortcuts: None,
             gallery_nav: None,
             lock: lock::LockPage::default(),
@@ -811,8 +806,6 @@ impl SettingsApp {
                 (FocusAfter::Previous, Some((previous, next))) => {
                     enabled(self, previous).or_else(|| enabled(self, next))
                 }
-                (FocusAfter::Add, _) => live(self, &Target::Gallery(Some(0)))
-                    .or_else(|| live(self, &Target::LockGallery(Some(0)))),
                 (FocusAfter::Password, _) => self.password_field,
                 (FocusAfter::Pin, _) => self.pin_field,
                 (FocusAfter::ComputerName, _) => self.host.name_field,
@@ -829,12 +822,9 @@ impl SettingsApp {
                 self.targets
                     .iter()
                     .find(|(_, t)| {
-                        (matches!(t, Target::Set("wallpaper", _)) && self.gallery.is_some())
-                            || (matches!(t, Target::LockWallpaper(..))
-                                && self.lock.gallery.is_some())
+                        matches!(t, Target::LockWallpaper(..)) && self.lock.gallery.is_some()
                     })
                     .map(|(n, _)| *n)
-                    .or_else(|| live(self, &Target::Gallery(None)))
                     .or_else(|| live(self, &Target::LockGallery(None)))
             });
             self.ui.refocus(node);
@@ -916,6 +906,9 @@ impl SettingsApp {
                     .map(|m| ((*m).to_owned(), text.clone().into_bytes()))
                     .collect(),
             });
+        }
+        if reaction.pick_wallpapers {
+            self.start_pick(ctl);
         }
         if reaction.read_installed {
             self.read_installed_in_background(ctl);
@@ -1003,7 +996,6 @@ impl SettingsApp {
         self.opened(page);
         self.page = page;
         self.open = None;
-        self.gallery = None;
         self.shortcuts = None;
         self.sub = None;
         self.found = None;
@@ -1073,17 +1065,6 @@ impl SettingsApp {
                                 rebuild = true;
                             }
                         }
-                        Some(Target::Gallery(page)) => {
-                            self.focus_after = Some(match (self.gallery, page) {
-                                (None, _) => FocusAfter::FirstPicture,
-                                (Some(_), None) => FocusAfter::Add,
-                                (Some(old), Some(new)) if new < old => FocusAfter::Previous,
-                                (Some(_), Some(_)) => FocusAfter::Next,
-                            });
-                            self.gallery = page;
-                            self.open = None;
-                            rebuild = true;
-                        }
                         Some(Target::Set(key, value)) => {
                             if key == "monitor.try" {
                                 self.mode_refused = false;
@@ -1096,9 +1077,6 @@ impl SettingsApp {
                                 out.settings.push(("keyboard.variant", String::new()));
                             }
                             self.open = None;
-                            // A picture chosen in the gallery: back to the page, where
-                            // it now leads the row.
-                            self.gallery = None;
                             rebuild = true;
                         }
                         Some(Target::UseDevice(id)) => {
@@ -1373,9 +1351,6 @@ impl SettingsApp {
                     } else if self.sub.is_some() {
                         self.enter_sub(None);
                         rebuild = true;
-                    } else if self.gallery.take().is_some() {
-                        self.focus_after = Some(FocusAfter::Add);
-                        rebuild = true;
                     } else if !self.search_text().is_empty() {
                         // The search ends: the pages again, the keyboard in the field.
                         self.ui.set_field_text(self.search, "");
@@ -1621,6 +1596,12 @@ impl App for SettingsApp {
                 }
                 self.flush(ctl);
             }
+            Event::Woken {
+                tag: appearance::WAKE,
+            } => {
+                self.pick_answered();
+                self.flush(ctl);
+            }
             Event::Woken { tag: jobs::WAKE } => {
                 if self.take_answers() {
                     self.rebuild();
@@ -1717,6 +1698,8 @@ pub fn system() -> SettingsApp {
         .with_software_cache(sash_ui::desktop::session_software_cache())
         .with_calculator_cache(sash_ui::desktop::session_calculator_cache())
         .with_apps(AppsData::session())
+        .with_wallpaper_picks(crate::pick::Picks::session_file())
+        .with_wallpaper_picker(Some(std::sync::Arc::new(crate::pick::pick_on_session)))
         .with_probe(Box::new(crate::probe::SystemProbe::new()));
     app.jobs.worker_only();
     app.account = account_name();

@@ -210,6 +210,23 @@ impl TestClient {
         self.roundtrip();
     }
 
+    /// Commits a fully transparent buffer of the layer surface's size (what is under
+    /// it shows through: the dock menu's window pictures).
+    #[cfg(debug_assertions)] // used only by a debug-only GPU test
+    pub fn commit_layer_clear(&mut self, layer: &TestLayer) {
+        let (_, w, h) = *self
+            .layer_info(layer)
+            .configures
+            .last()
+            .expect("configured");
+        let size = ((w as i32).max(1), (h as i32).max(1));
+        let buffer = self.buffer(size, 0);
+        layer.surface.attach(Some(&buffer), 0, 0);
+        layer.surface.damage_buffer(0, 0, size.0, size.1);
+        layer.surface.commit();
+        self.roundtrip();
+    }
+
     /// Unmaps a layer surface (a null buffer).
     pub fn unmap_layer(&mut self, layer: &TestLayer) {
         layer.surface.attach(None, 0, 0);

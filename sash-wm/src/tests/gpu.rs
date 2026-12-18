@@ -3106,3 +3106,96 @@ fn gpu_workspace_switcher_cards() {
     assert_eq!(at(x0 + 440 + 100, y0 + 75), panel, "card 3 is empty");
     std::mem::forget(kept);
 }
+
+/// The dock menu's window pictures (owner, 2026-12-18; mockup 52): sash-wm draws the
+/// named window's live picture under the shell's surface, in the rectangle it answered
+/// with (menu_preview_placed), and nothing around it; clear_menu_previews takes it
+/// away. Two tiled windows (red left, green right) under a clear shell surface; the
+/// red window's picture in a slot over the green one.
+/// Run: `cargo test -p sash-wm -- --ignored gpu_menu_preview`.
+#[cfg(debug_assertions)] // frame_at_scale is debug-only
+#[test]
+#[ignore = "needs a GPU"]
+fn gpu_menu_preview_draws_the_window_where_it_said() {
+    use super::client::layer::LayerSpec;
+    use wayland_client::Connection;
+    use wayland_protocols_wlr::layer_shell::v1::client::{
+        zwlr_layer_shell_v1::Layer, zwlr_layer_surface_v1::KeyboardInteractivity,
+    };
+    let mut harness = Harness::new();
+    let stream = harness
+        .server
+        .state
+        .privileged_connection_for_tests_as(crate::trust::Role::Shell);
+    let socket = harness.socket_path();
+    let (mut shell, panel, placed) = harness.run_with_remote(move |_| {
+        let mut clients = Vec::new();
+        for (title, color) in [("red", COLORS[0]), ("green", COLORS[1])] {
+            let mut c = TestClient::connect(&socket);
+            let mut w = c.create_window_without_commit();
+            w.color = color;
+            w.toplevel.set_title(title.into());
+            w.surface.commit();
+            c.dispatch_until("configure", |e| e.configures >= 1);
+            c.ack_and_commit(&w);
+            clients.push((c, w));
+        }
+        for (c, w) in &mut clients {
+            c.roundtrip();
+            c.ack_and_commit(w);
+        }
+        std::mem::forget(clients);
+        let mut shell =
+            TestClient::from_connection(Connection::from_socket(stream).expect("connection"));
+        // Centred 233 x 300 on 800 x 600: (283, 150).
+        let panel = shell.map_layer(&LayerSpec::centered(
+            Layer::Top,
+            (233, 300),
+            KeyboardInteractivity::None,
+        ));
+        shell.commit_layer_clear(&panel);
+        shell.dispatch_until("the red window listed", |e| {
+            e.shell.identifier("red").is_some()
+        });
+        let red = shell.events.shell.identifier("red").unwrap();
+        shell
+            .shell()
+            .set_menu_preview(&panel.surface, red, 130, 10, 89, 55);
+        shell.dispatch_until("placed", |e| !e.shell.menu_placed.is_empty());
+        let placed = shell.events.shell.menu_placed[0].clone();
+        (shell, panel, placed)
+    });
+    for _ in 0..10 {
+        harness.step();
+    }
+    let (_, x, y, w, h) = placed;
+    assert!(w > 0 && h > 0 && w <= 89 && h <= 55, "fitted into the slot");
+    let mut gpu = renderer();
+    let (fw, _, frame) = frame_at_scale(&mut gpu, &harness.server.state, 1.0);
+    let at = |frame: &[u8], x: i32, y: i32| {
+        let i = (y as usize * fw + x as usize) * 4;
+        (frame[i], frame[i + 1], frame[i + 2])
+    };
+    let red = |(r, g, _): (u8, u8, u8)| r > g;
+    let green = |(r, g, _): (u8, u8, u8)| g > r;
+    // On the output: the panel's origin plus the placed rectangle.
+    let (cx, cy) = (283 + x + w / 2, 150 + y + h / 2);
+    let picture = at(&frame, cx, cy);
+    assert!(red(picture), "the red window's picture: {picture:?}");
+    // In the slot but outside the picture (it is taller than wide): the green window.
+    let beside = at(&frame, 283 + 130 + 2, cy);
+    assert!(x > 132, "the picture is narrower than its slot");
+    assert!(green(beside), "nothing drawn beside it: {beside:?}");
+    // Cleared: the green window again.
+    harness.run_with_remote(move |_| {
+        shell.shell().clear_menu_previews();
+        shell.roundtrip();
+        std::mem::forget((shell, panel));
+    });
+    for _ in 0..10 {
+        harness.step();
+    }
+    let (_, _, frame) = frame_at_scale(&mut gpu, &harness.server.state, 1.0);
+    let after = at(&frame, cx, cy);
+    assert!(green(after), "taken away: {after:?}");
+}

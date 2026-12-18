@@ -548,6 +548,40 @@ fn pick(server: &super::harness::Remote, index: usize) {
     tap(server, ENTER);
 }
 
+/// Chooses the open dock menu's row doing `action` with the keyboard: Down until it has
+/// the focus (the dock menus start on their first row and are one group: Up and Down
+/// move in it; a window row's close chip joins once its row has the focus), then Enter.
+fn choose(
+    rt: &mut Runtime<Shell>,
+    server: &super::harness::Remote,
+    action: sash_shell::menu::Action,
+) {
+    focus_row(rt, server, action);
+    tap(server, super::harness::keys::ENTER);
+}
+
+/// Moves the open dock menu's keyboard focus to the row doing `action` (Down).
+fn focus_row(
+    rt: &mut Runtime<Shell>,
+    server: &super::harness::Remote,
+    action: sash_shell::menu::Action,
+) {
+    use super::harness::keys::DOWN;
+    let target = rt.app().menu.as_ref().and_then(|m| m.node_of(&action));
+    assert!(target.is_some(), "the row is in the menu");
+    for _ in 0..34 {
+        if rt.app().menu.as_ref().and_then(|m| m.ui.focused()) == target {
+            return;
+        }
+        let before = rt.app().menu.as_ref().and_then(|m| m.ui.focused());
+        tap(server, DOWN);
+        pump(rt, "the focus moved", |rt| {
+            rt.app().menu.as_ref().and_then(|m| m.ui.focused()) != before
+        });
+    }
+    panic!("the row never had the focus");
+}
+
 /// The dock's menus (owner, 2026-12-12): a right-click on an app's tile opens a popup
 /// next to it with the app's windows (a row brings that one forward), New window, Pin
 /// or Unpin, Move left or right for a pinned app, and Close all; the keyboard works in
@@ -627,8 +661,9 @@ fn the_dock_menu_pins_moves_and_handles_several_windows() {
             assert_ne!(state.icon_rect(WindowId(3)), Some(r), "the other app's");
         });
 
-        // A right-click on the terminal: its two windows (the focused, newest first),
-        // New window, Unpin, Move right (the other app's tile follows), Close all.
+        // A right-click on the terminal (mockup 52): New window, its two windows (the
+        // focused, newest first, each with its close chip), Show all windows, Unpin,
+        // Move right (the other app's tile follows), Close all windows.
         // After the shell closed a menu, the compositor may not have seen the popup
         // go yet: a press then only ends the old grab (as it should). Wait for it.
         let right_click = |server: &super::harness::Remote, (x, y): (f64, f64)| {
@@ -646,21 +681,34 @@ fn the_dock_menu_pins_moves_and_handles_several_windows() {
         assert_eq!(
             rows,
             vec![
-                Action::Activate(three.clone()),
-                Action::Activate(two.clone()),
-                Action::Activate(one.clone()),
                 Action::NewWindow(foot),
+                Action::Activate(two.clone()),
+                Action::Close(vec![two.clone()]),
+                Action::Activate(one.clone()),
+                Action::Close(vec![one.clone()]),
+                Action::ShowAll(two.clone()),
                 Action::Unpin(foot),
                 Action::Move(foot, 1),
                 Action::Close(vec![two.clone(), one.clone()]),
-            ]
-            .into_iter()
-            .filter(|a| *a != Action::Activate(three.clone()))
-            .collect::<Vec<_>>(),
+            ],
         );
-        // The second row by keyboard brings window "one" forward; the menu closes.
-        pick(&server, 1);
+        // sash-wm draws both windows' pictures in their slots and says where.
+        pump(&mut rt, "the pictures placed", |rt| {
+            rt.app()
+                .menu
+                .as_ref()
+                .is_some_and(|m| m.placed_count() == 2)
+        });
+        server.on_server(|h| {
+            h.run_until("two pictures", |h| h.server.state.menu_previews.len() == 2);
+        });
+        // Window one's row by keyboard brings it forward; the menu closes and its
+        // pictures go with it.
+        choose(&mut rt, &server, Action::Activate(one.clone()));
         pump(&mut rt, "the menu closed", |rt| rt.app().menu.is_none());
+        server.on_server(|h| {
+            h.run_until("no pictures", |h| h.server.state.menu_previews.len() == 0);
+        });
         server.on_server(|h| {
             h.run_until("window one focused", |h| {
                 h.server.state.windows.layout.focused() == Some(WindowId(1))
@@ -693,7 +741,6 @@ fn the_dock_menu_pins_moves_and_handles_several_windows() {
         assert_eq!(
             rows,
             vec![
-                Action::Activate(three.clone()),
                 Action::NewWindow(other),
                 Action::Pin(other),
                 Action::Move(other, 1),
@@ -702,7 +749,7 @@ fn the_dock_menu_pins_moves_and_handles_several_windows() {
                 Action::Close(vec![three.clone()]),
             ]
         );
-        pick(&server, 3);
+        choose(&mut rt, &server, Action::Move(other, 1));
         pump(&mut rt, "moved back", |rt| {
             rt.app().dock.app_tiles() == vec![Item::App(foot), Item::App(other)]
         });
@@ -714,7 +761,6 @@ fn the_dock_menu_pins_moves_and_handles_several_windows() {
         assert_eq!(
             rows,
             vec![
-                Action::Activate(three.clone()),
                 Action::NewWindow(other),
                 Action::Pin(other),
                 Action::Move(other, -1),
@@ -723,7 +769,7 @@ fn the_dock_menu_pins_moves_and_handles_several_windows() {
                 Action::Close(vec![three.clone()]),
             ]
         );
-        pick(&server, 2);
+        choose(&mut rt, &server, Action::Pin(other));
         pump(&mut rt, "pinned", |rt| {
             rt.app().apps.pinned == vec![foot, other]
         });
@@ -769,12 +815,9 @@ fn the_dock_menu_pins_moves_and_handles_several_windows() {
         let (_, fx, fy) = tile(&rt, &Item::App(foot), (800, 600));
         right_click(&server, (fx, fy));
         let rows = menu_rows(&mut rt, 6);
-        let at = rows
-            .iter()
-            .position(|a| *a == Action::Move(foot, -1))
-            .expect("Move left");
+        assert!(rows.contains(&Action::Move(foot, -1)), "Move left");
         assert!(!rows.contains(&Action::Move(foot, 1)), "already last");
-        pick(&server, at);
+        choose(&mut rt, &server, Action::Move(foot, -1));
         pump(&mut rt, "moved left", |rt| {
             rt.app().apps.pinned == vec![foot, other]
         });
@@ -799,15 +842,16 @@ fn the_dock_menu_pins_moves_and_handles_several_windows() {
             );
         }
 
-        // Escape closes it (eighth); Close all 2 windows asks both terminals (ninth).
+        // Escape closes it (eighth); Close all windows asks both terminals (ninth).
         right_click(&server, (fx, fy));
         menu_rows(&mut rt, 8);
         tap(&server, 1);
         pump(&mut rt, "closed by Escape", |rt| rt.app().menu.is_none());
         right_click(&server, (fx, fy));
         let rows = menu_rows(&mut rt, 9);
-        assert!(matches!(rows.last(), Some(Action::Close(ids)) if ids.len() == 2));
-        pick(&server, rows.len() - 1);
+        let all = rows.last().cloned().expect("Close all windows");
+        assert!(matches!(&all, Action::Close(ids) if ids.len() == 2));
+        choose(&mut rt, &server, all);
         pump(&mut rt, "the menu closed by Close all", |rt| {
             rt.app().menu.is_none()
         });
@@ -818,6 +862,44 @@ fn the_dock_menu_pins_moves_and_handles_several_windows() {
         c2.dispatch_until("close asked of two", |e| e.close_requested);
         c3.roundtrip();
         assert!(!c3.events.close_requested, "not the other app's window");
+
+        // Show all windows (tenth): the menu closes and sash-wm's switcher shows the
+        // terminal's two windows and stays; Esc ends it.
+        right_click(&server, (fx, fy));
+        let rows = menu_rows(&mut rt, 10);
+        let show_all = rows
+            .iter()
+            .find(|a| matches!(a, Action::ShowAll(_)))
+            .cloned()
+            .expect("Show all windows");
+        choose(&mut rt, &server, show_all);
+        pump(&mut rt, "the menu closed by Show all", |rt| {
+            rt.app().menu.is_none()
+        });
+        server.on_server(|h| {
+            h.run_until("the switcher", |h| h.server.state.switcher.is_open());
+            assert!(h.server.state.switcher.sticky(), "it stays without Alt");
+            h.chord(&[super::harness::keys::ESC]);
+            assert!(!h.server.state.switcher.is_open());
+        });
+        // Delete (evdev KEY_DELETE) on window one's row asks only that window to close.
+        const DELETE: u32 = 111;
+        c1.events.close_requested = false;
+        c2.events.close_requested = false;
+        // (The switcher's panel was surface 11.)
+        right_click(&server, (fx, fy));
+        menu_rows(&mut rt, 12);
+        focus_row(&mut rt, &server, Action::Activate(one.clone()));
+        tap(&server, DELETE);
+        pump(&mut rt, "the menu closed by Delete", |rt| {
+            rt.app().menu.is_none()
+        });
+        for _ in 0..5 {
+            rt.dispatch(Some(Duration::from_millis(5))).expect("shell");
+        }
+        c1.dispatch_until("close asked of one by Delete", |e| e.close_requested);
+        c2.roundtrip();
+        assert!(!c2.events.close_requested, "not the other terminal");
 
         // The pins are read back by a new shell.
         let again = Shell::new(apps(), Some(state.clone()));

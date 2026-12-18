@@ -25,5 +25,8 @@ sash-software = { path = "../sash-software" }
 nix = { version = "0.31", default-features = false, features = ["fs", "user"] }
 # The picture handed to AccountsService (a 256 px PNG; sash-ui already uses png).
 png = "0.18"
+# The file dialog for wallpapers you pick (owner, 2026-12-18): the FileChooser portal on
+# the session bus through the same zbus as sash-shell (no new crate).
+zbus = { version = "=5.19.0", default-features = false, features = ["async-io", "blocking-api"] }
 
 [dev-dependencies]

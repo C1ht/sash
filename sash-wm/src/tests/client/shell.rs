@@ -76,6 +76,8 @@ pub struct ShellEvents {
     pub screenshots_failed: Vec<u32>,
     /// capture_sessions events (version 18), the counts in order.
     pub capture_counts: Vec<u32>,
+    /// menu_preview_placed events (version 20), in order: (identifier, x, y, w, h).
+    pub menu_placed: Vec<(String, i32, i32, i32, i32)>,
     /// The window list's handles by object (capture sources take them).
     pub handles: HashMap<ObjectId, ExtForeignToplevelHandleV1>,
 }
@@ -283,6 +285,16 @@ impl Dispatch<SashShellV1, ()> for Events {
                 events.shell.ws_selects.push(selected);
             }
             sash_shell_v1::Event::WorkspaceSwitcherHide => events.shell.ws_hides += 1,
+            sash_shell_v1::Event::MenuPreviewPlaced {
+                identifier,
+                x,
+                y,
+                width,
+                height,
+            } => events
+                .shell
+                .menu_placed
+                .push((identifier, x, y, width, height)),
         }
     }
 }

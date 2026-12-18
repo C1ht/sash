@@ -4,6 +4,7 @@
 //! at before keeping).
 
 use sash_settings::app::{Page, SettingsApp, WINDOW};
+use sash_settings::pick::Picked;
 use sash_ui::{Canvas, Rect, View};
 
 fn golden(name: &str, pixels: &[u8], w: u32, h: u32) {
@@ -502,152 +503,179 @@ fn press_named(app: &mut SettingsApp, name: &str) -> sash_settings::app::Reactio
     app.react()
 }
 
-/// The Add tile opens the gallery in place of the page; 25 pictures make two pages;
-/// a picture from the second page is sent, closes the gallery and then leads the
-/// Appearance row; Escape closes the gallery before it quits.
-#[test]
-fn a_wallpaper_from_the_gallery() {
-    let (dir, found) = pictures("choose", 25);
-    let mut app = SettingsApp::new(Vec::new(), found);
-    let defaults = defaults();
-    app.values = defaults.values.clone();
+/// A picker that is never run here (`start` is not called): it only makes Add ask
+/// for the file dialog.
+fn never_run() -> Option<std::sync::Arc<dyn Fn() -> Picked + Send + Sync>> {
+    Some(std::sync::Arc::new(|| Picked::Cancelled))
+}
+
+/// Settings with the defaults, its picked pictures kept in `state` (a scratch folder,
+/// never the machine's own).
+fn with_picks(state: &std::path::Path) -> SettingsApp {
+    let mut app = SettingsApp::new(Vec::new(), Vec::new())
+        .with_wallpaper_picks(Some(state.join("sash").join(sash_settings::pick::FILE)))
+        .with_wallpaper_picker(never_run());
+    app.values = defaults().values.clone();
     app.account = "Alex Doe".into();
     app.rebuild();
-    assert!(
-        named(&app, "picture-20.svg").is_none(),
-        "not in the row yet"
-    );
-    assert!(
-        press_named(&mut app, "Choose a picture")
-            .settings
-            .is_empty()
-    );
-    assert_eq!(app.gallery, Some(0));
+    app
+}
+
+fn paths(found: &[sash_settings::sources::Wallpaper]) -> Vec<String> {
+    found.iter().map(|w| w.path.clone()).collect()
+}
+
+/// Wallpapers you pick (owner, 2026-12-18): Add pictures asks for the file dialog;
+/// the pictures it gives join the row (kept 0600, newest first) and set the wallpaper;
+/// Remove takes one out with Undo (the keyboard goes to Undo, then back to the
+/// picture); a missing file is hidden but kept; the wallpaper in use stays shown even
+/// when it is not in the list, with no Remove.
+#[test]
+fn wallpapers_you_pick() {
+    use std::os::unix::fs::PermissionsExt;
+    let (dir, found) = pictures("picks", 3);
+    let state = dir.join("state");
+    let mut app = with_picks(&state);
+    assert!(named(&app, "picture-00.svg").is_none());
+    let r = press_named(&mut app, "Add pictures");
+    assert!(r.pick_wallpapers, "Add opens the file dialog");
+    assert!(r.settings.is_empty());
+    app.wallpapers_picked(Picked::Files(paths(&found), false));
     let _ = draw(&mut app);
     assert!(app.ui.issues().is_empty(), "{:?}", app.ui.issues());
-    assert!(
-        named(&app, "picture-19.svg").is_some(),
-        "20 on the first page"
-    );
-    assert!(named(&app, "picture-20.svg").is_none());
-    assert!(press_named(&mut app, "Next").settings.is_empty());
-    assert_eq!(app.gallery, Some(1));
-    let chosen = dir.join("picture-20.svg").to_string_lossy().into_owned();
+    for n in [
+        "Default",
+        "picture-00.svg",
+        "picture-01.svg",
+        "picture-02.svg",
+    ] {
+        assert!(named(&app, n).is_some(), "{n} in the row");
+    }
+    let file = state.join("sash").join(sash_settings::pick::FILE);
+    let mode = std::fs::metadata(&file).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600);
+    assert_eq!(app.wallpaper_picks(), paths(&found).as_slice());
+    // Choosing one sets the wallpaper.
+    let chosen = found[1].path.clone();
     assert_eq!(
-        press_named(&mut app, "picture-20.svg").settings,
+        press_named(&mut app, "picture-01.svg").settings,
         vec![("wallpaper", chosen.clone())]
     );
-    assert_eq!(app.gallery, None, "back to the page");
+    // Remove, then Undo.
+    let _ = press_named(&mut app, "Remove picture-00.svg");
     let _ = draw(&mut app);
-    let row: Vec<sash_ui::NodeId> = ["Default", "picture-20.svg", "picture-00.svg"]
-        .iter()
-        .map(|n| named(&app, n).unwrap_or_else(|| panic!("{n} in the row")))
-        .collect();
-    let x = |n: sash_ui::NodeId| app.ui.tree().get(n).map(|n| n.rect().x).unwrap();
-    assert!(
-        x(row[0]) < x(row[1]) && x(row[1]) < x(row[2]),
-        "the chosen leads"
+    assert!(named(&app, "picture-00.svg").is_none(), "removed");
+    assert_eq!(app.wallpaper_picks().len(), 2);
+    assert_eq!(
+        sash_settings::pick::Picks::load(Some(file.clone()))
+            .list
+            .len(),
+        2,
+        "written at once"
     );
-    // Escape: the gallery closes first.
-    assert!(
-        press_named(&mut app, "Choose a picture")
-            .settings
-            .is_empty()
+    let undo = named(&app, "Undo removing the picture").expect("Undo");
+    assert_eq!(app.ui.focused(), Some(undo), "the keyboard on Undo");
+    let _ = press_named(&mut app, "Undo removing the picture");
+    let _ = draw(&mut app);
+    assert_eq!(
+        app.wallpaper_picks(),
+        paths(&found).as_slice(),
+        "back in its place"
     );
-    app.ui.key(sash_ui::Key::Escape, std::time::Duration::ZERO);
-    assert!(!app.react().quit);
-    assert_eq!(app.gallery, None);
+    assert_eq!(app.ui.focused(), named(&app, "picture-00.svg"));
+    assert!(named(&app, "Undo removing the picture").is_none());
+    // Removing the wallpaper in use: it stays shown (it is still the wallpaper), now
+    // with no Remove.
+    let _ = press_named(&mut app, "Remove picture-01.svg");
+    let _ = draw(&mut app);
+    assert!(
+        named(&app, "picture-01.svg").is_some(),
+        "still the wallpaper"
+    );
+    assert!(named(&app, "Remove picture-01.svg").is_none());
+    // A missing file is hidden, not forgotten.
+    std::fs::remove_file(&found[2].path).unwrap();
+    app.open_for_tests(Page::Keyboard);
+    app.open_for_tests(Page::Appearance);
+    let _ = draw(&mut app);
+    assert!(named(&app, "picture-02.svg").is_none(), "missing: hidden");
+    assert!(app.wallpaper_picks().contains(&found[2].path), "but kept");
+    // Read again by a new Settings.
+    let again = with_picks(&state);
+    assert_eq!(again.wallpaper_picks(), app.wallpaper_picks());
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// Add with no file dialog says why instead of doing nothing; so does a portal that is
+/// not there; files that are not pictures and a full row are said too.
 #[test]
-fn the_wallpaper_gallery() {
-    let (dir, found) = pictures("look", 23);
-    let mut app = SettingsApp::new(Vec::new(), found);
+fn adding_pictures_says_why_not() {
+    use sash_settings::pick::{MAX_PICKS, Unavailable};
+    let mut app = SettingsApp::new(Vec::new(), Vec::new());
     app.values = defaults().values.clone();
-    app.account = "Alex Doe".into();
-    app.values.insert(
-        "wallpaper".into(),
-        dir.join("picture-03.svg").to_string_lossy().into_owned(),
+    app.rebuild();
+    let r = press_named(&mut app, "Add pictures");
+    assert!(!r.pick_wallpapers);
+    let _ = draw(&mut app);
+    assert!(
+        texts(&app).iter().any(|t| t == Unavailable::NoBus.reason()),
+        "{:?}",
+        texts(&app)
     );
-    app.gallery = Some(0);
+    let mut app = SettingsApp::new(Vec::new(), Vec::new()).with_wallpaper_picker(never_run());
+    app.values = defaults().values.clone();
+    app.rebuild();
+    app.wallpapers_picked(Picked::Unavailable(Unavailable::NoPortal));
+    let _ = draw(&mut app);
+    assert!(
+        texts(&app)
+            .iter()
+            .any(|t| t == Unavailable::NoPortal.reason())
+    );
+    // Cancelled: nothing said.
+    app.wallpapers_picked(Picked::Cancelled);
+    let _ = draw(&mut app);
+    assert!(
+        !texts(&app)
+            .iter()
+            .any(|t| t == Unavailable::NoPortal.reason())
+    );
+    // Other files left out.
+    app.wallpapers_picked(Picked::Files(Vec::new(), true));
+    let _ = draw(&mut app);
+    assert!(
+        texts(&app)
+            .iter()
+            .any(|t| t.starts_with("Only PNG, JPEG and SVG"))
+    );
+    // Full.
+    let many: Vec<String> = (0..MAX_PICKS + 2)
+        .map(|i| format!("/nowhere/{i}.png"))
+        .collect();
+    app.wallpapers_picked(Picked::Files(many, false));
+    let _ = draw(&mut app);
+    assert_eq!(app.wallpaper_picks().len(), MAX_PICKS);
+    assert!(
+        texts(&app)
+            .iter()
+            .any(|t| t.starts_with(&format!("The row keeps {MAX_PICKS} pictures; 2 not added")))
+    );
+    assert!(app.ui.issues().is_empty(), "{:?}", app.ui.issues());
+}
+
+/// The row with pictures you picked, one of them the wallpaper, dark and light.
+#[test]
+fn the_wallpaper_row_with_picks() {
+    let (dir, found) = pictures("row", 4);
+    let mut app = with_picks(&dir.join("state"));
+    app.wallpapers_picked(Picked::Files(paths(&found), false));
+    app.values.insert("wallpaper".into(), found[2].path.clone());
     app.rebuild();
     let (w, h) = WINDOW;
-    golden("settings-gallery-dark-x1", &draw(&mut app), w, h);
-    app.gallery = None;
-    app.rebuild();
-    golden("settings-appearance-picture-dark-x1", &draw(&mut app), w, h);
-    std::fs::remove_dir_all(&dir).unwrap();
-}
-
-/// Nothing found: the gallery says where to put pictures.
-#[test]
-fn an_empty_gallery() {
-    let mut app = defaults();
-    app.gallery = Some(0);
-    app.rebuild();
-    let _ = draw(&mut app);
-    assert!(app.ui.issues().is_empty());
-    assert!(named(&app, "Back to Appearance").is_some());
-    assert!(named(&app, "Next").is_none());
-}
-
-/// The keyboard alone through the gallery: Enter on Add, Next, Next, then Back; after
-/// each step the focus is on a control that can act (never a disabled button), and
-/// Back returns it to the Add tile.
-#[test]
-fn the_gallery_by_keyboard() {
-    use sash_ui::Key;
-    let (dir, found) = pictures("keys", 45);
-    let mut app = SettingsApp::new(Vec::new(), found);
-    app.values = defaults().values.clone();
-    app.account = "Alex Doe".into();
-    app.rebuild();
-    let _ = draw(&mut app);
-    let focus_name = |app: &SettingsApp| -> String {
-        let node = app.ui.focused().expect("focus");
-        let n = app.ui.tree().get(node).expect("node");
-        assert!(
-            n.is_interactive() && !app.ui.tree().is_disabled(node),
-            "focus on a live control"
-        );
-        match n.name() {
-            Some(sash_ui::Text::Own(s)) => s.to_string(),
-            _ => "(picture)".into(),
-        }
-    };
-    let add = named(&app, "Choose a picture").unwrap();
-    app.ui.set_focus(Some(add));
-    let enter = |app: &mut SettingsApp| {
-        app.ui.key(Key::Enter, std::time::Duration::ZERO);
-        let _ = app.react();
-        let _ = draw(app);
-    };
-    enter(&mut app);
-    assert_eq!(app.gallery, Some(0));
-    assert_eq!(focus_name(&app), "(picture)", "the first picture");
-    // To Next by name (Tab order is the tree's), then Enter twice.
-    let next = named(&app, "Next").unwrap();
-    app.ui.set_focus(Some(next));
-    enter(&mut app);
-    assert_eq!(app.gallery, Some(1));
-    assert_eq!(focus_name(&app), "Next", "Next keeps the focus");
-    enter(&mut app);
-    assert_eq!(app.gallery, Some(2));
-    assert_eq!(
-        focus_name(&app),
-        "Previous",
-        "Next is disabled on the last page"
-    );
-    let back = named(&app, "Back to Appearance").unwrap();
-    app.ui.set_focus(Some(back));
-    enter(&mut app);
-    assert_eq!(app.gallery, None);
-    assert_eq!(
-        focus_name(&app),
-        "Choose a picture",
-        "Back returns to Choose a picture"
-    );
+    golden("settings-appearance-picks-dark-x1", &draw(&mut app), w, h);
+    app.values.insert("appearance".into(), "light".into());
+    app.apply_settings_for_tests();
+    golden("settings-appearance-picks-light-x1", &draw(&mut app), w, h);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

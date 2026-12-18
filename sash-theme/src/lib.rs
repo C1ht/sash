@@ -632,6 +632,26 @@ impl Theme {
 }
 
 impl Theme {
+    /// The dock's menu on an app (docs/design.md, "DOCK APP MENU (mockup 52)"): the
+    /// rest is the popover token, the hairline, the overlays and the text tokens. Dark:
+    /// the mockup's; light: PROPOSAL.
+    pub const fn dock_menu(&self) -> DockMenu {
+        match self.mode {
+            Mode::Dark => DockMenu {
+                label: WHITE.at(72),
+                backdrop: WHITE.at(6),
+                edge: WHITE.at(14),
+                chip: Color::hex(0x15191C).at(86),
+            },
+            Mode::Light => DockMenu {
+                label: Color::hex(0x1B2126).at(72),
+                backdrop: Color::hex(0x1B2126).at(6),
+                edge: Color::hex(0x1B2126).at(14),
+                chip: WHITE.at(86),
+            },
+        }
+    }
+
     /// Gallery's own colours (docs/design.md, "GALLERY", from the owner's mockup 25).
     /// Dark: the mockup's; light: PROPOSAL (the stage, the plate and the strip's marks;
     /// what is drawn over a picture is the same in both).
@@ -659,6 +679,19 @@ impl Theme {
             tick_minor: ink.at(30),
         }
     }
+}
+
+/// The dock app menu's own colours (mockup 52).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DockMenu {
+    /// The section name ("Windows") and a window row's status line.
+    pub label: Color,
+    /// Behind a window's preview, where the window does not fill its slot.
+    pub backdrop: Color,
+    /// The 1 px line around a preview, and around the close chip on it.
+    pub edge: Color,
+    /// The close chip on a preview.
+    pub chip: Color,
 }
 
 /// Gallery's colours; the rest are the theme's tokens (the page, the hairline, the
@@ -1167,6 +1200,27 @@ mod tests {
                 },
             );
             assert!(text.contains(&line), "{line}");
+        }
+    }
+
+    /// The dock app menu's colours are docs/design.md's ("DOCK APP MENU").
+    #[test]
+    fn the_dock_menu_colours_are_the_design() {
+        let spec = SPEC.split_whitespace().collect::<Vec<_>>().join(" ");
+        let named = |c: Color| match c.rgb {
+            0xFFFFFF => format!("white {}%", percent(c)),
+            _ => format!("{} at {}%", hex(c), percent(c)),
+        };
+        for (theme, mode) in [(Theme::DARK, "dark"), (Theme::LIGHT, "light")] {
+            let m = theme.dock_menu();
+            let line = format!(
+                "{mode}: labels {}, preview backdrop {}, preview edge {}, close chip {}",
+                named(m.label),
+                named(m.backdrop),
+                named(m.edge),
+                named(m.chip),
+            );
+            assert!(spec.contains(&line), "{line}");
         }
     }
 

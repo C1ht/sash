@@ -220,6 +220,12 @@ pub enum ShellEvent {
     CaptureStopped {
         id: u32,
     },
+    /// Where sash-wm draws a window's picture for `Ctl::set_menu_preview`
+    /// (sash_shell_v1 version 20; logical, the surface's coordinates).
+    MenuPreviewPlaced {
+        identifier: String,
+        rect: Rect,
+    },
 }
 
 /// What a screenshot shows (sash_shell_v1 version 17).
@@ -349,6 +355,7 @@ impl std::fmt::Debug for ShellEvent {
             } => write!(f, "WorkspaceSwitcher({selected}, {width}x{height}, {held})"),
             ShellEvent::WorkspaceSwitcherSelect(i) => write!(f, "WorkspaceSwitcherSelect({i})"),
             ShellEvent::WorkspaceSwitcherHide => write!(f, "WorkspaceSwitcherHide"),
+            ShellEvent::MenuPreviewPlaced { rect, .. } => write!(f, "MenuPreviewPlaced({rect:?})"),
         }
     }
 }
@@ -628,6 +635,9 @@ enum Command {
     SetLayout(bool),
     KeepAwake(bool),
     SwitcherPreviews(SurfaceId, Vec<Rect>),
+    MenuPreview(SurfaceId, String, Rect),
+    ClearMenuPreviews,
+    ShowAppWindows(String),
     SwitcherPoint(usize),
     SwitcherChoose(usize),
     ActivateWorkspace(usize),
@@ -895,6 +905,28 @@ impl Ctl {
     pub fn set_switcher_previews(&mut self, surface: SurfaceId, rects: Vec<Rect>) {
         self.commands
             .push(Command::SwitcherPreviews(surface, rects));
+    }
+
+    /// Where sash-wm draws window `identifier`'s live picture under `surface` (a layer
+    /// surface or popup of the app; logical, the surface's coordinates), fitted to its
+    /// shape: the dock menu's previews (sash_shell_v1 version 20; nothing on an older
+    /// compositor). An empty `rect` removes it. sash-wm answers with
+    /// `ShellEvent::MenuPreviewPlaced`.
+    pub fn set_menu_preview(&mut self, surface: SurfaceId, identifier: &str, rect: Rect) {
+        self.commands
+            .push(Command::MenuPreview(surface, identifier.to_owned(), rect));
+    }
+
+    /// Forgets every picture of `set_menu_preview` (version 20).
+    pub fn clear_menu_previews(&mut self) {
+        self.commands.push(Command::ClearMenuPreviews);
+    }
+
+    /// The window switcher with only the windows of `identifier`'s app, shown at once
+    /// until a choice (the dock menu's Show all windows; version 20).
+    pub fn show_app_windows(&mut self, identifier: &str) {
+        self.commands
+            .push(Command::ShowAppWindows(identifier.to_owned()));
     }
 
     /// The pointer points at the switcher's window `index` (pointing selects).
@@ -1438,7 +1470,7 @@ impl<A: App> Runtime<A> {
         // the window switcher, 11 start_calculator, 12 sleep and keep awake, 13
         // start_new and press_modifiers, 19 start_file_chooser; an older compositor
         // never gets them.
-        let shell = globals.bind::<SashShellV1, _, _>(&qh, 1..=19, ()).ok();
+        let shell = globals.bind::<SashShellV1, _, _>(&qh, 1..=20, ()).ok();
         let list = bind_optional::<ExtForeignToplevelListV1, A>(&globals, &qh);
         let activation = bind_optional::<XdgActivationV1, A>(&globals, &qh);
         let importer = bind_optional::<ZxdgImporterV2, A>(&globals, &qh);
@@ -1855,6 +1887,27 @@ impl<A: App> Inner<A> {
                         .flat_map(i32::to_ne_bytes)
                         .collect();
                     shell.set_switcher_previews(s.layer.wl_surface(), raw);
+                }
+            }
+            Command::MenuPreview(id, identifier, r) => {
+                if let (Some(shell), Some(s)) = (&self.shell, self.surfaces.get(&id))
+                    && shell.version() >= 20
+                {
+                    shell.set_menu_preview(s.layer.wl_surface(), identifier, r.x, r.y, r.w, r.h);
+                }
+            }
+            Command::ClearMenuPreviews => {
+                if let Some(shell) = &self.shell
+                    && shell.version() >= 20
+                {
+                    shell.clear_menu_previews();
+                }
+            }
+            Command::ShowAppWindows(identifier) => {
+                if let Some(shell) = &self.shell
+                    && shell.version() >= 20
+                {
+                    shell.show_app_windows(identifier);
                 }
             }
             Command::SwitcherPoint(index) => {
@@ -3240,6 +3293,16 @@ impl<A: App> Dispatch<SashShellV1, ()> for Inner<A> {
                 ShellEvent::WorkspaceSwitcherSelect(selected as usize)
             }
             sash_shell_v1::Event::WorkspaceSwitcherHide => ShellEvent::WorkspaceSwitcherHide,
+            sash_shell_v1::Event::MenuPreviewPlaced {
+                identifier,
+                x,
+                y,
+                width,
+                height,
+            } => ShellEvent::MenuPreviewPlaced {
+                identifier,
+                rect: Rect::new(x, y, width, height),
+            },
             sash_shell_v1::Event::Layout { layout } => ShellEvent::Layout {
                 floating: matches!(
                     layout,
