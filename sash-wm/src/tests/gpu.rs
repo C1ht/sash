@@ -3199,3 +3199,179 @@ fn gpu_menu_preview_draws_the_window_where_it_said() {
     let after = at(&frame, cx, cy);
     assert!(green(after), "taken away: {after:?}");
 }
+
+/// Frames drawn into one target with one damage tracker, as on DRM (each frame draws
+/// only what changed since the one before).
+#[cfg(debug_assertions)]
+struct Kept {
+    target: GlesTexture,
+    tracker: OutputDamageTracker,
+}
+
+#[cfg(debug_assertions)]
+impl Kept {
+    fn new(renderer: &mut GlesRenderer) -> Self {
+        let target: GlesTexture = renderer
+            .create_buffer(Fourcc::Abgr8888, Size::from((800, 600)))
+            .expect("offscreen buffer");
+        Self {
+            target,
+            tracker: OutputDamageTracker::new((800, 600), 1.0, Transform::Normal),
+        }
+    }
+
+    fn frame(&mut self, renderer: &mut GlesRenderer, state: &crate::state::Sash) -> Vec<u8> {
+        use smithay::backend::renderer::ExportMem;
+        use smithay::utils::{Buffer, Rectangle};
+        let mut elements = render::cursor_elements(state, renderer, 1.0);
+        elements.extend(render::output_elements(state, renderer, 1.0));
+        let mut framebuffer = renderer.bind(&mut self.target).expect("bind");
+        self.tracker
+            .render_output(
+                renderer,
+                &mut framebuffer,
+                1,
+                &elements,
+                render::clear_color(state),
+            )
+            .expect("render");
+        let mapping = renderer
+            .copy_framebuffer(
+                &framebuffer,
+                Rectangle::from_size(Size::<i32, Buffer>::from((800, 600))),
+                Fourcc::Abgr8888,
+            )
+            .expect("copy");
+        drop(framebuffer);
+        renderer.map_texture(&mapping).expect("map").to_vec()
+    }
+}
+
+/// Owner, 2026-12-18: the switchers showed only their glass the first time. The shell
+/// reports where the previews go when its panel is configured, before its first buffer;
+/// sash-wm kept them only from a mapped surface, so they were lost until the next Tab.
+/// Here the previews come before the panel's first buffer, with its glass, and every
+/// frame from the first one it is in shows the windows in them.
+/// Run: `cargo test -p sash-wm -- --ignored gpu_switcher_previews_before`.
+#[test]
+#[ignore = "needs a GPU"]
+#[cfg(debug_assertions)]
+fn gpu_switcher_previews_before_the_panels_first_buffer() {
+    use super::client::layer::LayerSpec;
+    use super::harness::keys::TAB;
+    use wayland_protocols_wlr::layer_shell::v1::client::{
+        zwlr_layer_shell_v1::Layer, zwlr_layer_surface_v1::KeyboardInteractivity,
+    };
+    let mut renderer = renderer();
+    let mut harness = Harness::new();
+    harness.server.state.dim = false;
+    let socket = harness.socket_path();
+    let shell = harness
+        .server
+        .state
+        .privileged_connection_for_tests_as(crate::trust::Role::Shell);
+    let mut kept = Kept::new(&mut renderer);
+    let held = harness.run_with_remote(move |server| {
+        let mut windows = Vec::new();
+        for color in COLORS {
+            let mut c = TestClient::connect(&socket);
+            let mut w = c.create_window_without_commit();
+            w.color = color;
+            w.surface.commit();
+            c.dispatch_until("configure", |e| e.configures >= 1);
+            c.ack_and_commit(&w);
+            server.pointer_over_focused();
+            windows.push((c, w));
+        }
+        for (c, _) in &mut windows {
+            c.roundtrip();
+        }
+        windows
+    });
+    for _ in 0..5 {
+        harness.step();
+    }
+    // The desktop before the switcher, as the screen had it.
+    let _ = kept.frame(&mut renderer, &harness.server.state);
+    let held = harness.run_with_remote(move |server| {
+        let mut shell = TestClient::from_connection(
+            wayland_client::Connection::from_socket(shell).expect("connection"),
+        );
+        server.on_server(|h| {
+            h.pointer_to(790.0, 590.0);
+            h.key(ALT, KeyState::Pressed);
+            h.chord(&[TAB]);
+            h.server.state.switcher_reveal_now();
+        });
+        shell.dispatch_until("shown", |e| !e.shell.switcher_shown.is_empty());
+        let panel = shell.create_layer(&LayerSpec::centered(
+            Layer::Overlay,
+            (500, 200),
+            KeyboardInteractivity::None,
+        ));
+        let id = wayland_client::Proxy::id(&panel.layer);
+        shell.dispatch_until("configure", |e| {
+            e.layers
+                .surfaces
+                .get(&id)
+                .is_some_and(|i| !i.configures.is_empty())
+        });
+        let rects: Vec<u8> = [20, 20, 100, 100, 140, 20, 100, 100, 260, 20, 100, 100]
+            .iter()
+            .flat_map(|v: &i32| v.to_ne_bytes())
+            .collect();
+        // As the shell does once configured: the previews, the glass, then the buffer.
+        shell.shell().set_switcher_previews(&panel.surface, rects);
+        shell.roundtrip();
+        let surface_id = wayland_client::Proxy::id(&panel.surface).protocol_id();
+        server.on_server(move |h| {
+            let s = h
+                .server
+                .state
+                .layers
+                .entries
+                .iter()
+                .map(|e| e.handle.wl_surface().clone())
+                .find(|s| {
+                    smithay::reexports::wayland_server::Resource::id(s).protocol_id() == surface_id
+                })
+                .expect("the panel");
+            crate::blur::set_region(
+                &s,
+                Some(crate::blur::Region {
+                    rect: smithay::utils::Rectangle::from_size((500, 200).into()),
+                    radius: 34.0,
+                }),
+            );
+        });
+        shell.ack_and_commit_layer(&panel);
+        (held, shell, panel)
+    });
+    for _ in 0..5 {
+        harness.step();
+    }
+    let at = |pixels: &[u8], x: usize, y: usize| {
+        let i = (y * 800 + x) * 4;
+        [pixels[i], pixels[i + 1], pixels[i + 2]]
+    };
+    let rgb = |c: u32| {
+        let [b, g, r, _] = c.to_le_bytes();
+        [r, g, b]
+    };
+    // The first frame with the panel, and the still ones after it.
+    for n in 0..3 {
+        let frame = kept.frame(&mut renderer, &harness.server.state);
+        assert_eq!(
+            at(&frame, 160, 380),
+            [0x20, 0x40, 0x60],
+            "frame {n}: the panel"
+        );
+        // Most recent first: window 3's colour in the first preview.
+        assert_eq!(
+            at(&frame, 220, 270),
+            rgb(COLORS[2]),
+            "frame {n}: the preview"
+        );
+    }
+    std::mem::forget(held);
+}

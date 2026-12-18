@@ -314,3 +314,63 @@ fn it_works_without_a_shell() {
         });
     });
 }
+
+/// Owner, 2026-12-18: the first Alt+Tab showed only the glass. The shell reports where
+/// the previews go when its panel is configured, before its first buffer: they are kept
+/// (only from the shell's own layer surface) and drawn from the panel's first frame.
+#[test]
+fn previews_before_the_panels_first_buffer_are_kept() {
+    let mut harness = Harness::new();
+    let socket = harness.socket_path();
+    let stream = shell_client(&mut harness);
+    harness.run_with_remote(move |server| {
+        let mut shell = client(stream);
+        let _windows = three(&socket, &server);
+        shell.roundtrip();
+        server.on_server(|h| {
+            h.key(ALT, KeyState::Pressed);
+            h.chord(&[TAB]);
+            h.server.state.switcher_reveal_now();
+        });
+        shell.dispatch_until("the switcher shows", |e| !e.shell.switcher_shown.is_empty());
+        let panel = shell.create_layer(&LayerSpec::centered(
+            Layer::Overlay,
+            (500, 200),
+            KeyboardInteractivity::None,
+        ));
+        let layer = wayland_client::Proxy::id(&panel.layer);
+        shell.dispatch_until("the configure", |e| {
+            e.layers
+                .surfaces
+                .get(&layer)
+                .is_some_and(|i| !i.configures.is_empty())
+        });
+        let rects: Vec<u8> = [20, 20, 100, 100, 140, 20, 100, 100, 260, 20, 100, 100]
+            .iter()
+            .flat_map(|v: &i32| v.to_ne_bytes())
+            .collect();
+        shell.shell().set_switcher_previews(&panel.surface, rects);
+        shell.roundtrip();
+        server.on_server(|h| assert!(h.server.state.switcher.surface().is_some(), "kept"));
+        // A surface that is no layer surface is still refused (Alt+Tab again).
+        server.on_server(|h| {
+            h.key(ALT, KeyState::Released);
+            h.key(ALT, KeyState::Pressed);
+            h.chord(&[TAB]);
+            h.server.state.switcher_reveal_now();
+        });
+        shell.dispatch_until("shown again", |e| e.shell.switcher_shown.len() == 2);
+        let qh = shell.qh();
+        let bare = shell
+            .events
+            .compositor
+            .as_ref()
+            .expect("wl_compositor")
+            .create_surface(&qh, ());
+        shell.shell().set_switcher_previews(&bare, vec![0; 16]);
+        shell.roundtrip();
+        server.on_server(|h| assert!(h.server.state.switcher.surface().is_none(), "refused"));
+        server.on_server(|h| h.key(ALT, KeyState::Released));
+        let _ = panel;
+    });
+}

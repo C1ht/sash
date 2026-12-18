@@ -742,6 +742,13 @@ impl Ctl {
         self.epoch.elapsed()
     }
 
+    /// The runtime's clock itself: an app that keeps times of its own counts them from
+    /// here, so they agree with the `now` its frames get (an animation started on an
+    /// earlier clock would wait in frames that draw nothing, and frames stop then).
+    pub fn epoch(&self) -> Instant {
+        self.epoch
+    }
+
     /// A handle another thread wakes the loop with.
     pub fn waker(&self) -> Waker {
         self.waker.clone()

@@ -762,9 +762,10 @@ impl Dispatch<SashShellV1, ()> for Sash {
                 surface,
                 rectangles,
             } => {
-                // Only on the shell's own layer surface.
+                // Only on the shell's own layer surface (also before its first buffer:
+                // the shell reports them when configured, before it draws).
                 let ours = surface.client().map(|c| c.id()) == resource.client().map(|c| c.id());
-                if ours && state.layer_roots().contains(&surface) {
+                if ours && state.layers.by_surface(&surface).is_some() {
                     state.set_switcher_previews(surface, &rectangles);
                 }
             }
@@ -782,8 +783,9 @@ impl Dispatch<SashShellV1, ()> for Sash {
                 surface,
                 rectangles,
             } => {
+                // As the window switcher's: also before the panel's first buffer.
                 let ours = surface.client().map(|c| c.id()) == resource.client().map(|c| c.id());
-                if ours && state.layer_roots().contains(&surface) {
+                if ours && state.layers.by_surface(&surface).is_some() {
                     state.set_workspace_previews(surface, &rectangles);
                 }
             }
@@ -800,12 +802,13 @@ impl Dispatch<SashShellV1, ()> for Sash {
                 width,
                 height,
             } => {
-                // Only on the shell's own layer surface or one of its popups.
+                // Only on the shell's own layer surface or one of its popups (a layer
+                // surface also before its first buffer, as for the switchers).
                 let ours = surface.client().map(|c| c.id()) == resource.client().map(|c| c.id());
                 let Some(id) = state.window_list.window(&identifier) else {
                     return;
                 };
-                if !ours || !state.layer_surfaces_shown().contains(&surface) {
+                if !ours || !state.is_layer_or_its_popup(&surface) {
                     return;
                 }
                 if let Some(at) = state.set_menu_preview(surface, id, (x, y, width, height)) {

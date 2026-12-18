@@ -4559,3 +4559,43 @@ and Downloads ("Pick, then keep"). Settings' Appearance page no longer has the g
   (goldens settings-appearance-picks-dark-x1 and -light-x1, looked at); the Appearance
   goldens re-blessed. Removed: the four gallery tests and the goldens
   settings-gallery-dark-x1 and settings-appearance-picture-dark-x1.
+
+## Panels drawn blank on first show (owner, 2026-12-18), fixed
+
+- Seen on the owner's session: the first Alt+Tab, Super+Tab or volume change showed only
+  the glass; the content came with the next Tab or key. Two causes, both reproduced in
+  the headless harness with the real shell before the fix.
+- The switchers: the shell reports where sash-wm draws the windows
+  (`set_switcher_previews`, `set_workspace_previews`) when its panel is configured,
+  before the panel's first buffer. sash-wm took them only from a mapped surface
+  (`layer_roots`), so the one report of a first show was dropped and nothing drew the
+  windows until the selection moved and the shell sent them again. (The harness tests
+  missed it: `switcher_reveal_now` and the real 120 ms timer both revealed, and the
+  second reveal sent the previews again.) Now any of the shell's own layer surfaces is
+  accepted, mapped or not; a surface with no layer role is still refused, and nothing is
+  drawn before the surface is (as `set_icon_rect` already did). `set_menu_preview` takes
+  the same check (`Sash::is_layer_or_its_popup`); the dock menu is a popup of the dock,
+  which the old check already took before its buffer, so the menu's blank previews are
+  not explained by this.
+- The volume and brightness indicator (the display number of Identify, the banners and
+  the screenshot notes use the same clock): the shell kept a clock of its own
+  (`Shell.epoch`), made when the shell was built, before main.rs set up its buses and
+  connected; the runtime's frames
+  carry `now` on the runtime's clock, made later. The indicator's fade started in the
+  shell's future, so its first frames advanced nothing (sash-ui's `Ui::advance` ignores a
+  time before its own), drew nothing, asked for no frame callback, and the animation
+  stopped at its first, transparent frame over the glass; a second key showed it at once.
+  `Shell::start` now takes the runtime's clock (`Ctl::epoch`, new). Idle is still 0
+  frames: nothing redraws by itself.
+- Tests: shell_app `the_volume_indicator_comes_in_by_itself_on_its_first_show`,
+  `the_window_switcher_is_drawn_on_its_first_show` and
+  `the_workspace_switcher_is_drawn_on_its_first_show` (the real shell built 300 ms before
+  it connects, as main.rs does; the switchers revealed by their own timer only; the
+  shell's loop may not sleep out a whole nap before the panel is drawn and the previews
+  kept), switcher `previews_before_the_panels_first_buffer_are_kept`, menu_previews
+  `a_preview_before_the_surfaces_first_buffer_is_kept`, GPU
+  `gpu_switcher_previews_before_the_panels_first_buffer` (frames into one kept target with
+  one damage tracker, as on DRM). Each failed before its fix (the menu test's layer
+  surface part; its popup part passes either way). Identify, the banners and the
+  screenshot notes are covered by the same clock change, not by a test of their own; all
+  of it is shown in the harness, not yet on DRM.

@@ -334,7 +334,11 @@ pub struct Shell {
     tray_clicks: HashMap<u64, tray::TrayPending>,
     /// A tray item's menu (asked for or shown).
     tray_menu: Option<tray::TrayMenu>,
-    /// The banners' clock starts here.
+    /// The clock of the banners, the volume indicator, the display number and the
+    /// screenshot notes: the runtime's own from `start` on (Ctl::epoch), so the
+    /// animations they start agree with the frames that draw them (owner, 2026-12-18:
+    /// built here before connecting, it ran ahead, and the indicator's first frames drew
+    /// nothing and stopped: only the glass showed).
     epoch: Instant,
     /// The blur regions last asked for, by surface (sent again only on a change).
     blurred: HashMap<SurfaceId, Option<(Rect, u32)>>,
@@ -660,6 +664,7 @@ impl Shell {
 
     /// Makes the wallpaper and the dock, and starts the clock.
     pub fn start(&mut self, ctl: &mut Ctl) {
+        self.epoch = ctl.epoch();
         let backends = Backends {
             audio: self.audio_backend.take(),
             brightness: self.brightness_backend.take(),

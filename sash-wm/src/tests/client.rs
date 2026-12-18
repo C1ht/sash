@@ -527,7 +527,7 @@ impl TestClient {
         self.conn.flush().expect("flush");
     }
 
-    fn positioner(&self, spec: PopupSpec) -> XdgPositioner {
+    pub fn positioner(&self, spec: PopupSpec) -> XdgPositioner {
         let wm_base = self.events.wm_base.as_ref().expect("xdg_wm_base");
         let positioner = wm_base.create_positioner(&self.qh(), ());
         positioner.set_size(spec.size.0, spec.size.1);

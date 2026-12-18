@@ -2374,3 +2374,205 @@ fn workspaces_in_the_dock_and_the_switcher() {
         let _ = (&mut c, &mut d);
     });
 }
+
+/// Runs the shell as its real loop does (owner, 2026-12-18: panels drawn blank on first
+/// show): each `dispatch` may block until an event, so anything due has to wake it.
+/// Dispatches until `done`; fails if a dispatch slept out its whole `nap` (the real loop
+/// would still be asleep) before `done` held, or after `limit`.
+fn pump_sleeping(
+    rt: &mut Runtime<Shell>,
+    what: &str,
+    nap: Duration,
+    limit: Duration,
+    done: impl Fn(&mut Runtime<Shell>) -> bool,
+) {
+    let deadline = Instant::now() + limit;
+    while !done(rt) {
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        let started = Instant::now();
+        // A dispatch that waited its whole nap found nothing to wake it: the real loop
+        // (no timeout) would still be waiting, whatever this one draws after the nap.
+        rt.dispatch(Some(nap)).expect("shell");
+        assert!(
+            started.elapsed() < nap,
+            "the shell slept {nap:?} before {what}"
+        );
+    }
+}
+
+/// The newest of the shell's surfaces configured at `size`.
+fn surface_sized(rt: &Runtime<Shell>, size: (u32, u32)) -> Option<u32> {
+    (1..256).rev().find(|id| rt.size(*id) == Some(size))
+}
+
+/// The alpha of a surface's last buffer at `(x, y)` (0 with no buffer).
+fn alpha_at(rt: &mut Runtime<Shell>, surface: u32, (x, y): (u32, u32)) -> u8 {
+    let Some((w, _)) = rt.size(surface) else {
+        return 0;
+    };
+    rt.last_pixels(surface)
+        .and_then(|p| p.get(((y * w + x) * 4 + 3) as usize).copied())
+        .unwrap_or(0)
+}
+
+/// A stand-in for wpctl: one output at 40%.
+struct FakeVolume(sash_shell::system::audio::Level);
+
+impl sash_shell::system::audio::Backend for FakeVolume {
+    fn get(
+        &mut self,
+        device: sash_shell::system::audio::Device,
+    ) -> Option<sash_shell::system::audio::Level> {
+        (device == sash_shell::system::audio::Device::Output).then_some(self.0)
+    }
+    fn set_volume(&mut self, _: sash_shell::system::audio::Device, percent: u8) -> bool {
+        self.0.percent = percent;
+        true
+    }
+    fn set_mute(&mut self, _: sash_shell::system::audio::Device, muted: bool) -> bool {
+        self.0.muted = muted;
+        true
+    }
+}
+
+/// Owner, 2026-12-18: the first volume change showed only the glass. The indicator
+/// fades in on its own (frame callbacks), with no further input, also when the shell
+/// was built a while before it connected (main.rs sets up its buses in between).
+#[test]
+fn the_volume_indicator_comes_in_by_itself_on_its_first_show() {
+    use super::harness::keys::VOLUME_UP;
+    use smithay::backend::input::KeyState;
+    let mut harness = Harness::new();
+    harness.timeout = Duration::from_secs(30);
+    let stream = harness.server.state.privileged_connection_for_tests();
+    harness.run_with_remote(move |server| {
+        let shell = Shell::new(apps(), None).with_audio(Some(Box::new(FakeVolume(
+            sash_shell::system::audio::Level {
+                percent: 40,
+                muted: false,
+            },
+        ))));
+        // What main.rs does between building the shell and connecting it.
+        std::thread::sleep(Duration::from_millis(300));
+        let mut rt = Runtime::connect(stream, shell, |s, ctl| s.start(ctl)).expect("the shell");
+        pump(&mut rt, "the dock", |rt| rt.size(2).is_some());
+        server.on_server(|h| {
+            h.key(VOLUME_UP, KeyState::Pressed);
+            h.key(VOLUME_UP, KeyState::Released);
+        });
+        let size = sash_shell::osd::Osd::size();
+        pump(&mut rt, "the indicator", |rt| {
+            surface_sized(rt, size).is_some()
+        });
+        let osd = surface_sized(&rt, size).expect("the indicator");
+        // The card's middle, where it ends up (it rises 13 px as it comes in).
+        let middle = (
+            sash_shell::osd::WIDTH as u32 / 2,
+            sash_shell::osd::HEIGHT as u32 / 2,
+        );
+        pump_sleeping(
+            &mut rt,
+            "the indicator's card",
+            Duration::from_millis(500),
+            // Under its 1.5 s stay (then it leaves by itself).
+            Duration::from_millis(1400),
+            |rt| alpha_at(rt, osd, middle) > 64,
+        );
+    });
+}
+
+/// The real shell with three windows; `open` holds a switcher's keys (its own timer
+/// reveals it, once, as on the owner's session). The panel's first buffer has its glass
+/// and sash-wm keeps where the windows go (`kept`), with no further input: the shell's
+/// loop never sleeps out a nap before both.
+fn switcher_first_show(
+    open: fn(&mut Harness),
+    close: fn(&mut Harness),
+    kept: fn(&Harness) -> bool,
+) {
+    let mut harness = Harness::new();
+    harness.timeout = Duration::from_secs(30);
+    let stream = harness.server.state.privileged_connection_for_tests();
+    let socket = harness.socket_path();
+    harness.run_with_remote(move |server| {
+        let shell = Shell::new(apps(), None);
+        // What main.rs does between building the shell and connecting it.
+        std::thread::sleep(Duration::from_millis(300));
+        let mut rt = Runtime::connect(stream, shell, |s, ctl| s.start(ctl)).expect("the shell");
+        pump(&mut rt, "the dock", |rt| rt.size(2).is_some());
+        let mut clients = Vec::new();
+        for title in ["one", "two", "three"] {
+            let mut c = TestClient::connect(&socket);
+            let w = c.create_window_titled(title, "foot");
+            server.pointer_over_focused();
+            clients.push((c, w));
+        }
+        let settle = Instant::now() + Duration::from_millis(300);
+        while Instant::now() < settle {
+            rt.dispatch(Some(Duration::from_millis(5))).expect("shell");
+        }
+        let before: Vec<u32> = (1..256).filter(|id| rt.size(*id).is_some()).collect();
+        server.on_server(open);
+        let kept_now = |server: &super::harness::Remote| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            server.on_server(move |h| tx.send(kept(h)).unwrap());
+            rx.recv().unwrap()
+        };
+        let new = |rt: &Runtime<Shell>| {
+            (1..256).find(|id| !before.contains(id) && rt.size(*id).is_some())
+        };
+        pump_sleeping(
+            &mut rt,
+            "the panel drawn and its previews kept",
+            Duration::from_secs(1),
+            Duration::from_secs(5),
+            |rt| {
+                new(rt).is_some_and(|s| {
+                    let (w, h) = rt.size(s).unwrap();
+                    alpha_at(rt, s, (w / 2, h - 10)) > 0
+                }) && kept_now(&server)
+            },
+        );
+        server.on_server(close);
+        let _ = &mut clients;
+    });
+}
+
+/// Owner, 2026-12-18: the first Alt+Tab showed only the glass; the windows came with the
+/// next Tab. The shell reports the previews once configured, before its first buffer.
+#[test]
+fn the_window_switcher_is_drawn_on_its_first_show() {
+    use super::harness::keys::{ALT, TAB};
+    use smithay::backend::input::KeyState;
+    switcher_first_show(
+        |h| {
+            h.key(ALT, KeyState::Pressed);
+            h.chord(&[TAB]);
+        },
+        |h| h.key(ALT, KeyState::Released),
+        |h| h.server.state.switcher.surface().is_some(),
+    );
+}
+
+/// The same for Super+Tab: the cards' windows on the first show.
+#[test]
+fn the_workspace_switcher_is_drawn_on_its_first_show() {
+    use super::harness::keys::{SUPER, TAB};
+    use smithay::backend::input::KeyState;
+    switcher_first_show(
+        |h| {
+            h.key(SUPER, KeyState::Pressed);
+            h.chord(&[TAB]);
+        },
+        |h| h.key(SUPER, KeyState::Released),
+        |h| {
+            h.server
+                .state
+                .workspace_switcher
+                .open
+                .as_ref()
+                .and_then(|o| o.previews.as_ref())
+                .is_some_and(|(_, r)| r.iter().any(|r| r.w > 0 && r.h > 0))
+        },
+    );
+}

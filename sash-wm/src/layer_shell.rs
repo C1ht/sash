@@ -596,6 +596,22 @@ impl Sash {
         entry.mapped.map(|_| draw_origin(entry))
     }
 
+    /// Whether `surface` is a layer surface, mapped or still before its first buffer,
+    /// or a popup of one. The shell names its panels in sash_shell_v1 requests (where
+    /// the previews go) as soon as they are configured, which is before their first
+    /// buffer: refusing unmapped ones lost those requests (owner, 2026-12-18: the
+    /// switchers showed only their glass on their first show).
+    pub fn is_layer_or_its_popup(&self, surface: &WlSurface) -> bool {
+        if self.layers.by_surface(surface).is_some() {
+            return true;
+        }
+        self.popups
+            .manager
+            .find_popup(surface)
+            .and_then(|p| smithay::desktop::find_popup_root_surface(&p).ok())
+            .is_some_and(|root| self.layers.by_surface(&root).is_some())
+    }
+
     /// Every mapped layer surface and its popups (frame callbacks).
     pub fn layer_surfaces_shown(&self) -> Vec<WlSurface> {
         let mut out = Vec::new();

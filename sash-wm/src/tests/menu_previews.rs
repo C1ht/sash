@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The dock menu's window previews and Show all windows (owner, 2026-12-18; mockup 52;
-//! sash_shell_v1 version 20): set_menu_preview on the shell's shown surfaces only, fitted
+//! sash_shell_v1 version 20): set_menu_preview on the shell's own layer surfaces (also
+//! before their first buffer, owner 2026-12-18) and their popups only, fitted
 //! to the window's shape and answered with menu_preview_placed; at most four; removed
 //! by a zero size, clear_menu_previews, the window closing and the session locking.
 //! show_app_windows opens the window switcher at once with one app's windows; it stays
@@ -281,5 +282,72 @@ fn show_app_windows_lists_one_app_and_stays_until_chosen() {
             );
             assert_eq!(h.keyboard_focus(), Some(1));
         });
+    });
+}
+
+/// As the switchers' previews (owner, 2026-12-18, panels drawn blank on first show): a
+/// preview on the shell's layer surface before its first buffer is kept and answered. A
+/// popup of a shown layer surface (the dock menu) was already taken before its buffer
+/// and still is.
+#[test]
+fn a_preview_before_the_surfaces_first_buffer_is_kept() {
+    let mut harness = Harness::new();
+    let socket = harness.socket_path();
+    let stream = shell_client(&mut harness);
+    harness.run_with_remote(move |server| {
+        let mut shell = client(stream);
+        let _wins = windows(&socket, &server, &[("one", "org.example.App")]);
+        let id = identifier(&mut shell, "one");
+        // Configured, no buffer yet.
+        let panel = shell.create_layer(&LayerSpec::centered(
+            Layer::Top,
+            (233, 300),
+            KeyboardInteractivity::None,
+        ));
+        let layer = wayland_client::Proxy::id(&panel.layer);
+        shell.dispatch_until("the configure", |e| {
+            e.layers
+                .surfaces
+                .get(&layer)
+                .is_some_and(|i| !i.configures.is_empty())
+        });
+        shell
+            .shell()
+            .set_menu_preview(&panel.surface, id.clone(), 10, 10, 89, 55);
+        shell.roundtrip();
+        assert_eq!(shell.events.shell.menu_placed.len(), 1, "answered");
+        server.on_server(|h| assert_eq!(h.server.state.menu_previews.len(), 1));
+        // Its first buffer: drawn there from the first frame.
+        shell.ack_and_commit_layer(&panel);
+        server.on_server(|h| {
+            assert!(h.server.state.menu_previews.placed(WindowId(1)).is_some());
+        });
+        // The dock menu is a popup of the dock: the same before the popup's buffer.
+        shell.shell().clear_menu_previews();
+        shell.roundtrip();
+        let qh = shell.qh();
+        let positioner = shell.positioner(super::client::PopupSpec::default());
+        let surface = shell
+            .events
+            .compositor
+            .as_ref()
+            .expect("wl_compositor")
+            .create_surface(&qh, ());
+        let wm_base = shell.events.wm_base.as_ref().expect("xdg_wm_base");
+        let xdg_surface = wm_base.get_xdg_surface(&surface, &qh, ());
+        let popup = xdg_surface.get_popup(None, &positioner, &qh, ());
+        positioner.destroy();
+        panel.layer.get_popup(&popup);
+        surface.commit();
+        let xdg = wayland_client::Proxy::id(&xdg_surface);
+        shell.dispatch_until("the popup's configure", |e| e.serials.contains_key(&xdg));
+        shell.shell().set_menu_preview(&surface, id, 10, 10, 89, 55);
+        shell.roundtrip();
+        assert_eq!(
+            shell.events.shell.menu_placed.len(),
+            2,
+            "answered on the popup"
+        );
+        server.on_server(|h| assert_eq!(h.server.state.menu_previews.len(), 1));
     });
 }
