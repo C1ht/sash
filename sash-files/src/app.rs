@@ -63,6 +63,9 @@ const ROW: i32 = 34;
 const STATUS: i32 = 34;
 const DETAILS: i32 = 280;
 const DETAILS_PADDING: i32 = 21;
+/// The narrowest the folder gets beside the details pane (PROPOSAL: the minimum
+/// tile's width); narrower, the pane is not shown.
+const NARROW_CONTENT: i32 = 233;
 const PREVIEW: i32 = 212;
 const PREVIEW_ICON: i32 = 89;
 const GAP: i32 = 8;
@@ -791,12 +794,19 @@ impl FilesApp {
 
     // ---- Geometry ----------------------------------------------------------------
 
+    /// Whether the window is wide enough for the sidebar, the folder (at least a
+    /// minimum tile, 233) and the details pane.
+    fn details_fit(&self) -> bool {
+        self.size.0 >= SIDEBAR + 1 + NARROW_CONTENT + 1 + DETAILS
+    }
+
+    /// Whether the details pane shows: chosen, and room for it.
+    fn details_shown(&self) -> bool {
+        self.remembered.details && self.details_fit()
+    }
+
     fn content_size(&self) -> (i32, i32) {
-        let details = if self.remembered.details {
-            1 + DETAILS
-        } else {
-            0
-        };
+        let details = if self.details_shown() { 1 + DETAILS } else { 0 };
         let w = self.size.0 - SIDEBAR - 1 - details;
         let h = self.size.1 - tabs::TAB_ROW - TOOLBAR - 1 - 1 - STATUS;
         (w.max(1), h.max(1))
@@ -887,7 +897,10 @@ impl FilesApp {
             used += h;
             n += 1;
         }
-        n.max(1)
+        // A heading alone shows nothing: its first line comes too (cut if need be).
+        let heading_first = matches!(lines.get(top), Some(Line::Heading { .. }));
+        let least = if heading_first { 2 } else { 1 };
+        n.max(least).min(lines.len().saturating_sub(top).max(1))
     }
 
     fn line_of(&self, lines: &[Line], index: usize) -> Option<usize> {
@@ -1337,7 +1350,7 @@ impl FilesApp {
         self.build_sidebar(body);
         self.ui.add(body, vline());
         self.build_content(body);
-        if self.remembered.details {
+        if self.details_shown() {
             self.ui.add(body, vline());
             self.build_details(body);
         }
@@ -1457,14 +1470,16 @@ impl FilesApp {
         let grid = self.remembered.grid;
         self.tool_button(bar, Symbol::List, "List view", Target::List, !grid, true);
         self.tool_button(bar, Symbol::Apps, "Grid view", Target::Grid, grid, true);
-        let details = self.remembered.details;
+        let details = self.details_shown();
+        // Too narrow for the folder and the pane: the pane waits (shown unavailable).
+        let fits = self.details_fit();
         self.tool_button(
             bar,
             Symbol::DetailsPane,
             "Details pane",
             Target::Details,
             details,
-            true,
+            fits,
         );
         let menu = self.tool_button(
             bar,
@@ -1676,6 +1691,8 @@ impl FilesApp {
                 .width(Size::Fixed(SIDEBAR))
                 .height(Size::Flex(1))
                 .padding(insets(5, 10, 13, 13))
+                // Scrolls when the window is too short.
+                .scrolls("files.sidebar")
                 .named("Places")
                 .group(),
         );
@@ -2206,6 +2223,7 @@ impl FilesApp {
                 .width(Size::Fixed(DETAILS))
                 .height(Size::Flex(1))
                 .padding(Insets::all(DETAILS_PADDING))
+                .scrolls("files.details")
                 .named("Details"),
         );
         let preview_w = DETAILS - 2 * DETAILS_PADDING;

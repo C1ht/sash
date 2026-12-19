@@ -421,6 +421,7 @@ impl Desktop {
     /// called after each reply. Without it they run at once (tests: no thumbnails).
     pub fn start_io(&mut self, wake: impl Fn() + Send + Clone + 'static) {
         self.io = Some(Io::start(move |_| wake()));
+        self.positions.write_in_background();
     }
 
     pub fn folder(&self) -> &Path {

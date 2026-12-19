@@ -17,7 +17,7 @@ use std::{
 };
 
 use sash_software::{
-    app::{Page, SoftwareApp, Status},
+    app::{MIN_WINDOW, Page, SoftwareApp, Status},
     catalog::{Catalog, Category},
     flatpak::{Devices, Files, Outcome, Permissions, Reply},
     online::{self, Ratings, Review, Shot, Stars},
@@ -924,4 +924,99 @@ fn settings_opens_software_at_a_place() {
     assert_eq!(early.page, Page::Discover, "waits for the catalogue");
     early.set_catalog(catalog(&s.0, ""));
     assert_eq!(early.page, Page::App("org.example.Comet".to_owned()));
+}
+
+/// Draws the window at `w` x `h` (scale 1).
+fn draw_at(ui: &mut sash_ui::Ui, w: i32, h: i32) -> Vec<u8> {
+    let (w, h) = (w as u32, h as u32);
+    let mut pixels = vec![0u8; (w * h * 4) as usize];
+    let mut canvas =
+        Canvas::new(&mut pixels, w, h, Rect::new(0, 0, w as i32, h as i32)).expect("canvas");
+    canvas.clear();
+    ui.draw(&mut canvas);
+    pixels
+}
+
+/// Windows of any size (owner, 2026-12-19): nothing shows outside its parent or the
+/// window; with `reach`, Tab brings every control it stops at into view.
+fn check_fits(ui: &mut sash_ui::Ui, what: &str, reach: bool) {
+    let issues = ui.layout_issues();
+    assert!(issues.is_empty(), "{what}: {issues:?}");
+    if !reach {
+        return;
+    }
+    let mut seen = Vec::new();
+    for _ in 0..120 {
+        ui.key(sash_ui::Key::Tab, std::time::Duration::ZERO);
+        let Some(f) = ui.focused() else { break };
+        if seen.contains(&f) {
+            break;
+        }
+        seen.push(f);
+        assert!(
+            ui.fully_shown(f),
+            "{what}: control {} not in view: {:?}",
+            seen.len(),
+            ui.tree().get(f).map(|n| (n.frame(), n.clip()))
+        );
+    }
+}
+
+/// Sizes tiling can give: narrow, short, wide and short, and a size at the minimum.
+const SIZES: [(i32, i32); 6] = [
+    (400, 300),
+    (640, 400),
+    (720, 480),
+    (900, 300),
+    (2560, 400),
+    (1280, 360),
+];
+
+#[test]
+fn every_page_fits_any_window_size() {
+    let s = Scratch::new("fits-any");
+    for (w, h) in SIZES {
+        let mut app = app(&s.0);
+        app.set_size((w, h));
+        for page in [
+            Page::Discover,
+            Page::App("org.example.Stripes".to_owned()),
+            Page::Updates,
+            Page::Installed,
+        ] {
+            app.go(page.clone());
+            app.set_permissions("org.example.Stripes", Some(permissions()));
+            // Narrower than the minimum width the page is cut at its right (known
+            // limit: no sideways scrolling).
+            let reach = w >= MIN_WINDOW.0 as i32;
+            check_fits(&mut app.ui, &format!("{page:?} at {w}x{h}"), reach);
+        }
+    }
+}
+
+/// Goldens at small sizes: Discover and an app's page scrolled under the toolbar,
+/// the sidebar scrolled (looked at before keeping).
+#[test]
+fn small_window_goldens() {
+    let s = Scratch::new("small");
+    let mut app = app(&s.0);
+    app.set_size((640, 400));
+    app.ui.set_scroll_offset("software.page", 150);
+    golden(
+        "software-small-640x400-dark-x1",
+        &draw_at(&mut app.ui, 640, 400),
+        640,
+        400,
+    );
+    app.set_size((900, 300));
+    app.go(Page::App("org.example.Stripes".to_owned()));
+    app.set_permissions("org.example.Stripes", Some(permissions()));
+    app.ui.set_scroll_offset("software.page", 120);
+    app.ui.set_scroll_offset("software.sidebar", 60);
+    golden(
+        "software-small-900x300-dark-x1",
+        &draw_at(&mut app.ui, 900, 300),
+        900,
+        300,
+    );
 }

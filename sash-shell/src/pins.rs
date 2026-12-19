@@ -45,13 +45,16 @@ pub fn load(path: &Path) -> Option<Vec<String>> {
 }
 
 pub fn save(path: &Path, ids: &[String]) -> std::io::Result<()> {
-    let text: String = ids
-        .iter()
+    write_private(path, &text(ids))
+}
+
+/// The text `save` writes.
+pub fn text(ids: &[String]) -> String {
+    ids.iter()
         .filter(|id| valid_id(id))
         .take(MAX_PINS)
         .map(|id| format!("{id}\n"))
-        .collect();
-    write_private(path, &text)
+        .collect()
 }
 
 #[cfg(test)]

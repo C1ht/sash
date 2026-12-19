@@ -1519,6 +1519,8 @@ impl GalleryApp {
                 .width(Size::Fixed(SIDEBAR))
                 .height(Size::Flex(1))
                 .padding(insets(13, 10, 13, 13))
+                // Scrolls when the window is too short.
+                .scrolls("gallery.sidebar")
                 .named("Library")
                 .group(),
         );
@@ -2178,6 +2180,7 @@ impl GalleryApp {
                 ))
                 .fill(Paint::Surface(Surface::Page))
                 .radius(0.0)
+                .scrolls("gallery.details")
                 .named("Details")
                 .group(),
         );
@@ -2247,6 +2250,8 @@ impl GalleryApp {
             }
             self.ui.add(pane, node);
         }
+        // At least a gap above the button when the pane is too short and scrolls.
+        self.ui.add(pane, space(13));
         self.ui.add(pane, Node::spacer());
         if let Some(note) = &self.note {
             let note = match note {
@@ -2404,6 +2409,7 @@ impl GalleryApp {
                 ))
                 .fill(Paint::Surface(Surface::Page))
                 .radius(0.0)
+                .scrolls("gallery.adjustments")
                 .named("Adjustments")
                 .group(),
         );

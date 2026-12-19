@@ -13,7 +13,7 @@
 use std::{collections::HashMap, path::PathBuf, sync::Mutex, time::Duration};
 
 use sash_system_monitor::{
-    app::{MonitorApp, Page},
+    app::{MIN_WINDOW, MonitorApp, Page},
     model::{Column, Filter, RowKey},
     os::{Lookup, Target},
     proc::MemInfo,
@@ -901,4 +901,107 @@ fn the_menu_anchor_is_logical_at_scale_2() {
     event(&mut a, &mut ctl, Input::Pointer(Pointer::Menu { x, y }));
     let (_, spec, _) = a.open_menu_spec().expect("the menu opened");
     assert_eq!(spec.anchor, Rect::new(612, 431, 1, 1));
+}
+
+/// Draws the window at `w` x `h` (scale 1).
+fn draw_at(ui: &mut sash_ui::Ui, w: i32, h: i32) -> Vec<u8> {
+    let (w, h) = (w as u32, h as u32);
+    let mut pixels = vec![0u8; (w * h * 4) as usize];
+    let mut canvas =
+        Canvas::new(&mut pixels, w, h, Rect::new(0, 0, w as i32, h as i32)).expect("canvas");
+    canvas.clear();
+    ui.draw(&mut canvas);
+    pixels
+}
+
+/// Windows of any size (owner, 2026-12-19): nothing shows outside its parent or the
+/// window; with `reach`, Tab brings every control it stops at into view.
+fn check_fits(ui: &mut sash_ui::Ui, what: &str, reach: bool) {
+    let issues = ui.layout_issues();
+    assert!(issues.is_empty(), "{what}: {issues:?}");
+    if !reach {
+        return;
+    }
+    let mut seen = Vec::new();
+    for _ in 0..120 {
+        ui.key(sash_ui::Key::Tab, std::time::Duration::ZERO);
+        let Some(f) = ui.focused() else { break };
+        if seen.contains(&f) {
+            break;
+        }
+        seen.push(f);
+        assert!(
+            ui.fully_shown(f),
+            "{what}: control {} not in view: {:?}",
+            seen.len(),
+            ui.tree().get(f).map(|n| (n.frame(), n.clip()))
+        );
+    }
+}
+
+/// Sizes tiling can give: narrow, short, wide and short, and a size at the minimum.
+const SIZES: [(i32, i32); 6] = [
+    (400, 300),
+    (640, 400),
+    (720, 480),
+    (900, 300),
+    (2560, 400),
+    (1280, 360),
+];
+
+#[test]
+fn every_page_fits_any_window_size() {
+    let _one = GOLDENS.lock().unwrap();
+    for (w, h) in SIZES {
+        for page in [
+            "Processes",
+            "CPU",
+            "Memory",
+            "Disks",
+            "Network",
+            "Graphics",
+            "Startup apps",
+        ] {
+            let mut a = app_with(Some(100));
+            a.set_size((w, h));
+            if page != "Processes" {
+                click(&mut a, page);
+            }
+            // Narrower than the minimum width the columns are cut (known limit).
+            let reach = w >= MIN_WINDOW.0 as i32;
+            check_fits(&mut a.ui, &format!("{page} at {w}x{h}"), reach);
+        }
+    }
+}
+
+/// Goldens at small sizes: the list with fewer columns and the pane, the sidebar
+/// and a resource page scrolled (looked at before keeping).
+#[test]
+fn small_window_goldens() {
+    let _one = GOLDENS.lock().unwrap();
+    let mut a = app_with(Some(100));
+    a.set_size((640, 400));
+    golden(
+        "monitor-small-640x400-dark-x1",
+        &draw_at(&mut a.ui, 640, 400),
+        640,
+        400,
+    );
+    let mut a = app_with(Some(100));
+    a.set_size((900, 300));
+    golden(
+        "monitor-small-900x300-dark-x1",
+        &draw_at(&mut a.ui, 900, 300),
+        900,
+        300,
+    );
+    click(&mut a, "CPU");
+    a.ui.set_scroll_offset("monitor.cpu", 200);
+    a.ui.set_scroll_offset("monitor.sidebar", 80);
+    golden(
+        "monitor-small-cpu-900x300-dark-x1",
+        &draw_at(&mut a.ui, 900, 300),
+        900,
+        300,
+    );
 }

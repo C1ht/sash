@@ -626,6 +626,10 @@ fn window_destroyed_during_a_drag_ends_the_drag() {
     });
 }
 
+/// A lifted tile tells its client nothing (owner, 2026-12-19): it keeps its tiled size
+/// and states through the drag. mod+F during the drag floats it at the release (one
+/// configure); the size the client then settles on (foot's cell grid) is kept by later
+/// moves.
 #[test]
 fn moving_keeps_the_size_the_client_settled_on() {
     let mut harness = Harness::new();
@@ -636,25 +640,39 @@ fn moving_keeps_the_size_the_client_settled_on() {
         server.on_server(|h| {
             h.key(ALT, KeyState::Pressed);
             h.pointer_to(400.0, 300.0);
-            h.button(BTN_LEFT, ButtonState::Pressed); // floats at (0, 0, 800, 600)
+            h.button(BTN_LEFT, ButtonState::Pressed); // lifted at (0, 0, 800, 600)
         });
         c.roundtrip();
-        assert_eq!(c.config(&w), cfg((800, 600), false));
-        // Like foot rounding to its cell grid once it is no longer tiled.
-        c.ack_and_commit_size(&w, (790, 590));
-        // The outer rectangle: the client's size plus its border.
-        server.on_server(|h| assert_eq!(h.rect_of(1), Some(Rect::new(0, 0, 792, 592))));
+        assert_eq!(c.config(&w), cfg((800, 600), true), "the lift says nothing");
         let configures = c.events.configures;
         server.on_server(|h| {
             h.pointer_to(420.0, 310.0);
             h.pointer_to(440.0, 400.0);
         });
         c.roundtrip();
+        assert_eq!(c.events.configures, configures, "nothing while dragged");
         server.on_server(|h| {
-            assert_eq!(h.rect_of(1), Some(Rect::new(40, 100, 792, 592)));
-            // mod+F during the drag: it stays floating (owner, 2026-12-19).
+            assert_eq!(h.rect_of(1), Some(Rect::new(40, 100, 800, 600)));
+            // mod+F during the drag: it floats at the release (owner, 2026-12-19).
             h.key(F, KeyState::Pressed);
             h.key(F, KeyState::Released);
+            h.button(BTN_LEFT, ButtonState::Released);
+            h.key(ALT, KeyState::Released);
+        });
+        c.roundtrip();
+        assert_eq!(c.config(&w), cfg((800, 600), false));
+        assert_eq!(c.events.configures, configures + 1, "one, at the release");
+        // Like foot rounding to its cell grid once it is no longer tiled.
+        c.ack_and_commit_size(&w, (790, 590));
+        // The outer rectangle: the client's size plus its border.
+        server.on_server(|h| assert_eq!(h.rect_of(1), Some(Rect::new(40, 100, 792, 592))));
+        let configures = c.events.configures;
+        server.on_server(|h| {
+            h.key(ALT, KeyState::Pressed);
+            h.pointer_to(500.0, 400.0);
+            h.button(BTN_LEFT, ButtonState::Pressed);
+            h.pointer_to(520.0, 420.0);
+            assert_eq!(h.rect_of(1), Some(Rect::new(60, 120, 792, 592)));
             h.button(BTN_LEFT, ButtonState::Released);
             h.key(ALT, KeyState::Released);
         });
@@ -662,7 +680,7 @@ fn moving_keeps_the_size_the_client_settled_on() {
         assert_eq!(c.config(&w), cfg((792, 592), false));
         assert!(
             c.events.configures <= configures + 1,
-            "no configure back to the size at the press"
+            "no configure back to an older size"
         );
     });
 }

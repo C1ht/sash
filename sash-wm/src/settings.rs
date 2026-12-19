@@ -939,6 +939,11 @@ pub fn load(path: &Path) -> Settings {
 }
 
 pub fn save(path: &Path, settings: &Settings) -> std::io::Result<()> {
+    write_text(path, &settings.serialize())
+}
+
+/// Writes the state file through a temporary file, synced, then a rename.
+fn write_text(path: &Path, text: &str) -> std::io::Result<()> {
     let dir = path.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
     std::fs::create_dir_all(dir)?;
     std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
@@ -950,10 +955,53 @@ pub fn save(path: &Path, settings: &Settings) -> std::io::Result<()> {
             .truncate(true)
             .mode(0o600)
             .open(&tmp)?;
-        file.write_all(settings.serialize().as_bytes())?;
+        file.write_all(text.as_bytes())?;
         file.sync_all()?;
     }
     std::fs::rename(&tmp, path)
+}
+
+/// Writes the settings file on a thread of its own: the write is synced, and on a busy
+/// disk a synced write on the main loop froze the whole screen (owner's log,
+/// 2026-12-19: 3.5 s in the shell). Only the newest text waiting is written.
+pub struct Writer {
+    to_thread: Option<std::sync::mpsc::Sender<(PathBuf, String)>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+/// At exit the last change waiting is still written.
+impl Drop for Writer {
+    fn drop(&mut self) {
+        self.to_thread = None;
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+impl Writer {
+    /// None when the thread cannot be started (then the file is written at once).
+    pub fn start() -> Option<Self> {
+        let (tx, rx) = std::sync::mpsc::channel::<(PathBuf, String)>();
+        let thread = std::thread::Builder::new()
+            .name("settings-writer".into())
+            .spawn(move || {
+                while let Ok(mut next) = rx.recv() {
+                    // A burst of changes: only the last one is written.
+                    while let Ok(newer) = rx.try_recv() {
+                        next = newer;
+                    }
+                    if let Err(err) = write_text(&next.0, &next.1) {
+                        tracing::warn!(%err, "settings not saved");
+                    }
+                }
+            })
+            .ok()?;
+        Some(Self {
+            to_thread: Some(tx),
+            thread: Some(thread),
+        })
+    }
 }
 
 /// The bound sash_settings_v1 objects and where the settings are kept.
@@ -965,6 +1013,8 @@ pub struct SettingsState {
     /// Do not disturb (DND_KEY): relayed, never stored.
     pub dnd: bool,
     bound: Vec<SashSettingsV1>,
+    /// The writer thread (the real session; tests write at once).
+    writer: Option<Writer>,
 }
 
 impl SettingsState {
@@ -978,6 +1028,9 @@ impl Sash {
     pub fn load_settings(&mut self) {
         let path = state_path();
         let values = path.as_deref().map(load).unwrap_or_default();
+        if path.is_some() && self.settings.writer.is_none() {
+            self.settings.writer = Writer::start();
+        }
         self.settings.path = path;
         self.settings.values = values;
         for key in KEYS {
@@ -999,9 +1052,10 @@ impl Sash {
                 }
             }
             "default_mode" => {
-                self.windows.layout.set_default_mode(s.default_mode);
-                // Quick settings' Layout switch shows the default mode (owner,
-                // 2026-12-19).
+                // The mode new workspaces start in (owner, 2026-12-19); the workspaces
+                // in use keep theirs. The Layout switch shows the shown workspace's, which
+                // changes only if it is the unused one at the end.
+                self.windows.layout.set_new_mode(s.default_mode);
                 self.refresh_window_list();
             }
             "focus_follows_cursor" => self.focus.follows_pointer = s.focus_follows_cursor,
@@ -1093,10 +1147,10 @@ impl Sash {
         }
     }
 
-    /// Sets the default mode (how new windows start) as Settings would: kept, applied,
-    /// and sent to every bound client (Settings shows it live) and to the shell (the
-    /// Layout switch). Quick settings' Layout switch (owner, 2026-12-19) and the debug
-    /// toggle come here. Nothing happens if it is already `mode`.
+    /// Sets the default mode (the mode new workspaces start in; owner, 2026-12-19) as
+    /// Settings would: kept, applied, and sent to every bound client (Settings shows it
+    /// live). The debug toggle comes here; quick settings' Layout switch does not (it
+    /// changes the shown workspace only). Nothing more happens if it is already `mode`.
     pub fn set_default_mode_setting(&mut self, mode: Mode) {
         let changed = self.settings.values.default_mode != mode;
         self.settings.values.default_mode = mode;
@@ -1114,9 +1168,21 @@ impl Sash {
 
     /// Writes the state file (if kept).
     pub fn save_settings(&self) {
-        if let Some(path) = self.settings.path.as_deref()
-            && let Err(err) = save(path, &self.settings.values)
+        let Some(path) = self.settings.path.as_deref() else {
+            return;
+        };
+        if let Some(tx) = self
+            .settings
+            .writer
+            .as_ref()
+            .and_then(|w| w.to_thread.as_ref())
         {
+            let job = (path.to_path_buf(), self.settings.values.serialize());
+            if tx.send(job).is_ok() {
+                return;
+            }
+        }
+        if let Err(err) = save(path, &self.settings.values) {
             tracing::warn!(%err, "settings not saved");
         }
     }
@@ -1695,6 +1761,32 @@ mod tests {
         let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
         assert_eq!(load(&path), s);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The writer thread keeps the main loop off the disk; the newest text wins and
+    /// what waits is written before it goes away (sash-wm's exit).
+    #[test]
+    fn the_writer_thread_writes_the_newest_settings_at_the_latest_on_exit() {
+        let dir = std::env::temp_dir().join(format!("sash-settings-writer-{}", std::process::id()));
+        let path = dir.join("sash/settings");
+        let writer = Writer::start().expect("a thread");
+        let tx = writer.to_thread.as_ref().unwrap();
+        for dim in [true, false, true, false] {
+            let s = Settings {
+                dim,
+                ..Settings::default()
+            };
+            tx.send((path.clone(), s.serialize())).unwrap();
+        }
+        drop(writer);
+        let last = Settings {
+            dim: false,
+            ..Settings::default()
+        };
+        assert_eq!(load(&path), last);
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

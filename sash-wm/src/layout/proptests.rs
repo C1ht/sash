@@ -1053,6 +1053,8 @@ enum WsOp {
     Switch(usize),
     /// Super+Shift+n on a window of the shown workspace.
     MoveTo(usize, usize),
+    /// Quick settings' Layout switch's mode for the shown workspace (owner, 2026-12-19).
+    Choose(Mode),
     On(Op),
 }
 
@@ -1060,12 +1062,14 @@ fn ws_op() -> impl Strategy<Value = WsOp> {
     prop_oneof![
         2 => (0..10usize).prop_map(WsOp::Switch),
         2 => (any::<usize>(), 0..10usize).prop_map(|(i, n)| WsOp::MoveTo(i, n)),
+        1 => prop_oneof![Just(Mode::Tiled), Just(Mode::Floating)].prop_map(WsOp::Choose),
         8 => op().prop_map(WsOp::On),
     ]
 }
 
 /// Applies a workspace operation. What belongs to the monitor (the output, panels, the
-/// gaps, the default mode) goes to every workspace, as the compositor does.
+/// gaps) goes to every workspace, as the compositor does; the default mode is what new
+/// workspaces start in (owner, 2026-12-19).
 fn apply_ws(ws: &mut Workspaces, world: &mut World, op: &WsOp) {
     match op {
         WsOp::Switch(n) => {
@@ -1087,6 +1091,7 @@ fn apply_ws(ws: &mut Workspaces, world: &mut World, op: &WsOp) {
                 }
             }
         }
+        WsOp::Choose(mode) => ws.choose_mode(*mode),
         WsOp::On(op) => match op {
             Op::SetArea(area) => {
                 let usable = layers::arrange(*area, &world.panels).usable;
@@ -1108,7 +1113,7 @@ fn apply_ws(ws: &mut Workspaces, world: &mut World, op: &WsOp) {
                 ws.set_geometry(*area, usable);
             }
             Op::SetGaps(outer, inner) => ws.set_gaps(Gaps::new(*outer, *inner)),
-            Op::SetDefault(mode) => ws.set_default_mode(*mode),
+            Op::SetDefault(mode) => ws.set_new_mode(*mode),
             other => apply(ws, world, other),
         },
     }
@@ -1178,7 +1183,7 @@ proptest! {
                 WsOp::On(Op::SetArea(_) | Op::Panels(_) | Op::ResizeWithPanels(..)
                     | Op::SetGaps(..) | Op::SetDefault(_)) => false,
                 WsOp::Switch(_) | WsOp::MoveTo(..) => false,
-                WsOp::On(_) => true,
+                WsOp::Choose(_) | WsOp::On(_) => true,
             };
             if elsewhere_only {
                 apply_ws(&mut ws, &mut world, op);

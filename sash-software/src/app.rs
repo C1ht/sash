@@ -56,6 +56,9 @@ const SECTION_GAP: i32 = 29;
 const BANNER: i32 = 280;
 const BANNER_RADIUS: f32 = 21.0;
 const BANNER_ICON: i32 = 144;
+/// The narrowest page whose banner shows the app's picture: the paddings, the gap and
+/// the picture, and 270 for the text and its two buttons (PROPOSAL).
+const BANNER_PICTURED: i32 = 34 + 270 + 34 + BANNER_ICON + 118;
 const CARD_RADIUS: f32 = 13.0;
 const CARD_PADDING: i32 = 16;
 const CARD_GAP: i32 = 13;
@@ -225,6 +228,8 @@ pub struct SoftwareApp {
     /// shown once it is.
     waiting_app: Option<String>,
     pub page: Page,
+    /// The page the page's scroll offset belongs to: another starts at the top.
+    scrolled: Page,
     back: Vec<Page>,
     forward: Vec<Page>,
     search: String,
@@ -322,6 +327,7 @@ impl SoftwareApp {
             asked_permissions: HashSet::new(),
             waiting_app: None,
             page: Page::Discover,
+            scrolled: Page::Discover,
             back: Vec::new(),
             forward: Vec::new(),
             search: String::new(),
@@ -986,8 +992,15 @@ impl SoftwareApp {
                     PAGE_PADDING.0,
                     PAGE_PADDING.1,
                 ))
-                .align(Align::Center),
+                .align(Align::Center)
+                // A page taller than the window scrolls (lists show what fits and
+                // move by rows themselves).
+                .scrolls("software.page"),
         );
+        if self.scrolled != self.page {
+            self.scrolled = self.page.clone();
+            self.ui.set_scroll_offset("software.page", 0);
+        }
         let width = (self.size.0 - SIDEBAR - 1 - 2 * PAGE_PADDING.1).min(PAGE_MAX);
         let page = self.ui.add(
             content,
@@ -1192,6 +1205,8 @@ impl SoftwareApp {
                 .width(Size::Fixed(SIDEBAR))
                 .height(Size::Flex(1))
                 .padding(insets(13, 10, 13, 13))
+                // Scrolls when the window is too short.
+                .scrolls("software.sidebar")
                 .named("Sections")
                 .group(),
         );
@@ -1357,7 +1372,7 @@ impl SoftwareApp {
             .collect();
         let mut ids = newest.into_iter();
         if let Some(id) = ids.next() {
-            self.banner(page, &id);
+            self.banner(page, &id, width);
         }
         let cards: Vec<String> = ids.by_ref().take(CARDS).collect();
         if !cards.is_empty() {
@@ -1398,8 +1413,11 @@ impl SoftwareApp {
         }
     }
 
-    fn banner(&mut self, page: NodeId, id: &str) {
+    fn banner(&mut self, page: NodeId, id: &str, width: i32) {
         let listing = self.listing(id).cloned();
+        // A narrow page leaves the picture out, so the text and its buttons keep their
+        // room (and the right padding is the left's).
+        let pictured = width >= BANNER_PICTURED;
         let banner = self.ui.add(
             page,
             Node::row()
@@ -1408,7 +1426,7 @@ impl SoftwareApp {
                 .radius(BANNER_RADIUS)
                 .fill(Paint::AccentAt(16))
                 .ring(Paint::Hairline, 1.0)
-                .padding(insets(0, 118, 0, 34))
+                .padding(insets(0, if pictured { 118 } else { 34 }, 0, 34))
                 .spacing(34)
                 .align(Align::Center),
         );
@@ -1456,8 +1474,10 @@ impl SoftwareApp {
         );
         self.targets
             .push((details, Target::Go(Page::App(id.to_owned()))));
-        let icon = self.app_icon(listing.as_ref());
-        self.ui.add(banner, Node::icon(icon).icon_size(BANNER_ICON));
+        if pictured {
+            let icon = self.app_icon(listing.as_ref());
+            self.ui.add(banner, Node::icon(icon).icon_size(BANNER_ICON));
+        }
     }
 
     fn card(&mut self, parent: NodeId, id: &str, width: i32) {
@@ -1842,9 +1862,19 @@ impl SoftwareApp {
                 .fill(Paint::Surface(Surface::Raised))
                 .ring(Paint::Hairline, 1.0),
         );
-        let head = self
-            .ui
-            .add(card, Node::row().width(Size::Flex(1)).align(Align::Center));
+        // The head is 23 high as CARD_TALL counts it (the subtitle's line is 24: the
+        // card was a pixel taller than the page has room for).
+        let head = self.ui.add(
+            card,
+            Node::row()
+                .width(Size::Flex(1))
+                .height(if compact {
+                    Size::Content
+                } else {
+                    Size::Fixed(23)
+                })
+                .align(Align::Center),
+        );
         self.ui.add(
             head,
             Node::label("Ratings")

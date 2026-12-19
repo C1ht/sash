@@ -452,6 +452,9 @@ pub struct SettingsApp {
     found_row: Option<NodeId>,
     /// The current page's open sub-page (its own number).
     pub sub: Option<u16>,
+    /// The page (and sub-page) the page's scroll offset belongs to: another one
+    /// starts at the top.
+    scrolled: (Page, Option<u16>, bool),
     /// The window's content and the layer over it (menus, dialogs).
     main: NodeId,
     layer: NodeId,
@@ -527,7 +530,13 @@ impl SettingsApp {
         );
         let nav = ui.add(
             sidebar,
-            Node::column().width(Size::Flex(1)).group().named("Pages"),
+            // The page list scrolls when the window is too short for it.
+            Node::column()
+                .width(Size::Flex(1))
+                .height(Size::Flex(1))
+                .scrolls("settings.nav")
+                .group()
+                .named("Pages"),
         );
         let page = ui.add(
             root,
@@ -550,7 +559,9 @@ impl SettingsApp {
                 .align(Align::Center)
                 .fill(Paint::Surface(Surface::Page))
                 .radius(PAGE_RADIUS)
-                .ring(Paint::Hairline, 1.0),
+                .ring(Paint::Hairline, 1.0)
+                // The page scrolls inside its card when the window is too short.
+                .scrolls("settings.page"),
         );
         let icon_themes = loader.borrow().installed_themes();
         let mut app = Self {
@@ -631,6 +642,7 @@ impl SettingsApp {
             found: None,
             found_row: None,
             sub: None,
+            scrolled: (Page::Appearance, None, false),
             main,
             layer,
             menu: overlay::MenuState::default(),
@@ -780,6 +792,11 @@ impl SettingsApp {
         self.stream_nodes.clear();
         self.clear(self.nav);
         self.clear(self.card);
+        let shown = (self.page, self.sub, self.shortcuts.is_some());
+        if shown != self.scrolled {
+            self.scrolled = shown;
+            self.ui.set_scroll_offset("settings.page", 0);
+        }
         self.build_sidebar();
         self.build_page();
         if let (Some(field), Some(text)) = (self.password_field, password.as_deref()) {

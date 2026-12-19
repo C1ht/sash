@@ -207,6 +207,7 @@ fn code_of(sym: smithay::input::keyboard::Keysym) -> u32 {
         K::c => C,
         K::e => 18,
         K::d => 32,
+        K::s => super::harness::keys::S,
         K::Return => ENTER,
         K::Escape => super::harness::keys::ESC,
         K::Left => LEFT,

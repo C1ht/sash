@@ -5,7 +5,7 @@
 //! a 34 px bar and a 1 px border; its buttons (close, maximize) are on the left.
 
 use smithay::{
-    backend::input::ButtonState,
+    backend::input::{ButtonState, KeyState},
     input::pointer::{CursorIcon, CursorImageStatus},
 };
 use wayland_client::Proxy;
@@ -722,6 +722,146 @@ fn cut_off_corners_fall_through_and_corner_zones_work_inside_the_shape() {
                 h.server.state.windows.layout.window_at(r, b),
                 Some(WindowId(2))
             );
+        });
+    });
+}
+
+/// The decoration of window `id` as drawn (`visible_windows`): (decoration, client
+/// rectangle).
+fn drawn(h: &Harness, id: u64) -> (Decoration, Rect) {
+    let v = h
+        .server
+        .state
+        .visible_windows()
+        .into_iter()
+        .find(|v| v.id == WindowId(id))
+        .expect("drawn");
+    (v.decoration, v.rect)
+}
+
+/// A decorated tile (window 1, left) next to a plain one (window 2), window 1 focused
+/// and settled; returns its client size.
+fn lifted_setup(
+    server: &Remote,
+    socket: &std::path::Path,
+) -> (TestClient, TestWindow, TestClient, (i32, i32)) {
+    let (mut c, w, _d) = decorated(socket, None);
+    let mut c2 = TestClient::connect(socket);
+    let _w2 = c2.map_window(); // 1 | 2
+    server.on_server(|h| {
+        h.server.state.focus_window(WindowId(1));
+        h.server.state.arrange();
+        assert_eq!(h.mode_of(1), Some(Mode::Tiled));
+        assert_eq!(h.rect_of(1), Some(Rect::new(0, 0, 400, 600)));
+    });
+    c.roundtrip();
+    c.ack_and_commit(&w);
+    c.roundtrip();
+    let tile = size(&c, &w);
+    assert_eq!(tile, (398, 598));
+    (c, w, c2, tile)
+}
+
+/// A tile lifted with the mouse (owner, 2026-12-19) is still a tile: while it is dragged
+/// it has no bar (a tile's outline only, drawn at its tile's size), and its client gets
+/// no configure at all, through the lift, the drag and a drop back in its leaf.
+#[test]
+fn a_lifted_tile_has_no_bar_and_its_client_is_told_nothing() {
+    let mut harness = Harness::new();
+    let socket = harness.socket_path();
+    harness.run_with_remote(move |server| {
+        let (mut c, w, _c2, tile) = lifted_setup(&server, &socket);
+        let before = c.events.configures;
+        server.on_server(move |h| {
+            h.pointer_to(200.0, 300.0);
+            h.key(ALT, KeyState::Pressed);
+            h.button(BTN_LEFT, ButtonState::Pressed);
+            assert_eq!(h.mode_of(1), Some(Mode::Floating), "floats for the drag");
+            let layout = &h.server.state.windows.layout;
+            assert!(layout.is_lifted(WindowId(1)));
+            assert_eq!(layout.decoration(WindowId(1)), Decoration::BORDER);
+            for at in [(260.0, 330.0), (300.0, 200.0)] {
+                h.pointer_to(at.0, at.1);
+                let (decoration, rect) = drawn(h, 1);
+                assert!(!decoration.bar, "no bar while dragged");
+                assert_eq!((rect.w, rect.h), tile, "drawn at its tile's size");
+                h.server.state.windows.layout.check_invariants();
+            }
+            // Back inside its own rectangle: its leaf again.
+            h.pointer_to(210.0, 310.0);
+            h.button(BTN_LEFT, ButtonState::Released);
+            h.key(ALT, KeyState::Released);
+            assert_eq!(h.mode_of(1), Some(Mode::Tiled));
+            assert!(!h.server.state.windows.layout.is_lifted(WindowId(1)));
+            assert_eq!(h.rect_of(1), Some(Rect::new(0, 0, 400, 600)));
+        });
+        c.roundtrip();
+        server.on_server(|_| {});
+        c.roundtrip();
+        assert_eq!(c.events.configures, before, "no configure from the lift");
+        assert_eq!(size(&c, &w), tile);
+        assert!(c.events.tiled, "still told it is tiled");
+    });
+}
+
+/// mod+F during the drag floats the tile at the release: the bar appears with the
+/// release, not before (one configure, at the release). A floating window keeps its bar
+/// while it is dragged.
+#[test]
+fn mod_f_during_the_drag_gives_the_bar_at_the_release() {
+    let mut harness = Harness::new();
+    let socket = harness.socket_path();
+    harness.run_with_remote(move |server| {
+        let (mut c, w, _c2, tile) = lifted_setup(&server, &socket);
+        let before = c.events.configures;
+        server.on_server(|h| {
+            h.pointer_to(200.0, 300.0);
+            h.key(ALT, KeyState::Pressed);
+            h.button(BTN_LEFT, ButtonState::Pressed);
+            h.pointer_to(300.0, 320.0);
+            h.key(F, KeyState::Pressed);
+            h.key(F, KeyState::Released);
+            h.pointer_to(310.0, 330.0);
+            assert!(!drawn(h, 1).0.bar, "still no bar before the release");
+        });
+        c.roundtrip();
+        assert_eq!(c.events.configures, before, "nothing before the release");
+        server.on_server(|h| {
+            h.button(BTN_LEFT, ButtonState::Released);
+            h.key(ALT, KeyState::Released);
+            assert_eq!(h.mode_of(1), Some(Mode::Floating));
+            let layout = &h.server.state.windows.layout;
+            assert!(!layout.is_lifted(WindowId(1)));
+            assert_eq!(layout.decoration(WindowId(1)), Decoration::FULL);
+            assert!(drawn(h, 1).0.bar, "the bar with the release");
+            layout.check_invariants();
+        });
+        c.roundtrip();
+        server.on_server(|_| {});
+        c.roundtrip();
+        assert_eq!(
+            c.events.configures,
+            before + 1,
+            "one configure, at the release"
+        );
+        let (cw, ch) = size(&c, &w);
+        assert_eq!(cw, tile.0);
+        assert!(ch < tile.1, "the bar takes its height: {ch}");
+        assert!(!c.events.tiled);
+        c.ack_and_commit(&w);
+        // A floating window's drag keeps its bar.
+        server.on_server(|h| {
+            let outer = h.rect_of(1).expect("floating");
+            let (x, y) = (f64::from(outer.x + 100), f64::from(outer.y + 100));
+            h.pointer_to(x, y);
+            h.key(ALT, KeyState::Pressed);
+            h.button(BTN_LEFT, ButtonState::Pressed);
+            h.pointer_to(x + 30.0, y + 20.0);
+            assert!(!h.server.state.windows.layout.is_lifted(WindowId(1)));
+            assert!(drawn(h, 1).0.bar, "a floating window keeps its bar");
+            h.button(BTN_LEFT, ButtonState::Released);
+            h.key(ALT, KeyState::Released);
+            assert!(drawn(h, 1).0.bar);
         });
     });
 }

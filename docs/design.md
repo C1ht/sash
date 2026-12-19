@@ -2149,3 +2149,13 @@ previews", owner, 2026-12-18; logical px at 1x; PROPOSAL where marked)
   rows (kept from the earlier menu), Close window.
 - Keys: Up and Down move, Enter chooses, Delete closes the window on the row with the
   focus, Esc closes the menu. A choice, a press outside or Esc closes it.
+
+APPS AT SMALL WINDOW SIZES (owner, 2026-12-19; logical px at 1x; all PROPOSAL)
+- Scroll bar of a scroll container: the long menu's bar (3 wide, the faint text tone,
+  radius 1.5), inset 5 from the right, top and bottom (the inset is PROPOSAL); shown
+  only while the content overflows.
+- A list or folder area keeps at least 233 wide (System monitor, Files): a side pane
+  hides before it goes under.
+- Process names keep at least 144 (System monitor): figure columns drop from the right.
+- Software's Discover banner shows its picture only on a page at least
+  34 + 270 + 34 + 144 + 118 wide (270 for its text and buttons).

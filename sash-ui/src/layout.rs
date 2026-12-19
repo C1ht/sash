@@ -7,8 +7,13 @@
 //! children share what is left by weight: each gets the floor of its share and the
 //! remaining pixels go one at a time to the first flex children, so the children and
 //! the spacing cover the inner space exactly whenever one child is flexible and the
-//! rest fits. Every child rectangle is cut to its parent's inner rectangle, so nothing
-//! lies outside its parent even when the content does not fit.
+//! rest fits. A child's frame is cut to its parent's inner width (a label gets its
+//! ellipsis), never its height: a child that does not fit keeps its height and gets a
+//! clip, the part of it that shows, so it is drawn cut, not squashed or piled at its
+//! parent's edge. A scroll container (`Node::scrolls`) lays its children out at their
+//! own height, moved up by its offset, and clips them to itself. What shows of every
+//! node (`Node::rect`) lies inside its parent's, so nothing shows outside its parent
+//! even when the content does not fit.
 
 use std::collections::HashMap;
 
@@ -48,7 +53,12 @@ pub(crate) fn layout(tree: &mut Tree, area: Rect, measure: &mut Measure) {
     let mut content = HashMap::new();
     let root = tree.root();
     content_size(tree, root, measure, &mut content);
-    place(tree, root, area, &content);
+    tree.scroll_max.clear();
+    place(tree, root, area, None, &content);
+    // Offsets of scroll containers no longer in the tree are forgotten.
+    let live = std::mem::take(&mut tree.scroll_max);
+    tree.scrolls.retain(|k, _| live.contains_key(k));
+    tree.scroll_max = live;
 }
 
 fn content_size(
@@ -145,7 +155,11 @@ fn cross(size: Size, content: i32, align: Align, start: i32, space: i32) -> (i32
         Size::Content if align == Align::Stretch => space,
         Size::Content => content,
     };
+    // A child longer than the space is centred on it, whatever the alignment, so a
+    // label a pixel taller than its row keeps its text where it was when children were
+    // squashed to their parent.
     let offset = match align {
+        _ if len > space => (space - len) / 2,
         Align::Start | Align::Stretch => 0,
         Align::Center => (space - len) / 2,
         Align::End => space - len,
@@ -153,15 +167,44 @@ fn cross(size: Size, content: i32, align: Align, start: i32, space: i32) -> (i32
     (start + offset, len)
 }
 
-fn place(tree: &mut Tree, id: NodeId, rect: Rect, content: &HashMap<NodeId, (i32, i32)>) {
+fn place(
+    tree: &mut Tree,
+    id: NodeId,
+    frame: Rect,
+    clip: Option<Rect>,
+    content: &HashMap<NodeId, (i32, i32)>,
+) {
     let Some(node) = tree.get_mut(id) else { return };
-    node.rect = rect;
+    node.frame = frame;
+    node.clip = clip;
+    let shown = clip.map_or(frame, |c| cut(frame, c));
+    node.rect = shown;
     let Kind::Container(c) = &node.kind else {
         return;
     };
-    let (axis, spacing, align) = (c.axis, c.spacing, c.align);
-    let area = inner(rect, c.padding);
+    let (axis, spacing, align, padding, scroll) = (c.axis, c.spacing, c.align, c.padding, c.scroll);
     let children = node.children.clone();
+    // A scroll container lays its content out at its own height (at least its frame's),
+    // moved up by the offset, and its children show only inside what shows of it.
+    let (laid, inner_clip) = match scroll {
+        Some(key) => {
+            let tall = content.get(&id).map_or(0, |c| c.1).max(frame.h);
+            let max = tall - frame.h;
+            let offset = tree.scrolls.get(key).copied().unwrap_or(0).clamp(0, max);
+            if offset == 0 {
+                tree.scrolls.remove(key);
+            } else {
+                tree.scrolls.insert(key, offset);
+            }
+            tree.scroll_max.insert(key, max);
+            (
+                Rect::new(frame.x, frame.y - offset, frame.w, tall),
+                Some(shown),
+            )
+        }
+        None => (frame, clip),
+    };
+    let area = inner(laid, padding);
     // Placed children (`Node::at`) are laid out last, at their own size.
     let (placed, children): (Vec<NodeId>, Vec<NodeId>) = children
         .into_iter()
@@ -259,7 +302,8 @@ fn place(tree: &mut Tree, id: NodeId, rect: Rect, content: &HashMap<NodeId, (i32
         }
     }
     for (&child, rect) in children.iter().zip(rects) {
-        place(tree, child, clip(rect, area), content);
+        let (frame, clip) = fit(rect, area, inner_clip, scroll.is_some());
+        place(tree, child, frame, clip, content);
     }
     for child in placed {
         let Some(n) = tree.get(child) else { continue };
@@ -271,12 +315,28 @@ fn place(tree: &mut Tree, id: NodeId, rect: Rect, content: &HashMap<NodeId, (i32
             fixed_or(n.width, cw),
             fixed_or(n.height, ch),
         );
-        place(tree, child, clip(rect, area), content);
+        let (frame, clip) = fit(rect, area, inner_clip, scroll.is_some());
+        place(tree, child, frame, clip, content);
     }
 }
 
+/// A child's frame and clip from the rectangle its parent gave it in `area` (the
+/// parent's inner rectangle): the frame is cut to the area's width only; a child that
+/// does not lie inside the area (or sits in a scroll container) is clipped to the area
+/// within the parent's own clip.
+fn fit(rect: Rect, area: Rect, clip: Option<Rect>, scrolled: bool) -> (Rect, Option<Rect>) {
+    let wide = cut(rect, Rect::new(area.x, rect.y, area.w, rect.h.max(0)));
+    let frame = Rect::new(wide.x, rect.y, wide.w, rect.h.max(0));
+    let fits = frame.w == rect.w.max(0) && frame.y >= area.y && frame.y + frame.h <= area.bottom();
+    if fits && !scrolled {
+        return (frame, clip);
+    }
+    let bound = clip.map_or(area, |c| cut(area, c));
+    (frame, Some(bound))
+}
+
 /// `rect` cut to `area`, each axis on its own (a child with no height keeps its width).
-fn clip(rect: Rect, area: Rect) -> Rect {
+fn cut(rect: Rect, area: Rect) -> Rect {
     let span = |start: i32, len: i32, lo: i32, hi: i32| {
         let a = start.clamp(lo, hi);
         let b = (start + len.max(0)).clamp(lo, hi);

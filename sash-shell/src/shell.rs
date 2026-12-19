@@ -884,11 +884,11 @@ impl Shell {
         self.icon_rects = now;
     }
 
-    fn save_pins(&self) {
-        if let Some(dir) = &self.state_dir
-            && let Err(err) = pins::save(&dir.join(pins::FILE), &self.apps.pinned_ids())
-        {
-            eprintln!("sash-shell: pins not saved: {err}");
+    /// On the state-writer thread, so a busy disk never holds the dock.
+    fn save_pins(&mut self) {
+        if let Some(dir) = &self.state_dir {
+            let path = dir.join(pins::FILE);
+            self.saver.save(path, pins::text(&self.apps.pinned_ids()));
         }
     }
 
@@ -2048,9 +2048,10 @@ impl Shell {
                     }
                 }
                 Request::Floating(floating) => {
-                    // Tile all or float all on this monitor, and its default mode for
-                    // new windows (owner, 2026-12-19); sash-wm answers with the layout
-                    // event (the default mode, also when Settings changes it).
+                    // Tile all or float all on the shown workspace, and its mode for
+                    // new windows (owner, 2026-12-19: per workspace); sash-wm answers
+                    // with the layout event (the shown workspace's mode, also after a
+                    // workspace switch).
                     self.layout_floating = floating;
                     ctl.set_layout(floating);
                 }

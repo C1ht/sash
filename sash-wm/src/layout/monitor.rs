@@ -48,6 +48,11 @@ struct WindowState {
     /// Minimized (docs/plan.md, "Usable desktop", decision 6): not drawn, not hit, never
     /// focused; with where it returns to.
     minimized: Option<Restore>,
+    /// A tile lifted by a mouse move (owner, 2026-12-19): it floats only for the drag
+    /// and is still a tile, so it is drawn and configured as one: no bar, the tiled
+    /// states, its size untouched. Cleared when the drag ends (mod+F during the drag
+    /// gives the bar at the release) and whenever its mode changes.
+    lifted: bool,
 }
 
 /// Where a minimized window returns to.
@@ -100,7 +105,9 @@ impl WindowState {
     /// The decorations while floating: a bar and border, or only the border for a
     /// client that draws its own.
     fn floating_decoration(&self) -> Decoration {
-        if self.server_side && !self.integrated {
+        // A lifted tile has a tile's decoration (owner, 2026-12-19): bars only on
+        // windows that really float.
+        if self.server_side && !self.integrated && !self.lifted {
             Decoration::FULL
         } else {
             Decoration::BORDER
@@ -184,7 +191,10 @@ pub struct MonitorLayout {
     /// The usable area: the output minus layer-shell reservations (layers.rs). Tiles,
     /// snap zones, maximize, the 64 px rule and the top-edge rule use it.
     area: Rect,
+    /// This workspace's mode: how new windows open here (owner, 2026-12-19).
     default_mode: Mode,
+    /// The user chose `default_mode` (quick settings' Layout switch).
+    mode_chosen: bool,
     tree: BspTree,
     floating: FloatingLayout,
     windows: BTreeMap<WindowId, WindowState>,
@@ -222,6 +232,7 @@ impl MonitorLayout {
             output: area,
             area,
             default_mode: Mode::Tiled,
+            mode_chosen: false,
             tree: BspTree::new(area),
             floating: FloatingLayout::new(area),
             windows: BTreeMap::new(),
@@ -458,12 +469,27 @@ impl MonitorLayout {
         self.zones.get(zone).map(|z| z.rect(self.area))
     }
 
+    /// This workspace's mode (owner, 2026-12-19: per workspace): how new windows open
+    /// here.
     pub fn default_mode(&self) -> Mode {
         self.default_mode
     }
 
+    /// Sets this workspace's mode (a new workspace's start, tests).
     pub fn set_default_mode(&mut self, mode: Mode) {
         self.default_mode = mode;
+    }
+
+    /// Quick settings' Layout switch (owner, 2026-12-19): this workspace's mode, chosen
+    /// by the user, so the setting no longer changes it even while it is empty.
+    pub fn choose_mode(&mut self, mode: Mode) {
+        self.default_mode = mode;
+        self.mode_chosen = true;
+    }
+
+    /// Whether the mode was chosen with `choose_mode`.
+    pub fn mode_chosen(&self) -> bool {
+        self.mode_chosen
     }
 
     #[cfg(any(test, feature = "debug-record"))]
@@ -490,8 +516,9 @@ impl MonitorLayout {
     }
 
     /// A layout with no windows and this one's monitor settings: the output, the
-    /// usable area, the default mode, the snap zones, the gaps and the radius (a new
-    /// workspace on the same monitor).
+    /// usable area, the snap zones, the gaps and the radius (a new workspace on the same
+    /// monitor). Its mode is this one's until the caller sets it (workspaces.rs: the
+    /// monitor's default mode); it is not chosen.
     pub fn empty_like(&self) -> Self {
         let mut empty = Self::new(self.output);
         empty.area = self.area;
@@ -722,6 +749,7 @@ impl MonitorLayout {
             maximized_tiled: false,
             moved: false,
             minimized: None,
+            lifted: false,
         };
         let mode = state.mode();
         self.windows.insert(window, state);
@@ -1260,6 +1288,13 @@ impl MonitorLayout {
                 tiled: Edges::ALL,
                 ..plain
             },
+            // A lifted tile keeps a tile's states (owner, 2026-12-19): the lift sends
+            // its client nothing new.
+            Mode::Floating if state.lifted => Presentation {
+                size: rect.and_then(size),
+                tiled: Edges::ALL,
+                ..plain
+            },
             Mode::Floating => Presentation {
                 size: rect.and_then(size),
                 tiled: self
@@ -1561,6 +1596,9 @@ impl MonitorLayout {
 
     fn set_own_mode(&mut self, window: WindowId, mode: Mode) {
         if let Some(state) = self.windows.get_mut(&window) {
+            if state.own_mode != mode {
+                state.lifted = false;
+            }
             state.own_mode = mode;
             let effective = state.mode();
             self.tree.set_mode(window, effective);
@@ -1887,6 +1925,19 @@ impl MonitorLayout {
         true
     }
 
+    /// Marks a tile floated for a mouse move as lifted, or not (owner, 2026-12-19): see
+    /// `WindowState::lifted`. Only a floating window that is not forced can be lifted.
+    pub fn set_lifted(&mut self, window: WindowId, lifted: bool) {
+        if let Some(state) = self.windows.get_mut(&window) {
+            state.lifted = lifted && state.mode() == Mode::Floating && !state.forced;
+        }
+    }
+
+    /// Whether the window is a lifted tile (see `set_lifted`).
+    pub fn is_lifted(&self, window: WindowId) -> bool {
+        self.windows.get(&window).is_some_and(|s| s.lifted)
+    }
+
     /// mod+Shift+F: every tiled window floats at its current tile, or in its zone if
     /// it was snapped before tile-all.
     pub fn float_all(&mut self) {
@@ -1994,7 +2045,13 @@ impl MonitorLayout {
             state.snap = None;
         }
         let limits = state.outer_limits();
-        let (w, h) = limits.clamp((rect.w, rect.h));
+        // A lifted tile keeps its tile's size (it may be under the client's minimum;
+        // owner, 2026-12-19: the lift changes nothing for its client).
+        let (w, h) = if state.lifted {
+            (rect.w, rect.h)
+        } else {
+            limits.clamp((rect.w, rect.h))
+        };
         let rect = Rect::new(rect.x, rect.y, w, h);
         #[cfg(test)]
         let dragged = dragged && !self.strict_top;
@@ -2263,6 +2320,10 @@ impl MonitorLayout {
                     !state.limits.is_fixed(),
                     "fixed-size {window:?} is snapped or maximized"
                 );
+            }
+            if state.lifted {
+                assert_eq!(state.mode(), Mode::Floating, "lifted {window:?} floats");
+                assert!(state.snap.is_none(), "lifted {window:?} is not snapped");
             }
         }
         if let Some(f) = self.fullscreen {

@@ -229,7 +229,8 @@ pub struct Quick {
     pub wifi: Option<QuickWifi>,
     /// Bluetooth (None: unavailable).
     pub bluetooth: Option<QuickBluetooth>,
-    /// New windows float (the setting default_mode); false: they tile.
+    /// New windows on the shown workspace float (its own mode; owner, 2026-12-19);
+    /// false: they tile.
     pub floating: bool,
 }
 

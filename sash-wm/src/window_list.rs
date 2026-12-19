@@ -326,7 +326,8 @@ impl Sash {
                 }
             }
         }
-        // Quick settings' Layout switch shows the default mode (owner, 2026-12-19).
+        // Quick settings' Layout switch shows the shown workspace's mode (owner,
+        // 2026-12-19): sent when it changes, a workspace switch included.
         let layout = self.windows.layout.default_mode();
         if self.window_list.sent_layout != Some(layout) {
             self.window_list.sent_layout = Some(layout);
@@ -700,10 +701,10 @@ impl Dispatch<SashShellV1, ()> for Sash {
                     Mode::Floating => state.windows.layout.float_all(),
                     Mode::Tiled => state.windows.layout.tile_all(),
                 }
-                // It also sets the default mode, so new windows open that way, kept
-                // and shown in Settings (owner, 2026-12-19; it was float all or tile
-                // all only).
-                state.set_default_mode_setting(mode);
+                // It also sets the shown workspace's mode, so new windows there open
+                // that way (owner, 2026-12-19: per workspace, session only); the setting
+                // (the mode new workspaces start in) is left alone.
+                state.windows.layout.choose_mode(mode);
                 state.arrange();
                 state.refresh_window_list();
             }

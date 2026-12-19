@@ -16,7 +16,7 @@ use std::{
 };
 
 use sash_files::{
-    app::{FilesApp, Place},
+    app::{FilesApp, MIN_WINDOW, Place},
     io::{self, Item, Reply, Request, ThumbKey},
     listing::{Entry, Kind},
     mime::Mime,
@@ -1363,4 +1363,95 @@ fn recent_follows_the_privacy_setting() {
     app.go(Place::Recent);
     assert_eq!(app.place, Place::Recent);
     assert!(app.ui.issues().is_empty(), "{:?}", app.ui.issues());
+}
+
+/// Draws the window at `w` x `h` (scale 1).
+fn draw_at(ui: &mut sash_ui::Ui, w: i32, h: i32) -> Vec<u8> {
+    let (w, h) = (w as u32, h as u32);
+    let mut pixels = vec![0u8; (w * h * 4) as usize];
+    let mut canvas =
+        Canvas::new(&mut pixels, w, h, Rect::new(0, 0, w as i32, h as i32)).expect("canvas");
+    canvas.clear();
+    ui.draw(&mut canvas);
+    pixels
+}
+
+/// Windows of any size (owner, 2026-12-19): nothing shows outside its parent or the
+/// window; with `reach`, Tab brings every control it stops at into view.
+fn check_fits(ui: &mut sash_ui::Ui, what: &str, reach: bool) {
+    let issues = ui.layout_issues();
+    assert!(issues.is_empty(), "{what}: {issues:?}");
+    if !reach {
+        return;
+    }
+    let mut seen = Vec::new();
+    for _ in 0..120 {
+        ui.key(sash_ui::Key::Tab, std::time::Duration::ZERO);
+        let Some(f) = ui.focused() else { break };
+        if seen.contains(&f) {
+            break;
+        }
+        seen.push(f);
+        assert!(
+            ui.fully_shown(f),
+            "{what}: control {} not in view: {:?}",
+            seen.len(),
+            ui.tree().get(f).map(|n| (n.frame(), n.clip()))
+        );
+    }
+}
+
+/// Sizes tiling can give: narrow, short, wide and short, and a size at the minimum.
+const SIZES: [(i32, i32); 6] = [
+    (400, 300),
+    (640, 400),
+    (720, 480),
+    (900, 300),
+    (2560, 400),
+    (1280, 360),
+];
+
+#[test]
+fn the_window_fits_any_size() {
+    let s = Scratch::new("fits-any");
+    let home = home(&s.0);
+    for (w, h) in SIZES {
+        for grid in [true, false] {
+            let (loader, mime) = fixtures(&s.0);
+            let mut app = app(&s.0, &home, mime, loader);
+            if !grid {
+                let list = app.control("List view").expect("the list button");
+                click(&mut app, list, Duration::ZERO);
+            }
+            app.set_size((w, h));
+            // Narrower than the minimum width the folder is cut, and a window too short
+            // for one grid cell under its heading shows the cell cut (known limits).
+            let reach = w >= MIN_WINDOW.0 as i32 && h >= 360;
+            check_fits(&mut app.ui, &format!("grid {grid} at {w}x{h}"), reach);
+        }
+    }
+}
+
+/// Goldens at small sizes: the details pane left out on a narrow window, the sidebar
+/// and the pane scrolled on a short one (looked at before keeping).
+#[test]
+fn small_window_goldens() {
+    let s = Scratch::new("small");
+    let home = home(&s.0);
+    for (w, h) in [(640, 400), (900, 300)] {
+        let (loader, mime) = fixtures(&s.0);
+        let mut app = app(&s.0, &home, mime, loader);
+        let scan = index_of(&app, "Scan 2026-04-03.png");
+        let node = app.item_node(scan).expect("the picture shows");
+        click(&mut app, node, Duration::from_secs(5));
+        app.set_size((w, h));
+        app.ui.set_scroll_offset("files.sidebar", 60);
+        app.ui.set_scroll_offset("files.details", 100);
+        golden(
+            &format!("files-small-{w}x{h}-dark-x1"),
+            &draw_at(&mut app.ui, w, h),
+            w as u32,
+            h as u32,
+        );
+    }
 }

@@ -115,14 +115,17 @@ fn monitor_settings_are_shared_and_bulk_actions_are_per_workspace() {
     open(&mut ws, 1);
     ws.switch(1);
     open(&mut ws, 2);
-    ws.set_default_mode(Mode::Floating);
+    // The default mode (owner, 2026-12-19) is only what new workspaces start in: the
+    // workspaces in use keep theirs, the unused one at the end takes it.
+    ws.set_new_mode(Mode::Floating);
     ws.set_geometry(AREA, Rect::new(0, 0, 1920, 970));
     ws.set_gaps(Gaps::new(21, 13));
     ws.set_radius(8);
     assert_eq!(ws.get(0).expect("first").gaps(), Gaps::new(21, 13));
     assert_eq!(ws.get(0).expect("first").radius(), 8);
     ws.check_invariants();
-    assert_eq!(ws.get(0).expect("first").default_mode(), Mode::Floating);
+    assert_eq!(ws.get(0).expect("first").default_mode(), Mode::Tiled);
+    assert_eq!(ws.get(1).expect("second").default_mode(), Mode::Tiled);
     assert_eq!(ws.get(0).expect("first").area(), Rect::new(0, 0, 1920, 970));
     assert_eq!(ws.get(2).expect("empty").default_mode(), Mode::Floating);
     // Float all on workspace 2 leaves workspace 1 tiled.
@@ -242,4 +245,43 @@ fn a_tile_with_little_room_on_the_target_still_tiles() {
     assert_eq!(target.mode(id(1)), Some(Mode::Tiled), "tiled, though small");
     assert_eq!(target.rect_of(id(2)), Some(Rect::new(0, 0, 225, 300)));
     assert_eq!(target.rect_of(id(1)), Some(Rect::new(225, 0, 225, 300)));
+}
+
+/// The layout mode is per workspace (owner, 2026-12-19): choosing one changes only the
+/// shown workspace and new windows there follow it; a new workspace starts in the
+/// default mode, not the shown one's; an empty workspace whose mode was chosen keeps it
+/// when the default changes.
+#[test]
+fn each_workspace_has_its_own_mode_and_new_ones_start_in_the_default() {
+    let mut ws = workspaces();
+    open(&mut ws, 1);
+    ws.choose_mode(Mode::Floating);
+    open(&mut ws, 2);
+    assert_eq!(
+        ws.mode(id(2)),
+        Some(Mode::Floating),
+        "opens in the workspace's mode"
+    );
+    ws.check_invariants();
+    // The next workspace starts tiled (the default), not floating like the first.
+    ws.switch(1);
+    assert_eq!(ws.default_mode(), Mode::Tiled);
+    open(&mut ws, 3);
+    assert_eq!(ws.mode(id(3)), Some(Mode::Tiled));
+    assert_eq!(ws.get(0).expect("first").default_mode(), Mode::Floating);
+    // The new empty one (3) is unused: the default reaches it.
+    ws.set_new_mode(Mode::Floating);
+    assert_eq!(ws.get(2).expect("empty").default_mode(), Mode::Floating);
+    assert_eq!(ws.get(1).expect("second").default_mode(), Mode::Tiled);
+    ws.check_invariants();
+    // Chosen while shown and empty, it keeps its mode.
+    ws.switch(2);
+    ws.choose_mode(Mode::Tiled);
+    ws.set_new_mode(Mode::Floating);
+    assert_eq!(ws.default_mode(), Mode::Tiled);
+    ws.check_invariants();
+    open(&mut ws, 4);
+    assert_eq!(ws.mode(id(4)), Some(Mode::Tiled));
+    assert_eq!(ws.get(3).expect("new empty").default_mode(), Mode::Floating);
+    ws.check_invariants();
 }

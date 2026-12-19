@@ -44,6 +44,7 @@ pub(super) const SHORTCUTS: &[(&str, &str)] = &[
     ("Super+Shift+E", "Quit sash-wm"),
     ("Ctrl+Shift+Escape", "Open the System monitor (from anywhere, also when an app has frozen the pointer)"),
     ("Print", "Open the screenshot tool: an area, a window or the screen, then Capture (Escape closes)"),
+    ("Super+Shift+S", "Open the screenshot tool, as Print does (for keyboards without a Print key)"),
     ("Shift+Print", "Screenshot of the whole screen at once: saved to Pictures/Screenshots and copied"),
     ("Alt+Print", "Screenshot of the focused window"),
     ("Super+Return", "Start a terminal (recovery: also when the shell is not running)"),

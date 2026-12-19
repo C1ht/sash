@@ -89,13 +89,7 @@ fn a_floating_window_takes_the_size_it_asks_for() {
         .state
         .privileged_connection_for_tests_as(Role::Calculator);
     harness.run_with_remote(move |server| {
-        server.on_server(|h| {
-            h.server
-                .state
-                .windows
-                .layout
-                .set_default_mode(Mode::Floating)
-        });
+        server.on_server(|h| h.server.state.windows.layout.set_new_mode(Mode::Floating));
         let mut rt =
             Runtime::connect(stream, Grower::default(), |a, ctl| a.start(ctl)).expect("the window");
         pump(&mut rt, "the window", |rt| rt.size(1).is_some());

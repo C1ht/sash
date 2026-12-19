@@ -4947,3 +4947,139 @@ dimensions"). Values in docs/design.md, "SCREENSHOT TOOL (mockup 56)".
   screenshot-tool-{area,window,screen,menu,empty}-{dark,light}-x1,
   screenshot-countdown-{dark,light}-x1, screenshot-card-{dark,light}-x1; no
   accessibility issue); sash-theme `the_screenshot_tool_tokens_are_the_spec`.
+
+## Per-workspace layout, no bar on a lifted tile, Super+Shift+S (owner, 2026-12-19)
+
+Four requests from the owner, all decided by the owner. Built in sash-wm, with comments
+in sash-shell, one row's text in sash-settings and the generated shortcut list. No new
+setting, no new protocol request or version, no new crate.
+
+### No bar on a lifted tile
+
+- A tile moved with the mouse (mod+left drag, a bar drag of a maximized tile, an app's
+  own move) still floats for the drag (`float_in_place`, its sibling takes the space,
+  `Drag::retile`), but is marked lifted (`WindowState::lifted`, set by `begin_drag` when
+  `Drag::keeps_tile`). Server-side bars show only on windows that really float.
+- While lifted, `floating_decoration` (and so `decoration()`, the drawing, the
+  hit-testing, the title and the dim) is a tile's: the outline only, the radius and the
+  dim as for any tile. `presentation()` keeps the tiled states and the size is the
+  visible tile rectangle as before, so the lift sends the client no configure at all
+  (the content never jumps); `place_floating` does not clamp a lifted tile to its
+  limits (a tile may be under its client's minimum) and `adopt_client_size` leaves it.
+- `end_drag` clears the lift before anything else, on every way a drag ends. A tile
+  dropped is a tile again; one mod+F chose to float gets its bar with the release (one
+  configure: the bar's height comes off the client). A mode change also clears it.
+- Floating windows' drags keep their bar. Old replays (`old_drops`) never lift.
+
+### Quick settings' Layout switch is per workspace
+
+- Each workspace's `MonitorLayout::default_mode` is now that workspace's own mode: how
+  new windows open there. `Workspaces` keeps `new_mode`, the monitor's default mode (the
+  setting `default_mode`, unchanged on the closed list): the mode a new workspace
+  starts in, the first one at boot included. `normalize` makes the empty workspace at
+  the end in `new_mode` (before: a copy of the shown workspace's).
+- `sash_shell_v1.set_layout` floats all or tiles all on the shown workspace as before and
+  sets that workspace's mode (`MonitorLayout::choose_mode`, which marks it chosen); it no
+  longer writes the setting (`set_default_mode_setting` is now only Settings' path and
+  the debug toggle's). Session only: nothing is stored.
+- `sash_shell_v1.layout` is the shown workspace's mode, sent when it changes: after
+  set_layout, after a workspace switch (`workspace_shown` refreshes the shell), and when
+  the setting reaches the shown workspace.
+- Settings' default mode (`Workspaces::set_new_mode`) reaches only workspaces made after
+  the change and the empty one waiting at the end, unless its mode was chosen with the
+  switch; the workspaces in use keep theirs. Decided: the shown workspace takes it when
+  it is that unused one (at boot, the first workspace).
+- Float all and tile all by keybind still act on the shown workspace only and do not
+  change its mode (as before: decided; the switch is the one way to choose a mode).
+- The debug toggle (mod+Ctrl+D) toggles the setting (read from the settings value, no
+  longer from the shown workspace).
+- The XML descriptions of set_layout and layout say the new meaning (same version, as
+  for the 2026-12-19 change before it).
+
+### Default layout in Settings
+
+- The Desktop and dock page's row "New windows open" is now "Default layout", detail
+  "How new workspaces start; quick settings' Layout changes the shown workspace", found
+  by "tiled floating tiling new windows workspaces". The key is still `default_mode`.
+
+### Super+Shift+S
+
+- mod+Shift+S (Super+Shift+S on a real session, Alt+Shift+S nested) opens the screenshot
+  tool exactly like Print (`Action::Screenshot(Kind::Region)`), for keyboards without a
+  Print key. The chord was free; global like Print; nothing while locked (no keybind
+  is). docs/keybinds.md and Settings' shortcut list are generated from the table.
+
+### Tests
+
+- sash-wm tests::decorations `a_lifted_tile_has_no_bar_and_its_client_is_told_nothing`,
+  `mod_f_during_the_drag_gives_the_bar_at_the_release` (a floating drag keeps its bar).
+- Per workspace: tests::shell_protocol
+  `the_layout_switch_floats_tiles_and_sets_the_workspaces_mode` (replaces
+  `the_layout_switch_floats_tiles_and_sets_the_default_mode`), tests::workspace_shell
+  `the_layout_switch_is_per_workspace` (replaces
+  `the_layout_shows_the_default_mode_on_every_workspace`), layout::workspaces::tests
+  `each_workspace_has_its_own_mode_and_new_ones_start_in_the_default` (new) and
+  `monitor_settings_are_shared_and_bulk_actions_are_per_workspace` (the default reaches
+  only the unused workspace), the workspace proptests (a Choose operation; the default
+  mode op sets `new_mode`; the invariant: an unused, unchosen last workspace is in the
+  default mode). tests::dnd, tests::window_size and tests::placement set the mode they
+  need through `set_new_mode` or `choose_mode`.
+- Keys: keybinds `the_screenshot_keys`, tests::screenshots
+  `the_keys_ask_for_their_screenshot` and `nothing_is_taken_while_locked`.
+
+## Apps that fit any window size (owner, 2026-12-19)
+
+The owner: shrinking Settings vertically made everything overlap instead of scroll, and
+System monitor and the other apps were worse. Tiling gives windows any shape (400 x 300,
+2560 x 400), so every first-party app has to lay out at any size.
+
+- The shared cause, in sash-ui's layout: every child rectangle was cut to its parent on
+  both axes, so a child past a column's bottom got height 0 at the parent's bottom edge,
+  while drawing used each widget's natural size. Everything that did not fit piled up at
+  the bottom edge, drawn over each other; lists squeezed to width 0 still drew their
+  icons. There was no scroll container (apps paged their own long lists).
+- The mechanism (sash-ui):
+  - A node has a `frame` (where layout put it: cut to its parent's width, so labels keep
+    their ellipsis, never cut in height), a `clip` (set below a scroll container or where
+    an ancestor did not fit) and `rect` = frame ∩ clip, what shows, used by hit-testing
+    and damage. Drawing narrows the canvas to the clip and skips what is clipped away, so
+    nothing draws over other content or outside its area: what does not fit is cut, never
+    squashed. A child taller (or wider) than its row's cross axis is centred on it,
+    whatever the row's alignment, so text sits where it did when children were squashed.
+  - `Node::scrolls(key)` makes a container scroll vertically. Offsets are kept by key
+    across page rebuilds and kept in range; a key gone from the tree is forgotten. The
+    wheel scrolls the innermost container under the pointer that can still move that way
+    (else the app gets `UiEvent::Scroll` as before). A keyboard focus move scrolls the
+    focused widget and its ring into view; Page Up and Page Down scroll the container
+    holding the focus by its height less 34.
+  - The scroll bar is the long menu's: 3 px, the faint text tone, radius 1.5, 5 px in from
+    the right, top and bottom (PROPOSAL: the inset), as long as the part shown, only while
+    the content overflows.
+  - Tests: `Ui::layout_issues` (no widget shown outside its parent or the window) and
+    `Ui::fully_shown`.
+- Per app (the declared minimum sizes are kept: they are sensible, and tiling can go
+  below them):
+  - Settings (720 x 480): the page list and the page scroll; a new page starts at the top.
+  - System monitor (720 x 480): the sidebar, the details pane and each resource page
+    scroll; the details pane is left out (its button disabled) when the list would get
+    under 233 (PROPOSAL); figure columns are dropped from the right so names keep 144
+    (PROPOSAL).
+  - Software (720 x 480): the sidebar and the page scroll (a new page starts at the top);
+    the Discover banner leaves its picture out on a page under 34 + 270 + 34 + 144 + 118
+    (PROPOSAL: 270 for the text and its buttons); the ratings card's head is its 23 px.
+  - Files (720 x 480) and the file dialog (610 x 377): the sidebars and the details pane
+    scroll; the pane is left out (its button disabled) when the folder would get under
+    233 (PROPOSAL); a grid shows at least its heading and one line.
+  - Gallery (720 x 480): the sidebar, the viewer's details and the editor's adjustments
+    scroll; 13 px above "Set as wallpaper" when the details scroll.
+  - Calculator (377 x 518): under the top row, the display and keys (and the converter)
+    scroll.
+  - Text Editor (640 x 400): already fitted (its text area scrolls itself); covered by
+    the tests.
+- Known limits: no sideways scrolling (under an app's minimum width the page is cut at
+  its right); a window shorter than one grid cell in Files shows the cell cut; at very
+  narrow widths Software's page is small while its 233 px sidebar keeps its width.
+- Tests: per app, goldens at two small sizes (dark, scale 1) and a check over its main
+  screens (Settings: every page) at 400 x 300, 640 x 400, 720 x 480, 900 x 300,
+  2560 x 400 and 1280 x 360 that `layout_issues` is empty and, from the minimum width up,
+  that Tab brings every control into view; sash-ui's tests/scroll.rs for the mechanism.

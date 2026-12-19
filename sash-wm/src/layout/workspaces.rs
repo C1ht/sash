@@ -10,8 +10,15 @@
 //! after it.
 //!
 //! What belongs to the monitor is the same on every workspace: the output, the usable
-//! area, the default mode (a new workspace starts in it), the snap zones, the gaps and
-//! the radius. The setters here shadow `MonitorLayout`'s and set every workspace.
+//! area, the snap zones, the gaps and the radius. The setters here shadow
+//! `MonitorLayout`'s and set every workspace.
+//!
+//! The layout mode is per workspace (owner, 2026-12-19): each workspace's
+//! `MonitorLayout::default_mode` decides how new windows open there, and quick settings'
+//! Layout switch changes the shown one's (`MonitorLayout::choose_mode`). The monitor's
+//! default mode (the setting) is only what a new workspace starts with
+//! (`set_new_mode`): the first one at boot, every one made later, and the empty one
+//! waiting at the end unless its mode was chosen. Session only: nothing is stored.
 //!
 //! `Workspaces` dereferences to the shown workspace's layout, so everything that acts
 //! on "the layout" acts on the current workspace.
@@ -26,6 +33,8 @@ pub struct Workspaces {
     list: Vec<MonitorLayout>,
     /// The shown one.
     active: usize,
+    /// The mode a new workspace starts in: the monitor's default mode (the setting).
+    new_mode: Mode,
 }
 
 impl Deref for Workspaces {
@@ -45,9 +54,11 @@ impl DerefMut for Workspaces {
 impl Workspaces {
     /// One workspace, `layout` (with whatever windows it has), plus the empty one.
     pub fn new(layout: MonitorLayout) -> Self {
+        let new_mode = layout.default_mode();
         let mut workspaces = Self {
             list: vec![layout],
             active: 0,
+            new_mode,
         };
         workspaces.normalize();
         workspaces
@@ -182,7 +193,10 @@ impl Workspaces {
             i += 1;
         }
         if !self.list.last().is_some_and(MonitorLayout::is_empty) {
-            let empty = self.list[self.active].empty_like();
+            let mut empty = self.list[self.active].empty_like();
+            // In the monitor's default mode, not the shown workspace's (owner,
+            // 2026-12-19).
+            empty.set_default_mode(self.new_mode);
             self.list.push(empty);
         }
     }
@@ -222,11 +236,23 @@ impl Workspaces {
         }
     }
 
-    /// The monitor's default mode (it stays per monitor; owner, 2026-12-16).
-    pub fn set_default_mode(&mut self, mode: Mode) {
-        for layout in &mut self.list {
-            layout.set_default_mode(mode);
+    /// The monitor's default mode, the setting (owner, 2026-12-19): the mode new
+    /// workspaces start in. The empty workspace at the end takes it too unless its mode
+    /// was chosen (it has not been used yet); every other workspace keeps its own.
+    pub fn set_new_mode(&mut self, mode: Mode) {
+        self.new_mode = mode;
+        if let Some(last) = self.list.last_mut()
+            && last.is_empty()
+            && !last.mode_chosen()
+        {
+            last.set_default_mode(mode);
         }
+    }
+
+    /// The mode new workspaces start in (see `set_new_mode`).
+    #[cfg_attr(not(test), expect(dead_code, reason = "tests read it"))]
+    pub fn new_mode(&self) -> Mode {
+        self.new_mode
     }
 
     /// Tests only: an older placement rule on every workspace (replays).
@@ -273,13 +299,19 @@ impl Workspaces {
             layout.check_invariants();
             assert_eq!(layout.output(), self.output(), "workspace {i}'s output");
             assert_eq!(layout.area(), self.area(), "workspace {i}'s usable area");
-            assert_eq!(layout.default_mode(), self.default_mode());
             for w in layout.windows() {
                 assert!(seen.insert(w), "{w:?} is on two workspaces");
             }
             let last = i + 1 == self.list.len();
             if last {
                 assert!(layout.is_empty(), "the last workspace is empty");
+                if !layout.mode_chosen() {
+                    assert_eq!(
+                        layout.default_mode(),
+                        self.new_mode,
+                        "an unused workspace starts in the monitor's default mode"
+                    );
+                }
             } else if i != self.active {
                 assert!(!layout.is_empty(), "hidden workspace {i} is empty");
             }

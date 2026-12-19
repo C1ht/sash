@@ -172,9 +172,14 @@ fn the_shortcut_list() {
     }
     // 36 before workspaces, plus Super+1-9, Super+Shift+1-9 and Super+scroll, the
     // three screenshot keys, the workspace switcher's four (Super+Tab,
-    // Super+Shift+Tab and the two stand-ins) and Super+J (togglesplit, 2026-12-19).
-    assert_eq!(seen.len(), 63, "{seen:?}");
+    // Super+Shift+Tab and the two stand-ins), Super+J (togglesplit, 2026-12-19) and
+    // Super+Shift+S (the screenshot tool without a Print key, 2026-12-19).
+    assert_eq!(seen.len(), 64, "{seen:?}");
     assert!(seen.iter().any(|t| t == "Super+J"), "togglesplit");
+    assert!(
+        seen.iter().any(|t| t == "Super+Shift+S"),
+        "the screenshot tool's second key"
+    );
     assert!(
         seen.iter().any(|t| t == "Super+Tab"),
         "the workspace switcher"
@@ -3172,4 +3177,90 @@ fn the_online_information_sub_page() {
     app.ui.advance(std::time::Duration::from_secs(5));
     golden("settings-privacy-online-dark-x1", &draw(&mut app), w, h);
     assert!(app.ui.issues().is_empty(), "{:?}", app.ui.issues());
+}
+
+/// Settings at a size: laid out and drawn (`draw` lays it out at WINDOW).
+fn draw_at(app: &mut SettingsApp, (w, h): (u32, u32)) -> Vec<u8> {
+    app.set_width(w);
+    View::configure(&mut app.ui, (w, h));
+    let mut pixels = vec![0u8; (w * h * 4) as usize];
+    let mut canvas =
+        Canvas::new(&mut pixels, w, h, Rect::new(0, 0, w as i32, h as i32)).expect("canvas");
+    app.ui.draw(&mut canvas);
+    pixels
+}
+
+/// Windows of any size (owner, 2026-12-19): at sizes tiling can give, on every page,
+/// nothing shows outside its parent or the window, and Tab through the page brings
+/// each control into view (the page and the page list scroll).
+#[test]
+fn every_page_fits_any_window_size() {
+    use sash_settings::app::PAGES;
+    for page in PAGES {
+        for size in [
+            (400u32, 300u32),
+            (640, 400),
+            (720, 300),
+            (900, 300),
+            (2560, 400),
+            WINDOW,
+        ] {
+            let mut app = sample();
+            app.page = page;
+            app.rebuild();
+            let _ = draw_at(&mut app, size);
+            let issues = app.ui.layout_issues();
+            assert!(issues.is_empty(), "{page:?} at {size:?}: {issues:?}");
+            // Narrower than the window's minimum width the page is cut at its right
+            // (known limit: no sideways scrolling); every control is reachable from
+            // the minimum width up.
+            if size.0 < 720 {
+                continue;
+            }
+            let mut seen = Vec::new();
+            for _ in 0..80 {
+                app.ui.key(sash_ui::Key::Tab, std::time::Duration::ZERO);
+                let _ = app.react();
+                let Some(f) = app.ui.focused() else { break };
+                if seen.contains(&f) {
+                    break;
+                }
+                seen.push(f);
+                assert!(
+                    app.ui.fully_shown(f),
+                    "{page:?} at {size:?}: control {} not in view: {:?} {:?}",
+                    seen.len(),
+                    app.ui.tree().get(f).map(|n| n.frame()),
+                    (
+                        app.ui.tree().get(f).map(|n| n.clip()),
+                        app.ui.scroll_offset("settings.page")
+                    )
+                );
+            }
+        }
+    }
+}
+
+/// Goldens at small sizes: the page cut at the window's bottom and scrolled, the page
+/// list scrolled, a scroll bar on each (looked at before keeping).
+#[test]
+fn small_window_goldens() {
+    for (size, page) in [
+        ((640u32, 400u32), Page::Appearance),
+        ((900, 300), Page::Keyboard),
+    ] {
+        let mut app = defaults();
+        app.page = page;
+        app.rebuild();
+        let _ = draw_at(&mut app, size);
+        app.ui.set_scroll_offset("settings.page", 120);
+        app.ui.set_scroll_offset("settings.nav", 60);
+        let (w, h) = size;
+        golden(
+            &format!("settings-small-{w}x{h}-dark-x1"),
+            &draw_at(&mut app, size),
+            w,
+            h,
+        );
+    }
 }

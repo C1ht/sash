@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The Desktop and dock page (mockup 41): where the dock sits (three cards), its icon
-//! size, hiding and the tray; how new windows open and behave; what opens the
+//! size, hiding and the tray; the default layout and how windows behave; what opens the
 //! launcher, workspaces (not built yet: shown as not available) and the desktop's
 //! items. Left out by the owner (2026-12-16): the gap sliders and the window buttons'
 //! side (fixed).
@@ -12,8 +12,8 @@ use sash_ui::controls;
 
 pub(super) const NEW_WINDOWS: Choice = Choice {
     key: "default_mode",
-    title: "New windows open",
-    detail: "The Layout switch in quick settings sets this too",
+    title: "Default layout",
+    detail: "How new workspaces start; quick settings' Layout changes the shown workspace",
     options: &[("tiled", "Tiled"), ("floating", "Floating")],
 };
 
@@ -240,7 +240,10 @@ pub(super) const PAGE: PageInfo = PageInfo::new(
         "autohide auto-hide",
     ),
     find("Show the tray", "status icons background"),
-    find("New windows open", "tiled floating tiling"),
+    find(
+        "Default layout",
+        "tiled floating tiling new windows workspaces",
+    ),
     find("Focus follows the pointer", "mouse sloppy"),
     find("Dim inactive windows", "shade"),
     find("Animations", "motion effects"),

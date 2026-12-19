@@ -85,6 +85,10 @@ pub struct Positions {
     /// Where they are kept (None: nowhere; tests and a session without a home).
     path: Option<PathBuf>,
     changed: bool,
+    /// Writes the file on the shell's state-writer thread (the real shell): a synced
+    /// write on a busy disk held the main loop for 3.5 s (owner's log, 2026-12-19).
+    /// None: written at once (tests).
+    saver: Option<crate::recents::Saver>,
 }
 
 /// Never the key or the hashes.
@@ -125,6 +129,7 @@ impl Positions {
             cells: HashMap::new(),
             path: None,
             changed: false,
+            saver: None,
         }
     }
 
@@ -147,6 +152,7 @@ impl Positions {
                 cells: HashMap::new(),
                 path: Some(path.to_path_buf()),
                 changed: true,
+                saver: None,
             },
             None => Self::none(),
         }
@@ -183,6 +189,7 @@ impl Positions {
             cells,
             path: None,
             changed: false,
+            saver: None,
         })
     }
 
@@ -223,6 +230,12 @@ impl Positions {
         }
     }
 
+    /// From now on the file is written on a thread of its own (the real shell).
+    pub fn write_in_background(&mut self) {
+        self.saver
+            .get_or_insert_with(crate::recents::Saver::default);
+    }
+
     /// Writes the file if something changed (once per change; a failure is one line on
     /// stderr, never a name or a path).
     pub fn save(&mut self) {
@@ -232,6 +245,13 @@ impl Positions {
         let Some(path) = &self.path else {
             return;
         };
+        if self.saver.is_some() {
+            let (path, text) = (path.clone(), self.text());
+            if let Some(saver) = &mut self.saver {
+                saver.save(path, text);
+            }
+            return;
+        }
         if let Err(err) = crate::recents::write_private(path, &self.text()) {
             eprintln!("sash-shell: the desktop's positions were not saved: {err}");
         }

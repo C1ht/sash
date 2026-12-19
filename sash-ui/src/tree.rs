@@ -240,6 +240,10 @@ pub struct Container {
     /// no hover, press or focus ring (its caret shows focus).
     pub editable: bool,
     pub name: Option<Text>,
+    /// A vertical scroll container (`Node::scrolls`): its children are laid out at
+    /// their own height and moved by the offset kept under this key, which outlives
+    /// a page built again.
+    pub scroll: Option<&'static str>,
 }
 
 #[derive(Clone, Debug)]
@@ -596,8 +600,15 @@ pub struct Node {
     pub(crate) inert: bool,
     pub(crate) parent: Option<NodeId>,
     pub(crate) children: Vec<NodeId>,
-    /// Where layout put it, logical pixels.
+    /// What shows of it, logical pixels: its frame cut by its clip.
     pub(crate) rect: Rect,
+    /// Where layout put it (logical pixels): cut to its parent's width as before, but
+    /// never cut in height, so a widget that does not fit is drawn at its own height
+    /// and cut by `clip` instead of being squashed.
+    pub(crate) frame: Rect,
+    /// The area its drawing is confined to (logical pixels): set only below a scroll
+    /// container or where an ancestor did not fit in its parent; None draws as before.
+    pub(crate) clip: Option<Rect>,
     /// Placed at this offset from its stack parent's inner corner, at its own size,
     /// above the parent's other children and taking no room in it (a menu under its
     /// control: `Node::at`).
@@ -639,6 +650,8 @@ impl Node {
             parent: None,
             children: Vec::new(),
             rect: Rect::default(),
+            frame: Rect::default(),
+            clip: None,
             at: None,
         }
     }
@@ -660,6 +673,7 @@ impl Node {
                 shows_state: false,
                 editable: false,
                 name: None,
+                scroll: None,
             }),
             Size::Content,
             Size::Content,
@@ -1146,6 +1160,18 @@ impl Node {
         self
     }
 
+    /// Makes a container scroll vertically when its content is taller than it: the
+    /// content keeps its own height, the wheel over it and focus moves inside it
+    /// scroll it, and a bar shows the part shown. `key` names the offset, kept while
+    /// the page is built again (one key per scroll container of a window). Give it a
+    /// flexible or fixed height: a content height never needs to scroll.
+    pub fn scrolls(mut self, key: &'static str) -> Self {
+        if let Kind::Container(c) = &mut self.kind {
+            c.scroll = Some(key);
+        }
+        self
+    }
+
     /// Makes a row or column one tab stop with arrow keys inside.
     pub fn group(mut self) -> Self {
         if let Kind::Container(c) = &mut self.kind {
@@ -1162,8 +1188,21 @@ impl Node {
         }
     }
 
+    /// What shows of it (logical pixels): where layout put it, cut by any scroll
+    /// container or parent it does not fit in.
     pub fn rect(&self) -> Rect {
         self.rect
+    }
+
+    /// Where layout put it (logical pixels), all of it, also the part a scroll
+    /// container or a parent too small for it cuts off.
+    pub fn frame(&self) -> Rect {
+        self.frame
+    }
+
+    /// The area its drawing is confined to, if any (logical pixels).
+    pub fn clip(&self) -> Option<Rect> {
+        self.clip
     }
 
     pub fn children(&self) -> &[NodeId] {
@@ -1253,6 +1292,11 @@ pub struct Tree {
     /// Free slots, used again before the tree grows: a page built again and again
     /// keeps the tree's size.
     free: Vec<u32>,
+    /// Scroll containers' offsets by key (logical pixels down), kept across pages
+    /// built again; layout keeps each within its container's range.
+    pub(crate) scrolls: std::collections::HashMap<&'static str, i32>,
+    /// How far each scroll container laid out can scroll (logical pixels).
+    pub(crate) scroll_max: std::collections::HashMap<&'static str, i32>,
 }
 
 impl Tree {
@@ -1263,6 +1307,8 @@ impl Tree {
                 node: Some(root),
             }],
             free: Vec::new(),
+            scrolls: std::collections::HashMap::new(),
+            scroll_max: std::collections::HashMap::new(),
         }
     }
 

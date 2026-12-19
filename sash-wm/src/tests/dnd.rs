@@ -162,13 +162,7 @@ fn a_drop_on_nothing_or_on_a_target_that_accepted_nothing_cancels() {
     let socket = harness.socket_path();
     harness.run_with_remote(move |server| {
         // Floating windows of 100x100: most of the output is empty.
-        server.on_server(|h| {
-            h.server
-                .state
-                .windows
-                .layout
-                .set_default_mode(Mode::Floating)
-        });
+        server.on_server(|h| h.server.state.windows.layout.set_new_mode(Mode::Floating));
         let mut c1 = TestClient::connect(&socket);
         c1.data_device();
         let w1 = c1.map_window();

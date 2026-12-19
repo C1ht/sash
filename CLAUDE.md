@@ -369,6 +369,9 @@ change this file without the owner's approval.
   New bundles record `"drop_rule": "sticky"`; older ones replay the old drop in test
   builds. Details: docs/plan.md ("Layout switch sets the default; dragged tiles stay
   tiled").
+- A lifted tile (a mouse move of a tile that will end tiled) has no bar and its client gets
+  no configure while dragged; only a really floating window has a bar. mod+F during the
+  drag gives the bar at the release (owner, 2026-12-19).
 - Superseded by this section: "Window manager requirements" new-windows-at-the-pointer
   bullets; M18c "minimum tile enforced from M19"; "M19b, placement at the pointer" (all
   but dividers stopping at the minimum); M19c "by the M19b rules" and "No room: it stays
@@ -666,6 +669,12 @@ change this file without the owner's approval.
   so new windows open that way. The switch shows the default mode; Settings and the
   switch stay in sync both ways; a click on the shown choice applies it again. Float all
   and tile all by keybind leave the default.
+  Superseded again (owner, 2026-12-19): the Layout switch is per workspace: float all or
+  tile all on the shown workspace and that workspace's own mode (session only), never the
+  setting; it shows the shown workspace's mode. The per-monitor default mode (Settings'
+  "Default layout", renamed from "New windows open") is the mode new workspaces start in,
+  the first one at boot included; a change reaches only later workspaces and the unused
+  empty last one. Float all and tile all by keybind leave the workspace's mode.
 - The volume arrow opens the apps playing sound: at most six rows, more scroll
   inside; a click on an app's icon mutes it.
 - Superseded (owner, 2026-12-15): quick settings gets the Now playing card from the
@@ -914,7 +923,8 @@ change this file without the owner's approval.
   most 64, never while locked) and `take_window_screenshot` (shell only, refused while
   locked). Locking closes the tool, the countdown and the card. Not built: showing the
   pointer, Save to another folder, dragging from the card. An app's Screenshot portal request
-  keeps the old region selector.
+  keeps the old region selector. mod+Shift+S opens the tool like Print, for keyboards
+  without a Print key; nothing while locked (owner, 2026-12-19).
 - Screen sharing after screenshots: ext-image-copy-capture-v1 for the shell only, the shell
   serves ScreenCast and produces the PipeWire stream (the pipewire crate, MIT; trixie
   libpipewire-0.3-dev, libspa-0.2-dev, libclang-dev to build); a picker every time; a dock
@@ -925,8 +935,10 @@ change this file without the owner's approval.
 - docs/display-workspaces-investigation.md. Dynamic per monitor: one empty workspace at the
   end; an emptied workspace closes when left (never while shown); numbers are positions.
 - Each workspace has its own tree, floating windows, focus history, snapped groups and
-  fullscreen. The default mode stays per monitor; float all, tile all and the quick
-  settings Layout switch act on the shown workspace (superseding "per monitor").
+  fullscreen. Each workspace has its own mode (owner, 2026-12-19, superseding "the
+  default mode stays per monitor"); the per-monitor default mode is what new workspaces
+  start in. Float all, tile all and the quick settings Layout switch act on the shown
+  workspace (superseding "per monitor").
 - Windows on a hidden workspace are not drawn, get no frame callbacks, get the xdg
   suspended state, hold no idle inhibition; their popups are dismissed.
 - An xdg-activation for a window on another workspace marks it needs-attention and does
@@ -2752,6 +2764,22 @@ change this file without the owner's approval.
   stopped background task's child processes are killed by PID. Build caches are not
   deleted to free space without asking (rebuilds take hours).
 - Debug builds keep line tables only (`[profile.dev] debug = "line-tables-only"`).
+- Synced state-file writes never run on a main loop (owner, 2026-12-19: a synced write of
+  the desktop's positions held the shell 3.5 s while the disk was busy): sash-wm's
+  settings file goes through its settings-writer thread (the newest text wins, what waits
+  is written at exit); the shell's recents, pins and desktop positions through its
+  state-writer thread.
+
+## Apps fit any window size (owner, 2026-12-19)
+
+- What does not fit is cut, never squashed or drawn over other content. Pages, sidebars
+  and side panes are sash-ui scroll containers (`Node::scrolls`): the wheel, Page Up and
+  Page Down, and keyboard focus scrolls into view. A side pane hides (its button
+  disabled) when the main area would go under 233. No sideways scrolling (known limit):
+  below an app's minimum width the page is cut at the right.
+- Every app has small-size goldens and a check that the layout has no issues and every
+  control can be tabbed to and is fully shown. Details: docs/plan.md ("Apps that fit any
+  window size").
 
 ## Explicit sync (owner, 2026-12-17)
 

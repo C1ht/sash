@@ -174,11 +174,13 @@ fn the_shell_shows_a_workspace_and_sends_windows() {
     });
 }
 
-/// Quick settings' Layout shows the monitor's default mode (owner, 2026-12-19), the
-/// same on every workspace: float all by its keybind leaves it, and the switch floats
-/// only the shown workspace's windows but sets the default for all of them.
+/// Quick settings' Layout is per workspace (owner, 2026-12-19): the switch floats only
+/// the shown workspace's windows and sets only its mode (new windows there follow it);
+/// the event follows the shown workspace; float all by its keybind leaves the mode; a
+/// new workspace starts in the default mode (the setting), which a change reaches only
+/// on the unused workspace at the end, unless its mode was chosen.
 #[test]
-fn the_layout_shows_the_default_mode_on_every_workspace() {
+fn the_layout_switch_is_per_workspace() {
     use crate::layout::Mode;
     use crate::tests::sash_client::shell::sash_shell_v1::Layout;
     let mut harness = Harness::new();
@@ -191,8 +193,9 @@ fn the_layout_shows_the_default_mode_on_every_workspace() {
             h.server.state.focus_window(WindowId(2));
             h.chord(&[ALT, SHIFT, TWO]);
             h.chord(&[ALT, TWO]);
-            // Float all by its keybind, on workspace 2 only: the default stays.
+            // Float all by its keybind, on workspace 2 only: its mode stays.
             h.chord(&[ALT, SHIFT, F]);
+            assert_eq!(h.server.state.windows.layout.default_mode(), Mode::Tiled);
         });
         shell.roundtrip();
         assert_eq!(shell.events.shell.layouts.last(), Some(&Layout::Tiled));
@@ -205,20 +208,78 @@ fn the_layout_shows_the_default_mode_on_every_workspace() {
             let one = layout
                 .layout_of(WindowId(1))
                 .and_then(|l| l.mode(WindowId(1)));
-            assert_eq!(one, Some(Mode::Tiled), "workspace 1 untouched");
+            assert_eq!(one, Some(Mode::Tiled), "workspace 1's window untouched");
+            let first = layout.get(0).expect("workspace 1");
+            assert_eq!(first.default_mode(), Mode::Tiled, "workspace 1's mode");
+            assert_eq!(h.server.state.settings.values.default_mode, Mode::Tiled);
+        });
+        // A new window on workspace 2 floats.
+        let mut more = TestClient::connect(&socket);
+        let _three = more.map_window();
+        more.roundtrip();
+        server.on_server(|h| {
+            assert_eq!(h.mode_of(3), Some(Mode::Floating));
             h.chord(&[ALT, ONE]);
         });
         shell.roundtrip();
         assert_eq!(
             shell.events.shell.layouts.last(),
-            Some(&Layout::Floating),
-            "the default mode is the monitor's"
+            Some(&Layout::Tiled),
+            "the switch shows workspace 1's mode"
         );
+        // A new window on workspace 1 tiles.
+        // A client of its own: window 3's configures (suspended now) would be counted.
+        let mut fourth = TestClient::connect(&socket);
+        let _four = fourth.map_window();
+        fourth.roundtrip();
         server.on_server(|h| {
+            assert_eq!(h.mode_of(4), Some(Mode::Tiled));
+            assert_eq!(
+                workspace_mode(h, 1),
+                Some(Mode::Floating),
+                "2 keeps its own"
+            );
+            // The empty workspace at the end (3) starts in the default mode.
+            h.chord(&[ALT, THREE]);
+            assert_eq!(h.server.state.windows.layout.active(), 2);
+            assert_eq!(h.server.state.windows.layout.default_mode(), Mode::Tiled);
+            // Settings' default mode reaches this unused workspace, not the others.
+            h.server.state.set_default_mode_setting(Mode::Floating);
             assert_eq!(h.server.state.windows.layout.default_mode(), Mode::Floating);
-            assert_eq!(h.mode_of(1), Some(Mode::Tiled));
+            assert_eq!(workspace_mode(h, 0), Some(Mode::Tiled));
+            assert_eq!(workspace_mode(h, 1), Some(Mode::Floating));
+        });
+        shell.roundtrip();
+        assert_eq!(shell.events.shell.layouts.last(), Some(&Layout::Floating));
+        // Chosen with the switch, the empty workspace keeps its mode against Settings.
+        shell.shell().set_layout(Layout::Tiled);
+        shell.roundtrip();
+        server.on_server(|h| {
+            h.server.state.set_default_mode_setting(Mode::Tiled);
+            h.server.state.set_default_mode_setting(Mode::Floating);
+            assert_eq!(h.server.state.windows.layout.default_mode(), Mode::Tiled);
+        });
+        let mut fifth = TestClient::connect(&socket);
+        let _five = fifth.map_window();
+        fifth.roundtrip();
+        server.on_server(|h| {
+            assert_eq!(h.mode_of(5), Some(Mode::Tiled), "the chosen mode");
+            let layout = &h.server.state.windows.layout;
+            let last = layout.get(layout.count() - 1).expect("the empty one");
+            assert!(last.is_empty());
+            assert_eq!(last.default_mode(), Mode::Floating, "starts in the setting");
         });
     });
+}
+
+/// A workspace's own mode (by index), if it exists.
+fn workspace_mode(h: &Harness, index: usize) -> Option<crate::layout::Mode> {
+    h.server
+        .state
+        .windows
+        .layout
+        .get(index)
+        .map(|l| l.default_mode())
 }
 
 /// Super+Tab held: after the quick tap the shell shows the switcher on the next

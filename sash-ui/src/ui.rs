@@ -15,6 +15,7 @@ use sash_text::{Image, TextStack};
 use crate::{
     anim::Tween,
     canvas::{Canvas, Color, to_device},
+    controls,
     damage::Damage,
     focus,
     geometry::Rect,
@@ -38,6 +39,9 @@ pub const RADIUS_FACTOR: f32 = 0.236;
 pub const MAX_RADIUS: f32 = 21.0;
 /// The spec's hand-set exception: the dock and the launcher panel.
 pub const PANEL_RADIUS: f32 = 34.0;
+/// A scroll container's bar: its distance from the container's right, top and bottom
+/// edges (PROPOSAL: the long menu's 5).
+pub const SCROLL_BAR_INSET: i32 = 5;
 
 /// The radius of a widget at `rect` (device pixels) at `scale`.
 pub fn radius(rect: Rect, scale: f32) -> f32 {
@@ -123,6 +127,11 @@ pub struct Ui {
     /// Focus moved inside a batch: the ring moves (and glides) once the batch is laid
     /// out, to where the widget ends up.
     ring_pending: bool,
+    /// Focus moved by the keyboard inside a batch: its scroll containers bring it
+    /// into view once the batch is laid out.
+    reveal_pending: bool,
+    /// Where the pointer was last (logical): the wheel scrolls what is under it.
+    pointer_at: Option<(f64, f64)>,
     /// Tests: how many times the tree was laid out.
     #[cfg(test)]
     layouts: usize,
@@ -162,6 +171,8 @@ impl Ui {
             batches: 0,
             stale: false,
             ring_pending: false,
+            reveal_pending: false,
+            pointer_at: None,
             #[cfg(test)]
             layouts: 0,
         };
@@ -218,6 +229,10 @@ impl Ui {
             self.stale = false;
             self.check();
             self.relayout();
+        }
+        if self.reveal_pending {
+            self.reveal_pending = false;
+            self.reveal_focus();
         }
         if self.ring_pending {
             self.ring_pending = false;
@@ -896,6 +911,19 @@ impl Ui {
         ))
     }
 
+    /// Where all of `id` is drawn now (logical): its frame, moved by a slide or a
+    /// lift (what shows of it is cut by its clip).
+    fn drawn_frame(&self, id: NodeId) -> Option<Rect> {
+        let r = self.tree.get(id)?.frame;
+        let (dx, dy) = self.offset(id);
+        Some(Rect::new(
+            r.x + dx.round() as i32,
+            r.y + dy.round() as i32,
+            r.w,
+            r.h,
+        ))
+    }
+
     /// `id` glides from `from` (logical) to its place over `duration`, starting at
     /// `now`. Only the drawing moves: its place counts for everything else at once.
     pub fn slide_from(&mut self, id: NodeId, from: Rect, now: Duration, duration: Duration) {
@@ -1072,9 +1100,12 @@ impl Ui {
                     }
                 }
             }
-            // Apps act on these themselves (Files: Delete moves to the Trash in F2, the
-            // page keys move the selection a page).
-            Key::Delete | Key::F2 | Key::F3 | Key::F6 | Key::PageUp | Key::PageDown => {}
+            // The page keys scroll the scroll container the focus is in a page (what
+            // shows less a line of 34); apps act on them too (Files moves its selection
+            // a page; its list is not a scroll container).
+            Key::PageUp | Key::PageDown => self.page_scroll(key == Key::PageDown),
+            // Apps act on these themselves (Files: Delete moves to the Trash in F2).
+            Key::Delete | Key::F2 | Key::F3 | Key::F6 => {}
         }
     }
 
@@ -1293,6 +1324,7 @@ impl Ui {
         self.advance(now);
         match event {
             Pointer::Motion { x, y } => {
+                self.pointer_at = Some((x, y));
                 // A held slider follows the pointer.
                 if let Some(id) = self.pressed
                     && let Some(stop) = self.slider_stop(id, x)
@@ -1304,10 +1336,12 @@ impl Ui {
                 self.set_hover(hit);
             }
             Pointer::Leave => {
+                self.pointer_at = None;
                 self.set_hover(None);
                 self.set_pressed(None);
             }
             Pointer::Press { x, y } => {
+                self.pointer_at = Some((x, y));
                 let hit = self.hit(x, y);
                 self.set_hover(hit);
                 if let Some(id) = hit {
@@ -1321,7 +1355,14 @@ impl Ui {
                     self.pressed_away = true;
                 }
             }
-            Pointer::Scroll { dy } => self.events.push(UiEvent::Scroll(dy.round() as i32)),
+            // The scroll container under the pointer that can move that way takes the
+            // wheel; else the app acts on it (its own lists).
+            Pointer::Scroll { dy } => {
+                let by = dy.round() as i32;
+                if !self.scroll_under_pointer(by) {
+                    self.events.push(UiEvent::Scroll(by));
+                }
+            }
             // Apps act on it themselves (the Text Editor's long lines).
             Pointer::ScrollSideways { .. } => {}
             // Apps act on it themselves (the dock's new window).
@@ -1397,7 +1438,204 @@ impl Ui {
         }
         self.focus = to;
         self.focus_visible = visible;
+        // A keyboard move brings the widget into view in its scroll containers.
+        if visible && to.is_some() {
+            if self.batches > 0 {
+                self.reveal_pending = true;
+            } else {
+                self.reveal_focus();
+            }
+        }
         self.update_ring();
+    }
+
+    /// Layout checks for tests (an empty list: none): every widget that shows lies
+    /// inside the window and inside what shows of its parent, at any window size.
+    pub fn layout_issues(&self) -> Vec<String> {
+        let window = Rect::sized(self.size.0, self.size.1);
+        let inside = |r: Rect, a: Rect| {
+            r.x >= a.x && r.y >= a.y && r.right() <= a.right() && r.bottom() <= a.bottom()
+        };
+        let mut out = Vec::new();
+        for id in self.tree.order() {
+            let Some(n) = self.tree.get(id) else { continue };
+            let r = n.rect;
+            if r.w <= 0 || r.h <= 0 {
+                continue;
+            }
+            if !inside(r, window) {
+                out.push(format!("{id:?} {r:?} outside the window {window:?}"));
+            }
+            if let Some(p) = n.parent.and_then(|p| self.tree.get(p))
+                && !inside(r, p.rect)
+            {
+                out.push(format!("{id:?} {r:?} outside its parent {:?}", p.rect));
+            }
+        }
+        out
+    }
+
+    /// Whether all of `id` shows (tests: a widget the keyboard moved to is in view;
+    /// one taller than its scroll container shows its top).
+    pub fn fully_shown(&self, id: NodeId) -> bool {
+        let Some(n) = self.tree.get(id) else {
+            return false;
+        };
+        let f = n.frame;
+        let area = n.clip.map_or(Rect::sized(self.size.0, self.size.1), |c| {
+            c.intersect(&Rect::sized(self.size.0, self.size.1))
+        });
+        f.w > 0
+            && f.h > 0
+            && f.x >= area.x
+            && f.y >= area.y
+            && f.right() <= area.right()
+            && (f.bottom() <= area.bottom() || (f.h > area.h && f.y == area.y))
+    }
+
+    /// The offset of the scroll container `key` (logical pixels down) and how far it
+    /// can scroll; None if no laid-out container has that key.
+    pub fn scroll_offset(&self, key: &'static str) -> Option<(i32, i32)> {
+        let max = *self.tree.scroll_max.get(key)?;
+        Some((self.tree.scrolls.get(key).copied().unwrap_or(0), max))
+    }
+
+    /// Scrolls the container `key` to `offset` (kept within its range), redrawn.
+    pub fn set_scroll_offset(&mut self, key: &'static str, offset: i32) {
+        let Some((now, max)) = self.scroll_offset(key) else {
+            return;
+        };
+        let to = offset.clamp(0, max);
+        if to == now {
+            return;
+        }
+        self.tree.scrolls.insert(key, to);
+        // Its scroll bar moves too: the container is drawn again.
+        if let Some(r) = self
+            .scroll_container(key)
+            .and_then(|id| self.tree.get(id))
+            .map(Node::rect)
+        {
+            self.mark(r);
+        }
+        if self.batches > 0 {
+            self.stale = true;
+        } else {
+            self.relayout();
+        }
+    }
+
+    fn scroll_container(&self, key: &'static str) -> Option<NodeId> {
+        self.tree.order().into_iter().find(|&id| {
+            matches!(self.tree.get(id).map(|n| &n.kind),
+                Some(Kind::Container(c)) if c.scroll == Some(key))
+        })
+    }
+
+    /// The scroll key of `id` if it is a scroll container.
+    fn scroll_key(&self, id: NodeId) -> Option<&'static str> {
+        match self.tree.get(id).map(|n| &n.kind) {
+            Some(Kind::Container(c)) => c.scroll,
+            _ => None,
+        }
+    }
+
+    /// The wheel over a scroll container: the innermost one under the pointer that
+    /// can still move that way scrolls by `by` (logical pixels). False: none could.
+    fn scroll_under_pointer(&mut self, by: i32) -> bool {
+        let Some((x, y)) = self.pointer_at else {
+            return false;
+        };
+        let (x, y) = (x.floor() as i32, y.floor() as i32);
+        let under = self.tree.order().into_iter().rev().find(|&id| {
+            self.tree.get(id).is_some_and(|n| n.rect.contains(x, y))
+                && self
+                    .scroll_key(id)
+                    .and_then(|k| self.scroll_offset(k))
+                    .is_some_and(|(at, max)| if by > 0 { at < max } else { by < 0 && at > 0 })
+        });
+        let Some(key) = under.and_then(|id| self.scroll_key(id)) else {
+            return false;
+        };
+        let (at, _) = self.scroll_offset(key).unwrap_or_default();
+        self.set_scroll_offset(key, at + by);
+        // What is under the pointer now.
+        let hit = self.hit(f64::from(x), f64::from(y));
+        self.set_hover(hit);
+        true
+    }
+
+    /// Page Down (or Up): the innermost scroll container holding the focus scrolls by
+    /// what shows of it less a line (34).
+    fn page_scroll(&mut self, down: bool) {
+        let mut next = self.focus;
+        while let Some(id) = next {
+            next = self.tree.get(id).and_then(Node::parent);
+            let Some(key) = self.scroll_key(id) else {
+                continue;
+            };
+            let Some((at, max)) = self.scroll_offset(key) else {
+                continue;
+            };
+            if max == 0 {
+                continue;
+            }
+            let page = self.tree.get(id).map_or(0, |n| {
+                (n.frame.h - crate::tree::BUTTON_HEIGHT).max(crate::tree::BUTTON_HEIGHT)
+            });
+            self.set_scroll_offset(key, if down { at + page } else { at - page });
+            return;
+        }
+    }
+
+    /// Brings the focused widget (with its focus ring) into view in each scroll
+    /// container it is in, innermost first.
+    /// What shows of the innermost scroll container holding `id`, if any.
+    fn scrolled_in(&self, id: NodeId) -> Option<Rect> {
+        let mut next = self.tree.get(id).and_then(Node::parent);
+        while let Some(at) = next {
+            if self.scroll_key(at).is_some() {
+                return self.tree.get(at).map(|n| n.rect);
+            }
+            next = self.tree.get(at).and_then(Node::parent);
+        }
+        None
+    }
+
+    fn reveal_focus(&mut self) {
+        let Some(focus) = self.focus else { return };
+        let mut next = self.tree.get(focus).and_then(Node::parent);
+        while let Some(id) = next {
+            next = self.tree.get(id).and_then(Node::parent);
+            let Some(key) = self.scroll_key(id) else {
+                continue;
+            };
+            // The widget and its ring (around the part that shows its state).
+            let (Some(view), Some(widget), Some(part)) = (
+                self.tree.get(id).map(|n| n.frame),
+                self.tree.get(focus).map(|n| n.frame),
+                self.tree.get(self.state_part(focus)).map(|n| n.frame),
+            ) else {
+                return;
+            };
+            let out = RING_GAP + RING_WIDTH;
+            let top = widget.y.min(part.y - out);
+            let bottom = widget.bottom().max(part.bottom() + out);
+            let Some((at, _)) = self.scroll_offset(key) else {
+                continue;
+            };
+            let by = if top < view.y {
+                top - view.y
+            } else if bottom > view.bottom() {
+                // As far as the bottom shows, never past its top.
+                (bottom - view.bottom()).min(top - view.y)
+            } else {
+                0
+            };
+            if by != 0 {
+                self.set_scroll_offset(key, at + by);
+            }
+        }
     }
 
     /// Where a pressable shows its state: its child marked `shows_state`, else itself.
@@ -1420,7 +1658,7 @@ impl Ui {
         if matches!(&node.kind, Kind::Container(c) if c.editable) {
             return None;
         }
-        let r = self.tree.get(self.state_part(id))?.rect;
+        let r = self.tree.get(self.state_part(id))?.frame;
         let out = RING_GAP + RING_WIDTH;
         Some(Rect::new(
             r.x - out,
@@ -1522,11 +1760,14 @@ impl Ui {
         {
             self.layouts += 1;
         }
-        let before: HashMap<NodeId, Rect> = self
+        let before: HashMap<NodeId, (Rect, Rect)> = self
             .tree
             .order()
             .into_iter()
-            .filter_map(|id| Some((id, self.tree.get(id)?.rect)))
+            .filter_map(|id| {
+                let n = self.tree.get(id)?;
+                Some((id, (n.rect, n.frame)))
+            })
             .collect();
         let text = &mut self.text;
         layout(
@@ -1535,15 +1776,18 @@ impl Ui {
             &mut |_, node| measure(text, node),
         );
         for id in self.tree.order() {
-            let Some(now) = self.tree.get(id).map(Node::rect) else {
+            let Some((now, frame)) = self.tree.get(id).map(|n| (n.rect, n.frame)) else {
                 continue;
             };
             match before.get(&id) {
-                Some(old) if *old == now => {}
-                Some(&old) => {
+                Some(&(old, old_frame)) if old == now && old_frame == frame => {}
+                Some(&(old, _)) => {
                     self.mark(old);
                     self.mark(now);
-                    self.texts.remove(&id);
+                    // The cached line depends on the width only (a scroll moves it).
+                    if old.w != now.w {
+                        self.texts.remove(&id);
+                    }
                 }
                 None => self.mark(now),
             }
@@ -1645,14 +1889,21 @@ impl Ui {
             order.retain(|&id| id != held);
             order.push(held);
         }
-        let visible: Vec<(NodeId, Rect, Kind)> = order
+        let visible: Vec<(NodeId, Rect, Option<Rect>, Kind)> = order
             .into_iter()
             .filter_map(|id| {
                 let node = self.tree.get(id)?;
-                let r = self.drawn_rect(id)?;
+                let r = self.drawn_frame(id)?;
                 if self.drawn_opacity(id) <= 0.0 {
                     return None;
                 }
+                // Cut off by a scroll container or a parent it does not fit in: what
+                // shows of it, if anything, in device pixels.
+                let cut = match node.clip {
+                    Some(_) if node.rect.w <= 0 || node.rect.h <= 0 => return None,
+                    Some(c) => Some(to_device(c, s)),
+                    None => None,
+                };
                 // A tile's indicator lies outside its rectangle (below or beside).
                 let extra = match &node.kind {
                     Kind::Button(Button {
@@ -1663,10 +1914,11 @@ impl Ui {
                 };
                 let o = out + extra;
                 let grown = Rect::new(r.x - o, r.y - o, r.w + 2 * o, r.h + 2 * o);
-                if to_device(grown, s).intersect(&clip).is_empty() {
+                let area = cut.map_or(clip, |c| c.intersect(&clip));
+                if to_device(grown, s).intersect(&area).is_empty() {
                     return None;
                 }
-                Some((id, r, node.kind.clone()))
+                Some((id, r, cut, node.kind.clone()))
             })
             .collect();
         // A container's outline is drawn above its children (an outline is the box's
@@ -1677,10 +1929,21 @@ impl Ui {
         // pending work are closed in order when the drawing leaves their subtree.
         let mut open: Vec<Open> = Vec::new();
         let close = |canvas: &mut Canvas, item: Open| match item {
-            Open::Outline(_, d, r, width, color) => canvas.ring(d, r, width, color),
+            Open::Outline(_, d, r, width, color, cut) => {
+                let before = cut.map(|c| canvas.narrow_clip(c));
+                canvas.ring(d, r, width, color);
+                if let Some(b) = before {
+                    canvas.restore_clip(b);
+                }
+            }
             Open::Group(_, d, saved, alpha) => canvas.blend_back(d, &saved, alpha),
+            Open::Bar(_, d, r, color, shown) => {
+                let before = canvas.narrow_clip(shown);
+                canvas.fill_rounded(d, r, color);
+                canvas.restore_clip(before);
+            }
         };
-        for (id, rect, kind) in visible {
+        for (id, rect, cut, kind) in visible {
             while let Some(owner) = open.last().map(Open::owner) {
                 if self.is_within(id, owner) {
                     break;
@@ -1705,12 +1968,18 @@ impl Ui {
                 open.push(Open::Group(id, d, saved, alpha));
             }
             let disabled = self.tree.is_disabled(id);
+            let before = cut.map(|c| canvas.narrow_clip(c));
+            if let Kind::Container(c) = &kind
+                && let Some(bar) = self.scroll_bar(id, c, s)
+            {
+                open.push(bar);
+            }
             match kind {
                 Kind::Container(c) => {
                     if let Some((d, r, width, color)) =
                         self.draw_container(canvas, id, &c, rect, disabled)
                     {
-                        open.push(Open::Outline(id, d, r, width, color));
+                        open.push(Open::Outline(id, d, r, width, color, cut));
                     }
                 }
                 Kind::Toggle(t) => self.draw_toggle(canvas, t.on, rect, disabled),
@@ -1738,6 +2007,9 @@ impl Ui {
                     self.draw_icon(canvas, id, &i, rect, color);
                 }
                 Kind::Button(b) => self.draw_button(canvas, id, &b, rect, disabled),
+            }
+            if let Some(b) = before {
+                canvas.restore_clip(b);
             }
         }
         while let Some(item) = open.pop() {
@@ -1770,13 +2042,61 @@ impl Ui {
                 });
             let radius = own.map_or_else(|| radius(widget, s), |r| r * s) + outset;
             let accent = self.drawn.accent();
+            // Inside the part of the scroll container its widget scrolls in, once it is
+            // there (gliding, it is between two places). Outside scroll containers the
+            // ring may stand past its widget's parent, as it always has.
+            let cut = self
+                .focus
+                .filter(|_| !self.ring.running(self.now))
+                .and_then(|f| self.scrolled_in(f))
+                .map(|c| canvas.narrow_clip(to_device(c, s)));
             canvas.ring(
                 r,
                 radius,
                 width,
                 accent.with_alpha(f32::from(accent.a) / 255.0 * ring_alpha),
             );
+            if let Some(b) = cut {
+                canvas.restore_clip(b);
+            }
         }
+    }
+
+    /// A scroll container's bar while its content is taller than it (PROPOSAL, the
+    /// long menu's bar: 3 wide, faint, rounded; 5 in from the container's right edge,
+    /// top and bottom, as long as the part shown, at least 4 times its width).
+    fn scroll_bar(&self, id: NodeId, c: &crate::tree::Container, s: f32) -> Option<Open> {
+        let (at, max) = self.scroll_offset(c.scroll?)?;
+        if max <= 0 {
+            return None;
+        }
+        let node = self.tree.get(id)?;
+        let view = node.frame;
+        let track = view.h - 2 * SCROLL_BAR_INSET;
+        if track <= 0 {
+            return None;
+        }
+        let tall = view.h + max;
+        let thumb = (i64::from(track) * i64::from(view.h) / i64::from(tall)) as i32;
+        let thumb = thumb.max(controls::MENU_BAR * 4).min(track);
+        let top = (i64::from(track - thumb) * i64::from(at) / i64::from(max)) as i32;
+        let bar = Rect::new(
+            view.right() - SCROLL_BAR_INSET - controls::MENU_BAR,
+            view.y + SCROLL_BAR_INSET + top,
+            controls::MENU_BAR,
+            thumb,
+        );
+        let shown = to_device(node.rect, s);
+        if to_device(bar, s).intersect(&shown).is_empty() {
+            return None;
+        }
+        Some(Open::Bar(
+            id,
+            to_device(bar, s),
+            controls::MENU_BAR as f32 * s / 2.0,
+            self.drawn.text(TextLevel::Faint),
+            shown,
+        ))
     }
 
     /// A container's paint, then a pressable's state: hover the 5% fill with a hairline,
@@ -2628,14 +2948,17 @@ fn detail_slot(id: NodeId) -> NodeId {
 /// Drawing waiting for the end of a widget's subtree: a container's outline (drawn
 /// above its children), or a faded widget's copy of what was under it.
 enum Open {
-    Outline(NodeId, Rect, f32, i32, Color),
+    /// A container's outline (device rectangle, radius, width, colour, its clip).
+    Outline(NodeId, Rect, f32, i32, Color, Option<Rect>),
     Group(NodeId, Rect, Vec<u8>, f32),
+    /// A scroll container's bar, above its content (device rectangle, radius).
+    Bar(NodeId, Rect, f32, Color, Rect),
 }
 
 impl Open {
     fn owner(&self) -> NodeId {
         match self {
-            Open::Outline(id, ..) | Open::Group(id, ..) => *id,
+            Open::Outline(id, ..) | Open::Group(id, ..) | Open::Bar(id, ..) => *id,
         }
     }
 }

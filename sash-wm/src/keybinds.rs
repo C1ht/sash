@@ -117,7 +117,8 @@ pub enum Action {
     /// Pointer: mod+scroll wheel, the previous or next workspace (one per notch).
     WorkspaceScroll,
     /// A screenshot (owner, 2026-12-16; screenshot.rs): Print opens the screenshot tool
-    /// (a region picture for the shell's tool; owner, 2026-12-19, mockup 56),
+    /// (a region picture for the shell's tool; owner, 2026-12-19, mockup 56), and so does
+    /// mod+Shift+S (owner, 2026-12-19: keyboards without Print),
     /// Shift+Print the whole screen, Alt+Print the focused window. Global: it works whatever
     /// holds the keyboard (the launcher can be captured) and touches no window; never
     /// while the session is locked (no keybind is).
@@ -556,6 +557,12 @@ pub const TABLE: &[Binding] = &[
         Keysym::Print,
         Action::Screenshot(Shot::Region),
         "Open the screenshot tool: an area, a window or the screen, then Capture (Escape closes)",
+    ),
+    key(
+        ModShift,
+        Keysym::s,
+        Action::Screenshot(Shot::Region),
+        "Open the screenshot tool, as Print does (for keyboards without a Print key)",
     ),
     key(
         Mods::Shift,
@@ -1373,6 +1380,28 @@ mod tests {
             None,
             "Super+Print is free"
         );
+        // mod+Shift+S opens the tool too (owner, 2026-12-19): Super+Shift+S on a real
+        // session, Alt+Shift+S nested; without Shift, or with Ctrl, it is not the tool.
+        let s = |modifier, m: ModifiersState| lookup(modifier, &m, Some(Keysym::s));
+        assert_eq!(
+            s(Modifier::Super, mods(false, true, true, false)),
+            Some(Action::Screenshot(Kind::Region))
+        );
+        assert_eq!(
+            s(Modifier::Alt, mods(true, false, true, false)),
+            Some(Action::Screenshot(Kind::Region))
+        );
+        for m in [
+            mods(false, true, false, false),
+            mods(false, false, true, false),
+            mods(false, true, true, true),
+        ] {
+            assert_ne!(
+                s(Modifier::Super, m),
+                Some(Action::Screenshot(Kind::Region)),
+                "{m:?}"
+            );
+        }
         assert!(Action::Screenshot(Kind::Screen).is_global());
         assert!(!Action::Screenshot(Kind::Screen).changes_focus());
     }

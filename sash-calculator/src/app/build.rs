@@ -127,15 +127,28 @@ impl CalcApp {
             Node::column().width(Size::Flex(1)).height(Size::Flex(1)),
         );
         self.build_top(main);
+        // Under the top row the content scrolls when the window is too short for it
+        // (the display keeps its lines, the keys their size).
+        let body = |app: &mut Self, key: &'static str| {
+            app.ui.add(
+                main,
+                Node::column()
+                    .width(Size::Flex(1))
+                    .height(Size::Flex(1))
+                    .scrolls(key),
+            )
+        };
         if self.mode == Mode::Convert {
-            self.build_convert(main);
+            let body = body(self, "calculator.convert");
+            self.build_convert(body);
         } else {
             if self.pane_alone() {
                 // No room for both: History takes the window under the top row.
                 self.build_pane(main, true);
             } else {
-                self.build_display(main);
-                self.build_keypad(main);
+                let body = body(self, "calculator.keys");
+                self.build_display(body);
+                self.build_keypad(body);
                 if self.pane {
                     self.build_pane(base, false);
                 }

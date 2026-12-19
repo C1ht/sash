@@ -879,13 +879,16 @@ fn a_window_the_shell_launched_takes_focus_past_the_typing_guard() {
     });
 }
 
-/// Quick settings' Layout switch (owner, 2026-12-15; 2026-12-19): set_layout floats or
-/// tiles every window on the monitor at once, as float all and tile all do, and sets the
-/// default mode, so new windows open that way; Settings is told at once. The layout
-/// event is the default mode, after the bind and whenever it changes (also from
-/// Settings); a keybind's float all leaves it.
+/// Quick settings' Layout switch (owner, 2026-12-15; per workspace, 2026-12-19):
+/// set_layout floats or tiles every window on the shown workspace at once, as float all
+/// and tile all do, and sets that workspace's own mode, so new windows there open that
+/// way; the setting (Settings' Default layout) is not written. The layout event is the
+/// shown workspace's mode, after the bind and whenever it changes; a keybind's float all
+/// leaves it. Settings' default mode leaves a workspace in use alone and is what the
+/// next new workspace starts in.
 #[test]
-fn the_layout_switch_floats_tiles_and_sets_the_default_mode() {
+fn the_layout_switch_floats_tiles_and_sets_the_workspaces_mode() {
+    use super::harness::keys::TWO;
     use super::sash_client::shell::sash_shell_v1::Layout;
     use crate::layout::Mode;
     let mut harness = Harness::new();
@@ -912,11 +915,14 @@ fn the_layout_switch_floats_tiles_and_sets_the_default_mode() {
             [Layout::Tiled],
             "no change, nothing sent"
         );
-        // Float all by its keybind: the default mode, and the switch, stay.
+        // Float all by its keybind: the workspace's mode, and the switch, stay.
         server.on_server(|h| h.chord(&[ALT, SHIFT, F]));
         shell.roundtrip();
         assert_eq!(shell.events.shell.layouts, [Layout::Tiled]);
-        server.on_server(|h| h.chord(&[ALT, SHIFT, T]));
+        server.on_server(|h| {
+            assert_eq!(h.server.state.windows.layout.default_mode(), Mode::Tiled);
+            h.chord(&[ALT, SHIFT, T]);
+        });
 
         shell.shell().set_layout(Layout::Floating);
         shell.dispatch_until("floating", |e| {
@@ -924,16 +930,16 @@ fn the_layout_switch_floats_tiles_and_sets_the_default_mode() {
         });
         settings.roundtrip();
         assert_eq!(
-            settings.events.settings.values["default_mode"], "floating",
-            "Settings shows it at once"
+            settings.events.settings.values["default_mode"], "tiled",
+            "the setting is not written"
         );
         server.on_server(|h| {
             assert_eq!(h.mode_of(1), Some(Mode::Floating));
             assert_eq!(h.mode_of(2), Some(Mode::Floating));
             assert_eq!(h.server.state.windows.layout.default_mode(), Mode::Floating);
-            assert_eq!(h.server.state.settings.values.default_mode, Mode::Floating);
+            assert_eq!(h.server.state.settings.values.default_mode, Mode::Tiled);
         });
-        // A new window opens floating.
+        // A new window on this workspace opens floating.
         apps.roundtrip();
         let _three = apps.map_window();
         apps.roundtrip();
@@ -941,8 +947,6 @@ fn the_layout_switch_floats_tiles_and_sets_the_default_mode() {
 
         shell.shell().set_layout(Layout::Tiled);
         shell.dispatch_until("tiled", |e| e.shell.layouts.last() == Some(&Layout::Tiled));
-        settings.roundtrip();
-        assert_eq!(settings.events.settings.values["default_mode"], "tiled");
         server.on_server(|h| {
             for n in 1..=3 {
                 assert_eq!(h.mode_of(n), Some(Mode::Tiled), "window {n}");
@@ -953,25 +957,50 @@ fn the_layout_switch_floats_tiles_and_sets_the_default_mode() {
         apps.roundtrip();
         server.on_server(|h| assert_eq!(h.mode_of(4), Some(Mode::Tiled)));
 
-        // Settings changes the default mode: the switch shows it; no window moves.
+        // Settings changes the default mode: workspace 1 is in use and keeps its own
+        // (no event, new windows still tile); the next workspace starts floating.
         let object = settings.events.settings.object.clone().unwrap();
         object.set("default_mode".into(), "floating".into());
         settings.roundtrip();
-        shell.dispatch_until("floating from Settings", |e| {
+        shell.roundtrip();
+        assert_eq!(shell.events.shell.layouts.last(), Some(&Layout::Tiled));
+        server.on_server(|h| {
+            let layout = &h.server.state.windows.layout;
+            assert_eq!(layout.default_mode(), Mode::Tiled);
+            assert_eq!(layout.new_mode(), Mode::Floating);
+            assert_eq!(h.mode_of(1), Some(Mode::Tiled));
+        });
+        apps.roundtrip();
+        let _five = apps.map_window();
+        apps.roundtrip();
+        server.on_server(|h| {
+            assert_eq!(h.mode_of(5), Some(Mode::Tiled), "workspace 1 still tiles");
+            h.chord(&[ALT, TWO]);
+        });
+        shell.dispatch_until("workspace 2 floats", |e| {
             e.shell.layouts.last() == Some(&Layout::Floating)
         });
-        server.on_server(|h| assert_eq!(h.mode_of(1), Some(Mode::Tiled)));
-        // Choosing the shown segment again applies it again.
-        shell.shell().set_layout(Layout::Floating);
+        // Back on workspace 1: its own mode again. Choosing the shown segment again
+        // applies it again (tile all after a keybind's float all).
+        server.on_server(|h| {
+            h.chord(&[ALT, super::harness::keys::ONE]);
+            h.chord(&[ALT, SHIFT, F]);
+            assert_eq!(h.mode_of(1), Some(Mode::Floating));
+        });
+        shell.dispatch_until("workspace 1 tiles", |e| {
+            e.shell.layouts.last() == Some(&Layout::Tiled)
+        });
+        shell.shell().set_layout(Layout::Tiled);
         shell.roundtrip();
-        server.on_server(|h| assert_eq!(h.mode_of(1), Some(Mode::Floating)));
+        server.on_server(|h| assert_eq!(h.mode_of(1), Some(Mode::Tiled)));
         assert_eq!(
             shell.events.shell.layouts,
             [
                 Layout::Tiled,
                 Layout::Floating,
                 Layout::Tiled,
-                Layout::Floating
+                Layout::Floating,
+                Layout::Tiled
             ]
         );
     });

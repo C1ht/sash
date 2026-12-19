@@ -3580,5 +3580,11 @@ pub mod testing {
             let i = self.index(surface).expect("window");
             self.windows[i].ui.issues().len()
         }
+
+        /// Window `surface`'s widgets (the layout checks of windows of any size).
+        pub fn ui_for_tests(&mut self, surface: SurfaceId) -> &mut sash_ui::Ui {
+            let i = self.index(surface).expect("window");
+            &mut self.windows[i].ui
+        }
     }
 }

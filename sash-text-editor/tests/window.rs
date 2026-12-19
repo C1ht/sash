@@ -693,3 +693,44 @@ fn the_library_prints_nothing() {
     }
     assert!(checked >= 8, "only {checked} files checked");
 }
+
+/// Windows of any size (owner, 2026-12-19): with the folder sidebar and two tabs,
+/// nothing shows outside its parent or the window, and from the minimum width up Tab
+/// brings every control it stops at into view; goldens at two small sizes.
+#[test]
+fn the_window_fits_any_size() {
+    let scratch = Scratch::new("fits-any");
+    for (w, h) in [(400, 300), (640, 400), (900, 300), (2560, 400), (1280, 360)] {
+        let d = notes(&scratch);
+        let mut app = EditorApp::new(Vec::new(), Some(scratch.0.clone()));
+        app.window_for_tests(1, Some(d.join("shell.md")), MARKDOWN, (w, h), 1.0);
+        app.look_for_tests(1, focused());
+        app.tab_for_tests(1, Some(d.join("sash.toml")), TOML);
+        app.show_tab_for_tests(1, 0);
+        app.sidebar_for_tests(1, true);
+        if (w, h) == (640, 400) || (w, h) == (900, 300) {
+            let (pw, ph, p) = app.render_for_tests(1);
+            golden(&format!("editor-small-{w}x{h}-dark-x1"), &p, pw, ph);
+        }
+        let ui = app.ui_for_tests(1);
+        let issues = ui.layout_issues();
+        assert!(issues.is_empty(), "{w}x{h}: {issues:?}");
+        if w < sash_text_editor::app::MIN_WINDOW.0 as i32 {
+            continue;
+        }
+        let mut seen = Vec::new();
+        for _ in 0..80 {
+            ui.key(sash_ui::Key::Tab, std::time::Duration::ZERO);
+            let Some(f) = ui.focused() else { break };
+            if seen.contains(&f) {
+                break;
+            }
+            seen.push(f);
+            assert!(
+                ui.fully_shown(f),
+                "{w}x{h}: control {} not in view",
+                seen.len()
+            );
+        }
+    }
+}

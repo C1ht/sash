@@ -17,7 +17,7 @@ use std::{
 
 use common::{Scratch, icons, jpeg, png};
 use sash_gallery::{
-    app::{GalleryApp, Places, Screen},
+    app::{GalleryApp, MIN_WINDOW, Places, Screen},
     dates::Civil,
     edit::Ratio,
     library::{self, Item},
@@ -665,4 +665,88 @@ fn a_pan_draws_what_a_fresh_drawing_does() {
     assert_eq!(off, 0, "{off} pixels differ");
     let still = drag(&mut app(&s.0), &[], false);
     assert_ne!(a, still, "the pan moved the picture");
+}
+
+/// Draws the window at `w` x `h` (scale 1).
+fn draw_at(ui: &mut sash_ui::Ui, w: i32, h: i32) -> Vec<u8> {
+    let (w, h) = (w as u32, h as u32);
+    let mut pixels = vec![0u8; (w * h * 4) as usize];
+    let mut canvas =
+        Canvas::new(&mut pixels, w, h, Rect::new(0, 0, w as i32, h as i32)).expect("canvas");
+    canvas.clear();
+    ui.draw(&mut canvas);
+    pixels
+}
+
+/// Windows of any size (owner, 2026-12-19): nothing shows outside its parent or the
+/// window; with `reach`, Tab brings every control it stops at into view.
+fn check_fits(ui: &mut sash_ui::Ui, what: &str, reach: bool) {
+    let issues = ui.layout_issues();
+    assert!(issues.is_empty(), "{what}: {issues:?}");
+    if !reach {
+        return;
+    }
+    let mut seen = Vec::new();
+    for _ in 0..120 {
+        ui.key(sash_ui::Key::Tab, std::time::Duration::ZERO);
+        let Some(f) = ui.focused() else { break };
+        if seen.contains(&f) {
+            break;
+        }
+        seen.push(f);
+        assert!(
+            ui.fully_shown(f),
+            "{what}: control {} not in view: {:?}",
+            seen.len(),
+            ui.tree().get(f).map(|n| (n.frame(), n.clip()))
+        );
+    }
+}
+
+/// Sizes tiling can give: narrow, short, wide and short, and a size at the minimum.
+const SIZES: [(i32, i32); 6] = [
+    (400, 300),
+    (640, 400),
+    (720, 480),
+    (900, 300),
+    (2560, 400),
+    (1280, 360),
+];
+
+#[test]
+fn every_screen_fits_any_window_size() {
+    let s = Scratch::new("fits-any");
+    for (w, h) in SIZES {
+        let mut app = app(&s.0);
+        app.set_size((w, h));
+        let reach = w >= MIN_WINDOW.0 as i32;
+        check_fits(&mut app.ui, &format!("library at {w}x{h}"), reach);
+        click(&mut app, "IMG_0412.jpg");
+        check_fits(&mut app.ui, &format!("viewer at {w}x{h}"), reach);
+    }
+}
+
+/// Goldens at small sizes: the library's sidebar and the viewer's details scrolled
+/// (looked at before keeping).
+#[test]
+fn small_window_goldens() {
+    let s = Scratch::new("small");
+    let mut app = app(&s.0);
+    app.set_size((900, 300));
+    app.ui.set_scroll_offset("gallery.sidebar", 80);
+    golden(
+        "gallery-small-library-900x300-dark-x1",
+        &draw_at(&mut app.ui, 900, 300),
+        900,
+        300,
+    );
+    app.set_size((640, 400));
+    click(&mut app, "IMG_0412.jpg");
+    app.ui.set_scroll_offset("gallery.details", 150);
+    golden(
+        "gallery-small-viewer-640x400-dark-x1",
+        &draw_at(&mut app.ui, 640, 400),
+        640,
+        400,
+    );
 }

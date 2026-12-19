@@ -54,6 +54,8 @@ impl MonitorApp {
                     PAGE_PADDING.0,
                     PAGE_PADDING.1,
                 ))
+                // Each page scrolls on its own when the window is too short.
+                .scrolls(page_key(page))
                 .named(page_name(page))
                 .group(),
         );
@@ -1062,5 +1064,18 @@ fn page_name(page: Page) -> &'static str {
         Page::Network => "Network",
         Page::Graphics => "Graphics",
         Page::Startup => "Startup apps",
+    }
+}
+
+/// The scroll key of a resource page (its offset is forgotten when another shows).
+fn page_key(page: Page) -> &'static str {
+    match page {
+        Page::Cpu => "monitor.cpu",
+        Page::Memory => "monitor.memory",
+        Page::Disks => "monitor.disks",
+        Page::Network => "monitor.network",
+        Page::Graphics => "monitor.graphics",
+        Page::Startup => "monitor.startup",
+        Page::Processes => "monitor.processes",
     }
 }

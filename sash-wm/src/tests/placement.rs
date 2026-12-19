@@ -560,13 +560,7 @@ fn snap_zones_and_shift_never_float_a_dragged_tile_only_mod_f() {
     let socket = harness.socket_path();
     harness.run_with_remote(move |server| {
         let _columns = four_columns(&server, &socket);
-        server.on_server(|h| {
-            h.server
-                .state
-                .windows
-                .layout
-                .set_default_mode(Mode::Floating)
-        });
+        server.on_server(|h| h.server.state.windows.layout.choose_mode(Mode::Floating));
         grab(&server, 400.0, 600.0);
         pointer_to(&server, 2000.0, 100.0);
         let top = Rect::new(1600, 0, 800, 600);

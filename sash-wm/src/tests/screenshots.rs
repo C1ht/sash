@@ -13,7 +13,7 @@ use super::{
     client::TestClient,
     harness::{
         Harness,
-        keys::{ALT, SHIFT},
+        keys::{ALT, S, SHIFT},
     },
 };
 use crate::{
@@ -43,7 +43,8 @@ fn pending(h: &Harness) -> Vec<(u32, Kind)> {
 
 /// Print (the tool's region picture), Shift+Print (the screen) and Alt+Print (the
 /// focused window) ask for their pictures; the keys never reach the focused app; with no window, Alt+Print asks
-/// nothing.
+/// nothing. mod+Shift+S (owner, 2026-12-19) opens the tool as Print does, and S does not
+/// reach the app either.
 #[test]
 fn the_keys_ask_for_their_screenshot() {
     let mut harness = Harness::new();
@@ -69,11 +70,23 @@ fn the_keys_ask_for_their_screenshot() {
             h.server.state.screenshots.clear_for_tests();
             press(h, &[ALT, PRINT]);
             assert_eq!(pending(h), [(0, Kind::Window)]);
+            // mod+Shift+S (Alt nested): the tool, as Print.
+            h.server.state.screenshots.clear_for_tests();
+            press(h, &[ALT, SHIFT, S]);
+            assert_eq!(
+                pending(h),
+                [(0, Kind::Region)],
+                "mod+Shift+S opens the tool"
+            );
         });
         app.roundtrip();
         assert!(
             !app.events.keys_pressed.contains(&PRINT),
             "Print is not passed to the app"
+        );
+        assert!(
+            !app.events.keys_pressed.contains(&S),
+            "mod+Shift+S is not passed to the app"
         );
         assert!(
             !app.events.keys_pressed.is_empty(),
@@ -143,6 +156,7 @@ fn nothing_is_taken_while_locked() {
             assert!(pending(h).is_empty(), "dropped while locked");
             press(h, &[PRINT]);
             press(h, &[SHIFT, PRINT]);
+            press(h, &[ALT, SHIFT, S]);
             assert!(pending(h).is_empty(), "the keys do nothing while locked");
         });
         shell.shell().take_screenshot(

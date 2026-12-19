@@ -1986,6 +1986,8 @@ impl ChooserApp {
                 .width(Size::Fixed(SIDEBAR))
                 .height(Size::Flex(1))
                 .padding(insets(5, 10, 13, 13))
+                // Scrolls when the dialog is too short.
+                .scrolls("chooser.sidebar")
                 .named("Places")
                 .group(),
         );

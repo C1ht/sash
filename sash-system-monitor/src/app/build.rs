@@ -40,6 +40,12 @@ const ROW_PADDING: i32 = 8;
 const CHILD_INDENT: i32 = 31;
 const CHEVRON: i32 = 13;
 const PANE: i32 = 340;
+/// The narrowest the process list gets beside the details pane (PROPOSAL: the
+/// minimum tile's width); narrower, the pane is not shown.
+const NARROW_LIST: i32 = 233;
+/// The narrowest the process names get before figure columns are left out
+/// (PROPOSAL: the menus' minimum width).
+const NAME_MIN: i32 = 144;
 const PANE_PADDING: i32 = 21;
 const PANE_ICON: i32 = 55;
 const PANE_CHART: i32 = 55;
@@ -275,13 +281,16 @@ impl MonitorApp {
                 .height(Size::Fixed(BUTTON))
                 .align(Align::Center)
                 .radius(RADIUS)
-                .fill(Paint::Overlay(if self.pane {
+                .fill(Paint::Overlay(if self.pane_shown() {
                     Overlay::Strong
                 } else {
                     Overlay::Pressed
                 }))
                 .pressable("Details pane")
-                .checked(self.pane),
+                .checked(self.pane_shown())
+                // Too narrow for the list and the pane: the pane waits (the button
+                // shows it cannot open, a state shape, not only colour).
+                .disabled(!self.pane_fits()),
         );
         self.ui.add(
             pane,
@@ -434,6 +443,8 @@ impl MonitorApp {
                 .width(Size::Fixed(SIDEBAR))
                 .height(Size::Flex(1))
                 .padding(insets(13, 10, 13, 13))
+                // Scrolls when the window is too short (the foot follows the rows).
+                .scrolls("monitor.sidebar")
                 .named("Sections")
                 .group(),
         );
@@ -498,6 +509,26 @@ impl MonitorApp {
             }
         }
         out
+    }
+
+    /// Whether the window is wide enough for the sidebar, the list (at least a
+    /// minimum tile, 233) and the details pane.
+    pub(super) fn pane_fits(&self) -> bool {
+        self.size.0 >= SIDEBAR + 1 + NARROW_LIST + 1 + PANE
+    }
+
+    /// Whether the details pane shows: chosen, and room for it.
+    pub(super) fn pane_shown(&self) -> bool {
+        self.pane && self.pane_fits()
+    }
+
+    /// How many of the figure columns show, from the left: as many as leave the names
+    /// at least NAME_MIN; a narrow window shows fewer (wider, they come back).
+    pub(super) fn columns_shown(&self) -> usize {
+        let pane = if self.pane_shown() { 1 + PANE } else { 0 };
+        let list = self.size.0 - SIDEBAR - 1 - pane;
+        let names = list - LIST_LEFT - ROW_PADDING - CHEVRON - ICON - NAME_MIN;
+        ((names / CELL).max(0) as usize).min(Column::ALL.len())
     }
 
     /// How many list items fit.
@@ -601,7 +632,7 @@ impl MonitorApp {
                     .level(TextLevel::Tertiary),
             );
         }
-        if self.pane {
+        if self.pane_shown() {
             self.ui.add(content, vline());
             self.build_pane(content);
         }
@@ -623,7 +654,8 @@ impl MonitorApp {
                 .width(Size::Flex(1)),
         );
         let totals = self.totals();
-        for (i, column) in Column::ALL.into_iter().enumerate() {
+        let shown = self.columns_shown();
+        for (i, column) in Column::ALL.into_iter().enumerate().take(shown) {
             let sorted = column == self.column;
             let mut cell = Node::column()
                 .width(Size::Fixed(CELL))
@@ -713,7 +745,8 @@ impl MonitorApp {
     /// The cells of a row: each column's figure on its hue at the heat of its share of
     /// the column's largest.
     fn cells(&mut self, parent: NodeId, values: [Option<f64>; 5], maxima: &[f64; 5], blank: bool) {
-        for (i, column) in Column::ALL.into_iter().enumerate() {
+        let shown = self.columns_shown();
+        for (i, column) in Column::ALL.into_iter().enumerate().take(shown) {
             let value = values[i];
             let text = match (blank, column, value) {
                 (true, ..) | (_, _, None) => String::new(),
@@ -978,6 +1011,7 @@ impl MonitorApp {
                     PANE_PADDING,
                     PANE_PADDING,
                 ))
+                .scrolls("monitor.pane")
                 .named("Details")
                 .group(),
         );

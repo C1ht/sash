@@ -786,3 +786,83 @@ fn large_and_cramped_windows_draw() {
         }
     }
 }
+
+/// Draws the window at `w` x `h` (scale 1).
+fn draw_at(ui: &mut sash_ui::Ui, w: i32, h: i32) -> Vec<u8> {
+    let (w, h) = (w as u32, h as u32);
+    let mut pixels = vec![0u8; (w * h * 4) as usize];
+    let mut canvas =
+        Canvas::new(&mut pixels, w, h, Rect::new(0, 0, w as i32, h as i32)).expect("canvas");
+    canvas.clear();
+    ui.draw(&mut canvas);
+    pixels
+}
+
+/// Windows of any size (owner, 2026-12-19): nothing shows outside its parent or the
+/// window; with `reach`, Tab brings every control it stops at into view.
+fn check_fits(ui: &mut sash_ui::Ui, what: &str, reach: bool) {
+    let issues = ui.layout_issues();
+    assert!(issues.is_empty(), "{what}: {issues:?}");
+    if !reach {
+        return;
+    }
+    let mut seen = Vec::new();
+    for _ in 0..120 {
+        ui.key(sash_ui::Key::Tab, std::time::Duration::ZERO);
+        let Some(f) = ui.focused() else { break };
+        if seen.contains(&f) {
+            break;
+        }
+        seen.push(f);
+        assert!(
+            ui.fully_shown(f),
+            "{what}: control {} not in view: {:?}",
+            seen.len(),
+            ui.tree().get(f).map(|n| (n.frame(), n.clip()))
+        );
+    }
+}
+
+#[test]
+fn every_mode_fits_any_window_size() {
+    let _one = GOLDENS.lock().unwrap();
+    let dir = Scratch::new("fits-any");
+    for (w, h) in [
+        (300, 300),
+        (377, 300),
+        (377, 518),
+        (640, 300),
+        (2560, 400),
+        (900, 360),
+    ] {
+        for mode in [Mode::Basic, Mode::Scientific, Mode::Convert] {
+            let (mut a, mut ctl) = app(&dir.0);
+            mockup_sum(&mut a, &mut ctl);
+            a.set_mode(mode);
+            a.set_size((w, h));
+            check_fits(&mut a.ui, &format!("{mode:?} at {w}x{h}"), true);
+        }
+    }
+}
+
+/// Goldens at small sizes: the display kept and the keys scrolled under the top row
+/// (looked at before keeping).
+#[test]
+fn small_window_goldens() {
+    let _one = GOLDENS.lock().unwrap();
+    let dir = Scratch::new("small");
+    for (w, h) in [(377, 300), (300, 400)] {
+        let (mut a, mut ctl) = app(&dir.0);
+        mockup_sum(&mut a, &mut ctl);
+        a.set_size((w, h));
+        if h == 300 {
+            a.ui.set_scroll_offset("calculator.keys", 120);
+        }
+        golden(
+            &format!("calculator-small-{w}x{h}-dark-x1"),
+            &draw_at(&mut a.ui, w, h),
+            w as u32,
+            h as u32,
+        );
+    }
+}

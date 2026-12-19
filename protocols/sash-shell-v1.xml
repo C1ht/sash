@@ -138,17 +138,19 @@
     <request name="set_layout" since="7">
       <description summary="tile or float every window on the monitor at once">
         Quick settings' Layout switch: tiled is tile all, floating is float all, on
-        the shell's monitor, as their keybinds do. It also sets the monitor's default
-        mode (how new windows start), the same setting Settings shows (owner,
-        2026-12-19; before, the default mode did not change).
+        the shown workspace of the shell's monitor, as their keybinds do. It also sets
+        that workspace's mode, so new windows there open that way (owner, 2026-12-19:
+        per workspace, for the session; the monitor's default mode in Settings is only
+        what new workspaces start with and is not changed).
       </description>
       <arg name="layout" type="uint" enum="layout"/>
     </request>
 
     <event name="layout" since="7">
       <description summary="the monitor's layout (sent after the bind and on change)">
-        The monitor's default mode (how new windows start), changed by set_layout or
-        in Settings (owner, 2026-12-19; before, what the windows were in).
+        The shown workspace's mode (how new windows open there; owner, 2026-12-19):
+        sent when set_layout changes it, when another workspace is shown, and when
+        Settings' default mode reaches the unused workspace being shown.
       </description>
       <arg name="layout" type="uint" enum="layout"/>
     </event>

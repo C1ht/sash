@@ -541,6 +541,7 @@ impl Sash {
         let layout = &self.windows.layout;
         // Only plain floating windows: snapped, maximized and fullscreen sizes are ours.
         if layout.mode(id) != Some(Mode::Floating)
+            || layout.is_lifted(id)
             || layout.snapped_zone(id).is_some()
             || layout.is_maximized(id)
             || layout.fullscreen() == Some(id)
@@ -1225,7 +1226,7 @@ impl Sash {
         let Some(from) = self.windows.layout.rect_of(id) else {
             return false;
         };
-        self.windows.drag = Some(Drag {
+        let drag = Drag {
             window: id,
             kind,
             tiled,
@@ -1234,7 +1235,13 @@ impl Sash {
             zone: None,
             last: None,
             retile,
-        });
+        };
+        // A lifted tile is still a tile (owner, 2026-12-19): no bar while it is
+        // dragged, and its client is told nothing new.
+        if drag.keeps_tile(&self.windows.layout) {
+            self.windows.layout.set_lifted(id, true);
+        }
+        self.windows.drag = Some(drag);
         record!(self, "grab_start", "grab" => format!("{kind:?}"), "window" => id);
         record_context!(self, format!("{kind:?} drag start"));
         self.arrange();
@@ -1406,6 +1413,9 @@ impl Sash {
         let Some(drag) = self.windows.drag.take() else {
             return;
         };
+        // Whatever happens next the lift is over: a tile dropped is a tile again, and
+        // one mod+F let float gets its bar now, with the release (owner, 2026-12-19).
+        self.windows.layout.set_lifted(drag.window, false);
         let retiled = match (drag.kind, drag.zone, drag.retile) {
             (DragKind::Move, Some(zone), _) => {
                 self.windows.layout.snap(drag.window, zone);
@@ -1672,7 +1682,8 @@ impl Sash {
             Action::SwitchNext => self.switcher_step(1),
             Action::SwitchPrevious => self.switcher_step(-1),
             Action::ToggleDefaultMode => {
-                let mode = match self.windows.layout.default_mode() {
+                // The setting: the mode new workspaces start in (owner, 2026-12-19).
+                let mode = match self.settings.values.default_mode {
                     Mode::Tiled => Mode::Floating,
                     Mode::Floating => Mode::Tiled,
                 };
