@@ -55,6 +55,7 @@ mod scroll_speed;
 mod session_lock;
 mod settings_app;
 mod shell_app;
+mod shell_monitors;
 mod shell_protocol;
 mod snapping;
 mod software_open;

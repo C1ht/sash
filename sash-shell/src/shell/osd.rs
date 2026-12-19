@@ -73,7 +73,7 @@ impl Shell {
         let coming = self.osd.is_none();
         if coming {
             let osd = Osd::new(self.theme, self.glass(), self.loader.clone(), kind);
-            let surface = ctl.create_layer(osd::spec(self.dock.side, self.dock.zone()));
+            let surface = ctl.create_layer(osd::spec(self.dock().side, self.dock().zone()));
             let card = (osd::WIDTH as u32, osd::HEIGHT as u32);
             self.blur(Some(surface), card, osd::RADIUS as u32, ctl);
             self.osd = Some(OsdSurface {

@@ -1667,6 +1667,9 @@ docs/files-investigation.md, step F3 (owner: tabs, Devices through UDisks2, ejec
   user to mount removable media) and opens the drive; eject leaves it, unmounts
   every filesystem of the drive, then powers it off (else Eject), and says it can be
   removed. No polkit agent: what needs a password fails and is said (known limit).
+  Superseded (owner, 2026-12-19): every drive but the system's plumbing, signals
+  instead of polling, mounts that may ask for a password, a plug-in notification
+  ("Drives everywhere, as built").
   Labels and mount paths are client text; zbus errors are never formatted (they
   hold paths). Not yet run against a real drive.
 - Tests never reach the owner's buses: the drives tests use a stand-in UDisks2 over a
@@ -5396,7 +5399,8 @@ the debug split below is asked for.
   monitor's insertion rule) or move a floating window to the monitor that way (same
   place relative to the usable area); new mod+Ctrl+arrows focus the monitor that way
   (its most recently focused window; an empty monitor takes the active role with no
-  window focused; no wrap). Workspace keys and mod+scroll act on the active monitor.
+  window focused; wrapping at the edge of the arrangement like mod+arrows, owner
+  2026-12-19, built in M1.8b). Workspace keys and mod+scroll act on the active monitor.
   Fullscreen is per monitor.
 - Floating drags move to the monitor under the pointer; a dragged tile released over
   another monitor tiles there by the insertion rule; the preview is drawn on the
@@ -5440,10 +5444,61 @@ the debug split below is asked for.
   lock's other surfaces draw the wallpaper (or the stand-in), nothing of the session. The
   launcher, OSD and both switchers are made with no output, so they open on the active
   monitor.
-- Not built (deferred, see the report): a dock and edge strip on every monitor (the dock
-  stays on the first output), goldens of a second dock at scale 1.5, the password field
-  moving with the pointer between lock surfaces, Identify per output, the screenshot
-  tool over every output.
+- Not built in M1.8 (built in M1.8b, below): a dock and edge strip on every monitor,
+  goldens of a second dock at scale 1.5, the password field moving with the pointer
+  between lock surfaces, Identify per output, the screenshot tool over every output.
+
+### The shell on every monitor (M1.8b), as built
+
+- sash-ui: the per-output events reach the app as `ShellEvent::OutputWorkspaces`,
+  `OutputLayout`, `OutputWindow`, `OutputWindowLeft` and `OutputScreenshot` (with the
+  windows drawn on Print's picture of that monitor); `Ctl::activate_output_workspace`,
+  `set_output_layout`, `move_to_output_workspace` and `take_output_screenshot` go to that
+  output's object; `Ctl::surface_output` says which output a lock surface is on.
+- A dock on every monitor (shell/docks.rs): each has its own surface (named for its
+  output), edge strip while `dock.autohide` is on, hover, hide timer and drawn glide
+  (sash-wm keeps one glide per dock surface). The same pins and order (a move on any
+  dock is saved and reaches the others at their next update), size and side; the tray
+  only on the primary's dock; each dock's workspace chips are its monitor's, and a chip
+  switches that monitor. Every dock lists every monitor's windows: a window on its own
+  monitor's shown workspace has the dot, any other the hollow dot. A click on an app
+  prefers a window shown on its own monitor (sash-wm focuses it there). A menu, a
+  popover and a tile drag belong to the dock they came from: quick settings opens over
+  that dock, on its monitor, and its Layout switch acts on that monitor; the menu's
+  "Move to workspace N" lists and uses that monitor's workspaces; the launcher from a
+  dock's tile opens on that dock's monitor (by its key, on the active monitor). A
+  window's minimize target is its tile on the dock of its own monitor (sash-wm shifts a
+  tile on another monitor's dock into the window's coordinates). A monitor that goes
+  takes its dock (and anything that dock held open); a new primary gets the first dock
+  again.
+- The lock screen follows the active monitor: when the pointer (and with it sash-wm's
+  keyboard focus) goes to another monitor, the lock screen (its view, what is typed,
+  any message) moves to that monitor's lock surface and the one it left shows the
+  wallpaper, as every other monitor's does.
+- The screenshot tool over every monitor: Print freezes each monitor and the shell puts
+  a tool over each picture (the primary's may come first or last). The tool on the
+  active monitor is in use: only it has the bar and the keyboard's input; the others
+  show their picture dark. The pointer coming to another monitor makes its tool the one
+  in use (taking the mode, delay and copy options), except in Area mode while an area
+  is drawn, where only a press there does (it starts a new area; the old one goes).
+  Area and Window take from the monitor where they were chosen, Screen the monitor under
+  the pointer; a delay counts down on that monitor and takes it again there. An area
+  across two monitors is not possible (left out). The remembered area is kept for the
+  primary's picture. Shift+Print and Alt+Print of a monitor other than the primary are
+  kept too (they came on its output object and were dropped before).
+- Identify shows each monitor's own number on that monitor for 2 s (one card with one
+  monitor, as before).
+- mod+Ctrl+arrows wrap across the arrangement like mod+arrows.
+- sash-wm: a layer surface's and a lock surface's preferred and fractional scale are
+  sent again once the surface has its monitor (they were sent at the active monitor's
+  scale when the scale objects were made, before the role).
+- Tests: `tests/shell_monitors.rs` (two docks, the tray on the primary's only, the second
+  at scale 1.5, a window's tile and minimize target on its own monitor's dock, a chip
+  switching that monitor only, quick settings over the second dock; the tool on both
+  monitors following the pointer, Escape closing both, Screen taking the second
+  monitor's picture; Identify on both), the two-monitor lock test (the field moves to
+  the second monitor and back and unlocks there), the mod+Ctrl+arrows wrap; the golden
+  `dock-second-dark-x1.5` (looked at).
 
 ### Property tests (M1.9)
 
@@ -5463,3 +5518,82 @@ the debug split below is asked for.
   coordinates and cut to its slice; the host pointer covers the whole window. Every
   slice takes the first output's scale; orientation is not applied to the split (known
   limit). tools/check-release.sh proves the name absent from release builds.
+
+## Drives everywhere, as built (2026-12-19)
+
+Owner, 2026-12-19: "detect pretty much everything (besides efi partitions, windows
+recovery partitions etc.), mounts on click and asks for a password if needed"; a
+notification when a drive is plugged in. Supersedes the F3 drives bullet where they
+disagree.
+
+- What shows (sash-files/src/drives.rs, `read` and `plumbing`): every UDisks2 block with
+  a Filesystem interface, internal partitions too, mounted or not (the old "a
+  HintSystem block only when mounted" is gone). Left out as system plumbing:
+  `HintIgnore`; loop devices (the Loop interface: snaps, images); swap (Swapspace, or
+  IdType swap); GPT types EFI system, BIOS boot, Microsoft reserved, Windows recovery,
+  Linux extended boot (XBOOTLDR), Linux swap, Apple boot, ChromeOS firmware and kernel;
+  MBR types 0xef, 0x27, 0x12, 0x82, 0x84, 0xde; a GPT partition with attribute bit 0
+  ("required by the platform": OEM recovery); a FAT filesystem of at most 1 GiB labelled
+  EFI, ESP or SYSTEM on an internal disk (ESPs without their type); anything mounted at
+  a system place (/, /boot, /boot/efi, /efi, /home, [SWAP], or under /boot, /efi, /usr,
+  /var, /opt, /nix, /gnu, /snap, /var/lib/snapd). A locked LUKS container has no
+  filesystem and does not show; its unlocked cleartext block shows (on no drive, so no
+  eject). A drive mounted elsewhere (an fstab mount at /mnt/build) shows mounted. At
+  most 16, sorted by object path, as before. `Drive` gained `disk` (the UDisks2 drive
+  object, hidden in a `DriveId`), so a stick's partitions can be told apart from other
+  disks.
+- No polling: the drives thread asks its backend to `watch` (UDisks2: match rules on
+  the read connection for ObjectManager's InterfacesAdded and InterfacesRemoved on
+  /org/freedesktop/UDisks2, PropertiesChanged under it, and NameOwnerChanged for
+  org.freedesktop.UDisks2; one "sash-drives-signals" thread per rule). A signal pokes
+  the thread (one poke waits at a time, the rest of a burst folds into it), which
+  waits 30 ms (SETTLE) and reads GetManagedObjects once, sending a list only when it
+  changed. The 2 s POLL remains only while signals cannot be heard or the last read
+  failed. Dropping the handle ends the thread even while signals are still heard (the
+  signals' way in is given up on drop).
+- Mounting: never by itself, only a press (Files' row, the notice's Open). Every call
+  passes `auth.no_user_interaction: false`, so the session's polkit agent (sash-shell,
+  P1) asks for the password where the system wants one. `Udisks::mount` returns
+  `Failure` (Cancelled for UDisks2's NotAuthorizedDismissed or Cancelled, NotAuthorized
+  for NotAuthorized, NotAuthorizedCanObtain, D-Bus AccessDenied or
+  InteractiveAuthorizationRequired, Failed otherwise), compared by the D-Bus error name
+  only; errors are never formatted. Files says "The drive was not opened" (a dismissed
+  prompt, as a plain notice), "The drive was not opened: the system did not allow it."
+  or "The drive could not be opened." The "no polkit agent" known limit is removed.
+- The plug-in notification (sash-shell): `shell/drives.rs` runs sash-files' drives
+  thread on UDisks2 (main.rs only; tests pass a stand-in or nothing) and
+  `drive_notes.rs` keeps the books. A block that is removable or on USB and was not in
+  the previous list gets a notice, one per disk (a stick's second partition adds none);
+  drives in the first list, internal ones, and drives that come while the screen is
+  locked (or locking) get none. The notice is one of the shell's own notes (ids from
+  the screenshot notes' range, so its signals go nowhere): "Files", the drive's name,
+  "A drive was connected", the drive-removable-media icon, Open (the default action)
+  and Eject, 5 s like other banners; Do not disturb and the calendar's list treat it
+  like any note. A notice whose drive goes away is closed. Open on a mounted drive
+  shows its folder at once; otherwise it mounts the block (the same password rules),
+  then shows the folder, through the folder's default app as "Show in folder" does
+  (Files through sash-wm's sash_files_v1, else the app with the press's activation
+  token). Eject unmounts every filesystem of the disk and powers it off (as Files does),
+  then a note "It can be removed now" (or "It could not be ejected. Close what uses it
+  first"); a failed Open says why ("It was not opened", "... the system did not allow
+  it", "It could not be opened"). Nothing is opened or said while locked.
+- Not built / known limits: unlocking LUKS (locked containers stay hidden, no
+  notification); a drive that comes while locked is not announced after unlocking;
+  UDisks2 that is not on the bus when the shell starts and comes later announces the
+  removable drives present then; the mount call's timeout stays 120 s (ACTION_TIMEOUT),
+  so a password prompt left open longer ends as a failure; no Unmount button for a
+  non-removable mounted drive (as before).
+- Tests: sash-files/src/drives/tests.rs (a made-up UDisks2 on a socket pair: the
+  filter over a system disk with root, swap, ESP, MSR, Windows recovery, OEM recovery,
+  Windows data, an unmounted internal ext4, an fstab mount at /mnt/build and /var, an
+  MBR disk with an ignored block, an MBR ESP, a refused and a dismissed mount, a USB
+  stick, a snap loop device, a locked LUKS container and its cleartext block; plumbing
+  types; mounts allow interaction; refusals; signals bring a stick plugged in, mounted
+  elsewhere and pulled out with no poll; the worker polls only without signals, reads
+  once per burst and ends when dropped); sash-shell's drive_notes tests (new removable
+  only, one per disk, nothing while locked, Open mounts then opens, refusals said,
+  Eject then said); sash-wm's shell_app test `a_plugged_in_drive_gets_a_notice_that_opens_it`
+  (no banner for drives at start or an internal partition, one banner for a two-part
+  stick, Open mounts its first partition and Files gets the path through sash_files_v1,
+  the banner goes when the drive is pulled out). The Devices section's look did not
+  change (files-drives-dark-x1 passes unchanged).

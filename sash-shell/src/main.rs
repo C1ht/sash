@@ -96,6 +96,9 @@ fn main() {
             sash_shell::login_background::own_uid()
                 .map(sash_shell::system::account_picture::AccountPicture::system),
         )
+        // Drives plugged in get a notification (owner, 2026-12-19): UDisks2 on the
+        // system bus, read as Files reads it; only here, never in tests.
+        .with_drives(Some(Box::new(sash_files::drives::UDisks2::system())))
         // Screenshots go to the user's Pictures, Screenshots (only here: tests pass
         // their own folder or none).
         .with_screenshots(sash_shell::screenshot::user_folder())

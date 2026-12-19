@@ -332,6 +332,10 @@ struct Scene {
     /// behind it, so its glass shows the blurred screen.
     hole: Option<Rect>,
     accent: Color,
+    /// With several monitors (multi-monitor M1.8b): whether this monitor's tool is the
+    /// one in use (the pointer's). Another monitor's shows its frozen picture dark,
+    /// with no bar, until the pointer comes to it.
+    lead: bool,
 }
 
 impl Scene {
@@ -341,6 +345,14 @@ impl Scene {
 
     /// What is ringed (picture pixels) and its corner radius (device pixels).
     fn ringed(&self, scale: f32) -> Option<(Rect, f32)> {
+        if !self.lead {
+            // An area stays where it was drawn (one at a time: the shell clears the
+            // others'); nothing else is ringed off the pointer's monitor.
+            return match self.mode {
+                Mode::Area => self.area.map(|a| (a, 0.0)),
+                _ => None,
+            };
+        }
         match self.mode {
             Mode::Area => self.area.map(|a| (a, 0.0)),
             Mode::Window => self
@@ -586,6 +598,7 @@ impl Tool {
             window,
             hole: None,
             accent: color(theme.tokens.accent),
+            lead: true,
         }));
         let mut tool = Self {
             ui: Ui::new(Node::stack(), theme, Surface::Page),
@@ -635,6 +648,40 @@ impl Tool {
 
     pub fn remembered(&self) -> Remembered {
         self.remembered
+    }
+
+    /// Whether this monitor's tool is the one in use (multi-monitor M1.8b): only it
+    /// has the bar and rings the window or the screen; the others are dark.
+    pub fn set_lead(&mut self, lead: bool) {
+        if self.scene.borrow().lead == lead {
+            return;
+        }
+        self.scene.borrow_mut().lead = lead;
+        self.drag = None;
+        self.menu_open = false;
+        self.rebuild();
+    }
+
+    pub fn lead(&self) -> bool {
+        self.scene.borrow().lead
+    }
+
+    /// Takes the options another monitor's tool had (the mode, the delay, the copy),
+    /// keeping its own area.
+    pub fn take_options(&mut self, from: Remembered) {
+        let area = self.remembered.area;
+        self.remembered = Remembered { area, ..from };
+        if self.scene.borrow().mode != from.mode {
+            self.scene.borrow_mut().mode = from.mode;
+            self.drag = None;
+        }
+        self.rebuild();
+    }
+
+    /// Forgets the area (another monitor's tool drew one).
+    pub fn clear_area(&mut self) {
+        self.drag = None;
+        self.set_area(None);
     }
 
     pub fn mode(&self) -> Mode {
@@ -776,6 +823,19 @@ impl Tool {
         let mut ui = Ui::new(root, theme, Surface::Page);
         ui.set_transparent();
         ui.set_scale(self.ui.scale());
+        if !self.scene.borrow().lead {
+            // Another monitor's: the frozen picture only.
+            View::configure(&mut ui, self.size);
+            let _ = ui.take_events();
+            let _ = ui.take_damage();
+            self.scene.borrow_mut().hole = None;
+            self.ui = ui;
+            self.controls = Vec::new();
+            self.bar = None;
+            self.menu = None;
+            self.damage.push(self.all());
+            return;
+        }
         let root = ui.root();
         let mut controls = Vec::new();
         // The bar, in a full-size column that places it.

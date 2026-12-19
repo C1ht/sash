@@ -162,7 +162,7 @@ impl Shell {
     /// frame), most recently focused first; untitled ones by their app's name, else
     /// their app id.
     fn offered_windows(&self) -> Vec<Offered> {
-        let shown = self.dock.active_workspace();
+        let shown = self.dock().active_workspace();
         let mut windows: Vec<(&u64, &dock::Win)> = self
             .windows
             .iter()
@@ -413,7 +413,9 @@ impl Shell {
     /// sash-wm's count of capture sessions: the indicator shows while it is above 0.
     pub(super) fn cast_sessions(&mut self, count: u32, ctl: &mut Ctl) {
         self.cast_ui.live = count;
-        self.dock.set_sharing(count > 0);
+        for slot in &mut self.docks {
+            slot.dock.set_sharing(count > 0);
+        }
         // Held shown while sharing (dock_held), hidden again after.
         self.sync_autohide(ctl);
         if count == 0
@@ -428,7 +430,9 @@ impl Shell {
 
     /// The indicator's menu: what is shared, with Stop.
     pub(super) fn sharing_menu(&mut self, anchor: Rect, ctl: &mut Ctl) {
-        let Some(parent) = self.dock_surface else {
+        // Over the dock it was pressed on (every dock has the indicator).
+        let k = self.dock_in_use.min(self.docks.len() - 1);
+        let Some(parent) = self.docks[k].surface else {
             return;
         };
         let rows: Vec<(u64, ClientText)> = self
@@ -445,8 +449,8 @@ impl Shell {
             })
             .collect();
         let menu = Menu::for_sharing(self.theme, &rows);
-        let anchor = super::tray::as_tile(self.dock.side, self.dock.icon(), anchor);
-        let side = match self.dock.side {
+        let anchor = super::tray::as_tile(self.dock().side, self.dock().icon(), anchor);
+        let side = match self.dock().side {
             dock::Side::Bottom => PopupSide::Above,
             dock::Side::Left => PopupSide::Right,
             dock::Side::Right => PopupSide::Left,

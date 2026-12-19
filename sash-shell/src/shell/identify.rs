@@ -6,7 +6,8 @@
 //! the number 89/600, centred on the screen on the top layer, never the keyboard and
 //! no input. It comes in and leaves fading as the volume indicator (120 ms, 200 ms;
 //! at once with Animations off) and leaves 2 s after it came (asked again, the 2 s
-//! start over). Never while the session is locked.
+//! start over). Never while the session is locked. With several monitors each output
+//! shows its own number (multi-monitor M1.8b).
 
 use std::time::Duration;
 
@@ -93,7 +94,10 @@ fn number(value: &str) -> Option<&str> {
 }
 
 impl Shell {
-    /// sash-wm said `monitor.identify`: the number shows (again).
+    /// sash-wm said `monitor.identify`: the number shows (again). With several monitors
+    /// (multi-monitor M1.8b) every output shows its own card with its own number (the
+    /// one sash_shell_output_v1 gave it, else its place in the list); with one, the
+    /// number sent, centred as before.
     pub(super) fn identify(&mut self, value: &str, ctl: &mut Ctl) {
         let Some(number) = number(value) else {
             return;
@@ -103,38 +107,55 @@ impl Shell {
         }
         let now = self.epoch.elapsed();
         let animate = self.animations();
-        // A new card each time (the number, the theme and the glass as they are now).
+        // New cards each time (the numbers, the theme and the glass as they are now).
         self.close_identify(ctl);
-        let (mut ui, card) = card(self.theme, self.glass(), number);
-        ui.set_inert(card, true);
-        if animate {
-            ui.fade(card, 0.0, now, Duration::ZERO);
-            ui.fade(card, 1.0, now, osd::IN);
+        let places: Vec<(Option<sash_ui::app::OutputId>, String)> = if self.outputs.len() < 2 {
+            vec![(None, number.to_owned())]
+        } else {
+            self.outputs
+                .iter()
+                .enumerate()
+                .map(|(i, o)| {
+                    let n = if o.number > 0 { o.number } else { i as u32 + 1 };
+                    (Some(o.id), n.min(99).to_string())
+                })
+                .collect()
+        };
+        for (output, number) in places {
+            let (mut ui, card) = card(self.theme, self.glass(), &number);
+            ui.set_inert(card, true);
+            if animate {
+                ui.fade(card, 0.0, now, Duration::ZERO);
+                ui.fade(card, 1.0, now, osd::IN);
+            }
+            let mut spec = spec();
+            spec.output = output;
+            let surface = ctl.create_layer(spec);
+            self.blur(
+                Some(surface),
+                (SIDE as u32, SIDE as u32),
+                RADIUS as u32,
+                ctl,
+            );
+            self.identify.push(IdentifySurface {
+                surface,
+                ui,
+                card,
+                leave_at: now + STAY,
+                gone_at: None,
+            });
         }
-        let surface = ctl.create_layer(spec());
-        self.blur(
-            Some(surface),
-            (SIDE as u32, SIDE as u32),
-            RADIUS as u32,
-            ctl,
-        );
-        self.identify = Some(IdentifySurface {
-            surface,
-            ui,
-            card,
-            leave_at: now + STAY,
-            gone_at: None,
-        });
         ctl.timer(IDENTIFY_TIMER, STAY);
     }
 
     pub(super) fn identify_timer(&mut self, ctl: &mut Ctl) {
         let now = self.epoch.elapsed();
         let animate = self.animations();
-        let Some(s) = &mut self.identify else {
+        // The cards came together and leave together.
+        let Some(first) = self.identify.first() else {
             return;
         };
-        if let Some(gone) = s.gone_at {
+        if let Some(gone) = first.gone_at {
             if now >= gone {
                 self.close_identify(ctl);
             } else {
@@ -142,30 +163,33 @@ impl Shell {
             }
             return;
         }
-        if now < s.leave_at {
-            ctl.timer(IDENTIFY_TIMER, s.leave_at - now);
+        if now < first.leave_at {
+            ctl.timer(IDENTIFY_TIMER, first.leave_at - now);
             return;
         }
         let out = if animate { osd::OUT } else { Duration::ZERO };
-        s.ui.fade(s.card, 0.0, now, out);
-        s.gone_at = Some(now + out);
-        let surface = s.surface;
-        let damage = s.ui.take_damage();
-        for rect in damage.rects() {
-            ctl.damage(surface, *rect);
+        for s in &mut self.identify {
+            s.ui.fade(s.card, 0.0, now, out);
+            s.gone_at = Some(now + out);
+            let surface = s.surface;
+            let damage = s.ui.take_damage();
+            for rect in damage.rects() {
+                ctl.damage(surface, *rect);
+            }
         }
         ctl.timer(IDENTIFY_TIMER, out);
     }
 
     pub(super) fn close_identify(&mut self, ctl: &mut Ctl) {
-        if let Some(s) = self.identify.take() {
+        for s in std::mem::take(&mut self.identify) {
             self.blurred.remove(&s.surface);
             ctl.destroy(s.surface);
         }
     }
 
-    pub(super) fn identify_surface(&self) -> Option<SurfaceId> {
-        self.identify.as_ref().map(|s| s.surface)
+    /// How many cards Identify shows now (one per output): for tests.
+    pub fn identify_cards(&self) -> usize {
+        self.identify.len()
     }
 }
 

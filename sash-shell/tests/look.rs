@@ -335,6 +335,66 @@ fn the_dock_with_workspaces() {
     golden("dock-workspaces-left-dark-x1", &pixels, w, h);
 }
 
+/// A second monitor's dock (multi-monitor M1.8b): made from the primary's (the same
+/// pins), no tray, its own monitor's workspaces (two, the first shown), and every
+/// monitor's windows: the terminal focused on the primary (the pill), the browser
+/// shown on its own monitor (the dot, though its workspace number is not this dock's
+/// shown one), a Files window on a hidden workspace (the hollow dot). At scale 1.5, as
+/// on the harness' second output.
+#[test]
+fn a_second_monitors_dock() {
+    let apps = apps();
+    let mut windows = HashMap::new();
+    windows.insert(1, win("t", "foot", dock::FOCUSED));
+    windows.insert(
+        2,
+        Win {
+            workspace: 1,
+            ..win("b", "firefox", 0)
+        },
+    );
+    windows.insert(
+        3,
+        Win {
+            workspace: 1,
+            ..win("f", "org.gnome.Nautilus", 0)
+        },
+    );
+    let clock = Local {
+        hour: 14,
+        minute: 32,
+        second: 0,
+        weekday: 6,
+        day: 7,
+        month: 10,
+        year: 2026,
+    };
+    let loader = Rc::new(RefCell::new(IconLoader::system()));
+    let primary = Dock::new(Theme::dark(), loader, dock::Side::Bottom);
+    let mut dock = primary.remade(dock::Side::Bottom, primary.icon());
+    dock.set_tray_shown(false);
+    dock.set_workspaces(2, 0);
+    // Shown on their own monitors' shown workspaces: the terminal and the browser;
+    // Files is not (the hollow dot).
+    dock.set_shown_windows(Some(["t".to_owned(), "b".to_owned()].into_iter().collect()));
+    dock.update(&apps, &windows, false, Some(clock));
+    assert_eq!(dock.workspace_chips(), [(0, true), (1, false)]);
+    assert!(dock.ui.issues().is_empty(), "every control is named");
+    let (w, h) = dock.size();
+    dock.ui.set_scale(1.5);
+    let (pw, ph) = (
+        (f64::from(w) * 1.5).round() as u32,
+        (f64::from(h) * 1.5).round() as u32,
+    );
+    View::configure(&mut dock.ui, (pw, ph));
+    let mut pixels = vec![0u8; (pw * ph * 4) as usize];
+    let mut canvas = Canvas::new(&mut pixels, pw, ph, Rect::new(0, 0, pw as i32, ph as i32))
+        .expect("canvas")
+        .with_scale(1.5);
+    dock.ui.draw(&mut canvas);
+    golden("dock-second-dark-x1.5", &pixels, pw, ph);
+}
+
 /// The workspace switcher's panel (the owner's mockup 31; step W3): three workspaces
 /// on a 5120 x 1440 screen, the second selected, the first where you are; the last one
 /// empty ("New workspace"). Dark and light at 1, dark at 2. Drawn over nothing; sash-wm

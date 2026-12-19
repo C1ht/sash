@@ -239,8 +239,11 @@ impl Sash {
         self.capture_window_gone(id);
     }
 
-    /// Window `id`'s dock tile on the output (logical), if the shell reported one and
-    /// its surface is still a mapped layer surface.
+    /// Window `id`'s dock tile (logical, in the window's own monitor's coordinates), if
+    /// the shell reported one and its surface is still a mapped layer surface. The shell
+    /// reports a window's tile on the dock of the window's monitor (multi-monitor
+    /// M1.8b); a tile on another monitor's dock is placed through global coordinates, so
+    /// the window still travels towards where that dock is.
     pub fn icon_rect(&self, id: WindowId) -> Option<Rect> {
         let (surface, rect) = self.window_list.icons.get(&id)?;
         let entry = self
@@ -248,12 +251,17 @@ impl Sash {
             .entries
             .iter()
             .find(|e| e.handle.wl_surface() == surface)?;
-        Some(Rect::new(
-            entry.rect.x + rect.x,
-            entry.rect.y + rect.y,
-            rect.w,
-            rect.h,
-        ))
+        let mut tile = Rect::new(entry.rect.x + rect.x, entry.rect.y + rect.y, rect.w, rect.h);
+        let monitors = self.windows.monitors();
+        let dock_on = monitors.iter().position(|m| m.id == entry.monitor);
+        if let (Some(own), Some(dock_on)) = (self.windows.monitor_of(id), dock_on)
+            && own != dock_on
+        {
+            let (from, to) = (monitors[dock_on].origin, monitors[own].origin);
+            tile.x += from.0 - to.0;
+            tile.y += from.1 - to.1;
+        }
+        Some(tile)
     }
 
     /// Restores minimized window `id`: it grows back out of its dock tile (or from

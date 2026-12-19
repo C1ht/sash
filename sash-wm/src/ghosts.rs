@@ -268,10 +268,49 @@ impl DockMotion {
     }
 }
 
+/// Every dock's glide (multi-monitor M1.8b: the shell has a dock on each monitor), by
+/// a key of its surface; at most DOCKS are kept (the oldest goes first).
+#[derive(Default)]
+pub struct DockMotions {
+    docks: Vec<(u64, DockMotion)>,
+}
+
+/// Docks whose glide is kept (more than any arrangement has monitors).
+const DOCKS: usize = 16;
+
+impl DockMotions {
+    /// `DockMotion::drawn` for the dock whose surface is `surface` (a key of it).
+    pub fn drawn(
+        &mut self,
+        surface: u64,
+        key: u64,
+        across_y: bool,
+        to: (i32, i32),
+        now: Instant,
+    ) -> ((f64, f64), bool) {
+        let at = match self.docks.iter().position(|(s, _)| *s == surface) {
+            Some(at) => at,
+            None => {
+                if self.docks.len() >= DOCKS {
+                    self.docks.remove(0);
+                }
+                self.docks.push((surface, DockMotion::default()));
+                self.docks.len() - 1
+            }
+        };
+        self.docks[at].1.drawn(key, across_y, to, now)
+    }
+
+    /// Whether any dock still glides at `now`.
+    pub fn active(&self, now: Instant) -> bool {
+        self.docks.iter().any(|(_, d)| d.active(now))
+    }
+}
+
 #[derive(Default)]
 pub struct Ghosts {
     pub launcher: LauncherMotion,
-    pub dock: DockMotion,
+    pub dock: DockMotions,
     pub lock: LockMotion,
     /// Every window drawn in the last frame.
     last: HashMap<WindowId, Ghost>,
@@ -396,7 +435,7 @@ impl Ghosts {
         self.closing.clear();
         self.titles.clear();
         self.launcher = LauncherMotion::default();
-        self.dock = DockMotion::default();
+        self.dock = DockMotions::default();
         self.lock = LockMotion::default();
     }
 

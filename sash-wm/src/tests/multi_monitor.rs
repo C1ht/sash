@@ -330,12 +330,20 @@ fn mod_arrows_cross_a_shared_edge_and_wrap_across_the_arrangement() {
         // Left from monitor 1: monitor 0's tile on that edge (window 3).
         server.on_server(|h| h.chord(&[ALT, LEFT]));
         assert_eq!(focused(&server), Some(3));
-        // mod+Ctrl+Right: monitor 1; mod+Ctrl+Right again: nothing (no wrap).
+        // mod+Ctrl+Right: monitor 1; mod+Ctrl+Right again wraps across the
+        // arrangement to monitor 0 (its most recently focused window, 3), like
+        // mod+arrows (owner, 2026-12-19); and back the other way.
         server.on_server(|h| h.chord(&[ALT, super::harness::keys::CTRL, RIGHT]));
         assert_eq!(focused(&server), Some(1));
         server.on_server(|h| h.chord(&[ALT, super::harness::keys::CTRL, RIGHT]));
+        assert_eq!(focused(&server), Some(3));
+        assert_eq!(ask(&server, |h| h.server.state.windows.focus_monitor()), 0);
+        server.on_server(|h| h.chord(&[ALT, super::harness::keys::CTRL, LEFT]));
         assert_eq!(focused(&server), Some(1));
         server.on_server(|h| h.chord(&[ALT, super::harness::keys::CTRL, LEFT]));
+        assert_eq!(focused(&server), Some(3));
+        // Up and Down: nothing lies that way and the wrap finds only monitor 0 itself.
+        server.on_server(|h| h.chord(&[ALT, super::harness::keys::CTRL, super::harness::keys::UP]));
         assert_eq!(focused(&server), Some(3));
     });
 }

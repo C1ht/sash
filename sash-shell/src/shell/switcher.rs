@@ -40,16 +40,16 @@ impl Shell {
                 let app = known.and_then(|v| self.apps.for_app_id(&v.app_id));
                 Entry {
                     title: known.map(|v| v.title.clone()).unwrap_or_default(),
-                    icon: self.dock.icon_for(&self.apps, app),
+                    icon: self.dock().icon_for(&self.apps, app),
                     size: (w.width, w.height),
                 }
             })
             .collect();
         // The screen in use: less the dock's zone when it stands at a side.
         let screen = if self.wallpaper_size.0 > 0 {
-            let dock = match self.dock.side {
+            let dock = match self.dock().side {
                 crate::dock::Side::Bottom => 0,
-                _ => self.dock.zone(),
+                _ => self.dock().zone(),
             };
             self.wallpaper_size.0 as i32 - dock
         } else {

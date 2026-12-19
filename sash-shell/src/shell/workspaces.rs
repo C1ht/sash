@@ -29,7 +29,7 @@ impl Shell {
     /// sash_shell_v1.workspaces.
     pub(super) fn workspaces_told(&mut self, count: usize, active: usize) {
         self.workspaces = Some((count, active));
-        self.dock.set_workspaces(count, active);
+        self.docks[0].dock.set_workspaces(count, active);
     }
 
     /// sash_shell_v1.window_workspace (before the window is known: kept until it is).
@@ -87,9 +87,9 @@ impl Shell {
         let cards = self.workspace_cards(count.max(1));
         // The screen in use: less the dock's zone when it stands at a side.
         let width = if self.wallpaper_size.0 > 0 {
-            let dock = match self.dock.side {
+            let dock = match self.dock().side {
                 crate::dock::Side::Bottom => 0,
-                _ => self.dock.zone(),
+                _ => self.dock().zone(),
             };
             self.wallpaper_size.0 as i32 - dock
         } else {

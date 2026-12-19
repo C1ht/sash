@@ -104,8 +104,12 @@ impl Shell {
                 d.desktop.animated = animated;
                 let size = (self.wallpaper_size.0 as i32, self.wallpaper_size.1 as i32);
                 if size.0 > 0 {
-                    d.desktop
-                        .set_area(size, self.dock.side, self.dock.zone(), &self.apps);
+                    d.desktop.set_area(
+                        size,
+                        self.docks[0].dock.side,
+                        self.docks[0].dock.zone(),
+                        &self.apps,
+                    );
                 }
             }
             self.flush_desktop(ctl);
@@ -151,8 +155,12 @@ impl Shell {
         if let Some(d) = &mut self.desktop
             && size.0 > 0
         {
-            d.desktop
-                .set_area(size, self.dock.side, self.dock.zone(), &self.apps);
+            d.desktop.set_area(
+                size,
+                self.docks[0].dock.side,
+                self.docks[0].dock.zone(),
+                &self.apps,
+            );
         }
         self.flush_desktop(ctl);
     }

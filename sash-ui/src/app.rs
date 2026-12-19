@@ -248,6 +248,37 @@ pub enum ShellEvent {
         identifier: String,
         rect: Rect,
     },
+    /// One monitor's workspaces (sash_shell_output_v1.workspaces; multi-monitor M1):
+    /// how many and the shown one.
+    OutputWorkspaces {
+        output: OutputId,
+        count: usize,
+        active: usize,
+    },
+    /// One monitor's shown workspace's mode (sash_shell_output_v1.layout).
+    OutputLayout {
+        output: OutputId,
+        floating: bool,
+    },
+    /// A window is on this monitor, on its workspace `workspace`
+    /// (sash_shell_output_v1.window).
+    OutputWindow {
+        output: OutputId,
+        identifier: String,
+        workspace: usize,
+    },
+    /// A window is no longer on this monitor (sash_shell_output_v1.window_left).
+    OutputWindowLeft {
+        output: OutputId,
+        identifier: String,
+    },
+    /// A screenshot of one monitor that came on its own object
+    /// (sash_shell_output_v1.screenshot): Print's frozen picture of a monitor other
+    /// than the primary, or a `Ctl::take_output_screenshot`.
+    OutputScreenshot {
+        output: OutputId,
+        shot: Screenshot,
+    },
 }
 
 /// What a screenshot shows (sash_shell_v1 version 17).
@@ -394,6 +425,23 @@ impl std::fmt::Debug for ShellEvent {
             ShellEvent::WorkspaceSwitcherSelect(i) => write!(f, "WorkspaceSwitcherSelect({i})"),
             ShellEvent::WorkspaceSwitcherHide => write!(f, "WorkspaceSwitcherHide"),
             ShellEvent::MenuPreviewPlaced { rect, .. } => write!(f, "MenuPreviewPlaced({rect:?})"),
+            ShellEvent::OutputWorkspaces {
+                output,
+                count,
+                active,
+            } => write!(f, "OutputWorkspaces({}, {count}, {active})", output.0),
+            ShellEvent::OutputLayout { output, floating } => {
+                write!(f, "OutputLayout({}, {floating})", output.0)
+            }
+            ShellEvent::OutputWindow {
+                output, workspace, ..
+            } => write!(f, "OutputWindow({}, {workspace})", output.0),
+            ShellEvent::OutputWindowLeft { output, .. } => {
+                write!(f, "OutputWindowLeft({})", output.0)
+            }
+            ShellEvent::OutputScreenshot { output, shot } => {
+                write!(f, "OutputScreenshot({}, {shot:?})", output.0)
+            }
         }
     }
 }
@@ -679,6 +727,10 @@ enum Command {
     StartFiles,
     StartSoftware,
     SetLayout(bool),
+    OutputLayout(OutputId, bool),
+    OutputWorkspace(OutputId, usize),
+    OutputScreenshot(OutputId, u32, ScreenshotKind),
+    OutputMoveToWorkspace(OutputId, String, usize),
     KeepAwake(bool),
     SwitcherPreviews(SurfaceId, Vec<Rect>),
     MenuPreview(SurfaceId, String, Rect),
@@ -747,6 +799,8 @@ pub struct Ctl {
     epoch: Instant,
     /// Each surface's scale once it is not 1 (`Ctl::scale`).
     scales: HashMap<SurfaceId, f64>,
+    /// The output each lock surface is on (`Ctl::surface_output`; multi-monitor M1).
+    surface_outputs: HashMap<SurfaceId, OutputId>,
 }
 
 /// Wakes the app's loop from another thread: the app gets `Event::Woken` with the
@@ -783,6 +837,7 @@ impl Ctl {
             waker: Waker(tx),
             epoch: Instant::now(),
             scales: HashMap::new(),
+            surface_outputs: HashMap::new(),
         }
     }
 
@@ -792,6 +847,12 @@ impl Ctl {
     /// pictures made ahead of drawing at the surface's pixels.
     pub fn scale(&self, surface: SurfaceId) -> f64 {
         self.scales.get(&surface).copied().unwrap_or(1.0)
+    }
+
+    /// The output a lock surface is on (None for other surfaces, or before the lock
+    /// made it): the lock screen draws its password field on the active output's.
+    pub fn surface_output(&self, surface: SurfaceId) -> Option<OutputId> {
+        self.surface_outputs.get(&surface).copied()
     }
 
     /// Now on the runtime's clock: the `now` inputs, frames and timers carry (an
@@ -956,6 +1017,34 @@ impl Ctl {
     /// Layout switch; sash_shell_v1 version 7, nothing on an older compositor).
     pub fn set_layout(&mut self, floating: bool) {
         self.commands.push(Command::SetLayout(floating));
+    }
+
+    /// As `set_layout`, on monitor `output` (sash_shell_output_v1; nothing before
+    /// sash-wm made its object).
+    pub fn set_output_layout(&mut self, output: OutputId, floating: bool) {
+        self.commands.push(Command::OutputLayout(output, floating));
+    }
+
+    /// As `move_to_workspace`, to a workspace of monitor `output`: the window moves to
+    /// that monitor first (sash_shell_output_v1).
+    pub fn move_to_output_workspace(&mut self, output: OutputId, identifier: &str, index: usize) {
+        self.commands.push(Command::OutputMoveToWorkspace(
+            output,
+            identifier.to_owned(),
+            index,
+        ));
+    }
+
+    /// As `activate_workspace`, on monitor `output` (sash_shell_output_v1).
+    pub fn activate_output_workspace(&mut self, output: OutputId, index: usize) {
+        self.commands.push(Command::OutputWorkspace(output, index));
+    }
+
+    /// As `take_screenshot`, of monitor `output` (sash_shell_output_v1): the picture
+    /// comes as `ShellEvent::OutputScreenshot`, or `ScreenshotFailed`.
+    pub fn take_output_screenshot(&mut self, output: OutputId, id: u32, kind: ScreenshotKind) {
+        self.commands
+            .push(Command::OutputScreenshot(output, id, kind));
     }
 
     /// Quick settings' Keep awake: sash-wm's idle clock is held while on
@@ -1506,6 +1595,8 @@ struct Inner<A: App> {
     switcher_shown: bool,
     /// sash_shell_v1.screenshot_window events until the screenshot they come with.
     shot_windows: Vec<ShotWindow>,
+    /// The same for each output's object (sash_shell_output_v1.screenshot_window).
+    output_shot_windows: HashMap<u32, Vec<ShotWindow>>,
     /// The latest primary press's serial (a drag starts with it).
     press_serial: Option<u32>,
     /// The key pressed last (its raw code), and a held key that no longer repeats
@@ -1672,6 +1763,7 @@ impl<A: App> Runtime<A> {
                 capture_bound: captures.available(),
                 waker: Waker(wake_tx),
                 scales: HashMap::new(),
+                surface_outputs: HashMap::new(),
             },
             surfaces: HashMap::new(),
             seats: SeatState::new(&globals, &qh),
@@ -1685,6 +1777,7 @@ impl<A: App> Runtime<A> {
             serial: None,
             switcher: Vec::new(),
             shot_windows: Vec::new(),
+            output_shot_windows: HashMap::new(),
             switcher_shown: false,
             press_serial: None,
             held: None,
@@ -1879,6 +1972,9 @@ impl<A: App> Inner<A> {
                     let lock_surface = lock.create_lock_surface(surface, output, &self.qh);
                     self.surfaces
                         .insert(sid, Surf::new(Role::Lock(lock_surface), (0, 0), scaling));
+                    self.ctl
+                        .surface_outputs
+                        .insert(sid, OutputId(output.id().protocol_id()));
                     if n > 0 {
                         self.lock_others.push(sid);
                     }
@@ -1886,6 +1982,7 @@ impl<A: App> Inner<A> {
                 self.lock = Some((lock, id));
             }
             Command::UnlockSession => {
+                self.ctl.surface_outputs.clear();
                 for other in std::mem::take(&mut self.lock_others) {
                     self.surfaces.remove(&other);
                     self.ctl.scales.remove(&other);
@@ -2097,6 +2194,39 @@ impl<A: App> Inner<A> {
                     && shell.version() >= 16
                 {
                     shell.activate_workspace(u32::try_from(index).unwrap_or(u32::MAX));
+                }
+            }
+            Command::OutputWorkspace(output, index) => {
+                if let Some(object) = self.output_object(output) {
+                    object.activate_workspace(u32::try_from(index).unwrap_or(u32::MAX));
+                }
+            }
+            Command::OutputMoveToWorkspace(output, identifier, index) => {
+                if let Some(object) = self.output_object(output) {
+                    object.move_to_workspace(identifier, u32::try_from(index).unwrap_or(u32::MAX));
+                }
+            }
+            Command::OutputLayout(output, floating) => {
+                if let Some(object) = self.output_object(output) {
+                    object.set_layout(if floating {
+                        sash_shell_v1::Layout::Floating
+                    } else {
+                        sash_shell_v1::Layout::Tiled
+                    });
+                }
+            }
+            Command::OutputScreenshot(output, id, kind) => {
+                use sash_shell_v1::ScreenshotKind as P;
+                match self.output_object(output) {
+                    Some(object) => object.take_screenshot(
+                        id,
+                        match kind {
+                            ScreenshotKind::Screen => P::Screen,
+                            ScreenshotKind::Region => P::Region,
+                            ScreenshotKind::Window => P::Window,
+                        },
+                    ),
+                    None => self.tell(Event::Shell(ShellEvent::ScreenshotFailed { id })),
                 }
             }
             Command::MoveToWorkspace(identifier, index) => {
@@ -2505,6 +2635,14 @@ impl<A: App> Inner<A> {
             .insert(id, Surf::new(Role::Layer(layer), (0, 0), scaling));
     }
 
+    /// The sash_shell_output_v1 object of an output the app was told of.
+    fn output_object(&self, id: OutputId) -> Option<SashShellOutputV1> {
+        self.output_list
+            .iter()
+            .find(|(_, _, info)| info.id == id)
+            .and_then(|(_, o, _)| o.clone())
+    }
+
     /// The wl_output of an output the app was told of.
     fn wl_output_of(&self, id: OutputId) -> Option<wl_output::WlOutput> {
         self.output_list
@@ -2904,6 +3042,7 @@ impl<A: App> SessionLockHandler for Inner<A> {
     }
 
     fn finished(&mut self, _: &Connection, _: &QueueHandle<Self>, _: SessionLock) {
+        self.ctl.surface_outputs.clear();
         for other in std::mem::take(&mut self.lock_others) {
             self.surfaces.remove(&other);
             self.ctl.scales.remove(&other);
@@ -3352,9 +3491,10 @@ impl<A: App> Dispatch<ExtForeignToplevelHandleV1, ()> for Inner<A> {
     }
 }
 
-/// sash_shell_output_v1 (version 22): what sash-wm says of each output, applied at
-/// `done`. The per-output workspace, layout and window events are not used yet (the
-/// shell keeps the primary's from sash_shell_v1).
+/// sash_shell_output_v1 (version 22): what sash-wm says of each output. Its connector,
+/// number and roles are applied at `done` (`Event::Outputs`); its workspaces, layout,
+/// windows and screenshots are told as they come (`ShellEvent::Output*`; multi-monitor
+/// M1.8b: a dock per monitor, the screenshot tool over every monitor).
 impl<A: App> Dispatch<SashShellOutputV1, u32> for Inner<A> {
     fn event(
         inner: &mut Self,
@@ -3373,14 +3513,108 @@ impl<A: App> Dispatch<SashShellOutputV1, u32> for Inner<A> {
         else {
             return;
         };
-        match event {
-            E::Connector { name } => info.connector = name,
-            E::Number { number } => info.number = number,
-            E::Primary { primary } => info.primary = primary != 0,
-            E::Active { active } => info.active = active != 0,
-            E::Done => inner.tell_outputs(),
-            _ => {}
-        }
+        let output = info.id;
+        let shell = match event {
+            E::Connector { name } => {
+                info.connector = name;
+                return;
+            }
+            E::Number { number } => {
+                info.number = number;
+                return;
+            }
+            E::Primary { primary } => {
+                info.primary = primary != 0;
+                return;
+            }
+            E::Active { active } => {
+                info.active = active != 0;
+                return;
+            }
+            E::Done => {
+                inner.tell_outputs();
+                return;
+            }
+            E::Workspaces { count, active } => ShellEvent::OutputWorkspaces {
+                output,
+                count: count as usize,
+                active: active as usize,
+            },
+            E::Layout { layout } => ShellEvent::OutputLayout {
+                output,
+                floating: matches!(
+                    layout,
+                    smithay_client_toolkit::reexports::client::WEnum::Value(
+                        sash_shell_v1::Layout::Floating
+                    )
+                ),
+            },
+            E::Window {
+                identifier,
+                workspace,
+            } => ShellEvent::OutputWindow {
+                output,
+                identifier,
+                workspace: workspace as usize,
+            },
+            E::WindowLeft { identifier } => ShellEvent::OutputWindowLeft { output, identifier },
+            E::ScreenshotWindow {
+                identifier,
+                x,
+                y,
+                width,
+                height,
+            } => {
+                let list = inner.output_shot_windows.entry(output.0).or_default();
+                if list.len() < SHOT_WINDOWS && width > 0 && height > 0 {
+                    list.push(ShotWindow {
+                        identifier,
+                        rect: Rect::new(x, y, width, height),
+                    });
+                }
+                return;
+            }
+            E::Screenshot {
+                id,
+                kind,
+                picture,
+                width,
+                height,
+            } => {
+                use sash_shell_v1::ScreenshotKind as P;
+                let windows = inner
+                    .output_shot_windows
+                    .remove(&output.0)
+                    .unwrap_or_default();
+                let kind = match kind {
+                    smithay_client_toolkit::reexports::client::WEnum::Value(P::Screen) => {
+                        ScreenshotKind::Screen
+                    }
+                    smithay_client_toolkit::reexports::client::WEnum::Value(P::Region) => {
+                        ScreenshotKind::Region
+                    }
+                    smithay_client_toolkit::reexports::client::WEnum::Value(P::Window) => {
+                        ScreenshotKind::Window
+                    }
+                    _ => return,
+                };
+                match read_screenshot(picture, width, height) {
+                    Some(pixels) => ShellEvent::OutputScreenshot {
+                        output,
+                        shot: Screenshot {
+                            id,
+                            kind,
+                            width: width as u32,
+                            height: height as u32,
+                            pixels,
+                            windows,
+                        },
+                    },
+                    None => ShellEvent::ScreenshotFailed { id },
+                }
+            }
+        };
+        inner.tell(Event::Shell(shell));
     }
 }
 

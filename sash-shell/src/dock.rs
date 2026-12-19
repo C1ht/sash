@@ -33,7 +33,12 @@
 //! Opaque for now (the spec's reduce-transparency look: the chrome colour) until the
 //! compositor draws blur (docs/plan.md, "Usable desktop", decision 8).
 
-use std::{cell::RefCell, collections::HashMap, rc::Rc, time::Duration};
+use std::{
+    cell::RefCell,
+    collections::{HashMap, HashSet},
+    rc::Rc,
+    time::Duration,
+};
 
 use sash_text::ClientText;
 use sash_ui::{
@@ -233,6 +238,10 @@ pub struct Dock {
     workspaces: Option<(usize, usize)>,
     workspaces_built: Option<(usize, usize)>,
     workspace_nodes: Vec<(NodeId, usize)>,
+    /// With several monitors (multi-monitor M1.8b): the windows shown on their own
+    /// monitor's shown workspace, by identifier (a dot; the rest the hollow dot). None:
+    /// a window is shown when its workspace is this dock's shown one.
+    shown_windows: Option<HashSet<String>>,
     /// The screen sharing indicator (sash-wm's count of capture sessions above 0), what
     /// is built, and its button.
     sharing: bool,
@@ -288,6 +297,7 @@ impl Dock {
             workspaces: None,
             workspaces_built: None,
             workspace_nodes: Vec::new(),
+            shown_windows: None,
             sharing: false,
             sharing_built: false,
             sharing_button: None,
@@ -339,6 +349,20 @@ impl Dock {
     /// included) and the shown one. Takes effect at `update`.
     pub fn set_workspaces(&mut self, count: usize, active: usize) {
         self.workspaces = Some((count.max(1), active.min(count.max(1) - 1)));
+    }
+
+    /// Which windows count as shown (several monitors: on their own monitor's shown
+    /// workspace); None, those on this dock's shown workspace. Takes effect at `update`.
+    pub fn set_shown_windows(&mut self, shown: Option<HashSet<String>>) {
+        self.shown_windows = shown;
+    }
+
+    /// Whether window `w` is on a shown workspace (its dot; else the hollow dot).
+    fn on_shown(&self, w: &Win) -> bool {
+        match &self.shown_windows {
+            Some(shown) => shown.contains(&w.identifier),
+            None => w.workspace == self.active_workspace(),
+        }
     }
 
     /// The shown workspace (0 before sash-wm told it).
@@ -673,12 +697,11 @@ impl Dock {
                     let mine = windows
                         .values()
                         .filter(|w| apps.for_app_id(&w.app_id) == Some(*i));
-                    let active = self.active_workspace();
                     let mut ind = Indicator::None;
                     for w in mine {
                         if w.state & FOCUSED != 0 {
                             ind = Indicator::Pill;
-                        } else if w.workspace == active && ind != Indicator::Pill {
+                        } else if self.on_shown(w) && ind != Indicator::Pill {
                             ind = Indicator::Dot;
                         } else if ind == Indicator::None {
                             // Only on other workspaces (so far): the hollow dot.
@@ -688,17 +711,19 @@ impl Dock {
                     ind
                 }
                 Item::Window(id) => {
-                    let (state, workspace) = windows
-                        .values()
-                        .find(|w| &w.identifier == id)
-                        .map_or((0, 0), |w| (w.state, w.workspace));
+                    let found = windows.values().find(|w| &w.identifier == id);
+                    let state = found.map_or(0, |w| w.state);
+                    let shown = match found {
+                        Some(w) => self.on_shown(w),
+                        None => self.active_workspace() == 0,
+                    };
                     if state & FOCUSED != 0 {
                         Indicator::Pill
                     } else if state & MINIMIZED != 0 {
                         // The badge says it (the mockup: no dot under a minimized
                         // window).
                         Indicator::None
-                    } else if workspace != self.active_workspace() {
+                    } else if !shown {
                         Indicator::Elsewhere
                     } else {
                         Indicator::Dot

@@ -249,8 +249,9 @@ fn mod_l_starts_the_drop_at_once() {
 }
 
 /// Two monitors (multi-monitor M1.8): the shell puts a wallpaper on each, locks with a
-/// lock surface on each output (sash-wm confirms only after both showed theirs), and
-/// the password unlocks both.
+/// lock surface on each output (sash-wm confirms only after both showed theirs), the
+/// password field follows the pointer to the other monitor and back (M1.8b), and the
+/// password typed there unlocks both.
 #[test]
 fn two_monitors_get_a_wallpaper_and_a_lock_surface_each() {
     let services = Services::new("two");
@@ -290,6 +291,37 @@ fn two_monitors_get_a_wallpaper_and_a_lock_surface_each() {
             ));
         });
         assert_eq!(rx.recv().unwrap(), ("locked", 2));
+
+        // The password field follows the pointer (M1.8b): the lock screen moves to
+        // monitor 1's lock surface (sash-wm gives it the keyboard), and back.
+        let first = rt.app().lock_surface().expect("the lock surface");
+        server.on_server(|h| {
+            h.pointer_to(1200.0, 300.0);
+            h.server.state.sync_keyboard_focus();
+        });
+        pump(&mut rt, "the field on monitor 1", |rt| {
+            rt.app().lock_surface().is_some_and(|s| s != first)
+        });
+        let second = rt.app().lock_surface().unwrap();
+        assert!(
+            rt.size(second).is_some(),
+            "monitor 1's lock surface is configured"
+        );
+        server.on_server(|h| {
+            h.pointer_to(100.0, 300.0);
+            h.server.state.sync_keyboard_focus();
+        });
+        pump(&mut rt, "the field back on monitor 0", |rt| {
+            rt.app().lock_surface() == Some(first)
+        });
+        // Typed on monitor 1 after moving there again: it unlocks.
+        server.on_server(|h| {
+            h.pointer_to(1200.0, 300.0);
+            h.server.state.sync_keyboard_focus();
+        });
+        pump(&mut rt, "the field on monitor 1 again", |rt| {
+            rt.app().lock_surface() == Some(second)
+        });
 
         server.on_server(|h| {
             for c in [S, ENTER, S, A, S, H, ENTER] {

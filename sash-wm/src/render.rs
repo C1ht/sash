@@ -851,6 +851,8 @@ fn dock_origin(
     let output = state.windows.layout.output();
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     surface.id().hash(&mut hasher);
+    // Each dock (one per monitor) glides on its own.
+    let own = hasher.clone().finish();
     (output.w, output.h).hash(&mut hasher);
     let key = hasher.finish();
     let ((x, y), started) =
@@ -858,7 +860,7 @@ fn dock_origin(
             .ghosts
             .borrow_mut()
             .dock
-            .drawn(key, across_y, (origin.x, origin.y), now);
+            .drawn(own, key, across_y, (origin.x, origin.y), now);
     if started {
         // motion.rs did not know: the next frames are wanted.
         state.request_redraw();

@@ -173,13 +173,13 @@ fn sharing_the_screen_through_the_shell() {
 
         // sash-wm's count shows the indicator; its menu stops the cast.
         pump(&mut rt, "the indicator", |rt| {
-            rt.app().dock.sharing_button().is_some()
+            rt.app().dock().sharing_button().is_some()
         });
         let output = (800, 600);
         let (x, y) = {
             let shell = rt.app();
-            let ui = &shell.dock.ui;
-            let node = shell.dock.sharing_button().unwrap();
+            let ui = &shell.dock().ui;
+            let node = shell.dock().sharing_button().unwrap();
             let r = ui.tree().get(node).unwrap().rect();
             let width = ui.tree().get(ui.root()).unwrap().rect().w;
             let left = (output.0 - width) / 2;
@@ -223,7 +223,7 @@ fn sharing_the_screen_through_the_shell() {
             rt.dispatch(Some(Duration::from_millis(5))).expect("shell");
         }
         pump(&mut rt, "the indicator gone", |rt| {
-            rt.app().dock.sharing_button().is_none()
+            rt.app().dock().sharing_button().is_none()
         });
     });
 }

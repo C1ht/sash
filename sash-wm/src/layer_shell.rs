@@ -308,6 +308,9 @@ impl WlrLayerShellHandler for Sash {
             rect: Rect::default(),
             monitor,
         });
+        // Its scale objects were made before it had a monitor (the active one's scale
+        // was sent): now its own monitor's (multi-monitor M1.8b; only a change is sent).
+        self.send_preferred_scale_to_all();
     }
 
     fn new_popup(&mut self, _parent: Handle, popup: PopupSurface) {

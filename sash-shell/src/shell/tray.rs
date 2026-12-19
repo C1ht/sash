@@ -192,7 +192,7 @@ impl Shell {
                 name: name(item),
             })
             .collect();
-        self.dock.set_tray(tiles, !hidden.is_empty());
+        self.docks[0].dock.set_tray(tiles, !hidden.is_empty());
     }
 
     /// A tray item was clicked (or chosen in the chevron's list): its menu if it is
@@ -213,7 +213,7 @@ impl Shell {
     fn tray_pending(&mut self, what: TrayPending, ctl: &mut Ctl) {
         self.next_tag += 1;
         self.tray_clicks.insert(self.next_tag, what);
-        ctl.token(self.next_tag, self.menu_surface.or(self.dock_surface));
+        ctl.token(self.next_tag, self.menu_surface.or(self.docks[0].surface));
         ctl.timer(self.next_tag, TOKEN_WAIT);
     }
 
@@ -235,7 +235,7 @@ impl Shell {
     /// Where an item's menu opens: over its icon, else over the chevron (an item
     /// under it), else the right zone's start.
     fn tray_anchor(&self, key: u64) -> Option<Rect> {
-        let (items, chevron) = self.dock.tray_rects();
+        let (items, chevron) = self.dock().tray_rects();
         items
             .iter()
             .find(|(k, _)| *k == key)
@@ -259,7 +259,7 @@ impl Shell {
         let Some(anchor) = anchor.or_else(|| self.tray_anchor(key)) else {
             return;
         };
-        let anchor = as_tile(self.dock.side, self.dock.icon(), anchor);
+        let anchor = as_tile(self.dock().side, self.dock().icon(), anchor);
         t.menu(key);
         self.tray_menu = Some(TrayMenu {
             key,
@@ -305,7 +305,7 @@ impl Shell {
 
     /// Opens the rows of the menu's current level (again).
     fn show_tray_menu(&mut self, ctl: &mut Ctl) {
-        let (Some(parent), Some(m)) = (self.dock_surface, &self.tray_menu) else {
+        let (Some(parent), Some(m)) = (self.docks[0].surface, &self.tray_menu) else {
             return;
         };
         let mut level = &m.entries;
@@ -316,7 +316,7 @@ impl Shell {
         }
         let menu = Menu::for_tray_menu(self.theme, &self.loader, m.key, level, !m.path.is_empty());
         let anchor = m.anchor;
-        let side = match self.dock.side {
+        let side = match self.dock().side {
             dock::Side::Bottom => PopupSide::Above,
             dock::Side::Left => PopupSide::Right,
             dock::Side::Right => PopupSide::Left,
@@ -347,14 +347,14 @@ impl Shell {
 
     /// The chevron: the items not in the capsule, as a menu over it.
     pub(super) fn tray_more(&mut self, anchor: Rect, ctl: &mut Ctl) {
-        let Some(parent) = self.dock_surface else {
+        let Some(parent) = self.docks[0].surface else {
             return;
         };
         let (_, hidden) = tray::split(&self.tray_items);
         let rows: Vec<(u64, Text)> = hidden.iter().map(|i| (i.key, name(i))).collect();
         let menu = Menu::for_tray(self.theme, &rows);
-        let anchor = as_tile(self.dock.side, self.dock.icon(), anchor);
-        let side = match self.dock.side {
+        let anchor = as_tile(self.dock().side, self.dock().icon(), anchor);
+        let side = match self.dock().side {
             dock::Side::Bottom => PopupSide::Above,
             dock::Side::Left => PopupSide::Right,
             dock::Side::Right => PopupSide::Left,

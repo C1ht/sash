@@ -44,15 +44,15 @@ fn pump(rt: &mut Runtime<Shell>, what: &str, done: impl Fn(&mut Runtime<Shell>) 
 /// bottom edge).
 fn tile(rt: &Runtime<Shell>, item: &Item, output: (i32, i32)) -> (sash_ui::NodeId, f64, f64) {
     let shell = rt.app();
-    let ui = &shell.dock.ui;
+    let ui = &shell.dock().ui;
     let node = ui
         .tree()
         .order()
         .into_iter()
-        .find(|n| shell.dock.item(*n) == Some(item))
+        .find(|n| shell.dock().item(*n) == Some(item))
         .expect("the tile");
     let r = ui.tree().get(node).unwrap().rect();
-    let width = shell.dock.ui.tree().get(ui.root()).unwrap().rect().w;
+    let width = shell.dock().ui.tree().get(ui.root()).unwrap().rect().w;
     let left = (output.0 - width) / 2;
     let top = output.1 - dock::MARGIN - dock::HEIGHT;
     (
@@ -67,7 +67,7 @@ fn tile(rt: &Runtime<Shell>, item: &Item, output: (i32, i32)) -> (sash_ui::NodeI
 fn dock_settled(rt: &mut Runtime<Shell>, server: &super::harness::Remote) -> (i32, i32) {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
-        let size = rt.app_mut().dock.size();
+        let size = rt.app_mut().dock_mut().size();
         let (tx, rx) = std::sync::mpsc::channel();
         server.on_server(move |h| {
             let rect = h
@@ -96,7 +96,7 @@ fn dock_settled(rt: &mut Runtime<Shell>, server: &super::harness::Remote) -> (i3
 }
 
 fn indicator(rt: &Runtime<Shell>, node: sash_ui::NodeId) -> Indicator {
-    match &rt.app().dock.ui.tree().get(node).unwrap().kind {
+    match &rt.app().dock().ui.tree().get(node).unwrap().kind {
         sash_ui::tree::Kind::Button(b) => b.indicator,
         _ => Indicator::None,
     }
@@ -154,12 +154,12 @@ fn the_wallpaper_the_dock_and_its_tiles() {
         });
         pump(&mut rt, "the minimized window's tile", |rt| {
             rt.app()
-                .dock
+                .dock()
                 .ui
                 .tree()
                 .order()
                 .into_iter()
-                .any(|n| matches!(rt.app().dock.item(n), Some(Item::Window(_))))
+                .any(|n| matches!(rt.app().dock().item(n), Some(Item::Window(_))))
         });
         server.on_server(|h| {
             assert!(h.server.state.windows.layout.is_minimized(WindowId(1)));
@@ -444,7 +444,7 @@ fn the_shell_follows_the_settings() {
             &mut rt,
             "the dock on the left, light, the wallpaper",
             |rt| {
-                rt.app().dock.side == dock::Side::Left
+                rt.app().dock().side == dock::Side::Left
                     && rt.app().theme().tokens.mode == sash_theme::Mode::Light
                     && rt.app().wallpaper_loaded()
             },
@@ -625,7 +625,7 @@ fn the_dock_menu_pins_moves_and_handles_several_windows() {
                 .filter(|w| !w.app_id.is_empty())
                 .count()
                 == 3
-                && rt.app().dock.tile_rect(&Item::App(other)).is_some()
+                && rt.app().dock().tile_rect(&Item::App(other)).is_some()
         });
         let id = |rt: &Runtime<Shell>, title: &str| {
             rt.app()
@@ -730,7 +730,7 @@ fn the_dock_menu_pins_moves_and_handles_several_windows() {
             h.button(BTN_LEFT, ButtonState::Released);
         });
         pump(&mut rt, "the other app moved first", |rt| {
-            rt.app().dock.app_tiles() == vec![Item::App(other), Item::App(foot)]
+            rt.app().dock().app_tiles() == vec![Item::App(other), Item::App(foot)]
         });
         assert!(!saved.exists(), "an unpinned move saves nothing");
         assert_eq!(rt.app().apps.pinned, vec![foot]);
@@ -751,7 +751,7 @@ fn the_dock_menu_pins_moves_and_handles_several_windows() {
         );
         choose(&mut rt, &server, Action::Move(other, 1));
         pump(&mut rt, "moved back", |rt| {
-            rt.app().dock.app_tiles() == vec![Item::App(foot), Item::App(other)]
+            rt.app().dock().app_tiles() == vec![Item::App(foot), Item::App(other)]
         });
 
         // Pin it from its menu (fifth surface); it keeps its place.
@@ -941,7 +941,7 @@ fn the_launcher_menu_unpins_an_app() {
         pump(&mut rt, "unpinned", |rt| rt.app().apps.pinned.is_empty());
         assert!(rt.app().launcher_open, "the launcher stays open");
         assert!(
-            rt.app().dock.tile_rect(&Item::App(foot)).is_none(),
+            rt.app().dock().tile_rect(&Item::App(foot)).is_none(),
             "off the dock"
         );
     });
@@ -970,14 +970,14 @@ fn settings_is_an_app_on_the_dock_and_in_the_launcher() {
         let mut o = TestClient::connect(&socket);
         let _wo = o.create_window_titled("other", "org.example.Other");
         pump(&mut rt, "both listed", |rt| rt.app().windows.len() == 2);
-        let tiles = rt.app().dock.app_tiles();
+        let tiles = rt.app().dock().app_tiles();
         assert!(
             tiles.contains(&Item::App(settings)),
             "an app tile: {tiles:?}"
         );
         assert!(
             !rt.app()
-                .dock
+                .dock()
                 .items()
                 .iter()
                 .any(|i| matches!(i, Item::Window(_))),
@@ -1367,7 +1367,7 @@ fn the_calendar_lists_notifications_and_closes_them() {
 
         // The clock (found by its name) opens the calendar.
         let (x, y) = {
-            let dock = &rt.app().dock.ui;
+            let dock = &rt.app().dock().ui;
             let clock = dock
                 .semantics()
                 .iter()
@@ -1439,7 +1439,7 @@ fn tray_item(key: u64, status: sash_shell::tray::Status) -> sash_shell::tray::It
 
 /// Where a rectangle of the dock's surface is on the output (its centre).
 fn on_dock(rt: &Runtime<Shell>, r: sash_ui::Rect, output: (i32, i32)) -> (f64, f64) {
-    let ui = &rt.app().dock.ui;
+    let ui = &rt.app().dock().ui;
     let width = ui.tree().get(ui.root()).unwrap().rect().w;
     let left = (output.0 - width) / 2;
     let top = output.1 - dock::MARGIN - dock::HEIGHT;
@@ -1464,13 +1464,17 @@ fn the_tray_shows_items_activates_them_with_a_token_and_lists_the_rest() {
         let shell = Shell::new(apps(), None).with_tray(Some(tray));
         let mut rt = Runtime::connect(stream, shell, |s, ctl| s.start(ctl)).expect("the shell");
         pump(&mut rt, "the dock", |rt| rt.size(2).is_some());
-        assert_eq!(rt.app().dock.tray_rects(), (Vec::new(), None), "no capsule");
+        assert_eq!(
+            rt.app().dock().tray_rects(),
+            (Vec::new(), None),
+            "no capsule"
+        );
 
         feed.change(tray_item(1, Status::Active));
         pump(&mut rt, "one item", |rt| {
-            rt.app().dock.tray_rects().0.len() == 1
+            rt.app().dock().tray_rects().0.len() == 1
         });
-        let (items, chevron) = rt.app().dock.tray_rects();
+        let (items, chevron) = rt.app().dock().tray_rects();
         assert_eq!(chevron, None, "no chevron for one item");
         assert_eq!((items[0].1.w, items[0].1.h), (21, 21));
         let (x, y) = on_dock(&rt, items[0].1, (1600, 1100));
@@ -1507,9 +1511,9 @@ fn the_tray_shows_items_activates_them_with_a_token_and_lists_the_rest() {
         feed.change(tray_item(4, Status::Active));
         feed.change(tray_item(5, Status::Active));
         pump(&mut rt, "the chevron", |rt| {
-            rt.app().dock.tray_rects().1.is_some()
+            rt.app().dock().tray_rects().1.is_some()
         });
-        let (items, chevron) = rt.app().dock.tray_rects();
+        let (items, chevron) = rt.app().dock().tray_rects();
         assert_eq!(
             items.iter().map(|(k, _)| *k).collect::<Vec<_>>(),
             [1, 2, 4],
@@ -1544,14 +1548,14 @@ fn the_tray_shows_items_activates_them_with_a_token_and_lists_the_rest() {
         feed.remove(3);
         feed.remove(5);
         pump(&mut rt, "no chevron", |rt| {
-            rt.app().dock.tray_rects().1.is_none()
+            rt.app().dock().tray_rects().1.is_none()
         });
-        assert_eq!(rt.app().dock.tray_rects().0.len(), 3);
+        assert_eq!(rt.app().dock().tray_rects().0.len(), 3);
         feed.remove(1);
         feed.remove(2);
         feed.remove(4);
         pump(&mut rt, "no capsule", |rt| {
-            rt.app().dock.tray_rects() == (Vec::new(), None)
+            rt.app().dock().tray_rects() == (Vec::new(), None)
         });
     });
 }
@@ -1603,9 +1607,9 @@ fn tray_menus_open_go_into_submenus_and_click_with_a_token() {
         menu_item.item_is_menu = true;
         feed.change(menu_item);
         pump(&mut rt, "two items", |rt| {
-            rt.app().dock.tray_rects().0.len() == 2
+            rt.app().dock().tray_rects().0.len() == 2
         });
-        let rects = rt.app().dock.tray_rects().0;
+        let rects = rt.app().dock().tray_rects().0;
         let at = |rt: &Runtime<Shell>, i: usize| on_dock(rt, rects[i].1, (1600, 1100));
         let calls = |rt: &mut Runtime<Shell>, what: &str, pick: &dyn Fn(&TrayCall) -> bool| {
             let deadline = Instant::now() + Duration::from_secs(5);
@@ -1764,7 +1768,7 @@ fn dark_mode_in_quick_settings_is_the_appearance_everywhere() {
         // The dock's volume button opens quick settings (once Settings' window is in
         // the dock's workspaces: its + chip widens the dock).
         let deadline = Instant::now() + Duration::from_secs(5);
-        while rt.app().dock.workspace_chips().len() != 2 {
+        while rt.app().dock().workspace_chips().len() != 2 {
             assert!(Instant::now() < deadline, "Settings' window");
             both(&mut rt, &mut settings);
         }
@@ -1775,7 +1779,7 @@ fn dark_mode_in_quick_settings_is_the_appearance_everywhere() {
         for _ in 0..5 {
             let (left, top) = dock_settled(&mut rt, &server);
             let (x, y) = {
-                let dock = &rt.app().dock.ui;
+                let dock = &rt.app().dock().ui;
                 let button = dock
                     .semantics()
                     .iter()
@@ -2423,9 +2427,9 @@ fn workspaces_in_the_dock_and_the_switcher() {
         let _v = d.create_window_titled("another", "org.example.Other");
         server.pointer_over_focused();
         pump(&mut rt, "the capsule", |rt| {
-            rt.app().dock.workspace_chips() == [(0, true), (1, false)]
+            rt.app().dock().workspace_chips() == [(0, true), (1, false)]
         });
-        let wide = rt.app_mut().dock.size();
+        let wide = rt.app_mut().dock_mut().size();
         pump(&mut rt, "the dock's surface at the dock's width", |rt| {
             rt.size(2) == Some(wide)
         });
@@ -2440,7 +2444,7 @@ fn workspaces_in_the_dock_and_the_switcher() {
             indicator(rt, node) == Indicator::Elsewhere
         });
         assert_eq!(
-            rt.app().dock.workspace_chips(),
+            rt.app().dock().workspace_chips(),
             [(0, true), (1, false), (2, false)]
         );
         // A click on chip 2 shows workspace 2; the terminal is focused there (the pill).
@@ -2451,7 +2455,7 @@ fn workspaces_in_the_dock_and_the_switcher() {
         let mut shown = false;
         for _ in 0..5 {
             let (left, top) = dock_settled(&mut rt, &server);
-            let chip = rt.app().dock.workspace_rect(1).expect("chip 2");
+            let chip = rt.app().dock().workspace_rect(1).expect("chip 2");
             let (x, y) = (
                 f64::from(left + chip.x + chip.w / 2),
                 f64::from(top + chip.y + chip.h / 2),
@@ -2462,10 +2466,10 @@ fn workspaces_in_the_dock_and_the_switcher() {
                 h.button(BTN_LEFT, ButtonState::Released);
             });
             let until = Instant::now() + Duration::from_secs(1);
-            while Instant::now() < until && rt.app().dock.active_workspace() != 1 {
+            while Instant::now() < until && rt.app().dock().active_workspace() != 1 {
                 rt.dispatch(Some(Duration::from_millis(5))).expect("shell");
             }
-            if rt.app().dock.active_workspace() == 1 {
+            if rt.app().dock().active_workspace() == 1 {
                 shown = true;
                 break;
             }
@@ -2514,7 +2518,7 @@ fn workspaces_in_the_dock_and_the_switcher() {
             assert_eq!(h.server.state.windows.layout.active(), 2);
         });
         pump(&mut rt, "the panel gone and the capsule on 3", |rt| {
-            rt.app().dock.active_workspace() == 2
+            rt.app().dock().active_workspace() == 2
         });
         let _ = (&mut c, &mut d);
     });
@@ -2720,4 +2724,166 @@ fn the_workspace_switcher_is_drawn_on_its_first_show() {
                 .is_some_and(|(_, r)| r.iter().any(|r| r.w > 0 && r.h > 0))
         },
     );
+}
+
+/// A stand-in for UDisks2 for the plug-in notification: a shared list it says changed
+/// when told, and the mounts asked for.
+struct NoticeDrives {
+    list: std::sync::Arc<std::sync::Mutex<Vec<sash_files::drives::Drive>>>,
+    changed: std::sync::Arc<std::sync::Mutex<Option<sash_files::drives::Changed>>>,
+    mounted: std::sync::Arc<std::sync::Mutex<Vec<sash_files::drives::DriveId>>>,
+}
+
+impl sash_files::drives::Udisks for NoticeDrives {
+    fn drives(&mut self) -> Result<Vec<sash_files::drives::Drive>, ()> {
+        Ok(self.list.lock().unwrap().clone())
+    }
+    fn mount(
+        &mut self,
+        id: &sash_files::drives::DriveId,
+    ) -> Result<std::path::PathBuf, sash_files::drives::Failure> {
+        let mut list = self.list.lock().unwrap();
+        let drive = list
+            .iter_mut()
+            .find(|d| &d.id == id)
+            .ok_or(sash_files::drives::Failure::Failed)?;
+        let at = std::path::PathBuf::from("/run/media/someone/made-up-stick");
+        drive.mount = Some(at.clone());
+        self.mounted.lock().unwrap().push(id.clone());
+        Ok(at)
+    }
+    fn unmount(&mut self, _: &sash_files::drives::DriveId) -> Result<(), ()> {
+        Err(())
+    }
+    fn eject(&mut self, _: &sash_files::drives::DriveId) -> Result<(), ()> {
+        Err(())
+    }
+    fn watch(&mut self, changed: sash_files::drives::Changed) -> bool {
+        *self.changed.lock().unwrap() = Some(changed);
+        true
+    }
+}
+
+/// The plug-in notification (owner, 2026-12-19): drives there when the shell starts
+/// and internal ones get no banner; a USB stick plugged in after gets one ("Files",
+/// its name, Open and Eject); Open mounts it, then Files is asked to show it through
+/// sash-wm (sash_files_v1); a banner whose drive is pulled out goes.
+#[test]
+fn a_plugged_in_drive_gets_a_notice_that_opens_it() {
+    use sash_files::drives::{Drive, DriveId};
+    use sash_text::ClientText;
+    let drive = |id: &str, disk: &str, removable: bool| Drive {
+        id: DriveId::for_tests(id),
+        label: ClientText::from("Made-up Stick"),
+        mount: None,
+        size: 16_000_000_000,
+        removable,
+        can_eject: removable,
+        disk: Some(DriveId::for_tests(disk)),
+    };
+    let list = std::sync::Arc::new(std::sync::Mutex::new(vec![
+        drive("/b/sda2", "/d/ssd", false),
+        drive("/b/sdb1", "/d/old", true),
+    ]));
+    let changed = std::sync::Arc::default();
+    let mounted = std::sync::Arc::default();
+    let fake = NoticeDrives {
+        list: list.clone(),
+        changed: std::sync::Arc::clone(&changed),
+        mounted: std::sync::Arc::clone(&mounted),
+    };
+    let poke = move || {
+        let changed: &std::sync::Mutex<Option<sash_files::drives::Changed>> = &changed;
+        (changed.lock().unwrap().as_ref().expect("watched"))()
+    };
+
+    let mut harness = Harness::new();
+    harness.server.state.set_layout_area((1600, 1100).into());
+    let stream = harness.server.state.privileged_connection_for_tests();
+    let files = harness
+        .server
+        .state
+        .privileged_connection_for_tests_as(crate::trust::Role::Files);
+    // As if Files ran (nothing is spawned in tests).
+    harness
+        .server
+        .state
+        .trust
+        .running
+        .push((u32::MAX, crate::trust::Role::Files));
+    harness.run_with_remote(move |server| {
+        let mut files = TestClient::from_connection(
+            wayland_client::Connection::from_socket(files).expect("connection"),
+        );
+        files.roundtrip();
+        let mut apps = apps();
+        apps.add_files();
+        let shell = Shell::new(apps, None).with_drives(Some(Box::new(fake)));
+        let mut rt = Runtime::connect(stream, shell, |s, ctl| s.start(ctl)).expect("the shell");
+        pump(&mut rt, "the dock", |rt| rt.size(2).is_some());
+        // The first list (both drives there at start): no banner.
+        let until = Instant::now() + Duration::from_millis(300);
+        while Instant::now() < until {
+            rt.dispatch(Some(Duration::from_millis(5))).expect("shell");
+        }
+        assert!(rt.app().banner_surfaces().is_empty() && rt.app().drive_notices() == 0);
+
+        // An internal partition appears: nothing.
+        list.lock().unwrap().push(drive("/b/sda3", "/d/ssd", false));
+        poke();
+        let until = Instant::now() + Duration::from_millis(300);
+        while Instant::now() < until {
+            rt.dispatch(Some(Duration::from_millis(5))).expect("shell");
+        }
+        assert!(rt.app().banner_surfaces().is_empty(), "internal: no banner");
+
+        // A stick with two partitions: one banner.
+        list.lock().unwrap().extend([
+            drive("/b/sdc1", "/d/new", true),
+            drive("/b/sdc2", "/d/new", true),
+        ]);
+        poke();
+        pump(&mut rt, "the stick's banner", |rt| {
+            rt.app().banner_surfaces().len() == 1 && rt.app().drive_notices() == 1
+        });
+        let rect = banners_when(&mut rt, &server, "the banner mapped", |r| r.len() == 1)[0];
+        // Open: the first of two buttons sharing the row (Open, Eject), 34 high.
+        server.on_server(move |h| {
+            let half = (377 - 2 * 13 - 8) / 2;
+            h.pointer_to(
+                f64::from(rect.x + 13 + half / 2),
+                f64::from(rect.y + rect.h - 13 - 17),
+            );
+            h.button(BTN_LEFT, ButtonState::Pressed);
+            h.button(BTN_LEFT, ButtonState::Released);
+        });
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while files.events.files.got.is_empty() {
+            assert!(Instant::now() < deadline, "timed out waiting for the open");
+            rt.dispatch(Some(Duration::from_millis(5))).expect("shell");
+            files.roundtrip();
+        }
+        assert_eq!(files.events.files.got, ["/run/media/someone/made-up-stick"]);
+        assert!(
+            *mounted.lock().unwrap() == vec![DriveId::for_tests("/b/sdc1")],
+            "mounted on the press, its first partition"
+        );
+        pump(&mut rt, "the banner gone", |rt| {
+            rt.app().banner_surfaces().is_empty() && rt.app().drive_notices() == 0
+        });
+
+        // Another stick, pulled out while its banner shows: the banner goes.
+        list.lock()
+            .unwrap()
+            .push(drive("/b/sdd1", "/d/other", true));
+        poke();
+        pump(&mut rt, "the other stick's banner", |rt| {
+            rt.app().banner_surfaces().len() == 1
+        });
+        list.lock().unwrap().pop();
+        poke();
+        pump(&mut rt, "pulled out: the banner gone", |rt| {
+            rt.app().banner_surfaces().is_empty() && rt.app().drive_notices() == 0
+        });
+    });
 }

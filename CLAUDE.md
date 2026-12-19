@@ -2774,7 +2774,7 @@ change this file without the owner's approval.
   New windows on the active monitor, dialogs on their parent's; a token's window moves to the
   token's monitor. mod+arrows cross and wrap; mod+Shift+arrows move a tile across a shared edge
   or a floating window to the monitor that way; mod+Ctrl+arrows focus the monitor that way
-  (no wrap). Fullscreen per monitor. Drags cross monitors; a dragged tile tiles where dropped.
+  (wrapping, M1.8b). Fullscreen per monitor. Drags cross monitors; a dragged tile tiles where dropped.
 - Lock: one lock surface per output; with several monitors `locked` only after every lit
   output presented its own lock surface.
 - sash_shell_v1 version 22: get_output and sash_shell_output_v1; the old events and requests
@@ -2782,9 +2782,41 @@ change this file without the owner's approval.
   output; banners and the screenshot tool on the primary.
 - Debug builds only: SASH_DEBUG_OUTPUTS (2, 3) splits the nested window; proven absent from
   release builds by tools/check-release.sh.
-- Not built yet: a dock per monitor, the lock field following the pointer, Identify per
-  output, the screenshot tool over every output. The DRM backend drives one connector; M2
-  and M3 not started. Details: docs/plan.md ("Multi-monitor M1 (headless), as built").
+- The shell on every monitor (M1.8b): a dock on every monitor (the same pins, size and side;
+  the tray only on the primary's; each dock's workspace chips are its monitor's; every dock
+  lists every monitor's windows, the dot when shown on their own monitor; menus, popovers
+  (the Layout switch included) and the launcher from a tile act on that dock's monitor; a
+  window's minimize target is its own monitor's dock). The lock screen's field follows the
+  active monitor (the others show the wallpaper). Print freezes every monitor: the tool on
+  the pointer's monitor is in use (bar, keys), Screen takes the monitor under the pointer; an
+  area stays within one monitor. Identify shows each monitor's own number. mod+Ctrl+arrows
+  wrap across the arrangement (owner, 2026-12-19).
+- The DRM backend drives one connector; M2 and M3 not started. Details: docs/plan.md
+  ("Multi-monitor M1 (headless), as built", "The shell on every monitor (M1.8b), as built").
+
+## Drives everywhere (owner, 2026-12-19)
+
+- Files' Devices shows every block with a filesystem, internal partitions too, except system
+  plumbing: HintIgnore, loop devices, swap, EFI system, BIOS boot, Microsoft reserved,
+  Windows and OEM recovery and Linux boot partitions (GPT type GUIDs, MBR types, the GPT
+  "required" attribute, a small EFI-like FAT partition on an internal disk), and anything
+  mounted at a system place. Locked LUKS containers stay hidden (unlocking is not built);
+  their unlocked block shows.
+- Mounting happens only on a press, with interactive authorization allowed: Sash's polkit
+  agent asks for the password where the system wants one; a dismissed prompt or a refusal
+  is said calmly. Never auto-mount.
+- No polling: the list follows UDisks2's signals (ObjectManager, PropertiesChanged, the
+  name's owner); a 2 s re-read only while they cannot be heard or a read failed.
+- sash-shell watches UDisks2 on the system bus with sash-files' drives code (no new crate):
+  a removable or USB drive that appears after the shell started gets one notification per
+  disk (the shell's own note: its name, Open and Eject; Do not disturb applies); none for
+  drives present at start, internal drives, or while locked. Open mounts if needed and shows
+  the folder through the folder's default app (Files through sash_files_v1); Eject unmounts
+  every filesystem and powers the drive off, then says it can be removed. A notice whose drive
+  goes away is closed.
+- Labels, names and mount paths are client text, never logged or recorded; zbus errors are
+  never formatted (only the error name is compared). Tests use a stand-in UDisks2, never the
+  owner's buses.
 
 ## GTK theme (owner, 2026-12-17)
 

@@ -9,6 +9,7 @@ pub mod cast_stream;
 pub mod consent;
 pub mod desktop_items;
 pub mod dock;
+pub mod drive_notes;
 pub mod file_manager;
 pub mod greetd;
 pub mod greeter;

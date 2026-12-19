@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The sidebar's other drives (step F3; docs/design.md, "FILES"): what crate::drives
-//! reads from UDisks2, under System. A press on a drive opens it, mounting it first;
+//! reads from UDisks2, under System: every drive but the system's plumbing, internal
+//! partitions too (owner, 2026-12-19). A press on a drive opens it, mounting it first
+//! (never by itself; the system may ask for a password through Sash's polkit agent);
 //! a removable one has an eject button (unmount, then power off), and Files says
 //! when it can be taken out. A drive's free space shows once it is mounted. Names and
 //! mount paths are client text: never logged.
@@ -16,7 +18,7 @@ use sash_ui::{
 
 use super::{FilesApp, Message, Place, RADIUS, ROW, SIDEBAR, Target, USAGE_BAR, insets};
 use crate::{
-    drives::{self, Drive, DriveId, Drives, Reply, Request, Udisks},
+    drives::{self, Drive, DriveId, Drives, Failure, Reply, Request, Udisks},
     format,
     places::{self, Usage},
 };
@@ -72,9 +74,21 @@ impl FilesApp {
                 Reply::Mounted(id, path) => {
                     let wanted = self.devices.opening.take_if(|o| *o == id).is_some();
                     match path {
-                        Some(path) if wanted => self.go(Place::Folder(path)),
-                        Some(_) => {}
-                        None => {
+                        Ok(path) if wanted => self.go(Place::Folder(path)),
+                        Ok(_) => {}
+                        // The password prompt dismissed: said calmly, nothing wrong.
+                        Err(Failure::Cancelled) => {
+                            self.message = Message::Done {
+                                text: "The drive was not opened".into(),
+                                undo: false,
+                            }
+                        }
+                        Err(Failure::NotAuthorized) => {
+                            self.message = Message::Error {
+                                text: "The drive was not opened: the system did not allow it.",
+                            }
+                        }
+                        Err(Failure::Failed) => {
                             self.message = Message::Error {
                                 text: "The drive could not be opened.",
                             }

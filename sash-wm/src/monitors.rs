@@ -368,12 +368,16 @@ impl crate::state::Sash {
     }
 
     /// mod+Ctrl+arrows (plan, section 3.4, approved answer 8d): the monitor that way
-    /// from the active monitor (no wrap) gets the keyboard: its most recently focused
-    /// window on its shown workspace, else only the monitor becomes active.
+    /// from the active monitor gets the keyboard: its most recently focused window on
+    /// its shown workspace, else only the monitor becomes active. At an outer edge it
+    /// wraps across the arrangement like mod+arrows (owner, 2026-12-19); with one
+    /// monitor, or alone on that line, nothing happens.
     pub fn focus_monitor_toward(&mut self, direction: Direction) {
         let from = self.windows.active_monitor();
         let rects = self.windows.monitor_rects();
-        if let Some(target) = toward(&rects, from, direction, None) {
+        let target = toward(&rects, from, direction, None)
+            .unwrap_or_else(|| wrap_to(&rects, from, direction));
+        if target != from {
             self.focus_monitor_only(target);
         }
     }

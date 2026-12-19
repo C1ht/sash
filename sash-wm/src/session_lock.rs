@@ -311,6 +311,8 @@ impl Dispatch<ExtSessionLockV1, LockData> for Sash {
                 });
                 state.configure_lock_surfaces();
                 state.sync_keyboard_focus();
+                // Its own output's scale (sent at the active one's before it had a role).
+                state.send_preferred_scale_to_all();
                 record!(state, "session_lock", "event" => "surface");
             }
             ext_session_lock_v1::Request::UnlockAndDestroy => {

@@ -852,6 +852,7 @@ impl sash_files::drives::Udisks for FakeDrives {
             size: 64_000_000_000,
             removable: false,
             can_eject: false,
+            disk: None,
         }];
         if !self.ejected.load(Ordering::SeqCst) {
             out.push(Drive {
@@ -864,17 +865,21 @@ impl sash_files::drives::Udisks for FakeDrives {
                 size: 16_000_000_000,
                 removable: true,
                 can_eject: true,
+                disk: Some(DriveId::for_tests("/drive/stick")),
             });
         }
         Ok(out)
     }
-    fn mount(&mut self, id: &sash_files::drives::DriveId) -> Result<PathBuf, ()> {
+    fn mount(
+        &mut self,
+        id: &sash_files::drives::DriveId,
+    ) -> Result<PathBuf, sash_files::drives::Failure> {
         if *id == sash_files::drives::DriveId::for_tests("/disk/stick") {
             self.mounted
                 .store(true, std::sync::atomic::Ordering::SeqCst);
             Ok(self.stick_at.clone())
         } else {
-            Err(())
+            Err(sash_files::drives::Failure::NotAuthorized)
         }
     }
     fn unmount(&mut self, _: &sash_files::drives::DriveId) -> Result<(), ()> {

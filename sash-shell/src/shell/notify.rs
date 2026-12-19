@@ -99,9 +99,13 @@ impl Shell {
         });
         for signal in own {
             match signal {
+                Signal::Action { id, key, token } if self.drive_note(id) => {
+                    self.drive_note_pressed(id, &key, token, ctl);
+                }
                 Signal::Action { id, token, .. } => self.open_own_note(id, &token, ctl),
                 Signal::Closed(id, _) => {
                     self.forget_own_note(id);
+                    self.drive_note_closed(id);
                 }
             }
         }

@@ -23,7 +23,7 @@ use std::{
 
 use sash_ui::{
     Canvas, Edges, Input, Keyboard, Layer, PanelSpec, Pointer, Rect, View,
-    app::{Ctl, Screenshot, ScreenshotKind, SurfaceId, Transfer},
+    app::{Ctl, OutputId, Screenshot, ScreenshotKind, SurfaceId, Transfer},
 };
 
 use super::Shell;
@@ -85,13 +85,16 @@ pub(super) struct Kept {
 pub(super) struct ToolSurface {
     pub surface: SurfaceId,
     pub tool: Tool,
+    /// The monitor whose frozen picture it shows (None: the only one).
+    pub output: Option<OutputId>,
 }
 
 pub(super) struct CountdownSurface {
     pub surface: SurfaceId,
     pub countdown: Countdown,
-    /// What it takes at 0.
+    /// What it takes at 0, and of which monitor.
     pub capture: Capture,
+    pub output: Option<OutputId>,
     /// When the next second is up (a timer firing before it is an older one).
     pub next: Instant,
 }
@@ -117,6 +120,10 @@ pub(super) enum OwnShot {
     Whole,
 }
 
+/// Print's frozen pictures of the monitors other than the primary waiting for the
+/// primary's (they may come first), at most this many.
+const EXTRA_PICTURES: usize = 16;
+
 pub(super) struct Shots {
     /// The Screenshots folder (main.rs: the user's; tests: theirs; None: not saved).
     pub folder: Option<PathBuf>,
@@ -128,8 +135,13 @@ pub(super) struct Shots {
     next_note: u32,
     /// Pictures saved (tests).
     pub saved: Vec<PathBuf>,
-    /// The screenshot tool, its countdown and its card.
-    pub tool: Option<ToolSurface>,
+    /// The screenshot tool, one per monitor (multi-monitor M1.8b; the first over the
+    /// primary), the one in use (the pointer's: it has the bar and the keyboard), its
+    /// countdown and its card.
+    pub tools: Vec<ToolSurface>,
+    pub lead: usize,
+    /// Print's pictures of the other monitors that came before the primary's.
+    extra: Vec<(OutputId, Screenshot)>,
     pub countdown: Option<CountdownSurface>,
     pub card: Option<CardSurface>,
     /// What the tool keeps between openings (the session only).
@@ -153,7 +165,9 @@ impl Default for Shots {
             notes: HashMap::new(),
             next_note: OWN_NOTES,
             saved: Vec::new(),
-            tool: None,
+            tools: Vec::new(),
+            lead: 0,
+            extra: Vec::new(),
             countdown: None,
             card: None,
             remembered: Remembered::default(),
@@ -197,14 +211,25 @@ impl Shell {
         self
     }
 
-    /// The screenshot tool's surface while it is open.
+    /// The screenshot tool's surface while it is open (the one in use: with several
+    /// monitors, the pointer's).
     pub fn screenshot_tool(&self) -> Option<SurfaceId> {
-        self.shots.tool.as_ref().map(|t| t.surface)
+        self.shots.tools.get(self.shots.lead).map(|t| t.surface)
     }
 
-    /// The tool itself (tests).
+    /// The tool itself (the one in use; tests).
     pub fn screenshot_tool_state(&self) -> Option<&Tool> {
-        self.shots.tool.as_ref().map(|t| &t.tool)
+        self.shots.tools.get(self.shots.lead).map(|t| &t.tool)
+    }
+
+    /// Every monitor's tool: its surface and whether it is the one in use (tests).
+    pub fn screenshot_tools(&self) -> Vec<(SurfaceId, bool)> {
+        self.shots
+            .tools
+            .iter()
+            .enumerate()
+            .map(|(k, t)| (t.surface, k == self.shots.lead))
+            .collect()
     }
 
     /// The countdown's surface and seconds left while it counts.
@@ -245,7 +270,7 @@ impl Shell {
         }
         // A key pressed while choosing or counting: its picture would show the tool.
         if self.shots.selector.is_some()
-            || self.shots.tool.is_some()
+            || !self.shots.tools.is_empty()
             || self.shots.countdown.is_some()
             || self.lock.phase != super::lock::LockPhase::Unlocked
         {
@@ -281,33 +306,155 @@ impl Shell {
     /// Where the dock is, for the tool's bar and the countdown.
     fn dock_place(&self) -> DockPlace {
         DockPlace {
-            side: self.dock.side,
+            side: self.dock().side,
             zone: if self.dock_autohide {
                 0
             } else {
-                self.dock.zone()
+                self.dock().zone()
             },
         }
     }
 
-    /// Print's picture: the tool over it, in the mode used last, with the last area.
+    /// Print's picture: the tool over it, in the mode used last, with the last area;
+    /// with several monitors, over every monitor's frozen picture (the others come on
+    /// their own objects, before or after), the pointer's in use.
     fn open_tool(&mut self, shot: Screenshot, ctl: &mut Ctl) {
         // The last card would only wait under the tool.
         self.close_card(ctl);
+        let primary = self.primary_output();
+        self.add_tool(primary, shot, ctl);
+        for (output, shot) in std::mem::take(&mut self.shots.extra) {
+            self.add_tool(Some(output), shot, ctl);
+        }
+    }
+
+    /// One monitor's tool (the first is the primary's; the active monitor's leads).
+    fn add_tool(&mut self, output: Option<OutputId>, shot: Screenshot, ctl: &mut Ctl) {
+        if output.is_some() && self.shots.tools.iter().any(|t| t.output == output) {
+            return;
+        }
         let dock = self.dock_place();
-        let mut tool = Tool::new(self.theme, shot, self.shots.remembered, dock);
+        let first = self.shots.tools.is_empty();
+        // The remembered area is the primary's (it was drawn there or kept there).
+        let remembered = if first {
+            self.shots.remembered
+        } else {
+            Remembered {
+                area: None,
+                ..self.shots.remembered
+            }
+        };
+        let mut tool = Tool::new(self.theme, shot, remembered, dock);
         tool.set_blur(self.glass() && ctl.has_blur());
-        let surface = ctl.create_layer(self.on_primary(screenshot_tool::tool_spec()));
-        self.shots.tool = Some(ToolSurface { surface, tool });
+        let active = self.outputs.iter().find(|o| o.active).map(|o| o.id);
+        let leads = first || (output.is_some() && output == active);
+        if !leads {
+            tool.set_lead(false);
+        }
+        let mut spec = screenshot_tool::tool_spec();
+        spec.output = output;
+        let surface = ctl.create_layer(spec);
+        self.shots.tools.push(ToolSurface {
+            surface,
+            tool,
+            output,
+        });
+        if leads && !first {
+            self.set_lead(self.shots.tools.len() - 1, ctl);
+        }
+    }
+
+    /// Print's picture of a monitor other than the primary, or one of the tool's own
+    /// pictures of it.
+    pub(super) fn output_screenshot_arrived(
+        &mut self,
+        output: OutputId,
+        shot: Screenshot,
+        ctl: &mut Ctl,
+    ) {
+        if shot.id >= OWN_SHOTS {
+            self.own_picture(shot, ctl);
+            return;
+        }
+        if shot.id == 0 && shot.kind != ScreenshotKind::Region {
+            // Shift+Print of the active monitor, or Alt+Print of a window on it, when
+            // that is not the primary: kept at once, as the primary's.
+            self.screenshot_arrived(shot, ctl);
+            return;
+        }
+        if shot.id != 0
+            || self.shots.selector.is_some()
+            || self.shots.countdown.is_some()
+            || self.lock.phase != super::lock::LockPhase::Unlocked
+            || Some(output) == self.primary_output()
+        {
+            return;
+        }
+        if self.shots.tools.is_empty() {
+            self.shots.extra.retain(|(o, _)| *o != output);
+            if self.shots.extra.len() < EXTRA_PICTURES {
+                self.shots.extra.push((output, shot));
+            }
+        } else {
+            self.add_tool(Some(output), shot, ctl);
+        }
+    }
+
+    /// Tool `k` becomes the one in use: it takes the bar, the options and the keyboard's
+    /// input; the one before goes dark.
+    fn set_lead(&mut self, k: usize, ctl: &mut Ctl) {
+        let old = self.shots.lead;
+        if k == old || k >= self.shots.tools.len() {
+            return;
+        }
+        let options = self.shots.tools.get(old).map(|t| t.tool.remembered());
+        if let Some(t) = self.shots.tools.get_mut(old) {
+            t.tool.set_lead(false);
+        }
+        self.shots.lead = k;
+        let t = &mut self.shots.tools[k];
+        t.tool.set_lead(true);
+        if let Some(options) = options {
+            t.tool.take_options(options);
+        }
+        self.flush_tools(ctl);
+    }
+
+    /// Every tool's damage, and the bar's blur.
+    fn flush_tools(&mut self, ctl: &mut Ctl) {
+        for t in &mut self.shots.tools {
+            for rect in t.tool.take_damage() {
+                ctl.damage(t.surface, rect);
+            }
+        }
+        self.tool_blur(ctl);
     }
 
     /// Closes the tool (nothing taken), keeping what it remembers.
     fn close_tool(&mut self, ctl: &mut Ctl) {
-        if let Some(t) = self.shots.tool.take() {
-            self.shots.remembered = t.tool.remembered();
+        self.forget_tools(ctl);
+    }
+
+    /// Every monitor's tool goes; what the one in use remembers is kept (its area only
+    /// when it is the primary's: the area is kept over the primary).
+    fn forget_tools(&mut self, ctl: &mut Ctl) {
+        if let Some(t) = self.shots.tools.get(self.shots.lead) {
+            let r = t.tool.remembered();
+            self.shots.remembered = if self.shots.lead == 0 {
+                r
+            } else {
+                Remembered {
+                    area: self.shots.remembered.area,
+                    ..r
+                }
+            };
+        }
+        for t in std::mem::take(&mut self.shots.tools) {
             self.blurred.remove(&t.surface);
             ctl.destroy(t.surface);
         }
+        self.shots.lead = 0;
+        self.shots.extra.clear();
     }
 
     /// The session locks: the tool, the countdown and the card go; nothing waiting is
@@ -322,18 +469,24 @@ impl Shell {
         self.shots.own.clear();
     }
 
-    /// Asks sash-wm for one of the tool's pictures.
-    fn ask_own(&mut self, capture: &Capture, ctl: &mut Ctl) {
+    /// Asks sash-wm for one of the tool's pictures (of monitor `output`; None: the
+    /// primary, the only one).
+    fn ask_own(&mut self, capture: &Capture, output: Option<OutputId>, ctl: &mut Ctl) {
         let id = self.shots.next_own;
         self.shots.next_own = self.shots.next_own.wrapping_add(1).max(OWN_SHOTS);
+        let other = output.filter(|o| Some(*o) != self.primary_output());
+        let take = |ctl: &mut Ctl, kind| match other {
+            Some(output) => ctl.take_output_screenshot(output, id, kind),
+            None => ctl.take_screenshot(id, kind),
+        };
         match capture {
             Capture::Area(rect) => {
                 self.shots.own.insert(id, OwnShot::Area(*rect));
-                ctl.take_screenshot(id, ScreenshotKind::Region);
+                take(ctl, ScreenshotKind::Region);
             }
             Capture::Screen => {
                 self.shots.own.insert(id, OwnShot::Whole);
-                ctl.take_screenshot(id, ScreenshotKind::Screen);
+                take(ctl, ScreenshotKind::Screen);
             }
             Capture::Window(identifier, _) => {
                 self.shots.own.insert(id, OwnShot::Whole);
@@ -372,31 +525,51 @@ impl Shell {
     /// The tool's Capture: taken from the frozen picture at once, a window asked for
     /// alone, or the count started.
     fn tool_capture(&mut self, capture: Capture, delay: screenshot_tool::Delay, ctl: &mut Ctl) {
-        let Some(t) = self.shots.tool.take() else {
+        if self.shots.tools.is_empty() {
             return;
+        }
+        let lead = self.shots.lead.min(self.shots.tools.len() - 1);
+        // What it remembers is kept (as forget_tools), then every tool's surface goes
+        // first: a picture asked for after it never has one.
+        let t = self.shots.tools.remove(lead);
+        let output = t.output;
+        let r = t.tool.remembered();
+        self.shots.remembered = if lead == 0 {
+            r
+        } else {
+            Remembered {
+                area: self.shots.remembered.area,
+                ..r
+            }
         };
-        self.shots.remembered = t.tool.remembered();
         self.blurred.remove(&t.surface);
-        // The tool's surface goes first: a picture asked for after it never has it.
         ctl.destroy(t.surface);
+        for other in std::mem::take(&mut self.shots.tools) {
+            self.blurred.remove(&other.surface);
+            ctl.destroy(other.surface);
+        }
+        self.shots.lead = 0;
+        self.shots.extra.clear();
         let copy = self.shots.remembered.copy;
         if delay.seconds() > 0 {
             let mut countdown = Countdown::new(self.theme, delay.seconds());
             let size = countdown.size();
-            let surface = ctl.create_layer(
-                self.on_primary(screenshot_tool::countdown_spec(size, self.dock_place())),
-            );
+            // On the monitor it will take.
+            let mut spec = screenshot_tool::countdown_spec(size, self.dock_place());
+            spec.output = output;
+            let surface = ctl.create_layer(spec);
             self.shots.countdown = Some(CountdownSurface {
                 surface,
                 countdown,
                 capture,
+                output,
                 next: Instant::now() + SECOND,
             });
             ctl.timer(COUNTDOWN_TIMER, SECOND);
             return;
         }
         match capture {
-            Capture::Window(..) => self.ask_own(&capture, ctl),
+            Capture::Window(..) => self.ask_own(&capture, output, ctl),
             Capture::Screen => {
                 let (w, h, pixels) = t.tool.take(None);
                 self.keep_screenshot(pixels, w, h, copy, ctl);
@@ -439,15 +612,12 @@ impl Shell {
         }
         // A card still showing would be in the picture.
         self.close_card(ctl);
-        self.ask_own(&c.capture, ctl);
+        self.ask_own(&c.capture, c.output, ctl);
     }
 
     /// Whether `surface` is one of the tool's, its countdown's or its card's.
     pub(super) fn is_screenshot_surface(&self, surface: SurfaceId) -> bool {
-        self.shots
-            .tool
-            .as_ref()
-            .is_some_and(|t| t.surface == surface)
+        self.shots.tools.iter().any(|t| t.surface == surface)
             || self
                 .shots
                 .countdown
@@ -462,7 +632,7 @@ impl Shell {
 
     /// Draws one of them; false if `surface` is none of them.
     pub(super) fn screenshot_draw(&mut self, surface: SurfaceId, canvas: &mut Canvas) -> bool {
-        if let Some(t) = self.shots.tool.as_mut().filter(|t| t.surface == surface) {
+        if let Some(t) = self.shots.tools.iter_mut().find(|t| t.surface == surface) {
             t.tool.ui.draw(canvas);
         } else if let Some(c) = self
             .shots
@@ -486,7 +656,7 @@ impl Shell {
         size: (u32, u32),
         ctl: &mut Ctl,
     ) {
-        if let Some(t) = self.shots.tool.as_mut().filter(|t| t.surface == surface) {
+        if let Some(t) = self.shots.tools.iter_mut().find(|t| t.surface == surface) {
             t.tool.configure(size);
             let _ = t.tool.take_damage();
             self.tool_blur(ctl);
@@ -509,32 +679,40 @@ impl Shell {
         }
     }
 
-    /// The tool's blur: behind its bar only, while glass is on.
+    /// The tools' blur: behind the bar only (the one in use has it), while glass is on.
     fn tool_blur(&mut self, ctl: &mut Ctl) {
-        let Some(t) = &self.shots.tool else {
-            return;
-        };
-        let surface = t.surface;
-        let region = (self.glass() && ctl.has_blur())
-            .then(|| t.tool.bar_rect())
-            .flatten()
-            .map(|r| (r, 21));
-        if self.blurred.get(&surface) != Some(&region) {
-            self.blurred.insert(surface, region);
-            ctl.set_blur(surface, region);
+        let glass = self.glass() && ctl.has_blur();
+        let wanted: Vec<_> = self
+            .shots
+            .tools
+            .iter()
+            .map(|t| {
+                let region = glass.then(|| t.tool.bar_rect()).flatten().map(|r| (r, 21));
+                (t.surface, region)
+            })
+            .collect();
+        for (surface, region) in wanted {
+            if self.blurred.get(&surface) != Some(&region) {
+                self.blurred.insert(surface, region);
+                ctl.set_blur(surface, region);
+            }
         }
     }
 
     /// One of them was closed by the compositor.
     pub(super) fn screenshot_closed(&mut self, surface: SurfaceId) {
-        if self
-            .shots
-            .tool
-            .as_ref()
-            .is_some_and(|t| t.surface == surface)
-            && let Some(t) = self.shots.tool.take()
-        {
-            self.shots.remembered = t.tool.remembered();
+        if let Some(k) = self.shots.tools.iter().position(|t| t.surface == surface) {
+            if k == self.shots.lead {
+                self.shots.remembered = self.shots.tools[k].tool.remembered();
+            }
+            self.shots.tools.remove(k);
+            // The one in use is the first again when it was this one (or after it).
+            if self.shots.lead >= k {
+                self.shots.lead = self.shots.lead.saturating_sub(1);
+            }
+            if let Some(t) = self.shots.tools.get_mut(self.shots.lead) {
+                t.tool.set_lead(true);
+            }
         }
         if self
             .shots
@@ -557,12 +735,10 @@ impl Shell {
 
     /// Input on one of them.
     pub(super) fn screenshot_input(&mut self, surface: SurfaceId, input: Input, ctl: &mut Ctl) {
-        if let Some(t) = self.shots.tool.as_mut().filter(|t| t.surface == surface) {
-            let outcome = t.tool.input(input);
-            for rect in t.tool.take_damage() {
-                ctl.damage(surface, rect);
-            }
-            self.tool_blur(ctl);
+        if let Some(k) = self.shots.tools.iter().position(|t| t.surface == surface) {
+            let Some(outcome) = self.tools_input(k, input, ctl) else {
+                return;
+            };
             match outcome {
                 screenshot_tool::Outcome::Choosing => {}
                 screenshot_tool::Outcome::Close => self.close_tool(ctl),
@@ -894,8 +1070,7 @@ impl Shell {
         ctl: &mut Ctl,
     ) {
         let (tw, th, rgba) = thumbnail;
-        let id = self.shots.next_note;
-        self.shots.next_note = self.shots.next_note.wrapping_add(1).max(OWN_NOTES);
+        let id = self.next_own_note();
         let default_action = path.is_some();
         self.shots.notes.insert(id, path);
         let note = Note {
@@ -924,6 +1099,13 @@ impl Shell {
         let now = self.epoch.elapsed();
         self.center.add(note, now);
         self.apply_center(ctl);
+    }
+
+    /// A new id for one of the shell's own notes (screenshots', drives').
+    pub(super) fn next_own_note(&mut self) -> u32 {
+        let id = self.shots.next_note;
+        self.shots.next_note = self.shots.next_note.wrapping_add(1).max(OWN_NOTES);
+        id
     }
 
     /// Whether `id` is one of the shell's own notes (their signals go nowhere).
@@ -966,6 +1148,42 @@ impl Shell {
 }
 
 impl Shell {
+    /// Input on monitor `k`'s tool (multi-monitor M1.8b): the pointer coming to another
+    /// monitor's tool makes it the one in use (in Area mode, while an area is drawn,
+    /// only a press there, which starts a new area and forgets the old); keys go to
+    /// the one in use whichever surface has the keyboard. Its outcome, if it had one.
+    fn tools_input(
+        &mut self,
+        k: usize,
+        input: Input,
+        ctl: &mut Ctl,
+    ) -> Option<screenshot_tool::Outcome> {
+        let lead = self.shots.lead;
+        let target = match &input {
+            Input::Pointer(p) if k != lead => {
+                let lead_tool = &self.shots.tools.get(lead)?.tool;
+                let kept_area =
+                    lead_tool.mode() == screenshot_tool::Mode::Area && lead_tool.area().is_some();
+                let press = matches!(p, Pointer::Press { .. });
+                let moves = matches!(p, Pointer::Motion { .. } | Pointer::Press { .. });
+                if press || (moves && !kept_area) {
+                    if press && let Some(t) = self.shots.tools.get_mut(lead) {
+                        t.tool.clear_area();
+                    }
+                    self.set_lead(k, ctl);
+                }
+                k
+            }
+            Input::Pointer(_) => k,
+            // The keyboard's input is the one in use's.
+            _ => lead,
+        };
+        let t = self.shots.tools.get_mut(target)?;
+        let outcome = t.tool.input(input);
+        self.flush_tools(ctl);
+        Some(outcome)
+    }
+
     /// The screenshot tool and its picture, card and region selector go on the primary
     /// monitor (multi-monitor M1: the frozen picture the shell gets is the primary's).
     fn on_primary(&self, mut spec: sash_ui::PanelSpec) -> sash_ui::PanelSpec {

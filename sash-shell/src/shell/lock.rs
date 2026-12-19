@@ -376,6 +376,42 @@ impl Shell {
         self.lock.phase
     }
 
+    /// The password field follows the pointer across monitors (multi-monitor
+    /// M1.8b): the lock screen moves to the lock surface on the active monitor (where
+    /// sash-wm sends the keyboard), and the one it left shows the wallpaper like every
+    /// other monitor's. Its view (idle or the password), what is typed and any message
+    /// go with it.
+    pub(super) fn lock_follow_active(&mut self, ctl: &mut Ctl) {
+        let Some(current) = self.lock.surface else {
+            return;
+        };
+        let Some(active) = self.outputs.iter().find(|o| o.active).map(|o| o.id) else {
+            return;
+        };
+        if self.lock_others.is_empty() || ctl.surface_output(current) == Some(active) {
+            return;
+        }
+        let Some(at) = self
+            .lock_others
+            .iter()
+            .position(|s| ctl.surface_output(*s) == Some(active))
+        else {
+            return;
+        };
+        let next = std::mem::replace(&mut self.lock_others[at], current);
+        if let Some(size) = self.lock.size {
+            self.lock_sizes.insert(current, size);
+        }
+        self.lock.surface = Some(next);
+        self.lock.size = None;
+        if self.lock_sizes.contains_key(&current) {
+            ctl.damage_all(current);
+        }
+        if let Some(size) = self.lock_sizes.get(&next).copied() {
+            self.lock_configured(size, ctl);
+        }
+    }
+
     /// A password check is running (tests).
     pub fn lock_checking(&self) -> bool {
         self.lock.answers.is_some()

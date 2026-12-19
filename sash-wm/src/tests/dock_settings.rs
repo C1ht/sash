@@ -145,8 +145,8 @@ fn the_icon_size_changes_the_dock_and_its_zone() {
         for (icon, zone) in [(89, 13 + 89 + 42), (34, 13 + 34 + 42), (55, 110)] {
             object.set("dock.icon_size".into(), icon.to_string());
             app.roundtrip();
-            pump(&mut rt, "the new size", |rt| rt.app().dock.icon() == icon);
-            assert_eq!(rt.app().dock.zone(), zone);
+            pump(&mut rt, "the new size", |rt| rt.app().dock().icon() == icon);
+            assert_eq!(rt.app().dock().zone(), zone);
             let thickness = dock::height(icon);
             pump(&mut rt, "the dock's new thickness", |rt| {
                 rt.size(2).is_some_and(|s| s.1 == thickness as u32)
@@ -196,7 +196,7 @@ fn the_icon_size_changes_the_dock_and_its_zone() {
         object.set("dock.icon_size".into(), "60".into());
         app.roundtrip();
         idle(&mut rt, Duration::from_millis(50));
-        assert_eq!(rt.app().dock.icon(), dock::ICON);
+        assert_eq!(rt.app().dock().icon(), dock::ICON);
     });
 }
 
@@ -317,7 +317,7 @@ fn a_left_dock_hides_off_the_left_edge() {
         object.set("dock.autohide".into(), "on".into());
         app.roundtrip();
         pump(&mut rt, "on the left, hidden", |rt| {
-            rt.app().dock.side == dock::Side::Left && rt.app().dock_hidden()
+            rt.app().dock().side == dock::Side::Left && rt.app().dock_hidden()
         });
         area_until(&mut rt, &server, "nothing reserved", |a| {
             a.x == 0 && a.w == 800
@@ -377,7 +377,7 @@ fn the_tray_can_be_turned_off() {
         let without = rt.size(2).expect("the dock").0;
         feed.change(item(1));
         pump(&mut rt, "the capsule", |rt| {
-            rt.app().dock.tray_rects().0.len() == 1 && rt.size(2).is_some_and(|s| s.0 > without)
+            rt.app().dock().tray_rects().0.len() == 1 && rt.size(2).is_some_and(|s| s.0 > without)
         });
         let with = rt.size(2).expect("the dock").0;
         let mut app = TestClient::from_connection(
@@ -392,7 +392,7 @@ fn the_tray_can_be_turned_off() {
         object.set("dock.tray".into(), "off".into());
         app.roundtrip();
         pump(&mut rt, "no capsule", |rt| {
-            rt.app().dock.tray_rects() == (Vec::new(), None)
+            rt.app().dock().tray_rects() == (Vec::new(), None)
         });
         pump(&mut rt, "a shorter dock", |rt| {
             rt.size(2).is_some_and(|s| s.0 < with)
@@ -402,11 +402,11 @@ fn the_tray_can_be_turned_off() {
         pump(&mut rt, "the second item kept", |rt| {
             rt.app().tray_items().len() == 2
         });
-        assert_eq!(rt.app().dock.tray_rects(), (Vec::new(), None));
+        assert_eq!(rt.app().dock().tray_rects(), (Vec::new(), None));
         object.set("dock.tray".into(), "on".into());
         app.roundtrip();
         pump(&mut rt, "both at once", |rt| {
-            rt.app().dock.tray_rects().0.len() == 2
+            rt.app().dock().tray_rects().0.len() == 2
         });
     });
 }
