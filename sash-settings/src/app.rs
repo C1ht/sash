@@ -59,6 +59,7 @@ pub use apps::{AppsData, FlatpakUninstaller, Uninstaller};
 pub use datetime::made_up_state;
 #[allow(unused_imports)]
 use pages::{Find, Missing, Own, PageAction, PageInfo, find, page_info};
+pub use sidebar::{COLLAPSES_UNDER, MIN_WINDOW};
 use thumbs::mode_key;
 pub(crate) use thumbs::{Decoded, Thumb};
 mod shortcuts;
@@ -182,6 +183,8 @@ const DESKTOP_ICONS: Switch = Switch {
 #[derive(Clone, Debug, PartialEq)]
 enum Target {
     Page(Page),
+    /// The sidebar's toggle (Ctrl+B; sidebar.rs).
+    SidebarToggle,
     /// A search result: its page, and the row outlined there (its title).
     Found(Page, &'static str),
     /// Opens a sub-page of the current page (its number, the page's own), or goes
@@ -458,6 +461,8 @@ pub struct SettingsApp {
     /// The window's content and the layer over it (menus, dialogs).
     main: NodeId,
     layer: NodeId,
+    /// The collapsible sidebar and its places (sidebar.rs).
+    side: sidebar::Places,
     /// The open dropdown's menu (`open` names its dropdown).
     menu: overlay::MenuState,
     /// A menu or a dialog showed after the last build.
@@ -507,37 +512,10 @@ impl SettingsApp {
             Node::row().width(Size::Flex(1)).height(Size::Flex(1)),
         );
         let main = root;
-        let layer = ui.add(
-            window,
-            Node::stack().width(Size::Flex(1)).height(Size::Flex(1)),
-        );
         let loader = Rc::new(RefCell::new(IconLoader::system()));
-        let sidebar = ui.add(
-            root,
-            Node::column()
-                .padding(insets(13, 10, 13, 13))
-                .spacing(0)
-                .width(Size::Fixed(SIDEBAR))
-                .height(Size::Flex(1)),
-        );
-        let search = ui.add(
-            sidebar,
-            Node::text_field(
-                "Search settings",
-                Some(SymbolIcon::new(loader.clone(), Symbol::Search)),
-            )
-            .small(),
-        );
-        let nav = ui.add(
-            sidebar,
-            // The page list scrolls when the window is too short for it.
-            Node::column()
-                .width(Size::Flex(1))
-                .height(Size::Flex(1))
-                .scrolls("settings.nav")
-                .group()
-                .named("Pages"),
-        );
+        // The sidebar's place (empty while it is hidden or over the page), the page
+        // column with its head (the toggle while the sidebar is hidden) and the card.
+        let side_slot = ui.add(root, Node::column().height(Size::Flex(1)));
         let page = ui.add(
             root,
             Node::column()
@@ -545,6 +523,7 @@ impl SettingsApp {
                 .width(Size::Flex(1))
                 .height(Size::Flex(1)),
         );
+        let head_slot = ui.add(page, Node::column().width(Size::Flex(1)));
         let card = ui.add(
             page,
             Node::column()
@@ -562,6 +541,21 @@ impl SettingsApp {
                 .ring(Paint::Hairline, 1.0)
                 // The page scrolls inside its card when the window is too short.
                 .scrolls("settings.page"),
+        );
+        // Over the content and under the menus and dialogs: the sidebar over the page.
+        let over_host = ui.add(
+            window,
+            Node::stack()
+                .width(Size::Flex(1))
+                .height(Size::Flex(1))
+                .align(Align::Start),
+        );
+        let built = sidebar::add_sidebar(&mut ui, side_slot, &loader);
+        let (search, nav) = (built.search, built.nav);
+        let side = sidebar::Places::new(side_slot, page, head_slot, over_host, built);
+        let layer = ui.add(
+            window,
+            Node::stack().width(Size::Flex(1)).height(Size::Flex(1)),
         );
         let icon_themes = loader.borrow().installed_themes();
         let mut app = Self {
@@ -645,6 +639,7 @@ impl SettingsApp {
             scrolled: (Page::Appearance, None, false),
             main,
             layer,
+            side,
             menu: overlay::MenuState::default(),
             overlay_shown: false,
             jobs: jobs::Jobs::default(),
@@ -661,7 +656,7 @@ impl SettingsApp {
             title: "Settings".into(),
             app_id: "sash-settings".into(),
             size: WINDOW,
-            min_size: (720, 480),
+            min_size: sidebar::MIN_WINDOW,
             own_bar: false,
         }));
         let backends = Backends {
@@ -790,6 +785,7 @@ impl SettingsApp {
         self.gallery_nav = None;
         self.level_nodes.clear();
         self.stream_nodes.clear();
+        self.place_sidebar();
         self.clear(self.nav);
         self.clear(self.card);
         let shown = (self.page, self.sub, self.shortcuts.is_some());
@@ -1030,7 +1026,12 @@ impl SettingsApp {
                 UiEvent::Activated(node) => {
                     // A choice made in a menu: the keyboard goes back to its dropdown.
                     let from_menu = self.open.filter(|_| self.in_menu(node));
+                    // A choice made while the sidebar shows over the page closes it.
+                    if self.target(node) != Some(Target::SidebarToggle) && !self.in_menu(node) {
+                        rebuild |= self.side.state.close_over();
+                    }
                     match self.target(node) {
+                        Some(Target::SidebarToggle) => self.toggle_sidebar(),
                         Some(Target::Page(page)) => {
                             self.open_page(page, &mut out);
                             rebuild = true;
@@ -1360,7 +1361,9 @@ impl SettingsApp {
                     rebuild = true;
                 }
                 UiEvent::Escape => {
-                    if let Some(key) = self.open.take() {
+                    if self.open.is_none() && self.close_sidebar_over() {
+                        rebuild = true;
+                    } else if let Some(key) = self.open.take() {
                         self.focus_after = Some(FocusAfter::Opener(key));
                         rebuild = true;
                     } else if (page_info(self.page).escape)(self) || self.close_test_dialog() {
@@ -1516,9 +1519,10 @@ impl SettingsApp {
 
     /// Lays the page out for a window `width` wide.
     pub fn set_width(&mut self, width: u32) {
-        let space = width as i32 - SIDEBAR - 8 - 2 * PAGE_PADDING.1;
-        let content = space.clamp(1, CONTENT_MAX);
-        if content != self.content_width {
+        self.side.width = width as i32;
+        let changed = self.side.state.set_fits(sidebar::fits(width as i32));
+        let content = self.content_for_width();
+        if changed || content != self.content_width {
             self.content_width = content;
             self.rebuild();
         }
@@ -1579,6 +1583,12 @@ impl App for SettingsApp {
                         ctl.set_setting(key, &value);
                     }
                     self.flush(ctl);
+                    return;
+                }
+                if self.sidebar_input(&input) {
+                    if let Some(surface) = self.surface {
+                        ctl.damage_all(surface);
+                    }
                     return;
                 }
                 if let sash_ui::Input::Key(key) = &input

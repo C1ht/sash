@@ -126,6 +126,8 @@ impl SettingsApp {
             shown
         };
         self.ui.set_inert(self.main, shown);
+        // The sidebar's toggle (and the sidebar over the page) wait too.
+        self.ui.set_inert(self.side.over_host(), shown);
         self.overlay_shown = shown;
     }
 

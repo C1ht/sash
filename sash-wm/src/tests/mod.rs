@@ -49,6 +49,7 @@ mod sash_client;
 mod scale;
 mod screen_sharing;
 mod screenshots;
+mod scroll_speed;
 mod session_lock;
 mod settings_app;
 mod shell_app;

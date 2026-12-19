@@ -2159,3 +2159,29 @@ APPS AT SMALL WINDOW SIZES (owner, 2026-12-19; logical px at 1x; all PROPOSAL)
 - Process names keep at least 144 (System monitor): figure columns drop from the right.
 - Software's Discover banner shows its picture only on a page at least
   34 + 270 + 34 + 144 + 118 wide (270 for its text and buttons).
+
+COLLAPSIBLE SIDEBARS (owner, 2026-12-19; docs/plan.md "Collapsible sidebars"; logical px
+at 1x; all PROPOSAL)
+- The toggle: 34 x 34, radius 8, the sidebar glyph (Tabler layout-sidebar) at the app's
+  toolbar glyph size (17; Settings 15), the overlay at 12% while the sidebar shows and 8%
+  while hidden (Files and Gallery: their on-style, the 12% fill with the focused outline);
+  first in the toolbar (Settings: at 13, 13 from the window's corner, 34 + 8 left of
+  the search field while docked, a 47 px band above the page card while hidden; Text
+  Editor: where it was). Shortcut Ctrl+B. Settings' page column keeps an 8 px margin on
+  its left while the sidebar is not docked.
+- The narrowest page beside the docked sidebar: 377 (Software, Files, the file dialog,
+  Gallery, System monitor, Text Editor: collapses under 233 + 1 + 377 = 611); Settings
+  472 (collapses under 705).
+- The sidebar over the page: its own width (233) and a 1 px hairline on its right edge,
+  the popover surface, full height under the toolbar, no scrim.
+- Minimum window sizes: Settings 480 x 300, Software 425 x 300, Files 506 x 340, the
+  file dialog 548 x 340, Gallery 440 x 300, System monitor 564 x 300, Text Editor
+  420 x 300, Calculator 300 x 300 (opens at 377 x 518). Each is the toolbar's fixed
+  controls with a search or path field of 144 (the menus' minimum width), except
+  Settings (every row keeps a readable label), Text Editor (the find bar) and
+  Calculator (the keypad's four columns).
+- Files' list beside the details pane keeps names at least 144 wide (else the pane
+  waits). Gallery's viewer stage keeps at least 415 (21 + 150 + 13 + 55 + 13 + 150 + 13):
+  the details pane is left out under 716. The file dialog's Save footer goes to two rows
+  under 700. The Text Editor's find and replace fields narrow to 89 at the least (the
+  rest of the find row with its padding: 300).

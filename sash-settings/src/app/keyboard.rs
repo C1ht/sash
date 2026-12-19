@@ -49,6 +49,22 @@ pub(super) const SPEED: Choice = Choice {
     ],
 };
 
+/// How far a wheel step or a touchpad swipe scrolls, in every app (sash-wm scales it;
+/// owner, 2026-12-19).
+pub(super) const SCROLL: Choice = Choice {
+    key: "pointer.scroll_speed",
+    title: "Scroll speed",
+    detail: "In every app, Sash's and others",
+    options: &[
+        ("50", "Slowest"),
+        ("75", "Slower"),
+        ("100", "Normal"),
+        ("150", "Faster"),
+        ("200", "Much faster"),
+        ("300", "Fastest"),
+    ],
+};
+
 pub(super) const POINTER_SWITCHES: [Switch; 2] = [
     Switch {
         key: "pointer.natural_scrolling",
@@ -313,6 +329,13 @@ impl SettingsApp {
         let group = self.group(column);
         self.step_slider(group, &SPEED, "Pointer speed", devices.mouse);
         self.ui.add(group, hairline());
+        self.step_slider(
+            group,
+            &SCROLL,
+            "Scroll speed",
+            devices.mouse || devices.touchpad,
+        );
+        self.ui.add(group, hairline());
         self.device_switch(
             group,
             &POINTER_SWITCHES[0],
@@ -355,7 +378,7 @@ pub(super) const PAGE: PageInfo = PageInfo::new(
 )
 .full(full)
 .enter(enter)
-.terms("layout repeat pointer touchpad scrolling cursor tap shortcuts keybinds mouse")
+.terms("layout repeat pointer touchpad scrolling scroll speed wheel cursor tap shortcuts keybinds mouse")
 .rows(&[
     find("Layouts", "keyboard layout language"),
     find("Delay before a held key repeats", "repeat delay"),
@@ -383,7 +406,11 @@ pub(super) fn act(app: &mut SettingsApp, action: Action, out: &mut Reaction) -> 
             else {
                 return false;
             };
-            let Some(c) = REPEAT.iter().chain([&SPEED]).find(|c| c.key == key) else {
+            let Some(c) = REPEAT
+                .iter()
+                .chain([&SPEED, &SCROLL])
+                .find(|c| c.key == key)
+            else {
                 return false;
             };
             let Some(&(value, shown)) = app

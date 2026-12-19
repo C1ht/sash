@@ -29,6 +29,8 @@ use sash_ui::{
     Canvas, IconRaster, IconSource, Rect, Symbol, Ui, UiEvent, View,
     app::{App, Ctl, Event, SoftwarePlace, SurfaceId, WindowSpec},
     icon::{IconLoader, IconPath, loader::SymbolIcon},
+    input::{Input, Pointer},
+    sidebar::{Sidebar, SidebarMode},
     theme::{Overlay, Surface, TextLevel, Theme},
     tree::{Align, Insets, Node, NodeId, Paint, Size, TextStyle},
 };
@@ -41,13 +43,19 @@ use crate::{
 
 /// docs/design.md, "SOFTWARE" (logical px).
 pub const WINDOW: (u32, u32) = (1500, 1000);
-pub const MIN_WINDOW: (u32, u32) = (720, 480);
+/// The toolbar's buttons (281 with its padding and gaps) and a search field of 144 (the
+/// menus' minimum width), the page scrolling below; every page lays out from there
+/// with the sidebar collapsed (owner, 2026-12-19).
+pub const MIN_WINDOW: (u32, u32) = (425, 300);
 const WINDOW_RADIUS: u32 = 13;
 const TOOLBAR: i32 = 55;
 const BUTTON: i32 = 34;
 const RADIUS: f32 = 8.0;
 const GLYPH: i32 = 17;
 const SIDEBAR: i32 = 233;
+/// The narrowest page beside the docked sidebar (PROPOSAL: 377, the menus' widest);
+/// narrower, the sidebar collapses by itself (under 233 + 1 + 377 = 611).
+const PAGE_MIN: i32 = 377;
 const ROW: i32 = 34;
 const SEARCH_WIDTH: i32 = 420;
 const PAGE_PADDING: (i32, i32) = (29, 34);
@@ -139,6 +147,8 @@ enum Target {
     Shot(usize),
     Reviews(usize),
     Details,
+    /// The sidebar's toggle (Ctrl+B).
+    Sidebar,
 }
 
 /// Where the app stands with flatpak.
@@ -244,6 +254,9 @@ pub struct SoftwareApp {
     pub note: Option<(String, &'static str)>,
     targets: Vec<(NodeId, Target)>,
     focus_after: Option<Target>,
+    /// The sidebar: docked, hidden or over the page (docs/plan.md, "Collapsible
+    /// sidebars"); the user's choice lasts for the session.
+    pub sidebar: Sidebar,
     worker: Option<Flatpak>,
     waker: Option<sash_ui::app::Waker>,
     loading: Option<std::sync::mpsc::Receiver<Option<Catalog>>>,
@@ -338,6 +351,7 @@ impl SoftwareApp {
             note: None,
             targets: Vec::new(),
             focus_after: None,
+            sidebar: Sidebar::new(),
             worker: None,
             waker: None,
             loading: None,
@@ -421,6 +435,11 @@ impl SoftwareApp {
     pub fn without_launching(mut self) -> Self {
         self.launch = false;
         self
+    }
+
+    /// The window's surface without a compositor (tests: input reaches the window).
+    pub fn set_surface_for_tests(&mut self, surface: SurfaceId) {
+        self.surface = Some(surface);
     }
 
     // ---- State ---------------------------------------------------------------------
@@ -972,13 +991,25 @@ impl SoftwareApp {
         for c in children {
             self.ui.remove(c);
         }
+        self.sidebar
+            .set_fits(Sidebar::fits(self.size.0, SIDEBAR + 1, PAGE_MIN));
         self.build_toolbar(root);
         self.ui.add(root, hairline());
+        // The body, and the sidebar over it when a narrow window shows it there.
+        let area = self.ui.add(
+            root,
+            Node::stack()
+                .width(Size::Flex(1))
+                .height(Size::Flex(1))
+                .align(Align::Start),
+        );
         let body = self
             .ui
-            .add(root, Node::row().width(Size::Flex(1)).height(Size::Flex(1)));
-        self.build_sidebar(body);
-        self.ui.add(body, vline());
+            .add(area, Node::row().width(Size::Flex(1)).height(Size::Flex(1)));
+        if self.sidebar.docked() {
+            self.build_sidebar(body);
+            self.ui.add(body, vline());
+        }
         let content = self.ui.add(
             body,
             Node::column()
@@ -1001,7 +1032,7 @@ impl SoftwareApp {
             self.scrolled = self.page.clone();
             self.ui.set_scroll_offset("software.page", 0);
         }
-        let width = (self.size.0 - SIDEBAR - 1 - 2 * PAGE_PADDING.1).min(PAGE_MAX);
+        let width = (self.size.0 - self.side_width() - 2 * PAGE_PADDING.1).min(PAGE_MAX);
         let page = self.ui.add(
             content,
             Node::column()
@@ -1018,6 +1049,20 @@ impl SoftwareApp {
                 Page::Updates => self.build_list(page, "Updates"),
             },
             status => self.build_status(page, status),
+        }
+        if self.sidebar.mode() == SidebarMode::Over {
+            // The page waits under it: a press there closes it (`beside_over`).
+            self.ui.set_inert(body, true);
+            let over = self.ui.add(
+                area,
+                Node::row()
+                    .width(Size::Fixed(SIDEBAR + 1))
+                    .height(Size::Flex(1))
+                    .fill(Paint::Popover)
+                    .radius(0.0),
+            );
+            self.build_sidebar(over);
+            self.ui.add(over, vline());
         }
         let want = self.focus_after.take().or(if search_focused {
             Some(Target::Search)
@@ -1076,6 +1121,30 @@ impl SoftwareApp {
                 .spacing(8)
                 .align(Align::Center),
         );
+        // The sidebar's toggle, first in the row (shown or not, it stays here).
+        let shown = self.sidebar.shown();
+        let toggle = self.ui.add(
+            bar,
+            Node::stack()
+                .width(Size::Fixed(BUTTON))
+                .height(Size::Fixed(BUTTON))
+                .align(Align::Center)
+                .radius(RADIUS)
+                .fill(Paint::Overlay(if shown {
+                    Overlay::Strong
+                } else {
+                    Overlay::Pressed
+                }))
+                .pressable(self.sidebar.button_name())
+                .checked(shown),
+        );
+        self.ui.add(
+            toggle,
+            Node::icon(self.symbol(Symbol::Sidebar))
+                .icon_size(GLYPH)
+                .level(TextLevel::Primary),
+        );
+        self.targets.push((toggle, Target::Sidebar));
         let back = !self.back.is_empty();
         let forward = !self.forward.is_empty();
         self.tool_button(bar, Symbol::Back, "Back", Target::Back, back);
@@ -1196,6 +1265,44 @@ impl SoftwareApp {
                 .text_style(TextStyle::HEADER)
                 .level(TextLevel::Tertiary),
         );
+    }
+
+    /// The width the sidebar takes from the page: its own and its edge line while
+    /// docked; none hidden or over the page.
+    fn side_width(&self) -> i32 {
+        if self.sidebar.docked() {
+            SIDEBAR + 1
+        } else {
+            0
+        }
+    }
+
+    /// The sidebar's toggle button and Ctrl+B: hides or shows it (the user's choice),
+    /// or in a narrow window shows it over the page; shown over the page, the focus goes
+    /// to its chosen page; hidden from under the focus, the focus goes to the toggle.
+    pub fn toggle_sidebar(&mut self) {
+        let in_sidebar = self.sidebar.shown()
+            && matches!(
+                self.ui.focused().and_then(|f| self.target(f)),
+                Some(Target::Go(_))
+            );
+        self.sidebar.toggle();
+        self.focus_after = if self.sidebar.mode() == SidebarMode::Over {
+            Some(Target::Go(self.side_page()))
+        } else if in_sidebar && !self.sidebar.shown() {
+            Some(Target::Sidebar)
+        } else {
+            None
+        };
+        self.rebuild();
+    }
+
+    /// The sidebar row of the page shown (an app's page or a search: Discover).
+    fn side_page(&self) -> Page {
+        match &self.page {
+            Page::App(_) | Page::Search => Page::Discover,
+            p => p.clone(),
+        }
     }
 
     fn build_sidebar(&mut self, body: NodeId) {
@@ -2080,7 +2187,7 @@ impl SoftwareApp {
                 .named("Next reviews"),
         );
         self.targets.push((next, Target::Reviews(shown_to)));
-        let width = (self.size.0 - SIDEBAR - 1 - 2 * PAGE_PADDING.1).min(PAGE_MAX);
+        let width = (self.size.0 - self.side_width() - 2 * PAGE_PADDING.1).min(PAGE_MAX);
         let list = self.ui.add(page, Node::column().width(Size::Flex(1)));
         for review in reviews.iter().skip(first).take(fit) {
             self.review(list, review, width);
@@ -2311,7 +2418,7 @@ impl SoftwareApp {
             "from its permissions",
         );
 
-        let width = (self.size.0 - SIDEBAR - 1 - 2 * PAGE_PADDING.1).min(PAGE_MAX);
+        let width = (self.size.0 - self.side_width() - 2 * PAGE_PADDING.1).min(PAGE_MAX);
         let shots: Vec<String> = listing
             .as_ref()
             .filter(|_| online)
@@ -2427,7 +2534,13 @@ impl SoftwareApp {
                         continue;
                     };
                     self.focus_after = Some(target.clone());
+                    // Anything chosen while the sidebar shows over the page closes it
+                    // (a page from it, or a control of the toolbar).
+                    if target != Target::Sidebar && self.sidebar.close_over() {
+                        self.rebuild();
+                    }
                     match target {
+                        Target::Sidebar => self.toggle_sidebar(),
                         Target::Back => self.go_back(),
                         Target::Forward => self.go_forward(),
                         Target::Go(page) => self.go(page),
@@ -2502,9 +2615,39 @@ impl SoftwareApp {
                     self.focus_after = Some(Target::Search);
                     self.rebuild();
                 }
+                UiEvent::Escape => {
+                    if self.sidebar.close_over() {
+                        self.focus_after = Some(Target::Sidebar);
+                        self.rebuild();
+                    }
+                }
                 UiEvent::Scroll(dy) => self.scroll(dy),
                 _ => {}
             }
+        }
+    }
+
+    /// Keys and presses the window answers before its widgets: Ctrl+B toggles the
+    /// sidebar wherever the focus is (in the search field it would type nothing); a
+    /// press on the page beside the sidebar shown over it closes it and reaches nothing.
+    /// Whether it was taken.
+    pub fn intercept(&mut self, input: &Input) -> bool {
+        match input {
+            Input::Shortcut('b') => {
+                self.toggle_sidebar();
+                true
+            }
+            Input::Pointer(Pointer::Press { x, y })
+                if self.sidebar.mode() == SidebarMode::Over
+                    && *x >= f64::from(SIDEBAR + 1)
+                    && *y >= f64::from(TOOLBAR + 1) =>
+            {
+                self.sidebar.close_over();
+                self.focus_after = Some(Target::Sidebar);
+                self.rebuild();
+                true
+            }
+            _ => false,
         }
     }
 
@@ -2639,6 +2782,10 @@ impl App for SoftwareApp {
             }
             Event::Input { input, now, .. } => {
                 if self.surface.is_none() {
+                    return;
+                }
+                if self.intercept(&input) {
+                    self.flush(ctl);
                     return;
                 }
                 let damage = View::input(&mut self.ui, input, now);

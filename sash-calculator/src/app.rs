@@ -35,6 +35,10 @@ use crate::{
 pub const BASIC: (u32, u32) = (377, 518);
 pub const SCIENTIFIC_EXTRA: u32 = 233;
 pub const PANE_EXTRA: u32 = 233;
+/// The smallest window (owner, 2026-12-19: apps shrink further): the keypad's four
+/// columns side by side, and the display with a row of keys under the top row, the
+/// rest scrolling. Basic's 377 x 518 stays the size it opens at.
+pub const MIN_WINDOW: (u32, u32) = (300, 300);
 const WINDOW_RADIUS: u32 = 13;
 /// The rates worker's wake.
 const RATES_WAKE: u64 = 1;
@@ -276,7 +280,7 @@ impl CalcApp {
             title: "Calculator".into(),
             app_id: "sash-calculator".into(),
             size,
-            min_size: BASIC,
+            min_size: MIN_WINDOW,
             own_bar: false,
         }));
         self.size = (size.0 as i32, size.1 as i32);

@@ -11,7 +11,7 @@
 
 use std::path::PathBuf;
 
-use sash_text_editor::app::EditorApp;
+use sash_text_editor::app::{EditorApp, MIN_WINDOW};
 use sash_ui::app::WindowLook;
 
 const SIZE: (i32, i32) = (1100, 700);
@@ -700,7 +700,14 @@ fn the_library_prints_nothing() {
 #[test]
 fn the_window_fits_any_size() {
     let scratch = Scratch::new("fits-any");
-    for (w, h) in [(400, 300), (640, 400), (900, 300), (2560, 400), (1280, 360)] {
+    for (w, h) in [
+        (MIN_WINDOW.0 as i32, MIN_WINDOW.1 as i32),
+        (400, 300),
+        (640, 400),
+        (900, 300),
+        (2560, 400),
+        (1280, 360),
+    ] {
         let d = notes(&scratch);
         let mut app = EditorApp::new(Vec::new(), Some(scratch.0.clone()));
         app.window_for_tests(1, Some(d.join("shell.md")), MARKDOWN, (w, h), 1.0);
@@ -715,7 +722,7 @@ fn the_window_fits_any_size() {
         let ui = app.ui_for_tests(1);
         let issues = ui.layout_issues();
         assert!(issues.is_empty(), "{w}x{h}: {issues:?}");
-        if w < sash_text_editor::app::MIN_WINDOW.0 as i32 {
+        if w < MIN_WINDOW.0 as i32 {
             continue;
         }
         let mut seen = Vec::new();
@@ -733,4 +740,167 @@ fn the_window_fits_any_size() {
             );
         }
     }
+}
+
+/// The window's controls stay reachable: nothing shows outside its parent or the window,
+/// and Tab brings every control it stops at into view.
+fn check_reach(ui: &mut sash_ui::Ui, what: &str) {
+    let issues = ui.layout_issues();
+    assert!(issues.is_empty(), "{what}: {issues:?}");
+    let mut seen = Vec::new();
+    for _ in 0..80 {
+        ui.key(sash_ui::Key::Tab, std::time::Duration::ZERO);
+        let Some(f) = ui.focused() else { break };
+        if seen.contains(&f) {
+            break;
+        }
+        seen.push(f);
+        assert!(
+            ui.fully_shown(f),
+            "{what}: control {} not in view",
+            seen.len()
+        );
+    }
+}
+
+/// The control named `name` in window 1 (its node), if shown.
+fn control(app: &mut EditorApp, name: &str) -> Option<sash_ui::tree::NodeId> {
+    let ui = app.ui_for_tests(1);
+    ui.semantics()
+        .into_iter()
+        .find(|s| {
+            s.name
+                .is_some_and(|n| matches!(n, sash_ui::Text::Own(o) if o == name))
+        })
+        .map(|s| s.id)
+}
+
+fn press(app: &mut EditorApp, name: &str) {
+    use sash_ui::input::Pointer;
+    let node = control(app, name).unwrap_or_else(|| panic!("a control named {name}"));
+    let r = app.ui_for_tests(1).tree().get(node).unwrap().rect();
+    let (x, y) = (
+        f64::from(r.x) + f64::from(r.w) / 2.0,
+        f64::from(r.y) + f64::from(r.h) / 2.0,
+    );
+    app.pointer_for_tests(1, Pointer::Motion { x, y });
+    app.pointer_for_tests(1, Pointer::Press { x, y });
+    app.pointer_for_tests(1, Pointer::Release { x, y });
+}
+
+/// Collapsible sidebars (owner, 2026-12-19): the toggle (named for what it does, pressed
+/// while shown) and Ctrl+B hide and show the folder sidebar; Ctrl+B in the text types
+/// nothing.
+#[test]
+fn the_sidebar_toggles_by_click_and_by_key() {
+    use sash_ui::sidebar::SidebarMode;
+    let scratch = Scratch::new("toggle");
+    let mut app = design_window(&scratch, 1.0, false);
+    let toggle = control(&mut app, "Hide sidebar").expect("the toggle");
+    assert_eq!(app.ui_for_tests(1).is_on(toggle), Some(true));
+    press(&mut app, "Hide sidebar");
+    let s = app.sidebar_state_for_tests(1);
+    assert_eq!(s.mode(), SidebarMode::Hidden);
+    assert!(s.hidden_by_hand());
+    let toggle = control(&mut app, "Show sidebar").expect("renamed");
+    assert_eq!(app.ui_for_tests(1).is_on(toggle), Some(false));
+    assert!(
+        app.sidebar_rows_for_tests(1).is_empty(),
+        "the sidebar is gone"
+    );
+    let before = app.text_for_tests(1);
+    app.input_for_tests(1, sash_ui::Input::Shortcut('b'));
+    assert_eq!(app.sidebar_state_for_tests(1).mode(), SidebarMode::Docked);
+    assert!(!app.sidebar_rows_for_tests(1).is_empty());
+    assert_eq!(app.text_for_tests(1), before, "nothing typed");
+}
+
+/// Under 611 px the sidebar collapses by itself and comes back when the window grows,
+/// unless the user hid it by hand (which survives any resize).
+#[test]
+fn the_sidebar_collapses_when_narrow_and_returns() {
+    use sash_ui::sidebar::SidebarMode;
+    let scratch = Scratch::new("narrow");
+    let mut app = design_window(&scratch, 1.0, false);
+    app.resize_for_tests(1, (610, 400));
+    let s = app.sidebar_state_for_tests(1);
+    assert_eq!(s.mode(), SidebarMode::Hidden);
+    assert!(!s.hidden_by_hand());
+    assert!(control(&mut app, "Show sidebar").is_some());
+    app.resize_for_tests(1, (611, 400));
+    assert_eq!(app.sidebar_state_for_tests(1).mode(), SidebarMode::Docked);
+    press(&mut app, "Hide sidebar");
+    app.resize_for_tests(1, (500, 400));
+    app.resize_for_tests(1, (1100, 700));
+    assert_eq!(
+        app.sidebar_state_for_tests(1).mode(),
+        SidebarMode::Hidden,
+        "the user's choice stays"
+    );
+}
+
+/// In a narrow window the toggle shows the sidebar over the text with the focus on its
+/// first row; a heading from it, Escape or a press on the text beside it closes it and
+/// the focus goes back to the text.
+#[test]
+fn a_narrow_window_shows_the_sidebar_over_the_text() {
+    use sash_ui::{input::Key, input::Pointer, sidebar::SidebarMode};
+    let scratch = Scratch::new("over");
+    let (w, h) = (MIN_WINDOW.0 as i32, MIN_WINDOW.1 as i32);
+    let mut app = design_window(&scratch, 1.0, false);
+    app.resize_for_tests(1, (w, h));
+    app.input_for_tests(1, sash_ui::Input::Shortcut('b'));
+    assert_eq!(app.sidebar_state_for_tests(1).mode(), SidebarMode::Over);
+    assert!(app.focused_row_for_tests(1).is_some(), "on its first row");
+    check_reach(app.ui_for_tests(1), "over");
+    app.key_for_tests(1, Key::Escape);
+    assert_eq!(app.sidebar_state_for_tests(1).mode(), SidebarMode::Hidden);
+    assert!(app.text_focused_for_tests(1), "back in the text");
+    press(&mut app, "Show sidebar");
+    assert_eq!(app.sidebar_state_for_tests(1).mode(), SidebarMode::Over);
+    assert!(app.press_row_for_tests(1, "Tasks"), "the heading Tasks");
+    assert_eq!(app.sidebar_state_for_tests(1).mode(), SidebarMode::Hidden);
+    press(&mut app, "Show sidebar");
+    let before = app.text_for_tests(1);
+    let (x, y) = (f64::from(w) - 20.0, f64::from(h) / 2.0);
+    app.pointer_for_tests(1, Pointer::Motion { x, y });
+    app.pointer_for_tests(1, Pointer::Press { x, y });
+    app.pointer_for_tests(1, Pointer::Release { x, y });
+    assert_eq!(app.sidebar_state_for_tests(1).mode(), SidebarMode::Hidden);
+    assert!(app.text_focused_for_tests(1));
+    assert_eq!(app.text_for_tests(1), before);
+    press(&mut app, "Show sidebar");
+    app.resize_for_tests(1, (900, h));
+    assert_eq!(app.sidebar_state_for_tests(1).mode(), SidebarMode::Docked);
+}
+
+/// The minimum size: the sidebar collapsed by itself, and over the text (goldens,
+/// looked at before keeping); the menu, find with replace and the question all reach
+/// every control there.
+#[test]
+fn the_minimum_size_with_the_sidebar_collapsed() {
+    let scratch = Scratch::new("minimum");
+    let (w, h) = (MIN_WINDOW.0 as i32, MIN_WINDOW.1 as i32);
+    let mut app = design_window(&scratch, 1.0, false);
+    app.resize_for_tests(1, (w, h));
+    let (pw, ph, p) = app.render_for_tests(1);
+    golden(&format!("editor-collapsed-{w}x{h}-dark-x1"), &p, pw, ph);
+    app.input_for_tests(1, sash_ui::Input::Shortcut('b'));
+    let (pw, ph, p) = app.render_for_tests(1);
+    golden(&format!("editor-over-{w}x{h}-dark-x1"), &p, pw, ph);
+    app.input_for_tests(1, sash_ui::Input::Shortcut('b'));
+    check_reach(app.ui_for_tests(1), "collapsed");
+    press(&mut app, "Menu");
+    check_reach(app.ui_for_tests(1), "menu");
+    app.key_for_tests(1, sash_ui::input::Key::Escape);
+    app.find_for_tests(1, "dock", Some("panel"));
+    check_reach(app.ui_for_tests(1), "find and replace");
+    let mut app = design_window(&scratch, 1.0, false);
+    app.resize_for_tests(1, (w, h));
+    app.ask_unsaved_for_tests(1);
+    check_reach(app.ui_for_tests(1), "question");
+    app.answer_for_tests(1, "Cancel");
+    app.input_for_tests(1, sash_ui::Input::Shortcut('o'));
+    assert!(app.asking_for_tests(1));
+    check_reach(app.ui_for_tests(1), "open");
 }

@@ -127,6 +127,8 @@ pub struct Events {
     pub buttons_pressed: Vec<u32>,
     /// wl_pointer.axis events received (scrolling; tests/power.rs).
     pub axes: u32,
+    /// The vertical amount of every wl_pointer.axis (tests/scroll_speed.rs).
+    pub vertical_scroll: Vec<f64>,
     /// The xdg_wm_base version to bind (3 unless `connect_xdg6`).
     xdg_version: u32,
     /// Per window (by xdg_toplevel): the suspended state of its last configure
@@ -1045,7 +1047,12 @@ impl Dispatch<WlPointer, ()> for Events {
                 events.pointer_motions += 1;
                 events.pointer_at = Some((surface_x, surface_y));
             }
-            wl_pointer::Event::Axis { .. } => events.axes += 1,
+            wl_pointer::Event::Axis { axis, value, .. } => {
+                events.axes += 1;
+                if axis == wayland_client::WEnum::Value(wl_pointer::Axis::VerticalScroll) {
+                    events.vertical_scroll.push(value);
+                }
+            }
             wl_pointer::Event::Button {
                 serial,
                 button,

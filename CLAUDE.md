@@ -2780,6 +2780,15 @@ change this file without the owner's approval.
 - Every app has small-size goldens and a check that the layout has no issues and every
   control can be tabbed to and is fully shown. Details: docs/plan.md ("Apps that fit any
   window size").
+- Collapsible sidebars (owner, 2026-12-19): every app with a sidebar has a toggle (34 x 34,
+  the sidebar glyph, "Show sidebar" / "Hide sidebar", pressed while shown) and Ctrl+B.
+  Under a page of its minimum beside it (377; Settings 472) the sidebar collapses by
+  itself and docks again when the window grows, unless hidden by hand (Files remembers
+  that in its state file, the rest per window for the session). In a narrow window the
+  toggle shows it over the page on the popover surface, closed by a choice, Escape or a
+  press beside it. Minimum sizes: Settings 480 x 300, Software 425 x 300, Files
+  506 x 340, file dialog 548 x 340, Gallery 440 x 300, System monitor 564 x 300, Text
+  Editor 420 x 300, Calculator 300 x 300. Details: docs/plan.md ("Collapsible sidebars").
 
 ## Explicit sync (owner, 2026-12-17)
 
@@ -2839,6 +2848,9 @@ change this file without the owner's approval.
     `privacy.microphone` (on, off; default on: off turns that portal off for every app
     through the shell's Lockdown backend) and `privacy.recent_files` (default on: off
     hides Recent in the launcher and Files and clears the list once, with Undo)
+  - scroll speed, `pointer.scroll_speed` (50, 75, 100, 150, 200, 300 percent; default
+    100; owner, 2026-12-19): sash-wm scales every client's scrolling (wheel and
+    touchpad), Sash's apps, other apps and X11 apps alike; mod+scroll reads it unscaled
   - per-app notification rules, `notifications.apps` (`id=panel|off`, comma-separated,
     ids ascending, at most 34 apps and 2048 bytes; the default, toasts, never stored;
     owner, 2026-12-16)

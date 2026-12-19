@@ -86,6 +86,7 @@ fn defaults() -> SettingsApp {
         ("keyboard.repeat_delay", "600"),
         ("keyboard.repeat_rate", "25"),
         ("pointer.speed", "0"),
+        ("pointer.scroll_speed", "100"),
         ("pointer.natural_scrolling", "off"),
         ("pointer.tap_to_click", "on"),
         ("cursor.size", "24"),
@@ -2801,6 +2802,14 @@ fn the_keyboard_and_mouse_sliders() {
     let sent = app.react().settings;
     assert_eq!(sent.len(), 1, "{sent:?}");
     assert_eq!(sent[0].0, "keyboard.repeat_rate");
+    // Scroll speed (owner, 2026-12-19): Normal, then one step faster.
+    let _ = draw(&mut app);
+    let scroll = named(&app, "Scroll speed").expect("Scroll speed");
+    app.ui.set_focus(Some(scroll));
+    app.ui.key(Key::Right, std::time::Duration::ZERO);
+    let sent = app.react().settings;
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0], ("pointer.scroll_speed", "150".to_owned()));
 }
 
 /// The Desktop and dock page (mockup 41), dark and light: the dock cards, the icon size

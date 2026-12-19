@@ -5058,7 +5058,8 @@ System monitor and the other apps were worse. Tiling gives windows any shape (40
   - Tests: `Ui::layout_issues` (no widget shown outside its parent or the window) and
     `Ui::fully_shown`.
 - Per app (the declared minimum sizes are kept: they are sensible, and tiling can go
-  below them):
+  below them; superseded, owner 2026-12-19: lowered with the collapsible sidebars, see
+  "Collapsible sidebars"):
   - Settings (720 x 480): the page list and the page scroll; a new page starts at the top.
   - System monitor (720 x 480): the sidebar, the details pane and each resource page
     scroll; the details pane is left out (its button disabled) when the list would get
@@ -5083,3 +5084,90 @@ System monitor and the other apps were worse. Tiling gives windows any shape (40
   screens (Settings: every page) at 400 x 300, 640 x 400, 720 x 480, 900 x 300,
   2560 x 400 and 1280 x 360 that `layout_issues` is empty and, from the minimum width up,
   that Tab brings every control into view; sash-ui's tests/scroll.rs for the mechanism.
+
+## Collapsible sidebars (owner, 2026-12-19)
+
+The owner: Settings, Software, Files and the others should shrink further, by letting
+the sidebar collapse. Built for every app with a sidebar, and the minimum sizes lowered
+in both directions as far as each app's content allows.
+
+- The state is shared: `sash_ui::sidebar::Sidebar` (pure, unit-tested). Docked beside
+  the page; Hidden (the page takes the width); Over (in a narrow window, shown over the
+  page). The window's width decides whether the sidebar and the page at its minimum fit
+  side by side (`Sidebar::fits`); under that it collapses by itself and docks again when
+  the window grows, unless the user hid it by hand. The toggle in a wide window hides or
+  shows it (the user's choice); in a narrow one it shows it over the page or closes it.
+  Every width rule that used the sidebar's 233 (details panes, figure columns, page
+  widths, the Discover banner, the editor's minimap) now uses the docked width (0 while
+  hidden or over), decided before the side panes so they cannot flap.
+- The toggle: a 34 x 34 button with the chrome set's sidebar glyph (Tabler
+  layout-sidebar), the overlay at 12% while the sidebar shows and 8% while hidden,
+  named "Hide sidebar" or "Show sidebar" and pressed while shown; it never moves when the
+  sidebar hides. Ctrl+B does the same in every app (the Text Editor already had it for
+  the same action); it is taken before the widgets, so in a text field it types nothing
+  and the focus stays there. Nothing else used Ctrl+B in these apps.
+- Over the page: the sidebar at its own width with a 1 px hairline on its right edge,
+  on the popover surface (the menus' and dialogs'), full height under the toolbar, no
+  scrim; the page under it is inert. The focus goes to the chosen page's row. It closes
+  on choosing a page (or any other control), on Escape (which it takes before the app's
+  other uses of Escape; the focus returns to the toggle) and on a press on the page
+  beside it (that press reaches nothing). A window grown wide enough docks it.
+- The user's choice: Files keeps it in its 0600 state file (`sidebar=on|off` in
+  remember.rs, written only when hidden or shown by hand); every other window keeps it
+  for the session (no new state files).
+- Per app (minimum window size; collapses under; where the toggle sits):
+  - Settings: 480 x 300 (every page keeps a readable label beside its control; the
+    Lock screen's blur row is the tightest; at 400 the accent colours are cut); under
+    705 (a page of 472, so a page is never narrower docked than hidden at the minimum);
+    the toggle at the window's top-left (13, 13): beside the search field while docked,
+    in a 47 px band above the page card while hidden. It is the last tab stop (it lives
+    on the layer above the page so it stays put; the VM script's three Tabs to the Light
+    card are unchanged); Ctrl+B reaches it from anywhere.
+  - Software: 425 x 300 (the toolbar's buttons, 281 with padding, and a search field of
+    144); under 611; first in the toolbar.
+  - Files: 506 x 340 (the toolbar's 8 buttons, 362, and a path bar of 144; 340 high for
+    the tab row, toolbar, status line, a heading and one grid cell); under 611; first in
+    the toolbar. The list's details pane now also waits until the list's columns and 144
+    of names fit (with the sidebar hidden, 640 x 400 gave the Name header 0 px).
+  - File dialog: 548 x 340 (9 toolbar buttons with Save's New folder, 404, and a path
+    bar of 144); under 611; first in the toolbar. Save's footer goes to two rows under
+    700 (it needs 700 in one row, so it was already cut at the old 610 minimum). Escape
+    with the sidebar over the folder closes only the sidebar. Session only.
+  - Gallery: 440 x 300 (the library's search field keeps 144; the viewer's stage needs
+    415); under 611; first in the library's toolbar (the viewer and the editor have no
+    sidebar, Ctrl+B does nothing there). The viewer's details pane is left out (its
+    button disabled) under 716 (the stage at 415, a line, the 300 pane), as in Files and
+    System monitor.
+  - System monitor: 564 x 300 (the toolbar's controls, 420 with padding, and a search
+    field of 144); under 611; first in the toolbar.
+  - Text Editor: 420 x 300 (the find bar's fields narrow down to 89 with the window, 120
+    at 420); under 611 (a text area of 377); the toggle where it was in its top row. The
+    unsaved-changes question and the menu now scroll in short windows.
+  - Calculator (no sidebar): 300 x 300 (the keypad's four columns); it still opens at
+    377 x 518.
+- Tests: per app, the toggle by click and by Ctrl+B (also in a text field), collapsing
+  at the threshold and docking again, a hand-hidden sidebar surviving resizes (Files:
+  read back by a new window), the overlay (focus, Escape, a page chosen, a press beside
+  it, docking when grown), the fit checks from 360 x 300 and the new minimum up in each
+  state (docked, hidden, over), and goldens at the minimum size with the sidebar
+  collapsed and over the page (dark, scale 1). Goldens of the docked windows were
+  re-blessed where the toggle now shows in the toolbar.
+- Known limits: under each minimum width pages are still cut at the right (no sideways
+  scrolling); Gallery's editor is cut under about 900 wide (it was already at 720; not in
+  the fit test); Settings' fit check does not catch rows squeezed sideways, so 480 was
+  chosen by looking at every page.
+
+## Scroll speed (owner, 2026-12-19), as built
+
+- A new key on the closed settings list, `pointer.scroll_speed`: 50, 75, 100, 150, 200
+  or 300 percent, default 100. Settings > Keyboard and mouse > Mouse has a "Scroll
+  speed" step slider (Slowest, Slower, Normal, Faster, Much faster, Fastest), shown while
+  a mouse or a touchpad is present.
+- sash-wm scales every wl_pointer axis frame it delivers (seat.rs `scaled_scroll`): the
+  continuous amounts and the wheel's 120ths alike, so every client follows it (Sash's
+  apps, other Wayland apps, X11 apps through Xwayland). mod+scroll (workspaces) reads the
+  unscaled frame. 100 leaves the frame untouched.
+- Known limit: clients older than wl_pointer version 8 get whole wheel steps
+  (axis_discrete), so a slower speed reaches them through the smooth amount only.
+- Tests: tests/scroll_speed.rs (a window gets 10 scaled to 5, 20 and 30; only the stops
+  are accepted; 120ths scaled); sash-settings look (the slider sends 150).

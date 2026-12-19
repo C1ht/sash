@@ -59,7 +59,7 @@ impl MonitorApp {
                 .named(page_name(page))
                 .group(),
         );
-        let width = self.size.0 - 233 - 1 - 2 * PAGE_PADDING.1;
+        let width = self.size.0 - self.side_width() - 2 * PAGE_PADDING.1;
         match page {
             Page::Cpu => self.cpu_page(page_box, width),
             Page::Memory => self.memory_page(page_box),

@@ -23,6 +23,7 @@ use sash_ui::{
     Input, Key, Modifiers, Pointer, Rect, Symbol, Ui, UiEvent, View,
     app::{App, Ctl, EditorEvent, Event, Received, SurfaceId, Transfer, WindowLook, WindowSpec},
     icon::{IconLoader, loader::SymbolIcon},
+    sidebar::{Sidebar, SidebarMode},
     theme::{Overlay, Surface, TextLevel, Theme},
     tree::{Align, Insets, Node, NodeId, Paint, Size, TextStyle},
 };
@@ -40,7 +41,10 @@ use crate::{
 
 /// docs/design.md, "TEXT EDITOR" (logical px).
 pub const WINDOW: (u32, u32) = (1500, 960);
-pub const MIN_WINDOW: (u32, u32) = (640, 400);
+/// The find bar with its buttons and a 120 px field (the widest row; the top row and
+/// the status bar fit from 360); 300 high leaves a few lines of text with find and
+/// replace open (owner, 2026-12-19: apps shrink further with the sidebar collapsed).
+pub const MIN_WINDOW: (u32, u32) = (420, 300);
 const WINDOW_RADIUS: u32 = 13;
 /// The row of tabs and tools under Sash's bar (owner, 2026-12-18: the editor uses
 /// Sash's bar like Files; PROPOSAL: 47 high, as Files' tab row).
@@ -63,6 +67,11 @@ const TAB_ARROW: i32 = 21;
 const STATUS: i32 = 34;
 const FIND_HEIGHT: i32 = 44;
 const FIND_FIELD: i32 = 170;
+/// A narrow window narrows the find and replace fields (to at least FIND_FIELD_MIN,
+/// PROPOSAL: 89) so the bar's buttons stay in view: FIND_REST is the rest of the find
+/// row with its padding and a count up to "99 of 99" (PROPOSAL).
+const FIND_FIELD_MIN: i32 = 89;
+const FIND_REST: i32 = 300;
 const SMALL_BUTTON: i32 = 28;
 const SMALL_RADIUS: f32 = 6.0;
 const ASK_WIDTH: i32 = 440;
@@ -70,6 +79,9 @@ const MENU_WIDTH: i32 = 233;
 /// The sidebar: 233 wide, padding 5 10 13 13; rows 29 high, radius 8.
 const SIDEBAR: i32 = 233;
 const SIDE_PAD: (i32, i32, i32, i32) = (5, 10, 13, 13);
+/// The narrowest text area beside the docked sidebar (PROPOSAL: 377, as System
+/// monitor's page); narrower, the sidebar collapses by itself (under 233 + 1 + 377).
+const TEXT_MIN: i32 = 377;
 const ROW: i32 = 29;
 const ROW_GLYPH: i32 = 15;
 const CHEVRON: i32 = 13;
@@ -287,7 +299,9 @@ struct Win {
     /// Every tab in order; the shown one's slot (`cur`) is empty.
     tabs: Vec<Option<Tab>>,
     cur: usize,
-    sidebar: bool,
+    /// The sidebar: docked, hidden or over the text (docs/plan.md, "Collapsible
+    /// sidebars"); the user's choice lasts for the window's session.
+    sidebar: Sidebar,
     /// The folders opened in the tree (the root when it is first shown).
     expanded: HashSet<PathBuf>,
     /// The folders read for the tree (read again when opened, after a save, or when
@@ -581,7 +595,7 @@ impl EditorApp {
             tabs: vec![None],
             cur: 0,
             // The design shows the sidebar (PROPOSAL: shown in a new window).
-            sidebar: true,
+            sidebar: Sidebar::new(),
             expanded: HashSet::new(),
             listings: HashMap::new(),
             root: None,
@@ -984,6 +998,8 @@ impl EditorApp {
 
     fn rebuild(&mut self, i: usize) {
         let w = &mut self.windows[i];
+        w.sidebar
+            .set_fits(Sidebar::fits(w.size.0, SIDEBAR + 1, TEXT_MIN));
         w.ui.begin_batch();
         let focused_target = w.ui.focused().and_then(|f| w.target(f));
         let text_focused = w.text_focused();
@@ -1008,13 +1024,22 @@ impl EditorApp {
         self.build_top_row(i, root);
         let w = &mut self.windows[i];
         w.ui.add(root, hairline());
+        // The text, and the sidebar over it when a narrow window shows it there.
+        let area = w.ui.add(
+            root,
+            Node::stack()
+                .width(Size::Flex(1))
+                .height(Size::Flex(1))
+                .align(Align::Start),
+        );
         let middle =
-            w.ui.add(root, Node::row().width(Size::Flex(1)).height(Size::Flex(1)));
-        if w.sidebar {
+            w.ui.add(area, Node::row().width(Size::Flex(1)).height(Size::Flex(1)));
+        let docked = w.sidebar.docked();
+        if docked {
             self.build_sidebar(i, middle);
         }
         let w = &mut self.windows[i];
-        if w.sidebar {
+        if docked {
             w.ui.add(middle, vertical_hairline());
         }
         let body = w.ui.add(
@@ -1040,7 +1065,7 @@ impl EditorApp {
                 .painter(painter),
         );
         w.text = Some(text);
-        let body_width = w.size.0 - if w.sidebar { SIDEBAR + 1 } else { 0 };
+        let body_width = w.size.0 - if w.sidebar.docked() { SIDEBAR + 1 } else { 0 };
         if body_width - crate::view::MINIMAP >= MINIMAP_MIN_TEXT {
             w.ui.add(base, vertical_hairline());
             let minimap = w.ui.add(
@@ -1061,6 +1086,22 @@ impl EditorApp {
         }
         if self.windows[i].ask.is_some() {
             self.build_ask(i, body);
+        }
+        if self.windows[i].sidebar.mode() == SidebarMode::Over {
+            let w = &mut self.windows[i];
+            // The text waits under it: a press there closes it.
+            w.ui.set_inert(middle, true);
+            let over = w.ui.add(
+                area,
+                Node::row()
+                    .width(Size::Fixed(SIDEBAR + 1))
+                    .height(Size::Flex(1))
+                    .fill(Paint::Popover)
+                    .radius(0.0),
+            );
+            self.build_sidebar(i, over);
+            let w = &mut self.windows[i];
+            w.ui.add(over, vertical_hairline());
         }
         let w = &mut self.windows[i];
         w.ui.add(root, hairline());
@@ -1260,11 +1301,12 @@ impl EditorApp {
         w.ui.add(row, Node::spacer());
         let tools = w.ui.add(row, Node::row().spacing(8).align(Align::Center));
         let find_on = w.find.is_some();
-        let side_on = w.sidebar;
+        let side_on = w.sidebar.shown();
+        let side_name = w.sidebar.button_name();
         let menu_on = w.menu;
         for (icon, name, target, on) in [
             (icons[2].clone(), "Find", Target::Find, find_on),
-            (icons[5].clone(), "Sidebar", Target::Sidebar, side_on),
+            (icons[5].clone(), side_name, Target::Sidebar, side_on),
             (icons[3].clone(), "Menu", Target::Menu, menu_on),
         ] {
             let mut node = Node::stack()
@@ -1494,6 +1536,7 @@ impl EditorApp {
         ];
         let w = &mut self.windows[i];
         let find = w.find.clone().unwrap_or_default();
+        let field_width = (w.size.0 - FIND_REST).clamp(FIND_FIELD_MIN, FIND_FIELD);
         let place = w.ui.add(
             body,
             Node::column()
@@ -1527,7 +1570,7 @@ impl EditorApp {
             row,
             Node::text_field("Find", None)
                 .small()
-                .width(Size::Fixed(FIND_FIELD))
+                .width(Size::Fixed(field_width))
                 .named("Find"),
         );
         w.ui.set_field_text(field, &find.query);
@@ -1582,7 +1625,7 @@ impl EditorApp {
                 row,
                 Node::text_field("Replace with", None)
                     .small()
-                    .width(Size::Fixed(FIND_FIELD))
+                    .width(Size::Fixed(field_width))
                     .named("Replace with"),
             );
             w.ui.set_field_text(field, replacement);
@@ -1603,17 +1646,23 @@ impl EditorApp {
                 .padding(insets(5, 13, 5, 13))
                 .align(Align::End),
         );
+        // As tall as its rows, or the room under the top row in a short window, where
+        // it scrolls (the focus brings each row into view).
+        let rows = Item::ALL.len() as i32 * BUTTON + 5 + 5;
+        let room = w.size.1 - TOP_ROW - 1 - 1 - STATUS - 5 - 5;
         let menu = w.ui.add(
             place,
             Node::column()
                 .width(Size::Fixed(MENU_WIDTH))
+                .height(Size::Fixed(rows.min(room).max(BUTTON)))
                 .fill(Paint::Surface(Surface::Raised))
                 .radius(13.0)
                 .ring(Paint::Token(self.theme.tokens.outline_focused), 1.0)
                 .padding(insets(5, 5, 5, 5))
+                .scrolls("editor.menu")
                 .named("Menu"),
         );
-        let sidebar = w.sidebar;
+        let sidebar = w.sidebar.shown();
         for item in Item::ALL {
             let label = item.label(sidebar);
             let row = w.ui.add(
@@ -1695,7 +1744,10 @@ impl EditorApp {
                 .width(Size::Flex(1))
                 .height(Size::Flex(1))
                 .padding(insets(55, 21, 21, 21))
-                .align(Align::Center),
+                .align(Align::Center)
+                // A short window scrolls the question (the focus brings its field and
+                // buttons into view).
+                .scrolls("editor.question"),
         );
         let card = w.ui.add(
             place,
@@ -1826,7 +1878,7 @@ impl EditorApp {
         if let (Some(n), Some(found)) = (w.find_count, found) {
             w.ui.set_text(n, found);
         }
-        let outline_moved = w.sidebar
+        let outline_moved = w.sidebar.shown()
             && (w.outline != w.shown_outline
                 || outline::current(&w.outline, caret.line) != w.shown_heading);
         if modified != w.modified_shown || w.name() != w.title_shown || outline_moved {
@@ -1877,15 +1929,25 @@ impl EditorApp {
         }
     }
 
+    /// The sidebar's toggle, its menu row and Ctrl+B: hides or shows it (the user's
+    /// choice), or in a narrow window shows it over the text (the focus on its first
+    /// row) or closes it (the focus back in the text).
     fn toggle_sidebar(&mut self, i: usize) {
         let w = &mut self.windows[i];
-        w.sidebar = !w.sidebar;
+        let was_over = w.sidebar.mode() == SidebarMode::Over;
+        w.sidebar.toggle();
         w.menu = false;
-        if w.sidebar {
+        if w.sidebar.shown() && !was_over {
             // Shown again: the folders are read again.
             w.listings.clear();
         }
         self.rebuild(i);
+        let w = &mut self.windows[i];
+        if w.sidebar.mode() == SidebarMode::Over {
+            w.ui.set_focus(w.side_first);
+        } else if was_over {
+            w.ui.set_focus(w.text);
+        }
         self.sync_text_size(i);
         self.repaint_all(i);
     }
@@ -2353,7 +2415,8 @@ impl EditorApp {
         } else if inside(w.outline_area) {
             w.outline_first = step(w.outline_first);
         } else {
-            let side = w.sidebar && x >= 0.0 && x < f64::from(SIDEBAR) && y > f64::from(TOP_ROW);
+            let side =
+                w.sidebar.shown() && x >= 0.0 && x < f64::from(SIDEBAR) && y > f64::from(TOP_ROW);
             return side;
         }
         self.rebuild(i);
@@ -2662,7 +2725,30 @@ impl EditorApp {
                 }
                 _ => {}
             }
-            if self.minimap_pointer(i, p) || self.text_pointer(i, p, now) {
+            // The sidebar shown over the text: a press beside it closes it (and reaches
+            // nothing); the pointer over it goes to its rows, never to the text.
+            let w = &mut self.windows[i];
+            if w.sidebar.mode() == SidebarMode::Over {
+                let (x, y) = w.pointer;
+                let below_top = y > f64::from(TOP_ROW);
+                if below_top && x >= f64::from(SIDEBAR + 1) {
+                    if matches!(p, Pointer::Press { .. }) && w.sidebar.close_over() {
+                        self.rebuild(i);
+                        let w = &mut self.windows[i];
+                        w.ui.set_focus(w.text);
+                        self.repaint_all(i);
+                        self.flush(ctl, i);
+                    }
+                    return;
+                }
+            }
+            let over_side = {
+                let w = &self.windows[i];
+                w.sidebar.mode() == SidebarMode::Over
+                    && w.pointer.1 > f64::from(TOP_ROW)
+                    && w.pointer.0 < f64::from(SIDEBAR + 1)
+            };
+            if !over_side && (self.minimap_pointer(i, p) || self.text_pointer(i, p, now)) {
                 self.flush(ctl, i);
                 return;
             }
@@ -2737,6 +2823,10 @@ impl EditorApp {
                     } else if w.menu {
                         w.menu = false;
                         self.rebuild(i);
+                    } else if w.sidebar.close_over() {
+                        self.rebuild(i);
+                        let w = &mut self.windows[i];
+                        w.ui.set_focus(w.text);
                     } else if w.find.is_some() {
                         self.close_find(i);
                     }
@@ -2780,10 +2870,16 @@ impl EditorApp {
                     }
                     self.rebuild(i);
                 } else {
+                    if self.windows[i].sidebar.close_over() {
+                        self.rebuild(i);
+                    }
                     self.open_path(ctl, path);
                 }
             }
             Target::Heading(line) => {
+                if self.windows[i].sidebar.close_over() {
+                    self.rebuild(i);
+                }
                 let w = &mut self.windows[i];
                 {
                     let mut ed = w.ed.borrow_mut();
@@ -3276,7 +3372,7 @@ pub mod testing {
         /// Shows or hides the sidebar of window `surface`.
         pub fn sidebar_for_tests(&mut self, surface: SurfaceId, on: bool) {
             let i = self.index(surface).expect("window");
-            if self.windows[i].sidebar != on {
+            if self.windows[i].sidebar.shown() != on {
                 self.toggle_sidebar(i);
             }
         }
@@ -3397,6 +3493,35 @@ pub mod testing {
         pub fn open_for_tests(&mut self, path: PathBuf) {
             let mut ctl = Ctl::detached();
             self.open_path(&mut ctl, path);
+        }
+
+        /// Any input to window `surface` (Ctrl+B is `Input::Shortcut('b')`).
+        pub fn input_for_tests(&mut self, surface: SurfaceId, input: Input) {
+            let i = self.index(surface).expect("window");
+            let mut ctl = Ctl::detached();
+            self.input(&mut ctl, i, input, Duration::ZERO);
+        }
+
+        /// Window `surface` resized to `size` (logical px), as a configure does.
+        pub fn resize_for_tests(&mut self, surface: SurfaceId, size: (i32, i32)) {
+            let i = self.index(surface).expect("window");
+            let w = &mut self.windows[i];
+            w.size = size;
+            w.ui.resize(size.0, size.1);
+            self.rebuild(i);
+            self.sync_text_size(i);
+        }
+
+        /// Window `surface`'s sidebar.
+        pub fn sidebar_state_for_tests(&self, surface: SurfaceId) -> Sidebar {
+            let i = self.index(surface).expect("window");
+            self.windows[i].sidebar
+        }
+
+        /// Whether the text area of window `surface` has the keyboard focus.
+        pub fn text_focused_for_tests(&self, surface: SurfaceId) -> bool {
+            let i = self.index(surface).expect("window");
+            self.windows[i].text_focused()
         }
 
         /// A key to window `surface`.

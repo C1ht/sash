@@ -16,7 +16,7 @@ use std::{
     time::Duration,
 };
 
-use sash_files::chooser::{ChooserApp, wire};
+use sash_files::chooser::{ChooserApp, MIN_WINDOW, wire};
 use sash_ui::{Canvas, Input, Key, Pointer, Rect, View, icon::IconLoader};
 
 const SIZE: (i32, i32) = (987, 610);
@@ -1159,4 +1159,262 @@ fn goldens_of_save() {
         );
         golden(&name, &pixels, w, h);
     }
+}
+
+// ---- Windows of any size and the collapsible sidebar ---------------------------------
+
+/// Draws the dialog at `w` x `h` (scale 1).
+fn draw_at(ui: &mut sash_ui::Ui, w: i32, h: i32) -> Vec<u8> {
+    let (w, h) = (w as u32, h as u32);
+    let mut pixels = vec![0u8; (w * h * 4) as usize];
+    let mut canvas =
+        Canvas::new(&mut pixels, w, h, Rect::new(0, 0, w as i32, h as i32)).expect("canvas");
+    canvas.clear();
+    ui.draw(&mut canvas);
+    pixels
+}
+
+/// Windows of any size (owner, 2026-12-19): nothing shows outside its parent or the
+/// window; with `reach`, Tab brings every control it stops at into view.
+fn check_fits(ui: &mut sash_ui::Ui, what: &str, reach: bool) {
+    let issues = ui.layout_issues();
+    assert!(issues.is_empty(), "{what}: {issues:?}");
+    if !reach {
+        return;
+    }
+    let mut seen = Vec::new();
+    for _ in 0..120 {
+        ui.key(Key::Tab, Duration::ZERO);
+        let Some(f) = ui.focused() else { break };
+        if seen.contains(&f) {
+            break;
+        }
+        seen.push(f);
+        assert!(
+            ui.fully_shown(f),
+            "{what}: control {} not in view: {:?}",
+            seen.len(),
+            ui.tree().get(f).map(|n| (n.frame(), n.clip()))
+        );
+    }
+}
+
+/// Every kind of dialog: Open with filters and a choice, Save with filters, SaveFiles.
+fn every_kind(root: &Path, dir: &Path) -> Vec<(&'static str, ChooserApp)> {
+    let mut open = ask_in(dir);
+    open.multiple = true;
+    open.filters = vec![glob("All files", "*"), glob("Text files", "*.txt")];
+    open.choices = vec![wire::Choice {
+        id: "ro".into(),
+        label: "Open read only".into(),
+        options: Vec::new(),
+        initial: "true".into(),
+    }];
+    let mut save = save_in(dir, Some("Budget 2026.ods"));
+    save.filters = vec![glob("Spreadsheets", "*.ods"), glob("All files", "*")];
+    let mut files = save_files_in(dir, &["a.txt", "b.txt"]);
+    files.filters = vec![glob("Text files", "*.txt"), glob("All files", "*")];
+    [("open", open), ("save", save), ("save files", files)]
+        .into_iter()
+        .map(|(n, ask)| {
+            let a = ChooserApp::new(ask, Some(root.to_path_buf()), None).with_loader(loader(root));
+            (n, a)
+        })
+        .collect()
+}
+
+/// A control or label by name, if one shows.
+fn find(app: &ChooserApp, name: &str) -> Option<sash_ui::tree::NodeId> {
+    let client = sash_text::ClientText::new(name.as_bytes());
+    app.ui
+        .semantics()
+        .into_iter()
+        .find(|s| match s.name {
+            Some(sash_ui::Text::Own(o)) => o == name,
+            Some(sash_ui::Text::Client(c)) => *c == client,
+            _ => false,
+        })
+        .map(|s| s.id)
+}
+
+/// Sizes tiling can give: narrow, short, the minimum, wide and short.
+const SIZES: [(i32, i32); 7] = [
+    (360, 300),
+    (MIN_WINDOW.0 as i32, MIN_WINDOW.1 as i32),
+    (640, 400),
+    (720, 480),
+    (900, 300),
+    (2560, 400),
+    (1280, 360),
+];
+
+/// Every kind of dialog, in the list and the grid, with the sidebar as the width makes
+/// it and toggled (hidden by hand, or over the folder): nothing shows outside its
+/// parent, and from the minimum size up Tab brings every control into view.
+#[test]
+fn the_dialog_fits_any_size() {
+    let s = Scratch::new("fits-any");
+    let root = s.0.clone();
+    let dir = folder(&root);
+    for (w, h) in SIZES {
+        for grid in [false, true] {
+            for (n, mut a) in every_kind(&root, &dir) {
+                a.set_size((w, h));
+                if grid {
+                    click(&mut a, "Grid view", Duration::from_secs(1));
+                }
+                let reach = w >= MIN_WINDOW.0 as i32 && h >= MIN_WINDOW.1 as i32;
+                check_fits(&mut a.ui, &format!("{n}, grid {grid}, {w}x{h}"), reach);
+                a.toggle_sidebar();
+                check_fits(
+                    &mut a.ui,
+                    &format!("{n}, grid {grid}, {w}x{h}, toggled"),
+                    reach,
+                );
+            }
+        }
+    }
+}
+
+/// The toggle button and Ctrl+B hide and show the sidebar; its name and pressed state
+/// follow; Ctrl+B in Save's name field toggles and types nothing.
+#[test]
+fn the_sidebar_toggles_by_click_and_by_key() {
+    use sash_ui::sidebar::SidebarMode;
+    let s = Scratch::new("sidebar-toggle");
+    let root = s.0.clone();
+    let dir = folder(&root);
+    let (_, mut a) = every_kind(&root, &dir).remove(1);
+    a.set_size(SIZE);
+    let toggle = named(&a, "Hide sidebar");
+    assert_eq!(a.ui.is_on(toggle), Some(true), "pressed while shown");
+    assert!(find(&a, "System").is_some());
+    click(&mut a, "Hide sidebar", Duration::ZERO);
+    assert_eq!(a.sidebar.mode(), SidebarMode::Hidden);
+    let toggle = named(&a, "Show sidebar");
+    assert_eq!(a.ui.is_on(toggle), Some(false));
+    assert!(find(&a, "System").is_none(), "the sidebar is gone");
+    let field = named(&a, "Name");
+    a.ui.set_focus(Some(field));
+    let before = a.ui.field_text(field).map(str::to_owned);
+    send(&mut a, Input::Shortcut('b'), Duration::ZERO);
+    assert_eq!(a.sidebar.mode(), SidebarMode::Docked);
+    let field = named(&a, "Name");
+    assert_eq!(
+        a.ui.field_text(field).map(str::to_owned),
+        before,
+        "nothing typed"
+    );
+    assert_eq!(a.ui.focused(), Some(field), "the focus stays in the field");
+}
+
+/// Under 611 px the sidebar collapses by itself and comes back when the dialog grows,
+/// unless the user hid it by hand. In a narrow dialog the toggle shows it over the
+/// folder; choosing a place, Escape (which does not cancel the dialog) or a press on
+/// the folder beside it closes it.
+#[test]
+fn a_narrow_dialog_shows_the_sidebar_over_the_folder() {
+    use sash_ui::sidebar::SidebarMode;
+    let s = Scratch::new("sidebar-over");
+    let root = s.0.clone();
+    let dir = folder(&root);
+    let (_, mut a) = every_kind(&root, &dir).remove(0);
+    a.set_size((610, 400));
+    assert_eq!(a.sidebar.mode(), SidebarMode::Hidden);
+    a.set_size((611, 400));
+    assert_eq!(a.sidebar.mode(), SidebarMode::Docked);
+    click(&mut a, "Hide sidebar", Duration::ZERO);
+    a.set_size((500, 400));
+    a.set_size(SIZE);
+    assert_eq!(
+        a.sidebar.mode(),
+        SidebarMode::Hidden,
+        "the user's choice stays"
+    );
+    send(&mut a, Input::Shortcut('b'), Duration::ZERO);
+    let (w, h) = (MIN_WINDOW.0 as i32, MIN_WINDOW.1 as i32);
+    a.set_size((w, h));
+    send(&mut a, Input::Shortcut('b'), Duration::ZERO);
+    assert_eq!(a.sidebar.mode(), SidebarMode::Over);
+    let focused = a.ui.focused().expect("a focus");
+    assert!(
+        a.ui.tree().get(focused).unwrap().rect().right() <= 233,
+        "the focus is in the sidebar"
+    );
+    key(&mut a, Key::Escape);
+    assert_eq!(a.sidebar.mode(), SidebarMode::Hidden, "Escape closes it");
+    assert!(a.answered.is_none(), "and does not cancel the dialog");
+    assert_eq!(
+        a.ui.focused(),
+        Some(named(&a, "Show sidebar")),
+        "back on the toggle"
+    );
+    // A place from it (by keyboard: System is below the short dialog's fold).
+    assert!(find(&a, "Letters").is_some());
+    click(&mut a, "Show sidebar", Duration::ZERO);
+    let system = named(&a, "System");
+    a.ui.set_focus(Some(system));
+    key(&mut a, Key::Enter);
+    assert_eq!(a.sidebar.mode(), SidebarMode::Hidden, "a place closes it");
+    assert!(find(&a, "Letters").is_none(), "another folder shows");
+    // A press beside it.
+    click(&mut a, "Show sidebar", Duration::ZERO);
+    let (x, y) = (f64::from(w) - 20.0, 80.0);
+    send(
+        &mut a,
+        Input::Pointer(Pointer::Press { x, y }),
+        Duration::ZERO,
+    );
+    send(
+        &mut a,
+        Input::Pointer(Pointer::Release { x, y }),
+        Duration::ZERO,
+    );
+    assert_eq!(
+        a.sidebar.mode(),
+        SidebarMode::Hidden,
+        "a press beside it closes it"
+    );
+    assert!(a.answered.is_none());
+    // Grown wide enough, it docks.
+    click(&mut a, "Show sidebar", Duration::ZERO);
+    a.set_size((900, h));
+    assert_eq!(a.sidebar.mode(), SidebarMode::Docked);
+}
+
+/// Goldens at the minimum size: Open with the sidebar collapsed by itself and over the
+/// folder, and Save collapsed with its footer in two rows (looked at before keeping).
+#[test]
+fn collapsed_sidebar_goldens() {
+    let s = Scratch::new("sidebar-goldens");
+    let root = s.0.clone();
+    let dir = folder(&root);
+    let (w, h) = (MIN_WINDOW.0 as i32, MIN_WINDOW.1 as i32);
+    let mut kinds = every_kind(&root, &dir);
+    let (_, mut save) = kinds.remove(1);
+    let (_, mut open) = kinds.remove(0);
+    open.set_size((w, h));
+    open.ui.advance(Duration::from_secs(10));
+    golden(
+        &format!("chooser-collapsed-{w}x{h}-dark-x1"),
+        &draw_at(&mut open.ui, w, h),
+        w as u32,
+        h as u32,
+    );
+    open.toggle_sidebar();
+    open.ui.advance(Duration::from_secs(10));
+    golden(
+        &format!("chooser-over-{w}x{h}-dark-x1"),
+        &draw_at(&mut open.ui, w, h),
+        w as u32,
+        h as u32,
+    );
+    save.set_size((w, h));
+    save.ui.advance(Duration::from_secs(10));
+    golden(
+        &format!("chooser-save-collapsed-{w}x{h}-dark-x1"),
+        &draw_at(&mut save.ui, w, h),
+        w as u32,
+        h as u32,
+    );
 }

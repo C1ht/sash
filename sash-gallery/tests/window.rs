@@ -704,7 +704,9 @@ fn check_fits(ui: &mut sash_ui::Ui, what: &str, reach: bool) {
 }
 
 /// Sizes tiling can give: narrow, short, wide and short, and a size at the minimum.
-const SIZES: [(i32, i32); 6] = [
+const SIZES: [(i32, i32); 8] = [
+    (360, 300),
+    (MIN_WINDOW.0 as i32, MIN_WINDOW.1 as i32),
     (400, 300),
     (640, 400),
     (720, 480),
@@ -721,6 +723,10 @@ fn every_screen_fits_any_window_size() {
         app.set_size((w, h));
         let reach = w >= MIN_WINDOW.0 as i32;
         check_fits(&mut app.ui, &format!("library at {w}x{h}"), reach);
+        // With the sidebar hidden by hand, or shown over the page.
+        app.toggle_sidebar();
+        check_fits(&mut app.ui, &format!("library at {w}x{h}, toggled"), reach);
+        app.toggle_sidebar();
         click(&mut app, "IMG_0412.jpg");
         check_fits(&mut app.ui, &format!("viewer at {w}x{h}"), reach);
     }
@@ -748,5 +754,146 @@ fn small_window_goldens() {
         &draw_at(&mut app.ui, 640, 400),
         640,
         400,
+    );
+}
+
+/// Collapsible sidebars (owner, 2026-12-19): the library's toggle button and Ctrl+B
+/// hide and show the sidebar; its name and pressed state follow; Ctrl+B in the search
+/// field toggles and types nothing. The viewer has no sidebar and no toggle.
+#[test]
+fn the_sidebar_toggles_by_click_and_by_key() {
+    use sash_ui::sidebar::SidebarMode;
+    let s = Scratch::new("sidebar-toggle");
+    let mut app = app(&s.0);
+    let toggle = app
+        .control("Hide sidebar")
+        .expect("the toggle, named for what it does");
+    assert_eq!(app.ui.is_on(toggle), Some(true), "pressed while shown");
+    assert!(app.control("Favourites").is_some());
+    click(&mut app, "Hide sidebar");
+    assert_eq!(app.sidebar.mode(), SidebarMode::Hidden);
+    assert!(app.sidebar.hidden_by_hand());
+    let toggle = app.control("Show sidebar").expect("renamed");
+    assert_eq!(app.ui.is_on(toggle), Some(false));
+    assert!(app.control("Favourites").is_none(), "the sidebar is gone");
+    send(&mut app, Input::Shortcut('b'));
+    assert_eq!(app.sidebar.mode(), SidebarMode::Docked);
+    // In the search field.
+    click(&mut app, "Search by date, folder or file name");
+    send(&mut app, Input::Text("2026".into()));
+    send(&mut app, Input::Shortcut('b'));
+    assert_eq!(app.sidebar.mode(), SidebarMode::Hidden);
+    let field = app
+        .control("Search by date, folder or file name")
+        .expect("field");
+    assert_eq!(app.ui.field_text(field), Some("2026"), "nothing typed");
+    assert_eq!(
+        app.ui.focused(),
+        Some(field),
+        "the focus stays in the field"
+    );
+    // The viewer: no toggle, Ctrl+B changes nothing.
+    let mut app = self::app(&s.0);
+    click(&mut app, "IMG_0412.jpg");
+    assert_eq!(app.screen, Screen::Viewer);
+    assert!(app.control("Hide sidebar").is_none());
+    send(&mut app, Input::Shortcut('b'));
+    assert_eq!(app.sidebar.mode(), SidebarMode::Docked);
+}
+
+/// Under 611 px the sidebar collapses by itself and comes back when the window grows,
+/// unless the user hid it by hand (which survives any resize).
+#[test]
+fn the_sidebar_collapses_when_narrow_and_returns() {
+    use sash_ui::sidebar::SidebarMode;
+    let s = Scratch::new("sidebar-narrow");
+    let mut app = app(&s.0);
+    app.set_size((610, 400));
+    assert_eq!(app.sidebar.mode(), SidebarMode::Hidden);
+    assert!(!app.sidebar.hidden_by_hand());
+    assert!(app.control("Show sidebar").is_some());
+    app.set_size((611, 400));
+    assert_eq!(app.sidebar.mode(), SidebarMode::Docked);
+    click(&mut app, "Hide sidebar");
+    app.set_size((500, 400));
+    app.set_size(SIZE);
+    assert_eq!(
+        app.sidebar.mode(),
+        SidebarMode::Hidden,
+        "the user's choice stays"
+    );
+}
+
+/// In a narrow window the toggle shows the sidebar over the page, with the focus on
+/// the chosen shelf; choosing a shelf, Escape (before leaving selection) or a press on
+/// the page beside it closes it.
+#[test]
+fn a_narrow_window_shows_the_sidebar_over_the_page() {
+    use sash_ui::sidebar::SidebarMode;
+    let s = Scratch::new("sidebar-over");
+    let (w, h) = (MIN_WINDOW.0 as i32, MIN_WINDOW.1 as i32);
+    let mut app = app(&s.0);
+    app.set_size((w, h));
+    send(&mut app, Input::Shortcut('b'));
+    assert_eq!(app.sidebar.mode(), SidebarMode::Over);
+    assert_eq!(
+        app.ui.focused(),
+        app.control("Timeline"),
+        "on the chosen shelf"
+    );
+    check_fits(&mut app.ui, "over", true);
+    click(&mut app, "Favourites");
+    assert_eq!(app.sidebar.mode(), SidebarMode::Hidden, "a shelf closes it");
+    assert!(!app.sidebar.hidden_by_hand());
+    // Escape closes it first; selecting goes on.
+    click(&mut app, "Select");
+    click(&mut app, "Show sidebar");
+    assert_eq!(app.sidebar.mode(), SidebarMode::Over);
+    send(&mut app, Input::Key(Key::Escape));
+    assert_eq!(app.sidebar.mode(), SidebarMode::Hidden, "Escape closes it");
+    assert_eq!(
+        app.ui.focused(),
+        app.control("Show sidebar"),
+        "back on the toggle"
+    );
+    assert!(app.control("Done").is_some(), "still selecting");
+    click(&mut app, "Done");
+    click(&mut app, "Show sidebar");
+    let (x, y) = (f64::from(w) - 20.0, f64::from(h) - 20.0);
+    send(&mut app, Input::Pointer(Pointer::Press { x, y }));
+    send(&mut app, Input::Pointer(Pointer::Release { x, y }));
+    assert_eq!(
+        app.sidebar.mode(),
+        SidebarMode::Hidden,
+        "a press beside it closes it"
+    );
+    // Grown wide enough, it docks, on the shelf chosen from it.
+    click(&mut app, "Show sidebar");
+    app.set_size((900, h));
+    assert_eq!(app.sidebar.mode(), SidebarMode::Docked);
+    let fav = app.control("Favourites").expect("docked");
+    assert_eq!(app.ui.is_on(fav), Some(true));
+}
+
+/// Goldens at the minimum size: the sidebar collapsed by itself, and over the page
+/// (looked at before keeping).
+#[test]
+fn collapsed_sidebar_goldens() {
+    let s = Scratch::new("sidebar-goldens");
+    let (w, h) = (MIN_WINDOW.0 as i32, MIN_WINDOW.1 as i32);
+    let mut app = app(&s.0);
+    app.set_size((w, h));
+    golden(
+        &format!("gallery-collapsed-{w}x{h}-dark-x1"),
+        &draw_at(&mut app.ui, w, h),
+        w as u32,
+        h as u32,
+    );
+    app.toggle_sidebar();
+    golden(
+        &format!("gallery-over-{w}x{h}-dark-x1"),
+        &draw_at(&mut app.ui, w, h),
+        w as u32,
+        h as u32,
     );
 }

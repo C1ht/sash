@@ -24,6 +24,7 @@ use sash_ui::{
     UiEvent, View,
     app::{App, Ctl, Event, SurfaceId, WindowSpec},
     icon::{IconLoader, loader::SymbolIcon},
+    sidebar::{Sidebar, SidebarMode},
     theme::{Overlay, Surface, TextLevel, Theme},
     tree::{Align, Insets, Node, NodeId, Paint, Size, TextStyle},
 };
@@ -52,13 +53,20 @@ use crate::{
 
 /// docs/design.md, "FILES" (logical px).
 pub const WINDOW: (u32, u32) = (1500, 947);
-pub const MIN_WINDOW: (u32, u32) = (720, 480);
+/// The toolbar's eight buttons (362 with their gaps and padding) and a path bar of 144
+/// (the menus' minimum width); the tab row, the toolbar, the status line, a heading and
+/// one grid cell high (owner, 2026-12-19: apps shrink further with the sidebar
+/// collapsed).
+pub const MIN_WINDOW: (u32, u32) = (506, 340);
 const WINDOW_RADIUS: u32 = 13;
 const TOOLBAR: i32 = 55;
 const BUTTON: i32 = 34;
 const RADIUS: f32 = 8.0;
 const GLYPH: i32 = 17;
 const SIDEBAR: i32 = 233;
+/// The narrowest folder beside the docked sidebar (PROPOSAL: 377, the menus' widest);
+/// narrower, the sidebar collapses by itself (under 233 + 1 + 377 = 611).
+const PAGE_MIN: i32 = 377;
 const ROW: i32 = 34;
 const STATUS: i32 = 34;
 const DETAILS: i32 = 280;
@@ -66,6 +74,9 @@ const DETAILS_PADDING: i32 = 21;
 /// The narrowest the folder gets beside the details pane (PROPOSAL: the minimum
 /// tile's width); narrower, the pane is not shown.
 const NARROW_CONTENT: i32 = 233;
+/// The narrowest the list's names get beside the details pane (PROPOSAL: the menus'
+/// minimum width).
+const LIST_NAME_MIN: i32 = 144;
 const PREVIEW: i32 = 212;
 const PREVIEW_ICON: i32 = 89;
 const GAP: i32 = 8;
@@ -141,6 +152,8 @@ enum Target {
     Tab(usize),
     CloseTab(usize),
     NewTab,
+    /// The sidebar's toggle (Ctrl+B).
+    Sidebar,
     /// The sidebar's other drives (F3): open one (mounting it), eject one.
     Drive(usize),
     Eject(usize),
@@ -276,6 +289,9 @@ pub struct FilesApp {
     pub top: usize,
     scrolled: i32,
     pub remembered: Remembered,
+    /// The sidebar: docked, hidden or over the folder (docs/plan.md, "Collapsible
+    /// sidebars"); hidden by hand is remembered with the view.
+    pub sidebar: Sidebar,
     state_path: Option<PathBuf>,
     pub search_open: bool,
     search: String,
@@ -473,6 +489,7 @@ impl FilesApp {
             anchor: None,
             top: 0,
             scrolled: 0,
+            sidebar: Sidebar::hidden_by_hand_from(!remembered.sidebar),
             remembered,
             state_path,
             search_open: false,
@@ -797,7 +814,92 @@ impl FilesApp {
     /// Whether the window is wide enough for the sidebar, the folder (at least a
     /// minimum tile, 233) and the details pane.
     fn details_fit(&self) -> bool {
-        self.size.0 >= SIDEBAR + 1 + NARROW_CONTENT + 1 + DETAILS
+        self.size.0 >= self.side_width() + self.narrow_content() + 1 + DETAILS
+    }
+
+    /// The narrowest the folder gets beside the details pane: a minimum tile, and in
+    /// the list its header's fixed part (padding, Modified and Size) with names of at
+    /// least LIST_NAME_MIN (with the sidebar hidden the list could otherwise get
+    /// narrower than its own columns).
+    fn narrow_content(&self) -> i32 {
+        if self.remembered.grid {
+            NARROW_CONTENT
+        } else {
+            NARROW_CONTENT.max(47 + 13 + 2 * 13 + MODIFIED_WIDTH + SIZE_WIDTH + LIST_NAME_MIN)
+        }
+    }
+
+    /// The width the sidebar takes from the folder: its own and its edge line while
+    /// docked; none hidden or over the folder.
+    fn side_width(&self) -> i32 {
+        if self.sidebar.docked() {
+            SIDEBAR + 1
+        } else {
+            0
+        }
+    }
+
+    /// Whether a press at (x, y) lands on the window beside the sidebar shown over the
+    /// folder (below the toolbar, right of the sidebar).
+    fn beside_over(&self, x: f64, y: f64) -> bool {
+        x >= f64::from(SIDEBAR + 1) && y >= f64::from(tabs::TAB_ROW + TOOLBAR + 1)
+    }
+
+    /// The sidebar's toggle button and Ctrl+B: hides or shows it (the user's choice,
+    /// remembered), or in a narrow window shows it over the folder; shown over the
+    /// folder, the focus goes to it, else it stays where it was (on the toggle when it
+    /// was in the sidebar).
+    pub fn toggle_sidebar(&mut self) {
+        let in_sidebar = self.sidebar.shown()
+            && matches!(
+                self.ui.focused().and_then(|f| self.target(f)),
+                Some(Target::Go(_) | Target::Favourite(_) | Target::Drive(_) | Target::Eject(_))
+            );
+        self.sidebar.toggle();
+        if self.remembered.sidebar == self.sidebar.hidden_by_hand() {
+            self.remembered.sidebar = !self.sidebar.hidden_by_hand();
+            self.save_view();
+        }
+        self.focus_after = if self.sidebar.mode() == SidebarMode::Over {
+            self.sidebar_place()
+        } else if in_sidebar && !self.sidebar.shown() {
+            Some(Target::Sidebar)
+        } else {
+            None
+        };
+        self.rebuild();
+        // A place not in the sidebar (a folder inside Home): its first row.
+        if self.sidebar.mode() == SidebarMode::Over
+            && self
+                .ui
+                .focused()
+                .and_then(|f| self.target(f))
+                .is_none_or(|t| t == Target::Sidebar)
+        {
+            let first = self
+                .node_of(&Target::Favourite(0))
+                .or_else(|| self.node_of(&Target::Go(Place::Folder(PathBuf::from("/")))));
+            if self.ring {
+                self.ui.set_focus(first);
+            } else {
+                self.ui.focus_quietly(first);
+            }
+        }
+    }
+
+    /// The sidebar row of the shown place (the focus when the sidebar opens over the
+    /// folder), else its first row.
+    fn sidebar_place(&self) -> Option<Target> {
+        Some(match &self.place {
+            Place::Recent => Target::Go(Place::Recent),
+            Place::Folder(dir) => {
+                if let Some(i) = self.favs.shown.iter().position(|f| &f.path == dir) {
+                    Target::Favourite(i)
+                } else {
+                    Target::Go(Place::Folder(dir.clone()))
+                }
+            }
+        })
     }
 
     /// Whether the details pane shows: chosen, and room for it.
@@ -807,7 +909,7 @@ impl FilesApp {
 
     fn content_size(&self) -> (i32, i32) {
         let details = if self.details_shown() { 1 + DETAILS } else { 0 };
-        let w = self.size.0 - SIDEBAR - 1 - details;
+        let w = self.size.0 - self.side_width() - details;
         let h = self.size.1 - tabs::TAB_ROW - TOOLBAR - 1 - 1 - STATUS;
         (w.max(1), h.max(1))
     }
@@ -1341,18 +1443,46 @@ impl FilesApp {
         for c in children {
             self.ui.remove(c);
         }
+        // The sidebar first (from the window's width alone), then the details pane
+        // from what is left.
+        self.sidebar
+            .set_fits(Sidebar::fits(self.size.0, SIDEBAR + 1, PAGE_MIN));
         self.build_tabs(root);
         self.build_toolbar(root);
         self.ui.add(root, hairline());
+        // The body, and the sidebar over it when a narrow window shows it there.
+        let area = self.ui.add(
+            root,
+            Node::stack()
+                .width(Size::Flex(1))
+                .height(Size::Flex(1))
+                .align(Align::Start),
+        );
         let body = self
             .ui
-            .add(root, Node::row().width(Size::Flex(1)).height(Size::Flex(1)));
-        self.build_sidebar(body);
-        self.ui.add(body, vline());
+            .add(area, Node::row().width(Size::Flex(1)).height(Size::Flex(1)));
+        if self.sidebar.docked() {
+            self.build_sidebar(body);
+            self.ui.add(body, vline());
+        }
         self.build_content(body);
         if self.details_shown() {
             self.ui.add(body, vline());
             self.build_details(body);
+        }
+        if self.sidebar.mode() == SidebarMode::Over {
+            // The folder waits under it: a press there closes it (`beside_over`).
+            self.ui.set_inert(body, true);
+            let over = self.ui.add(
+                area,
+                Node::row()
+                    .width(Size::Fixed(SIDEBAR + 1))
+                    .height(Size::Flex(1))
+                    .fill(Paint::Popover)
+                    .radius(0.0),
+            );
+            self.build_sidebar(over);
+            self.ui.add(over, vline());
         }
         self.ui.add(root, hairline());
         self.build_status(root);
@@ -1432,6 +1562,11 @@ impl FilesApp {
                 .spacing(GAP)
                 .align(Align::Center),
         );
+        // The sidebar's toggle, first in the row (shown or not, it stays here).
+        let shown = self.sidebar.shown();
+        let name = self.sidebar.button_name();
+        let toggle = self.tool_button(bar, Symbol::Sidebar, name, Target::Sidebar, shown, true);
+        self.ui.set_checked(toggle, shown);
         let can_back = !self.back.is_empty();
         let can_forward = !self.forward.is_empty();
         self.tool_button(bar, Symbol::Back, "Back", Target::Back, false, can_back);
@@ -2682,7 +2817,13 @@ impl FilesApp {
                     let Some(target) = self.target(node) else {
                         continue;
                     };
+                    // Anything chosen while the sidebar shows over the folder closes it
+                    // (a place from it, or a control beside it).
+                    if target != Target::Sidebar && self.sidebar.close_over() {
+                        self.rebuild();
+                    }
                     match target {
+                        Target::Sidebar => self.toggle_sidebar(),
                         Target::Back => self.go_back(),
                         Target::Forward => self.go_forward(),
                         Target::Crumb(path) => self.go(Place::Folder(path)),
@@ -2827,6 +2968,21 @@ impl FilesApp {
         let in_rename = focused.is_some() && focused == self.rename_field;
         let in_path = focused.is_some() && focused == self.path_field;
         let in_search = focused.is_some() && focused == self.search_field;
+        // The sidebar shown over the folder closes first: on Escape, or a press on the
+        // window beside it (which reaches nothing: the folder is inert meanwhile).
+        if self.sidebar.mode() == SidebarMode::Over {
+            let close = match input {
+                Input::Key(Key::Escape) => true,
+                Input::Pointer(Pointer::Press { x, y }) => self.beside_over(*x, *y),
+                _ => false,
+            };
+            if close && self.sidebar.close_over() {
+                self.ring = matches!(input, Input::Key(_));
+                self.focus_after = Some(Target::Sidebar);
+                self.rebuild();
+                return false;
+            }
+        }
         // In a text field the keys edit the text: never Delete to the Trash, Backspace
         // to the parent folder or the clipboard's files.
         let in_field = in_rename || in_search || in_path;
@@ -2880,6 +3036,11 @@ impl FilesApp {
         }
         // Tabs and the path field, also from a text field.
         match input {
+            Input::Shortcut('b') => {
+                self.ring = true;
+                self.toggle_sidebar();
+                return false;
+            }
             Input::Shortcut('l') => {
                 self.ring = true;
                 self.open_path_field();

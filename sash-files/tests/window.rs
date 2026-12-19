@@ -1402,7 +1402,9 @@ fn check_fits(ui: &mut sash_ui::Ui, what: &str, reach: bool) {
 }
 
 /// Sizes tiling can give: narrow, short, wide and short, and a size at the minimum.
-const SIZES: [(i32, i32); 6] = [
+const SIZES: [(i32, i32); 8] = [
+    (360, 300),
+    (MIN_WINDOW.0 as i32, MIN_WINDOW.1 as i32),
     (400, 300),
     (640, 400),
     (720, 480),
@@ -1426,8 +1428,15 @@ fn the_window_fits_any_size() {
             app.set_size((w, h));
             // Narrower than the minimum width the folder is cut, and a window too short
             // for one grid cell under its heading shows the cell cut (known limits).
-            let reach = w >= MIN_WINDOW.0 as i32 && h >= 360;
+            let reach = w >= MIN_WINDOW.0 as i32 && h >= MIN_WINDOW.1 as i32;
             check_fits(&mut app.ui, &format!("grid {grid} at {w}x{h}"), reach);
+            // With the sidebar hidden by hand, or shown over the folder.
+            app.toggle_sidebar();
+            check_fits(
+                &mut app.ui,
+                &format!("grid {grid} at {w}x{h}, toggled"),
+                reach,
+            );
         }
     }
 }
@@ -1454,4 +1463,177 @@ fn small_window_goldens() {
             h as u32,
         );
     }
+}
+
+/// Collapsible sidebars (owner, 2026-12-19): the toggle button and Ctrl+B hide and
+/// show the sidebar; its name and pressed state follow; Ctrl+B in the search field
+/// toggles and types nothing.
+#[test]
+fn the_sidebar_toggles_by_click_and_by_key() {
+    use sash_ui::sidebar::SidebarMode;
+    let s = Scratch::new("sidebar-toggle");
+    let (loader, mime) = fixtures(&s.0);
+    let home = home(&s.0);
+    let mut app = app(&s.0, &home, mime, loader);
+    let toggle = app
+        .control("Hide sidebar")
+        .expect("the toggle, named for what it does");
+    assert_eq!(app.ui.is_on(toggle), Some(true), "pressed while shown");
+    assert!(app.control("System").is_some());
+    click(&mut app, toggle, Duration::ZERO);
+    assert_eq!(app.sidebar.mode(), SidebarMode::Hidden);
+    let toggle = app.control("Show sidebar").expect("renamed");
+    assert_eq!(app.ui.is_on(toggle), Some(false));
+    assert!(app.control("System").is_none(), "the sidebar is gone");
+    send(&mut app, Input::Shortcut('b'), Duration::ZERO);
+    assert_eq!(app.sidebar.mode(), SidebarMode::Docked);
+    // In the search field.
+    send(&mut app, Input::Shortcut('f'), Duration::ZERO);
+    send(&mut app, Input::Text("rep".into()), Duration::ZERO);
+    send(&mut app, Input::Shortcut('b'), Duration::ZERO);
+    assert_eq!(app.sidebar.mode(), SidebarMode::Hidden);
+    let field = app.control("Search this folder").expect("the field");
+    assert_eq!(app.ui.field_text(field), Some("rep"), "nothing typed");
+    assert_eq!(
+        app.ui.focused(),
+        Some(field),
+        "the focus stays in the field"
+    );
+}
+
+/// Under 611 px the sidebar collapses by itself and comes back when the window grows,
+/// unless the user hid it by hand: that survives any resize and is remembered with the
+/// view (the 0600 state file, no names).
+#[test]
+fn the_sidebar_collapses_when_narrow_and_a_hidden_one_is_remembered() {
+    use sash_ui::sidebar::SidebarMode;
+    let s = Scratch::new("sidebar-narrow");
+    let (loader, mime) = fixtures(&s.0);
+    let home = home(&s.0);
+    let state = s.0.join("state/sash/files");
+    let mut app = FilesApp::new(
+        Some(home.clone()),
+        Place::Folder(home.join("Documents")),
+        Some(state.clone()),
+    )
+    .with_mime(mime)
+    .with_loader(loader);
+    app.set_size((610, 400));
+    assert_eq!(app.sidebar.mode(), SidebarMode::Hidden);
+    assert!(!app.sidebar.hidden_by_hand());
+    assert!(app.control("Show sidebar").is_some());
+    assert!(
+        !state.exists(),
+        "a narrow window changes nothing remembered"
+    );
+    app.set_size((611, 400));
+    assert_eq!(app.sidebar.mode(), SidebarMode::Docked);
+    let toggle = app.control("Hide sidebar").unwrap();
+    click(&mut app, toggle, Duration::ZERO);
+    app.set_size((500, 400));
+    app.set_size(SIZE);
+    assert_eq!(
+        app.sidebar.mode(),
+        SidebarMode::Hidden,
+        "the user's choice stays"
+    );
+    assert!(!Remembered::load(&state).sidebar);
+    let again = FilesApp::new(Some(home.clone()), Place::Folder(home), Some(state));
+    assert_eq!(
+        again.sidebar.mode(),
+        SidebarMode::Hidden,
+        "and is remembered"
+    );
+}
+
+/// In a narrow window the toggle shows the sidebar over the folder, with the focus in
+/// it; choosing a place, Escape (before the search's own Escape) or a press on the
+/// folder beside it closes it.
+#[test]
+fn a_narrow_window_shows_the_sidebar_over_the_folder() {
+    use sash_ui::sidebar::SidebarMode;
+    let s = Scratch::new("sidebar-over");
+    let (loader, mime) = fixtures(&s.0);
+    let home = home(&s.0);
+    let mut app = app(&s.0, &home, mime, loader);
+    let (w, h) = (MIN_WINDOW.0 as i32, MIN_WINDOW.1 as i32);
+    app.set_size((w, h));
+    send(&mut app, Input::Shortcut('b'), Duration::ZERO);
+    assert_eq!(app.sidebar.mode(), SidebarMode::Over);
+    let focused = app.ui.focused().expect("a focus");
+    let r = app.ui.tree().get(focused).unwrap().rect();
+    assert!(r.right() <= 233, "the focus is in the sidebar: {r:?}");
+    check_fits(&mut app.ui, "over", true);
+    // Escape closes it first, the search stays open.
+    send(&mut app, Input::Shortcut('f'), Duration::ZERO);
+    assert_eq!(app.sidebar.mode(), SidebarMode::Over);
+    send(&mut app, Input::Key(Key::Escape), Duration::ZERO);
+    assert_eq!(app.sidebar.mode(), SidebarMode::Hidden, "Escape closes it");
+    assert!(
+        app.control("Search this folder").is_some(),
+        "the search stays"
+    );
+    assert_eq!(
+        app.ui.focused(),
+        app.control("Show sidebar"),
+        "back on the toggle"
+    );
+    // A place from it.
+    let toggle = app.control("Show sidebar").unwrap();
+    click(&mut app, toggle, Duration::ZERO);
+    // By keyboard (System is below the short window's fold: the sidebar scrolls).
+    let system = app.control("System").expect("System in the sidebar");
+    app.ui.set_focus(Some(system));
+    send(&mut app, Input::Key(Key::Enter), Duration::ZERO);
+    assert_eq!(app.place, Place::Folder(PathBuf::from("/")));
+    assert_eq!(app.sidebar.mode(), SidebarMode::Hidden, "a place closes it");
+    assert!(!app.sidebar.hidden_by_hand());
+    // A press beside it.
+    let toggle = app.control("Show sidebar").unwrap();
+    click(&mut app, toggle, Duration::ZERO);
+    let (x, y) = (f64::from(w) - 20.0, f64::from(h) - 60.0);
+    send(
+        &mut app,
+        Input::Pointer(Pointer::Press { x, y }),
+        Duration::ZERO,
+    );
+    send(
+        &mut app,
+        Input::Pointer(Pointer::Release { x, y }),
+        Duration::ZERO,
+    );
+    assert_eq!(
+        app.sidebar.mode(),
+        SidebarMode::Hidden,
+        "a press beside it closes it"
+    );
+    // Grown wide enough, it docks.
+    send(&mut app, Input::Shortcut('b'), Duration::ZERO);
+    app.set_size((900, h));
+    assert_eq!(app.sidebar.mode(), SidebarMode::Docked);
+}
+
+/// Goldens at the minimum size: the sidebar collapsed by itself, and over the folder
+/// (looked at before keeping).
+#[test]
+fn collapsed_sidebar_goldens() {
+    let s = Scratch::new("sidebar-goldens");
+    let (loader, mime) = fixtures(&s.0);
+    let home = home(&s.0);
+    let mut app = app(&s.0, &home, mime, loader);
+    let (w, h) = (MIN_WINDOW.0 as i32, MIN_WINDOW.1 as i32);
+    app.set_size((w, h));
+    golden(
+        &format!("files-collapsed-{w}x{h}-dark-x1"),
+        &draw_at(&mut app.ui, w, h),
+        w as u32,
+        h as u32,
+    );
+    app.toggle_sidebar();
+    golden(
+        &format!("files-over-{w}x{h}-dark-x1"),
+        &draw_at(&mut app.ui, w, h),
+        w as u32,
+        h as u32,
+    );
 }

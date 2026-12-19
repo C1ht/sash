@@ -790,10 +790,27 @@ impl Sash {
         let Some(pointer) = self.seat.get_pointer() else {
             return;
         };
+        let frame = scaled_scroll(frame, self.settings.values.scroll_speed);
         pointer.axis(self, frame);
         pointer.frame(self);
         if let Some(focus) = pointer.current_focus() {
             crate::traffic::note(&focus, crate::traffic::Kind::Pointer);
         }
     }
+}
+
+/// Scrolling scaled by the scroll speed setting (percent): the amounts and the wheel's
+/// 120ths alike, so smooth and stepped clients follow it the same way. 100 changes
+/// nothing.
+pub fn scaled_scroll(mut frame: AxisFrame, percent: u32) -> AxisFrame {
+    if percent == 100 {
+        return frame;
+    }
+    let f = f64::from(percent) / 100.0;
+    frame.axis = (frame.axis.0 * f, frame.axis.1 * f);
+    frame.v120 = frame.v120.map(|(h, v)| {
+        let scale = |n: i32| (f64::from(n) * f).round() as i32;
+        (scale(h), scale(v))
+    });
+    frame
 }

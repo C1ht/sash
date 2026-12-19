@@ -8,6 +8,7 @@ use std::rc::Rc;
 use sash_text::ClientText;
 use sash_ui::{
     Rect, Symbol, Text, Ui,
+    sidebar::{Sidebar, SidebarMode},
     theme::{Overlay, Surface, TextLevel},
     tree::{Align, Insets, Node, NodeId, Paint, Size, TextStyle},
 };
@@ -27,6 +28,9 @@ pub const BUTTON: i32 = 34;
 pub const RADIUS: f32 = 8.0;
 pub const GLYPH: i32 = 17;
 const SIDEBAR: i32 = 233;
+/// The narrowest page beside the docked sidebar (PROPOSAL: 377, the menus' widest);
+/// narrower, the sidebar collapses by itself (under 233 + 1 + 377 = 611).
+const PAGE_MIN: i32 = 377;
 const SEARCH_WIDTH: i32 = 420;
 const SEGMENT: i32 = 28;
 const HEAD: i32 = 62;
@@ -75,6 +79,12 @@ pub fn insets(top: i32, right: i32, bottom: i32, left: i32) -> Insets {
 /// screen's bottom, it opens above the row, never over it.
 pub fn under_row(row: Rect) -> Rect {
     Rect::new(row.x + ROW_PADDING - 1, row.y, 1, row.h)
+}
+
+/// Whether a press at (x, y) lands on the page beside the sidebar shown over it (below
+/// the toolbar, right of the sidebar).
+pub fn beside_over(x: f64, y: f64) -> bool {
+    x >= f64::from(SIDEBAR + 1) && y >= f64::from(TOOLBAR + 1)
 }
 
 pub fn hairline() -> Node {
@@ -126,17 +136,29 @@ impl MonitorApp {
         for c in children {
             self.ui.remove(c);
         }
+        self.sidebar
+            .set_fits(Sidebar::fits(self.size.0, SIDEBAR + 1, PAGE_MIN));
         let base = self.ui.add(
             root,
             Node::column().width(Size::Flex(1)).height(Size::Flex(1)),
         );
         self.build_toolbar(base);
         self.ui.add(base, hairline());
+        // The body, and the sidebar over it when a narrow window shows it there.
+        let area = self.ui.add(
+            base,
+            Node::stack()
+                .width(Size::Flex(1))
+                .height(Size::Flex(1))
+                .align(Align::Start),
+        );
         let body = self
             .ui
-            .add(base, Node::row().width(Size::Flex(1)).height(Size::Flex(1)));
-        self.build_sidebar(body);
-        self.ui.add(body, vline());
+            .add(area, Node::row().width(Size::Flex(1)).height(Size::Flex(1)));
+        if self.sidebar.docked() {
+            self.build_sidebar(body);
+            self.ui.add(body, vline());
+        }
         let content = self.ui.add(
             body,
             Node::row()
@@ -148,6 +170,20 @@ impl MonitorApp {
         match self.page {
             Page::Processes => self.build_processes(content),
             page => self.build_resource(content, page),
+        }
+        if self.sidebar.mode() == SidebarMode::Over {
+            // The page waits under it: a press there closes it (`beside_over`).
+            self.ui.set_inert(body, true);
+            let over = self.ui.add(
+                area,
+                Node::row()
+                    .width(Size::Fixed(SIDEBAR + 1))
+                    .height(Size::Flex(1))
+                    .fill(Paint::Popover)
+                    .radius(0.0),
+            );
+            self.build_sidebar(over);
+            self.ui.add(over, vline());
         }
         if self.warning.is_some() {
             self.ui.set_inert(base, true);
@@ -221,6 +257,30 @@ impl MonitorApp {
                 .spacing(8)
                 .align(Align::Center),
         );
+        // The sidebar's toggle, first in the row (shown or not, it stays here).
+        let shown = self.sidebar.shown();
+        let toggle = self.ui.add(
+            bar,
+            Node::stack()
+                .width(Size::Fixed(BUTTON))
+                .height(Size::Fixed(BUTTON))
+                .align(Align::Center)
+                .radius(RADIUS)
+                .fill(Paint::Overlay(if shown {
+                    Overlay::Strong
+                } else {
+                    Overlay::Pressed
+                }))
+                .pressable(self.sidebar.button_name())
+                .checked(shown),
+        );
+        self.ui.add(
+            toggle,
+            Node::icon(self.symbol(Symbol::Sidebar))
+                .icon_size(GLYPH)
+                .level(TextLevel::Primary),
+        );
+        self.targets.push((toggle, Control::Sidebar));
         let middle = self
             .ui
             .add(bar, Node::row().width(Size::Flex(1)).align(Align::Center));
@@ -514,7 +574,17 @@ impl MonitorApp {
     /// Whether the window is wide enough for the sidebar, the list (at least a
     /// minimum tile, 233) and the details pane.
     pub(super) fn pane_fits(&self) -> bool {
-        self.size.0 >= SIDEBAR + 1 + NARROW_LIST + 1 + PANE
+        self.size.0 >= self.side_width() + NARROW_LIST + 1 + PANE
+    }
+
+    /// The width the sidebar takes from the page: its own and its edge line while
+    /// docked; none hidden or over the page.
+    pub(super) fn side_width(&self) -> i32 {
+        if self.sidebar.docked() {
+            SIDEBAR + 1
+        } else {
+            0
+        }
     }
 
     /// Whether the details pane shows: chosen, and room for it.
@@ -526,7 +596,7 @@ impl MonitorApp {
     /// at least NAME_MIN; a narrow window shows fewer (wider, they come back).
     pub(super) fn columns_shown(&self) -> usize {
         let pane = if self.pane_shown() { 1 + PANE } else { 0 };
-        let list = self.size.0 - SIDEBAR - 1 - pane;
+        let list = self.size.0 - self.side_width() - pane;
         let names = list - LIST_LEFT - ROW_PADDING - CHEVRON - ICON - NAME_MIN;
         ((names / CELL).max(0) as usize).min(Column::ALL.len())
     }

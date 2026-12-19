@@ -36,6 +36,7 @@ use sash_ui::{
         loader::{SymbolIcon, ThemedIcon},
     },
     input::{Input, Key, Modifiers, Pointer},
+    sidebar::{Sidebar, SidebarMode},
     theme::{Surface, Theme},
     tree::{Node, NodeId},
 };
@@ -51,7 +52,11 @@ use crate::{
 
 /// docs/design.md, "SYSTEM MONITOR" (logical px).
 pub const WINDOW: (u32, u32) = (1500, 1000);
-pub const MIN_WINDOW: (u32, u32) = (720, 480);
+/// The toolbar's controls (420 with its padding) and a search field of 144 (the
+/// menus' minimum width), the page scrolling below (owner, 2026-12-19: apps shrink
+/// further with the sidebar collapsed).
+pub const MIN_WINDOW: (u32, u32) = (MIN_WIDTH, 300);
+const MIN_WIDTH: u32 = 564;
 const WINDOW_RADIUS: u32 = 13;
 /// How often the machine is read while the window is shown.
 pub const EVERY: Duration = Duration::from_secs(1);
@@ -85,6 +90,8 @@ enum Control {
     Row(RowKey),
     Expand(RowKey),
     ShowMore,
+    /// The sidebar's toggle (Ctrl+B).
+    Sidebar,
     KeepWaiting,
     ForceQuit,
     Priority(Priority),
@@ -253,6 +260,9 @@ pub struct MonitorApp {
     pub samples: u64,
     /// The modifier keys held.
     mods: Modifiers,
+    /// The sidebar: docked, hidden or over the page (docs/plan.md, "Collapsible
+    /// sidebars"); the user's choice lasts for the session.
+    pub sidebar: Sidebar,
 }
 
 impl MonitorApp {
@@ -318,6 +328,7 @@ impl MonitorApp {
             opening: None,
             samples: 0,
             mods: Modifiers::default(),
+            sidebar: Sidebar::new(),
         };
         app.rebuild();
         app
@@ -611,6 +622,26 @@ impl MonitorApp {
         if page == Page::Startup {
             self.reload_startups();
         }
+        self.rebuild();
+    }
+
+    /// The sidebar's toggle button and Ctrl+B: hides or shows it (the user's choice),
+    /// or in a narrow window shows it over the page; shown over the page, the focus goes
+    /// to its chosen page, else it stays on the toggle.
+    pub fn toggle_sidebar(&mut self) {
+        let in_sidebar = self.sidebar.shown()
+            && matches!(
+                self.ui.focused().and_then(|f| self.control_of(f)),
+                Some(Control::Go(_))
+            );
+        self.sidebar.toggle();
+        self.focus_after = if self.sidebar.mode() == SidebarMode::Over {
+            Some(Control::Go(self.page))
+        } else if in_sidebar && !self.sidebar.shown() {
+            Some(Control::Sidebar)
+        } else {
+            None
+        };
         self.rebuild();
     }
 
@@ -1007,6 +1038,11 @@ impl MonitorApp {
                         continue;
                     };
                     self.focus_after = Some(control.clone());
+                    // Anything chosen while the sidebar shows over the page closes it
+                    // (a page from it, or a control of the page beside it).
+                    if control != Control::Sidebar && self.sidebar.close_over() {
+                        self.rebuild();
+                    }
                     self.activate(control, ctl.as_deref_mut());
                 }
                 UiEvent::Menu(node) => {
@@ -1058,7 +1094,10 @@ impl MonitorApp {
                     self.ui.refocus(self.search_field);
                 }
                 UiEvent::Escape => {
-                    if self.warning.take().is_some() {
+                    if self.warning.is_none() && self.sidebar.close_over() {
+                        self.focus_after = Some(Control::Sidebar);
+                        self.rebuild();
+                    } else if self.warning.take().is_some() {
                         self.focus_after = None;
                         self.rebuild();
                     }
@@ -1085,6 +1124,7 @@ impl MonitorApp {
                 self.pane = !self.pane;
                 self.rebuild();
             }
+            Control::Sidebar => self.toggle_sidebar(),
             Control::Row(key) => self.select(Some(key)),
             Control::Expand(key) => self.expand(key),
             Control::ShowMore => self.scroll_items(self.page_items() as isize),
@@ -1142,6 +1182,12 @@ impl MonitorApp {
     /// chosen row, Shift+Delete force quits it, Ctrl+C copies its details, Enter opens
     /// the details pane on it.
     fn key(&mut self, input: &Input, mods: Modifiers, ctl: &mut Ctl) -> bool {
+        // Ctrl+B shows or hides the sidebar, wherever the focus is (also in the search
+        // field, which would otherwise type nothing with it).
+        if self.warning.is_none() && matches!(input, Input::Shortcut('b')) {
+            self.toggle_sidebar();
+            return true;
+        }
         if self.warning.is_some() || self.page != Page::Processes {
             return false;
         }
@@ -1384,6 +1430,18 @@ impl App for MonitorApp {
                     Input::Pointer(Pointer::Menu { x, y }) => Some((*x, *y)),
                     _ => None,
                 };
+                // A press on the page beside the sidebar shown over it closes it (and
+                // reaches nothing: the page under it is inert meanwhile).
+                if let Input::Pointer(Pointer::Press { x, y }) = &input
+                    && self.sidebar.mode() == SidebarMode::Over
+                    && build::beside_over(*x, *y)
+                    && self.sidebar.close_over()
+                {
+                    self.focus_after = Some(Control::Sidebar);
+                    self.rebuild();
+                    self.flush(ctl);
+                    return;
+                }
                 let mods = self.mods;
                 if self.key(&input, mods, ctl) {
                     self.flush(ctl);

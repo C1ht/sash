@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! What Files remembers between runs (owner, 2026-12-13): the view (grid or list),
-//! Compact, the details pane and the sort. A small file of mode 0600 under
-//! ~/.local/state/sash/ (the directory 0700), written through a temporary file and a
-//! rename. Never a folder's contents or a name.
+//! Compact, the details pane, the sort and a sidebar hidden by hand. A small file of
+//! mode 0600 under ~/.local/state/sash/ (the directory 0700), written through a
+//! temporary file and a rename. Never a folder's contents or a name.
 
 use std::{
     io::Write,
@@ -23,6 +23,9 @@ pub struct Remembered {
     pub details: bool,
     pub sort: SortBy,
     pub ascending: bool,
+    /// The sidebar, unless the user hid it by hand (docs/plan.md, "Collapsible
+    /// sidebars"): hidden only by the toggle, never by a narrow window.
+    pub sidebar: bool,
 }
 
 /// The mockup's first window: the grid, the details pane, by name.
@@ -33,6 +36,7 @@ impl Default for Remembered {
             details: true,
             sort: SortBy::Name,
             ascending: true,
+            sidebar: true,
         }
     }
 }
@@ -77,6 +81,7 @@ impl Remembered {
                 ("view", _) if value == "grid" || value == "list" => out.grid = value == "grid",
                 ("details", Some(on)) => out.details = on,
                 ("ascending", Some(on)) => out.ascending = on,
+                ("sidebar", Some(on)) => out.sidebar = on,
                 ("sort", _) => out.sort = SortBy::from_key(value).unwrap_or(out.sort),
                 _ => {}
             }
@@ -87,11 +92,12 @@ impl Remembered {
     pub fn text(&self) -> String {
         let on = |b: bool| if b { "on" } else { "off" };
         format!(
-            "view={}\ndetails={}\nsort={}\nascending={}\n",
+            "view={}\ndetails={}\nsort={}\nascending={}\nsidebar={}\n",
             if self.grid { "grid" } else { "list" },
             on(self.details),
             self.sort.key(),
-            on(self.ascending)
+            on(self.ascending),
+            on(self.sidebar)
         )
     }
 
@@ -132,6 +138,7 @@ mod tests {
             details: false,
             sort: SortBy::Size,
             ascending: false,
+            sidebar: false,
         };
         r.save(&path).unwrap();
         assert_eq!(Remembered::load(&path), r);

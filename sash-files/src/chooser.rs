@@ -66,6 +66,7 @@ use sash_ui::{
     app::{App, Ctl, DialogSpec, Event, SurfaceId, Waker, WindowSpec},
     controls::{self, Dropdown, Menu, MenuItem},
     icon::{IconLoader, loader::SymbolIcon},
+    sidebar::{Sidebar, SidebarMode},
     theme::{Overlay, Surface, TextLevel, Theme},
     tree::{Align, FieldEdit, Insets, Node, NodeId, Paint, Size, TextStyle},
 };
@@ -80,8 +81,16 @@ use wire::{Answer, Ask, Call, Filter};
 
 /// docs/design.md, "FILE DIALOG" (PROPOSAL; logical px).
 pub const WINDOW: (u32, u32) = (987, 610);
-pub const MIN_WINDOW: (u32, u32) = (610, 377);
+/// The toolbar's nine buttons (404 with their gaps and padding, Save's New folder
+/// included) and a path bar of 144 (the menus' minimum width); with choices and the
+/// footer in two rows, a list row and more under the toolbar (owner, 2026-12-19: apps
+/// shrink further with the sidebar collapsed).
+pub const MIN_WINDOW: (u32, u32) = (548, 340);
 pub const FOOTER: i32 = 55;
+/// The narrowest dialog whose footer takes one row (PROPOSAL: Save's name, its filter
+/// and the buttons side by side, measured at 700); narrower, the buttons go to a row of
+/// their own and the name field takes the width left.
+pub const FOOTER_ONE_ROW: i32 = 700;
 /// The filter picker's width (PROPOSAL: the sidebar's 233).
 pub const FILTER_WIDTH: i32 = 233;
 /// A choice's picker width (PROPOSAL: Files' smallest menu, 144).
@@ -91,6 +100,9 @@ pub const NAME_WIDTH: i32 = 233;
 /// As Files (docs/design.md, "FILES").
 const TOOLBAR: i32 = 55;
 const SIDEBAR: i32 = 233;
+/// The narrowest folder beside the docked sidebar (PROPOSAL: 377, as Files); narrower,
+/// the sidebar collapses by itself (under 233 + 1 + 377 = 611).
+const PAGE_MIN: i32 = 377;
 const ROW: i32 = 34;
 const BUTTON: i32 = 34;
 const RADIUS: f32 = 8.0;
@@ -205,6 +217,8 @@ enum Target {
     NewFolderField,
     ReplaceCancel,
     ReplaceConfirm,
+    /// The sidebar's toggle (Ctrl+B).
+    Sidebar,
 }
 
 /// A line of the content: a heading, a row of grid cells, or a list row.
@@ -327,6 +341,9 @@ pub struct ChooserApp {
     last_press: Option<(usize, Duration)>,
     now: Duration,
     focus_after: Option<Target>,
+    /// The sidebar: docked, hidden or over the folder (docs/plan.md, "Collapsible
+    /// sidebars"); the user's choice lasts as long as the dialog.
+    pub sidebar: Sidebar,
     reader: Option<Reader>,
     /// Before `start`: read at once (tests); `unread` leaves it to the worker.
     read_now: bool,
@@ -477,6 +494,7 @@ impl ChooserApp {
             last_press: None,
             now: Duration::ZERO,
             focus_after: None,
+            sidebar: Sidebar::new(),
             reader: None,
             read_now: false,
             pending_select: None,
@@ -1438,17 +1456,71 @@ impl ChooserApp {
     // ---- Layout --------------------------------------------------------------------
 
     fn footer_height(&self) -> i32 {
-        if self.ask.choices.is_empty() {
-            FOOTER
-        } else {
-            2 * FOOTER
-        }
+        let rows = 1 + i32::from(!self.ask.choices.is_empty()) + i32::from(self.footer_split());
+        rows * FOOTER
+    }
+
+    /// Whether the footer takes two rows: Save's name and filter on the first, the
+    /// buttons on the second (a dialog narrower than one row needs). Open's and
+    /// SaveFiles' footers fit one row from the minimum width up.
+    fn footer_split(&self) -> bool {
+        self.ask.call == Call::Save && self.size.0 < FOOTER_ONE_ROW
     }
 
     fn content_size(&self) -> (i32, i32) {
-        let w = self.size.0 - SIDEBAR - 1;
+        let w = self.size.0 - self.side_width();
         let h = self.size.1 - TOOLBAR - 1 - 1 - self.footer_height();
         (w.max(1), h.max(1))
+    }
+
+    /// The width the sidebar takes from the folder: its own and its edge line while
+    /// docked; none hidden or over the folder.
+    fn side_width(&self) -> i32 {
+        if self.sidebar.docked() {
+            SIDEBAR + 1
+        } else {
+            0
+        }
+    }
+
+    /// Whether a press at (x, y) lands on the folder beside the sidebar shown over it
+    /// (between the toolbar and the footer, right of the sidebar).
+    fn beside_over(&self, x: f64, y: f64) -> bool {
+        let bottom = self.size.1 - 1 - self.footer_height();
+        x >= f64::from(SIDEBAR + 1) && y >= f64::from(TOOLBAR + 1) && y < f64::from(bottom)
+    }
+
+    /// The sidebar's toggle button and Ctrl+B: hides or shows it, or in a narrow dialog
+    /// shows it over the folder (the focus on the shown place's row, else Home's).
+    pub fn toggle_sidebar(&mut self) {
+        let in_sidebar = self.sidebar.shown()
+            && matches!(
+                self.ui.focused().and_then(|f| self.target_of(f)),
+                Some(Target::Go(_))
+            );
+        self.sidebar.toggle();
+        self.focus_after = if self.sidebar.mode() == SidebarMode::Over {
+            Some(Target::Go(self.place.clone()))
+        } else if in_sidebar && !self.sidebar.shown() {
+            Some(Target::Sidebar)
+        } else {
+            None
+        };
+        self.rebuild();
+        if self.sidebar.mode() == SidebarMode::Over
+            && self
+                .ui
+                .focused()
+                .and_then(|f| self.target_of(f))
+                .is_none_or(|t| !matches!(t, Target::Go(_)))
+        {
+            let first = self
+                .targets
+                .iter()
+                .find(|(_, t)| matches!(t, Target::Go(_)))
+                .map(|(n, _)| *n);
+            self.ui.set_focus(first);
+        }
     }
 
     fn columns(&self) -> (usize, i32) {
@@ -1697,14 +1769,40 @@ impl ChooserApp {
             }
         }
         let main = self.main;
+        self.sidebar
+            .set_fits(Sidebar::fits(self.size.0, SIDEBAR + 1, PAGE_MIN));
         self.build_toolbar(main);
         self.ui.add(main, hairline());
+        // The body, and the sidebar over it when a narrow dialog shows it there.
+        let area = self.ui.add(
+            main,
+            Node::stack()
+                .width(Size::Flex(1))
+                .height(Size::Flex(1))
+                .align(Align::Start),
+        );
         let body = self
             .ui
-            .add(main, Node::row().width(Size::Flex(1)).height(Size::Flex(1)));
-        self.build_sidebar(body);
-        self.ui.add(body, vline());
+            .add(area, Node::row().width(Size::Flex(1)).height(Size::Flex(1)));
+        if self.sidebar.docked() {
+            self.build_sidebar(body);
+            self.ui.add(body, vline());
+        }
         self.build_content(body);
+        if self.sidebar.mode() == SidebarMode::Over {
+            // The folder waits under it: a press there closes it (`beside_over`).
+            self.ui.set_inert(body, true);
+            let over = self.ui.add(
+                area,
+                Node::row()
+                    .width(Size::Fixed(SIDEBAR + 1))
+                    .height(Size::Flex(1))
+                    .fill(Paint::Popover)
+                    .radius(0.0),
+            );
+            self.build_sidebar(over);
+            self.ui.add(over, vline());
+        }
         self.ui.add(main, hairline());
         if !self.ask.choices.is_empty() {
             self.build_choices(main);
@@ -1766,6 +1864,11 @@ impl ChooserApp {
                 .spacing(GAP)
                 .align(Align::Center),
         );
+        // The sidebar's toggle, first in the row (shown or not, it stays here).
+        let shown = self.sidebar.shown();
+        let name = self.sidebar.button_name();
+        let toggle = self.tool_button(bar, Symbol::Sidebar, name, Target::Sidebar, shown, true);
+        self.ui.set_checked(toggle, shown);
         let (back, forward) = (!self.back.is_empty(), !self.forward.is_empty());
         self.tool_button(bar, Symbol::Back, "Back", Target::Back, false, back);
         self.tool_button(
@@ -2349,6 +2452,7 @@ impl ChooserApp {
                 .spacing(GAP)
                 .align(Align::Center),
         );
+        let split = self.footer_split();
         if self.ask.call == Call::Save {
             self.ui
                 .add(bar, Node::label("Name").text_style(TextStyle::LABEL));
@@ -2357,7 +2461,11 @@ impl ChooserApp {
                 Node::text_field("Name", None)
                     .small()
                     .limit(wire::MAX_NAME)
-                    .width(Size::Fixed(NAME_WIDTH)),
+                    .width(if split {
+                        Size::Flex(1)
+                    } else {
+                        Size::Fixed(NAME_WIDTH)
+                    }),
             );
             let name = self.name_typed.clone();
             self.ui.set_field_text(field, &name);
@@ -2391,6 +2499,20 @@ impl ChooserApp {
             );
             self.targets.push((id, Target::Filter));
         }
+        // Narrow: the buttons (and a message) on a row of their own.
+        let bar = if split {
+            self.ui.add(
+                parent,
+                Node::row()
+                    .width(Size::Flex(1))
+                    .height(Size::Fixed(FOOTER))
+                    .padding(insets(0, 21, 0, 21))
+                    .spacing(GAP)
+                    .align(Align::Center),
+            )
+        } else {
+            bar
+        };
         if let Some(text) = self.message {
             self.ui
                 .add(bar, Node::label(text).level(TextLevel::Secondary));
@@ -2619,6 +2741,21 @@ impl ChooserApp {
         if self.replace.is_some() {
             return true;
         }
+        // The sidebar shown over the folder closes first: on Escape (not cancelling the
+        // dialog), or a press on the folder beside it (which reaches nothing: the folder
+        // is inert meanwhile).
+        if self.open.is_none() && self.sidebar.mode() == SidebarMode::Over {
+            let close = match input {
+                Input::Key(Key::Escape) => true,
+                Input::Pointer(Pointer::Press { x, y }) => self.beside_over(*x, *y),
+                _ => false,
+            };
+            if close && self.sidebar.close_over() {
+                self.focus_after = Some(Target::Sidebar);
+                self.rebuild();
+                return false;
+            }
+        }
         let focused = self.ui.focused();
         // An open menu: arrows move in it, a press outside closes it.
         if self.open.is_some() {
@@ -2715,6 +2852,10 @@ impl ChooserApp {
         }
         // Shortcuts, from anywhere.
         match input {
+            Input::Shortcut('b') if self.open.is_none() => {
+                self.toggle_sidebar();
+                return false;
+            }
             Input::Shortcut('l') => {
                 self.open_path_field();
                 return false;
@@ -2809,7 +2950,13 @@ impl ChooserApp {
                     let Some(target) = self.target_of(node) else {
                         continue;
                     };
+                    // Anything chosen while the sidebar shows over the folder closes it
+                    // (a place from it, or a control beside it).
+                    if target != Target::Sidebar && self.sidebar.close_over() {
+                        self.rebuild();
+                    }
                     match target {
+                        Target::Sidebar => self.toggle_sidebar(),
                         Target::Back => self.go_back(),
                         Target::Forward => self.go_forward(),
                         Target::Up => self.go_up(),

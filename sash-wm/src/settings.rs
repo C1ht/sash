@@ -51,6 +51,10 @@ pub const BLUR_STRENGTHS: [u32; 5] = [13, 21, 34, 55, 89];
 pub const FONT_SIZES: [u32; 3] = [13, 14, 15];
 /// Pointer speeds in quarters of libinput's range (-1 to 1).
 pub const SPEEDS: std::ops::RangeInclusive<i8> = -4..=4;
+/// Scroll speed in percent (owner, 2026-12-19: "Scroll speed" in Keyboard and mouse):
+/// every client's scrolling, wheel and touchpad, is scaled by it in sash-wm, Sash's own
+/// apps and X11 apps included.
+pub const SCROLL_SPEEDS: [u32; 6] = [50, 75, 100, 150, 200, 300];
 /// The dock's icon sizes in logical pixels (owner, 2026-12-16: the Settings mockup's
 /// slider "Icon size 55 px"; docs/design.md, "Dock", PROPOSAL): 34, 55 and 89 from the
 /// Fibonacci scale, with 44 (the launcher glyph's size in the dock) and 72 (the clock's
@@ -117,6 +121,8 @@ pub struct Settings {
     pub repeat_rate: u32,
     pub cursor_size: u32,
     pub pointer_speed: i8,
+    /// Percent, one of SCROLL_SPEEDS.
+    pub scroll_speed: u32,
     pub natural_scrolling: bool,
     pub tap_to_click: bool,
     /// The glass effect, an effect toggle (owner, 2026-12-12): off draws the panels
@@ -210,6 +216,7 @@ impl Default for Settings {
             repeat_rate: 25,
             cursor_size: 24,
             pointer_speed: 0,
+            scroll_speed: 100,
             natural_scrolling: false,
             tap_to_click: true,
             glass: true,
@@ -254,7 +261,7 @@ impl Default for Settings {
 }
 
 /// Every key, in the order they are sent.
-pub const KEYS: [&str; 51] = [
+pub const KEYS: [&str; 52] = [
     "appearance",
     "accent",
     "effects.dim",
@@ -269,6 +276,7 @@ pub const KEYS: [&str; 51] = [
     "keyboard.repeat_rate",
     "cursor.size",
     "pointer.speed",
+    "pointer.scroll_speed",
     "pointer.natural_scrolling",
     "pointer.tap_to_click",
     "effects.glass",
@@ -687,6 +695,7 @@ impl Settings {
             "keyboard.repeat_rate" => self.repeat_rate.to_string(),
             "cursor.size" => self.cursor_size.to_string(),
             "pointer.speed" => self.pointer_speed.to_string(),
+            "pointer.scroll_speed" => self.scroll_speed.to_string(),
             "pointer.natural_scrolling" => on_off(self.natural_scrolling),
             "pointer.tap_to_click" => on_off(self.tap_to_click),
             "effects.glass" => on_off(self.glass),
@@ -789,6 +798,13 @@ impl Settings {
                     return Err(invalid);
                 }
                 self.pointer_speed = v;
+            }
+            "pointer.scroll_speed" => {
+                let v: u32 = value.parse().map_err(|_| invalid)?;
+                if !SCROLL_SPEEDS.contains(&v) {
+                    return Err(invalid);
+                }
+                self.scroll_speed = v;
             }
             "pointer.natural_scrolling" => {
                 self.natural_scrolling = parse_on_off(value).ok_or(invalid)?

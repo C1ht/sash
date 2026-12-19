@@ -940,7 +940,9 @@ fn check_fits(ui: &mut sash_ui::Ui, what: &str, reach: bool) {
 }
 
 /// Sizes tiling can give: narrow, short, wide and short, and a size at the minimum.
-const SIZES: [(i32, i32); 6] = [
+const SIZES: [(i32, i32); 8] = [
+    (360, 300),
+    (MIN_WINDOW.0 as i32, MIN_WINDOW.1 as i32),
     (400, 300),
     (640, 400),
     (720, 480),
@@ -965,11 +967,18 @@ fn every_page_fits_any_window_size() {
             let mut a = app_with(Some(100));
             a.set_size((w, h));
             if page != "Processes" {
+                // From the sidebar, docked or shown over the page.
+                if a.control(page).is_none() {
+                    a.toggle_sidebar();
+                }
                 click(&mut a, page);
             }
             // Narrower than the minimum width the columns are cut (known limit).
             let reach = w >= MIN_WINDOW.0 as i32;
             check_fits(&mut a.ui, &format!("{page} at {w}x{h}"), reach);
+            // With the sidebar hidden by hand, or shown over the page.
+            a.toggle_sidebar();
+            check_fits(&mut a.ui, &format!("{page} at {w}x{h}, toggled"), reach);
         }
     }
 }
@@ -1003,5 +1012,123 @@ fn small_window_goldens() {
         &draw_at(&mut a.ui, 900, 300),
         900,
         300,
+    );
+}
+
+/// Collapsible sidebars (owner, 2026-12-19): the toggle button and Ctrl+B hide and
+/// show the sidebar; its name and pressed state follow; Ctrl+B in the search field
+/// toggles and types nothing.
+#[test]
+fn the_sidebar_toggles_by_click_and_by_key() {
+    use sash_ui::{app::Ctl, sidebar::SidebarMode};
+    let mut a = app();
+    a.set_surface_for_tests(WINDOW);
+    let toggle = a
+        .control("Hide sidebar")
+        .expect("the toggle, named for what it does");
+    assert_eq!(a.ui.is_on(toggle), Some(true), "pressed while shown");
+    assert!(a.control("Startup apps").is_some());
+    click(&mut a, "Hide sidebar");
+    assert_eq!(a.sidebar.mode(), SidebarMode::Hidden);
+    assert!(a.sidebar.hidden_by_hand());
+    let toggle = a.control("Show sidebar").expect("renamed");
+    assert_eq!(a.ui.is_on(toggle), Some(false));
+    assert!(a.control("Startup apps").is_none(), "the sidebar is gone");
+    let mut ctl = Ctl::detached();
+    event(&mut a, &mut ctl, Input::Shortcut('b'));
+    assert_eq!(a.sidebar.mode(), SidebarMode::Docked);
+    // In the search field.
+    type_text(&mut a, "fire");
+    event(&mut a, &mut ctl, Input::Shortcut('b'));
+    assert_eq!(a.sidebar.mode(), SidebarMode::Hidden);
+    let field = a.control("Search processes").expect("field");
+    assert_eq!(a.ui.field_text(field), Some("fire"), "nothing typed");
+    assert_eq!(a.ui.focused(), Some(field), "the focus stays in the field");
+}
+
+/// Under 611 px the sidebar collapses by itself and comes back when the window grows,
+/// unless the user hid it by hand (which survives any resize).
+#[test]
+fn the_sidebar_collapses_when_narrow_and_returns() {
+    use sash_ui::sidebar::SidebarMode;
+    let mut a = app();
+    a.set_size((610, 400));
+    assert_eq!(a.sidebar.mode(), SidebarMode::Hidden);
+    assert!(!a.sidebar.hidden_by_hand());
+    assert!(a.control("Show sidebar").is_some());
+    a.set_size((611, 400));
+    assert_eq!(a.sidebar.mode(), SidebarMode::Docked);
+    click(&mut a, "Hide sidebar");
+    a.set_size((500, 400));
+    a.set_size((1500, 1000));
+    assert_eq!(
+        a.sidebar.mode(),
+        SidebarMode::Hidden,
+        "the user's choice stays"
+    );
+}
+
+/// In a narrow window the toggle shows the sidebar over the page, with the focus on
+/// the chosen page; choosing a page, Escape or a press on the page beside it closes it.
+#[test]
+fn a_narrow_window_shows_the_sidebar_over_the_page() {
+    use sash_ui::{Key, app::Ctl, sidebar::SidebarMode};
+    let (w, h) = (MIN_WINDOW.0 as i32, MIN_WINDOW.1 as i32);
+    let mut a = app();
+    a.set_surface_for_tests(WINDOW);
+    a.set_size((w, h));
+    let mut ctl = Ctl::detached();
+    event(&mut a, &mut ctl, Input::Shortcut('b'));
+    assert_eq!(a.sidebar.mode(), SidebarMode::Over);
+    assert_eq!(a.ui.focused(), a.control("Processes"), "on the chosen page");
+    check_fits(&mut a.ui, "over", true);
+    click(&mut a, "CPU");
+    assert_eq!(a.page, Page::Cpu);
+    assert_eq!(a.sidebar.mode(), SidebarMode::Hidden, "a page closes it");
+    assert!(!a.sidebar.hidden_by_hand());
+    click(&mut a, "Show sidebar");
+    assert_eq!(a.sidebar.mode(), SidebarMode::Over);
+    event(&mut a, &mut ctl, Input::Key(Key::Escape));
+    assert_eq!(a.sidebar.mode(), SidebarMode::Hidden, "Escape closes it");
+    assert_eq!(
+        a.ui.focused(),
+        a.control("Show sidebar"),
+        "back on the toggle"
+    );
+    click(&mut a, "Show sidebar");
+    let (x, y) = (f64::from(w) - 20.0, f64::from(h) - 20.0);
+    event(&mut a, &mut ctl, Input::Pointer(Pointer::Press { x, y }));
+    event(&mut a, &mut ctl, Input::Pointer(Pointer::Release { x, y }));
+    assert_eq!(
+        a.sidebar.mode(),
+        SidebarMode::Hidden,
+        "a press beside it closes it"
+    );
+    assert_eq!(a.page, Page::Cpu);
+    // Grown wide enough, it docks.
+    click(&mut a, "Show sidebar");
+    a.set_size((900, h));
+    assert_eq!(a.sidebar.mode(), SidebarMode::Docked);
+}
+
+/// Goldens at the minimum size: the sidebar collapsed by itself, and over the page.
+#[test]
+fn collapsed_sidebar_goldens() {
+    let _one = GOLDENS.lock().unwrap();
+    let (w, h) = (MIN_WINDOW.0 as i32, MIN_WINDOW.1 as i32);
+    let mut a = app_with(Some(100));
+    a.set_size((w, h));
+    golden(
+        &format!("monitor-collapsed-{w}x{h}-dark-x1"),
+        &draw_at(&mut a.ui, w, h),
+        w as u32,
+        h as u32,
+    );
+    a.toggle_sidebar();
+    golden(
+        &format!("monitor-over-{w}x{h}-dark-x1"),
+        &draw_at(&mut a.ui, w, h),
+        w as u32,
+        h as u32,
     );
 }

@@ -16,7 +16,7 @@ use std::{
 };
 
 use sash_calculator::{
-    app::{CalcApp, Choice, Effect, MenuKind, Mode, Pad, RatesState},
+    app::{CalcApp, Choice, Effect, MIN_WINDOW, MenuKind, Mode, Pad, RatesState},
     eval::{Angle, Func, Op},
     history::History,
     units::Kind,
@@ -828,7 +828,8 @@ fn every_mode_fits_any_window_size() {
     let _one = GOLDENS.lock().unwrap();
     let dir = Scratch::new("fits-any");
     for (w, h) in [
-        (300, 300),
+        (MIN_WINDOW.0 as i32, MIN_WINDOW.1 as i32),
+        (240, 240),
         (377, 300),
         (377, 518),
         (640, 300),
@@ -851,11 +852,15 @@ fn every_mode_fits_any_window_size() {
 fn small_window_goldens() {
     let _one = GOLDENS.lock().unwrap();
     let dir = Scratch::new("small");
-    for (w, h) in [(377, 300), (300, 400)] {
+    for (w, h) in [
+        (377, 300),
+        (300, 400),
+        (MIN_WINDOW.0 as i32, MIN_WINDOW.1 as i32),
+    ] {
         let (mut a, mut ctl) = app(&dir.0);
         mockup_sum(&mut a, &mut ctl);
         a.set_size((w, h));
-        if h == 300 {
+        if (w, h) == (377, 300) {
             a.ui.set_scroll_offset("calculator.keys", 120);
         }
         golden(

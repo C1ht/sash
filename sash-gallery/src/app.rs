@@ -31,6 +31,7 @@ use sash_ui::{
     canvas::Color,
     icon::{IconLoader, loader::SymbolIcon},
     input::Modifiers,
+    sidebar::{Sidebar, SidebarMode},
     theme::{Overlay, Surface, TextLevel, Theme},
     tree::{Align, Insets, Node, NodeId, Paint, Painter, PictureSource, Size, TextStyle},
 };
@@ -48,13 +49,20 @@ use crate::{
 
 /// docs/design.md, "GALLERY" (logical px).
 pub const WINDOW: (u32, u32) = (1500, 1000);
-pub const MIN_WINDOW: (u32, u32) = (720, 480);
+/// The library's toolbar with a 144 search field (the menus' minimum) and the viewer's
+/// stage (STAGE_MIN, 415) both fit at 440; under the toolbars everything scrolls, so
+/// 300 high still shows the stage and its strip (owner, 2026-12-19: apps shrink
+/// further with the sidebar collapsed).
+pub const MIN_WINDOW: (u32, u32) = (440, 300);
 const WINDOW_RADIUS: u32 = 13;
 const TOOLBAR: i32 = 55;
 const BUTTON: i32 = 34;
 const RADIUS: f32 = 8.0;
 const GLYPH: i32 = 17;
 const SIDEBAR: i32 = 233;
+/// The narrowest page beside the docked sidebar (PROPOSAL: 377, the menus' widest);
+/// narrower, the sidebar collapses by itself (under 233 + 1 + 377 = 611).
+const PAGE_MIN: i32 = 377;
 const ROW: i32 = 34;
 const SUB_INDENT: i32 = 37;
 const SEARCH_WIDTH: i32 = 420;
@@ -87,6 +95,10 @@ const STRIP_THUMB: i32 = 55;
 const STRIP_RADIUS: f32 = 5.0;
 const STRIP_FADE: f32 = 0.62;
 const PANE: i32 = 300;
+/// The viewer's stage at its narrowest: the strip's count, one thumbnail and its tools
+/// with their padding (21 + 150 + 13 + 55 + 13 + 150 + 13); narrower beside the
+/// details pane, the pane is left out (its button disabled).
+const STAGE_MIN: i32 = 21 + STRIP_SIDE + 13 + STRIP_THUMB + 13 + STRIP_SIDE + 13;
 const PANE_PADDING: i32 = 21;
 const HISTOGRAM: i32 = 64;
 const HISTOGRAM_BINS: usize = 64;
@@ -124,6 +136,8 @@ const FOLDER_WAKE: u64 = 4;
 #[derive(Clone, Debug, PartialEq)]
 enum Target {
     Shelf(Shelf),
+    /// The sidebar's toggle (Ctrl+B).
+    Sidebar,
     Search,
     ZoomSlider,
     ZoomOut,
@@ -750,6 +764,9 @@ pub struct GalleryApp {
     pub note: Option<Text>,
     drag: Option<Drag>,
     modifiers: Modifiers,
+    /// The library's sidebar: docked, hidden or over the page (docs/plan.md,
+    /// "Collapsible sidebars"); the user's choice lasts for the session.
+    pub sidebar: Sidebar,
     stage: Option<NodeId>,
     dial: Option<NodeId>,
     sliders: Vec<NodeId>,
@@ -821,6 +838,7 @@ impl GalleryApp {
             note: None,
             drag: None,
             modifiers: Modifiers::default(),
+            sidebar: Sidebar::new(),
             stage: None,
             dial: None,
             sliders: Vec::new(),
@@ -978,7 +996,56 @@ impl GalleryApp {
     }
 
     fn page_width(&self) -> i32 {
-        (self.size.0 - SIDEBAR - 1 - PAGE_LEFT - PAGE_RIGHT).max(1)
+        (self.size.0 - self.side_width() - PAGE_LEFT - PAGE_RIGHT).max(1)
+    }
+
+    /// The width the sidebar takes from the page: its own and its edge line while
+    /// docked; none hidden or over the page.
+    fn side_width(&self) -> i32 {
+        if self.sidebar.docked() {
+            SIDEBAR + 1
+        } else {
+            0
+        }
+    }
+
+    /// Whether the window is wide enough for the viewer's stage and the details pane.
+    fn info_fits(&self) -> bool {
+        self.size.0 >= STAGE_MIN + 1 + PANE
+    }
+
+    /// Whether the viewer's details pane shows: asked for, and room for it.
+    fn info_shown(&self) -> bool {
+        self.info && self.info_fits()
+    }
+
+    /// Whether a press at (x, y) lands on the page beside the sidebar shown over it.
+    fn beside_over(&self, x: f64, y: f64) -> bool {
+        self.screen == Screen::Library
+            && self.sidebar.mode() == SidebarMode::Over
+            && x >= f64::from(SIDEBAR + 1)
+            && y >= f64::from(TOOLBAR + 1)
+    }
+
+    /// The sidebar's toggle button and Ctrl+B: hides or shows it (the user's choice),
+    /// or in a narrow window shows it over the page; shown over the page, the focus goes
+    /// to its chosen shelf, else it stays where it was (on the toggle when it was in
+    /// the sidebar that went away).
+    pub fn toggle_sidebar(&mut self) {
+        let in_sidebar = self.sidebar.shown()
+            && matches!(
+                self.ui.focused().and_then(|f| self.target(f)),
+                Some(Target::Shelf(_))
+            );
+        self.sidebar.toggle();
+        self.focus_after = if self.sidebar.mode() == SidebarMode::Over {
+            Some(Target::Shelf(self.shelf.clone()))
+        } else if in_sidebar && !self.sidebar.shown() {
+            Some(Target::Sidebar)
+        } else {
+            None
+        };
+        self.rebuild();
     }
 
     /// The days and the timeline's lines for the page's width.
@@ -1134,6 +1201,8 @@ impl GalleryApp {
         self.edit_live.set(self.edit);
         self.pan_live.set(self.pan);
         self.zoom_slider = None;
+        self.sidebar
+            .set_fits(Sidebar::fits(self.size.0, SIDEBAR + 1, PAGE_MIN));
         let root = self.ui.root();
         let children = self
             .ui
@@ -1287,13 +1356,20 @@ impl GalleryApp {
 
     fn build_library(&mut self, root: NodeId) {
         let bar = self.toolbar(root);
-        let middle = self.ui.add(
+        // The sidebar's toggle, first in the row (shown or not, it stays here).
+        let shown = self.sidebar.shown();
+        let name = self.sidebar.button_name();
+        self.icon_button(
             bar,
-            Node::row()
-                .width(Size::Flex(1))
-                .align(Align::Center)
-                .padding(insets(0, 0, 0, BUTTON + 8)),
+            Symbol::Sidebar,
+            name,
+            Target::Sidebar,
+            true,
+            Some(shown),
         );
+        let middle = self
+            .ui
+            .add(bar, Node::row().width(Size::Flex(1)).align(Align::Center));
         let centre = self.ui.add(
             middle,
             Node::row().width(Size::Flex(1)).align(Align::Center),
@@ -1392,17 +1468,41 @@ impl GalleryApp {
             let any = !self.items.is_empty();
             self.text_button(bar, None, "Select", Target::Select, any, false);
         }
-        let body = self
-            .ui
-            .add(root, Node::row().width(Size::Flex(1)).height(Size::Flex(1)));
+        // The body, and the sidebar over it when a narrow window shows it there.
+        let body = self.ui.add(
+            root,
+            Node::stack()
+                .width(Size::Flex(1))
+                .height(Size::Flex(1))
+                .align(Align::Start),
+        );
         self.body = Some(body);
         self.build_body(body);
     }
 
-    fn build_body(&mut self, body: NodeId) {
-        self.build_sidebar(body);
-        self.ui.add(body, vline());
+    fn build_body(&mut self, area: NodeId) {
+        let body = self
+            .ui
+            .add(area, Node::row().width(Size::Flex(1)).height(Size::Flex(1)));
+        if self.sidebar.docked() {
+            self.build_sidebar(body);
+            self.ui.add(body, vline());
+        }
         self.build_timeline(body);
+        if self.sidebar.mode() == SidebarMode::Over {
+            // The page waits under it: a press there closes it (`beside_over`).
+            self.ui.set_inert(body, true);
+            let over = self.ui.add(
+                area,
+                Node::row()
+                    .width(Size::Fixed(SIDEBAR + 1))
+                    .height(Size::Flex(1))
+                    .fill(Paint::Popover)
+                    .radius(0.0),
+            );
+            self.build_sidebar(over);
+            self.ui.add(over, vline());
+        }
     }
 
     /// Builds the library's sidebar and page again, keeping the toolbar (the size
@@ -1917,8 +2017,8 @@ impl GalleryApp {
             Symbol::DetailsPane,
             "Details",
             Target::Info,
-            true,
-            Some(self.info),
+            self.info_fits(),
+            Some(self.info_shown()),
         );
         let body = self
             .ui
@@ -1996,7 +2096,7 @@ impl GalleryApp {
         );
         self.ui.add(left, hairline());
         self.build_strip(left, n);
-        if self.info {
+        if self.info_shown() {
             self.ui.add(body, vline());
             self.build_details(body, &item);
         }
@@ -2076,7 +2176,7 @@ impl GalleryApp {
                 .group(),
         );
         self.ui.add(thumbs, Node::spacer());
-        let pane = if self.info { PANE + 1 } else { 0 };
+        let pane = if self.info_shown() { PANE + 1 } else { 0 };
         let room = self.size.0 - pane - 21 - 13 - 2 * STRIP_SIDE - 2 * 13;
         let fit = ((room + 8) / (STRIP_THUMB + 8)).max(1) as usize;
         let first = self.at.saturating_sub(fit / 2).min(n.saturating_sub(fit));
@@ -2744,6 +2844,22 @@ impl GalleryApp {
             self.modifiers = *m;
             return true;
         }
+        // Ctrl+B shows or hides the library's sidebar, wherever the focus is (also in
+        // the search field, which would otherwise type nothing with it).
+        if self.screen == Screen::Library && matches!(input, Input::Shortcut('b')) {
+            self.toggle_sidebar();
+            return false;
+        }
+        // A press on the page beside the sidebar shown over it closes it (and reaches
+        // nothing: the page under it is inert meanwhile).
+        if let Input::Pointer(Pointer::Press { x, y }) = input
+            && self.beside_over(*x, *y)
+            && self.sidebar.close_over()
+        {
+            self.focus_after = Some(Target::Sidebar);
+            self.rebuild();
+            return false;
+        }
         let focused = self.ui.focused().and_then(|f| self.target(f));
         match (self.screen, input) {
             (_, Input::Pointer(Pointer::Release { .. })) if self.drag.is_some() => {
@@ -2909,6 +3025,11 @@ impl GalleryApp {
                         continue;
                     };
                     self.focus_after = Some(target.clone());
+                    // Anything chosen while the sidebar shows over the page closes it
+                    // (a shelf from it, or a control of the toolbar).
+                    if target != Target::Sidebar && self.sidebar.close_over() {
+                        self.rebuild();
+                    }
                     self.activate(target, ctl.as_deref_mut());
                 }
                 UiEvent::TextChanged(node) if Some(node) == self.search_field => {
@@ -2947,6 +3068,10 @@ impl GalleryApp {
                     }
                 }
                 UiEvent::Escape => match self.screen {
+                    Screen::Library if self.sidebar.close_over() => {
+                        self.focus_after = Some(Target::Sidebar);
+                        self.rebuild();
+                    }
                     Screen::Edit => self.leave_edit(),
                     Screen::Viewer => self.back_to_library(),
                     Screen::Library if self.selecting => {
@@ -3001,6 +3126,7 @@ impl GalleryApp {
 
     fn activate(&mut self, target: Target, ctl: Option<&mut Ctl>) {
         match target {
+            Target::Sidebar => self.toggle_sidebar(),
             Target::Shelf(shelf) => {
                 self.shelf = shelf;
                 self.top = 0;
