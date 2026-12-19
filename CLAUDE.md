@@ -990,6 +990,9 @@ change this file without the owner's approval.
   closed list: a 24-hour clock, night light, screen-off and sleep timers (their keys
   and values proposed when built).
 - The polkit agent is investigated (a trust question, report first) after S3.
+- The polkit agent (built 2026-12-14, docs/plan.md "P1"; verified by the owner against
+  the real polkitd 128, 2026-12-19): it follows polkitd restarting (the Authority's owner
+  is watched; what was pending is cancelled and the new owner is registered with).
 - Updates: the page stays and explains that updates come from the system's package
   manager.
 - Unchanged: names of nearby Bluetooth devices, audio devices, networks and apps are

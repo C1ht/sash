@@ -1758,8 +1758,10 @@ Waiting for the owner.
   sends nothing, Escape cancels, Debug never shows the password). Made-up names only.
 - Not verified: nothing has run against real polkitd 126 or 128 (no VM run). The shell's
   wiring (shell/auth.rs) has no test of its own (the test helper modes are unit-test
-  only). Users only in LDAP or systemd-homed are not offered. polkitd restarting is not
-  followed (no re-registration).
+  only). Users only in LDAP or systemd-homed are not offered. polkitd restarting is
+  followed since 2026-12-19: the agent watches the Authority's owner, cancels what was
+  pending when it goes away, and registers with a new owner (answering only it); test
+  `a_restarted_authority_is_registered_with_again`.
 
 ## P2: the pages that need an administrator (2026-12-14)
 

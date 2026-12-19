@@ -1117,3 +1117,84 @@ fn secrets_refuse_line_breaks() {
     s.truncate(4);
     drop(Secret::from(s));
 }
+
+/// polkitd restarting forgets its agents: when the Authority's name goes away the
+/// agent stops answering, and when a new owner takes it the agent registers again
+/// and answers only the new owner (fixed 2026-12-19).
+#[test]
+fn a_restarted_authority_is_registered_with_again() {
+    let Some(bus) = crate::test_bus::PrivateBus::start() else {
+        return;
+    };
+    let name = "org.example.MadeUpRestartingAuthority";
+    let (first, heard_first) = stand_in(&bus, name, false);
+    let helper = checking_helper("testuser-ada", "made-up-cookie-r", "made-up-pass");
+    let agent = Agent::serve_with(
+        ready(bus.builder()),
+        Some(name.to_owned()),
+        helper.mode(),
+        "made-up-session-7".into(),
+        made_up_env(Some(4001), "C.UTF-8"),
+        Box::new(|| {}),
+    );
+    assert_eq!(agent.status(), Status::Registered);
+    assert_eq!(heard_first.lock().unwrap().len(), 1);
+    let wait_for = |what: &str, ok: &dyn Fn() -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !ok() {
+            assert!(Instant::now() < deadline, "{what}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    // polkitd goes away.
+    drop(first);
+    wait_for("no bus once the Authority is gone", &|| {
+        agent.status() == Status::NoBus
+    });
+    // A new polkitd takes the name: registered with again.
+    let (second, heard_second) = stand_in(&bus, name, false);
+    wait_for("registered with the new owner", &|| {
+        heard_second
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(m, kind, session, _, path)| {
+                m == "register"
+                    && kind == "unix-session"
+                    && session == "made-up-session-7"
+                    && path == PATH
+            })
+    });
+    wait_for("registered again", &|| agent.status() == Status::Registered);
+    // The new owner is served: its Begin reaches the agent (it waits for the prompt;
+    // the agent is dropped, which cancels it).
+    let agent_names: Vec<String> = {
+        let dbus = zbus::blocking::fdo::DBusProxy::new(&second).unwrap();
+        let own = second.unique_name().unwrap().to_string();
+        dbus.list_names()
+            .unwrap()
+            .into_iter()
+            .map(|n| n.to_string())
+            .filter(|n| n.starts_with(':') && *n != own)
+            .collect()
+    };
+    let calls: Vec<_> = agent_names
+        .iter()
+        .map(|t| {
+            begin(
+                &second,
+                Some(t.clone()),
+                "made-up-cookie-r",
+                "m",
+                vec![user(4001)],
+            )
+        })
+        .collect();
+    wait_for("the new owner's request is pending", &|| {
+        agent.take().iter().any(is_prompt)
+    });
+    drop(agent);
+    for call in calls {
+        let _ = call.join();
+    }
+}

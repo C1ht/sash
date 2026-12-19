@@ -469,6 +469,9 @@ enum Input {
         generation: u64,
         line: helper::Line,
     },
+    /// The Authority's bus name changed owner (polkitd restarted or went away): the
+    /// new unique name, or None.
+    AuthorityOwner(Option<String>),
     Shutdown,
 }
 
@@ -674,7 +677,7 @@ impl Setup {
         self,
         inbox: Sender<Input>,
         events: Arc<Mutex<Vec<Event>>>,
-        status: &Mutex<Status>,
+        status: &Arc<Mutex<Status>>,
         wake: Box<dyn Fn() + Send>,
     ) -> Option<Worker> {
         let set = |s: Status| *status.lock().unwrap() = s;
@@ -748,9 +751,16 @@ impl Setup {
             }
         };
         set(Status::Registered);
+        // polkitd restarting forgets every agent: its new owner is registered with
+        // again (P1's known limit, fixed 2026-12-19).
+        if let Some(name) = &registration {
+            watch_authority(&self.connection, name, inbox.clone());
+        }
         Some(Worker {
             connection: self.connection,
             registration,
+            caller,
+            status: status.clone(),
             session: self.session,
             mode: self.mode,
             env: self.env,
@@ -762,6 +772,31 @@ impl Setup {
             next_generation: 1,
         })
     }
+}
+
+/// Follows the Authority's owner on its own thread; each change goes to the worker.
+/// Ends when the connection or the worker goes away.
+fn watch_authority(connection: &zbus::blocking::Connection, name: &str, inbox: Sender<Input>) {
+    let Ok(dbus) = zbus::blocking::fdo::DBusProxy::new(connection) else {
+        return;
+    };
+    let Ok(changes) = dbus.receive_name_owner_changed_with_args(&[(0, name)]) else {
+        return;
+    };
+    let _ = std::thread::Builder::new()
+        .name("sash-polkit-owner".into())
+        .spawn(move || {
+            for change in changes {
+                let Ok(args) = change.args() else {
+                    continue;
+                };
+                let owner = Option::<zbus::names::UniqueName>::from(args.new_owner().clone())
+                    .map(|n| n.to_string());
+                if inbox.send(Input::AuthorityOwner(owner)).is_err() {
+                    break;
+                }
+            }
+        });
 }
 
 /// polkit's subject for a login session: ("unix-session", {"session-id": <s>}).
@@ -790,6 +825,9 @@ struct Worker {
     connection: zbus::blocking::Connection,
     /// The Authority's bus name, when registered.
     registration: Option<String>,
+    /// Who may call the agent (the Authority's current owner).
+    caller: Arc<Mutex<Caller>>,
+    status: Arc<Mutex<Status>>,
     session: String,
     mode: helper::Mode,
     env: Env,
@@ -872,6 +910,7 @@ impl Worker {
                 generation,
                 line,
             } => self.line(id, generation, line, out),
+            Input::AuthorityOwner(owner) => self.authority_owner(owner, out),
             Input::Shutdown => {}
         }
     }
@@ -1002,6 +1041,42 @@ impl Worker {
     }
 
     /// Removes the request, closes its conversation and answers polkitd.
+    /// polkitd went away (its requests are gone with it) or came back (registered
+    /// with again, answering only its new owner).
+    fn authority_owner(&mut self, owner: Option<String>, out: &mut Vec<Event>) {
+        let Some(name) = self.registration.clone() else {
+            return;
+        };
+        let ids: Vec<u64> = self.pending.keys().copied().collect();
+        for id in ids {
+            self.end(id, Answer::Cancelled);
+            out.push(Event::Cancelled { id });
+        }
+        let set = |s: Status| *self.status.lock().unwrap() = s;
+        let Some(owner) = owner else {
+            *self.caller.lock().unwrap() = Caller::Nobody;
+            set(Status::NoBus);
+            return;
+        };
+        *self.caller.lock().unwrap() = Caller::Only(owner);
+        let result = self.connection.call_method(
+            Some(name.as_str()),
+            AUTHORITY_PATH,
+            Some(AUTHORITY_INTERFACE),
+            "RegisterAuthenticationAgent",
+            &(subject(&self.session), self.env.locale.as_str(), PATH),
+        );
+        match result {
+            Ok(_) => set(Status::Registered),
+            Err(e) => {
+                *self.caller.lock().unwrap() = Caller::Nobody;
+                let taken = matches!(&e, zbus::Error::MethodError(n, _, _)
+                    if n.as_str().starts_with("org.freedesktop.PolicyKit1.Error"));
+                set(if taken { Status::Taken } else { Status::NoBus });
+            }
+        }
+    }
+
     fn end(&mut self, id: u64, answer: Answer) {
         if let Some(p) = self.pending.remove(&id) {
             if let Some((_, session)) = p.session {
