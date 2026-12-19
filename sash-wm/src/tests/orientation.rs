@@ -52,7 +52,7 @@ fn ask<T: Send + 'static>(
 /// and `transform`, the layout on its logical size.
 fn turn(h: &mut Harness, mode: (i32, i32), scale: f64, transform: Transform) {
     let state = &mut h.server.state;
-    let output = state.output.clone().expect("output");
+    let output = state.output().cloned().expect("output");
     crate::output::set_size(&output, mode.into());
     state.set_output_transform(transform);
     // Lays out on the logical size whatever changed.
@@ -86,7 +86,7 @@ fn the_logical_output_turns_and_its_edges_stay_pinned() {
             for transform in TRANSFORMS {
                 turn(&mut harness, mode, scale, transform);
                 let state = &harness.server.state;
-                let output = state.output.as_ref().unwrap();
+                let output = state.output().unwrap();
                 let upright = swapped(mode, transform);
                 let what = format!("{mode:?} x{scale} {transform:?}");
                 assert_eq!(crate::output::transform_of(output), transform, "{what}");
@@ -158,7 +158,7 @@ fn tiles_cover_the_turned_output_with_exact_gaps() {
                                 .physical
                         })
                         .collect();
-                    let o = crate::output::physical_size(state.output.as_ref().unwrap());
+                    let o = crate::output::physical_size(state.output().unwrap());
                     (rects, (o.w, o.h))
                 });
                 let (outer, inner) = (physical_gap(13, scale), physical_gap(8, scale));

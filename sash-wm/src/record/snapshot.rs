@@ -86,7 +86,7 @@ fn windows(state: &Sash) -> Json {
 pub fn layout_json(state: &Sash) -> Json {
     let layout = &state.windows.layout;
     let area = layout.area();
-    Json::obj([
+    let mut snapshot = Json::obj([
         ("output", vec![area.w.into(), area.h.into()].into()),
         ("gap", layout.gaps().inner.into()),
         ("outer_gap", layout.gaps().outer.into()),
@@ -104,7 +104,23 @@ pub fn layout_json(state: &Sash) -> Json {
         ("focus", layout.focused().into()),
         ("windows", windows(state)),
         ("tree", tree(state)),
-    ])
+    ]);
+    // Several monitors (M1.7): their arrangement, global [x, y, w, h] each, in order
+    // (the first is the primary); this snapshot's layout is the focus monitor's. Left
+    // out with one monitor, so single-output bundles are as before (and bundles with
+    // no such field replay as one output).
+    let monitors = state.windows.monitors();
+    if monitors.len() > 1
+        && let Json::Obj(fields) = &mut snapshot
+    {
+        let rects: Vec<Json> = monitors.iter().map(|m| m.global().into()).collect();
+        fields.push(("monitors".into(), rects.into()));
+        fields.push((
+            "focus_monitor".into(),
+            (state.windows.focus_monitor() as u64).into(),
+        ));
+    }
+    snapshot
 }
 
 /// A bundle's state.json: the layout tree, every window, z-order, focus, the window
@@ -145,17 +161,13 @@ pub fn state_json(state: &Sash) -> Json {
         .popups
         .grab_root()
         .and_then(|root| state.windows.by_surface(&root).map(|m| m.id));
-    let output = state
-        .output
-        .as_ref()
-        .and_then(|o| o.current_mode())
-        .map(|m| {
-            Json::obj([
-                ("width", m.size.w.into()),
-                ("height", m.size.h.into()),
-                ("refresh_mhz", m.refresh.into()),
-            ])
-        });
+    let output = state.output().and_then(|o| o.current_mode()).map(|m| {
+        Json::obj([
+            ("width", m.size.w.into()),
+            ("height", m.size.h.into()),
+            ("refresh_mhz", m.refresh.into()),
+        ])
+    });
     Json::obj([
         ("modifier", format!("{:?}", state.keybinds.modifier).into()),
         ("output_mode", output.into()),

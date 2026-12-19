@@ -27,11 +27,14 @@
     version 18 adds capture_sessions; version 19 adds start_file_chooser (the file
     dialog); version 20 adds the dock menu's window previews (set_menu_preview,
     clear_menu_previews, menu_preview_placed) and show_app_windows; version 21 adds
-    the screenshot tool's windows (screenshot_window, take_window_screenshot). Versions
-    14 and 15 are other features' numbers.
+    the screenshot tool's windows (screenshot_window, take_window_screenshot); version
+    22 adds get_output and sash_shell_output_v1 (more than one monitor: each monitor's
+    workspaces, layout, windows and screenshots; the version 16 and 7 events and
+    requests on sash_shell_v1 keep meaning the primary monitor). Versions 14 and 15 are
+    other features' numbers.
   </description>
 
-  <interface name="sash_shell_v1" version="21">
+  <interface name="sash_shell_v1" version="22">
     <description summary="window state and actions for the shell">
       Bound once by the shell. Right after the bind, sash-wm sends window_state
       for every listed window. Unknown identifiers in requests are ignored.
@@ -619,6 +622,153 @@
       </description>
       <arg name="id" type="uint"/>
       <arg name="identifier" type="string"/>
+    </request>
+
+    <request name="get_output" since="22">
+      <description summary="a monitor's own state and actions">
+        Makes a sash_shell_output_v1 for the monitor showing `output`. Its events
+        follow at once (then done) and on every change. An output that is not one
+        of sash-wm's monitors (gone, or not bound by this client) gets an object
+        that never sends anything; its requests are ignored. Several objects for
+        one output each get every event.
+      </description>
+      <arg name="id" type="new_id" interface="sash_shell_output_v1"/>
+      <arg name="output" type="object" interface="wl_output"/>
+    </request>
+  </interface>
+
+  <interface name="sash_shell_output_v1" version="1">
+    <description summary="one monitor's workspaces, layout, windows and screenshots">
+      For the shell only (made by sash_shell_v1.get_output). Every event is sent
+      after the object is made and when its value changes; a batch of changes ends
+      with done, and the shell applies them together. Window identifiers are those
+      of ext_foreign_toplevel_handle_v1; titles and app ids come from there.
+
+      Version 1 (multi-monitor M1, docs/multi-monitor-plan.md section 4).
+    </description>
+
+    <request name="destroy" type="destructor">
+      <description summary="stop receiving events"/>
+    </request>
+
+    <event name="connector">
+      <description summary="the connector's name (as wl_output.name)"/>
+      <arg name="name" type="string"/>
+    </event>
+
+    <event name="number">
+      <description summary="the monitor's number, 1-based, as Identify and Settings show it"/>
+      <arg name="number" type="uint"/>
+    </event>
+
+    <event name="primary">
+      <description summary="whether this is the primary monitor (1) or not (0)">
+        The primary holds the tray, the banners and the desktop items.
+      </description>
+      <arg name="primary" type="uint"/>
+    </event>
+
+    <event name="active">
+      <description summary="whether this is the active monitor (1) or not (0)">
+        The active monitor is the one of the last real input (pointer motion, a
+        focus move): the launcher, the OSDs and the switchers go there.
+      </description>
+      <arg name="active" type="uint"/>
+    </event>
+
+    <event name="workspaces">
+      <description summary="this monitor's workspaces">
+        As sash_shell_v1.workspaces, for this monitor.
+      </description>
+      <arg name="count" type="uint"/>
+      <arg name="active" type="uint"/>
+    </event>
+
+    <event name="layout">
+      <description summary="this monitor's shown workspace's mode">
+        As sash_shell_v1.layout, for this monitor.
+      </description>
+      <arg name="layout" type="uint" enum="sash_shell_v1.layout"/>
+    </event>
+
+    <event name="window">
+      <description summary="a window on this monitor and its workspace">
+        Sent for every window on this monitor after the object is made, and when a
+        window comes to this monitor or changes workspace on it.
+      </description>
+      <arg name="identifier" type="string"/>
+      <arg name="workspace" type="uint"/>
+    </event>
+
+    <event name="window_left">
+      <description summary="a window is no longer on this monitor">
+        It moved to another monitor (whose object then sends window) or was
+        closed.
+      </description>
+      <arg name="identifier" type="string"/>
+    </event>
+
+    <event name="screenshot">
+      <description summary="a screenshot of this monitor">
+        As sash_shell_v1.screenshot, for this monitor: Print's frozen picture of
+        every monitor comes one per monitor (each with its own screenshot_window
+        events first), a take_screenshot made here comes here. Not followed by
+        done.
+      </description>
+      <arg name="id" type="uint"/>
+      <arg name="kind" type="uint" enum="sash_shell_v1.screenshot_kind"/>
+      <arg name="picture" type="fd"/>
+      <arg name="width" type="int"/>
+      <arg name="height" type="int"/>
+    </event>
+
+    <event name="screenshot_window">
+      <description summary="a window the screenshot tool can point at, on this monitor">
+        As sash_shell_v1.screenshot_window, before this object's screenshot event.
+      </description>
+      <arg name="identifier" type="string"/>
+      <arg name="x" type="int"/>
+      <arg name="y" type="int"/>
+      <arg name="width" type="int"/>
+      <arg name="height" type="int"/>
+    </event>
+
+    <event name="done">
+      <description summary="the end of a batch of changes"/>
+    </event>
+
+    <request name="activate_workspace">
+      <description summary="show a workspace on this monitor">
+        As sash_shell_v1.activate_workspace, on this monitor.
+      </description>
+      <arg name="index" type="uint"/>
+    </request>
+
+    <request name="set_layout">
+      <description summary="tile or float every window on this monitor's shown workspace">
+        As sash_shell_v1.set_layout, on this monitor.
+      </description>
+      <arg name="layout" type="uint" enum="sash_shell_v1.layout"/>
+    </request>
+
+    <request name="move_to_workspace">
+      <description summary="send a window to a workspace of this monitor">
+        As sash_shell_v1.move_to_workspace, and the window (with its dialogs) moves
+        to this monitor first if it is on another one. Unknown identifiers are
+        ignored.
+      </description>
+      <arg name="identifier" type="string"/>
+      <arg name="index" type="uint"/>
+    </request>
+
+    <request name="take_screenshot">
+      <description summary="a screenshot of this monitor">
+        As sash_shell_v1.take_screenshot, answered on this object (screenshot) or
+        with sash_shell_v1.screenshot_failed. A window shot is of the focused
+        window.
+      </description>
+      <arg name="id" type="uint"/>
+      <arg name="kind" type="uint" enum="sash_shell_v1.screenshot_kind"/>
     </request>
   </interface>
 

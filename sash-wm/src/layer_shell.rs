@@ -81,8 +81,11 @@ pub struct LayerEntry {
     /// The next commit without a buffer gets a configure (after creation and after an
     /// unmap).
     needs_configure: bool,
-    /// Where it is placed (the configured size).
+    /// Where it is placed (the configured size), in its monitor's coordinates.
     pub rect: Rect,
+    /// The monitor it is on (monitors.rs): the output it named, else the active
+    /// monitor when it was made (plan, section 3.3).
+    pub monitor: crate::monitors::MonitorId,
 }
 
 #[derive(Default)]
@@ -92,8 +95,9 @@ pub struct Layers {
     next_map: u64,
     /// The surface an on_demand click gave the keyboard to.
     pub on_demand: Option<LayerId>,
-    /// The mapped surfaces last given to the layout (to skip unchanged commits).
-    applied: Vec<LayerSurface>,
+    /// The mapped surfaces last given to each monitor's layout (to skip unchanged
+    /// commits).
+    applied: std::collections::BTreeMap<crate::monitors::MonitorId, Vec<LayerSurface>>,
 }
 
 impl Layers {
@@ -107,9 +111,14 @@ impl Layers {
         self.entries.iter().find(|e| e.id == id)
     }
 
-    /// Mapped surfaces of `level`, bottom to top.
-    fn stacked(&self, level: Level) -> Vec<&LayerEntry> {
-        let pure: Vec<LayerSurface> = self.entries.iter().filter_map(pure_mapped).collect();
+    /// Mapped surfaces of `level` on monitor `monitor`, bottom to top.
+    fn stacked(&self, level: Level, monitor: crate::monitors::MonitorId) -> Vec<&LayerEntry> {
+        let pure: Vec<LayerSurface> = self
+            .entries
+            .iter()
+            .filter(|e| e.monitor == monitor)
+            .filter_map(pure_mapped)
+            .collect();
         layers::stack(&pure, level)
             .into_iter()
             .filter_map(|id| self.by_id(id))
@@ -246,17 +255,32 @@ impl WlrLayerShellHandler for Sash {
             .iter()
             .filter(|e| e.client == client)
             .count();
-        let ours = output
-            .as_ref()
-            .is_none_or(|o| self.output.as_ref().is_some_and(|ours| ours.owns(o)));
+        // The output it names, else the active monitor (plan, section 3.3).
+        let monitor = match &output {
+            None => Some(self.windows.active().id),
+            Some(o) => self
+                .windows
+                .monitors()
+                .iter()
+                .find(|m| m.output.as_ref().is_some_and(|ours| ours.owns(o)))
+                .map(|m| m.id),
+        };
+        let ours = monitor.is_some();
+        let monitor = monitor.unwrap_or(self.windows.active().id);
+        let on_monitor = self
+            .layers
+            .entries
+            .iter()
+            .filter(|e| e.monitor == monitor)
+            .count();
         let refusal = if namespace.len() > NAMESPACE {
             Some("namespace too long")
         } else if of_client >= PER_CLIENT {
             Some("too many layer surfaces for this client")
-        } else if self.layers.entries.len() >= PER_OUTPUT {
+        } else if on_monitor >= PER_OUTPUT {
             Some("too many layer surfaces on the output")
         } else if !ours {
-            Some("not on sash-wm's output")
+            Some("not on one of sash-wm's outputs")
         } else {
             None
         };
@@ -282,6 +306,7 @@ impl WlrLayerShellHandler for Sash {
             mapped: None,
             needs_configure: true,
             rect: Rect::default(),
+            monitor,
         });
     }
 
@@ -354,11 +379,11 @@ impl Sash {
         match (has_buffer, mapped) {
             (true, None) => {
                 self.layers.next_map += 1;
-                let entry = &mut self.layers.entries[index];
-                entry.mapped = Some(self.layers.next_map);
-                if let Some(output) = &self.output {
+                if let Some(output) = self.layer_output(index) {
                     output.enter(surface);
                 }
+                let entry = &mut self.layers.entries[index];
+                entry.mapped = Some(self.layers.next_map);
                 record!(
                     self,
                     "layer_map",
@@ -374,12 +399,12 @@ impl Sash {
                 self.sync_keyboard_focus();
             }
             (false, Some(_)) => {
+                if let Some(output) = self.layer_output(index) {
+                    output.leave(surface);
+                }
                 let entry = &mut self.layers.entries[index];
                 entry.mapped = None;
                 entry.needs_configure = true;
-                if let Some(output) = &self.output {
-                    output.leave(surface);
-                }
                 record!(self, "layer_unmap", "layer" => id.0);
                 tracing::debug!(id = id.0, "layer surface unmapped");
                 if self.layers.on_demand == Some(id) {
@@ -394,44 +419,97 @@ impl Sash {
                 self.sync_keyboard_focus();
             }
         }
-        self.request_redraw();
+        // Only its own output draws again (M1.1).
+        match self.layers.by_surface(surface) {
+            Some(i) => self.request_redraw_on(self.layer_monitor(&self.layers.entries[i])),
+            None => self.request_redraw(),
+        }
         true
     }
 
-    /// Places every layer surface again, gives the usable area to the layout when the
-    /// mapped surfaces changed, and configures the surfaces whose size changed.
+    /// Places every layer surface again, gives each monitor's usable area to its layout
+    /// when its mapped surfaces changed, and configures the surfaces whose size changed.
     pub fn update_layers(&mut self) {
         self.layers.entries.retain(|e| e.handle.alive());
-        let output = self.windows.layout.output();
-        let mapped: Vec<LayerSurface> =
-            self.layers.entries.iter().filter_map(pure_mapped).collect();
-        if mapped != self.layers.applied {
-            self.layers.applied = mapped.clone();
-            self.set_layer_surfaces(mapped.clone());
-        }
-        // Unmapped surfaces waiting for a configure are placed as if mapped after all
-        // others: their own reservation does not move anything until they map.
-        let mut all = mapped;
-        let mut serial = self.layers.next_map;
-        for entry in self.layers.entries.iter().filter(|e| e.mapped.is_none()) {
-            serial += 1;
-            all.push(pure(entry, serial));
-        }
-        let arrangement = layers::arrange(output, &all);
-        for entry in &mut self.layers.entries {
-            let Some(rect) = arrangement.rect_of(entry.id) else {
-                continue;
-            };
-            let resized = (rect.w, rect.h) != (entry.rect.w, entry.rect.h);
-            entry.rect = rect;
-            if resized && !entry.needs_configure {
-                entry
-                    .handle
-                    .with_pending_state(|state| state.size = Some((rect.w, rect.h).into()));
-                entry.handle.send_pending_configure();
-                record!(self, "layer_configure", "layer" => entry.id.0, "w" => rect.w, "h" => rect.h);
+        // A surface on a monitor that is gone is sent `closed` (the protocol allows it).
+        let ids: Vec<crate::monitors::MonitorId> =
+            self.windows.monitors().iter().map(|m| m.id).collect();
+        self.layers.entries.retain(|e| {
+            let keep = ids.contains(&e.monitor);
+            if !keep {
+                e.handle.send_close();
+            }
+            keep
+        });
+        for (m, monitor) in ids.iter().copied().enumerate() {
+            let output = self.windows.monitor(m).layout.output();
+            let mapped: Vec<LayerSurface> = self
+                .layers
+                .entries
+                .iter()
+                .filter(|e| e.monitor == monitor)
+                .filter_map(pure_mapped)
+                .collect();
+            if self.layers.applied.get(&monitor) != Some(&mapped) {
+                self.layers.applied.insert(monitor, mapped.clone());
+                self.set_monitor_layer_surfaces(m, mapped.clone());
+            }
+            // Unmapped surfaces waiting for a configure are placed as if mapped after all
+            // others: their own reservation does not move anything until they map.
+            let mut all = mapped;
+            let mut serial = self.layers.next_map;
+            for entry in self
+                .layers
+                .entries
+                .iter()
+                .filter(|e| e.monitor == monitor && e.mapped.is_none())
+            {
+                serial += 1;
+                all.push(pure(entry, serial));
+            }
+            let arrangement = layers::arrange(output, &all);
+            for entry in self
+                .layers
+                .entries
+                .iter_mut()
+                .filter(|e| e.monitor == monitor)
+            {
+                let Some(rect) = arrangement.rect_of(entry.id) else {
+                    continue;
+                };
+                let resized = (rect.w, rect.h) != (entry.rect.w, entry.rect.h);
+                entry.rect = rect;
+                if resized && !entry.needs_configure {
+                    entry
+                        .handle
+                        .with_pending_state(|state| state.size = Some((rect.w, rect.h).into()));
+                    entry.handle.send_pending_configure();
+                    record!(self, "layer_configure", "layer" => entry.id.0, "w" => rect.w, "h" => rect.h);
+                }
             }
         }
+        self.layers.applied.retain(|id, _| ids.contains(id));
+    }
+
+    /// The index of the monitor a layer surface is on (the primary if it is gone).
+    pub(crate) fn layer_monitor(&self, entry: &LayerEntry) -> usize {
+        self.windows
+            .monitors()
+            .iter()
+            .position(|m| m.id == entry.monitor)
+            .unwrap_or(0)
+    }
+
+    /// The output of the monitor layer surface `index` is on.
+    fn layer_output(&self, index: usize) -> Option<smithay::output::Output> {
+        let m = self.layer_monitor(&self.layers.entries[index]);
+        self.windows.monitor(m).output.clone()
+    }
+
+    /// The monitor a layer surface (by its root wl_surface) is on.
+    pub fn layer_surface_monitor(&self, root: &WlSurface) -> Option<usize> {
+        let entry = &self.layers.entries[self.layers.by_surface(root)?];
+        Some(self.layer_monitor(entry))
     }
 
     /// The mapped layer surface holding the keyboard exclusively: top-most layer
@@ -521,31 +599,36 @@ impl Sash {
     }
 
     /// The topmost layer surface (or its popup) at `location` on `levels`, tried in
-    /// that order, and the surface hit with its global origin.
+    /// that order, and the surface hit with its origin (global for a global caller;
+    /// `Sash::localize`).
     fn layer_hit(&self, location: Point<f64, Logical>, levels: &[Level]) -> Option<LayerHit> {
+        let at = self.localize(location)?;
+        let monitor = self.windows.monitor(at.monitor).id;
+        let location = at.local;
+        let shift = at.shift;
         for level in levels {
-            let stacked = self.layers.stacked(*level);
+            let stacked = self.layers.stacked(*level, monitor);
             // Popups of a layer are above all its surfaces.
             for entry in stacked.iter().rev() {
                 for (popup, origin) in layer_popups(entry) {
-                    if let Some((surface, at)) = under_from_surface_tree(
+                    if let Some((surface, found)) = under_from_surface_tree(
                         popup.wl_surface(),
                         location,
                         origin,
                         WindowSurfaceType::ALL,
                     ) {
-                        return Some((entry.id, (surface, at.to_f64())));
+                        return Some((entry.id, (surface, found.to_f64() + shift)));
                     }
                 }
             }
             for entry in stacked.iter().rev() {
-                if let Some((surface, at)) = under_from_surface_tree(
+                if let Some((surface, found)) = under_from_surface_tree(
                     entry.handle.wl_surface(),
                     location,
                     draw_origin(entry),
                     WindowSurfaceType::ALL,
                 ) {
-                    return Some((entry.id, (surface, at.to_f64())));
+                    return Some((entry.id, (surface, found.to_f64() + shift)));
                 }
             }
         }
@@ -553,28 +636,34 @@ impl Sash {
     }
 
     /// A layer surface above the windows at `location`: overlay, and top unless a
-    /// fullscreen window covers it.
+    /// fullscreen window covers that monitor.
     pub fn layer_above(&self, location: Point<f64, Logical>) -> Option<LayerHit> {
-        if self.windows.layout.fullscreen().is_some() {
-            self.layer_hit(location, &[Level::Overlay])
+        let at = self.localize(location)?;
+        let found = if self.windows.layout.fullscreen().is_some() {
+            self.layer_hit(at.local, &[Level::Overlay])
         } else {
-            self.layer_hit(location, &[Level::Overlay, Level::Top])
-        }
+            self.layer_hit(at.local, &[Level::Overlay, Level::Top])
+        };
+        found.map(|(id, (s, o))| (id, (s, o + at.shift)))
     }
 
     /// A layer surface below the windows at `location` (none under a fullscreen
     /// window, which covers the output).
     pub fn layer_below(&self, location: Point<f64, Logical>) -> Option<LayerHit> {
+        let at = self.localize(location)?;
         if self.windows.layout.fullscreen().is_some() {
             return None;
         }
-        self.layer_hit(location, &[Level::Bottom, Level::Background])
+        self.layer_hit(at.local, &[Level::Bottom, Level::Background])
+            .map(|(id, (s, o))| (id, (s, o + at.shift)))
     }
 
-    /// Mapped surfaces of `level` to draw, top first, each with its popups first:
-    /// (popups with their origins, the surface, its origin).
+    /// Mapped surfaces of `level` on the monitor being drawn (the view; else the focus
+    /// monitor) to draw, top first, each with its popups first: (popups with their
+    /// origins, the surface, its origin), in that monitor's coordinates.
     pub fn layers_to_draw(&self, level: Level) -> Vec<(WlSurface, Point<i32, Logical>)> {
-        let stacked = self.layers.stacked(level);
+        let monitor = self.windows.id;
+        let stacked = self.layers.stacked(level, monitor);
         let mut out: Vec<(WlSurface, Point<i32, Logical>)> = Vec::new();
         for entry in stacked.iter().rev() {
             out.extend(
@@ -589,11 +678,13 @@ impl Sash {
         out
     }
 
-    /// Global origin of a layer surface's buffer, if `root` is a mapped one (popup
-    /// placement).
-    pub fn layer_origin(&self, root: &WlSurface) -> Option<Point<i32, Logical>> {
+    /// The monitor and the origin of a layer surface's buffer in that monitor's
+    /// coordinates, if `root` is a mapped one (popup placement).
+    pub fn layer_origin(&self, root: &WlSurface) -> Option<(usize, Point<i32, Logical>)> {
         let entry = &self.layers.entries[self.layers.by_surface(root)?];
-        entry.mapped.map(|_| draw_origin(entry))
+        entry
+            .mapped
+            .map(|_| (self.layer_monitor(entry), draw_origin(entry)))
     }
 
     /// Whether `surface` is a layer surface, mapped or still before its first buffer,
@@ -612,10 +703,23 @@ impl Sash {
             .is_some_and(|root| self.layers.by_surface(&root).is_some())
     }
 
+    #[cfg(test)]
     /// Every mapped layer surface and its popups (frame callbacks).
     pub fn layer_surfaces_shown(&self) -> Vec<WlSurface> {
+        self.layer_surfaces_shown_on(None)
+    }
+
+    /// The mapped layer surfaces of monitor `m` with their popups (every monitor's with
+    /// None).
+    pub fn layer_surfaces_shown_on(&self, m: Option<usize>) -> Vec<WlSurface> {
         let mut out = Vec::new();
-        for entry in self.layers.entries.iter().filter(|e| e.mapped.is_some()) {
+        for entry in self
+            .layers
+            .entries
+            .iter()
+            .filter(|e| e.mapped.is_some())
+            .filter(|e| m.is_none_or(|m| self.layer_monitor(e) == m))
+        {
             out.push(entry.handle.wl_surface().clone());
             out.extend(
                 layer_popups(entry)

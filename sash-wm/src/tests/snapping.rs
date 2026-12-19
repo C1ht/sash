@@ -168,7 +168,7 @@ fn client_maximize_on_a_tiled_and_a_floating_window() {
             "ignored on a tiled window"
         );
         server.on_server(|h| {
-            h.server.state.windows.layout.focus(WindowId(1));
+            h.server.state.windows.focus(WindowId(1));
             h.maximize_button(1);
             assert_eq!(
                 h.mode_of(1),

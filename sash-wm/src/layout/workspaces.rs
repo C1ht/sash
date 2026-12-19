@@ -135,6 +135,29 @@ impl Workspaces {
         if from == to {
             return false;
         }
+        let (taken, focused) = self.take_family(window);
+        let target = &mut self.list[to];
+        for (w, departing) in taken {
+            target.adopt(w, departing);
+        }
+        if let Some(focused) = focused {
+            target.focus(focused);
+        }
+        self.normalize();
+        true
+    }
+
+    /// Takes a window out with its dialogs (windows whose parent chain leads to it; a
+    /// dialog goes with the window at the top of its chain), parents before their
+    /// dialogs, and which of them was focused there. Its workspace stays as it is
+    /// (the caller normalizes). Nothing if the window is not here.
+    pub fn take_family(
+        &mut self,
+        window: WindowId,
+    ) -> (Vec<(WindowId, super::monitor::Departing)>, Option<WindowId>) {
+        let Some(from) = self.workspace_of(window) else {
+            return (Vec::new(), None);
+        };
         let source = &self.list[from];
         // The top of the parent chain (a dialog goes with its parent).
         let mut root = window;
@@ -166,15 +189,31 @@ impl Workspaces {
                 taken.push((*w, departing));
             }
         }
-        let target = &mut self.list[to];
-        for (w, departing) in taken.into_iter().rev() {
-            target.adopt(w, departing);
+        taken.reverse();
+        (taken, focused)
+    }
+
+    /// Puts windows taken with `take_family` (from another monitor: monitors.rs) on
+    /// the shown workspace: the first (the family's top) at `point` if it is a tile
+    /// (`MonitorLayout::adopt_at`), the rest as `adopt` places them; `focused` is
+    /// focused. The caller normalizes.
+    pub fn adopt_family(
+        &mut self,
+        taken: Vec<(WindowId, super::monitor::Departing)>,
+        point: Option<(i32, i32)>,
+        focused: Option<WindowId>,
+    ) {
+        let target = &mut self.list[self.active];
+        for (i, (w, departing)) in taken.into_iter().enumerate() {
+            if i == 0 {
+                target.adopt_at(w, departing, point);
+            } else {
+                target.adopt(w, departing);
+            }
         }
         if let Some(focused) = focused {
             target.focus(focused);
         }
-        self.normalize();
-        true
     }
 
     /// The dynamic rule: every workspace but the shown one and the last has a window;
@@ -250,7 +289,6 @@ impl Workspaces {
     }
 
     /// The mode new workspaces start in (see `set_new_mode`).
-    #[cfg_attr(not(test), expect(dead_code, reason = "tests read it"))]
     pub fn new_mode(&self) -> Mode {
         self.new_mode
     }

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! wl_output: the single output sash-wm shows its windows on.
+//! wl_output: the outputs sash-wm shows its windows on, one per monitor (monitors.rs).
 //!
 //! Its scale (Scale S1, owner 2026-12-17): 1, 1.25, 1.5, 1.75 or 2. It is the kept
 //! `monitor.scale` setting (Scale S3, display_mode.rs), or in debug builds what
@@ -185,9 +185,20 @@ pub fn create(state: &mut Sash, name: &str, size: Size<i32, Physical>) -> Output
     let output = Output::new(name.into(), properties);
     output.create_global::<Sash>(&state.display_handle);
     set_size(&output, size);
-    state.space.map_output(&output, (0, 0));
-    state.output = Some(output.clone());
+    add(state, &output);
     output
+}
+
+/// Adds `output` as a monitor (monitors.rs): the first output takes the monitor that
+/// was there from the start; later ones go to the right of the arrangement. It is
+/// mapped in the Space at its origin and laid out on its logical size.
+fn add(state: &mut Sash, output: &Output) {
+    let m = state.windows.add_monitor(output.clone());
+    let origin = state.windows.monitor(m).origin;
+    state.space.map_output(output, origin);
+    if m > 0 {
+        state.set_monitor_area(m, logical_size(output));
+    }
 }
 
 /// Creates the output for a real display (DRM): its connector name, physical size in
@@ -209,8 +220,7 @@ pub fn create_physical(state: &mut Sash, name: &str, size_mm: (i32, i32), mode: 
     );
     // The kept transform is applied with the settings (load_settings).
     output.set_preferred(mode);
-    state.space.map_output(&output, (0, 0));
-    state.output = Some(output.clone());
+    add(state, &output);
     output
 }
 

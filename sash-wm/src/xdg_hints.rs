@@ -104,7 +104,7 @@ impl Sash {
     /// When focus moved to a window that has a modal dialog shown, the dialog takes
     /// focus (and is raised); called before keyboard focus is given out.
     pub fn keep_focus_on_modal_dialogs(&mut self) {
-        let focused = self.windows.layout.focused();
+        let focused = self.windows.focused();
         if std::mem::replace(&mut self.xdg_hints.last_focus, focused) == focused {
             return;
         }
@@ -123,7 +123,7 @@ impl Sash {
         }
         record!(self, "modal_focus", "from" => start, "to" => target);
         let fullscreen = self.windows.layout.fullscreen();
-        self.windows.layout.focus(target);
+        self.windows.focus(target);
         self.xdg_hints.last_focus = Some(target);
         if self.windows.layout.fullscreen() != fullscreen {
             // Focus ended a fullscreen window: that needs configures (arrange gives

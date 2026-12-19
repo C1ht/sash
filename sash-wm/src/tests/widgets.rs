@@ -92,6 +92,7 @@ fn spec() -> PanelSpec {
         margins: None,
         namespace: NAMESPACE.into(),
         keyboard: Keyboard::OnDemand,
+        output: None,
     }
 }
 

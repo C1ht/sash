@@ -32,6 +32,7 @@ mod lock_screen;
 mod look;
 mod menu_previews;
 mod motion;
+mod multi_monitor;
 mod new_instances;
 mod night_light;
 mod orientation;

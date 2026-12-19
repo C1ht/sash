@@ -106,6 +106,7 @@ use crate::{
         settings::sash_settings_v1::{self, SashSettingsV1},
         shell::{
             sash_dismiss_grab_v1::{self, SashDismissGrabV1},
+            sash_shell_output_v1::{self, SashShellOutputV1},
             sash_shell_v1::{self, SashShellV1},
         },
         system_monitor::sash_system_monitor_v1::{self, SashSystemMonitorV1},
@@ -115,6 +116,24 @@ use crate::{
 
 /// A surface of the app.
 pub type SurfaceId = u32;
+
+/// An output (a monitor; multi-monitor M1): stable while it is connected.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct OutputId(pub u32);
+
+/// What the app knows of an output (`Event::Outputs`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct OutputInfo {
+    pub id: OutputId,
+    /// The connector's name ("" until sash-wm says it).
+    pub connector: String,
+    /// The display's number in Settings (1 for the primary; 0 until said).
+    pub number: u32,
+    /// The primary monitor (the tray, banners; sash_shell_output_v1.primary).
+    pub primary: bool,
+    /// The monitor that had the last input (the launcher, switchers).
+    pub active: bool,
+}
 
 /// A window in the compositor's list, named by sash-ui (stable while it exists).
 pub type WindowKey = u64;
@@ -160,6 +179,9 @@ pub enum ShellEvent {
     Locked {
         surface: SurfaceId,
     },
+    /// The lock's surfaces on the other outputs (multi-monitor M1), told just before
+    /// `Locked`: drawn once configured, gone with the lock.
+    LockSurfaces(Vec<SurfaceId>),
     /// The compositor refused the lock, or ended it (the lock surface is gone).
     LockFinished,
     /// A media or level key (sash_shell_v1.media_key).
@@ -342,6 +364,7 @@ impl std::fmt::Debug for ShellEvent {
             ShellEvent::ToggleLauncher { serial } => write!(f, "ToggleLauncher({serial})"),
             ShellEvent::Dismissed { surface } => write!(f, "Dismissed({surface})"),
             ShellEvent::Locked { surface } => write!(f, "Locked({surface})"),
+            ShellEvent::LockSurfaces(s) => write!(f, "LockSurfaces({})", s.len()),
             ShellEvent::LockFinished => write!(f, "LockFinished"),
             ShellEvent::LockAsked => write!(f, "LockAsked"),
             ShellEvent::SleepAsked => write!(f, "SleepAsked"),
@@ -461,6 +484,9 @@ pub struct WindowLook {
 /// What the app is told.
 #[derive(Debug)]
 pub enum Event {
+    /// The outputs changed (one added, gone, or what sash-wm says of one: primary,
+    /// active); every output, in the order they were announced.
+    Outputs(Vec<OutputInfo>),
     /// The compositor gave a surface its size (logical pixels), or its scale changed
     /// (`Ctl::scale`; the size may be the same); it is drawn again whole next, into a
     /// canvas of buffer pixels at the scale (Scale S2).
@@ -565,6 +591,7 @@ impl Event {
     pub fn phase(&self) -> crate::stall::Phase {
         use crate::stall::Phase;
         let name = match self {
+            Event::Outputs(_) => "Outputs",
             Event::Configured { .. } => "Configured",
             Event::Closed { .. } => "Closed",
             Event::Input { .. } => "Input",
@@ -1454,6 +1481,10 @@ struct Inner<A: App> {
     session_lock: Option<SessionLockState>,
     /// The lock asked for or held, and its surface's id.
     lock: Option<(SessionLock, SurfaceId)>,
+    /// The lock's surfaces on the other outputs (multi-monitor M1).
+    lock_others: Vec<SurfaceId>,
+    /// Every output: its wl_output, sash_shell_output_v1 (version 22), and what is known.
+    output_list: Vec<(wl_output::WlOutput, Option<SashShellOutputV1>, OutputInfo)>,
     qh: QueueHandle<Inner<A>>,
     handle: LoopHandle<'static, Inner<A>>,
     app: A,
@@ -1571,7 +1602,7 @@ impl<A: App> Runtime<A> {
         // the window switcher, 11 start_calculator, 12 sleep and keep awake, 13
         // start_new and press_modifiers, 19 start_file_chooser; an older compositor
         // never gets them.
-        let shell = globals.bind::<SashShellV1, _, _>(&qh, 1..=21, ()).ok();
+        let shell = globals.bind::<SashShellV1, _, _>(&qh, 1..=22, ()).ok();
         let list = bind_optional::<ExtForeignToplevelListV1, A>(&globals, &qh);
         let activation = bind_optional::<XdgActivationV1, A>(&globals, &qh);
         let importer = bind_optional::<ZxdgImporterV2, A>(&globals, &qh);
@@ -1619,6 +1650,8 @@ impl<A: App> Runtime<A> {
             xdg,
             session_lock,
             lock: None,
+            lock_others: Vec::new(),
+            output_list: Vec::new(),
             qh: qh.clone(),
             handle: event_loop.handle(),
             app,
@@ -1819,17 +1852,47 @@ impl<A: App> Inner<A> {
                 };
                 // The lock surface comes with the request, so the lock screen can be in
                 // the first locked frame (sash-wm draws nothing else from now on).
-                if let Some(output) = self.outputs.outputs().next() {
+                // The main surface (the password field) on the active output, the
+                // others on every other output (multi-monitor M1).
+                let mut outputs: Vec<wl_output::WlOutput> = self.outputs.outputs().collect();
+                if let Some(active) = self
+                    .output_list
+                    .iter()
+                    .position(|(_, _, info)| info.active)
+                    .map(|i| self.output_list[i].0.clone())
+                    && let Some(at) = outputs.iter().position(|o| *o == active)
+                {
+                    let o = outputs.remove(at);
+                    outputs.insert(0, o);
+                }
+                self.lock_others.clear();
+                for (n, output) in outputs.iter().enumerate() {
+                    let sid = if n == 0 {
+                        id
+                    } else {
+                        self.ctl.next_surface += 1;
+                        self.ctl.next_surface
+                    };
                     let surface = self.compositor.create_surface(&self.qh);
                     let scaling =
-                        scaling::Scaling::new(self.scaling.as_ref(), &surface, id, &self.qh);
-                    let lock_surface = lock.create_lock_surface(surface, &output, &self.qh);
+                        scaling::Scaling::new(self.scaling.as_ref(), &surface, sid, &self.qh);
+                    let lock_surface = lock.create_lock_surface(surface, output, &self.qh);
                     self.surfaces
-                        .insert(id, Surf::new(Role::Lock(lock_surface), (0, 0), scaling));
+                        .insert(sid, Surf::new(Role::Lock(lock_surface), (0, 0), scaling));
+                    if n > 0 {
+                        self.lock_others.push(sid);
+                    }
                 }
                 self.lock = Some((lock, id));
             }
             Command::UnlockSession => {
+                for other in std::mem::take(&mut self.lock_others) {
+                    self.surfaces.remove(&other);
+                    self.ctl.scales.remove(&other);
+                    if self.pointer_on == Some(other) {
+                        self.pointer_on = None;
+                    }
+                }
                 if let Some((lock, id)) = self.lock.take() {
                     self.surfaces.remove(&id);
                     self.ctl.scales.remove(&id);
@@ -1864,7 +1927,9 @@ impl<A: App> Inner<A> {
                 }
             }
             // The lock surface goes only with `unlock_session`.
-            Command::Destroy(id) if self.lock.as_ref().is_some_and(|(_, l)| *l == id) => {}
+            Command::Destroy(id)
+                if self.lock.as_ref().is_some_and(|(_, l)| *l == id)
+                    || self.lock_others.contains(&id) => {}
             Command::Destroy(id) => {
                 // A dialog's objects go before its window.
                 if let Some(d) = self.dialogs.remove(&id) {
@@ -2417,7 +2482,7 @@ impl<A: App> Inner<A> {
                 Layer::Overlay => wlr_layer::Layer::Overlay,
             },
             Some(spec.namespace.clone()),
-            None,
+            spec.output.and_then(|o| self.wl_output_of(o)).as_ref(),
         );
         layer.set_anchor(anchor(spec.anchor));
         layer.set_size(spec.size.0, spec.size.1);
@@ -2438,6 +2503,53 @@ impl<A: App> Inner<A> {
         layer.commit();
         self.surfaces
             .insert(id, Surf::new(Role::Layer(layer), (0, 0), scaling));
+    }
+
+    /// The wl_output of an output the app was told of.
+    fn wl_output_of(&self, id: OutputId) -> Option<wl_output::WlOutput> {
+        self.output_list
+            .iter()
+            .find(|(_, _, info)| info.id == id)
+            .map(|(o, _, _)| o.clone())
+    }
+
+    /// Takes in a new wl_output: asks sash-wm about it (sash_shell_output_v1, version
+    /// 22) and tells the app.
+    fn output_added(&mut self, output: wl_output::WlOutput) {
+        if self.output_list.iter().any(|(o, _, _)| *o == output) {
+            return;
+        }
+        let id = OutputId(output.id().protocol_id());
+        let object = self
+            .shell
+            .as_ref()
+            .filter(|s| s.version() >= 22)
+            .map(|s| s.get_output(&output, &self.qh, id.0));
+        let info = OutputInfo {
+            id,
+            connector: String::new(),
+            number: 0,
+            primary: self.output_list.is_empty(),
+            active: self.output_list.is_empty(),
+        };
+        self.output_list.push((output, object, info));
+        self.tell_outputs();
+    }
+
+    fn output_gone(&mut self, output: &wl_output::WlOutput) {
+        let Some(at) = self.output_list.iter().position(|(o, _, _)| o == output) else {
+            return;
+        };
+        let (_, object, _) = self.output_list.remove(at);
+        if let Some(object) = object {
+            object.destroy();
+        }
+        self.tell_outputs();
+    }
+
+    fn tell_outputs(&mut self) {
+        let list = self.output_list.iter().map(|(_, _, i)| i.clone()).collect();
+        self.tell(Event::Outputs(list));
     }
 
     fn id_of(&self, surface: &wl_surface::WlSurface) -> Option<SurfaceId> {
@@ -2731,11 +2843,20 @@ impl<A: App> OutputHandler for Inner<A> {
         &mut self.outputs
     }
 
-    fn new_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
+    fn new_output(&mut self, _: &Connection, _: &QueueHandle<Self>, output: wl_output::WlOutput) {
+        self.output_added(output);
+    }
 
     fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
 
-    fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
+    fn output_destroyed(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        output: wl_output::WlOutput,
+    ) {
+        self.output_gone(&output);
+    }
 }
 
 impl<A: App> LayerShellHandler for Inner<A> {
@@ -2774,11 +2895,19 @@ impl<A: App> SessionLockHandler for Inner<A> {
         // One lock at a time: this is it (its surface was made with the request).
         if let Some((_, id)) = &self.lock {
             let id = *id;
+            if !self.lock_others.is_empty() {
+                let others = self.lock_others.clone();
+                self.tell(Event::Shell(ShellEvent::LockSurfaces(others)));
+            }
             self.tell(Event::Shell(ShellEvent::Locked { surface: id }));
         }
     }
 
     fn finished(&mut self, _: &Connection, _: &QueueHandle<Self>, _: SessionLock) {
+        for other in std::mem::take(&mut self.lock_others) {
+            self.surfaces.remove(&other);
+            self.ctl.scales.remove(&other);
+        }
         if let Some((_, id)) = self.lock.take() {
             self.surfaces.remove(&id);
             self.ctl.scales.remove(&id);
@@ -3218,6 +3347,38 @@ impl<A: App> Dispatch<ExtForeignToplevelHandleV1, ()> for Inner<A> {
                 handle.destroy();
                 inner.tell(Event::Shell(ShellEvent::WindowClosed { window: key }));
             }
+            _ => {}
+        }
+    }
+}
+
+/// sash_shell_output_v1 (version 22): what sash-wm says of each output, applied at
+/// `done`. The per-output workspace, layout and window events are not used yet (the
+/// shell keeps the primary's from sash_shell_v1).
+impl<A: App> Dispatch<SashShellOutputV1, u32> for Inner<A> {
+    fn event(
+        inner: &mut Self,
+        _: &SashShellOutputV1,
+        event: sash_shell_output_v1::Event,
+        id: &u32,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        use sash_shell_output_v1::Event as E;
+        let Some(info) = inner
+            .output_list
+            .iter_mut()
+            .find(|(_, _, i)| i.id.0 == *id)
+            .map(|(_, _, i)| i)
+        else {
+            return;
+        };
+        match event {
+            E::Connector { name } => info.connector = name,
+            E::Number { number } => info.number = number,
+            E::Primary { primary } => info.primary = primary != 0,
+            E::Active { active } => info.active = active != 0,
+            E::Done => inner.tell_outputs(),
             _ => {}
         }
     }

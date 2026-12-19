@@ -82,6 +82,34 @@ impl TestClient {
         }
     }
 
+    /// A lock surface for the `n`th wl_output global (several outputs, M1.6).
+    pub fn lock_surface_on(&mut self, lock: &ExtSessionLockV1, n: usize) -> TestLockSurface {
+        let qh = self.qh();
+        let name = self
+            .events
+            .globals
+            .iter()
+            .filter(|(_, i)| i == "wl_output")
+            .nth(n)
+            .map(|(name, _)| *name)
+            .expect("that many wl_output globals");
+        let registry = self.events.registry.as_ref().expect("registry");
+        let output: wayland_client::protocol::wl_output::WlOutput = registry.bind(name, 1, &qh, ());
+        self.roundtrip();
+        let surface = self
+            .events
+            .compositor
+            .as_ref()
+            .expect("wl_compositor")
+            .create_surface(&qh, ());
+        let lock_surface = lock.get_lock_surface(&surface, &output, &qh, ());
+        self.roundtrip();
+        TestLockSurface {
+            surface,
+            lock_surface,
+        }
+    }
+
     pub fn lock_configures(&self, s: &TestLockSurface) -> Vec<(u32, u32, u32)> {
         self.events
             .lock

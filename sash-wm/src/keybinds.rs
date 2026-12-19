@@ -76,6 +76,10 @@ pub enum Action {
     /// neighbouring tile, wrapping at the screen's edge (owner, 2026-12-19); a floating
     /// or snapped one snaps by the state table (layout::snap_step).
     FocusOrSnap(Direction),
+    /// mod+Ctrl+arrows (multi-monitor M1.4; docs/multi-monitor-plan.md, answer 8d):
+    /// the monitor that way gets the keyboard (its most recently focused window). With
+    /// one monitor it does nothing.
+    FocusMonitor(Direction),
     /// mod+Y/U/B/N: snap straight to a quarter zone, from any state but fullscreen.
     SnapQuarter(ZoneId),
     /// Alt+Tab: opens the window switcher (switcher.rs) on the previous window, or
@@ -154,6 +158,7 @@ impl Action {
         matches!(
             self,
             Action::FocusOrSnap(_)
+                | Action::FocusMonitor(_)
                 | Action::SwitchNext
                 | Action::SwitchPrevious
                 | Action::WorkspaceSwitchNext
@@ -514,6 +519,30 @@ pub const TABLE: &[Binding] = &[
         Keysym::Down,
         Action::FocusOrSnap(Down),
         "Tiled: focus the tile below, wrapping at the edge. Floating: quarter to half, then restore",
+    ),
+    key(
+        ModCtrl,
+        Keysym::Left,
+        Action::FocusMonitor(Left),
+        "Focus the monitor to the left (its most recently focused window)",
+    ),
+    key(
+        ModCtrl,
+        Keysym::Right,
+        Action::FocusMonitor(Right),
+        "Focus the monitor to the right",
+    ),
+    key(
+        ModCtrl,
+        Keysym::Up,
+        Action::FocusMonitor(Up),
+        "Focus the monitor above",
+    ),
+    key(
+        ModCtrl,
+        Keysym::Down,
+        Action::FocusMonitor(Down),
+        "Focus the monitor below",
     ),
     key(
         Mod,
@@ -1095,6 +1124,8 @@ mod tests {
         let arrow = |m| lookup(Modifier::Alt, &m, Some(Keysym::Left));
         assert_eq!(arrow(alt), Some(Action::FocusOrSnap(Direction::Left)));
         assert_eq!(arrow(alt_shift), Some(Action::MoveTile(Direction::Left)));
+        assert_eq!(arrow(alt_ctrl), Some(Action::FocusMonitor(Direction::Left)));
+        assert_eq!(arrow(alt_ctrl_shift), None);
         assert_eq!(l(alt_ctrl), Some(Action::Move(Direction::Left)));
         assert_eq!(l(alt_ctrl_shift), Some(Action::Resize(Direction::Left)));
         assert_eq!(l(mods(false, false, false, false)), None);

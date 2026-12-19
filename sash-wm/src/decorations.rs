@@ -393,13 +393,14 @@ impl Decorations {
 impl Sash {
     /// How window `id`'s decorations look this frame.
     pub fn decoration_look(&self, id: WindowId, rounded: bool) -> Look {
-        let layout = &self.windows.layout;
+        // Its own monitor's layout; focus is the keyboard's, wherever it is drawn.
+        let layout = self.windows.layout_of(id).unwrap_or(&self.windows.layout);
         let hover = match self.decorations.hover {
             Some((window, Part::Button(button))) if window == id => Some(button),
             _ => None,
         };
         Look {
-            focused: layout.focused() == Some(id),
+            focused: self.windows.focused() == Some(id),
             hover,
             maximized: layout.is_maximized(id),
             rounded,
@@ -752,7 +753,7 @@ impl Sash {
             );
         }
         self.windows.set_server_side(id, server_side, integrated);
-        if let Some(layout) = self.windows.layout.layout_of_mut(id) {
+        if let Some(layout) = self.windows.layout_of_mut(id) {
             layout.set_server_side(id, server_side);
             layout.set_integrated(id, integrated);
         }

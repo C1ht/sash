@@ -25,36 +25,56 @@ impl Sash {
     /// Whether a window is drawn: mapped, on the shown workspace and not minimized.
     pub fn is_shown(&self, id: WindowId) -> bool {
         self.windows.by_id(id).is_some_and(|m| m.mapped)
-            && self.windows.layout.is_on_active(id)
-            && !self.windows.layout.is_minimized(id)
+            && self.windows.is_shown(id)
+            && !self
+                .windows
+                .layout_of(id)
+                .is_some_and(|l| l.is_minimized(id))
     }
 
-    /// Super+n (0 is workspace 1; past the end, the empty one at the end).
+    /// Super+n (0 is workspace 1; past the end, the empty one at the end), on the
+    /// active monitor (multi-monitor M1.4: each monitor has its own workspaces).
     pub fn switch_workspace(&mut self, index: usize) {
-        let to = self.windows.layout.target(index);
-        if to == self.windows.layout.active() || self.windows.drag.is_some() {
+        self.switch_workspace_on(self.windows.active_monitor(), index);
+    }
+
+    /// Switches monitor `m` to workspace `index`. The keyboard goes with it: the
+    /// monitor's shown workspace's most recent window gets focus.
+    pub fn switch_workspace_on(&mut self, m: usize, index: usize) {
+        if m >= self.windows.monitors().len() {
+            return;
+        }
+        let layout = &self.windows.monitor(m).layout;
+        let to = layout.target(index);
+        if to == layout.active() || self.windows.drag.is_some() {
             return;
         }
         record_context!(self, "workspace switch");
-        self.leave_workspace();
-        let from = self.windows.layout.active();
-        self.windows.layout.switch(to);
-        let to = self.windows.layout.active();
-        tracing::debug!(from, to, "workspace switch");
+        self.leave_workspace(m);
+        let layout = &mut self.windows.monitor_mut(m).layout;
+        let from = layout.active();
+        layout.switch(to);
+        let to = layout.active();
+        #[cfg_attr(not(feature = "debug-record"), expect(unused_variables))]
+        let count = layout.count();
+        tracing::debug!(from, to, monitor = m, "workspace switch");
         record!(
             self,
             "workspace_switch",
             "from" => from as u64,
             "to" => to as u64,
-            "count" => self.windows.layout.count() as u64,
+            "count" => count as u64,
         );
+        if self.windows.monitors().len() > 1 {
+            self.windows.set_focus_monitor(m);
+        }
         self.workspace_shown();
     }
 
     /// Super+Shift+n: sends the focused window (with its dialogs) to workspace n; the
     /// shown workspace stays.
     pub fn move_focused_to_workspace(&mut self, index: usize) {
-        if let Some(id) = self.windows.layout.focused() {
+        if let Some(id) = self.windows.focused() {
             self.move_window_to_workspace(id, index);
         }
     }
@@ -67,34 +87,33 @@ impl Sash {
         if self.windows.drag.is_some() {
             return;
         }
-        let to = self.windows.layout.target(index);
-        if self
-            .windows
-            .layout
-            .workspace_of(id)
-            .is_none_or(|from| from == to)
-        {
+        // Its own monitor's workspaces (multi-monitor M1.4).
+        let Some(m) = self.windows.monitor_of(id) else {
+            return;
+        };
+        let to = self.windows.monitor(m).layout.target(index);
+        if self.windows.workspace_of(id).is_none_or(|from| from == to) {
             return;
         }
         record_context!(self, "window to workspace");
-        let before: Vec<WindowId> = self.windows.layout.windows().collect();
-        if !self.windows.layout.move_window(id, to) {
+        let before: Vec<WindowId> = self.windows.monitor(m).layout.windows().collect();
+        if !self.windows.monitor_mut(m).layout.move_window(id, to) {
             return;
         }
         // Its popups (and its dialogs' popups) close when it left the shown workspace.
         for w in before {
-            if !self.windows.layout.is_on_active(w) {
+            if !self.windows.is_shown(w) {
                 self.dismiss_popups(w);
             }
         }
-        let to = self.windows.layout.workspace_of(id).unwrap_or(to);
+        let to = self.windows.workspace_of(id).unwrap_or(to);
         tracing::debug!(to, "window sent to another workspace");
         record!(
             self,
             "window_workspace",
             "window" => id,
             "to" => to as u64,
-            "count" => self.windows.layout.count() as u64,
+            "count" => self.windows.monitor(m).layout.count() as u64,
         );
         self.arrange();
         self.refresh_window_list();
@@ -135,7 +154,7 @@ impl Sash {
     /// `notches` workspaces on (negative: back), stopping at the first and at the empty
     /// one at the end.
     pub fn scroll_workspaces(&mut self, notches: i32) {
-        let active = self.windows.layout.active() as i64;
+        let active = self.windows.active().layout.active() as i64;
         let to = (active + i64::from(notches)).max(0) as usize;
         self.switch_workspace(to);
     }
@@ -157,17 +176,19 @@ impl Sash {
     /// Shows the workspace a window is on (a dock click, or a second start of a
     /// one-window app: the user asked for that window). Nothing if it is shown.
     pub fn show_workspace_of(&mut self, id: WindowId) {
-        if let Some(index) = self.windows.layout.workspace_of(id)
-            && index != self.windows.layout.active()
+        if let Some(m) = self.windows.monitor_of(id)
+            && let Some(index) = self.windows.workspace_of(id)
+            && index != self.windows.monitor(m).layout.active()
         {
-            self.switch_workspace(index);
+            self.switch_workspace_on(m, index);
         }
     }
 
-    /// Before a switch: the shown windows' popups close, a window switcher in use ends.
-    fn leave_workspace(&mut self) {
+    /// Before a switch: the monitor's shown windows' popups close, a window switcher
+    /// in use ends.
+    fn leave_workspace(&mut self, m: usize) {
         self.switcher_cancel();
-        let shown: Vec<WindowId> = self.windows.layout.windows().collect();
+        let shown: Vec<WindowId> = self.windows.monitor(m).layout.windows().collect();
         for id in shown {
             self.dismiss_popups(id);
         }

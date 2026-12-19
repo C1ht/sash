@@ -470,8 +470,7 @@ pub fn fill(
             programs(renderer),
             // The upright size (Orientation): the passes draw in the layout's orientation.
             state
-                .output
-                .as_ref()
+                .output()
                 .filter(|o| o.current_mode().is_some())
                 .map(crate::output::physical_size),
         )

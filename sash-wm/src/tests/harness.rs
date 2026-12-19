@@ -56,12 +56,17 @@ fn fake_dmabuf_formats() -> Vec<Format> {
 pub struct Harness {
     event_loop: EventLoop<'static, Server>,
     pub server: Server,
-    output: Output,
-    /// Whether the output is presenting. While false, requested frames are held back,
+    /// The outputs, one per monitor, in arrangement order (M1.1).
+    pub outputs: Vec<Output>,
+    /// Whether the outputs are presenting. While false, requested frames are held back,
     /// like a hidden nested window.
     pub presenting: bool,
-    /// Frames presented so far.
+    /// Per output: whether it is presenting (with `presenting`; M1.1).
+    pub output_presenting: Vec<bool>,
+    /// Frames presented so far on the first output.
     pub frames: u32,
+    /// Frames presented so far on each output.
+    pub frames_on: Vec<u32>,
     /// How long `run_until` waits (TIMEOUT; longer for replays).
     pub timeout: Duration,
     redraw_requested: Rc<Cell<bool>>,
@@ -83,6 +88,31 @@ impl Harness {
     #[cfg(feature = "debug-record")]
     pub fn with_modifier(modifier: Modifier) -> Self {
         Self::build(fake_dmabuf_formats(), modifier)
+    }
+
+    /// A harness with several outputs (M1.1): (name, physical size, scale) each, placed
+    /// left to right, tops aligned (monitors.rs).
+    pub fn new_with_outputs(outputs: &[(&str, (i32, i32), f64)]) -> Self {
+        let mut h = Self::new();
+        for (i, (name, size, scale)) in outputs.iter().enumerate() {
+            if i == 0 {
+                let o = h.outputs[0].clone();
+                crate::output::set_size(&o, (*size).into());
+                crate::output::set_scale(&o, *scale);
+                h.server
+                    .state
+                    .set_monitor_area(0, crate::output::logical_size(&o));
+            } else {
+                let o = crate::output::create(&mut h.server.state, name, (*size).into());
+                if *scale != 1.0 {
+                    h.server.state.set_monitor_scale(i, *scale);
+                }
+                h.outputs.push(o);
+                h.output_presenting.push(true);
+                h.frames_on.push(0);
+            }
+        }
+        h
     }
 
     fn build(formats: Vec<Format>, modifier: Modifier) -> Self {
@@ -128,9 +158,11 @@ impl Harness {
         Self {
             event_loop,
             server,
-            output,
+            outputs: vec![output],
             presenting: true,
+            output_presenting: vec![true],
             frames: 0,
+            frames_on: vec![0],
             timeout: TIMEOUT,
             redraw_requested,
         }
@@ -155,23 +187,55 @@ impl Harness {
             .dispatch(Some(Duration::from_millis(2)), &mut self.server)
             .expect("event loop dispatch");
         let shown = self.presenting && !self.server.state.idle.screen_off();
-        if shown && self.redraw_requested.replace(false) {
+        let requested = self.redraw_requested.replace(false);
+        // Which outputs draw: each presenting output asked for a frame (M1.1). With one
+        // output any request draws it, as before.
+        let single = self.outputs.len() == 1;
+        let drawn: Vec<usize> = (0..self.outputs.len())
+            .filter(|&i| {
+                shown
+                    && self.output_presenting[i]
+                    && requested
+                    && (self.server.state.take_redraw_on(i) || single)
+            })
+            .collect();
+        // Frames held back (hidden outputs): asked again when shown.
+        let held = (0..self.outputs.len()).any(|i| {
+            !(shown && self.output_presenting[i])
+                && (single || self.server.state.redraw_wanted_on(i))
+        });
+        if requested && held {
+            self.redraw_requested.set(true);
+        }
+        if !drawn.is_empty() {
             self.server.state.frame_started();
             self.server.state.flush_pending_arrange();
             // What drawing does for the bars' titles (shaping, the rate limit).
             self.server.state.draw_bar_titles();
-            self.frames += 1;
+            if drawn.contains(&0) {
+                self.frames += 1;
+            }
             // What the backends do: a frame showing the locked scene confirms the lock.
             // The harness draws nothing, so the scene is what `output_elements` would
             // draw: marked the way it marks it.
-            if self.server.state.session_lock.active()
-                && self.server.state.lock_arrival() == crate::session_lock::Arrival::InPlace
-            {
-                self.server.state.lock_scene_drawn();
+            let in_place = self.server.state.session_lock.active()
+                && self.server.state.lock_arrival() == crate::session_lock::Arrival::InPlace;
+            for &i in &drawn {
+                if in_place {
+                    self.server.state.lock_scene_drawn_on(i);
+                }
+                let locked = self.server.state.take_lock_drawn_on(i);
+                self.server.state.lock_frame_presented_on(i, locked);
             }
-            let locked = self.server.state.take_lock_drawn();
-            self.server.state.lock_frame_presented(locked);
-            self.server.state.frame_presented(&self.output);
+            for i in drawn {
+                if i == 0 {
+                    self.frames_on[0] = self.frames;
+                } else {
+                    self.frames_on[i] += 1;
+                }
+                let output = self.outputs[i].clone();
+                self.server.state.frame_presented(&output);
+            }
             // As the DRM backend does after each frame.
             self.server.state.schedule_cursor_animation();
         }

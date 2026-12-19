@@ -80,6 +80,7 @@ pub fn spec(size: (u32, u32), top: i32) -> PanelSpec {
         margins: Some(margins(top)),
         namespace: "notification".into(),
         keyboard: Keyboard::None,
+        output: None,
     }
 }
 

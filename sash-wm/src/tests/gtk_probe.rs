@@ -52,13 +52,7 @@ fn gtk_probe() {
         .collect();
     for id in ids {
         let managed = h.server.state.windows.by_id(WindowId(id)).unwrap();
-        let layout = h
-            .server
-            .state
-            .windows
-            .layout
-            .layout_of(WindowId(id))
-            .unwrap();
+        let layout = h.server.state.windows.layout_of(WindowId(id)).unwrap();
         let decoration = layout.decoration(WindowId(id));
         println!(
             "window {id}: server_side {} integrated {} bar {} rounded {}",

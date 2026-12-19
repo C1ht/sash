@@ -242,7 +242,7 @@ fn the_shell_copies_a_png_without_the_keyboard() {
 
 /// The output's size in physical pixels (the picture's size).
 fn output_px(h: &Harness) -> (i32, i32) {
-    let output = h.server.state.output.as_ref().expect("an output");
+    let output = h.server.state.output().expect("an output");
     let size = crate::output::physical_size(output);
     (size.w, size.h)
 }

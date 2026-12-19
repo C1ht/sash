@@ -1558,6 +1558,7 @@ pub fn tool_spec() -> PanelSpec {
         margins: None,
         namespace: "screenshot".into(),
         keyboard: Keyboard::Exclusive,
+        output: None,
     }
 }
 
@@ -1710,6 +1711,7 @@ pub fn countdown_spec(size: (u32, u32), dock: DockPlace) -> PanelSpec {
         margins: Some([0, 0, bottom, 0]),
         namespace: "screenshot-countdown".into(),
         keyboard: Keyboard::OnDemand,
+        output: None,
     }
 }
 
@@ -2066,6 +2068,7 @@ pub fn card_spec(size: (u32, u32)) -> PanelSpec {
         margins: Some([CARD_MARGIN, CARD_MARGIN, 0, 0]),
         namespace: "screenshot-card".into(),
         keyboard: Keyboard::OnDemand,
+        output: None,
     }
 }
 

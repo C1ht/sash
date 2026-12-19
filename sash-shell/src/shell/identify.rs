@@ -82,6 +82,7 @@ pub fn spec() -> PanelSpec {
         margins: None,
         namespace: "identify".into(),
         keyboard: Keyboard::None,
+        output: None,
     }
 }
 

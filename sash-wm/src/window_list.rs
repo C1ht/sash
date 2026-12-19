@@ -47,7 +47,7 @@ const APP_ID_BYTES: usize = 256;
 /// Dismiss grabs at most (one launcher; a few for safety).
 const GRABS: usize = 4;
 /// The version of sash_shell_v1 sash-wm offers.
-const VERSION: u32 = 21;
+const VERSION: u32 = 22;
 /// The first version with workspaces (events, requests and the workspace switcher).
 pub(crate) const WORKSPACES_SINCE: u32 = 16;
 
@@ -227,6 +227,7 @@ impl Sash {
 
     /// A window unmapped or was destroyed: it leaves the list.
     pub fn unlist_window(&mut self, id: WindowId) {
+        self.shell_outputs_window_closed(id);
         if let Some(listed) = self.window_list.listed.remove(&id) {
             self.window_list.list.remove_toplevel(&listed.handle);
         }
@@ -265,7 +266,7 @@ impl Sash {
         if let Some(from) = from {
             self.motion.restore_from(id, from);
         }
-        if let Some(layout) = self.windows.layout.layout_of_mut(id) {
+        if let Some(layout) = self.windows.layout_of_mut(id) {
             layout.restore(id, pointer);
         }
     }
@@ -282,7 +283,7 @@ impl Sash {
     /// What the shell is told about a window.
     fn shell_state(&self, id: WindowId) -> State {
         // Its own workspace's state (a window on a hidden workspace too).
-        let Some(layout) = self.windows.layout.layout_of(id) else {
+        let Some(layout) = self.windows.layout_of(id) else {
             return State::empty();
         };
         let mut state = State::empty();
@@ -327,8 +328,9 @@ impl Sash {
             }
         }
         // Quick settings' Layout switch shows the shown workspace's mode (owner,
-        // 2026-12-19): sent when it changes, a workspace switch included.
-        let layout = self.windows.layout.default_mode();
+        // 2026-12-19): sent when it changes, a workspace switch included. The
+        // sash_shell_v1 events are the primary monitor's (version 22).
+        let layout = self.windows.primary().layout.default_mode();
         if self.window_list.sent_layout != Some(layout) {
             self.window_list.sent_layout = Some(layout);
             for shell in self.window_list.shells.iter().filter(|s| s.version() >= 7) {
@@ -347,7 +349,7 @@ impl Sash {
         let ids: Vec<WindowId> = self.window_list.listed.keys().copied().collect();
         for id in ids {
             let state = self.shell_state(id);
-            let workspace = self.windows.layout.workspace_of(id).map(|w| w as u32);
+            let workspace = self.windows.workspace_of(id).map(|w| w as u32);
             let listed = self.window_list.listed.get_mut(&id).expect("listed");
             if let Some(workspace) = workspace
                 && listed.sent_workspace != Some(workspace)
@@ -373,14 +375,14 @@ impl Sash {
                 shell.window_state(identifier.clone(), state);
             }
         }
+        // Each monitor's own objects (version 22).
+        self.refresh_shell_outputs();
     }
 
     /// The workspaces' count and the shown one's index, as the shell is told.
     fn shell_workspaces(&self) -> (u32, u32) {
-        (
-            self.windows.layout.count() as u32,
-            self.windows.layout.active() as u32,
-        )
+        let primary = &self.windows.primary().layout;
+        (primary.count() as u32, primary.active() as u32)
     }
 
     /// The dismiss grab objects sash-wm holds (tests: none outlive their launcher).
@@ -545,10 +547,9 @@ impl Sash {
     /// Minimizes a window (the shell, the bar's button, the keybind).
     pub fn minimize_window(&mut self, id: WindowId) {
         self.dismiss_popups(id);
-        let shown = self.windows.layout.is_on_active(id);
+        let shown = self.windows.is_shown(id);
         if self
             .windows
-            .layout
             .layout_of_mut(id)
             .is_some_and(|l| l.minimize(id))
         {
@@ -594,14 +595,14 @@ impl GlobalDispatch<SashShellV1, ()> for Sash {
             let s = state.shell_state(id);
             let identifier = state.window_list.listed[&id].handle.identifier();
             if shell.version() >= WORKSPACES_SINCE
-                && let Some(workspace) = state.windows.layout.workspace_of(id)
+                && let Some(workspace) = state.windows.workspace_of(id)
             {
                 shell.window_workspace(identifier.clone(), workspace as u32);
             }
             shell.window_state(identifier, s);
         }
         if shell.version() >= 7 {
-            let layout = state.windows.layout.default_mode();
+            let layout = state.windows.primary().layout.default_mode();
             shell.layout(shell_layout(layout));
         }
         // A shell started again while the session stays locked locks it again first.
@@ -693,20 +694,9 @@ impl Dispatch<SashShellV1, ()> for Sash {
                     // An unknown value changes nothing.
                     _ => return,
                 };
-                // As the keybinds: the focused window's popups close first.
-                if let Some(id) = state.windows.layout.focused() {
-                    state.dismiss_popups(id);
-                }
-                match mode {
-                    Mode::Floating => state.windows.layout.float_all(),
-                    Mode::Tiled => state.windows.layout.tile_all(),
-                }
-                // It also sets the shown workspace's mode, so new windows there open
-                // that way (owner, 2026-12-19: per workspace, session only); the setting
-                // (the mode new workspaces start in) is left alone.
-                state.windows.layout.choose_mode(mode);
-                state.arrange();
-                state.refresh_window_list();
+                // The primary monitor's shown workspace (version 22: the old requests
+                // keep meaning the primary).
+                state.shell_set_layout(0, mode);
             }
             Request::StartFileChooser { socket, x11_parent } => {
                 state.start_file_chooser(socket, x11_parent)
@@ -772,13 +762,20 @@ impl Dispatch<SashShellV1, ()> for Sash {
             }
             Request::SwitcherPoint { index } => state.switcher_point(index),
             Request::ActivateWorkspace { index } => {
-                // Bounded: past the last is the empty one at the end.
-                state.switch_workspace(index.min(u32::from(u16::MAX)) as usize);
+                // Bounded: past the last is the empty one at the end. The primary
+                // monitor's (version 22).
+                state.switch_workspace_on(0, index.min(u32::from(u16::MAX)) as usize);
             }
             Request::MoveToWorkspace { identifier, index } => {
+                // A workspace of the primary monitor (version 22).
                 if let Some(id) = state.window_list.window(&identifier) {
-                    state.move_window_to_workspace(id, index.min(u32::from(u16::MAX)) as usize);
+                    let index = index.min(u32::from(u16::MAX)) as usize;
+                    state.move_window_to_monitor_workspace(id, 0, index);
                 }
+            }
+            Request::GetOutput { id, output } => {
+                let object = data_init.init(id, ());
+                state.new_shell_output(object, &output);
             }
             Request::SetWorkspacePreviews {
                 surface,

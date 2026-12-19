@@ -41,6 +41,8 @@ use smithay::{
     wayland::compositor,
 };
 
+use smithay::output::Output;
+
 use crate::state::Sash;
 
 const ROLE: &str = "ext_session_lock_surface_v1";
@@ -56,9 +58,12 @@ pub enum Arrival {
     InPlace,
 }
 
-/// The lock surface: the one surface drawn while locked.
+/// A lock surface: the one surface drawn on its output while locked (one per output,
+/// multi-monitor M1.6).
 pub struct LockSurface {
     pub surface: WlSurface,
+    /// The monitor whose output it was made for.
+    pub monitor: crate::monitors::MonitorId,
     resource: ExtSessionLockSurfaceV1,
     /// Configures sent and not yet acknowledged: serial and size.
     sent: Vec<(u32, Size<i32, Logical>)>,
@@ -79,13 +84,16 @@ enum State {
 #[derive(Default)]
 pub struct SessionLock {
     state: State,
-    pub surface: Option<LockSurface>,
-    /// A frame showing only the locked scene was drawn and not yet presented.
-    drawn: Cell<bool>,
+    /// The lock surfaces, at most one per output.
+    pub surfaces: Vec<LockSurface>,
+    /// Per monitor (bit = index): a frame showing only the locked scene was drawn and
+    /// not yet presented.
+    drawn: Cell<u32>,
+    /// Per monitor: a frame showing only the locked scene was presented since the
+    /// lock was asked for. `locked` goes out once every lit output has (M1.6).
+    presented: u32,
     /// The output shows nothing: the session is paused or the display is gone (DRM).
     dark: bool,
-    /// The output's size, as the layout last got it.
-    output_size: Option<Size<i32, Logical>>,
     /// When the steps of the last lock happened (wall clock), logged once the lock
     /// screen moves (owner, 2026-12-15: mod+L felt half a second late).
     pub timing: Cell<LockTiming>,
@@ -155,12 +163,22 @@ impl SessionLock {
         }
     }
 
-    /// The lock surface and where it is drawn, if it has a buffer.
-    pub fn surface_drawn(&self) -> Option<(WlSurface, Point<i32, Logical>)> {
-        let surface = &self.surface.as_ref()?.surface;
+    /// The lock surface of monitor `monitor` and where it is drawn (its monitor's
+    /// coordinates), if it has a buffer.
+    pub fn surface_drawn_for(
+        &self,
+        monitor: crate::monitors::MonitorId,
+    ) -> Option<(WlSurface, Point<i32, Logical>)> {
+        let surface = &self.surfaces.iter().find(|s| s.monitor == monitor)?.surface;
         let has_buffer =
             with_renderer_surface_state(surface, |s| s.buffer().is_some()).unwrap_or(false);
         has_buffer.then(|| (surface.clone(), Point::default()))
+    }
+
+    #[cfg(test)]
+    /// Whether any lock surface exists.
+    pub fn has_surface(&self) -> bool {
+        !self.surfaces.is_empty()
     }
 }
 
@@ -237,7 +255,7 @@ impl Dispatch<ExtSessionLockV1, LockData> for Sash {
             ext_session_lock_v1::Request::GetLockSurface {
                 id,
                 surface,
-                output: _,
+                output,
             } => {
                 if compositor::give_role(&surface, ROLE).is_err() {
                     lock.post_error(ext_session_lock_v1::Error::Role, "surface has a role");
@@ -260,9 +278,19 @@ impl Dispatch<ExtSessionLockV1, LockData> for Sash {
                     );
                     return;
                 }
-                // sash-wm drives one output: a second surface for this lock is a
-                // second surface for that output.
-                if current && state.session_lock.surface.is_some() {
+                // One per output (M1.6). An output sash-wm does not know (gone, or
+                // not one of its own) gets the surface made but never shown.
+                let monitor = Output::from_resource(&output)
+                    .and_then(|o| state.windows.monitor_of_output(&o))
+                    .map(|m| state.windows.monitor(m).id);
+                if current
+                    && monitor.is_some()
+                    && state
+                        .session_lock
+                        .surfaces
+                        .iter()
+                        .any(|s| Some(s.monitor) == monitor)
+                {
                     lock.post_error(
                         ext_session_lock_v1::Error::DuplicateOutput,
                         "the output has a lock surface",
@@ -271,16 +299,17 @@ impl Dispatch<ExtSessionLockV1, LockData> for Sash {
                 }
                 let resource = data_init.init(id, ());
                 // A refused or replaced lock's surface is never shown.
-                if !current || data.refused {
+                let Some(monitor) = monitor.filter(|_| current && !data.refused) else {
                     return;
-                }
-                state.session_lock.surface = Some(LockSurface {
+                };
+                state.session_lock.surfaces.push(LockSurface {
                     surface,
+                    monitor,
                     resource,
                     sent: Vec::new(),
                     acked: None,
                 });
-                state.configure_lock_surface();
+                state.configure_lock_surfaces();
                 state.sync_keyboard_focus();
                 record!(state, "session_lock", "event" => "surface");
             }
@@ -327,9 +356,9 @@ impl Dispatch<ExtSessionLockSurfaceV1, ()> for Sash {
             ext_session_lock_surface_v1::Request::AckConfigure { serial } => {
                 let Some(lock_surface) = state
                     .session_lock
-                    .surface
-                    .as_mut()
-                    .filter(|s| &s.resource == resource)
+                    .surfaces
+                    .iter_mut()
+                    .find(|s| &s.resource == resource)
                 else {
                     return;
                 };
@@ -361,7 +390,8 @@ impl Sash {
                 tracing::info!("session lock asked for");
                 record!(self, "session_lock", "event" => "lock");
                 self.session_lock.state = State::Pending(lock);
-                self.session_lock.drawn.set(false);
+                self.session_lock.drawn.set(0);
+                self.session_lock.presented = 0;
                 let mut timing = self.session_lock.timing.get();
                 // A key more than 2 s ago did not ask for this lock.
                 timing.key = timing
@@ -435,7 +465,7 @@ impl Sash {
         tracing::info!("session unlocked");
         record!(self, "session_lock", "event" => "unlock");
         self.session_lock.state = State::Unlocked;
-        self.session_lock.surface = None;
+        self.session_lock.surfaces.clear();
         // Unlocked at once; its last picture rises off the top (ghosts::LockMotion).
         let now = self.motion.clock_now();
         let enabled = self.motion.enabled();
@@ -460,51 +490,62 @@ impl Sash {
         tracing::warn!("the session locker went away: the session stays locked");
         record!(self, "session_lock", "event" => "locker_gone");
         self.session_lock.state = State::Locked(None);
-        self.session_lock.surface = None;
+        self.session_lock.surfaces.clear();
         self.sync_keyboard_focus();
         self.request_redraw();
     }
 
     fn lock_surface_gone(&mut self, which: impl Fn(&LockSurface) -> bool) {
-        if self.session_lock.surface.as_ref().is_some_and(which) {
-            self.session_lock.surface = None;
+        let before = self.session_lock.surfaces.len();
+        self.session_lock.surfaces.retain(|s| !which(s));
+        if self.session_lock.surfaces.len() != before {
             self.sync_keyboard_focus();
             self.request_redraw();
         }
     }
 
-    /// The lock surface gets the output's size.
-    fn configure_lock_surface(&mut self) {
-        let size = self.session_lock.output_size.or_else(|| {
-            // The layout's logical output (Smithay's own output geometry rounds up).
-            self.output.as_ref().map(|_| {
-                let o = self.windows.layout.output();
-                (o.w, o.h).into()
+    /// Each lock surface gets its output's size (the layout's logical output: Smithay's
+    /// own output geometry rounds up), sent only when it changed.
+    fn configure_lock_surfaces(&mut self) {
+        let sizes: Vec<(crate::monitors::MonitorId, Size<i32, Logical>)> = self
+            .windows
+            .monitors()
+            .iter()
+            .filter(|m| m.output.is_some())
+            .map(|m| {
+                let o = m.layout.output();
+                (m.id, (o.w, o.h).into())
             })
-        });
-        let (Some(size), Some(lock_surface)) = (size, self.session_lock.surface.as_mut()) else {
-            return;
-        };
-        if lock_surface
-            .sent
-            .last()
-            .map(|(_, s)| *s)
-            .or(lock_surface.acked)
-            == Some(size)
-        {
-            return;
+            .collect();
+        for lock_surface in &mut self.session_lock.surfaces {
+            let Some(size) = sizes
+                .iter()
+                .find(|(id, _)| *id == lock_surface.monitor)
+                .map(|(_, s)| *s)
+            else {
+                continue;
+            };
+            if lock_surface
+                .sent
+                .last()
+                .map(|(_, s)| *s)
+                .or(lock_surface.acked)
+                == Some(size)
+            {
+                continue;
+            }
+            let serial = u32::from(SERIAL_COUNTER.next_serial());
+            lock_surface.sent.push((serial, size));
+            lock_surface
+                .resource
+                .configure(serial, size.w as u32, size.h as u32);
         }
-        let serial = u32::from(SERIAL_COUNTER.next_serial());
-        lock_surface.sent.push((serial, size));
-        lock_surface
-            .resource
-            .configure(serial, size.w as u32, size.h as u32);
     }
 
-    /// The output changed size (`set_layout_area`): the lock surface follows.
-    pub fn lock_output_changed(&mut self, size: Size<i32, Logical>) {
-        self.session_lock.output_size = Some(size);
-        self.configure_lock_surface();
+    /// An output changed size (`set_monitor_area`, after the layout took it): the lock
+    /// surfaces follow.
+    pub fn lock_output_changed(&mut self, _monitor: usize, _size: Size<i32, Logical>) {
+        self.configure_lock_surfaces();
     }
 
     /// A commit on the lock surface: checked as the protocol says, then drawn. False if
@@ -512,9 +553,9 @@ impl Sash {
     pub fn lock_surface_committed(&mut self, surface: &WlSurface) -> bool {
         let Some(lock_surface) = self
             .session_lock
-            .surface
-            .as_ref()
-            .filter(|s| &s.surface == surface)
+            .surfaces
+            .iter()
+            .find(|s| &s.surface == surface)
         else {
             return compositor::get_role(surface) == Some(ROLE);
         };
@@ -580,12 +621,25 @@ impl Sash {
         self.lock_surface_gone(|s| &s.surface == surface);
     }
 
-    /// The keyboard target while the lock is active: the lock surface or nothing.
+    /// The keyboard target while the lock is active: the lock surface of the active
+    /// monitor (the one the pointer last moved on: the password field follows the
+    /// pointer, M1.6), else the first one, or nothing. (Not the pointer's location
+    /// itself: this runs inside pointer grab callbacks, which hold the pointer.)
     pub fn lock_keyboard_target(&self) -> Option<WlSurface> {
-        self.session_lock
-            .surface
-            .as_ref()
+        let surfaces = &self.session_lock.surfaces;
+        let pointer = self.windows.active().id;
+        surfaces
+            .iter()
+            .find(|s| s.monitor == pointer)
+            .or_else(|| surfaces.first())
             .map(|s| s.surface.clone())
+    }
+
+    /// The lock surface on the monitor the drawing or hit-testing is for (the view,
+    /// else the focus monitor), with its origin there.
+    pub fn lock_surface_drawn(&self) -> Option<(WlSurface, Point<i32, Logical>)> {
+        self.session_lock
+            .surface_drawn_for(self.windows.monitor(self.windows.current()).id)
     }
 
     /// How the lock screen is shown now while the lock is active (render.rs draws by
@@ -597,7 +651,7 @@ impl Sash {
         let now = self.motion.frame_time();
         let mut ghosts = self.ghosts.borrow_mut();
         let lock = &mut ghosts.lock;
-        if self.session_lock.surface_drawn().is_none() {
+        if self.lock_surface_drawn().is_none() {
             let waited = lock
                 .asked
                 .is_none_or(|a| now.saturating_duration_since(a) >= crate::ghosts::LOCK_WAIT);
@@ -622,25 +676,77 @@ impl Sash {
         }
     }
 
-    /// Called by `render::output_elements` when it draws the locked scene.
+    /// Called by `render::output_elements` when it draws the locked scene (of the
+    /// monitor being drawn).
     pub fn lock_scene_drawn(&self) {
-        if matches!(self.session_lock.state, State::Pending(_)) {
-            self.session_lock.drawn.set(true);
+        self.lock_scene_drawn_on(self.windows.current());
+    }
+
+    /// The locked scene was drawn on monitor `m`.
+    pub fn lock_scene_drawn_on(&self, m: usize) {
+        // Several monitors: only a frame with that output's own lock surface counts.
+        let several = self.windows.monitors().len() > 1;
+        if several
+            && self
+                .windows
+                .monitors()
+                .get(m)
+                .is_none_or(|monitor| self.session_lock.surface_drawn_for(monitor.id).is_none())
+        {
+            return;
+        }
+        if matches!(self.session_lock.state, State::Pending(_)) && m < 32 {
+            let drawn = &self.session_lock.drawn;
+            drawn.set(drawn.get() | 1 << m);
         }
     }
 
-    /// A frame went on screen (the backends, after a real presentation): if it showed
-    /// the locked scene, the lock is confirmed.
+    /// A frame went on screen on the first output (the single-output backends, after a
+    /// real presentation): if it showed the locked scene, that output is locked.
     pub fn lock_frame_presented(&mut self, frame_was_locked: bool) {
-        if frame_was_locked {
+        self.lock_frame_presented_on(0, frame_was_locked);
+    }
+
+    /// A frame went on screen on monitor `m`. The lock is confirmed once every lit
+    /// output has presented only its lock surface (M1.6).
+    pub fn lock_frame_presented_on(&mut self, m: usize, frame_was_locked: bool) {
+        if !frame_was_locked || !self.session_lock.pending() || m >= 32 {
+            return;
+        }
+        self.session_lock.presented |= 1 << m;
+        // Several monitors (plan M1.6): each lit output must also have shown its own lock
+        // surface; a locker that covers only some outputs is never confirmed. One
+        // monitor: as before (the locked scene, with or without a surface).
+        let several = self.windows.monitors().len() > 1;
+        let lit = self
+            .windows
+            .monitors()
+            .iter()
+            .enumerate()
+            .filter(|(_, monitor)| monitor.output.is_some())
+            .all(|(i, monitor)| {
+                i >= 32
+                    || (self.session_lock.presented & (1 << i) != 0
+                        && (!several || self.session_lock.surface_drawn_for(monitor.id).is_some()))
+            });
+        if lit {
             self.confirm_lock();
         }
     }
 
-    /// Whether the frame just drawn was the locked scene (taken, for the backend to
-    /// keep with the frame until it is presented).
+    /// Whether the frame just drawn on the first output was the locked scene (taken,
+    /// for the backend to keep with the frame until it is presented).
     pub fn take_lock_drawn(&self) -> bool {
-        self.session_lock.drawn.take()
+        self.take_lock_drawn_on(0)
+    }
+
+    /// `take_lock_drawn` for monitor `m`.
+    pub fn take_lock_drawn_on(&self, m: usize) -> bool {
+        let drawn = &self.session_lock.drawn;
+        let bit = 1u32.checked_shl(m as u32).unwrap_or(0);
+        let was = drawn.get() & bit != 0;
+        drawn.set(drawn.get() & !bit);
+        was
     }
 
     /// The output stopped or started showing anything (DRM: session pause and
@@ -651,6 +757,19 @@ impl Sash {
         if dark {
             self.confirm_lock();
         }
+    }
+}
+
+impl Sash {
+    /// The monitor a lock surface is on (surface_hints.rs).
+    pub fn lock_surface_monitor(&self, surface: &WlSurface) -> Option<usize> {
+        let id = self
+            .session_lock
+            .surfaces
+            .iter()
+            .find(|s| &s.surface == surface)?
+            .monitor;
+        self.windows.monitors().iter().position(|m| m.id == id)
     }
 }
 

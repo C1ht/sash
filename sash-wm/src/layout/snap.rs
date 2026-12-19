@@ -162,9 +162,26 @@ impl Zones {
         self.zones.iter().find(|z| z.id == id)
     }
 
+    #[cfg(test)]
     /// The zone the pointer at (x, y) targets during a drag, if any. Corners (within
     /// CORNER_TRIGGER of two edges) win over edges (within EDGE_TRIGGER of one edge).
     pub fn at(&self, area: Rect, x: i32, y: i32) -> Option<&Zone> {
+        self.at_outer(area, x, y, &|_, _| true)
+    }
+
+    /// `at`, with triggers only on the outer parts of the edges (more than one
+    /// monitor, plan section 3.5): `outer(side, along)` says whether `side` of `area`
+    /// is outer at `along` (y for the left and right sides, x for the top and bottom).
+    /// A corner needs both its sides outer, an edge its own; elsewhere the pointer
+    /// carries the window across to the neighbour instead.
+    pub fn at_outer(
+        &self,
+        area: Rect,
+        x: i32,
+        y: i32,
+        outer: &dyn Fn(super::Direction, i32) -> bool,
+    ) -> Option<&Zone> {
+        use super::Direction::{Down, Left, Right, Up};
         if !area.contains(x, y) {
             return None;
         }
@@ -172,10 +189,10 @@ impl Zones {
         let (top, bottom) = (y - area.y, area.bottom() - 1 - y);
         let near = |d: i32, limit: i32| d < limit;
         let corner = match (
-            near(left, CORNER_TRIGGER),
-            near(right, CORNER_TRIGGER),
-            near(top, CORNER_TRIGGER),
-            near(bottom, CORNER_TRIGGER),
+            near(left, CORNER_TRIGGER) && outer(Left, y),
+            near(right, CORNER_TRIGGER) && outer(Right, y),
+            near(top, CORNER_TRIGGER) && outer(Up, x),
+            near(bottom, CORNER_TRIGGER) && outer(Down, x),
         ) {
             // On outputs narrower than two corner bands, the nearer side wins.
             (true, true, ..) | (.., true, true) => None,
@@ -186,11 +203,11 @@ impl Zones {
             _ => None,
         };
         let edge = || {
-            if near(top, EDGE_TRIGGER) {
+            if near(top, EDGE_TRIGGER) && outer(Up, x) {
                 Some(Trigger::Top)
-            } else if near(left, EDGE_TRIGGER) {
+            } else if near(left, EDGE_TRIGGER) && outer(Left, y) {
                 Some(Trigger::Left)
-            } else if near(right, EDGE_TRIGGER) {
+            } else if near(right, EDGE_TRIGGER) && outer(Right, y) {
                 Some(Trigger::Right)
             } else {
                 None
@@ -263,6 +280,33 @@ mod tests {
 
     fn zone(id: ZoneId) -> Zone {
         *Zones::default().get(id).expect("default zone")
+    }
+
+    /// A shared side (multi-monitor, M1.2) triggers nothing: the right edge of a
+    /// monitor with a neighbour to its right is no zone, its top corner is only the top
+    /// edge; the other sides are unchanged.
+    #[test]
+    fn shared_sides_trigger_nothing() {
+        use crate::layout::Direction;
+        let zones = Zones::default();
+        let outer = |side: Direction, _along: i32| side != Direction::Right;
+        let id = |x, y| zones.at_outer(AREA, x, y, &outer).map(|z| z.id);
+        assert_eq!(id(799, 300), None, "the shared right edge");
+        assert_eq!(
+            id(799, 0),
+            Some(ZoneId::FULL),
+            "the top edge at the shared corner"
+        );
+        assert_eq!(id(0, 300), Some(ZoneId::LEFT));
+        assert_eq!(id(0, 0), Some(ZoneId::TOP_LEFT));
+        // Everything outer: the same as `at`.
+        let all = |_: Direction, _: i32| true;
+        for (x, y) in [(799, 300), (799, 0), (0, 599), (400, 0), (400, 300)] {
+            assert_eq!(
+                zones.at_outer(AREA, x, y, &all).map(|z| z.id),
+                zones.at(AREA, x, y).map(|z| z.id)
+            );
+        }
     }
 
     #[test]

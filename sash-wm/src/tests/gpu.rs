@@ -1172,6 +1172,7 @@ fn gpu_shm_upload_cost() {
                 margins: None,
                 namespace: "sash-upload".into(),
                 keyboard: sash_ui::Keyboard::None,
+                output: None,
             };
             let label = format!(
                 "{name}, {}",
@@ -1359,6 +1360,7 @@ fn gpu_capture_icon_contact_sheet() {
             margins: None,
             namespace: "sash-ui icon contact sheet (tests only)".into(),
             keyboard: Keyboard::None,
+            output: None,
         };
         let mut panel = Panel::connect(stream, spec, ui).expect("panel");
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
@@ -2289,7 +2291,7 @@ fn gpu_minimize_travels_into_the_dock_tile_and_restore_grows_out_of_it() {
 #[cfg(debug_assertions)]
 fn blur_scene(rect: crate::layout::Rect, output: Option<(i32, i32)>) -> Harness {
     let mut harness = Harness::new();
-    if let (Some(size), Some(o)) = (output, harness.server.state.output.clone()) {
+    if let (Some(size), Some(o)) = (output, harness.server.state.output().cloned()) {
         crate::output::set_size(&o, size.into());
         harness.server.state.arrange();
     }
@@ -2532,7 +2534,7 @@ fn gpu_blur_cost() {
             .layout
             .set_radius(crate::layout::shape::RADIUS);
         ten_floating_on(&mut harness, true, (w, h));
-        if let Some(output) = harness.server.state.output.clone() {
+        if let Some(output) = harness.server.state.output().cloned() {
             crate::output::set_size(&output, (w, h).into());
         }
         let top = crate::layout::WindowId(10);
@@ -3395,7 +3397,7 @@ fn gpu_switcher_previews_before_the_panels_first_buffer() {
 fn panel_frame(renderer: &mut GlesRenderer, state: &crate::state::Sash) -> (usize, usize, Vec<u8>) {
     use smithay::backend::renderer::ExportMem;
     use smithay::utils::{Buffer, Rectangle};
-    let output = state.output.as_ref().expect("output");
+    let output = state.output().expect("output");
     let mode = crate::output::mode_size(output);
     let buffer_size = Size::<i32, Buffer>::from((mode.w, mode.h));
     let mut target: GlesTexture = renderer
@@ -3436,7 +3438,7 @@ fn panel_frame(renderer: &mut GlesRenderer, state: &crate::state::Sash) -> (usiz
 fn window_frame(renderer: &mut GlesRenderer, state: &crate::state::Sash) -> Vec<u8> {
     use smithay::backend::renderer::ExportMem;
     use smithay::utils::{Buffer, Rectangle};
-    let output = state.output.as_ref().expect("output");
+    let output = state.output().expect("output");
     let mode = crate::output::mode_size(output);
     let buffer_size = Size::<i32, Buffer>::from((mode.w, mode.h));
     let mut target: GlesTexture = renderer
@@ -3579,7 +3581,7 @@ fn gpu_orientation_turns_only_the_frame() {
             harness.step();
         }
         let state = &harness.server.state;
-        let upright = crate::output::physical_size(state.output.as_ref().unwrap());
+        let upright = crate::output::physical_size(state.output().unwrap());
         let (uw, uh) = (upright.w as usize, upright.h as usize);
         let want = if matches!(transform, Transform::_90 | Transform::_270) {
             (600, 800)
@@ -3685,7 +3687,7 @@ fn gpu_orientation_turns_only_the_frame() {
         for _ in 0..4 {
             harness.step();
         }
-        let output = harness.server.state.output.clone().expect("output");
+        let output = harness.server.state.output().cloned().expect("output");
         let mode = crate::output::mode_size(&output);
         let buffer_size = Size::<i32, Buffer>::from((mode.w, mode.h));
         let mut target: GlesTexture = gpu
@@ -3743,7 +3745,7 @@ fn gpu_orientation_turns_only_the_frame() {
             harness.step();
         }
         let state = &harness.server.state;
-        let upright = crate::output::physical_size(state.output.as_ref().unwrap());
+        let upright = crate::output::physical_size(state.output().unwrap());
         let picture = crate::capture::render_rgba(&mut gpu, state, upright).expect("capture");
         let panel = panel_frame(&mut gpu, state);
         let name = format!("{} x1.5", crate::display_mode::transform_text(transform));
@@ -3778,7 +3780,7 @@ fn gpu_orientation_blur_turns_with_the_frame() {
     }
     let state = &harness.server.state;
     let mut gpu = renderer();
-    let upright = crate::output::physical_size(state.output.as_ref().unwrap());
+    let upright = crate::output::physical_size(state.output().unwrap());
     assert_eq!((upright.w, upright.h), (600, 800));
     let picture = crate::capture::render_rgba(&mut gpu, state, upright).expect("capture");
     let passes = state.blur.borrow().passes;

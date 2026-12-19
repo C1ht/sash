@@ -42,6 +42,7 @@ pub fn spec() -> PanelSpec {
         margins: None,
         namespace: "authentication".into(),
         keyboard: Keyboard::Exclusive,
+        output: None,
     }
 }
 

@@ -340,6 +340,7 @@ impl Shell {
             margins: Some([y, 0, 0, x]),
             namespace: "desktop-menu".into(),
             keyboard: Keyboard::Exclusive,
+            output: None,
         });
         ctl.dismiss_grab(surface);
         self.menu = Some(menu);

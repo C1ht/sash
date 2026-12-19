@@ -151,6 +151,9 @@ pub struct PanelSpec {
     pub margins: Option<[i32; 4]>,
     pub namespace: String,
     pub keyboard: Keyboard,
+    /// The output it goes on (`Event::Outputs`); None: the compositor's choice (sash-wm:
+    /// the active monitor, multi-monitor M1).
+    pub output: Option<crate::app::OutputId>,
 }
 
 #[derive(Debug)]

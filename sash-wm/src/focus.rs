@@ -165,10 +165,17 @@ impl Sash {
     ) -> (Option<WindowId>, Option<SurfaceHit>) {
         // While the session lock is active only the lock surface is hit.
         if self.session_lock.active() {
+            // The lock surface of the monitor under the pointer (M1.6).
+            let m = self
+                .windows
+                .monitor_at(location.x, location.y)
+                .unwrap_or_else(|| self.pointer_monitor());
+            let monitor = self.windows.monitor(m);
+            let shift = Point::<i32, Logical>::from(monitor.origin);
             let hit = self
                 .session_lock
-                .surface_drawn()
-                .map(|(surface, origin)| (surface, origin.to_f64()));
+                .surface_drawn_for(monitor.id)
+                .map(|(surface, origin)| (surface, (origin + shift).to_f64()));
             return (None, hit);
         }
         let (window, surface) = match self.layer_above(location) {
@@ -241,14 +248,14 @@ impl Sash {
         let Some(after) = after else {
             return;
         };
-        if Some(after) == before || Some(after) == self.windows.layout.focused() {
+        if Some(after) == before || Some(after) == self.windows.focused() {
             return;
         }
         if !self.windows.by_id(after).is_some_and(|m| m.mapped) {
             return;
         }
         record_context!(self, "pointer");
-        if self.windows.layout.pointer_focus(after) {
+        if self.windows.pointer_focus(after) {
             // No geometry changes (no raise, fullscreen untouched): the keyboard and
             // the activated state follow, and the bar tones, outlines and dim redraw.
             self.sync_keyboard_focus();
@@ -270,7 +277,6 @@ impl Sash {
             return None;
         }
         self.windows
-            .layout
             .focused()
             .filter(|id| self.windows.by_id(*id).is_some_and(|m| m.mapped))
     }
@@ -335,10 +341,8 @@ impl Sash {
         let Some(pointer) = self.seat.get_pointer() else {
             return;
         };
-        let area = self.windows.layout.output();
         let at = pointer.current_location();
-        let x = at.x.clamp(area.x as f64, (area.x + area.w) as f64 - 1.0);
-        let y = at.y.clamp(area.y as f64, (area.y + area.h) as f64 - 1.0);
+        let (x, y) = self.clamp_to_monitors(at.x, at.y);
         if (x, y) == (at.x, at.y) || pointer.is_grabbed() {
             return;
         }

@@ -84,6 +84,7 @@ pub(super) fn spec() -> PanelSpec {
         margins: None,
         namespace: NAMESPACE.into(),
         keyboard: Keyboard::None,
+        output: None,
     }
 }
 

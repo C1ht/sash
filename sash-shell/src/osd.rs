@@ -290,6 +290,7 @@ pub fn spec(side: dock::Side, zone: i32) -> PanelSpec {
         margins: Some([0, 0, bottom(side, zone), 0]),
         namespace: "osd".into(),
         keyboard: Keyboard::None,
+        output: None,
     }
 }
 

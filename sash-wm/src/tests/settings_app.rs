@@ -48,7 +48,7 @@ fn settings_opens_a_window_and_a_click_changes_a_setting() {
             Some("automatic")
         );
         // The window is mapped (tiled: the default mode).
-        server.on_server(|h| assert!(h.server.state.windows.layout.contains(WindowId(1))));
+        server.on_server(|h| assert!(h.server.state.windows.contains(WindowId(1))));
         // The "Light" theme card, in window coordinates, then on the output (a tile has no
         // bar: the client area starts inside the 1 px border).
         let node = rt

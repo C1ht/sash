@@ -64,6 +64,9 @@ struct Counters {
 struct Nested {
     backend: WinitGraphicsBackend<GlesRenderer>,
     output: Output,
+    /// Debug builds: the outputs SASH_DEBUG_OUTPUTS adds (multi-monitor M1), each a
+    /// slice of the window to the right of the first; empty otherwise.
+    split: Vec<Output>,
     damage: OutputDamageTracker,
     counters: Counters,
     /// The cursor last applied to the host window: its generation, and whether it
@@ -186,14 +189,23 @@ pub fn start(
     disable_swap_wait(&mut backend)?;
 
     let size = backend.window_size();
-    let output = output::create(state, "nested", size);
+    let count = split_count();
+    let output = output::create(state, "nested", slice_size(size, count));
     // Its scale (debug builds: SASH_DEBUG_SCALE) and the layout on its logical size;
     // the kept scale is applied with the settings, before any client connects.
     state.set_output_scale(output::chosen_scale(1.0));
     state.set_window_size(size.w, size.h);
+    let split: Vec<Output> = (1..count)
+        .map(|i| {
+            let o = output::create(state, &format!("nested-{}", i + 1), slice_size(size, count));
+            state.set_monitor_scale(i, state.output_scale());
+            o
+        })
+        .collect();
     let nested = Rc::new_cyclic(|this| {
         RefCell::new(Nested {
             output,
+            split,
             damage: damage_tracker(size, state.output_scale(), state.output_transform()),
             backend,
             counters: Counters::default(),
@@ -285,8 +297,13 @@ impl Nested {
             WinitEvent::Resized { size, .. } => {
                 self.counters.resizes_received += 1;
                 tracing::debug!(w = size.w, h = size.h, counters = ?self.counters, "resize");
-                output::set_size(&self.output, size);
-                state.set_layout_area(output::logical_size(&self.output));
+                let count = 1 + self.split.len();
+                output::set_size(&self.output, slice_size(size, count));
+                state.set_monitor_area(0, output::logical_size(&self.output));
+                for (i, o) in self.split.iter().enumerate() {
+                    output::set_size(o, slice_size(size, count));
+                    state.set_monitor_area(i + 1, output::logical_size(o));
+                }
                 state.set_window_size(size.w, size.h);
                 self.damage = damage_tracker(size, state.output_scale(), state.output_transform());
                 self.backend.window().request_redraw();
@@ -348,12 +365,30 @@ impl Nested {
         self.record_frame(state, &times);
         // The frame drawn is on its way to the host: if it was the locked scene, the
         // lock is confirmed (a hidden host window draws nothing, so it waits).
-        let locked = state.take_lock_drawn();
-        state.lock_frame_presented(locked);
-        state.frame_presented(&self.output);
-        // Screenshots asked for since the last frame (screenshot.rs), between frames.
+        if self.split.is_empty() {
+            let locked = state.take_lock_drawn();
+            state.lock_frame_presented(locked);
+            state.frame_presented(&self.output);
+            // Screenshots asked for since the last frame (screenshot.rs), between frames.
+            let size = output::physical_size(&self.output);
+            crate::screenshot::serve(state, self.backend.renderer(), size);
+            return;
+        }
+        // The split (debug builds): every slice was drawn in this frame.
+        let outputs: Vec<Output> = std::iter::once(self.output.clone())
+            .chain(self.split.iter().cloned())
+            .collect();
+        for (m, o) in outputs.iter().enumerate() {
+            let locked = state.take_lock_drawn_on(m);
+            state.lock_frame_presented_on(m, locked);
+            state.frame_presented(o);
+        }
         let size = output::physical_size(&self.output);
         crate::screenshot::serve(state, self.backend.renderer(), size);
+        for (m, o) in outputs.iter().enumerate().skip(1) {
+            let size = output::physical_size(o);
+            crate::screenshot::serve_on(state, self.backend.renderer(), size, m);
+        }
     }
 
     /// A frame failed: retry on a timer, rebuild the renderer, or give up.
@@ -504,6 +539,9 @@ impl Nested {
             self.damage = damage_tracker(self.backend.window_size(), scale, transform);
         }
         let age = self.backend.buffer_age().unwrap_or(0);
+        if !self.split.is_empty() {
+            return self.render_split(state, start, age);
+        }
         let damage = {
             let (renderer, mut framebuffer) = self.backend.bind()?;
             let mut elements = render::cursor_elements(state, renderer, scale);
@@ -532,6 +570,79 @@ impl Nested {
             submit_us: rendered.elapsed().as_micros() as u64,
         })
     }
+}
+
+impl Nested {
+    /// The split window (debug builds, SASH_DEBUG_OUTPUTS): each monitor drawn in its
+    /// own coordinates, moved to its slice and cut to it.
+    fn render_split(
+        &mut self,
+        state: &Sash,
+        start: Instant,
+        age: usize,
+    ) -> Result<FrameTimes, Box<dyn std::error::Error>> {
+        use smithay::backend::renderer::element::utils::{
+            CropRenderElement, Relocate, RelocateRenderElement,
+        };
+        let scale = state.output_scale();
+        let window = self.backend.window_size();
+        let count = 1 + self.split.len();
+        let slice = slice_size(window, count);
+        let damage = {
+            let (renderer, mut framebuffer) = self.backend.bind()?;
+            let mut elements = Vec::new();
+            for m in 0..count {
+                let x = slice.w * m as i32;
+                let crop = smithay::utils::Rectangle::new((x, 0).into(), slice);
+                let mut own = render::monitor_cursor_elements(state, renderer, m, scale);
+                own.extend(render::monitor_elements(state, renderer, m, scale));
+                elements.extend(own.into_iter().filter_map(|e| {
+                    let moved = RelocateRenderElement::from_element(e, (x, 0), Relocate::Relative);
+                    CropRenderElement::from_element(moved, scale, crop)
+                }));
+            }
+            let result = self.damage.render_output(
+                renderer,
+                &mut framebuffer,
+                age,
+                &elements,
+                render::clear_color(state),
+            )?;
+            result.damage.cloned()
+        };
+        let rendered = Instant::now();
+        self.backend.submit(damage.as_deref())?;
+        Ok(FrameTimes {
+            render_us: (rendered - start).as_micros() as u64,
+            submit_us: rendered.elapsed().as_micros() as u64,
+        })
+    }
+}
+
+/// How many outputs the window is split into: SASH_DEBUG_OUTPUTS (2 or 3) in debug
+/// builds, else 1 (never compiled into release builds; tools/check-release.sh proves
+/// it). Another value is ignored with a warning.
+fn split_count() -> usize {
+    #[cfg(debug_assertions)]
+    if let Some(value) = std::env::var_os("SASH_DEBUG_OUTPUTS") {
+        match value.to_str().and_then(|v| v.parse::<usize>().ok()) {
+            Some(n @ 2..=3) => {
+                tracing::warn!(
+                    outputs = n,
+                    "SASH_DEBUG_OUTPUTS: the window is split into outputs"
+                );
+                return n;
+            }
+            _ => tracing::warn!("SASH_DEBUG_OUTPUTS: 2 or 3; ignored"),
+        }
+    }
+    1
+}
+
+/// One slice of a window split into `count` side by side (the last pixels of an
+/// uneven width are left out).
+fn slice_size(window: Size<i32, Physical>, count: usize) -> Size<i32, Physical> {
+    (window.w / count.max(1) as i32, window.h).into()
 }
 
 /// Time spent drawing a frame and handing it to the host (buffer swap).

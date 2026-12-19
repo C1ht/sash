@@ -369,6 +369,7 @@ pub fn spec(size: (u32, u32)) -> PanelSpec {
         margins: None,
         namespace: "switcher".into(),
         keyboard: Keyboard::None,
+        output: None,
     }
 }
 

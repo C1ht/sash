@@ -82,7 +82,6 @@ impl Rect {
     }
 
     /// True if the two rectangles share at least one pixel.
-    #[cfg(test)]
     pub const fn overlaps(&self, other: &Rect) -> bool {
         self.x < other.right()
             && other.x < self.right()

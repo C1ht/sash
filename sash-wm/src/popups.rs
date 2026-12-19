@@ -134,29 +134,33 @@ impl Popups {
 }
 
 impl Sash {
-    /// Global origin of a window's geometry, if it is mapped and shown.
-    fn shown_origin(&self, root: &WlSurface) -> Option<Point<i32, Logical>> {
-        if let Some(origin) = self.layer_origin(root) {
-            return Some(origin);
+    /// The monitor of a popup's root (a window or a layer surface) and the root's
+    /// geometry origin in that monitor's coordinates, if it is mapped and shown.
+    fn shown_origin(&self, root: &WlSurface) -> Option<(usize, Point<i32, Logical>)> {
+        if let Some(found) = self.layer_origin(root) {
+            return Some(found);
         }
         let managed = self.windows.by_surface(root).filter(|m| m.mapped)?;
-        let rect = self.windows.layout.shown_rect(managed.id)?;
-        Some((rect.x, rect.y).into())
+        let m = self.windows.monitor_of(managed.id)?;
+        let rect = self.windows.monitor(m).layout.shown_rect(managed.id)?;
+        Some((m, (rect.x, rect.y).into()))
     }
 
     /// The popup's rectangle relative to its parent for this positioner, constrained
-    /// to the output. None if its toplevel is not mapped.
+    /// to its root's monitor's output (as the protocol expects). None if its toplevel is
+    /// not mapped.
     fn popup_geometry(
         &self,
         popup: &PopupKind,
         positioner: PositionerState,
     ) -> Option<Rectangle<i32, Logical>> {
         let root = find_popup_root_surface(popup).ok()?;
-        let parent_origin = self.shown_origin(&root)? + get_popup_toplevel_coords(popup);
+        let (m, origin) = self.shown_origin(&root)?;
+        let parent_origin = origin + get_popup_toplevel_coords(popup);
         Some(place(
             positioner,
             parent_origin,
-            self.windows.layout.output(),
+            self.windows.monitor(m).layout.output(),
         ))
     }
 

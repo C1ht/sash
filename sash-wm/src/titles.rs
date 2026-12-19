@@ -351,7 +351,7 @@ impl Sash {
     ) -> Option<(Drawn, Rectangle<i32, Physical>)> {
         let scale = Scale::from(frame.scale);
         let area = decoration.title_rect(outer)?;
-        let focused = self.windows.layout.focused() == Some(id);
+        let focused = self.windows.focused() == Some(id);
         let ink = self.theme().bar_ink(focused);
         let drawn =
             self.titles

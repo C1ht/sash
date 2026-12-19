@@ -174,8 +174,13 @@ fn the_shortcut_list() {
     // 36 before workspaces, plus Super+1-9, Super+Shift+1-9 and Super+scroll, the
     // three screenshot keys, the workspace switcher's four (Super+Tab,
     // Super+Shift+Tab and the two stand-ins), Super+J (togglesplit, 2026-12-19) and
-    // Super+Shift+S (the screenshot tool without a Print key, 2026-12-19).
-    assert_eq!(seen.len(), 64, "{seen:?}");
+    // Super+Shift+S (the screenshot tool without a Print key, 2026-12-19), and
+    // Super+Ctrl+arrows (focus the monitor that way, multi-monitor M1).
+    assert_eq!(seen.len(), 68, "{seen:?}");
+    assert!(
+        seen.iter().any(|t| t == "Super+Ctrl+Left"),
+        "focus a monitor"
+    );
     assert!(seen.iter().any(|t| t == "Super+J"), "togglesplit");
     assert!(
         seen.iter().any(|t| t == "Super+Shift+S"),

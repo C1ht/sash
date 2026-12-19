@@ -142,8 +142,7 @@ impl Sash {
     /// (choosing one restores it).
     fn switcher_order(&self) -> Vec<WindowId> {
         self.windows
-            .layout
-            .recent_first_all()
+            .recent_first_everywhere()
             .into_iter()
             .filter(|id| {
                 self.window_list.is_listed(*id) && self.windows.by_id(*id).is_some_and(|m| m.mapped)
@@ -255,9 +254,13 @@ impl Sash {
             self.show_workspace_of(id);
         }
         if let Some(id) = open.order.get(open.index).copied()
-            && self.windows.layout.contains(id)
+            && self.windows.contains(id)
         {
-            if self.windows.layout.is_minimized(id) {
+            if self
+                .windows
+                .layout_of(id)
+                .is_some_and(|l| l.is_minimized(id))
+            {
                 self.restore_minimized(id);
             }
             self.focus_window(id);

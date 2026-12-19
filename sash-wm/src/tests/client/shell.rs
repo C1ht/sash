@@ -19,6 +19,7 @@ use super::{Events, TestClient};
 pub const MARKER: &str = "shell test client (tests only)";
 use crate::tests::sash_client::shell::{
     sash_dismiss_grab_v1::{self, SashDismissGrabV1},
+    sash_shell_output_v1::{self, SashShellOutputV1},
     sash_shell_v1::{self, SashShellV1},
 };
 
@@ -82,6 +83,25 @@ pub struct ShellEvents {
     pub menu_placed: Vec<(String, i32, i32, i32, i32)>,
     /// The window list's handles by object (capture sources take them).
     pub handles: HashMap<ObjectId, ExtForeignToplevelHandleV1>,
+    /// sash_shell_output_v1 objects (version 22): what each was told, after `done`.
+    pub outputs: HashMap<ObjectId, OutputSeen>,
+    outputs_pending: HashMap<ObjectId, OutputSeen>,
+}
+
+/// What a sash_shell_output_v1 was told (applied at `done`).
+#[derive(Clone, Debug, Default)]
+pub struct OutputSeen {
+    pub connector: String,
+    pub number: u32,
+    pub primary: bool,
+    pub active: bool,
+    pub workspaces: (u32, u32),
+    pub layout: Option<u32>,
+    /// Windows on it: identifier to workspace.
+    pub windows: HashMap<String, u32>,
+    pub dones: u32,
+    /// screenshot events: (id, kind, width, height).
+    pub screenshots: Vec<(u32, u32, i32, i32)>,
 }
 
 /// One screenshot event as the test shell read it.
@@ -120,6 +140,37 @@ impl TestClient {
             .shell
             .clone()
             .expect("sash_shell_v1 bound")
+    }
+
+    /// A sash_shell_output_v1 for the `n`th wl_output global; waits for its first done.
+    pub fn shell_output(&mut self, n: usize) -> SashShellOutputV1 {
+        let qh = self.qh();
+        let name = self
+            .events
+            .globals
+            .iter()
+            .filter(|(_, i)| i == "wl_output")
+            .nth(n)
+            .map(|(name, _)| *name)
+            .expect("that many wl_output globals");
+        let registry = self.events.registry.as_ref().expect("registry");
+        let output: wayland_client::protocol::wl_output::WlOutput = registry.bind(name, 1, &qh, ());
+        let object = self.shell().get_output(&output, &qh, ());
+        let id = object.id();
+        self.dispatch_until("the output's first done", |e| {
+            e.shell.outputs.get(&id).is_some_and(|o| o.dones > 0)
+        });
+        object
+    }
+
+    /// What an output object was told.
+    pub fn output_seen(&self, object: &SashShellOutputV1) -> OutputSeen {
+        self.events
+            .shell
+            .outputs
+            .get(&object.id())
+            .cloned()
+            .unwrap_or_default()
     }
 
     /// A dismiss grab on one of this client's surfaces.
@@ -606,5 +657,68 @@ impl
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
+    }
+}
+
+impl Dispatch<SashShellOutputV1, ()> for Events {
+    fn event(
+        events: &mut Self,
+        object: &SashShellOutputV1,
+        event: sash_shell_output_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        use sash_shell_output_v1::Event;
+        let id = object.id();
+        let shell = &mut events.shell;
+        let base = shell.outputs.get(&id).cloned().unwrap_or_default();
+        let pending = shell.outputs_pending.entry(id.clone()).or_insert(base);
+        match event {
+            Event::Connector { name } => pending.connector = name,
+            Event::Number { number } => pending.number = number,
+            Event::Primary { primary } => pending.primary = primary != 0,
+            Event::Active { active } => pending.active = active != 0,
+            Event::Workspaces { count, active } => pending.workspaces = (count, active),
+            Event::Layout { layout } => {
+                pending.layout = Some(match layout {
+                    wayland_client::WEnum::Value(l) => l as u32,
+                    wayland_client::WEnum::Unknown(u) => u,
+                })
+            }
+            Event::Window {
+                identifier,
+                workspace,
+            } => {
+                pending.windows.insert(identifier, workspace);
+            }
+            Event::WindowLeft { identifier } => {
+                pending.windows.remove(&identifier);
+            }
+            Event::Screenshot {
+                id: shot,
+                kind,
+                width,
+                height,
+                ..
+            } => {
+                let kind = match kind {
+                    wayland_client::WEnum::Value(k) => k as u32,
+                    wayland_client::WEnum::Unknown(u) => u,
+                };
+                let entry = shell.outputs.entry(id.clone()).or_default();
+                entry.screenshots.push((shot, kind, width, height));
+                if let Some(p) = shell.outputs_pending.get_mut(&id) {
+                    p.screenshots.push((shot, kind, width, height));
+                }
+            }
+            Event::ScreenshotWindow { .. } => {}
+            Event::Done => {
+                if let Some(mut seen) = shell.outputs_pending.remove(&id) {
+                    seen.dones += 1;
+                    shell.outputs.insert(id, seen);
+                }
+            }
+        }
     }
 }

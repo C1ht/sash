@@ -944,7 +944,7 @@ impl Dispatch<WlRegistry, ()> for Events {
             }
             "sash_shell_v1" => {
                 tracing::trace!("{}", shell::MARKER);
-                events.shell.shell = Some(registry.bind(name, version.min(21), qh, ()))
+                events.shell.shell = Some(registry.bind(name, version.min(22), qh, ()))
             }
             "xdg_activation_v1" => events.activation.manager = Some(registry.bind(name, 1, qh, ())),
             "zwp_idle_inhibit_manager_v1" => {
@@ -1273,4 +1273,35 @@ delegate_noop!(Events: WlCompositor);
 delegate_noop!(Events: WlShmPool);
 delegate_noop!(Events: ignore WlShm);
 delegate_noop!(Events: ignore WlBuffer);
-delegate_noop!(Events: ignore WlSurface);
+
+/// wl_surface events: enter and leave are kept per surface (multi-monitor M1.5).
+impl Dispatch<wayland_client::protocol::wl_surface::WlSurface, ()> for Events {
+    fn event(
+        events: &mut Self,
+        surface: &wayland_client::protocol::wl_surface::WlSurface,
+        event: wayland_client::protocol::wl_surface::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        use wayland_client::protocol::wl_surface::Event;
+        let outputs = events
+            .hints
+            .surface_outputs
+            .entry(surface.id())
+            .or_default();
+        match event {
+            Event::Enter { output } => {
+                let id = output.id().protocol_id();
+                if !outputs.contains(&id) {
+                    outputs.push(id);
+                }
+            }
+            Event::Leave { output } => {
+                let id = output.id().protocol_id();
+                outputs.retain(|o| *o != id);
+            }
+            _ => {}
+        }
+    }
+}

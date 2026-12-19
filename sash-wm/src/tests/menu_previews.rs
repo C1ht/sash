@@ -261,10 +261,7 @@ fn show_app_windows_lists_one_app_and_stays_until_chosen() {
         // shows its workspace.
         server.on_server(|h| {
             h.server.state.move_window_to_workspace(WindowId(1), 1);
-            assert_eq!(
-                h.server.state.windows.layout.workspace_of(WindowId(1)),
-                Some(1)
-            );
+            assert_eq!(h.server.state.windows.workspace_of(WindowId(1)), Some(1));
             assert_eq!(h.server.state.windows.layout.active(), 0);
         });
         shell.shell().show_app_windows(a1.clone());

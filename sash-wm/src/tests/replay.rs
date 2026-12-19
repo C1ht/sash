@@ -236,6 +236,21 @@ fn replay_with(bundle: &Path, force_follows_pointer: Option<bool>) -> Result<Rep
         .iter()
         .filter(|e| kind(e) == "layout")
         .find_map(|e| e.get("after").and_then(|a| a.get("output")).cloned());
+    // A bundle from several monitors (M1.7): not replayed yet (the stand-ins and the
+    // snapshot comparison are for one output). Bundles with no such field are one
+    // output.
+    let several = events.iter().filter(|e| kind(e) == "layout").any(|e| {
+        matches!(
+            e.get("after").and_then(|a| a.get("monitors")),
+            Some(Json::Arr(m)) if m.len() > 1
+        )
+    });
+    if several {
+        return Err(
+            "the bundle has several monitors; replay of several monitors is not built (M1 limit)"
+                .into(),
+        );
+    }
     let (width, height) = match &output {
         Some(Json::Arr(wh)) if wh.len() == 2 => (
             wh[0].as_i64().unwrap_or(800) as i32,

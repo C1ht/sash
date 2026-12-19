@@ -84,6 +84,19 @@ smithay::reexports::wayland_server::delegate_dispatch!(Sash: [smithay::reexports
 smithay::reexports::wayland_server::delegate_dispatch!(Sash: [smithay::reexports::wayland_server::protocol::wl_touch::WlTouch: smithay::wayland::seat::TouchUserData<Sash>] => smithay::input::SeatState<Sash>);
 
 impl Sash {
+    /// A global point kept on the monitors: inside the union of their logical outputs,
+    /// at most w - 1 on each (M1.2; one monitor: its output, as before).
+    pub fn clamp_to_monitors(&self, x: f64, y: f64) -> (f64, f64) {
+        if self.windows.monitors().len() == 1 {
+            let area = self.windows.monitor(0).layout.output();
+            return (
+                x.clamp(area.x as f64, (area.x + area.w) as f64 - 1.0),
+                y.clamp(area.y as f64, (area.y + area.h) as f64 - 1.0),
+            );
+        }
+        crate::monitors::clamp_to_union(&self.windows.monitor_rects(), x, y)
+    }
+
     /// Moves the pointer to `location` (global logical coordinates) and updates pointer
     /// focus. An absolute position: its relative motion is the change since the last one.
     pub fn pointer_moved_to(&mut self, location: Point<f64, Logical>, time_msec: u32) {
@@ -101,6 +114,24 @@ impl Sash {
     /// panel's width and height. The output's transform (Orientation) turns it back
     /// into the upright layout's logical output, kept inside it.
     pub fn pointer_moved_on_panel(&mut self, fraction: Point<f64, Logical>, time_msec: u32) {
+        // Several monitors (M1): the device covers the whole desktop (its bounding box,
+        // each output upright; the nested split draws them side by side).
+        if self.windows.monitors().len() > 1 {
+            let rects = self.windows.monitor_rects();
+            let (x0, y0) = (
+                rects.iter().map(|r| r.x).min().unwrap_or(0),
+                rects.iter().map(|r| r.y).min().unwrap_or(0),
+            );
+            let (x1, y1) = (
+                rects.iter().map(|r| r.right()).max().unwrap_or(0),
+                rects.iter().map(|r| r.bottom()).max().unwrap_or(0),
+            );
+            let x = f64::from(x0) + fraction.x * f64::from(x1 - x0);
+            let y = f64::from(y0) + fraction.y * f64::from(y1 - y0);
+            let (x, y) = self.clamp_to_monitors(x, y);
+            self.pointer_moved_to((x, y).into(), time_msec);
+            return;
+        }
         let area = self.windows.layout.output();
         let transform = self.output_transform();
         let panel = transform.transform_size(Size::<f64, Logical>::from((
@@ -165,6 +196,11 @@ impl Sash {
             self.decoration_hover(location);
         }
         if moved {
+            // Real motion makes the monitor under the pointer active (plan, section
+            // 2.2); keyboard focus stays where it is.
+            if let Some(m) = self.windows.monitor_at(location.x, location.y) {
+                self.make_monitor_active(m);
+            }
             self.pointer_crossed(before, after);
         }
         #[cfg(feature = "debug-record")]
@@ -191,7 +227,16 @@ impl Sash {
             if let Some(recorder) = &self.recorder {
                 crate::record::Counters::bump(&recorder.counters.pointer_frame_requests);
             }
-            self.request_redraw();
+            // The outputs the cursor leaves and enters (M1.1).
+            if self.windows.monitors().len() == 1 {
+                self.request_redraw();
+            } else {
+                for at in [from, location] {
+                    if let Some(m) = self.windows.monitor_at(at.x, at.y) {
+                        self.request_redraw_on(m);
+                    }
+                }
+            }
         }
         self.refresh_pointer_constraint();
     }
@@ -215,15 +260,14 @@ impl Sash {
         utime: u64,
     ) {
         self.note_relative_input();
-        let (Some(pointer), Some(_)) = (self.seat.get_pointer(), self.output.as_ref()) else {
+        let (Some(pointer), Some(_)) = (self.seat.get_pointer(), self.output()) else {
             return;
         };
-        // The layout's logical output (round(physical / scale); Smithay's own output
-        // geometry rounds up).
-        let area = self.windows.layout.output();
+        // The union of the monitors' logical outputs (round(physical / scale); Smithay's
+        // own output geometry rounds up): the pointer crosses where two touch and stops
+        // on outer edges (M1.2).
         let moved = pointer.current_location() + delta;
-        let x = moved.x.clamp(area.x as f64, (area.x + area.w) as f64 - 1.0);
-        let y = moved.y.clamp(area.y as f64, (area.y + area.h) as f64 - 1.0);
+        let (x, y) = self.clamp_to_monitors(moved.x, moved.y);
         self.pointer_motion((x, y).into(), (delta, unaccelerated), time_msec, utime);
     }
 
@@ -711,7 +755,7 @@ impl Sash {
                 self.key(event.key_code(), event.state(), event.time_msec());
             }
             InputEvent::PointerMotionAbsolute { event } => {
-                if self.output.is_none() {
+                if self.output().is_none() {
                     return;
                 }
                 // Where on the panel, as a fraction of its width and height.

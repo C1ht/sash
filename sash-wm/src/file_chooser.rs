@@ -156,7 +156,7 @@ impl Sash {
             .get_keyboard()
             .and_then(|k| k.current_focus())
             .and_then(|surface| self.windows.by_surface(&surface).map(|m| m.id));
-        let id = by_keyboard.or_else(|| self.windows.layout.focused())?;
+        let id = by_keyboard.or_else(|| self.windows.focused())?;
         let managed = self.windows.all().find(|m| m.id == id)?;
         let x11 = managed.window.x11_surface()?;
         Some((x11.window_id(), x11.mapped_window_id()))

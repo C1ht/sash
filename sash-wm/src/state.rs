@@ -29,6 +29,9 @@ use crate::{
 
 const KEY_REPEAT_DELAY_MS: i32 = 600;
 const KEY_REPEAT_RATE: i32 = 25;
+/// How long a monitor may go without presenting before the windows on it take their
+/// frame callbacks from another output they reach onto (plan, section 3.6).
+const OWN_OUTPUT_STALE: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// Smithay's bookkeeping for each global sash-wm advertises.
 pub struct Protocols {
@@ -84,7 +87,6 @@ pub struct Sash {
     /// Mapped windows at their tile positions, and the output. Used for output
     /// enter/leave and frame callbacks; drawing and hit-testing go through `windows`.
     pub space: Space<Window>,
-    pub output: Option<Output>,
     /// Surfaces told the output's scale (surface_hints.rs).
     pub scaled: crate::surface_hints::Scaled,
     pub windows: Windows,
@@ -143,6 +145,8 @@ pub struct Sash {
     pub trust: crate::trust::Trust,
     /// The shell's window list and sash_shell_v1 (window_list.rs).
     pub window_list: crate::window_list::WindowList,
+    /// The shell's per-monitor objects (sash_shell_output_v1; shell_output.rs).
+    pub shell_outputs: crate::shell_output::ShellOutputs,
     /// The Text Editor's bindings and the files waiting for it (text_editor.rs).
     pub text_editor: crate::text_editor::Relay,
     /// Gallery's bindings and the pictures waiting for it (gallery.rs).
@@ -185,6 +189,10 @@ pub struct Sash {
     pub presentation: Option<PresentationState>,
     pub loop_handle: LoopHandle<'static, Server>,
     redraw: Ping,
+    /// The monitors (by index, a bit each) that need a new frame (M1.1): a change on
+    /// one monitor redraws only that one, so an untouched output stays at 0 frames.
+    /// Backends with one output draw on any request.
+    redraw_outputs: std::cell::Cell<u32>,
     /// The backend draws the named arrow itself (DRM); nested, the host draws it.
     pub draws_named_cursor: bool,
     /// Frames requested because the cursor sash-wm draws moved.
@@ -250,7 +258,6 @@ impl Sash {
             protocols,
             seat,
             space: Space::default(),
-            output: None,
             scaled: Default::default(),
             windows: Windows::new(),
             popups: Popups::default(),
@@ -280,6 +287,7 @@ impl Sash {
             idle,
             trust: crate::trust::Trust::new(&loop_handle),
             window_list,
+            shell_outputs: Default::default(),
             text_editor: crate::text_editor::Relay::default(),
             gallery: crate::gallery::Relay::default(),
             files: crate::files::Relay::default(),
@@ -303,6 +311,7 @@ impl Sash {
             presentation: None,
             loop_handle,
             redraw,
+            redraw_outputs: std::cell::Cell::new(0),
             draws_named_cursor: false,
             cursor_frames: Default::default(),
             pointer_has_moved: false,
@@ -327,7 +336,53 @@ impl Sash {
         if let Some(recorder) = &self.recorder {
             crate::record::Counters::bump(&recorder.counters.redraws_requested);
         }
+        self.redraw_outputs.set(u32::MAX);
         self.redraw.ping();
+    }
+
+    /// Asks for a new frame on monitor `m` only (M1.1).
+    pub fn request_redraw_on(&self, m: usize) {
+        #[cfg(feature = "debug-record")]
+        if let Some(recorder) = &self.recorder {
+            crate::record::Counters::bump(&recorder.counters.redraws_requested);
+        }
+        self.redraw_outputs
+            .set(self.redraw_outputs.get() | 1u32.checked_shl(m as u32).unwrap_or(0));
+        self.redraw.ping();
+    }
+
+    /// Asks for a new frame on the monitors a window is drawn on: its own, and any
+    /// output its rectangle reaches (M1.1).
+    pub fn request_redraw_for_window(&self, id: crate::layout::WindowId) {
+        let Some(own) = self.windows.monitor_of(id) else {
+            self.request_redraw();
+            return;
+        };
+        self.request_redraw_on(own);
+        let monitor = self.windows.monitor(own);
+        if let Some(rect) = monitor.layout.shown_rect(id).map(|r| monitor.to_global(r)) {
+            for (i, other) in self.windows.monitors().iter().enumerate() {
+                if i != own && rect.overlaps(&other.global()) {
+                    self.request_redraw_on(i);
+                }
+            }
+        }
+    }
+
+    /// Whether monitor `m` was asked for a frame (not cleared).
+    #[cfg(test)]
+    pub fn redraw_wanted_on(&self, m: usize) -> bool {
+        self.redraw_outputs.get() & 1u32.checked_shl(m as u32).unwrap_or(0) != 0
+    }
+
+    #[cfg(test)]
+    /// Whether monitor `m` was asked for a frame since the last call; clears it
+    /// (backends with several outputs: the harness, the nested split).
+    pub fn take_redraw_on(&self, m: usize) -> bool {
+        let bit = 1u32.checked_shl(m as u32).unwrap_or(0);
+        let had = self.redraw_outputs.get() & bit != 0;
+        self.redraw_outputs.set(self.redraw_outputs.get() & !bit);
+        had
     }
 
     /// Called by the backend when it starts drawing a frame. Window motion moves on;
@@ -342,19 +397,35 @@ impl Sash {
     /// Feeds this frame's window rectangles to the motion (motion.rs). A pointer drag
     /// makes every change jump (owner: pointer-driven changes are never animated).
     fn update_motion(&mut self) -> bool {
-        let fullscreen = self.windows.layout.fullscreen();
-        let focused = self.windows.layout.focused();
-        let seen: Vec<crate::motion::Seen> = self
-            .visible_windows()
-            .iter()
-            .map(|v| crate::motion::Seen {
-                id: v.id,
-                outer: v.outer,
-                fullscreen: fullscreen == Some(v.id),
-                focused: focused == Some(v.id),
-            })
-            .collect();
-        let output = self.windows.layout.output();
+        // Every monitor's windows, in global coordinates (monitors.rs), so a window
+        // moving to another monitor keeps one track.
+        let focused = self.windows.focused();
+        let mut seen: Vec<crate::motion::Seen> = Vec::new();
+        for m in 0..self.windows.monitors().len() {
+            let monitor = self.windows.monitor(m);
+            let fullscreen = monitor.layout.fullscreen();
+            seen.extend(
+                self.own_visible_windows(m)
+                    .iter()
+                    .map(|v| crate::motion::Seen {
+                        id: v.id,
+                        outer: monitor.to_global(v.outer),
+                        fullscreen: fullscreen == Some(v.id),
+                        focused: focused == Some(v.id),
+                    }),
+            );
+        }
+        // The bounding box of every output: a change of any jumps.
+        let rects = self.windows.monitor_rects();
+        let output = if rects.len() == 1 {
+            self.windows.monitor(0).layout.output()
+        } else {
+            let x0 = rects.iter().map(|r| r.x).min().unwrap_or(0);
+            let y0 = rects.iter().map(|r| r.y).min().unwrap_or(0);
+            let x1 = rects.iter().map(|r| r.right()).max().unwrap_or(0);
+            let y1 = rects.iter().map(|r| r.bottom()).max().unwrap_or(0);
+            crate::layout::Rect::new(x0, y0, x1 - x0, y1 - y0)
+        };
         let dragging = self.windows.drag.is_some();
         let moving = self.motion.update(&seen, output, dragging);
         let (target, cut) = self.overlay.preview_target();
@@ -373,45 +444,112 @@ impl Sash {
 
     /// Called by the backend after a frame for `output` reached the screen.
     ///
-    /// This is the only place clients get frame callbacks, so while the output is not
-    /// presenting (for example a hidden nested window) they get none.
+    /// This is the only place clients get frame callbacks, so while an output is not
+    /// presenting (for example a hidden nested window) the windows on it get none. With
+    /// several monitors (M1.1, plan section 3.6) a window gets them from its own
+    /// monitor's frames only, so it draws at its own monitor's rate; while its own
+    /// monitor has not presented for a while (dark, hidden) it gets them from an output
+    /// it reaches onto, else none.
     pub fn frame_presented(&mut self, output: &Output) {
         let time = self.started.elapsed();
+        let here = self.windows.monitor_of_output(output);
+        if let Some(m) = here {
+            self.windows.monitor_mut(m).presented_at = Some(time);
+        }
+        let single = self.windows.monitors().len() <= 1;
         // While the session lock is active only the lock surface (and the locker's
         // cursor image) is drawn, so only it gets frame callbacks.
         if self.session_lock.active() {
-            let shown = self.lock_keyboard_target();
+            // Each output's own lock surface (M1.6); the cursor on the pointer's.
+            let shown = match here.filter(|_| !single) {
+                Some(m) => self
+                    .session_lock
+                    .surface_drawn_for(self.windows.monitor(m).id)
+                    .map(|(s, _)| s),
+                None => self.lock_keyboard_target(),
+            };
+            let locker = self.lock_keyboard_target();
             let cursor = self
                 .cursor_surface()
                 .map(|(s, _)| s)
-                .filter(|c| shown.as_ref().is_some_and(|l| same_client(l, c)));
+                .filter(|_| single || here == Some(self.pointer_monitor()))
+                .filter(|c| locker.as_ref().is_some_and(|l| same_client(l, c)));
             for surface in shown.into_iter().chain(cursor) {
                 send_frames_surface_tree(&surface, output, time, None, |_, _| Some(output.clone()));
             }
             return;
         }
-        for window in self.space.elements() {
+        let stale = |m: usize| {
+            self.windows
+                .monitor(m)
+                .presented_at
+                .is_none_or(|at| time.saturating_sub(at) > OWN_OUTPUT_STALE)
+        };
+        let ids: Vec<(Window, Option<usize>)> = self
+            .space
+            .elements()
+            .map(|w| {
+                let id = self.windows.all().find(|m| &m.window == w).map(|m| m.id);
+                (w.clone(), id.and_then(|id| self.windows.monitor_of(id)))
+            })
+            .collect();
+        for (window, own) in ids {
+            let send = single
+                || match (own, here) {
+                    (Some(own), Some(here)) if own == here => true,
+                    (Some(own), Some(_)) => {
+                        stale(own) && self.space.outputs_for_element(&window).contains(output)
+                    }
+                    _ => true,
+                };
+            if !send {
+                continue;
+            }
             window.send_frame(output, time, None, |_, _| Some(output.clone()));
-            if let Some(surface) = smithay::wayland::seat::WaylandFocus::wl_surface(window) {
+            if let Some(surface) = smithay::wayland::seat::WaylandFocus::wl_surface(&window) {
                 crate::traffic::note(&surface, crate::traffic::Kind::Frame);
             }
         }
-        if let Some((surface, _)) = self.cursor_surface() {
-            send_frames_surface_tree(&surface, output, time, None, |_, _| Some(output.clone()));
+        let pointer_here = single || here.is_none() || Some(self.pointer_monitor()) == here;
+        if pointer_here {
+            if let Some((surface, _)) = self.cursor_surface() {
+                send_frames_surface_tree(&surface, output, time, None, |_, _| Some(output.clone()));
+            }
+            if let Some((icon, _)) = self.drag_icon() {
+                send_frames_surface_tree(&icon, output, time, None, |_, _| Some(output.clone()));
+            }
         }
-        if let Some((icon, _)) = self.drag_icon() {
-            send_frames_surface_tree(&icon, output, time, None, |_, _| Some(output.clone()));
-        }
-        for surface in self.layer_surfaces_shown() {
+        for surface in self.layer_surfaces_shown_on(here) {
             send_frames_surface_tree(&surface, output, time, None, |_, _| Some(output.clone()));
             crate::traffic::note(&surface, crate::traffic::Kind::Frame);
         }
         self.space.refresh();
     }
 
+    /// The origin of the monitor being drawn (or the focus monitor): what to take off
+    /// global positions (the pointer, the drag icon, X11 windows) to draw them there.
+    pub fn draw_offset(&self) -> smithay::utils::Point<i32, smithay::utils::Logical> {
+        self.windows.origin.into()
+    }
+
+    /// The monitor under the pointer (the active monitor without a pointer).
+    pub fn pointer_monitor(&self) -> usize {
+        self.seat
+            .get_pointer()
+            .map(|p| p.current_location())
+            .and_then(|at| self.windows.monitor_at(at.x, at.y))
+            .unwrap_or(self.windows.active_monitor())
+    }
+
+    /// The output of the focus monitor (or of the monitor being drawn; monitors.rs);
+    /// the only output in single-output use.
+    pub fn output(&self) -> Option<&Output> {
+        self.windows.output.as_ref()
+    }
+
     /// The output's scale (Scale S1): 1 without an output.
     pub fn output_scale(&self) -> f64 {
-        self.output.as_ref().map_or(1.0, crate::output::scale_of)
+        self.output().map_or(1.0, crate::output::scale_of)
     }
 
     /// How absolute logical edges become physical pixels at `scale`: pinned to the
@@ -420,7 +558,7 @@ impl Sash {
     /// tests that set a layout area of their own).
     pub fn px(&self, scale: f64) -> crate::layout::gaps::Px {
         let output = self.windows.layout.output();
-        match &self.output {
+        match self.output() {
             Some(o)
                 if crate::output::scale_of(o) == scale
                     && crate::output::logical_size(o) == (output.w, output.h).into() =>
@@ -439,13 +577,19 @@ impl Sash {
     /// Sets the output's scale (one of output::SCALES) and lays out again on the new
     /// logical size; every surface is told the new preferred scale.
     pub fn set_output_scale(&mut self, scale: f64) {
-        let Some(output) = self.output.clone() else {
+        self.set_monitor_scale(0, scale);
+    }
+
+    /// Sets monitor `m`'s scale (one of output::SCALES) and lays it out again on its new
+    /// logical size; every surface is told its preferred scale.
+    pub fn set_monitor_scale(&mut self, m: usize, scale: f64) {
+        let Some(output) = self.windows.monitor(m).output.clone() else {
             return;
         };
         let before = crate::output::scale_of(&output);
         crate::output::set_scale(&output, scale);
         let scale = crate::output::scale_of(&output);
-        self.set_layout_area(crate::output::logical_size(&output));
+        self.set_monitor_area(m, crate::output::logical_size(&output));
         self.send_preferred_scale_to_all();
         // The cursor's images for the new scale (kept as they are when it did not
         // change: a debug theme override stays).
@@ -458,7 +602,7 @@ impl Sash {
 
     /// The output's transform (Orientation): normal without an output.
     pub fn output_transform(&self) -> smithay::utils::Transform {
-        self.output.as_ref().map_or(
+        self.output().map_or(
             smithay::utils::Transform::Normal,
             crate::output::transform_of,
         )
@@ -471,14 +615,19 @@ impl Sash {
     /// pointer is kept inside the new logical output; it gets no motion event (a
     /// change under a still pointer moves no focus), only the surface under it again.
     pub fn set_output_transform(&mut self, transform: smithay::utils::Transform) {
-        let Some(output) = self.output.clone() else {
+        self.set_monitor_transform(0, transform);
+    }
+
+    /// Sets monitor `m`'s transform (`set_output_transform`).
+    pub fn set_monitor_transform(&mut self, m: usize, transform: smithay::utils::Transform) {
+        let Some(output) = self.windows.monitor(m).output.clone() else {
             return;
         };
         if crate::output::transform_of(&output) == transform {
             return;
         }
         crate::output::set_transform(&output, transform);
-        self.set_layout_area(crate::output::logical_size(&output));
+        self.set_monitor_area(m, crate::output::logical_size(&output));
         self.keep_pointer_on_output();
         self.request_redraw();
     }

@@ -367,13 +367,13 @@ fn a_tried_scale_goes_back_unless_kept_and_only_a_kept_scale_is_saved() {
         shell.roundtrip();
         assert_eq!(value(&settings, "monitor.scale"), "1");
         let physical = on_server(&server, |h| {
-            let o = h.server.state.output.clone().unwrap();
+            let o = h.server.state.output().cloned().unwrap();
             crate::output::physical_size(&o)
         });
         let logical = |server: &super::harness::Remote| {
             on_server(server, |h| {
                 let s = &h.server.state;
-                let size = crate::output::logical_size(s.output.as_ref().unwrap());
+                let size = crate::output::logical_size(s.output().unwrap());
                 (s.output_scale(), size.w, size.h)
             })
         };

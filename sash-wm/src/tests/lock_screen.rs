@@ -247,3 +247,63 @@ fn mod_l_starts_the_drop_at_once() {
         assert!(took < Duration::from_millis(200), "{took:?}");
     });
 }
+
+/// Two monitors (multi-monitor M1.8): the shell puts a wallpaper on each, locks with a
+/// lock surface on each output (sash-wm confirms only after both showed theirs), and
+/// the password unlocks both.
+#[test]
+fn two_monitors_get_a_wallpaper_and_a_lock_surface_each() {
+    let services = Services::new("two");
+    let service = Service::in_dir("sash-lock-test", &services.0);
+    let mut harness = Harness::new_with_outputs(&[("A", (800, 600), 1.0), ("B", (800, 600), 1.5)]);
+    let stream = harness.server.state.privileged_connection_for_tests();
+    harness.run_with_remote(move |server| {
+        let shell = Shell::new(Apps::from_entries(Vec::new()), None).with_lock_pam(Some(service));
+        let mut rt = Runtime::connect(stream, shell, |s, ctl| s.start(ctl)).expect("the shell");
+        pump(&mut rt, "the dock", |rt| rt.size(2).is_some());
+        pump(&mut rt, "both outputs", |rt| {
+            rt.app().outputs_for_tests().1 == 1
+        });
+        let (tx, rx) = std::sync::mpsc::channel();
+        server.on_server(move |h| {
+            h.run_until("a wallpaper on monitor 1", |h| {
+                !h.server.state.layer_surfaces_shown_on(Some(1)).is_empty()
+            });
+            let _ = tx.send(());
+        });
+        rx.recv().unwrap();
+
+        server.on_server(|h| h.chord(&[ALT, L]));
+        pump(&mut rt, "locked", |rt| {
+            rt.app().lock_phase() == LockPhase::Locked
+        });
+        assert_eq!(
+            rt.app().outputs_for_tests().2,
+            1,
+            "a lock surface on the other output"
+        );
+        let (tx, rx) = std::sync::mpsc::channel();
+        server.on_server(move |h| {
+            let _ = tx.send((
+                h.server.state.lock_state_name(),
+                h.server.state.session_lock.surfaces.len(),
+            ));
+        });
+        assert_eq!(rx.recv().unwrap(), ("locked", 2));
+
+        server.on_server(|h| {
+            for c in [S, ENTER, S, A, S, H, ENTER] {
+                h.key(c, KeyState::Pressed);
+                h.key(c, KeyState::Released);
+            }
+        });
+        pump(&mut rt, "unlocked", |rt| {
+            rt.app().lock_phase() == LockPhase::Unlocked
+        });
+        server.on_server(|h| {
+            h.run_until("unlocked", |h| {
+                h.server.state.lock_state_name() == "unlocked"
+            });
+        });
+    });
+}

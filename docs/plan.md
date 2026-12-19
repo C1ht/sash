@@ -5354,3 +5354,112 @@ in both directions as far as each app's content allows.
   name), behaviour rules with recommendations, sash_shell_v1 version 22 with a
   per-output object, sub-steps M1.0 to M4.3 with their tests, risks, the CLAUDE.md rules
   it would change, and 14 questions for the owner. Planning only; nothing is built.
+
+## Multi-monitor M1 (headless), as built (2026-12-19)
+
+docs/multi-monitor-plan.md steps M1.0 to M1.9, the owner's 14 answers as recommended.
+Real DRM with several connectors (M2) and hotplug (M3) are not started: the DRM backend
+still drives one connector exactly as before, and the nested backend one output unless
+the debug split below is asked for.
+
+### Model (M1.0, M1.1)
+
+- `sash-wm/src/monitors.rs`: `Monitor` (an id, its output, an origin, its own
+  `Workspaces`, layer surfaces, presentation state), the left-to-right arrangement with
+  tops aligned (in the order outputs were added; the first is the primary), the outer
+  edges of the arrangement, `index_at`, `clamp_to_union`, `toward` and `wrap_to`.
+- Option A coordinates: every layout is in its monitor's own coordinates from (0, 0);
+  global = origin + local. Only the pointer, drags, the Space (wl_output enter and leave)
+  and X11 use global coordinates.
+- `Windows` dereferences to a monitor's layout: the one being drawn (`windows.view(m)`,
+  a guard), else the focus monitor (the one holding the keyboard's window). Every
+  single-output call site (`windows.layout`) is unchanged and means the only monitor
+  with one output. The active monitor (last real input) is kept apart: placement,
+  layer surfaces with no output, workspace keys and the switchers use it.
+- Redraws are asked per output (a bitmask); frame callbacks come from a window's own
+  monitor, or from an output it overlaps when its own one has not presented for 1 s; a
+  hidden output sends none. The headless harness takes N outputs
+  (`Harness::new_with_outputs`), each with its own presenting flag and frame count.
+
+### Behaviour (M1.2 to M1.6)
+
+- The pointer crosses shared edges and is clamped to the union of the outputs; snap
+  triggers fire on outer edges of the arrangement only; hit-testing and sloppy focus
+  work over every monitor; pointer locks and confinements hold in global coordinates.
+- New windows open on the active monitor (the pointer counts for the insertion rule
+  only when it is on that monitor); dialogs on their parent's monitor; an activation
+  token remembers the active monitor when it was made and a window it activates (opened
+  after the token) moves there. A layer surface with a null output goes on the active
+  monitor and reserves only there; 32 per monitor.
+- mod+arrows cross to the touching tile on the next monitor and wrap across the
+  arrangement; mod+Shift+arrows move a tile across a shared edge (into the target
+  monitor's insertion rule) or move a floating window to the monitor that way (same
+  place relative to the usable area); new mod+Ctrl+arrows focus the monitor that way
+  (its most recently focused window; an empty monitor takes the active role with no
+  window focused; no wrap). Workspace keys and mod+scroll act on the active monitor.
+  Fullscreen is per monitor.
+- Floating drags move to the monitor under the pointer; a dragged tile released over
+  another monitor tiles there by the insertion rule; the preview is drawn on the
+  pointer's monitor. A window reaching over a shared edge is drawn on the neighbour too
+  (not hit-testable there). The preferred and fractional scale follow the window's own
+  monitor and are resent when it moves. wl_surface enter and leave come from the Space.
+- The lock: one lock surface per output (a second for the same output is a protocol
+  error); each is configured to its monitor's size; with several monitors `locked` is
+  sent only after every lit output presented a frame with its own lock surface (a locker
+  covering some outputs is never confirmed; one monitor is unchanged). The keyboard
+  goes to the active monitor's lock surface. Idle screen-off and night light are one
+  global setting applied to the (one) DRM output as before.
+
+### Protocol and shell features (M1.7)
+
+- sash_shell_v1 version 22: `get_output(wl_output)` makes a `sash_shell_output_v1`
+  (version 1). Events: connector, number, primary, active, workspaces, layout, window,
+  window_left, screenshot, screenshot_window, then done (diffs only after the first
+  done). Requests: activate_workspace, set_layout, move_to_workspace (moves the window to
+  that monitor), take_screenshot, destroy. The old sash_shell_v1 events and requests
+  mean the primary (`window_workspace` is still sent for every window).
+- Alt+Tab lists the shown workspace of every monitor, most recently focused first (a
+  global focus stamp); Super+Tab and its glimpse act on the active monitor.
+- Screenshots: Print (the tool's picture) asks every monitor; Shift+Print the active
+  monitor; Alt+Print the window's monitor. The primary's picture goes through the old
+  events, the others through their output object. Real backends render monitor 0 only
+  (M2); screen capture (ext-image-copy-capture) is not per monitor yet.
+- The recorder's layout snapshot gets `monitors` (global rectangles) and
+  `focus_monitor`, only with several monitors; bundles without them replay as one
+  output, bundles with several are refused by the replay with a message.
+
+### sash-ui and sash-shell (M1.8, part)
+
+- sash-ui: `OutputId`, `OutputInfo` (connector, number, primary, active) and
+  `Event::Outputs` (on every change, from wl_output and sash_shell_output_v1);
+  `PanelSpec::output` (None: sash-wm's choice, the active monitor); the session lock makes
+  a lock surface for every output, the main one (the password field) on the active
+  output, the rest told with `ShellEvent::LockSurfaces` before `Locked`.
+- sash-shell: a wallpaper on every output (the first keeps the desktop items); banners
+  and the screenshot tool (its frozen picture is the primary's) on the primary; the
+  lock's other surfaces draw the wallpaper (or the stand-in), nothing of the session. The
+  launcher, OSD and both switchers are made with no output, so they open on the active
+  monitor.
+- Not built (deferred, see the report): a dock and edge strip on every monitor (the dock
+  stays on the first output), goldens of a second dock at scale 1.5, the password field
+  moving with the pointer between lock surfaces, Identify per output, the screenshot
+  tool over every output.
+
+### Property tests (M1.9)
+
+- `tests/multi_monitor.rs`: random arrangements of 1 to 3 monitors (four sizes, scales
+  1, 1.5, 2) with random operations (pointer moves, mod+arrows, mod+Shift+arrows,
+  mod+Ctrl+arrows, mod+F, mod+drags, workspace keys, windows opening and closing); after
+  each step: every monitor's layout invariants, each mapped window on exactly one
+  monitor and overlapping it, the pointer on a monitor, the focused window on the focus
+  monitor. 24 cases in the normal run; the long run (ignored by default) took 1000
+  cases of up to 60 operations in 109.9 s (debug build). A fuzz test drives the
+  sash_shell_output_v1 requests with the cross-monitor keys (24 cases).
+
+### Debug: the nested window split into outputs
+
+- Debug builds only: `SASH_DEBUG_OUTPUTS=2` or `3` splits the nested window into that
+  many equal outputs side by side ("nested", "nested-2", ...), each drawn in its own
+  coordinates and cut to its slice; the host pointer covers the whole window. Every
+  slice takes the first output's scale; orientation is not applied to the split (known
+  limit). tools/check-release.sh proves the name absent from release builds.

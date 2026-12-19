@@ -38,6 +38,10 @@
 | mod+Right | mod | Tiled: focus the tile to the right, wrapping at the edge. Floating: snap to the right half, then bottom-right | all |
 | mod+Up | mod | Tiled: focus the tile above, wrapping at the edge. Floating: maximize, or the top quarter of a half | all |
 | mod+Down | mod | Tiled: focus the tile below, wrapping at the edge. Floating: quarter to half, then restore | all |
+| mod+Ctrl+Left | mod+Ctrl | Focus the monitor to the left (its most recently focused window) | all |
+| mod+Ctrl+Right | mod+Ctrl | Focus the monitor to the right | all |
+| mod+Ctrl+Up | mod+Ctrl | Focus the monitor above | all |
+| mod+Ctrl+Down | mod+Ctrl | Focus the monitor below | all |
 | mod+Y | mod | Snap to the top-left quarter (a tiled window floats first) | all |
 | mod+U | mod | Snap to the top-right quarter | all |
 | mod+B | mod | Snap to the bottom-left quarter | all |

@@ -96,6 +96,23 @@ impl TestClient {
             .expect("known layer surface")
     }
 
+    /// Binds the `n`th wl_output global (several monitors).
+    pub fn bind_output_n(&mut self, n: usize) -> WlOutput {
+        let qh = self.qh();
+        let name = self
+            .events
+            .globals
+            .iter()
+            .filter(|(_, i)| i == "wl_output")
+            .nth(n)
+            .map(|(name, _)| *name)
+            .expect("that many wl_output globals");
+        let registry = self.events.registry.as_ref().expect("registry");
+        let output = registry.bind(name, 1, &qh, ());
+        self.roundtrip();
+        output
+    }
+
     /// Binds the output (wl_output) for an explicit output assignment.
     pub fn bind_output(&mut self) -> WlOutput {
         let qh = self.qh();

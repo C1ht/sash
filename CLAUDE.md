@@ -2764,6 +2764,28 @@ change this file without the owner's approval.
 - Multi-monitor is next: docs/multi-monitor-plan.md, the owner's answers all as
   recommended (2026-12-19); M1 is built headless (no second monitor on the owner's desk).
 
+## Multi-monitor M1 (owner, 2026-12-19), as built
+
+- docs/multi-monitor-plan.md M1, the 14 answers as recommended. Layouts in each monitor's own
+  coordinates; outputs left to right, tops aligned, the first the primary. The focus monitor
+  holds the keyboard's window; the active monitor had the last real input (placement, layer
+  surfaces with no output, workspace keys, the switchers).
+- The pointer crosses shared edges, clamped to the union; snap triggers on outer edges only.
+  New windows on the active monitor, dialogs on their parent's; a token's window moves to the
+  token's monitor. mod+arrows cross and wrap; mod+Shift+arrows move a tile across a shared edge
+  or a floating window to the monitor that way; mod+Ctrl+arrows focus the monitor that way
+  (no wrap). Fullscreen per monitor. Drags cross monitors; a dragged tile tiles where dropped.
+- Lock: one lock surface per output; with several monitors `locked` only after every lit
+  output presented its own lock surface.
+- sash_shell_v1 version 22: get_output and sash_shell_output_v1; the old events and requests
+  mean the primary. Alt+Tab lists every monitor's shown workspace. A wallpaper on every
+  output; banners and the screenshot tool on the primary.
+- Debug builds only: SASH_DEBUG_OUTPUTS (2, 3) splits the nested window; proven absent from
+  release builds by tools/check-release.sh.
+- Not built yet: a dock per monitor, the lock field following the pointer, Identify per
+  output, the screenshot tool over every output. The DRM backend drives one connector; M2
+  and M3 not started. Details: docs/plan.md ("Multi-monitor M1 (headless), as built").
+
 ## GTK theme (owner, 2026-12-17)
 
 - docs/gtk-theme-investigation.md, the owner's answers all as recommended. sash-theme

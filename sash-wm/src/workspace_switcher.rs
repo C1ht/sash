@@ -99,7 +99,7 @@ impl Sash {
     /// arrows while it is held. The first press opens it on the next (or previous)
     /// workspace; a glimpse showing becomes held.
     pub fn workspace_switcher_step(&mut self, step: isize, hold: Hold) {
-        let count = self.windows.layout.count();
+        let count = self.windows.active().layout.count();
         if count == 0 {
             return;
         }
@@ -109,7 +109,7 @@ impl Sash {
             self.workspace_switcher.generation += 1;
             let generation = self.workspace_switcher.generation;
             self.workspace_switcher.open = Some(Open {
-                index: self.windows.layout.active(),
+                index: self.windows.active().layout.active(),
                 hold: Some(hold),
                 shown,
                 previews: None,
@@ -176,7 +176,7 @@ impl Sash {
         let generation = self.workspace_switcher.generation;
         let previews = self.workspace_switcher.open.take().and_then(|o| o.previews);
         self.workspace_switcher.open = Some(Open {
-            index: self.windows.layout.active(),
+            index: self.windows.active().layout.active(),
             hold: None,
             shown: true,
             previews,
@@ -205,7 +205,7 @@ impl Sash {
         let Some(open) = &self.workspace_switcher.open else {
             return;
         };
-        let output = self.windows.layout.output();
+        let output = self.windows.active().layout.output();
         for shell in self.window_list.shells_since(WORKSPACES_SINCE) {
             shell.workspace_switcher_show(
                 open.index as u32,
@@ -219,8 +219,8 @@ impl Sash {
     /// The workspaces changed (a count or the shown one): a showing switcher is sent
     /// again, its selection kept on a card that exists (a glimpse on the shown one).
     pub fn workspace_switcher_changed(&mut self) {
-        let count = self.windows.layout.count();
-        let active = self.windows.layout.active();
+        let count = self.windows.active().layout.count();
+        let active = self.windows.active().layout.active();
         let Some(open) = self.workspace_switcher.open.as_mut() else {
             return;
         };
@@ -270,7 +270,7 @@ impl Sash {
     /// sash_shell_v1.set_workspace_previews: a card per workspace (four ints each).
     /// Ignored while the switcher is not showing.
     pub fn set_workspace_previews(&mut self, surface: WlSurface, raw: &[u8]) {
-        let count = self.windows.layout.count();
+        let count = self.windows.active().layout.count();
         let Some(open) = self.workspace_switcher.open.as_mut().filter(|o| o.shown) else {
             return;
         };
@@ -301,7 +301,7 @@ impl Sash {
 
     /// sash_shell_v1.workspace_switcher_point: pointing selects (held only).
     pub fn workspace_switcher_point(&mut self, index: u32) {
-        let count = self.windows.layout.count();
+        let count = self.windows.active().layout.count();
         let Some(open) = self
             .workspace_switcher
             .open
@@ -322,7 +322,7 @@ impl Sash {
 
     /// sash_shell_v1.workspace_switcher_choose: a click switches at once (held only).
     pub fn workspace_switcher_choose(&mut self, index: u32) {
-        let count = self.windows.layout.count();
+        let count = self.windows.active().layout.count();
         let Some(open) = self
             .workspace_switcher
             .open
@@ -395,7 +395,7 @@ pub fn preview_elements(
     let program = crate::rounded::programs(renderer).map(|p| p.mask);
     let mut ids = state.workspace_switcher.ids.borrow_mut();
     let mut out = Vec::new();
-    for (layout, card) in state.windows.layout.all().zip(rects) {
+    for (layout, card) in state.windows.active().layout.all().zip(rects) {
         if card.w <= 0 || card.h <= 0 {
             continue;
         }

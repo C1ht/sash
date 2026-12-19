@@ -233,6 +233,7 @@ impl Greeter {
             margins: None,
             namespace: "login".into(),
             keyboard: Keyboard::Exclusive,
+            output: None,
         }));
         self.last_input = ctl.now();
         ctl.timer(IDLE_TIMER, IDLE_AFTER);

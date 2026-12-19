@@ -213,6 +213,12 @@ pub struct Shell {
     pub dock: Dock,
     dock_surface: Option<SurfaceId>,
     wallpaper_surface: Option<SurfaceId>,
+    /// Several monitors (multi-monitor M1): every output sash-wm told of, the wallpaper
+    /// on each output but the first (the main one above holds the desktop items), and
+    /// the lock's surfaces on the other outputs.
+    pub(crate) outputs: Vec<sash_ui::app::OutputInfo>,
+    extra_wallpapers: Vec<(sash_ui::app::OutputId, SurfaceId)>,
+    lock_others: Vec<SurfaceId>,
     /// The output's size (the wallpaper's surface), logical pixels.
     wallpaper_size: (u32, u32),
     /// The wallpaper's buffer, pixels (its logical size at the output's scale, Scale
@@ -425,6 +431,7 @@ fn dock_spec(side: dock::Side, size: (u32, u32), zone: i32, margins: [i32; 4]) -
         margins: Some(margins),
         namespace: "dock".into(),
         keyboard: Keyboard::None,
+        output: None,
     }
 }
 
@@ -439,6 +446,27 @@ fn on_edge(side: dock::Side, from: i32) -> [i32; 4] {
 
 /// The strip along the dock's edge that brings a hidden dock back: the whole edge,
 /// DOCK_EDGE deep, drawn clear; it ignores reservations and never takes the keyboard.
+/// The wallpaper's layer surface: the whole output, under everything.
+fn wallpaper_spec() -> PanelSpec {
+    PanelSpec {
+        layer: Layer::Background,
+        anchor: Edges {
+            top: true,
+            bottom: true,
+            left: true,
+            right: true,
+        },
+        size: (0, 0),
+        // Not moved by other surfaces' zones: it covers the whole output.
+        exclusive_zone: -1,
+        margin: 0,
+        margins: None,
+        namespace: "wallpaper".into(),
+        keyboard: Keyboard::None,
+        output: None,
+    }
+}
+
 fn edge_spec(side: dock::Side) -> PanelSpec {
     let mut anchor = edge(side);
     let size = if side.vertical() {
@@ -459,6 +487,7 @@ fn edge_spec(side: dock::Side) -> PanelSpec {
         margins: None,
         namespace: "dock-edge".into(),
         keyboard: Keyboard::None,
+        output: None,
     }
 }
 
@@ -651,6 +680,9 @@ impl Shell {
             saver: recents::Saver::default(),
             dock_surface: None,
             wallpaper_surface: None,
+            outputs: Vec::new(),
+            extra_wallpapers: Vec::new(),
+            lock_others: Vec::new(),
             wallpaper_size: (0, 0),
             wallpaper_px: (0, 0),
             windows: HashMap::new(),
@@ -664,6 +696,58 @@ impl Shell {
             press_modifiers: sash_ui::Modifiers::default(),
             launcher_open: false,
             dock_size: (0, 0),
+        }
+    }
+
+    /// The outputs changed (multi-monitor M1): a wallpaper on each output but the first
+    /// (the main wallpaper's), and none on outputs that are gone.
+    fn outputs_changed(&mut self, list: Vec<sash_ui::app::OutputInfo>, ctl: &mut Ctl) {
+        let main = list.first().map(|o| o.id);
+        self.extra_wallpapers.retain(|(id, surface)| {
+            let keep = Some(*id) != main && list.iter().any(|o| o.id == *id);
+            if !keep {
+                ctl.destroy(*surface);
+            }
+            keep
+        });
+        for output in list.iter().skip(1) {
+            if self.extra_wallpapers.iter().any(|(id, _)| *id == output.id) {
+                continue;
+            }
+            let mut spec = wallpaper_spec();
+            spec.output = Some(output.id);
+            let surface = ctl.create_layer(spec);
+            self.extra_wallpapers.push((output.id, surface));
+        }
+        self.outputs = list;
+    }
+
+    /// The outputs the shell was told of, and its surfaces on the other outputs (the
+    /// wallpapers, the lock's): for tests.
+    pub fn outputs_for_tests(&self) -> (usize, usize, usize) {
+        (
+            self.outputs.len(),
+            self.extra_wallpapers.len(),
+            self.lock_others.len(),
+        )
+    }
+
+    /// The primary output (banners go there), when there are several.
+    pub(crate) fn primary_output(&self) -> Option<sash_ui::app::OutputId> {
+        if self.outputs.len() < 2 {
+            return None;
+        }
+        self.outputs.iter().find(|o| o.primary).map(|o| o.id)
+    }
+
+    fn draw_plain_wallpaper(&self, canvas: &mut Canvas) {
+        let (w, h) = self.wallpaper_px;
+        match &self.wallpaper_pixels {
+            Some(pixels) if canvas.size() == (w, h) => canvas.pixels(pixels, w, h, 0, 0),
+            _ => {
+                let (from, to) = wallpaper::stand_in(self.theme.tokens);
+                wallpaper::draw_gradient(canvas, canvas.size(), from, to);
+            }
         }
     }
 
@@ -682,22 +766,7 @@ impl Shell {
                 waker.wake(SYSTEM_WAKE)
             }));
         }
-        self.wallpaper_surface = Some(ctl.create_layer(PanelSpec {
-            layer: Layer::Background,
-            anchor: Edges {
-                top: true,
-                bottom: true,
-                left: true,
-                right: true,
-            },
-            size: (0, 0),
-            // Not moved by other surfaces' zones: it covers the whole output.
-            exclusive_zone: -1,
-            margin: 0,
-            margins: None,
-            namespace: "wallpaper".into(),
-            keyboard: Keyboard::None,
-        }));
+        self.wallpaper_surface = Some(ctl.create_layer(wallpaper_spec()));
         self.refresh_dock(ctl);
         self.start_status(ctl);
         self.make_dock_surface(ctl);
@@ -2232,6 +2301,7 @@ impl Shell {
             margins: None,
             namespace: "launcher".into(),
             keyboard: Keyboard::Exclusive,
+            output: None,
         });
         ctl.dismiss_grab(surface);
         self.launcher_surface = Some(surface);
@@ -2677,7 +2747,13 @@ impl Shell {
 
 impl App for Shell {
     fn draw(&mut self, surface: SurfaceId, canvas: &mut Canvas) {
-        if Some(surface) == self.lock.surface {
+        if self.lock_others.contains(&surface)
+            || self.extra_wallpapers.iter().any(|(_, s)| *s == surface)
+        {
+            // Another output's wallpaper, or the lock there: the desktop's picture when
+            // it was made for that size, else the stand-in; nothing of the session.
+            self.draw_plain_wallpaper(canvas);
+        } else if Some(surface) == self.lock.surface {
             self.lock_draw(canvas);
         } else if Some(surface) == self.dock_surface {
             self.dock.ui.draw(canvas);
@@ -3341,8 +3417,10 @@ impl Shell {
                     self.desktop_keyboard(focused, ctl);
                 }
             }
+            Event::Outputs(list) => self.outputs_changed(list, ctl),
             Event::Shell(shell) => {
                 match shell {
+                    ShellEvent::LockSurfaces(others) => self.lock_others = others,
                     ShellEvent::LockAsked => self.lock_now(ctl),
                     ShellEvent::SleepAsked => self.sleep_now(ctl),
                     ShellEvent::MediaKey(key) => self.media_key(key),

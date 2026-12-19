@@ -77,6 +77,7 @@ impl Probe {
                 margins: None,
                 exclusive_zone: 0,
                 keyboard: Keyboard::None,
+                output: None,
             })
         });
     }
@@ -358,7 +359,7 @@ fn a_tiled_window_follows_a_live_change() {
         for scale in [1.5, 1.75, 1.25, 2.0, 1.0] {
             let output = ask(&server, move |h| {
                 h.server.state.set_output_scale(scale);
-                let o = h.server.state.output.clone().unwrap();
+                let o = h.server.state.output().cloned().unwrap();
                 crate::output::logical_size(&o)
             });
             pump(&mut rt, "the new scale", |rt| rt.scale(1) == scale);
@@ -395,8 +396,8 @@ fn shell_surfaces_exact(server: &Remote, scale: f64, what: &str) -> usize {
         surfaces.extend(
             state
                 .session_lock
-                .surface
-                .as_ref()
+                .surfaces
+                .iter()
                 .map(|l| l.surface.clone()),
         );
         surfaces.iter().map(committed).collect::<Vec<_>>()
@@ -505,7 +506,7 @@ fn the_shell_follows_the_scale() {
         pump(&mut rt, "locked", &|rt| {
             rt.app().lock_phase() == sash_shell::shell::LockPhase::Locked
         });
-        let has_lock = ask(&server, |h| h.server.state.session_lock.surface.is_some());
+        let has_lock = ask(&server, |h| h.server.state.session_lock.has_surface());
         assert!(has_lock, "the lock surface");
         shell_surfaces_exact(&server, 1.25, "locked");
         object.set("monitor.trial".into(), "revert".into());

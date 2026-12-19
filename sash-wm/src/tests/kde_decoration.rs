@@ -171,7 +171,7 @@ fn a_header_bar_window_asking_for_client_mode_keeps_it_and_is_rounded() {
         assert_eq!(size(&c, &w), (798, 598), "no bar of ours");
         server.on_server(|h| {
             let id = WindowId(1);
-            let layout = h.server.state.windows.layout.layout_of(id).unwrap();
+            let layout = h.server.state.windows.layout_of(id).unwrap();
             assert_eq!(layout.decoration(id), Decoration::BORDER);
             let shape = layout.shape(id, 1.0).expect("rounded like Sash's windows");
             assert_eq!(shape.radii, [13.0; 4]);

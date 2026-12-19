@@ -836,7 +836,7 @@ fn mod_f_tiles_a_moved_window_where_it_is() {
             "over column 3: {centre:?}"
         );
         server.on_server(|h| {
-            h.server.state.windows.layout.focus(WindowId(1));
+            h.server.state.windows.focus(WindowId(1));
         });
         toggle(&server);
         assert_eq!(mode(&server, 1), Some(Mode::Tiled));

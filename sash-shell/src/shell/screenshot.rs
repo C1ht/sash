@@ -180,6 +180,7 @@ fn selector_spec() -> PanelSpec {
         margins: None,
         namespace: "screenshot".into(),
         keyboard: Keyboard::Exclusive,
+        output: None,
     }
 }
 
@@ -296,7 +297,7 @@ impl Shell {
         let dock = self.dock_place();
         let mut tool = Tool::new(self.theme, shot, self.shots.remembered, dock);
         tool.set_blur(self.glass() && ctl.has_blur());
-        let surface = ctl.create_layer(screenshot_tool::tool_spec());
+        let surface = ctl.create_layer(self.on_primary(screenshot_tool::tool_spec()));
         self.shots.tool = Some(ToolSurface { surface, tool });
     }
 
@@ -382,8 +383,9 @@ impl Shell {
         if delay.seconds() > 0 {
             let mut countdown = Countdown::new(self.theme, delay.seconds());
             let size = countdown.size();
-            let surface =
-                ctl.create_layer(screenshot_tool::countdown_spec(size, self.dock_place()));
+            let surface = ctl.create_layer(
+                self.on_primary(screenshot_tool::countdown_spec(size, self.dock_place())),
+            );
             self.shots.countdown = Some(CountdownSurface {
                 surface,
                 countdown,
@@ -720,7 +722,7 @@ impl Shell {
         // No Trash to put it in (tests without one): no Delete.
         card.set_delete(self.shots.trash.is_some());
         let size = card.size();
-        let surface = ctl.create_layer(screenshot_tool::card_spec(size));
+        let surface = ctl.create_layer(self.on_primary(screenshot_tool::card_spec(size)));
         self.shots.card = Some(CardSurface {
             surface,
             card,
@@ -735,7 +737,7 @@ impl Shell {
     pub(super) fn open_selector(&mut self, shot: Screenshot, purpose: Purpose, ctl: &mut Ctl) {
         self.close_selector(ctl);
         let selector = Selector::new(self.theme, shot);
-        let surface = ctl.create_layer(selector_spec());
+        let surface = ctl.create_layer(self.on_primary(selector_spec()));
         self.shots.selector = Some(SelectorSurface {
             surface,
             selector,
@@ -960,5 +962,14 @@ impl Shell {
             let token = (!token.is_empty()).then_some(token);
             crate::apps::launch_with(entry, &[path], token);
         }
+    }
+}
+
+impl Shell {
+    /// The screenshot tool and its picture, card and region selector go on the primary
+    /// monitor (multi-monitor M1: the frozen picture the shell gets is the primary's).
+    fn on_primary(&self, mut spec: sash_ui::PanelSpec) -> sash_ui::PanelSpec {
+        spec.output = self.primary_output();
+        spec
     }
 }

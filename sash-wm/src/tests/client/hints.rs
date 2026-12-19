@@ -51,6 +51,9 @@ use super::{Events, TestClient, TestWindow};
 
 #[derive(Default)]
 pub struct HintEvents {
+    /// Per surface: the wl_output objects it is on now (enter minus leave).
+    /// (By protocol id: wl_output objects.)
+    pub surface_outputs: HashMap<ObjectId, Vec<u32>>,
     /// Per lock or confinement: whether it is active now (locked/confined minus
     /// unlocked/unconfined), and how many times it became active.
     pub constraint_active: HashMap<ObjectId, bool>,

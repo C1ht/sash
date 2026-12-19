@@ -253,8 +253,7 @@ impl Sash {
     /// The output's size in buffer pixels, upright (Orientation: a portrait output
     /// is captured portrait, as screenshots are).
     fn capture_output_size(&self) -> Size<i32, Physical> {
-        self.output
-            .as_ref()
+        self.output()
             .filter(|o| o.current_mode().is_some())
             .map(crate::output::physical_size)
             .unwrap_or_else(|| (1, 1).into())

@@ -129,6 +129,33 @@ pub struct Departing {
     fullscreen: bool,
 }
 
+impl Departing {
+    /// Moves its floating rectangles by (dx, dy): to another monitor's coordinates
+    /// (monitors.rs), keeping the global place.
+    pub fn translate(&mut self, dx: i32, dy: i32) {
+        let shift = |r: &mut Rect| {
+            r.x += dx;
+            r.y += dy;
+        };
+        if let Some(r) = self.rect.as_mut() {
+            shift(r);
+        }
+        if let Some(r) = self.state.last_floating.as_mut() {
+            shift(r);
+        }
+    }
+
+    /// A lifted tile dropped on another monitor (monitors.rs): it is a tile again.
+    pub fn into_tile(mut self) -> Self {
+        self.state.lifted = false;
+        self.state.moved = false;
+        if !self.state.forced {
+            self.state.own_mode = Mode::Tiled;
+        }
+        self
+    }
+}
+
 /// A mouse resize of a tiled window: the divider pulled on each moving axis.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TiledResize {
@@ -292,7 +319,6 @@ impl MonitorLayout {
         self.strict_top
     }
 
-    #[cfg(any(test, feature = "debug-record"))]
     pub fn gaps(&self) -> Gaps {
         self.gaps
     }
@@ -602,12 +628,33 @@ impl MonitorLayout {
         self.focus(window);
     }
 
+    /// `adopt`, for a window from another monitor (monitors.rs): a tile goes in at
+    /// `point` by the insertion rule (`insert_at_point`: the tile under it, else the
+    /// nearest, else the focused tile; an empty workspace is filled).
+    pub fn adopt_at(&mut self, window: WindowId, departing: Departing, point: Option<(i32, i32)>) {
+        if departing.state.mode() != Mode::Tiled || departing.state.minimized.is_some() {
+            return self.adopt(window, departing);
+        }
+        debug_assert!(!self.contains(window), "{window:?} adopted twice");
+        let Departing {
+            mut state,
+            fullscreen,
+            ..
+        } = departing;
+        state.parent = state.parent.filter(|p| self.contains(*p));
+        self.windows.insert(window, state);
+        self.insert_at_point(window, point);
+        if fullscreen {
+            self.fullscreen = Some(window);
+        }
+        self.focus(window);
+    }
+
     /// The effective mode.
     pub fn mode(&self, window: WindowId) -> Option<Mode> {
         self.windows.get(&window).map(WindowState::mode)
     }
 
-    #[cfg(any(test, feature = "debug-record"))]
     pub fn is_forced(&self, window: WindowId) -> bool {
         self.windows.get(&window).is_some_and(|s| s.forced)
     }
@@ -1527,6 +1574,56 @@ impl MonitorLayout {
             .chain(self.floating_rects())
             .filter(|(w, _)| *w != window);
         pick_in_direction(from, candidates, direction, |w| self.recency(w))
+    }
+
+    /// `neighbour` from a tile without the wrap at the usable area's edge (several
+    /// monitors, M1.4: past the edge lies another monitor): only a tile touching it
+    /// that way. `tile_in_direction` with the tile's own cell as the "area" never
+    /// wraps.
+    pub fn touching_tile(&self, window: WindowId, direction: Direction) -> Option<WindowId> {
+        if self.mode(window) != Some(Mode::Tiled) {
+            return None;
+        }
+        let from = self.tree.rect_of(window)?;
+        let tiles = self.tiled_rects().into_iter().filter(|(w, _)| *w != window);
+        tile_in_direction(from, from, tiles, direction, |w| self.recency(w))
+    }
+
+    /// The tile reached entering this monitor moving `direction` (M1.4): among the
+    /// tiles touching the usable area's far edge (moving right: its left edge), those
+    /// sharing `span` (on the other axis, this monitor's coordinates) if any, else all
+    /// of them; the most recently focused, then the topmost or leftmost.
+    pub fn entry_tile(&self, direction: Direction, span: (i32, i32)) -> Option<WindowId> {
+        let area = self.area;
+        let horizontal = matches!(direction, Direction::Left | Direction::Right);
+        let edge: Vec<(WindowId, Rect)> = self
+            .tiled_rects()
+            .into_iter()
+            .filter(|(_, r)| r.w > 0 && r.h > 0)
+            .filter(|(_, r)| match direction {
+                Direction::Right => r.x == area.x,
+                Direction::Left => r.right() == area.right(),
+                Direction::Down => r.y == area.y,
+                Direction::Up => r.bottom() == area.bottom(),
+            })
+            .collect();
+        let shares = |r: &Rect| {
+            if horizontal {
+                r.y < span.1 && span.0 < r.bottom()
+            } else {
+                r.x < span.1 && span.0 < r.right()
+            }
+        };
+        let pick = |only_sharing: bool| {
+            edge.iter()
+                .filter(|(_, r)| !only_sharing || shares(r))
+                .max_by_key(|(w, r)| {
+                    let position = if horizontal { r.y } else { r.x };
+                    (self.recency(*w), std::cmp::Reverse(position))
+                })
+                .map(|(w, _)| *w)
+        };
+        pick(true).or_else(|| pick(false))
     }
 
     /// mod+J (owner, 2026-12-19, Hyprland's togglesplit): the split the focused tile

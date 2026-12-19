@@ -2243,6 +2243,7 @@ pub fn spec(
         margins: Some(margins),
         namespace: "popover".into(),
         keyboard: Keyboard::Exclusive,
+        output: None,
     }
 }
 

@@ -29,6 +29,10 @@ pub const TOKEN_LIFETIME: Duration = Duration::from_secs(34);
 /// Tokens kept at most; the oldest go first.
 const TOKENS: usize = 64;
 
+/// The monitor active when a token was made, kept in its user data.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct TokenMonitor(crate::monitors::MonitorId);
+
 /// Why a token is valid, kept in its user data.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Origin {
@@ -75,6 +79,10 @@ impl XdgActivationHandler for Sash {
         if let Some(origin) = origin {
             data.user_data.insert_if_missing(|| origin);
         }
+        // The monitor that was active when it was made: a window it starts opens there
+        // (plan, section 3.3).
+        let monitor = self.windows.active().id;
+        data.user_data.insert_if_missing(|| TokenMonitor(monitor));
         if origin == Some(Origin::Shell) {
             // A launch: its first window may take focus although keys were typed.
             self.focus.note_spawn();
@@ -114,7 +122,7 @@ impl XdgActivationHandler for Sash {
         };
         let valid = token_data.user_data.get::<Origin>().is_some()
             && token_data.timestamp.elapsed() <= TOKEN_LIFETIME;
-        if valid && !self.windows.layout.is_on_active(id) {
+        if valid && !self.windows.is_shown(id) {
             // On a hidden workspace: it needs attention; the workspace does not change
             // (owner, 2026-12-16).
             tracing::debug!(
@@ -125,7 +133,27 @@ impl XdgActivationHandler for Sash {
             self.refresh_window_list();
         } else if valid {
             tracing::debug!(window = id.0, "activation granted");
-            if self.windows.layout.is_minimized(id) {
+            // A window opened since the token was made goes to the token's monitor.
+            let wanted = token_data
+                .user_data
+                .get::<TokenMonitor>()
+                .and_then(|t| self.windows.monitors().iter().position(|m| m.id == t.0));
+            let fresh = self
+                .windows
+                .by_id(id)
+                .is_some_and(|m| m.opened_at >= token_data.timestamp);
+            if let Some(to) = wanted
+                && fresh
+                && self.windows.monitor_of(id) != Some(to)
+                && self.windows.move_to_monitor(id, to, None, false)
+            {
+                self.window_monitor_changed(id);
+            }
+            if self
+                .windows
+                .layout_of(id)
+                .is_some_and(|l| l.is_minimized(id))
+            {
                 self.restore_minimized(id);
             }
             self.focus_window(id);

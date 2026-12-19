@@ -121,7 +121,10 @@ impl Shell {
                     let mut banner =
                         Banner::new(self.theme, self.glass(), self.loader.clone(), note);
                     let size = banner.size();
-                    let surface = ctl.create_layer(banner::spec(size, banner::EDGE));
+                    // On the primary monitor (multi-monitor M1).
+                    let mut spec = banner::spec(size, banner::EDGE);
+                    spec.output = self.primary_output();
+                    let surface = ctl.create_layer(spec);
                     self.blur(Some(surface), size, banner::RADIUS as u32, ctl);
                     self.banners.push(BannerSurface {
                         surface,

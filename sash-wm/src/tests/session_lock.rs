@@ -456,7 +456,7 @@ fn a_crashed_locker_leaves_the_session_locked() {
         server.on_server(|h| {
             h.step();
             assert_eq!(state(h), "locked, no locker");
-            assert!(h.server.state.session_lock.surface.is_none());
+            assert!(h.server.state.session_lock.surfaces.is_empty());
         });
         window.roundtrip();
         assert_eq!(window.events.keyboard_focus, None);
@@ -703,7 +703,7 @@ fn the_lock_surfaces_wl_surface_destroyed_first() {
         s.surface.destroy();
         let _ = locker.try_roundtrip();
         server.on_server(|h| {
-            assert!(h.server.state.session_lock.surface.is_none());
+            assert!(h.server.state.session_lock.surfaces.is_empty());
             assert_eq!(state(h), "locked");
             h.chord(&[F]);
             h.pointer_to(10.0, 10.0);

@@ -507,14 +507,14 @@ impl Sash {
 
     /// The scale in use.
     fn scale_in_use(&self) -> f64 {
-        self.output.as_ref().map_or(1.0, crate::output::scale_of)
+        self.output().map_or(1.0, crate::output::scale_of)
     }
 
     /// Settings asks for a scale: applied at once, on trial unless it is the one in
     /// use (then only saved).
     fn try_scale(&mut self, value: &str) -> Result<(), Refusal> {
         let wanted = parse_scale(value).ok_or(Refusal::InvalidValue)?;
-        if self.output.is_none() {
+        if self.output().is_none() {
             return Err(Refusal::InvalidValue);
         }
         let current = self.scale_in_use();
@@ -542,7 +542,7 @@ impl Sash {
     /// use (then only saved).
     fn try_transform(&mut self, value: &str) -> Result<(), Refusal> {
         let wanted = parse_transform(value).ok_or(Refusal::InvalidValue)?;
-        if self.output.is_none() {
+        if self.output().is_none() {
             return Err(Refusal::InvalidValue);
         }
         let current = self.output_transform();

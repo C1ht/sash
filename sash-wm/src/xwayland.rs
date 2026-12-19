@@ -573,7 +573,7 @@ impl Sash {
             let x11 = window.x11_surface().expect("an X11 window").clone();
             // A launch token presented as _NET_STARTUP_ID: focus, as for xdg-activation.
             if self.take_startup_token(&x11) {
-                self.windows.layout.focus(id);
+                self.windows.focus(id);
             }
             let size = x11.geometry().size;
             self.window_mapped(id, (size.w, size.h));
@@ -696,7 +696,7 @@ impl Sash {
             | WmWindowProperty::WindowType
             | WmWindowProperty::MotifHints => {
                 let (forced, parent, limits) = self.x11_classify(x11);
-                if self.windows.layout.contains(id) {
+                if self.windows.contains(id) {
                     self.windows.layout.set_limits(id, limits);
                     if self.windows.layout.set_forced(id, forced, parent) {
                         self.arrange();
@@ -810,7 +810,7 @@ impl Sash {
                 .by_id(*id)
                 .is_some_and(|m| m.mapped && m.window.is_x11())
         };
-        self.windows.layout.focused().filter(is_x11).or_else(|| {
+        self.windows.focused().filter(is_x11).or_else(|| {
             self.windows
                 .layout
                 .recent_first_all()

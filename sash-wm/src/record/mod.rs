@@ -802,7 +802,7 @@ pub fn take_outline_shot(state: &mut Sash) {
         return;
     };
     let area = state.windows.layout.area();
-    let focused = state.windows.layout.focused();
+    let focused = state.windows.focused();
     let windows: Vec<outline::Outline> = state
         .windows
         .layout

@@ -96,6 +96,12 @@ struct Wanted {
     /// The window of a window shot (the focused one when asked).
     window: Option<WindowId>,
     asked: Instant,
+    /// The monitor it is of (multi-monitor M1.7): the primary for the old requests,
+    /// the active monitor for Shift+Print, every monitor for Print, the window's for a
+    /// window shot, the object's for sash_shell_output_v1.take_screenshot.
+    monitor: crate::monitors::MonitorId,
+    /// Asked through a sash_shell_output_v1: answered there only.
+    via_output: bool,
 }
 
 #[derive(Default)]
@@ -122,6 +128,12 @@ impl Screenshots {
         self.pending.iter().find(|w| w.id == id)?.window
     }
 
+    /// Tests: the monitors the waiting requests are of, as (id, monitor id).
+    #[cfg(test)]
+    pub fn pending_monitors_for_tests(&self) -> Vec<(u32, u32)> {
+        self.pending.iter().map(|w| (w.id, w.monitor.0)).collect()
+    }
+
     #[cfg(test)]
     pub fn clear_for_tests(&mut self) {
         self.pending.clear();
@@ -141,8 +153,25 @@ impl Sash {
     /// locked, on the login screen, with no shell to take it, or with no focused window
     /// for a window shot.
     pub fn want_screenshot(&mut self, id: u32, kind: Kind) {
-        let window = self.windows.layout.focused();
-        self.want_screenshot_of(id, kind, window);
+        let window = self.windows.focused();
+        // Which monitors (M1.7): a key's region (Print's tool) freezes every monitor,
+        // Shift+Print takes the active one, the old requests the primary, a window
+        // shot the window's.
+        let monitors: Vec<usize> = match kind {
+            Kind::Window => vec![window.and_then(|w| self.windows.monitor_of(w)).unwrap_or(0)],
+            Kind::Region if id == 0 => (0..self.windows.monitors().len()).collect(),
+            Kind::Screen if id == 0 => vec![self.windows.active_monitor()],
+            _ => vec![0],
+        };
+        for m in monitors {
+            self.want_screenshot_of(id, kind, window, m, false);
+        }
+    }
+
+    /// sash_shell_output_v1.take_screenshot: of monitor `m`, answered on its objects.
+    pub fn want_screenshot_on(&mut self, id: u32, kind: Kind, m: usize) {
+        let window = self.windows.focused();
+        self.want_screenshot_of(id, kind, window, m, true);
     }
 
     /// The shell's take_window_screenshot: the window `identifier` names, alone. Refused
@@ -156,7 +185,10 @@ impl Sash {
             .window(identifier)
             .filter(|w| self.visible_windows().iter().any(|v| v.id == *w));
         match window {
-            Some(window) => self.want_screenshot_of(id, Kind::Window, Some(window)),
+            Some(window) => {
+                let m = self.windows.monitor_of(window).unwrap_or(0);
+                self.want_screenshot_of(id, Kind::Window, Some(window), m, false);
+            }
             None => {
                 tracing::debug!("window screenshot refused: not a shown window");
                 self.screenshot_failed(id);
@@ -164,7 +196,14 @@ impl Sash {
         }
     }
 
-    fn want_screenshot_of(&mut self, id: u32, kind: Kind, window: Option<WindowId>) {
+    fn want_screenshot_of(
+        &mut self,
+        id: u32,
+        kind: Kind,
+        window: Option<WindowId>,
+        monitor: usize,
+        via_output: bool,
+    ) {
         let refused = if self.session_lock.active() {
             Some("the session is locked")
         } else if self.greeter_mode() {
@@ -195,6 +234,8 @@ impl Sash {
             kind,
             window: window.filter(|_| kind == Kind::Window),
             asked: Instant::now(),
+            monitor: self.windows.monitor(monitor).id,
+            via_output,
         });
         self.request_redraw();
     }
@@ -210,8 +251,24 @@ impl Sash {
         }
     }
 
-    /// Hands a picture to the shell as a sealed memfd. False if it could not be made.
+    #[cfg(test)]
+    /// Hands a picture of the primary monitor to the shell as a sealed memfd (the old
+    /// sash_shell_v1 events). False if it could not be made.
     pub fn deliver_screenshot(&mut self, id: u32, kind: Kind, picture: &Picture) -> bool {
+        self.deliver_screenshot_of(id, kind, picture, 0, false)
+    }
+
+    /// Hands a picture of monitor `m` to the shell: on sash_shell_v1 for the primary
+    /// (unless it was asked through an output object), and on monitor `m`'s
+    /// sash_shell_output_v1 objects for any other monitor or when asked there.
+    pub fn deliver_screenshot_of(
+        &mut self,
+        id: u32,
+        kind: Kind,
+        picture: &Picture,
+        m: usize,
+        via_output: bool,
+    ) -> bool {
         let fd = match sealed_memfd(&picture.pixels) {
             Ok(fd) => fd,
             Err(err) => {
@@ -222,11 +279,29 @@ impl Sash {
         };
         // The tool's picture (a key's region) comes with the windows drawn on it.
         let windows = if id == 0 && kind == Kind::Region {
+            let _view = self.windows.view(m);
             self.shot_windows(Size::from((picture.width, picture.height)))
         } else {
             Vec::new()
         };
         let mut sent = false;
+        if via_output || m != 0 {
+            use std::os::fd::AsFd;
+            for object in self.shell_outputs_for(m) {
+                for (identifier, r) in &windows {
+                    object.screenshot_window(identifier.clone(), r.x, r.y, r.w, r.h);
+                }
+                object.screenshot(id, kind.wire(), fd.as_fd(), picture.width, picture.height);
+                sent = true;
+            }
+            if !sent {
+                self.screenshot_failed(id);
+            } else {
+                self.screenshots.delivered += 1;
+                record!(self, "screenshot_taken", "kind" => format!("{kind:?}"));
+            }
+            return sent;
+        }
         for shell in self.window_list.shells_since(SHELL_VERSION) {
             if shell.is_alive() {
                 use std::os::fd::AsFd;
@@ -312,11 +387,32 @@ impl Sash {
 pub fn serve(state: &mut Sash, renderer: &mut GlesRenderer, size: Size<i32, Physical>) {
     // Screen capture frames waiting for this frame (image_capture.rs).
     crate::image_capture::serve(state, renderer, size);
+    serve_on(state, renderer, size, 0);
+}
+
+/// Serves the waiting screenshots of monitor `m` (its output's physical `size`), drawn
+/// with that monitor viewed (monitors.rs). Requests of other monitors keep waiting for
+/// their own output's frame.
+pub fn serve_on(
+    state: &mut Sash,
+    renderer: &mut GlesRenderer,
+    size: Size<i32, Physical>,
+    m: usize,
+) {
     if !state.screenshots.is_pending() {
         return;
     }
-    for wanted in state.take_wanted() {
+    let Some(id) = state.windows.monitors().get(m).map(|monitor| monitor.id) else {
+        return;
+    };
+    let (mine, others): (Vec<Wanted>, Vec<Wanted>) = state
+        .take_wanted()
+        .into_iter()
+        .partition(|w| w.monitor == id);
+    state.screenshots.pending = others;
+    for wanted in mine {
         let start = Instant::now();
+        let view = state.windows.view(m);
         let result = match (wanted.kind, wanted.window) {
             (Kind::Window, Some(id)) => match state.window_shot_rect(id, size) {
                 Some(rect) => take(renderer, state, size, Shot::Window(id), rect),
@@ -331,10 +427,11 @@ pub fn serve(state: &mut Sash, renderer: &mut GlesRenderer, size: Size<i32, Phys
                 Rect::new(0, 0, size.w, size.h),
             ),
         };
+        drop(view);
         match result {
             Ok(picture) => {
                 let drawn = start.elapsed();
-                state.deliver_screenshot(wanted.id, wanted.kind, &picture);
+                state.deliver_screenshot_of(wanted.id, wanted.kind, &picture, m, wanted.via_output);
                 tracing::debug!(
                     kind = ?wanted.kind,
                     w = picture.width,

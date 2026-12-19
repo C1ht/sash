@@ -220,7 +220,7 @@ pub fn arrow_element(
     if !matches!(state.cursor.image(), CursorImageStatus::Named(_)) {
         return None;
     }
-    let location = state.seat.get_pointer()?.current_location();
+    let location = state.seat.get_pointer()?.current_location() - state.draw_offset().to_f64();
     let themed = state.themed_cursor();
     // The buffer, its hotspot and size in buffer pixels, and how much it is scaled.
     let (buffer, hotspot, size, k) = match &themed {
@@ -332,6 +332,10 @@ pub struct Overlay {
     /// With them: the rounded fill and the edge ring.
     shaders: RefCell<[Option<(PixelShaderElement, PreviewKey)>; 2]>,
     backdrop: Option<Solid>,
+    /// The monitors (by index) the preview and the backdrop are drawn on
+    /// (monitors.rs): the drag's monitor, the fullscreen window's monitor.
+    pub preview_monitor: usize,
+    pub backdrop_monitor: usize,
 }
 
 impl Overlay {
@@ -343,6 +347,8 @@ impl Overlay {
             pieces: RefCell::new([piece(), piece(), piece(), piece(), piece()]),
             shaders: RefCell::new([None, None]),
             backdrop: None,
+            preview_monitor: 0,
+            backdrop_monitor: 0,
         }
     }
 
@@ -503,8 +509,18 @@ impl Placed {
     fn of(state: &Sash, visible: &Visible<'_>, scale: f64) -> Self {
         let layout = &state.windows.layout;
         let px = state.px(scale);
-        let shaped = layout.shape(visible.id, px).is_some();
-        let Some(drawn) = state.motion.drawn(visible.id) else {
+        // A window of another monitor reaching onto this one is drawn from its own
+        // layout's look, at its rectangle here (monitors.rs).
+        let own = state.windows.layout_of(visible.id).unwrap_or(layout);
+        let shaped = own.shape(visible.id, px).is_some();
+        // Motion is tracked in global coordinates.
+        let offset = state.draw_offset();
+        let drawn = state
+            .motion
+            .drawn(visible.id)
+            .map(|r| Rect::new(r.x - offset.x, r.y - offset.y, r.w, r.h))
+            .or(visible.foreign.then_some(visible.outer));
+        let Some(drawn) = drawn else {
             let frame = layout.frame(visible.id, px);
             let surface_at = frame.map_or_else(
                 || px.point(visible.position),
@@ -537,7 +553,7 @@ impl Placed {
             .then(|| {
                 crate::layout::shape::Shape::from_physical(
                     frame.physical,
-                    layout.radius(),
+                    own.radius(),
                     scale as f32,
                 )
             })
@@ -738,6 +754,7 @@ pub fn cursor_elements(
         return Vec::new();
     }
     let scale = Scale::from(scale);
+    let origin = origin - state.draw_offset();
     let surfaces: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
         render_elements_from_surface_tree(
             renderer,
@@ -964,7 +981,7 @@ fn locked_elements(
     scale: Scale<f64>,
 ) -> Vec<OutputElement> {
     state.lock_scene_drawn();
-    let Some((surface, origin)) = state.session_lock.surface_drawn() else {
+    let Some((surface, origin)) = state.lock_surface_drawn() else {
         return Vec::new();
     };
     let surfaces: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
@@ -985,6 +1002,29 @@ fn locked_elements(
         });
     }
     surfaces.into_iter().map(OutputElement::Window).collect()
+}
+
+/// Render elements for monitor `m`'s output (monitors.rs), drawn in its own
+/// coordinates: `output_elements` with that monitor viewed.
+pub fn monitor_elements(
+    state: &Sash,
+    renderer: &mut GlesRenderer,
+    m: usize,
+    scale: f64,
+) -> Vec<OutputElement> {
+    let _view = state.windows.view(m);
+    output_elements(state, renderer, scale)
+}
+
+/// The cursor elements for monitor `m` (`cursor_elements` with it viewed).
+pub fn monitor_cursor_elements(
+    state: &Sash,
+    renderer: &mut GlesRenderer,
+    m: usize,
+    scale: f64,
+) -> Vec<OutputElement> {
+    let _view = state.windows.view(m);
+    cursor_elements(state, renderer, scale)
 }
 
 /// Render elements for the output at the origin with the given scale, front to back
@@ -1030,7 +1070,7 @@ fn lock_surface_elements(
     scale: Scale<f64>,
     lift: f64,
 ) -> Vec<OutputElement> {
-    let Some((surface, origin)) = state.session_lock.surface_drawn() else {
+    let Some((surface, origin)) = state.lock_surface_drawn() else {
         return Vec::new();
     };
     let surfaces: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
@@ -1156,6 +1196,7 @@ fn session_elements(
     if only.is_none()
         && let Some((icon, origin)) = state.drag_icon()
     {
+        let origin = origin - state.draw_offset();
         let surfaces: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
             render_elements_from_surface_tree(
                 renderer,
@@ -1184,12 +1225,18 @@ fn session_elements(
     }
     // Each window as drawn is kept, so it can fade out if it closes (ghosts.rs); a
     // screenshot keeps nothing.
-    let keep_ghosts = live && state.motion.enabled();
+    // Closing windows are kept and drawn on the focus monitor only (M1: one record).
+    let on_focus_monitor = state.windows.current() == state.windows.focus_monitor();
+    let keep_ghosts = live && state.motion.enabled() && on_focus_monitor;
     if keep_ghosts {
         state.ghosts.borrow_mut().begin_frame();
     }
     if live {
-        let drawn: Vec<_> = visible_windows.iter().map(|v| v.id).collect();
+        // Every monitor's drawn windows keep theirs (monitors are drawn in turn).
+        let drawn: Vec<_> = (0..state.windows.monitors().len())
+            .flat_map(|m| state.own_visible_windows(m))
+            .map(|v| v.id)
+            .collect();
         state.decorations.retain(&drawn);
     }
     let popup_elements = |renderer: &mut GlesRenderer, visible: &Visible<'_>| {
@@ -1342,7 +1389,10 @@ fn session_elements(
             }
         }
         elements.extend(blur.map(OutputElement::Blur));
-        if visible.layer == Layer::Fullscreen && only.is_none() {
+        if visible.layer == Layer::Fullscreen
+            && only.is_none()
+            && state.overlay.backdrop_monitor == state.windows.current()
+        {
             elements.extend(
                 state
                     .overlay
@@ -1351,7 +1401,7 @@ fn session_elements(
             );
         }
         // The preview goes just below the dragged window, above everything else.
-        if Some(visible.id) == dragged {
+        if Some(visible.id) == dragged && state.overlay.preview_monitor == state.windows.current() {
             let theme = state.theme();
             let radius = state.windows.layout.radius();
             elements.extend(state.overlay.preview_elements(
@@ -1390,9 +1440,11 @@ fn session_elements(
         launcher.drawn_now = false;
     }
     // Closing windows above the others (below the top layer and a fullscreen window).
-    let ghosts = ghost_elements(state, renderer, scale);
-    elements.splice(windows_start..windows_start, ghosts);
-    if !preview_drawn {
+    if on_focus_monitor {
+        let ghosts = ghost_elements(state, renderer, scale);
+        elements.splice(windows_start..windows_start, ghosts);
+    }
+    if !preview_drawn && state.overlay.preview_monitor == state.windows.current() {
         // Above the windows, below the top layer.
         let theme = state.theme();
         let radius = state.windows.layout.radius();
@@ -1411,6 +1463,8 @@ fn session_elements(
         // A window shot holds only its window.
         .filter(|_| only.is_none())
         .flat_map(|(surface, origin)| {
+            // X11 positions are global.
+            let origin = origin - state.draw_offset();
             render_elements_from_surface_tree::<_, WaylandSurfaceRenderElement<GlesRenderer>>(
                 renderer,
                 &surface,
