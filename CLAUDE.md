@@ -329,6 +329,45 @@ change this file without the owner's approval.
   tile; elsewhere tile-all stays lossless (owner, 2026-12-18: windows opened late in the
   floating default mode got leaves too small to tile).
 
+## Tiling like Hyprland (owner, 2026-12-19)
+
+- docs/tiling-investigation.md accepted as recommended (R1 to R7, Q1 to Q12); the owner's
+  Hyprland is the default config (dwindle, preserve_split). This section supersedes the
+  rules listed at its end wherever they disagree.
+- New tiled windows split the focused tile (else the tile under the pointer, the nearest
+  cell in a gap, else the most recently focused tile). The axis follows the tile's shape
+  (w >= h side by side), 50:50. The new window goes first only when the pointer is inside
+  that tile, in its left or top half; else second. No minimum tile at insertion and
+  nothing floats for room (no shrink rule); the minimum (233 x 144 or the client's) stops
+  only dividers the user moves.
+- mod+Shift+arrows (Hyprland's movewindow): swap with the single tile across the window's
+  split; otherwise move into the tile 1 px past its edge by the insertion rule; nothing at
+  the usable area's edge; never floats; focus stays.
+- mod+arrows from a tile reach tiles only (the one touching that edge, most recently
+  focused, then topmost or leftmost) and wrap at the usable area's edge to the far tiles
+  sharing length. From a floating window the geometric pick stays.
+- A dropped tile tiles by the insertion rule at the pointer (snap zones, Shift, mod+F
+  during a drag and the own-rectangle rule kept).
+- mod+F: an unmoved window returns to its leaf unless the leaf is under its client's
+  minimum; a moved one tiles at its centre by the insertion rule. Tile-all is always
+  lossless.
+- Resizing tiles: keys move the right or bottom divider, or the left or top one at the
+  boundary (meaning kept); mod+right-drag on a tile uses the press's quadrant and a
+  boundary edge pulls the opposite divider; the window's other divider inside the pulled
+  split is held.
+- mod+J (togglesplit, approved) turns the focused tile's split the other way.
+- Replays of m19b/m19c bundles keep the M19b placement in test builds.
+- Superseded by this section: "Window manager requirements" new-windows-at-the-pointer
+  bullets; M18c "minimum tile enforced from M19"; "M19b, placement at the pointer" (all
+  but dividers stopping at the minimum); M19c "by the M19b rules" and "No room: it stays
+  floating"; "Moving tiles" mod+F wording, the mod+Shift+arrows least-centre paragraph and
+  the 2026-12-18 tile-all clause; the session-lock mod+Shift+arrows sentence; M3's
+  new-window rule, "No wrap-around" and the rule A bullets (old replays only); M4's
+  directional focus over every window (now only from a floating window); the 3 x 3 grid
+  for tiled windows (M4, M11b; floating windows keep it); M6 "Edges on the output
+  boundary do nothing" and "an edge cell moves that edge's split". Details: docs/plan.md
+  ("Tiling like Hyprland (owner, 2026-12-19), as built").
+
 ## Animations (owner, 2026-12-10)
 
 - docs/animation-investigation.md accepted as proposed; durations and the

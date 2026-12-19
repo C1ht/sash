@@ -224,8 +224,10 @@ fn a_dialog_moves_with_its_parent() {
     assert!(ws.contains(id(1)) && !ws.contains(id(2)));
 }
 
+/// A tile moved to a workspace with little room still tiles there, splitting the
+/// focused tile (owner, 2026-12-19, R2; under M19b it floated where it was).
 #[test]
-fn a_tile_with_no_room_on_the_target_floats_where_it_was() {
+fn a_tile_with_little_room_on_the_target_still_tiles() {
     let small = Rect::new(0, 0, 450, 300);
     let mut layout = MonitorLayout::new(small);
     layout.set_gaps(Gaps::DEFAULT);
@@ -234,14 +236,10 @@ fn a_tile_with_no_room_on_the_target_floats_where_it_was() {
     ws.switch(1);
     open(&mut ws, 2);
     ws.switch(0);
-    let shown = ws.shown_rect(id(1));
     assert!(ws.move_window(id(1), 1));
     ws.check_invariants();
     let target = ws.get(1).expect("target");
-    assert_eq!(
-        target.mode(id(1)),
-        Some(Mode::Floating),
-        "two tiles do not fit"
-    );
-    assert_eq!(target.rect_of(id(1)), shown, "from where it showed");
+    assert_eq!(target.mode(id(1)), Some(Mode::Tiled), "tiled, though small");
+    assert_eq!(target.rect_of(id(2)), Some(Rect::new(0, 0, 225, 300)));
+    assert_eq!(target.rect_of(id(1)), Some(Rect::new(225, 0, 225, 300)));
 }

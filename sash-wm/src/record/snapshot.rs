@@ -91,8 +91,10 @@ pub fn layout_json(state: &Sash) -> Json {
         ("gap", layout.gaps().inner.into()),
         ("outer_gap", layout.gaps().outer.into()),
         ("focus_follows_pointer", state.focus.follows_pointer.into()),
-        // How new windows are placed (owner, M19b): bundles without it used rule A.
-        ("placement", "m19c".into()),
+        // How new windows are placed: bundles without it used rule A, "m19b" and
+        // "m19c" the M19b zones (with the M19c drop rule from "m19c"), "dwindle" the
+        // Hyprland-like rules (owner, 2026-12-19).
+        ("placement", "dwindle".into()),
         // Mouse drags may take the top edge above the usable area (owner, 2026-12-10):
         // bundles without it kept the top edge inside.
         ("top_rule", "drag".into()),

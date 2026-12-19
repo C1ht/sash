@@ -14,8 +14,7 @@ use super::{
     SizeLimits, SplitHandle, WindowId,
     decor::Decoration,
     gaps::{Frame, Gapped, Gaps},
-    geometry::pick_in_direction,
-    placement::{DropSide, drop_side},
+    geometry::{pick_in_direction, tile_in_direction},
     snap::{SnapStep, ZoneId, Zones, snap_step},
 };
 
@@ -43,10 +42,6 @@ struct WindowState {
     snap: Option<Snapped>,
     /// Maximized while tiled: drawn over the whole output, keeping its leaf and tile.
     maximized_tiled: bool,
-    /// Floated because a shrinking usable area left no room for it (owner, M19b), with
-    /// the order it was floated in; it returns to its leaf when there is room again,
-    /// unless it was touched (`touch`) while floating.
-    floated_for_size: Option<u64>,
     /// Moved by the user (a mouse drag or a keyboard move) since it last floated: mod+F
     /// tiles it where it is now, not back in its old leaf (owner, 2026-12-16).
     moved: bool,
@@ -122,18 +117,50 @@ impl WindowState {
 #[derive(Clone, Debug)]
 pub struct Departing {
     state: WindowState,
-    /// Its floating rectangle (a snapped window's pre-snap one), or for a tile the
-    /// visible rectangle it floats from if the target has no room.
+    /// Its floating rectangle (a snapped window's pre-snap one).
     rect: Option<Rect>,
     fullscreen: bool,
 }
 
-/// A mouse resize of a tiled window: the split on each moving axis and the length of its
-/// first part when the drag started.
+/// A mouse resize of a tiled window: the divider pulled on each moving axis.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TiledResize {
-    horizontal: Option<(SplitHandle, i32)>,
-    vertical: Option<(SplitHandle, i32)>,
+    horizontal: Option<Pull>,
+    vertical: Option<Pull>,
+}
+
+/// A divider a resize pulls (owner, 2026-12-19, R7): the split on one of the window's
+/// edges, the length of its first part when the resize started, and the window's divider
+/// on the other side when that one lies inside the pulled split (it would move with it):
+/// it is held at its absolute position, so only the window and its neighbour across
+/// the pulled divider change (Hyprland's smart resizing).
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Pull {
+    handle: SplitHandle,
+    start: i32,
+    hold: Option<(SplitHandle, i32)>,
+}
+
+/// A tile floated from a degenerate area (tiles may be 0 px wide, since nothing floats
+/// for room any more: owner, 2026-12-19) is never empty, or it could not be kept
+/// visible.
+fn non_empty(r: Rect) -> Rect {
+    Rect::new(r.x, r.y, r.w.max(1), r.h.max(1))
+}
+
+/// Tests only: how replays of bundles recorded before the dwindle rules (owner,
+/// 2026-12-19) place new windows. The rest of the layout follows today's rules.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Legacy {
+    /// Today's rules.
+    Dwindle,
+    /// Bundles with no placement field (before M19b): rule A, the longer side of the
+    /// tile under the pointer or the focused tile, the new window second.
+    RuleA,
+    /// Bundles recorded with "m19b" or "m19c": the M19b zones, the minimum tile with the
+    /// other axis, else floating.
+    M19b,
 }
 
 /// What the compositor knows about a window when it opens.
@@ -171,13 +198,9 @@ pub struct MonitorLayout {
     gaps: Gaps,
     /// The corner radius of windows with server-side decorations (M15b step 2).
     radius: i32,
-    /// Counts windows floated for size, to return them newest-floated first.
-    size_floats: u64,
-    /// Tests only: replays of bundles recorded before M19b place new windows by rule A
-    /// (the longer side of the tile under the pointer or the focused tile, the new
-    /// window second) with no minimum tile, as the session did.
+    /// Tests only: how replays of older bundles place new windows (see `Legacy`).
     #[cfg(test)]
-    rule_a: bool,
+    legacy: Legacy,
     /// Tests only: replays of bundles recorded before M19c have no drop rule (a
     /// dragged tile stays floating where it is released).
     #[cfg(test)]
@@ -205,9 +228,8 @@ impl MonitorLayout {
             // has none.
             gaps: Gaps::NONE,
             radius: 0,
-            size_floats: 0,
             #[cfg(test)]
-            rule_a: false,
+            legacy: Legacy::Dwindle,
             #[cfg(test)]
             no_drop_rule: false,
             #[cfg(test)]
@@ -215,11 +237,10 @@ impl MonitorLayout {
         }
     }
 
-    /// Tests only: place new windows by rule A, with no minimum tile (replays of
-    /// bundles recorded before M19b).
+    /// Tests only: how new windows are placed in replays of older bundles.
     #[cfg(all(test, feature = "debug-record"))]
-    pub fn set_rule_a(&mut self, on: bool) {
-        self.rule_a = on;
+    pub fn set_legacy(&mut self, legacy: Legacy) {
+        self.legacy = legacy;
     }
 
     /// Tests only: no drop rule (replays of bundles recorded before M19c).
@@ -298,11 +319,10 @@ impl MonitorLayout {
         })
     }
 
-    /// Sets the gaps. Larger gaps shrink every visible rectangle: tiles that no longer
-    /// hold the minimum float as for a shrinking area (owner, M19b).
+    /// Sets the gaps. Larger gaps shrink every visible rectangle; nothing floats for it
+    /// (owner, 2026-12-19: no shrink rule).
     pub fn set_gaps(&mut self, gaps: Gaps) {
         self.gaps = gaps;
-        self.fit_tiles_to_area();
     }
 
     /// What a window in `cell` shows: `gaps::visible`, the only gap computation.
@@ -380,9 +400,8 @@ impl MonitorLayout {
                 self.floating.set_rect(window, rect);
             }
         }
-        // Tiles that no longer hold the minimum float; ones floated for size return
-        // when there is room again (owner, M19b).
-        self.fit_tiles_to_area();
+        // Tiles shrink with the area; nothing floats for it (owner, 2026-12-19: the
+        // M19b shrink rule is gone, as in Hyprland).
     }
 
     pub fn zones(&self) -> &Zones {
@@ -485,7 +504,7 @@ impl MonitorLayout {
         empty.radius = self.radius;
         #[cfg(test)]
         {
-            empty.rule_a = self.rule_a;
+            empty.legacy = self.legacy;
             empty.no_drop_rule = self.no_drop_rule;
             empty.strict_top = self.strict_top;
         }
@@ -506,11 +525,6 @@ impl MonitorLayout {
         {
             rect = Some(snap.restore);
         }
-        if state.mode() == Mode::Tiled {
-            // Its tile as it shows now: where it floats from if the target has no room.
-            rect = self.tree.rect_of(window).map(|r| self.inset(r));
-        }
-        state.floated_for_size = None;
         self.close(window);
         Some(Departing {
             state,
@@ -520,8 +534,8 @@ impl MonitorLayout {
     }
 
     /// Puts a window taken from another workspace here (workspaces.rs): a tile splits
-    /// the focused tile by the M19b rules (the minimum, the other axis, else it
-    /// floats where it was); a floating window keeps its rectangle; a minimized window
+    /// the focused tile by the dwindle rules (`place_tiled`, no pointer: second); a
+    /// floating window keeps its rectangle; a minimized window
     /// keeps its placeholder; a fullscreen one is this workspace's fullscreen window
     /// now (the old one keeps its previous state). It is the most recently focused
     /// window here unless it is minimized.
@@ -705,7 +719,6 @@ impl MonitorLayout {
             last_floating: None,
             snap: None,
             maximized_tiled: false,
-            floated_for_size: None,
             moved: false,
             minimized: None,
         };
@@ -721,29 +734,109 @@ impl MonitorLayout {
         }
     }
 
-    /// Where a new tiled window goes (owner, M19b; docs/plan.md, "M19b rules"): the
-    /// zone of the tile under the pointer (`placement::drop_side` on its visible
-    /// rectangle), else the focused tile split as centre. The split must leave both
-    /// tiles at least the minimum (and their clients' minimums); else the other axis
-    /// is tried, else the window floats. `pointer` is None when the pointer never
-    /// moved or is over a layer surface above the windows (the compositor decides).
+    /// Where a new tiled window goes (owner, 2026-12-19, Hyprland's dwindle with its
+    /// example config; docs/tiling-investigation.md, R1): it splits the focused window
+    /// if that is tiled; else the tile under the pointer (its cell, so a gap counts);
+    /// else the tile nearest the pointer; else the most recently focused tile. The
+    /// split follows `insert_tile`. It never floats for lack of room and never tries
+    /// another axis (R2). `pointer` is None when the pointer never moved or is over a
+    /// layer surface above the windows (the compositor decides).
     fn place_tiled(&mut self, window: WindowId, pointer: Option<(i32, i32)>) {
         #[cfg(test)]
-        if self.rule_a {
-            let next_to = pointer
-                .and_then(|(x, y)| self.tile_at(x, y))
-                .or(self.focused);
-            self.tree.insert_with_mode(window, next_to, Mode::Tiled);
-            return;
+        match self.legacy {
+            Legacy::RuleA => {
+                let next_to = pointer
+                    .and_then(|(x, y)| self.tile_at(x, y))
+                    .or(self.focused);
+                self.tree.insert_with_mode(window, next_to, Mode::Tiled);
+                return;
+            }
+            Legacy::M19b => return self.place_m19b(window, pointer),
+            Legacy::Dwindle => {}
         }
+        let target = self
+            .focused
+            .filter(|w| self.mode(*w) == Some(Mode::Tiled))
+            .or_else(|| pointer.and_then(|(x, y)| self.tile_for_point(x, y)))
+            .or_else(|| self.focused_tile());
+        self.insert_tile(window, target, pointer);
+    }
+
+    /// The one insertion rule (R1): `window` splits `target`'s tile 50:50, side by side
+    /// when the tile's cell is at least as wide as it is high (Sash's square rule, M3)
+    /// and stacked otherwise. It goes first (left or top) only when `point` lies inside
+    /// that cell before its midpoint on the split's axis; otherwise, and with no point,
+    /// second. Sash never warps the pointer, so a point elsewhere never decides (Q12).
+    /// Placeholders are never targets, and a placeholder next to the target stays where
+    /// it is. With no tiled target the window fills the usable area.
+    fn insert_tile(
+        &mut self,
+        window: WindowId,
+        target: Option<WindowId>,
+        point: Option<(i32, i32)>,
+    ) {
+        let found = target.and_then(|t| Some((t, self.tree.rect_of(t)?)));
+        let Some((target, cell)) = found else {
+            self.tree
+                .insert_with_mode(window, self.focused, Mode::Tiled);
+            return;
+        };
+        let side_by_side = cell.w >= cell.h;
+        let new_first = point.is_some_and(|(x, y)| {
+            cell.contains(x, y)
+                && if side_by_side {
+                    2 * (i64::from(x) - i64::from(cell.x)) < i64::from(cell.w)
+                } else {
+                    2 * (i64::from(y) - i64::from(cell.y)) < i64::from(cell.h)
+                }
+        });
+        self.tree
+            .insert_split(window, target, side_by_side, new_first);
+    }
+
+    /// Inserts `window` (not in the tree) by the insertion rule at `point`: the tile
+    /// there (`tile_for_point`), else the most recently focused tile.
+    fn insert_at_point(&mut self, window: WindowId, point: Option<(i32, i32)>) {
+        #[cfg(test)]
+        if self.legacy == Legacy::M19b {
+            return self.place_m19b(window, point);
+        }
+        let target = point
+            .and_then(|(x, y)| self.tile_for_point(x, y))
+            .or_else(|| self.focused_tile());
+        self.insert_tile(window, target, point);
+    }
+
+    /// The tile whose cell contains (x, y), else the tile whose cell is nearest to it
+    /// (ties: the most recently focused, then the first in the tree).
+    fn tile_for_point(&self, x: i32, y: i32) -> Option<WindowId> {
+        if let Some(tile) = self.tile_at(x, y) {
+            return Some(tile);
+        }
+        let distance = |r: Rect| {
+            let dx = i64::from((r.x - x).max(x - (r.right() - 1)).max(0));
+            let dy = i64::from((r.y - y).max(y - (r.bottom() - 1)).max(0));
+            dx * dx + dy * dy
+        };
+        self.tiled_rects()
+            .into_iter()
+            .min_by_key(|(w, r)| (distance(*r), std::cmp::Reverse(self.recency(*w))))
+            .map(|(w, _)| w)
+    }
+
+    /// Tests only: the M19b placement (owner, M19b; docs/plan.md, "M19b rules"), for
+    /// replays of bundles recorded with it: the zone of the tile under the pointer
+    /// (`placement::drop_side` on its visible rectangle), else the focused tile split as
+    /// centre; the minimum tile with the other axis, else the window floats.
+    #[cfg(test)]
+    fn place_m19b(&mut self, window: WindowId, pointer: Option<(i32, i32)>) {
+        use super::placement::{DropSide, drop_side};
         let under = pointer.and_then(|(x, y)| self.tile_at(x, y).map(|t| (t, (x, y))));
         let (target, at) = match under {
             Some((tile, at)) => (Some(tile), Some(at)),
             None => (self.focused_tile(), None),
         };
         let Some(target) = target.filter(|t| self.tree.rect_of(*t).is_some()) else {
-            // No tiled window: it fills the usable area (placeholders take no space),
-            // if the area holds the minimum.
             self.tree
                 .insert_with_mode(window, self.focused, Mode::Tiled);
             if !self.holds_minimum(window, true) {
@@ -771,7 +864,6 @@ impl MonitorLayout {
             }
             self.tree.remove_returning_sibling(window);
         }
-        // Neither axis fits: the new window floats (client size, cascaded).
         if let Some(state) = self.windows.get_mut(&window) {
             state.own_mode = Mode::Floating;
         }
@@ -782,7 +874,8 @@ impl MonitorLayout {
     /// The focused tile, for placement without a pointer: the focused window if it is
     /// tiled, else the most recently focused tiled window, else the last tiled leaf.
     pub(super) fn focused_tile(&self) -> Option<WindowId> {
-        let tiled = |w: &WindowId| self.mode(*w) == Some(Mode::Tiled);
+        // By the tree: a window on its way back in has no leaf yet.
+        let tiled = |w: &WindowId| self.tree.mode_of(*w) == Some(Mode::Tiled);
         self.focused
             .filter(tiled)
             .or_else(|| self.history.iter().rev().copied().find(tiled))
@@ -800,7 +893,21 @@ impl MonitorLayout {
         (w.max(cw), h.max(ch))
     }
 
-    /// Whether `window`'s tile (if tiled) shows at least its required size.
+    /// Whether `window`'s tile (if tiled) shows at least its client's own minimum plus
+    /// its border (R6; no minimum tile).
+    fn holds_client_minimum(&self, window: WindowId) -> bool {
+        let (Some(cell), Some(state)) = (self.tree.rect_of(window), self.windows.get(&window))
+        else {
+            return true;
+        };
+        let visible = self.inset(cell);
+        let (w, h) = Decoration::BORDER.outer_size(state.limits.min);
+        visible.w >= w && visible.h >= h
+    }
+
+    /// Whether `window`'s tile (if tiled) shows at least its required size (the M19b
+    /// placement of old replays).
+    #[cfg(test)]
     pub(super) fn holds_minimum(&self, window: WindowId, with_client: bool) -> bool {
         let Some(cell) = self.tree.rect_of(window) else {
             return true;
@@ -808,14 +915,6 @@ impl MonitorLayout {
         let visible = self.inset(cell);
         let (w, h) = self.required(window, with_client);
         visible.w >= w && visible.h >= h
-    }
-
-    /// Whether every tile shows at least MIN_TILE_SIZE.
-    pub(super) fn tiles_fit(&self) -> bool {
-        self.tree
-            .rects()
-            .iter()
-            .all(|(w, _)| self.holds_minimum(*w, false))
     }
 
     /// The tiled window whose tile contains (x, y), whatever is drawn above it.
@@ -902,8 +1001,6 @@ impl MonitorLayout {
                 other.parent = None;
             }
         }
-        // Room may have come back for windows floated for size (owner, M19b).
-        self.fit_tiles_to_area();
         true
     }
 
@@ -1182,7 +1279,6 @@ impl MonitorLayout {
         if self.is_minimized(window) {
             return false;
         }
-        self.touch(window);
         let Some(rect) = self.zone_rect(zone) else {
             return false;
         };
@@ -1255,7 +1351,6 @@ impl MonitorLayout {
         if self.is_minimized(window) {
             return false;
         }
-        self.touch(window);
         if self.fullscreen == Some(window) || self.snapped_zone(window) == Some(zone) {
             return false;
         }
@@ -1277,7 +1372,6 @@ impl MonitorLayout {
         if self.is_minimized(window) {
             return false;
         }
-        self.touch(window);
         let Some(state) = self.windows.get(&window) else {
             return false;
         };
@@ -1329,7 +1423,6 @@ impl MonitorLayout {
         if self.is_minimized(window) {
             return false;
         }
-        self.touch(window);
         let Some(state) = self.windows.get(&window) else {
             return false;
         };
@@ -1365,7 +1458,6 @@ impl MonitorLayout {
         if self.is_minimized(window) {
             return false;
         }
-        self.touch(window);
         if !self.contains(window) {
             return false;
         }
@@ -1381,8 +1473,17 @@ impl MonitorLayout {
         }
     }
 
-    /// The window in `direction` from `window`, among all windows on the monitor.
+    /// The window in `direction` from `window`. From a tile (owner, 2026-12-19, R4):
+    /// only tiles count, the one touching it that way (the most recently focused of
+    /// several), wrapping to the far side at the usable area's edge
+    /// (`geometry::tile_in_direction`). From a floating window (mod+arrows snap those, so
+    /// only tests ask): every window by geometry (`geometry::pick_in_direction`).
     pub fn neighbour(&self, window: WindowId, direction: Direction) -> Option<WindowId> {
+        if self.mode(window) == Some(Mode::Tiled) {
+            let from = self.tree.rect_of(window)?;
+            let tiles = self.tiled_rects().into_iter().filter(|(w, _)| *w != window);
+            return tile_in_direction(from, self.area, tiles, direction, |w| self.recency(w));
+        }
         let from = self.rect_of(window)?;
         let candidates = self
             .tiled_rects()
@@ -1392,67 +1493,68 @@ impl MonitorLayout {
         pick_in_direction(from, candidates, direction, |w| self.recency(w))
     }
 
-    /// Moves the focused tile one step in `direction` (owner, 2026-12-16): of every
-    /// place it could take by splitting another tile 50:50 along that axis (side by
-    /// side for left and right, stacked for up and down; before or after that tile),
-    /// worked out with the window first taken out of its leaf (its sibling takes the
-    /// space), the one whose centre moves the least distance that way, more than
-    /// zero, wins; ties go to the smallest move across, then to the most recently
-    /// focused tile. So it lands beside the nearest tile first and past it on the next
-    /// press. Places where any tile would go under the minimum are skipped; nothing
-    /// happens if none is left (it never floats). Tiled windows only; focus stays.
-    pub fn move_focused_tile(&mut self, direction: Direction) -> bool {
-        let Some(focused) = self.focused.filter(|w| self.mode(*w) == Some(Mode::Tiled)) else {
+    /// mod+J (owner, 2026-12-19, Hyprland's togglesplit): the split the focused tile
+    /// shows next to (`BspTree::shown_parent`) turns the other way, side by side or
+    /// stacked, keeping its children and ratio. Not for a floating or fullscreen
+    /// window, nor a tile alone. Returns whether the tree changed.
+    pub fn toggle_split(&mut self) -> bool {
+        let Some(focused) = self
+            .focused
+            .filter(|w| self.mode(*w) == Some(Mode::Tiled) && self.fullscreen != Some(*w))
+        else {
             return false;
         };
-        let Some(from) = self.tree.rect_of(focused) else {
-            return false;
-        };
-        let mut without = self.clone();
-        if without.tree.remove_returning_sibling(focused).is_none() {
-            return false;
+        match self.tree.shown_parent(focused) {
+            Some(parent) => self.tree.flip_split(&parent.path),
+            None => false,
         }
-        let side_by_side = matches!(direction, Direction::Left | Direction::Right);
-        // Twice the centre, so halves stay whole numbers.
-        let centre = |r: Rect| (2 * r.x + r.w, 2 * r.y + r.h);
-        let (cx, cy) = centre(from);
-        let targets: Vec<WindowId> = without
-            .tiled_rects()
-            .into_iter()
-            .map(|(w, _)| w)
-            .filter(|w| *w != focused)
-            .collect();
-        // (distance that way, distance across, older target last), and the plan.
-        type Score = (i32, i32, std::cmp::Reverse<u64>);
-        let mut best: Option<(Score, MonitorLayout)> = None;
-        for target in targets {
-            for first in [true, false] {
-                let mut plan = without.clone();
-                plan.tree.insert_split(focused, target, side_by_side, first);
-                let Some(to) = plan.tree.rect_of(focused) else {
-                    continue;
-                };
-                let (nx, ny) = centre(to);
-                let (along, across) = match direction {
-                    Direction::Left => (cx - nx, (ny - cy).abs()),
-                    Direction::Right => (nx - cx, (ny - cy).abs()),
-                    Direction::Up => (cy - ny, (nx - cx).abs()),
-                    Direction::Down => (ny - cy, (nx - cx).abs()),
-                };
-                if along <= 0 || !plan.tiles_fit() || !plan.holds_minimum(focused, true) {
-                    continue;
-                }
-                let score = (along, across, std::cmp::Reverse(self.recency(target)));
-                if best.as_ref().is_none_or(|(b, _)| score < *b) {
-                    best = Some((score, plan));
-                }
+    }
+
+    /// mod+Shift+arrows (owner, 2026-12-19, R3: Hyprland's movewindow). The focused
+    /// tile, not fullscreen:
+    /// 1. If the split it shows next to (`BspTree::shown_parent`) divides across the
+    ///    move and its other side is one tile, the two exchange places (the tree is
+    ///    unchanged but for the order).
+    /// 2. Else the point 1 px beyond the middle of its cell's edge that way: outside the
+    ///    usable area nothing happens (Q4); otherwise the window leaves its leaf (its
+    ///    sibling takes the space) and splits the tile whose cell then contains that
+    ///    point by the insertion rule, the point standing in for the pointer.
+    ///
+    /// Never refused for size, never floats; focus stays on it. Returns whether the
+    /// tree changed.
+    pub fn move_focused_tile(&mut self, direction: Direction) -> bool {
+        let Some(focused) = self
+            .focused
+            .filter(|w| self.mode(*w) == Some(Mode::Tiled) && self.fullscreen != Some(*w))
+        else {
+            return false;
+        };
+        let Some(cell) = self.tree.rect_of(focused) else {
+            return false;
+        };
+        if let Some(parent) = self.tree.shown_parent(focused) {
+            let across = match direction {
+                Direction::Left => parent.side_by_side && parent.window_second,
+                Direction::Right => parent.side_by_side && !parent.window_second,
+                Direction::Up => !parent.side_by_side && parent.window_second,
+                Direction::Down => !parent.side_by_side && !parent.window_second,
+            };
+            if across && parent.other_tiles == 1 {
+                return self.tree.swap_children(&parent.path);
             }
         }
-        let Some((_, mut plan)) = best else {
-            return false;
+        let point = match direction {
+            Direction::Left => (cell.x - 1, cell.y + cell.h / 2),
+            Direction::Right => (cell.right(), cell.y + cell.h / 2),
+            Direction::Up => (cell.x + cell.w / 2, cell.y - 1),
+            Direction::Down => (cell.x + cell.w / 2, cell.bottom()),
         };
-        plan.touch(focused);
-        *self = plan;
+        if !self.area.contains(point.0, point.1) {
+            return false;
+        }
+        self.tree.remove_returning_sibling(focused);
+        let target = self.tile_for_point(point.0, point.1);
+        self.insert_tile(focused, target, Some(point));
         true
     }
 
@@ -1466,8 +1568,9 @@ impl MonitorLayout {
 
     /// mod+F. A tiled window floats at its last floating rectangle (or, the first time,
     /// where its tile is); a floating window returns to its leaf, or, if the user moved
-    /// it since it floated, is tiled at its centre by the drop rules (owner,
-    /// 2026-12-16). Does nothing on a forced-floating window.
+    /// it since it floated or its leaf cannot hold it, is tiled at its centre by the
+    /// insertion rule (owner, 2026-12-16 and 2026-12-19, R6). Does nothing on a
+    /// forced-floating window.
     pub fn toggle(&mut self, window: WindowId) -> bool {
         // A minimized window is left alone until it is restored.
         if self.is_minimized(window) {
@@ -1486,7 +1589,7 @@ impl MonitorLayout {
                 // A tile floats from its visible (inset) rectangle: nothing jumps.
                 let rect = zone_rect
                     .or(state.last_floating)
-                    .or_else(|| self.tree.rect_of(window).map(|r| self.inset(r)));
+                    .or_else(|| self.tree.rect_of(window).map(|r| non_empty(self.inset(r))));
                 self.windows
                     .get_mut(&window)
                     .expect("checked")
@@ -1497,22 +1600,35 @@ impl MonitorLayout {
                 }
             }
             Mode::Floating => {
-                if state.moved
-                    && let Some(rect) = self.floating.rect_of(window)
+                // Owner, 2026-12-19 (R6): back to its leaf unless the user moved it
+                // since it floated or its leaf cannot hold it (under its client's own
+                // minimum, often a placeholder deep in a chain opened while the default
+                // mode was floating); then at its centre by the insertion rule. A leaf
+                // merely under the 233 x 144 minimum tile is used (with R2 such tiles
+                // are ordinary), so floating and tiling again is lossless. Never
+                // refused for room.
+                let moved = state.moved;
+                let mut leaf = self.clone();
+                leaf.tile(window);
+                if !moved && leaf.holds_client_minimum(window) {
+                    *self = leaf;
+                    return true;
+                }
+                if let Some(rect) = self.floating.rect_of(window)
                     && self.tile_at_centre(window, rect)
                 {
                     return true;
                 }
-                return self.try_tile(window) || self.tile_elsewhere(window);
+                *self = leaf;
+                return true;
             }
         }
-        self.touch(window);
         true
     }
 
-    /// Tiles floating `window` (now at `rect`) by the drop rules at its centre (M19b:
-    /// the cell there, its zone, 50:50, the minimum). Returns false, changing nothing,
-    /// if it does not fit there.
+    /// Tiles floating `window` (now at `rect`) by the insertion rule at its centre (the
+    /// cell there, its aspect, the centre's half, 50:50). Returns false, changing
+    /// nothing, only for a window that cannot tile (forced, or not floating).
     fn tile_at_centre(&mut self, window: WindowId, rect: Rect) -> bool {
         let centre = (rect.x + rect.w / 2, rect.y + rect.h / 2);
         self.tile_at_point(window, centre, rect)
@@ -1533,30 +1649,6 @@ impl MonitorLayout {
         true
     }
 
-    /// A floating window whose leaf cannot hold it (under the minimum or its client's,
-    /// often a placeholder deep in a chain opened while the default mode was floating)
-    /// is tiled by the drop rules instead (owner, 2026-12-18): at its centre, else by
-    /// splitting the largest tile. Returns false, changing nothing, if it fits nowhere.
-    fn tile_elsewhere(&mut self, window: WindowId) -> bool {
-        let Some(rect) = self.floating.rect_of(window) else {
-            return false;
-        };
-        if self.tile_at_centre(window, rect) {
-            return true;
-        }
-        let largest = self
-            .tree
-            .rects()
-            .into_iter()
-            .filter(|(w, _)| *w != window)
-            .map(|(_, cell)| self.inset(cell))
-            .max_by_key(|r| i64::from(r.w) * i64::from(r.h));
-        let Some(tile) = largest else {
-            return false;
-        };
-        self.tile_at_point(window, (tile.x + tile.w / 2, tile.y + tile.h / 2), rect)
-    }
-
     /// The user moved `window` (a drag ended, a keyboard move): see `moved`.
     pub fn note_moved(&mut self, window: WindowId) {
         if self.mode(window) == Some(Mode::Floating)
@@ -1564,25 +1656,6 @@ impl MonitorLayout {
         {
             state.moved = true;
         }
-    }
-
-    /// Returns a floating window to its leaf if every tile then still holds the
-    /// minimum (and the window its client's); otherwise it stays floating where it is.
-    /// Returns whether it was tiled.
-    pub(super) fn try_tile(&mut self, window: WindowId) -> bool {
-        let floating = self.floating.clone();
-        let state = self.windows.get(&window).cloned();
-        self.tile(window);
-        if self.tiles_fit() && self.holds_minimum(window, true) {
-            self.touch(window);
-            return true;
-        }
-        self.floating = floating;
-        if let Some(state) = state {
-            self.windows.insert(window, state);
-        }
-        self.set_own_mode(window, Mode::Floating);
-        false
     }
 
     /// Returns a non-forced floating window to its leaf, remembering its rectangle.
@@ -1601,10 +1674,10 @@ impl MonitorLayout {
 
     /// Where a dragged tile released at `pointer` goes (owner, M19c; docs/plan.md,
     /// "M19c rules"), worked out on a copy of the layout: inside `origin` (its visible
-    /// rectangle at the press) it returns to its own leaf; elsewhere it is placed by
-    /// the M19b rules (`place_tiled`). `pointer` is None over a layer surface above the
-    /// windows (the focused tile is used). None: the window stays floating (it does not
-    /// fit, it is forced, or it is not floating).
+    /// rectangle at the press) it returns to its own leaf; elsewhere it is inserted by
+    /// the dwindle rule at the pointer (`insert_at_point`; owner, 2026-12-19, R5).
+    /// `pointer` is None over a layer surface above the windows (the focused tile is
+    /// used). None: the window stays floating (it is forced, or it is not floating).
     fn plan_drop(
         &self,
         window: WindowId,
@@ -1633,21 +1706,20 @@ impl MonitorLayout {
             }
         };
         if home {
-            if !plan.try_tile(window) {
-                return None;
-            }
+            plan.tile(window);
             keep_last(&mut plan);
             return Some(plan);
         }
         // Out of its leaf (a placeholder takes no space, so no tile moves), then in
-        // again at the pointer.
+        // again by the insertion rule (owner, 2026-12-19, R5): the cell under the
+        // pointer (else the nearest), its aspect, the pointer's half. No pointer (over a
+        // layer surface): the most recently focused tile, the window second.
         plan.tile(window);
         plan.tree.remove_returning_sibling(window);
-        plan.place_tiled(window, pointer);
-        if plan.mode(window) != Some(Mode::Tiled) || !plan.tiles_fit() {
+        plan.insert_at_point(window, pointer);
+        if plan.mode(window) != Some(Mode::Tiled) {
             return None;
         }
-        plan.touch(window);
         keep_last(&mut plan);
         Some(plan)
     }
@@ -1682,14 +1754,6 @@ impl MonitorLayout {
             }
             None => false,
         }
-    }
-
-    /// Tests: whether `window` was floated by the shrink rule (M19b) and may return.
-    #[cfg(test)]
-    pub fn is_floated_for_size(&self, window: WindowId) -> bool {
-        self.windows
-            .get(&window)
-            .is_some_and(|s| s.floated_for_size.is_some())
     }
 
     /// Whether `window` is minimized.
@@ -1736,14 +1800,12 @@ impl MonitorLayout {
                 self.focus(next);
             }
         }
-        self.touch(window);
         true
     }
 
     /// Restores a minimized window and focuses it. A tile goes to the tile under
-    /// `pointer` by the M19b rules when the pointer is over one, otherwise back to its
-    /// own leaf; if the tiles would not hold the minimum it floats from its tile. A
-    /// floating window returns to its rectangle. Returns false if it was not
+    /// `pointer` by the insertion rule when the pointer is over one, otherwise back to
+    /// its own leaf. A floating window returns to its rectangle. Returns false if it was not
     /// minimized.
     pub fn restore(&mut self, window: WindowId, pointer: Option<(i32, i32)>) -> bool {
         let Some(restore) = self
@@ -1755,21 +1817,17 @@ impl MonitorLayout {
         };
         let mode = self.windows.get(&window).expect("known").mode();
         self.tree.set_mode(window, mode);
-        // By the mode it has now: it may have become forced or unforced meanwhile.
-        let mut tile_rect = None;
-        if mode == Mode::Tiled {
-            let at = pointer.filter(|(x, y)| self.tile_at(*x, *y).is_some());
-            if at.is_some() {
-                self.tree.remove_returning_sibling(window);
-                self.place_tiled(window, at);
-            }
-            if self.mode(window) == Some(Mode::Tiled)
-                && !(self.tiles_fit() && self.holds_minimum(window, true))
-            {
-                // No room: it floats (placed below, from its tile at the latest).
-                tile_rect = self.tree.rect_of(window).map(|r| self.inset(r));
-                self.set_own_mode(window, Mode::Floating);
-            }
+        // By the mode it has now: it may have become forced or unforced meanwhile. A
+        // tile with the pointer over a tile goes there by the insertion rule (the cell
+        // under the pointer, its aspect, the pointer's half); else to its own leaf. It
+        // never floats for room (owner, 2026-12-19, R2).
+        if mode == Mode::Tiled
+            && let Some((x, y)) = pointer
+            && self.tile_at(x, y).is_some()
+        {
+            self.tree.remove_returning_sibling(window);
+            let target = self.tile_at(x, y);
+            self.insert_tile(window, target, Some((x, y)));
         }
         if self.mode(window) == Some(Mode::Floating) && !self.floating.contains(window) {
             // A snapped window returns to its zone as it is now (the area may have
@@ -1784,7 +1842,6 @@ impl MonitorLayout {
             // high) could not be kept visible otherwise.
             let unsnapped = saved
                 .or(state.last_floating)
-                .or(tile_rect)
                 .map(|r| Rect::new(r.x, r.y, r.w.max(1), r.h.max(1)));
             let rect = state
                 .snap
@@ -1809,7 +1866,7 @@ impl MonitorLayout {
             return false;
         }
         // From its visible (inset) rectangle, so the window does not jump (M15b).
-        let Some(rect) = self.tree.rect_of(window).map(|r| self.inset(r)) else {
+        let Some(rect) = self.tree.rect_of(window).map(|r| non_empty(self.inset(r))) else {
             return false;
         };
         if let Some(state) = self.windows.get_mut(&window) {
@@ -1824,12 +1881,6 @@ impl MonitorLayout {
     /// mod+Shift+F: every tiled window floats at its current tile, or in its zone if
     /// it was snapped before tile-all.
     pub fn float_all(&mut self) {
-        // Float-all is the user's choice for every window: windows the shrink rule
-        // floated count as touched and no longer return by themselves (owner, M19b:
-        // only untouched ones return).
-        for state in self.windows.values_mut() {
-            state.floated_for_size = None;
-        }
         let tiles = self.tree.rects();
         for (window, tile) in tiles {
             let state = self
@@ -1840,7 +1891,7 @@ impl MonitorLayout {
             let zone = state.snap.map(|s| s.zone);
             let rect = zone
                 .and_then(|z| self.zone_rect(z))
-                .unwrap_or(self.inset(tile));
+                .unwrap_or(non_empty(self.inset(tile)));
             self.set_own_mode(window, Mode::Floating);
             self.floating.insert_at(window, rect);
         }
@@ -1849,9 +1900,9 @@ impl MonitorLayout {
         }
     }
 
-    /// mod+Shift+T: every floating window that is not forced returns to its leaf,
-    /// oldest first, each only if every tile then still holds the minimum (owner,
-    /// M19b). A tree that fitted before float-all fits again: lossless.
+    /// mod+Shift+T: every floating window that is not forced (and not minimized)
+    /// returns to its leaf: lossless, and nothing is refused for room (owner,
+    /// 2026-12-19, R2: no minimum at insertion).
     pub fn tile_all(&mut self) {
         let floating: Vec<WindowId> = self
             .windows
@@ -1859,19 +1910,8 @@ impl MonitorLayout {
             .filter(|(_, s)| s.mode() == Mode::Floating && !s.forced && s.minimized.is_none())
             .map(|(w, _)| *w)
             .collect();
-        // Every window to its leaf first (lossless where it fits)...
-        let left: Vec<WindowId> = floating
-            .into_iter()
-            .filter(|w| !self.try_tile(*w))
-            .collect();
-        // ...then an app whose own minimum is above the minimum tile, and whose leaf
-        // cannot hold it, by the drop rules (owner, 2026-12-18: apps opened one after
-        // another while the default mode was floating did not tile). A window with no
-        // such minimum keeps the M19b rule: it stays floating.
-        for window in left {
-            if self.required(window, true) != self.required(window, false) {
-                self.tile_elsewhere(window);
-            }
+        for window in floating {
+            self.tile(window);
         }
     }
 
@@ -1917,68 +1957,9 @@ impl MonitorLayout {
                     self.floating.insert(window, &hint);
                 }
             }
-            Mode::Tiled => {
-                self.try_tile(window);
-            }
+            Mode::Tiled => self.tile(window),
         }
         true
-    }
-
-    /// The user acted on a window (owner, M19b): a window floated for size does not
-    /// return by itself any more. Moves and resizes (mouse, keyboard, client request),
-    /// snaps, maximize, fullscreen, a click and mod+F count; focus does not.
-    pub fn touch(&mut self, window: WindowId) {
-        if let Some(state) = self.windows.get_mut(&window) {
-            state.floated_for_size = None;
-        }
-    }
-
-    /// The usable area changed or a window closed (owner, M19b): while the tiles do
-    /// not all hold MIN_TILE_SIZE, the newest tile floats (from its visible rectangle,
-    /// keeping its leaf); then windows floated for size return, newest-floated first,
-    /// each only if every tile then fits; the first that does not fit stops the return.
-    /// Client minimums are left out here: one raised after mapping must not float
-    /// every tile.
-    fn fit_tiles_to_area(&mut self) {
-        #[cfg(test)]
-        if self.rule_a {
-            return;
-        }
-        while !self.tiles_fit() {
-            let Some(newest) = self.tree.rects().iter().map(|(w, _)| *w).max() else {
-                break;
-            };
-            self.float_in_place(newest);
-            self.size_floats += 1;
-            if let Some(state) = self.windows.get_mut(&newest) {
-                state.floated_for_size = Some(self.size_floats);
-            }
-        }
-        let mut waiting: Vec<(u64, WindowId)> = self
-            .windows
-            .iter()
-            .filter(|(_, s)| s.mode() == Mode::Floating && !s.forced)
-            .filter_map(|(w, s)| s.floated_for_size.map(|n| (n, *w)))
-            .collect();
-        waiting.sort_by(|a, b| b.cmp(a));
-        for (order, window) in waiting {
-            let floating = self.floating.clone();
-            let state = self.windows.get(&window).cloned();
-            self.tile(window);
-            if self.tiles_fit() {
-                if let Some(state) = self.windows.get_mut(&window) {
-                    state.floated_for_size = None;
-                }
-                continue;
-            }
-            self.floating = floating;
-            if let Some(mut state) = state {
-                state.floated_for_size = Some(order);
-                self.windows.insert(window, state);
-            }
-            self.set_own_mode(window, Mode::Floating);
-            break;
-        }
     }
 
     /// Sets a floating window's rectangle (drag, resize, client-chosen size): the size
@@ -2021,7 +2002,6 @@ impl MonitorLayout {
         if self.is_minimized(window) {
             return None;
         }
-        self.touch(window);
         self.float_in_place(window);
         let r = self.floating.rect_of(window)?;
         let moved = self.set_floating_rect(window, Rect::new(r.x + dx, r.y + dy, r.w, r.h));
@@ -2029,73 +2009,112 @@ impl MonitorLayout {
         moved
     }
 
-    /// Keyboard resize by (dw, dh). A floating window keeps its top-left corner; a
-    /// tiled window moves the split on its right (dw) and bottom (dh) edges, and nothing
-    /// happens on an edge that lies on the output boundary.
+    /// Keyboard resize by (dw, dh). A floating window keeps its top-left corner. A tiled
+    /// window (owner, 2026-12-19, R7) keeps the meaning (positive: wider, taller): the
+    /// divider on its right (dw) or bottom (dh) edge moves; where that edge lies on the
+    /// usable area's boundary, the left or top divider moves instead, the other way; the
+    /// window's other divider on that axis is held (`Pull`). Nothing only when both edges
+    /// of the axis lie on the boundary.
     pub fn resize_by(&mut self, window: WindowId, dw: i32, dh: i32) -> Option<Rect> {
         // A minimized window is left alone until it is restored.
         if self.is_minimized(window) {
             return None;
         }
         if self.mode(window) == Some(Mode::Tiled) {
-            for (side, delta) in [(Side::Right, dw), (Side::Bottom, dh)] {
-                if delta != 0
-                    && let Some((handle, first)) = self.tree.edge_split(window, side)
-                {
-                    self.move_split(&handle, first + delta);
+            for (far, near, delta) in [(Side::Right, Side::Left, dw), (Side::Bottom, Side::Top, dh)]
+            {
+                if delta == 0 {
+                    continue;
+                }
+                if let Some(pull) = self.pull(window, far, near) {
+                    self.move_divider(&pull, pull.start + delta);
+                } else if let Some(pull) = self.pull(window, near, far) {
+                    self.move_divider(&pull, pull.start - delta);
                 }
             }
             return self.rect_of(window);
         }
-        self.touch(window);
         let r = self.floating.rect_of(window)?;
         self.set_floating_rect(window, Rect::new(r.x, r.y, r.w + dw, r.h + dh))
     }
 
-    /// Starts a mouse resize of a tiled window from `edges` (from the 3x3 grid): the
-    /// splits on those edges and their lengths now. Edges on the output boundary are left
-    /// out; None if nothing can move.
+    /// The divider on `window`'s `side` edge, holding the one on its `other` edge when
+    /// that lies inside it. None on the usable area's boundary.
+    fn pull(&self, window: WindowId, side: Side, other: Side) -> Option<Pull> {
+        let (handle, start) = self.tree.edge_split(window, side)?;
+        let hold = self
+            .tree
+            .edge_split(window, other)
+            .filter(|(inner, _)| inner.inside(&handle))
+            .and_then(|(inner, _)| Some((inner.clone(), self.tree.split_position(&inner)?)));
+        Some(Pull {
+            handle,
+            start,
+            hold,
+        })
+    }
+
+    /// Starts a mouse resize of a tiled window from `edges` (the press's quadrant, or a
+    /// decoration zone; owner, 2026-12-19, R7): the dividers on those edges; an edge on
+    /// the usable area's boundary pulls the opposite divider instead, which follows the
+    /// pointer. None if nothing can move.
     pub fn begin_tiled_resize(&self, window: WindowId, edges: Edges) -> Option<TiledResize> {
-        let horizontal = if edges.left {
-            self.tree.edge_split(window, Side::Left)
+        let pick = |want: Option<(Side, Side)>| {
+            let (side, other) = want?;
+            self.pull(window, side, other)
+                .or_else(|| self.pull(window, other, side))
+        };
+        let horizontal = pick(if edges.left {
+            Some((Side::Left, Side::Right))
         } else if edges.right {
-            self.tree.edge_split(window, Side::Right)
+            Some((Side::Right, Side::Left))
         } else {
             None
-        };
-        let vertical = if edges.top {
-            self.tree.edge_split(window, Side::Top)
+        });
+        let vertical = pick(if edges.top {
+            Some((Side::Top, Side::Bottom))
         } else if edges.bottom {
-            self.tree.edge_split(window, Side::Bottom)
+            Some((Side::Bottom, Side::Top))
         } else {
             None
-        };
+        });
         (horizontal.is_some() || vertical.is_some()).then_some(TiledResize {
             horizontal,
             vertical,
         })
     }
 
-    /// Applies a mouse resize of a tiled window: each split moves by the pointer's
+    /// Applies a mouse resize of a tiled window: each divider moves by the pointer's
     /// offset since the press. Returns whether any ratio changed.
     pub fn drag_tiled_resize(&mut self, resize: &TiledResize, dx: i32, dy: i32) -> bool {
         let mut changed = false;
-        if let Some((handle, start)) = &resize.horizontal {
-            changed |= self.move_split(handle, start + dx);
+        if let Some(pull) = &resize.horizontal {
+            changed |= self.move_divider(pull, pull.start + dx);
         }
-        if let Some((handle, start)) = &resize.vertical {
-            changed |= self.move_split(handle, start + dy);
+        if let Some(pull) = &resize.vertical {
+            changed |= self.move_divider(pull, pull.start + dy);
         }
         changed
+    }
+
+    /// Moves a pulled divider toward `want` (its first part's length).
+    fn move_divider(&mut self, pull: &Pull, want: i32) -> bool {
+        self.move_split_holding(&pull.handle, pull.hold.as_ref(), want)
     }
 
     /// Moves a divider (keyboard or mouse resize) toward `want` (its first part's
     /// length) as far as the tiles allow (owner, M19b): no tile on the shrinking side
     /// goes below MIN_TILE_SIZE, or its client's minimum plus border where that is
     /// larger, measured on the visible rectangle. A tile already smaller (a client that
-    /// raised its minimum after mapping) may not get smaller. Returns whether the
+    /// raised its minimum after mapping) may not get smaller. `hold`, a divider inside
+    /// this one, stays at its absolute position at every step. Returns whether the
     /// divider moved.
-    pub fn move_split(&mut self, handle: &SplitHandle, want: i32) -> bool {
+    fn move_split_holding(
+        &mut self,
+        handle: &SplitHandle,
+        hold: Option<&(SplitHandle, i32)>,
+        want: i32,
+    ) -> bool {
         let Some((now, length)) = self.tree.split_first(handle) else {
             return false;
         };
@@ -2123,16 +2142,22 @@ impl MonitorLayout {
                     .is_none_or(|v| v.w >= fw && v.h >= fh)
             })
         };
+        let place = |layout: &mut Self, first: i32| {
+            layout.tree.set_split_first(handle, first);
+            if let Some((inner, at)) = hold {
+                layout.tree.set_split_position(inner, *at);
+            }
+        };
         // Tiles shrink monotonically as the divider moves on, so the positions that
         // hold form a range from `now`: find its end toward `want`.
         let (mut good, mut bad) = (now, want);
-        self.tree.set_split_first(handle, want);
+        place(self, want);
         if holds(self) {
             good = want;
         } else {
             while (bad - good).abs() > 1 {
                 let mid = good + (bad - good) / 2;
-                self.tree.set_split_first(handle, mid);
+                place(self, mid);
                 if holds(self) {
                     good = mid;
                 } else {
@@ -2140,7 +2165,7 @@ impl MonitorLayout {
                 }
             }
         }
-        self.tree.set_split_first(handle, good);
+        place(self, good);
         good != now
     }
 
@@ -2155,17 +2180,8 @@ impl MonitorLayout {
         tree_windows.sort();
         let known: Vec<WindowId> = self.windows().collect();
         assert_eq!(tree_windows, known, "every window has exactly one leaf");
-        // Owner, M19b: every tile's visible rectangle holds MIN_TILE_SIZE (not in
-        // replays of sessions from before it).
-        for (w, cell) in self.tree.rects().into_iter().filter(|_| !self.rule_a) {
-            let v = self.inset(cell);
-            assert!(
-                v.w >= MIN_TILE_SIZE.0 && v.h >= MIN_TILE_SIZE.1,
-                "{w:?} shows {}x{}, under the minimum tile",
-                v.w,
-                v.h
-            );
-        }
+        // No minimum tile here any more (owner, 2026-12-19, R2): only dividers the user
+        // moves keep it (`move_split_holding`); tiles may get small, as in Hyprland.
         let stack: Vec<WindowId> = self.floating.rects().iter().map(|(w, _)| *w).collect();
         let mut unique = stack.clone();
         unique.sort();
@@ -2502,10 +2518,11 @@ mod tests {
         );
     }
 
-    /// Rule A (owner, after stage C run 1): where 1 to 6 windows go on 5120x1440 and
-    /// 1920x1080, with the pointer over the newest window, over the first, over none,
-    /// and parked at a fixed point while windows are spawned by keybind. Run with
-    /// `cargo test new_window_placement_table -- --nocapture` to see the table.
+    /// The dwindle rule (owner, 2026-12-19, R1; it replaced rule A and M19b): where 1 to
+    /// 6 windows go on 5120x1440 and 1920x1080, with the pointer over the newest window,
+    /// over the first, over none, and parked at a fixed point while windows are spawned
+    /// by keybind. Run with `cargo test new_window_placement_table -- --nocapture` to see
+    /// the table.
     #[test]
     fn new_window_placement_table() {
         for (w, h) in [(5120, 1440), (1920, 1080)] {
@@ -2531,30 +2548,83 @@ mod tests {
                 println!("{w}x{h} {pointer:?} tree:\n{}", tree_text(&layout));
             }
         }
-        // Over the newest window: the old rule, a row, then into the bottom-right
-        // corner (what the owner saw on 5120x1440).
-        let mut layout = MonitorLayout::new(Rect::new(0, 0, 5120, 1440));
-        for n in 1..=4 {
-            open_with(&mut layout, n, Pointer::OverNewest);
+        // Owner, 2026-12-19 (R1): every new window splits the focused (newest) window
+        // by its aspect, the new one second: the dwindle spiral, wherever the pointer
+        // rests outside the target (or at its centre).
+        let spiral = [
+            Rect::new(0, 0, 2560, 1440),
+            Rect::new(2560, 0, 1280, 1440),
+            Rect::new(3840, 0, 1280, 720),
+            Rect::new(3840, 720, 640, 720),
+            Rect::new(4480, 720, 640, 360),
+            Rect::new(4480, 1080, 640, 360),
+        ];
+        for pointer in [Pointer::OverNewest, Pointer::OverFirst, Pointer::Nowhere] {
+            let mut layout = MonitorLayout::new(Rect::new(0, 0, 5120, 1440));
+            for n in 1..=6 {
+                open_with(&mut layout, n, pointer);
+            }
+            for (n, want) in (1..=6).zip(spiral) {
+                assert_eq!(rect(&layout, n), want, "window {n}, {pointer:?}");
+            }
         }
-        assert_eq!(rect(&layout, 1), Rect::new(0, 0, 2560, 1440));
-        assert_eq!(rect(&layout, 2), Rect::new(2560, 0, 1280, 1440));
-        assert_eq!(rect(&layout, 3), Rect::new(3840, 0, 1280, 720));
-        assert_eq!(rect(&layout, 4), Rect::new(3840, 720, 1280, 720));
-        // Over no window: the focused one, the same as over the newest.
-        let mut nowhere = MonitorLayout::new(Rect::new(0, 0, 5120, 1440));
-        for n in 1..=4 {
-            open_with(&mut nowhere, n, Pointer::Nowhere);
+        // A pointer parked at (1280, 360) decides only the side, and only while it is
+        // inside the target: 2 goes left of 1, 3 right of 2 (the pointer on 2's
+        // midpoint), 4 above 3 and 5 left of 4.
+        let mut parked = MonitorLayout::new(Rect::new(0, 0, 5120, 1440));
+        for n in 1..=5 {
+            open_with(&mut parked, n, Pointer::ParkedAt(1280, 360));
         }
-        assert_eq!(nowhere.tiled_rects(), layout.tiled_rects());
-        // Over the first window: window 1 is split each time.
-        let mut first = MonitorLayout::new(Rect::new(0, 0, 5120, 1440));
-        for n in 1..=3 {
-            open_with(&mut first, n, Pointer::OverFirst);
-        }
-        assert_eq!(rect(&first, 1), Rect::new(0, 0, 1280, 1440));
-        assert_eq!(rect(&first, 3), Rect::new(1280, 0, 1280, 1440));
-        assert_eq!(rect(&first, 2), Rect::new(2560, 0, 2560, 1440));
+        assert_eq!(rect(&parked, 1), Rect::new(2560, 0, 2560, 1440));
+        assert_eq!(rect(&parked, 2), Rect::new(0, 0, 1280, 1440));
+        assert_eq!(rect(&parked, 3), Rect::new(1280, 720, 1280, 720));
+        assert_eq!(rect(&parked, 5), Rect::new(1280, 0, 640, 720));
+        assert_eq!(rect(&parked, 4), Rect::new(1920, 0, 640, 720));
+    }
+
+    /// Replays of bundles recorded with "m19b" or "m19c" keep the M19b placement in test
+    /// builds (owner, 2026-12-19): the zone of the tile under the pointer, the minimum
+    /// with the other axis, else floating; bundles with no field keep rule A.
+    #[test]
+    fn replays_of_m19b_bundles_keep_the_m19b_placement() {
+        let mut layout = MonitorLayout::new(Rect::new(0, 0, 1600, 800));
+        layout.legacy = Legacy::M19b;
+        layout.open(id(1), NewWindow::default());
+        // The top zone of a wide tile: stacked, the new window on top (dwindle would
+        // split it side by side).
+        let top = NewWindow {
+            pointer: Some((800, 20)),
+            ..Default::default()
+        };
+        layout.open(id(2), top);
+        assert_eq!(rect(&layout, 2), Rect::new(0, 0, 1600, 400));
+        assert_eq!(rect(&layout, 1), Rect::new(0, 400, 1600, 400));
+        // A tiny area: no axis holds the minimum, so the new window floats.
+        let mut tiny = MonitorLayout::new(Rect::new(0, 0, 300, 200));
+        tiny.legacy = Legacy::M19b;
+        tiny.open(id(1), NewWindow::default());
+        tiny.open(id(2), NewWindow::default());
+        assert_eq!(tiny.mode(id(2)), Some(Mode::Floating));
+        // Bundles with no placement field (rule A): the tile under the pointer, not
+        // the focused one, split on its longer side (a square side by side), the new
+        // window second.
+        let mut rule_a = MonitorLayout::new(Rect::new(0, 0, 1600, 800));
+        rule_a.legacy = Legacy::RuleA;
+        rule_a.open(id(1), NewWindow::default());
+        rule_a.open(id(2), NewWindow::default()); // 1 | 2, focus 2
+        let over_1 = NewWindow {
+            pointer: Some((100, 100)),
+            ..Default::default()
+        };
+        rule_a.open(id(3), over_1);
+        assert_eq!(rect(&rule_a, 1), Rect::new(0, 0, 400, 800));
+        assert_eq!(rect(&rule_a, 3), Rect::new(400, 0, 400, 800));
+        assert_eq!(rect(&rule_a, 2), Rect::new(800, 0, 800, 800));
+        // The same with today's rules: tiled, side by side.
+        let mut today = MonitorLayout::new(Rect::new(0, 0, 300, 200));
+        today.open(id(1), NewWindow::default());
+        today.open(id(2), NewWindow::default());
+        assert_eq!(rect(&today, 2), Rect::new(150, 0, 150, 200));
     }
 
     #[test]
@@ -2638,6 +2708,91 @@ mod tests {
         layout
     }
 
+    /// Keyboard resize keeps its meaning at the usable area's boundary (owner,
+    /// 2026-12-19, R7): a right-column window still gets wider (its left divider moves),
+    /// a bottom one taller; a window alone does nothing.
+    #[test]
+    fn keyboard_resize_at_the_boundary_moves_the_other_divider() {
+        let mut layout = layout_with(3); // 1 | (2 / 3)
+        assert_eq!(
+            layout.resize_by(id(3), STEP, STEP),
+            Some(Rect::new(400 - STEP, 300 - STEP, 400 + STEP, 300 + STEP))
+        );
+        assert_eq!(rect(&layout, 1), Rect::new(0, 0, 400 - STEP, 600));
+        assert_eq!(
+            layout.resize_by(id(3), -STEP, -STEP),
+            Some(Rect::new(400, 300, 400, 300))
+        );
+        // 1's left edge is the boundary: its right divider, as before.
+        assert_eq!(
+            layout.resize_by(id(1), STEP, 0),
+            Some(Rect::new(0, 0, 400 + STEP, 600))
+        );
+        let mut alone = layout_with(1);
+        assert_eq!(alone.resize_by(id(1), STEP, STEP), Some(AREA));
+        layout.check_invariants();
+    }
+
+    /// Smart resizing (owner, 2026-12-19, R7): in (1 | 3) | 2, widening 3 moves the outer
+    /// divider and holds 3's left divider, which lies inside it; 1 and 2's far edge stay
+    /// exactly where they were, on the visible rectangles at gap 8 and in physical
+    /// pixels at scales 1, 1.5 and 2. The mouse does the same; dividers stop at the
+    /// minimum tile.
+    #[test]
+    fn resizing_holds_the_windows_other_divider() {
+        let area = Rect::new(0, 0, 3000, 1000);
+        let mut layout = built(area, &[1, 1]);
+        layout.set_gaps(Gaps::new(13, 8));
+        assert_eq!(shape(&layout), "((1 | 3) | 2)");
+        let visible =
+            |layout: &MonitorLayout, n: u64| layout.inset(layout.tree().rect_of(id(n)).unwrap());
+        let before = [1, 2, 3].map(|n| visible(&layout, n));
+        let mut keyboard = layout.clone();
+        keyboard.resize_by(id(3), 100, 0);
+        assert_eq!(
+            keyboard.tree().rect_of(id(1)),
+            Some(Rect::new(0, 0, 750, 1000))
+        );
+        assert_eq!(
+            keyboard.tree().rect_of(id(3)),
+            Some(Rect::new(750, 0, 850, 1000))
+        );
+        assert_eq!(
+            keyboard.tree().rect_of(id(2)),
+            Some(Rect::new(1600, 0, 1400, 1000))
+        );
+        let after = [1, 2, 3].map(|n| visible(&keyboard, n));
+        assert_eq!(after[0], before[0], "1 untouched");
+        assert_eq!(after[1].right(), before[1].right(), "2's far edge");
+        assert_eq!(after[2].x, before[2].x, "3's other edge held");
+        assert_eq!(after[2].right() + 8, after[1].x, "the inner gap");
+        for scale in [1.0, 1.5, 2.0] {
+            let p = |v: i32| super::super::gaps::physical_edge(v, scale);
+            assert_eq!(p(after[0].right()), p(before[0].right()));
+            assert_eq!(p(after[2].x), p(before[2].x));
+            assert_eq!(p(after[1].right()), p(before[1].right()));
+        }
+        // The mouse, from 3's bottom-right quadrant: the same pull (nothing stacked).
+        let mut mouse = layout.clone();
+        let resize = mouse
+            .begin_tiled_resize(id(3), Edges::BOTTOM_RIGHT)
+            .unwrap();
+        assert!(mouse.drag_tiled_resize(&resize, 100, 40));
+        assert_eq!(mouse.tree(), keyboard.tree());
+        // Narrowing 3 stops at the minimum tile; 1 still does not move.
+        let mut narrow = layout.clone();
+        narrow.resize_by(id(3), -2000, 0);
+        let v3 = visible(&narrow, 3);
+        assert!(
+            v3.w >= MIN_TILE_SIZE.0 && v3.w < MIN_TILE_SIZE.0 + 2,
+            "{v3:?}"
+        );
+        assert_eq!(visible(&narrow, 1), before[0]);
+        for layout in [&keyboard, &mouse, &narrow] {
+            layout.check_invariants();
+        }
+    }
+
     #[test]
     fn toggling_keeps_tiled_resize_ratios() {
         let mut layout = resized_layout();
@@ -2700,17 +2855,18 @@ mod tests {
         assert_eq!(rect(&layout, 3), Rect::new(800, 0, 400, 1200));
         assert_eq!(rect(&layout, 4), Rect::new(1200, 0, 400, 1200));
         layout.check_invariants();
-        // At 800x600 the same steps would leave 3 and 4 200 px wide, under the 233 px
-        // minimum tile (owner, M19b): tile-all leaves 3 floating, the tree otherwise as
-        // it was, and 4 keeps the right half.
+        // At 800x600 the same steps leave 3 and 4 200 px wide, under the 233 px minimum
+        // tile: they tile anyway (owner, 2026-12-19, R2: tile-all never leaves a window
+        // floating for room; it was left floating under M19b).
         let mut small = layout_with(3);
         small.float_all();
         small.open(id(4), NewWindow::default());
         small.close(id(2));
         small.tile_all();
-        assert_eq!(small.mode(id(3)), Some(Mode::Floating));
+        assert_eq!(small.mode(id(3)), Some(Mode::Tiled));
         assert_eq!(rect(&small, 1), Rect::new(0, 0, 400, 600));
-        assert_eq!(rect(&small, 4), Rect::new(400, 0, 400, 600));
+        assert_eq!(rect(&small, 3), Rect::new(400, 0, 200, 600));
+        assert_eq!(rect(&small, 4), Rect::new(600, 0, 200, 600));
         small.check_invariants();
     }
 
@@ -2872,73 +3028,145 @@ mod tests {
         layout.check_invariants();
     }
 
+    /// From a tile, mod+arrows reach tiles only (owner, 2026-12-19, R4; floating windows
+    /// counted before): the tile touching it that way, the most recently focused of
+    /// several, else position; at the usable area's edge focus wraps to the far side.
     #[test]
-    fn directional_focus_includes_floating_windows() {
+    fn directional_focus_among_tiles_wraps_and_skips_floating_windows() {
         let mut layout = layout_with(2); // 1 | 2
         layout.open(id(3), NewWindow::default()); // splits 2: 2 / 3
         layout.toggle(id(3)); // floats at (400, 300, 400, 300)
         layout.set_floating_rect(id(3), Rect::new(150, 150, 200, 200));
         layout.focus(id(1));
-        // From 1 (0,0,400,600): 3 is centered further right and overlaps vertically.
+        // From 1: 3 floats over it, more recent than 2: skipped.
+        assert_eq!(layout.neighbour(id(1), Direction::Right), Some(id(2)));
+        // Left of 1 is the edge: wraps to 2 at the far right.
+        assert_eq!(layout.neighbour(id(1), Direction::Left), Some(id(2)));
+        assert_eq!(layout.neighbour(id(2), Direction::Right), Some(id(1)));
+        // 1 spans the whole height: up and down go nowhere.
+        assert_eq!(layout.neighbour(id(1), Direction::Up), None);
+        assert_eq!(layout.neighbour(id(1), Direction::Down), None);
+        // 1 | (2 / 4): from 1 rightwards the more recent of 2 and 4; with no history
+        // the topmost.
+        let mut layout = layout_with(2);
+        layout.open(id(4), NewWindow::default());
+        let mut fresh = layout.clone();
+        fresh.history.clear();
         assert_eq!(
-            layout.neighbour(id(1), Direction::Right),
-            Some(id(3)),
-            "gap 0 (overlap), more recent than 2"
+            fresh.neighbour(id(1), Direction::Right),
+            Some(id(2)),
+            "topmost"
         );
+        layout.focus(id(2));
+        layout.focus(id(4));
+        layout.focus(id(1));
+        assert_eq!(layout.neighbour(id(1), Direction::Right), Some(id(4)));
         layout.focus(id(2));
         layout.focus(id(1));
         assert_eq!(layout.neighbour(id(1), Direction::Right), Some(id(2)));
-        assert_eq!(layout.neighbour(id(3), Direction::Left), Some(id(1)));
-        // From 2 (400,0,400,600): 1 touches the left edge (gap 0), 3 is 50 px away.
-        assert_eq!(
-            layout.neighbour(id(2), Direction::Left),
-            Some(id(1)),
-            "nearest by gap"
-        );
+        // Down from 2 is 4; down from 4 wraps to 2 (the top of the right column).
+        assert_eq!(layout.neighbour(id(2), Direction::Down), Some(id(4)));
+        assert_eq!(layout.neighbour(id(4), Direction::Down), Some(id(2)));
+        assert_eq!(layout.neighbour(id(4), Direction::Up), Some(id(2)));
+        // From 4 rightwards wraps to 1, which shares its height.
+        assert_eq!(layout.neighbour(id(4), Direction::Right), Some(id(1)));
     }
 
+    /// The tree as nested text: `(1 | 2)`, `(1 / 2)`.
+    fn shape(layout: &MonitorLayout) -> String {
+        fn walk(nodes: &[crate::layout::OutlineNode], i: &mut usize) -> String {
+            let node = nodes[*i];
+            *i += 1;
+            match node {
+                crate::layout::OutlineNode::Leaf { window, .. } => window.0.to_string(),
+                crate::layout::OutlineNode::Split { side_by_side, .. } => {
+                    let a = walk(nodes, i);
+                    let b = walk(nodes, i);
+                    format!("({a} {} {b})", if side_by_side { "|" } else { "/" })
+                }
+            }
+        }
+        let nodes = layout.tree().outline();
+        if nodes.is_empty() {
+            return String::new();
+        }
+        walk(&nodes, &mut 0)
+    }
+
+    /// A layout from a shape: windows 1..n opened in order, each splitting the window
+    /// named by `targets[i]` (focused first) by the insertion rule with no pointer.
+    fn built(area: Rect, targets: &[u64]) -> MonitorLayout {
+        let mut layout = MonitorLayout::new(area);
+        layout.open(id(1), NewWindow::default());
+        for (i, target) in targets.iter().enumerate() {
+            layout.focus(id(*target));
+            layout.open(id(i as u64 + 2), NewWindow::default());
+        }
+        layout
+    }
+
+    /// The hand-traced cases of docs/tiling-investigation.md, section 2.1, by R3 with
+    /// Q4 (owner, 2026-12-19). W x H areas, no gaps.
     #[test]
-    fn moving_a_tile_puts_it_past_its_neighbour() {
-        // 1 | (2 / 3): 1 moved right goes past 2, the top right tile (focused more
-        // recently than 3, so it is the neighbour that way).
-        let mut layout = layout_with(3);
-        let area = layout.tree().rect_of(id(1)).unwrap();
-        layout.focus(id(2));
-        layout.focus(id(1));
-        assert!(layout.move_focused_tile(Direction::Right));
-        assert_eq!(layout.focused(), Some(id(1)), "focus stays on the window");
-        let (r1, r2, r3) = (
-            layout.tree().rect_of(id(1)).unwrap(),
-            layout.tree().rect_of(id(2)).unwrap(),
-            layout.tree().rect_of(id(3)).unwrap(),
-        );
-        assert!(r2.x < r1.x && r1.y == r2.y, "1 right of 2: {r1:?} {r2:?}");
-        assert!(r3.y > r1.y && r3.x == r2.x, "3 below both: {r3:?}");
-        assert_eq!(r3.x, area.x, "the right column took the whole width");
-        // Nothing further right: nothing changes.
-        let tree = layout.tree().clone();
-        assert!(!layout.move_focused_tile(Direction::Right));
-        assert_eq!(layout.tree(), &tree);
-        // Two side by side: moving the left one right puts it on the right.
-        let mut layout = layout_with(2);
-        layout.focus(id(1));
-        assert!(layout.move_focused_tile(Direction::Right));
-        let (r1, r2) = (
-            layout.tree().rect_of(id(1)).unwrap(),
-            layout.tree().rect_of(id(2)).unwrap(),
-        );
-        assert!(r2.x < r1.x, "now 2 | 1");
-        layout.check_invariants();
+    fn moving_a_tile_follows_the_hand_traced_cases() {
+        let wide = Rect::new(0, 0, 5120, 1440);
+        let hd = Rect::new(0, 0, 1920, 1080);
+        // A. 1 | 2, 2 moves left: the single sibling across the divider: 2 | 1.
+        let mut a = built(hd, &[1]);
+        assert!(a.move_focused_tile(Direction::Left));
+        assert_eq!(shape(&a), "(2 | 1)");
+        assert_eq!(a.focused(), Some(id(2)), "focus stays on the moved window");
+        assert_eq!(rect(&a, 2), Rect::new(0, 0, 960, 1080));
+        // ...and right again: the start.
+        assert!(a.move_focused_tile(Direction::Right));
+        assert_eq!(shape(&a), "(1 | 2)");
+        // B. 1 | 2, 2 moves up: the point is above the usable area: nothing.
+        let mut b = built(hd, &[1]);
+        let tree = b.tree().clone();
+        assert!(!b.move_focused_tile(Direction::Up));
+        assert_eq!(b.tree(), &tree);
+        // C. 1 | (2 / 3) on 1920 x 1080, 3 moves left: the point (959, 810) is in 1
+        // (960 x 1080, tall: stacked), in its lower half: (1 / 3) | 2.
+        let mut c = built(hd, &[1, 2]);
+        assert_eq!(shape(&c), "(1 | (2 / 3))");
+        assert!(c.move_focused_tile(Direction::Left));
+        assert_eq!(shape(&c), "((1 / 3) | 2)");
+        assert_eq!(rect(&c, 3), Rect::new(0, 540, 960, 540));
+        // On 5120 x 1440 the left column is wide: (1 | 3) | 2. (Insertion would split
+        // the wide right column side by side: turned to stacked by hand.)
+        let mut c = built(wide, &[1, 2]);
+        assert!(c.tree.flip_split(&[true]));
+        assert_eq!(shape(&c), "(1 | (2 / 3))");
+        assert!(c.move_focused_tile(Direction::Left));
+        assert_eq!(shape(&c), "((1 | 3) | 2)");
+        // D. 1 | (2 / 3) on 5120 x 1440, 3 moves right: the screen edge: nothing.
+        let mut d = built(wide, &[1, 2]);
+        assert!(d.tree.flip_split(&[true]));
+        let tree = d.tree().clone();
+        assert!(!d.move_focused_tile(Direction::Right));
+        assert_eq!(d.tree(), &tree);
+        // E. 1 | (2 / (3 | 4)) on 5120 x 1440, 1 moves right: the point (2560, 720)
+        // lies, once 1 is out, in 4 (2560..5120 x 720..1440, wide), at its left edge:
+        // 2 / (3 | (1 | 4)).
+        let mut e = built(wide, &[1, 2, 3]);
+        assert!(e.tree.flip_split(&[true]) && e.tree.flip_split(&[true, true]));
+        assert_eq!(shape(&e), "(1 | (2 / (3 | 4)))");
+        e.focus(id(1));
+        assert!(e.move_focused_tile(Direction::Right));
+        assert_eq!(shape(&e), "(2 / (3 | (1 | 4)))");
+        assert_eq!(rect(&e, 1), Rect::new(2560, 720, 1280, 720));
+        for layout in [&a, &b, &c, &d, &e] {
+            layout.check_invariants();
+        }
     }
 
+    /// 1 | (2 | 3): 1 moved right leaves its leaf and the point past its edge lies in 3
+    /// (cells are half-open), so it lands between 2 and 3; then 3 is its single sibling
+    /// and they swap; then the screen edge stops it.
     #[test]
     fn moving_a_tile_takes_one_step_at_a_time() {
-        // 1 | 2 | 3 on a wide output: 1 moved right goes past 2, then past 3's near
-        // side, then to the far right; each press moves it one place.
-        let mut layout = MonitorLayout::new(Rect::new(0, 0, 3000, 1000));
-        for i in 1..=3 {
-            layout.open(id(i), NewWindow::default());
-        }
+        let mut layout = built(Rect::new(0, 0, 3000, 1000), &[1, 2]);
+        assert_eq!(shape(&layout), "(1 | (2 | 3))");
         layout.focus(id(1));
         let x = |layout: &MonitorLayout, n: u64| layout.tree().rect_of(id(n)).unwrap().x;
         let order = |layout: &MonitorLayout| {
@@ -2946,24 +3174,68 @@ mod tests {
             ids.sort_by_key(|n| x(layout, *n));
             ids
         };
-        assert_eq!(order(&layout), [1, 2, 3]);
         assert!(layout.move_focused_tile(Direction::Right));
+        assert_eq!(shape(&layout), "(2 | (1 | 3))");
         assert_eq!(order(&layout), [2, 1, 3]);
         assert!(layout.move_focused_tile(Direction::Right));
         assert_eq!(
-            order(&layout),
-            [2, 1, 3],
-            "now beside 3, still in the middle"
+            shape(&layout),
+            "(2 | (3 | 1))",
+            "the single sibling: swapped"
         );
-        assert!(x(&layout, 1) > 750, "but further right");
-        assert!(layout.move_focused_tile(Direction::Right));
         assert_eq!(order(&layout), [2, 3, 1]);
         assert!(
             !layout.move_focused_tile(Direction::Right),
-            "nowhere further"
+            "the screen edge"
         );
         assert!(layout.move_focused_tile(Direction::Left));
+        assert_eq!(shape(&layout), "(2 | (1 | 3))");
         assert_eq!(layout.focused(), Some(id(1)));
+        layout.check_invariants();
+    }
+
+    /// mod+J (owner, 2026-12-19): the focused tile's split turns the other way, its
+    /// children and ratio kept; twice is the start. Placeholders are skipped; a floating
+    /// or lone window does nothing.
+    #[test]
+    fn toggle_split_turns_the_focused_tiles_split() {
+        let mut layout = layout_with(3); // 1 | (2 / 3), focus 3
+        let start = layout.tree().clone();
+        assert!(layout.toggle_split());
+        assert_eq!(shape(&layout), "(1 | (2 | 3))");
+        assert_eq!(rect(&layout, 2), Rect::new(400, 0, 200, 600));
+        assert_eq!(rect(&layout, 3), Rect::new(600, 0, 200, 600));
+        assert_eq!(layout.focused(), Some(id(3)));
+        assert!(layout.toggle_split());
+        assert_eq!(layout.tree(), &start, "twice: the start");
+        // 2 floats: 3's shown split is the root.
+        layout.toggle(id(2));
+        layout.focus(id(3));
+        assert!(layout.toggle_split());
+        assert_eq!(rect(&layout, 1), Rect::new(0, 0, 800, 300));
+        assert_eq!(rect(&layout, 3), Rect::new(0, 300, 800, 300));
+        layout.focus(id(2));
+        let tree = layout.tree().clone();
+        assert!(!layout.toggle_split(), "a floating window");
+        assert_eq!(layout.tree(), &tree);
+        let mut alone = layout_with(1);
+        assert!(!alone.toggle_split(), "a tile alone");
+        layout.check_invariants();
+    }
+
+    /// A minimized window keeps a placeholder that takes no space: next to it, the
+    /// visible sibling still counts as the single neighbour and the two swap.
+    #[test]
+    fn moving_swaps_past_a_minimized_placeholder() {
+        let mut layout = built(AREA, &[1, 1]);
+        assert_eq!(shape(&layout), "((1 / 3) | 2)");
+        assert!(layout.minimize(id(3)));
+        layout.focus(id(2));
+        // The other side of 2's split holds 1 and the minimized 3: one tile, a swap.
+        assert!(layout.move_focused_tile(Direction::Left));
+        assert_eq!(shape(&layout), "(2 | (1 / 3))");
+        assert_eq!(rect(&layout, 2), Rect::new(0, 0, 400, 600));
+        assert_eq!(rect(&layout, 1), Rect::new(400, 0, 400, 600));
         layout.check_invariants();
     }
 
@@ -2972,17 +3244,23 @@ mod tests {
         let mut layout = layout_with(3); // 1 | (2 / 3)
         layout.toggle(id(2));
         layout.focus(id(3)); // 3 fills the right half
-        let tree = layout.tree().clone();
         assert!(
             layout.move_focused_tile(Direction::Left),
-            "3 moves past tiled 1"
+            "3 swaps with 1, its single sibling now (2 is a placeholder)"
         );
-        assert_ne!(layout.tree(), &tree);
+        assert_eq!(rect(&layout, 3), Rect::new(0, 0, 400, 600));
+        assert_eq!(rect(&layout, 1), Rect::new(400, 0, 400, 600));
         layout.focus(id(2));
+        let tree = layout.tree().clone();
         assert!(
             !layout.move_focused_tile(Direction::Right),
             "focused window floats: no move"
         );
+        assert_eq!(layout.tree(), &tree);
+        // A fullscreen tile does not move either.
+        layout.focus(id(1));
+        layout.set_fullscreen(id(1), true);
+        assert!(!layout.move_focused_tile(Direction::Left));
         layout.check_invariants();
     }
 
@@ -3301,9 +3579,12 @@ mod tests {
         let mut layout = MonitorLayout::new(Rect::new(0, 0, 3, 2));
         for i in 1..=3 {
             layout.open(id(i), NewWindow::default());
-            // Too small for the minimum tile: floating, placed when it maps.
-            assert_eq!(layout.mode(id(i)), Some(Mode::Floating));
-            layout.place(id(i), (1, 1));
+            // Too small for the minimum tile, tiled anyway (owner, 2026-12-19, R2; it
+            // floated under M19b); floated here to snap.
+            assert_eq!(layout.mode(id(i)), Some(Mode::Tiled));
+        }
+        for i in 1..=3 {
+            assert!(layout.toggle(id(i)));
         }
         for (i, zone) in [
             (1, ZoneId::LEFT),
@@ -3963,8 +4244,11 @@ mod tests {
         layout
     }
 
+    /// Tile-all returns every window to its leaf, lossless, whatever its minimum
+    /// (owner, 2026-12-19, R2; under the 2026-12-18 rule apps whose minimum did not fit
+    /// their leaf were tiled elsewhere, and others stayed floating).
     #[test]
-    fn tile_all_tiles_apps_whose_leaf_is_under_their_minimum() {
+    fn tile_all_returns_every_window_to_its_leaf_whatever_its_minimum() {
         let mut control = floating_apps((0, 0));
         control.tile_all();
         assert!((1..=5).all(|n| control.mode(id(n)) == Some(Mode::Tiled)));
@@ -3972,18 +4256,19 @@ mod tests {
         layout.tile_all();
         for n in 1..=5 {
             assert_eq!(layout.mode(id(n)), Some(Mode::Tiled), "window {n}");
-            assert!(
-                layout.holds_minimum(id(n), true),
-                "window {n} holds its minimum"
-            );
         }
+        assert_eq!(
+            tree_text(&layout),
+            tree_text(&control),
+            "the leaves as made"
+        );
         layout.check_invariants();
         // Floating them all and tiling them again gives the same tree.
         let tree = tree_text(&layout);
         layout.float_all();
         layout.tile_all();
         assert_eq!(tree_text(&layout), tree);
-        // Where no tile can hold it, nothing changes.
+        // Two apps that cannot both hold their minimum tile anyway.
         let mut small = MonitorLayout::new(Rect::new(0, 0, 1000, 700));
         small.set_default_mode(Mode::Floating);
         for n in 1..=2 {
@@ -3999,30 +4284,69 @@ mod tests {
             small.place(id(n), (800, 500));
         }
         small.tile_all();
-        let before = (tree_text(&small), small.floating_rects());
-        assert_eq!(small.mode(id(2)), Some(Mode::Floating));
-        small.tile_all();
-        assert!(!small.toggle(id(2)));
-        assert_eq!((tree_text(&small), small.floating_rects()), before);
+        assert_eq!(small.mode(id(1)), Some(Mode::Tiled));
+        assert_eq!(small.mode(id(2)), Some(Mode::Tiled));
+        assert_eq!(rect(&small, 1), Rect::new(0, 0, 500, 700));
+        assert_eq!(rect(&small, 2), Rect::new(500, 0, 500, 700));
         small.check_invariants();
     }
 
+    /// mod+F on a floating window that was not moved returns it to its leaf; when that
+    /// leaf cannot hold it (under the minimum tile or its client's minimum) it is
+    /// inserted at its centre by the insertion rule instead, and never refused (owner,
+    /// 2026-12-19, R6).
+    /// A tile under the 233 x 144 minimum (ordinary with R2) floated with mod+F and
+    /// tiled again unmoved returns to its leaf, ratios and all (owner, 2026-12-19, R6);
+    /// only a client minimum the leaf cannot hold sends it to its centre.
     #[test]
-    fn toggle_tiles_an_app_whose_leaf_is_under_its_minimum() {
+    fn toggle_twice_restores_a_small_tile_exactly() {
+        let mut layout = MonitorLayout::new(Rect::new(0, 0, 800, 400));
+        for n in 1..=4 {
+            layout.open(id(n), NewWindow::default());
+        }
+        // 1 | (2 | (3 / 4)): 3 and 4 are 200 x 200, under the minimum width.
+        let small = rect(&layout, 4);
+        assert!(small.w < MIN_TILE_SIZE.0, "{small:?}");
+        let tree = layout.tree().clone();
+        assert!(layout.toggle(id(4)));
+        assert_eq!(layout.mode(id(4)), Some(Mode::Floating));
+        assert!(layout.toggle(id(4)));
+        assert_eq!(layout.tree(), &tree, "the identical tree");
+        assert_eq!(rect(&layout, 4), small);
+        layout.check_invariants();
+    }
+
+    #[test]
+    fn toggle_tiles_an_app_whose_leaf_is_under_its_minimum_at_its_centre() {
         let mut layout = floating_apps((720, 480));
+        let mut at_centre = 0;
         for n in 1..=5 {
+            let mut leaf = layout.clone();
+            leaf.tile(id(n));
+            let rect = layout.rect_of(id(n)).expect("placed");
+            let centre = (rect.x + rect.w / 2, rect.y + rect.h / 2);
             assert!(layout.toggle(id(n)), "mod+F tiles window {n}");
             assert_eq!(layout.mode(id(n)), Some(Mode::Tiled), "window {n}");
-            assert!(
-                layout.holds_minimum(id(n), true),
-                "window {n} holds its minimum"
-            );
+            if leaf.holds_client_minimum(id(n)) {
+                assert_eq!(layout.tree(), leaf.tree(), "window {n} back in its leaf");
+            } else {
+                at_centre += 1;
+                let mut plan = layout.clone();
+                plan.tree.remove_returning_sibling(id(n));
+                let under = plan.tile_for_point(centre.0, centre.1);
+                assert_eq!(
+                    layout.tree().sibling_leaf(id(n)),
+                    under,
+                    "window {n} split the tile at its centre"
+                );
+            }
             layout.check_invariants();
         }
+        assert!(at_centre > 0, "some leaf was too small");
         // Floating it again and back is lossless where it fits.
         let tree = tree_text(&layout);
-        assert!(layout.toggle(id(5)));
-        assert!(layout.toggle(id(5)));
+        assert!(layout.toggle(id(1)));
+        assert!(layout.toggle(id(1)));
         assert_eq!(tree_text(&layout), tree);
     }
 }

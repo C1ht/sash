@@ -121,8 +121,9 @@ fn keybinds_move_focus_and_tiles_without_reaching_clients() {
         assert!(c1.events.has_keyboard_focus);
         assert!(!c3.events.has_keyboard_focus);
 
-        // Alt+L from 1: 2 and 3 both touch 1's right edge; 3 was focused more recently.
-        // Alt+K: up to 2. Alt+J: down to 3. Alt+L from 3: nothing to the right, no wrap.
+        // Alt+Right from 1: 2 and 3 both touch 1's right edge; 3 was focused more
+        // recently. Up to 2, down to 3; down again wraps to 2 at the top (owner,
+        // 2026-12-19, R4), and right from 3 wraps to 1, which shares its height.
         server.on_server(|h| {
             h.chord(&[ALT, RIGHT]);
             assert_eq!(h.keyboard_focus(), Some(3));
@@ -130,16 +131,32 @@ fn keybinds_move_focus_and_tiles_without_reaching_clients() {
             assert_eq!(h.keyboard_focus(), Some(2));
             h.chord(&[ALT, DOWN]);
             assert_eq!(h.keyboard_focus(), Some(3));
+            h.chord(&[ALT, DOWN]);
+            assert_eq!(h.keyboard_focus(), Some(2), "wraps at the bottom");
+            h.chord(&[ALT, DOWN]);
+            assert_eq!(h.keyboard_focus(), Some(3));
             h.chord(&[ALT, RIGHT]);
-            assert_eq!(h.keyboard_focus(), Some(3), "no wrap-around");
+            assert_eq!(h.keyboard_focus(), Some(1), "wraps at the right edge");
+            h.chord(&[ALT, LEFT]);
+            assert_eq!(h.keyboard_focus(), Some(3), "wraps back, most recent");
         });
 
-        // Alt+Shift+Up on 3 moves it past 2 (owner, 2026-12-16; no longer a swap): it
-        // leaves its leaf (2 takes the right half) and splits 2's tile above it; focus
-        // stays on 3. Alt+Shift+Left would leave tiles under the minimum width at this
-        // size: nothing moves.
+        // Alt+Shift+Left on 3 (owner, 2026-12-19, R3, as Hyprland's movewindow): its
+        // split is stacked, so no swap; the point 1 px past its left edge is in 1
+        // (tall: stacked), lower half: (1 / 3) | 2. Alt+Shift+Right brings it back.
+        // Alt+Shift+Up: 2 is its single sibling across the divider: they swap. Focus
+        // stays on 3.
         server.on_server(|h| {
             h.chord(&[ALT, SHIFT, LEFT]);
+            assert_tiles(
+                h,
+                &[
+                    (1, Rect::new(0, 0, 400, 300)),
+                    (3, Rect::new(0, 300, 400, 300)),
+                    (2, Rect::new(400, 0, 400, 600)),
+                ],
+            );
+            h.chord(&[ALT, SHIFT, RIGHT]);
             assert_tiles(
                 h,
                 &[
@@ -163,6 +180,20 @@ fn keybinds_move_focus_and_tiles_without_reaching_clients() {
         c3.roundtrip();
         assert_eq!(c3.events.toplevel_size, tile(400, 300));
         assert_eq!(c2.events.toplevel_size, tile(400, 300));
+
+        // Alt+J turns 3's split side by side (owner, 2026-12-19, togglesplit).
+        server.on_server(|h| {
+            h.chord(&[ALT, J]);
+            assert_tiles(
+                h,
+                &[
+                    (1, Rect::new(0, 0, 400, 600)),
+                    (3, Rect::new(400, 0, 200, 600)),
+                    (2, Rect::new(600, 0, 200, 600)),
+                ],
+            );
+            assert_eq!(h.keyboard_focus(), Some(3));
+        });
 
         // Keybind keys never reach clients (Alt and Shift alone are forwarded).
         c2.roundtrip();
@@ -282,11 +313,11 @@ fn unmapped_window_leaves_the_layout_and_reenters_on_remap() {
     });
 }
 
-/// A new tiled window splits the tile under the pointer, not the focused window; with
-/// the pointer parked over another window, a spawn splits that one. (100, 100) in the
-/// 400x600 tile is nearest its top edge (owner, M19b): the new window goes on top.
+/// A new tiled window splits the focused window, not the tile under the pointer (owner,
+/// 2026-12-19, R1, as Hyprland's dwindle; M19b split the tile under the pointer). The
+/// pointer picks the half only while it is inside the focused tile.
 #[test]
-fn a_new_window_splits_the_tile_under_the_pointer() {
+fn a_new_window_splits_the_focused_tile_not_the_one_under_the_pointer() {
     let mut harness = Harness::new();
     let socket = harness.socket_path();
     harness.run_with_remote(move |server| {
@@ -302,22 +333,38 @@ fn a_new_window_splits_the_tile_under_the_pointer() {
         let mut c3 = TestClient::connect(&socket);
         let _w3 = c3.map_window();
         server.on_server(|h| {
+            // 2 is tall: stacked, the new window second (the pointer is not over 2).
             assert_tiles(
                 h,
                 &[
-                    (3, Rect::new(0, 0, 400, 300)),
-                    (1, Rect::new(0, 300, 400, 300)),
-                    (2, Rect::new(400, 0, 400, 600)),
+                    (1, Rect::new(0, 0, 400, 600)),
+                    (2, Rect::new(400, 0, 400, 300)),
+                    (3, Rect::new(400, 300, 400, 300)),
                 ],
             );
             assert_eq!(h.server.state.windows.layout.focused(), Some(WindowId(3)));
+            // Now inside the focused tile 3 (wide: side by side), in its left half.
+            h.pointer_to(450.0, 400.0);
+        });
+        let mut c4 = TestClient::connect(&socket);
+        let _w4 = c4.map_window();
+        server.on_server(|h| {
+            assert_tiles(
+                h,
+                &[
+                    (1, Rect::new(0, 0, 400, 600)),
+                    (2, Rect::new(400, 0, 400, 300)),
+                    (4, Rect::new(400, 300, 200, 300)),
+                    (3, Rect::new(600, 300, 200, 300)),
+                ],
+            );
         });
     });
 }
 
-/// Until the pointer has moved, it counts as no pointer and the focused window is
-/// split as centre (the startup pointer at 0,0 would split the top-left tile); after it
-/// moves, the tile under it is split: (100, 100) is in tile 1's top zone (M19b).
+/// Until the pointer has moved, it counts as no pointer (the startup pointer at 0,0
+/// would put new windows first); a pointer that moved but is not over the focused tile
+/// decides nothing either: the focused window is split, the new window second.
 #[test]
 fn an_unmoved_pointer_counts_as_no_pointer() {
     let mut harness = Harness::new();
@@ -333,7 +380,7 @@ fn an_unmoved_pointer_counts_as_no_pointer() {
         let mut c2 = TestClient::connect(&socket);
         let _w2 = c2.map_window();
         let mut c3 = TestClient::connect(&socket);
-        let _w3 = c3.map_window(); // focus 2 split, not window 1 under (0, 0)
+        let _w3 = c3.map_window(); // focus 2 split, the new window second
         server.on_server(|h| {
             assert_tiles(
                 h,
@@ -349,13 +396,15 @@ fn an_unmoved_pointer_counts_as_no_pointer() {
         let mut c4 = TestClient::connect(&socket);
         let _w4 = c4.map_window();
         server.on_server(|h| {
+            // Focus 3 (400 x 300, wide) is split side by side; the pointer over 1
+            // decides nothing.
             assert_tiles(
                 h,
                 &[
-                    (4, Rect::new(0, 0, 400, 300)),
-                    (1, Rect::new(0, 300, 400, 300)),
+                    (1, Rect::new(0, 0, 400, 600)),
                     (2, Rect::new(400, 0, 400, 300)),
-                    (3, Rect::new(400, 300, 400, 300)),
+                    (3, Rect::new(400, 300, 200, 300)),
+                    (4, Rect::new(600, 300, 200, 300)),
                 ],
             );
         });

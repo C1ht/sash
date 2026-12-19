@@ -18,7 +18,7 @@ use super::{
     client::{PopupSpec, TestClient, TestWindow, layer::LayerSpec},
     harness::{
         Harness, Remote,
-        keys::{ALT, H, L, LEFT, RIGHT, SHIFT, TAB},
+        keys::{ALT, H, L, LEFT, RIGHT, SHIFT, TAB, UP},
     },
 };
 use crate::{
@@ -514,7 +514,8 @@ fn a_focus_chord_exempts_no_window_from_the_guard() {
         c2.roundtrip();
         assert_eq!(focus(&server), Some(1), "no exemption from a focus chord");
         assert!(!c2.activated(&w2));
-        server.on_server(|h| h.chord(&[ALT, LEFT]));
+        // 1 spans the whole height: the chord moves nothing.
+        server.on_server(|h| h.chord(&[ALT, UP]));
         for _ in 0..10 {
             std::thread::sleep(Duration::from_millis(100));
             server.on_server(type_a);

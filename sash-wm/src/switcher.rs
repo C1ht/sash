@@ -257,7 +257,6 @@ impl Sash {
         if let Some(id) = open.order.get(open.index).copied()
             && self.windows.layout.contains(id)
         {
-            self.windows.layout.touch(id);
             if self.windows.layout.is_minimized(id) {
                 self.restore_minimized(id);
             }

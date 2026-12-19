@@ -212,6 +212,20 @@ pub fn resize_zone(rect: Rect, x: i32, y: i32) -> Edges {
     }
 }
 
+/// The corner a mouse resize of a tile starting at (x, y) pulls (owner, 2026-12-19, R7,
+/// as Hyprland): the quadrant of the window the press is in. On a midline the right or
+/// bottom half wins.
+pub fn quadrant_corner(rect: Rect, x: i32, y: i32) -> Edges {
+    let left = 2 * (i64::from(x) - i64::from(rect.x)) < i64::from(rect.w);
+    let top = 2 * (i64::from(y) - i64::from(rect.y)) < i64::from(rect.h);
+    Edges {
+        left,
+        right: !left,
+        top,
+        bottom: !top,
+    }
+}
+
 /// `start` resized by moving `edges` by (dx, dy), clamped to `limits`. The edges that
 /// do not move stay where they were.
 pub fn resize_rect(start: Rect, edges: Edges, dx: i32, dy: i32, limits: SizeLimits) -> Rect {
@@ -290,6 +304,68 @@ pub fn pick_in_direction(
             (gap, std::cmp::Reverse(recency(window)), position)
         })
         .map(|(window, _, _)| window)
+}
+
+/// The tile to move focus to from tile `from` in `direction` (owner, 2026-12-19, R4, as
+/// Hyprland): among `tiles` (tiled cells, which cover `area` exactly), one whose cell
+/// touches `from`'s edge on that side and shares length with it; the most recently
+/// focused wins, then position (topmost for left/right, leftmost for up/down). With none
+/// (`from` is at the usable area's edge) focus wraps: the same choice among the tiles at
+/// the far edge that share length with `from`. A tile that spans the whole axis has
+/// nowhere to go. Empty cells (a degenerate area) are never chosen.
+pub fn tile_in_direction(
+    from: Rect,
+    area: Rect,
+    tiles: impl IntoIterator<Item = (WindowId, Rect)>,
+    direction: Direction,
+    recency: impl Fn(WindowId) -> u64,
+) -> Option<WindowId> {
+    let tiles: Vec<(WindowId, Rect)> = tiles
+        .into_iter()
+        .filter(|(_, r)| r.w > 0 && r.h > 0)
+        .collect();
+    let horizontal = matches!(direction, Direction::Left | Direction::Right);
+    let shares = |r: &Rect| {
+        if horizontal {
+            r.y < from.bottom() && from.y < r.bottom()
+        } else {
+            r.x < from.right() && from.x < r.right()
+        }
+    };
+    let best = |at: &dyn Fn(&Rect) -> bool| {
+        tiles
+            .iter()
+            .filter(|(_, r)| at(r) && shares(r))
+            .max_by_key(|(w, r)| {
+                let position = if horizontal { r.y } else { r.x };
+                (recency(*w), std::cmp::Reverse(position))
+            })
+            .map(|(w, _)| *w)
+    };
+    let touching = |r: &Rect| match direction {
+        Direction::Left => r.right() == from.x,
+        Direction::Right => r.x == from.right(),
+        Direction::Up => r.bottom() == from.y,
+        Direction::Down => r.y == from.bottom(),
+    };
+    if let Some(next) = best(&touching) {
+        return Some(next);
+    }
+    let spans = if horizontal {
+        from.x <= area.x && from.right() >= area.right()
+    } else {
+        from.y <= area.y && from.bottom() >= area.bottom()
+    };
+    if spans {
+        return None;
+    }
+    let far = |r: &Rect| match direction {
+        Direction::Left => r.right() == area.right(),
+        Direction::Right => r.x == area.x,
+        Direction::Up => r.bottom() == area.bottom(),
+        Direction::Down => r.y == area.y,
+    };
+    best(&far)
 }
 
 #[cfg(test)]

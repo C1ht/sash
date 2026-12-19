@@ -60,9 +60,10 @@ fn tiles_are_configured_to_their_visible_rectangles() {
 }
 
 /// The gap belongs to nothing: the pointer there is over no surface, a click there
-/// focuses nothing and reaches no client. Rule A still uses the layout rectangles.
+/// focuses nothing and reaches no client. A new window splits the focused tile (owner,
+/// 2026-12-19, R1; rule A split the tile whose layout rectangle held the pointer).
 #[test]
-fn the_gap_belongs_to_nothing_and_rule_a_is_unchanged() {
+fn the_gap_belongs_to_nothing_and_a_new_window_splits_the_focused_tile() {
     let mut harness = gapped();
     let socket = harness.socket_path();
     harness.run_with_remote(move |server| {
@@ -87,13 +88,14 @@ fn the_gap_belongs_to_nothing_and_rule_a_is_unchanged() {
         assert_eq!(b.events.pointer_focus, None);
         assert!(a.events.buttons_pressed.is_empty() && b.events.buttons_pressed.is_empty());
         assert_eq!(b.events.keyboard_focus, Some(wb.surface.id()));
-        // A new window with the pointer in the gap at x 398 splits tile 1 (its layout
-        // rectangle is 0..400), as without gaps.
+        // A new window with the pointer in the gap at x 398 splits the focused tile 2
+        // (tall: stacked), second: the pointer is not inside 2's cell (400..800).
         let mut c = TestClient::connect(&socket);
         let _wc = c.map_window();
         server.on_server(|h| {
-            assert_eq!(h.rect_of(1), Some(Rect::new(0, 0, 400, 300)));
-            assert_eq!(h.rect_of(3), Some(Rect::new(0, 300, 400, 300)));
+            assert_eq!(h.rect_of(1), Some(Rect::new(0, 0, 400, 600)));
+            assert_eq!(h.rect_of(2), Some(Rect::new(400, 0, 400, 300)));
+            assert_eq!(h.rect_of(3), Some(Rect::new(400, 300, 400, 300)));
         });
     });
 }

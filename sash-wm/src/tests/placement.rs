@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Placement at the pointer and the minimum tile (owner, M19b) and dropping a dragged
-//! tile (owner, M19c), end to end: real clients on the headless harness with the real
-//! gaps (outer 13, inner 8). After every case the layout's invariants hold (every tile
-//! at least 233 x 144 visible) and the gaps are exact in physical pixels at scales 1,
-//! 1.25, 1.5, 1.75 and 2.
+//! Placement of new windows (owner, 2026-12-19: Hyprland's dwindle, R1 and R2 of
+//! docs/tiling-investigation.md; it replaced M19b's zones and minimum tile) and dropping
+//! a dragged tile (owner, M19c, with R5), end to end: real clients on the headless
+//! harness with the real gaps (outer 13, inner 8). After every case the layout's
+//! invariants hold and the gaps are exact in physical pixels at scales 1, 1.25, 1.5,
+//! 1.75 and 2.
 //!
 //! Four columns on a 3200 x 1200 output, left to right windows 1, 4, 2, 3, each cell
 //! 800 wide.
@@ -70,13 +71,22 @@ fn open_at(server: &Remote, socket: &std::path::Path, x: f64, y: f64) -> (TestCl
     (c, w)
 }
 
-/// Windows 1, 4, 2, 3 in four 800 px columns (each placed by a right-zone pointer).
+/// Focuses window `n` (as a click would, without one).
+fn focus(server: &Remote, n: u64) {
+    server.on_server(move |h| {
+        h.server.state.focus_window(WindowId(n));
+    });
+}
+
+/// Windows 1, 4, 2, 3 in four 800 px columns: each new window splits the focused one
+/// (wide: side by side), second with the pointer in its right half.
 fn four_columns(server: &Remote, socket: &std::path::Path) -> Vec<(TestClient, TestWindow)> {
     let mut c1 = TestClient::connect(socket);
     let w1 = c1.map_window(); // the pointer never moved: fills the area
     let mut out = vec![(c1, w1)];
     out.push(open_at(server, socket, 3100.0, 600.0)); // 1 | 2
     out.push(open_at(server, socket, 3100.0, 600.0)); // 1 | (2 | 3)
+    focus(server, 1);
     out.push(open_at(server, socket, 1500.0, 600.0)); // (1 | 4) | (2 | 3)
     for (n, x) in [(1, 0), (4, 800), (2, 1600), (3, 2400)] {
         assert_eq!(
@@ -88,65 +98,56 @@ fn four_columns(server: &Remote, socket: &std::path::Path) -> Vec<(TestClient, T
     out
 }
 
+/// A new window splits the focused tile (a column, tall: stacked); the pointer decides
+/// the half only while it is inside that tile's cell (a gap counts), else the new
+/// window is second.
 #[test]
-fn each_zone_of_a_column() {
-    // (the pointer, the column's window, its cell after, the new window's cell)
+fn the_focused_tile_is_split_and_the_pointer_picks_the_half_inside_it() {
+    // (the focused column's window, the pointer, its cell after, the new window's cell)
     let cases = [
         // The top half of column 3: the new window on top.
         (
-            (2000.0, 100.0),
             2,
+            (2000.0, 100.0),
             Rect::new(1600, 600, 800, 600),
             Rect::new(1600, 0, 800, 600),
         ),
-        // The left part of column 2: the new window takes the left half.
+        // The bottom half of column 2: below.
         (
-            (820.0, 600.0),
             4,
-            Rect::new(1200, 0, 400, 1200),
-            Rect::new(800, 0, 400, 1200),
-        ),
-        // The right part of column 1: the right half.
-        (
-            (780.0, 600.0),
-            1,
-            Rect::new(0, 0, 400, 1200),
-            Rect::new(400, 0, 400, 1200),
-        ),
-        // The bottom of column 4: the new window below.
-        (
-            (2800.0, 1180.0),
-            3,
-            Rect::new(2400, 0, 800, 600),
-            Rect::new(2400, 600, 800, 600),
-        ),
-        // The centre of column 2: the longer side (height), the new window second.
-        (
-            (1200.0, 600.0),
-            4,
+            (820.0, 900.0),
             Rect::new(800, 0, 800, 600),
             Rect::new(800, 600, 800, 600),
         ),
-        // The inner gap right of column 2 (x 1596..1604; 1598 is in its cell): right.
+        // The pointer over another column: second (below), wherever it is.
         (
-            (1598.0, 600.0),
-            4,
-            Rect::new(800, 0, 400, 1200),
-            Rect::new(1200, 0, 400, 1200),
-        ),
-        // The outer gap left of column 1: left.
-        (
-            (5.0, 600.0),
             1,
-            Rect::new(400, 0, 400, 1200),
-            Rect::new(0, 0, 400, 1200),
+            (2800.0, 100.0),
+            Rect::new(0, 0, 800, 600),
+            Rect::new(0, 600, 800, 600),
+        ),
+        // On the midpoint: second.
+        (
+            2,
+            (2000.0, 600.0),
+            Rect::new(1600, 0, 800, 600),
+            Rect::new(1600, 600, 800, 600),
+        ),
+        // The inner gap left of column 4 (x 2396..2404; 2403 is in its cell), high up:
+        // on top.
+        (
+            3,
+            (2403.0, 100.0),
+            Rect::new(2400, 600, 800, 600),
+            Rect::new(2400, 0, 800, 600),
         ),
     ];
-    for (n, ((x, y), target, after, new)) in cases.into_iter().enumerate() {
+    for (n, (target, (x, y), after, new)) in cases.into_iter().enumerate() {
         let mut harness = gapped(3200, 1200);
         let socket = harness.socket_path();
         harness.run_with_remote(move |server| {
             let _columns = four_columns(&server, &socket);
+            focus(&server, target);
             let _new = open_at(&server, &socket, x, y);
             assert_eq!(cell(&server, 5), Some(new), "case {n}: the new window");
             assert_eq!(
@@ -158,8 +159,8 @@ fn each_zone_of_a_column() {
     }
 }
 
-/// The pointer never moved: the focused tile, split as centre (the longer side, the new
-/// window second).
+/// The pointer never moved: the focused tile, split by its aspect, the new window
+/// second.
 #[test]
 fn a_pointer_that_never_moved_splits_the_focused_tile() {
     let mut harness = gapped(3200, 1200);
@@ -180,7 +181,7 @@ fn a_pointer_that_never_moved_splits_the_focused_tile() {
 }
 
 /// Over a panel (outside the usable area) or a layer surface above the windows inside
-/// it: the focused tile, split as centre, not the tile beneath.
+/// it: the focused tile, split by its aspect, the new window second.
 #[test]
 fn over_a_panel_or_a_layer_surface_the_focused_tile_is_split() {
     let mut harness = gapped(3200, 1200);
@@ -217,41 +218,41 @@ fn over_a_panel_or_a_layer_surface_the_focused_tile_is_split() {
     });
 }
 
-/// The minimum tile: a split that does not fit tries the other axis; when that does not
-/// fit either, the new window floats.
+/// No minimum tile at insertion (owner, 2026-12-19, R2): a split never switches axis
+/// and a new window never floats for room; tiles just get smaller.
 #[test]
-fn the_minimum_tile_tries_the_other_axis_then_floats() {
-    let mut harness = gapped(3200, 1200);
-    let socket = harness.socket_path();
-    harness.run_with_remote(move |server| {
-        let _columns = four_columns(&server, &socket);
-        // Column 2 split to the left: 5 is 400 wide at the left.
-        let _a = open_at(&server, &socket, 820.0, 600.0);
-        assert_eq!(cell(&server, 5), Some(Rect::new(800, 0, 400, 1200)));
-        // Its left zone again: 200 px halves show 192 (under 233), so the other axis,
-        // the pointer's lower half: 6 below 5.
-        let _b = open_at(&server, &socket, 810.0, 900.0);
-        assert_eq!(cell(&server, 5), Some(Rect::new(800, 0, 400, 600)));
-        assert_eq!(cell(&server, 6), Some(Rect::new(800, 600, 400, 600)));
-    });
-    // A small output: no axis fits, the new window floats.
+fn new_windows_always_tile_and_keep_the_aspect_rule() {
     let mut harness = gapped(800, 400);
     let socket = harness.socket_path();
     harness.run_with_remote(move |server| {
         let mut c1 = TestClient::connect(&socket);
         let _w1 = c1.map_window();
         let _a = open_at(&server, &socket, 790.0, 200.0); // 1 | 2
-        let _b = open_at(&server, &socket, 790.0, 200.0); // 2 is 400 x 400: 3 below
-        assert_eq!(cell(&server, 2), Some(Rect::new(400, 0, 400, 200)));
-        assert_eq!(cell(&server, 3), Some(Rect::new(400, 200, 400, 200)));
-        // 3's left zone: halves 200 x 200 show 192 wide; stacked, 100 high shows 83.
-        let _c = open_at(&server, &socket, 410.0, 300.0);
-        assert_eq!(mode(&server, 4), Some(Mode::Floating), "neither axis fits");
-        assert_eq!(
-            cell(&server, 3),
-            Some(Rect::new(400, 200, 400, 200)),
-            "untouched"
-        );
+        // 2 is 400 x 400 (square: side by side), the pointer in its right half.
+        let _b = open_at(&server, &socket, 790.0, 200.0);
+        assert_eq!(cell(&server, 2), Some(Rect::new(400, 0, 200, 400)));
+        assert_eq!(cell(&server, 3), Some(Rect::new(600, 0, 200, 400)));
+        // 3 is 200 x 400 (tall: stacked), the pointer in its lower half: 4 below it,
+        // 183 px wide visible, under the 233 px minimum.
+        let _c = open_at(&server, &socket, 610.0, 300.0);
+        assert_eq!(mode(&server, 4), Some(Mode::Tiled), "never floats for room");
+        assert_eq!(cell(&server, 3), Some(Rect::new(600, 0, 200, 200)));
+        assert_eq!(cell(&server, 4), Some(Rect::new(600, 200, 200, 200)));
+    });
+    // Many windows on 1280 x 720: all tiled, the area covered exactly (`check`).
+    let mut harness = gapped(1280, 720);
+    let socket = harness.socket_path();
+    harness.run_with_remote(move |server| {
+        let mut clients = Vec::new();
+        for _ in 0..10 {
+            let mut c = TestClient::connect(&socket);
+            let w = c.map_window();
+            clients.push((c, w));
+            check(&server);
+        }
+        for n in 1..=10 {
+            assert_eq!(mode(&server, n), Some(Mode::Tiled), "window {n}");
+        }
     });
 }
 
@@ -300,10 +301,10 @@ fn dividers_stop_at_the_minimum_and_at_a_client_minimum() {
     });
 }
 
-/// The usable area shrinks: the newest tiles float until the rest fit; with room again
-/// they return, newest-floated first, unless touched while floating.
+/// The usable area shrinks: tiles shrink and nothing floats (owner, 2026-12-19, R2; the
+/// M19b shrink rule floated the newest tiles); with room again the tree is as it was.
 #[test]
-fn a_shrinking_area_floats_the_newest_tiles_and_they_return() {
+fn a_shrinking_area_floats_nothing() {
     let mut harness = gapped(3200, 1200);
     let socket = harness.socket_path();
     harness.run_with_remote(move |server| {
@@ -316,37 +317,19 @@ fn a_shrinking_area_floats_the_newest_tiles_and_they_return() {
             rx.recv().unwrap()
         };
         let tree = before(&server);
-        // 900 wide: four 225 px columns show 208 at most; 4, then 3 float.
+        // 900 wide: four 225 px columns show 208 at most; all stay tiled.
         server.on_server(|h| h.server.state.set_layout_area((900, 1200).into()));
         check(&server);
-        assert_eq!(mode(&server, 4), Some(Mode::Floating));
-        assert_eq!(mode(&server, 3), Some(Mode::Floating));
-        assert_eq!(cell(&server, 1), Some(Rect::new(0, 0, 450, 1200)));
-        assert_eq!(cell(&server, 2), Some(Rect::new(450, 0, 450, 1200)));
+        for (n, x) in [(1, 0), (4, 225), (2, 450), (3, 675)] {
+            assert_eq!(mode(&server, n), Some(Mode::Tiled), "window {n}");
+            assert_eq!(cell(&server, n), Some(Rect::new(x, 0, 225, 1200)));
+        }
         for (c, _) in &mut columns {
             c.roundtrip();
         }
-        // Room again: 3 (floated last) returns first, then 4: the same tree.
         server.on_server(|h| h.server.state.set_layout_area((3200, 1200).into()));
         check(&server);
         assert_eq!(before(&server), tree, "the tree as it was");
-        // Again, and this time 3 is clicked while floating: it stays floating, 4
-        // returns.
-        server.on_server(|h| h.server.state.set_layout_area((900, 1200).into()));
-        check(&server);
-        server.on_server(|h| {
-            let r = h.server.state.windows.layout.rect_of(WindowId(3)).unwrap();
-            h.server.state.windows.layout.focus(WindowId(3)); // on top
-            h.server.state.arrange();
-            h.pointer_to(f64::from(r.x + r.w / 2), f64::from(r.y + r.h / 2));
-            h.button(BTN_LEFT, ButtonState::Pressed);
-            h.button(BTN_LEFT, ButtonState::Released);
-        });
-        server.on_server(|h| h.server.state.set_layout_area((3200, 1200).into()));
-        check(&server);
-        assert_eq!(mode(&server, 3), Some(Mode::Floating), "touched: stays");
-        assert_eq!(mode(&server, 4), Some(Mode::Tiled), "untouched: back");
-        // Never closed.
         server.on_server(|h| assert_eq!(h.mapped_windows(), 4));
     });
 }
@@ -400,8 +383,9 @@ fn outline(server: &Remote) -> Vec<crate::layout::OutlineNode> {
     rx.recv().unwrap()
 }
 
-/// A dragged tile is tiled again where it is released, by the M19b zones; the preview
-/// shows exactly the rectangle it gets.
+/// A dragged tile is tiled again where it is released, by the insertion rule (owner,
+/// 2026-12-19, R5): the cell under the pointer, its aspect, the pointer's half; the
+/// preview shows exactly the rectangle it gets.
 #[test]
 fn a_dragged_tile_drops_into_the_zone_under_the_pointer() {
     let mut harness = gapped(3200, 1200);
@@ -422,8 +406,7 @@ fn a_dragged_tile_drops_into_the_zone_under_the_pointer() {
         assert_eq!(cell(&server, 2), Some(Rect::new(1600, 600, 800, 600)));
         assert_eq!(cell(&server, 4), Some(Rect::new(0, 0, 1600, 1200)));
         assert_eq!(preview(&server), None, "gone after the release");
-        // Window 3 into the left part of 4 (in its visible rectangle, past the outer
-        // gap): the left half.
+        // Window 3 into the left half of 4 (wide: side by side): the left half.
         grab(&server, 2800.0, 600.0);
         pointer_to(&server, 20.0, 600.0);
         let left = Rect::new(0, 0, 800, 1200);
@@ -445,8 +428,8 @@ fn a_release_inside_its_own_rectangle_restores_its_leaf() {
         let before = outline(&server);
         grab(&server, 2000.0, 600.0); // window 2
         assert_eq!(cell(&server, 3), Some(Rect::new(1600, 0, 1600, 1200)));
-        // Inside 2's old rectangle, and in the bottom zone of 3's (now wider) cell: by
-        // the zones 2 would go below 3; its own rectangle wins.
+        // Inside 2's old rectangle (in the left half of 3's, now wider, cell): its own
+        // leaf wins, the same tree rather than a new split.
         pointer_to(&server, 2350.0, 1100.0);
         let own = Rect::new(1600, 0, 800, 1200);
         assert_eq!(preview(&server), Some(visible(&server, own)));
@@ -535,7 +518,9 @@ fn snap_zones_shift_and_mod_f_float_instead() {
         assert_eq!(mode(&server, 3), Some(Mode::Floating), "still dragged");
         release(&server);
         assert_eq!(mode(&server, 3), Some(Mode::Tiled));
-        assert_eq!(cell(&server, 3), Some(Rect::new(1600, 600, 1600, 600)));
+        // 2's cell (1600..3200) is wide: side by side, the pointer in its left half.
+        assert_eq!(cell(&server, 3), Some(Rect::new(1600, 0, 800, 1200)));
+        assert_eq!(cell(&server, 2), Some(Rect::new(2400, 0, 800, 1200)));
     });
     // The floating default mode (owner, 2026-12-16): a dragged tile still drops
     // at the pointer; the default mode only decides how new windows start.
@@ -560,10 +545,11 @@ fn snap_zones_shift_and_mod_f_float_instead() {
     });
 }
 
-/// No room at the pointer (here the window's own minimum, raised after it mapped):
-/// no preview, and it stays floating where it was dropped; nothing else moves.
+/// A dragged tile always drops, also where it cannot hold its own minimum (raised
+/// after it mapped): it is clipped, as a tile whose client raised its minimum (owner,
+/// 2026-12-19, R2 and R5; under M19b it stayed floating).
 #[test]
-fn a_tile_that_does_not_fit_stays_floating_where_dropped() {
+fn a_dragged_tile_drops_even_under_its_minimum() {
     let mut harness = gapped(800, 600);
     let socket = harness.socket_path();
     harness.run_with_remote(move |server| {
@@ -576,16 +562,19 @@ fn a_tile_that_does_not_fit_stays_floating_where_dropped() {
         assert_eq!(mode(&server, 1), Some(Mode::Tiled), "stays tiled, clipped");
         grab(&server, 200.0, 300.0);
         pointer_to(&server, 600.0, 100.0);
-        assert_eq!(preview(&server), None, "neither axis holds 502 x 402");
+        // 2 fills the area (wide): side by side, the pointer in its right half.
+        let right = Rect::new(400, 0, 400, 600);
+        assert_eq!(preview(&server), Some(visible(&server, right)));
         release(&server);
-        assert_eq!(mode(&server, 1), Some(Mode::Floating));
-        assert_eq!(cell(&server, 2), Some(Rect::new(0, 0, 800, 600)));
+        assert_eq!(mode(&server, 1), Some(Mode::Tiled));
+        assert_eq!(cell(&server, 1), Some(right));
+        assert_eq!(cell(&server, 2), Some(Rect::new(0, 0, 400, 600)));
     });
 }
 
 /// mod+F on a floating window the user moved tiles it where it is now (its centre, by
-/// the drop rules), not back in its old leaf; one never moved still returns to its
-/// leaf (owner, 2026-12-16).
+/// the insertion rule), not back in its old leaf; one never moved still returns to its
+/// leaf (owner, 2026-12-16 and 2026-12-19, R6).
 #[test]
 fn mod_f_tiles_a_moved_window_where_it_is() {
     let mut harness = gapped(3200, 1200);

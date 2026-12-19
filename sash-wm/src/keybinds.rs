@@ -55,19 +55,26 @@ pub enum Action {
     CloseFocused,
     /// Locks the session: sash_shell_v1.lock to the shell (owner, 2026-12-14). Global.
     Lock,
+    /// mod+Shift+arrows (owner, 2026-12-19, as Hyprland's movewindow): swaps the
+    /// focused tile with its single neighbour across its split, else moves it into the
+    /// tile past its edge (layout::MonitorLayout::move_focused_tile).
     MoveTile(Direction),
     Quit,
     ToggleFloating,
+    /// mod+J (owner, 2026-12-19, Hyprland's togglesplit): turns the split the focused
+    /// tile shows next to the other way, side by side or stacked.
+    ToggleSplit,
     FloatAll,
     TileAll,
     /// Moves the focused window by STEP.
     Move(Direction),
     /// Resizes the focused window by STEP: Right wider, Left narrower, Down taller, Up
-    /// shorter (floating: top-left corner fixed; tiled: the right or bottom split).
+    /// shorter (floating: top-left corner fixed; tiled: the right or bottom divider, or
+    /// the left or top one where that edge is the screen's; owner, 2026-12-19).
     Resize(Direction),
-    /// mod+arrow (owner, 2026-12-14): a tiled window (not maximized) moves focus to the
-    /// neighbouring window; a floating, maximized or snapped one snaps by the state
-    /// table (layout::snap_step).
+    /// mod+arrow (owner, 2026-12-14): a tiled window (maximized too) moves focus to the
+    /// neighbouring tile, wrapping at the screen's edge (owner, 2026-12-19); a floating
+    /// or snapped one snaps by the state table (layout::snap_step).
     FocusOrSnap(Direction),
     /// mod+Y/U/B/N: snap straight to a quarter zone, from any state but fullscreen.
     SnapQuarter(ZoneId),
@@ -116,7 +123,8 @@ pub enum Action {
     Screenshot(crate::screenshot::Kind),
     /// Pointer: drag to move the window under the pointer.
     MoveDrag,
-    /// Pointer: drag to resize the window under the pointer (3x3 grid).
+    /// Pointer: drag to resize the window under the pointer (floating: the 3x3 grid;
+    /// tiled: the quadrant's corner, owner 2026-12-19).
     ResizeDrag,
     /// Pointer: a click focuses and raises the window under the pointer.
     ClickFocus,
@@ -371,31 +379,37 @@ pub const TABLE: &[Binding] = &[
         ModShift,
         Keysym::Left,
         Action::MoveTile(Left),
-        "Move the tiled window one place to the left",
+        "Move the tiled window left: swap with its neighbour, else into the tile past its edge",
     ),
     key(
         ModShift,
         Keysym::Down,
         Action::MoveTile(Down),
-        "Move the tiled window one place down",
+        "Move the tiled window down: swap with its neighbour, else into the tile past its edge",
     ),
     key(
         ModShift,
         Keysym::Up,
         Action::MoveTile(Up),
-        "Move the tiled window one place up",
+        "Move the tiled window up: swap with its neighbour, else into the tile past its edge",
     ),
     key(
         ModShift,
         Keysym::Right,
         Action::MoveTile(Right),
-        "Move the tiled window one place to the right",
+        "Move the tiled window right: swap with its neighbour, else into the tile past its edge",
     ),
     key(
         Mod,
         Keysym::f,
         Action::ToggleFloating,
         "Toggle floating for the focused window",
+    ),
+    key(
+        Mod,
+        Keysym::j,
+        Action::ToggleSplit,
+        "Turn the focused tile's split the other way (side by side or stacked)",
     ),
     key(
         Mod,
@@ -455,49 +469,49 @@ pub const TABLE: &[Binding] = &[
         ModCtrlShift,
         Keysym::h,
         Action::Resize(Left),
-        "Make the window 34 px narrower (tiled: moves the split at its right edge)",
+        "Make the window 34 px narrower (tiled: its right divider, or its left one at the screen's edge)",
     ),
     key(
         ModCtrlShift,
         Keysym::j,
         Action::Resize(Down),
-        "Make the window 34 px taller (tiled: moves the split at its bottom edge)",
+        "Make the window 34 px taller (tiled: its bottom divider, or its top one at the screen's edge)",
     ),
     key(
         ModCtrlShift,
         Keysym::k,
         Action::Resize(Up),
-        "Make the window 34 px shorter (tiled: moves the split at its bottom edge)",
+        "Make the window 34 px shorter (tiled: its bottom divider, or its top one at the screen's edge)",
     ),
     key(
         ModCtrlShift,
         Keysym::l,
         Action::Resize(Right),
-        "Make the window 34 px wider (tiled: moves the split at its right edge)",
+        "Make the window 34 px wider (tiled: its right divider, or its left one at the screen's edge)",
     ),
     key(
         Mod,
         Keysym::Left,
         Action::FocusOrSnap(Left),
-        "Tiled: focus the window to the left. Floating: snap to the left half, then bottom-left (see the snap table)",
+        "Tiled: focus the tile to the left, wrapping at the edge. Floating: snap to the left half, then bottom-left (see the snap table)",
     ),
     key(
         Mod,
         Keysym::Right,
         Action::FocusOrSnap(Right),
-        "Tiled: focus the window to the right. Floating: snap to the right half, then bottom-right",
+        "Tiled: focus the tile to the right, wrapping at the edge. Floating: snap to the right half, then bottom-right",
     ),
     key(
         Mod,
         Keysym::Up,
         Action::FocusOrSnap(Up),
-        "Tiled: focus the window above. Floating: maximize, or the top quarter of a half",
+        "Tiled: focus the tile above, wrapping at the edge. Floating: maximize, or the top quarter of a half",
     ),
     key(
         Mod,
         Keysym::Down,
         Action::FocusOrSnap(Down),
-        "Tiled: focus the window below. Floating: quarter to half, then restore",
+        "Tiled: focus the tile below, wrapping at the edge. Floating: quarter to half, then restore",
     ),
     key(
         Mod,
@@ -685,7 +699,7 @@ pub const TABLE: &[Binding] = &[
         Mod,
         Trigger::Button(BTN_RIGHT),
         Action::ResizeDrag,
-        "Resize from the pointer's cell of a 3x3 grid; tiled: moves splits (keyboard: mod+Ctrl+Shift+H/J/K/L)",
+        "Resize from the pointer's cell of a 3x3 grid; tiled: moves the dividers at the quadrant's corner (keyboard: mod+Ctrl+Shift+H/J/K/L)",
     ),
     pointer(
         Mod,
@@ -1117,6 +1131,21 @@ mod tests {
             lookup(Modifier::Alt, &alt_shift, Some(Keysym::t)),
             Some(Action::TileAll)
         );
+        // togglesplit (owner, 2026-12-19); mod+Ctrl+J and mod+Ctrl+Shift+J stay the
+        // move and resize keys.
+        assert_eq!(
+            lookup(Modifier::Alt, &alt, Some(Keysym::j)),
+            Some(Action::ToggleSplit)
+        );
+        assert_eq!(
+            lookup(
+                Modifier::Alt,
+                &mods(true, false, false, true),
+                Some(Keysym::j)
+            ),
+            Some(Action::Move(Direction::Down))
+        );
+        assert!(!Action::ToggleSplit.is_global() && !Action::ToggleSplit.changes_focus());
         assert_eq!(
             lookup(Modifier::Alt, &alt, Some(Keysym::Tab)),
             Some(Action::SwitchNext)

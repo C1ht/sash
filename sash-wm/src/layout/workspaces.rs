@@ -229,11 +229,11 @@ impl Workspaces {
         }
     }
 
-    /// Tests only: rule A on every workspace (replays).
+    /// Tests only: an older placement rule on every workspace (replays).
     #[cfg(all(test, feature = "debug-record"))]
-    pub fn set_rule_a(&mut self, on: bool) {
+    pub fn set_legacy(&mut self, legacy: super::Legacy) {
         for layout in &mut self.list {
-            layout.set_rule_a(on);
+            layout.set_legacy(legacy);
         }
     }
 

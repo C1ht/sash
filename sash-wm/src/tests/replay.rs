@@ -32,6 +32,7 @@ use super::{
 };
 use crate::{
     keybinds::{self, Action, Modifier},
+    layout::Legacy,
     record::{self, Config, Json, Recorder, json::parse},
 };
 
@@ -272,19 +273,21 @@ fn replay_with(bundle: &Path, force_follows_pointer: Option<bool>) -> Result<Rep
         })
         .unwrap_or(false);
     let follows_pointer = force_follows_pointer.unwrap_or(follows_pointer);
-    // Placement at the pointer (owner, M19b): bundles from before it placed new
-    // windows by rule A with no minimum tile.
-    let rule_a = !events
+    // How new windows were placed: no field, rule A (before M19b); "m19b" or "m19c",
+    // the M19b zones; "dwindle", today's rules (owner, 2026-12-19).
+    let placement = events
         .iter()
         .filter(|e| kind(e) == "layout")
-        .any(|e| e.get("after").and_then(|a| a.get("placement")).is_some());
+        .find_map(|e| e.get("after").and_then(|a| a.get("placement")))
+        .and_then(|p| p.as_str().map(str::to_string));
+    let legacy = match placement.as_deref() {
+        None => Legacy::RuleA,
+        Some("m19b" | "m19c") => Legacy::M19b,
+        Some(_) => Legacy::Dwindle,
+    };
     // Dropping a dragged tile (owner, M19c): bundles from before it left the tile
     // floating where it was released.
-    let no_drop_rule = !events
-        .iter()
-        .filter(|e| kind(e) == "layout")
-        .filter_map(|e| e.get("after").and_then(|a| a.get("placement")))
-        .any(|p| p.as_str() == Some("m19c"));
+    let no_drop_rule = !matches!(placement.as_deref(), Some("m19c" | "dwindle"));
     // Mouse drags above the top (owner, 2026-12-10): bundles from before it kept the
     // top edge inside the usable area.
     let strict_top = !events
@@ -309,7 +312,7 @@ fn replay_with(bundle: &Path, force_follows_pointer: Option<bool>) -> Result<Rep
         server.on_server(move |h| {
             h.server.state.windows.layout.set_gaps(gaps);
             h.server.state.focus.follows_pointer = follows_pointer;
-            h.server.state.windows.layout.set_rule_a(rule_a);
+            h.server.state.windows.layout.set_legacy(legacy);
             h.server.state.windows.layout.set_no_drop_rule(no_drop_rule);
             h.server.state.windows.layout.set_strict_top(strict_top);
             h.server.state.set_layout_area((width, height).into());

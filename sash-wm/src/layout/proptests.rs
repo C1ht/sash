@@ -12,7 +12,7 @@ use super::{
     gaps::Gaps,
     layers::{self, LayerId, LayerSurface, Level, Margins},
     monitor::Layer,
-    resize_zone,
+    quadrant_corner,
     workspaces::Workspaces,
 };
 
@@ -143,6 +143,11 @@ enum Op {
 }
 
 /// Every tile's visible rectangle (owner, M19b: the minimum is measured on it).
+/// A tiled window's layout cell.
+fn cell_of(layout: &MonitorLayout, window: WindowId) -> Rect {
+    layout.tree().rect_of(window).expect("tiled")
+}
+
 fn visible_tiles(layout: &MonitorLayout) -> Vec<(WindowId, Rect)> {
     layout
         .tiled_rects()
@@ -339,12 +344,39 @@ fn apply(layout: &mut MonitorLayout, world: &mut World, op: &Op) {
                 integrated: false,
                 pointer,
             };
-            // Placement (owner, M19b): a new tiled window splits the tile under the
-            // pointer, else the focused tile; if neither axis fits it floats with its
-            // placeholder there. Floating ones go next to the focused window.
+            // Placement (owner, 2026-12-19, R1): a new tiled window splits the focused
+            // window if it is tiled, else the tile under (or nearest) the pointer, else
+            // the most recently focused tile; it always tiles (R2). Floating ones go
+            // next to the focused window.
             let wants_tile = layout.default_mode() == Mode::Tiled && !new.forced;
-            let under = pointer.and_then(|(x, y)| layout.tile_at(x, y));
-            let target = under.or_else(|| layout.focused_tile());
+            let focused_tiled = layout
+                .focused()
+                .filter(|f| layout.tree().mode_of(*f) == Some(Mode::Tiled));
+            let near = |layout: &MonitorLayout, (x, y): (i32, i32)| {
+                layout.tile_at(x, y).or_else(|| {
+                    let d = |r: Rect| {
+                        let dx = i64::from((r.x - x).max(x - (r.right() - 1)).max(0));
+                        let dy = i64::from((r.y - y).max(y - (r.bottom() - 1)).max(0));
+                        dx * dx + dy * dy
+                    };
+                    let best = layout.tiled_rects().into_iter().map(|(_, r)| d(r)).min()?;
+                    // Several at the same distance: any of them (recency decides).
+                    let tied: Vec<WindowId> = layout
+                        .tiled_rects()
+                        .into_iter()
+                        .filter(|(_, r)| d(*r) == best)
+                        .map(|(w, _)| w)
+                        .collect();
+                    (tied.len() == 1).then(|| tied[0])
+                })
+            };
+            let ambiguous = focused_tiled.is_none()
+                && pointer.is_some_and(|p| near(layout, p).is_none())
+                && !layout.tiled_rects().is_empty();
+            let target = focused_tiled
+                .or_else(|| pointer.and_then(|p| near(layout, p)))
+                .or_else(|| layout.focused_tile());
+            let target_cell = target.and_then(|t| layout.tree().rect_of(t));
             let focused = layout.focused();
             let window = WindowId(*next);
             if mapped {
@@ -358,18 +390,26 @@ fn apply(layout: &mut MonitorLayout, world: &mut World, op: &Op) {
             } else {
                 focused
             };
-            if let Some(target) = expected {
+            if let Some(target) = expected.filter(|_| !ambiguous) {
                 assert_eq!(
                     layout.tree().sibling_leaf(window),
                     Some(target),
                     "the new window splits the right leaf"
                 );
             }
-            if tiled {
-                assert!(
-                    layout.holds_minimum(window, true),
-                    "the new tile holds the minimum"
-                );
+            if wants_tile {
+                assert!(tiled, "a new window in the tiled default always tiles");
+            }
+            // The split: the target's aspect picks the axis, 50:50 (R1).
+            if let (true, Some(cell), false) = (tiled, target_cell, ambiguous) {
+                let mine = layout.tree().rect_of(window).expect("tiled");
+                if cell.w >= cell.h {
+                    assert_eq!(mine.h, cell.h, "a wide tile splits side by side");
+                    assert!(mine.w == cell.w / 2 || mine.w == cell.w - cell.w / 2);
+                } else {
+                    assert_eq!(mine.w, cell.w, "a tall tile splits stacked");
+                    assert!(mine.h == cell.h / 2 || mine.h == cell.h - cell.h / 2);
+                }
             }
             if mapped {
                 assert_eq!(
@@ -399,10 +439,11 @@ fn apply(layout: &mut MonitorLayout, world: &mut World, op: &Op) {
                 let toggled = layout.toggle(w);
                 if forced {
                     assert!(!toggled, "a forced window does not toggle");
-                } else if !toggled {
-                    // Only tiling can be refused: when the tiles would not fit.
-                    assert!(floating, "floating always works");
-                    assert_eq!(layout.mode(w), Some(Mode::Floating));
+                } else if !layout.is_minimized(w) {
+                    // Both ways always work (owner, 2026-12-19, R2: no room check).
+                    assert!(toggled, "{w:?} did not toggle");
+                    let now = layout.mode(w) == Some(Mode::Floating);
+                    assert_ne!(now, floating, "{w:?} kept its mode");
                 }
             }
         }
@@ -410,15 +451,11 @@ fn apply(layout: &mut MonitorLayout, world: &mut World, op: &Op) {
         Op::TileAll => {
             layout.tile_all();
             for w in layout.windows().collect::<Vec<_>>() {
-                if layout.is_forced(w) {
+                if layout.is_forced(w) || layout.is_minimized(w) {
                     assert_eq!(layout.mode(w), Some(Mode::Floating));
-                } else if layout.mode(w) == Some(Mode::Floating) {
-                    // Left floating only because tiling it would not fit.
-                    let mut probe = layout.clone();
-                    assert!(
-                        !(!probe.is_minimized(w) && probe.try_tile(w)),
-                        "{w:?} would fit, yet stayed floating"
-                    );
+                } else {
+                    // Nothing is left floating for room (owner, 2026-12-19, R2).
+                    assert_eq!(layout.mode(w), Some(Mode::Tiled), "{w:?} stayed floating");
                 }
             }
         }
@@ -444,10 +481,11 @@ fn apply(layout: &mut MonitorLayout, world: &mut World, op: &Op) {
             if let Some(w) = pick(layout, i)
                 && let Some(rect) = layout.rect_of(w)
             {
-                // The pointer in cell (cx, cy) of the window's 3x3 grid.
+                // The pointer at the centre of cell (cx, cy) of a 3x3 grid over the
+                // window; a tile's corner is its quadrant (owner, 2026-12-19, R7).
                 let x = rect.x + rect.w * (2 * cx as i32 + 1) / 6;
                 let y = rect.y + rect.h * (2 * cy as i32 + 1) / 6;
-                let edges = resize_zone(rect, x, y);
+                let edges = quadrant_corner(rect, x, y);
                 if let Some(resize) = layout.begin_tiled_resize(w, edges) {
                     let before = visible_tiles(layout);
                     // A drag in several motions, measured from the press.
@@ -485,13 +523,58 @@ fn apply(layout: &mut MonitorLayout, world: &mut World, op: &Op) {
                 && let Some(n) = layout.neighbour(f, d)
             {
                 assert_ne!(n, f);
+                // From a tile (owner, 2026-12-19, R4): a tile touching it that way or,
+                // at the usable area's edge, one at the far edge (wrapping); always
+                // sharing length with it.
+                if layout.mode(f) == Some(Mode::Tiled) {
+                    assert_eq!(layout.mode(n), Some(Mode::Tiled), "tiles only");
+                    let (from, to) = (cell_of(layout, f), cell_of(layout, n));
+                    let area = layout.area();
+                    let (touches, far, shares) = match d {
+                        Direction::Left => (
+                            to.right() == from.x,
+                            to.right() == area.right(),
+                            to.y < from.bottom() && from.y < to.bottom(),
+                        ),
+                        Direction::Right => (
+                            to.x == from.right(),
+                            to.x == area.x,
+                            to.y < from.bottom() && from.y < to.bottom(),
+                        ),
+                        Direction::Up => (
+                            to.bottom() == from.y,
+                            to.bottom() == area.bottom(),
+                            to.x < from.right() && from.x < to.right(),
+                        ),
+                        Direction::Down => (
+                            to.y == from.bottom(),
+                            to.y == area.y,
+                            to.x < from.right() && from.x < to.right(),
+                        ),
+                    };
+                    assert!(shares && (touches || far), "{f:?} {from:?} -> {n:?} {to:?}");
+                }
                 layout.focus(n);
             }
         }
         Op::MoveTile(d) => {
             let before = layout.focused();
-            layout.move_focused_tile(d);
+            let tree = layout.tree().clone();
+            let tiled = |l: &MonitorLayout| {
+                l.windows()
+                    .filter(|w| l.mode(*w) == Some(Mode::Tiled))
+                    .count()
+            };
+            let count = tiled(layout);
+            let moved = layout.move_focused_tile(d);
             assert_eq!(layout.focused(), before, "focus stays on the moved window");
+            // Never floats anything and never closes a leaf (owner, 2026-12-19, R3).
+            assert_eq!(tiled(layout), count);
+            if !moved {
+                assert_eq!(layout.tree(), &tree, "a refused move changes nothing");
+            } else if let Some(f) = before {
+                assert_eq!(layout.mode(f), Some(Mode::Tiled));
+            }
         }
         Op::SetForced(i, forced, parent) => {
             if let Some(w) = pick(layout, i) {
@@ -571,13 +654,14 @@ fn apply(layout: &mut MonitorLayout, world: &mut World, op: &Op) {
                 };
                 let preview = layout.drop_preview(w, Some(at), origin);
                 let dropped = layout.drop_tile(w, Some(at), origin);
-                // The preview comes from the same code as the release.
+                // The preview comes from the same code as the release; a drop always
+                // tiles (owner, 2026-12-19, R2 and R5: no room check).
                 assert_eq!(dropped, preview.is_some());
+                assert!(dropped, "a dragged tile always drops");
                 if dropped {
                     assert_eq!(layout.mode(w), Some(Mode::Tiled));
                     let cell = layout.tree().rect_of(w).expect("tiled");
                     assert_eq!(preview.map(|p| p.logical()), Some(layout.inset(cell)));
-                    assert!(layout.holds_minimum(w, true));
                     let inside = (origin.x..origin.x + origin.w).contains(&at.0)
                         && (origin.y..origin.y + origin.h).contains(&at.1);
                     if inside {
@@ -713,24 +797,8 @@ proptest! {
         layout.tile_all();
         use crate::layout::Layout;
         expected.set_area(layout.area());
-        // Owner, M19b: a window whose tile would not hold the minimum in the area as it
-        // is now stays floating; the tree is otherwise identical, and each such window
-        // would still not fit.
-        let windows: Vec<WindowId> = layout.windows().collect();
-        for w in windows {
-            if expected.mode_of(w) == Some(Mode::Tiled) && layout.mode(w) == Some(Mode::Floating) {
-                expected.set_mode(w, Mode::Floating);
-                let mut probe = layout.clone();
-                prop_assert!(!(!probe.is_minimized(w) && probe.try_tile(w)), "{:?} would fit, yet stayed floating", w);
-            }
-            // And the other way: one that did not fit before tiles now that it does.
-            if expected.mode_of(w) == Some(Mode::Floating)
-                && layout.mode(w) == Some(Mode::Tiled)
-                && !layout.is_forced(w)
-            {
-                expected.set_mode(w, Mode::Tiled);
-            }
-        }
+        // Owner, 2026-12-19 (R2): nothing stays floating for room, so the tree is
+        // identical whatever the area did in between.
         prop_assert_eq!(layout.tree(), &expected);
         prop_assert_eq!(layout.tiled_rects(), expected.rects());
     }
@@ -761,8 +829,6 @@ proptest! {
             .floating_rects()
             .into_iter()
             .filter(|(w, _)| layout.snapped_zone(*w).is_none())
-            // Floated by the shrink rule (M19b): it may return to its leaf now.
-            .filter(|(w, _)| !layout.is_floated_for_size(*w))
             .collect();
         world.add_panel(LayerSurface {
             id: LayerId(0),

@@ -15,11 +15,12 @@
 | Super+Shift+Tab | Super+Shift, no Ctrl or Alt | Workspace switcher: the workspace before (hold Super) | all |
 | mod+Ctrl+Tab | mod+Ctrl | Workspace switcher, also inside another desktop that keeps Super+Tab | all |
 | mod+Ctrl+Shift+Tab | mod+Ctrl+Shift | Workspace switcher: the workspace before, also inside another desktop | all |
-| mod+Shift+Left | mod+Shift | Move the tiled window one place to the left | all |
-| mod+Shift+Down | mod+Shift | Move the tiled window one place down | all |
-| mod+Shift+Up | mod+Shift | Move the tiled window one place up | all |
-| mod+Shift+Right | mod+Shift | Move the tiled window one place to the right | all |
+| mod+Shift+Left | mod+Shift | Move the tiled window left: swap with its neighbour, else into the tile past its edge | all |
+| mod+Shift+Down | mod+Shift | Move the tiled window down: swap with its neighbour, else into the tile past its edge | all |
+| mod+Shift+Up | mod+Shift | Move the tiled window up: swap with its neighbour, else into the tile past its edge | all |
+| mod+Shift+Right | mod+Shift | Move the tiled window right: swap with its neighbour, else into the tile past its edge | all |
 | mod+F | mod | Toggle floating for the focused window | all |
+| mod+J | mod | Turn the focused tile's split the other way (side by side or stacked) | all |
 | mod+M | mod | Minimize the focused window (the dock restores it) | all |
 | mod+XK_space | mod | Open or close the launcher | all |
 | mod+D | mod | Give the desktop the keyboard (its items: arrows, Enter, Delete, F2, the menu key) | all |
@@ -29,14 +30,14 @@
 | mod+Ctrl+J | mod+Ctrl | Move the window 34 px down (floats a tiled window) | all |
 | mod+Ctrl+K | mod+Ctrl | Move the window 34 px up (floats a tiled window) | all |
 | mod+Ctrl+L | mod+Ctrl | Move the window 34 px right (floats a tiled window) | all |
-| mod+Ctrl+Shift+H | mod+Ctrl+Shift | Make the window 34 px narrower (tiled: moves the split at its right edge) | all |
-| mod+Ctrl+Shift+J | mod+Ctrl+Shift | Make the window 34 px taller (tiled: moves the split at its bottom edge) | all |
-| mod+Ctrl+Shift+K | mod+Ctrl+Shift | Make the window 34 px shorter (tiled: moves the split at its bottom edge) | all |
-| mod+Ctrl+Shift+L | mod+Ctrl+Shift | Make the window 34 px wider (tiled: moves the split at its right edge) | all |
-| mod+Left | mod | Tiled: focus the window to the left. Floating: snap to the left half, then bottom-left (see the snap table) | all |
-| mod+Right | mod | Tiled: focus the window to the right. Floating: snap to the right half, then bottom-right | all |
-| mod+Up | mod | Tiled: focus the window above. Floating: maximize, or the top quarter of a half | all |
-| mod+Down | mod | Tiled: focus the window below. Floating: quarter to half, then restore | all |
+| mod+Ctrl+Shift+H | mod+Ctrl+Shift | Make the window 34 px narrower (tiled: its right divider, or its left one at the screen's edge) | all |
+| mod+Ctrl+Shift+J | mod+Ctrl+Shift | Make the window 34 px taller (tiled: its bottom divider, or its top one at the screen's edge) | all |
+| mod+Ctrl+Shift+K | mod+Ctrl+Shift | Make the window 34 px shorter (tiled: its bottom divider, or its top one at the screen's edge) | all |
+| mod+Ctrl+Shift+L | mod+Ctrl+Shift | Make the window 34 px wider (tiled: its right divider, or its left one at the screen's edge) | all |
+| mod+Left | mod | Tiled: focus the tile to the left, wrapping at the edge. Floating: snap to the left half, then bottom-left (see the snap table) | all |
+| mod+Right | mod | Tiled: focus the tile to the right, wrapping at the edge. Floating: snap to the right half, then bottom-right | all |
+| mod+Up | mod | Tiled: focus the tile above, wrapping at the edge. Floating: maximize, or the top quarter of a half | all |
+| mod+Down | mod | Tiled: focus the tile below, wrapping at the edge. Floating: quarter to half, then restore | all |
 | mod+Y | mod | Snap to the top-left quarter (a tiled window floats first) | all |
 | mod+U | mod | Snap to the top-right quarter | all |
 | mod+B | mod | Snap to the bottom-left quarter | all |
@@ -69,7 +70,7 @@
 | mod+Shift+9 | mod+Shift | Send the focused window to workspace 9 (or the empty one at the end, if there are fewer) | all |
 | mod+Ctrl+D | mod+Ctrl | Toggle the monitor's default mode | debug only |
 | mod+left drag | mod | Move the window; a tiled window floats and is tiled again where it is let go, or stays floating with Shift held at the release (keyboard: mod+Ctrl+H/J/K/L, mod+arrows) | all |
-| mod+right drag | mod | Resize from the pointer's cell of a 3x3 grid; tiled: moves splits (keyboard: mod+Ctrl+Shift+H/J/K/L) | all |
+| mod+right drag | mod | Resize from the pointer's cell of a 3x3 grid; tiled: moves the dividers at the quadrant's corner (keyboard: mod+Ctrl+Shift+H/J/K/L) | all |
 | mod+scroll | mod | Scroll down: the next workspace; up: the one before (one per notch of the wheel; keyboard: mod+1 to mod+9) | all |
 | click | no mod | Focus and raise the window; the click is delivered (keyboard: mod+arrows, Alt+Tab) | all |
 | Volume Up | any | Volume up 5% (unmutes) | all |

@@ -22,6 +22,9 @@ mod geometry;
 )]
 pub mod layers;
 mod monitor;
+/// The M19b zone function: kept for replays of bundles recorded before the dwindle
+/// rules (owner, 2026-12-19), test builds only.
+#[cfg(test)]
 pub mod placement;
 #[cfg(test)]
 pub(crate) mod proptests;
@@ -36,7 +39,9 @@ pub use bsp::{BspTree, Side, SplitHandle};
 pub use floating::FloatingLayout;
 #[cfg(test)]
 pub use geometry::stop_top_edge;
-pub use geometry::{Edges, SizeLimits, resize_rect, resize_zone};
+pub use geometry::{Edges, SizeLimits, quadrant_corner, resize_rect, resize_zone};
+#[cfg(all(test, feature = "debug-record"))]
+pub use monitor::Legacy;
 pub use monitor::{Layer, MonitorLayout, NewWindow, Presentation, STEP, TiledResize};
 pub use snap::ZoneId;
 

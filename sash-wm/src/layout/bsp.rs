@@ -89,6 +89,13 @@ pub struct SplitHandle {
     orientation: Orientation,
 }
 
+impl SplitHandle {
+    /// Whether this split lies inside `outer`'s subtree (moving `outer` moves it).
+    pub fn inside(&self, outer: &SplitHandle) -> bool {
+        self.path.len() > outer.path.len() && self.path.starts_with(&outer.path)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Orientation {
     /// Children are left | right.
@@ -321,6 +328,19 @@ fn outline_node(node: &Node, depth: usize, out: &mut Vec<OutlineNode>) {
             outline_node(&split.second, depth + 1, out);
         }
     }
+}
+
+/// The split a window shows next to (`BspTree::shown_parent`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShownParent {
+    /// Where the split is (the branch taken at each level, true = second child).
+    pub path: Vec<bool>,
+    /// It divides left | right (else top / bottom).
+    pub side_by_side: bool,
+    /// The window is in its second child (right or bottom).
+    pub window_second: bool,
+    /// How many tiled windows the other child holds.
+    pub other_tiles: usize,
 }
 
 /// The BSP tiling layout of one output.
@@ -565,6 +585,66 @@ impl BspTree {
         })
     }
 
+    /// The split `window` shows next to (owner, 2026-12-19: Hyprland's "parent" of a
+    /// window, with placeholders skipped): the nearest ancestor whose two children both
+    /// take space. None if the window is not tiled or is the only tile.
+    pub fn shown_parent(&self, window: WindowId) -> Option<ShownParent> {
+        if self.mode_of(window) != Some(Mode::Tiled) {
+            return None;
+        }
+        let path = self.root.as_ref()?.path_to(window)?;
+        let nodes = self.walk(&path);
+        (0..path.len()).rev().find_map(|depth| {
+            let (Node::Split(split), _) = nodes[depth] else {
+                return None;
+            };
+            if !(split.first.takes_space(None) && split.second.takes_space(None)) {
+                return None;
+            }
+            let other = if path[depth] {
+                &split.first
+            } else {
+                &split.second
+            };
+            let mut leaves = Vec::new();
+            other.leaves(&mut leaves);
+            Some(ShownParent {
+                path: path[..depth].to_vec(),
+                side_by_side: split.orientation == Orientation::SideBySide,
+                window_second: path[depth],
+                other_tiles: leaves.iter().filter(|l| l.mode == Mode::Tiled).count(),
+            })
+        })
+    }
+
+    /// Exchanges the two children of the split at `path` (the swap of a move into the
+    /// single neighbour): the ratio stays, so the divider stays where it is.
+    pub fn swap_children(&mut self, path: &[bool]) -> bool {
+        match self.root.as_mut().and_then(|root| root.at_path_mut(path)) {
+            Some(Node::Split(split)) => {
+                let Split { first, second, .. } = &mut **split;
+                std::mem::swap(first, second);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Turns the split at `path` the other way (side by side <-> stacked), keeping its
+    /// children and ratio (togglesplit).
+    pub fn flip_split(&mut self, path: &[bool]) -> bool {
+        match self.root.as_mut().and_then(|root| root.at_path_mut(path)) {
+            Some(Node::Split(split)) => {
+                split.orientation = match split.orientation {
+                    Orientation::SideBySide => Orientation::Stacked,
+                    Orientation::Stacked => Orientation::SideBySide,
+                };
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// The split's first part and its whole length now, in pixels. None if the handle
     /// no longer names a split dividing that way.
     pub fn split_first(&self, handle: &SplitHandle) -> Option<(i32, i32)> {
@@ -584,7 +664,7 @@ impl BspTree {
 
     /// Moves a split boundary so its first part is `first` pixels long, within the
     /// split (0 to its length). The minimum tile is the layout's to enforce
-    /// (`MonitorLayout::move_split`). Returns whether the ratio changed.
+    /// (`MonitorLayout::move_split_holding`). Returns whether the ratio changed.
     pub fn set_split_first(&mut self, handle: &SplitHandle, first: i32) -> bool {
         let Some((_, length)) = self.split_first(handle) else {
             return false;
@@ -605,8 +685,31 @@ impl BspTree {
         changed
     }
 
+    /// Where the split's divider is: the absolute x (side by side) or y (stacked) at
+    /// which its second part starts.
+    pub fn split_position(&self, handle: &SplitHandle) -> Option<i32> {
+        let (first, _) = self.split_first(handle)?;
+        let area = self.walk(&handle.path).get(handle.path.len())?.1;
+        Some(match handle.orientation {
+            Orientation::SideBySide => area.x + first,
+            Orientation::Stacked => area.y + first,
+        })
+    }
+
+    /// Puts the split's divider at the absolute `position` (within the split).
+    pub fn set_split_position(&mut self, handle: &SplitHandle, position: i32) -> bool {
+        let Some(&(_, area)) = self.walk(&handle.path).get(handle.path.len()) else {
+            return false;
+        };
+        let start = match handle.orientation {
+            Orientation::SideBySide => area.x,
+            Orientation::Stacked => area.y,
+        };
+        self.set_split_first(handle, position - start)
+    }
+
     /// Moves `window`'s `side` edge by `delta` pixels, unconstrained (tests; the layout
-    /// moves dividers through `MonitorLayout::move_split`). Returns whether anything
+    /// moves dividers through `MonitorLayout::move_split_holding`). Returns whether anything
     /// changed.
     #[cfg(test)]
     pub fn resize_edge(&mut self, window: WindowId, side: Side, delta: i32) -> bool {

@@ -45,6 +45,8 @@ fn resize_key(h: &mut Harness, key: u32) {
     h.chord(&[ALT, CTRL, SHIFT, key]);
 }
 
+/// The right or bottom divider moves; on the usable area's boundary the left or top
+/// one moves instead, so L still widens (owner, 2026-12-19, R7; M6 did nothing there).
 #[test]
 fn keyboard_resize_moves_the_split_on_the_right_or_bottom_edge() {
     let mut harness = Harness::new();
@@ -52,10 +54,15 @@ fn keyboard_resize_moves_the_split_on_the_right_or_bottom_edge() {
     harness.run_with_remote(move |server| {
         let [(mut c1, w1), (mut c2, w2), (mut c3, w3)] = open_three(&socket, &server);
         server.on_server(|h| {
-            // Window 3's right and bottom edges are on the output boundary.
-            for key in [H, J, K, L] {
-                resize_key(h, key);
-            }
+            // Window 3's right and bottom edges are on the output boundary: its left
+            // and top dividers move.
+            resize_key(h, L);
+            assert_eq!(h.rect_of(3), Some(Rect::new(366, 300, 434, 300)));
+            assert_eq!(h.rect_of(1), Some(Rect::new(0, 0, 366, 600)));
+            resize_key(h, J);
+            assert_eq!(h.rect_of(3), Some(Rect::new(366, 266, 434, 334)));
+            resize_key(h, H);
+            resize_key(h, K);
             assert_eq!(h.rect_of(3), Some(Rect::new(400, 300, 400, 300)));
             h.chord(&[ALT, LEFT]); // focus 1
             resize_key(h, L);
@@ -107,8 +114,9 @@ fn scripted_mouse_resize_moves_splits_through_the_synthetic_input() {
     let input = harness.listen_synthetic();
     harness.run_with_remote(move |server| {
         let [(mut c1, w1), (mut c2, w2), (mut c3, w3)] = open_three(&socket, &server);
-        // Center cell of window 2 (400, 0, 400, 300): its bottom-right corner. The right
-        // edge is on the output boundary, so only the bottom split moves.
+        // The bottom-right quadrant of window 2 (400, 0, 400, 300; owner, 2026-12-19,
+        // R7). The right edge is on the output boundary, so the left divider follows
+        // the pointer instead, with the bottom one.
         script(
             &input,
             &[
@@ -122,12 +130,12 @@ fn scripted_mouse_resize_moves_splits_through_the_synthetic_input() {
         );
         server.on_server(|h| {
             assert!(h.pointer_grabbed());
-            assert_eq!(h.rect_of(2), Some(Rect::new(400, 0, 400, 350)));
-            assert_eq!(h.rect_of(1), Some(Rect::new(0, 0, 400, 600)));
+            assert_eq!(h.rect_of(2), Some(Rect::new(370, 0, 430, 350)));
+            assert_eq!(h.rect_of(1), Some(Rect::new(0, 0, 370, 600)));
         });
-        assert_eq!(size(&mut c2, &w2), tile(400, 350));
-        assert_eq!(size(&mut c3, &w3), tile(400, 250));
-        // Left cell of window 3: its left edge is the vertical split.
+        assert_eq!(size(&mut c2, &w2), tile(430, 350));
+        assert_eq!(size(&mut c3, &w3), tile(430, 250));
+        // The top-left quadrant of window 3 (370, 350, 430, 250): its left divider.
         script(
             &input,
             &[
@@ -141,11 +149,11 @@ fn scripted_mouse_resize_moves_splits_through_the_synthetic_input() {
         );
         server.on_server(|h| {
             assert!(!h.pointer_grabbed());
-            assert_eq!(h.rect_of(1), Some(Rect::new(0, 0, 280, 600)));
-            assert_eq!(h.rect_of(3), Some(Rect::new(280, 350, 520, 250)));
+            assert_eq!(h.rect_of(1), Some(Rect::new(0, 0, 250, 600)));
+            assert_eq!(h.rect_of(3), Some(Rect::new(250, 350, 550, 250)));
         });
-        assert_eq!(size(&mut c1, &w1), tile(280, 600));
-        assert_eq!(size(&mut c3, &w3), tile(520, 250));
+        assert_eq!(size(&mut c1, &w1), tile(250, 600));
+        assert_eq!(size(&mut c3, &w3), tile(550, 250));
         assert!(
             [&c1, &c2, &c3]
                 .iter()
@@ -166,7 +174,7 @@ fn drag_configures_are_batched_per_frame() {
         let w2 = c2.map_window(); // 1 | 2
         server.on_server(|h| {
             h.key(ALT, KeyState::Pressed);
-            h.pointer_to(300.0, 300.0); // center cell of 1: its right edge
+            h.pointer_to(300.0, 300.0); // bottom-right quadrant of 1: its right edge
             h.button(BTN_RIGHT, ButtonState::Pressed);
         });
         // The press focuses window 1: the activated state moves (M19a), at once.
@@ -194,32 +202,54 @@ fn drag_configures_are_batched_per_frame() {
     });
 }
 
+/// A press in a quadrant whose edges lie on the output boundary pulls the opposite
+/// dividers, which follow the pointer (owner, 2026-12-19, R7; M6 did nothing there); a
+/// window alone has no divider: no grab starts.
 #[test]
-fn a_drag_on_an_output_boundary_edge_does_nothing() {
+fn a_drag_at_a_boundary_corner_pulls_the_opposite_divider() {
     let mut harness = Harness::new();
     let socket = harness.socket_path();
     harness.run_with_remote(move |server| {
         let mut c1 = TestClient::connect(&socket);
         let w1 = c1.map_window();
         let mut c2 = TestClient::connect(&socket);
-        let _w2 = c2.map_window(); // 1 | 2
+        let w2 = c2.map_window(); // 1 | 2
+        server.on_server(|h| {
+            h.key(ALT, KeyState::Pressed);
+            // The top-left quadrant of window 1: top and left are the boundary; the
+            // right divider moves (nothing stacked: no vertical pull).
+            h.pointer_to(20.0, 20.0);
+            h.button(BTN_RIGHT, ButtonState::Pressed);
+            assert!(h.pointer_grabbed());
+            h.pointer_to(120.0, 120.0);
+            h.button(BTN_RIGHT, ButtonState::Released);
+            h.key(ALT, KeyState::Released);
+            assert_eq!(h.rect_of(1), Some(Rect::new(0, 0, 500, 600)));
+            assert_eq!(h.mode_of(1), Some(Mode::Tiled));
+        });
+        assert_eq!(size(&mut c1, &w1), tile(500, 600));
+        assert_eq!(size(&mut c2, &w2), tile(300, 600));
+        assert!(c1.events.buttons_pressed.is_empty());
+    });
+    let mut harness = Harness::new();
+    let socket = harness.socket_path();
+    harness.run_with_remote(move |server| {
+        let mut c1 = TestClient::connect(&socket);
+        let w1 = c1.map_window();
         c1.roundtrip();
         let configures = c1.events.configures;
         server.on_server(|h| {
             h.key(ALT, KeyState::Pressed);
-            // Top-left cell of window 1: top and left edges are both the boundary.
             h.pointer_to(20.0, 20.0);
             h.button(BTN_RIGHT, ButtonState::Pressed);
             assert!(!h.pointer_grabbed(), "no grab starts");
             h.pointer_to(120.0, 120.0);
             h.button(BTN_RIGHT, ButtonState::Released);
             h.key(ALT, KeyState::Released);
-            assert_eq!(h.rect_of(1), Some(Rect::new(0, 0, 400, 600)));
-            assert_eq!(h.mode_of(1), Some(Mode::Tiled));
+            assert_eq!(h.rect_of(1), Some(Rect::new(0, 0, 800, 600)));
         });
-        assert_eq!(size(&mut c1, &w1), tile(400, 600));
+        assert_eq!(size(&mut c1, &w1), tile(800, 600));
         assert_eq!(c1.events.configures, configures, "no configure");
-        assert!(c1.events.buttons_pressed.is_empty());
     });
 }
 
@@ -254,7 +284,8 @@ fn closing_windows_during_a_resize() {
     let socket = harness.socket_path();
     harness.run_with_remote(move |server| {
         let [(mut c1, w1), (mut c2, w2), (mut c3, w3)] = open_three(&socket, &server);
-        // Drag the split between 2 and 3 from window 2's center cell.
+        // Drag the split between 2 and 3 from window 2's bottom-right quadrant (the
+        // pointer moves only vertically).
         server.on_server(|h| {
             h.key(ALT, KeyState::Pressed);
             h.pointer_to(600.0, 150.0);
@@ -298,7 +329,7 @@ fn resizing_while_the_output_is_hidden_still_sends_configures() {
         let w2 = c2.map_window(); // 1 | 2
         server.on_server(|h| {
             h.key(ALT, KeyState::Pressed);
-            h.pointer_to(300.0, 300.0); // center cell of 1: its right edge
+            h.pointer_to(300.0, 300.0); // bottom-right quadrant of 1: its right edge
             h.button(BTN_RIGHT, ButtonState::Pressed);
             h.pointer_to(360.0, 300.0);
         });

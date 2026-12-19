@@ -171,9 +171,10 @@ fn the_shortcut_list() {
         }
     }
     // 36 before workspaces, plus Super+1-9, Super+Shift+1-9 and Super+scroll, the
-    // three screenshot keys and the workspace switcher's four (Super+Tab,
-    // Super+Shift+Tab and the two stand-ins).
-    assert_eq!(seen.len(), 62, "{seen:?}");
+    // three screenshot keys, the workspace switcher's four (Super+Tab,
+    // Super+Shift+Tab and the two stand-ins) and Super+J (togglesplit, 2026-12-19).
+    assert_eq!(seen.len(), 63, "{seen:?}");
+    assert!(seen.iter().any(|t| t == "Super+J"), "togglesplit");
     assert!(
         seen.iter().any(|t| t == "Super+Tab"),
         "the workspace switcher"

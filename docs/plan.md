@@ -4599,3 +4599,118 @@ and Downloads ("Pick, then keep"). Settings' Appearance page no longer has the g
   surface part; its popup part passes either way). Identify, the banners and the
   screenshot notes are covered by the same clock change, not by a test of their own; all
   of it is shown in the harness, not yet on DRM.
+
+## Tiling like Hyprland (owner, 2026-12-19): investigation
+
+The owner asked for tiling that behaves like Hyprland's dwindle (and bspwm), also for keyboard
+moves, because Sash's tiling felt weird and unpredictable. docs/tiling-investigation.md
+compares Hyprland v0.57.2's source (and its example config, which sets
+`preserve_split = true`), bspwm and Sash at 03d7d97. Nothing is built; the owner is asked.
+
+- Main causes found:
+  1. A new window splits the tile under a resting pointer, not the focused one, and Sash
+     never warps the pointer.
+  2. The diagonals of that tile choose the axis, so wide tiles stack into ribbons on
+     repeated launches.
+  3. Launches from the dock and from a keybind place differently.
+  4. The 233 x 144 minimum (with client minimums) at insertion switches axis or floats new
+     windows.
+  5. The shrink rule floats and returns tiles by itself.
+  6. mod+Shift+arrows' global least-centre-movement search.
+  7. mod+F back to tiling has three outcomes.
+  8. The resize keys do nothing on a right or bottom column.
+  9. Directional focus includes floating windows.
+- Proposed rules R1 to R7:
+  - R1: split the focused tile, the axis by its aspect, the side by the pointer's half
+    (only while the pointer is over that tile, else second), 50:50; placeholders never
+    count.
+  - R2: no minimum at insertion and no shrink rule; the minimum stays for dividers.
+  - R3: Hyprland's movewindow (the swap rule with a single sibling, else into the tile
+    1 px past the cell edge, split by R1).
+  - R4: directional focus among tiles only; wrap at the edge per the owner.
+  - R5: drops through R1; snap zones, Shift and the home rule are kept.
+  - R6: mod+F returns to the leaf unless the window was moved (then R1 at its centre).
+  - R7: resize from the opposite edge at a boundary, the quadrant corner, and inner
+    compensation.
+- Kept: two modes, one Layout trait, the BSP tree with fixed split axes, gaps 13/8,
+  placeholders and lossless float-all/tile-all, no warps, no new settings.
+- Owner questions Q0 to Q12 are in the investigation, each with a recommendation:
+  - the owner's Hyprland version and binds;
+  - movewindow or swapwindow;
+  - wrap at the edge;
+  - togglesplit on mod+J (R3 can no longer stack two side-by-side windows by keyboard);
+  - triangles for drops;
+  - the minimum tile;
+  - the pointer deciding the side only over the target tile, since Sash never warps.
+- Steps T1 to T5, about three to four days of work; T1 and T2 remove causes 1 to 6.
+
+## Tiling like Hyprland (owner, 2026-12-19), as built
+
+The owner accepted docs/tiling-investigation.md as recommended (R1 to R7, Q1 to Q12),
+with focus wrapping at the screen's edge (Q2) and togglesplit on mod+J (Q6). The
+owner's Hyprland is the default config (dwindle, `preserve_split = true`). Built in
+sash-wm only, steps T1 to T5. Unchanged: two modes, one Layout trait, the BSP tree with
+fixed split axes, gaps 13/8, placeholders, lossless float-all/tile-all, forced floating,
+snap zones, Shift at release floats, the token focus rule (G1), no pointer warps, no new
+settings.
+
+- R1, new windows (`MonitorLayout::place_tiled`, `insert_tile`): the focused window's
+  tile is split (else the tile under the pointer, the nearest cell when the pointer is
+  in a gap, else the most recently focused tile). The axis is the tile's aspect (w >= h
+  side by side). The new window is first only when the pointer is inside that tile's
+  cell, in its left or top half; otherwise second. 50:50. A pointer that never moved
+  is no pointer. Placeholders never count (the focused tile must be tiled).
+- R2, no minimum at insertion: a new window never switches axis and never floats for
+  room; the shrink rule (newest tiles floating when the usable area shrinks, coming
+  back later) is removed with `floated_for_size`, `size_floats`, `fit_tiles_to_area`,
+  `touch`, `try_tile` and `tile_elsewhere`. The 233 x 144 minimum (or the client's
+  minimum) still stops dividers the user moves. A tile from a degenerate area floats
+  at least 1 x 1.
+- R3, mod+Shift+arrows (`move_focused_tile`, Hyprland's movewindow): if the split the
+  window shows next to (`BspTree::shown_parent`, placeholders skipped) divides across
+  the move and its other side is one tile, the two swap (`swap_children`, ratio kept).
+  Otherwise the point 1 px past the middle of the cell's edge that way: outside the
+  usable area nothing happens (Q4); else the window leaves its leaf and splits the tile
+  then under that point by R1, the point standing in for the pointer. Never refused
+  for size, never floats; focus stays. The hand-traced cases A to E hold (unit test).
+- R4, mod+arrows from a tile (`neighbour`, `geometry::tile_in_direction`): tiles only;
+  the tile touching that edge and sharing length, the most recently focused, then the
+  topmost (left/right) or leftmost (up/down). At the usable area's edge focus wraps to
+  the tiles on the far edge that share length; a tile spanning the whole axis goes
+  nowhere. Floating windows keep the geometric pick (mod+arrows snap them anyway).
+- R5, dropping a dragged tile (`plan_drop`): the release tiles it by R1 at the pointer
+  (the cell under it, its aspect, its half); always, never "no room". Kept: snap zones
+  win, Shift floats, mod+F during the drag switches, a release in its own former
+  rectangle restores its leaf, the preview is the result.
+- R6, mod+F back to tiling (`toggle`): not moved since it floated and its leaf holds it
+  (its client's minimum): back to its leaf. Moved, or the leaf cannot hold
+  it: tiled at its centre by R1 (the cell under it, else the nearest). "Cannot hold"
+  means its client's own minimum: a leaf only under 233 x 144 is used, so mod+F twice on
+  a small tile restores the identical tree (a choice for the owner: the investigation's
+  wording also allowed the minimum tile). Tile-all is
+  always lossless (every window back to its leaf, whatever its minimum).
+- R7, resizing tiles: keyboard (meaning kept: L wider, H narrower, J taller, K shorter)
+  moves the right or bottom divider, else the left or top one the other way; nothing
+  only when both edges of an axis are on the boundary. mod+right-drag on a tile uses
+  the press's quadrant (`geometry::quadrant_corner`; floating windows keep the 3 x 3
+  grid); a boundary edge pulls the opposite divider, which follows the pointer. The
+  window's other divider on that axis, when it lies inside the pulled split, is held at
+  its absolute position (`Pull`, `move_split_holding`), so only the window and its
+  neighbour change (smart resizing). Dividers stop at the minimum tile.
+- togglesplit, mod+J (`Action::ToggleSplit`, `toggle_split`, `BspTree::flip_split`):
+  the focused tile's shown split turns the other way, children and ratio kept. Clash
+  check: mod+J was free (mod+Ctrl+J moves, mod+Ctrl+Shift+J resizes; the old
+  mod+H/J/K/L focus rows are gone); a keybind test covers it.
+- Replays: new bundles record `"placement": "dwindle"`. Bundles recorded with "m19b" or
+  "m19c" replay with the M19b placement in test builds (`Legacy::M19b`: zones, the
+  minimum with the other axis, else floating); bundles with no field use rule A. Only
+  the placement is kept: the shrink rule, the old mod+Shift+arrows search, focus without
+  wrap and the 3 x 3 grid on tiles are not replayed (known limit); every fixture in the
+  repository still replays to its recorded layouts.
+- The proptest seed `cc 7e4e06ce…` of `float_all_then_tile_all_is_lossless` (the shrink
+  rule floating a degenerate tile) is moot with R2; it is kept in the regression file
+  and passes. The property now asserts the identical tree.
+- Known differences from Hyprland: no pointer warps (the pointer picks the half only
+  inside the target), no pseudo, no preselect, no per-config options, smart resizing
+  holds one inner divider (as Hyprland), nothing past the screen edge to another
+  monitor (one display).

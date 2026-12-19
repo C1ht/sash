@@ -41,7 +41,7 @@ use crate::{
         SizeLimits, TiledResize, WindowId, ZoneId,
         decor::{Decoration, Part},
         layers::{self, LayerSurface},
-        resize_rect, resize_zone,
+        quadrant_corner, resize_rect, resize_zone,
         workspaces::Workspaces,
     },
     popups::popups_of,
@@ -1177,8 +1177,6 @@ impl Sash {
     ) -> bool {
         let mut tiled = None;
         let mut retile = None;
-        // A window floated for size that the user moves or resizes stays floating.
-        self.windows.layout.touch(id);
         match kind {
             DragKind::Move => {
                 // A tile dragged away is tiled again where it is released, whatever
@@ -1482,14 +1480,18 @@ impl Sash {
         self.arrange();
     }
 
-    /// The edges a mod+right-drag starting at `location` resizes.
+    /// The edges a mod+right-drag starting at `location` resizes: for a tile the
+    /// quadrant's corner (owner, 2026-12-19, R7, as Hyprland), for a floating window the
+    /// cell of the 3x3 grid.
     pub fn resize_edges_at(&self, id: WindowId, location: Point<f64, Logical>) -> Option<Edges> {
-        let rect = self.windows.layout.rect_of(id)?;
-        Some(resize_zone(
-            rect,
-            location.x.floor() as i32,
-            location.y.floor() as i32,
-        ))
+        let layout = &self.windows.layout;
+        let rect = layout.rect_of(id)?;
+        let (x, y) = (location.x.floor() as i32, location.y.floor() as i32);
+        Some(if layout.mode(id) == Some(Mode::Tiled) {
+            quadrant_corner(rect, x, y)
+        } else {
+            resize_zone(rect, x, y)
+        })
     }
 
     /// Runs a keybind action.
@@ -1522,6 +1524,11 @@ impl Sash {
             Action::Media(key) => self.send_media_key(key),
             Action::MoveTile(direction) => {
                 if self.windows.layout.move_focused_tile(direction) {
+                    self.arrange();
+                }
+            }
+            Action::ToggleSplit => {
+                if self.windows.layout.toggle_split() {
                     self.arrange();
                 }
             }
