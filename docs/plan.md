@@ -3914,6 +3914,103 @@ Proposed lines for CLAUDE.md (not edited):
   release builds.
 
 
+## Scale S2 (owner, 2026-12-19), as built
+
+Step S2 of docs/display-workspaces-investigation.md, "2. Scale (fractional)": sash-ui and
+the first-party apps draw at the output's exact scale.
+
+- **The protocols.** sash-ui's runtime binds wp_fractional_scale_manager_v1 and
+  wp_viewporter (sash-ui/src/app/scaling.rs; both from the wayland-protocols crate SCTK
+  already re-exports, no new dependency). Every surface it makes (windows, popups, layer
+  surfaces, the lock surface; the greeter is one of these) gets a fractional-scale object
+  and a viewport before its first commit. The buffer is round(logical x scale) on each
+  axis, each edge rounded on its own with halves up (the same rule as sash-wm's frames:
+  2926 x 1.75 is 5121, 343 x 101 at 1.75 is 600 x 177), the viewport's destination the
+  logical size, the buffer scale 1. Only when both globals are there; otherwise the old
+  integer path (wl_surface.preferred_buffer_scale and set_buffer_scale) is kept.
+- **The contract (sash-ui's API).** Everything between an app and the runtime stays in
+  logical pixels: `Event::Configured` sizes, `Ctl::damage`, `Ctl::resize`, pointer input,
+  popup anchors and blur regions (sash_blur_v1 is in surface-local logical pixels). Only
+  the canvas handed to `App::draw` is in buffer pixels, carrying the scale
+  (`Canvas::with_scale`); `Ui::draw` already draws from `canvas.scale()`. Damage is turned
+  into buffer pixels by the runtime, outward (floor left and top, ceil right and bottom;
+  the identity at 1). `Ctl::scale(surface)` gives the scale for what an app makes ahead of
+  drawing (thumbnails, drag pictures). Apps' trees stay at Ui scale 1 in production.
+- **A change of scale** (sash-wm's preferred scale changing) drops the surface's
+  buffers, sends `Configured` again with the same logical size and draws it whole at the
+  new scale.
+- **Drag pictures** (`DragIcon`) carry an f64 scale: whole scales keep set_buffer_scale,
+  fractional ones a viewport at the logical size.
+- **Integer-scale assumptions found and fixed.** Files' and the desktop's drag pictures
+  used `ceil(scale)` (2 at 1.25 to 1.75); Files' thumbnails were keyed by the tree's scale
+  (1 under the runtime: soft at every scale above 1) and now by the drawn scale; a
+  thumbnail a pixel or two off its place was not shown at all (`ThumbPicture`) and is now
+  scaled to cover it (one cached copy). The desktop's damage was in device pixels and is
+  now logical. The shell's wallpaper was loaded at the surface's size and is now loaded at
+  its buffer size (`wallpaper_px`), as are the lock screen's picture and its glass (the
+  lock screen draws the picture only when it matches its canvas); the stand-in gradient
+  fills the canvas. Seven apps multiplied their blur region by the scale (wrong once
+  sizes are logical); they now ask for their logical size. sash-wm's nested backend kept
+  its damage tracker's scale after a live change (fixed: it is made again when the
+  output's scale differs).
+- **Goldens.** New: sash-ui panels and widgets at 1.25 and 1.75 (dark and light), Settings'
+  Displays page at 1.25 and 1.75 drawn the way the runtime draws it (all looked at). The
+  goldens at 1, 1.5 and 2 are unchanged. A test proves a tree at scale 1 on a scaled
+  canvas draws the same pixels as a tree set to the scale, with logical damage.
+- **Tests (sash-wm, tests/ui_scale.rs).** Through the real runtime against the harness: a
+  panel at every scale (buffer, viewport destination, buffer scale 1, logical
+  `Configured`, the canvas's size and scale); a live change through 1.25, 1.75, 2, 1.5
+  and 1; a window at 1.25 and 1.75 and a popup at 1.75 (233 x 144 -> 408 x 252), which a
+  live change dismisses like any output resize (M7, not reactive) and which opens again
+  at the new scale; a tiled window across live changes (its tile follows the new logical
+  output); a drag picture at 1.75 (126 px, viewport 72) and 2 (buffer scale 2). The real
+  shell started at 1.75 with a PNG wallpaper, changed to 1.25 through `monitor.scale`,
+  then locked: every layer surface and the lock surface commit round(destination x
+  scale), and the wallpaper fills its whole buffer at both scales (a mutation, the
+  picture made at the logical size, fails it).
+- **Known limits.** Decorated windows are still resampled by up to 2 px (S1's
+  FILL_SLACK). A full-output surface can be a pixel short of the far edge at 1.75 on some
+  widths (S1). sash-ui's test-only panel runtime (`sash_ui::panel`) stays at scale 1. The
+  integer fallback is kept but not tested against a compositor without the protocols.
+  X11 apps stay soft above 1. Not looked at on hardware: a live change on DRM (the arrow
+  and the cursor plane's image are reloaded by set_output_scale; titles are cached per
+  scale).
+
+## Scale S3 (owner, 2026-12-19), as built
+
+- **The setting.** `monitor.scale` (1, 1.25, 1.5, 1.75 or 2; default 1), under
+  "monitors" on the closed list. sash-wm sends the scale in use with the monitor's keys
+  (display_mode::KEYS, so at bind too); Settings sets it. Anything but those five texts is
+  refused (invalid value); only Settings may set it (the shell gets read-only).
+- **Live, on trial.** A new scale applies at once (`set_output_scale`: the layout on the
+  new logical size, every client's preferred scale, the cursor) and goes on the mode
+  change's trial: `monitor.trial` "on", Keep and Go back, back by itself after 15 s, with or
+  without Settings. A second scale during the trial still goes back to the scale before
+  the first; the scale in use set again is saved at once with no trial. One trial covers
+  both: a mode and a scale tried together are kept or reverted together (each back to its
+  own kept value). Nested (no modes) the scale still changes.
+- **Saved** only when kept, as `monitor.scale=` in the state file (beside
+  `monitor.mode=`), read back strictly (garbage ignored). At startup the settings load
+  applies it before any client connects; in debug builds SASH_DEBUG_SCALE, when set, still
+  wins (it stays out of release builds; tools/check-release.sh unchanged). The login
+  screen reads no settings and stays at 1.
+- **Settings.** Displays has a Scale row ("Size of text and controls"), a dropdown of
+  100%, 125%, 150%, 175% and 200% in place of "Not available"; a choice sends
+  `monitor.scale` and leaves the keyboard on the dropdown; the trial question takes the
+  arrangement card's place as for a mode. A dropdown, not a segmented control:
+  docs/design.md makes a choice of more than three values a dropdown, and mockup 44 shows
+  Scale as one (for the owner to confirm).
+- **Tests.** tests/display_modes.rs: validation and read-only; a trial that goes back by
+  itself (1.5 then 1.75 back to 1, the output's logical size each time); revert; keep
+  (saved, the timer no longer goes back); a joint mode and scale trial reverted and kept
+  together; nested; the state file. look.rs: the Scale dropdown (a golden with its menu
+  open, it sends the key, focus back on the dropdown, the trial question), the tab order
+  with Scale, and the Displays goldens re-blessed for the new row (looked at).
+- **Known limits.** A refused `monitor.scale` (no output) leaves Settings showing the
+  choice until sash-wm next sends the scale. Not looked at on hardware: what a window
+  shows in the frames between a change and its client's buffer at the new scale (S1 draws
+  a buffer at an old size as it is, clipped).
+
 ## Screen sharing (owner, 2026-12-17), as built
 
 docs/capture-x11-investigation.md, section 3, option A, as approved in CLAUDE.md

@@ -376,8 +376,10 @@ impl std::fmt::Debug for ShellEvent {
 }
 
 mod capture;
+mod scaling;
 mod transfer;
 pub use capture::{CaptureFrame, CaptureSource};
+pub use scaling::buffer_size;
 pub use transfer::{DragIcon, DropAction, Received, Transfer};
 
 /// What sash-wm passes to the Text Editor (sash_text_editor_v1). A path is the user's
@@ -459,7 +461,9 @@ pub struct WindowLook {
 /// What the app is told.
 #[derive(Debug)]
 pub enum Event {
-    /// The compositor gave a surface its size (buffer pixels); it is drawn next.
+    /// The compositor gave a surface its size (logical pixels), or its scale changed
+    /// (`Ctl::scale`; the size may be the same); it is drawn again whole next, into a
+    /// canvas of buffer pixels at the scale (Scale S2).
     Configured {
         surface: SurfaceId,
         size: (u32, u32),
@@ -714,6 +718,8 @@ pub struct Ctl {
     waker: Waker,
     /// The runtime's clock (what inputs, frames and timers carry as `now`).
     epoch: Instant,
+    /// Each surface's scale once it is not 1 (`Ctl::scale`).
+    scales: HashMap<SurfaceId, f64>,
 }
 
 /// Wakes the app's loop from another thread: the app gets `Event::Woken` with the
@@ -749,7 +755,16 @@ impl Ctl {
             capture_bound: false,
             waker: Waker(tx),
             epoch: Instant::now(),
+            scales: HashMap::new(),
         }
+    }
+
+    /// The scale `surface` is drawn at (buffer pixels per logical pixel: 1, 1.25, ...;
+    /// 1 until the compositor says otherwise). Everything the app is given and gives is
+    /// logical; only the canvas is in buffer pixels (it carries the same scale). For
+    /// pictures made ahead of drawing at the surface's pixels.
+    pub fn scale(&self, surface: SurfaceId) -> f64 {
+        self.scales.get(&surface).copied().unwrap_or(1.0)
     }
 
     /// Now on the runtime's clock: the `now` inputs, frames and timers carry (an
@@ -850,7 +865,7 @@ impl Ctl {
         self.commands.push(Command::Destroy(surface));
     }
 
-    /// Marks `rect` (buffer pixels) of `surface` to be drawn again.
+    /// Marks `rect` (logical pixels) of `surface` to be drawn again.
     pub fn damage(&mut self, surface: SurfaceId, rect: Rect) {
         self.commands.push(Command::Damage(surface, Some(rect)));
     }
@@ -1368,7 +1383,9 @@ struct Surf {
     layer: Role,
     /// The size a window asked for (when the compositor leaves it the choice).
     wanted: (u32, u32),
+    /// The configured size, logical pixels (the buffer is `scaling.buffer(size)`).
     size: Option<(u32, u32)>,
+    scaling: scaling::Scaling,
     slots: Vec<Slot>,
     last: Option<usize>,
     pending: Damage,
@@ -1380,6 +1397,48 @@ struct Surf {
     free_size: bool,
 }
 
+impl Surf {
+    /// A surface not configured yet; `scaling` made before its first commit.
+    fn new(layer: Role, wanted: (u32, u32), scaling: scaling::Scaling) -> Self {
+        Self {
+            layer,
+            wanted,
+            size: None,
+            scaling,
+            slots: Vec::new(),
+            last: None,
+            pending: Damage::default(),
+            frame_pending: false,
+            look: None,
+            free_size: false,
+        }
+    }
+
+    /// The buffer for the configured size (None: not configured).
+    fn buffer(&self) -> Option<(u32, u32)> {
+        self.size.map(|size| self.scaling.buffer(size))
+    }
+
+    /// A new size or scale: new buffers, all of it drawn again.
+    fn reset_buffers(&mut self) {
+        self.slots.clear();
+        self.last = None;
+        self.pending = match self.buffer() {
+            Some((w, h)) => Damage::full(Rect::sized(w as i32, h as i32)),
+            None => Damage::default(),
+        };
+    }
+
+    /// Marks a logical rectangle (None: all of it) to be drawn again.
+    fn mark(&mut self, rect: Option<Rect>) {
+        match (rect, self.buffer()) {
+            (Some(r), _) => self.pending.add(scaling::cover(r, self.scaling.scale)),
+            (None, Some((w, h))) => self.pending.add(Rect::sized(w as i32, h as i32)),
+            (None, None) => {}
+        }
+    }
+}
+
 struct Inner<A: App> {
     conn: Connection,
     registry: RegistryState,
@@ -1387,6 +1446,9 @@ struct Inner<A: App> {
     shm: Shm,
     pool: SlotPool,
     compositor: CompositorState,
+    /// wp_fractional_scale_manager_v1 and wp_viewporter (Scale S2), when both are
+    /// offered; else the integer scale.
+    scaling: Option<scaling::Globals>,
     layer_shell: Option<LayerShell>,
     xdg: Option<XdgShell>,
     session_lock: Option<SessionLockState>,
@@ -1523,6 +1585,7 @@ impl<A: App> Runtime<A> {
         let monitor = bind_optional::<SashSystemMonitorV1, A>(&globals, &qh);
         let data_manager = transfer::Transfers::bind::<A>(&globals, &qh);
         let captures = capture::Captures::bind::<A>(&globals, &qh);
+        let scaling = scaling::Globals::bind::<A>(&globals, &qh);
         let epoch = Instant::now();
         let event_loop = EventLoop::try_new().map_err(|err| Error::Io(io::Error::other(err)))?;
         let (wake_tx, wake_rx) = channel::channel::<u64>();
@@ -1551,6 +1614,7 @@ impl<A: App> Runtime<A> {
             shm,
             pool,
             compositor,
+            scaling,
             layer_shell,
             xdg,
             session_lock,
@@ -1574,6 +1638,7 @@ impl<A: App> Runtime<A> {
                 monitor_bound: monitor.is_some(),
                 capture_bound: captures.available(),
                 waker: Waker(wake_tx),
+                scales: HashMap::new(),
             },
             surfaces: HashMap::new(),
             seats: SeatState::new(&globals, &qh),
@@ -1673,6 +1738,16 @@ impl<A: App> Runtime<A> {
         self.inner.surfaces.get(&surface).and_then(|s| s.size)
     }
 
+    /// The buffer size a surface is drawn at (its logical size at its scale).
+    pub fn buffer_size(&self, surface: SurfaceId) -> Option<(u32, u32)> {
+        self.inner.surfaces.get(&surface).and_then(Surf::buffer)
+    }
+
+    /// The scale a surface is drawn at (1 until the compositor says otherwise).
+    pub fn scale(&self, surface: SurfaceId) -> f64 {
+        self.inner.ctl.scale(surface)
+    }
+
     /// The pixels of a surface's last committed buffer (premultiplied RGBA), tests.
     pub fn last_pixels(&mut self, surface: SurfaceId) -> Option<Vec<u8>> {
         let inner = &mut self.inner;
@@ -1746,27 +1821,18 @@ impl<A: App> Inner<A> {
                 // the first locked frame (sash-wm draws nothing else from now on).
                 if let Some(output) = self.outputs.outputs().next() {
                     let surface = self.compositor.create_surface(&self.qh);
+                    let scaling =
+                        scaling::Scaling::new(self.scaling.as_ref(), &surface, id, &self.qh);
                     let lock_surface = lock.create_lock_surface(surface, &output, &self.qh);
-                    self.surfaces.insert(
-                        id,
-                        Surf {
-                            layer: Role::Lock(lock_surface),
-                            wanted: (0, 0),
-                            size: None,
-                            slots: Vec::new(),
-                            last: None,
-                            pending: Damage::default(),
-                            frame_pending: false,
-                            look: None,
-                            free_size: false,
-                        },
-                    );
+                    self.surfaces
+                        .insert(id, Surf::new(Role::Lock(lock_surface), (0, 0), scaling));
                 }
                 self.lock = Some((lock, id));
             }
             Command::UnlockSession => {
                 if let Some((lock, id)) = self.lock.take() {
                     self.surfaces.remove(&id);
+                    self.ctl.scales.remove(&id);
                     if self.pointer_on == Some(id) {
                         self.pointer_on = None;
                     }
@@ -1818,6 +1884,7 @@ impl<A: App> Inner<A> {
                     keep
                 });
                 self.surfaces.remove(&id);
+                self.ctl.scales.remove(&id);
                 if self.pointer_on == Some(id) {
                     self.pointer_on = None;
                 }
@@ -1827,11 +1894,7 @@ impl<A: App> Inner<A> {
             }
             Command::Damage(id, rect) => {
                 if let Some(s) = self.surfaces.get_mut(&id) {
-                    match (rect, s.size) {
-                        (Some(r), _) => s.pending.add(r),
-                        (None, Some((w, h))) => s.pending.add(Rect::sized(w as i32, h as i32)),
-                        (None, None) => {}
-                    }
+                    s.mark(rect);
                 }
             }
             Command::Resize(id, size, zone) => {
@@ -2066,9 +2129,7 @@ impl<A: App> Inner<A> {
                 {
                     s.wanted = size;
                     s.size = Some(size);
-                    s.slots.clear();
-                    s.last = None;
-                    s.pending = Damage::full(Rect::sized(size.0 as i32, size.1 as i32));
+                    s.reset_buffers();
                     self.tell(Event::Configured { surface: id, size });
                     self.draw_if_due(id);
                 }
@@ -2219,6 +2280,7 @@ impl<A: App> Inner<A> {
             return;
         };
         let surface = self.compositor.create_surface(&self.qh);
+        let scaling = scaling::Scaling::new(self.scaling.as_ref(), &surface, id, &self.qh);
         let decorations = if spec.own_bar {
             WindowDecorations::RequestClient
         } else {
@@ -2256,20 +2318,8 @@ impl<A: App> Inner<A> {
             );
         }
         window.commit();
-        self.surfaces.insert(
-            id,
-            Surf {
-                layer: Role::Window(window),
-                wanted: spec.size,
-                size: None,
-                slots: Vec::new(),
-                last: None,
-                pending: Damage::default(),
-                frame_pending: false,
-                look: None,
-                free_size: false,
-            },
-        );
+        self.surfaces
+            .insert(id, Surf::new(Role::Window(window), spec.size, scaling));
     }
 
     fn create_popup(&mut self, id: SurfaceId, spec: &PopupSpec) {
@@ -2331,6 +2381,7 @@ impl<A: App> Inner<A> {
         positioner.set_offset(offset.0, offset.1);
         positioner.set_constraint_adjustment(slide | flip);
         let surface = self.compositor.create_surface(&self.qh);
+        let scaling = scaling::Scaling::new(self.scaling.as_ref(), &surface, id, &self.qh);
         let window_parent = match parent {
             Role::Window(w) => Some(w.xdg_surface()),
             _ => None,
@@ -2346,20 +2397,8 @@ impl<A: App> Inner<A> {
             popup.xdg_popup().grab(seat, serial);
         }
         popup.wl_surface().commit();
-        self.surfaces.insert(
-            id,
-            Surf {
-                layer: Role::Popup(popup),
-                wanted: spec.size,
-                size: None,
-                slots: Vec::new(),
-                last: None,
-                pending: Damage::default(),
-                frame_pending: false,
-                look: None,
-                free_size: false,
-            },
-        );
+        self.surfaces
+            .insert(id, Surf::new(Role::Popup(popup), spec.size, scaling));
     }
 
     fn create_layer(&mut self, id: SurfaceId, spec: &PanelSpec) {
@@ -2367,6 +2406,7 @@ impl<A: App> Inner<A> {
             return;
         };
         let surface = self.compositor.create_surface(&self.qh);
+        let scaling = scaling::Scaling::new(self.scaling.as_ref(), &surface, id, &self.qh);
         let layer = layer_shell.create_layer_surface(
             &self.qh,
             surface,
@@ -2396,20 +2436,8 @@ impl<A: App> Inner<A> {
         }
         layer.set_keyboard_interactivity(interactivity(spec.keyboard));
         layer.commit();
-        self.surfaces.insert(
-            id,
-            Surf {
-                layer: Role::Layer(layer),
-                wanted: (0, 0),
-                size: None,
-                slots: Vec::new(),
-                last: None,
-                pending: Damage::default(),
-                frame_pending: false,
-                look: None,
-                free_size: false,
-            },
-        );
+        self.surfaces
+            .insert(id, Surf::new(Role::Layer(layer), (0, 0), scaling));
     }
 
     fn id_of(&self, surface: &wl_surface::WlSurface) -> Option<SurfaceId> {
@@ -2442,9 +2470,11 @@ impl<A: App> Inner<A> {
         let Some(s) = self.surfaces.get_mut(&id) else {
             return;
         };
-        let Some((width, height)) = s.size else {
+        let Some(logical) = s.size else {
             return;
         };
+        let scale = s.scaling.scale;
+        let (width, height) = s.scaling.buffer(logical);
         let full = Rect::sized(width as i32, height as i32);
         s.pending.clip(full);
         if s.pending.is_empty() {
@@ -2467,12 +2497,14 @@ impl<A: App> Inner<A> {
             return;
         };
         for rect in region.rects() {
-            if let Some(mut canvas) = Canvas::new(pixels, width, height, *rect) {
+            if let Some(canvas) = Canvas::new(pixels, width, height, *rect) {
+                let mut canvas = canvas.with_scale(scale as f32);
                 canvas.clear();
                 self.app.draw(id, &mut canvas);
             }
         }
         let surface = s.layer.wl_surface();
+        s.scaling.before_commit(surface, logical);
         for rect in damage.rects() {
             surface.damage_buffer(rect.x, rect.y, rect.w, rect.h);
         }
@@ -2644,9 +2676,11 @@ impl<A: App> CompositorHandler for Inner<A> {
         &mut self,
         _: &Connection,
         _: &QueueHandle<Self>,
-        _: &wl_surface::WlSurface,
-        _: i32,
+        surface: &wl_surface::WlSurface,
+        factor: i32,
     ) {
+        // Only without the fractional path: there it is the ceiling (2 at 1.5).
+        self.integer_scale_changed(surface, factor);
     }
 
     fn transform_changed(
@@ -2708,6 +2742,7 @@ impl<A: App> LayerShellHandler for Inner<A> {
     fn closed(&mut self, _: &Connection, _: &QueueHandle<Self>, layer: &LayerSurface) {
         if let Some(id) = self.id_of(layer.wl_surface()) {
             self.surfaces.remove(&id);
+            self.ctl.scales.remove(&id);
             self.tell(Event::Closed { surface: id });
         }
     }
@@ -2727,9 +2762,7 @@ impl<A: App> LayerShellHandler for Inner<A> {
         let s = self.surfaces.get_mut(&id).expect("found");
         if s.size != Some(size) {
             s.size = Some(size);
-            s.slots.clear();
-            s.last = None;
-            s.pending = Damage::full(Rect::sized(size.0 as i32, size.1 as i32));
+            s.reset_buffers();
             self.tell(Event::Configured { surface: id, size });
         }
         self.draw_if_due(id);
@@ -2748,6 +2781,7 @@ impl<A: App> SessionLockHandler for Inner<A> {
     fn finished(&mut self, _: &Connection, _: &QueueHandle<Self>, _: SessionLock) {
         if let Some((_, id)) = self.lock.take() {
             self.surfaces.remove(&id);
+            self.ctl.scales.remove(&id);
         }
         self.tell(Event::Shell(ShellEvent::LockFinished));
     }
@@ -2767,9 +2801,7 @@ impl<A: App> SessionLockHandler for Inner<A> {
         let s = self.surfaces.get_mut(&id).expect("found");
         if s.size != Some(size) {
             s.size = Some(size);
-            s.slots.clear();
-            s.last = None;
-            s.pending = Damage::full(Rect::sized(size.0 as i32, size.1 as i32));
+            s.reset_buffers();
             self.tell(Event::Configured { surface: id, size });
         }
         self.draw_if_due(id);
@@ -2794,16 +2826,14 @@ impl<A: App> PopupHandler for Inner<A> {
         );
         if s.size != Some(size) {
             s.size = Some(size);
-            s.slots.clear();
-            s.last = None;
-            s.pending = Damage::full(Rect::sized(size.0 as i32, size.1 as i32));
+            s.reset_buffers();
             self.tell(Event::Configured { surface: id, size });
         }
         if let Some(s) = self.surfaces.get_mut(&id)
-            && let Some((w, h)) = s.size
+            && s.size.is_some()
             && s.pending.is_empty()
         {
-            s.pending.add(Rect::sized(w as i32, h as i32));
+            s.mark(None);
         }
         self.draw_if_due(id);
     }
@@ -2811,6 +2841,7 @@ impl<A: App> PopupHandler for Inner<A> {
     fn done(&mut self, _: &Connection, _: &QueueHandle<Self>, popup: &Popup) {
         if let Some(id) = self.id_of(popup.wl_surface()) {
             self.surfaces.remove(&id);
+            self.ctl.scales.remove(&id);
             if self.pointer_on == Some(id) {
                 self.pointer_on = None;
             }
@@ -2865,17 +2896,15 @@ impl<A: App> WindowHandler for Inner<A> {
         );
         if s.size != Some(size) {
             s.size = Some(size);
-            s.slots.clear();
-            s.last = None;
-            s.pending = Damage::full(Rect::sized(size.0 as i32, size.1 as i32));
+            s.reset_buffers();
             self.tell(Event::Configured { surface: id, size });
         }
         // A configure must be answered by a commit even when nothing changed.
         if let Some(s) = self.surfaces.get_mut(&id)
-            && let Some((w, h)) = s.size
+            && s.size.is_some()
             && s.pending.is_empty()
         {
-            s.pending.add(Rect::sized(w as i32, h as i32));
+            s.mark(None);
         }
         self.draw_if_due(id);
     }

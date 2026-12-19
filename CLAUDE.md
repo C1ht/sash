@@ -2730,6 +2730,20 @@ change this file without the owner's approval.
 - Debug builds only: SASH_DEBUG_SCALE (1, 1.25, 1.5, 1.75, 2) chooses the scale until
   the setting exists; tools/check-release.sh proves it absent from release builds.
 
+## Scale S2 and S3 (owner, 2026-12-19)
+
+- sash-ui uses wp_fractional_scale_v1 and wp_viewporter on every surface (windows,
+  popups, layer, lock, drag pictures): buffers round(logical x scale) per edge, halves
+  up; the viewport destination is logical; the integer buffer scale only when either
+  protocol is missing. Apps see logical pixels everywhere (Configured, damage, input,
+  blur); only the draw canvas is in buffer pixels; `Ctl::scale` gives the scale.
+- `monitor.scale` (1, 1.25, 1.5, 1.75, 2; default 1), under "monitors" on the closed list:
+  Settings > Displays has a Scale dropdown (100% to 200%); sash-wm applies it at once on
+  the mode trial (15 s, Keep or Go back; mode and scale share one trial) and saves it
+  only when kept. Debug builds: SASH_DEBUG_SCALE overrides at startup only. The login
+  screen stays at 1 (it reads no settings); X11 apps stay soft above 1 (known limits).
+  Details: docs/plan.md ("Scale S2", "Scale S3").
+
 ## GTK theme (owner, 2026-12-17)
 
 - docs/gtk-theme-investigation.md, the owner's answers all as recommended. sash-theme
@@ -2851,6 +2865,8 @@ change this file without the owner's approval.
     `privacy.microphone` (on, off; default on: off turns that portal off for every app
     through the shell's Lockdown backend) and `privacy.recent_files` (default on: off
     hides Recent in the launcher and Files and clears the list once, with Undo)
+  - display scale, `monitor.scale` (1, 1.25, 1.5, 1.75, 2; default 1; owner, 2026-12-19,
+    "Scale S2 and S3")
   - scroll speed, `pointer.scroll_speed` (50, 75, 100, 150, 200, 300 percent; default
     100; owner, 2026-12-19): sash-wm scales every client's scrolling (wheel and
     touchpad), Sash's apps, other apps and X11 apps alike; mod+scroll reads it unscaled

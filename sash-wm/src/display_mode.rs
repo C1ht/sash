@@ -24,6 +24,13 @@
 //! without Settings still running. Only a kept choice is saved, so a crash during a
 //! trial never starts the next session in it. A second try during a trial still goes
 //! back to the mode kept before the first.
+//!
+//! The scale (Scale S3): sash-wm sends `monitor.scale` (the scale in use: "1", "1.25",
+//! "1.5", "1.75" or "2"); Settings sets it to one of those. A new scale applies at once
+//! (set_output_scale: the layout, every client's preferred scale, the cursor) and goes
+//! on the same trial as a mode: `monitor.trial` "on", kept or reverted the same way, by
+//! itself after 15 s. One trial covers both: a mode and a scale tried together are kept
+//! or reverted together. Only a kept scale is saved (`monitor.scale` in the state file).
 
 use std::time::Duration;
 
@@ -40,7 +47,7 @@ pub const TRIAL: Duration = Duration::from_secs(15);
 pub const MAX_MODES: usize = 64;
 
 /// The keys sent besides the stored settings, in order.
-pub const KEYS: [&str; 7] = [
+pub const KEYS: [&str; 8] = [
     "monitor.modes",
     "monitor.current",
     "monitor.recommended",
@@ -48,7 +55,30 @@ pub const KEYS: [&str; 7] = [
     "monitor.mode",
     "monitor.connector",
     "monitor.size_mm",
+    SCALE_KEY,
 ];
+
+/// The scale in use (sent) and the scale asked for (set by Settings).
+pub const SCALE_KEY: &str = "monitor.scale";
+
+/// A scale's text (`monitor.scale`), one of output::SCALES; None for any other text.
+pub fn parse_scale(text: &str) -> Option<f64> {
+    SCALE_TEXTS
+        .iter()
+        .position(|t| *t == text)
+        .map(|i| crate::output::SCALES[i])
+}
+
+/// The text of one of output::SCALES ("1" for any other value).
+pub fn scale_text(scale: f64) -> &'static str {
+    crate::output::SCALES
+        .iter()
+        .position(|s| *s == scale)
+        .map_or(SCALE_TEXTS[0], |i| SCALE_TEXTS[i])
+}
+
+/// The texts of output::SCALES, in its order.
+const SCALE_TEXTS: [&str; 5] = ["1", "1.25", "1.5", "1.75", "2"];
 
 /// Settings asks for the display's number on the screen (never stored, never sent at
 /// bind).
@@ -126,12 +156,15 @@ pub enum Change {
 /// Applies a change and returns the mode in use afterwards (None: nothing changed).
 pub type SetMode = Box<dyn FnMut(&mut Sash, Change) -> Option<ModeName>>;
 
-/// A mode on trial.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// A mode, a scale or both on trial.
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct Trial {
-    /// The mode in use before the first try.
-    kept: ModeName,
-    choice: Choice,
+    /// The mode in use before the first try, and the choice saved when kept (None: no
+    /// mode is on trial).
+    mode: Option<(ModeName, Choice)>,
+    /// The scale in use before the first try (None: no scale is on trial); the scale
+    /// in use is the one saved when kept.
+    scale: Option<f64>,
     generation: u64,
 }
 
@@ -206,6 +239,7 @@ impl Sash {
     pub fn monitor_value(&self, key: &str) -> String {
         match key {
             "monitor.mode" => self.settings.values.monitor_mode.clone(),
+            SCALE_KEY => scale_text(self.scale_in_use()).into(),
             _ => self.monitor.value(key),
         }
     }
@@ -277,6 +311,7 @@ impl Sash {
                 Some(choice) => self.try_mode(choice),
                 None => Err(Refusal::InvalidValue),
             },
+            SCALE_KEY => self.try_scale(value),
             "monitor.trial" => match value {
                 "keep" => {
                     self.keep_mode();
@@ -316,20 +351,21 @@ impl Sash {
         if self.monitor.set_mode.is_none() {
             return Err(Refusal::InvalidValue);
         }
-        match self.monitor.trial {
+        let on_trial = self.monitor.trial.and_then(|t| t.mode);
+        match (on_trial, &mut self.monitor.trial) {
             // Nothing to see: the choice is kept at once (no risk).
-            None if wanted == current => {
+            (None, _) if wanted == current => {
                 self.save_monitor_choice(choice);
                 return Ok(());
             }
             // Already on trial: only the choice changes.
-            Some(ref mut trial) if wanted == current => {
-                trial.choice = choice;
+            (Some((kept, _)), Some(trial)) if wanted == current => {
+                trial.mode = Some((kept, choice));
                 return Ok(());
             }
             _ => {}
         }
-        let kept = self.monitor.trial.map_or(current, |t| t.kept);
+        let kept = on_trial.map_or(current, |(kept, _)| kept);
         if self.change_mode(Change::Try(wanted)) != Some(wanted) {
             tracing::info!(
                 mode = wanted.text(),
@@ -339,20 +375,32 @@ impl Sash {
         }
         self.monitor.current = Some(wanted);
         if wanted == kept {
-            // Back where it was: nothing left to keep.
-            self.monitor.trial = None;
+            // Back where it was: nothing left to keep of the mode.
             self.save_monitor_choice(choice);
+            self.end_trial_part(|t| t.mode = None);
             self.send_monitor(&["monitor.current", "monitor.trial"]);
             return Ok(());
         }
+        tracing::info!(mode = wanted.text(), from = kept.text(), "mode on trial");
+        self.start_trial(|t| t.mode = Some((kept, choice)))?;
+        self.send_monitor(&["monitor.current", "monitor.trial"]);
+        Ok(())
+    }
+
+    /// Puts a part (the mode or the scale) on trial: a new trial with a new 15 s, or
+    /// the one running, whose time starts again. Refused (and every part reverted)
+    /// when no timer can be armed.
+    fn start_trial(&mut self, part: impl FnOnce(&mut Trial)) -> Result<(), Refusal> {
         self.monitor.generation += 1;
         let generation = self.monitor.generation;
-        self.monitor.trial = Some(Trial {
-            kept,
-            choice,
+        let mut trial = self.monitor.trial.unwrap_or(Trial {
+            mode: None,
+            scale: None,
             generation,
         });
-        tracing::info!(mode = wanted.text(), from = kept.text(), "mode on trial");
+        trial.generation = generation;
+        part(&mut trial);
+        self.monitor.trial = Some(trial);
         let armed = self.loop_handle.insert_source(
             Timer::from_duration(self.monitor.trial_length),
             move |_, _, server| {
@@ -368,27 +416,90 @@ impl Sash {
             self.revert_mode();
             return Err(Refusal::InvalidValue);
         }
-        self.send_monitor(&["monitor.current", "monitor.trial"]);
         Ok(())
+    }
+
+    /// A part of the trial went back where it was by itself: it is dropped, and the
+    /// trial ends when nothing is left on it.
+    fn end_trial_part(&mut self, part: impl FnOnce(&mut Trial)) {
+        if let Some(trial) = &mut self.monitor.trial {
+            part(trial);
+            if trial.mode.is_none() && trial.scale.is_none() {
+                self.monitor.trial = None;
+            }
+        }
     }
 
     fn keep_mode(&mut self) {
         if let Some(trial) = self.monitor.trial.take() {
-            tracing::info!("the new mode is kept");
-            self.save_monitor_choice(trial.choice);
+            tracing::info!("the new display settings are kept");
+            if let Some((_, choice)) = trial.mode {
+                self.save_monitor_choice(choice);
+            }
+            if trial.scale.is_some() {
+                self.save_monitor_scale();
+            }
             self.send_monitor(&["monitor.trial"]);
         }
     }
 
-    /// Ends a trial by going back to the mode kept before it.
+    /// Ends a trial by going back to the mode and the scale kept before it.
     pub fn revert_mode(&mut self) {
         let Some(trial) = self.monitor.trial.take() else {
             return;
         };
-        if let Some(now) = self.change_mode(Change::Revert(trial.kept)) {
+        if let Some((kept, _)) = trial.mode
+            && let Some(now) = self.change_mode(Change::Revert(kept))
+        {
             self.monitor.current = Some(now);
         }
-        self.send_monitor(&["monitor.current", "monitor.trial"]);
+        if let Some(scale) = trial.scale {
+            self.set_output_scale(scale);
+        }
+        self.send_monitor(&["monitor.current", "monitor.trial", SCALE_KEY]);
+    }
+
+    /// The scale in use.
+    fn scale_in_use(&self) -> f64 {
+        self.output.as_ref().map_or(1.0, crate::output::scale_of)
+    }
+
+    /// Settings asks for a scale: applied at once, on trial unless it is the one in
+    /// use (then only saved).
+    fn try_scale(&mut self, value: &str) -> Result<(), Refusal> {
+        let wanted = parse_scale(value).ok_or(Refusal::InvalidValue)?;
+        if self.output.is_none() {
+            return Err(Refusal::InvalidValue);
+        }
+        let current = self.scale_in_use();
+        let on_trial = self.monitor.trial.and_then(|t| t.scale);
+        if wanted == current {
+            if on_trial.is_none() {
+                self.save_monitor_scale();
+            }
+            return Ok(());
+        }
+        let kept = on_trial.unwrap_or(current);
+        self.set_output_scale(wanted);
+        tracing::info!(scale = wanted, from = kept, "scale on trial");
+        if wanted == kept {
+            // Back where it was: nothing left to keep of the scale.
+            self.end_trial_part(|t| t.scale = None);
+        } else {
+            self.start_trial(|t| t.scale = Some(kept))?;
+        }
+        self.send_monitor(&[SCALE_KEY, "monitor.trial"]);
+        Ok(())
+    }
+
+    /// Saves the scale in use as the one to start at.
+    fn save_monitor_scale(&mut self) {
+        let text = scale_text(self.scale_in_use());
+        if self.settings.values.monitor_scale == text {
+            return;
+        }
+        self.settings.values.monitor_scale = text.into();
+        self.save_settings();
     }
 
     fn save_monitor_choice(&mut self, choice: Choice) {

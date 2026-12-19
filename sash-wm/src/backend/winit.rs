@@ -24,7 +24,7 @@ use smithay::{
         winit::{self, WinitEvent, WinitGraphicsBackend},
     },
     input::pointer::CursorImageStatus,
-    output::Output,
+    output::{Output, OutputModeSource},
     reexports::{
         calloop::{
             EventLoop, LoopHandle,
@@ -161,8 +161,9 @@ pub fn start(
 
     let size = backend.window_size();
     let output = output::create(state, "nested", size);
-    // Its scale (debug builds: SASH_DEBUG_SCALE) and the layout on its logical size.
-    state.set_output_scale(output::chosen_scale());
+    // Its scale (debug builds: SASH_DEBUG_SCALE) and the layout on its logical size;
+    // the kept scale is applied with the settings, before any client connects.
+    state.set_output_scale(output::chosen_scale(1.0));
     state.set_window_size(size.w, size.h);
     let nested = Rc::new_cyclic(|this| {
         RefCell::new(Nested {
@@ -454,10 +455,17 @@ impl Nested {
     fn render(&mut self, state: &Sash) -> Result<FrameTimes, Box<dyn std::error::Error>> {
         self.apply_cursor(state);
         let start = Instant::now();
+        // The scale changed while running (the Scale setting, S3): the tracker places
+        // every element at the new one, all of it drawn again.
+        let scale = state.output_scale();
+        if let OutputModeSource::Static { scale: was, .. } = self.damage.mode()
+            && was.x != scale
+        {
+            self.damage = damage_tracker(self.backend.window_size(), scale);
+        }
         let age = self.backend.buffer_age().unwrap_or(0);
         let damage = {
             let (renderer, mut framebuffer) = self.backend.bind()?;
-            let scale = state.output_scale();
             let mut elements = render::cursor_elements(state, renderer, scale);
             elements.extend(render::output_elements(state, renderer, scale));
             let result = self.damage.render_output(

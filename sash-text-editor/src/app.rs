@@ -982,11 +982,10 @@ impl EditorApp {
             return;
         }
         let w = &self.windows[i];
-        let (pw, ph) = (
-            (w.size.0 as f32 * w.scale) as i32,
-            (w.size.1 as f32 * w.scale) as i32,
-        );
-        let region = self.glass.then(|| (Rect::new(0, 0, pw, ph), WINDOW_RADIUS));
+        // sash_blur_v1 is in logical pixels.
+        let region = self
+            .glass
+            .then(|| (Rect::new(0, 0, w.size.0, w.size.1), WINDOW_RADIUS));
         ctl.set_blur(w.surface, region);
     }
 

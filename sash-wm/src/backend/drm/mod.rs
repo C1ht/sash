@@ -368,8 +368,9 @@ pub fn start(
         "output"
     );
     let output = output::create_physical(state, &name, size_mm, drm_mode.into());
-    // Its scale (debug builds: SASH_DEBUG_SCALE) and the layout on its logical size.
-    state.set_output_scale(output::chosen_scale());
+    // Its scale (debug builds: SASH_DEBUG_SCALE) and the layout on its logical size;
+    // the kept scale is applied with the settings, before any client connects.
+    state.set_output_scale(output::chosen_scale(1.0));
     // sash-wm draws the arrow here (cursor plane or composited).
     state.draws_named_cursor = true;
     // The theme's default shape is loaded at startup; every other one on first use.

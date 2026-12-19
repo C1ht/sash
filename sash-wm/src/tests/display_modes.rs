@@ -335,3 +335,208 @@ fn the_panel_and_identify() {
         assert_eq!(value(&settings, "monitor.connector"), "");
     });
 }
+
+/// Asks the server for one value.
+fn on_server<T: Send + 'static>(
+    server: &super::harness::Remote,
+    f: impl FnOnce(&mut Harness) -> T + Send + 'static,
+) -> T {
+    let (tx, rx) = std::sync::mpsc::channel();
+    server.on_server(move |h| {
+        let _ = tx.send(f(h));
+    });
+    rx.recv().unwrap()
+}
+
+/// The scale (Scale S3): Settings sets `monitor.scale`; it applies at once (the output's
+/// scale and its logical size), goes back by itself unless kept, and only a kept scale
+/// is saved; anything but the five scales is refused, and only Settings may set it.
+#[test]
+fn a_tried_scale_goes_back_unless_kept_and_only_a_kept_scale_is_saved() {
+    let dir = std::env::temp_dir().join(format!("sash-scale-test-{}", std::process::id()));
+    let path = dir.join("sash/settings");
+    let (mut harness, calls) = harness(Duration::from_millis(600));
+    harness.server.state.settings.path = Some(path.clone());
+    let settings = client(&mut harness, Role::Settings);
+    let shell = client(&mut harness, Role::Shell);
+    let saved = path.clone();
+    harness.run_with_remote(move |server| {
+        let mut settings = connect(settings);
+        let mut shell = connect(shell);
+        settings.roundtrip();
+        shell.roundtrip();
+        assert_eq!(value(&settings, "monitor.scale"), "1");
+        let physical = on_server(&server, |h| {
+            let o = h.server.state.output.clone().unwrap();
+            crate::output::physical_size(&o)
+        });
+        let logical = |server: &super::harness::Remote| {
+            on_server(server, |h| {
+                let s = &h.server.state;
+                let size = crate::output::logical_size(s.output.as_ref().unwrap());
+                (s.output_scale(), size.w, size.h)
+            })
+        };
+        let object = settings.events.settings.object.clone().unwrap();
+
+        // Refused: not one of the five, a percentage, the shell.
+        for bad in ["1.3", "125%", "3", "", "1.50"] {
+            object.set("monitor.scale".into(), bad.into());
+        }
+        settings.roundtrip();
+        assert_eq!(settings.events.settings.refused.len(), 5);
+        assert!(
+            settings
+                .events
+                .settings
+                .refused
+                .iter()
+                .all(|(k, r)| k == "monitor.scale" && *r == INVALID)
+        );
+        let shell_object = shell.events.settings.object.clone().unwrap();
+        shell_object.set("monitor.scale".into(), "2".into());
+        shell.roundtrip();
+        assert_eq!(
+            shell.events.settings.refused,
+            [("monitor.scale".into(), READ_ONLY)]
+        );
+        assert_eq!(logical(&server).0, 1.0);
+
+        // 1.5 on trial: the output at 1.5 (its logical size round(physical / 1.5)),
+        // sent to every bound client; back to 1 by itself, nothing saved.
+        object.set("monitor.scale".into(), "1.5".into());
+        settings.roundtrip();
+        shell.roundtrip();
+        assert_eq!(value(&settings, "monitor.trial"), "on");
+        assert_eq!(value(&settings, "monitor.scale"), "1.5");
+        assert_eq!(value(&shell, "monitor.scale"), "1.5");
+        let want = |s: f64| {
+            (
+                s,
+                (f64::from(physical.w) / s).round() as i32,
+                (f64::from(physical.h) / s).round() as i32,
+            )
+        };
+        assert_eq!(logical(&server), want(1.5));
+        // 1.75 during the trial still goes back to 1, the scale before the first try.
+        object.set("monitor.scale".into(), "1.75".into());
+        settings.roundtrip();
+        assert_eq!(logical(&server), want(1.75));
+        wait(&mut settings, "the trial ends", |s| {
+            value(s, "monitor.trial") == "off"
+        });
+        assert_eq!(value(&settings, "monitor.scale"), "1");
+        assert_eq!(logical(&server), want(1.0));
+        assert!(
+            !std::fs::read_to_string(&saved)
+                .unwrap_or_default()
+                .contains("monitor.scale=1.75"),
+            "never saved"
+        );
+
+        // Revert asked for at once.
+        object.set("monitor.scale".into(), "2".into());
+        object.set("monitor.trial".into(), "revert".into());
+        settings.roundtrip();
+        assert_eq!(value(&settings, "monitor.scale"), "1");
+        assert_eq!(value(&settings, "monitor.trial"), "off");
+
+        // 1.25 kept: saved, and the timer no longer goes back.
+        object.set("monitor.scale".into(), "1.25".into());
+        object.set("monitor.trial".into(), "keep".into());
+        settings.roundtrip();
+        assert_eq!(value(&settings, "monitor.trial"), "off");
+        std::thread::sleep(Duration::from_millis(900));
+        settings.roundtrip();
+        assert_eq!(value(&settings, "monitor.scale"), "1.25");
+        assert_eq!(logical(&server), want(1.25));
+        let kept = std::fs::read_to_string(&saved).expect("the state file");
+        assert!(kept.contains("monitor.scale=1.25\n"), "{kept}");
+
+        // The scale in use set again: kept at once, no trial.
+        object.set("monitor.scale".into(), "1.25".into());
+        settings.roundtrip();
+        assert_eq!(value(&settings, "monitor.trial"), "off");
+
+        // A mode and a scale tried together go back together, each to what was kept.
+        object.set("monitor.try".into(), B.text());
+        object.set("monitor.scale".into(), "2".into());
+        settings.roundtrip();
+        assert_eq!(value(&settings, "monitor.current"), B.text());
+        assert_eq!(value(&settings, "monitor.scale"), "2");
+        wait(&mut settings, "the joint trial ends", |s| {
+            value(s, "monitor.trial") == "off"
+        });
+        assert_eq!(value(&settings, "monitor.current"), A.text());
+        assert_eq!(value(&settings, "monitor.scale"), "1.25");
+        assert_eq!(
+            calls.lock().unwrap()[..],
+            [Change::Try(B), Change::Revert(A)]
+        );
+        // And are kept together.
+        object.set("monitor.try".into(), C.text());
+        object.set("monitor.scale".into(), "1.75".into());
+        object.set("monitor.trial".into(), "keep".into());
+        settings.roundtrip();
+        assert_eq!(value(&settings, "monitor.mode"), C.text());
+        let kept = std::fs::read_to_string(&saved).expect("the state file");
+        assert!(kept.contains("monitor.scale=1.75\n"), "{kept}");
+        assert!(kept.contains("monitor.mode=1280x720@60000\n"), "{kept}");
+    });
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Nested (no modes to choose): the scale still changes and goes on trial.
+#[test]
+fn nested_changes_the_scale() {
+    let mut harness = Harness::new();
+    harness.server.state.set_window_size(1280, 800);
+    harness.server.state.monitor.trial_length = Duration::from_secs(30);
+    let settings = client(&mut harness, Role::Settings);
+    harness.run_with_remote(move |server| {
+        let mut settings = connect(settings);
+        settings.roundtrip();
+        let object = settings.events.settings.object.clone().unwrap();
+        object.set("monitor.scale".into(), "1.75".into());
+        settings.roundtrip();
+        assert!(settings.events.settings.refused.is_empty());
+        assert_eq!(value(&settings, "monitor.trial"), "on");
+        assert_eq!(on_server(&server, |h| h.server.state.output_scale()), 1.75);
+        object.set("monitor.trial".into(), "revert".into());
+        settings.roundtrip();
+        assert_eq!(on_server(&server, |h| h.server.state.output_scale()), 1.0);
+    });
+}
+
+/// The state file: a kept scale is read back (and the backends' start applies it);
+/// anything but the five texts is ignored.
+#[test]
+fn the_kept_scale_is_read_back_and_garbage_ignored() {
+    let s = crate::settings::Settings::parse("monitor.scale=1.75\n");
+    assert_eq!(s.monitor_scale, "1.75");
+    assert!(s.serialize().contains("monitor.scale=1.75\n"));
+    assert_eq!(crate::settings::Settings::default().monitor_scale, "1");
+    for bad in [
+        "monitor.scale=1.3",
+        "monitor.scale=175%",
+        "monitor.scale=2.0",
+        "monitor.scale=-1",
+        "monitor.scale=",
+    ] {
+        assert_eq!(
+            crate::settings::Settings::parse(bad).monitor_scale,
+            "1",
+            "{bad}"
+        );
+    }
+    for (text, scale) in [
+        ("1", 1.0),
+        ("1.25", 1.25),
+        ("1.5", 1.5),
+        ("1.75", 1.75),
+        ("2", 2.0),
+    ] {
+        assert_eq!(crate::display_mode::parse_scale(text), Some(scale));
+        assert_eq!(crate::display_mode::scale_text(scale), text);
+    }
+}

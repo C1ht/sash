@@ -2,9 +2,10 @@
 
 //! wl_output: the single output sash-wm shows its windows on.
 //!
-//! Its scale (Scale S1, owner 2026-12-17): 1, 1.25, 1.5, 1.75 or 2. Until the setting
-//! exists (S3) it is 1, or in debug builds what SASH_DEBUG_SCALE says (never compiled
-//! into release builds; tools/check-release.sh proves it). A fractional scale is sent to
+//! Its scale (Scale S1, owner 2026-12-17): 1, 1.25, 1.5, 1.75 or 2. It is the kept
+//! `monitor.scale` setting (Scale S3, display_mode.rs), or in debug builds what
+//! SASH_DEBUG_SCALE says when it is set (never compiled into release builds;
+//! tools/check-release.sh proves it). A fractional scale is sent to
 //! clients as wp_fractional_scale_v1's preferred scale; wl_output.scale and
 //! wl_surface.preferred_buffer_scale carry its ceiling (Smithay's integer scale), so a
 //! client that knows only integer scales draws at 2 and is scaled down. The layout's
@@ -56,16 +57,14 @@ pub fn debug_scale(var: impl Fn(&str) -> Option<String>) -> f64 {
     }
 }
 
-/// The scale the backends give the output: 1 in release builds (the setting is S3).
-pub fn chosen_scale() -> f64 {
+/// The scale to use: `kept` (the Scale setting, S3), or in debug builds SASH_DEBUG_SCALE
+/// when it is set.
+pub fn chosen_scale(kept: f64) -> f64 {
     #[cfg(debug_assertions)]
-    {
-        debug_scale(|name| std::env::var(name).ok())
+    if std::env::var_os("SASH_DEBUG_SCALE").is_some() {
+        return debug_scale(|name| std::env::var(name).ok());
     }
-    #[cfg(not(debug_assertions))]
-    {
-        1.0
-    }
+    kept
 }
 
 /// `scale` as Smithay's output scale: whole scales stay integers (scale 1 as before).

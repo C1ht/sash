@@ -627,7 +627,7 @@ impl Shell {
             screen.set_glass(glass);
         }
         let wallpaper = match own.or(self.wallpaper_pixels.as_ref()) {
-            Some(pixels) => Wallpaper::Pixels(pixels, self.wallpaper_size),
+            Some(pixels) => Wallpaper::Pixels(pixels, self.wallpaper_px),
             None => Wallpaper::StandIn(stand_in.0, stand_in.1),
         };
         screen.draw(canvas, wallpaper);

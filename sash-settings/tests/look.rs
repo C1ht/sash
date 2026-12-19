@@ -1439,8 +1439,8 @@ fn displays_app() -> SettingsApp {
 /// The Displays page (mockup 40): the drawing of the one display (its number, inches
 /// and "main"), the hint that there is nothing to drag, Identify (sent to sash-wm);
 /// "Display 1" with the inches and the connector; resolution and refresh rate as
-/// dropdowns from what sash-wm offers; scale, orientation and variable refresh rate
-/// not available. A choice sends `monitor.try` and leaves the keyboard on its dropdown,
+/// dropdowns from what sash-wm offers; the scale as a dropdown (Scale S3); orientation and
+/// variable refresh rate not available. A choice sends `monitor.try` and leaves the keyboard on its dropdown,
 /// never on Keep; on trial the question takes the drawing's place, and Keep and Go back
 /// send `monitor.trial`; nested shows the size only.
 #[test]
@@ -1462,9 +1462,10 @@ fn displays_resolution_refresh_and_the_trial() {
     }
     assert_eq!(
         shown.iter().filter(|t| *t == "Not available").count(),
-        3,
-        "scale, orientation, variable refresh rate"
+        2,
+        "orientation, variable refresh rate"
     );
+    assert!(shown.iter().any(|t| t == "100%"), "the scale: {shown:?}");
     assert!(named(&app, "Keep the new display settings").is_none());
     let out = press_named(&mut app, "Identify");
     assert_eq!(out.settings, [("monitor.identify", "now".to_owned())]);
@@ -1556,7 +1557,43 @@ fn displays_resolution_refresh_and_the_trial() {
     assert!(shown.iter().any(|t| t == "1280 × 800"));
     assert!(shown.iter().any(|t| t == "Main"), "{shown:?}");
     assert!(named(&app, "Resolution").is_none());
+    assert!(named(&app, "Scale").is_some(), "the scale nested too");
     assert!(app.ui.issues().is_empty(), "{:?}", app.ui.issues());
+}
+
+/// The Scale row (Scale S3, mockup 44's dropdown): 100% to 200%, the scale in use
+/// chosen; a choice sends `monitor.scale`, leaves the keyboard on the dropdown, and
+/// the trial question takes the drawing's place while sash-wm has it on trial.
+#[test]
+fn displays_scale() {
+    let mut app = displays_app();
+    app.values.insert("monitor.scale".into(), "1.25".into());
+    app.rebuild();
+    let _ = draw(&mut app);
+    assert!(texts(&app).iter().any(|t| t == "125%"));
+    let _ = press_named(&mut app, "Scale");
+    let (w, h) = WINDOW;
+    golden("settings-displays-scale-dark-x1", &draw(&mut app), w, h);
+    for label in ["100%", "125%", "150%", "175%", "200%"] {
+        assert!(named(&app, label).is_some(), "{label}");
+    }
+    assert!(app.ui.issues().is_empty(), "{:?}", app.ui.issues());
+    let out = press_named(&mut app, "175%");
+    assert_eq!(out.settings, [("monitor.scale", "1.75".to_owned())]);
+    let _ = draw(&mut app);
+    assert_eq!(
+        app.ui.focused(),
+        named(&app, "Scale"),
+        "back on the dropdown"
+    );
+    // sash-wm's answer: the scale in use, on trial.
+    app.values.insert("monitor.trial".into(), "on".into());
+    app.rebuild();
+    let _ = draw(&mut app);
+    assert!(texts(&app).iter().any(|t| t == "175%"));
+    assert!(named(&app, "Keep the new display settings").is_some());
+    let out = press_named(&mut app, "Go back to the previous display settings");
+    assert_eq!(out.settings, [("monitor.trial", "revert".to_owned())]);
 }
 
 /// The Displays page in the light theme.
@@ -1582,7 +1619,7 @@ fn displays_by_keyboard() {
     let identify = named(&app, "Identify").unwrap();
     app.ui.set_focus(Some(identify));
     let mut order = Vec::new();
-    for _ in 0..7 {
+    for _ in 0..8 {
         let f = app.ui.focused().expect("focus");
         let name = match app.ui.tree().get(f).and_then(|n| n.name()) {
             Some(sash_ui::Text::Own(s)) => s.to_string(),
@@ -1598,6 +1635,7 @@ fn displays_by_keyboard() {
             "Identify",
             "Resolution",
             "Refresh rate",
+            "Scale",
             "Night light",
             "Schedule",
             "Hours",
@@ -3271,5 +3309,28 @@ fn small_window_goldens() {
             w,
             h,
         );
+    }
+}
+
+/// Scale S2: the window drawn the way sash-ui's runtime draws it at a fractional scale
+/// (the tree at its logical size, the canvas at round(logical x scale) pixels with the
+/// scale), at 1.25 and 1.75: the Displays page with the Scale row.
+#[test]
+fn displays_at_fractional_scales() {
+    for (scale, tag) in [(1.25f32, "1_25"), (1.75, "1_75")] {
+        let mut app = displays_app();
+        app.values.insert("monitor.scale".into(), "1.75".into());
+        app.rebuild();
+        let (w, h) = WINDOW;
+        app.set_width(w);
+        View::configure(&mut app.ui, (w, h));
+        let (pw, ph) = sash_ui::app::buffer_size((w, h), f64::from(scale));
+        let mut pixels = vec![0u8; (pw * ph * 4) as usize];
+        let mut canvas = Canvas::new(&mut pixels, pw, ph, Rect::new(0, 0, pw as i32, ph as i32))
+            .expect("canvas")
+            .with_scale(scale);
+        app.ui.draw(&mut canvas);
+        assert!(app.ui.issues().is_empty(), "{:?}", app.ui.issues());
+        golden(&format!("settings-displays-dark-x{tag}"), &pixels, pw, ph);
     }
 }

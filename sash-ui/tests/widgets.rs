@@ -782,7 +782,8 @@ fn goldens_at_scales_1_1_5_and_2() {
         d.ui.pointer(Pointer::Motion { x, y }, ms(0));
         d.ui.advance(ANIMATION);
         assert_named(&d.ui);
-        for scale in [1.0, 1.5, 2.0] {
+        // 1.25 and 1.75: Scale S2.
+        for scale in [1.0, 1.25, 1.5, 1.75, 2.0] {
             let (pixels, w, h) = render(&mut d.ui, scale);
             let tag = format!("{scale}").replace('.', "_");
             common::golden(&format!("widgets-{name}-x{tag}"), &pixels, w, h);

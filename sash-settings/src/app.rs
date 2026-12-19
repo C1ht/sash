@@ -1084,7 +1084,7 @@ impl SettingsApp {
                             }
                         }
                         Some(Target::Set(key, value)) => {
-                            if key == "monitor.try" {
+                            if key == "monitor.try" || key == "monitor.scale" {
                                 self.mode_refused = false;
                                 if let Some(open) = self.open {
                                     self.focus_after = Some(FocusAfter::Opener(open));

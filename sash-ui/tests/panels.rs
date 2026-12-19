@@ -308,10 +308,53 @@ fn glass_is_see_through_and_opaque_without_it() {
 #[test]
 fn panel_goldens_at_scales_1_1_5_and_2() {
     for (name, theme) in [("dark", Theme::dark()), ("light", Theme::light())] {
-        for (scale, tag) in [(1.0, "1"), (1.5, "1_5"), (2.0, "2")] {
+        // 1.25 and 1.75: Scale S2 (sash-ui's surfaces at the output's fractional scale).
+        for (scale, tag) in [
+            (1.0, "1"),
+            (1.25, "1_25"),
+            (1.5, "1_5"),
+            (1.75, "1_75"),
+            (2.0, "2"),
+        ] {
             let mut p = panel(theme);
             let (pixels, w, h) = render(&mut p.ui, scale);
             common::golden(&format!("panels-{name}-x{tag}"), &pixels, w, h);
         }
+    }
+}
+
+/// Scale S2: sash-ui's runtime gives an app logical sizes (its tree stays at scale 1)
+/// and only the canvas carries the scale. The pixels are those of a tree set to the
+/// scale, at every scale the output may have; the tree's damage stays logical.
+#[test]
+fn a_tree_at_scale_1_draws_on_a_scaled_canvas_as_a_scaled_tree() {
+    for scale in [1.0, 1.25, 1.5, 1.75, 2.0] {
+        let mut scaled = panel(Theme::dark());
+        let (want, w, h) = render(&mut scaled.ui, scale);
+        let mut logical = panel(Theme::dark());
+        sash_ui::View::configure(&mut logical.ui, (W as u32, H as u32));
+        assert_eq!(logical.ui.scale(), 1.0);
+        let full = to_device(Rect::sized(W, H), scale);
+        assert_eq!((full.w as u32, full.h as u32), (w, h));
+        let mut pixels = vec![0; (w * h * 4) as usize];
+        let mut canvas = Canvas::new(&mut pixels, w, h, full)
+            .expect("canvas")
+            .with_scale(scale);
+        canvas.clear();
+        logical.ui.draw(&mut canvas);
+        assert!(pixels == want, "x{scale}: the pixels differ");
+        let id = logical.toggle;
+        let rect = logical.ui.tree().get(id).expect("toggle").rect();
+        let (x, y) = centre(&logical.ui, id);
+        logical.ui.take_damage();
+        logical.ui.pointer(sash_ui::Pointer::Press { x, y }, ms(0));
+        let damage = logical.ui.take_damage();
+        let bounds = Rect::sized(W, H);
+        assert!(
+            damage.rects().iter().all(|r| r.intersect(&bounds) == *r)
+                && damage.rects().iter().any(|r| r.intersect(&rect) == rect),
+            "x{scale}: logical damage around {rect:?}: {:?}",
+            damage.rects()
+        );
     }
 }

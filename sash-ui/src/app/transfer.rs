@@ -45,6 +45,7 @@ use smithay_client_toolkit::reexports::{
     },
 };
 
+use smithay_client_toolkit::reexports::protocols::wp::viewporter::client::wp_viewport::WpViewport;
 use smithay_client_toolkit::shm::slot::Buffer;
 
 use super::{App, Event, Inner, SurfaceId};
@@ -80,15 +81,17 @@ impl std::fmt::Debug for Transfer {
 
 /// The picture that follows the pointer during a drag (a wl_surface with the
 /// dnd_icon role): premultiplied RGBA as a `Canvas` draws it, `width` x `height`
-/// buffer pixels at the integer buffer `scale`. `hotspot` is the point of the picture
-/// (logical, from its top left) that sits under the pointer. Its Debug shows the size
-/// only.
-#[derive(Clone, PartialEq, Eq)]
+/// buffer pixels for a picture of `size` logical pixels at `scale` (Scale S2: a
+/// fractional scale is shown through a viewport, a whole one as the buffer scale).
+/// `hotspot` is the point of the picture (logical, from its top left) that sits under
+/// the pointer. Its Debug shows the size only.
+#[derive(Clone, PartialEq)]
 pub struct DragIcon {
     pub pixels: Vec<u8>,
     pub width: u32,
     pub height: u32,
-    pub scale: i32,
+    pub size: (i32, i32),
+    pub scale: f64,
     pub hotspot: (i32, i32),
 }
 
@@ -103,22 +106,27 @@ impl std::fmt::Debug for DragIcon {
 }
 
 impl DragIcon {
-    /// Draws `ui` (sized to `size`, logical) into a drag picture at buffer `scale`
-    /// (at least 1). None for an empty size.
+    /// Draws `ui` (sized to `size`, logical) into a drag picture at `scale` (the
+    /// surface's, `Ctl::scale`; anything not finite or under 1 is 1). None for an empty
+    /// size.
     pub fn from_ui(
         ui: &mut crate::ui::Ui,
         size: (i32, i32),
-        scale: i32,
+        scale: f64,
         hotspot: (i32, i32),
     ) -> Option<Self> {
-        let scale = scale.max(1);
+        let scale = if scale.is_finite() && scale >= 1.0 {
+            scale
+        } else {
+            1.0
+        };
         if size.0 <= 0 || size.1 <= 0 {
             return None;
         }
         ui.set_scale(scale as f32);
         ui.set_transparent();
         ui.resize(size.0, size.1);
-        let (width, height) = ((size.0 * scale) as u32, (size.1 * scale) as u32);
+        let (width, height) = super::scaling::buffer_size((size.0 as u32, size.1 as u32), scale);
         let mut pixels = vec![0u8; (width * height * 4) as usize];
         let mut canvas = crate::canvas::Canvas::new(
             &mut pixels,
@@ -133,6 +141,7 @@ impl DragIcon {
             pixels,
             width,
             height,
+            size,
             scale,
             hotspot,
         })
@@ -227,8 +236,9 @@ pub(super) struct Transfers {
     accept: Vec<String>,
     writers: Arc<AtomicUsize>,
     arrived: channel::Sender<Arrived>,
-    /// The drag picture's surface and buffer while the app's drag lasts.
-    icon: Option<(WlSurface, Buffer)>,
+    /// The drag picture's surface, buffer and viewport (a fractional scale) while the
+    /// app's drag lasts.
+    icon: Option<(WlSurface, Buffer, Option<WpViewport>)>,
 }
 
 impl Transfers {
@@ -286,7 +296,10 @@ impl Transfers {
 
     /// The drag picture goes (its drag ended, or a new one starts).
     fn drop_icon(&mut self) {
-        if let Some((surface, buffer)) = self.icon.take() {
+        if let Some((surface, buffer, viewport)) = self.icon.take() {
+            if let Some(v) = viewport {
+                v.destroy();
+            }
             surface.destroy();
             drop(buffer);
         }
@@ -527,8 +540,17 @@ impl<A: App> Inner<A> {
         // the compositor adds every offset to the last.
         if let Some((surface, buffer, icon)) = picture {
             let (hx, hy) = icon.hotspot;
-            if icon.scale > 1 {
-                surface.set_buffer_scale(icon.scale);
+            // A whole scale as the buffer scale; a fractional one through a viewport
+            // at the picture's logical size (else drawn as it is, larger).
+            let mut viewport = None;
+            if icon.scale.fract() == 0.0 {
+                if icon.scale > 1.0 {
+                    surface.set_buffer_scale(icon.scale as i32);
+                }
+            } else if let Some(g) = &self.scaling {
+                let v = g.viewport(&surface, &self.qh);
+                v.set_destination(icon.size.0.max(1), icon.size.1.max(1));
+                viewport = Some(v);
             }
             if buffer.attach_to(&surface).is_ok() {
                 if surface.version() >= 5 {
@@ -540,7 +562,7 @@ impl<A: App> Inner<A> {
                 surface.damage_buffer(0, 0, icon.width as i32, icon.height as i32);
                 surface.commit();
             }
-            self.transfers.icon = Some((surface, buffer));
+            self.transfers.icon = Some((surface, buffer, viewport));
         }
         let _ = self.conn.flush();
     }

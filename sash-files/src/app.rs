@@ -265,7 +265,12 @@ pub struct FilesApp {
     values: HashMap<String, String>,
     glass: bool,
     blur: bool,
+    /// The scale the tree's sizes are divided by (tests set it; 1 under sash-ui's
+    /// runtime, which hands every app logical sizes).
     pub scale: f32,
+    /// The scale the window is drawn at (`Ctl::scale`; tests: `set_scale`), for the
+    /// pictures made ahead of drawing (thumbnails, the drag picture).
+    pixel_scale: f32,
     /// Logical window size.
     size: (i32, i32),
     home: Option<PathBuf>,
@@ -470,6 +475,7 @@ impl FilesApp {
             glass: false,
             blur: false,
             scale: 1.0,
+            pixel_scale: 1.0,
             size: (WINDOW.0 as i32, WINDOW.1 as i32),
             home,
             trash,
@@ -1357,10 +1363,8 @@ impl FilesApp {
         if !ctl.has_blur() {
             return;
         }
-        let (w, h) = (
-            (self.size.0 as f32 * self.scale) as i32,
-            (self.size.1 as f32 * self.scale) as i32,
-        );
+        // sash_blur_v1 is in logical pixels.
+        let (w, h) = self.size;
         let region = self.glass.then(|| (Rect::new(0, 0, w, h), WINDOW_RADIUS));
         ctl.set_blur(surface, region);
     }
@@ -1375,6 +1379,7 @@ impl FilesApp {
 
     pub fn set_scale(&mut self, scale: f32) {
         self.scale = scale;
+        self.pixel_scale = scale;
         self.ui.set_scale(scale);
         self.rebuild();
     }
@@ -1981,13 +1986,13 @@ impl FilesApp {
     ) -> Option<Rc<dyn sash_ui::tree::PictureSource>> {
         let key = ThumbKey {
             path: path.to_path_buf(),
-            width: (size.0 as f32 * self.scale).round() as u32,
-            height: (size.1 as f32 * self.scale).round() as u32,
+            width: (size.0 as f32 * self.pixel_scale).round() as u32,
+            height: (size.1 as f32 * self.pixel_scale).round() as u32,
         };
         if let Some(found) = self.thumbs.get(&key) {
             return found
                 .clone()
-                .map(|p| Rc::new(ThumbPicture(p, (key.width, key.height))) as Rc<_>);
+                .map(|p| Rc::new(ThumbPicture::new(p, (key.width, key.height))) as Rc<_>);
         }
         if self.thumbs_asked.insert(key.clone())
             && let Some(io) = &self.io
@@ -2118,7 +2123,7 @@ impl FilesApp {
             along(at.0, shown.x, shown.w),
             DRAG_BADGE_OUT + along(at.1, shown.y, shown.h),
         );
-        let scale = (self.scale.ceil() as i32).max(1);
+        let scale = f64::from(self.pixel_scale);
         sash_ui::app::DragIcon::from_ui(&mut ui, (size, size), scale, hotspot)
     }
 
@@ -3427,6 +3432,7 @@ impl App for FilesApp {
                     (size.1 as f32 / self.scale) as i32,
                 );
                 self.size = logical;
+                self.pixel_scale = ctl.scale(surface) as f32 * self.scale;
                 View::configure(&mut self.ui, size);
                 self.clamp_top();
                 self.rebuild();

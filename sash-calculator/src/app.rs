@@ -1355,10 +1355,8 @@ impl CalcApp {
         if !ctl.has_blur() {
             return;
         }
-        let (w, h) = (
-            (self.size.0 as f32 * self.scale) as i32,
-            (self.size.1 as f32 * self.scale) as i32,
-        );
+        // sash_blur_v1 is in logical pixels.
+        let (w, h) = self.size;
         let region = self.glass.then(|| (Rect::new(0, 0, w, h), WINDOW_RADIUS));
         ctl.set_blur(surface, region);
     }

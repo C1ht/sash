@@ -656,11 +656,41 @@ pub fn dimensions_of(head: &[u8]) -> Option<(u32, u32)> {
 }
 
 /// A thumbnail as a picture source for the toolkit (drawn at the size it was made).
-pub struct ThumbPicture(pub Rc<Vec<u8>>, pub (u32, u32));
+pub struct ThumbPicture(
+    pub Rc<Vec<u8>>,
+    pub (u32, u32),
+    /// The last scaled copy (a place a pixel or two off the thumbnail's size).
+    std::cell::RefCell<Option<Scaled>>,
+);
+
+/// A thumbnail scaled to a place: its size and pixels.
+type Scaled = ((u32, u32), Rc<Vec<u8>>);
+
+impl ThumbPicture {
+    pub fn new(pixels: Rc<Vec<u8>>, size: (u32, u32)) -> Self {
+        Self(pixels, size, std::cell::RefCell::new(None))
+    }
+}
 
 impl sash_ui::tree::PictureSource for ThumbPicture {
+    /// The thumbnail as made; scaled to cover the place when that is a pixel or two
+    /// off (each edge of a place is rounded on its own at a fractional scale).
     fn raster(&self, width: u32, height: u32) -> Option<Rc<Vec<u8>>> {
-        ((width, height) == self.1).then(|| self.0.clone())
+        if (width, height) == self.1 {
+            return Some(self.0.clone());
+        }
+        if let Some((size, pixels)) = &*self.2.borrow()
+            && *size == (width, height)
+        {
+            return Some(pixels.clone());
+        }
+        let scaled = Rc::new(sash_ui::wallpaper::cover_pixels(
+            &self.0,
+            self.1,
+            (width, height),
+        )?);
+        *self.2.borrow_mut() = Some(((width, height), scaled.clone()));
+        Some(scaled)
     }
 }
 

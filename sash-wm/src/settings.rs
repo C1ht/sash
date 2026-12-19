@@ -142,6 +142,9 @@ pub struct Settings {
     /// The kept monitor mode (display_mode.rs): "automatic" (the M9 rule) or
     /// "WxH@mHz". Changed only through a kept trial, never by a plain set.
     pub monitor_mode: String,
+    /// The kept output scale (Scale S3): "1", "1.25", "1.5", "1.75" or "2" (default
+    /// "1"). Changed only through a kept trial, never by a plain set.
+    pub monitor_scale: String,
     /// Night light (owner, 2026-12-14; night_light.rs): off, on or scheduled, the
     /// schedule's ends in minutes after midnight, the warmth in kelvin.
     pub night_light: crate::night_light::Mode,
@@ -230,6 +233,7 @@ impl Default for Settings {
             night_light_to: crate::night_light::DEFAULT_TO,
             night_light_warmth: crate::night_light::DEFAULT_WARMTH,
             monitor_mode: "automatic".into(),
+            monitor_scale: "1".into(),
             software_online: true,
             calculator_online: true,
             media_online: true,
@@ -915,6 +919,12 @@ impl Settings {
                     }
                     continue;
                 }
+                if key == crate::display_mode::SCALE_KEY {
+                    if crate::display_mode::parse_scale(value).is_some() {
+                        settings.monitor_scale = value.into();
+                    }
+                    continue;
+                }
                 let _ = settings.set(key, value);
             }
         }
@@ -927,6 +937,7 @@ impl Settings {
             .filter_map(|k| self.get(k).map(|v| format!("{k}={v}\n")))
             .collect();
         text.push_str(&format!("monitor.mode={}\n", self.monitor_mode));
+        text.push_str(&format!("monitor.scale={}\n", self.monitor_scale));
         text
     }
 }
@@ -1052,6 +1063,10 @@ impl Sash {
         for key in KEYS {
             self.apply_setting(key);
         }
+        // The kept scale (Scale S3); debug builds: SASH_DEBUG_SCALE wins.
+        let kept =
+            crate::display_mode::parse_scale(&self.settings.values.monitor_scale).unwrap_or(1.0);
+        self.set_output_scale(crate::output::chosen_scale(kept));
     }
 
     /// Makes the compositor follow one setting.

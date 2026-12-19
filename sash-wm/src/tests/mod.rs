@@ -63,6 +63,7 @@ mod tiled_resize;
 mod tiling;
 mod titles;
 mod trust;
+mod ui_scale;
 mod usable_area;
 mod widgets;
 mod window_size;

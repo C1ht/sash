@@ -213,7 +213,11 @@ pub struct Shell {
     pub dock: Dock,
     dock_surface: Option<SurfaceId>,
     wallpaper_surface: Option<SurfaceId>,
+    /// The output's size (the wallpaper's surface), logical pixels.
     wallpaper_size: (u32, u32),
+    /// The wallpaper's buffer, pixels (its logical size at the output's scale, Scale
+    /// S2): what the picture, the lock screen's picture and its glass are made at.
+    wallpaper_px: (u32, u32),
     /// Windows by the key sash-ui gave them.
     pub windows: HashMap<u64, Win>,
     /// States that arrived before their window (by identifier).
@@ -648,6 +652,7 @@ impl Shell {
             dock_surface: None,
             wallpaper_surface: None,
             wallpaper_size: (0, 0),
+            wallpaper_px: (0, 0),
             windows: HashMap::new(),
             early_states: HashMap::new(),
             early_workspaces: HashMap::new(),
@@ -1541,7 +1546,7 @@ impl Shell {
     /// never waits for either (the first picture would take a third of a second).
     fn prepare_lock_glass(&mut self, scale: f32) {
         self.lock_scale = scale;
-        let (w, h) = self.wallpaper_size;
+        let (w, h) = self.wallpaper_px;
         if w == 0 || h == 0 {
             return;
         }
@@ -1675,12 +1680,12 @@ impl Shell {
         self.lock_glass = None;
         self.lock_pixels = None;
         self.glass_job = None;
-        if self.wallpaper_path.is_empty() || self.wallpaper_size.0 == 0 {
+        if self.wallpaper_path.is_empty() || self.wallpaper_px.0 == 0 {
             return;
         }
         match sash_ui::wallpaper::load(
             std::path::Path::new(&self.wallpaper_path),
-            self.wallpaper_size,
+            self.wallpaper_px,
         ) {
             Ok(pixels) => self.wallpaper_pixels = Some(pixels),
             Err(err) => {
@@ -2727,12 +2732,12 @@ impl App for Shell {
         } else if Some(surface) == self.wallpaper_surface {
             match &self.wallpaper_pixels {
                 Some(pixels) => {
-                    let (w, h) = self.wallpaper_size;
+                    let (w, h) = self.wallpaper_px;
                     canvas.pixels(pixels, w, h, 0, 0);
                 }
                 None => {
                     let (from, to) = wallpaper::stand_in(self.theme.tokens);
-                    wallpaper::draw_gradient(canvas, self.wallpaper_size, from, to);
+                    wallpaper::draw_gradient(canvas, canvas.size(), from, to);
                 }
             }
             self.prepare_lock_glass(canvas.scale());
@@ -3135,6 +3140,7 @@ impl Shell {
                     }
                 } else if Some(surface) == self.wallpaper_surface {
                     self.wallpaper_size = size;
+                    self.wallpaper_px = sash_ui::app::buffer_size(size, ctl.scale(surface));
                     self.load_wallpaper();
                     self.sync_desktop(ctl);
                 }

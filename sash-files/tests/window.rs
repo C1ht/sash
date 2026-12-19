@@ -992,7 +992,7 @@ fn the_drag_picture() {
             app.set_scale(scale as f32);
             let icon = app.drag_picture(index, at, count).expect("a picture");
             app.set_scale(1.0);
-            assert_eq!(icon.scale, scale);
+            assert_eq!(icon.scale, f64::from(scale));
             assert_eq!(
                 (icon.width, icon.height),
                 (72 * scale as u32, 72 * scale as u32)

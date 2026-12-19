@@ -8,8 +8,10 @@
 //! back to the old one by itself after 15 s unless Keep is pressed (undo, not a dialog;
 //! the timer runs in sash-wm, so a black screen never needs Settings); while it is on
 //! trial, the question takes the drawing's place. Nested, sash-wm shows its window's
-//! size only. Scale, orientation and variable refresh rate say "Not available" (each a
-//! milestone of its own: docs/display-workspaces-investigation.md).
+//! size only. Scale (Scale S3) is a dropdown of 100% to 200% that sets `monitor.scale`:
+//! sash-wm applies it at once and puts it on the same trial as a mode (also nested).
+//! Orientation and variable refresh rate say "Not available" (each a milestone of its
+//! own: docs/display-workspaces-investigation.md).
 //!
 //! Night light (owner, 2026-12-14; sash-wm's night_light.rs): a switch, the schedule
 //! (Always on, or Manual: the hours on a sub-page, half hours written as the clock
@@ -25,6 +27,15 @@ use sash_ui::{Align, Node, NodeId, Paint, Size, Text, TextLevel, TextStyle, cont
 #[allow(unused_imports)]
 use super::*;
 use super::{SettingsApp, Target, hairline};
+
+/// The scales sash-wm offers (`monitor.scale`) and how they are shown.
+const SCALES: [(&str, &str); 5] = [
+    ("1", "100%"),
+    ("1.25", "125%"),
+    ("1.5", "150%"),
+    ("1.75", "175%"),
+    ("2", "200%"),
+];
 
 /// The warmth's three stops, mildest first (sash-wm's values).
 const WARMTH: [(&str, &str); 3] = [("4500", "Mild"), ("4000", "Medium"), ("3400", "Strong")];
@@ -297,8 +308,8 @@ impl SettingsApp {
         self.ui.add(card, Node::spacer());
     }
 
-    /// Resolution and refresh rate (or the window's size, nested), then the rows that
-    /// are not available yet.
+    /// Resolution and refresh rate (or the window's size, nested), the scale, then the
+    /// rows that are not available yet.
     fn display_rows(&mut self, group: NodeId, current: Option<Mode>, on_trial: bool) {
         let modes = self.modes();
         if modes.is_empty() {
@@ -398,8 +409,34 @@ impl SettingsApp {
                 rates,
             );
         }
+        self.ui.add(group, hairline());
+        let scale = match self.value("monitor.scale") {
+            "" => "1",
+            v => v,
+        };
+        let shown = SCALES
+            .iter()
+            .find(|(v, _)| *v == scale)
+            .map_or("", |(_, l)| l);
+        let options = SCALES
+            .iter()
+            .map(|(v, l)| {
+                (
+                    Target::Set("monitor.scale", (*v).into()),
+                    Text::from(*l),
+                    *v == scale,
+                )
+            })
+            .collect();
+        self.dropdown_row(
+            group,
+            "display.scale",
+            "Scale",
+            Some("Size of text and controls"),
+            shown.into(),
+            options,
+        );
         for (title, detail) in [
-            ("Scale", Some("Size of text and controls")),
             ("Orientation", None),
             (
                 "Variable refresh rate",

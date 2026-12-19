@@ -333,15 +333,6 @@ fn grow(r: Rect, by: i32) -> Rect {
     Rect::new(r.x - by, r.y - by, r.w + 2 * by, r.h + 2 * by)
 }
 
-/// A logical rectangle in device pixels (outward).
-fn to_device(r: Rect, scale: f32) -> Rect {
-    let x0 = (r.x as f32 * scale).floor() as i32;
-    let y0 = (r.y as f32 * scale).floor() as i32;
-    let x1 = (r.right() as f32 * scale).ceil() as i32;
-    let y1 = (r.bottom() as f32 * scale).ceil() as i32;
-    Rect::new(x0, y0, x1 - x0, y1 - y0)
-}
-
 fn now_secs() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -642,7 +633,7 @@ impl Desktop {
                         .width(Size::Fixed(THUMB.0))
                         .height(Size::Fixed(THUMB.1))
                         .radius(THUMB_RADIUS)
-                        .picture(Rc::new(ThumbPicture(pixels, (key.width, key.height)))),
+                        .picture(Rc::new(ThumbPicture::new(pixels, (key.width, key.height)))),
                 );
             }
             None => {
@@ -773,18 +764,15 @@ impl Desktop {
         }
     }
 
-    /// What to draw again, device pixels.
+    /// What to draw again, logical pixels (sash-ui's runtime turns them into the
+    /// buffer's, Scale S2).
     pub fn take_damage(&mut self) -> Vec<Rect> {
         let d = self.ui.take_damage();
         self.push_device(d.rects());
-        let s = self.ui.scale();
-        let bounds = Rect::sized(
-            (self.size.0 as f32 * s).ceil() as i32,
-            (self.size.1 as f32 * s).ceil() as i32,
-        );
+        let bounds = Rect::sized(self.size.0, self.size.1);
         std::mem::take(&mut self.damage)
             .into_iter()
-            .map(|r| to_device(r, s).intersect(&bounds))
+            .map(|r| r.intersect(&bounds))
             .filter(|r| !r.is_empty())
             .collect()
     }
@@ -1668,7 +1656,7 @@ impl Desktop {
                 .align(Align::Center),
         );
         self.picture(&mut ui, holder, &item, apps);
-        let scale = (self.ui.scale().ceil() as i32).max(1);
+        let scale = f64::from(self.ui.scale());
         DragIcon::from_ui(&mut ui, (ICON, ICON), scale, (ICON / 2, ICON / 2))
     }
 
@@ -1980,7 +1968,7 @@ impl Desktop {
         } else {
             (ICON / 2, BADGE_OUT + ICON / 2)
         };
-        let scale = (self.ui.scale().ceil() as i32).max(1);
+        let scale = f64::from(self.ui.scale());
         DragIcon::from_ui(&mut ui, (size, size), scale, hotspot)
     }
 
