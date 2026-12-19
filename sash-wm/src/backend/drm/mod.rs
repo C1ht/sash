@@ -1076,8 +1076,9 @@ impl Drm {
         self.record_frame(state, queued, cursor, start.elapsed(), (drawn, committed));
         // Screenshots asked for since the last frame (screenshot.rs): drawn offscreen
         // on the same renderer, between frames; nothing reaches the screen.
-        let (w, h) = self.mode.size();
-        crate::screenshot::serve(state, &mut self.renderer, (w as i32, h as i32).into());
+        // Upright (Orientation): the picture is drawn in the layout's orientation.
+        let size = output::physical_size(&self.output);
+        crate::screenshot::serve(state, &mut self.renderer, size);
         if queued {
             self.queued = Some(QueuedFrame {
                 render_us: start.elapsed().as_micros() as u64,
@@ -1234,8 +1235,8 @@ impl Drm {
                 ],
             );
         }
-        let (w, h) = self.mode.size();
-        crate::record::after_frame(state, &mut self.renderer, (w as i32, h as i32).into());
+        let size = output::physical_size(&self.output);
+        crate::record::after_frame(state, &mut self.renderer, size);
     }
 
     /// Nothing new went on screen: clients still get their frame callbacks, one refresh

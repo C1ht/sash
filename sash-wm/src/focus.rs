@@ -326,6 +326,42 @@ impl Sash {
     }
 }
 
+impl Sash {
+    /// Moves a pointer left outside the layout's logical output (it shrank on an axis:
+    /// a new transform) to the nearest point inside it, as a refresh: never a real
+    /// motion, so keyboard focus and the moved flag stay. Skipped while a grab owns the
+    /// pointer (its next motion is clamped as usual).
+    pub fn keep_pointer_on_output(&mut self) {
+        let Some(pointer) = self.seat.get_pointer() else {
+            return;
+        };
+        let area = self.windows.layout.output();
+        let at = pointer.current_location();
+        let x = at.x.clamp(area.x as f64, (area.x + area.w) as f64 - 1.0);
+        let y = at.y.clamp(area.y as f64, (area.y + area.h) as f64 - 1.0);
+        if (x, y) == (at.x, at.y) || pointer.is_grabbed() {
+            return;
+        }
+        let location = (x, y).into();
+        let (window, target) = self.pointer_hit(location);
+        self.focus.under = (self.focus.generation, window);
+        let previous = pointer.current_focus();
+        let motion = MotionEvent {
+            location,
+            serial: SERIAL_COUNTER.next_serial(),
+            time: self.focus.last_time,
+        };
+        self.focus.target = target.clone();
+        pointer.motion(self, target, &motion);
+        pointer.frame(self);
+        if pointer.current_focus() != previous {
+            self.pointer_focus_changed();
+        }
+        self.decoration_hover(location);
+        self.request_redraw();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use smithay::input::keyboard::Keysym;

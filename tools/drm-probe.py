@@ -85,6 +85,7 @@ for name, res in [("drmModeGetResources", Res), ("drmModeGetConnectorCurrent", C
 
 OBJECT_PLANE = 0xEEEEEEEE
 OBJECT_CRTC = 0xCCCCCCCC
+OBJECT_CONNECTOR = 0xC0C0C0C0
 CONNECTOR_TYPES = {0: "Unknown", 1: "VGA", 2: "DVI-I", 3: "DVI-D", 4: "DVI-A", 5: "Composite",
                    6: "SVIDEO", 7: "LVDS", 8: "Component", 9: "DIN", 10: "DP", 11: "HDMI-A",
                    12: "HDMI-B", 13: "TV", 14: "eDP", 15: "Virtual", 16: "DSI", 17: "DPI",
@@ -166,6 +167,10 @@ def probe(path):
                   f" {CONNECTION.get(conn.connection, conn.connection)},"
                   f" {conn.mm_width}x{conn.mm_height} mm, {conn.count_modes} modes,"
                   f" encoder {conn.encoder_id}")
+            # Variable refresh rate (read-only): the connector's vrr_capable.
+            vprops = props_of(fd, conn.connector_id, OBJECT_CONNECTOR)
+            vrr = vprops.get("vrr_capable")
+            print(f"    vrr_capable: {'missing' if vrr is None else vrr[0]}")
             modes = [conn.modes[j] for j in range(conn.count_modes)]
             modes.sort(key=lambda m: (not m.type & 0x8, -m.hdisplay * m.vdisplay, -m.vrefresh))
             shown = modes if ALL_MODES else modes[:8]
@@ -185,6 +190,9 @@ def probe(path):
             for name in ("GAMMA_LUT_SIZE", "DEGAMMA_LUT_SIZE"):
                 if name in cprops:
                     colour.append(f"{name}={cprops[name][0]}")
+            # Variable refresh rate (read-only): the CRTC's VRR_ENABLED.
+            vrr = cprops.get("VRR_ENABLED")
+            colour.append(f"VRR_ENABLED={'missing' if vrr is None else vrr[0]}")
             print(f"crtc {crtc.crtc_id} (index {i}): {mode}; {', '.join(colour)}")
         planes = drm.drmModeGetPlaneResources(fd)
         if planes:

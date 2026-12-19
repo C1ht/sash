@@ -10,8 +10,11 @@
 //! trial, the question takes the drawing's place. Nested, sash-wm shows its window's
 //! size only. Scale (Scale S3) is a dropdown of 100% to 200% that sets `monitor.scale`:
 //! sash-wm applies it at once and puts it on the same trial as a mode (also nested).
-//! Orientation and variable refresh rate say "Not available" (each a milestone of its
-//! own: docs/display-workspaces-investigation.md).
+//! Orientation (owner, 2026-12-19) is a dropdown of Landscape, Portrait, Landscape
+//! flipped and Portrait flipped that sets `monitor.transform`, on the same trial. The
+//! arrangement drawing keeps the panel's own shape (a portrait drawing of a wide panel
+//! leaves no room for its label). Variable refresh rate says "Not available" (a
+//! milestone of its own: docs/display-workspaces-investigation.md).
 //!
 //! Night light (owner, 2026-12-14; sash-wm's night_light.rs): a switch, the schedule
 //! (Always on, or Manual: the hours on a sub-page, half hours written as the clock
@@ -35,6 +38,15 @@ const SCALES: [(&str, &str); 5] = [
     ("1.5", "150%"),
     ("1.75", "175%"),
     ("2", "200%"),
+];
+
+/// The orientations sash-wm offers (`monitor.transform`) and how they are shown
+/// (PROPOSAL wording: docs/design.md).
+const ORIENTATIONS: [(&str, &str); 4] = [
+    ("normal", "Landscape"),
+    ("90", "Portrait"),
+    ("180", "Landscape flipped"),
+    ("270", "Portrait flipped"),
 ];
 
 /// The warmth's three stops, mildest first (sash-wm's values).
@@ -436,19 +448,42 @@ impl SettingsApp {
             shown.into(),
             options,
         );
-        for (title, detail) in [
-            ("Orientation", None),
-            (
-                "Variable refresh rate",
-                Some("Smoother motion in games and video"),
-            ),
-        ] {
-            self.ui.add(group, hairline());
-            let row = self.ui.add(group, self.row_node());
-            self.text_pair(row, title, detail);
-            self.ui
-                .add(row, Node::label("Not available").level(TextLevel::Muted));
-        }
+        self.ui.add(group, hairline());
+        let transform = match self.value("monitor.transform") {
+            "" => "normal",
+            v => v,
+        };
+        let shown = ORIENTATIONS
+            .iter()
+            .find(|(v, _)| *v == transform)
+            .map_or("", |(_, l)| l);
+        let options = ORIENTATIONS
+            .iter()
+            .map(|(v, l)| {
+                (
+                    Target::Set("monitor.transform", (*v).into()),
+                    Text::from(*l),
+                    *v == transform,
+                )
+            })
+            .collect();
+        self.dropdown_row(
+            group,
+            "display.orientation",
+            "Orientation",
+            None,
+            shown.into(),
+            options,
+        );
+        self.ui.add(group, hairline());
+        let row = self.ui.add(group, self.row_node());
+        self.text_pair(
+            row,
+            "Variable refresh rate",
+            Some("Smoother motion in games and video"),
+        );
+        self.ui
+            .add(row, Node::label("Not available").level(TextLevel::Muted));
     }
 
     /// The schedule shown: the setting while night light is on, else the one the page

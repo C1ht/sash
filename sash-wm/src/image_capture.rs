@@ -250,12 +250,13 @@ fn buffer_fits(buffer: &WlBuffer, size: (i32, i32)) -> bool {
 }
 
 impl Sash {
-    /// The output's size in buffer pixels (drawn at scale 1, as screenshots are).
+    /// The output's size in buffer pixels, upright (Orientation: a portrait output
+    /// is captured portrait, as screenshots are).
     fn capture_output_size(&self) -> Size<i32, Physical> {
         self.output
             .as_ref()
-            .and_then(|o| o.current_mode())
-            .map(|m| m.size)
+            .filter(|o| o.current_mode().is_some())
+            .map(crate::output::physical_size)
             .unwrap_or_else(|| (1, 1).into())
     }
 

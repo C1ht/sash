@@ -455,6 +455,33 @@ impl Sash {
         }
         self.request_redraw();
     }
+
+    /// The output's transform (Orientation): normal without an output.
+    pub fn output_transform(&self) -> smithay::utils::Transform {
+        self.output.as_ref().map_or(
+            smithay::utils::Transform::Normal,
+            crate::output::transform_of,
+        )
+    }
+
+    /// Sets the output's transform (one of output::TRANSFORMS) and lays out again on
+    /// the new logical size (width and height swap between landscape and portrait).
+    /// The backends see the new transform on their next frame (the DRM compositor reads
+    /// it from the output; the nested window builds its damage tracker again). The
+    /// pointer is kept inside the new logical output; it gets no motion event (a
+    /// change under a still pointer moves no focus), only the surface under it again.
+    pub fn set_output_transform(&mut self, transform: smithay::utils::Transform) {
+        let Some(output) = self.output.clone() else {
+            return;
+        };
+        if crate::output::transform_of(&output) == transform {
+            return;
+        }
+        crate::output::set_transform(&output, transform);
+        self.set_layout_area(crate::output::logical_size(&output));
+        self.keep_pointer_on_output();
+        self.request_redraw();
+    }
 }
 
 fn same_client(

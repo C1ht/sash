@@ -112,10 +112,36 @@ fn classify(err: &(dyn std::error::Error + 'static)) -> Failure {
     }
 }
 
-/// The GL framebuffer of the winit window is upside down relative to the output.
-fn damage_tracker(size: Size<i32, Physical>, scale: f64) -> OutputDamageTracker {
-    OutputDamageTracker::new(size, scale, Transform::Flipped180)
+/// The GL framebuffer of the winit window is upside down relative to the output, and
+/// the output may be turned (Orientation): the tracker draws with the output's
+/// inverse transform followed by a vertical flip.
+fn damage_tracker(size: Size<i32, Physical>, scale: f64, output: Transform) -> OutputDamageTracker {
+    OutputDamageTracker::new(size, scale, window_transform(output))
 }
+
+/// The transform a tracker is given for the window: the tracker draws with its
+/// inverse, which must be the output's inverse transform then a vertical flip (as
+/// matrices: flip times turn; Smithay's GLES renderer applies a transform as its
+/// matrix).
+pub(crate) fn window_transform(output: Transform) -> Transform {
+    let wanted = Transform::Flipped180.matrix() * output.invert().matrix();
+    let draw = ALL_TRANSFORMS
+        .into_iter()
+        .find(|t| t.matrix() == wanted)
+        .unwrap_or(Transform::Flipped180);
+    draw.invert()
+}
+
+const ALL_TRANSFORMS: [Transform; 8] = [
+    Transform::Normal,
+    Transform::_90,
+    Transform::_180,
+    Transform::_270,
+    Transform::Flipped,
+    Transform::Flipped90,
+    Transform::Flipped180,
+    Transform::Flipped270,
+];
 
 /// Sets the EGL swap interval of the window surface to 0.
 ///
@@ -168,7 +194,7 @@ pub fn start(
     let nested = Rc::new_cyclic(|this| {
         RefCell::new(Nested {
             output,
-            damage: damage_tracker(size, state.output_scale()),
+            damage: damage_tracker(size, state.output_scale(), state.output_transform()),
             backend,
             counters: Counters::default(),
             cursor_applied: None,
@@ -238,7 +264,8 @@ impl Nested {
         self.captures += 1;
         let path =
             std::path::Path::new(&dir).join(format!("sash-wm-capture-{}.png", self.captures));
-        let size = self.backend.window_size();
+        // Upright (Orientation).
+        let size = output::physical_size(&self.output);
         let start = std::time::Instant::now();
         match write_png(self.backend.renderer(), state, size, &path) {
             Ok(()) => tracing::info!(
@@ -261,7 +288,7 @@ impl Nested {
                 output::set_size(&self.output, size);
                 state.set_layout_area(output::logical_size(&self.output));
                 state.set_window_size(size.w, size.h);
-                self.damage = damage_tracker(size, state.output_scale());
+                self.damage = damage_tracker(size, state.output_scale(), state.output_transform());
                 self.backend.window().request_redraw();
             }
             WinitEvent::Redraw => {
@@ -325,7 +352,7 @@ impl Nested {
         state.lock_frame_presented(locked);
         state.frame_presented(&self.output);
         // Screenshots asked for since the last frame (screenshot.rs), between frames.
-        let size = self.backend.window_size();
+        let size = output::physical_size(&self.output);
         crate::screenshot::serve(state, self.backend.renderer(), size);
     }
 
@@ -372,7 +399,11 @@ impl Nested {
             })?;
         *self.backend.renderer() = unsafe { GlesRenderer::new(context) }?;
         disable_swap_wait(&mut self.backend)?;
-        self.damage = damage_tracker(self.backend.window_size(), output::scale_of(&self.output));
+        self.damage = damage_tracker(
+            self.backend.window_size(),
+            output::scale_of(&self.output),
+            output::transform_of(&self.output),
+        );
         Ok(())
     }
 
@@ -392,7 +423,11 @@ impl Nested {
                         tracing::info!("renderer retry");
                         record!(server.state, "renderer_retry");
                         let size = nested.backend.window_size();
-                        nested.damage = damage_tracker(size, output::scale_of(&nested.output));
+                        nested.damage = damage_tracker(
+                            size,
+                            output::scale_of(&nested.output),
+                            output::transform_of(&nested.output),
+                        );
                         nested.redraw(&mut server.state);
                     }
                     TimeoutAction::Drop
@@ -424,7 +459,7 @@ impl Nested {
                 ],
             );
         }
-        let size = self.backend.window_size();
+        let size = output::physical_size(&self.output);
         crate::record::after_frame(state, self.backend.renderer(), size);
     }
 
@@ -455,13 +490,18 @@ impl Nested {
     fn render(&mut self, state: &Sash) -> Result<FrameTimes, Box<dyn std::error::Error>> {
         self.apply_cursor(state);
         let start = Instant::now();
-        // The scale changed while running (the Scale setting, S3): the tracker places
-        // every element at the new one, all of it drawn again.
+        // The scale or the transform changed while running (the Scale and Orientation
+        // settings): the tracker places every element anew, all of it drawn again.
         let scale = state.output_scale();
-        if let OutputModeSource::Static { scale: was, .. } = self.damage.mode()
-            && was.x != scale
+        let transform = state.output_transform();
+        if let OutputModeSource::Static {
+            scale: was,
+            transform: was_turned,
+            ..
+        } = self.damage.mode()
+            && (was.x != scale || *was_turned != window_transform(transform))
         {
-            self.damage = damage_tracker(self.backend.window_size(), scale);
+            self.damage = damage_tracker(self.backend.window_size(), scale, transform);
         }
         let age = self.backend.buffer_age().unwrap_or(0);
         let damage = {
@@ -503,5 +543,32 @@ struct FrameTimes {
 impl FrameTimes {
     fn total_us(&self) -> u64 {
         self.render_us + self.submit_us
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The window's tracker: a plain output keeps the vertical flip it always had; a
+    /// turned one draws with its inverse transform, then the flip (as matrices).
+    #[test]
+    fn the_window_transform_is_the_flip_after_the_turn() {
+        assert_eq!(window_transform(Transform::Normal), Transform::Flipped180);
+        for output in crate::output::TRANSFORMS {
+            let draw = window_transform(output).invert();
+            assert_eq!(
+                draw.matrix(),
+                Transform::Flipped180.matrix() * output.invert().matrix(),
+                "{output:?}"
+            );
+            // The tracker's upright size is the output's.
+            let size = Size::<i32, Physical>::from((800, 600));
+            assert_eq!(
+                draw.transform_size(size),
+                output.invert().transform_size(size),
+                "{output:?}"
+            );
+        }
     }
 }

@@ -468,11 +468,12 @@ pub fn fill(
     if !slots.is_empty()
         && let (Some(programs), Some(size)) = (
             programs(renderer),
+            // The upright size (Orientation): the passes draw in the layout's orientation.
             state
                 .output
                 .as_ref()
-                .and_then(|o| o.current_mode())
-                .map(|m| m.size),
+                .filter(|o| o.current_mode().is_some())
+                .map(crate::output::physical_size),
         )
     {
         let sigma = state.blur_strength() * scale.x as f32;

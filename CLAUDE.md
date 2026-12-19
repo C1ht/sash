@@ -2744,6 +2744,26 @@ change this file without the owner's approval.
   screen stays at 1 (it reads no settings); X11 apps stay soft above 1 (known limits).
   Details: docs/plan.md ("Scale S2", "Scale S3").
 
+## Orientation (owner, 2026-12-19)
+
+- `monitor.transform` (normal, 90, 180, 270; default normal), under "monitors" on the
+  closed list; only Settings sets it. Settings > Displays has an Orientation dropdown
+  (Landscape, Portrait, Landscape flipped, Portrait flipped). A new transform applies at
+  once and joins the mode and scale trial (15 s, Keep or Go back; tried together, kept
+  or reverted together); saved only when kept, applied at startup. The login screen
+  stays upright.
+- Everything sash-wm lays out and draws is upright (the mode's size swapped for 90 and
+  270): the layout, gaps, layer-shell, every render element, the blur and every
+  offscreen picture (screenshots and screen capture come out upright); only the frame
+  is turned, by Smithay with the inverse of the output's transform (the nested window
+  composes it with its flip). Absolute pointer positions are turned back; relative
+  motion is unchanged. The DRM cursor stays on its plane (Smithay draws it turned).
+  An output size change (mode, scale, transform) re-configures layer surfaces at once.
+- Clients are told through wl_output.transform only (preferred buffer transform stays
+  normal). Details: docs/plan.md ("Orientation (owner, 2026-12-19), as built").
+- Multi-monitor is next: docs/multi-monitor-plan.md, the owner's answers all as
+  recommended (2026-12-19); M1 is built headless (no second monitor on the owner's desk).
+
 ## GTK theme (owner, 2026-12-17)
 
 - docs/gtk-theme-investigation.md, the owner's answers all as recommended. sash-theme
@@ -2867,6 +2887,8 @@ change this file without the owner's approval.
     hides Recent in the launcher and Files and clears the list once, with Undo)
   - display scale, `monitor.scale` (1, 1.25, 1.5, 1.75, 2; default 1; owner, 2026-12-19,
     "Scale S2 and S3")
+  - orientation, `monitor.transform` (normal, 90, 180, 270; default normal; owner,
+    2026-12-19, "Orientation")
   - scroll speed, `pointer.scroll_speed` (50, 75, 100, 150, 200, 300 percent; default
     100; owner, 2026-12-19): sash-wm scales every client's scrolling (wheel and
     touchpad), Sash's apps, other apps and X11 apps alike; mod+scroll reads it unscaled

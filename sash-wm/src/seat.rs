@@ -14,7 +14,7 @@ use smithay::{
         pointer::{AxisFrame, ButtonEvent, CursorImageStatus, GrabStartData, MotionEvent},
     },
     reexports::wayland_server::protocol::wl_surface::WlSurface,
-    utils::{Logical, Point, SERIAL_COUNTER},
+    utils::{Logical, Point, SERIAL_COUNTER, Size},
 };
 
 use crate::{
@@ -94,6 +94,22 @@ impl Sash {
             time_msec,
             u64::from(time_msec) * 1000,
         );
+    }
+
+    /// An absolute pointer position from a device that points at the panel as it is
+    /// scanned out (a tablet, the nested window, a VM's pointer): `fraction` of the
+    /// panel's width and height. The output's transform (Orientation) turns it back
+    /// into the upright layout's logical output, kept inside it.
+    pub fn pointer_moved_on_panel(&mut self, fraction: Point<f64, Logical>, time_msec: u32) {
+        let area = self.windows.layout.output();
+        let transform = self.output_transform();
+        let panel = transform.transform_size(Size::<f64, Logical>::from((
+            f64::from(area.w),
+            f64::from(area.h),
+        )));
+        let on_panel = Point::<f64, Logical>::from((fraction.x * panel.w, fraction.y * panel.h));
+        let location = crate::output::absolute_to_logical(transform, area, on_panel);
+        self.pointer_moved_to(location, time_msec);
     }
 
     /// One pointer motion: `relative` (accelerated, unaccelerated) goes to relative
@@ -698,13 +714,11 @@ impl Sash {
                 if self.output.is_none() {
                     return;
                 }
-                // The layout's logical output (see `pointer_moved_relative`).
-                let area = self.windows.layout.output();
-                let location = event.position_transformed((area.w, area.h).into())
-                    + Point::<f64, Logical>::from((area.x as f64, area.y as f64));
+                // Where on the panel, as a fraction of its width and height.
+                let on_panel = event.position_transformed((1, 1).into());
                 self.count_pointer_in();
                 record!(self, "pointer_in", "type" => "absolute", "x" => event.x(), "y" => event.y());
-                self.pointer_moved_to(location, event.time_msec());
+                self.pointer_moved_on_panel(on_panel, event.time_msec());
             }
             InputEvent::PointerMotion { event } => {
                 self.count_pointer_in();

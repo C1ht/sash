@@ -1439,8 +1439,8 @@ fn displays_app() -> SettingsApp {
 /// The Displays page (mockup 40): the drawing of the one display (its number, inches
 /// and "main"), the hint that there is nothing to drag, Identify (sent to sash-wm);
 /// "Display 1" with the inches and the connector; resolution and refresh rate as
-/// dropdowns from what sash-wm offers; the scale as a dropdown (Scale S3); orientation and
-/// variable refresh rate not available. A choice sends `monitor.try` and leaves the keyboard on its dropdown,
+/// dropdowns from what sash-wm offers; the scale and the orientation as dropdowns (Scale
+/// S3, Orientation); variable refresh rate not available. A choice sends `monitor.try` and leaves the keyboard on its dropdown,
 /// never on Keep; on trial the question takes the drawing's place, and Keep and Go back
 /// send `monitor.trial`; nested shows the size only.
 #[test]
@@ -1462,10 +1462,14 @@ fn displays_resolution_refresh_and_the_trial() {
     }
     assert_eq!(
         shown.iter().filter(|t| *t == "Not available").count(),
-        2,
-        "orientation, variable refresh rate"
+        1,
+        "variable refresh rate"
     );
     assert!(shown.iter().any(|t| t == "100%"), "the scale: {shown:?}");
+    assert!(
+        shown.iter().any(|t| t == "Landscape"),
+        "the orientation: {shown:?}"
+    );
     assert!(named(&app, "Keep the new display settings").is_none());
     let out = press_named(&mut app, "Identify");
     assert_eq!(out.settings, [("monitor.identify", "now".to_owned())]);
@@ -1558,6 +1562,10 @@ fn displays_resolution_refresh_and_the_trial() {
     assert!(shown.iter().any(|t| t == "Main"), "{shown:?}");
     assert!(named(&app, "Resolution").is_none());
     assert!(named(&app, "Scale").is_some(), "the scale nested too");
+    assert!(
+        named(&app, "Orientation").is_some(),
+        "the orientation nested too"
+    );
     assert!(app.ui.issues().is_empty(), "{:?}", app.ui.issues());
 }
 
@@ -1596,6 +1604,67 @@ fn displays_scale() {
     assert_eq!(out.settings, [("monitor.trial", "revert".to_owned())]);
 }
 
+/// The Orientation row (owner, 2026-12-19): Landscape, Portrait, Landscape flipped and
+/// Portrait flipped, the one in use chosen; a choice sends `monitor.transform`, leaves
+/// the keyboard on the dropdown, and the trial question takes the drawing's place while
+/// sash-wm has it on trial. The drawing keeps the panel's own shape.
+#[test]
+fn displays_orientation() {
+    let mut app = displays_app();
+    app.values.insert("monitor.transform".into(), "180".into());
+    app.rebuild();
+    let _ = draw(&mut app);
+    assert!(texts(&app).iter().any(|t| t == "Landscape flipped"));
+    let _ = press_named(&mut app, "Orientation");
+    let (w, h) = WINDOW;
+    golden(
+        "settings-displays-orientation-dark-x1",
+        &draw(&mut app),
+        w,
+        h,
+    );
+    for label in [
+        "Landscape",
+        "Portrait",
+        "Landscape flipped",
+        "Portrait flipped",
+    ] {
+        assert!(named(&app, label).is_some(), "{label}");
+    }
+    assert!(app.ui.issues().is_empty(), "{:?}", app.ui.issues());
+    let out = press_named(&mut app, "Portrait");
+    assert_eq!(out.settings, [("monitor.transform", "90".to_owned())]);
+    let _ = draw(&mut app);
+    assert_eq!(
+        app.ui.focused(),
+        named(&app, "Orientation"),
+        "back on the dropdown"
+    );
+    // sash-wm's answer: the orientation in use, on trial.
+    app.values.insert("monitor.transform".into(), "90".into());
+    app.values.insert("monitor.trial".into(), "on".into());
+    app.rebuild();
+    let _ = draw(&mut app);
+    assert!(texts(&app).iter().any(|t| t == "Portrait"));
+    assert!(named(&app, "Keep the new display settings").is_some());
+    let out = press_named(&mut app, "Keep the new display settings");
+    assert_eq!(out.settings, [("monitor.trial", "keep".to_owned())]);
+    // Each choice sends its value.
+    for (label, value) in [
+        ("Landscape", "normal"),
+        ("Landscape flipped", "180"),
+        ("Portrait flipped", "270"),
+    ] {
+        app.values.insert("monitor.trial".into(), "off".into());
+        app.rebuild();
+        let _ = draw(&mut app);
+        let _ = press_named(&mut app, "Orientation");
+        let _ = draw(&mut app);
+        let out = press_named(&mut app, label);
+        assert_eq!(out.settings, [("monitor.transform", value.to_owned())]);
+    }
+}
+
 /// The Displays page in the light theme.
 #[test]
 fn displays_in_light() {
@@ -1608,7 +1677,7 @@ fn displays_in_light() {
 }
 
 /// The keyboard through the Displays page, in tab order: Identify, Resolution, Refresh
-/// rate, the night light switch, Schedule, Hours, Warmth; nothing else on the page
+/// rate, Scale, Orientation, the night light switch, Schedule, Hours, Warmth; nothing else on the page
 /// takes a stop.
 #[test]
 fn displays_by_keyboard() {
@@ -1619,7 +1688,7 @@ fn displays_by_keyboard() {
     let identify = named(&app, "Identify").unwrap();
     app.ui.set_focus(Some(identify));
     let mut order = Vec::new();
-    for _ in 0..8 {
+    for _ in 0..9 {
         let f = app.ui.focused().expect("focus");
         let name = match app.ui.tree().get(f).and_then(|n| n.name()) {
             Some(sash_ui::Text::Own(s)) => s.to_string(),
@@ -1636,6 +1705,7 @@ fn displays_by_keyboard() {
             "Resolution",
             "Refresh rate",
             "Scale",
+            "Orientation",
             "Night light",
             "Schedule",
             "Hours",

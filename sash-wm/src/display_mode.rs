@@ -31,10 +31,19 @@
 //! on the same trial as a mode: `monitor.trial` "on", kept or reverted the same way, by
 //! itself after 15 s. One trial covers both: a mode and a scale tried together are kept
 //! or reverted together. Only a kept scale is saved (`monitor.scale` in the state file).
+//!
+//! The orientation (owner, 2026-12-19): sash-wm sends `monitor.transform` (the
+//! transform in use: "normal", "90", "180" or "270"); Settings sets it to one of those.
+//! Like the scale, a new transform applies at once (set_output_transform: the layout on
+//! the swapped logical size, wl_output.transform, the frame turned by the backend) and
+//! joins the same trial; only a kept transform is saved (`monitor.transform`).
 
 use std::time::Duration;
 
-use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
+use smithay::{
+    reexports::calloop::timer::{TimeoutAction, Timer},
+    utils::Transform,
+};
 
 use crate::{
     sash_protocols::settings::sash_settings_v1::{Refusal, SashSettingsV1},
@@ -47,7 +56,7 @@ pub const TRIAL: Duration = Duration::from_secs(15);
 pub const MAX_MODES: usize = 64;
 
 /// The keys sent besides the stored settings, in order.
-pub const KEYS: [&str; 8] = [
+pub const KEYS: [&str; 9] = [
     "monitor.modes",
     "monitor.current",
     "monitor.recommended",
@@ -56,6 +65,7 @@ pub const KEYS: [&str; 8] = [
     "monitor.connector",
     "monitor.size_mm",
     SCALE_KEY,
+    TRANSFORM_KEY,
 ];
 
 /// The scale in use (sent) and the scale asked for (set by Settings).
@@ -79,6 +89,29 @@ pub fn scale_text(scale: f64) -> &'static str {
 
 /// The texts of output::SCALES, in its order.
 const SCALE_TEXTS: [&str; 5] = ["1", "1.25", "1.5", "1.75", "2"];
+
+/// The transform in use (sent) and the transform asked for (set by Settings).
+pub const TRANSFORM_KEY: &str = "monitor.transform";
+
+/// The texts of output::TRANSFORMS, in its order.
+const TRANSFORM_TEXTS: [&str; 4] = ["normal", "90", "180", "270"];
+
+/// A transform's text (`monitor.transform`), one of output::TRANSFORMS; None for any
+/// other text.
+pub fn parse_transform(text: &str) -> Option<Transform> {
+    TRANSFORM_TEXTS
+        .iter()
+        .position(|t| *t == text)
+        .map(|i| crate::output::TRANSFORMS[i])
+}
+
+/// The text of one of output::TRANSFORMS ("normal" for any other value).
+pub fn transform_text(transform: Transform) -> &'static str {
+    crate::output::TRANSFORMS
+        .iter()
+        .position(|t| *t == transform)
+        .map_or(TRANSFORM_TEXTS[0], |i| TRANSFORM_TEXTS[i])
+}
 
 /// Settings asks for the display's number on the screen (never stored, never sent at
 /// bind).
@@ -165,6 +198,9 @@ struct Trial {
     /// The scale in use before the first try (None: no scale is on trial); the scale
     /// in use is the one saved when kept.
     scale: Option<f64>,
+    /// The transform in use before the first try (None: no transform is on trial); the
+    /// transform in use is the one saved when kept.
+    transform: Option<Transform>,
     generation: u64,
 }
 
@@ -240,6 +276,7 @@ impl Sash {
         match key {
             "monitor.mode" => self.settings.values.monitor_mode.clone(),
             SCALE_KEY => scale_text(self.scale_in_use()).into(),
+            TRANSFORM_KEY => transform_text(self.output_transform()).into(),
             _ => self.monitor.value(key),
         }
     }
@@ -312,6 +349,7 @@ impl Sash {
                 None => Err(Refusal::InvalidValue),
             },
             SCALE_KEY => self.try_scale(value),
+            TRANSFORM_KEY => self.try_transform(value),
             "monitor.trial" => match value {
                 "keep" => {
                     self.keep_mode();
@@ -387,7 +425,7 @@ impl Sash {
         Ok(())
     }
 
-    /// Puts a part (the mode or the scale) on trial: a new trial with a new 15 s, or
+    /// Puts a part (the mode, the scale or the transform) on trial: a new trial with a new 15 s, or
     /// the one running, whose time starts again. Refused (and every part reverted)
     /// when no timer can be armed.
     fn start_trial(&mut self, part: impl FnOnce(&mut Trial)) -> Result<(), Refusal> {
@@ -396,6 +434,7 @@ impl Sash {
         let mut trial = self.monitor.trial.unwrap_or(Trial {
             mode: None,
             scale: None,
+            transform: None,
             generation,
         });
         trial.generation = generation;
@@ -424,7 +463,7 @@ impl Sash {
     fn end_trial_part(&mut self, part: impl FnOnce(&mut Trial)) {
         if let Some(trial) = &mut self.monitor.trial {
             part(trial);
-            if trial.mode.is_none() && trial.scale.is_none() {
+            if trial.mode.is_none() && trial.scale.is_none() && trial.transform.is_none() {
                 self.monitor.trial = None;
             }
         }
@@ -439,11 +478,15 @@ impl Sash {
             if trial.scale.is_some() {
                 self.save_monitor_scale();
             }
+            if trial.transform.is_some() {
+                self.save_monitor_transform();
+            }
             self.send_monitor(&["monitor.trial"]);
         }
     }
 
-    /// Ends a trial by going back to the mode and the scale kept before it.
+    /// Ends a trial by going back to the mode, the scale and the transform kept before
+    /// it.
     pub fn revert_mode(&mut self) {
         let Some(trial) = self.monitor.trial.take() else {
             return;
@@ -456,7 +499,10 @@ impl Sash {
         if let Some(scale) = trial.scale {
             self.set_output_scale(scale);
         }
-        self.send_monitor(&["monitor.current", "monitor.trial", SCALE_KEY]);
+        if let Some(transform) = trial.transform {
+            self.set_output_transform(transform);
+        }
+        self.send_monitor(&["monitor.current", "monitor.trial", SCALE_KEY, TRANSFORM_KEY]);
     }
 
     /// The scale in use.
@@ -490,6 +536,48 @@ impl Sash {
         }
         self.send_monitor(&[SCALE_KEY, "monitor.trial"]);
         Ok(())
+    }
+
+    /// Settings asks for a transform: applied at once, on trial unless it is the one in
+    /// use (then only saved).
+    fn try_transform(&mut self, value: &str) -> Result<(), Refusal> {
+        let wanted = parse_transform(value).ok_or(Refusal::InvalidValue)?;
+        if self.output.is_none() {
+            return Err(Refusal::InvalidValue);
+        }
+        let current = self.output_transform();
+        let on_trial = self.monitor.trial.and_then(|t| t.transform);
+        if wanted == current {
+            if on_trial.is_none() {
+                self.save_monitor_transform();
+            }
+            return Ok(());
+        }
+        let kept = on_trial.unwrap_or(current);
+        self.set_output_transform(wanted);
+        tracing::info!(
+            transform = transform_text(wanted),
+            from = transform_text(kept),
+            "orientation on trial"
+        );
+        if wanted == kept {
+            // Back where it was: nothing left to keep of the transform.
+            self.end_trial_part(|t| t.transform = None);
+        } else {
+            self.start_trial(|t| t.transform = Some(kept))?;
+        }
+        self.send_monitor(&[TRANSFORM_KEY, "monitor.trial"]);
+        Ok(())
+    }
+
+    /// Saves the transform in use as the one to start at.
+    fn save_monitor_transform(&mut self) {
+        let text = transform_text(self.output_transform());
+        if self.settings.values.monitor_transform == text {
+            return;
+        }
+        self.settings.values.monitor_transform = text.into();
+        self.save_settings();
     }
 
     /// Saves the scale in use as the one to start at.
@@ -537,6 +625,23 @@ mod tests {
             assert_eq!(Choice::parse(bad), None, "{bad:?}");
         }
         assert_eq!(Choice::parse("automatic"), Some(Choice::Automatic));
+        for (text, transform) in TRANSFORM_TEXTS.iter().zip(crate::output::TRANSFORMS) {
+            assert_eq!(parse_transform(text), Some(transform));
+            assert_eq!(transform_text(transform), *text);
+        }
+        for bad in [
+            "",
+            "Normal",
+            "0",
+            "90 ",
+            "-90",
+            "360",
+            "flipped",
+            "flipped-90",
+        ] {
+            assert_eq!(parse_transform(bad), None, "{bad:?}");
+        }
+        assert_eq!(transform_text(Transform::Flipped90), "normal");
         assert_eq!(
             Choice::parse("1920x1080@60000"),
             Some(Choice::Mode(ModeName {

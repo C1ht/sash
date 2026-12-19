@@ -11,10 +11,18 @@
 //! client that knows only integer scales draws at 2 and is scaled down. The layout's
 //! logical output is round(physical / scale) on each axis, its outer edges pinned to
 //! the physical ones (layout::gaps::Px).
+//!
+//! Its transform (Orientation, owner 2026-12-19): normal, 90, 180 or 270, the kept
+//! `monitor.transform` setting (display_mode.rs). Clients are told through
+//! wl_output.transform. Everything sash-wm lays out and draws is upright: the layout,
+//! the render elements and every offscreen pass (blur, screenshots, screen capture) use
+//! the upright size (`physical_size`: the mode's size, width and height swapped for 90
+//! and 270); only the frame that reaches the display is turned, by Smithay's damage
+//! tracker or DRM compositor, which render with the inverse of the output's transform.
 
 use smithay::{
     output::{Mode, Output, PhysicalProperties, Scale, Subpixel},
-    utils::{Physical, Size, Transform},
+    utils::{Logical, Physical, Size, Transform},
     wayland::output::OutputHandler,
 };
 
@@ -88,11 +96,75 @@ pub fn scale_of(output: &Output) -> f64 {
     output.current_scale().fractional_scale()
 }
 
-/// The output's size in physical pixels (its mode), (0, 0) without one.
-pub fn physical_size(output: &Output) -> Size<i32, Physical> {
+/// The transforms an output may have (`monitor.transform`): Landscape, Portrait (90),
+/// Landscape flipped (180), Portrait flipped (270). No mirrored ones.
+pub const TRANSFORMS: [Transform; 4] = [
+    Transform::Normal,
+    Transform::_90,
+    Transform::_180,
+    Transform::_270,
+];
+
+/// Sets the output's transform (one of TRANSFORMS; any other value sets normal). The
+/// caller sets the layout area again (`logical_size`).
+pub fn set_transform(output: &Output, transform: Transform) {
+    let transform = if TRANSFORMS.contains(&transform) {
+        transform
+    } else {
+        Transform::Normal
+    };
+    output.change_current_state(None, Some(transform), None, None);
+}
+
+/// The output's transform.
+pub fn transform_of(output: &Output) -> Transform {
+    output.current_transform()
+}
+
+/// The output's mode size in physical pixels, as the display scans it out (the panel's
+/// own orientation), (0, 0) without a mode.
+pub fn mode_size(output: &Output) -> Size<i32, Physical> {
     output
         .current_mode()
         .map_or_else(|| (0, 0).into(), |mode| mode.size)
+}
+
+/// The output's size in physical pixels, upright: the mode's size with width and
+/// height swapped for 90 and 270. Everything sash-wm lays out and draws (and every
+/// offscreen picture) uses this size.
+pub fn physical_size(output: &Output) -> Size<i32, Physical> {
+    output.current_transform().transform_size(mode_size(output))
+}
+
+/// A point on the panel as it is scanned out (`panel`, in the panel's own orientation,
+/// of size `panel_size`) as a point of the upright picture: the inverse of what the
+/// frame's transform does (Smithay draws the upright picture with the inverse of the
+/// output's transform, so the output's transform maps the panel back; the GPU test
+/// gpu_orientation_turns_only_the_frame checks the two agree).
+pub fn panel_to_upright<N: smithay::utils::Coordinate, K>(
+    transform: Transform,
+    panel: smithay::utils::Point<N, K>,
+    panel_size: Size<N, K>,
+) -> smithay::utils::Point<N, K> {
+    transform.transform_point_in(panel, &panel_size)
+}
+
+/// An absolute pointer position on the panel (logical pixels in the panel's own
+/// orientation, from the device's 0..1 range) as a point of the layout's logical
+/// output `area`, kept inside it as relative motion is.
+pub fn absolute_to_logical(
+    transform: Transform,
+    area: crate::layout::Rect,
+    on_panel: smithay::utils::Point<f64, Logical>,
+) -> smithay::utils::Point<f64, Logical> {
+    let panel = transform.transform_size(Size::<f64, Logical>::from((
+        f64::from(area.w),
+        f64::from(area.h),
+    )));
+    let upright = panel_to_upright(transform, on_panel, panel);
+    let x = upright.x.clamp(0.0, (f64::from(area.w) - 1.0).max(0.0));
+    let y = upright.y.clamp(0.0, (f64::from(area.h) - 1.0).max(0.0));
+    (f64::from(area.x) + x, f64::from(area.y) + y).into()
 }
 
 /// The output's logical size: round(physical / scale) on each axis.
@@ -135,6 +207,7 @@ pub fn create_physical(state: &mut Sash, name: &str, size_mm: (i32, i32), mode: 
         Some(Scale::Integer(1)),
         Some((0, 0).into()),
     );
+    // The kept transform is applied with the settings (load_settings).
     output.set_preferred(mode);
     state.space.map_output(&output, (0, 0));
     state.output = Some(output.clone());
@@ -157,13 +230,9 @@ pub fn set_mode(output: &Output, mode: Mode) {
     for old in output.modes().into_iter().filter(|old| *old != mode) {
         output.delete_mode(old);
     }
-    // The scale stays as it is (1 when the output is new).
-    output.change_current_state(
-        Some(mode),
-        Some(Transform::Normal),
-        None,
-        Some((0, 0).into()),
-    );
+    // The scale and the transform stay as they are (1 and normal when the output is
+    // new).
+    output.change_current_state(Some(mode), None, None, Some((0, 0).into()));
     output.set_preferred(mode);
 }
 
@@ -221,6 +290,52 @@ mod tests {
         assert!(matches!(o.current_scale(), Scale::Integer(2)));
         set_scale(&o, 1.0);
         assert!(matches!(o.current_scale(), Scale::Integer(1)));
+    }
+
+    /// The transform turns the upright size, survives a mode change and a scale
+    /// change, and only the four offered transforms are taken.
+    #[test]
+    fn the_transform_turns_the_upright_size_and_survives_mode_changes() {
+        let o = output();
+        set_size(&o, (5120, 1440).into());
+        assert_eq!(transform_of(&o), Transform::Normal);
+        set_transform(&o, Transform::_90);
+        assert_eq!(mode_size(&o), (5120, 1440).into());
+        assert_eq!(physical_size(&o), (1440, 5120).into());
+        assert_eq!(logical_size(&o), (1440, 5120).into());
+        set_size(&o, (3440, 1440).into());
+        set_scale(&o, 1.75);
+        assert_eq!(transform_of(&o), Transform::_90, "kept by a mode change");
+        assert_eq!(logical_size(&o), (823, 1966).into());
+        set_transform(&o, Transform::_180);
+        assert_eq!(physical_size(&o), (3440, 1440).into());
+        set_transform(&o, Transform::Flipped90);
+        assert_eq!(transform_of(&o), Transform::Normal, "mirrored: not offered");
+    }
+
+    /// An absolute position on the panel lands in the upright logical output: the
+    /// panel's corners go to the turned corners, kept inside.
+    #[test]
+    fn absolute_positions_are_turned_into_the_upright_output() {
+        use crate::layout::Rect;
+        let area = Rect::new(0, 0, 600, 800);
+        let at = |t, x: f64, y: f64| {
+            let p = absolute_to_logical(t, area, (x, y).into());
+            (p.x, p.y)
+        };
+        // The 800 x 600 panel's top-left and bottom-right.
+        assert_eq!(at(Transform::_90, 0.0, 0.0), (599.0, 0.0));
+        assert_eq!(at(Transform::_90, 800.0, 600.0), (0.0, 799.0));
+        assert_eq!(at(Transform::_270, 0.0, 0.0), (0.0, 799.0));
+        assert_eq!(at(Transform::_270, 100.0, 50.0), (50.0, 700.0));
+        let flat = Rect::new(0, 0, 800, 600);
+        let at = |t, x: f64, y: f64| {
+            let p = absolute_to_logical(t, flat, (x, y).into());
+            (p.x, p.y)
+        };
+        assert_eq!(at(Transform::Normal, 100.0, 50.0), (100.0, 50.0));
+        assert_eq!(at(Transform::_180, 100.0, 50.0), (700.0, 550.0));
+        assert_eq!(at(Transform::Normal, 900.0, -5.0), (799.0, 0.0));
     }
 
     #[cfg(debug_assertions)]

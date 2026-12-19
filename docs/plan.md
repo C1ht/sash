@@ -4011,6 +4011,81 @@ the first-party apps draw at the output's exact scale.
   shows in the frames between a change and its client's buffer at the new scale (S1 draws
   a buffer at an old size as it is, clipped).
 
+## Orientation (owner, 2026-12-19), as built
+
+docs/display-workspaces-investigation.md, section 3, in one step.
+
+- **The setting.** `monitor.transform` (`normal`, `90`, `180`, `270`; default `normal`),
+  under "monitors" on the closed list. sash-wm sends the transform in use with the
+  monitor's keys (display_mode::KEYS, so at bind too); only Settings may set it (the
+  shell gets read-only); anything but the four texts is refused (invalid value). No
+  mirrored transforms.
+- **Live, on trial.** A new transform applies at once (`set_output_transform`: the
+  output's transform, sent to clients as wl_output.transform; the layout on the swapped
+  logical size; layer surfaces placed again and configured; a pointer left outside moved
+  inside as a refresh, never a real motion) and joins the mode and scale trial (one
+  `Trial` with a mode, a scale and a transform part): `monitor.trial` "on", Keep and Go
+  back, back by itself after 15 s. A transform and a scale (or a mode) tried together are
+  kept or reverted together. Nested the transform still changes.
+- **Saved** only when kept, as `monitor.transform=` in the state file, read back strictly;
+  applied at startup with the kept scale (`apply_kept_monitor`) before any client
+  connects. The login screen reads no settings and stays upright.
+- **Upright everywhere but the last step.** `output::physical_size` is now the upright
+  size (the mode's, width and height swapped for 90 and 270; `output::mode_size` is the
+  mode as scanned out). The layout (round(upright / scale), outer edges pinned: exact
+  coverage at every scale and transform), every render element and every offscreen pass
+  use it, so sash-wm's own shaders need no change: the rounded mask and the shape program
+  work in element space (texture and element coordinates), the blur draws what is below
+  into an upright scratch of the upright size (it never reads the framebuffer), titles,
+  bars, the snap preview, the switchers' previews, the dim and the cursor are elements.
+  Only the frame is turned: the DRM compositor and the damage trackers render with the
+  inverse of the output's transform (Smithay). The nested window's tracker composes the
+  turn with its vertical flip (as matrices). Screenshots, the debug capture, the
+  recorder's pictures and screen capture draw at the upright size with no transform, so
+  they come out upright (a portrait output gives a portrait picture; capture sessions
+  send the new size as buffer constraints).
+- **Input.** Relative motion is unchanged (it moves in the upright layout). Absolute
+  positions (tablets, the nested window, a VM's pointer) point at the panel as scanned
+  out: `pointer_moved_on_panel` turns the device's fraction of the panel into the upright
+  output by the output's transform (`output::absolute_to_logical`), kept inside.
+- **The cursor plane.** Kept: Smithay's DRM compositor renders the cursor element into
+  the cursor plane's buffer with the output's transform and places the plane itself (no
+  KMS plane rotation is asked for); when that copy fails the cursor is composited, as
+  before. Not seen on the owner's NVIDIA card yet.
+- **Settings.** Displays has an Orientation dropdown (Landscape, Portrait, Landscape
+  flipped, Portrait flipped; PROPOSAL wording in docs/design.md) in place of "Not
+  available"; a choice sends `monitor.transform`, leaves the keyboard on the dropdown,
+  and the trial question takes the arrangement card's place. The drawing keeps the
+  panel's own shape.
+- **Which way.** Portrait (`90`) draws the picture turned a quarter counter-clockwise on
+  the panel (the upright top along the panel's left edge), the wl_output convention:
+  it is for a monitor turned a quarter clockwise. Portrait flipped is the other way.
+- **Tests.** tests/orientation.rs: the logical output and its pinned edges at every
+  transform x scale x six resolutions; three tiles with exact 13/8 gaps at every
+  transform at 1, 1.5 and 2; a click at panel points lands on the window there (by hand
+  at 800 x 600); a bottom panel (the dock's place) configured as wide as the turned
+  output and the usable area below it; the trial (refused values, read-only for the
+  shell, back by itself, revert, keep and saved, with the scale together); nested; the
+  state file read back and applied; the pointer kept inside. output.rs and winit.rs unit
+  tests. gpu.rs: `gpu_orientation_turns_only_the_frame` (at each transform the upright
+  picture against the CPU reference, the panel's frame through a tracker made from the
+  output against the upright picture turned back pixel by pixel (worst difference 0 at
+  1, also at 1.5), a screenshot equal to the upright picture, and a panel pixel showing a
+  window hit by the absolute pointer path, the nested window's tracker (rows read bottom
+  up) showing the same panel, and at 90 a frame drawn with a kept tracker after a hover
+  equal to a whole new frame) and `gpu_orientation_blur_turns_with_the_frame` (worst 1). Settings: an Orientation golden with its menu open, each choice sends its
+  value, the tab order, and the Displays goldens re-blessed for the new row.
+- **Also fixed.** An output size change (mode, scale or transform) now configures layer
+  surfaces whose size changed (`set_layout_area` calls `update_layers`); before, a layer
+  surface kept its old size until a commit of its own.
+- **Known limits.** The DRM cursor plane under rotation is unverified on hardware; the
+  nested window's turned frame is checked offscreen only, not by eye. Clients are not asked to draw pre-rotated (preferred buffer transform stays
+  normal, so rounded masks keep working; buffer-transformed windows stay square, as
+  before). The login screen stays upright. The 640 x 360 usable-area floor is not turned:
+  a portrait output under 640 logical px wide (1080 px at 200%) reserves no exclusive zone
+  (the dock overlaps windows). X11 apps see the turned size through Xwayland's own output
+  handling (not looked at). The Settings drawing does not turn.
+
 ## Screen sharing (owner, 2026-12-17), as built
 
 docs/capture-x11-investigation.md, section 3, option A, as approved in CLAUDE.md
@@ -5270,3 +5345,12 @@ in both directions as far as each app's content allows.
   (axis_discrete), so a slower speed reaches them through the smooth amount only.
 - Tests: tests/scroll_speed.rs (a window gets 10 scaled to 5, 20 and 30; only the stops
   are accepted; 120ths scaled); sash-settings look (the slider sends 150).
+
+## Multi-monitor build plan (2026-12-19)
+
+- docs/multi-monitor-plan.md turns section 5 of docs/display-workspaces-investigation.md
+  (M1 to M4) into buildable steps: a per-file inventory of single-output assumptions,
+  the data model (monitor-local layouts plus an origin; settings keyed by connector
+  name), behaviour rules with recommendations, sash_shell_v1 version 22 with a
+  per-output object, sub-steps M1.0 to M4.3 with their tests, risks, the CLAUDE.md rules
+  it would change, and 14 questions for the owner. Planning only; nothing is built.

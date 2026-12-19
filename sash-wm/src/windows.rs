@@ -640,6 +640,10 @@ impl Sash {
     pub fn set_layout_area(&mut self, size: Size<i32, Logical>) {
         let surfaces = self.windows.layer_surfaces.clone();
         self.set_output_and_layers(size, surfaces);
+        // Layer surfaces are placed on the new size; those whose size changed get a
+        // configure (a portrait output gives the dock a new width though no commit of
+        // its own asks for one).
+        self.update_layers();
         // The lock surface covers the output.
         self.lock_output_changed(size);
     }

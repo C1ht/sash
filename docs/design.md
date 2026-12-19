@@ -370,7 +370,11 @@ glass; the bar is the window glass (no separate bar tone), title 13/500.
   "Not available" (13 muted) at the row's end. PROPOSAL (Scale S3, 2026-12-19): Scale
   ("Size of text and controls") a dropdown (180, like Refresh rate) of 100%, 125%,
   150%, 175% and 200%; a choice goes on the same trial as a mode (the question in the
-  arrangement card's place). No new value. Night light: the switch row "Warmer
+  arrangement card's place). No new value. PROPOSAL (Orientation, 2026-12-19):
+  Orientation a dropdown (180, like Scale) of Landscape, Portrait, Landscape flipped and
+  Portrait flipped, in place of "Not available"; a choice goes on the same trial; the
+  arrangement drawing keeps the panel's own (landscape) shape whatever the orientation,
+  since a wide panel drawn portrait leaves no room for its label. No new value. Night light: the switch row "Warmer
   colours in the evening", Schedule a dropdown (Always on, Manual), Hours a row that
   opens a sub-page (mockup 47) while the schedule is Manual, Warmth a slider 233 wide
   of three stops with the stop's word as the row's detail. PROPOSAL: while a mode is

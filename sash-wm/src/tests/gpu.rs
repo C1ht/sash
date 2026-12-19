@@ -745,9 +745,21 @@ fn reference_frame(
     contents: &[[f32; 3]],
     scale: f64,
 ) -> crate::tests::reference::Picture {
+    reference_frame_on(state, contents, scale, (800, 600))
+}
+
+/// `reference_frame` on a logical output of `size`.
+#[cfg(debug_assertions)]
+fn reference_frame_on(
+    state: &crate::state::Sash,
+    contents: &[[f32; 3]],
+    scale: f64,
+    size: (i32, i32),
+) -> crate::tests::reference::Picture {
     use crate::tests::reference::{Picture, Window, compose};
     let layout = &state.windows.layout;
-    let area = crate::layout::gaps::Frame::plain(crate::layout::Rect::new(0, 0, 800, 600), scale);
+    let area =
+        crate::layout::gaps::Frame::plain(crate::layout::Rect::new(0, 0, size.0, size.1), scale);
     let mut picture = Picture::new(area.physical, state.theme().page);
     let mut stack = sash_text::TextStack::new();
     for visible in state.visible_windows() {
@@ -3374,4 +3386,406 @@ fn gpu_switcher_previews_before_the_panels_first_buffer() {
         );
     }
     std::mem::forget(held);
+}
+
+/// What the panel shows: the frame drawn as the backends draw it (a damage tracker made
+/// from the output, as the DRM compositor reads it: the output's transform inverted),
+/// into a buffer of the mode's size. RGBA rows of the panel as it is scanned out.
+#[cfg(debug_assertions)]
+fn panel_frame(renderer: &mut GlesRenderer, state: &crate::state::Sash) -> (usize, usize, Vec<u8>) {
+    use smithay::backend::renderer::ExportMem;
+    use smithay::utils::{Buffer, Rectangle};
+    let output = state.output.as_ref().expect("output");
+    let mode = crate::output::mode_size(output);
+    let buffer_size = Size::<i32, Buffer>::from((mode.w, mode.h));
+    let mut target: GlesTexture = renderer
+        .create_buffer(Fourcc::Abgr8888, buffer_size)
+        .expect("offscreen buffer");
+    let elements = render::output_elements(state, renderer, state.output_scale());
+    let mapping = {
+        let mut framebuffer = renderer.bind(&mut target).expect("bind");
+        let mut damage = OutputDamageTracker::from_output(output);
+        damage
+            .render_output(
+                renderer,
+                &mut framebuffer,
+                0,
+                &elements,
+                render::clear_color(state),
+            )
+            .expect("render");
+        renderer
+            .copy_framebuffer(
+                &framebuffer,
+                Rectangle::from_size(buffer_size),
+                Fourcc::Abgr8888,
+            )
+            .expect("copy")
+    };
+    (
+        mode.w as usize,
+        mode.h as usize,
+        renderer.map_texture(&mapping).expect("map").to_vec(),
+    )
+}
+
+/// What the nested window shows: the frame drawn with the winit backend's tracker
+/// (backend::winit::window_transform) into a buffer of the window's size, its rows
+/// reversed (a GL window's framebuffer is bottom up). RGBA rows.
+#[cfg(debug_assertions)]
+fn window_frame(renderer: &mut GlesRenderer, state: &crate::state::Sash) -> Vec<u8> {
+    use smithay::backend::renderer::ExportMem;
+    use smithay::utils::{Buffer, Rectangle};
+    let output = state.output.as_ref().expect("output");
+    let mode = crate::output::mode_size(output);
+    let buffer_size = Size::<i32, Buffer>::from((mode.w, mode.h));
+    let mut target: GlesTexture = renderer
+        .create_buffer(Fourcc::Abgr8888, buffer_size)
+        .expect("offscreen buffer");
+    let elements = render::output_elements(state, renderer, state.output_scale());
+    let mapping = {
+        let mut framebuffer = renderer.bind(&mut target).expect("bind");
+        let mut damage = OutputDamageTracker::new(
+            mode,
+            state.output_scale(),
+            crate::backend::winit::window_transform(crate::output::transform_of(output)),
+        );
+        damage
+            .render_output(
+                renderer,
+                &mut framebuffer,
+                0,
+                &elements,
+                render::clear_color(state),
+            )
+            .expect("render");
+        renderer
+            .copy_framebuffer(
+                &framebuffer,
+                Rectangle::from_size(buffer_size),
+                Fourcc::Abgr8888,
+            )
+            .expect("copy")
+    };
+    let pixels = renderer.map_texture(&mapping).expect("map").to_vec();
+    let row = mode.w as usize * 4;
+    pixels.chunks(row).rev().flatten().copied().collect()
+}
+
+/// The panel's pixel `(x, y)` as the upright picture's pixel (output::panel_to_upright
+/// at the pixel's centre).
+#[cfg(debug_assertions)]
+fn upright_pixel(
+    transform: Transform,
+    (x, y): (usize, usize),
+    (w, h): (usize, usize),
+) -> (usize, usize) {
+    let p = crate::output::panel_to_upright(
+        transform,
+        smithay::utils::Point::<f64, smithay::utils::Logical>::from((
+            x as f64 + 0.5,
+            y as f64 + 0.5,
+        )),
+        Size::from((w as f64, h as f64)),
+    );
+    (p.x.floor() as usize, p.y.floor() as usize)
+}
+
+/// Compares the panel's frame with the upright picture turned back pixel by pixel;
+/// returns the worst difference.
+#[cfg(debug_assertions)]
+fn compare_turned(
+    what: &str,
+    transform: Transform,
+    panel: &(usize, usize, Vec<u8>),
+    upright: &[u8],
+    upright_w: usize,
+    tolerance: u8,
+) -> u8 {
+    let (w, h, pixels) = panel;
+    let mut worst = 0;
+    for y in 0..*h {
+        for x in 0..*w {
+            let (ux, uy) = upright_pixel(transform, (x, y), (*w, *h));
+            let i = (y * w + x) * 4;
+            let j = (uy * upright_w + ux) * 4;
+            let diff = (0..4)
+                .map(|k| pixels[i + k].abs_diff(upright[j + k]))
+                .max()
+                .unwrap_or(0);
+            worst = worst.max(diff);
+            assert!(
+                diff <= tolerance,
+                "{what}: panel pixel {x},{y} is {:?}, the upright picture's {ux},{uy} {:?}",
+                &pixels[i..i + 4],
+                &upright[j..j + 4]
+            );
+        }
+    }
+    worst
+}
+
+#[cfg(debug_assertions)]
+fn save_rgba(name: &str, w: usize, h: usize, pixels: &[u8]) {
+    if let Some(dir) = std::env::var_os(crate::capture::CAPTURE_DIR_VAR) {
+        let png = crate::capture::encode_png(pixels, w as u32, h as u32).expect("png");
+        let path = std::path::Path::new(&dir).join(name);
+        std::fs::write(&path, png).expect("write");
+        println!("wrote {}", path.display());
+    }
+}
+
+/// Orientation (owner, 2026-12-19): at each of the four transforms the 800 x 600 panel
+/// shows the upright picture turned, and only the frame is turned:
+/// - the upright picture (the capture path, also what screenshots and screen capture
+///   draw) is the layout's orientation (600 x 800 for 90 and 270) and matches the CPU
+///   reference over both windows (rounded masks, outline, bar, dim; shm and dmabuf);
+/// - the panel's frame, drawn as the backends draw it, is that picture turned, pixel by
+///   pixel (the rounded-mask and shape shaders under the output's transform);
+/// - a screenshot of the screen is the upright picture;
+/// - an absolute pointer at a panel pixel showing window 2 lands on window 2 (input and
+///   drawing agree on the direction);
+/// - at 1.5 the turned frame still matches the upright picture.
+///   With SASH_CAPTURE_DIR set, writes each panel frame and upright picture.
+///   Run: `cargo test -p sash-wm -- --ignored --nocapture gpu_orientation`.
+#[test]
+#[ignore = "needs a GPU"]
+#[cfg(debug_assertions)]
+fn gpu_orientation_turns_only_the_frame() {
+    let device = EGLDevice::enumerate()
+        .expect("EGL device enumeration")
+        .find(|d| d.render_device_path().is_ok())
+        .expect("a GPU render node");
+    // Safety: the display outlives every context made on it in this test.
+    let display = unsafe { EGLDisplay::new(device) }.expect("EGL display");
+    let new_renderer = || {
+        let context = EGLContext::new(&display).expect("EGL context");
+        unsafe { GlesRenderer::new(context) }.expect("GLES renderer")
+    };
+    let mut client_gpu = new_renderer();
+    let mut harness = rounded_scene(&mut client_gpu, false);
+    let mut gpu = new_renderer();
+    const TOLERANCE: u8 = 3;
+    let contents = [[0.0, 1.0, 0.0], [1.0, 0.0, 0.0]];
+    for transform in crate::output::TRANSFORMS {
+        let name = crate::display_mode::transform_text(transform);
+        {
+            let state = &mut harness.server.state;
+            // Only the output turns: the windows keep their places (window 2 runs off
+            // a portrait output's right edge; only what is shown is compared).
+            state.set_output_transform(transform);
+        }
+        for _ in 0..4 {
+            harness.step();
+        }
+        let state = &harness.server.state;
+        let upright = crate::output::physical_size(state.output.as_ref().unwrap());
+        let (uw, uh) = (upright.w as usize, upright.h as usize);
+        let want = if matches!(transform, Transform::_90 | Transform::_270) {
+            (600, 800)
+        } else {
+            (800, 600)
+        };
+        assert_eq!((uw, uh), want, "{name}: the upright size");
+        let picture = crate::capture::render_rgba(&mut gpu, state, upright).expect("capture");
+        save_rgba(&format!("orientation-{name}-upright.png"), uw, uh, &picture);
+        // The upright picture against the CPU reference, over both windows.
+        let reference = reference_frame_on(state, &contents, 1.0, (want.0 as i32, want.1 as i32));
+        for id in 1..=2u64 {
+            let p = state
+                .windows
+                .layout
+                .frame(crate::layout::WindowId(id), 1.0)
+                .expect("frame")
+                .physical;
+            for y in (p.loc.y - 2..p.loc.y + p.size.h + 2).filter(|y| (0..uh as i32).contains(y)) {
+                for x in
+                    (p.loc.x - 2..p.loc.x + p.size.w + 2).filter(|x| (0..uw as i32).contains(x))
+                {
+                    let i = (y as usize * uw + x as usize) * 4;
+                    let got = [picture[i], picture[i + 1], picture[i + 2]];
+                    let want = reference.at(x, y);
+                    let diff = (0..3).map(|k| want[k].abs_diff(got[k])).max().unwrap_or(0);
+                    assert!(
+                        diff <= TOLERANCE,
+                        "{name}, window {id}: pixel {x},{y} is {got:?}, the reference {want:?}"
+                    );
+                }
+            }
+        }
+        // The panel: the upright picture turned.
+        let panel = panel_frame(&mut gpu, state);
+        assert_eq!((panel.0, panel.1), (800, 600), "{name}: the panel's size");
+        save_rgba(
+            &format!("orientation-{name}-panel.png"),
+            panel.0,
+            panel.1,
+            &panel.2,
+        );
+        let worst = compare_turned(name, transform, &panel, &picture, uw, TOLERANCE);
+        println!("{name}: panel against the upright picture, worst difference {worst}");
+        // The nested window's tracker (its turn composed with the GL window's vertical
+        // flip): its rows read bottom up show the same panel.
+        let window = window_frame(&mut gpu, state);
+        assert!(
+            window == panel.2,
+            "{name}: the nested window shows the panel"
+        );
+        // A screenshot of the screen is the upright picture.
+        let shot = crate::screenshot::take(
+            &mut gpu,
+            state,
+            upright,
+            render::Shot::Screen,
+            crate::layout::Rect::new(0, 0, upright.w, upright.h),
+        )
+        .expect("screenshot");
+        assert_eq!(
+            (shot.width as usize, shot.height as usize),
+            (uw, uh),
+            "{name}: the screenshot is upright"
+        );
+        assert!(
+            shot.pixels == picture,
+            "{name}: the screenshot shows the picture"
+        );
+        // A panel pixel showing window 2's red client: the pointer there is over
+        // window 2.
+        let (pw, ph, pixels) = &panel;
+        let red = (0..*ph)
+            .flat_map(|y| (0..*pw).map(move |x| (x, y)))
+            .find(|&(x, y)| {
+                let i = (y * pw + x) * 4;
+                pixels[i] > 200 && pixels[i + 1] < 40 && pixels[i + 2] < 40
+            })
+            .expect("window 2 on the panel");
+        let fraction = (
+            (red.0 as f64 + 0.5) / *pw as f64,
+            (red.1 as f64 + 0.5) / *ph as f64,
+        );
+        let state = &mut harness.server.state;
+        state.pointer_moved_on_panel(fraction.into(), 0);
+        let at = state.seat.get_pointer().unwrap().current_location();
+        assert_eq!(
+            state.pointer_hit(at).0,
+            Some(crate::layout::WindowId(2)),
+            "{name}: panel pixel {red:?} shows window 2; the pointer went to {at:?}"
+        );
+    }
+    // Frame to frame at 90 with one kept tracker (as the backends draw): a hovered
+    // button's damage, turned, gives the same panel as a whole new frame.
+    {
+        use smithay::backend::renderer::ExportMem;
+        use smithay::utils::{Buffer, Rectangle};
+        harness.server.state.set_output_transform(Transform::_90);
+        harness
+            .server
+            .state
+            .pointer_moved_to((590.0, 790.0).into(), 0);
+        for _ in 0..4 {
+            harness.step();
+        }
+        let output = harness.server.state.output.clone().expect("output");
+        let mode = crate::output::mode_size(&output);
+        let buffer_size = Size::<i32, Buffer>::from((mode.w, mode.h));
+        let mut target: GlesTexture = gpu
+            .create_buffer(Fourcc::Abgr8888, buffer_size)
+            .expect("offscreen buffer");
+        let mut tracker = OutputDamageTracker::from_output(&output);
+        let mut kept_frame = |gpu: &mut GlesRenderer, state: &crate::state::Sash| {
+            let elements = render::output_elements(state, gpu, 1.0);
+            let mut framebuffer = gpu.bind(&mut target).expect("bind");
+            let result = tracker
+                .render_output(
+                    gpu,
+                    &mut framebuffer,
+                    1,
+                    &elements,
+                    render::clear_color(state),
+                )
+                .expect("render");
+            let damaged = result.damage.map_or(0, |d| d.len());
+            let mapping = gpu
+                .copy_framebuffer(
+                    &framebuffer,
+                    Rectangle::from_size(buffer_size),
+                    Fourcc::Abgr8888,
+                )
+                .expect("copy");
+            drop(framebuffer);
+            (damaged, gpu.map_texture(&mapping).expect("map").to_vec())
+        };
+        let _ = kept_frame(&mut gpu, &harness.server.state);
+        // Over window 1's close button (upright).
+        harness
+            .server
+            .state
+            .pointer_moved_to((57.0, 57.0).into(), 0);
+        for _ in 0..2 {
+            harness.step();
+        }
+        let (damaged, kept) = kept_frame(&mut gpu, &harness.server.state);
+        let fresh = panel_frame(&mut gpu, &harness.server.state);
+        println!("90, frame to frame: {damaged} damaged rectangles");
+        assert!(damaged > 0, "the hover drew something");
+        assert!(
+            kept == fresh.2,
+            "the kept tracker's frame is the whole new frame"
+        );
+    }
+    // Scale and transform together: the turned frame is still the upright picture.
+    for transform in [Transform::_90, Transform::_270] {
+        let state = &mut harness.server.state;
+        state.set_output_transform(transform);
+        state.set_output_scale(1.5);
+        state.arrange();
+        for _ in 0..4 {
+            harness.step();
+        }
+        let state = &harness.server.state;
+        let upright = crate::output::physical_size(state.output.as_ref().unwrap());
+        let picture = crate::capture::render_rgba(&mut gpu, state, upright).expect("capture");
+        let panel = panel_frame(&mut gpu, state);
+        let name = format!("{} x1.5", crate::display_mode::transform_text(transform));
+        let worst = compare_turned(
+            &name,
+            transform,
+            &panel,
+            &picture,
+            upright.w as usize,
+            TOLERANCE,
+        );
+        println!("{name}: worst difference {worst}");
+    }
+}
+
+/// Orientation and the blur: the glass window's blur (its passes draw upright, on the
+/// upright size) turns with the frame like everything else.
+/// Run: `cargo test -p sash-wm -- --ignored --nocapture gpu_orientation_blur`.
+#[test]
+#[ignore = "needs a GPU"]
+#[cfg(debug_assertions)]
+fn gpu_orientation_blur_turns_with_the_frame() {
+    let mut harness = blur_scene(crate::layout::Rect::new(100, 150, 400, 500), None);
+    harness.server.state.set_output_transform(Transform::_90);
+    harness.server.state.windows.layout.set_floating_rect(
+        crate::layout::WindowId(4),
+        crate::layout::Rect::new(100, 150, 400, 500),
+    );
+    harness.server.state.arrange();
+    for _ in 0..4 {
+        harness.step();
+    }
+    let state = &harness.server.state;
+    let mut gpu = renderer();
+    let upright = crate::output::physical_size(state.output.as_ref().unwrap());
+    assert_eq!((upright.w, upright.h), (600, 800));
+    let picture = crate::capture::render_rgba(&mut gpu, state, upright).expect("capture");
+    let passes = state.blur.borrow().passes;
+    assert!(passes > 0, "the blur was drawn");
+    save_rgba("orientation-blur-upright.png", 600, 800, &picture);
+    let panel = panel_frame(&mut gpu, state);
+    save_rgba("orientation-blur-panel.png", panel.0, panel.1, &panel.2);
+    let worst = compare_turned("blur", Transform::_90, &panel, &picture, 600, 3);
+    println!("blur at 90: worst difference {worst}, passes {passes}");
 }
