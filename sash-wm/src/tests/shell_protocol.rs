@@ -15,7 +15,7 @@ use super::{
     client::{TestClient, layer::LayerSpec},
     harness::{
         Harness,
-        keys::{ALT, M, SPACE},
+        keys::{ALT, F, M, SHIFT, SPACE, T},
     },
 };
 use crate::{layout::WindowId, seat::BTN_LEFT, trust::Role};
@@ -879,25 +879,30 @@ fn a_window_the_shell_launched_takes_focus_past_the_typing_guard() {
     });
 }
 
-/// Quick settings' Layout switch (owner, 2026-12-15): set_layout floats or tiles every
-/// window on the monitor at once, as float all and tile all do, and the default mode
-/// stays; the layout event says which the monitor is in, after the bind and whenever
-/// it changes (also by a keybind or with no window left).
+/// Quick settings' Layout switch (owner, 2026-12-15; 2026-12-19): set_layout floats or
+/// tiles every window on the monitor at once, as float all and tile all do, and sets the
+/// default mode, so new windows open that way; Settings is told at once. The layout
+/// event is the default mode, after the bind and whenever it changes (also from
+/// Settings); a keybind's float all leaves it.
 #[test]
-fn the_layout_switch_floats_and_tiles_everything() {
+fn the_layout_switch_floats_tiles_and_sets_the_default_mode() {
     use super::sash_client::shell::sash_shell_v1::Layout;
     use crate::layout::Mode;
     let mut harness = Harness::new();
     let stream = privileged(&mut harness, Role::Shell);
+    let settings = privileged(&mut harness, Role::Settings);
     let socket = harness.socket_path();
     harness.run_with_remote(move |server| {
         let mut shell = client(stream);
+        let mut settings = client(settings);
         shell.roundtrip();
+        settings.roundtrip();
         assert_eq!(
             shell.events.shell.layouts,
             [Layout::Tiled],
             "after the bind"
         );
+        assert_eq!(settings.events.settings.values["default_mode"], "tiled");
         let mut apps = TestClient::connect(&socket);
         let _one = apps.map_window();
         let _two = apps.map_window();
@@ -907,26 +912,67 @@ fn the_layout_switch_floats_and_tiles_everything() {
             [Layout::Tiled],
             "no change, nothing sent"
         );
+        // Float all by its keybind: the default mode, and the switch, stay.
+        server.on_server(|h| h.chord(&[ALT, SHIFT, F]));
+        shell.roundtrip();
+        assert_eq!(shell.events.shell.layouts, [Layout::Tiled]);
+        server.on_server(|h| h.chord(&[ALT, SHIFT, T]));
 
         shell.shell().set_layout(Layout::Floating);
         shell.dispatch_until("floating", |e| {
             e.shell.layouts.last() == Some(&Layout::Floating)
         });
+        settings.roundtrip();
+        assert_eq!(
+            settings.events.settings.values["default_mode"], "floating",
+            "Settings shows it at once"
+        );
         server.on_server(|h| {
             assert_eq!(h.mode_of(1), Some(Mode::Floating));
             assert_eq!(h.mode_of(2), Some(Mode::Floating));
-            assert_eq!(h.server.state.windows.layout.default_mode(), Mode::Tiled);
+            assert_eq!(h.server.state.windows.layout.default_mode(), Mode::Floating);
+            assert_eq!(h.server.state.settings.values.default_mode, Mode::Floating);
         });
+        // A new window opens floating.
+        apps.roundtrip();
+        let _three = apps.map_window();
+        apps.roundtrip();
+        server.on_server(|h| assert_eq!(h.mode_of(3), Some(Mode::Floating)));
 
         shell.shell().set_layout(Layout::Tiled);
         shell.dispatch_until("tiled", |e| e.shell.layouts.last() == Some(&Layout::Tiled));
+        settings.roundtrip();
+        assert_eq!(settings.events.settings.values["default_mode"], "tiled");
         server.on_server(|h| {
-            assert_eq!(h.mode_of(1), Some(Mode::Tiled));
-            assert_eq!(h.mode_of(2), Some(Mode::Tiled));
+            for n in 1..=3 {
+                assert_eq!(h.mode_of(n), Some(Mode::Tiled), "window {n}");
+            }
         });
+        apps.roundtrip();
+        let _four = apps.map_window();
+        apps.roundtrip();
+        server.on_server(|h| assert_eq!(h.mode_of(4), Some(Mode::Tiled)));
+
+        // Settings changes the default mode: the switch shows it; no window moves.
+        let object = settings.events.settings.object.clone().unwrap();
+        object.set("default_mode".into(), "floating".into());
+        settings.roundtrip();
+        shell.dispatch_until("floating from Settings", |e| {
+            e.shell.layouts.last() == Some(&Layout::Floating)
+        });
+        server.on_server(|h| assert_eq!(h.mode_of(1), Some(Mode::Tiled)));
+        // Choosing the shown segment again applies it again.
+        shell.shell().set_layout(Layout::Floating);
+        shell.roundtrip();
+        server.on_server(|h| assert_eq!(h.mode_of(1), Some(Mode::Floating)));
         assert_eq!(
             shell.events.shell.layouts,
-            [Layout::Tiled, Layout::Floating, Layout::Tiled]
+            [
+                Layout::Tiled,
+                Layout::Floating,
+                Layout::Tiled,
+                Layout::Floating
+            ]
         );
     });
 }

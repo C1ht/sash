@@ -18,7 +18,7 @@ use super::{
     client::{PopupSpec, TestClient, TestWindow, layer::LayerSpec},
     harness::{
         Harness, Remote,
-        keys::{ALT, H, L, LEFT, RIGHT, SHIFT, TAB, UP},
+        keys::{ALT, F, H, L, LEFT, RIGHT, SHIFT, TAB, UP},
     },
 };
 use crate::{
@@ -209,10 +209,11 @@ fn pointer_grabs_hold_focus() {
             h.pointer_to(500.0, 300.0);
             h.pointer_to(750.0, 500.0);
             assert_eq!(h.server.state.windows.layout.focused(), Some(WindowId(1)));
-            // Shift at release: it stays floating (M19c), then tile-all restores it.
-            h.key(SHIFT, KeyState::Pressed);
+            // mod+F during the drag: it stays floating (owner, 2026-12-19), then
+            // tile-all restores it.
+            h.key(F, KeyState::Pressed);
+            h.key(F, KeyState::Released);
             h.button(BTN_LEFT, ButtonState::Released);
-            h.key(SHIFT, KeyState::Released);
             h.key(ALT, KeyState::Released);
             // Tile it again for the next cases.
             h.server.state.windows.layout.tile_all();

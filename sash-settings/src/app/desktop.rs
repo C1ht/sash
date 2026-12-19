@@ -13,7 +13,7 @@ use sash_ui::controls;
 pub(super) const NEW_WINDOWS: Choice = Choice {
     key: "default_mode",
     title: "New windows open",
-    detail: "Each monitor's windows can still be switched in quick settings",
+    detail: "The Layout switch in quick settings sets this too",
     options: &[("tiled", "Tiled"), ("floating", "Floating")],
 };
 

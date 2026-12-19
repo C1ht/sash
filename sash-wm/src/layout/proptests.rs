@@ -652,19 +652,27 @@ fn apply(layout: &mut MonitorLayout, world: &mut World, op: &Op) {
                 } else {
                     (x, y)
                 };
-                let preview = layout.drop_preview(w, Some(at), origin);
-                let dropped = layout.drop_tile(w, Some(at), origin);
+                // Some drops with no pointer (over a layer surface above the windows).
+                let pointer = (home || y.rem_euclid(5) != 0).then_some(at);
+                // No other tile's cell under the pointer (outside the usable area, or
+                // no pointer): back in its own leaf (owner, 2026-12-19).
+                let over_tile = pointer.is_some_and(|(x, y)| layout.tile_at(x, y).is_some());
+                let preview = layout.drop_preview(w, pointer, origin);
+                let dropped = layout.drop_tile(w, pointer, origin);
                 // The preview comes from the same code as the release; a drop always
-                // tiles (owner, 2026-12-19, R2 and R5: no room check).
+                // tiles (owner, 2026-12-19, R2 and R5: no room check; a dragged tile
+                // stays tiled).
                 assert_eq!(dropped, preview.is_some());
                 assert!(dropped, "a dragged tile always drops");
                 if dropped {
                     assert_eq!(layout.mode(w), Some(Mode::Tiled));
                     let cell = layout.tree().rect_of(w).expect("tiled");
                     assert_eq!(preview.map(|p| p.logical()), Some(layout.inset(cell)));
-                    let inside = (origin.x..origin.x + origin.w).contains(&at.0)
-                        && (origin.y..origin.y + origin.h).contains(&at.1);
-                    if inside {
+                    let inside = pointer.is_some_and(|at| {
+                        (origin.x..origin.x + origin.w).contains(&at.0)
+                            && (origin.y..origin.y + origin.h).contains(&at.1)
+                    });
+                    if inside || !over_tile {
                         assert_eq!(layout.tree().outline(), tree_before, "back in its leaf");
                     }
                 } else {

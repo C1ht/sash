@@ -245,6 +245,15 @@ impl Workspaces {
         }
     }
 
+    /// Tests only: the drop of a dragged tile from before 2026-12-19 on every
+    /// workspace (replays).
+    #[cfg(all(test, feature = "debug-record"))]
+    pub fn set_old_drops(&mut self, on: bool) {
+        for layout in &mut self.list {
+            layout.set_old_drops(on);
+        }
+    }
+
     /// Tests only: the old top-edge rule on every workspace (replays).
     #[cfg(all(test, feature = "debug-record"))]
     pub fn set_strict_top(&mut self, on: bool) {

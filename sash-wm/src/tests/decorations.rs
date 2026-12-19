@@ -381,6 +381,53 @@ fn a_bar_drag_moves_and_snaps_like_mod_drag() {
     });
 }
 
+/// A maximized tile's bar dragged to the left screen edge (the left-half zone's
+/// trigger): it stays a tile (owner, 2026-12-19), dropped at the pointer by the
+/// insertion rule, not snapped, no longer maximized.
+#[test]
+fn a_bar_drag_of_a_maximized_tile_keeps_it_tiled() {
+    let mut harness = Harness::new();
+    let socket = harness.socket_path();
+    harness.run_with_remote(move |server| {
+        let (mut c, w, _d) = decorated(&socket, None);
+        let mut c2 = TestClient::connect(&socket);
+        let _w2 = c2.map_window(); // 1 | 2
+        server.on_server(|h| {
+            h.server.state.focus_window(WindowId(1));
+            // Maximized as the bar's button does; it keeps its leaf.
+            h.server
+                .state
+                .windows
+                .layout
+                .set_maximized(WindowId(1), true);
+            h.server.state.arrange();
+            assert_eq!(h.mode_of(1), Some(Mode::Tiled));
+            assert!(h.server.state.windows.layout.is_maximized(WindowId(1)));
+        });
+        c.roundtrip();
+        c.ack_and_commit(&w);
+        server.on_server(|h| {
+            h.pointer_to(400.0, 15.0);
+            h.button(BTN_LEFT, ButtonState::Pressed);
+            assert!(h.pointer_grabbed(), "a move grab from the bar");
+            h.pointer_to(2.0, 300.0);
+            // 2 fills the area while 1 is dragged: its left half, previewed.
+            let preview = h.server.state.overlay.preview();
+            h.button(BTN_LEFT, ButtonState::Released);
+            assert_eq!(h.mode_of(1), Some(Mode::Tiled));
+            assert_eq!(h.rect_of(1), Some(Rect::new(0, 0, 400, 600)));
+            assert_eq!(preview, h.server.state.windows.layout.rect_of(WindowId(1)));
+            assert_eq!(
+                h.server.state.windows.layout.snapped_zone(WindowId(1)),
+                None
+            );
+            assert!(!h.server.state.windows.layout.is_maximized(WindowId(1)));
+        });
+        c.roundtrip();
+        assert_eq!(c.events.buttons_pressed, Vec::<u32>::new());
+    });
+}
+
 /// Every zone of a floating window: the cursor shape on hover, then a drag by (20, 20)
 /// moves exactly that zone's edges; min and max sizes hold.
 #[test]

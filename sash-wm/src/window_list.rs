@@ -84,8 +84,7 @@ pub struct WindowList {
     /// Each window's dock tile as the shell reported it (set_icon_rect): a layer
     /// surface of the shell and a rectangle in its local coordinates.
     icons: HashMap<WindowId, (WlSurface, Rect)>,
-    /// The last Layout choice from quick settings, and the layout last sent.
-    pub chosen_layout: Option<crate::layout::Mode>,
+    /// The layout last sent: the default mode (owner, 2026-12-19).
     sent_layout: Option<crate::layout::Mode>,
     /// The workspaces' count and the shown one, as last sent (version 16).
     sent_workspaces: Option<(u32, u32)>,
@@ -107,7 +106,6 @@ impl WindowList {
             launchers: Vec::new(),
             dirty: HashSet::new(),
             icons: HashMap::new(),
-            chosen_layout: None,
             sent_layout: None,
             sent_workspaces: None,
         }
@@ -328,10 +326,8 @@ impl Sash {
                 }
             }
         }
-        let layout = self
-            .windows
-            .layout
-            .arrangement(self.window_list.chosen_layout);
+        // Quick settings' Layout switch shows the default mode (owner, 2026-12-19).
+        let layout = self.windows.layout.default_mode();
         if self.window_list.sent_layout != Some(layout) {
             self.window_list.sent_layout = Some(layout);
             for shell in self.window_list.shells.iter().filter(|s| s.version() >= 7) {
@@ -604,10 +600,7 @@ impl GlobalDispatch<SashShellV1, ()> for Sash {
             shell.window_state(identifier, s);
         }
         if shell.version() >= 7 {
-            let layout = state
-                .windows
-                .layout
-                .arrangement(state.window_list.chosen_layout);
+            let layout = state.windows.layout.default_mode();
             shell.layout(shell_layout(layout));
         }
         // A shell started again while the session stays locked locks it again first.
@@ -699,7 +692,6 @@ impl Dispatch<SashShellV1, ()> for Sash {
                     // An unknown value changes nothing.
                     _ => return,
                 };
-                state.window_list.chosen_layout = Some(mode);
                 // As the keybinds: the focused window's popups close first.
                 if let Some(id) = state.windows.layout.focused() {
                     state.dismiss_popups(id);
@@ -708,6 +700,10 @@ impl Dispatch<SashShellV1, ()> for Sash {
                     Mode::Floating => state.windows.layout.float_all(),
                     Mode::Tiled => state.windows.layout.tile_all(),
                 }
+                // It also sets the default mode, so new windows open that way, kept
+                // and shown in Settings (owner, 2026-12-19; it was float all or tile
+                // all only).
+                state.set_default_mode_setting(mode);
                 state.arrange();
                 state.refresh_window_list();
             }

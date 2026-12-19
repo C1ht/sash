@@ -998,7 +998,12 @@ impl Sash {
                     self.ghosts.get_mut().clear();
                 }
             }
-            "default_mode" => self.windows.layout.set_default_mode(s.default_mode),
+            "default_mode" => {
+                self.windows.layout.set_default_mode(s.default_mode);
+                // Quick settings' Layout switch shows the default mode (owner,
+                // 2026-12-19).
+                self.refresh_window_list();
+            }
             "focus_follows_cursor" => self.focus.follows_pointer = s.focus_follows_cursor,
             "keyboard.layout" | "keyboard.variant" => self.apply_keymap(),
             "keyboard.repeat_delay" | "keyboard.repeat_rate" => {
@@ -1086,6 +1091,25 @@ impl Sash {
             }
             bound.done();
         }
+    }
+
+    /// Sets the default mode (how new windows start) as Settings would: kept, applied,
+    /// and sent to every bound client (Settings shows it live) and to the shell (the
+    /// Layout switch). Quick settings' Layout switch (owner, 2026-12-19) and the debug
+    /// toggle come here. Nothing happens if it is already `mode`.
+    pub fn set_default_mode_setting(&mut self, mode: Mode) {
+        let changed = self.settings.values.default_mode != mode;
+        self.settings.values.default_mode = mode;
+        // Applied even when the kept value is the same: the layout's may differ (a
+        // test or the debug toggle set it directly).
+        self.apply_setting("default_mode");
+        if !changed {
+            return;
+        }
+        tracing::info!(key = "default_mode", "setting changed");
+        self.save_settings();
+        let value = self.settings.values.get("default_mode").unwrap_or_default();
+        self.broadcast_settings(&[("default_mode".into(), value)]);
     }
 
     /// Writes the state file (if kept).

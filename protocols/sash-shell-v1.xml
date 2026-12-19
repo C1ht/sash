@@ -137,17 +137,17 @@
     <request name="set_layout" since="7">
       <description summary="tile or float every window on the monitor at once">
         Quick settings' Layout switch: tiled is tile all, floating is float all, on
-        the shell's monitor, as their keybinds do. The default mode (how new windows
-        start) does not change; it stays in Settings.
+        the shell's monitor, as their keybinds do. It also sets the monitor's default
+        mode (how new windows start), the same setting Settings shows (owner,
+        2026-12-19; before, the default mode did not change).
       </description>
       <arg name="layout" type="uint" enum="layout"/>
     </request>
 
     <event name="layout" since="7">
       <description summary="the monitor's layout (sent after the bind and on change)">
-        Floating when every window on the monitor that can tile floats (dialogs,
-        fixed-size and minimized windows do not count); tiled when one is tiled. With
-        no such window: the last set_layout, else the default mode.
+        The monitor's default mode (how new windows start), changed by set_layout or
+        in Settings (owner, 2026-12-19; before, what the windows were in).
       </description>
       <arg name="layout" type="uint" enum="layout"/>
     </event>

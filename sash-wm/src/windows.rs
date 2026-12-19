@@ -143,12 +143,27 @@ pub struct Drag {
     pressed_at: Point<f64, Logical>,
     /// The snap zone the pointer is in (moves only).
     zone: Option<ZoneId>,
-    /// The last motion handled, with Shift's state: a motion that changes neither
-    /// (the pointer pinned at a screen edge) changes nothing and draws no frame.
+    /// The last motion handled, with Shift's state (it only matters to a floating
+    /// window's drag and to old replays): a motion that changes neither (the pointer
+    /// pinned at a screen edge) changes nothing and draws no frame.
     last: Option<(Point<f64, Logical>, bool)>,
     /// A move that started on a tile: tiled again at the pointer on release (owner,
-    /// M19c; in either default mode, owner 2026-12-16).
+    /// M19c; in either default mode, owner 2026-12-16), whatever is under the pointer
+    /// (owner, 2026-12-19: no snap zone, Shift or missed spot floats it; only mod+F).
     retile: Option<Retile>,
+}
+
+impl Drag {
+    /// Whether this drag keeps a tile tiled (owner, 2026-12-19): a move that started
+    /// on a tile. Snap zones do not apply to it and Shift does not float it.
+    fn keeps_tile(&self, layout: &Workspaces) -> bool {
+        #[cfg(test)]
+        if layout.old_drops() {
+            return false;
+        }
+        let _ = layout;
+        self.retile.is_some()
+    }
 }
 
 /// A dragged tile (owner, M19c; docs/plan.md, "M19c rules").
@@ -669,6 +684,12 @@ impl Sash {
         // The dynamic rule (layout/workspaces.rs): one empty workspace at the end, no
         // other empty one but the shown one.
         self.windows.layout.normalize();
+        // A drag's preview follows the layout too (a window opening or closing under a
+        // still pointer): it always shows where the release puts the window.
+        if self.windows.drag.is_some() {
+            let preview = self.drag_preview();
+            self.overlay.set_preview(preview);
+        }
         let ids: Vec<WindowId> = self.windows.list.iter().map(|m| m.id).collect();
         let active = self.activated_window();
         for id in ids {
@@ -1226,8 +1247,8 @@ impl Sash {
     }
 
     /// The pointer moved to `now` during a drag. Returns false if the dragged window is
-    /// gone (the drag must end). `free`: Shift held (at release a dragged tile floats
-    /// instead of tiling).
+    /// gone (the drag must end). `free`: Shift held (kept with the motion; a dragged
+    /// tile ignores it since 2026-12-19, old replays still float it).
     pub fn drag_motion(&mut self, now: Point<f64, Logical>, free: bool) -> bool {
         let Windows { layout, drag, .. } = &mut self.windows;
         let Some(drag) = drag.as_mut() else {
@@ -1272,8 +1293,9 @@ impl Sash {
                 // the press (e.g. a terminal's cell grid after floating).
                 let (w, h) = layout.rect_of(id).map_or((from.w, from.h), |r| (r.w, r.h));
                 let moved = Rect::new(from.x + dx, from.y + dy, w, h);
-                let fixed = layout.limits(id).is_fixed();
-                drag.zone = (!fixed)
+                // A dragged tile stays a tile (owner, 2026-12-19): no snap zones.
+                let no_zones = layout.limits(id).is_fixed() || drag.keeps_tile(layout);
+                drag.zone = (!no_zones)
                     // Triggers at the true output edge; the zone's rectangle is in
                     // the usable area.
                     .then(|| layout.zones().at(layout.output(), px, py).map(|z| z.id))
@@ -1344,9 +1366,10 @@ impl Sash {
             .then(|| (at.x.floor() as i32, at.y.floor() as i32))
     }
 
-    /// The preview while dragging: the snap zone's rectangle, else, for a dragged tile
-    /// that would be tiled on release (owner, M19c), the visible rectangle it would
-    /// get. Nothing with Shift held or "float at release".
+    /// The preview while dragging: the snap zone's rectangle (floating windows), else,
+    /// for a dragged tile that will be tiled on release (owner, M19c; always, owner
+    /// 2026-12-19), the visible rectangle it will get. Nothing with "float at release"
+    /// (mod+F during the drag).
     fn drag_preview(&self) -> Option<crate::layout::gaps::Gapped> {
         let drag = self.windows.drag.as_ref()?;
         let layout = &self.windows.layout;
@@ -1354,7 +1377,8 @@ impl Sash {
             return layout.zone_gapped(zone);
         }
         let retile = drag.retile.filter(|r| !r.float)?;
-        let free = drag.last.is_some_and(|(_, free)| free);
+        // Old replays: Shift held floated a dragged tile.
+        let free = !drag.keeps_tile(layout) && drag.last.is_some_and(|(_, free)| free);
         if free || !matches!(drag.kind, DragKind::Move) {
             return None;
         }
@@ -1374,8 +1398,10 @@ impl Sash {
         true
     }
 
-    /// A drag ended: a move released in a zone snaps the window there; a dragged tile
-    /// is tiled again at the pointer unless Shift is held or mod+F chose floating.
+    /// A drag ended: a floating window's move released in a zone snaps it there; a
+    /// dragged tile is tiled again (at the pointer, else in its own leaf) unless mod+F
+    /// chose floating (owner, 2026-12-19). Every way a drag ends comes here: the
+    /// release, a lost grab, the session lock.
     pub fn end_drag(&mut self) {
         let Some(drag) = self.windows.drag.take() else {
             return;
@@ -1385,7 +1411,10 @@ impl Sash {
                 self.windows.layout.snap(drag.window, zone);
                 false
             }
-            (DragKind::Move, None, Some(retile)) if !retile.float && !self.shift_held() => {
+            (DragKind::Move, None, Some(retile))
+                if !retile.float
+                    && (drag.keeps_tile(&self.windows.layout) || !self.shift_held()) =>
+            {
                 let at = self.drop_point(&drag);
                 self.windows
                     .layout
@@ -1430,6 +1459,17 @@ impl Sash {
         self.windows.drag.as_ref().map(|d| d.window)
     }
 
+    /// The tile being dragged, if any (owner, 2026-12-19): it floats only for the
+    /// drag, so nothing may snap, maximize, minimize or move it meanwhile; it is tiled
+    /// again when the drag ends.
+    fn dragged_tile(&self) -> Option<WindowId> {
+        self.windows
+            .drag
+            .as_ref()
+            .filter(|d| d.keeps_tile(&self.windows.layout))
+            .map(|d| d.window)
+    }
+
     /// A client's set/unset_maximized or set/unset_fullscreen. The client always gets a
     /// configure in reply, even if the request is refused.
     ///
@@ -1454,11 +1494,17 @@ impl Sash {
             return;
         };
         record_context!(self, format!("client request {request:?}"));
+        // A dragged tile stays a tile (owner, 2026-12-19): it is tiled again at the
+        // release, so it neither maximizes nor goes fullscreen meanwhile.
+        let dragged_tile = self.dragged_tile() == Some(id);
         // Its own workspace's layout (a hidden window may ask too).
         let Some(layout) = self.windows.layout.layout_of_mut(id) else {
             return;
         };
         match request {
+            StateRequest::Maximize(true) | StateRequest::Fullscreen(true) if dragged_tile => {
+                tracing::debug!(window = id.0, "a dragged tile's state request: ignored");
+            }
             StateRequest::Maximize(true)
                 if !mapped
                     || (!integrated && layout.mode(id) == Some(crate::layout::Mode::Tiled)) =>
@@ -1512,6 +1558,26 @@ impl Sash {
         ) && let Some(id) = focused
         {
             self.dismiss_popups(id);
+        }
+        // While a tile is dragged it floats only for the drag (owner, 2026-12-19):
+        // actions that would snap, move, minimize or re-tile windows wait for the
+        // release (mod+F still switches tile or float at release).
+        if self.dragged_tile().is_some()
+            && matches!(
+                action,
+                Action::Move(_)
+                    | Action::Resize(_)
+                    | Action::FocusOrSnap(_)
+                    | Action::SnapQuarter(_)
+                    | Action::Minimize
+                    | Action::MoveTile(_)
+                    | Action::ToggleSplit
+                    | Action::FloatAll
+                    | Action::TileAll
+            )
+        {
+            tracing::debug!(?action, "ignored while a tile is dragged");
+            return;
         }
         match action {
             Action::SpawnTerminal => self.spawn_terminal(),
@@ -1606,12 +1672,12 @@ impl Sash {
             Action::SwitchNext => self.switcher_step(1),
             Action::SwitchPrevious => self.switcher_step(-1),
             Action::ToggleDefaultMode => {
-                let layout = &mut self.windows.layout;
-                let mode = match layout.default_mode() {
+                let mode = match self.windows.layout.default_mode() {
                     Mode::Tiled => Mode::Floating,
                     Mode::Floating => Mode::Tiled,
                 };
-                layout.set_default_mode(mode);
+                // As Settings would: kept and shown (Settings, quick settings).
+                self.set_default_mode_setting(mode);
                 tracing::info!(?mode, "default mode");
             }
             Action::Workspace(n) => {

@@ -69,7 +69,7 @@
 | mod+Shift+8 | mod+Shift | Send the focused window to workspace 8 (or the empty one at the end, if there are fewer) | all |
 | mod+Shift+9 | mod+Shift | Send the focused window to workspace 9 (or the empty one at the end, if there are fewer) | all |
 | mod+Ctrl+D | mod+Ctrl | Toggle the monitor's default mode | debug only |
-| mod+left drag | mod | Move the window; a tiled window floats and is tiled again where it is let go, or stays floating with Shift held at the release (keyboard: mod+Ctrl+H/J/K/L, mod+arrows) | all |
+| mod+left drag | mod | Move the window; a tiled window stays tiled: it is tiled again where it is let go (over no tile, in its old place), or floats if mod+F was pressed during the drag (keyboard: mod+Ctrl+H/J/K/L, mod+arrows) | all |
 | mod+right drag | mod | Resize from the pointer's cell of a 3x3 grid; tiled: moves the dividers at the quadrant's corner (keyboard: mod+Ctrl+Shift+H/J/K/L) | all |
 | mod+scroll | mod | Scroll down: the next workspace; up: the one before (one per notch of the wheel; keyboard: mod+1 to mod+9) | all |
 | click | no mod | Focus and raise the window; the click is delivered (keyboard: mod+arrows, Alt+Tab) | all |
@@ -92,7 +92,7 @@ The bar and border sash-wm draws (M11b) are used with the plain mouse. They add 
 |---|---|---|
 | click on the close button | Close the window | mod+C |
 | click on the maximize button | Maximize; on a maximized window, restore | mod+Up, mod+Down |
-| left drag on the bar | Move the window, with snap zones (as mod+left drag) | mod+Ctrl+H, mod+Ctrl+J, mod+Ctrl+K, mod+Ctrl+L, mod+left drag |
+| left drag on the bar | Move the window, with snap zones for a floating window (as mod+left drag) | mod+Ctrl+H, mod+Ctrl+J, mod+Ctrl+K, mod+Ctrl+L, mod+left drag |
 | left drag on a resize zone (edges and corners) | Resize from that edge or corner; tiled: moves the split (as mod+right drag) | mod+Ctrl+Shift+H, mod+Ctrl+Shift+J, mod+Ctrl+Shift+K, mod+Ctrl+Shift+L, mod+right drag |
 | any press on the bar or border | Focus and raise the window (never delivered to it) | mod+Left, mod+Down, mod+Up, mod+Right, Alt+Tab |
 

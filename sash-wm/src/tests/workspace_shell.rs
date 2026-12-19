@@ -174,10 +174,12 @@ fn the_shell_shows_a_workspace_and_sends_windows() {
     });
 }
 
-/// Quick settings' Layout is the shown workspace's: a switch between a tiled and a
-/// floated workspace sends `layout`.
+/// Quick settings' Layout shows the monitor's default mode (owner, 2026-12-19), the
+/// same on every workspace: float all by its keybind leaves it, and the switch floats
+/// only the shown workspace's windows but sets the default for all of them.
 #[test]
-fn the_layout_follows_the_shown_workspace() {
+fn the_layout_shows_the_default_mode_on_every_workspace() {
+    use crate::layout::Mode;
     use crate::tests::sash_client::shell::sash_shell_v1::Layout;
     let mut harness = Harness::new();
     let socket = harness.socket_path();
@@ -189,17 +191,33 @@ fn the_layout_follows_the_shown_workspace() {
             h.server.state.focus_window(WindowId(2));
             h.chord(&[ALT, SHIFT, TWO]);
             h.chord(&[ALT, TWO]);
-            // Float all, on workspace 2 only.
+            // Float all by its keybind, on workspace 2 only: the default stays.
             h.chord(&[ALT, SHIFT, F]);
         });
         shell.roundtrip();
-        assert_eq!(shell.events.shell.layouts.last(), Some(&Layout::Floating));
-        server.on_server(|h| h.chord(&[ALT, ONE]));
-        shell.roundtrip();
         assert_eq!(shell.events.shell.layouts.last(), Some(&Layout::Tiled));
-        server.on_server(|h| h.chord(&[ALT, TWO]));
+        shell.shell().set_layout(Layout::Floating);
         shell.roundtrip();
         assert_eq!(shell.events.shell.layouts.last(), Some(&Layout::Floating));
+        server.on_server(|h| {
+            assert_eq!(h.mode_of(2), Some(Mode::Floating));
+            let layout = &h.server.state.windows.layout;
+            let one = layout
+                .layout_of(WindowId(1))
+                .and_then(|l| l.mode(WindowId(1)));
+            assert_eq!(one, Some(Mode::Tiled), "workspace 1 untouched");
+            h.chord(&[ALT, ONE]);
+        });
+        shell.roundtrip();
+        assert_eq!(
+            shell.events.shell.layouts.last(),
+            Some(&Layout::Floating),
+            "the default mode is the monitor's"
+        );
+        server.on_server(|h| {
+            assert_eq!(h.server.state.windows.layout.default_mode(), Mode::Floating);
+            assert_eq!(h.mode_of(1), Some(Mode::Tiled));
+        });
     });
 }
 

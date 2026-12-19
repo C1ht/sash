@@ -302,6 +302,8 @@ change this file without the owner's approval.
 
 - In the tiled default mode, a move that starts on a tile (mod+drag or a client move) floats it on press as before; on release it is tiled again at the pointer by the M19b rules (cell, `drop_side`, 50:50, the minimum with the other axis). A release inside its own visible rectangle at the press restores its leaf exactly. No room: it stays floating where dropped.
 - Snap zones win. Shift at release floats instead; mod+F during the drag switches between tile and float at release (never tiles mid-drag).
+  Superseded (owner, 2026-12-19): snap zones and Shift no longer apply to a dragged
+  tile; it always ends tiled ("Dwindle tiling").
 - While a release would tile, the snap preview shows the visible rectangle it would get (same code as the release); none with Shift, float at release, or no room.
 - Floating windows and resizes are unchanged. Details: docs/plan.md (M19c rules).
   Superseded (owner, 2026-12-16): the floating default mode drops a dragged tile too
@@ -329,7 +331,7 @@ change this file without the owner's approval.
   tile; elsewhere tile-all stays lossless (owner, 2026-12-18: windows opened late in the
   floating default mode got leaves too small to tile).
 
-## Tiling like Hyprland (owner, 2026-12-19)
+## Dwindle tiling (owner, 2026-12-19)
 
 - docs/tiling-investigation.md accepted as recommended (R1 to R7, Q1 to Q12); the owner's
   Hyprland is the default config (dwindle, preserve_split). This section supersedes the
@@ -357,6 +359,16 @@ change this file without the owner's approval.
   split is held.
 - mod+J (togglesplit, approved) turns the focused tile's split the other way.
 - Replays of m19b/m19c bundles keep the M19b placement in test builds.
+- Dragged tiles stay tiled (owner, 2026-12-19; superseding "snap zones, Shift ... kept"
+  above for tiles): a tile moved with the mouse always ends tiled: over a tile's cell (a
+  gap counts) by the insertion rule; anywhere else (over the dock or a layer surface,
+  outside the usable area) back in its own leaf. Snap zones and Shift do not apply to a
+  dragged tile; only mod+F, during the drag or later, floats it. While a tile is dragged,
+  snap, move, resize, minimize, move-tile, togglesplit, float all and tile all do nothing
+  to it. The preview always shows the result. Floating windows' drags are unchanged.
+  New bundles record `"drop_rule": "sticky"`; older ones replay the old drop in test
+  builds. Details: docs/plan.md ("Layout switch sets the default; dragged tiles stay
+  tiled").
 - Superseded by this section: "Window manager requirements" new-windows-at-the-pointer
   bullets; M18c "minimum tile enforced from M19"; "M19b, placement at the pointer" (all
   but dividers stopping at the minimum); M19c "by the M19b rules" and "No room: it stays
@@ -649,6 +661,11 @@ change this file without the owner's approval.
 - Layout switch (Tiled, Floating): float all or tile all on the shell's monitor at
   once, through a new sash_shell_v1 request; sash-wm tells the shell which the
   monitor is in. The default mode stays in Settings (the shell does not change it).
+  Superseded (owner, 2026-12-19): the Layout switch also sets the monitor's default mode
+  (the existing setting, through the existing request; sash-wm writes and broadcasts it),
+  so new windows open that way. The switch shows the default mode; Settings and the
+  switch stay in sync both ways; a click on the shown choice applies it again. Float all
+  and tile all by keybind leave the default.
 - The volume arrow opens the apps playing sound: at most six rows, more scroll
   inside; a click on an app's icon mutes it.
 - Superseded (owner, 2026-12-15): quick settings gets the Now playing card from the

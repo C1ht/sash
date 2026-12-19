@@ -177,9 +177,6 @@ impl Sash {
     /// ones leave the space and are suspended), focus goes to its most recent window,
     /// and the shell hears the new state.
     fn workspace_shown(&mut self) {
-        // What quick settings' Layout switch remembered with no window to show it is
-        // the old workspace's.
-        self.window_list.chosen_layout = None;
         // Drawn at once: windows appearing are not opening.
         self.motion.next_jumps();
         self.arrange();

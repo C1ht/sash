@@ -66,7 +66,7 @@ pub(super) const SHORTCUTS: &[(&str, &str)] = &[
     ("Super+Shift+7", "Send the focused window to workspace 7 (or the empty one at the end, if there are fewer)"),
     ("Super+Shift+8", "Send the focused window to workspace 8 (or the empty one at the end, if there are fewer)"),
     ("Super+Shift+9", "Send the focused window to workspace 9 (or the empty one at the end, if there are fewer)"),
-    ("Super+left drag", "Move the window; a tiled window floats and is tiled again where it is let go, or stays floating with Shift held at the release (keyboard: Super+Ctrl+H/J/K/L, Super+arrows)"),
+    ("Super+left drag", "Move the window; a tiled window stays tiled: it is tiled again where it is let go (over no tile, in its old place), or floats if Super+F was pressed during the drag (keyboard: Super+Ctrl+H/J/K/L, Super+arrows)"),
     ("Super+right drag", "Resize from the pointer's cell of a 3x3 grid; tiled: moves the dividers at the quadrant's corner (keyboard: Super+Ctrl+Shift+H/J/K/L)"),
     ("Super+scroll", "Scroll down: the next workspace; up: the one before (one per notch of the wheel; keyboard: Super+1 to Super+9)"),
     ("click", "Focus and raise the window; the click is delivered (keyboard: Super+arrows, Alt+Tab)"),

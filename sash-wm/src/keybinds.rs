@@ -693,7 +693,7 @@ pub const TABLE: &[Binding] = &[
         Mod,
         Trigger::Button(BTN_LEFT),
         Action::MoveDrag,
-        "Move the window; a tiled window floats and is tiled again where it is let go, or stays floating with Shift held at the release (keyboard: mod+Ctrl+H/J/K/L, mod+arrows)",
+        "Move the window; a tiled window stays tiled: it is tiled again where it is let go (over no tile, in its old place), or floats if mod+F was pressed during the drag (keyboard: mod+Ctrl+H/J/K/L, mod+arrows)",
     ),
     pointer(
         Mod,
@@ -850,8 +850,9 @@ const LAUNCHER_CHOICES: [(LauncherKey, &str, &str); 3] = [
     ),
 ];
 
-/// The action for a pointer button press, if any. Shift is ignored: holding it at the
-/// end of a drag floats a dragged tile instead of tiling it.
+/// The action for a pointer button press, if any. Shift is ignored: a drag started with
+/// it held is the same drag (Shift once floated a dragged tile at the release; owner,
+/// 2026-12-19: only mod+F does).
 pub fn lookup_button(modifier: Modifier, mods: &ModifiersState, button: u32) -> Option<Action> {
     let mods = ModifiersState {
         shift: false,
@@ -988,7 +989,7 @@ const DECORATION_MOUSE: [(&str, &str, &[&str]); 5] = [
     ),
     (
         "left drag on the bar",
-        "Move the window, with snap zones (as mod+left drag)",
+        "Move the window, with snap zones for a floating window (as mod+left drag)",
         &[
             "mod+Ctrl+H",
             "mod+Ctrl+J",

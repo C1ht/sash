@@ -180,6 +180,7 @@ fn snapshots(events: &[Json]) -> Vec<(String, Json)> {
             "focus_follows_pointer",
             "placement",
             "top_rule",
+            "drop_rule",
         ] {
             snapshot = without_key(&snapshot, key);
         }
@@ -288,6 +289,12 @@ fn replay_with(bundle: &Path, force_follows_pointer: Option<bool>) -> Result<Rep
     // Dropping a dragged tile (owner, M19c): bundles from before it left the tile
     // floating where it was released.
     let no_drop_rule = !matches!(placement.as_deref(), Some("m19c" | "dwindle"));
+    // A dragged tile stays tiled (owner, 2026-12-19): bundles from before it let snap
+    // zones and Shift float it, and dropped it on the nearest tile from anywhere.
+    let old_drops = !events
+        .iter()
+        .filter(|e| kind(e) == "layout")
+        .any(|e| e.get("after").and_then(|a| a.get("drop_rule")).is_some());
     // Mouse drags above the top (owner, 2026-12-10): bundles from before it kept the
     // top edge inside the usable area.
     let strict_top = !events
@@ -314,6 +321,7 @@ fn replay_with(bundle: &Path, force_follows_pointer: Option<bool>) -> Result<Rep
             h.server.state.focus.follows_pointer = follows_pointer;
             h.server.state.windows.layout.set_legacy(legacy);
             h.server.state.windows.layout.set_no_drop_rule(no_drop_rule);
+            h.server.state.windows.layout.set_old_drops(old_drops);
             h.server.state.windows.layout.set_strict_top(strict_top);
             h.server.state.set_layout_area((width, height).into());
             let config = Config {
@@ -798,7 +806,7 @@ fn real_hardware_fixtures_hold_only_replay_data() {
         "pointer_position",
         "key",
     ];
-    const FIELDS: [&str; 38] = [
+    const FIELDS: [&str; 39] = [
         "t_us",
         "kind",
         "op",
@@ -810,6 +818,7 @@ fn real_hardware_fixtures_hold_only_replay_data() {
         "focus_follows_pointer",
         "placement",
         "top_rule",
+        "drop_rule",
         "focus",
         "windows",
         "tree",

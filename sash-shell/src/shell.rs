@@ -2047,8 +2047,9 @@ impl Shell {
                     }
                 }
                 Request::Floating(floating) => {
-                    // Tile all or float all on this monitor; sash-wm answers with the
-                    // layout event (the default mode stays in Settings).
+                    // Tile all or float all on this monitor, and its default mode for
+                    // new windows (owner, 2026-12-19); sash-wm answers with the layout
+                    // event (the default mode, also when Settings changes it).
                     self.layout_floating = floating;
                     ctl.set_layout(floating);
                 }

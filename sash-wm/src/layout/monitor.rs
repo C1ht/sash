@@ -205,6 +205,11 @@ pub struct MonitorLayout {
     /// dragged tile stays floating where it is released).
     #[cfg(test)]
     no_drop_rule: bool,
+    /// Tests only: replays of bundles recorded before 2026-12-19's sticky drops keep
+    /// the older drop of a dragged tile: snap zones and Shift float it, and a pointer
+    /// outside every cell uses the nearest (or the focused) tile.
+    #[cfg(test)]
+    old_drops: bool,
     /// Tests only: replays of bundles recorded before 2026-12-10 keep the old top-edge
     /// rule for mouse drags (the top edge stops at the top of the usable area).
     #[cfg(test)]
@@ -233,6 +238,8 @@ impl MonitorLayout {
             #[cfg(test)]
             no_drop_rule: false,
             #[cfg(test)]
+            old_drops: false,
+            #[cfg(test)]
             strict_top: false,
         }
     }
@@ -247,6 +254,18 @@ impl MonitorLayout {
     #[cfg(all(test, feature = "debug-record"))]
     pub fn set_no_drop_rule(&mut self, on: bool) {
         self.no_drop_rule = on;
+    }
+
+    /// Tests only: the drop of a dragged tile from before 2026-12-19 (replays).
+    #[cfg(all(test, feature = "debug-record"))]
+    pub fn set_old_drops(&mut self, on: bool) {
+        self.old_drops = on;
+    }
+
+    /// Tests only: whether a dragged tile drops by the rule from before 2026-12-19.
+    #[cfg(test)]
+    pub fn old_drops(&self) -> bool {
+        self.old_drops
     }
 
     /// Tests only: mouse drags keep the old top-edge rule (replays of bundles recorded
@@ -447,25 +466,6 @@ impl MonitorLayout {
         self.default_mode = mode;
     }
 
-    /// What quick settings' Layout switch shows (sash_shell_v1.layout): floating when
-    /// every window that can tile floats, tiled when one is tiled; with none, the last
-    /// bulk action (`chosen`), else the default mode.
-    pub fn arrangement(&self, chosen: Option<Mode>) -> Mode {
-        let mut can_tile = self
-            .windows
-            .values()
-            .filter(|s| !s.forced && s.minimized.is_none())
-            .peekable();
-        if can_tile.peek().is_none() {
-            return chosen.unwrap_or(self.default_mode);
-        }
-        if can_tile.any(|s| s.own_mode == Mode::Tiled) {
-            Mode::Tiled
-        } else {
-            Mode::Floating
-        }
-    }
-
     #[cfg(any(test, feature = "debug-record"))]
     pub fn tree(&self) -> &BspTree {
         &self.tree
@@ -506,6 +506,7 @@ impl MonitorLayout {
         {
             empty.legacy = self.legacy;
             empty.no_drop_rule = self.no_drop_rule;
+            empty.old_drops = self.old_drops;
             empty.strict_top = self.strict_top;
         }
         empty
@@ -1673,11 +1674,14 @@ impl MonitorLayout {
     }
 
     /// Where a dragged tile released at `pointer` goes (owner, M19c; docs/plan.md,
-    /// "M19c rules"), worked out on a copy of the layout: inside `origin` (its visible
-    /// rectangle at the press) it returns to its own leaf; elsewhere it is inserted by
-    /// the dwindle rule at the pointer (`insert_at_point`; owner, 2026-12-19, R5).
-    /// `pointer` is None over a layer surface above the windows (the focused tile is
-    /// used). None: the window stays floating (it is forced, or it is not floating).
+    /// "M19c rules" and "Layout switch sets the default; dragged tiles stay tiled"),
+    /// worked out on a copy of the layout: inside `origin` (its visible rectangle at
+    /// the press) it returns to its own leaf; over another tile's cell (a gap counts)
+    /// it is inserted there by the dwindle rule (`insert_tile`; owner, 2026-12-19, R5);
+    /// anywhere else (outside the usable area, or `pointer` None: over a layer surface
+    /// above the windows such as the dock) it returns to its own leaf, which it kept as
+    /// a placeholder while it floated (owner, 2026-12-19: a dragged tile stays tiled).
+    /// None: the window stays floating (it is forced, or it is not floating).
     fn plan_drop(
         &self,
         window: WindowId,
@@ -1705,15 +1709,20 @@ impl MonitorLayout {
                 state.last_floating = last_floating;
             }
         };
-        if home {
+        // The tile whose cell is under the pointer (never the dragged window: it
+        // floats, its placeholder takes no space).
+        let over_tile = pointer.is_some_and(|(x, y)| self.tile_at(x, y).is_some());
+        #[cfg(test)]
+        let over_tile = over_tile || self.old_drops;
+        if home || !over_tile {
             plan.tile(window);
             keep_last(&mut plan);
             return Some(plan);
         }
         // Out of its leaf (a placeholder takes no space, so no tile moves), then in
         // again by the insertion rule (owner, 2026-12-19, R5): the cell under the
-        // pointer (else the nearest), its aspect, the pointer's half. No pointer (over a
-        // layer surface): the most recently focused tile, the window second.
+        // pointer, its aspect, the pointer's half. (Old replays: else the nearest
+        // cell, or with no pointer the most recently focused tile.)
         plan.tile(window);
         plan.tree.remove_returning_sibling(window);
         plan.insert_at_point(window, pointer);

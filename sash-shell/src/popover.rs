@@ -2047,11 +2047,12 @@ impl Popover {
                     Some(Target::StreamsUp) => rebuild |= self.scroll_apps(-1),
                     Some(Target::StreamsDown) => rebuild |= self.scroll_apps(1),
                     Some(Target::Floating(floating)) => {
-                        if floating != self.quick.floating {
-                            self.quick.floating = floating;
-                            out.push(Request::Floating(floating));
-                            rebuild = true;
-                        }
+                        // The switch shows the default mode (owner, 2026-12-19), so
+                        // choosing the shown segment again still tiles or floats
+                        // everything (after float all by its keybind, say).
+                        rebuild |= floating != self.quick.floating;
+                        self.quick.floating = floating;
+                        out.push(Request::Floating(floating));
                     }
                     Some(Target::StreamLevel(_)) => {}
                     Some(Target::StreamMute(id)) => {
@@ -2555,14 +2556,15 @@ mod tests {
     }
 
     /// The Layout switch (mockup 11c): Tiled or Floating, tile all or float all on
-    /// this monitor; the chosen segment is checked, and choosing it again sends
-    /// nothing.
+    /// this monitor and the default mode for new windows (owner, 2026-12-19); the
+    /// chosen segment is checked, and choosing it again applies it again (the windows
+    /// may have been floated or tiled by a keybind since).
     #[test]
     fn the_layout_switch() {
         let mut p = with_sound();
-        assert!(press(&mut p, "Tiled").is_empty());
+        assert_eq!(press(&mut p, "Tiled"), [Request::Floating(false)]);
         assert_eq!(press(&mut p, "Floating"), [Request::Floating(true)]);
-        assert!(press(&mut p, "Floating").is_empty());
+        assert_eq!(press(&mut p, "Floating"), [Request::Floating(true)]);
         assert_eq!(press(&mut p, "Tiled"), [Request::Floating(false)]);
     }
 

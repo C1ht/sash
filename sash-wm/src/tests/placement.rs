@@ -13,7 +13,8 @@
 use smithay::backend::input::{ButtonState, KeyState};
 use wayland_client::Connection;
 use wayland_protocols_wlr::layer_shell::v1::client::{
-    zwlr_layer_shell_v1::Layer, zwlr_layer_surface_v1::KeyboardInteractivity,
+    zwlr_layer_shell_v1::Layer,
+    zwlr_layer_surface_v1::{Anchor, KeyboardInteractivity},
 };
 
 use super::{
@@ -441,56 +442,75 @@ fn a_release_inside_its_own_rectangle_restores_its_leaf() {
     });
 }
 
-/// A snap zone wins; Shift at release floats; mod+F during the drag switches between
-/// tiling and floating at release; the floating default mode drops a tile too.
+/// A dragged tile stays a tile (owner, 2026-12-19): no snap zone applies to it (every
+/// edge and corner trigger, the top one too) and Shift at release does not float it; it
+/// drops at the pointer by the insertion rule and the preview shows exactly where. Only
+/// mod+F during the drag switches between tiling and floating at release; the floating
+/// default mode drops a tile too.
 #[test]
-fn snap_zones_shift_and_mod_f_float_instead() {
-    // The left screen edge: the left-half zone, floating and snapped.
-    let mut harness = gapped(3200, 1200);
-    let socket = harness.socket_path();
-    harness.run_with_remote(move |server| {
-        let _columns = four_columns(&server, &socket);
-        grab(&server, 2000.0, 600.0);
-        pointer_to(&server, 2.0, 600.0);
-        assert!(preview(&server).is_some(), "the zone's preview");
-        release(&server);
-        assert_eq!(mode(&server, 2), Some(Mode::Floating));
-        server.on_server(|h| {
+fn snap_zones_and_shift_never_float_a_dragged_tile_only_mod_f() {
+    // Every snap trigger at the screen's edges and corners (8 px bands, 55 px corners):
+    // no zone, the tile under the pointer is split there.
+    let triggers: [(f64, f64); 8] = [
+        (2.0, 600.0),     // left edge
+        (3197.0, 600.0),  // right edge
+        (1600.0, 2.0),    // top edge (the maximized snap)
+        (2.0, 2.0),       // top-left corner
+        (3197.0, 2.0),    // top-right corner
+        (2.0, 1197.0),    // bottom-left corner
+        (3197.0, 1197.0), // bottom-right corner
+        (1600.0, 1197.0), // the bottom edge (no zone at all)
+    ];
+    for (x, y) in triggers {
+        let mut harness = gapped(3200, 1200);
+        let socket = harness.socket_path();
+        harness.run_with_remote(move |server| {
+            let _columns = four_columns(&server, &socket);
+            grab(&server, 2000.0, 600.0); // window 2
+            pointer_to(&server, x, y);
+            let shown = preview(&server);
+            release(&server);
+            assert_eq!(mode(&server, 2), Some(Mode::Tiled), "at ({x}, {y})");
+            server.on_server(|h| {
+                assert!(
+                    h.server
+                        .state
+                        .windows
+                        .layout
+                        .snapped_zone(WindowId(2))
+                        .is_none()
+                );
+            });
+            let got = cell(&server, 2).unwrap();
             assert!(
-                h.server
-                    .state
-                    .windows
-                    .layout
-                    .snapped_zone(WindowId(2))
-                    .is_some()
+                got.contains(x as i32, y as i32),
+                "under the pointer: {got:?}"
             );
+            assert_eq!(shown, Some(visible(&server, got)), "the preview matched");
         });
-    });
-    // Shift: no preview while held, floating where released.
+    }
+    // Shift held: the preview stays, and it tiles where released.
     let mut harness = gapped(3200, 1200);
     let socket = harness.socket_path();
     harness.run_with_remote(move |server| {
         let _columns = four_columns(&server, &socket);
         grab(&server, 400.0, 600.0);
         pointer_to(&server, 2000.0, 100.0);
-        assert!(preview(&server).is_some());
         server.on_server(|h| h.key(SHIFT, KeyState::Pressed));
         pointer_to(&server, 2001.0, 100.0);
-        assert_eq!(preview(&server), None, "Shift held: it will float");
+        let top = Rect::new(1600, 0, 800, 600);
+        assert_eq!(preview(&server), Some(visible(&server, top)), "Shift held");
         server.on_server(|h| {
             h.button(BTN_LEFT, ButtonState::Released);
             h.key(SHIFT, KeyState::Released);
             h.key(ALT, KeyState::Released);
         });
         check(&server);
-        assert_eq!(mode(&server, 1), Some(Mode::Floating));
-        assert_eq!(
-            cell(&server, 2),
-            Some(Rect::new(1600, 0, 800, 1200)),
-            "untouched"
-        );
+        assert_eq!(mode(&server, 1), Some(Mode::Tiled));
+        assert_eq!(cell(&server, 1), Some(top));
     });
-    // mod+F: float at release, again: tile at release. Never tiled mid-drag.
+    // mod+F: float at release (where it was let go, no zone even at an edge), again:
+    // tile at release. Never tiled mid-drag.
     let mut harness = gapped(3200, 1200);
     let socket = harness.socket_path();
     harness.run_with_remote(move |server| {
@@ -504,8 +524,20 @@ fn snap_zones_shift_and_mod_f_float_instead() {
         });
         assert_eq!(preview(&server), None, "float at release");
         assert_eq!(mode(&server, 1), Some(Mode::Floating), "not tiled mid-drag");
+        pointer_to(&server, 2.0, 600.0);
+        assert_eq!(preview(&server), None, "no zone for a tile set to float");
         release(&server);
         assert_eq!(mode(&server, 1), Some(Mode::Floating));
+        server.on_server(|h| {
+            assert!(
+                h.server
+                    .state
+                    .windows
+                    .layout
+                    .snapped_zone(WindowId(1))
+                    .is_none()
+            );
+        });
         grab(&server, 2800.0, 600.0); // window 3, a tile
         pointer_to(&server, 2000.0, 1100.0);
         server.on_server(move |h| {
@@ -542,6 +574,200 @@ fn snap_zones_shift_and_mod_f_float_instead() {
         release(&server);
         assert_eq!(mode(&server, 1), Some(Mode::Tiled));
         assert_eq!(cell(&server, 1), Some(top));
+    });
+}
+
+/// Where no tile's cell is under the pointer (over a panel above the windows, outside
+/// the usable area, over a layer surface), a dragged tile returns to its own leaf: the
+/// tree exactly as before the drag, and the preview shows its old place (owner,
+/// 2026-12-19). A gap still counts as the tile it borders; a floating window above a
+/// tile is not a target (the tile beneath is).
+#[test]
+fn a_tile_dropped_where_no_tile_is_returns_to_its_leaf() {
+    let mut harness = gapped(3200, 1200);
+    let stream = harness.server.state.privileged_connection_for_tests();
+    let socket = harness.socket_path();
+    harness.run_with_remote(move |server| {
+        let _columns = four_columns(&server, &socket);
+        let mut p = TestClient::from_connection(Connection::from_socket(stream).unwrap());
+        // A top panel 13 px below the screen's edge (its margin is reserved but has no
+        // surface: the pointer there is over nothing, outside the usable area).
+        let _top = p.map_layer(&LayerSpec::top_panel(30, 13));
+        // A bottom panel (the dock's place) and a layer surface above column 3.
+        let _panel = p.map_layer(&LayerSpec {
+            anchor: Anchor::Bottom | Anchor::Left | Anchor::Right,
+            ..LayerSpec::top_panel(60, 0)
+        });
+        let _over = p.map_layer(&LayerSpec::centered(
+            Layer::Top,
+            (200, 100),
+            KeyboardInteractivity::None,
+        ));
+        p.roundtrip();
+        check(&server);
+        let before = outline(&server);
+        let own = cell(&server, 1).unwrap();
+        // Above the top panel (over nothing, outside the usable area), over the
+        // bottom panel, over the layer surface above column 3, and past the output's
+        // edge (clamped onto the panel).
+        let points = [
+            (2000.0, 5.0),
+            (2000.0, 1170.0),
+            (1600.0, 600.0),
+            (2000.0, 5000.0),
+        ];
+        for (x, y) in points {
+            grab(&server, 400.0, 600.0); // window 1
+            pointer_to(&server, x, y);
+            assert_eq!(
+                preview(&server),
+                Some(visible(&server, own)),
+                "its own place at ({x}, {y})"
+            );
+            release(&server);
+            assert_eq!(mode(&server, 1), Some(Mode::Tiled), "at ({x}, {y})");
+            assert_eq!(outline(&server), before, "the same tree at ({x}, {y})");
+            assert_eq!(cell(&server, 1), Some(own));
+        }
+        // In the gap between columns 3 and 4 (x 2400 +- 4): the tile it borders.
+        grab(&server, 400.0, 600.0);
+        pointer_to(&server, 2398.0, 200.0);
+        release(&server);
+        assert_eq!(mode(&server, 1), Some(Mode::Tiled));
+        let got = cell(&server, 1).unwrap();
+        assert!(got.x >= 1600 && got.right() <= 2400, "in column 3: {got:?}");
+    });
+    // Over a floating window: the tile beneath it is split.
+    let mut harness = gapped(3200, 1200);
+    let socket = harness.socket_path();
+    harness.run_with_remote(move |server| {
+        let _columns = four_columns(&server, &socket);
+        // Window 3 floats where it is (column 4) with mod+F.
+        focus(&server, 3);
+        server.on_server(|h| {
+            h.key(ALT, KeyState::Pressed);
+            h.key(super::harness::keys::F, KeyState::Pressed);
+            h.key(super::harness::keys::F, KeyState::Released);
+            h.key(ALT, KeyState::Released);
+        });
+        assert_eq!(mode(&server, 3), Some(Mode::Floating));
+        grab(&server, 400.0, 600.0); // window 1
+        pointer_to(&server, 2800.0, 100.0); // over floating 3, above 2's cell
+        release(&server);
+        assert_eq!(mode(&server, 1), Some(Mode::Tiled));
+        assert_eq!(mode(&server, 3), Some(Mode::Floating), "3 untouched");
+        let got = cell(&server, 1).unwrap();
+        assert!(got.contains(2800, 100), "split 2's cell: {got:?}");
+    });
+}
+
+/// Every way a move of a tile starts keeps it a tile at release: mod+left-drag, the bar
+/// (server-side decorations), and the app's own move request (xdg_toplevel.move); a
+/// press released without motion returns it to its leaf. A drag that ends without a
+/// release (the session lock, the pointer grab taken away) ends tiled too.
+#[test]
+fn every_tile_move_ends_tiled() {
+    // The app's own move request, released over another tile (Shift held).
+    let mut harness = gapped(3200, 1200);
+    let socket = harness.socket_path();
+    harness.run_with_remote(move |server| {
+        let mut columns = four_columns(&server, &socket);
+        server.on_server(|h| {
+            h.pointer_to(2000.0, 600.0);
+            h.button(BTN_LEFT, ButtonState::Pressed);
+        });
+        let (c2, w2) = &mut columns[1];
+        c2.roundtrip();
+        c2.request_move(w2);
+        c2.roundtrip();
+        server.on_server(|h| {
+            assert!(h.pointer_grabbed());
+            assert_eq!(h.mode_of(2), Some(Mode::Floating), "floats while dragged");
+            h.pointer_to(400.0, 100.0);
+            h.key(SHIFT, KeyState::Pressed);
+            h.button(BTN_LEFT, ButtonState::Released);
+            h.key(SHIFT, KeyState::Released);
+        });
+        check(&server);
+        assert_eq!(mode(&server, 2), Some(Mode::Tiled));
+        // Window 1's column (tall): stacked, the pointer in its top half.
+        assert_eq!(cell(&server, 2), Some(Rect::new(0, 0, 800, 600)));
+    });
+    // Snap, quarter, minimize and Escape during the drag do nothing to it: it is
+    // tiled at the release (owner, 2026-12-19).
+    let mut harness = gapped(3200, 1200);
+    let socket = harness.socket_path();
+    harness.run_with_remote(move |server| {
+        let _columns = four_columns(&server, &socket);
+        use super::harness::keys::{ESC, LEFT, M, Y};
+        grab(&server, 400.0, 600.0); // window 1, Alt held
+        pointer_to(&server, 2000.0, 100.0);
+        server.on_server(|h| {
+            for key in [LEFT, Y, M, ESC] {
+                h.key(key, KeyState::Pressed);
+                h.key(key, KeyState::Released);
+            }
+            assert!(h.pointer_grabbed(), "still dragging");
+            let layout = &h.server.state.windows.layout;
+            assert!(layout.snapped_zone(WindowId(1)).is_none());
+            assert!(!layout.is_minimized(WindowId(1)));
+        });
+        release(&server);
+        assert_eq!(mode(&server, 1), Some(Mode::Tiled));
+        assert_eq!(cell(&server, 1), Some(Rect::new(1600, 0, 800, 600)));
+    });
+    // A window closing under a still pointer mid-drag: the preview follows, and the
+    // release matches it.
+    let mut harness = gapped(3200, 1200);
+    let socket = harness.socket_path();
+    harness.run_with_remote(move |server| {
+        let mut columns = four_columns(&server, &socket);
+        grab(&server, 400.0, 600.0); // window 1
+        pointer_to(&server, 2000.0, 100.0);
+        let top = Rect::new(1600, 0, 800, 600);
+        assert_eq!(preview(&server), Some(visible(&server, top)));
+        let (mut c2, w2) = columns.remove(1); // window 2, under the pointer
+        c2.destroy(w2);
+        // 3 takes 2's column: wide, side by side, the pointer in its left half.
+        let left = Rect::new(1600, 0, 800, 1200);
+        assert_eq!(preview(&server), Some(visible(&server, left)), "followed");
+        release(&server);
+        assert_eq!(cell(&server, 1), Some(left));
+    });
+    // A press on a tile and no motion: back in its leaf.
+    let mut harness = gapped(3200, 1200);
+    let socket = harness.socket_path();
+    harness.run_with_remote(move |server| {
+        let _columns = four_columns(&server, &socket);
+        let before = outline(&server);
+        grab(&server, 2000.0, 600.0);
+        release(&server);
+        assert_eq!(mode(&server, 2), Some(Mode::Tiled));
+        assert_eq!(outline(&server), before);
+    });
+    // The session lock ends the drag: tiled where the pointer was.
+    let mut harness = gapped(3200, 1200);
+    let socket = harness.socket_path();
+    harness.run_with_remote(move |server| {
+        let _columns = four_columns(&server, &socket);
+        grab(&server, 400.0, 600.0);
+        pointer_to(&server, 2000.0, 100.0);
+        server.on_server(|h| {
+            // The grab taken away (as a lock or a new grab does): `end_drag`.
+            if let Some(pointer) = h.server.state.seat.get_pointer() {
+                pointer.unset_grab(
+                    &mut h.server.state,
+                    smithay::utils::SERIAL_COUNTER.next_serial(),
+                    0,
+                );
+            }
+            assert!(!h.pointer_grabbed());
+            h.button(BTN_LEFT, ButtonState::Released);
+            h.key(ALT, KeyState::Released);
+        });
+        check(&server);
+        assert_eq!(mode(&server, 1), Some(Mode::Tiled));
+        assert_eq!(cell(&server, 1), Some(Rect::new(1600, 0, 800, 600)));
     });
 }
 
@@ -591,14 +817,14 @@ fn mod_f_tiles_a_moved_window_where_it_is() {
             });
             check(server);
         };
-        // Window 1 dragged with Shift held at release: floating, its centre over the
-        // top of column 3 (window 2).
+        // Window 1 dragged with mod+F pressed during the drag: floating, its centre
+        // over the top of column 3 (window 2).
         grab(&server, 400.0, 600.0);
         pointer_to(&server, 2000.0, 300.0);
-        server.on_server(|h| {
-            h.key(SHIFT, KeyState::Pressed);
+        server.on_server(move |h| {
+            h.key(f, KeyState::Pressed);
+            h.key(f, KeyState::Released);
             h.button(BTN_LEFT, ButtonState::Released);
-            h.key(SHIFT, KeyState::Released);
             h.key(ALT, KeyState::Released);
         });
         check(&server);

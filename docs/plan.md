@@ -4714,3 +4714,107 @@ settings.
   inside the target), no pseudo, no preselect, no per-config options, smart resizing
   holds one inner divider (as Hyprland), nothing past the screen edge to another
   monitor (one display).
+
+## Layout switch sets the default; dragged tiles stay tiled (owner, 2026-12-19)
+
+Two requests from the owner, both decided by the owner. Built in sash-wm, with small
+changes in sash-shell (the switch) and sash-settings (one line of text). No new setting,
+no new protocol request or version, no new crate.
+
+### Quick settings' Layout switch sets the default mode
+
+- `sash_shell_v1.set_layout` (unchanged on the wire) floats all or tiles all on the shown
+  workspace as before, and now also sets `default_mode`, the existing per-monitor
+  default mode on the closed list, through `Sash::set_default_mode_setting`
+  (settings.rs): the same steps as Settings' `set` (value, `apply_setting`, the 0600
+  state file, `broadcast_settings`). Settings' "New windows open" picker changes at once;
+  new windows open in that mode. The shell's settings permissions are unchanged
+  (`SHELL_KEYS` stays appearance and Do not disturb): the change goes through the shell's
+  own request, which only the shell may send. This was the smaller choice: no new key
+  the shell may set, no second round trip, and the switch and the setting can never
+  disagree.
+- `sash_shell_v1.layout` is now the default mode (sent at the bind and on every change,
+  also when Settings changes it: `apply_setting("default_mode")` refreshes the shell).
+  Before, it was what the windows were in (`MonitorLayout::arrangement`, and the
+  remembered `chosen_layout` with no window), both removed. Float all or tile all by
+  keybind change no default and so not the switch.
+- The switch is per monitor like the default mode, so it is the same on every workspace;
+  set_layout still floats or tiles only the shown workspace's windows.
+- A click on the segment already shown sends set_layout again (popover.rs): after float
+  all by its keybind, Tiled tiles everything again. Before, it sent nothing.
+- The debug toggle (mod+Ctrl+D) goes through the same function, so Settings and the
+  switch follow it.
+- Settings' detail line under "New windows open" reads "The Layout switch in quick
+  settings sets this too".
+- The XML descriptions of set_layout and layout say the new meaning. The header's "events
+  never change meaning" is bent (description only, same version): the shell and sash-wm
+  ship together; an older shell on this sash-wm shows the default mode, a newer shell on
+  an older sash-wm gets the old behaviour. For the owner.
+
+### A dragged tile stays tiled
+
+Every move of a tile goes through one path: `begin_drag` (the tile floats for the drag
+at its visible rectangle, `Drag::retile` set) -> `drag_motion` -> `end_drag` (the
+release, a lost or replaced grab, the session lock) -> `MonitorLayout::plan_drop`. The
+paths found and what each does now:
+
+| How the drag ended or what was under the pointer | Before | Now |
+|---|---|---|
+| Over another tile's cell (a gap counts as the tile it borders) | insertion rule | insertion rule (unchanged) |
+| Inside its own former visible rectangle, or no motion at all | its own leaf | its own leaf (unchanged) |
+| Over a floating window | the tile beneath | the tile beneath (unchanged) |
+| A snap zone (8 px edges, 55 px corners, the top's maximize) | floated and snapped | no zone for a tile: dropped by the rows above/below |
+| Shift held at the release | floated where let go | ignored for a tile |
+| Outside the usable area (over the dock or a panel, past an edge) | the nearest cell | its own leaf |
+| Over a layer surface above the windows (pointer None) | the focused tile | its own leaf |
+| mod+left drag, the bar of a maximized tile, the app's xdg move, an X11 move | all the same path | all the same path |
+| The grab lost (another grab, the session lock) | the release rule | the release rule (tiled) |
+| The window closed mid-drag | gone | gone (unchanged) |
+| mod+F during the drag | floats at release | floats at release (unchanged; no zone even at an edge) |
+
+- The own leaf always exists: a floating window keeps its leaf as a placeholder, so
+  "back to its leaf" is the tree from before the drag (tested with `outline`).
+- `Drag::keeps_tile` decides: a move that started on a tile. Snap zones are not computed
+  for it (`drag_motion`), Shift is not read at the release (`end_drag`) or in the
+  preview (`drag_preview`). The preview comes from `plan_drop`, so it shows where the
+  tile will go (its old place when nothing is under the pointer); none only after mod+F
+  chose floating. It is worked out again on every motion and on every `arrange` during
+  a drag, so a window opening or closing under a still pointer moves it too.
+- While a tile is dragged, actions that would change it meanwhile are ignored: the
+  keyboard move and resize, mod+arrows (snap), the quarter chords, minimize,
+  mod+Shift+arrows, mod+J, float all and tile all; an app's maximize or fullscreen
+  request gets its reply and nothing else. mod+F still switches tile or float at release.
+  Workspace keys already did nothing during a drag.
+- Floating windows' drags are unchanged: snap zones, their preview and the snap at
+  release.
+- Replays: new bundles record `"drop_rule": "sticky"`; bundles without it replay with
+  the older drop (`MonitorLayout::old_drops`, tests only: zones and Shift float a tile,
+  the nearest or focused tile from anywhere). The one fixture still replays.
+
+### Tests
+
+- New: `placement::snap_zones_and_shift_never_float_a_dragged_tile_only_mod_f` (the seven
+  snap triggers and the bottom edge, preview equal to the result; Shift; mod+F twice; the
+  floating default mode), `placement::a_tile_dropped_where_no_tile_is_returns_to_its_leaf`
+  (over nothing above a top panel's margin, over a bottom panel, over a layer surface,
+  past the edge; a gap; over a floating window), `placement::every_tile_move_ends_tiled`
+  (the app's move with Shift; snap, quarter, minimize and Escape during a drag; a window
+  closing under a still pointer; no motion; the grab taken away),
+  `decorations::a_bar_drag_of_a_maximized_tile_keeps_it_tiled`,
+  `shell_protocol::the_layout_switch_floats_tiles_and_sets_the_default_mode` (Settings
+  told, new windows follow, Settings' change shows in the switch, a repeat click),
+  `workspace_shell::the_layout_shows_the_default_mode_on_every_workspace`.
+- Changed (they encoded the old behaviour): `placement::snap_zones_shift_and_mod_f_float_instead`
+  (replaced by the first new test), `placement::mod_f_tiles_a_moved_window_where_it_is`,
+  `floating::client_move_request_floats_and_moves_a_tiled_window`,
+  `floating::mod_drag_moves_and_resizes_without_reaching_clients`,
+  `floating::moving_keeps_the_size_the_client_settled_on`, `focus::pointer_grabs_hold_focus`
+  (Shift at release became mod+F during the drag),
+  `shell_protocol::the_layout_switch_floats_and_tiles_everything` and
+  `workspace_shell::the_layout_follows_the_shown_workspace` (replaced),
+  sash-shell's `popover::tests::the_layout_switch` (a repeat click sends again).
+- The layout property test's `DropDrag` now also drops with no pointer (about one in
+  five drops away from home) and checks that a drop over no other tile's cell (outside
+  the usable area: the generator's -200..4000 range) gives back the tree from before.
+- Unchanged and still passing: the floating-window drags with zones
+  (`decorations::a_bar_drag_moves_and_snaps_like_mod_drag`, snapping.rs, motion.rs).

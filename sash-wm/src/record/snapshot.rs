@@ -98,6 +98,9 @@ pub fn layout_json(state: &Sash) -> Json {
         // Mouse drags may take the top edge above the usable area (owner, 2026-12-10):
         // bundles without it kept the top edge inside.
         ("top_rule", "drag".into()),
+        // A dragged tile stays tiled (owner, 2026-12-19): no snap zone or Shift floats
+        // it. Bundles without it kept the older drop.
+        ("drop_rule", "sticky".into()),
         ("focus", layout.focused().into()),
         ("windows", windows(state)),
         ("tree", tree(state)),
