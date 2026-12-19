@@ -31,6 +31,7 @@ pub mod power;
 pub mod recents;
 pub mod screencast;
 pub mod screenshot;
+pub mod screenshot_tool;
 pub mod session_env;
 pub mod shell;
 pub mod status;

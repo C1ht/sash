@@ -158,6 +158,9 @@ pub struct Launcher {
     recent: Vec<Shown>,
     /// The account's display name and initials (set by the shell).
     account: (ClientText, String),
+    /// Your picture (AccountsService, as Settings sets it; owner, 2026-12-19); None:
+    /// the initials.
+    account_picture: Option<Rc<crate::system::account_picture::AvatarPicture>>,
     /// The power menu is open (the button's fill is 12%).
     power_open: bool,
     /// The MIME database for the recent files' icons, read when first needed.
@@ -323,6 +326,7 @@ impl Launcher {
             rows: ROWS,
             recent: Vec::new(),
             account: (ClientText::from(""), String::new()),
+            account_picture: None,
             power_open: false,
             mime: None,
             press: None,
@@ -338,6 +342,21 @@ impl Launcher {
     /// else the login name).
     pub fn set_account(&mut self, name: &str) {
         self.account = (ClientText::from(name), initials(name));
+    }
+
+    /// Your picture in the footer's avatar (None: the initials). Takes effect at the
+    /// next `reset` or `rebuild`.
+    pub fn set_account_picture(
+        &mut self,
+        picture: Option<std::sync::Arc<crate::system::media::Art>>,
+    ) {
+        self.account_picture =
+            picture.map(|art| Rc::new(crate::system::account_picture::AvatarPicture::new(art)));
+    }
+
+    /// Whether the footer's avatar shows a picture (tests).
+    pub fn shows_account_picture(&self) -> bool {
+        self.account_picture.is_some()
     }
 
     fn icon(&self, apps: &Apps, index: usize) -> Rc<dyn IconSource> {
@@ -1076,7 +1095,8 @@ impl Launcher {
         self.targets.push((button, target));
     }
 
-    /// The account (an avatar with initials, the name), then the power button.
+    /// The account (an avatar: your picture, else your initials; the name), then the
+    /// power button.
     fn account_row(&mut self) {
         let account = self.ui.add(
             self.footer,
@@ -1085,22 +1105,26 @@ impl Launcher {
                 .align(Align::Center)
                 .width(Size::Flex(1)),
         );
-        let avatar = self.ui.add(
-            account,
-            Node::stack()
-                .width(Size::Fixed(BUTTON))
-                .height(Size::Fixed(BUTTON))
-                .align(Align::Center)
-                .fill(Paint::AccentAt(20))
-                .radius(BUTTON as f32 / 2.0),
-        );
+        let avatar = Node::stack()
+            .width(Size::Fixed(BUTTON))
+            .height(Size::Fixed(BUTTON))
+            .align(Align::Center)
+            .radius(BUTTON as f32 / 2.0);
         let (name, initials) = self.account.clone();
-        self.ui.add(
-            avatar,
-            Node::label(initials)
-                .text_style(TextStyle::HEADER)
-                .level(TextLevel::Accent),
-        );
+        match self.account_picture.clone() {
+            Some(picture) => {
+                self.ui.add(account, avatar.picture(picture));
+            }
+            None => {
+                let avatar = self.ui.add(account, avatar.fill(Paint::AccentAt(20)));
+                self.ui.add(
+                    avatar,
+                    Node::label(initials)
+                        .text_style(TextStyle::HEADER)
+                        .level(TextLevel::Accent),
+                );
+            }
+        }
         self.ui
             .add(account, Node::label(name).text_style(TextStyle::BODY));
         let open = self.power_open;

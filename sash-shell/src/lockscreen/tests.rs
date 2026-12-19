@@ -1782,3 +1782,112 @@ fn the_left_place_stays_clear_of_the_corner_clock() {
         }
     }
 }
+
+/// A made-up picture in four colours (so a flip or a crop shows), PICTURE_SIDE square.
+pub(crate) fn quadrant_art() -> Arc<Art> {
+    let side = crate::greeter::data::PICTURE_SIDE;
+    let mut rgba = Vec::with_capacity((side * side * 4) as usize);
+    for y in 0..side {
+        for x in 0..side {
+            let rgb = match (x < side / 2, y < side / 2) {
+                (true, true) => [230, 120, 40],
+                (false, true) => [40, 170, 160],
+                (true, false) => [90, 60, 200],
+                (false, false) => [240, 220, 80],
+            };
+            rgba.extend_from_slice(&[rgb[0], rgb[1], rgb[2], 255]);
+        }
+    }
+    Arc::new(Art { rgba, side })
+}
+
+/// `r` cut out of `pixels` (`w` wide), and its size.
+fn cut(pixels: &[u8], w: u32, r: Rect) -> (Vec<u8>, (u32, u32)) {
+    let mut out = Vec::with_capacity((r.w * r.h * 4) as usize);
+    for y in r.y..r.y + r.h {
+        let start = ((y as u32 * w + r.x as u32) * 4) as usize;
+        out.extend_from_slice(&pixels[start..start + (r.w * 4) as usize]);
+    }
+    (out, (r.w as u32, r.h as u32))
+}
+
+/// The bottom-left corner of the lock screen around the avatar (1280 x 800, scale 1,
+/// the password view), drawn over the made-up wallpaper.
+fn avatar_corner(s: &mut LockScreen) -> (Vec<u8>, (u32, u32)) {
+    let (w, h) = (1280u32, 800u32);
+    let paper = wallpaper(w, h);
+    let mut pixels = vec![0u8; (w * h * 4) as usize];
+    let mut canvas =
+        Canvas::new(&mut pixels, w, h, Rect::new(0, 0, w as i32, h as i32)).expect("canvas");
+    s.draw(&mut canvas, Wallpaper::Pixels(&paper, (w, h)));
+    let a = rect_of(s, s.parts.avatar.unwrap());
+    let r = Rect::new(
+        (a.x - 34).max(0),
+        (a.y - 34).max(0),
+        a.w + 68,
+        (a.h + 68).min(h as i32 - (a.y - 34).max(0)),
+    );
+    cut(&pixels, w, r)
+}
+
+/// Your picture on the lock screen (owner, 2026-12-19): set, it fills the avatar's
+/// circle and the initial goes; reset (None), the initial on the gradient is back.
+/// Goldens of both.
+#[test]
+fn your_picture_on_the_lock_screen() {
+    let mut s = LockScreen::new(
+        loader(),
+        Shown {
+            initial: String::new(),
+            ..shown()
+        },
+    );
+    s.set_own_picture(Some(quadrant_art()));
+    s.set_mode(Mode::Active, Duration::ZERO);
+    s.configure((1280, 800));
+    let (pixels, size) = avatar_corner(&mut s);
+    golden("lock-avatar-picture-dark-x1", &pixels, size);
+    // The picture's top left is orange, its bottom right yellow (not flipped).
+    let a = rect_of(&s, s.parts.avatar.unwrap());
+    let at = |x: i32, y: i32| {
+        let i = (((y - (a.y - 34)) * size.0 as i32 + (x - (a.x - 34))) * 4) as usize;
+        [pixels[i], pixels[i + 1], pixels[i + 2]]
+    };
+    let near = |p: [u8; 3], q: [u8; 3]| p.iter().zip(q).all(|(x, y)| x.abs_diff(y) <= 12);
+    assert!(near(at(a.x + a.w / 4, a.y + a.h / 4), [230, 120, 40]));
+    assert!(near(
+        at(a.x + 3 * a.w / 4, a.y + 3 * a.h / 4),
+        [240, 220, 80]
+    ));
+
+    // Reset: the default avatar, as a screen that never had a picture draws it.
+    s.set_own_picture(None);
+    s.update(shown());
+    let (reset, _) = avatar_corner(&mut s);
+    let mut plain = screen(Mode::Active);
+    let (default, size) = avatar_corner(&mut plain);
+    assert!(reset == default, "back to the default");
+    golden("lock-avatar-default-dark-x1", &default, size);
+}
+
+/// The login screen keeps its own users' pictures: your own is not used there.
+#[test]
+fn the_login_screen_ignores_your_own_picture() {
+    let mut s = LockScreen::login(
+        loader(),
+        shown(),
+        login::Login {
+            users: vec![login::LoginUser {
+                name: ClientText::from("Alex"),
+                initial: "A".into(),
+                picture: None,
+            }],
+            user: 0,
+            sessions: vec![ClientText::from("Sash")],
+            session: 0,
+        },
+    );
+    s.set_own_picture(Some(quadrant_art()));
+    assert!(s.own_picture.is_none());
+    assert_eq!(s.initial(), "A");
+}

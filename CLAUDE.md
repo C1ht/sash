@@ -861,6 +861,12 @@ change this file without the owner's approval.
     with Undo, a dropdown ending in New preset), Picture, Clock and "Shown when locked";
     the widget editor (mockup 47) places widgets on the zoomed places by mouse and by
     keyboard.
+  - Profile picture (owner, 2026-12-19): Users has Reset picture (AccountsService
+    SetIconFile "", your own only) with Undo (the old picture's bytes kept in memory until
+    Undo or leaving the page). The launcher and the lock screen show your AccountsService
+    picture (its own folder only, 1 MiB cap), followed live through its Changed and
+    PropertiesChanged signals on the shell's own system-bus thread and re-checked when the
+    launcher opens and the screen locks; no picture or an unreadable one shows the initials.
   - Notifications: Do not disturb is relayed by sash-wm as `notifications.dnd` (never
     stored, off at each login, set by the shell and Settings only). A per-app rule is
     matched by the desktop-entry hint, else the app name read as an id, else the
@@ -898,6 +904,17 @@ change this file without the owner's approval.
   CLIPBOARD only, set, announced or read only while an X11 window has the keyboard, the
   M10 caps, X reads sharing one rate; `smithay::xwayland` logs capped at error. Scale 1
   only.
+- Screenshot tool (owner, 2026-12-19, mockup 56; docs/design.md "SCREENSHOT TOOL (mockup
+  56)"), superseding the keys and the notification above: Print opens the tool over a frozen
+  picture (Area, Window, Screen; delay none, 3 or 10 s; a copy toggle; the mode, area and
+  options kept for the session only); Shift+Print takes the whole screen and Alt+Print the
+  focused window at once. Pictures are saved as "Screenshot YYYY-MM-DD HH-MM-SS.png", copied,
+  and shown on a card (Open, Show in Files, Delete to the Trash with Undo) in the banners'
+  place. sash_shell_v1 version 21: `screenshot_window` (sent only with Print's own picture, at
+  most 64, never while locked) and `take_window_screenshot` (shell only, refused while
+  locked). Locking closes the tool, the countdown and the card. Not built: showing the
+  pointer, Save to another folder, dragging from the card. An app's Screenshot portal request
+  keeps the old region selector.
 - Screen sharing after screenshots: ext-image-copy-capture-v1 for the shell only, the shell
   serves ScreenCast and produces the PipeWire stream (the pipewire crate, MIT; trixie
   libpipewire-0.3-dev, libspa-0.2-dev, libclang-dev to build); a picker every time; a dock

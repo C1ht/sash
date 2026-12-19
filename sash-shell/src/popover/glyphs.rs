@@ -29,7 +29,7 @@ pub struct Glyph {
 }
 
 impl Glyph {
-    fn new(stroke: f32, body: &str) -> Rc<Self> {
+    pub(crate) fn new(stroke: f32, body: &str) -> Rc<Self> {
         Rc::new(Self {
             svg: format!(
                 "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" \

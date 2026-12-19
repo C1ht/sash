@@ -10,6 +10,7 @@
 //! per device is made (a slider drag never queues a run per step), then the state is
 //! read again and sent back.
 
+pub mod account_picture;
 pub mod accounts;
 pub mod audio;
 pub mod battery;

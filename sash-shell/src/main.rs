@@ -90,9 +90,18 @@ fn main() {
         // What plays, for the lock screen's media card (MPRIS on the session bus,
         // CLAUDE.md, "The media card"); only here, never in tests.
         .with_media(Some(sash_shell::system::media::Media::session()))
+        // Your picture as Settings sets it (AccountsService on the system bus), for the
+        // launcher and the lock screen (owner, 2026-12-19); only here, never in tests.
+        .with_account_picture(
+            sash_shell::login_background::own_uid()
+                .map(sash_shell::system::account_picture::AccountPicture::system),
+        )
         // Screenshots go to the user's Pictures, Screenshots (only here: tests pass
         // their own folder or none).
         .with_screenshots(sash_shell::screenshot::user_folder())
+        // The screenshot card's Delete puts the picture in the user's Trash (only
+        // here: tests pass their own or none).
+        .with_screenshot_trash(sash_shell::screenshot::user_trash())
         // A newly installed sash-shell replaces this one (owner, 2026-12-16): the shell
         // exits when its program file is replaced and sash-wm starts the new one. Only
         // here, never in tests.

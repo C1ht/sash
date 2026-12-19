@@ -116,8 +116,9 @@ pub enum Action {
     MoveToWorkspace(u8),
     /// Pointer: mod+scroll wheel, the previous or next workspace (one per notch).
     WorkspaceScroll,
-    /// A screenshot (owner, 2026-12-16; screenshot.rs): Print the whole screen,
-    /// Shift+Print a region, Alt+Print the focused window. Global: it works whatever
+    /// A screenshot (owner, 2026-12-16; screenshot.rs): Print opens the screenshot tool
+    /// (a region picture for the shell's tool; owner, 2026-12-19, mockup 56),
+    /// Shift+Print the whole screen, Alt+Print the focused window. Global: it works whatever
     /// holds the keyboard (the launcher can be captured) and touches no window; never
     /// while the session is locked (no keybind is).
     Screenshot(crate::screenshot::Kind),
@@ -553,14 +554,14 @@ pub const TABLE: &[Binding] = &[
     key(
         Mods::Bare,
         Keysym::Print,
-        Action::Screenshot(Shot::Screen),
-        "Screenshot of the whole screen: saved to Pictures/Screenshots and copied",
+        Action::Screenshot(Shot::Region),
+        "Open the screenshot tool: an area, a window or the screen, then Capture (Escape closes)",
     ),
     key(
         Mods::Shift,
         Keysym::Print,
-        Action::Screenshot(Shot::Region),
-        "Screenshot of a region: drag it (or arrows, Shift+arrows), Enter takes it, Escape cancels",
+        Action::Screenshot(Shot::Screen),
+        "Screenshot of the whole screen at once: saved to Pictures/Screenshots and copied",
     ),
     key(
         Alt,
@@ -1338,8 +1339,9 @@ mod tests {
         );
     }
 
-    /// Print, Shift+Print and Alt+Print (owner, 2026-12-16) on both backends, with
-    /// exactly those modifiers; Ctrl, Super or two of them do nothing.
+    /// Print (the tool: a region picture), Shift+Print (the screen) and Alt+Print (the
+    /// focused window) (owner, 2026-12-16; the tool 2026-12-19, mockup 56) on both
+    /// backends, with exactly those modifiers; Ctrl, Super or two of them do nothing.
     #[test]
     fn the_screenshot_keys() {
         use crate::screenshot::Kind;
@@ -1347,11 +1349,11 @@ mod tests {
         for modifier in [Modifier::Alt, Modifier::Super] {
             assert_eq!(
                 print(modifier, mods(false, false, false, false)),
-                Some(Action::Screenshot(Kind::Screen))
+                Some(Action::Screenshot(Kind::Region))
             );
             assert_eq!(
                 print(modifier, mods(false, false, true, false)),
-                Some(Action::Screenshot(Kind::Region))
+                Some(Action::Screenshot(Kind::Screen))
             );
             assert_eq!(
                 print(modifier, mods(true, false, false, false)),

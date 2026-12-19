@@ -4818,3 +4818,132 @@ paths found and what each does now:
   the usable area: the generator's -200..4000 range) gives back the tree from before.
 - Unchanged and still passing: the floating-window drags with zones
   (`decorations::a_bar_drag_moves_and_snaps_like_mod_drag`, snapping.rs, motion.rs).
+
+## Profile picture reset and everywhere (owner, 2026-12-19)
+
+The owner: Settings should be able to reset your profile picture to the default, and
+the picture set in Settings must show on the lock screen and in the launcher ("right
+now it's just the old one even if you have set a real one").
+
+- Why the old one showed: the session shell never read a picture. The launcher's footer
+  drew your initials only (`Launcher::account_row`), and the lock screen drew the
+  initial on its gradient only: its picture code (`draw_picture`) read only the login
+  screen's users (sash-greeter, which asks AccountsService once per login). Settings
+  sets the picture through AccountsService (SetIconFile), which nothing in sash-shell
+  listened to. The display name both show is still read once from /etc/passwd at shell
+  start (unchanged here).
+- One source everywhere: AccountsService's IconFile for your uid, read only from its
+  own folder (/var/lib/AccountsService/icons/, the greeter's reader, now
+  `greeter::data::picture_in` with the folder as an argument for tests): a plain
+  absolute path, a regular file of at most 1 MiB, PNG or JPEG decoded to 256 px. No
+  picture, an empty IconFile, a missing or unreadable file or a path elsewhere (such as
+  ~/.face) is the default avatar (initials) in Settings, the launcher and the lock
+  screen alike.
+- sash-shell: `system::account_picture::AccountPicture`, one worker thread
+  ("sash-account-picture") with its own system-bus connection (5 s timeouts), started
+  only by main.rs (`AccountPicture::system(own_uid)`). It reads at start, then again on
+  AccountsService's `Changed` signal on a user object, `PropertiesChanged` for
+  org.freedesktop.Accounts.User, and org.freedesktop.Accounts appearing on the bus
+  (NameOwnerChanged); a signal always decodes again, because AccountsService copies
+  every picture to the same path. The shell also asks for a check when the launcher
+  opens and when the screen locks: the file's path, device, inode, size and time are
+  compared and it is decoded again only when they changed. A failed D-Bus read keeps
+  what shows; an identical picture is not published again. The UI loop is woken with
+  wake 18 (`shell::lock::PICTURE_WAKE`).
+- On a change the launcher gets the picture (rebuilt and redrawn at once while open)
+  and the lock screen too (`LockScreen::set_own_picture`; drawn in the avatar's circle
+  under its hairline edge, the initial left out). The login screen keeps its own users'
+  pictures and ignores this. The greeter's lock picture
+  (/var/lib/sash/greeter/<uid>/) is the wallpaper, not the avatar: no conflict.
+- Settings, Users page: "Reset picture" (named "Reset picture to the default") beside
+  Change picture on your card, able to act only while your picture shows. It calls
+  AccountsService's SetIconFile with an empty name, which (upstream user.c) deletes its
+  copy and clears IconFile; the copy's bytes are read first (the same 1 MiB cap) and
+  kept in Settings' memory only, and nothing is reset when they cannot be read. The
+  reset takes effect at once; a row "Your picture was reset to the default" with Undo
+  (named "Undo resetting the picture") follows, the keyboard goes to Undo, and Undo
+  writes the bytes to a 0600 file in the runtime folder, sends it as a chosen picture
+  is (shrunk to 256 px), deletes it, and the keyboard goes back to Reset picture. A
+  failed Undo keeps the row (try again); leaving the page drops the bytes and the row.
+  Notes: "Your picture could not be reset." and "Your picture could not be put back."
+- Paths and pictures are the user's: never logged or recorded. No new crate, dependency,
+  setting, protocol request or design value.
+- Tests: sash-shell account_picture tests on a private dbus-daemon with a stand-in
+  AccountsService (set, set again at the same path, cleared, a check finding a changed
+  or missing file, the service arriving late, pictures outside its folder, too large or
+  not pictures) and accounts.rs (set and clear through the stand-in); lockscreen tests
+  (your picture and the default, goldens lock-avatar-picture-dark-x1 and
+  lock-avatar-default-dark-x1; the login screen ignores it); tests/look.rs
+  `the_launcher_with_your_picture` (golden launcher-picture-dark-x1, the reset footer
+  equal to the default); sash-settings look.rs `resetting_your_picture` (goldens
+  settings-users-picture-dark-x1, settings-users-reset-dark-x1), and
+  settings-users-dark-x1 and settings-users-light-x1 re-blessed for the new button
+  (disabled there: no picture). The search row "Reset picture" outlines your card.
+
+## Screenshot tool to mockup 56 (owner, 2026-12-19)
+
+The owner asked for a screenshot tool and gave mockup 56 ("Screenshot tool close-up with
+dimensions"). Values in docs/design.md, "SCREENSHOT TOOL (mockup 56)".
+
+- Keys (the mockup's Keys table): Print opens the tool, Shift+Print takes the whole
+  screen at once, Alt+Print the window in use at once. This swaps what Print and
+  Shift+Print did (CLAUDE.md "Screenshots, X11 apps and screen sharing" says Print the
+  whole screen, Shift+Print a region): for the owner to confirm. docs/keybinds.md and
+  Settings' shortcut list are regenerated from the table.
+- sash-wm: Print still asks for a region picture (`Shot::Region`) and freezes the
+  screen before anything of the tool is drawn, so nothing of the tool is ever in the
+  picture. sash_shell_v1 version 21 adds:
+  - `screenshot_window(identifier, x, y, width, height)`, sent right before a
+    screenshot with id 0 and kind region (only Print's), one per window drawn on the
+    shown workspace, topmost first, at most 64 (`screenshot::MAX_WINDOWS`), its frame
+    in picture pixels clipped to the picture; never for an app's (portal) request and
+    never while locked. The identifiers are the window list's own (the shell knows
+    them already). This lets the tool ring the window under the pointer.
+  - `take_window_screenshot(id, identifier)`: like `take_screenshot` with kind window,
+    of that window; answered with `screenshot` (kind window) or `screenshot_failed`;
+    id 0 is ignored; refused while locked, for an unknown identifier, or for a window
+    not drawn on the shown workspace. Only the shell has the interface.
+  The keybind ids, the window list and the capture module are otherwise unchanged.
+- sash-ui: `Screenshot.windows` (`ShotWindow { identifier, rect }`, at most 64),
+  `Ctl::take_window_screenshot`, `Ctl::can_take_window_screenshots`; `Ui::set_at`
+  (moves a `Node::at` child; used to place the menu and the size once the bar is laid
+  out).
+- sash-theme: `SHOT_DARK` (black 45%) and `SHOT_HANDLE_EDGE` (black 35%), tested against
+  the spec.
+- sash-shell (crate::screenshot_tool and shell/screenshot.rs): the tool (bar, Options
+  menu, Area / Window / Screen, handles, size, keyboard), the countdown and the card.
+  - Capture with no delay cuts the frozen picture (Area, Screen) at once; Window closes
+    the tool and asks sash-wm for that window alone (`take_window_screenshot`). With a
+    delay the tool closes, the countdown counts in the bar's place (overlay layer, the
+    keyboard only when clicked), then asks sash-wm again (`take_screenshot` region,
+    cut by the shell, or screen, or the window) with an id of the shell's own
+    (0x8000_0000 up; the portal's count up from 1).
+  - The card replaces the banner for the keys and the tool: Open (Gallery, else the
+    default app), Show in Files (file_manager.rs's route, the file chosen), Delete (the
+    Trash, then Undo). The banner stays for failures.
+  - What the tool keeps (mode, last area, delay, copy) lives in the shell's memory for
+    the session; no setting.
+  - Locking closes the tool, the countdown and the card and forgets the requests
+    waiting; a picture arriving after that is dropped; a picture saved by the worker
+    while locked is kept on disk but not shown or copied.
+  - Saved as "Screenshot YYYY-MM-DD HH-MM-SS.png" (the mockup's name).
+  - The portal's interactive screenshot keeps the old region selector.
+- Not built (owner questions): Show the pointer and P (pictures never have the cursor;
+  the capture module draws none); Save to (a folder chooser and a kept folder would be
+  new state or a setting); dragging the picture out of the card into an app (a drag from
+  a layer surface with the PNG); Delete as Trash with Undo instead of the mockup's
+  "removes the file"; Escape during the countdown only while it has the keyboard (the
+  mockup says Esc stops it, but the countdown must not take the keyboard from the
+  screen it lets you use); the card's slide-in and the shadows; several screens
+  (Sash has one output).
+- Tests: sash-wm tests::screenshots `the_tools_picture_comes_with_its_windows`,
+  `the_tool_takes_the_window_it_chose` (and the key swap in the others),
+  keybinds `the_screenshot_keys`, tests::shell_app `screenshots_are_saved_copied_and_told`
+  (Shift+Print saved, copied, the card's Open to Gallery; Print opens the tool, Escape
+  closes it, a drag then Enter saves 200 x 100; locking closes it); sash-shell
+  screenshot_tool unit tests (drawing, moving, resizing, the bar moving to the top, the
+  keyboard alone, the menu, Window and Screen by pointer, the frozen picture cut, the
+  countdown, the card); tests/look.rs `the_screenshot_tool` (goldens
+  screenshot-tool-{area,window,screen,menu,empty}-{dark,light}-x1,
+  screenshot-countdown-{dark,light}-x1, screenshot-card-{dark,light}-x1; no
+  accessibility issue); sash-theme `the_screenshot_tool_tokens_are_the_spec`.

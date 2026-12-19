@@ -328,6 +328,21 @@ impl Ui {
         self.settle();
     }
 
+    /// Moves a widget placed with `Node::at` to (x, y) from its stack parent's inner
+    /// corner and lays the tree out again (the screenshot tool's menu and size, placed
+    /// once the bar's controls have a place).
+    pub fn set_at(&mut self, id: NodeId, x: i32, y: i32) {
+        let Some(node) = self.tree.get_mut(id) else {
+            return;
+        };
+        if node.at.is_none() || node.at == Some((x, y)) {
+            return;
+        }
+        node.at = Some((x, y));
+        self.mark_all();
+        self.settle();
+    }
+
     /// An inert widget (and everything inside it) is still drawn, but cannot be focused
     /// or hit and is not announced: one that is fading out.
     pub fn set_inert(&mut self, id: NodeId, inert: bool) {

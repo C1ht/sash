@@ -28,6 +28,9 @@ pub(super) enum Ask {
     People,
     SetName(String),
     SetPicture(PathBuf),
+    /// Your picture back to the default, and Undo of that (the bytes it gave back).
+    ClearPicture,
+    RestorePicture(Vec<u8>),
     Grants,
     Protection,
     Devices,
@@ -44,6 +47,8 @@ impl Ask {
             Ask::People => "people",
             Ask::SetName(_) => "name",
             Ask::SetPicture(_) => "picture",
+            Ask::ClearPicture => "clear",
+            Ask::RestorePicture(_) => "restore",
             Ask::Grants => "grants",
             Ask::Protection => "protection",
             Ask::Devices => "devices",
@@ -60,6 +65,8 @@ pub(super) enum Answer {
     People(People),
     Named(Changed),
     Pictured(Changed),
+    Cleared(Changed, Option<Vec<u8>>),
+    Restored(Changed),
     Grants(Vec<(Resource, Option<Vec<Grant>>)>),
     Protection(Protection),
     Devices(Devices),
@@ -74,6 +81,11 @@ fn answer(probe: &mut dyn Probe, ask: Ask) -> Answer {
         Ask::People => Answer::People(probe.people()),
         Ask::SetName(name) => Answer::Named(probe.set_real_name(&name)),
         Ask::SetPicture(path) => Answer::Pictured(probe.set_picture(&path)),
+        Ask::ClearPicture => {
+            let (changed, kept) = probe.clear_picture();
+            Answer::Cleared(changed, kept)
+        }
+        Ask::RestorePicture(kept) => Answer::Restored(probe.restore_picture(&kept)),
         Ask::Grants => Answer::Grants(
             Resource::ALL
                 .iter()
@@ -104,6 +116,9 @@ pub(super) struct Facts {
     /// The last change's outcome: your name, your picture, the Trash.
     pub named: Option<Changed>,
     pub pictured: Option<Changed>,
+    /// Your picture's last reset and its Undo.
+    pub cleared: Option<Changed>,
+    pub restored: Option<Changed>,
     pub emptied: Option<bool>,
 }
 
@@ -250,6 +265,24 @@ impl SettingsApp {
                 self.jobs.facts.pictured = Some(c);
                 "picture"
             }
+            Answer::Cleared(c, kept) => {
+                self.jobs.facts.cleared = Some(c);
+                // Undo is offered only for a reset that happened.
+                self.own.users.kept = kept.filter(|_| c == Changed::Done);
+                if self.own.users.kept.is_none() {
+                    self.own.users.focus = Some(users::Action::ResetPicture);
+                }
+                "clear"
+            }
+            Answer::Restored(c) => {
+                self.jobs.facts.restored = Some(c);
+                if c == Changed::Done {
+                    self.own.users.kept = None;
+                } else {
+                    self.own.users.focus = Some(users::Action::UndoReset);
+                }
+                "restore"
+            }
             Answer::Grants(g) => {
                 self.jobs.facts.grants = g.into_iter().collect();
                 "grants"
@@ -283,7 +316,7 @@ impl SettingsApp {
         self.jobs.busy.remove(kind);
         // A change is followed by a fresh read of what it changed.
         match kind {
-            "name" | "picture" => self.ask(Ask::People),
+            "name" | "picture" | "clear" | "restore" => self.ask(Ask::People),
             "trash" => self.ask(Ask::Usage),
             _ => {}
         }

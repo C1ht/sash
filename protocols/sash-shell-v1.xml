@@ -26,11 +26,12 @@
     (screenshot, screenshot_failed, take_screenshot and set_screenshot_selection);
     version 18 adds capture_sessions; version 19 adds start_file_chooser (the file
     dialog); version 20 adds the dock menu's window previews (set_menu_preview,
-    clear_menu_previews, menu_preview_placed) and show_app_windows. Versions 14 and
-    15 are other features' numbers.
+    clear_menu_previews, menu_preview_placed) and show_app_windows; version 21 adds
+    the screenshot tool's windows (screenshot_window, take_window_screenshot). Versions
+    14 and 15 are other features' numbers.
   </description>
 
-  <interface name="sash_shell_v1" version="20">
+  <interface name="sash_shell_v1" version="21">
     <description summary="window state and actions for the shell">
       Bound once by the shell. Right after the bind, sash-wm sends window_state
       for every listed window. Unknown identifiers in requests are ignored.
@@ -583,6 +584,38 @@
         open, during a drag, while the session is locked, and for unknown
         identifiers.
       </description>
+      <arg name="identifier" type="string"/>
+    </request>
+
+    <event name="screenshot_window" since="21">
+      <description summary="a window the screenshot tool can point at">
+        Sent only right before a screenshot event with id 0 and kind region (Print
+        opened the screenshot tool, owner 2026-12-19): one event per window drawn on
+        the shown workspace, topmost first, at most 64. The rectangle is the window's
+        frame as drawn (its bar and outline included), in the picture's pixels,
+        clipped to the picture; windows wholly outside it are left out. The shell
+        draws its ring on the window under the pointer and takes it with
+        take_window_screenshot. Nothing is sent for portal requests or while the
+        session is locked (no picture is taken then).
+      </description>
+      <arg name="identifier" type="string"/>
+      <arg name="x" type="int"/>
+      <arg name="y" type="int"/>
+      <arg name="width" type="int"/>
+      <arg name="height" type="int"/>
+    </event>
+
+    <request name="take_window_screenshot" since="21">
+      <description summary="take one window alone for the screenshot tool">
+        As take_screenshot with kind window, but of the window named by its foreign
+        toplevel identifier instead of the focused one (the window the user chose in
+        the screenshot tool). Answered with screenshot (kind window) or
+        screenshot_failed carrying the same id (0 is ignored). Refused while the
+        session is locked, for an unknown identifier and for a window that is not
+        drawn on the shown workspace. The shell sends it only for the user's own
+        choice in its tool.
+      </description>
+      <arg name="id" type="uint"/>
       <arg name="identifier" type="string"/>
     </request>
   </interface>

@@ -138,6 +138,15 @@ Therefore:
   while a switcher is open or for an unknown window. Titles stay client text on both
   sides: never logged or recorded. Tested by tests::menu_previews and
   tests::shell_app::the_dock_menu_pins_moves_and_handles_several_windows.
+- The screenshot tool's windows (owner, 2026-12-19; mockup 56): `sash_shell_v1` version
+  21, the shell only. `screenshot_window(identifier, rect)` comes only with Print's own
+  picture (id 0, kind region), one per window drawn on the shown workspace, at most 64,
+  its frame in picture pixels: the shell already sees those windows in the picture and
+  knows their identifiers from the window list, so nothing new is revealed; never for a
+  portal's request and never while locked. `take_window_screenshot(id, identifier)` is
+  `take_screenshot`'s window kind for a named window: refused while locked, for an
+  unknown identifier or a window not shown; pictures still go only to the shell as a
+  sealed memfd and are never logged or recorded. Tested by tests::screenshots.
 - The file dialog's X11 parent (owner, 2026-12-18; step C3): the shell names it from
   the portal's `parent_window`, which comes from the asking app, and sash-wm cannot tell
   which app an X11 window belongs to. So the `x11_parent` of `start_file_chooser` is kept

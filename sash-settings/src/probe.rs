@@ -17,8 +17,10 @@
 //!
 //! User names, app ids and names, file names and drive names are client text: never
 //! logged or recorded. Nothing here writes anything but the picture handed to
-//! AccountsService (a 256 px PNG in the runtime folder, mode 0600, deleted after) and
-//! the emptied Trash (asked first by the page).
+//! AccountsService (a 256 px PNG in the runtime folder, mode 0600, deleted after; also
+//! the picture kept for Undo of a reset, put back the same way) and the emptied Trash
+//! (asked first by the page). A reset picture's bytes are kept in Settings' memory only
+//! until Undo or leaving the page.
 
 use std::{
     collections::HashSet,
@@ -200,6 +202,12 @@ pub trait Probe: Send {
     fn set_real_name(&mut self, name: &str) -> Changed;
     /// `picture`: a picture file the user chose (shrunk to 256 px before it is sent).
     fn set_picture(&mut self, picture: &Path) -> Changed;
+    /// Your picture back to the default (initials; owner, 2026-12-19). AccountsService
+    /// deletes its copy, so its bytes are read first and given back for Undo; nothing
+    /// is changed when they cannot be read (no Undo, no reset).
+    fn clear_picture(&mut self) -> (Changed, Option<Vec<u8>>);
+    /// Undo of a reset: the bytes `clear_picture` gave back, set as your picture again.
+    fn restore_picture(&mut self, kept: &[u8]) -> Changed;
     /// None: the permission store cannot be reached.
     fn grants(&mut self, resource: Resource) -> Option<Vec<Grant>>;
     fn protection(&mut self) -> Protection;
@@ -986,6 +994,49 @@ impl Probe for SystemProbe {
         changed
     }
 
+    fn clear_picture(&mut self) -> (Changed, Option<Vec<u8>>) {
+        use sash_shell::system::accounts::Accounts;
+        let root = Path::new(sash_shell::greeter::data::PICTURES);
+        let Some(kept) = self
+            .accounts
+            .user(self.uid)
+            .and_then(|u| u.icon)
+            .and_then(|icon| sash_shell::greeter::data::picture_bytes(&icon, root))
+        else {
+            return (Changed::Failed, None);
+        };
+        match self.accounts.clear_picture(self.uid) {
+            Changed::Done => (Changed::Done, Some(kept)),
+            other => (other, None),
+        }
+    }
+
+    fn restore_picture(&mut self, kept: &[u8]) -> Changed {
+        use std::{io::Write, os::unix::fs::OpenOptionsExt};
+        let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR")
+            .map(PathBuf::from)
+            .filter(|d| d.is_absolute())
+        else {
+            return Changed::Failed;
+        };
+        // The kept bytes as a file of yours (mode 0600), shrunk and sent as a chosen
+        // picture is, then deleted.
+        let path = dir.join(format!("sash-settings-kept-{}", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let written = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+            .and_then(|mut f| f.write_all(kept));
+        let changed = match written {
+            Ok(()) => self.set_picture(&path),
+            Err(_) => Changed::Failed,
+        };
+        let _ = std::fs::remove_file(&path);
+        changed
+    }
+
     fn grants(&mut self, resource: Resource) -> Option<Vec<Grant>> {
         use sash_shell::system::privacy::Permissions;
         self.store.lookup(resource)
@@ -1085,6 +1136,8 @@ pub struct MadeUp {
     pub updates: Option<Updates>,
     pub hardware: Hardware,
     pub log: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    /// Your picture's path while it is reset (put back by Undo).
+    pub cleared: Option<PathBuf>,
 }
 
 impl MadeUp {
@@ -1179,6 +1232,7 @@ impl MadeUp {
                 cores: Some(12),
             },
             log: Default::default(),
+            cleared: None,
         }
     }
 
@@ -1202,6 +1256,24 @@ impl Probe for MadeUp {
     }
     fn set_picture(&mut self, _picture: &Path) -> Changed {
         self.note("picture".into());
+        Changed::Done
+    }
+    fn clear_picture(&mut self) -> (Changed, Option<Vec<u8>>) {
+        self.note("clear picture".into());
+        let Some(icon) = self.people.you.as_mut().and_then(|u| u.icon.take()) else {
+            return (Changed::Failed, None);
+        };
+        self.cleared = Some(icon);
+        (Changed::Done, Some(b"kept".to_vec()))
+    }
+    fn restore_picture(&mut self, kept: &[u8]) -> Changed {
+        self.note("restore picture".into());
+        if kept != b"kept" {
+            return Changed::Failed;
+        }
+        if let (Some(you), Some(icon)) = (self.people.you.as_mut(), self.cleared.take()) {
+            you.icon = Some(icon);
+        }
         Changed::Done
     }
     fn grants(&mut self, resource: Resource) -> Option<Vec<Grant>> {

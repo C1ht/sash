@@ -101,6 +101,11 @@ pub const BADGE_GLYPH: Color = WHITE.at(85);
 /// Behind the authentication prompt (docs/design.md, "Authentication prompt",
 /// PROPOSAL): the whole output dimmed, black 55%, in both appearances.
 pub const SCRIM: Color = BLACK.at(55);
+/// The screenshot tool (docs/design.md, "SCREENSHOT TOOL (mockup 56)"), the same in
+/// both appearances: the dark over everything outside what is taken, black 45%, and the
+/// 1 px line around a handle, black 35% (the handle is white, KNOB).
+pub const SHOT_DARK: Color = BLACK.at(45);
+pub const SHOT_HANDLE_EDGE: Color = BLACK.at(35);
 /// Behind a dialog inside a window (docs/design.md, "SETTINGS, mockups 40 to 47"): the
 /// window dimmed with #080A0C at 50%, in both appearances.
 pub const DIALOG_SCRIM: Color = Color::hex(0x080A0C).at(50);
@@ -1410,6 +1415,20 @@ mod tests {
                 accent.color(Mode::Dark)
             );
         }
+    }
+
+    /// The screenshot tool's colours (mockup 56, owner 2026-12-19) are the spec's.
+    #[test]
+    fn the_screenshot_tool_tokens_are_the_spec() {
+        let spec = SPEC.split_whitespace().collect::<Vec<_>>().join(" ");
+        for text in [
+            "the dark black at 45%",
+            "handles white with a 1 px line of black 35%",
+        ] {
+            assert!(spec.contains(text), "{text}");
+        }
+        assert_eq!(SHOT_DARK, BLACK.at(45));
+        assert_eq!(SHOT_HANDLE_EDGE, BLACK.at(35));
     }
 
     /// The Settings tokens (mockups 40 to 47, owner 2026-12-16) are the spec's, and

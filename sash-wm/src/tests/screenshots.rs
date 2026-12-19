@@ -41,8 +41,8 @@ fn pending(h: &Harness) -> Vec<(u32, Kind)> {
     h.server.state.screenshots.pending_for_tests()
 }
 
-/// Print, Shift+Print and Alt+Print ask for the screen, a region and the focused
-/// window; the keys never reach the focused app; with no window, Alt+Print asks
+/// Print (the tool's region picture), Shift+Print (the screen) and Alt+Print (the
+/// focused window) ask for their pictures; the keys never reach the focused app; with no window, Alt+Print asks
 /// nothing.
 #[test]
 fn the_keys_ask_for_their_screenshot() {
@@ -60,7 +60,7 @@ fn the_keys_ask_for_their_screenshot() {
             assert!(pending(h).is_empty(), "no window: no window shot");
             press(h, &[PRINT]);
             press(h, &[SHIFT, PRINT]);
-            assert_eq!(pending(h), [(0, Kind::Screen), (0, Kind::Region)]);
+            assert_eq!(pending(h), [(0, Kind::Region), (0, Kind::Screen)]);
         });
         let mut app = TestClient::connect(&socket);
         let _w = app.map_window();
@@ -134,7 +134,7 @@ fn nothing_is_taken_while_locked() {
             crate::tests::sash_client::shell::sash_shell_v1::ScreenshotKind::Region,
         );
         shell.roundtrip();
-        server.on_server(|h| assert_eq!(pending(h), [(0, Kind::Screen), (5, Kind::Region)]));
+        server.on_server(|h| assert_eq!(pending(h), [(0, Kind::Region), (5, Kind::Region)]));
         let lock = shell.lock();
         shell.roundtrip();
         server.on_server(|h| {
@@ -223,5 +223,145 @@ fn the_shell_copies_a_png_without_the_keyboard() {
         std::io::Read::read_to_end(&mut { reader }, &mut out).unwrap();
         shell.join_writers();
         assert_eq!(out, b"\x89PNG-MARKER");
+    });
+}
+
+/// The output's size in physical pixels (the picture's size).
+fn output_px(h: &Harness) -> (i32, i32) {
+    let output = h.server.state.output.as_ref().expect("an output");
+    let size = crate::output::physical_size(output);
+    (size.w, size.h)
+}
+
+/// The screenshot tool (owner, 2026-12-19, mockup 56; version 21): the picture Print
+/// takes comes with the windows drawn on it (topmost first, in the picture's pixels);
+/// a shot asked for by the portal or Shift+Print comes with none.
+#[test]
+fn the_tools_picture_comes_with_its_windows() {
+    let mut harness = Harness::new();
+    let socket = harness.socket_path();
+    let shell = harness
+        .server
+        .state
+        .privileged_connection_for_tests_as(Role::Shell);
+    harness.run_with_remote(move |server| {
+        let mut shell = client(shell);
+        shell.roundtrip();
+        let mut app = TestClient::connect(&socket);
+        let _a = app.create_window_titled("first", "org.example.First");
+        let _b = app.create_window_titled("second", "org.example.Second");
+        app.roundtrip();
+        shell.dispatch_until("both listed", |e| {
+            e.shell.identifier("first").is_some() && e.shell.identifier("second").is_some()
+        });
+        let (tx, rx) = std::sync::mpsc::channel();
+        server.on_server(move |h| {
+            let size = output_px(h);
+            let px = smithay::utils::Size::from(size);
+            let state = &h.server.state;
+            let want: Vec<(String, i32, i32, i32, i32)> = state
+                .visible_windows()
+                .iter()
+                .rev()
+                .map(|v| {
+                    let r = state.window_shot_rect(v.id, px).expect("on the output");
+                    let identifier = state.window_list.identifier(v.id).expect("listed");
+                    (identifier, r.x, r.y, r.w, r.h)
+                })
+                .collect();
+            tx.send((size, want)).unwrap();
+        });
+        let (size, expected) = rx.recv().unwrap();
+        assert_eq!(expected.len(), 2, "two windows drawn");
+        let picture = move || Picture {
+            width: size.0,
+            height: size.1,
+            pixels: vec![0; (size.0 * size.1 * 4) as usize],
+        };
+        // A screen shot (Shift+Print) and a portal's region: no windows.
+        server.on_server(move |h| {
+            assert!(
+                h.server
+                    .state
+                    .deliver_screenshot(0, Kind::Screen, &picture())
+            );
+            assert!(
+                h.server
+                    .state
+                    .deliver_screenshot(5, Kind::Region, &picture())
+            );
+        });
+        shell.dispatch_until("two pictures", |e| e.shell.screenshots.len() == 2);
+        assert!(shell.events.shell.screenshot_windows.is_empty());
+        // The tool's picture: the windows first, then the picture.
+        server.on_server(move |h| {
+            assert!(
+                h.server
+                    .state
+                    .deliver_screenshot(0, Kind::Region, &picture())
+            );
+        });
+        shell.dispatch_until("the tool's picture", |e| e.shell.screenshots.len() == 3);
+        assert_eq!(shell.events.shell.screenshot_windows, expected);
+        // Every rectangle lies inside the picture, and the focused (newest) is first.
+        for (_, x, y, w, h) in &expected {
+            assert!(*x >= 0 && *y >= 0 && x + w <= size.0 && y + h <= size.1);
+        }
+        let second = shell.events.shell.identifier("second").unwrap();
+        assert_eq!(expected[0].0, second, "topmost first");
+    });
+}
+
+/// take_window_screenshot asks for the window the shell chose by its identifier (not
+/// the focused one); an unknown identifier is refused and id 0 ignored; while locked it
+/// is refused.
+#[test]
+fn the_tool_takes_the_window_it_chose() {
+    let mut harness = Harness::new();
+    let socket = harness.socket_path();
+    let shell = harness
+        .server
+        .state
+        .privileged_connection_for_tests_as(Role::Shell);
+    harness.run_with_remote(move |server| {
+        let mut shell = client(shell);
+        shell.roundtrip();
+        let mut app = TestClient::connect(&socket);
+        let _a = app.create_window_titled("first", "org.example.First");
+        let _b = app.create_window_titled("second", "org.example.Second");
+        app.roundtrip();
+        shell.dispatch_until("both listed", |e| {
+            e.shell.identifier("first").is_some() && e.shell.identifier("second").is_some()
+        });
+        let first = shell.events.shell.identifier("first").unwrap();
+        shell.shell().take_window_screenshot(0, first.clone());
+        shell
+            .shell()
+            .take_window_screenshot(9, "no-such-window".into());
+        shell.shell().take_window_screenshot(8, first.clone());
+        shell.roundtrip();
+        let known = first.clone();
+        server.on_server(move |h| {
+            let id = h.server.state.window_list.window(&known).expect("known");
+            assert_ne!(
+                h.server.state.windows.layout.focused(),
+                Some(id),
+                "the second has the focus"
+            );
+            assert_eq!(pending(h), [(8, Kind::Window)]);
+            assert_eq!(
+                h.server.state.screenshots.pending_window_for_tests(8),
+                Some(id),
+                "the chosen window, not the focused one"
+            );
+            h.server.state.screenshots.clear_for_tests();
+        });
+        assert_eq!(shell.events.shell.screenshots_failed, [9]);
+        let lock = shell.lock();
+        shell.roundtrip();
+        shell.shell().take_window_screenshot(10, first);
+        shell.dispatch_until("refused", |e| e.shell.screenshots_failed.contains(&10));
+        server.on_server(|h| assert!(pending(h).is_empty(), "nothing while locked"));
+        let _ = lock;
     });
 }

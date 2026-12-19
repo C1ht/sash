@@ -480,6 +480,73 @@ fn the_launcher() {
     let _ = std::fs::remove_dir_all(&fixtures);
 }
 
+/// Your picture in the launcher's footer (owner, 2026-12-19): set, it fills the avatar
+/// (no initials); reset, the footer is drawn as it is with no picture. A golden of the
+/// footer with the picture (the default is in launcher-dark-x1).
+#[test]
+fn the_launcher_with_your_picture() {
+    use sash_shell::launcher::Launcher;
+    let apps = apps();
+    let fixtures = std::env::temp_dir().join(format!("sash-launcher-face-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&fixtures);
+    // No recent files: the MIME database is never read.
+    let (loader, _) = desktop_fixtures(&fixtures);
+    let loader = Rc::new(RefCell::new(loader));
+    let (w, h) = (
+        sash_shell::launcher::WIDTH as u32,
+        sash_shell::launcher::HEIGHT as u32,
+    );
+    // The footer: the bottom 89 rows.
+    let footer = |launcher: &mut Launcher| {
+        let mut pixels = vec![0u8; (w * h * 4) as usize];
+        let mut canvas =
+            Canvas::new(&mut pixels, w, h, Rect::new(0, 0, w as i32, h as i32)).expect("canvas");
+        launcher.ui.draw(&mut canvas);
+        pixels[((h - 89) * w * 4) as usize..].to_vec()
+    };
+    let made = |picture: bool| {
+        let mut launcher = Launcher::new(Theme::dark(), loader.clone());
+        launcher.set_account("Alex Doe");
+        if picture {
+            launcher.set_account_picture(Some(quadrant_art()));
+        }
+        launcher.reset(&apps, Vec::new());
+        View::configure(&mut launcher.ui, (w, h));
+        launcher
+    };
+    let mut launcher = made(true);
+    assert!(launcher.shows_account_picture());
+    let with = footer(&mut launcher);
+    golden("launcher-picture-dark-x1", &with, w, 89);
+    // Reset in Settings: the initials again, as a launcher that never had a picture.
+    launcher.set_account_picture(None);
+    launcher.rebuild(&apps);
+    assert!(!launcher.shows_account_picture());
+    let reset = footer(&mut launcher);
+    let plain = footer(&mut made(false));
+    assert!(reset == plain, "back to the default");
+    assert!(with != plain);
+    let _ = std::fs::remove_dir_all(&fixtures);
+}
+
+/// A made-up picture in four colours, 256 px square (as AccountsService's are drawn).
+fn quadrant_art() -> std::sync::Arc<sash_shell::system::media::Art> {
+    let side = 256u32;
+    let mut rgba = Vec::with_capacity((side * side * 4) as usize);
+    for y in 0..side {
+        for x in 0..side {
+            let rgb = match (x < side / 2, y < side / 2) {
+                (true, true) => [230, 120, 40],
+                (false, true) => [40, 170, 160],
+                (true, false) => [90, 60, 200],
+                (false, false) => [240, 220, 80],
+            };
+            rgba.extend_from_slice(&[rgb[0], rgb[1], rgb[2], 255]);
+        }
+    }
+    std::sync::Arc::new(sash_shell::system::media::Art { rgba, side })
+}
+
 /// The dock's menu on an app (owner, 2026-12-18; mockup 52), dark and light: an app
 /// with one window (no Windows section), with three (window rows: the pictures sash-wm
 /// draws are left clear here, a 16:9 one fitted into each slot; the pointer on the
@@ -2258,6 +2325,7 @@ fn the_screenshot_selector() {
                 [band * 16, 120, 255 - band * 16, 255]
             })
             .collect(),
+        windows: Vec::new(),
     };
     for (theme, name) in [
         (Theme::dark(), "screenshot-selector-dark-x1"),
@@ -2559,4 +2627,157 @@ fn the_quick_settings_lists() {
     let (w, h) = p.size();
     let pixels = draw_over_ink(&mut p.ui, w, h);
     golden("quick-settings-cover-dark-x1", &pixels, w, h);
+}
+
+/// The screenshot tool (owner, 2026-12-19, mockup 56): over a made-up picture with two
+/// windows, the bar in each mode (an area with its handles and size; the window under
+/// the pointer; the whole screen; nothing drawn yet), the Options menu with a delay,
+/// the countdown and the card. Dark and light at scale 1; no accessibility issue.
+#[test]
+fn the_screenshot_tool() {
+    use sash_shell::dock::Side;
+    use sash_shell::screenshot_tool::{
+        Card, CardPicture, CardState, Control, Countdown, DockPlace, Mode, Remembered, Tool,
+    };
+    use sash_ui::{
+        Input, Key, Pointer,
+        app::{Screenshot, ScreenshotKind, ShotWindow},
+    };
+    let (w, h) = (1280u32, 800u32);
+    let windows = vec![
+        ShotWindow {
+            identifier: "front".into(),
+            rect: Rect::new(700, 120, 460, 360),
+        },
+        ShotWindow {
+            identifier: "back".into(),
+            rect: Rect::new(80, 60, 640, 520),
+        },
+    ];
+    let pixels: Vec<u8> = (0..w * h)
+        .flat_map(|i| {
+            let (x, y) = ((i % w) as i32, (i / w) as i32);
+            if windows[0].rect.contains(x, y) {
+                [236, 239, 242, 255]
+            } else if windows[1].rect.contains(x, y) {
+                [40, 46, 52, 255]
+            } else {
+                let band = ((x + y) / 80) as u8;
+                [30 + band * 6, 90, 140 - band * 4, 255]
+            }
+        })
+        .collect();
+    let picture = Screenshot {
+        id: 0,
+        kind: ScreenshotKind::Region,
+        width: w,
+        height: h,
+        pixels,
+        windows,
+    };
+    let dock = DockPlace {
+        side: Side::Bottom,
+        zone: 110,
+    };
+    let shot = |tool: &mut Tool| {
+        tool.configure((w, h));
+        let mut out = vec![0u8; (w * h * 4) as usize];
+        let mut canvas =
+            Canvas::new(&mut out, w, h, Rect::new(0, 0, w as i32, h as i32)).expect("canvas");
+        tool.ui.draw(&mut canvas);
+        assert!(tool.ui.issues().is_empty(), "{:?}", tool.ui.issues());
+        out
+    };
+    for (theme, mode) in [(Theme::dark(), "dark"), (Theme::light(), "light")] {
+        let area = Remembered {
+            area: Some(Rect::new(360, 200, 520, 300)),
+            ..Remembered::default()
+        };
+        let mut tool = Tool::new(theme, picture.clone(), area, dock);
+        golden(
+            &format!("screenshot-tool-area-{mode}-x1"),
+            &shot(&mut tool),
+            w,
+            h,
+        );
+        let mut tool = Tool::new(theme, picture.clone(), Remembered::default(), dock);
+        tool.configure((w, h));
+        tool.input(Input::Text("w".into()));
+        tool.input(Input::Pointer(Pointer::Motion { x: 300.0, y: 300.0 }));
+        assert_eq!(tool.mode(), Mode::Window);
+        assert_eq!(tool.window().as_deref(), Some("back"));
+        golden(
+            &format!("screenshot-tool-window-{mode}-x1"),
+            &shot(&mut tool),
+            w,
+            h,
+        );
+        // The Options menu by the keyboard, 3 seconds chosen and the menu opened again.
+        let mut tool = Tool::new(theme, picture.clone(), Remembered::default(), dock);
+        tool.configure((w, h));
+        tool.input(Input::Text("s".into()));
+        let (_, options) = tool.control(Control::Options).expect("options");
+        let at = |r: Rect| ((r.x + r.w / 2) as f64, (r.y + r.h / 2) as f64);
+        let (x, y) = at(options);
+        tool.input(Input::Pointer(Pointer::Press { x, y }));
+        tool.input(Input::Pointer(Pointer::Release { x, y }));
+        assert!(tool.menu_open());
+        let (_, three) = tool
+            .control(Control::Delay(sash_shell::screenshot_tool::Delay::Three))
+            .expect("3 s");
+        let (x, y) = at(three);
+        tool.input(Input::Pointer(Pointer::Press { x, y }));
+        tool.input(Input::Pointer(Pointer::Release { x, y }));
+        assert!(!tool.menu_open());
+        golden(
+            &format!("screenshot-tool-screen-{mode}-x1"),
+            &shot(&mut tool),
+            w,
+            h,
+        );
+        let (_, options) = tool.control(Control::Options).expect("options");
+        let (x, y) = at(options);
+        tool.input(Input::Pointer(Pointer::Press { x, y }));
+        tool.input(Input::Pointer(Pointer::Release { x, y }));
+        tool.input(Input::Pointer(Pointer::Motion { x: 2.0, y: 2.0 }));
+        assert!(tool.menu_open());
+        golden(
+            &format!("screenshot-tool-menu-{mode}-x1"),
+            &shot(&mut tool),
+            w,
+            h,
+        );
+        tool.input(Input::Key(Key::Escape));
+        assert!(!tool.menu_open(), "Escape closes the menu first");
+        // Nothing drawn yet: the whole picture dark.
+        let mut tool = Tool::new(theme, picture.clone(), Remembered::default(), dock);
+        golden(
+            &format!("screenshot-tool-empty-{mode}-x1"),
+            &shot(&mut tool),
+            w,
+            h,
+        );
+        // The countdown and the card, each on its own surface.
+        let mut countdown = Countdown::new(theme, 3);
+        let (cw, ch) = countdown.size();
+        let out = draw_over_ink(&mut countdown.ui, cw, ch);
+        assert!(
+            countdown.ui.issues().is_empty(),
+            "{:?}",
+            countdown.ui.issues()
+        );
+        golden(&format!("screenshot-countdown-{mode}-x1"), &out, cw, ch);
+        let small = CardPicture::new(&picture.pixels, w, h, (432, 267));
+        let slot = CardPicture::slot_width(w, h);
+        let mut card = Card::new(
+            theme,
+            Rc::new(small),
+            slot,
+            CardState::Saved { copied: true },
+        );
+        let (cw, ch) = card.size();
+        let out = draw_over_ink(&mut card.ui, cw, ch);
+        assert!(card.ui.issues().is_empty(), "{:?}", card.ui.issues());
+        golden(&format!("screenshot-card-{mode}-x1"), &out, cw, ch);
+    }
 }

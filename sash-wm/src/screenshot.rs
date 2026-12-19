@@ -4,10 +4,12 @@
 //! "Screenshots, X11 apps and screen sharing"; docs/capture-x11-investigation.md,
 //! part 2). In every build:
 //!
-//! - Print (the whole screen), Shift+Print (a region: the whole screen, frozen, for the
-//!   shell's selector) and Alt+Print (the focused window alone) are global keys; the
-//!   shell asks the same with sash_shell_v1.take_screenshot (the Screenshot portal,
-//!   after the user agreed).
+//! - Print (the screenshot tool: the whole screen, frozen, for the shell's tool, with
+//!   the windows drawn on it; owner, 2026-12-19, mockup 56), Shift+Print (the whole
+//!   screen at once) and Alt+Print (the focused window alone, at once) are global keys;
+//!   the shell asks the same with sash_shell_v1.take_screenshot (the Screenshot portal,
+//!   after the user agreed; the tool's delayed captures) and a chosen window with
+//!   take_window_screenshot (version 21).
 //! - The request waits for the backend's next frame: the backend's renderer draws the
 //!   session offscreen (render::shot_elements: never the cursor, never the lock surface,
 //!   nothing while the session lock is active) and reads it back. Nothing is committed
@@ -49,6 +51,10 @@ use crate::{
 
 /// The sash_shell_v1 version that has the screenshot events.
 pub const SHELL_VERSION: u32 = 17;
+/// The version with the tool's windows (screenshot_window, take_window_screenshot).
+pub const WINDOWS_VERSION: u32 = 21;
+/// screenshot_window events before one picture at most.
+pub const MAX_WINDOWS: usize = 64;
 /// Requests waiting for a frame at most; more are refused.
 const MAX_PENDING: usize = 4;
 /// A request whose frame has not come by then is dropped (a hidden nested window, a
@@ -110,6 +116,12 @@ impl Screenshots {
         self.pending.iter().map(|w| (w.id, w.kind)).collect()
     }
 
+    /// Tests: the window a waiting request `id` takes.
+    #[cfg(test)]
+    pub fn pending_window_for_tests(&self, id: u32) -> Option<WindowId> {
+        self.pending.iter().find(|w| w.id == id)?.window
+    }
+
     #[cfg(test)]
     pub fn clear_for_tests(&mut self) {
         self.pending.clear();
@@ -130,6 +142,29 @@ impl Sash {
     /// for a window shot.
     pub fn want_screenshot(&mut self, id: u32, kind: Kind) {
         let window = self.windows.layout.focused();
+        self.want_screenshot_of(id, kind, window);
+    }
+
+    /// The shell's take_window_screenshot: the window `identifier` names, alone. Refused
+    /// as `want_screenshot`, and for a window that is not drawn on the shown workspace.
+    pub fn want_window_screenshot(&mut self, id: u32, identifier: &str) {
+        if id == 0 {
+            return;
+        }
+        let window = self
+            .window_list
+            .window(identifier)
+            .filter(|w| self.visible_windows().iter().any(|v| v.id == *w));
+        match window {
+            Some(window) => self.want_screenshot_of(id, Kind::Window, Some(window)),
+            None => {
+                tracing::debug!("window screenshot refused: not a shown window");
+                self.screenshot_failed(id);
+            }
+        }
+    }
+
+    fn want_screenshot_of(&mut self, id: u32, kind: Kind, window: Option<WindowId>) {
         let refused = if self.session_lock.active() {
             Some("the session is locked")
         } else if self.greeter_mode() {
@@ -185,10 +220,21 @@ impl Sash {
                 return false;
             }
         };
+        // The tool's picture (a key's region) comes with the windows drawn on it.
+        let windows = if id == 0 && kind == Kind::Region {
+            self.shot_windows(Size::from((picture.width, picture.height)))
+        } else {
+            Vec::new()
+        };
         let mut sent = false;
         for shell in self.window_list.shells_since(SHELL_VERSION) {
             if shell.is_alive() {
                 use std::os::fd::AsFd;
+                if shell.version() >= WINDOWS_VERSION {
+                    for (identifier, r) in &windows {
+                        shell.screenshot_window(identifier.clone(), r.x, r.y, r.w, r.h);
+                    }
+                }
                 shell.screenshot(id, kind.wire(), fd.as_fd(), picture.width, picture.height);
                 sent = true;
             }
@@ -222,6 +268,25 @@ impl Sash {
     pub fn screenshot_frame_for_tests(&mut self) {
         let kept = self.take_wanted();
         self.screenshots.pending = kept;
+    }
+
+    /// The windows drawn on the shown workspace, topmost first (at most MAX_WINDOWS),
+    /// with their frames in the picture's pixels (`size`, the output's), clipped to it;
+    /// windows the shell does not know or wholly outside are left out.
+    pub fn shot_windows(&self, size: Size<i32, Physical>) -> Vec<(String, Rect)> {
+        if self.session_lock.active() {
+            return Vec::new();
+        }
+        self.visible_windows()
+            .iter()
+            .rev()
+            .filter_map(|v| {
+                let identifier = self.window_list.identifier(v.id)?;
+                let rect = self.window_shot_rect(v.id, size)?;
+                Some((identifier, rect))
+            })
+            .take(MAX_WINDOWS)
+            .collect()
     }
 
     /// Where a window shot is cut from the output picture (buffer pixels at the output's

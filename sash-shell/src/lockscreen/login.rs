@@ -327,14 +327,26 @@ impl LockScreen {
         }
     }
 
-    /// The chosen user's picture in the avatar's circle `d` (device px).
+    /// Your own picture on the lock screen (None: the initial shows; the shell gives
+    /// the initial only without a picture). Not used by the login screen, whose
+    /// pictures are its users'.
+    pub fn set_own_picture(&mut self, picture: Option<Arc<Art>>) {
+        if self.login.is_some() {
+            return;
+        }
+        self.own_picture = picture;
+        // A new picture may reuse the old one's address: never keep its scaling.
+        self.picture_drawn = None;
+    }
+
+    /// The picture in the avatar's circle `d` (device px): the login screen's chosen
+    /// user's, else your own on the lock screen.
     pub(super) fn draw_picture(&mut self, canvas: &mut Canvas, d: Rect) {
-        let Some(art) = self
-            .login
-            .as_ref()
-            .and_then(|l| l.users.get(l.user))
-            .and_then(|u| u.picture.clone())
-        else {
+        let picture = match &self.login {
+            Some(l) => l.users.get(l.user).and_then(|u| u.picture.clone()),
+            None => self.own_picture.clone(),
+        };
+        let Some(art) = picture else {
             return;
         };
         let side = d.w.max(1) as u32;

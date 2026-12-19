@@ -1960,10 +1960,12 @@ a PROPOSAL.
 SCREENSHOTS (owner, 2026-12-16; docs/capture-x11-investigation.md; logical px at 1x)
 
 No mockup: every value below not taken from another section is a PROPOSAL.
-- Keys: Print the whole screen, Shift+Print a region, Alt+Print the focused window
+- Keys (superseded, owner 2026-12-19, "SCREENSHOT TOOL (mockup 56)"): Print opens the
+  screenshot tool, Shift+Print the whole screen at once, Alt+Print the focused window
   (its visible rectangle with its bar and rounded corners; outside the corners is
   transparent). Nothing is shown while sash-wm takes the picture (no flash, no sound).
-- The region selector: a full-screen overlay surface with the keyboard showing the
+- The region selector (now only an app's interactive screenshot, the Screenshot
+  portal; the keys use the screenshot tool): a full-screen overlay surface with the keyboard showing the
   frozen picture; outside the selection the scrim token (black 55%, as the polkit
   prompt's); the selection's edge 2 px of the accent just outside it (the focus ring's
   width); inside it the picture as it is. Square corners (PROPOSAL: a picture is cut
@@ -1976,10 +1978,11 @@ No mockup: every value below not taken from another section is a PROPOSAL.
   resizes it from its bottom right corner (never under 34); Enter takes it (the whole
   screen when nothing is chosen), Escape cancels. Letting go of a drag takes it; a
   drag under 3 px on both axes is a click and takes nothing (PROPOSAL).
-- Saved as "YYYY-MM-DD HH-MM-SS.png" (the local time only; " (2)" up to " (99)" when
+- Saved as "Screenshot YYYY-MM-DD HH-MM-SS.png" (mockup 56; the local time; " (2)" up to " (99)" when
   the name exists) in the pictures folder's Screenshots folder, created with mode 0700;
   the file 0600. No motion.
-- The notification: the shared banner, app name "Screenshots", the picture fitted in
+- The notification (superseded for the keys by the tool's card, mockup 56; kept when
+  nothing could be made or saved): the shared banner, app name "Screenshots", the picture fitted in
   89 x 89 as its image; "Screenshot saved" / "In Pictures, Screenshots, and copied to
   the clipboard" with Open (Gallery, else the default app for PNG pictures). When it
   could not be saved: "Screenshot copied" / "It could not be saved in Pictures,
@@ -1996,6 +1999,86 @@ No mockup: every value below not taken from another section is a PROPOSAL.
 - An app's interactive screenshot (the Screenshot portal) is the same region selector;
   Enter gives the whole screen, Escape gives nothing. An app allowed "at any time"
   gets the whole screen with nothing shown.
+
+SCREENSHOT TOOL (mockup 56) (owner, 2026-12-19; the owner's mockup 56 "Screenshot tool
+close-up with dimensions"; logical px at 1x)
+
+From the mockup unless marked PROPOSAL. Fonts DM Sans (as the mockup).
+- Opens: Print (sash-wm freezes the screen and sends the picture with the windows drawn
+  on it, sash_shell_v1 version 21); in the mode used last, with the last area drawn
+  (kept for the session only: no setting). Shift+Print the whole screen at once,
+  Alt+Print the window in use at once. Nothing opens or stays while locked.
+- One full-screen overlay surface with the keyboard shows the frozen picture; the bar,
+  ring, dark and handles are never in the picture.
+- The bar: the shell's glass (the glass tint, the 8% edge, the 10% highlight; real blur
+  behind it while glass is on), 50 high (8 + 34 + 8), padding 8, its parts 8 apart,
+  radius 21, centred 8 above a bottom dock, 13 above the screen edge with a side dock
+  (or an auto-hidden one); it moves to the top, 21 from the top edge (PROPOSAL: the
+  toasts' 21), when the area reaches under it.
+- Close: 34 square, radius 13, the close glyph 17 at a 1.7 stroke (white 85% on dark
+  glass; light: the text token, PROPOSAL).
+- What to capture: a track at the overlay's 8% (white 8% dark), radius 10, padding 3,
+  its parts 2 apart; a part 28 high, radius 7, 10 either side, the glyph 15 at a 1.8
+  stroke, 6 to its name. The chosen part: the accent with the text on the accent
+  (#0B1F1E dark, #FFFFFF light), 13 / 600; the others 13 / 500 in the glassed secondary
+  (white 72%). Glyphs (the mockup's own, on its 24 grid): four rounded corners (Area),
+  a window with its bar (Window), a screen on its stand (Screen).
+- Options: 34 high, 10 either side, 13 / 500 in the text token, a chevron 13 at a 2
+  stroke 6 after it; radius 13; the overlay's 12% while its menu is open.
+- Capture: the accent, radius 13, 13 either side, 13 / 600 on the accent; "Capture", or
+  "Capture in 3 s" / "Capture in 10 s" with a delay.
+- The Options menu: the power menu's style, 233 wide, padding 5, radius 13, the popover
+  token with the hairline, 8 above the bar centred on its button; a header "Delay" 21
+  high in the dock menu's label colour; rows 34 high, radius 8, 10 either side, a tick
+  slot 17 (tick glyph at a 1.7 stroke), 10 to the label; lines 1 px, 5 above and below,
+  8 in from the sides. Rows: None, 3 seconds, 10 seconds; Show the pointer (shown
+  disabled: pictures never have the cursor; an owner question); Copy to the clipboard
+  (on by default); Save to with "Screenshots" in the label colour and a chevron right
+  13 at a 2 stroke 3 after it (PROPOSAL) (shown disabled: no
+  folder chooser yet; an owner question). A choice closes the menu.
+- What is taken: a ring of 2 px of the accent just outside it; the dark black at 45%
+  over everything else (sash-theme SHOT_DARK, both appearances). On a window the ring
+  follows radius 13 (the window radius) and the dark covers the corners outside it. The
+  whole screen: the ring along the screen's edges, no dark. Nothing drawn yet: the whole
+  picture dark.
+- The area: eight handles 13 round, handles white with a 1 px line of black 35%
+  (sash-theme KNOB and SHOT_HANDLE_EDGE), 34 to grab; the size "W × H" in picture
+  pixels under it: 21 high, radius 6, 8 either side (PROPOSAL), 13 / 500 white on the
+  dock menu's chip (#15191C at 86%) with its 14% edge, 10 under the ring (inside the
+  area's bottom when there is no room, PROPOSAL).
+- Pointer: Area: drag to draw (a drag under 3 px on both axes draws nothing,
+  PROPOSAL), drag inside to move, handles resize (past the other edge it turns over).
+  Window: the window under the pointer gets the ring; a click takes it. Screen: a click
+  takes it. A press outside the open menu only closes the menu.
+- Keys: A, W, S choose the mode; Enter or Space capture (or press the control the
+  keyboard focused); the arrows move the area 1 px, with Shift 10 px; Ctrl with the
+  arrows resizes it from its bottom right corner (PROPOSAL); the first arrow with no
+  area draws a centred one half the screen's size (PROPOSAL); in Window mode the arrows
+  step through the windows, topmost first (PROPOSAL); Tab and Shift+Tab walk Close, the
+  three parts, Options and Capture; Up and Down walk the open menu; Escape closes the
+  menu, then the tool. P (show the pointer) is not built.
+- Countdown: the tool closes (the dark lifts, the screen works as usual) and the bar
+  shrinks to the count in its place, on the overlay layer, taking the keyboard only
+  when clicked: the glass bar (50 high, padding 8, radius 21), a 34 round accent count
+  17 / 600 on the accent, 10 to "Capturing in N seconds" 13 / 500 in the text token
+  (3 after it), 10 to Cancel (34 high, 13 either side, radius 13, the overlay's 8%).
+  Cancel, or Escape while it has the keyboard, stops it; locking stops it.
+- The card after the shot (replacing the banner): the toasts' place, 21 from the top
+  and the right, on the top layer; 377 wide, padding 13, radius 21, the glass; the
+  picture 89 high and 55 to 144 wide to suit the shot (the middle of it, as cover),
+  radius 8, on the dock menu's 6% backdrop with its 14% edge, 13 to the text: "Screenshot
+  saved" 13 / 600, "Copied to the clipboard" in the glassed secondary (only when
+  copied), "Pictures / Screenshots" in the secondary token, lines 18 high (13 at 1.35);
+  13 under it the buttons, 34 high, radius 8, the overlay's 8%, 8 apart: Open and Show
+  in Files share the width, Delete 34 square with the trash glyph 17 at a 1.7 stroke.
+  It stays 5 s, longer under the pointer (5 s more from when it leaves). Open: Gallery,
+  else the default app for PNG pictures. Show in Files: its folder with the file chosen
+  (the folder's default app, as Show in folder). Delete: to the Trash (PROPOSAL, the
+  mockup says removes), the card then says "Moved to the Trash" with Undo, which brings
+  it back. Not saved but copied: "Screenshot copied" / "It could not be saved", no
+  buttons. No slide-in (PROPOSAL: no motion yet) and no shadow.
+- The file: "Screenshot YYYY-MM-DD HH-MM-SS.png" in Pictures / Screenshots (0600), the
+  same picture on the clipboard (when the option is on).
 
 SCREEN SHARING (owner, 2026-12-17; docs/capture-x11-investigation.md, section 3; logical
 px at 1x)

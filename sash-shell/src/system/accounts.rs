@@ -86,6 +86,9 @@ pub trait Accounts: Send {
     fn set_real_name(&mut self, you: u32, name: &str) -> Changed;
     /// Your own picture: a file AccountsService copies (as you, at most 1 MiB).
     fn set_picture(&mut self, you: u32, path: &std::path::Path) -> Changed;
+    /// Your own picture back to the default (initials): AccountsService's SetIconFile
+    /// with an empty name, which deletes its copy (owner, 2026-12-19).
+    fn clear_picture(&mut self, you: u32) -> Changed;
 }
 
 /// A real name Settings may send: 1 to MAX_REAL_NAME bytes, no control characters, not
@@ -185,6 +188,13 @@ impl AccountsService {
         user_from(&props)
     }
 
+    /// You alone, as AccountsService says (None: it cannot be reached).
+    pub fn user(&mut self, uid: u32) -> Option<User> {
+        let bus = Self::bus(&mut self.reads, self.system, READ_TIMEOUT)?;
+        let path = Self::user_path(&bus, uid)?;
+        Self::read_user(&bus, &path)
+    }
+
     fn change(&mut self, you: u32, method: &str, value: &str) -> Changed {
         let Some(bus) = Self::bus(&mut self.asks, self.system, ASK_TIMEOUT) else {
             return Changed::Failed;
@@ -241,6 +251,10 @@ impl Accounts for AccountsService {
             return Changed::Failed;
         };
         self.change(you, "SetIconFile", path)
+    }
+
+    fn clear_picture(&mut self, you: u32) -> Changed {
+        self.change(you, "SetIconFile", "")
     }
 }
 
@@ -305,5 +319,37 @@ mod tests {
         assert!(!valid_real_name("a:b"));
         assert!(!valid_real_name("a\nb"));
         assert!(!valid_real_name(&"x".repeat(MAX_REAL_NAME + 1)));
+    }
+
+    /// Your picture set and cleared through a stand-in AccountsService on a private bus:
+    /// a set copies the file to the service's folder, a clear sends an empty name and
+    /// the copy is gone; a relative path is never sent.
+    #[test]
+    fn your_picture_is_set_and_cleared() {
+        use crate::system::account_picture::tests::{StandIn, png};
+        let Some(bus) = crate::test_bus::PrivateBus::start() else {
+            return;
+        };
+        let stand_in = StandIn::serve(&bus, "accounts-set");
+        let mut accounts = AccountsService::with_connection(bus.connect());
+        let red = png(&stand_in.dir, "red.png", [220, 20, 20]);
+        assert_eq!(accounts.set_picture(1000, &red), Changed::Done);
+        let copy = stand_in.copy();
+        assert!(copy.is_file(), "copied");
+        assert_eq!(
+            accounts.user(1000).and_then(|u| u.icon),
+            Some(copy.clone()),
+            "IconFile names the copy"
+        );
+        assert_eq!(
+            accounts.set_picture(1000, std::path::Path::new("red.png")),
+            Changed::Failed
+        );
+        assert_eq!(accounts.clear_picture(1000), Changed::Done);
+        assert_eq!(stand_in.sent().last().map(String::as_str), Some(""));
+        assert!(!copy.exists(), "the copy is deleted");
+        assert_eq!(accounts.user(1000).and_then(|u| u.icon), None);
+        // Another person's picture is not yours to clear.
+        assert_eq!(accounts.clear_picture(1001), Changed::Failed);
     }
 }

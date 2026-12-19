@@ -74,6 +74,8 @@ pub struct ShellEvents {
     pub screenshots: Vec<Screenshot>,
     /// screenshot_failed events (version 17), their ids in order.
     pub screenshots_failed: Vec<u32>,
+    /// screenshot_window events (version 21), in order: (identifier, x, y, w, h).
+    pub screenshot_windows: Vec<(String, i32, i32, i32, i32)>,
     /// capture_sessions events (version 18), the counts in order.
     pub capture_counts: Vec<u32>,
     /// menu_preview_placed events (version 20), in order: (identifier, x, y, w, h).
@@ -268,6 +270,16 @@ impl Dispatch<SashShellV1, ()> for Events {
             sash_shell_v1::Event::ScreenshotFailed { id } => {
                 events.shell.screenshots_failed.push(id);
             }
+            sash_shell_v1::Event::ScreenshotWindow {
+                identifier,
+                x,
+                y,
+                width,
+                height,
+            } => events
+                .shell
+                .screenshot_windows
+                .push((identifier, x, y, width, height)),
             sash_shell_v1::Event::Workspaces { count, active } => {
                 events.shell.workspaces.push((count, active));
             }

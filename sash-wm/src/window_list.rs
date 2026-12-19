@@ -47,7 +47,7 @@ const APP_ID_BYTES: usize = 256;
 /// Dismiss grabs at most (one launcher; a few for safety).
 const GRABS: usize = 4;
 /// The version of sash_shell_v1 sash-wm offers.
-const VERSION: u32 = 20;
+const VERSION: u32 = 21;
 /// The first version with workspaces (events, requests and the workspace switcher).
 pub(crate) const WORKSPACES_SINCE: u32 = 16;
 
@@ -738,6 +738,10 @@ impl Dispatch<SashShellV1, ()> for Sash {
                         Err(_) => state.screenshot_failed(id),
                     }
                 }
+            }
+            Request::TakeWindowScreenshot { id, identifier } => {
+                // 0 is the keys' id: ignored (want_window_screenshot).
+                state.want_window_screenshot(id, &identifier);
             }
             Request::SetScreenshotSelection { source } => {
                 let ours = source.client().map(|c| c.id()) == resource.client().map(|c| c.id());

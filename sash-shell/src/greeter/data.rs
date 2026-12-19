@@ -248,13 +248,30 @@ pub fn pick<T>(
 /// A user's picture from AccountsService's copy at `path` (PNG or JPEG by content),
 /// square, premultiplied RGBA of PICTURE_SIDE; None if it is not one or too large.
 pub fn picture(path: &Path) -> Option<crate::system::media::Art> {
+    picture_in(path, Path::new(PICTURES))
+}
+
+/// As `picture`, for a picture under `root` (PICTURES outside tests).
+pub fn picture_in(path: &Path, root: &Path) -> Option<crate::system::media::Art> {
+    let bytes = picture_bytes(path, root)?;
+    let rgba = sash_ui::wallpaper::cover_bytes(&bytes, (PICTURE_SIDE, PICTURE_SIDE), 4096).ok()?;
+    Some(crate::system::media::Art {
+        rgba,
+        side: PICTURE_SIDE,
+    })
+}
+
+/// The bytes of the picture file at `path`: a plain absolute path under `root`, a
+/// regular file of at most MAX_PICTURE bytes; None otherwise (Settings keeps them for
+/// Undo before a reset).
+pub fn picture_bytes(path: &Path, root: &Path) -> Option<Vec<u8>> {
     let plain = path.components().all(|c| {
         matches!(
             c,
             std::path::Component::RootDir | std::path::Component::Normal(_)
         )
     });
-    if !plain || !path.starts_with(PICTURES) {
+    if !plain || !path.is_absolute() || !path.starts_with(root) {
         return None;
     }
     let file = std::fs::File::open(path).ok()?;
@@ -264,11 +281,7 @@ pub fn picture(path: &Path) -> Option<crate::system::media::Art> {
     }
     let mut bytes = Vec::with_capacity(meta.len() as usize);
     file.take(MAX_PICTURE).read_to_end(&mut bytes).ok()?;
-    let rgba = sash_ui::wallpaper::cover_bytes(&bytes, (PICTURE_SIDE, PICTURE_SIDE), 4096).ok()?;
-    Some(crate::system::media::Art {
-        rgba,
-        side: PICTURE_SIDE,
-    })
+    Some(bytes)
 }
 
 /// Asks AccountsService (the system bus) for each user's picture on a thread; each

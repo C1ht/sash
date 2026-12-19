@@ -45,8 +45,8 @@
 | mod+C | mod | Close the focused window | all |
 | mod+Shift+E | mod+Shift | Quit sash-wm | all |
 | Ctrl+Shift+Escape | Ctrl+Shift, no mod | Open the System monitor (from anywhere, also when an app has frozen the pointer) | all |
-| Print | none at all | Screenshot of the whole screen: saved to Pictures/Screenshots and copied | all |
-| Shift+Print | Shift alone | Screenshot of a region: drag it (or arrows, Shift+arrows), Enter takes it, Escape cancels | all |
+| Print | none at all | Open the screenshot tool: an area, a window or the screen, then Capture (Escape closes) | all |
+| Shift+Print | Shift alone | Screenshot of the whole screen at once: saved to Pictures/Screenshots and copied | all |
 | Alt+Print | Alt, no Ctrl or Super | Screenshot of the focused window | all |
 | mod+Return | mod | Start a terminal (recovery: also when the shell is not running) | all |
 | mod+Shift+Return | mod+Shift | Start the shell again (recovery: the dock and the launcher) | all |

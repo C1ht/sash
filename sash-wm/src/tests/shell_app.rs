@@ -1965,11 +1965,12 @@ fn holds(
     answer.load(std::sync::atomic::Ordering::SeqCst)
 }
 
-/// The screenshot tool end to end (owner, 2026-12-16) with the real shell: a screen
-/// picture is saved as a PNG of mode 0600 in the given Screenshots folder, put on the
-/// clipboard (no keyboard needed) and told by a notification; Shift+Print's picture
-/// opens the selector over everything with the keyboard, Escape closes it and nothing
-/// is saved; a drag on it saves just that region.
+/// The screenshot keys end to end with the real shell (owner, 2026-12-16; the tool,
+/// 2026-12-19, mockup 56): Shift+Print's screen picture is saved as a PNG of mode 0600
+/// in the given Screenshots folder, put on the clipboard (no keyboard needed) and shown
+/// on the card, whose Open sends it to Gallery; Print's picture opens the tool over
+/// everything with the keyboard, Escape closes it and nothing is saved; a drag on it
+/// then Enter saves just that area; the tool goes when the session locks.
 #[test]
 fn screenshots_are_saved_copied_and_told() {
     use std::os::unix::fs::PermissionsExt;
@@ -1989,6 +1990,7 @@ fn screenshots_are_saved_copied_and_told() {
         .running
         .push((u32::MAX, crate::trust::Role::Gallery));
     let shell_folder = folder.clone();
+    let socket = harness.socket_path();
     harness.run_with_remote(move |server| {
         let (n, _feed) = Notifications::for_tests();
         let shell = Shell::new(apps(), None)
@@ -2002,6 +2004,31 @@ fn screenshots_are_saved_copied_and_told() {
             pixels: (0..w * h)
                 .flat_map(|i| [(i % 251) as u8, 40, 90, 255])
                 .collect(),
+        };
+        let mapped = |server: &super::harness::Remote, namespace: &'static str| {
+            let found = std::sync::Arc::new(std::sync::Mutex::new(None));
+            let f = found.clone();
+            server.on_server(move |h| {
+                *f.lock().unwrap() = h
+                    .server
+                    .state
+                    .layers
+                    .entries
+                    .iter()
+                    .find(|e| e.namespace == namespace && e.mapped.is_some())
+                    .map(|e| e.rect);
+            });
+            *found.lock().unwrap()
+        };
+        let wait_mapped = |rt: &mut Runtime<Shell>, namespace: &'static str| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                rt.dispatch(Some(Duration::from_millis(5))).expect("shell");
+                if let Some(r) = mapped(&server, namespace) {
+                    return r;
+                }
+                assert!(Instant::now() < deadline, "{namespace} mapped");
+            }
         };
 
         server.on_server(move |h| {
@@ -2017,6 +2044,12 @@ fn screenshots_are_saved_copied_and_told() {
         });
         let saved = rt.app().screenshots_saved()[0].clone();
         assert_eq!(saved.parent(), Some(folder.as_path()));
+        assert!(
+            saved
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("Screenshot ") && n.ends_with(".png"))
+        );
         let meta = std::fs::metadata(&saved).expect("the file");
         assert_eq!(meta.permissions().mode() & 0o777, 0o600);
         let bytes = std::fs::read(&saved).unwrap();
@@ -2027,9 +2060,13 @@ fn screenshots_are_saved_copied_and_told() {
         let mut out = vec![0; reader.output_buffer_size().unwrap()];
         reader.next_frame(&mut out).unwrap();
         assert_eq!(&out[..8], &[0, 40, 90, 255, 1, 40, 90, 255]);
-        pump(&mut rt, "the banner", |rt| {
-            rt.app().banner_surfaces().len() == 1
+        pump(&mut rt, "the card", |rt| {
+            rt.app().screenshot_card().is_some()
         });
+        assert!(
+            rt.app().banner_surfaces().is_empty(),
+            "the card, not a banner"
+        );
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
             rt.dispatch(Some(Duration::from_millis(5))).expect("shell");
@@ -2038,13 +2075,13 @@ fn screenshots_are_saved_copied_and_told() {
             }
             assert!(Instant::now() < deadline, "the clipboard holds the PNG");
         }
-        // Open on the banner (its one button, bottom left): the picture goes to Gallery
+        // Open on the card (its first button, bottom left): the picture goes to Gallery
         // through sash-wm.
-        let rect = banners_when(&mut rt, &server, "the banner mapped", |r| r.len() == 1)[0];
+        let rect = wait_mapped(&mut rt, "screenshot-card");
         server.on_server(move |h| {
             assert_eq!(h.server.state.gallery.waiting(), 0);
             h.pointer_to(
-                f64::from(rect.x + 13 + 20),
+                f64::from(rect.x + 13 + 40),
                 f64::from(rect.y + rect.h - 13 - 17),
             );
             h.button(BTN_LEFT, ButtonState::Pressed);
@@ -2058,55 +2095,37 @@ fn screenshots_are_saved_copied_and_told() {
             );
             rt.dispatch(Some(Duration::from_millis(5))).expect("shell");
         }
+        pump(&mut rt, "the card closed", |rt| {
+            rt.app().screenshot_card().is_none()
+        });
 
-        // A region: the selector, Escape closes it.
+        // Print's picture: the tool over everything, Escape closes it.
         server.on_server(move |h| {
             h.server
                 .state
                 .deliver_screenshot(0, Kind::Region, &picture(800, 600));
         });
-        pump(&mut rt, "the selector", |rt| {
-            rt.app().screenshot_selector().is_some()
+        pump(&mut rt, "the tool", |rt| {
+            rt.app().screenshot_tool().is_some()
         });
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while !holds(&server, |h| {
-            h.server
-                .state
-                .layers
-                .entries
-                .iter()
-                .any(|e| e.namespace == "screenshot" && e.mapped.is_some() && e.rect.w == 800)
-        }) {
-            assert!(Instant::now() < deadline, "the selector mapped");
-            rt.dispatch(Some(Duration::from_millis(5))).expect("shell");
-        }
+        let r = wait_mapped(&mut rt, "screenshot");
+        assert_eq!(r.w, 800, "the whole output");
         tap(&server, super::harness::keys::ESC);
-        pump(&mut rt, "the selector closed", |rt| {
-            rt.app().screenshot_selector().is_none()
+        pump(&mut rt, "the tool closed", |rt| {
+            rt.app().screenshot_tool().is_none()
         });
         assert_eq!(rt.app().screenshots_saved().len(), 1, "nothing saved");
 
-        // Again; a drag takes 200 x 100.
+        // Again; a drag draws 200 x 100 and Enter takes it.
         server.on_server(move |h| {
             h.server
                 .state
                 .deliver_screenshot(0, Kind::Region, &picture(800, 600));
         });
-        pump(&mut rt, "the selector", |rt| {
-            rt.app().screenshot_selector().is_some()
+        pump(&mut rt, "the tool", |rt| {
+            rt.app().screenshot_tool().is_some()
         });
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while !holds(&server, |h| {
-            h.server
-                .state
-                .layers
-                .entries
-                .iter()
-                .any(|e| e.namespace == "screenshot" && e.mapped.is_some())
-        }) {
-            assert!(Instant::now() < deadline, "the selector mapped");
-            rt.dispatch(Some(Duration::from_millis(5))).expect("shell");
-        }
+        wait_mapped(&mut rt, "screenshot");
         server.on_server(|h| {
             h.pointer_to(100.0, 100.0);
             h.button(BTN_LEFT, ButtonState::Pressed);
@@ -2114,15 +2133,141 @@ fn screenshots_are_saved_copied_and_told() {
             h.pointer_to(300.0, 200.0);
             h.button(BTN_LEFT, ButtonState::Released);
         });
-        pump(&mut rt, "the region saved", |rt| {
+        pump(&mut rt, "the area drawn", |rt| {
+            rt.app()
+                .screenshot_tool_state()
+                .and_then(|t| t.area())
+                .is_some_and(|a| (a.w, a.h) == (200, 100))
+        });
+        assert_eq!(rt.app().screenshots_saved().len(), 1, "not before Capture");
+        tap(&server, super::harness::keys::ENTER);
+        pump(&mut rt, "the area saved", |rt| {
             rt.app().screenshots_saved().len() == 2
         });
-        assert!(rt.app().screenshot_selector().is_none());
+        assert!(rt.app().screenshot_tool().is_none());
         let region = rt.app().screenshots_saved()[1].clone();
         let reader = png::Decoder::new(std::io::Cursor::new(std::fs::read(&region).unwrap()))
             .read_info()
             .expect("a PNG");
         assert_eq!((reader.info().width, reader.info().height), (200, 100));
+
+        // Screen from the tool: S then Enter saves the whole frozen picture.
+        let open_tool = |rt: &mut Runtime<Shell>| {
+            server.on_server(move |h| {
+                h.server
+                    .state
+                    .deliver_screenshot(0, Kind::Region, &picture(800, 600));
+            });
+            pump(rt, "the tool", |rt| rt.app().screenshot_tool().is_some());
+            wait_mapped(rt, "screenshot");
+        };
+        open_tool(&mut rt);
+        tap(&server, super::harness::keys::S);
+        pump(&mut rt, "Screen chosen", |rt| {
+            rt.app()
+                .screenshot_tool_state()
+                .is_some_and(|t| t.mode() == sash_shell::screenshot_tool::Mode::Screen)
+        });
+        tap(&server, super::harness::keys::ENTER);
+        pump(&mut rt, "the screen saved", |rt| {
+            rt.app().screenshots_saved().len() == 3
+        });
+        let whole = rt.app().screenshots_saved()[2].clone();
+        let reader = png::Decoder::new(std::io::Cursor::new(std::fs::read(&whole).unwrap()))
+            .read_info()
+            .expect("a PNG");
+        assert_eq!((reader.info().width, reader.info().height), (800, 600));
+
+        // Window: Print's picture comes with the window drawn; W then Enter asks
+        // sash-wm for that window alone, with an id of the shell's own.
+        let mut c = TestClient::connect(&socket);
+        let _w = c.create_window_titled("a window", "org.example.Window");
+        c.roundtrip();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !holds(&server, |h| !h.server.state.visible_windows().is_empty()) {
+            assert!(Instant::now() < deadline, "the window shown");
+            c.roundtrip();
+            rt.dispatch(Some(Duration::from_millis(5))).expect("shell");
+        }
+        open_tool(&mut rt);
+        assert_eq!(
+            rt.app()
+                .screenshot_tool_state()
+                .map(|t| t.window().is_some()),
+            Some(true),
+            "the window came with the picture"
+        );
+        tap(&server, super::harness::keys::W);
+        pump(&mut rt, "Window chosen", |rt| {
+            rt.app()
+                .screenshot_tool_state()
+                .is_some_and(|t| t.mode() == sash_shell::screenshot_tool::Mode::Window)
+        });
+        tap(&server, super::harness::keys::ENTER);
+        pump(&mut rt, "the tool closed", |rt| {
+            rt.app().screenshot_tool().is_none()
+        });
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !holds(&server, |h| {
+            let s = &h.server.state.screenshots;
+            s.pending_for_tests().iter().any(|&(id, kind)| {
+                id >= 0x8000_0000
+                    && kind == Kind::Window
+                    && s.pending_window_for_tests(id).is_some()
+            })
+        }) {
+            assert!(Instant::now() < deadline, "the window's picture asked for");
+            rt.dispatch(Some(Duration::from_millis(5))).expect("shell");
+        }
+        server.on_server(|h| h.server.state.screenshots.clear_for_tests());
+
+        // A delay of 3 seconds (Options, Down, Enter): Enter starts the count; the
+        // session locks: the count goes, nothing is asked for or saved.
+        open_tool(&mut rt);
+        tap(&server, super::harness::keys::A);
+        for _ in 0..5 {
+            tap(&server, super::harness::keys::TAB);
+        }
+        tap(&server, super::harness::keys::ENTER);
+        pump(&mut rt, "the menu", |rt| {
+            rt.app()
+                .screenshot_tool_state()
+                .is_some_and(|t| t.menu_open())
+        });
+        tap(&server, super::harness::keys::DOWN);
+        tap(&server, super::harness::keys::ENTER);
+        pump(&mut rt, "3 seconds chosen", |rt| {
+            rt.app().screenshot_tool_state().is_some_and(|t| {
+                !t.menu_open() && t.remembered().delay == sash_shell::screenshot_tool::Delay::Three
+            })
+        });
+        tap(&server, super::harness::keys::TAB);
+        tap(&server, super::harness::keys::ENTER);
+        pump(&mut rt, "the countdown", |rt| {
+            rt.app().screenshot_tool().is_none() && rt.app().screenshot_countdown().is_some()
+        });
+        wait_mapped(&mut rt, "screenshot-countdown");
+        server.on_server(|h| {
+            h.server.state.send_lock_to_shells();
+        });
+        pump(&mut rt, "the countdown stopped by the lock", |rt| {
+            rt.app().screenshot_countdown().is_none()
+        });
+        let end = Instant::now() + Duration::from_millis(3500);
+        while Instant::now() < end {
+            rt.dispatch(Some(Duration::from_millis(20))).expect("shell");
+        }
+        assert!(
+            holds(&server, |h| h
+                .server
+                .state
+                .screenshots
+                .pending_for_tests()
+                .is_empty()),
+            "nothing asked for after the lock"
+        );
+        assert_eq!(rt.app().screenshots_saved().len(), 3, "nothing saved");
+        assert!(rt.app().screenshot_tool().is_none() && rt.app().screenshot_card().is_none());
     });
     let _ = std::fs::remove_dir_all(&dir);
 }

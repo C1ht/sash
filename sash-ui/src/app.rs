@@ -249,7 +249,22 @@ pub struct Screenshot {
     pub width: u32,
     pub height: u32,
     pub pixels: Vec<u8>,
+    /// With the screenshot tool's picture (Print; sash_shell_v1 version 21): the windows
+    /// drawn on it, topmost first, their frames in the picture's pixels. Empty otherwise.
+    pub windows: Vec<ShotWindow>,
 }
+
+/// A window drawn on the screenshot tool's picture (sash_shell_v1 version 21).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShotWindow {
+    /// Its foreign toplevel identifier (for `Ctl::take_window_screenshot`).
+    pub identifier: String,
+    /// Its frame as drawn, in the picture's pixels, clipped to the picture.
+    pub rect: Rect,
+}
+
+/// screenshot_window events kept before one picture at most (sash-wm sends 64).
+const SHOT_WINDOWS: usize = 64;
 
 impl std::fmt::Debug for Screenshot {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -665,6 +680,7 @@ enum Command {
     SetSetting(String, String),
     SetClipboard(Transfer),
     TakeScreenshot(u32, ScreenshotKind),
+    TakeWindowScreenshot(u32, String),
     StartCapture(u32, CaptureSource),
     StopCapture(u32),
     ScreenshotClipboard(Transfer),
@@ -1146,6 +1162,20 @@ impl Ctl {
         self.commands.push(Command::TakeScreenshot(id, kind));
     }
 
+    /// Asks sash-wm for one window alone, by its identifier (the screenshot tool's
+    /// choice; the shell only, sash_shell_v1 version 21): `ShellEvent::Screenshot` (kind
+    /// window) or `ScreenshotFailed` with this `id` (not 0) follows. Nothing on an older
+    /// compositor (`can_take_window_screenshots`).
+    pub fn take_window_screenshot(&mut self, id: u32, identifier: &str) {
+        self.commands
+            .push(Command::TakeWindowScreenshot(id, identifier.to_owned()));
+    }
+
+    /// Whether sash-wm takes a chosen window for this app (the shell, version 21).
+    pub fn can_take_window_screenshots(&self) -> bool {
+        self.shell_version >= 21
+    }
+
     /// Asks sash-wm to start the file dialog with `socket` (the shell only; sash_shell_v1
     /// version 19, `can_start_file_chooser`): sash-wm hands it on to the dialog it
     /// starts, or closes it. `x11_parent` is the asking app's X11 window, else 0.
@@ -1381,6 +1411,8 @@ struct Inner<A: App> {
     switcher: Vec<SwitcherWindow>,
     /// The list was shown: the next switcher_window starts a new one.
     switcher_shown: bool,
+    /// sash_shell_v1.screenshot_window events until the screenshot they come with.
+    shot_windows: Vec<ShotWindow>,
     /// The latest primary press's serial (a drag starts with it).
     press_serial: Option<u32>,
     /// The key pressed last (its raw code), and a held key that no longer repeats
@@ -1477,7 +1509,7 @@ impl<A: App> Runtime<A> {
         // the window switcher, 11 start_calculator, 12 sleep and keep awake, 13
         // start_new and press_modifiers, 19 start_file_chooser; an older compositor
         // never gets them.
-        let shell = globals.bind::<SashShellV1, _, _>(&qh, 1..=20, ()).ok();
+        let shell = globals.bind::<SashShellV1, _, _>(&qh, 1..=21, ()).ok();
         let list = bind_optional::<ExtForeignToplevelListV1, A>(&globals, &qh);
         let activation = bind_optional::<XdgActivationV1, A>(&globals, &qh);
         let importer = bind_optional::<ZxdgImporterV2, A>(&globals, &qh);
@@ -1554,6 +1586,7 @@ impl<A: App> Runtime<A> {
             modifiers: crate::input::Modifiers::default(),
             serial: None,
             switcher: Vec::new(),
+            shot_windows: Vec::new(),
             switcher_shown: false,
             press_serial: None,
             held: None,
@@ -2153,6 +2186,13 @@ impl<A: App> Inner<A> {
                             ScreenshotKind::Window => P::Window,
                         },
                     );
+                }
+            }
+            Command::TakeWindowScreenshot(id, identifier) => {
+                if let Some(shell) = &self.shell
+                    && shell.version() >= 21
+                {
+                    shell.take_window_screenshot(id, identifier);
                 }
             }
             Command::ScreenshotClipboard(t) => {
@@ -3261,6 +3301,7 @@ impl<A: App> Dispatch<SashShellV1, ()> for Inner<A> {
                     }
                     _ => return,
                 };
+                let windows = std::mem::take(&mut inner.shot_windows);
                 match read_screenshot(picture, width, height) {
                     Some(pixels) => ShellEvent::Screenshot(Screenshot {
                         id,
@@ -3268,11 +3309,30 @@ impl<A: App> Dispatch<SashShellV1, ()> for Inner<A> {
                         width: width as u32,
                         height: height as u32,
                         pixels,
+                        windows,
                     }),
                     None => ShellEvent::ScreenshotFailed { id },
                 }
             }
-            sash_shell_v1::Event::ScreenshotFailed { id } => ShellEvent::ScreenshotFailed { id },
+            sash_shell_v1::Event::ScreenshotFailed { id } => {
+                inner.shot_windows.clear();
+                ShellEvent::ScreenshotFailed { id }
+            }
+            sash_shell_v1::Event::ScreenshotWindow {
+                identifier,
+                x,
+                y,
+                width,
+                height,
+            } => {
+                if inner.shot_windows.len() < SHOT_WINDOWS && width > 0 && height > 0 {
+                    inner.shot_windows.push(ShotWindow {
+                        identifier,
+                        rect: Rect::new(x, y, width, height),
+                    });
+                }
+                return;
+            }
             sash_shell_v1::Event::CaptureSessions { count } => ShellEvent::CaptureSessions(count),
             sash_shell_v1::Event::Workspaces { count, active } => ShellEvent::Workspaces {
                 count: count as usize,

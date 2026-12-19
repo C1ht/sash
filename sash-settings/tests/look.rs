@@ -2682,6 +2682,99 @@ fn choosing_your_picture() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// A made-up picture in four colours (so a flip or a crop shows), as a PNG at `path`.
+fn quadrant_picture(path: &std::path::Path) {
+    let side = 64u32;
+    let mut pixels = Vec::with_capacity((side * side * 4) as usize);
+    for y in 0..side {
+        for x in 0..side {
+            let rgb = match (x < side / 2, y < side / 2) {
+                (true, true) => [230, 120, 40],
+                (false, true) => [40, 170, 160],
+                (true, false) => [90, 60, 200],
+                (false, false) => [240, 220, 80],
+            };
+            pixels.extend_from_slice(&[rgb[0], rgb[1], rgb[2], 255]);
+        }
+    }
+    std::fs::write(
+        path,
+        sash_ui::wallpaper::encode_png(&pixels, (side, side)).unwrap(),
+    )
+    .unwrap();
+}
+
+/// Reset picture (owner, 2026-12-19): your picture shows on your card; Reset puts the
+/// default (your initials) back at once, the keyboard goes to Undo, and Undo puts the
+/// picture back. Leaving the page drops Undo. With no picture Reset cannot act.
+/// Goldens of the card with a picture and after a reset.
+#[test]
+fn resetting_your_picture() {
+    use sash_settings::probe::MadeUp;
+    let root = std::env::temp_dir().join(format!("sash-reset-picture-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let icon = root.join("alex");
+    quadrant_picture(&icon);
+    let mut probe = MadeUp::sample();
+    probe.people.you.as_mut().unwrap().icon = Some(icon.clone());
+    let log = probe.log.clone();
+    let mut app = defaults()
+        .with_pictures_root(root.clone())
+        .with_probe(Box::new(probe));
+    // Opaque after a press too (a press applies the values; the test has no compositor
+    // to blur behind the glass).
+    app.values.insert("effects.glass".into(), "off".into());
+    app.open_for_tests(Page::Users);
+    let (w, h) = WINDOW;
+    golden("settings-users-picture-dark-x1", &draw(&mut app), w, h);
+    let reset = named(&app, "Reset picture to the default").expect("Reset picture");
+    assert!(!app.ui.tree().is_disabled(reset));
+    assert!(named(&app, "Undo resetting the picture").is_none());
+
+    let _ = press_named(&mut app, "Reset picture to the default");
+    // The focus ring's glide to Undo ends before the picture is taken.
+    app.ui.advance(std::time::Duration::from_secs(1));
+    let pixels = draw(&mut app);
+    assert_eq!(log.lock().unwrap().as_slice(), ["clear picture"]);
+    let undo = named(&app, "Undo resetting the picture").expect("Undo");
+    assert_eq!(app.ui.focused(), Some(undo), "the keyboard is on Undo");
+    let reset = named(&app, "Reset picture to the default").unwrap();
+    assert!(
+        app.ui.tree().is_disabled(reset),
+        "the default: nothing to reset"
+    );
+    assert!(texts(&app).iter().any(|t| t == "AK"), "your initials");
+    golden("settings-users-reset-dark-x1", &pixels, w, h);
+    assert!(app.ui.issues().is_empty(), "{:?}", app.ui.issues());
+
+    let _ = press_named(&mut app, "Undo resetting the picture");
+    let _ = draw(&mut app);
+    assert_eq!(
+        log.lock().unwrap().as_slice(),
+        ["clear picture", "restore picture"]
+    );
+    assert!(named(&app, "Undo resetting the picture").is_none());
+    let reset = named(&app, "Reset picture to the default").unwrap();
+    assert!(!app.ui.tree().is_disabled(reset), "the picture is back");
+    assert_eq!(
+        app.ui.focused(),
+        Some(reset),
+        "the keyboard is on Reset picture"
+    );
+    assert!(!texts(&app).iter().any(|t| t == "AK"), "no initials");
+
+    // Reset again, then leave the page: Undo is gone when it opens again.
+    let _ = press_named(&mut app, "Reset picture to the default");
+    let _ = draw(&mut app);
+    assert!(named(&app, "Undo resetting the picture").is_some());
+    app.open_for_tests(Page::Keyboard);
+    app.open_for_tests(Page::Users);
+    let _ = draw(&mut app);
+    assert!(named(&app, "Undo resetting the picture").is_none());
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
 /// The step sliders send their setting: an arrow on Pointer speed and on Repeat speed.
 #[test]
 fn the_keyboard_and_mouse_sliders() {

@@ -24,7 +24,7 @@
 //! installed.
 //! "Date and time settings" is shown unavailable: Settings has no such page yet.
 
-mod glyphs;
+pub(crate) mod glyphs;
 mod lists;
 
 pub use lists::Page;

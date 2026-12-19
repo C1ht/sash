@@ -705,6 +705,7 @@ impl Shell {
         self.start_casts(ctl);
         self.start_logind(ctl);
         self.start_media(ctl);
+        self.start_account_picture(ctl);
         self.start_update_watch(ctl);
     }
 
@@ -2182,6 +2183,8 @@ impl Shell {
         }
         self.close_popover(ctl);
         self.rescan_apps(ctl);
+        // Your picture may have changed with no word from AccountsService.
+        self.check_account_picture();
         // The recent files and their default apps, read now (the list changes while
         // the launcher is closed); none read or shown while `privacy.recent_files` is
         // off (owner, 2026-12-16).
@@ -2380,7 +2383,6 @@ impl Shell {
     /// Shows what apps asked to show in a folder (owner, 2026-12-18): with the folder's
     /// default app, Files through sash-wm (file_manager.rs).
     fn show_in_folder(&mut self, ctl: &mut Ctl) {
-        use crate::file_manager::{Route, route};
         let Some(fm) = &self.file_manager else {
             return;
         };
@@ -2388,20 +2390,26 @@ impl Shell {
         if shows.is_empty() {
             return;
         }
-        let lists = recent_files::mimeapps_lists();
         for show in shows {
-            match route(&self.apps, &lists, ctl.has_files(), &show) {
-                Route::Files(path) => ctl.open_in_files(&path),
-                Route::StartFiles => self.open_files(ctl),
-                Route::Launch(app) => {
-                    apps::launch_with(
-                        &self.apps.entries[app],
-                        &[show.folder.as_str()],
-                        show.token.as_deref(),
-                    );
-                }
-                Route::BuiltIn(app) => self.start_app_from(app, None, ctl),
+            self.show_one(show, ctl);
+        }
+    }
+
+    /// Shows one folder (with its item selected) in the folder's default app.
+    fn show_one(&mut self, show: crate::file_manager::Show, ctl: &mut Ctl) {
+        use crate::file_manager::{Route, route};
+        let lists = recent_files::mimeapps_lists();
+        match route(&self.apps, &lists, ctl.has_files(), &show) {
+            Route::Files(path) => ctl.open_in_files(&path),
+            Route::StartFiles => self.open_files(ctl),
+            Route::Launch(app) => {
+                apps::launch_with(
+                    &self.apps.entries[app],
+                    &[show.folder.as_str()],
+                    show.token.as_deref(),
+                );
             }
+            Route::BuiltIn(app) => self.start_app_from(app, None, ctl),
         }
     }
 
@@ -2714,7 +2722,7 @@ impl App for Shell {
             .filter(|s| s.surface == surface)
         {
             s.consent.ui.draw(canvas);
-        } else if self.cast_picker_draw(surface, canvas) {
+        } else if self.cast_picker_draw(surface, canvas) || self.screenshot_draw(surface, canvas) {
         } else if Some(surface) == self.wallpaper_surface {
             match &self.wallpaper_pixels {
                 Some(pixels) => {
@@ -3115,6 +3123,8 @@ impl Shell {
                     self.consent_configured(size);
                 } else if Some(surface) == self.cast_picker_surface() {
                     self.cast_picker_configured(size);
+                } else if self.is_screenshot_surface(surface) {
+                    self.screenshot_configured(surface, size, ctl);
                 } else if Some(surface) == self.workspace_switcher_surface() {
                     self.workspace_switcher_configured(size, ctl);
                 } else if Some(surface) == self.auth_surface() {
@@ -3162,6 +3172,9 @@ impl Shell {
                 }
                 if Some(surface) == self.screenshot_selector() {
                     self.selector_closed();
+                }
+                if self.is_screenshot_surface(surface) {
+                    self.screenshot_closed(surface);
                 }
                 if Some(surface) == self.consent_surface() {
                     self.consent_closed(ctl);
@@ -3298,6 +3311,8 @@ impl Shell {
                     self.consent_input(input, now, ctl);
                 } else if Some(surface) == self.cast_picker_surface() {
                     self.cast_picker_input(input, now, ctl);
+                } else if self.is_screenshot_surface(surface) {
+                    self.screenshot_input(surface, input, ctl);
                 } else if Some(surface) == self.launcher_surface {
                     self.launcher_drag_input(&input, ctl);
                     if self.launcher_hidden {
@@ -3348,7 +3363,7 @@ impl Shell {
                     ShellEvent::WorkspaceSwitcherHide => self.hide_workspace_switcher(ctl),
                     ShellEvent::PressModifiers(m) => self.press_modifiers = m,
                     ShellEvent::Screenshot(shot) => self.screenshot_arrived(shot, ctl),
-                    ShellEvent::ScreenshotFailed { id } => self.portal_failed(id),
+                    ShellEvent::ScreenshotFailed { id } => self.screenshot_failed(id, ctl),
                     ShellEvent::CaptureSessions(count) => self.cast_sessions(count, ctl),
                     ShellEvent::CaptureFrame(frame) => {
                         // Frames change nothing in the dock: no refresh for them.
@@ -3486,6 +3501,12 @@ impl Shell {
                 if tag == desktop::LAUNCHER_DRAG_TIMER {
                     self.launcher_drag_seen(ctl);
                 }
+                if tag == screenshot::COUNTDOWN_TIMER {
+                    self.countdown_tick(ctl);
+                }
+                if tag == screenshot::CARD_TIMER {
+                    self.card_timer(ctl);
+                }
                 if tag == NOTIFY_TIMER {
                     self.notify_timer(ctl);
                 }
@@ -3590,6 +3611,9 @@ impl Shell {
                 }
                 if tag == lock::MEDIA_WAKE {
                     self.media_arrived(ctl);
+                }
+                if tag == lock::PICTURE_WAKE {
+                    self.account_picture_arrived(ctl);
                 }
                 if tag == desktop::DESKTOP_WAKE {
                     self.desktop_woken(ctl);

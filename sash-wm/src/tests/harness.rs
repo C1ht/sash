@@ -366,6 +366,9 @@ pub mod keys {
     pub const C: u32 = 46;
     pub const F: u32 = 33;
     pub const T: u32 = 20;
+    pub const A: u32 = 30;
+    pub const S: u32 = 31;
+    pub const W: u32 = 17;
     pub const TAB: u32 = 15;
     pub const ENTER: u32 = 28;
     pub const BACKSPACE: u32 = 14;

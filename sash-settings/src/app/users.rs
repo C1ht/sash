@@ -10,6 +10,11 @@
 //!
 //! Names, login names and picture paths are client text: never logged or recorded.
 //! Pictures are read only from AccountsService's own folder (the greeter's reader).
+//!
+//! Reset picture (owner, 2026-12-19) puts your picture back to the default (your
+//! initials) at once through AccountsService; an Undo row puts the old one back (its
+//! bytes are read before the reset and kept in memory until Undo or leaving the page).
+//! The launcher and the lock screen follow AccountsService themselves.
 
 use std::path::PathBuf;
 
@@ -28,16 +33,19 @@ const SMALL_AVATAR: i32 = 29;
 /// The full name field's width (the mockup's 233).
 const NAME_FIELD: i32 = 233;
 
-/// A person's picture: AccountsService's copy, decoded once.
+/// A person's picture: AccountsService's copy, decoded once (until the people are read
+/// again: AccountsService keeps every picture of a person at the same path).
 pub(super) struct Avatar {
     path: PathBuf,
+    root: PathBuf,
     decoded: RefCell<Option<Option<sash_shell::system::media::Art>>>,
 }
 
 impl Avatar {
-    fn new(path: PathBuf) -> Self {
+    fn new(path: PathBuf, root: PathBuf) -> Self {
         Self {
             path,
+            root,
             decoded: RefCell::new(None),
         }
     }
@@ -46,7 +54,7 @@ impl Avatar {
     fn loads(&self) -> bool {
         self.decoded
             .borrow_mut()
-            .get_or_insert_with(|| sash_shell::greeter::data::picture(&self.path))
+            .get_or_insert_with(|| sash_shell::greeter::data::picture_in(&self.path, &self.root))
             .is_some()
     }
 }
@@ -61,19 +69,37 @@ impl PictureSource for Avatar {
 }
 
 impl SettingsApp {
-    /// A person's avatar: their picture when it loads, else their initials on the
-    /// accent at 22%. `side` is its diameter.
-    pub(super) fn avatar(&mut self, parent: NodeId, user: Option<&User>, side: i32) {
-        let picture = user.and_then(|u| u.icon.clone()).and_then(|path| {
+    /// Reads the pictures from `root` instead of AccountsService's folder (tests: a
+    /// scratch folder; Settings itself never calls it).
+    pub fn with_pictures_root(mut self, root: PathBuf) -> Self {
+        self.own.users.root = Some(root);
+        self
+    }
+
+    /// A person's picture when it loads.
+    fn loaded_avatar(&mut self, user: Option<&User>) -> Option<Rc<Avatar>> {
+        let root = self
+            .own
+            .users
+            .root
+            .clone()
+            .unwrap_or_else(|| PathBuf::from(sash_shell::greeter::data::PICTURES));
+        user.and_then(|u| u.icon.clone()).and_then(|path| {
             let a = self
                 .own
                 .users
                 .avatars
                 .entry(path.clone())
-                .or_insert_with(|| Rc::new(Avatar::new(path)))
+                .or_insert_with(|| Rc::new(Avatar::new(path, root)))
                 .clone();
             a.loads().then_some(a)
-        });
+        })
+    }
+
+    /// A person's avatar: their picture when it loads, else their initials on the
+    /// accent at 22%. `side` is its diameter.
+    pub(super) fn avatar(&mut self, parent: NodeId, user: Option<&User>, side: i32) {
+        let picture = self.loaded_avatar(user);
         let mut node = Node::stack()
             .width(Size::Fixed(side))
             .height(Size::Fixed(side))
@@ -132,6 +158,7 @@ impl SettingsApp {
                 .align(Align::Center),
         );
         self.outline(row, "Change picture");
+        self.outline(row, "Reset picture");
         self.avatar(row, people.you.as_ref(), AVATAR);
         let text = self
             .ui
@@ -151,7 +178,20 @@ impl SettingsApp {
         };
         self.ui
             .add(text, Node::label(kind).level(TextLevel::Secondary));
-        let busy = self.jobs.busy.contains("picture") || self.jobs.busy.contains("name");
+        let busy = ["picture", "name", "clear", "restore"]
+            .iter()
+            .any(|k| self.jobs.busy.contains(k));
+        // Reset picture: only while your picture shows (the initials are the default).
+        let pictured = self.loaded_avatar(people.you.as_ref()).is_some();
+        let can_reset = service && !busy && pictured;
+        let reset = self.ui.add(
+            row,
+            Node::button("Reset picture")
+                .disabled(!can_reset)
+                .named("Reset picture to the default"),
+        );
+        self.targets
+            .push((reset, Target::Act(PageAction::Users(Action::ResetPicture))));
         let change = self.ui.add(
             row,
             Node::button("Change picture")
@@ -200,22 +240,51 @@ impl SettingsApp {
         self.targets
             .push((save, Target::Act(PageAction::Users(Action::SaveName))));
         self.own.users.field = Some(field);
-        let note = match (self.jobs.facts.named, self.jobs.facts.pictured) {
+        let facts = &self.jobs.facts;
+        let outcomes = [facts.named, facts.pictured, facts.cleared, facts.restored];
+        let note = match outcomes {
             _ if !service => Some(
                 "AccountsService is not installed: your name and picture cannot be changed here, and other people are not listed.",
             ),
-            (Some(Changed::Refused), _) | (_, Some(Changed::Refused)) => {
+            _ if outcomes.contains(&Some(Changed::Refused)) => {
                 Some("The system did not allow the change.")
             }
-            (Some(Changed::Failed), _) => Some("Your name could not be changed."),
-            (_, Some(Changed::Failed)) => {
+            [Some(Changed::Failed), ..] => Some("Your name could not be changed."),
+            [_, Some(Changed::Failed), ..] => {
                 Some("That picture could not be used. Choose a JPEG or PNG picture.")
             }
+            [_, _, Some(Changed::Failed), _] => Some("Your picture could not be reset."),
+            [.., Some(Changed::Failed)] => Some("Your picture could not be put back."),
             _ => None,
         };
         if let Some(note) = note {
             self.ui.add(group, hairline());
             self.note_row(group, note);
+        }
+        // Undo of a reset, until the page is left.
+        let can_undo = self.own.users.kept.is_some() && !busy;
+        if self.own.users.kept.is_some() {
+            self.ui.add(group, hairline());
+            let row = self.ui.add(group, self.row_node());
+            self.text_pair(row, "Your picture was reset to the default", None);
+            let undo = self.ui.add(
+                row,
+                Node::button("Undo")
+                    .disabled(busy)
+                    .named("Undo resetting the picture"),
+            );
+            self.targets
+                .push((undo, Target::Act(PageAction::Users(Action::UndoReset))));
+        }
+        // The keyboard goes to Undo after a reset, back to Reset picture after Undo,
+        // once that control is there and can act (the change runs on the worker).
+        let ready = match self.own.users.focus {
+            Some(Action::UndoReset) => can_undo,
+            Some(Action::ResetPicture) => can_reset,
+            _ => false,
+        };
+        if ready && let Some(action) = self.own.users.focus.take() {
+            self.focus_after = Some(FocusAfter::Target(Target::Act(PageAction::Users(action))));
         }
 
         // Other people.
@@ -431,6 +500,7 @@ pub(super) const PAGE: PageInfo = PageInfo::new(
 .rows(&[
     find("Full name", "real name account"),
     find("Change picture", "avatar photo account"),
+    find("Reset picture", "avatar photo default initials remove"),
     find("Other people", "users accounts add remove"),
 ]);
 
@@ -444,6 +514,9 @@ pub(super) enum Action {
     /// The full name field changed.
     Typed,
     SaveName,
+    /// Your picture back to the default, and Undo of that.
+    ResetPicture,
+    UndoReset,
 }
 
 /// Acts on one of the page's own controls; true: the page is built again.
@@ -495,6 +568,25 @@ pub(super) fn act(app: &mut SettingsApp, action: Action, _out: &mut Reaction) ->
             };
             can(&before) != can(&app.own.users.draft)
         }
+        Action::ResetPicture => {
+            app.jobs.facts.cleared = None;
+            app.jobs.facts.restored = None;
+            app.own.users.kept = None;
+            app.own.users.focus = Some(Action::UndoReset);
+            app.ask(Ask::ClearPicture);
+            true
+        }
+        Action::UndoReset => {
+            // Kept until the picture is back (a failed Undo can be tried again).
+            let Some(kept) = app.own.users.kept.clone() else {
+                return false;
+            };
+            app.jobs.facts.cleared = None;
+            app.jobs.facts.restored = None;
+            app.own.users.focus = Some(Action::ResetPicture);
+            app.ask(Ask::RestorePicture(kept));
+            true
+        }
         Action::SaveName => {
             let Some(name) = app.own.users.draft.clone().filter(|d| valid_real_name(d)) else {
                 return false;
@@ -520,6 +612,12 @@ pub(super) struct State {
     pub field: Option<NodeId>,
     /// Pictures decoded once, by path (forgotten when the people are read again).
     pub avatars: HashMap<PathBuf, Rc<Avatar>>,
+    /// Your reset picture's bytes, for Undo (forgotten when the page is left).
+    pub kept: Option<Vec<u8>>,
+    /// Where the keyboard goes once that control can act (after a reset or Undo).
+    pub focus: Option<Action>,
+    /// Where pictures are read from (None: AccountsService's folder; tests: scratch).
+    pub root: Option<PathBuf>,
 }
 
 /// Opening the page reads the people again (a name changed elsewhere shows).
@@ -527,6 +625,8 @@ fn enter(app: &mut SettingsApp, _: Page, _: &mut Reaction) {
     app.own.users.avatars.clear();
     app.jobs.facts.named = None;
     app.jobs.facts.pictured = None;
+    app.jobs.facts.cleared = None;
+    app.jobs.facts.restored = None;
     if app.jobs.offered() {
         app.ask(Ask::People);
     }
@@ -535,6 +635,9 @@ fn enter(app: &mut SettingsApp, _: Page, _: &mut Reaction) {
 fn leave(app: &mut SettingsApp, _: Page, _: &mut Reaction) {
     app.own.users.choosing = None;
     app.own.users.draft = None;
+    // Undo of a reset is no longer offered; the old picture's bytes are dropped.
+    app.own.users.kept = None;
+    app.own.users.focus = None;
 }
 
 /// Escape leaves the picture chooser first.

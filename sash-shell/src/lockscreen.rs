@@ -469,6 +469,9 @@ pub struct LockScreen {
     login: Option<login::Login>,
     /// The chosen user's picture at the avatar's device size (its key and side).
     picture_drawn: Option<(usize, u32, Vec<u8>)>,
+    /// The lock screen: your own picture (AccountsService, as Settings sets it; owner,
+    /// 2026-12-19); None: the initial on the gradient.
+    own_picture: Option<Arc<Art>>,
 }
 
 /// A premultiplied RGBA image and where its top-left corner goes (device px).
@@ -548,6 +551,7 @@ impl LockScreen {
             calendar_day: None,
             login,
             picture_drawn: None,
+            own_picture: None,
         };
         screen.build();
         // Only the idle view shows.
@@ -2631,7 +2635,8 @@ impl LockScreen {
                 color(tokens::LOCK_AVATAR_FROM),
                 color(tokens::LOCK_AVATAR_TO),
             );
-            // The login screen: the user's picture over it, cut to the circle.
+            // The user's picture over it (the login screen's chosen user, the lock
+            // screen's own), cut to the circle.
             self.draw_picture(canvas, d);
             canvas.ring(d, radius, hairline(s), color(tokens::LOCK_AVATAR_EDGE));
         }

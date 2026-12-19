@@ -34,7 +34,8 @@ use crate::{
     pam::{self, Answer, Service},
     polkit::Secret,
     system::{
-        media::{Media, MediaCall, NowPlaying},
+        account_picture::AccountPicture,
+        media::{Art, Media, MediaCall, NowPlaying},
         session::{Session, SessionEvent},
         wifi::Link,
     },
@@ -46,6 +47,8 @@ pub(super) const PAM_WAKE: u64 = 9;
 pub(super) const SESSION_WAKE: u64 = 10;
 pub(super) const MEDIA_WAKE: u64 = 11;
 pub(super) const MEDIA_TIMER: u64 = 12;
+/// Your picture changed (crate::system::account_picture).
+pub(super) const PICTURE_WAKE: u64 = 18;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LockPhase {
@@ -89,6 +92,10 @@ pub(super) struct LockState {
     /// The picture the lock screen draws: "" for the desktop's, else the preset's own
     /// (its glass is forgotten when it changes).
     pub drawn: String,
+    /// Your picture as AccountsService says (main.rs: the system bus), for the lock
+    /// screen and the launcher, and the one shown now (None: the initials).
+    pub account_picture: Option<AccountPicture>,
+    pub picture: Option<std::sync::Arc<Art>>,
 }
 
 impl Default for LockState {
@@ -113,6 +120,8 @@ impl Default for LockState {
             media: None,
             playing: None,
             player_icon: None,
+            account_picture: None,
+            picture: None,
         }
     }
 }
@@ -176,6 +185,56 @@ impl Shell {
             let waker = ctl.waker();
             media.set_wake(move || waker.wake(MEDIA_WAKE));
         }
+    }
+
+    /// Your picture from AccountsService (main.rs: `AccountPicture::system`; tests:
+    /// a feed or a private bus; None shows the initials).
+    pub fn with_account_picture(mut self, picture: Option<AccountPicture>) -> Self {
+        self.lock.account_picture = picture;
+        self
+    }
+
+    pub(super) fn start_account_picture(&mut self, ctl: &mut Ctl) {
+        if let Some(picture) = &self.lock.account_picture {
+            let waker = ctl.waker();
+            picture.set_wake(move || waker.wake(PICTURE_WAKE));
+        }
+    }
+
+    /// Looks at your picture again (the launcher opens, the screen locks): it may have
+    /// changed with no word from AccountsService.
+    pub(super) fn check_account_picture(&self) {
+        if let Some(picture) = &self.lock.account_picture {
+            picture.check();
+        }
+    }
+
+    /// Your picture changed (set or reset in Settings): the launcher and the lock
+    /// screen show it at once.
+    pub(super) fn account_picture_arrived(&mut self, ctl: &mut Ctl) {
+        let Some(picture) = self
+            .lock
+            .account_picture
+            .as_ref()
+            .and_then(AccountPicture::take)
+        else {
+            return;
+        };
+        self.lock.picture = picture.clone();
+        self.launcher.set_account_picture(picture.clone());
+        if self.launcher_open {
+            self.launcher.rebuild(&self.apps);
+            self.damage_launcher(ctl);
+        }
+        if let Some(screen) = &mut self.lock.screen {
+            screen.set_own_picture(picture);
+        }
+        self.refresh_lock(ctl);
+    }
+
+    /// Whether the launcher and the lock screen show your picture (tests).
+    pub fn shows_account_picture(&self) -> bool {
+        self.lock.picture.is_some()
     }
 
     /// What plays changed.
@@ -393,6 +452,7 @@ impl Shell {
         // A screenshot being chosen, or an app's question, is cancelled: nothing of
         // it stays over the lock.
         self.close_selector(ctl);
+        self.screenshots_lock(ctl);
         self.portal_lock(ctl);
         self.cast_lock(ctl);
         if !ctl.can_lock() {
@@ -412,6 +472,8 @@ impl Shell {
         self.lock.last_input = Instant::now();
         let shown = self.lock_shown();
         let mut screen = LockScreen::with_look(self.loader.clone(), shown, self.lock_look);
+        screen.set_own_picture(self.lock.picture.clone());
+        self.check_account_picture();
         screen.set_animated(self.animations());
         screen.set_cities(self.lock_cities.clone());
         if let Some(row) = self.lock_row.clone() {
@@ -446,9 +508,11 @@ impl Shell {
         } else {
             self.account.clone()
         };
+        // The letter shows only without your picture (it would draw over it).
         let initial = crate::launcher::initials(&name)
             .chars()
             .next()
+            .filter(|_| self.lock.picture.is_none())
             .map(String::from)
             .unwrap_or_default();
         Shown {

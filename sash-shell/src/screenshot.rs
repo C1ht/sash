@@ -9,8 +9,8 @@
 //!   it), or from the keyboard: the arrows move it, Shift with the arrows resizes it,
 //!   Enter takes it (the whole screen when nothing is drawn yet), Escape cancels;
 //! - saving: a PNG of mode 0600 in the pictures folder's Screenshots folder (created,
-//!   mode 0700), named by its local time only ("2026-12-16 14-03-22.png", " (2)" and so
-//!   on when one exists), written to a temporary file then linked in, so no file is
+//!   mode 0700), named by its local time ("Screenshot 2026-12-16 14-03-22.png", as
+//!   mockup 56; " (2)" and so on when one exists), written to a temporary file then linked in, so no file is
 //!   ever half written or replaced;
 //! - a small picture for the notification.
 //!
@@ -65,10 +65,22 @@ pub fn user_folder() -> Option<PathBuf> {
     Some(folder_in(&pictures))
 }
 
-/// The file name for a picture taken at `local`: its local time only.
+/// The user's home Trash, for the screenshot card's Delete (the session only).
+pub fn user_trash() -> Option<sash_files::ops::Roots> {
+    use sash_files::places;
+    let home = places::home()?;
+    let me = std::fs::metadata("/proc/self").ok()?;
+    Some(sash_files::ops::Roots {
+        home_trash: places::trash(&places::data_home(&home)),
+        uid: std::os::unix::fs::MetadataExt::uid(&me),
+    })
+}
+
+/// The file name for a picture taken at `local`: "Screenshot" and its local time
+/// (mockup 56).
 pub fn file_name(local: &sash_ui::clock::Local, suffix: u32) -> String {
     let base = format!(
-        "{:04}-{:02}-{:02} {:02}-{:02}-{:02}",
+        "Screenshot {:04}-{:02}-{:02} {:02}-{:02}-{:02}",
         local.year,
         local.month + 1,
         local.day,
@@ -461,9 +473,12 @@ mod tests {
     }
 
     #[test]
-    fn the_name_is_the_time_only() {
-        assert_eq!(file_name(&local(), 1), "2026-12-16 14-03-22.png");
-        assert_eq!(file_name(&local(), 2), "2026-12-16 14-03-22 (2).png");
+    fn the_name_is_the_time() {
+        assert_eq!(file_name(&local(), 1), "Screenshot 2026-12-16 14-03-22.png");
+        assert_eq!(
+            file_name(&local(), 2),
+            "Screenshot 2026-12-16 14-03-22 (2).png"
+        );
     }
 
     #[test]
@@ -473,8 +488,14 @@ mod tests {
         let folder = folder_in(&dir);
         let first = save(&folder, &local(), b"one").unwrap();
         let second = save(&folder, &local(), b"two").unwrap();
-        assert_eq!(first.file_name().unwrap(), "2026-12-16 14-03-22.png");
-        assert_eq!(second.file_name().unwrap(), "2026-12-16 14-03-22 (2).png");
+        assert_eq!(
+            first.file_name().unwrap(),
+            "Screenshot 2026-12-16 14-03-22.png"
+        );
+        assert_eq!(
+            second.file_name().unwrap(),
+            "Screenshot 2026-12-16 14-03-22 (2).png"
+        );
         assert_eq!(std::fs::read(&first).unwrap(), b"one", "not replaced");
         assert_eq!(std::fs::read(&second).unwrap(), b"two");
         let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
@@ -511,6 +532,7 @@ mod tests {
             width: w,
             height: h,
             pixels: (0..w * h * 4).map(|i| (i % 256) as u8).collect(),
+            windows: Vec::new(),
         }
     }
 
