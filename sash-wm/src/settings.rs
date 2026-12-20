@@ -147,6 +147,12 @@ pub struct Settings {
     pub monitor_scale: String,
     /// The kept orientation (`monitor.transform`: normal, 90, 180, 270).
     pub monitor_transform: String,
+    /// Multi-monitor M2.4 (docs/multi-monitor-plan.md, section 2.3): the kept mode,
+    /// scale and orientation per connector (`monitor.<connector>.mode`, `.scale`,
+    /// `.transform` in the state file), sorted by connector name, at most
+    /// MAX_SAVED_OUTPUTS. Only real displays (DRM connectors) are kept; the plain
+    /// `monitor.*` values above are an alias for the primary's.
+    pub monitor_outputs: Vec<(String, OutputSaved)>,
     /// Night light (owner, 2026-12-14; night_light.rs): off, on or scheduled, the
     /// schedule's ends in minutes after midnight, the warmth in kelvin.
     pub night_light: crate::night_light::Mode,
@@ -237,6 +243,7 @@ impl Default for Settings {
             monitor_mode: "automatic".into(),
             monitor_scale: "1".into(),
             monitor_transform: "normal".into(),
+            monitor_outputs: Vec::new(),
             software_online: true,
             calculator_online: true,
             media_online: true,
@@ -624,7 +631,8 @@ pub const DND_KEY: &str = "notifications.dnd";
 /// Tests: how many keys a bind receives (the stored settings, the monitor's keys and
 /// night_light.available).
 #[cfg(test)]
-pub const SENT_KEYS: usize = KEYS.len() + crate::display_mode::KEYS.len() + 2;
+pub const SENT_KEYS: usize =
+    KEYS.len() + crate::display_mode::KEYS.len() + 1 + crate::display_mode::PER_OUTPUT.len() + 2;
 
 fn on_off(on: bool) -> String {
     if on { "on" } else { "off" }.into()
@@ -934,6 +942,9 @@ impl Settings {
                     }
                     continue;
                 }
+                if settings.parse_monitor_output(key, value) {
+                    continue;
+                }
                 let _ = settings.set(key, value);
             }
         }
@@ -948,7 +959,93 @@ impl Settings {
         text.push_str(&format!("monitor.mode={}\n", self.monitor_mode));
         text.push_str(&format!("monitor.scale={}\n", self.monitor_scale));
         text.push_str(&format!("monitor.transform={}\n", self.monitor_transform));
+        for (connector, saved) in &self.monitor_outputs {
+            text.push_str(&format!("monitor.{connector}.mode={}\n", saved.mode));
+            text.push_str(&format!("monitor.{connector}.scale={}\n", saved.scale));
+            text.push_str(&format!(
+                "monitor.{connector}.transform={}\n",
+                saved.transform
+            ));
+        }
         text
+    }
+}
+
+/// One display's kept values (`monitor.<connector>.*`, M2.4), as their texts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OutputSaved {
+    pub mode: String,
+    pub scale: String,
+    pub transform: String,
+}
+
+impl Default for OutputSaved {
+    fn default() -> Self {
+        Self {
+            mode: "automatic".into(),
+            scale: "1".into(),
+            transform: "normal".into(),
+        }
+    }
+}
+
+/// At most this many connectors' values are kept (the rest of the state file's lines
+/// are ignored).
+pub const MAX_SAVED_OUTPUTS: usize = 16;
+
+impl Settings {
+    /// The kept values of `connector`, if any.
+    pub fn monitor_output(&self, connector: &str) -> Option<&OutputSaved> {
+        self.monitor_outputs
+            .iter()
+            .find(|(c, _)| c == connector)
+            .map(|(_, v)| v)
+    }
+
+    /// The kept values of `connector`, made (with the defaults) if there are none and
+    /// there is room. None when MAX_SAVED_OUTPUTS are kept already.
+    pub fn monitor_output_mut(&mut self, connector: &str) -> Option<&mut OutputSaved> {
+        let at = match self
+            .monitor_outputs
+            .binary_search_by(|(c, _)| c.as_str().cmp(connector))
+        {
+            Ok(at) => at,
+            Err(_) if self.monitor_outputs.len() >= MAX_SAVED_OUTPUTS => return None,
+            Err(at) => {
+                self.monitor_outputs
+                    .insert(at, (connector.to_owned(), OutputSaved::default()));
+                at
+            }
+        };
+        Some(&mut self.monitor_outputs[at].1)
+    }
+
+    /// A `monitor.<connector>.<field>` line of the state file (M2.4): kept if the
+    /// connector name and the value are valid.
+    fn parse_monitor_output(&mut self, key: &str, value: &str) -> bool {
+        let Some(rest) = key.strip_prefix("monitor.") else {
+            return false;
+        };
+        let Some((connector, field)) = rest.rsplit_once('.') else {
+            return false;
+        };
+        if !crate::display_mode::connector_name_ok(connector) {
+            return false;
+        }
+        let valid = match field {
+            "mode" => crate::display_mode::Choice::parse(value).is_some(),
+            "scale" => crate::display_mode::parse_scale(value).is_some(),
+            "transform" => crate::display_mode::parse_transform(value).is_some(),
+            _ => return false,
+        };
+        if valid && let Some(saved) = self.monitor_output_mut(connector) {
+            match field {
+                "mode" => saved.mode = value.into(),
+                "scale" => saved.scale = value.into(),
+                _ => saved.transform = value.into(),
+            }
+        }
+        true
     }
 }
 
@@ -1077,15 +1174,31 @@ impl Sash {
     }
 
     /// The kept scale (Scale S3; debug builds: SASH_DEBUG_SCALE wins) and the kept
-    /// orientation, applied to the output.
+    /// orientation, applied to the outputs: the primary's (the plain values, or its
+    /// connector's once kept per connector, M2.4) and every display whose values are
+    /// kept per connector. Other outputs (the nested split, test outputs) keep what
+    /// their backend set. On the first start with per-connector values the plain ones
+    /// move to the primary's connector (plan, section 2.3).
     pub fn apply_kept_monitor(&mut self) {
-        let kept =
-            crate::display_mode::parse_scale(&self.settings.values.monitor_scale).unwrap_or(1.0);
-        self.set_output_scale(crate::output::chosen_scale(kept));
-        let transform =
-            crate::display_mode::parse_transform(&self.settings.values.monitor_transform)
-                .unwrap_or(smithay::utils::Transform::Normal);
-        self.set_output_transform(transform);
+        self.migrate_monitor_values();
+        for m in 0..self.windows.monitors().len() {
+            self.apply_kept_monitor_on(m);
+        }
+    }
+
+    /// Monitor `m`'s kept scale and orientation (`apply_kept_monitor`), if it is the
+    /// primary or its values are kept (a display plugged in while running, M3).
+    pub fn apply_kept_monitor_on(&mut self, m: usize) {
+        let Some(name) = self.windows.monitor(m).output.as_ref().map(|o| o.name()) else {
+            return;
+        };
+        if m != 0 && !self.monitor.is_saved(&name) {
+            return;
+        }
+        let scale = crate::output::chosen_scale(self.kept_scale(&name));
+        self.set_monitor_scale(m, scale);
+        let transform = self.kept_transform(&name);
+        self.set_monitor_transform(m, transform);
     }
 
     /// Makes the compositor follow one setting.
@@ -1175,6 +1288,10 @@ impl Sash {
         }
         for key in crate::display_mode::KEYS {
             to.setting(key.into(), self.monitor_value(key));
+        }
+        // Several displays (M2.4): the connectors, then each one's keys.
+        for (key, value) in self.outputs_settings() {
+            to.setting(key, value);
         }
         to.setting(
             crate::night_light::AVAILABLE_KEY.into(),
@@ -1309,7 +1426,7 @@ impl Dispatch<SashSettingsV1, ()> for Sash {
                     return;
                 }
                 // The monitor's mode goes through its trial (display_mode.rs).
-                if key.starts_with("monitor.") {
+                if key.starts_with("monitor.") || key == crate::display_mode::MONITORS_KEY {
                     state.monitor_request(resource, &key, &value);
                     return;
                 }

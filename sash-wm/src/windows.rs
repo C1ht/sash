@@ -170,6 +170,15 @@ impl Drag {
     }
 }
 
+/// The workspaces a monitor took with it when it went away (M3): their hotplug tags in
+/// order, and which of them was shown.
+#[derive(Clone, Debug)]
+struct Departed {
+    connector: String,
+    homes: Vec<u64>,
+    shown: Option<u64>,
+}
+
 /// A monitor's origin (0, 0 for an index out of range).
 fn to_origin(monitors: &[crate::monitors::Monitor], index: usize) -> (i32, i32) {
     monitors.get(index).map_or((0, 0), |m| m.origin)
@@ -200,6 +209,11 @@ pub struct Windows {
     /// window switcher's order with several monitors (M1.7).
     focus_stamps: HashMap<WindowId, u64>,
     focus_stamp: u64,
+    /// Hotplug (multi-monitor M3): the workspaces of monitors that went away, per
+    /// connector, to take back when it returns in this session.
+    departed: Vec<Departed>,
+    /// The next hotplug tag for a workspace (`MonitorLayout::home`).
+    next_home: u64,
     list: Vec<Managed>,
     next_id: u64,
     /// The drag in progress.
@@ -260,6 +274,8 @@ impl Windows {
             next_monitor: 1,
             focus_stamps: HashMap::new(),
             focus_stamp: 0,
+            departed: Vec::new(),
+            next_home: 1,
             list: Vec::new(),
             next_id: 1,
             drag: None,
@@ -469,14 +485,30 @@ impl Windows {
             .position(|m| m.output.as_ref() == Some(output))
     }
 
-    /// Adds a monitor for a new output, to the right of the arrangement, with this
-    /// monitor's gaps, radius and zones (the first output takes the monitor that was
-    /// there from the start). Returns its index.
-    pub(crate) fn add_monitor(&mut self, output: smithay::output::Output) -> usize {
+    /// Adds a monitor for a new output with this monitor's gaps, radius and zones (the
+    /// first output takes the monitor that was there from the start), at its place in
+    /// the arrangement by `order` (monitors.rs: the connector order on DRM; outputs
+    /// without one go to the right). Returns its index.
+    pub(crate) fn add_monitor(
+        &mut self,
+        output: smithay::output::Output,
+        order: Option<u32>,
+    ) -> usize {
         if let Some(i) = self.monitors.iter().position(|m| m.output.is_none()) {
             self.monitors[i].output = Some(output);
+            if let Some(order) = order {
+                self.monitors[i].order = order;
+            }
             return i;
         }
+        let order = order.unwrap_or_else(|| {
+            self.monitors
+                .iter()
+                .map(|m| m.order.saturating_add(1))
+                .max()
+                .unwrap_or(0)
+                .max(self.next_monitor)
+        });
         let x = self
             .monitors
             .iter()
@@ -485,6 +517,7 @@ impl Windows {
             .unwrap_or(0);
         let mut layout = self.monitors[0].layout.empty_like();
         layout.set_geometry(Rect::default(), Rect::default());
+        layout.set_home(None);
         let mut workspaces = Workspaces::new(layout);
         workspaces.set_new_mode(self.monitors[0].layout.new_mode());
         let mut monitor = crate::monitors::Monitor::new(
@@ -494,8 +527,120 @@ impl Windows {
         self.next_monitor += 1;
         monitor.output = Some(output);
         monitor.origin = (x, 0);
-        self.monitors.push(monitor);
-        self.monitors.len() - 1
+        monitor.order = order;
+        let at = self
+            .monitors
+            .iter()
+            .position(|m| m.order > order)
+            .unwrap_or(self.monitors.len());
+        self.monitors.insert(at, monitor);
+        for index in [&mut self.focus_monitor, &mut self.active_monitor] {
+            if *index >= at {
+                *index += 1;
+            }
+        }
+        if at + 1 < self.monitors.len() {
+            self.rearrange_monitors();
+        }
+        at
+    }
+
+    /// Hotplug (multi-monitor M3, plan section 3.8): monitor `m` goes away. Its
+    /// workspaces with windows move whole and in order to the primary (or, if the
+    /// primary itself goes, to the next monitor), before its empty workspace: trees,
+    /// floating rectangles, snapped groups and fullscreen kept. They are remembered for
+    /// `connector` so they go back if it returns in this session. Keyboard focus stays
+    /// where it was if its monitor stays; else it goes to the receiving monitor's
+    /// focused window. The last monitor is never removed (None).
+    pub(crate) fn remove_monitor(
+        &mut self,
+        m: usize,
+        connector: &str,
+    ) -> Option<crate::monitors::Monitor> {
+        if self.monitors.len() <= 1 || m >= self.monitors.len() {
+            return None;
+        }
+        let to = if m == 0 { 1 } else { 0 };
+        let (mut used, shown_at) = self.monitors[m].layout.take_used();
+        let mut homes = Vec::new();
+        for layout in &mut used {
+            let home = self.next_home;
+            self.next_home += 1;
+            layout.set_home(Some(home));
+            homes.push(home);
+        }
+        let shown = shown_at.map(|i| homes[i]);
+        self.departed.retain(|d| d.connector != connector);
+        if !homes.is_empty() {
+            self.departed.push(Departed {
+                connector: connector.to_owned(),
+                homes,
+                shown,
+            });
+        }
+        self.monitors[to].layout.append_before_empty(used);
+        let removed = self.monitors.remove(m);
+        let to = if to > m { to - 1 } else { to };
+        for index in [&mut self.focus_monitor, &mut self.active_monitor] {
+            if *index == m {
+                *index = to;
+            } else if *index > m {
+                *index -= 1;
+            }
+        }
+        self.view.set(None);
+        self.rearrange_monitors();
+        self.normalize();
+        Some(removed)
+    }
+
+    /// Hotplug (M3): monitor `m` is back on `connector` (or new). The workspaces that
+    /// came from it and still exist (not emptied in the meantime) come back from
+    /// wherever they are, in their old order; the one shown on it when it went is
+    /// shown again. Keyboard focus follows its window if that came back shown. Returns
+    /// whether any came back.
+    pub(crate) fn return_workspaces(&mut self, m: usize, connector: &str) -> bool {
+        let Some(at) = self.departed.iter().position(|d| d.connector == connector) else {
+            return false;
+        };
+        let departed = self.departed.remove(at);
+        let focused = self.focused();
+        let mut back = Vec::new();
+        let mut shown_at = None;
+        for home in &departed.homes {
+            let found = (0..self.monitors.len())
+                .filter(|&i| i != m)
+                .find_map(|i| self.monitors[i].layout.take_home(*home));
+            if let Some(mut layout) = found {
+                layout.set_home(None);
+                if departed.shown == Some(*home) {
+                    shown_at = Some(back.len());
+                }
+                back.push(layout);
+            }
+        }
+        if back.is_empty() {
+            return false;
+        }
+        let first = self.monitors[m].layout.count() - 1;
+        self.monitors[m].layout.append_before_empty(back);
+        self.monitors[m]
+            .layout
+            .switch(first + shown_at.unwrap_or(0));
+        self.normalize();
+        if let Some(w) = focused
+            && let Some(k) = self.monitor_of(w)
+            && self.monitors[k].layout.is_on_active(w)
+        {
+            self.focus_monitor = k;
+        }
+        true
+    }
+
+    /// Tests: the connectors whose workspaces wait to go back (M3).
+    #[cfg(test)]
+    pub fn departed_connectors(&self) -> Vec<String> {
+        self.departed.iter().map(|d| d.connector.clone()).collect()
     }
 
     /// Moves `window` with its dialogs from its monitor to monitor `to`'s shown
@@ -1083,6 +1228,7 @@ impl Sash {
 
     /// Sets the output size (logical pixels) of the focus monitor (the only one in
     /// single-output use) and re-arranges.
+    #[cfg(test)]
     pub fn set_layout_area(&mut self, size: Size<i32, Logical>) {
         let m = self.windows.current();
         self.set_monitor_area(m, size);

@@ -115,6 +115,39 @@ impl Harness {
         h
     }
 
+    /// Hotplug (M3): a new output while running, placed by the arrangement (to the
+    /// right). Returns its index.
+    pub fn add_output(&mut self, name: &str, size: (i32, i32), scale: f64) -> usize {
+        let o = crate::output::create(&mut self.server.state, name, size.into());
+        let i = self
+            .server
+            .state
+            .windows
+            .monitor_of_output(&o)
+            .expect("the new output's monitor");
+        if scale != 1.0 {
+            self.server.state.set_monitor_scale(i, scale);
+        }
+        self.outputs.insert(i, o);
+        self.output_presenting.insert(i, true);
+        self.frames_on.insert(i, 0);
+        self.server.flush();
+        i
+    }
+
+    /// Hotplug (M3): output `i` goes away. Returns false if it was the last one (kept).
+    pub fn remove_output(&mut self, i: usize) -> bool {
+        let o = self.outputs[i].clone();
+        if !crate::output::remove(&mut self.server.state, &o) {
+            return false;
+        }
+        self.outputs.remove(i);
+        self.output_presenting.remove(i);
+        self.frames_on.remove(i);
+        self.server.flush();
+        true
+    }
+
     fn build(formats: Vec<Format>, modifier: Modifier) -> Self {
         let event_loop = EventLoop::try_new().expect("event loop");
         let (redraw, redraw_requests) = ping::make_ping().expect("ping");

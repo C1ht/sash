@@ -716,16 +716,26 @@ impl Sash {
             return;
         }
         self.session_lock.presented |= 1 << m;
-        // Several monitors (plan M1.6): each lit output must also have shown its own lock
-        // surface; a locker that covers only some outputs is never confirmed. One
-        // monitor: as before (the locked scene, with or without a surface).
+        self.check_lock_lit();
+    }
+
+    /// Confirms a pending lock once every lit output has presented the locked scene.
+    /// Several monitors (plan M1.6): each lit output must also have shown its own lock
+    /// surface; a locker that covers only some outputs is never confirmed. A dark output
+    /// (M2: off for idleness or with its connector gone while others stay) shows nothing
+    /// and is not waited for. One monitor: as before (the locked scene, with or without
+    /// a surface).
+    fn check_lock_lit(&mut self) {
+        if !self.session_lock.pending() || self.session_lock.presented == 0 {
+            return;
+        }
         let several = self.windows.monitors().len() > 1;
         let lit = self
             .windows
             .monitors()
             .iter()
             .enumerate()
-            .filter(|(_, monitor)| monitor.output.is_some())
+            .filter(|(_, monitor)| monitor.output.is_some() && !(several && monitor.dark))
             .all(|(i, monitor)| {
                 i >= 32
                     || (self.session_lock.presented & (1 << i) != 0
@@ -734,6 +744,43 @@ impl Sash {
         if lit {
             self.confirm_lock();
         }
+    }
+
+    /// Hotplug (M3): monitor `id`, at index `m`, went away. Its lock surface is no
+    /// longer drawn (the session stays locked; the locker destroys it when it sees the
+    /// output go), and the per-output bits after it move down. A pending lock that was
+    /// waiting only for it is confirmed.
+    pub fn lock_monitor_removed(&mut self, m: usize, id: crate::monitors::MonitorId) {
+        self.session_lock.surfaces.retain(|s| s.monitor != id);
+        let drop_bit = |mask: u32| -> u32 {
+            if m >= 32 {
+                return mask;
+            }
+            let low = mask & ((1u32 << m) - 1);
+            let high = mask.checked_shr(m as u32 + 1).unwrap_or(0) << m;
+            low | high
+        };
+        self.session_lock.presented = drop_bit(self.session_lock.presented);
+        let drawn = &self.session_lock.drawn;
+        drawn.set(drop_bit(drawn.get()));
+        self.check_lock_lit();
+    }
+
+    /// Hotplug (M3): a monitor was added at index `m`: the per-output bits from it on
+    /// move up. It shows only the clear colour while locked until its lock surface
+    /// arrives, and a pending lock waits for it too.
+    pub fn lock_monitor_added(&mut self, m: usize) {
+        let add_bit = |mask: u32| -> u32 {
+            if m >= 32 {
+                return mask;
+            }
+            let low = mask & ((1u32 << m) - 1);
+            let high = (mask >> m) << (m + 1);
+            low | high
+        };
+        self.session_lock.presented = add_bit(self.session_lock.presented);
+        let drawn = &self.session_lock.drawn;
+        drawn.set(add_bit(drawn.get()));
     }
 
     /// Whether the frame just drawn on the first output was the locked scene (taken,
@@ -753,16 +800,48 @@ impl Sash {
 
     /// The output stopped or started showing anything (DRM: session pause and
     /// resume, the connector lost and back). While dark a lock is confirmed at once:
-    /// nothing is on screen, and the first frame after is drawn locked.
+    /// nothing is on screen, and the first frame after is drawn locked. Every monitor
+    /// (the single-output backends).
     pub fn set_output_dark(&mut self, dark: bool) {
+        for m in 0..self.windows.monitors().len() {
+            self.windows.monitor_mut(m).dark = dark;
+        }
         self.session_lock.dark = dark;
         if dark {
             self.confirm_lock();
         }
     }
+
+    /// Monitor `m`'s output stopped or started showing anything (the DRM backend with
+    /// several heads, M2). While every output is dark a lock is confirmed at once; one
+    /// going dark may be the last one a pending lock waited for.
+    pub fn set_monitor_dark(&mut self, m: usize, dark: bool) {
+        if m >= self.windows.monitors().len() {
+            return;
+        }
+        self.windows.monitor_mut(m).dark = dark;
+        let all = self.windows.monitors().iter().all(|monitor| monitor.dark);
+        self.session_lock.dark = all;
+        if all {
+            self.confirm_lock();
+        } else if dark {
+            self.check_lock_lit();
+        }
+    }
 }
 
 impl Sash {
+    /// The lock surface shown on monitor `m`, if it has one (the DRM backend's
+    /// presentation feedback per output).
+    pub fn lock_surface_on(&self, m: usize) -> Option<WlSurface> {
+        let id = self.windows.monitors().get(m)?.id;
+        self.session_lock
+            .surfaces
+            .iter()
+            .find(|s| s.monitor == id)
+            .map(|s| s.surface.clone())
+    }
+
     /// The monitor a lock surface is on (surface_hints.rs).
     pub fn lock_surface_monitor(&self, surface: &WlSurface) -> Option<usize> {
         let id = self

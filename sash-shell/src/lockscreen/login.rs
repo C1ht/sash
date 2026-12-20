@@ -68,7 +68,7 @@ impl LockScreen {
         login.sessions.truncate(MAX_CHOICES);
         login.user = login.user.min(login.users.len().saturating_sub(1));
         login.session = login.session.min(login.sessions.len().saturating_sub(1));
-        let mut screen = Self::new_with(loader, shown, Some(login), Look::standard());
+        let mut screen = Self::new_with(loader, shown, Some(login), Look::standard(), false);
         let user = screen.chosen_user().unwrap_or(0);
         screen.choose_user(user);
         screen

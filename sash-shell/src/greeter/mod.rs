@@ -15,6 +15,11 @@
 //! 4. `success` again: the choices are remembered and the greeter exits with 0, so
 //!    sash-wm exits and greetd starts the session.
 //!
+//! Several displays (multi-monitor M2, docs/multi-monitor-plan.md): the login screen is
+//! on the primary output (the first one sash-wm names), and every other output shows
+//! the same wallpaper on a background surface of its own. A display that goes takes its
+//! surface; when the primary goes, the login screen comes back on the next one.
+//!
 //! A wrong password: `cancel_session`, then `create_session` again, and the password
 //! field with the message. Another user picked: the same, for that user. Nothing of
 //! this is logged: user names, the password, PAM's messages and greetd's descriptions.
@@ -36,7 +41,7 @@ use std::{
 use sash_text::ClientText;
 use sash_ui::{
     Canvas, Input, Pointer, Rect, View,
-    app::{App, Ctl, Event, SurfaceId},
+    app::{App, Ctl, Event, OutputId, OutputInfo, SurfaceId},
     icon::IconLoader,
     panel::{Edges, Keyboard, Layer, PanelSpec},
 };
@@ -57,6 +62,10 @@ const GREETD_WAKE: u64 = 1;
 const PICTURE_WAKE: u64 = 2;
 const IDLE_TIMER: u64 = 3;
 const CLOCK_TIMER: u64 = 4;
+
+/// How many times the login screen is made again after the compositor closed it (its
+/// display went); then the greeter exits as before.
+const REOPENS: u32 = 8;
 
 /// What a request sent to greetd was (its reply comes back in the same order).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -91,6 +100,12 @@ pub struct Greeter {
     loader: Rc<RefCell<IconLoader>>,
     pub screen: Option<LockScreen>,
     surface: Option<SurfaceId>,
+    /// The outputs sash-wm named (the first is the primary) and the wallpaper surfaces
+    /// on the others.
+    outputs: Vec<OutputInfo>,
+    others: Vec<(OutputId, SurfaceId)>,
+    /// The login screen was made again this many times.
+    reopened: u32,
     size: Option<(u32, u32)>,
     accounts: Vec<Account>,
     sessions: Vec<Session>,
@@ -143,6 +158,9 @@ impl Greeter {
             ))),
             screen: None,
             surface: None,
+            outputs: Vec::new(),
+            others: Vec::new(),
+            reopened: 0,
             size: None,
             accounts,
             sessions,
@@ -219,22 +237,7 @@ impl Greeter {
         // Nothing to wake from: the password view first.
         screen.set_mode(Mode::Active, ctl.now());
         self.screen = Some(screen);
-        self.surface = Some(ctl.create_layer(PanelSpec {
-            layer: Layer::Overlay,
-            anchor: Edges {
-                top: true,
-                bottom: true,
-                left: true,
-                right: true,
-            },
-            size: (0, 0),
-            exclusive_zone: -1,
-            margin: 0,
-            margins: None,
-            namespace: "login".into(),
-            keyboard: Keyboard::Exclusive,
-            output: None,
-        }));
+        self.open_screen(ctl);
         self.last_input = ctl.now();
         ctl.timer(IDLE_TIMER, IDLE_AFTER);
         self.next_clock_tick(ctl);
@@ -246,6 +249,66 @@ impl Greeter {
             self.pictures = Some(rx);
         }
         self.connect(ctl);
+    }
+
+    /// The login screen's surface, on the primary output once sash-wm named the outputs
+    /// (else where sash-wm puts it: the active monitor, the primary at start).
+    fn open_screen(&mut self, ctl: &mut Ctl) {
+        let output = self.primary();
+        self.surface = Some(ctl.create_layer(full_screen(
+            Layer::Overlay,
+            "login",
+            Keyboard::Exclusive,
+            output,
+        )));
+        self.size = None;
+    }
+
+    /// The primary output, when there are several (one output: sash-wm's choice, as
+    /// before).
+    fn primary(&self) -> Option<OutputId> {
+        if self.outputs.len() < 2 {
+            return None;
+        }
+        self.outputs
+            .iter()
+            .find(|o| o.primary)
+            .or(self.outputs.first())
+            .map(|o| o.id)
+    }
+
+    /// The outputs changed: a wallpaper surface on every output but the primary.
+    fn outputs_changed(&mut self, list: Vec<OutputInfo>, ctl: &mut Ctl) {
+        self.outputs = list;
+        let primary = self.primary();
+        let outputs = &self.outputs;
+        self.others.retain(|(id, surface)| {
+            let keep = primary.is_some_and(|p| p != *id) && outputs.iter().any(|o| o.id == *id);
+            if !keep {
+                ctl.destroy(*surface);
+            }
+            keep
+        });
+        if primary.is_none() {
+            return;
+        }
+        for output in self.outputs.clone() {
+            if Some(output.id) == primary || self.others.iter().any(|(id, _)| *id == output.id) {
+                continue;
+            }
+            let surface = ctl.create_layer(full_screen(
+                Layer::Background,
+                "login-background",
+                Keyboard::None,
+                Some(output.id),
+            ));
+            self.others.push((output.id, surface));
+        }
+    }
+
+    /// The outputs the greeter knows and its wallpaper surfaces on the others (tests).
+    pub fn outputs_for_tests(&self) -> (usize, usize) {
+        (self.outputs.len(), self.others.len())
     }
 
     fn connect(&mut self, ctl: &mut Ctl) {
@@ -641,10 +704,40 @@ pub fn built_in_wallpaper(size: (u32, u32)) -> Vec<u8> {
     pixels
 }
 
+/// A layer surface over a whole output.
+fn full_screen(
+    layer: Layer,
+    namespace: &str,
+    keyboard: Keyboard,
+    output: Option<OutputId>,
+) -> PanelSpec {
+    PanelSpec {
+        layer,
+        anchor: Edges {
+            top: true,
+            bottom: true,
+            left: true,
+            right: true,
+        },
+        size: (0, 0),
+        exclusive_zone: -1,
+        margin: 0,
+        margins: None,
+        namespace: namespace.into(),
+        keyboard,
+        output,
+    }
+}
+
 impl App for Greeter {
     fn draw(&mut self, surface: SurfaceId, canvas: &mut Canvas) {
         if Some(surface) == self.surface {
             self.draw_screen(canvas);
+        } else if self.others.iter().any(|(_, s)| *s == surface) {
+            // The other outputs: the built-in wallpaper (no user is chosen there).
+            let size = canvas.size();
+            let pixels = built_in_wallpaper(size);
+            canvas.pixels(&pixels, size.0, size.1, 0, 0);
         }
     }
 
@@ -658,10 +751,25 @@ impl App for Greeter {
                 ctl.damage_all(surface);
             }
             Event::Closed { surface } if Some(surface) == self.surface => {
-                // The compositor took the screen away: nothing to show; exit (not 0).
                 self.surface = None;
-                ctl.quit();
+                if self.reopened < REOPENS {
+                    // Its display went: the screen comes back where sash-wm puts it now
+                    // (a remaining display), the typed state kept.
+                    self.reopened += 1;
+                    self.outputs.clear();
+                    self.open_screen(ctl);
+                } else {
+                    // The compositor keeps taking the screen away: exit (not 0).
+                    ctl.quit();
+                }
             }
+            Event::Closed { surface } if self.others.iter().any(|(_, s)| *s == surface) => {
+                self.others.retain(|(_, s)| *s != surface);
+            }
+            Event::Configured { surface, .. } if self.others.iter().any(|(_, s)| *s == surface) => {
+                ctl.damage_all(surface);
+            }
+            Event::Outputs(list) => self.outputs_changed(list, ctl),
             Event::Input {
                 surface,
                 input,

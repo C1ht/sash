@@ -5474,7 +5474,27 @@ the debug split below is asked for.
 - The lock screen follows the active monitor: when the pointer (and with it sash-wm's
   keyboard focus) goes to another monitor, the lock screen (its view, what is typed,
   any message) moves to that monitor's lock surface and the one it left shows the
-  wallpaper, as every other monitor's does.
+  wallpaper, as every other monitor's does. Superseded (owner, 2026-12-20): the others
+  show the clock, below.
+- The other monitors' lock surfaces show the clock (owner, 2026-12-20): a clock view
+  (`LockScreen::clock_view`, lockscreen.rs) per other lock surface, made when the surface
+  is configured (only lock surfaces have an output in sash-ui, so the shell knows them
+  before `locked` lists them, and the clock is in the frame sash-wm waits for). It is the
+  lock screen's idle view built with only the empty status row's room, the date (as the
+  look says) and the time, laid out by the same code: the time and the date are exactly
+  where the lock screen puts them for the same look and size (top, middle, bottom left;
+  a test compares the rectangles). No status, notifications, widgets, media card, avatar,
+  hint, field or power buttons, nothing focusable, no glass (so no blur is made for it),
+  no input routed to it, no animation. It takes the look the lock screen was made with
+  and draws the same picture: the preset's own once decoded, else the desktop's, the
+  same pixels by reference (never copied); on a monitor of another size the stand-in, as
+  the other monitors' wallpapers (known limit). The minute's tick updates every clock
+  and redraws only those whose date or time changed (0 frames in between); a theme or
+  picture change redraws them. When the active monitor changes, the surface the lock
+  screen leaves gets a clock view and the one it goes to drops its own. Unlocking (or a
+  refused lock) drops every clock with its surface. Goldens:
+  `lock-other-clock-top-date` and `lock-other-clock-bottom-left-teal`
+  (sash-shell/tests/golden). No new design values.
 - The screenshot tool over every monitor: Print freezes each monitor and the shell puts
   a tool over each picture (the primary's may come first or last). The tool on the
   active monitor is in use: only it has the bar and the keyboard's input; the others
@@ -5597,3 +5617,137 @@ disagree.
   stick, Open mounts its first partition and Files gets the path through sash_files_v1,
   the banner goes when the drive is pulled out). The Devices section's look did not
   change (files-drives-dark-x1 passes unchanged).
+
+## Multi-monitor M2 and M3, as built (2026-12-20)
+
+docs/multi-monitor-plan.md steps M2.0 to M2.4 and M3.1 to M3.3 (the owner's 14 answers
+as recommended). Built and tested headless only: nothing ran on a real display. The
+owner's checklist is docs/multi-monitor-hardware.md; until it is run, M2 and M3 are
+"built, not verified on hardware". M4 (Settings > Displays arrangement and the
+per-display page) is not started; it needs its design values first (question 11).
+
+### DRM: one head per connector (M2.0 to M2.3)
+
+- `backend/drm/mod.rs`: `Drm` keeps what the device shares (session, device, GBM,
+  renderer, libinput, the session tracker, the merged re-check, renderer recovery, the
+  fault injection) and a list of `Head`s, one per driven connector: its connector and
+  name, mode, `DrmCompositor` (its CRTC), output, pacer, refresh, queued frame, idle
+  frame callbacks, cap timer, modeset and blank flags, the modes Settings may choose, a
+  pending revert, its flip watchdog and its night light ramp. Timers name their head by
+  connector, so a head removed meanwhile is skipped.
+- `backend/drm/heads.rs` (pure, unit tested with made-up connectors and the owner's
+  card as tools/drm-probe.py lists it): the connector order (connected with modes, by
+  connector id; the first at startup is the primary), CRTC assignment (augmenting
+  paths in connector order; a free CRTC first; a lit head keeps its CRTC), choosing
+  modes together (each head walks its M9 candidates with the heads before it fixed; a
+  head with none left is dark, the others keep theirs; one head is the M9 validation
+  exactly), and the re-check's per-connector actions.
+- Startup: every connected connector, each with the mode kept for it (or the plain
+  `monitor.mode` for the primary until it is kept per connector) tried first, then the
+  M9 rule's candidates; `--mode` (debug) applies to the primary only. Each candidate
+  passes its own TEST_ONLY commit and, with several heads, one combined TEST_ONLY commit
+  of the whole state (only those heads lit, a dumb buffer on each primary plane, every
+  other CRTC, connector and plane off). Whether the driver takes combined commits is
+  checked once with the first head alone; if not, it is logged and each head is tested
+  on its own. No head passing: the display is left untouched and sash-wm exits with the
+  M9 message (one display: the same text as before). The device state is reset once,
+  after the choice. Outputs are created in connector order with that order as their
+  arrangement order.
+- `SASH_DEBUG_REJECT_MODES` entries may name a connector (`DP-1:2560x1440@144`); one
+  without fails that mode on every connector (debug builds only, as before).
+- Rendering: a redraw request draws one head whenever anything asks (as before);
+  with several, each head whose monitor's redraw bit is set (`take_redraw_on` is no
+  longer test-only). Each head draws its monitor (`render::monitor_elements`) at its
+  own scale; the cursor (the arrow or a client cursor surface) only on the head under
+  the pointer, so only that head's cursor plane holds it. Page flips are routed by
+  CRTC; presentation feedback, frame callbacks, lock presentation and idle callbacks
+  are per head. Screenshots: the primary's head serves `screenshot::serve`, the others
+  `serve_on`; the recorder's frame screenshot is the primary's.
+- Recovery: one renderer, so a rebuild resets every head's buffers and the retry
+  redraws every active head; each head has its own flip watchdog feeding the one
+  recovery episode.
+- Night light sets every head's ramp (true if any can be warmed); screen off turns
+  every CRTC off (each after its pending flip) and any input turns them all on with a
+  full modeset; a session pause stops every head and restores daylight on each CRTC; a
+  resume resets each head's state, applies each head's pending revert and redraws all.
+- Dark outputs: with one head the whole output as before (`set_output_dark`); with
+  several, per monitor (`set_monitor_dark`): the lock is confirmed at once only when
+  every monitor is dark, and a monitor going dark may complete a pending lock.
+
+### Settings per connector (M2.4)
+
+- display_mode.rs keeps what each output's backend reported (`OutputModes`: modes,
+  current, recommended, connector kind, panel size, and whether it is a real display
+  whose values are kept). `SetMode` takes the output's name.
+- Keys: `monitors` (sent only: the connected outputs in arrangement order, comma
+  separated) and per output `monitor.<connector>.modes`, `.current`, `.recommended`,
+  `.mode` (the kept choice), `.scale`, `.transform`, `.connector`, `.size_mm` and
+  `.number`; Settings sets `monitor.<connector>.try`, `.scale` and `.transform` (only
+  for a connected output; a display that is not there is an unknown key). The plain
+  `monitor.*` keys stay the primary's alias; `monitor.try` and `monitor.trial` stay
+  single. Sent at bind and again when a display comes or goes.
+- One trial at a time covering every display changed (a part per output: its mode, its
+  scale, its transform, each with the value to go back to); keep saves every part, the
+  timer or revert puts every part back. A display unplugged during a trial drops its
+  part.
+- The state file: `monitor.<connector>.mode`, `.scale` and `.transform` lines (a
+  connector of at most 16 ASCII letters, digits and '-'; at most 16 connectors; bad
+  values ignored), saved only for real displays (DRM); nested and headless outputs
+  keep nothing per connector. The primary's kept values also go to the plain lines.
+  Migration: on the first start with a real primary and no per-connector line, the plain
+  values (when not the defaults) are copied to the primary's connector.
+- The kept scale and orientation are applied at startup to every display with kept
+  values (and the primary), and when a display is plugged in.
+
+### Hotplug (M3)
+
+- The merged re-check (200 ms, input first after a resume) probes every connector;
+  heads.rs gives, in connector order: Add (connected, not driven), Reconnect (a dark
+  head's display back), Changed (driven and connected, but its mode is no longer listed
+  or its size differs: Settings is told the new list; the mode in use stays until a
+  reconnect, as before M3), then Remove (gone while another head is lit) and Disconnect
+  (gone and no other head lit: today's rule, rendering stops, windows stay).
+- Add: a free CRTC (a lit head keeps its own), the kept mode or the M9 candidates (each
+  also in a combined test with the lit heads), a compositor and an output; the
+  connector is marked a real display first, so its kept scale and orientation apply as
+  its monitor comes. A blanked screen or paused session starts the head blanked or
+  paused. No CRTC or no mode: logged, left dark (tried again at the next re-check).
+- Remove: the output is removed (`output::remove`: the monitor's workspaces move to the
+  primary, or to the next monitor when the primary went; its layer surfaces are closed;
+  the global is disabled, destroyed 5 s later), the head dropped and its CRTC cleared.
+- The state side (monitors.rs, windows.rs, layout/workspaces.rs): a monitor removed
+  appends its used workspaces whole, in order and tagged with where they came from,
+  before the receiving monitor's empty one; a drag or switcher in progress is ended; the
+  lock keeps every bit of the remaining monitors. A monitor added is inserted by its
+  connector order (so a returning HDMI-A-1 is the primary again), and the workspaces
+  tagged for its connector that still exist come back in their old order, the one it
+  showed shown again. A workspace emptied in the meantime loses its tag. Settings is
+  told the outputs again. Nothing is kept across logins.
+- The login screen (sash-greeter): the screen on the primary output, a background
+  surface with the built-in wallpaper on every other output; when its display goes, the
+  screen is made again where sash-wm puts it (at most 8 times, then it exits as before).
+
+### Tests
+
+- `backend/drm/heads.rs` (6): connector order on the owner's card (HDMI-A-1, 774,
+  before DP-1, 779), CRTC assignment, a refused combined commit dropping the newer
+  head to its next mode, one head as the M9 validation, the re-check actions, the last
+  display kept dark. `backend/drm/mode.rs`: the per-connector fault injection.
+- `tests/hotplug.rs` (6): unplugging and replugging moves workspaces away and back; a
+  workspace moved away stays; unplugging the primary; a locked and a pending lock
+  through hotplug; the removed output's global.
+- `tests/monitor_settings.rs` (3): every display's keys and one trial over two
+  displays (refusals, revert, keep, the file's lines, unplug and replug); the state
+  file's per-connector lines; the migration and a returning display's kept values.
+- sash-shell `greeter::tests::other_displays_show_the_wallpaper_and_the_screen_comes_back`.
+
+### Known limits
+
+- Not verified on hardware (docs/multi-monitor-hardware.md). Combined TEST_ONLY
+  commits are built by hand with the drm crate (Smithay tests one CRTC at a time); their
+  behaviour on NVIDIA is unknown.
+- Screen capture (ext-image-copy-capture output sources) still serves the primary only.
+- Only one GPU; a display on another GPU is not driven.
+- Changed modes while a display stays connected are only shown, not applied, until a
+  reconnect (as before M3).
+- Settings > Displays shows the primary only until M4.

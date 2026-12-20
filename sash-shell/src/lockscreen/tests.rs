@@ -1891,3 +1891,137 @@ fn the_login_screen_ignores_your_own_picture() {
     assert!(s.own_picture.is_none());
     assert_eq!(s.initial(), "A");
 }
+
+/// Another monitor's lock surface (owner, 2026-12-20): the clock view shows the date
+/// and the time where the same look puts them on the lock screen itself (top, middle,
+/// bottom left; with and without the date), and nothing else: no status, cards,
+/// widgets, avatar, hint, field or power buttons, nothing focusable.
+#[test]
+fn the_other_monitors_clock_shows_only_the_clock_in_its_place() {
+    use crate::lock_presets::ClockPlace;
+    let rect = |s: &LockScreen, id: Option<NodeId>| {
+        id.and_then(|id| s.ui.tree().get(id))
+            .map(|n| n.rect())
+            .expect("laid out")
+    };
+    for size in [(1280, 800), (1920, 1080), (5120, 1440)] {
+        for clock in [ClockPlace::Top, ClockPlace::Middle, ClockPlace::BottomLeft] {
+            for date in [true, false] {
+                let look = Look {
+                    clock,
+                    date,
+                    ..Look::standard()
+                };
+                let mut main = LockScreen::with_look(loader(), shown(), look);
+                main.configure(size);
+                let mut other = LockScreen::clock_view(loader(), shown(), look);
+                other.configure(size);
+                assert!(other.clock_only() && !main.clock_only());
+                assert_eq!(other.ui.issues(), vec![], "{size:?} {clock:?} {date}");
+                assert_eq!(
+                    rect(&other, other.parts.time),
+                    rect(&main, main.parts.time),
+                    "the time in the same place: {size:?} {clock:?} {date}"
+                );
+                if date {
+                    assert_eq!(rect(&other, other.parts.date), rect(&main, main.parts.date));
+                } else {
+                    assert!(other.parts.date.is_none());
+                }
+                assert!(other.field().is_none(), "no field");
+                for part in [
+                    other.parts.status,
+                    other.parts.cards,
+                    other.parts.media,
+                    other.parts.avatar,
+                    other.parts.hint,
+                    other.parts.active,
+                    other.parts.power,
+                    other.parts.confirm,
+                ] {
+                    assert!(part.is_none(), "nothing of the session");
+                }
+                assert!(other.parts.glass.is_empty(), "no glass");
+                assert!(
+                    other.ui.semantics().iter().all(|x| !x.focusable),
+                    "nothing to focus"
+                );
+                assert!(!other.animating());
+            }
+        }
+    }
+}
+
+/// The clock view's date and time follow `update` (the minute's tick); the same
+/// minute is the same clock.
+#[test]
+fn the_other_monitors_clock_ticks() {
+    let mut other = LockScreen::clock_view(loader(), shown(), Look::standard());
+    other.configure((1280, 800));
+    let mut next = shown();
+    assert!(other.same_clock(&next));
+    next.time = "14:33".into();
+    assert!(!other.same_clock(&next));
+    other.update(next.clone());
+    assert!(other.same_clock(&next));
+    let label = other
+        .parts
+        .time
+        .and_then(|t| other.ui.tree().get(t))
+        .and_then(label_of)
+        .and_then(|(text, _)| match text {
+            Text::Own(s) => Some(s.to_string()),
+            Text::Client(_) => None,
+        });
+    assert_eq!(label.as_deref(), Some("14:33"));
+    assert!(!other.animating(), "0 frames between ticks");
+}
+
+/// The clock view on another monitor, 1280 x 800 at scale 1, on the lined test
+/// picture: the date and the time at the top, then in the bottom left without the date
+/// on the teal colour. Goldens; SASH_LOCK_RENDER=<dir> also writes them to look at.
+#[test]
+fn the_other_monitors_clock_looks() {
+    use crate::lock_presets::{ClockPlace, Swatch};
+    let size = (1280u32, 800u32);
+    for (name, clock, date, picture) in [
+        (
+            "lock-other-clock-top-date",
+            ClockPlace::Top,
+            true,
+            lined_wallpaper(size.0, size.1),
+        ),
+        (
+            "lock-other-clock-bottom-left-teal",
+            ClockPlace::BottomLeft,
+            false,
+            colour_picture(Swatch::Teal.color(), size),
+        ),
+    ] {
+        let look = Look {
+            clock,
+            date,
+            ..Look::standard()
+        };
+        let mut s = LockScreen::clock_view(loader(), shown(), look);
+        s.configure(size);
+        let mut pixels = vec![0u8; (size.0 * size.1 * 4) as usize];
+        let mut canvas = Canvas::new(
+            &mut pixels,
+            size.0,
+            size.1,
+            Rect::new(0, 0, size.0 as i32, size.1 as i32),
+        )
+        .expect("canvas");
+        s.draw(&mut canvas, Wallpaper::Pixels(&picture, size));
+        if let Some(dir) = std::env::var_os("SASH_LOCK_RENDER") {
+            let bytes = sash_ui::wallpaper::encode_png(&pixels, size).expect("png");
+            std::fs::write(
+                std::path::Path::new(&dir).join(format!("{name}.png")),
+                bytes,
+            )
+            .expect("render file");
+        }
+        golden(name, &pixels, size);
+    }
+}

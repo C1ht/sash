@@ -472,6 +472,10 @@ pub struct LockScreen {
     /// The lock screen: your own picture (AccountsService, as Settings sets it; owner,
     /// 2026-12-19); None: the initial on the gradient.
     own_picture: Option<Arc<Art>>,
+    /// Another monitor's lock surface (multi-monitor M1.8b; owner, 2026-12-20): the
+    /// idle view's picture and clock only (the date as the look says), nothing of the
+    /// session and no controls; it never takes input.
+    clock_only: bool,
 }
 
 /// A premultiplied RGBA image and where its top-left corner goes (device px).
@@ -486,13 +490,33 @@ struct Layer {
 impl LockScreen {
     /// The lock screen showing the idle view.
     pub fn new(loader: Rc<RefCell<IconLoader>>, shown: Shown) -> Self {
-        Self::new_with(loader, shown, None, Look::standard())
+        Self::new_with(loader, shown, None, Look::standard(), false)
+    }
+
+    /// Another monitor's lock surface (multi-monitor M1.8b; owner, 2026-12-20): the
+    /// lock screen's idle view with only its picture, the date (as the look says) and
+    /// the time, where the look puts them; no status, notifications, widgets, media
+    /// card, avatar, field or power buttons. Shown with the clock only (`update`); it
+    /// has no controls, so nothing animates and it takes no input.
+    pub fn clock_view(loader: Rc<RefCell<IconLoader>>, shown: Shown, look: Look) -> Self {
+        Self::new_with(loader, shown, None, look, true)
+    }
+
+    /// Whether this is another monitor's clock view.
+    pub fn clock_only(&self) -> bool {
+        self.clock_only
+    }
+
+    /// Whether `shown` gives the same date and time as shown now (another monitor's
+    /// clock view is drawn again only when they change).
+    pub fn same_clock(&self, shown: &Shown) -> bool {
+        self.shown.date == shown.date && self.shown.time == shown.time
     }
 
     /// The lock screen with a preset's look (the clock's place, the date, what
     /// notifications show).
     pub fn with_look(loader: Rc<RefCell<IconLoader>>, shown: Shown, look: Look) -> Self {
-        Self::new_with(loader, shown, None, look)
+        Self::new_with(loader, shown, None, look, false)
     }
 
     fn new_with(
@@ -500,6 +524,7 @@ impl LockScreen {
         shown: Shown,
         login: Option<login::Login>,
         look: Look,
+        clock_only: bool,
     ) -> Self {
         let root = Node::column()
             .width(Size::Flex(1))
@@ -552,8 +577,15 @@ impl LockScreen {
             login,
             picture_drawn: None,
             own_picture: None,
+            clock_only,
         };
-        screen.build();
+        if clock_only {
+            screen.layout.clear();
+            screen.widgets.clear();
+            screen.build_clock_only();
+        } else {
+            screen.build();
+        }
         // Only the idle view shows.
         for part in [
             screen.parts.active,
@@ -699,6 +731,9 @@ impl LockScreen {
 
     /// How many notification cards the look lets show.
     fn notes_shown(&self) -> usize {
+        if self.clock_only {
+            return 0;
+        }
         match self.look.notices {
             Notices::Count => self.shown.notes.len(),
             Notices::Hidden => 0,
@@ -1258,6 +1293,43 @@ impl LockScreen {
         self.parts.confirm = Some(confirm);
         self.fill_confirm(Power::Restart);
         self.build_choices(corner);
+    }
+
+    /// Another monitor's clock view: the status row's room (empty), the date and the
+    /// time where the look puts them, as `build` places them, and the bottom band's
+    /// room in place of the block (the middle clock is measured against its top).
+    fn build_clock_only(&mut self) {
+        let root = self.ui.root();
+        self.ui
+            .add(root, Node::spacer().height(Size::Fixed(STATUS_TOP + GLYPH)));
+        let top_gap = self.ui.add(
+            root,
+            Node::spacer().height(Size::Fixed(DATE_TOP - STATUS_TOP - GLYPH)),
+        );
+        if self.look.clock == ClockPlace::BottomLeft {
+            let layer = self.ui.add(
+                root,
+                Node::column().width(Size::Flex(1)).height(Size::Flex(1)),
+            );
+            self.ui.add(layer, Node::spacer().height(Size::Flex(1)));
+            let line = self.ui.add(layer, Node::row().align(Align::Start));
+            self.ui
+                .add(line, Node::spacer().width(Size::Fixed(CORNER_CLOCK.0)));
+            let clock = self.ui.add(line, Node::column().align(Align::Start));
+            self.add_clock(clock);
+            self.parts.corner_clock = Some(clock);
+            self.ui
+                .add(layer, Node::spacer().height(Size::Fixed(CORNER_CLOCK.1)));
+            return;
+        }
+        self.parts.top_gap = (self.look.clock == ClockPlace::Middle).then_some(top_gap);
+        self.add_clock(root);
+        self.ui.add(root, Node::spacer().height(Size::Flex(1)));
+        // Not a block: only its top is read (place_clock); nothing moves it.
+        let band = self
+            .ui
+            .add(root, Node::spacer().height(Size::Fixed(BOTTOM)));
+        self.parts.block = Some(band);
     }
 
     /// The date (unless the look leaves it out) and the time in `parent`.
@@ -2562,6 +2634,7 @@ impl LockScreen {
         // when it did not (it is the first picture's largest cost).
         let key = (w, h, s.to_bits());
         if let Some(p) = pixels
+            && !self.parts.glass.is_empty()
             && self.blurred.as_ref().is_none_or(|g| g.key != key)
         {
             self.blurred = Some(std::sync::Arc::new(Glass::prepare(p, (w, h), s)));

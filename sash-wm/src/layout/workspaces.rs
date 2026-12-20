@@ -219,6 +219,13 @@ impl Workspaces {
     /// The dynamic rule: every workspace but the shown one and the last has a window;
     /// the last one is empty. Indices after a closed workspace move down by one.
     pub fn normalize(&mut self) {
+        // A workspace emptied (its windows moved away) is no longer one to take back to
+        // the monitor it came from (hotplug, M3).
+        for layout in &mut self.list {
+            if layout.is_empty() {
+                layout.set_home(None);
+            }
+        }
         let mut i = 0;
         while i < self.list.len() {
             let last = i + 1 == self.list.len();
@@ -238,6 +245,68 @@ impl Workspaces {
             empty.set_default_mode(self.new_mode);
             self.list.push(empty);
         }
+    }
+
+    /// Hotplug (multi-monitor M3): takes out every workspace with a window, in order,
+    /// leaving one empty workspace (in the monitor's default mode). Returns them with
+    /// the index of the one that was shown, if it had a window.
+    pub fn take_used(&mut self) -> (Vec<MonitorLayout>, Option<usize>) {
+        let mut empty = self.list[self.active].empty_like();
+        empty.set_default_mode(self.new_mode);
+        let shown = self.active;
+        let old = std::mem::replace(&mut self.list, vec![empty]);
+        self.active = 0;
+        let mut used = Vec::new();
+        let mut shown_at = None;
+        for (i, layout) in old.into_iter().enumerate() {
+            if layout.is_empty() {
+                continue;
+            }
+            if i == shown {
+                shown_at = Some(used.len());
+            }
+            used.push(layout);
+        }
+        (used, shown_at)
+    }
+
+    /// Hotplug (M3): puts `layouts` after the workspaces in use, before the empty one at
+    /// the end, each laid out on this monitor's geometry. The shown one stays shown.
+    pub fn append_before_empty(&mut self, layouts: Vec<MonitorLayout>) {
+        let (output, area) = (self.output(), self.area());
+        // Before the empty workspace at the end.
+        let at = if self.list.last().is_some_and(MonitorLayout::is_empty) {
+            self.list.len() - 1
+        } else {
+            self.list.len()
+        };
+        let count = layouts.len();
+        for (k, mut layout) in layouts.into_iter().enumerate() {
+            layout.set_geometry(output, area);
+            self.list.insert(at + k, layout);
+        }
+        if self.active >= at {
+            self.active += count;
+        }
+        self.normalize();
+    }
+
+    /// Hotplug (M3): takes out the workspace tagged `home`, if it is here. When it was
+    /// the shown one, the one before it (else the next) is shown.
+    pub fn take_home(&mut self, home: u64) -> Option<MonitorLayout> {
+        let i = self.list.iter().position(|l| l.home() == Some(home))?;
+        let layout = self.list.remove(i);
+        if self.list.is_empty() {
+            let mut empty = layout.empty_like();
+            empty.set_default_mode(self.new_mode);
+            self.list.push(empty);
+        }
+        if i < self.active || (i == self.active && i > 0) {
+            self.active -= 1;
+        }
+        self.active = self.active.min(self.list.len() - 1);
+        self.normalize();
+        Some(layout)
     }
 
     /// Every workspace's geometry (`MonitorLayout::set_geometry`).

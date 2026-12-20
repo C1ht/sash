@@ -64,7 +64,7 @@ fn harness(trial: Duration) -> (Harness, Arc<Mutex<Vec<Change>>>) {
     let state = &mut harness.server.state;
     state.set_monitor(vec![D, A, B, C], Some(A), Some(A));
     state.monitor.trial_length = trial;
-    state.monitor.set_mode = Some(Box::new(move |_, change| {
+    state.monitor.set_mode = Some(Box::new(move |_, _, change| {
         seen.lock().unwrap().push(change);
         match change {
             Change::Try(D) => None,

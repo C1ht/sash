@@ -60,7 +60,9 @@ fn aspect(width: u32, height: u32) -> f64 {
     width as f64 / height.max(1) as f64
 }
 
-/// The connector to drive, as an index into `connectors`.
+/// The connector driven before M2, as an index into `connectors` (now the primary:
+/// heads::connector_order's first).
+#[cfg(test)]
 pub fn choose_connector(connectors: &[ConnectorInfo]) -> Option<usize> {
     connectors
         .iter()
@@ -203,12 +205,14 @@ pub fn requested(connector: &ConnectorInfo, request: ModeRequest) -> Vec<usize> 
 }
 
 /// Debug builds: test commits that are made to fail, to exercise the fallback chain
-/// (`SASH_DEBUG_REJECT_MODES="WxH@R,..."`, `SASH_DEBUG_REJECT_ALL_MODES=1`).
+/// (`SASH_DEBUG_REJECT_MODES="WxH@R,..."`, `SASH_DEBUG_REJECT_ALL_MODES=1`). With several
+/// displays (M2.1) an entry may name its connector, `DP-1:WxH@R`; one without fails
+/// that mode on every connector.
 #[cfg(debug_assertions)]
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ModeFaults {
     all: bool,
-    modes: Vec<ModeRequest>,
+    modes: Vec<(Option<String>, ModeRequest)>,
 }
 
 #[cfg(debug_assertions)]
@@ -230,8 +234,15 @@ impl ModeFaults {
             .map(str::trim)
             .filter(|m| !m.is_empty())
             .map(|m| {
-                ModeRequest::parse(m)
-                    .ok_or_else(|| format!("SASH_DEBUG_REJECT_MODES: {m} is not WxH@R"))
+                let (connector, request) = match m.split_once(':') {
+                    Some((c, r)) if !c.is_empty() => (Some(c.to_owned()), r),
+                    _ => (None, m),
+                };
+                ModeRequest::parse(request)
+                    .map(|r| (connector, r))
+                    .ok_or_else(|| {
+                        format!("SASH_DEBUG_REJECT_MODES: {m} is not WxH@R or CONNECTOR:WxH@R")
+                    })
             })
             .collect::<Result<_, _>>()?;
         Ok(Self { all, modes })
@@ -241,12 +252,13 @@ impl ModeFaults {
         !self.all && self.modes.is_empty()
     }
 
-    /// True if the test commit of this mode is to fail (the refresh rate is compared
-    /// rounded to Hz, as for `--mode`).
-    pub fn rejects(&self, mode: &ModeInfo) -> bool {
+    /// True if the test commit of this mode on `connector` is to fail (the refresh
+    /// rate is compared rounded to Hz, as for `--mode`).
+    pub fn rejects(&self, connector: &str, mode: &ModeInfo) -> bool {
         self.all
-            || self.modes.iter().any(|r| {
-                (mode.width, mode.height) == (r.width, r.height)
+            || self.modes.iter().any(|(c, r)| {
+                c.as_deref().is_none_or(|c| c == connector)
+                    && (mode.width, mode.height) == (r.width, r.height)
                     && (mode.refresh_mhz + 500) / 1000 == r.refresh
             })
     }
@@ -455,21 +467,26 @@ mod tests {
         let none = ModeFaults::parse(None, None).unwrap();
         assert!(none.is_empty());
         assert_eq!(ModeFaults::parse(Some(""), Some("")), Ok(none.clone()));
-        assert!(!none.rejects(&mode(5120, 1440, 240_000, false)));
+        assert!(!none.rejects("DP-1", &mode(5120, 1440, 240_000, false)));
 
         let some = ModeFaults::parse(Some("5120x1440@240, 5120x1440@120"), None).unwrap();
         assert!(!some.is_empty());
-        assert!(some.rejects(&mode(5120, 1440, 240_000, false)));
+        assert!(some.rejects("DP-1", &mode(5120, 1440, 240_000, false)));
         assert!(
-            some.rejects(&mode(5120, 1440, 119_998, false)),
+            some.rejects("DP-1", &mode(5120, 1440, 119_998, false)),
             "rounded to Hz"
         );
-        assert!(!some.rejects(&mode(5120, 1440, 60_000, false)));
-        assert!(!some.rejects(&mode(3840, 1080, 240_000, false)));
+        assert!(!some.rejects("DP-1", &mode(5120, 1440, 60_000, false)));
+        assert!(!some.rejects("DP-1", &mode(3840, 1080, 240_000, false)));
 
         let all = ModeFaults::parse(None, Some("1")).unwrap();
-        assert!(all.rejects(&mode(640, 480, 60_000, false)));
+        assert!(all.rejects("DP-1", &mode(640, 480, 60_000, false)));
 
+        // Per connector (M2.1): only that connector's test commits fail.
+        let one = ModeFaults::parse(Some("HDMI-A-1:3440x1440@100"), None).unwrap();
+        assert!(one.rejects("HDMI-A-1", &mode(3440, 1440, 99_982, false)));
+        assert!(!one.rejects("DP-1", &mode(3440, 1440, 99_982, false)));
+        assert!(ModeFaults::parse(Some("DP-1:fast"), None).is_err());
         assert!(ModeFaults::parse(Some("5120x1440"), None).is_err());
         assert!(ModeFaults::parse(Some("5120x1440@240,junk"), None).is_err());
         assert!(ModeFaults::parse(None, Some("yes")).is_err());

@@ -375,9 +375,8 @@ impl Sash {
         self.redraw_outputs.get() & 1u32.checked_shl(m as u32).unwrap_or(0) != 0
     }
 
-    #[cfg(test)]
     /// Whether monitor `m` was asked for a frame since the last call; clears it
-    /// (backends with several outputs: the harness, the nested split).
+    /// (backends with several outputs: DRM with several heads, the harness).
     pub fn take_redraw_on(&self, m: usize) -> bool {
         let bit = 1u32.checked_shl(m as u32).unwrap_or(0);
         let had = self.redraw_outputs.get() & bit != 0;
@@ -614,6 +613,7 @@ impl Sash {
     /// it from the output; the nested window builds its damage tracker again). The
     /// pointer is kept inside the new logical output; it gets no motion event (a
     /// change under a still pointer moves no focus), only the surface under it again.
+    #[cfg(test)]
     pub fn set_output_transform(&mut self, transform: smithay::utils::Transform) {
         self.set_monitor_transform(0, transform);
     }

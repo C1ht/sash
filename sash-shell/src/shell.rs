@@ -236,6 +236,9 @@ pub struct Shell {
     pub(crate) outputs: Vec<sash_ui::app::OutputInfo>,
     extra_wallpapers: Vec<(sash_ui::app::OutputId, SurfaceId)>,
     lock_others: Vec<SurfaceId>,
+    /// The clock on each other monitor's lock surface once configured (owner,
+    /// 2026-12-20): the lock screen's idle view with the clock only.
+    lock_clocks: HashMap<SurfaceId, crate::lockscreen::LockScreen>,
     /// Each lock surface's size once configured: the password field moves to the
     /// active monitor's (multi-monitor M1.8b).
     lock_sizes: HashMap<SurfaceId, (u32, u32)>,
@@ -707,6 +710,7 @@ impl Shell {
             outputs: Vec::new(),
             extra_wallpapers: Vec::new(),
             lock_others: Vec::new(),
+            lock_clocks: HashMap::new(),
             lock_sizes: HashMap::new(),
             wallpaper_size: (0, 0),
             wallpaper_px: (0, 0),
@@ -753,6 +757,18 @@ impl Shell {
         if active != active_before {
             self.lock_follow_active(ctl);
         }
+    }
+
+    /// The other monitors' lock surfaces that show the clock (tests).
+    pub fn lock_clock_surfaces(&self) -> Vec<SurfaceId> {
+        let mut out: Vec<_> = self.lock_clocks.keys().copied().collect();
+        out.sort_by_key(|s| self.lock_others.iter().position(|o| o == s));
+        out
+    }
+
+    /// The clock view on another monitor's lock surface (tests).
+    pub fn lock_clock(&mut self, surface: SurfaceId) -> Option<&mut crate::lockscreen::LockScreen> {
+        self.lock_clocks.get_mut(&surface)
     }
 
     /// The outputs the shell was told of, and its surfaces on the other outputs (the
@@ -1535,6 +1551,8 @@ impl Shell {
             if let Some(surface) = self.wallpaper_surface {
                 ctl.damage_all(surface);
             }
+            // The lock's stand-in picture follows the theme.
+            self.damage_lock(ctl);
         }
         self.restyle_banners(ctl);
         self.restyle_auth(ctl);
@@ -2905,11 +2923,15 @@ impl Shell {
 
 impl App for Shell {
     fn draw(&mut self, surface: SurfaceId, canvas: &mut Canvas) {
-        if self.lock_others.contains(&surface)
+        if self.lock_clocks.contains_key(&surface) {
+            // Another monitor's lock surface: the lock screen's picture and its clock.
+            self.lock_clock_draw(surface, canvas);
+        } else if self.lock_others.contains(&surface)
             || self.extra_wallpapers.iter().any(|(_, s)| *s == surface)
         {
-            // Another output's wallpaper, or the lock there: the desktop's picture when
-            // it was made for that size, else the stand-in; nothing of the session.
+            // Another output's wallpaper, or the lock there before it is configured: the
+            // desktop's picture when it was made for that size, else the stand-in;
+            // nothing of the session.
             self.draw_plain_wallpaper(canvas);
         } else if Some(surface) == self.lock.surface {
             self.lock_draw(canvas);
@@ -3327,8 +3349,17 @@ impl Shell {
                 if Some(surface) == self.lock.surface {
                     self.lock_sizes.insert(surface, size);
                     self.lock_configured(size, ctl);
-                } else if self.lock_others.contains(&surface) {
+                } else if self.lock_others.contains(&surface)
+                    || (self.lock.surface.is_some() && ctl.surface_output(surface).is_some())
+                {
+                    // Another monitor's lock surface (only lock surfaces have an output
+                    // here), also before sash-ui lists them (with `locked`): its clock
+                    // is in the frame sash-wm waits for.
+                    if !self.lock_others.contains(&surface) {
+                        self.lock_others.push(surface);
+                    }
                     self.lock_sizes.insert(surface, size);
+                    self.lock_clock_configured(surface, size, ctl);
                 } else if let Some(k) = self.dock_index(surface) {
                     View::configure(&mut self.docks[k].dock.ui, size);
                     // The tiles moved with the new size.
@@ -3597,8 +3628,23 @@ impl Shell {
             Event::Shell(shell) => {
                 match shell {
                     ShellEvent::LockSurfaces(others) => {
-                        self.lock_others = others;
-                        self.lock_sizes.retain(|s, _| Some(*s) == self.lock.surface);
+                        // sash-ui lists the surfaces as it made them; the shell may have
+                        // met them (configured) and moved the lock screen already, so
+                        // the lock screen's surface is never one of the others, and one
+                        // it left stays one.
+                        let main = self.lock.surface;
+                        let mut all: Vec<SurfaceId> = others
+                            .into_iter()
+                            .chain(self.lock_others.iter().copied())
+                            .filter(|s| Some(*s) != main)
+                            .collect();
+                        all.sort_unstable();
+                        all.dedup();
+                        self.lock_others = all;
+                        let (main, others) = (self.lock.surface, &self.lock_others);
+                        self.lock_sizes
+                            .retain(|s, _| Some(*s) == main || others.contains(s));
+                        self.lock_clocks.retain(|s, _| others.contains(s));
                         // The pointer may have moved on before the lock was made.
                         self.lock_follow_active(ctl);
                     }

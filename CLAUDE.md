@@ -2787,12 +2787,38 @@ change this file without the owner's approval.
   lists every monitor's windows, the dot when shown on their own monitor; menus, popovers
   (the Layout switch included) and the launcher from a tile act on that dock's monitor; a
   window's minimize target is its own monitor's dock). The lock screen's field follows the
-  active monitor (the others show the wallpaper). Print freezes every monitor: the tool on
+  active monitor (the others show the lock screen's clock only: its picture, the date as
+  the preset says and the time, no field, notifications, widgets or controls, no input;
+  owner, 2026-12-20). Print freezes every monitor: the tool on
   the pointer's monitor is in use (bar, keys), Screen takes the monitor under the pointer; an
   area stays within one monitor. Identify shows each monitor's own number. mod+Ctrl+arrows
   wrap across the arrangement (owner, 2026-12-19).
-- The DRM backend drives one connector; M2 and M3 not started. Details: docs/plan.md
-  ("Multi-monitor M1 (headless), as built", "The shell on every monitor (M1.8b), as built").
+- Details: docs/plan.md ("Multi-monitor M1 (headless), as built", "The shell on every
+  monitor (M1.8b), as built").
+
+## Several displays, M2 and M3 (owner, 2026-12-20)
+
+- The DRM backend drives every connected connector of the one GPU as a head (its own
+  CRTC, mode by the M9 rule, compositor, output, pacing, cursor plane, flip watchdog,
+  night light ramp), in connector-id order; the first is the primary. Each mode passes
+  its own TEST_ONLY commit and, with several heads, one combined TEST_ONLY commit of all
+  of them (a driver refusing combined tests falls back to one head at a time, logged); a
+  head with no mode left beside the others stays dark; no head at all leaves the display
+  untouched and exits. The cursor is drawn only on the head under the pointer.
+- Hotplug: on the merged re-check, a new display gets a head and an output (inserted by
+  connector order); a display gone while another is lit is removed (its workspaces move
+  whole to the primary, floating windows clamped to fit, and come back with the same
+  connector in the session); the last lit display keeps the old rule (dark, windows stay).
+  A display whose mode list changes only updates Settings.
+- Settings keys: `monitors` and `monitor.<connector>.*` (try, scale, transform settable);
+  one trial covers every display changed; kept per connector in the state file for real
+  displays only; the plain monitor.* keys stay the primary's alias until M4; the plain
+  values move to the primary's connector at the first start.
+- The login screen is on the primary; other outputs show its wallpaper.
+- SASH_DEBUG_REJECT_MODES takes CONNECTOR:WxH@R (debug builds only).
+- Not built: the Displays arrangement editor (M4, design values first), screen capture of
+  non-primary outputs, a second GPU. Not verified on hardware until
+  docs/multi-monitor-hardware.md is run by the owner.
 
 ## Drives everywhere (owner, 2026-12-19)
 

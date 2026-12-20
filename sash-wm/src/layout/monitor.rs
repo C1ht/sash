@@ -235,6 +235,9 @@ pub struct MonitorLayout {
     gaps: Gaps,
     /// The corner radius of windows with server-side decorations (M15b step 2).
     radius: i32,
+    /// Hotplug (multi-monitor M3): set while this workspace waits on another monitor
+    /// for the monitor it came from to return; cleared when it empties.
+    home: Option<u64>,
     /// Tests only: how replays of older bundles place new windows (see `Legacy`).
     #[cfg(test)]
     legacy: Legacy,
@@ -271,6 +274,7 @@ impl MonitorLayout {
             // has none.
             gaps: Gaps::NONE,
             radius: 0,
+            home: None,
             #[cfg(test)]
             legacy: Legacy::Dwindle,
             #[cfg(test)]
@@ -545,6 +549,16 @@ impl MonitorLayout {
     /// usable area, the snap zones, the gaps and the radius (a new workspace on the same
     /// monitor). Its mode is this one's until the caller sets it (workspaces.rs: the
     /// monitor's default mode); it is not chosen.
+    /// The hotplug tag of a workspace that came from a monitor now gone (M3).
+    pub fn home(&self) -> Option<u64> {
+        self.home
+    }
+
+    /// Sets or clears the hotplug tag (M3).
+    pub fn set_home(&mut self, home: Option<u64>) {
+        self.home = home;
+    }
+
     pub fn empty_like(&self) -> Self {
         let mut empty = Self::new(self.output);
         empty.area = self.area;

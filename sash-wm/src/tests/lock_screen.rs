@@ -251,7 +251,8 @@ fn mod_l_starts_the_drop_at_once() {
 /// Two monitors (multi-monitor M1.8): the shell puts a wallpaper on each, locks with a
 /// lock surface on each output (sash-wm confirms only after both showed theirs), the
 /// password field follows the pointer to the other monitor and back (M1.8b), and the
-/// password typed there unlocks both.
+/// password typed there unlocks both. The other monitor's lock surface shows the clock
+/// (owner, 2026-12-20): drawn, with no field; it changes places with the lock screen.
 #[test]
 fn two_monitors_get_a_wallpaper_and_a_lock_surface_each() {
     let services = Services::new("two");
@@ -291,10 +292,11 @@ fn two_monitors_get_a_wallpaper_and_a_lock_surface_each() {
             ));
         });
         assert_eq!(rx.recv().unwrap(), ("locked", 2));
+        let first = rt.app().lock_surface().expect("the lock surface");
+        let other = clock_shown(&mut rt, first);
 
         // The password field follows the pointer (M1.8b): the lock screen moves to
         // monitor 1's lock surface (sash-wm gives it the keyboard), and back.
-        let first = rt.app().lock_surface().expect("the lock surface");
         server.on_server(|h| {
             h.pointer_to(1200.0, 300.0);
             h.server.state.sync_keyboard_focus();
@@ -303,10 +305,13 @@ fn two_monitors_get_a_wallpaper_and_a_lock_surface_each() {
             rt.app().lock_surface().is_some_and(|s| s != first)
         });
         let second = rt.app().lock_surface().unwrap();
+        assert_eq!(second, other, "the clock's surface takes the lock screen");
         assert!(
             rt.size(second).is_some(),
             "monitor 1's lock surface is configured"
         );
+        // The surface left behind shows the clock now.
+        assert_eq!(clock_shown(&mut rt, second), first);
         server.on_server(|h| {
             h.pointer_to(100.0, 300.0);
             h.server.state.sync_keyboard_focus();
@@ -314,6 +319,7 @@ fn two_monitors_get_a_wallpaper_and_a_lock_surface_each() {
         pump(&mut rt, "the field back on monitor 0", |rt| {
             rt.app().lock_surface() == Some(first)
         });
+        assert_eq!(clock_shown(&mut rt, first), second);
         // Typed on monitor 1 after moving there again: it unlocks.
         server.on_server(|h| {
             h.pointer_to(1200.0, 300.0);
@@ -332,10 +338,40 @@ fn two_monitors_get_a_wallpaper_and_a_lock_surface_each() {
         pump(&mut rt, "unlocked", |rt| {
             rt.app().lock_phase() == LockPhase::Unlocked
         });
+        assert!(
+            rt.app().lock_clock_surfaces().is_empty(),
+            "the clocks go with the lock"
+        );
         server.on_server(|h| {
             h.run_until("unlocked", |h| {
                 h.server.state.lock_state_name() == "unlocked"
             });
         });
     });
+}
+
+/// The one other lock surface (not `main`, the lock screen's) shows the clock view: no
+/// field, nothing to focus, and its last picture has the time's white text on it
+/// (the stand-in picture under it has none); the lock screen has its field. Returns
+/// the other surface.
+fn clock_shown(rt: &mut Runtime<Shell>, main: u32) -> u32 {
+    pump(rt, "the other monitor's clock", |rt| {
+        rt.app().lock_clock_surfaces().len() == 1
+    });
+    let other = rt.app().lock_clock_surfaces()[0];
+    assert_ne!(other, main);
+    assert!(rt.app_mut().lock_screen().unwrap().field().is_some());
+    let view = rt.app_mut().lock_clock(other).expect("the clock view");
+    assert!(view.clock_only() && view.field().is_none());
+    assert!(view.ui.semantics().iter().all(|x| !x.focusable));
+    // Drawn: bright text over the dark stand-in.
+    let white = |rt: &mut Runtime<Shell>| {
+        rt.last_pixels(other).map_or(0, |px| {
+            px.chunks(4)
+                .filter(|p| p[0] > 200 && p[1] > 200 && p[2] > 200)
+                .count()
+        })
+    };
+    pump(rt, "the clock drawn", |rt| white(rt) > 500);
+    other
 }

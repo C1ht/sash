@@ -378,9 +378,9 @@ impl Shell {
 
     /// The password field follows the pointer across monitors (multi-monitor
     /// M1.8b): the lock screen moves to the lock surface on the active monitor (where
-    /// sash-wm sends the keyboard), and the one it left shows the wallpaper like every
-    /// other monitor's. Its view (idle or the password), what is typed and any message
-    /// go with it.
+    /// sash-wm sends the keyboard), and the one it left shows the clock like every
+    /// other monitor's (owner, 2026-12-20). Its view (idle or the password), what is
+    /// typed and any message go with it.
     pub(super) fn lock_follow_active(&mut self, ctl: &mut Ctl) {
         let Some(current) = self.lock.surface else {
             return;
@@ -404,11 +404,100 @@ impl Shell {
         }
         self.lock.surface = Some(next);
         self.lock.size = None;
-        if self.lock_sizes.contains_key(&current) {
-            ctl.damage_all(current);
+        self.lock_clocks.remove(&next);
+        if let Some(size) = self.lock_sizes.get(&current).copied() {
+            self.lock_clock_configured(current, size, ctl);
         }
         if let Some(size) = self.lock_sizes.get(&next).copied() {
             self.lock_configured(size, ctl);
+        }
+    }
+
+    /// What another monitor's clock shows: the date and the time only (one read of
+    /// the clock), nothing of the session.
+    fn clock_shown(&self) -> Shown {
+        let epoch = sash_ui::clock::epoch_now();
+        let now = sash_ui::clock::local(epoch);
+        Shown {
+            date: now.map(|t| t.day_and_month()).unwrap_or_default(),
+            time: now.map(|t| t.time()).unwrap_or_default(),
+            status: Status::default(),
+            notes: Vec::new(),
+            initial: String::new(),
+            message: None,
+            today: now,
+            epoch,
+            here: sash_ui::clock::local_offset(epoch).unwrap_or(0),
+        }
+    }
+
+    /// Another monitor's lock surface was configured (or the lock screen left it):
+    /// its clock view in the look the lock screen was made with, laid out at `size`.
+    /// Nothing while no lock screen shows.
+    pub(super) fn lock_clock_configured(
+        &mut self,
+        surface: SurfaceId,
+        size: (u32, u32),
+        ctl: &mut Ctl,
+    ) {
+        let Some(look) = self.lock.screen.as_ref().map(LockScreen::look) else {
+            return;
+        };
+        if !self.lock_clocks.contains_key(&surface) {
+            let view = LockScreen::clock_view(self.loader.clone(), self.clock_shown(), look);
+            self.lock_clocks.insert(surface, view);
+        }
+        if let Some(view) = self.lock_clocks.get_mut(&surface) {
+            view.configure(size);
+        }
+        ctl.damage_all(surface);
+    }
+
+    /// The minute turned (or the date): the other monitors' clocks show it; drawn
+    /// again only when what they show changed.
+    fn refresh_lock_clocks(&mut self, ctl: &mut Ctl) {
+        if self.lock_clocks.is_empty() {
+            return;
+        }
+        let shown = self.clock_shown();
+        for surface in self.turn_lock_clocks(&shown) {
+            ctl.damage_all(surface);
+        }
+    }
+
+    /// The other monitors' clocks show `shown`; returns those whose date or time
+    /// changed (to be drawn again).
+    pub(super) fn turn_lock_clocks(&mut self, shown: &Shown) -> Vec<SurfaceId> {
+        let mut changed = Vec::new();
+        for (surface, view) in &mut self.lock_clocks {
+            if !view.same_clock(shown) {
+                view.update(shown.clone());
+                changed.push(*surface);
+            }
+        }
+        changed.sort_unstable();
+        changed
+    }
+
+    /// Draws another monitor's clock view on the lock screen's picture: the preset's
+    /// own once decoded, else the desktop's (the same pixels the lock screen draws,
+    /// shared, never copied; at another size the stand-in, as the wallpapers there).
+    pub(super) fn lock_clock_draw(&mut self, surface: SurfaceId, canvas: &mut sash_ui::Canvas) {
+        // A picture made meanwhile is taken up (as the lock screen's own drawing does).
+        let _ = self.ready_lock_glass();
+        let stand_in = crate::wallpaper::stand_in(self.theme.tokens);
+        let source = self.lock_source();
+        let own = self
+            .lock_pixels
+            .as_ref()
+            .filter(|(p, _)| !source.is_empty() && *p == source)
+            .map(|(_, px)| px);
+        let wallpaper = match own.or(self.wallpaper_pixels.as_ref()) {
+            Some(pixels) => Wallpaper::Pixels(pixels, self.wallpaper_px),
+            None => Wallpaper::StandIn(stand_in.0, stand_in.1),
+        };
+        if let Some(view) = self.lock_clocks.get_mut(&surface) {
+            view.draw(canvas, wallpaper);
         }
     }
 
@@ -618,12 +707,19 @@ impl Shell {
         if let Some(screen) = &mut self.lock.screen {
             screen.update(shown);
         }
-        self.damage_lock(ctl);
+        if let (Some(surface), Some(_)) = (self.lock.surface, self.lock.size) {
+            ctl.damage_all(surface);
+        }
+        self.refresh_lock_clocks(ctl);
     }
 
+    /// The lock screen and the other monitors' clocks are drawn again.
     pub(super) fn damage_lock(&self, ctl: &mut Ctl) {
         if let (Some(surface), Some(_)) = (self.lock.surface, self.lock.size) {
             ctl.damage_all(surface);
+        }
+        for surface in self.lock_clocks.keys() {
+            ctl.damage_all(*surface);
         }
     }
 
@@ -696,6 +792,10 @@ impl Shell {
         self.lock.phase = LockPhase::Unlocked;
         self.lock.surface = None;
         self.lock.screen = None;
+        // The other monitors' surfaces and clocks go with the lock.
+        self.lock_clocks.clear();
+        self.lock_others.clear();
+        self.lock_sizes.clear();
         self.lock.answers = None;
         self.lock.message = None;
         self.lock.suspend_after = false;
@@ -860,5 +960,48 @@ mod tests {
         shell.lock_finished();
         assert!(!held(&shell));
         assert!(!shell.lock.sleep_waiting);
+    }
+
+    /// The other monitors' clocks (owner, 2026-12-20): the minute turning redraws
+    /// every clock, the same minute none; they are clock views with no field.
+    #[test]
+    fn the_other_monitors_clocks_turn_with_the_minute() {
+        let mut shell = Shell::new(Apps::from_entries(Vec::new()), None);
+        let shown = |time: &str| Shown {
+            date: "Sunday 20 December".into(),
+            time: time.into(),
+            status: Status::default(),
+            notes: Vec::new(),
+            initial: String::new(),
+            message: None,
+            today: None,
+            epoch: 0,
+            here: 0,
+        };
+        for surface in [9, 7] {
+            let mut view = LockScreen::clock_view(
+                shell.loader.clone(),
+                shown("14:32"),
+                crate::lock_presets::Look::standard(),
+            );
+            view.configure((800, 600));
+            shell.lock_clocks.insert(surface, view);
+        }
+        assert_eq!(
+            shell.turn_lock_clocks(&shown("14:32")),
+            Vec::<SurfaceId>::new()
+        );
+        assert_eq!(shell.turn_lock_clocks(&shown("14:33")), vec![7, 9]);
+        assert_eq!(
+            shell.turn_lock_clocks(&shown("14:33")),
+            Vec::<SurfaceId>::new()
+        );
+        for view in shell.lock_clocks.values() {
+            assert!(view.clock_only() && view.field().is_none());
+            assert!(view.same_clock(&shown("14:33")));
+        }
+        // They go with the lock.
+        shell.lock_finished();
+        assert!(shell.lock_clock_surfaces().is_empty());
     }
 }

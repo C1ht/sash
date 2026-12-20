@@ -568,3 +568,64 @@ fn nothing_typed_or_named_is_printed() {
     assert!(text.contains("leak child done"), "the child ran:\n{text}");
     assert!(!text.contains("MARKER-"), "a marker was printed:\n{text}");
 }
+
+fn output(id: u32, primary: bool) -> OutputInfo {
+    OutputInfo {
+        id: OutputId(id),
+        connector: String::new(),
+        number: 0,
+        primary,
+        active: primary,
+    }
+}
+
+/// Several displays (multi-monitor M2): the other outputs get a wallpaper surface each,
+/// drawn with the built-in wallpaper and taking no input; one going takes its surface;
+/// the login screen closed with its display comes back (the typed state kept), and
+/// stops coming back after REOPENS.
+#[test]
+fn other_displays_show_the_wallpaper_and_the_screen_comes_back() {
+    let (mut g, mut ctl) = greeter(None, None);
+    assert_eq!(g.outputs_for_tests(), (0, 0));
+    g.event(Event::Outputs(vec![output(1, true)]), &mut ctl);
+    assert_eq!(g.outputs_for_tests(), (1, 0), "one display: nothing more");
+    g.event(
+        Event::Outputs(vec![output(1, true), output(2, false), output(3, false)]),
+        &mut ctl,
+    );
+    assert_eq!(g.outputs_for_tests(), (3, 2));
+    let other = g.others[0].1;
+    g.event(
+        Event::Configured {
+            surface: other,
+            size: (64, 40),
+        },
+        &mut ctl,
+    );
+    let mut pixels = vec![0u8; 64 * 40 * 4];
+    let mut canvas = Canvas::new(&mut pixels, 64, 40, Rect::new(0, 0, 64, 40)).unwrap();
+    g.draw(other, &mut canvas);
+    assert_eq!(
+        pixels,
+        built_in_wallpaper((64, 40)),
+        "the built-in wallpaper"
+    );
+    g.event(
+        Event::Outputs(vec![output(1, true), output(3, false)]),
+        &mut ctl,
+    );
+    assert_eq!(g.outputs_for_tests(), (2, 1), "display 2 took its surface");
+    // The primary goes: the screen is made again.
+    let first = g.surface().unwrap();
+    g.event(Event::Closed { surface: first }, &mut ctl);
+    let again = g.surface().expect("made again");
+    assert_ne!(again, first);
+    for _ in 1..REOPENS {
+        let s = g.surface().unwrap();
+        g.event(Event::Closed { surface: s }, &mut ctl);
+    }
+    assert!(g.surface().is_some());
+    let s = g.surface().unwrap();
+    g.event(Event::Closed { surface: s }, &mut ctl);
+    assert!(g.surface().is_none(), "then it exits as before");
+}

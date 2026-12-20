@@ -55,6 +55,15 @@ pub struct Monitor {
     pub arrangement: layers::Arrangement,
     /// When its output last presented a frame (since startup; frame callbacks).
     pub presented_at: Option<std::time::Duration>,
+    /// Where it goes in the arrangement (M3): monitors are kept in this order, left to
+    /// right. The DRM backend gives the connector's id (the plan's connector order);
+    /// other outputs are numbered as they come.
+    pub order: u32,
+    /// Its output shows nothing (DRM: the connector off for idleness, the session
+    /// switched away; multi-monitor M2): a lock waits for the lit outputs only.
+    pub dark: bool,
+    /// Its wl_output global (removed with the monitor, M3).
+    pub global: Option<smithay::reexports::wayland_server::backend::GlobalId>,
 }
 
 impl Monitor {
@@ -68,6 +77,9 @@ impl Monitor {
             layer_surfaces: Vec::new(),
             arrangement: layers::Arrangement::default(),
             presented_at: None,
+            order: id.0,
+            dark: false,
+            global: None,
         }
     }
 
@@ -442,6 +454,87 @@ impl crate::state::Sash {
             self.windows
                 .move_to_monitor_by(id, target, None, false, shift)
         }
+    }
+}
+
+/// Hotplug (multi-monitor M3, plan section 3.8).
+impl crate::state::Sash {
+    /// Monitor `m` went away (its output is gone): its workspaces move to the primary
+    /// (windows.rs, `remove_monitor`), its layer surfaces are sent `closed`, its lock
+    /// surface is dropped (a locked session stays locked), the output leaves the Space
+    /// and every client is told its windows' new scale. Grabs that could reach it end
+    /// first (a window drag, a drag and drop, the switchers). Returns its wl_output
+    /// global for the caller to remove; None if it is the last monitor (never removed:
+    /// the backend keeps it, dark).
+    pub fn remove_monitor(
+        &mut self,
+        m: usize,
+    ) -> Option<Option<smithay::reexports::wayland_server::backend::GlobalId>> {
+        if self.windows.monitors().len() <= 1 || m >= self.windows.monitors().len() {
+            return None;
+        }
+        let output = self.windows.monitor(m).output.clone()?;
+        let connector = output.name();
+        tracing::info!(
+            connector,
+            "monitor removed: its workspaces move to the primary"
+        );
+        record!(self, "monitor_removed", "connector" => connector.clone());
+        if self.windows.drag.is_some()
+            && let Some(pointer) = self.seat.get_pointer()
+            && pointer.is_grabbed()
+        {
+            pointer.unset_grab(self, smithay::utils::SERIAL_COUNTER.next_serial(), 0);
+        }
+        self.windows.drag = None;
+        self.cancel_drag("monitor removed");
+        if self.switcher.is_open() {
+            self.switcher_cancel();
+        }
+        self.workspace_switcher_cancel();
+        let id = self.windows.monitor(m).id;
+        let removed = self.windows.remove_monitor(m, &connector)?;
+        self.space.unmap_output(&output);
+        self.lock_monitor_removed(m, id);
+        self.map_outputs();
+        // Its layer surfaces are sent `closed` (layer_shell.rs); the shell makes new
+        // ones for the outputs left.
+        self.update_layers();
+        self.arrange();
+        self.send_preferred_scale_to_all();
+        self.keep_pointer_on_output();
+        self.refresh_window_list();
+        self.space.refresh();
+        // Settings: the displays left, renumbered; nothing of the gone one on trial.
+        self.monitor.forget(&connector);
+        self.send_outputs_changed();
+        self.request_redraw();
+        Some(removed.global)
+    }
+
+    /// Monitor `m` was added while running (not the first output at startup): if it
+    /// is a connector that went away in this session, its workspaces come back
+    /// (windows.rs, `return_workspaces`). A locked session shows only the clear colour
+    /// there until its lock surface arrives (render.rs draws nothing of the session
+    /// while locked).
+    pub fn monitor_added(&mut self, m: usize) {
+        self.lock_monitor_added(m);
+        let Some(connector) = self.windows.monitor(m).output.as_ref().map(|o| o.name()) else {
+            return;
+        };
+        tracing::info!(connector, "monitor added");
+        record!(self, "monitor_added", "connector" => connector.clone());
+        // Its kept scale and orientation (a real display), before its workspaces come
+        // back on its logical size.
+        self.apply_kept_monitor_on(m);
+        if self.windows.return_workspaces(m, &connector) {
+            tracing::info!(connector, "its workspaces came back");
+            self.arrange();
+            self.send_preferred_scale_to_all();
+        }
+        self.refresh_window_list();
+        self.send_outputs_changed();
+        self.request_redraw();
     }
 }
 

@@ -183,27 +183,46 @@ pub fn create(state: &mut Sash, name: &str, size: Size<i32, Physical>) -> Output
         model: name.into(),
     };
     let output = Output::new(name.into(), properties);
-    output.create_global::<Sash>(&state.display_handle);
+    let global = output.create_global::<Sash>(&state.display_handle);
     set_size(&output, size);
-    add(state, &output);
+    add(state, &output, global, None);
     output
 }
 
 /// Adds `output` as a monitor (monitors.rs): the first output takes the monitor that
-/// was there from the start; later ones go to the right of the arrangement. It is
-/// mapped in the Space at its origin and laid out on its logical size.
-fn add(state: &mut Sash, output: &Output) {
-    let m = state.windows.add_monitor(output.clone());
-    let origin = state.windows.monitor(m).origin;
-    state.space.map_output(output, origin);
-    if m > 0 {
-        state.set_monitor_area(m, logical_size(output));
+/// was there from the start; later ones go to their place in the arrangement (`order`:
+/// the connector order on DRM, else to the right). It is mapped in the Space at its
+/// origin and laid out on its logical size. A monitor coming back in the same session
+/// takes back the workspaces it left (hotplug, M3).
+fn add(
+    state: &mut Sash,
+    output: &Output,
+    global: smithay::reexports::wayland_server::backend::GlobalId,
+    order: Option<u32>,
+) {
+    let first = state.windows.monitors().len() == 1 && state.windows.monitor(0).output.is_none();
+    let m = state.windows.add_monitor(output.clone(), order);
+    state.windows.monitor_mut(m).global = Some(global);
+    if first {
+        let origin = state.windows.monitor(m).origin;
+        state.space.map_output(output, origin);
+        return;
     }
+    state.map_outputs();
+    state.set_monitor_area(m, logical_size(output));
+    state.monitor_added(m);
 }
 
 /// Creates the output for a real display (DRM): its connector name, physical size in
-/// millimetres and its one mode.
-pub fn create_physical(state: &mut Sash, name: &str, size_mm: (i32, i32), mode: Mode) -> Output {
+/// millimetres and its one mode, at its place in the arrangement (`order`, the
+/// connector's id).
+pub fn create_physical(
+    state: &mut Sash,
+    name: &str,
+    size_mm: (i32, i32),
+    mode: Mode,
+    order: u32,
+) -> Output {
     let properties = PhysicalProperties {
         size: size_mm.into(),
         subpixel: Subpixel::Unknown,
@@ -211,7 +230,7 @@ pub fn create_physical(state: &mut Sash, name: &str, size_mm: (i32, i32), mode: 
         model: name.into(),
     };
     let output = Output::new(name.into(), properties);
-    output.create_global::<Sash>(&state.display_handle);
+    let global = output.create_global::<Sash>(&state.display_handle);
     output.change_current_state(
         Some(mode),
         Some(Transform::Normal),
@@ -220,8 +239,39 @@ pub fn create_physical(state: &mut Sash, name: &str, size_mm: (i32, i32), mode: 
     );
     // The kept transform is applied with the settings (load_settings).
     output.set_preferred(mode);
-    add(state, &output);
+    add(state, &output, global, Some(order));
     output
+}
+
+/// How long a removed output's global stays (disabled) before it is destroyed, so
+/// clients that were binding it as it went do not hit an unknown global.
+pub const GLOBAL_LINGER: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Hotplug (multi-monitor M3): `output` went away. Its monitor is removed
+/// (`Sash::remove_monitor`); its global is disabled now and destroyed after
+/// GLOBAL_LINGER. The last monitor is never removed (returns false: the backend keeps
+/// it, dark, as for a pulled cable before M3).
+pub fn remove(state: &mut Sash, output: &Output) -> bool {
+    let Some(m) = state.windows.monitor_of_output(output) else {
+        return false;
+    };
+    let Some(global) = state.remove_monitor(m) else {
+        return false;
+    };
+    let Some(global) = global else {
+        return true;
+    };
+    state.display_handle.disable_global::<Sash>(global.clone());
+    let display = state.display_handle.clone();
+    let timer = smithay::reexports::calloop::timer::Timer::from_duration(GLOBAL_LINGER);
+    let inserted = state.loop_handle.insert_source(timer, move |_, _, _| {
+        display.remove_global::<Sash>(global.clone());
+        smithay::reexports::calloop::timer::TimeoutAction::Drop
+    });
+    if inserted.is_err() {
+        tracing::warn!("no timer: the removed output's global stays disabled");
+    }
+    true
 }
 
 /// Sets the output's only mode. Earlier modes are removed so clients see exactly one.
