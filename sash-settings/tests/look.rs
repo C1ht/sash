@@ -62,8 +62,16 @@ fn draw(app: &mut SettingsApp) -> Vec<u8> {
 /// The defaults sash-wm sends, a made-up account (never the machine's own), no
 /// wallpapers found (only the default thumbnail) and the glass off (opaque: the test
 /// has no compositor behind it).
+/// The fixture icon theme (sash-ui/tests/fixtures/icons): goldens never read the
+/// host's icon themes.
+fn fixture_icons() -> sash_ui::icon::IconLoader {
+    let root =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../sash-ui/tests/fixtures/icons");
+    sash_ui::icon::IconLoader::new(vec![root], Vec::new(), "hicolor", false)
+}
+
 fn defaults() -> SettingsApp {
-    let mut app = SettingsApp::default();
+    let mut app = SettingsApp::default().with_icon_loader(fixture_icons());
     app.account = "Alex Doe".into();
     for (k, v) in [
         ("appearance", "dark"),
@@ -1511,6 +1519,8 @@ fn displays_app() -> SettingsApp {
         ("monitor.DP-1.mode", "automatic"),
         ("monitor.DP-1.connector", "DP"),
         ("monitor.DP-1.size_mm", "1190x340"),
+        ("monitor.DP-1.brightness_via", "ddc"),
+        ("monitor.DP-1.brightness", "80"),
     ] {
         app.values.insert(k.into(), v.into());
     }
@@ -1786,7 +1796,7 @@ fn displays_by_keyboard() {
     let identify = named(&app, "Identify").unwrap();
     app.ui.set_focus(Some(identify));
     let mut order = Vec::new();
-    for _ in 0..9 {
+    for _ in 0..10 {
         let f = app.ui.focused().expect("focus");
         let name = match app.ui.tree().get(f).and_then(|n| n.name()) {
             Some(sash_ui::Text::Own(s)) => s.to_string(),
@@ -1804,6 +1814,7 @@ fn displays_by_keyboard() {
             "Refresh rate",
             "Scale",
             "Orientation",
+            "Brightness",
             "Night light",
             "Schedule",
             "Hours",
@@ -2089,6 +2100,7 @@ fn each_apps_volume() {
     let stream = |id, name: &str, percent, muted| Stream {
         id,
         name: sash_text::ClientText::from(name),
+        identity: Default::default(),
         level: Some(Level { percent, muted }),
     };
     let list = |streams| {

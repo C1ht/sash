@@ -47,6 +47,7 @@ mod desktop;
 mod docks;
 mod drives;
 mod identify;
+mod lights;
 mod lock;
 pub use lock::LockPhase;
 mod notify;
@@ -433,6 +434,8 @@ pub struct Shell {
     pub audio: (Option<Level>, Option<Level>),
     /// When the user last set a level.
     level_set: Option<Instant>,
+    /// Every display's brightness (owner, 2026-12-20; shell/lights.rs).
+    lights: lights::Lights,
     /// When an app's volume was last set in quick settings (its list holds still).
     stream_set: Option<Instant>,
     /// The monitor's layout as sash-wm last said (sash_shell_v1.layout).
@@ -702,6 +705,7 @@ impl Shell {
             system: None,
             audio: (None, None),
             level_set: None,
+            lights: lights::Lights::default(),
             stream_set: None,
             layout_floating: false,
             osd: None,
@@ -917,6 +921,7 @@ impl Shell {
                 waker.wake(SYSTEM_WAKE)
             }));
         }
+        self.start_lights(ctl);
         self.wallpaper_surface = Some(ctl.create_layer(wallpaper_spec()));
         self.refresh_dock(ctl);
         self.start_status(ctl);
@@ -2123,6 +2128,13 @@ impl Shell {
         if self.keep_awake.as_mut().is_some_and(|k| !k.alive()) {
             self.keep_awake = None;
         }
+        // Every display's brightness once sash-wm listed them; before that (or in
+        // tests without it) the panel's backlight alone.
+        let (brightness, displays) = if self.lights_known() {
+            self.quick_lights()
+        } else {
+            (self.brightness, Vec::new())
+        };
         popover::Quick {
             // Automatic means dark until a source exists (CLAUDE.md, M18b).
             dark: self.settings.get("appearance").is_none_or(|v| v != "light"),
@@ -2131,7 +2143,8 @@ impl Shell {
             settings: self.apps.settings.is_some(),
             output: self.audio.0,
             input: self.audio.1,
-            brightness: self.brightness,
+            brightness,
+            displays,
             wifi: self.wifi.as_ref().map(popover::QuickWifi::from_state),
             bluetooth: self
                 .bluetooth
@@ -2141,42 +2154,28 @@ impl Shell {
         }
     }
 
-    /// Each app's icon for quick settings' list: the app whose name, desktop id or
-    /// window class is the stream's name (case ignored); none found, none. Names are
+    /// Each app's icon for quick settings' list, by the shared resolver (owner,
+    /// 2026-12-20): the app its stream names (portal id, application id, program, then
+    /// its shown name), else the icon name it gives, else the generic icon. Names are
     /// client text, compared only.
     fn stream_icons(
         &self,
         streams: &[crate::system::audio::Stream],
     ) -> HashMap<u32, Rc<dyn sash_ui::IconSource>> {
-        let mut icons = HashMap::new();
-        for stream in streams {
-            let same = |t: &str| {
-                sash_text::ClientText::from(t).cmp_caseless(&stream.name)
-                    == std::cmp::Ordering::Equal
-            };
-            let found = self.apps.entries.iter().enumerate().find(|(_, e)| {
-                e.name.cmp_caseless(&stream.name) == std::cmp::Ordering::Equal
-                    || same(e.id.trim_end_matches(".desktop"))
-                    || e.startup_wm_class.as_deref().is_some_and(same)
-            });
-            let Some((index, entry)) = found else {
-                continue;
-            };
-            let icon: Option<Rc<dyn sash_ui::IconSource>> =
-                match sash_ui::icon::AppIcon::of(&self.apps, index) {
-                    Some(own) => Some(own.source()),
-                    None => entry
-                        .icon
-                        .as_deref()
-                        .filter(|n| !n.starts_with('/'))
-                        .and_then(|n| sash_ui::icon::IconName::parse(n.as_bytes()).ok())
-                        .map(|name| sash_ui::icon::ThemedIcon::new(self.loader.clone(), name) as _),
-                };
-            if let Some(icon) = icon {
-                icons.insert(stream.id, icon);
-            }
-        }
-        icons
+        streams
+            .iter()
+            .map(|stream| {
+                (
+                    stream.id,
+                    sash_ui::icon::stream_icon(
+                        &self.loader,
+                        &self.apps,
+                        &stream.identity,
+                        &stream.name,
+                    ),
+                )
+            })
+            .collect()
     }
 
     /// Replies from the system thread.
@@ -2218,6 +2217,7 @@ impl Shell {
                     if !held || self.brightness.is_none() {
                         self.brightness = percent;
                     }
+                    self.backlight_read(percent, ctl);
                 }
                 Reply::Audio { output, input } => {
                     read_audio = true;
@@ -2245,7 +2245,22 @@ impl Shell {
     /// A media or level key from sash-wm (owner, 2026-12-15): playback to the player
     /// through MPRIS, the levels through the system worker; a volume or brightness
     /// key shows the indicator with the level the worker reads back.
-    pub fn media_key(&mut self, key: sash_ui::app::MediaKey) {
+    pub fn media_key(&mut self, key: sash_ui::app::MediaKey, ctl: &mut Ctl) {
+        use sash_ui::app::MediaKey as K;
+        // Brightness: every display by 5%, keeping their differences (owner,
+        // 2026-12-20); the indicator shows the display with the last input.
+        if self.lights_known() && matches!(key, K::BrightnessUp | K::BrightnessDown) {
+            let by = if key == K::BrightnessUp {
+                lights::STEP as i8
+            } else {
+                -(lights::STEP as i8)
+            };
+            if let Some(percent) = self.step_lights(by, ctl) {
+                self.show_light_osd(percent, ctl);
+                self.refresh_quick(ctl);
+            }
+            return;
+        }
         let (call, requests) = media_key_requests(key);
         if let (Some(call), Some(media)) = (call, &self.lock.media) {
             media.call(call);
@@ -2285,6 +2300,7 @@ impl Shell {
         let glass = self.glass();
         let mut p = match kind {
             popover::Kind::QuickSettings => {
+                self.read_lights();
                 if let Some(system) = &self.system {
                     system.send(SystemRequest::ReadAudio);
                     system.send(SystemRequest::ReadBrightness);
@@ -2532,6 +2548,14 @@ impl Shell {
                         system.send(SystemRequest::Bluetooth(BluetoothRequest::Answer(answer)));
                     }
                 }
+                Request::Brightness(percent) if self.lights_known() => {
+                    if let Some(c) = self.dock_connector(self.popover_dock) {
+                        self.set_light(&c, percent, ctl);
+                    }
+                }
+                Request::DisplayBrightness(connector, percent) => {
+                    self.set_light(&connector, percent, ctl);
+                }
                 Request::Brightness(percent) => {
                     if let Some(system) = &self.system {
                         system.send(SystemRequest::SetBrightness(percent));
@@ -2684,6 +2708,8 @@ impl Shell {
             self.close_menu(ctl);
         }
         let old = std::mem::replace(&mut self.apps, apps);
+        // An app was installed or removed: its icon files may be new (owner, 2026-12-20).
+        self.loader.borrow_mut().refresh();
         let new = &self.apps;
         for slot in &mut self.docks {
             slot.dock
@@ -3907,7 +3933,7 @@ impl Shell {
                         }
                     }
                     ShellEvent::SleepAsked => self.sleep_now(ctl),
-                    ShellEvent::MediaKey(key) => self.media_key(key),
+                    ShellEvent::MediaKey(key) => self.media_key(key, ctl),
                     ShellEvent::Switcher { windows, selected } => {
                         self.show_switcher(windows, selected, ctl)
                     }
@@ -4146,10 +4172,20 @@ impl Shell {
             Event::Setting { key, value } if key == "monitor.identify" => {
                 self.identify(&value, ctl);
             }
+            // Settings > Displays opened: the monitors are read again (an event too).
+            Event::Setting { key, .. } if key == "monitor.brightness_read" => {
+                self.read_lights();
+            }
             Event::Setting { key, value } => {
                 self.settings.insert(key, value);
             }
-            Event::SettingsDone => self.apply_settings(ctl),
+            Event::SettingsDone => {
+                self.apply_settings(ctl);
+                self.sync_lights();
+                if self.lights_known() {
+                    self.refresh_quick(ctl);
+                }
+            }
             Event::SettingRefused { .. } => {}
             // Only the desktop takes the clipboard and drops.
             Event::Pasted { tag, data } => {
@@ -4187,6 +4223,9 @@ impl Shell {
             Event::Woken { tag } => {
                 if tag == SYSTEM_WAKE {
                     self.system_replies(ctl);
+                }
+                if tag == lights::LIGHTS_WAKE {
+                    self.lights_arrived(ctl);
                 }
                 if tag == NOTIFY_WAKE {
                     self.notifications_arrived(ctl);

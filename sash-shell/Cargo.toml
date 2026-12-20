@@ -33,8 +33,9 @@ ureq = { version = "3.6", default-features = false, features = ["rustls-no-provi
 rustls-native-certs = "0.8"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 # Watching the desktop folder (owner, 2026-12-15): inotify, on the nix version the
-# workspace already uses.
-nix = { version = "0.31", default-features = false, features = ["inotify"] }
+# workspace already uses; its ioctl macros for i2c-dev (monitor brightness over DDC/CI,
+# owner 2026-12-20; no new crate).
+nix = { version = "0.31", default-features = false, features = ["inotify", "ioctl"] }
 # greetd's socket speaks JSON (the login screen, owner 2026-12-16): serde_json as
 # Software uses it (approved), through its Value type only (no derive).
 serde_json = "1.0"

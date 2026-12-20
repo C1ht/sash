@@ -406,6 +406,15 @@ glass; the bar is the window glass (no separate bar tone), title 13/500.
   right: another display is there") and Default layout (a dropdown 180, Tiled and
   Floating; "How new workspaces on this display start"). No new colour, size or
   radius: every value is one already in this entry or the design's tokens.
+- Displays, brightness (owner, 2026-12-20), PROPOSAL: after Orientation (one display or
+  several) a Brightness row: the title and, as its detail, how it works: "Changes the
+  display's own brightness" (DDC/CI or a laptop's backlight), "Dims the picture; the
+  display's own brightness is not changed" (Sash's colour ramp) or "This display does
+  not accept brightness changes" (then "Not available", 13 muted, at the row's end).
+  Otherwise the percentage ("70%", 13 secondary, right-aligned in 34) then a slider 233
+  wide (as Warmth) of 21 stops, 5% each, never under 5; while the shell has not read a
+  monitor yet "Reading…" (13 secondary) stands in for both. No new colour, size or
+  radius.
 - Accessibility page, PROPOSAL (2026-12-20, step A2): in the System group after Keyboard
   and mouse, the Tabler "eye" glyph (the set has no accessibility glyph bundled); title
   "Accessibility", description "Help with seeing the screen."; one section "Seeing" with
@@ -1587,6 +1596,21 @@ arrow, [8, the app list], 8, brightness, 13, [Now playing, 13], the bottom row.
   screen's art keeps its own values (55, radius 13; the 1 x 1 widget 44, radius 13).
 - Not built: the 160 ms list opening and the panel growing upward as one motion
   (the panel takes its new height at once).
+- Brightness of several displays (owner, 2026-12-20), PROPOSAL: the bar is the
+  brightness of the display whose dock opened the panel. With other displays whose
+  brightness can change, an arrow follows the bar exactly as the volume's (34 square,
+  radius 13, 8 from the bar, right while shut, down while open, the overlay at 12%
+  open), named "Other displays' brightness". Open, 8 below it, the list in the app
+  list's card (white 8%, radius 13, padding 5 above and below, 10 left and right),
+  rows 34 high, 10 apart inside: the display's name 13/500 ("Display 2, 27 inch": its
+  number and inches, never the monitor's own name) in a fixed 127 (the app list's
+  icon, gap and name together, so the bars line up), the compact bar (21 high, radius
+  8, the indicator's track, the accent to the level), the level right-aligned in 26;
+  a display not read yet says "Reading…" (13 secondary) in the bar's place. At most
+  six rows. No new colour, size or radius.
+- Brightness writes (owner, 2026-12-20), PROPOSAL: a monitor driven over DDC/CI gets
+  at most one write every 250 ms; the newest value wins and the last one is always
+  written (the bar moves at once).
 
 QUICK SETTINGS LISTS (mockup 50, owner, 2026-12-17; PROPOSAL where the mockup gives no
 value; logical px at 1x)

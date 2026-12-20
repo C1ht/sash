@@ -45,7 +45,7 @@ use sash_ui::{
     Align, Indicator, IndicatorSide, Insets, Node, NodeId, Paint, Rect, Size, Text, TextStyle, Ui,
     UiEvent,
     anim::TRAVEL,
-    icon::{IconLoader, IconName, IconSource, Symbol, SymbolIcon, ThemedIcon},
+    icon::{IconLoader, IconSource, Symbol, SymbolIcon},
     theme::{Overlay, Surface, TextLevel, Theme},
     tree::Decor,
 };
@@ -389,19 +389,15 @@ impl Dock {
         self.ui.tree().get(node).map(|n| n.rect())
     }
 
-    pub(crate) fn icon_for(&self, apps: &Apps, entry: Option<usize>) -> Rc<dyn IconSource> {
-        // Sash's own apps have their own icons (owner, 2026-12-15).
-        if let Some(icon) = entry.and_then(|i| sash_ui::icon::AppIcon::of(apps, i)) {
-            return icon.source();
-        }
-        let named = entry
-            .and_then(|i| apps.entries[i].icon.as_deref())
-            .filter(|n| !n.starts_with('/'))
-            .and_then(|n| IconName::parse(n.as_bytes()).ok());
-        match named {
-            Some(name) => ThemedIcon::new(self.loader.clone(), name),
-            None => SymbolIcon::new(self.loader.clone(), Symbol::App),
-        }
+    /// An app's icon (the shared resolver: Sash's own apps their own, else the
+    /// entry's chain; owner, 2026-12-15 and 2026-12-20).
+    pub(crate) fn icon_for(&self, apps: &Apps, entry: usize) -> Rc<dyn IconSource> {
+        sash_ui::icon::app_icon(&self.loader, apps, entry)
+    }
+
+    /// A window's icon: its app's, else its app id as an icon name, else generic.
+    pub(crate) fn window_icon(&self, apps: &Apps, app_id: &str) -> Rc<dyn IconSource> {
+        sash_ui::icon::window_icon(&self.loader, apps, app_id)
     }
 
     /// The tiles the dock shows now, in order; brings the app order up to date.
@@ -560,16 +556,11 @@ impl Dock {
                     .bare(),
                     Item::App(i) => {
                         let e = &apps.entries[*i];
-                        Node::tile(
-                            self.icon_for(apps, Some(*i)),
-                            e.name.clone(),
-                            self.icon,
-                            false,
-                        )
+                        Node::tile(self.icon_for(apps, *i), e.name.clone(), self.icon, false)
                     }
                     Item::Window(id) => {
                         let w = windows.values().find(|w| &w.identifier == id);
-                        let entry = w.and_then(|w| apps.for_app_id(&w.app_id));
+                        let app_id = w.map_or("", |w| w.app_id.as_str());
                         let name = w.map(|w| w.title.clone()).unwrap_or_default();
                         let name = if name.is_empty() {
                             ClientText::from("Window")
@@ -577,7 +568,7 @@ impl Dock {
                             name
                         };
                         let minimized = w.is_some_and(|w| w.state & MINIMIZED != 0);
-                        Node::tile(self.icon_for(apps, entry), name, self.icon, false)
+                        Node::tile(self.window_icon(apps, app_id), name, self.icon, false)
                             .minimized(minimized)
                     }
                 };

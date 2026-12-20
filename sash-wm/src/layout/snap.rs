@@ -246,20 +246,20 @@ pub fn snap_step(from: Option<ZoneId>, key: Direction) -> SnapStep {
         (Some(ZoneId::RIGHT), Right) => z(ZoneId::BOTTOM_RIGHT),
         (Some(ZoneId::RIGHT), Up) => z(ZoneId::TOP_RIGHT),
         (Some(ZoneId::RIGHT), Down) => Restore,
-        (Some(ZoneId::TOP_LEFT), Left) => Nothing,
+        (Some(ZoneId::TOP_LEFT), Left) => z(ZoneId::LEFT),
         (Some(ZoneId::TOP_LEFT), Right) => z(ZoneId::TOP_RIGHT),
         (Some(ZoneId::TOP_LEFT), Up) => z(ZoneId::FULL),
-        (Some(ZoneId::TOP_LEFT), Down) => z(ZoneId::LEFT),
+        (Some(ZoneId::TOP_LEFT), Down) => z(ZoneId::BOTTOM_LEFT),
         (Some(ZoneId::TOP_RIGHT), Left) => z(ZoneId::TOP_LEFT),
-        (Some(ZoneId::TOP_RIGHT), Right) => Nothing,
+        (Some(ZoneId::TOP_RIGHT), Right) => z(ZoneId::RIGHT),
         (Some(ZoneId::TOP_RIGHT), Up) => z(ZoneId::FULL),
-        (Some(ZoneId::TOP_RIGHT), Down) => z(ZoneId::RIGHT),
-        (Some(ZoneId::BOTTOM_LEFT), Left) => Nothing,
+        (Some(ZoneId::TOP_RIGHT), Down) => z(ZoneId::BOTTOM_RIGHT),
+        (Some(ZoneId::BOTTOM_LEFT), Left) => z(ZoneId::LEFT),
         (Some(ZoneId::BOTTOM_LEFT), Right) => z(ZoneId::BOTTOM_RIGHT),
         (Some(ZoneId::BOTTOM_LEFT), Up) => z(ZoneId::TOP_LEFT),
         (Some(ZoneId::BOTTOM_LEFT), Down) => z(ZoneId::LEFT),
         (Some(ZoneId::BOTTOM_RIGHT), Left) => z(ZoneId::BOTTOM_LEFT),
-        (Some(ZoneId::BOTTOM_RIGHT), Right) => Nothing,
+        (Some(ZoneId::BOTTOM_RIGHT), Right) => z(ZoneId::RIGHT),
         (Some(ZoneId::BOTTOM_RIGHT), Up) => z(ZoneId::TOP_RIGHT),
         (Some(ZoneId::BOTTOM_RIGHT), Down) => z(ZoneId::RIGHT),
         (Some(ZoneId::FULL), Left) => z(ZoneId::LEFT),
@@ -449,7 +449,8 @@ mod tests {
             7,
             "every default zone is reachable: {reached:?}"
         );
-        // Repeated Down always ends at restore within two presses.
+        // Repeated Down always ends at restore within three presses (top quarter,
+        // bottom quarter, half, restore; owner, 2026-12-20).
         for start in all.iter().copied().filter(Option::is_some) {
             let mut state = start;
             let mut restored = false;
@@ -486,6 +487,28 @@ mod tests {
             snap_step(Some(ZoneId::BOTTOM_RIGHT), Up),
             SnapStep::To(ZoneId::TOP_RIGHT)
         );
+        // Quarters (owner, 2026-12-20): the arrow toward the side edge a quarter
+        // already touches takes that whole side; Down from a top quarter goes to the
+        // quarter below it.
+        let cells = [
+            (ZoneId::TOP_LEFT, Left, SnapStep::To(ZoneId::LEFT)),
+            (ZoneId::TOP_LEFT, Down, SnapStep::To(ZoneId::BOTTOM_LEFT)),
+            (ZoneId::TOP_RIGHT, Right, SnapStep::To(ZoneId::RIGHT)),
+            (ZoneId::TOP_RIGHT, Down, SnapStep::To(ZoneId::BOTTOM_RIGHT)),
+            (ZoneId::BOTTOM_LEFT, Left, SnapStep::To(ZoneId::LEFT)),
+            (ZoneId::BOTTOM_RIGHT, Right, SnapStep::To(ZoneId::RIGHT)),
+            // Unchanged cells around them.
+            (ZoneId::BOTTOM_LEFT, Down, SnapStep::To(ZoneId::LEFT)),
+            (ZoneId::BOTTOM_RIGHT, Down, SnapStep::To(ZoneId::RIGHT)),
+            (ZoneId::RIGHT, Right, SnapStep::To(ZoneId::BOTTOM_RIGHT)),
+            (ZoneId::LEFT, Down, SnapStep::Restore),
+            (ZoneId::TOP_LEFT, Right, SnapStep::To(ZoneId::TOP_RIGHT)),
+            (ZoneId::TOP_RIGHT, Left, SnapStep::To(ZoneId::TOP_LEFT)),
+            (ZoneId::TOP_RIGHT, Up, SnapStep::To(ZoneId::FULL)),
+        ];
+        for (from, key, want) in cells {
+            assert_eq!(snap_step(Some(from), key), want, "{from:?} + {key:?}");
+        }
     }
 
     #[test]

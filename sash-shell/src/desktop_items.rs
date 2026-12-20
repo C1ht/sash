@@ -50,9 +50,9 @@ use sash_files::{
 };
 use sash_text::ClientText;
 use sash_ui::{
-    Canvas, Color, IconName, IconSource, Input, Key, Modifiers, Pointer, Rect, Symbol, Ui,
+    Canvas, Color, IconSource, Input, Key, Modifiers, Pointer, Rect, Ui,
     app::{DragIcon, DropAction, Received, Transfer},
-    icon::{IconLoader, ThemedIcon, loader::SymbolIcon},
+    icon::IconLoader,
     theme::{Overlay, Surface, TextLevel, Theme},
     tree::{Align, Insets, Node, NodeId, Paint, Size, TextStyle},
 };
@@ -587,18 +587,7 @@ impl Desktop {
 
     fn icon(&self, item: &Item, apps: &Apps) -> Rc<dyn IconSource> {
         if let Some(index) = item.app.as_deref().and_then(|id| apps.by_id(id)) {
-            if let Some(own) = sash_ui::icon::AppIcon::of(apps, index) {
-                return own.source();
-            }
-            return match apps.entries[index]
-                .icon
-                .as_deref()
-                .filter(|n| !n.starts_with('/'))
-                .and_then(|n| IconName::parse(n.as_bytes()).ok())
-            {
-                Some(name) => ThemedIcon::new(self.loader.clone(), name),
-                None => SymbolIcon::new(self.loader.clone(), Symbol::App),
-            };
+            return sash_ui::icon::app_icon(&self.loader, apps, index);
         }
         sash_files::app::type_icon(&self.loader, Some(&self.mime), item.folder, &item.mime)
     }

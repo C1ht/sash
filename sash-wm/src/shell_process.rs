@@ -133,6 +133,7 @@ impl Sash {
             return;
         }
         self.shell_process.pid = None;
+        self.brightness_shell_gone();
         if self.shell_process.pending || self.shell_process.gave_up {
             return;
         }

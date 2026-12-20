@@ -29,7 +29,7 @@ use sash_ui::{
     apps::Apps,
     autostart::{self, Startup},
     controls::{self, MenuItem},
-    icon::{IconName, Symbol, SymbolIcon, ThemedIcon},
+    icon::{Symbol, SymbolIcon},
     recent_files::default_app,
     user_files,
 };
@@ -377,18 +377,7 @@ impl SettingsApp {
     /// An app's icon: Sash's own apps their own, else its theme icon by name (never a
     /// path), else the generic app glyph.
     pub(super) fn app_icon(&self, apps: &Apps, index: usize) -> Rc<dyn IconSource> {
-        if let Some(icon) = sash_ui::icon::AppIcon::of(apps, index) {
-            return icon.source();
-        }
-        match apps.entries[index]
-            .icon
-            .as_deref()
-            .filter(|n| !n.starts_with('/'))
-            .and_then(|n| IconName::parse(n.as_bytes()).ok())
-        {
-            Some(name) => ThemedIcon::new(self.loader.clone(), name),
-            None => SymbolIcon::new(self.loader.clone(), Symbol::App),
-        }
+        sash_ui::icon::app_icon(&self.loader, apps, index)
     }
 
     /// Reads the user's Flatpak apps now (tests; the window reads them on a thread).
@@ -656,7 +645,9 @@ impl SettingsApp {
             let row = self.ui.add(group, self.row_node());
             let icon = match app.index {
                 Some(i) => self.app_icon(&data.apps, i),
-                None => SymbolIcon::new(self.loader.clone(), Symbol::App),
+                // No desktop entry: its Flatpak id as an icon name (Flatpak's exported
+                // icons), else the generic icon.
+                None => sash_ui::icon::window_icon(&self.loader, &data.apps, &app.id),
             };
             self.ui
                 .add(row, Node::icon(icon).icon_size(controls::ITEM_ICON));

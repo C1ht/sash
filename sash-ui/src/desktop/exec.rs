@@ -146,6 +146,14 @@ impl Exec {
         Ok(Self { args })
     }
 
+    /// The program: the first argument, plain literal text (parse guarantees it).
+    pub fn program(&self) -> &str {
+        match self.args.first().map(Vec::as_slice) {
+            Some([Part::Lit(p)]) => p,
+            _ => "",
+        }
+    }
+
     /// Build the argument vector. `files` are paths or URLs, as the caller decides; with
     /// none, the file codes vanish (an argument made of nothing else disappears). `%f` and
     /// `%u` take the first one. `%F` and `%U` standing alone as an argument take them all;

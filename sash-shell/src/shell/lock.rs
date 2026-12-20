@@ -20,7 +20,6 @@ use std::{
 use sash_ui::{
     IconSource, Input, Pointer, View,
     app::{Ctl, SurfaceId},
-    icon::{IconName, ThemedIcon},
 };
 
 use super::Shell;
@@ -378,12 +377,9 @@ impl Shell {
         let entry = self
             .apps
             .by_id(&format!("{id}.desktop"))
-            .or_else(|| self.apps.by_id(id));
-        let icon = entry
-            .and_then(|i| self.apps.entries[i].icon.as_deref())
-            .filter(|n| !n.starts_with('/'))
-            .and_then(|n| IconName::parse(n.as_bytes()).ok())
-            .map(|name| ThemedIcon::new(self.loader.clone(), name) as Rc<dyn IconSource>);
+            .or_else(|| self.apps.by_id(id))
+            .or_else(|| self.apps.for_app_id(id));
+        let icon = entry.map(|i| sash_ui::icon::app_icon(&self.loader, &self.apps, i));
         self.lock.player_icon = Some((id.to_owned(), icon.clone()));
         icon
     }
@@ -719,11 +715,10 @@ impl Shell {
             if apps.len() == MAX_CARDS {
                 continue;
             }
+            // The app's icon (never a picture the note carries).
             let icon = match &note.icon {
-                NoteIcon::Name(_) => {
-                    crate::notifications::banner::note_icon(&self.loader, &note.icon)
-                }
-                _ => None,
+                NoteIcon::Name(name) => self.app_icon_of(Some(name), note.entry.as_deref()),
+                _ => self.app_icon_of(None, note.entry.as_deref()),
             };
             apps.push(AppNotes {
                 app: note.app.clone(),

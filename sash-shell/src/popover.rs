@@ -74,6 +74,9 @@ const APP_ICON: i32 = 21;
 const APP_NAME: i32 = 96;
 const APP_LEVEL: i32 = 26;
 const APP_GAP: i32 = 10;
+/// A display's name in the brightness list (PROPOSAL, owner 2026-12-20: the apps'
+/// name column and icon together, so the bars line up with the apps' bars).
+const DISPLAY_NAME: i32 = APP_NAME + APP_ICON + APP_GAP;
 /// The Layout card (mockup 11c): 55 high, padding 0 10 0 13; its switch a 34 track of
 /// radius 10 with 3 of padding and 2 between segments of 28, radius 7, 10 aside.
 const SWITCH_RADIUS: f32 = 10.0;
@@ -223,8 +226,12 @@ pub struct Quick {
     /// The default output's and input's levels (None: unavailable).
     pub output: Option<Level>,
     pub input: Option<Level>,
-    /// The panel's brightness in percent (None: unavailable).
+    /// The brightness of the display the panel opened on, in percent (None:
+    /// unavailable).
     pub brightness: Option<u8>,
+    /// The other displays whose brightness can change (owner, 2026-12-20): listed
+    /// under the bar when its arrow is open.
+    pub displays: Vec<QuickDisplay>,
     /// Wi-Fi (None: unavailable).
     pub wifi: Option<QuickWifi>,
     /// Bluetooth (None: unavailable).
@@ -232,6 +239,28 @@ pub struct Quick {
     /// New windows on the shown workspace float (its own mode; owner, 2026-12-19);
     /// false: they tile.
     pub floating: bool,
+}
+
+/// Another display's brightness in quick settings' list.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct QuickDisplay {
+    /// Its connector (sash-wm's name for the output; never shown).
+    pub connector: String,
+    /// "Display 2" or "Display 2, 27 inch" (never the monitor's own name).
+    pub label: String,
+    /// In percent (None: not read yet).
+    pub percent: Option<u8>,
+}
+
+/// The diagonal in whole inches from sash-wm's "WxH" millimetres (None: unknown), as
+/// Settings > Displays says it.
+pub fn diagonal_inches(size_mm: &str) -> Option<u32> {
+    let (w, h) = size_mm.split_once('x')?;
+    let (w, h): (f64, f64) = (w.parse().ok()?, h.parse().ok()?);
+    if w <= 0.0 || h <= 0.0 || w > 10_000.0 || h > 10_000.0 {
+        return None;
+    }
+    Some(((w * w + h * h).sqrt() / 25.4).round() as u32)
 }
 
 impl Quick {
@@ -242,6 +271,14 @@ impl Quick {
             output: level(self.output),
             input: level(self.input),
             brightness: self.brightness.map(|_| 0),
+            displays: self
+                .displays
+                .into_iter()
+                .map(|d| QuickDisplay {
+                    percent: d.percent.map(|_| 0),
+                    ..d
+                })
+                .collect(),
             ..self
         }
     }
@@ -269,8 +306,10 @@ pub enum Request {
     Media(crate::system::media::MediaCall),
     /// New windows float (true) or tile.
     Floating(bool),
-    /// The panel's brightness, in percent.
+    /// The brightness of the display the panel opened on, in percent.
     Brightness(u8),
+    /// Another display's brightness (its connector), in percent.
+    DisplayBrightness(String, u8),
     /// Mute (true) or unmute the microphone.
     MuteMicrophone(bool),
     /// Wi-Fi on (true) or off.
@@ -331,6 +370,10 @@ enum Target {
     NotesNext,
     /// Opens or closes the apps' volumes.
     SoundApps,
+    /// Opens or closes the other displays' brightness.
+    Displays,
+    /// Another display's brightness bar (its index in `Quick::displays`).
+    DisplayLevel(usize),
     StreamLevel(u32),
     StreamMute(u32),
     Media(crate::system::media::MediaCall),
@@ -373,6 +416,9 @@ pub struct Popover {
     /// The volume and brightness bars, when shown (values change in place).
     volume: Option<NodeId>,
     brightness: Option<NodeId>,
+    /// The other displays' brightness: open or not, and each one's bar.
+    displays_open: bool,
+    display_nodes: Vec<NodeId>,
     /// The apps' volumes: open or not, the apps playing sound (None: not read yet),
     /// the first row shown, and each app's slider (values change in place).
     apps_open: bool,
@@ -536,6 +582,8 @@ impl Popover {
             loader,
             volume: None,
             brightness: None,
+            displays_open: false,
+            display_nodes: Vec::new(),
             apps_open: false,
             streams: None,
             streams_from: 0,
@@ -605,6 +653,11 @@ impl Popover {
             }
             if let (Some(node), Some(percent)) = (self.brightness, quick.brightness) {
                 self.ui.set_slider_value(node, audio::stop(percent));
+            }
+            for (node, d) in self.display_nodes.iter().zip(&quick.displays) {
+                if let Some(percent) = d.percent {
+                    self.ui.set_slider_value(*node, audio::stop(percent));
+                }
             }
         } else {
             self.rebuild();
@@ -739,6 +792,7 @@ impl Popover {
         self.targets.clear();
         self.volume = None;
         self.brightness = None;
+        self.display_nodes.clear();
         self.stream_nodes.clear();
         self.lists.rows.clear();
         self.lists.field = None;
@@ -1129,10 +1183,15 @@ impl Popover {
             }
         }
         self.ui.add(root, space(GAP));
+        // Brightness of the display the panel opened on; with other displays to change,
+        // the arrow (as the volume's) lists them under it (owner, 2026-12-20).
+        let row = self
+            .ui
+            .add(root, Node::row().spacing(GAP).width(Size::Flex(1)));
         match q.brightness {
             Some(percent) => {
                 let bar = self.ui.add(
-                    root,
+                    row,
                     Node::slider(audio::stop(percent), audio::STOPS)
                         .level_bar(self.symbol(Symbol::Sun))
                         .width(Size::Flex(1))
@@ -1141,7 +1200,36 @@ impl Popover {
                 self.brightness = Some(bar);
                 self.targets.push((bar, Target::Brightness));
             }
-            None => self.unavailable_bar(root, Symbol::Sun, "Brightness (unavailable)"),
+            None => self.unavailable_bar(row, Symbol::Sun, "Brightness (unavailable)"),
+        }
+        if !q.displays.is_empty() {
+            let open = self.displays_open;
+            let arrow = Node::stack()
+                .width(Size::Fixed(SMALL_BUTTON))
+                .height(Size::Fixed(SMALL_BUTTON))
+                .align(Align::Center)
+                .fill(Paint::Overlay(if open {
+                    Overlay::Strong
+                } else {
+                    Overlay::Pressed
+                }))
+                .radius(TILE_RADIUS)
+                .pressable("Other displays' brightness")
+                .checked(open);
+            let button = self.ui.add(row, arrow);
+            let glyph = if open {
+                Symbol::ChevronDown
+            } else {
+                Symbol::ChevronRight
+            };
+            self.ui.add(
+                button,
+                Node::icon(self.symbol(glyph)).icon_size(FOOTER_GLYPH),
+            );
+            self.targets.push((button, Target::Displays));
+            if open {
+                self.build_displays(root);
+            }
         }
         self.ui.add(root, space(SECTION));
         if self.media.is_some() {
@@ -1176,6 +1264,82 @@ impl Popover {
             }
             Footer::Power => self.power_row(footer),
             Footer::Confirm(action) => self.confirm_row(footer, action),
+        }
+    }
+
+    /// The other displays' brightness (owner, 2026-12-20; PROPOSAL, docs/design.md): in
+    /// one card as the apps' volumes, a row each: its number and size, its level as a
+    /// compact bar and the number. At most APP_ROWS.
+    fn build_displays(&mut self, root: NodeId) {
+        self.ui.add(root, space(GAP));
+        let list = self.ui.add(
+            root,
+            Node::column()
+                .width(Size::Flex(1))
+                .padding(Insets {
+                    top: 5,
+                    right: 13,
+                    bottom: 5,
+                    left: 10,
+                })
+                .fill(Paint::Overlay(Overlay::Pressed))
+                .radius(TILE_RADIUS)
+                .group()
+                .named("Other displays' brightness"),
+        );
+        let osd = self.ui.theme().tokens.osd();
+        let displays = self.quick.displays.clone();
+        for (i, d) in displays.iter().enumerate().take(APP_ROWS) {
+            let row = self.ui.add(
+                list,
+                Node::row()
+                    .spacing(APP_GAP)
+                    .width(Size::Flex(1))
+                    .height(Size::Fixed(APP_ROW))
+                    .align(Align::Center),
+            );
+            self.ui.add(
+                row,
+                Node::label(d.label.clone())
+                    .text_style(TextStyle::LABEL)
+                    .width(Size::Fixed(DISPLAY_NAME)),
+            );
+            let Some(percent) = d.percent else {
+                self.ui.add(
+                    row,
+                    Node::label("Reading\u{2026}")
+                        .level(TextLevel::Secondary)
+                        .width(Size::Flex(1)),
+                );
+                continue;
+            };
+            let stop = audio::stop(percent);
+            let slider = self.ui.add(
+                row,
+                Node::slider(stop, audio::STOPS)
+                    .compact_bar()
+                    .bar_look(sash_ui::tree::BarLook {
+                        floor: 0,
+                        track: osd.track,
+                        muted_fill: osd.muted,
+                        muted: false,
+                    })
+                    .width(Size::Flex(1))
+                    .named(format!("Brightness of {}", d.label)),
+            );
+            self.targets.push((slider, Target::DisplayLevel(i)));
+            self.display_nodes.push(slider);
+            let value = self.ui.add(
+                row,
+                Node::row()
+                    .width(Size::Fixed(APP_LEVEL))
+                    .align(Align::Center),
+            );
+            self.ui.add(value, Node::spacer().height(Size::Fixed(1)));
+            self.ui.add(
+                value,
+                Node::label(audio::percent(stop).to_string()).level(TextLevel::Secondary),
+            );
         }
     }
 
@@ -2045,6 +2209,11 @@ impl Popover {
                         out.push(Request::WatchStreams(self.apps_open));
                         rebuild = true;
                     }
+                    Some(Target::Displays) => {
+                        self.displays_open = !self.displays_open;
+                        rebuild = true;
+                    }
+                    Some(Target::DisplayLevel(_)) => {}
                     Some(Target::StreamsUp) => rebuild |= self.scroll_apps(-1),
                     Some(Target::StreamsDown) => rebuild |= self.scroll_apps(1),
                     Some(Target::Floating(floating)) => {
@@ -2151,6 +2320,15 @@ impl Popover {
                             }
                         }
                         out.push(Request::StreamVolume(id, percent));
+                    }
+                    if let Some(Target::DisplayLevel(i)) = self.target(node)
+                        && let Some(stop) = self.ui.slider_value(node)
+                        && let Some(d) = self.quick.displays.get_mut(i)
+                    {
+                        let p = audio::percent(stop).max(crate::system::brightness::MIN_PERCENT);
+                        // Kept, so a value read back during the drag does not move it.
+                        d.percent = Some(p);
+                        out.push(Request::DisplayBrightness(d.connector.clone(), p));
                     }
                     if self.target(node) == Some(Target::Brightness)
                         && let Some(stop) = self.ui.slider_value(node)
@@ -2408,6 +2586,7 @@ mod tests {
             .map(|id| Stream {
                 id,
                 name: ClientText::from(format!("App {id}").as_str()),
+                identity: Default::default(),
                 level: Some(Level {
                     percent: 50,
                     muted: false,

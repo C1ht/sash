@@ -367,6 +367,30 @@ fn keyboard_focus_and_the_switcher_break_a_lock() {
     });
 }
 
+/// mod+arrows move the keyboard but leave a locked pointer where the app keeps it
+/// (owner, 2026-12-20: the pointer follows a focus move only without a constraint).
+#[test]
+fn a_lock_keeps_the_pointer_on_a_focus_move() {
+    let mut harness = Harness::new();
+    let socket = harness.socket_path();
+    harness.run_with_remote(move |server| {
+        let (mut client, _left, right) = two_windows(&socket, &server);
+        let _lock = client.lock_pointer(&right, Lifetime::Persistent, None);
+        client.dispatch_until("locked", |e| e.hints.constraint_active.values().any(|a| *a));
+        let before = location(&server);
+        server.on_server(|h| {
+            assert!(h.server.state.pointer_lock.locked());
+            h.chord(&[ALT, LEFT]);
+            assert_eq!(h.keyboard_focus(), Some(1), "the keyboard moved");
+        });
+        assert_eq!(location(&server), before, "the pointer stays");
+        // Unlocked (the keyboard went), the next move takes it along.
+        server.on_server(|h| h.chord(&[ALT, RIGHT]));
+        assert_eq!(ask(&server, |h| h.keyboard_focus()), Some(2));
+        assert_eq!(location(&server), (600.0, 300.0).into());
+    });
+}
+
 /// No lock without both focuses: one asked for while the keyboard is elsewhere waits.
 #[test]
 fn a_lock_waits_for_keyboard_focus() {

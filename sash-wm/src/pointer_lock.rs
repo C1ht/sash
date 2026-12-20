@@ -89,8 +89,13 @@ impl PointerLock {
         self.held.as_ref().is_some_and(|h| h.locks)
     }
 
+    /// The pointer was put somewhere by sash-wm (a warp): the next absolute position
+    /// measures its relative motion from the pointer.
+    pub fn forget_absolute(&mut self) {
+        self.last_absolute = None;
+    }
+
     /// Whether a constraint (lock or confinement) is held now.
-    #[cfg(test)]
     pub fn constrained(&self) -> bool {
         self.held.is_some()
     }

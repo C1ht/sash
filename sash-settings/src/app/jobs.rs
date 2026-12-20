@@ -196,6 +196,13 @@ impl SettingsApp {
         self
     }
 
+    /// Draws icons from `loader` instead of the session's (tests: a fixture theme,
+    /// so goldens never depend on the host's icon themes).
+    pub fn with_icon_loader(self, loader: IconLoader) -> Self {
+        *self.loader.borrow_mut() = loader;
+        self
+    }
+
     /// Opens a page as a click in the sidebar does (tests: the page's `enter` asks
     /// the probe, answered at once without a worker), then builds it.
     pub fn open_for_tests(&mut self, page: Page) {

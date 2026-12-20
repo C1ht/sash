@@ -160,6 +160,25 @@ impl Shell {
         if asked.is_empty() {
             return;
         }
+        if kind == Kind::Brightness && self.lights_known() {
+            for a in asked {
+                match a {
+                    Asked::Set(p) => self.set_active_light(p, ctl),
+                    Asked::Step(by) => {
+                        if let Some(p) = self.step_lights(by, ctl) {
+                            self.show_light_osd(p, ctl);
+                        }
+                    }
+                }
+            }
+            let now = self.osd_now();
+            if let Some(s) = &mut self.osd
+                && !s.osd.leaving()
+            {
+                s.leave_at = now + osd::STAY;
+            }
+            return;
+        }
         let Some(system) = &self.system else {
             return;
         };

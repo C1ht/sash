@@ -126,7 +126,13 @@ fn main() {
         .with_brightness(
             sash_shell::system::brightness::Logind::system()
                 .map(|l| Box::new(l) as Box<dyn sash_shell::system::brightness::Brightness>),
-        );
+        )
+        // External monitors over DDC/CI (owner, 2026-12-20; only here: tests never
+        // open an i2c bus). Without the one-time udev rule nothing opens and sash-wm
+        // dims those displays in software.
+        .with_displays(Some(Box::new(|wake| {
+            sash_shell::system::displays::Displays::system(move || wake())
+        })));
     // The desktop folder's items on the wallpaper (owner, 2026-12-15).
     if let Some((folder, positions, data_home)) = desktop_dirs() {
         shell = shell.with_desktop(folder, positions, data_home);

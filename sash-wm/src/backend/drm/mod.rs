@@ -225,13 +225,24 @@ struct Head {
 struct Gamma {
     /// The temperature wanted (None: daylight).
     wanted: Option<u32>,
+    /// The software brightness wanted (brightness.rs; None: 100, no dimming).
+    dim: Option<u8>,
     /// What the CRTC holds (None: not known; set at the next chance).
-    applied: Option<Option<u32>>,
+    applied: Option<Look>,
     /// The CRTC's ramp size, read once per modeset (None: not read yet).
     size: Option<usize>,
     /// The driver refused this value: not tried again until the value changes, a
     /// resume or a modeset.
-    refused: Option<Option<u32>>,
+    refused: Option<Look>,
+}
+
+/// What a ramp holds: the temperature (None: daylight) and the brightness (None: 100).
+type Look = (Option<u32>, Option<u8>);
+
+impl Gamma {
+    fn look(&self) -> Look {
+        (self.wanted, self.dim)
+    }
 }
 
 impl Gamma {
@@ -254,7 +265,7 @@ enum GammaStep {
 }
 
 fn gamma_step(gamma: &Gamma, busy: bool) -> GammaStep {
-    if gamma.applied == Some(gamma.wanted) || gamma.refused == Some(gamma.wanted) {
+    if gamma.applied == Some(gamma.look()) || gamma.refused == Some(gamma.look()) {
         GammaStep::Nothing
     } else if busy {
         GammaStep::Wait
@@ -876,6 +887,18 @@ pub fn start(
             any |= drm.apply_gamma(h);
         }
         any
+    }));
+    // Software brightness (brightness.rs): one display's ramp. Busy (a head being added
+    // holds the device): None, and the new head takes its value itself.
+    let drm_for_dim = Rc::downgrade(&drm);
+    state.brightness.set = Some(Box::new(move |name, percent| {
+        let drm = drm_for_dim.upgrade()?;
+        let mut drm = drm.try_borrow_mut().ok()?;
+        let Some(h) = drm.heads.iter().position(|head| head.name == name) else {
+            return Some(false);
+        };
+        drm.heads[h].gamma.dim = Some(percent).filter(|&p| p < 100);
+        Some(drm.apply_gamma(h))
     }));
     // The screen's power (idle.rs): off for idleness, on at the next input.
     let drm_for_screen = Rc::downgrade(&drm);
@@ -2217,6 +2240,8 @@ impl Drm {
         };
         let mut head = Head::new(p.handle, name, mode, compositor, output, size_mm);
         head.gamma.wanted = self.heads.first().and_then(|other| other.gamma.wanted);
+        // Its kept software brightness (brightness.rs).
+        head.gamma.dim = Some(state.ramp_brightness(&head.name)).filter(|&p| p < 100);
         let blanked = self.heads.iter().any(|other| other.pacer.is_blanked());
         if blanked {
             head.pacer.set_blanked(true);
@@ -2358,8 +2383,10 @@ impl Drm {
             GammaStep::Set => {}
         }
         let size = self.gamma_size(h);
-        let wanted = self.heads[h].gamma.wanted;
-        let Some([red, green, blue]) = crate::night_light::ramp(size, wanted) else {
+        let wanted = self.heads[h].gamma.look();
+        let (kelvin, dim) = wanted;
+        let ramp = crate::night_light::ramp_dimmed(size, kelvin, dim.unwrap_or(100));
+        let Some([red, green, blue]) = ramp else {
             // No ramp on this CRTC: nothing to set, ever (until a modeset).
             self.heads[h].gamma.refused = Some(wanted);
             return false;
@@ -2372,7 +2399,8 @@ impl Drm {
                 gamma.refused = None;
                 tracing::info!(
                     connector = self.heads[h].name,
-                    kelvin = wanted,
+                    kelvin,
+                    brightness = dim,
                     size,
                     "gamma ramp set"
                 );
@@ -2391,7 +2419,11 @@ impl Drm {
     /// Daylight on head `h`'s CRTC, if a warm ramp is on it (attempted at a session
     /// pause, when DRM master is often already gone, and at exit).
     fn restore_gamma(&mut self, h: usize) {
-        if matches!(self.heads[h].gamma.applied, Some(Some(_))) {
+        if self.heads[h]
+            .gamma
+            .applied
+            .is_some_and(|look| look != (None, None))
+        {
             let size = self.gamma_size(h);
             if let Some([red, green, blue]) = crate::night_light::ramp(size, None) {
                 let crtc = self.heads[h].compositor.crtc();
@@ -2690,7 +2722,7 @@ mod tests {
             GammaStep::Wait,
             "not while a flip is pending"
         );
-        g.applied = Some(None);
+        g.applied = Some((None, None));
         assert_eq!(
             gamma_step(&g, false),
             GammaStep::Nothing,
@@ -2699,7 +2731,7 @@ mod tests {
         g.wanted = Some(4000);
         assert_eq!(gamma_step(&g, true), GammaStep::Wait);
         assert_eq!(gamma_step(&g, false), GammaStep::Set);
-        g.refused = Some(Some(4000));
+        g.refused = Some((Some(4000), None));
         assert_eq!(
             gamma_step(&g, false),
             GammaStep::Nothing,
@@ -2711,8 +2743,13 @@ mod tests {
             GammaStep::Set,
             "a new value is tried"
         );
-        g.applied = Some(Some(3400));
+        g.applied = Some((Some(3400), None));
         g.refused = None;
+        assert_eq!(gamma_step(&g, false), GammaStep::Nothing);
+        // A software brightness (brightness.rs) is part of the ramp: a change sets it.
+        g.dim = Some(40);
+        assert_eq!(gamma_step(&g, false), GammaStep::Set, "dimmed");
+        g.applied = Some((Some(3400), Some(40)));
         assert_eq!(gamma_step(&g, false), GammaStep::Nothing);
         g.size = Some(1024);
         g.reset();

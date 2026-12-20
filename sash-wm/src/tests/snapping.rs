@@ -348,8 +348,12 @@ fn tile_all_then_float_all_restores_snapped_zones() {
             h.chord(&[ALT, SHIFT, F]);
             assert_eq!(zone_of(h, 2), Some(ZoneId::TOP_LEFT));
             assert_eq!(h.rect_of(2), Some(Rect::new(0, 0, 400, 300)));
-            // Down twice: the left half, then the pre-snap rectangle (its old tile).
+            // Down three times: the bottom-left quarter, the left half, then the
+            // pre-snap rectangle (its old tile; owner, 2026-12-20).
             h.chord(&[ALT, DOWN]);
+            assert_eq!(zone_of(h, 2), Some(ZoneId::BOTTOM_LEFT));
+            h.chord(&[ALT, DOWN]);
+            assert_eq!(zone_of(h, 2), Some(ZoneId::LEFT));
             h.chord(&[ALT, DOWN]);
             assert_eq!(zone_of(h, 2), None);
             assert_eq!(h.rect_of(2), Some(Rect::new(400, 0, 400, 600)));
@@ -525,8 +529,13 @@ fn each_quarter_by_mouse_and_by_arrow_keys() {
                 h.button(BTN_LEFT, ButtonState::Released);
                 h.key(ALT, KeyState::Released);
                 assert_eq!((zone_of(h, 1), h.rect_of(1)), (Some(zone), Some(rect)));
-                h.chord(&[ALT, DOWN]);
-                h.chord(&[ALT, DOWN]);
+                // Down until restored: a top quarter takes three presses (bottom
+                // quarter, half, restore), a bottom quarter two (owner, 2026-12-20).
+                for _ in 0..3 {
+                    if zone_of(h, 1).is_some() {
+                        h.chord(&[ALT, DOWN]);
+                    }
+                }
                 // The pre-snap rectangle is where the drag had moved the window.
                 let restored = h.rect_of(1).expect("placed");
                 assert_eq!((restored.w, restored.h), (300, 200), "restored size");
@@ -541,8 +550,13 @@ fn each_quarter_by_mouse_and_by_arrow_keys() {
                     h.chord(&[ALT, key]);
                 }
                 assert_eq!((zone_of(h, 1), h.rect_of(1)), (Some(zone), Some(rect)));
-                h.chord(&[ALT, DOWN]);
-                h.chord(&[ALT, DOWN]);
+                // Down until restored: a top quarter takes three presses (bottom
+                // quarter, half, restore), a bottom quarter two (owner, 2026-12-20).
+                for _ in 0..3 {
+                    if zone_of(h, 1).is_some() {
+                        h.chord(&[ALT, DOWN]);
+                    }
+                }
                 assert_eq!(
                     h.rect_of(1),
                     Some(Rect::new(100, 100, 300, 200)),

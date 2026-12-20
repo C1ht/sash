@@ -671,6 +671,7 @@ impl crate::state::Sash {
         self.space.refresh();
         // Settings: the displays left, renumbered; nothing of the gone one on trial.
         self.monitor.forget(&connector);
+        self.brightness_display_gone(&connector);
         self.send_outputs_changed();
         self.request_redraw();
         Some(removed.global)
@@ -693,6 +694,7 @@ impl crate::state::Sash {
         // (M4.1).
         self.apply_kept_monitor_on(m);
         self.apply_kept_arrangement_on(m);
+        self.apply_brightness(&connector);
         if self.windows.rearrange_monitors() {
             self.arrangement_applied(false);
         }

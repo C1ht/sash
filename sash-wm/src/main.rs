@@ -33,6 +33,7 @@ macro_rules! record_context {
 mod activation;
 mod backend;
 mod blur;
+mod brightness;
 #[cfg(debug_assertions)]
 mod capture;
 mod clients;

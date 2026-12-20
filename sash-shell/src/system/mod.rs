@@ -16,6 +16,8 @@ pub mod audio;
 pub mod battery;
 pub mod bluetooth;
 pub mod brightness;
+pub mod ddc;
+pub mod displays;
 pub mod host;
 pub mod media;
 pub mod pairing;
@@ -846,6 +848,7 @@ mod tests {
                 .map(|level| audio::Stream {
                     id: 9,
                     name: sash_text::ClientText::from("Player"),
+                    identity: Default::default(),
                     level: Some(level),
                 })
                 .into_iter()

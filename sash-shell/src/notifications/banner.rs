@@ -62,6 +62,9 @@ pub struct Banner {
     targets: Vec<(NodeId, Pressed)>,
     /// The arrival time as shown (the local time of day).
     time: Option<String>,
+    /// The app's icon as the shell resolved it (a theme name the note gave, then its
+    /// app's icon; owner, 2026-12-20), shown unless the note carries a picture.
+    app_icon: Option<Rc<dyn IconSource>>,
 }
 
 /// The layer surface of a banner `top` from the top of the usable area.
@@ -163,6 +166,7 @@ impl Banner {
             loader,
             targets: Vec::new(),
             time,
+            app_icon: None,
         };
         banner.build(note);
         banner
@@ -190,8 +194,20 @@ impl Banner {
         self.build(note);
     }
 
+    /// Shows `note` again with its app's icon as the shell resolved it.
+    pub fn set_app_icon(&mut self, icon: Option<Rc<dyn IconSource>>, note: &Note) {
+        self.app_icon = icon;
+        self.update(note);
+    }
+
     fn icon(&self, icon: &NoteIcon) -> Option<Rc<dyn IconSource>> {
-        note_icon(&self.loader, icon)
+        match icon {
+            NoteIcon::Image { .. } => note_icon(&self.loader, icon),
+            _ => self
+                .app_icon
+                .clone()
+                .or_else(|| note_icon(&self.loader, icon)),
+        }
     }
 
     fn line(&mut self, parent: NodeId, text: ClientText, style: TextStyle, level: TextLevel) {

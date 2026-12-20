@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: Apache-2.0
+# A small hicolor for tests only (the fallback every theme ends in): goldens never
+# read the host's themes.
+[Icon Theme]
+Name=Hicolor
+Comment=Test fixture
+Directories=scalable/apps
+
+[scalable/apps]
+Size=48
+MinSize=8
+MaxSize=512
+Type=Scalable
+Context=Applications

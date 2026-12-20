@@ -18,12 +18,14 @@ pub mod loader;
 pub mod lookup;
 pub mod name;
 pub mod png;
+pub mod resolve;
 pub mod svg;
 pub mod symbols;
 
 pub use app_icons::AppIcon;
 pub use loader::{IconLoader, Owner, SymbolIcon, ThemedIcon};
 pub use name::{IconName, IconPath};
+pub use resolve::{app_icon, entry_icon, named_icon, stream_icon, window_icon};
 pub use symbols::Symbol;
 
 /// A square raster, `px` x `px` for the size it was asked for.
@@ -47,6 +49,11 @@ pub trait IconSource {
     /// The icon at `px` x `px` device pixels, for an output at `scale`; None if it
     /// cannot be drawn (nothing is shown).
     fn raster(&self, px: u32, scale: f32) -> Option<Rc<IconRaster>>;
+
+    /// The chain behind it, when it is one (tests look at which candidate was drawn).
+    fn as_chain(&self) -> Option<&resolve::ChainIcon> {
+        None
+    }
 }
 
 /// The largest raster an icon is drawn at (device pixels per side).

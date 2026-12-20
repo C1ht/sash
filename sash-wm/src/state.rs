@@ -139,6 +139,8 @@ pub struct Sash {
     pub monitor: crate::display_mode::Monitor,
     /// Night light: the backend's ramp, the warmth wanted, the clock timer.
     pub night_light: crate::night_light::NightLight,
+    /// Displays' brightness (brightness.rs).
+    pub brightness: crate::brightness::Brightness,
     /// The session lock (session_lock.rs).
     pub session_lock: crate::session_lock::SessionLock,
     /// The idle clock, the screen's power and idle-inhibit (idle.rs).
@@ -288,6 +290,7 @@ impl Sash {
             input_settings: None,
             monitor: crate::display_mode::Monitor::default(),
             night_light: crate::night_light::NightLight::default(),
+            brightness: crate::brightness::Brightness::default(),
             session_lock: Default::default(),
             idle,
             trust: crate::trust::Trust::new(&loop_handle),

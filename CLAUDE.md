@@ -114,9 +114,9 @@ change this file without the owner's approval.
   - The pointer over a gap, the wallpaper or the dock keeps the current
     focus.
   - Focus changes only on real pointer motion: window geometry changing
-    under a still pointer never changes focus; no pointer warp; a
-    keyboard focus move stays until the pointer enters a different
-    window.
+    under a still pointer never changes focus; no pointer warp (superseded
+    for mod+arrows, owner 2026-12-20: see "M19a"); a keyboard focus move
+    stays until the pointer enters a different window.
   - Popups, the launcher, the lock screen and move/resize grabs keep
     focus.
   - The same rule across monitors.
@@ -292,6 +292,15 @@ change this file without the owner's approval.
 - Typing guard (interim until E5): a window mapping within 377 ms of a keystroke delivered to a client maps unfocused. Keybinds and modifier keys alone are not typing. Only a keybind that spawns a client exempts the first window to map within 13 s; a keystroke typed before that map cancels it.
 - Launches and the typing guard (owner, 2026-12-13): a window started with a valid activation token from the shell takes focus when it maps, whatever was typed before or after; windows with no token keep the guard. Only key presses are typing (a release is not). Settings started through the shell (sash-wm spawns it, no token) is exempt like a spawning keybind.
 - Details, measurements and targets: docs/plan.md (M19a).
+- The pointer follows focus moves (owner, 2026-12-20; superseding "no pointer warp"): when
+  mod+arrows (the tiled focus move, also across monitors) or mod+Ctrl+arrows give the
+  keyboard to another window, the pointer goes to the centre of that window's visible
+  rectangle (the part inside the usable area). It is no real motion: focus follows the
+  cursor never acts on it; the client under it gets enter and motion as with the pointer
+  refresh. Not when the focus did not change, while a pointer lock or confinement holds
+  the pointer, during a grab, or while locked. DRM moves the cursor; nested only sash-wm's
+  pointer moves, not the host's cursor (known limit). Alt+Tab, mod+1..9 and closing a
+  window leave the pointer. Details: docs/plan.md ("The pointer follows focus moves").
 
 ## M19b, placement at the pointer (owner)
 
@@ -1345,6 +1354,10 @@ change this file without the owner's approval.
   window's fullscreen. Closing a fullscreen window restores the layout.
 - Snap keybinds: mod+Left/Right/Up/Down, by the state table in
   docs/plan.md (owner-approved).
+- Snap keybinds from quarters (owner, 2026-12-20): the arrow toward the side edge a
+  quarter touches takes that whole side (top-left + Left: left half), and Down from a
+  top quarter goes to the bottom quarter below it, then the half, then restore. The
+  updated table: docs/plan.md (M5, "Keybind state table").
 - Owner decisions (M5):
   - The top zone is a maximized snap: a whole-output rectangle with the
     xdg maximized state, normal stacking, not ended by focus changes.
@@ -2555,7 +2568,9 @@ change this file without the owner's approval.
     crates are approved, and sash-ui moves to tiny-skia 0.12.0. Icons
     (hicolor, Adwaita, any theme) are looked up in /usr/share/icons and
     /usr/share/pixmaps only (root-owned; per-user and Flatpak icons show
-    the fallback: known limit). png 0.18 becomes a normal dependency of
+    the fallback: known limit; superseded, owner 2026-12-14 and 2026-12-20:
+    Flatpak's exports, the user's own icon folders and checked absolute paths,
+    see "Icons everywhere"). png 0.18 becomes a normal dependency of
     sash-ui for PNG icons (no new crate); XPM is not supported. The time
     budget: caps on input size, element count, nesting and canvas size
     bound the work; parsing and drawing are each timed, and an icon over
@@ -2898,6 +2913,76 @@ change this file without the owner's approval.
 - A dock's "Move to workspace N" lists its own monitor's workspaces and leaves out only the
   window's current one, and only when the window is on that monitor (owner, 2026-12-20).
 
+## Icons everywhere (owner, 2026-12-20)
+
+- One app and icon resolver in sash-ui (`icon::resolve`, `Apps::for_app_id`,
+  `Apps::for_program`, `Apps::for_stream`) for every place that shows an app: the dock,
+  the switchers, the launcher, desktop shortcuts, quick settings and Settings > Sound,
+  Settings' Apps, defaults, Notifications and Updates, the lock screen's media card and
+  notification cards, notification banners (through the desktop-entry hint), the dock
+  menu's actions and System monitor.
+- A window's app, ignoring case, by the first rule that finds one: the desktop file id,
+  StartupWMClass, the id's last dotted part, the app id's last dotted part as the id,
+  Exec's or TryExec's program (never a launcher such as env or flatpak); within a rule a
+  shown entry before a NoDisplay one, then one with an Icon=, then scan order.
+- An app playing sound: its stream's `pipewire.access.portal.app_id`, `application.id`,
+  `application.process.binary`, then its shown name; read by `wpctl inspect` on the node
+  and its client once per stream, on the shell's system thread, keeping only those keys
+  and `application.icon-name`/`icon_name` (never media.name). Client text, never logged.
+- Icon folders: `~/.icons` and `$XDG_DATA_HOME/icons` first (the user's own files),
+  /usr/share/icons, the other `$XDG_DATA_DIRS/*/icons` only when both are root's, then
+  Flatpak's exports, then /usr/share/pixmaps. Same caps and budgets.
+- The fallback chain before the generic glyph: the Icon= name, `<name>-symbolic`
+  (tinted), the name less its last `-part` again and again, the main category's generic
+  icon (Categories=), the theme's `application-x-executable`, then Sash's own glyph. A
+  window of no installed app first tries its app id (as given, then lowercase) as names.
+  Looks: an app whose icon is missing now shows Adwaita's coloured program icon instead
+  of Sash's glyph.
+- Absolute Icon= paths: .png or .svg only (never .xpm), no "..", links resolved, a
+  regular file, inside a root-owned icon root or system data directory, or inside the
+  user's data home and owned by the user, on the same filesystem as that folder; then
+  its file name is tried as a name.
+- The icon folders' listings, index files and misses are read again whenever the app
+  list is (an app installed while the shell runs gets its icon) and on a theme change.
+- Later, not built: icons a window sends (xdg-toplevel-icon, X11 _NET_WM_ICON) and
+  matching a window by its launch token.
+
+## Monitor brightness (owner, 2026-12-20)
+
+- docs/brightness-investigation.md, the owner's answers as recommended. External monitors
+  over DDC/CI from sash-shell (i2c-dev through nix's ioctl macros, no new crate; on the
+  "sash-ddc" threads), a laptop's panel through logind as before, and every other display
+  with a colour ramp dimmed by sash-wm in software.
+- Permission (option c): data/udev/60-sash-ddc.rules gives the user at the seat (uaccess)
+  the I2C buses of display controllers only (`ATTRS{class}=="0x03*"`), with
+  data/modules-load/sash-i2c-dev.conf loading i2c-dev; tools/install-sash.sh installs both
+  under /usr/lib and applies them when new or changed. Never the SMBus. Claude never runs
+  sudo for it.
+- A display's bus: its `ddc` link, then its DP AUX adapters; on NVIDIA (no links) the
+  card's adapters are read for their EDID, which must equal the connector's. Two connected
+  displays with the same EDID are never guessed (software dimming). Nothing about buses is
+  stored. The EDID and anything a monitor says are client text: never logged or recorded;
+  logs name only the connector and the bus number.
+- Keys under "monitors": `monitor.<connector>.brightness` (5 to 100 in steps of 5) and
+  `.brightness_via` (ddc, backlight, software, none). Only the shell sets `brightness_via`
+  (a claim; "software" hands it back); sash-wm sends the claim, else software where a ramp
+  exists, else none, and drops the shell's claims when its connection closes. DDC and
+  backlight values are relayed, kept in memory only; the software value is saved per
+  connector across logins (100 is not stored). `monitor.brightness_read` (Settings only,
+  relayed, never stored) asks the shell to read the monitors again (the Displays page
+  opening); quick settings opening does the same. Never polled.
+- Software dimming: the ramp's factor k = (p/100)^(1/2.2), multiplied into the night light
+  ramp; used only where neither DDC/CI nor a backlight drives the display.
+- The shell writes a monitor at most once every 250 ms, the newest value wins and the last
+  one is always written; three failed transactions in a row hand it back to software
+  dimming until it is plugged in again.
+- The brightness keys move every display by 5%, each kept within 5 to 100; the indicator
+  shows the display with the last input. Quick settings' bar is the dock's display; an
+  arrow lists the others (docs/design.md PROPOSAL). Settings > Displays has a Brightness
+  row per display with a line saying how it works.
+- Only the owner's hardware run verifies the real buses (which NVIDIA bus answers, whether
+  the monitor answers VCP 0x10).
+
 ## Drives everywhere (owner, 2026-12-19)
 
 - Files' Devices shows every block with a filesystem, internal partitions too, except system
@@ -3053,6 +3138,10 @@ change this file without the owner's approval.
     "Scale S2 and S3")
   - orientation, `monitor.transform` (normal, 90, 180, 270; default normal; owner,
     2026-12-19, "Orientation")
+  - brightness, under "monitors": `monitor.<connector>.brightness` (5 to 100, steps of 5;
+    default 100; saved only for software dimming) and `monitor.<connector>.brightness_via`
+    (ddc, backlight, software, none; set by the shell only) (owner, 2026-12-20, "Monitor
+    brightness")
   - scroll speed, `pointer.scroll_speed` (50, 75, 100, 150, 200, 300 percent; default
     100; owner, 2026-12-19): sash-wm scales every client's scrolling (wheel and
     touchpad), Sash's apps, other apps and X11 apps alike; mod+scroll reads it unscaled

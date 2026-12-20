@@ -15,7 +15,6 @@ use std::{
 };
 
 use crate::desktop::{self, DesktopEntry};
-#[cfg(test)]
 use sash_text::ClientText;
 
 /// The pinned apps until the settings protocol keeps a list: the first installed
@@ -523,8 +522,16 @@ impl Apps {
         self.pinned.retain(|&p| p != index);
     }
 
-    /// The entry a window belongs to, by its app id: the desktop file id without
-    /// ".desktop", its StartupWMClass, or its last dotted part, ignoring case.
+    /// The entry a window belongs to, by its app id (owner, 2026-12-20, "Icons
+    /// everywhere"), ignoring case, by the first rule that finds one:
+    /// 1. the desktop file id without ".desktop";
+    /// 2. its StartupWMClass;
+    /// 3. the desktop file id's last dotted part ("org.gnome.Foo" for "foo");
+    /// 4. the app id's last dotted part as the desktop file id ("foo" for "org.x.Foo");
+    /// 5. the program its Exec or TryExec starts (not a launcher such as `env`).
+    ///
+    /// Of several entries a rule finds, one shown in the launcher wins over a NoDisplay
+    /// one, then one with an `Icon=`, then the first in scan order.
     pub fn for_app_id(&self, app_id: &str) -> Option<usize> {
         if app_id.is_empty() {
             return None;
@@ -535,20 +542,66 @@ impl Apps {
                 .unwrap_or(&e.id)
                 .to_ascii_lowercase()
         };
+        let last = wanted.rsplit('.').next().filter(|_| wanted.contains('.'));
+        let rules: [&dyn Fn(&DesktopEntry) -> bool; 5] = [
+            &|e| stem(e) == wanted,
+            &|e| {
+                e.startup_wm_class
+                    .as_deref()
+                    .is_some_and(|c| c.eq_ignore_ascii_case(app_id))
+            },
+            &|e| stem(e).rsplit('.').next() == Some(wanted.as_str()),
+            &|e| last.is_some_and(|l| stem(e) == l),
+            &|e| !is_launcher(&wanted) && entry_programs(e).any(|p| p == wanted),
+        ];
+        rules.iter().find_map(|rule| self.best(|e| rule(e)))
+    }
+
+    /// The preferred entry `matches` finds: shown in the launcher, then with an icon,
+    /// then the first.
+    fn best(&self, matches: impl Fn(&DesktopEntry) -> bool) -> Option<usize> {
         self.entries
             .iter()
-            .position(|e| stem(e) == wanted)
+            .enumerate()
+            .filter(|(_, e)| matches(e))
+            .min_by_key(|(i, e)| (e.no_display, e.icon.is_none(), *i))
+            .map(|(i, _)| i)
+    }
+
+    /// The entry whose program (Exec's or TryExec's, or its StartupWMClass) is
+    /// `program` (a path or a name; ignoring case), with the preference of
+    /// [`Apps::for_app_id`]. Launchers (`env`, `flatpak`, shells, interpreters) match
+    /// nothing.
+    pub fn for_program(&self, program: &str) -> Option<usize> {
+        let program = base_name(program).to_ascii_lowercase();
+        if program.is_empty() || is_launcher(&program) {
+            return None;
+        }
+        self.best(|e| {
+            entry_programs(e).any(|p| p == program)
+                || e.startup_wm_class
+                    .as_deref()
+                    .is_some_and(|c| c.eq_ignore_ascii_case(&program))
+        })
+    }
+
+    /// The entry an app playing sound belongs to, by what its stream says about itself
+    /// (client text, compared only): the Flatpak id the PipeWire portal gave it, its
+    /// `application.id`, its program, then its shown name (an entry's Name, desktop
+    /// file id or StartupWMClass, ignoring case).
+    pub fn for_stream(&self, stream: &StreamIdentity, name: &ClientText) -> Option<usize> {
+        let by_id = |id: &Option<String>| id.as_deref().and_then(|id| self.for_app_id(id));
+        by_id(&stream.portal_app_id)
+            .or_else(|| by_id(&stream.app_id))
+            .or_else(|| stream.binary.as_deref().and_then(|b| self.for_program(b)))
             .or_else(|| {
-                self.entries.iter().position(|e| {
-                    e.startup_wm_class
-                        .as_deref()
-                        .is_some_and(|c| c.eq_ignore_ascii_case(app_id))
+                let same =
+                    |t: &str| ClientText::from(t).cmp_caseless(name) == std::cmp::Ordering::Equal;
+                self.best(|e| {
+                    e.name.cmp_caseless(name) == std::cmp::Ordering::Equal
+                        || same(e.id.trim_end_matches(".desktop"))
+                        || e.startup_wm_class.as_deref().is_some_and(same)
                 })
-            })
-            .or_else(|| {
-                self.entries
-                    .iter()
-                    .position(|e| stem(e).rsplit('.').next() == Some(wanted.as_str()))
             })
     }
 
@@ -559,6 +612,74 @@ impl Apps {
             .collect();
         out.sort_by(|&a, &b| self.entries[a].name.cmp_caseless(&self.entries[b].name));
         out
+    }
+}
+
+/// Programs that start other programs: never an app's identity.
+pub const LAUNCHERS: &[&str] = &[
+    "sh",
+    "bash",
+    "dash",
+    "zsh",
+    "fish",
+    "env",
+    "flatpak",
+    "bwrap",
+    "python",
+    "python3",
+    "perl",
+    "ruby",
+    "node",
+    "java",
+    "gjs",
+    "electron",
+    "xdg-open",
+    "sudo",
+    "systemd",
+    "pipewire",
+    "wine",
+    "wine64",
+    "gamescope",
+    "flatpak-spawn",
+    "dbus-launch",
+    "nohup",
+    "setsid",
+];
+
+fn is_launcher(program: &str) -> bool {
+    LAUNCHERS.contains(&program)
+}
+
+fn base_name(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
+/// The programs an entry starts, lowercase base names: Exec's program and TryExec.
+pub fn entry_programs(e: &DesktopEntry) -> impl Iterator<Item = String> + '_ {
+    [Some(e.exec.program()), e.try_exec.as_deref()]
+        .into_iter()
+        .flatten()
+        .map(|p| base_name(p).to_ascii_lowercase())
+        .filter(|p| !p.is_empty() && !is_launcher(p))
+}
+
+/// What an app playing sound says about itself (PipeWire properties; client text,
+/// never logged: no `Debug` output of the values). Never its media name.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct StreamIdentity {
+    /// `pipewire.access.portal.app_id`: set by PipeWire for a Flatpak app.
+    pub portal_app_id: Option<String>,
+    /// `application.id`.
+    pub app_id: Option<String>,
+    /// `application.icon-name` (or `application.icon_name`).
+    pub icon_name: Option<String>,
+    /// `application.process.binary`.
+    pub binary: Option<String>,
+}
+
+impl std::fmt::Debug for StreamIdentity {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("StreamIdentity(..)")
     }
 }
 

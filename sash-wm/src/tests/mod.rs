@@ -3,6 +3,7 @@
 //! End-to-end tests: a real wayland-client talks to sash-wm over a socket.
 
 mod arrangement;
+mod brightness;
 mod calculator;
 mod capture;
 mod client;

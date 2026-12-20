@@ -3605,6 +3605,24 @@ mod tests {
         assert!(layout.snap_key(id(2), Direction::Right));
         assert_eq!(snapped(&layout, 2), Some(ZoneId::RIGHT));
         assert!(!layout.is_maximized(id(2)));
+        // Quarters (owner, 2026-12-20): Right from the top-right quarter takes the
+        // right half; Down from it goes to the bottom-right quarter, then the half,
+        // then restores.
+        assert!(layout.snap_key(id(2), Direction::Up));
+        assert_eq!(snapped(&layout, 2), Some(ZoneId::TOP_RIGHT));
+        assert!(layout.snap_key(id(2), Direction::Right));
+        assert_eq!(snapped(&layout, 2), Some(ZoneId::RIGHT));
+        assert!(layout.snap_key(id(2), Direction::Up));
+        assert!(layout.snap_key(id(2), Direction::Down));
+        assert_eq!(snapped(&layout, 2), Some(ZoneId::BOTTOM_RIGHT));
+        assert!(layout.snap_key(id(2), Direction::Right));
+        assert_eq!(snapped(&layout, 2), Some(ZoneId::RIGHT));
+        assert!(layout.snap_key(id(2), Direction::Right));
+        assert_eq!(snapped(&layout, 2), Some(ZoneId::BOTTOM_RIGHT));
+        assert!(layout.snap_key(id(2), Direction::Down));
+        assert_eq!(snapped(&layout, 2), Some(ZoneId::RIGHT));
+        assert!(layout.snap_key(id(2), Direction::Down));
+        assert_eq!(snapped(&layout, 2), None);
         layout.check_invariants();
     }
 

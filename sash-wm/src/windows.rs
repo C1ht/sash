@@ -2534,6 +2534,18 @@ impl Sash {
         })
     }
 
+    /// After a keyboard focus move: the pointer goes to the newly focused window when
+    /// the focus changed and `follow` (asked before the move) allows it.
+    fn pointer_after_focus_move(&mut self, before: Option<WindowId>, follow: bool) {
+        let after = self.windows.focused();
+        if follow
+            && after != before
+            && let Some(id) = after
+        {
+            self.pointer_follows_focus(id);
+        }
+    }
+
     /// Runs a keybind action.
     pub fn run_action(&mut self, action: Action) {
         let start = Instant::now();
@@ -2596,7 +2608,12 @@ impl Sash {
                     self.refresh_window_list();
                 }
             }
-            Action::FocusMonitor(direction) => self.focus_monitor_toward(direction),
+            Action::FocusMonitor(direction) => {
+                // The pointer follows the keyboard (owner, 2026-12-20).
+                let follow = self.pointer_may_follow_focus();
+                self.focus_monitor_toward(direction);
+                self.pointer_after_focus_move(focused, follow);
+            }
             Action::ToggleSplit => {
                 if self.windows.layout.toggle_split() {
                     self.arrange();
@@ -2660,7 +2677,10 @@ impl Sash {
                 // A tiled window moves focus, maximized or not (owner, after L2), also
                 // across monitors (M1.4); a floating one snaps.
                 if layout.mode(id) == Some(Mode::Tiled) {
+                    // The pointer follows the keyboard (owner, 2026-12-20).
+                    let follow = self.pointer_may_follow_focus();
                     self.focus_tile_toward(id, direction);
+                    self.pointer_after_focus_move(focused, follow);
                 } else if self.windows.layout.snap_key(id, direction) {
                     self.arrange();
                 }

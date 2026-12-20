@@ -30,11 +30,11 @@ use std::{
 };
 
 use sash_ui::{
-    Align, IconName, IconSource, Insets, Node, NodeId, Paint, Size, TextStyle, Ui, UiEvent,
+    Align, IconSource, Insets, Node, NodeId, Paint, Size, TextStyle, Ui, UiEvent,
     app::OutputId,
     controls,
     geometry::Rect,
-    icon::{IconLoader, Symbol, SymbolIcon, ThemedIcon},
+    icon::{IconLoader, Symbol, SymbolIcon},
     theme::{Surface, TextLevel, Theme},
     tree::Painter,
     ui::radius,
@@ -718,8 +718,7 @@ impl Menu {
                 action
                     .icon
                     .as_deref()
-                    .and_then(|icon| IconName::parse(icon.as_bytes()).ok())
-                    .map(|name| ThemedIcon::new(loader.clone(), name) as Rc<dyn IconSource>)
+                    .map(|icon| sash_ui::icon::named_icon(&loader, icon))
             };
             self.glyph_row(
                 glyph,

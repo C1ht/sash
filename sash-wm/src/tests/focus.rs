@@ -158,7 +158,9 @@ fn window_to_window_and_gap_to_window() {
     });
 }
 
-/// A keyboard focus move stays while the pointer moves inside the window it is in.
+/// A keyboard focus move stays while the pointer moves inside the window it is in. (A
+/// keyboard focus change that leaves the pointer where it is, as Alt+Tab does; mod+arrows
+/// take the pointer along since 2026-12-20.)
 #[test]
 fn a_keyboard_focus_move_stays_until_the_pointer_enters_another_window() {
     let mut harness = following();
@@ -166,7 +168,7 @@ fn a_keyboard_focus_move_stays_until_the_pointer_enters_another_window() {
     harness.run_with_remote(move |server| {
         let (_c1, _w1, _c2, _w2) = two(&socket);
         assert_eq!(focus_at(&server, 100.0, 300.0), Some(1));
-        server.on_server(|h| h.chord(&[ALT, RIGHT]));
+        server.on_server(|h| h.server.state.focus_window(WindowId(2)));
         assert_eq!(focus(&server), Some(2));
         for (x, y) in [(150.0, 300.0), (10.0, 10.0), (399.0, 599.0)] {
             assert_eq!(focus_at(&server, x, y), Some(2), "inside 1 at {x},{y}");
@@ -397,8 +399,10 @@ fn closing_the_focused_window_uses_the_fallback_until_the_pointer_enters() {
         let mut c3 = TestClient::connect(&socket);
         let w3 = c3.map_window(); // 1 | (2 / 3)
         assert_eq!(focus_at(&server, 100.0, 300.0), Some(1));
-        server.on_server(|h| h.chord(&[ALT, RIGHT]));
-        assert_eq!(focus(&server), Some(3), "the most recent neighbour");
+        // The keyboard to 3 with the pointer left in 1 (mod+arrows would take the
+        // pointer along since 2026-12-20).
+        server.on_server(|h| h.server.state.focus_window(WindowId(3)));
+        assert_eq!(focus(&server), Some(3));
         c3.destroy(w3);
         c3.roundtrip();
         server.on_server(|h| {
@@ -912,4 +916,79 @@ fn keys_let_go_while_switched_away_are_forgotten_on_return() {
     h.server.state.forget_held_input();
     assert!(h.server.state.keybinds.swallowed.is_empty());
     assert!(h.server.state.windows.swallowed_buttons.is_empty());
+}
+
+fn pointer_at(server: &Remote) -> (f64, f64) {
+    let (tx, rx) = mpsc::channel();
+    server.on_server(move |h| {
+        let at = h
+            .server
+            .state
+            .seat
+            .get_pointer()
+            .unwrap()
+            .current_location();
+        let _ = tx.send((at.x, at.y));
+    });
+    rx.recv().unwrap()
+}
+
+/// mod+arrows between tiles take the pointer to the centre of the newly focused
+/// window's visible rectangle (owner, 2026-12-20): its client gets the pointer, and the
+/// move is no real motion (focus follows the cursor never acts on it, nor on a later
+/// motion that stays inside that window).
+#[test]
+fn the_pointer_follows_a_tiled_focus_move() {
+    let mut harness = following();
+    harness.server.state.windows.layout.set_gaps(Gaps::DEFAULT);
+    let socket = harness.socket_path();
+    harness.run_with_remote(move |server| {
+        let (mut c1, w1, mut c2, w2) = two(&socket);
+        // Visible: 1 is x 13..396, 2 is x 404..787, both y 13..587.
+        assert_eq!(focus_at(&server, 100.0, 300.0), Some(1));
+        settle(&mut [&mut c1, &mut c2]);
+        assert_eq!(c1.events.pointer_focus, Some(w1.surface.id()));
+        server.on_server(|h| h.chord(&[ALT, RIGHT]));
+        assert_eq!(focus(&server), Some(2));
+        assert_eq!(pointer_at(&server), (595.5, 300.0), "the centre of 2");
+        settle(&mut [&mut c1, &mut c2]);
+        assert_eq!(c2.events.pointer_focus, Some(w2.surface.id()), "entered");
+        assert_ne!(c1.events.pointer_focus, Some(w1.surface.id()), "left");
+        server.on_server(|h| h.chord(&[ALT, LEFT]));
+        assert_eq!(focus(&server), Some(1));
+        assert_eq!(pointer_at(&server), (204.5, 300.0), "the centre of 1");
+        settle(&mut [&mut c1, &mut c2]);
+        assert_eq!(c1.events.pointer_focus, Some(w1.surface.id()));
+        // The keyboard goes to 2 without the pointer (as Alt+Tab would); a real motion
+        // that stays inside 1, where the pointer was put, enters nothing.
+        server.on_server(|h| h.server.state.focus_window(WindowId(2)));
+        assert_eq!(
+            focus_at(&server, 210.0, 310.0),
+            Some(2),
+            "no window entered"
+        );
+        assert_eq!(focus_at(&server, 600.0, 300.0), Some(2));
+        assert_eq!(focus_at(&server, 100.0, 300.0), Some(1), "entering 1 does");
+    });
+}
+
+/// No target, no move: mod+arrows that focus nothing new leave the pointer alone, and a
+/// floating window's mod+arrows (snap keys) never move it.
+#[test]
+fn no_focus_change_leaves_the_pointer() {
+    let mut harness = following();
+    let socket = harness.socket_path();
+    harness.run_with_remote(move |server| {
+        let mut c1 = TestClient::connect(&socket);
+        let _w1 = c1.map_window();
+        assert_eq!(focus_at(&server, 100.0, 100.0), Some(1));
+        for key in [LEFT, RIGHT, UP] {
+            server.on_server(move |h| h.chord(&[ALT, key]));
+            assert_eq!(focus(&server), Some(1));
+            assert_eq!(pointer_at(&server), (100.0, 100.0), "alone: stays");
+        }
+        server.on_server(|h| h.chord(&[ALT, F]));
+        server.on_server(|h| h.chord(&[ALT, LEFT]));
+        assert_eq!(pointer_at(&server), (100.0, 100.0), "a snap: stays");
+    });
 }

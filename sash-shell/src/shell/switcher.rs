@@ -37,10 +37,10 @@ impl Shell {
             .iter()
             .map(|w| {
                 let known = self.windows.values().find(|v| v.identifier == w.identifier);
-                let app = known.and_then(|v| self.apps.for_app_id(&v.app_id));
+                let app_id = known.map_or("", |v| v.app_id.as_str());
                 Entry {
                     title: known.map(|v| v.title.clone()).unwrap_or_default(),
-                    icon: self.dock().icon_for(&self.apps, app),
+                    icon: self.dock().window_icon(&self.apps, app_id),
                     size: (w.width, w.height),
                 }
             })

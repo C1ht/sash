@@ -231,7 +231,7 @@ impl SettingsApp {
             }
             let row = self.ui.add(group, self.row_node());
             let icon = self
-                .stream_icon(&stream.name)
+                .stream_icon(stream)
                 .unwrap_or_else(|| self.symbol(Symbol::App));
             let muted = stream.level.is_some_and(|l| l.muted);
             let mut plate = Node::stack()
@@ -285,31 +285,16 @@ impl SettingsApp {
         }
     }
 
-    /// An app's icon for its stream, as quick settings finds it: the installed app
-    /// whose name, desktop id or window class is the stream's name (case ignored).
-    /// Names are client text, compared only.
-    fn stream_icon(&self, name: &sash_text::ClientText) -> Option<Rc<dyn sash_ui::IconSource>> {
+    /// An app's icon for its stream, as quick settings finds it (the shared resolver,
+    /// owner 2026-12-20). Names are client text, compared only.
+    fn stream_icon(&self, stream: &audio::Stream) -> Option<Rc<dyn sash_ui::IconSource>> {
         let apps = &self.apps_data.as_ref()?.apps;
-        let same = |t: &str| {
-            sash_text::ClientText::from(t).cmp_caseless(name) == std::cmp::Ordering::Equal
-        };
-        let (index, entry) = apps.entries.iter().enumerate().find(|(_, e)| {
-            e.name.cmp_caseless(name) == std::cmp::Ordering::Equal
-                || same(e.id.trim_end_matches(".desktop"))
-                || e.startup_wm_class.as_deref().is_some_and(same)
-        })?;
-        match sash_ui::icon::AppIcon::of(apps, index) {
-            Some(own) => Some(own.source()),
-            None => entry
-                .icon
-                .as_deref()
-                .filter(|n| !n.starts_with('/'))
-                .and_then(|n| sash_ui::icon::IconName::parse(n.as_bytes()).ok())
-                .map(|name| {
-                    sash_ui::icon::ThemedIcon::new(self.loader.clone(), name)
-                        as Rc<dyn sash_ui::IconSource>
-                }),
-        }
+        Some(sash_ui::icon::stream_icon(
+            &self.loader,
+            apps,
+            &stream.identity,
+            &stream.name,
+        ))
     }
 }
 

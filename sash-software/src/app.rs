@@ -172,8 +172,8 @@ struct FileIcon {
 }
 
 impl IconSource for FileIcon {
-    fn raster(&self, px: u32, scale: f32) -> Option<Rc<IconRaster>> {
-        let px = (px as f32 * scale).round() as u32;
+    /// `px` is already in device pixels (the output's scale is in it).
+    fn raster(&self, px: u32, _scale: f32) -> Option<Rc<IconRaster>> {
         let mut loader = self.loader.borrow_mut();
         Some(match &self.path {
             Some(path) => loader.app_file(path, px),

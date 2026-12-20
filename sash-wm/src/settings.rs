@@ -1009,6 +1009,7 @@ impl Settings {
                 ("position", &saved.position),
                 ("default_mode", &saved.default_mode),
                 ("dock_position", &saved.dock_position),
+                (crate::brightness::FIELD, &saved.brightness),
             ] {
                 if !value.is_empty() {
                     text.push_str(&format!("monitor.{connector}.{field}={value}\n"));
@@ -1038,6 +1039,9 @@ pub struct OutputSaved {
     pub position: String,
     pub default_mode: String,
     pub dock_position: String,
+    /// The software brightness (brightness.rs; owner, 2026-12-20): "5" to "95"; empty
+    /// for 100 or a display the shell drives (DDC/CI or a backlight keep their own).
+    pub brightness: String,
 }
 
 impl Default for OutputSaved {
@@ -1049,6 +1053,7 @@ impl Default for OutputSaved {
             position: String::new(),
             default_mode: String::new(),
             dock_position: String::new(),
+            brightness: String::new(),
         }
     }
 }
@@ -1103,6 +1108,9 @@ impl Settings {
             "position" => crate::monitors::parse_position(value).is_some(),
             "default_mode" => parse_mode(value).is_some(),
             "dock_position" => parse_dock_position(value).is_some(),
+            crate::brightness::FIELD => {
+                crate::brightness::parse_percent(value).is_some_and(|p| p < 100)
+            }
             _ => return false,
         };
         if valid && let Some(saved) = self.monitor_output_mut(connector) {
@@ -1112,6 +1120,7 @@ impl Settings {
                 "position" => saved.position = value.into(),
                 "default_mode" => saved.default_mode = value.into(),
                 "dock_position" => saved.dock_position = value.into(),
+                crate::brightness::FIELD => saved.brightness = value.into(),
                 _ => saved.transform = value.into(),
             }
         }
@@ -1242,6 +1251,8 @@ impl Sash {
             self.apply_setting(key);
         }
         self.apply_kept_monitor();
+        // Each display's software brightness on its ramp (brightness.rs).
+        self.apply_all_brightness();
     }
 
     /// The kept scale (Scale S3; debug builds: SASH_DEBUG_SCALE wins) and the kept
@@ -1522,6 +1533,16 @@ impl Dispatch<SashSettingsV1, ()> for Sash {
                     }
                     return;
                 }
+                // Brightness (brightness.rs): relayed for the displays the shell
+                // drives, the software dimming for the rest.
+                if crate::brightness::is_key(&key) {
+                    if let Err(reason) =
+                        state.brightness_request(crate::trust::role_of(client), &key, &value)
+                    {
+                        resource.refused(key, reason);
+                    }
+                    return;
+                }
                 // The monitor's mode goes through its trial (display_mode.rs).
                 if key.starts_with("monitor.")
                     || key == crate::display_mode::MONITORS_KEY
@@ -1581,7 +1602,11 @@ impl Dispatch<SashSettingsV1, ()> for Sash {
 fn may_set(role: Option<Role>, key: &str) -> bool {
     match role {
         Some(Role::Settings) => true,
-        Some(Role::Shell) => SHELL_KEYS.contains(&key),
+        // The shell drives monitors' brightness (brightness.rs checks which key).
+        Some(Role::Shell) => {
+            SHELL_KEYS.contains(&key)
+                || (crate::brightness::is_key(key) && key != crate::brightness::READ_KEY)
+        }
         Some(Role::Gallery) => GALLERY_KEYS.contains(&key),
         _ => false,
     }

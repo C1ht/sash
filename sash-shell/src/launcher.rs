@@ -43,7 +43,7 @@ use sash_text::ClientText;
 use sash_ui::{
     AccessRole, Align, Damage, Input, Insets, Key, Node, NodeId, Paint, Pointer, Size, TextStyle,
     Ui, UiEvent, View,
-    icon::{IconLoader, IconName, IconSource, Symbol, SymbolIcon, ThemedIcon},
+    icon::{IconLoader, IconSource, Symbol, SymbolIcon},
     theme::{Overlay, Surface, TextLevel, Theme},
 };
 
@@ -365,19 +365,8 @@ impl Launcher {
     }
 
     fn icon(&self, apps: &Apps, index: usize) -> Rc<dyn IconSource> {
-        // Sash's own apps have their own icons (owner, 2026-12-15).
-        if let Some(icon) = sash_ui::icon::AppIcon::of(apps, index) {
-            return icon.source();
-        }
-        match apps.entries[index]
-            .icon
-            .as_deref()
-            .filter(|n| !n.starts_with('/'))
-            .and_then(|n| IconName::parse(n.as_bytes()).ok())
-        {
-            Some(name) => ThemedIcon::new(self.loader.clone(), name),
-            None => SymbolIcon::new(self.loader.clone(), Symbol::App),
-        }
+        // The shared resolver (owner, 2026-12-15 and 2026-12-20).
+        sash_ui::icon::app_icon(&self.loader, apps, index)
     }
 
     fn symbol(&self, symbol: Symbol) -> Rc<dyn IconSource> {

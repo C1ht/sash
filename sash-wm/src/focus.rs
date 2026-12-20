@@ -333,6 +333,99 @@ impl Sash {
 }
 
 impl Sash {
+    /// Whether a keyboard focus move may take the pointer along (owner, 2026-12-20):
+    /// not while locked, while a grab owns the pointer, or while a pointer lock or
+    /// confinement holds it (it stays where the app keeps it). Asked before the focus
+    /// moves, as the constraint ends with the focus.
+    pub fn pointer_may_follow_focus(&self) -> bool {
+        !self.session_lock.active()
+            && !self.pointer_lock.constrained()
+            && self
+                .seat
+                .get_pointer()
+                .is_some_and(|pointer| !pointer.is_grabbed())
+    }
+
+    /// mod+arrows and mod+Ctrl+arrows moved the keyboard to window `id` (owner,
+    /// 2026-12-20): the pointer goes to the centre of its visible rectangle (the part
+    /// inside the usable area if it is partly outside). Never a real motion: focus
+    /// follows the cursor ignores it, the moved flag stays, and the client under the
+    /// new position gets enter and motion as with a pointer refresh. On DRM the cursor
+    /// moves with it; nested, only sash-wm's pointer moves (the host's cursor stays:
+    /// known limit).
+    pub fn pointer_follows_focus(&mut self, id: WindowId) {
+        let Some(m) = self.windows.monitor_of(id) else {
+            return;
+        };
+        let monitor = self.windows.monitor(m);
+        let Some(shown) = monitor.layout.shown_rect(id) else {
+            return;
+        };
+        let area = monitor.layout.area();
+        // The part inside the usable area; none (wholly outside): the nearest point.
+        let (x0, x1) = (shown.x.max(area.x), shown.right().min(area.right()));
+        let (y0, y1) = (shown.y.max(area.y), shown.bottom().min(area.bottom()));
+        let centre = |a: i32, b: i32, lo: i32, hi: i32| {
+            if a < b {
+                f64::from(a) + f64::from(b - a) / 2.0
+            } else {
+                f64::from(a.clamp(lo, hi - 1))
+            }
+        };
+        let local = (
+            centre(x0, x1, area.x, area.right()),
+            centre(y0, y1, area.y, area.bottom()),
+        );
+        let (x, y) = self.clamp_to_monitors(
+            local.0 + f64::from(monitor.origin.0),
+            local.1 + f64::from(monitor.origin.1),
+        );
+        let Some(pointer) = self.seat.get_pointer() else {
+            return;
+        };
+        let from = pointer.current_location();
+        let location: Point<f64, Logical> = (x, y).into();
+        if from == location {
+            return;
+        }
+        let (window, target) = self.pointer_hit(location);
+        self.focus.under = (self.focus.generation, window);
+        self.focus.target = target.clone();
+        // An absolute backend measures the next relative motion from here.
+        self.pointer_lock.forget_absolute();
+        let previous = pointer.current_focus();
+        let motion = MotionEvent {
+            location,
+            serial: SERIAL_COUNTER.next_serial(),
+            time: self.focus.last_time,
+        };
+        pointer.motion(self, target, &motion);
+        pointer.frame(self);
+        if pointer.current_focus() != previous {
+            self.pointer_focus_changed();
+        }
+        self.decoration_hover(location);
+        record!(self, "pointer_follows_focus", "window" => window);
+        let drawn = match self.cursor.image() {
+            CursorImageStatus::Surface(_) => true,
+            CursorImageStatus::Named(_) => self.draws_named_cursor,
+            CursorImageStatus::Hidden => false,
+        };
+        if drawn {
+            // The outputs the cursor leaves and enters.
+            if self.windows.monitors().len() == 1 {
+                self.request_redraw();
+            } else {
+                for at in [from, location] {
+                    if let Some(m) = self.windows.monitor_at(at.x, at.y) {
+                        self.request_redraw_on(m);
+                    }
+                }
+            }
+        }
+        self.schedule_pointer_constraint();
+    }
+
     /// Moves a pointer left outside the layout's logical output (it shrank on an axis:
     /// a new transform) to the nearest point inside it, as a refresh: never a real
     /// motion, so keyboard focus and the moved flag stay. Skipped while a grab owns the

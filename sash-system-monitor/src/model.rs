@@ -22,13 +22,6 @@ pub const FIRST_UID: u32 = 1000;
 /// nobody.
 pub const NOBODY: u32 = 65534;
 
-/// Program names that say nothing about the app they run (an interpreter, a sandbox):
-/// never matched to an app by name.
-const GENERIC: &[&str] = &[
-    "sh", "bash", "dash", "zsh", "fish", "env", "flatpak", "bwrap", "python", "python3", "perl",
-    "ruby", "node", "java", "gjs", "electron", "xdg-open", "sudo", "systemd",
-];
-
 /// The listed groups.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Group {
@@ -313,49 +306,25 @@ pub fn listed(uid: u32, own: u32) -> bool {
     uid == own || uid < FIRST_UID || uid == NOBODY
 }
 
-/// Matches processes to installed apps.
+/// Matches processes to installed apps, by the shared rules (owner, 2026-12-20, "Icons
+/// everywhere"): [`Apps::for_app_id`] for a Flatpak id, [`Apps::for_program`] for a
+/// program, looked up once per program name an entry names.
 pub struct Matcher {
     by_program: HashMap<String, usize>,
-}
-
-fn base_name(path: &str) -> &str {
-    path.rsplit('/').next().unwrap_or(path)
 }
 
 impl Matcher {
     pub fn new(apps: &Apps) -> Self {
         let mut by_program: HashMap<String, usize> = HashMap::new();
-        for (i, e) in apps.entries.iter().enumerate() {
-            if e.hidden {
-                continue;
-            }
-            let argv = e.command(&[]);
-            let mut names: Vec<String> = Vec::new();
-            if let Some(p) = argv.first() {
-                names.push(base_name(p).to_owned());
-            }
-            if let Some(t) = &e.try_exec {
-                names.push(base_name(t).to_owned());
-            }
-            if let Some(c) = &e.startup_wm_class {
-                names.push(c.clone());
-            }
+        for e in apps.entries.iter().filter(|e| !e.hidden) {
+            let names = sash_ui::apps::entry_programs(e)
+                .chain(e.startup_wm_class.iter().map(|c| c.to_ascii_lowercase()));
             for n in names {
-                let n = n.to_ascii_lowercase();
-                if n.is_empty() || GENERIC.contains(&n.as_str()) {
+                if by_program.contains_key(&n) {
                     continue;
                 }
-                // The first entry that names a program keeps it (a visible app before
-                // one hidden from the launcher).
-                let visible = !e.no_display;
-                match by_program.get(&n) {
-                    Some(&j) if visible && apps.entries[j].no_display => {
-                        by_program.insert(n, i);
-                    }
-                    Some(_) => {}
-                    None => {
-                        by_program.insert(n, i);
-                    }
+                if let Some(i) = apps.for_program(&n) {
+                    by_program.insert(n, i);
                 }
             }
         }
@@ -370,7 +339,7 @@ impl Matcher {
             return Some(i);
         }
         let program = String::from_utf8_lossy(&p.program()).to_ascii_lowercase();
-        if GENERIC.contains(&program.as_str()) {
+        if sash_ui::apps::LAUNCHERS.contains(&program.as_str()) {
             return None;
         }
         self.by_program.get(&program).copied()

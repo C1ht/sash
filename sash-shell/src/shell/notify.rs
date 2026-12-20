@@ -5,7 +5,7 @@
 //! right of the usable area; a press on an action asks for an activation token and
 //! sends it before the action (CLAUDE.md, "Notifications").
 
-use std::time::Duration;
+use std::{rc::Rc, time::Duration};
 
 use sash_ui::{
     Input, Pointer, View,
@@ -124,6 +124,7 @@ impl Shell {
                     };
                     let mut banner =
                         Banner::new(self.theme, self.glass(), self.loader.clone(), note);
+                    banner.set_app_icon(self.note_app_icon(note), note);
                     let size = banner.size();
                     // On the primary monitor (multi-monitor M1).
                     let mut spec = banner::spec(size, banner::EDGE);
@@ -144,7 +145,8 @@ impl Shell {
                     };
                     let note = note.clone();
                     if let Some(i) = self.banners.iter().position(|b| b.banner.id == id) {
-                        self.banners[i].banner.update(&note);
+                        let icon = self.note_app_icon(&note);
+                        self.banners[i].banner.set_app_icon(icon, &note);
                         self.refit_banner(i, ctl);
                     }
                 }
@@ -342,6 +344,57 @@ impl Shell {
             .unwrap_or_default()
     }
 
+    /// A notification's app icon by the shared resolver (owner, 2026-12-20): the theme
+    /// name it gave, then the icon of the app its `desktop-entry` hint (or its name read
+    /// as an id) finds, then that id as an icon name, then the generic icon. None for a
+    /// note that names neither (it shows no icon, as before) and for a picture.
+    pub(super) fn note_app_icon(
+        &self,
+        note: &crate::notifications::Note,
+    ) -> Option<Rc<dyn sash_ui::IconSource>> {
+        use crate::notifications::NoteIcon;
+        match &note.icon {
+            NoteIcon::Image { .. } => None,
+            NoteIcon::Name(name) => self.app_icon_of(Some(name), note.entry.as_deref()),
+            NoteIcon::None => self.app_icon_of(None, note.entry.as_deref()),
+        }
+    }
+
+    /// The icon for a theme name a note gave and the app id it names (see
+    /// [`Shell::note_app_icon`]).
+    pub(super) fn app_icon_of(
+        &self,
+        named: Option<&sash_ui::icon::IconName>,
+        id: Option<&str>,
+    ) -> Option<Rc<dyn sash_ui::IconSource>> {
+        use sash_ui::icon::resolve::{Chain, entry_chain};
+        if named.is_none() && id.is_none() {
+            return None;
+        }
+        let mut chain = Chain::new();
+        if let Some(name) = named {
+            chain.push_name(name);
+        }
+        match id.and_then(|id| self.apps.for_app_id(id)) {
+            Some(index) => {
+                if named.is_none()
+                    && let Some(own) = sash_ui::icon::AppIcon::of(&self.apps, index)
+                {
+                    return Some(own.source());
+                }
+                chain.extend(entry_chain(&self.loader.borrow(), &self.apps, index));
+            }
+            None => {
+                if let Some(id) = id {
+                    chain.name(id).generic();
+                } else {
+                    chain.generic();
+                }
+            }
+        }
+        Some(chain.source(&self.loader))
+    }
+
     pub(super) fn set_dnd(&mut self, on: bool, ctl: &mut Ctl) {
         self.do_not_disturb = on;
         let now = self.notify_now();
@@ -357,6 +410,8 @@ impl Shell {
             };
             self.banners[i].banner =
                 Banner::new(self.theme, self.glass(), self.loader.clone(), &note);
+            let icon = self.note_app_icon(&note);
+            self.banners[i].banner.set_app_icon(icon, &note);
             let pixels = self.banners[i].pixels;
             if pixels != (0, 0) {
                 View::configure(&mut self.banners[i].banner.ui, pixels);

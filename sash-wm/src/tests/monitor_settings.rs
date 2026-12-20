@@ -237,7 +237,9 @@ fn per_connector_lines_are_checked_and_capped() {
         "monitor.a/b.mode=automatic",
         "monitor..mode=automatic",
         "monitor.ABCDEFGHIJKLMNOPQ.mode=automatic",
-        "monitor.DP-1.brightness=5",
+        "monitor.DP-1.brightness=42",
+        "monitor.DP-1.brightness=100",
+        "monitor.DP-1.colour=5",
         "monitor.DP-1.mode=/etc/passwd",
     ] {
         assert!(Settings::parse(bad).monitor_outputs.is_empty(), "{bad}");

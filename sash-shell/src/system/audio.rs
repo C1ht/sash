@@ -10,7 +10,11 @@
 //! 2026-12-14) the "Streams" of that section that play to an output, and `get-volume`,
 //! `set-volume` and `set-mute` on a stream id `status` lists. Device and app names are
 //! client text, never logged; nothing else of `status` (the user and host in its first
-//! line) is kept. `inspect` is never run. The output is parsed strictly and read up to
+//! line) is kept. `inspect` runs once per new app stream (and once on its client) and
+//! only four properties are kept, for its icon (owner, 2026-12-20, "Icons everywhere"):
+//! `pipewire.access.portal.app_id`, `application.id`, `application.icon-name` (or
+//! `application.icon_name`) and `application.process.binary`; never `media.name` or
+//! anything else. They are client text, never logged. The output is parsed strictly and read up to
 //! OUTPUT_CAP bytes (STATUS_CAP for `status`); a run longer than TIMEOUT is killed (our
 //! own child, by its handle) and reaped. Runs only on the system thread, never the UI
 //! thread.
@@ -35,6 +39,10 @@ const STATUS_CAP: u64 = 64 * 1024;
 pub const ENDPOINTS: usize = 32;
 /// Apps playing sound kept (each costs one `get-volume` run, about 5 ms, per read).
 pub const STREAMS: usize = 16;
+/// At most this much of `wpctl inspect` is read.
+const INSPECT_CAP: u64 = 32 * 1024;
+/// A kept property's longest value (bytes); longer ones are dropped.
+pub const PROP_BYTES: usize = 255;
 
 /// The default output (speakers, headphones) or input (the microphone).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -98,6 +106,8 @@ pub struct Stream {
     /// PipeWire's object id (what `get-volume`, `set-volume` and `set-mute` take).
     pub id: u32,
     pub name: sash_text::ClientText,
+    /// What it says about itself (for its icon; client text).
+    pub identity: sash_ui::apps::StreamIdentity,
     /// Its volume (None: not read, or wpctl did not answer).
     pub level: Option<Level>,
 }
@@ -235,6 +245,7 @@ pub fn parse_status(output: &[u8]) -> Option<Endpoints> {
                             Stream {
                                 id,
                                 name: sash_text::ClientText::new(name.as_bytes()),
+                                identity: Default::default(),
                                 level: None,
                             },
                             false,
@@ -274,6 +285,48 @@ pub fn parse_status(output: &[u8]) -> Option<Endpoints> {
     }
     keep(&mut found, stream);
     Some(found)
+}
+
+/// The properties of `wpctl inspect` an app's icon is found by, and its client's id:
+/// lines `key = "value"` (a leading `*` marks a common key). Only the four keys are
+/// kept, each a quoted value of at most [`PROP_BYTES`] bytes with no control
+/// characters; everything else (the media name above all) is skipped unread.
+pub fn parse_inspect(output: &[u8]) -> (sash_ui::apps::StreamIdentity, Option<u32>) {
+    let mut found = sash_ui::apps::StreamIdentity::default();
+    let mut client = None;
+    let text = String::from_utf8_lossy(output);
+    for line in text.lines() {
+        let line = line.trim_start().trim_start_matches('*').trim_start();
+        let Some((key, value)) = line.split_once(" = ") else {
+            continue;
+        };
+        let slot = match key.trim() {
+            "pipewire.access.portal.app_id" => &mut found.portal_app_id,
+            "application.id" => &mut found.app_id,
+            "application.icon-name" | "application.icon_name" => &mut found.icon_name,
+            "application.process.binary" => &mut found.binary,
+            "client.id" => {
+                client = value.trim().trim_matches('"').parse().ok();
+                continue;
+            }
+            _ => continue,
+        };
+        let Some(v) = value
+            .trim()
+            .strip_prefix('"')
+            .and_then(|v| v.strip_suffix('"'))
+        else {
+            continue;
+        };
+        if slot.is_none()
+            && !v.is_empty()
+            && v.len() <= PROP_BYTES
+            && !v.chars().any(|c| c.is_control() || c == '\u{fffd}')
+        {
+            *slot = Some(v.to_owned());
+        }
+    }
+    (found, client)
 }
 
 /// `wpctl get-volume`'s answer: "Volume: 0.40" or "Volume: 0.40 [MUTED]", one line.
@@ -317,6 +370,8 @@ fn step_args(device: Device, by: i8) -> [String; 5] {
 pub struct WpCtl {
     program: PathBuf,
     runtime_dir: OsString,
+    /// What each stream listed said about itself (read once per stream id).
+    identities: std::collections::HashMap<u32, sash_ui::apps::StreamIdentity>,
 }
 
 impl WpCtl {
@@ -334,7 +389,27 @@ impl WpCtl {
         Self {
             program,
             runtime_dir,
+            identities: std::collections::HashMap::new(),
         }
+    }
+
+    /// What stream `id` says about itself: its node's properties, then its client's
+    /// for what the node does not say (the portal's app id is on the client).
+    fn identity(&self, id: u32) -> sash_ui::apps::StreamIdentity {
+        let inspect = |id: u32| {
+            self.run_capped(&["inspect", &id.to_string()], INSPECT_CAP)
+                .map(|out| parse_inspect(&out))
+        };
+        let Some((mut found, client)) = inspect(id) else {
+            return Default::default();
+        };
+        if let Some((more, _)) = client.filter(|c| *c != id).and_then(inspect) {
+            found.portal_app_id = found.portal_app_id.or(more.portal_app_id);
+            found.app_id = found.app_id.or(more.app_id);
+            found.icon_name = found.icon_name.or(more.icon_name);
+            found.binary = found.binary.or(more.binary);
+        }
+        found
     }
 
     /// Runs wpctl with `args`; its output if it succeeded within TIMEOUT.
@@ -409,7 +484,14 @@ impl Backend for WpCtl {
 
     fn endpoints(&mut self) -> Option<Endpoints> {
         let mut found = parse_status(&self.run_capped(&["status"], STATUS_CAP)?)?;
+        self.identities
+            .retain(|id, _| found.streams.iter().any(|s| s.id == *id));
         for stream in &mut found.streams {
+            if !self.identities.contains_key(&stream.id) {
+                let identity = self.identity(stream.id);
+                self.identities.insert(stream.id, identity);
+            }
+            stream.identity = self.identities[&stream.id].clone();
             stream.level = self
                 .run(&["get-volume", &stream.id.to_string()])
                 .and_then(|out| parse(&out));
@@ -456,6 +538,63 @@ mod tests {
         );
     }
     use super::*;
+
+    /// `wpctl inspect`: only the four properties are kept, quoted, short and clean; the
+    /// media name (the song, the page) is never kept or printed.
+    #[test]
+    fn inspect_keeps_only_the_identity_properties() {
+        const MARKER: &str = "song-title-marker-8086";
+        let out = format!(
+            "id 80, type PipeWire:Interface:Node\n\
+             \x20   application.icon-name = \"resonance-rust\"\n\
+             \x20   application.id = \"resonance-rust\"\n\
+             \x20 * application.name = \"Resonance\"\n\
+             \x20   application.process.binary = \"pipewire\"\n\
+             \x20 * client.id = \"79\"\n\
+             \x20 * media.name = \"{MARKER}\"\n\
+             \x20   pipewire.access.portal.app_id = \"org.example.App\"\n\
+             \x20   application.id = \"second\"\n"
+        );
+        let (found, client) = parse_inspect(out.as_bytes());
+        assert_eq!(
+            found.app_id.as_deref(),
+            Some("resonance-rust"),
+            "the first wins"
+        );
+        assert_eq!(found.icon_name.as_deref(), Some("resonance-rust"));
+        assert_eq!(found.binary.as_deref(), Some("pipewire"));
+        assert_eq!(found.portal_app_id.as_deref(), Some("org.example.App"));
+        assert_eq!(client, Some(79));
+        for v in [
+            &found.app_id,
+            &found.icon_name,
+            &found.binary,
+            &found.portal_app_id,
+        ] {
+            assert!(!v.as_deref().unwrap_or("").contains(MARKER));
+        }
+        assert!(
+            !format!("{found:?}").contains("resonance"),
+            "no Debug output of values"
+        );
+        // The other spelling of the icon key; unquoted, overlong or control values dropped.
+        let long = "x".repeat(PROP_BYTES + 1);
+        let out = format!(
+            "  application.icon_name = \"alt\"\n  application.id = bare\n  \
+             application.process.binary = \"{long}\"\n  \
+             pipewire.access.portal.app_id = \"a\x07b\"\n"
+        );
+        let (found, client) = parse_inspect(out.as_bytes());
+        assert_eq!(found.icon_name.as_deref(), Some("alt"));
+        assert_eq!(
+            (found.app_id, found.binary, found.portal_app_id, client),
+            (None, None, None, None)
+        );
+        assert_eq!(
+            parse_inspect(b"\xff\xfe garbage"),
+            (Default::default(), None)
+        );
+    }
 
     #[test]
     fn get_volume_is_parsed_strictly() {
@@ -670,7 +809,7 @@ Video
         crate::test_script::write(
             &script,
             &format!(
-                "#!/bin/sh\necho \"$*\" >> {}\ncase \"$1\" in\n status) printf 'Audio\\n \\342\\224\\224\\342\\224\\200 Streams:\\n        80. Tune Box\\n             81. out > Spk:p\\t[active]\\n';;\n get-volume) echo 'Volume: 0.35';;\nesac\n",
+                "#!/bin/sh\necho \"$*\" >> {}\ncase \"$1\" in\n status) printf 'Audio\\n \\342\\224\\224\\342\\224\\200 Streams:\\n        80. Tune Box\\n             81. out > Spk:p\\t[active]\\n';;\n get-volume) echo 'Volume: 0.35';;\n inspect) if [ \"$2\" = 80 ]; then printf '  application.id = \"tune-box\"\\n  * client.id = \"79\"\\n  * media.name = \"secret\"\\n'; else printf '  pipewire.access.portal.app_id = \"org.example.Tune\"\\n  application.process.binary = \"tune\"\\n'; fi;;\nesac\n",
                 log.display()
             ),
         );
@@ -684,6 +823,22 @@ Video
                 muted: false
             })
         );
+        // Its identity: the node's application id, then its client's portal id and
+        // program; inspected once per stream id (a second read asks again for nothing).
+        let id = &e.streams[0].identity;
+        assert_eq!(id.app_id.as_deref(), Some("tune-box"));
+        assert_eq!(id.portal_app_id.as_deref(), Some("org.example.Tune"));
+        assert_eq!(id.binary.as_deref(), Some("tune"));
+        assert_eq!(id.icon_name, None);
+        let again = w.endpoints().expect("a list");
+        assert_eq!(&again.streams[0].identity, id);
+        let inspects = std::fs::read_to_string(&log)
+            .unwrap()
+            .lines()
+            .filter(|l| l.starts_with("inspect"))
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        assert_eq!(inspects, ["inspect 80", "inspect 79"]);
         assert!(w.set_stream_volume(80, 60));
         assert!(w.set_stream_mute(80, true));
         assert!(!w.set_stream_volume(81, 60), "a port, not a listed stream");

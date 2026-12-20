@@ -31,10 +31,7 @@ use sash_ui::{
     app::{App, Ctl, Event, MonitorEvent, PopupSide, PopupSpec, SurfaceId, Transfer, WindowSpec},
     apps::Apps,
     autostart::{self, Startup},
-    icon::{
-        IconLoader, IconName,
-        loader::{SymbolIcon, ThemedIcon},
-    },
+    icon::{IconLoader, loader::SymbolIcon},
     input::{Input, Key, Modifiers, Pointer},
     sidebar::{Sidebar, SidebarMode},
     theme::{Surface, Theme},
@@ -971,20 +968,7 @@ impl MonitorApp {
     }
 
     fn app_icon(&self, entry: usize) -> Rc<dyn IconSource> {
-        if let Some(icon) = sash_ui::icon::AppIcon::of(&self.apps, entry) {
-            return icon.source();
-        }
-        match self
-            .apps
-            .entries
-            .get(entry)
-            .and_then(|e| e.icon.as_deref())
-            .filter(|n| !n.starts_with('/'))
-            .and_then(|n| IconName::parse(n.as_bytes()).ok())
-        {
-            Some(name) => ThemedIcon::new(self.loader.clone(), name),
-            None => self.symbol(Symbol::App),
-        }
+        sash_ui::icon::app_icon(&self.loader, &self.apps, entry)
     }
 
     // ---- Controls ------------------------------------------------------------------

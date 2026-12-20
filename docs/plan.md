@@ -140,22 +140,22 @@ sash/
 - **M5 Snapping and fullscreen.** Done, pending approval. Manual checklist: docs/floating-checklist.md section 10. Rules are in CLAUDE.md ("Snapping and fullscreen (M5)"). Step 0, a separate commit first: debug-only offscreen capture (below), used for all screenshots from now on.
   - Constants (owner tunes after trying): corner trigger 64 px from two edges; edge trigger 8 px; edge-snap threshold 12 px; preview fill #0A84FF at 30% alpha, 2 px border at 80% alpha.
   - Maximize vs fullscreen: until layer-shell exists both fill the whole output. Once an exclusive zone exists (panel), maximize will fill the output minus exclusive zones, fullscreen still the whole output.
-  - Keybind state table (mod+arrow), approved by the owner:
+  - Keybind state table (mod+arrow), approved by the owner; updated by the owner, 2026-12-20 (the quarter cells marked *):
 
     | From \ key   | Left        | Right       | Up          | Down        |
     |--------------|-------------|-------------|-------------|-------------|
     | unsnapped    | left half   | right half  | fullscreen zone | nothing |
     | left half    | bottom-left | right half  | top-left    | restore     |
     | right half   | left half   | bottom-right| top-right   | restore     |
-    | top-left     | nothing     | top-right   | fullscreen zone | left half |
-    | top-right    | top-left    | nothing     | fullscreen zone | right half |
-    | bottom-left  | nothing     | bottom-right| top-left    | left half   |
-    | bottom-right | bottom-left | nothing     | top-right   | right half  |
+    | top-left     | left half * | top-right   | fullscreen zone | bottom-left * |
+    | top-right    | top-left    | right half *| fullscreen zone | bottom-right * |
+    | bottom-left  | left half * | bottom-right| top-left    | left half   |
+    | bottom-right | bottom-left | right half *| top-right   | right half  |
     | fullscreen zone | left half | right half | nothing    | restore     |
 
     - Every zone is reachable: L (Left), R (Right), full (Up), TL (L, Up), TR (R, Up), BL (L, Left), BR (R, Right).
-    - Repeated Down always ends at restore: quarter -> half -> restore; full -> restore.
-    - Inside quarters, arrows move spatially; from a half, the arrow toward the edge it already touches goes to that side's bottom quarter (Up already goes to the top quarter).
+    - Repeated Down always ends at restore: top quarter -> bottom quarter -> half -> restore; bottom quarter -> half -> restore; half -> restore; full -> restore (at most three presses).
+    - Inside quarters, Right/Left between the two quarters of a row and Up from a bottom quarter move spatially; Down from a top quarter goes to the quarter below. The arrow toward the side edge a quarter already touches takes that whole side (the half); from a half, the arrow toward the edge it already touches goes to that side's bottom quarter (Up already goes to the top quarter). Before 2026-12-20 a quarter's side-edge arrow did nothing and Down from a top quarter went to the half. Mouse snapping is unchanged.
     - "Restore" = the pre-snap floating rectangle. mod+arrows do not clash with mod+H/J/K/L (focus), mod+Shift+H/J/K/L (swap) or mod+Ctrl+H/J/K/L (move).
 - **Previous M5 notes (snapping):**
   - Snap zones are defined as data, with seven defaults: top edge = fullscreen, left half, right half, and the four corners.
@@ -732,6 +732,12 @@ The report is docs/m19-investigation.md: tables A to E and eight questions for t
   - **The xdg activated state** is in every configure (`Sent::activated`): set on the window with keyboard focus (the layout's focus when no layer surface holds the keyboard), cleared on the others. `sync_keyboard_focus` sends it when it changes outside an arrange (a layer surface takes or gives back the keyboard, a mod+Tab step).
   - **The pointer refresh:** after every arrange and window commit, an idle callback gives wl_pointer to the surface now under a still pointer (leave and enter, or a motion if its surface moved), with the hover and the cursor. It is not a real motion and never moves keyboard focus. It is skipped during grabs and before the pointer first moved.
     - This fixes the old defect: a click without motion after a swap went to the surface that was there before.
+  - **The pointer follows focus moves (owner, 2026-12-20; superseding "there is no pointer warp" above):**
+    - When mod+arrows move the keyboard from a tile to another window (`focus_tile_toward`, the cross-monitor entry and wrap included) or mod+Ctrl+arrows focus another monitor's most recently focused window, `Sash::pointer_follows_focus` (focus.rs) puts the pointer at the centre of the new window's visible rectangle (`shown_rect`), taken over its part inside the usable area (wholly outside: the nearest point of it), then kept on the monitors.
+    - It is not a real motion: the moved flag stays, `Focus::under` and the pointer target become the new position's window, so focus follows the cursor never acts on it, and a later real motion that stays inside that window enters nothing. The client under it gets wl_pointer leave, enter and motion like the pointer refresh; decoration hover and a cursor frame (DRM: the plane or the composited arrow, on the monitors left and entered) follow. Recorded as `pointer_follows_focus` (the window id only).
+    - Not when the focus did not change (no target, a floating window's snap keys, an empty monitor), while a pointer lock or confinement is held (asked before the move, as the constraint ends with the keyboard), during a pointer grab, or while locked.
+    - Nested: only sash-wm's own pointer moves; the host's cursor stays where it is and the next host motion brings the pointer back to it (known limit).
+    - Not in scope (could follow): Alt+Tab, mod+1..9, closing a window, a token's window taking focus.
   - **The setting:** `Focus::follows_pointer`, default on. Debug builds only: SASH_DEBUG_FOCUS_FOLLOWS_POINTER=0 (absent from release, tools/check-release.sh).
   - **Test harness:** starts with the setting off and no typing guard, as with gaps and radius.
   - **Recorder and replay:** the recorder's layout snapshot carries `focus_follows_pointer`. A replay applies it, and bundles without it (before M19) replay with it off: the NVIDIA fixture matches 13 of 13; forced on, 11 of 13 differ.
@@ -4947,7 +4953,8 @@ settings.
 - The proptest seed `cc 7e4e06ce…` of `float_all_then_tile_all_is_lossless` (the shrink
   rule floating a degenerate tile) is moot with R2; it is kept in the regression file
   and passes. The property now asserts the identical tree.
-- Known differences from Hyprland: no pointer warps (the pointer picks the half only
+- Known differences from Hyprland: no pointer warps (superseded for mod+arrows, owner
+  2026-12-20: the pointer follows focus moves, M19a) (the pointer picks the half only
   inside the target), no pseudo, no preselect, no per-config options, smart resizing
   holds one inner divider (as Hyprland), nothing past the screen edge to another
   monitor (one display).
@@ -6484,3 +6491,177 @@ saving.
   found `titles::bars_with_cjk_and_emoji` out of date (bar-cjk-x1: 33 of 13532 pixels
   differ, worst 216), the same with the old font loading: an earlier bar change, not the
   mapping. Open: re-bless it in the container and look at it.
+
+## Brightness of external monitors: investigation (2026-12-20)
+
+Owner-approved investigation, no code. The report is docs/brightness-investigation.md.
+In short:
+
+- **Proposed:** DDC/CI (VCP 0x10) over `/dev/i2c-N`, driven by sash-shell only.
+  - One worker thread per bus, with a latest-value slot, flock (shared with ddcutil),
+    the spec's 40 ms and 50 ms waits, 3 tries, and a 1 s deadline.
+  - Our own codec on nix's ioctl feature: no new crate, and plain read/write rather
+    than `I2C_RDWR`, which some NVIDIA builds refuse.
+  - sash-wm never touches i2c.
+  - Settings goes through a relayed, unstored key `monitor.<connector>.brightness`,
+    which follows the `notifications.dnd` precedent.
+- **Mapping:**
+  - Where the connector has a sysfs `ddc` link (amdgpu, i915, nouveau), use it.
+  - On NVIDIA, which has no links (the host's six "NVIDIA i2c adapter" buses hang off
+    the GPU), read EDID block 0 at 0x50 on each candidate bus and match it against the
+    connector's sysfs `edid`.
+  - Identical EDIDs fall back to software dimming. Bus numbers are never stored.
+- **Access:**
+  - Load `i2c-dev`, and add `uaccess` only for i2c buses whose parent is a display
+    controller (`ATTRS{class}=="0x03*"`, ddcutil's own first rule).
+  - The `i2c` group, or a rule for every bus, would also open the host's SMBus with
+    the DDR5 SPD hubs.
+  - What remains open to user processes: the monitor's EDID EEPROM (writable on some
+    monitors), every VCP code, and HDCP.
+- **Fallback (B3, optional):** the per-head dim factor joins night light in the CRTC
+  gamma ramp. k = (p/100)^(1/2.2) is a PROPOSAL. It is not a backlight change: blacks
+  stay at the panel's black level and contrast drops.
+- **UI:** quick settings' bar acts on the dock's display, and an arrow lists the
+  others when several displays can be dimmed. Settings > Displays gets a Brightness
+  row (slider 233). The keys move all displays and keep their differences. Writes
+  during a drag are at most one per 250 ms (KDE waits half a second to spare monitors'
+  NVRAM). The value is read on start, hotplug and panel open, never polled.
+- **Steps:** B1 plumbing with the stand-in monitor; B2 UI; B3 gamma.
+- **Decisions for the owner:**
+  - the udev rule (or the group);
+  - the keys `monitor.<connector>.brightness` and `.brightness_via`;
+  - relay versus a D-Bus API;
+  - keys on all displays or only the active one;
+  - whether to build B3, its mapping, and whether its value is kept per connector or
+    session-only.
+
+## Icons everywhere (owner, 2026-12-20), as built
+
+The owner reported apps with the generic icon in the launcher, the dock, Settings > Sound
+and quick settings while the same app had a real icon elsewhere. The investigation found,
+on the owner's machine (27 third-party entries shown in the launcher): 3 entries whose icon
+lay only in `~/.local/share/icons`, 1 whose theme has only a `-symbolic` version, 1 with
+no icon installed anywhere; no SVG or PNG refused by the caps at any size from 16 to 178
+px. Separately: the icon folders' listings were kept for the whole session, so an app
+installed while the shell ran kept the generic icon until the next login; Sound and quick
+settings matched a stream only by its shown name (one of three live streams matched
+nothing while its PipeWire properties named its app); ten copies of the entry-to-icon code
+and three different matchers.
+
+Built (proposals 1 to 6, approved):
+
+1. `IconLoader::refresh` forgets the listings, index files and misses (kept rasters stay);
+   the shell calls it when `Apps::rescanned` gives a new list; `set_theme` does too.
+2. `sash_ui::icon::resolve`: `app_icon`, `window_icon`, `stream_icon`, `entry_icon`,
+   `named_icon`, built on `Chain` (candidates tried in order at each size by `ChainIcon`).
+   `Apps::for_app_id` gained the reverse-dotted and program rules and the preference
+   order; `Apps::for_program` serves System monitor's matcher; `Apps::for_stream` serves
+   Sound and quick settings. `wpctl inspect` runs once per new stream id (node, then its
+   client), about 6 ms each, on the system thread; `parse_inspect` keeps four keys only.
+   Notification banners and the lock screen's cards resolve the note's icon name, then
+   the app its desktop-entry hint (or name read as an id) finds; a picture a note carries
+   is still shown on the banner and never on the lock screen. The X11 instance is not
+   passed (it needs a protocol change): later, with launch-token matching.
+3. `IconLoader::session_with(home, data_home, data_dirs)`: the user's `~/.icons` and
+   `$XDG_DATA_HOME/icons` (trusted as the user's files; the whole data home is trusted
+   so the user's Flatpak and absolute paths there work), /usr/share/icons, root-owned
+   `$XDG_DATA_DIRS/*/icons`, Flatpak's exports, /usr/share/pixmaps.
+4. A window of no installed app tries its app id, then lowercase, as names.
+5. The chain: Icon= (a checked path, then its file name), `-symbolic`, dash-stripping (at
+   most 8), the category's generic (`applications-multimedia`, `-development`,
+   `-science`, `-games`, `-graphics`, `-internet`, `-office`, `-system`, `-utilities`,
+   `preferences-desktop`), `application-x-executable`, Sash's glyph.
+6. `IconLoader::entry_path`: the absolute-path rules (png/svg, no "..", canonical, a
+   regular file, a trusted folder and its owner, the same st_dev as that folder).
+   Software's `FileIcon` no longer multiplies the size by the scale a second time.
+
+Goldens re-blessed (the generic program icon now shows where a test app has no icon;
+drawn from a fixture theme, sash-ui/tests/fixtures/icons/hicolor, whose
+application-x-executable is our own SVG (Apache-2.0, simple shapes), so they never read
+the host's themes; Settings tests pass it through `SettingsApp::with_icon_loader`, the
+dock tests build their loader from it; hicolor because every theme ends there, so a
+test that sets the icon theme still finds it): settings-apps-dark-x1,
+settings-apps-installed-dark-x1, settings-apps-uninstall-dark-x1,
+settings-notifications-apps-dark-x1, settings-notifications-apps-light-x1,
+settings-updates-dark-x1, settings-updates-light-x1; the dock's window tiles with no app
+(sash-shell): dock-dark-x1, dock-34-dark-x1, dock-89-dark-x1, dock-second-dark-x1.5,
+dock-sharing-dark-x1, dock-sharing-light-x1, dock-tray-dark-x1, dock-tray-light-x1,
+dock-workspaces-dark-x1, dock-workspaces-light-x1, dock-workspaces-left-dark-x1; and
+Software's at scales 1.5 and 2, whose icons were drawn at twice the size and cut (the
+FileIcon fix): software-discover-dark-x1_5, software-discover-dark-x2,
+software-discover-light-x1_5, software-discover-light-x2, software-online-app-dark-x2.
+
+Tests: sash-ui/tests/app_icons.rs (refresh, user roots, absolute paths with "..", a link
+out, a FIFO, the wrong owner, xpm and another mount, every matching rule and the
+preference order, programs, streams, the chain step by step, windows with no app, nothing
+printed); sash-shell's audio tests (parse_inspect, inspect once per stream through a
+stand-in wpctl).
+
+## Monitor brightness B1 to B3 (owner, 2026-12-20), as built
+
+The owner's answers to the investigation above: the display-controller uaccess rule
+(option c), the two keys under "monitors", the relay through sash-wm, the keys moving
+every display, the gamma fallback kept per connector, the design values as PROPOSAL.
+
+- **sash-wm** (`sash-wm/src/brightness.rs`):
+  - `monitor.<connector>.brightness` and `.brightness_via` are per-output keys of
+    display_mode.rs, sent at bind and on change.
+  - The shell claims a display with `brightness_via` ddc or backlight and releases it
+    with software. sash-wm answers the claim, else software where the DRM head's ramp
+    can be set, else none (nested, tests).
+  - A claimed display's value is relayed and kept in memory only. A software value is
+    saved per connector (`OutputSaved.brightness`, only below 100) for real displays,
+    and kept for the session otherwise.
+  - `monitor.brightness_read` comes from Settings only, is relayed to every client and
+    is never stored.
+  - The shell's connection closing drops its claims (`brightness_shell_gone`), so a
+    crashed shell leaves no display stuck. A display unplugged forgets its claim.
+- **Gamma** (`night_light.rs`, `backend/drm/mod.rs`):
+  - `ramp_dimmed(size, kelvin, brightness)` multiplies the warmth by (p/100)^(1/2.2).
+  - Each head keeps `(kelvin, dim)` as one look. The ramp is set only when that look
+    changes, and restored at exit when either part is set.
+  - The night-light ramp and the dim share the one GAMMA_LUT.
+- **The shell:**
+  - `system/ddc.rs`: the codec, the waits (40 ms before a reply, 50 ms between
+    messages), 3 tries within 1 s, flock against ddcutil, and `I2cDev` (`I2C_SLAVE`
+    through nix's `ioctl_write_int_bad!`, then plain read and write).
+  - `system/displays.rs`:
+    - Discovery: the `ddc` link, the DP AUX children, or NVIDIA's adapters matched by
+      EDID, with identical EDIDs refused.
+    - One worker thread per monitor with a latest-value slot, a write at most every
+      250 ms, the newest value taken again after the wait, and 3 strikes before the
+      monitor is Lost.
+    - The "sash-ddc" manager probes a connector once per connection.
+  - `shell/lights.rs`:
+    - The claims, writing sash-wm's value to a driven monitor when it differs from
+      the last written.
+    - Quick settings' bar (the dock's display) and the list of the other displays.
+    - The keys (every display ±5, clamped, the indicator showing the active display),
+      and the indicator's own drag.
+    - Reads when quick settings or Settings > Displays opens.
+    - A laptop's eDP, LVDS or DSI panel is claimed as backlight when logind answers.
+- **Settings > Displays:** a Brightness row after Orientation, with a slider of 21
+  stops and the percentage, and the line for each way. Opening the page sends
+  `monitor.brightness_read`.
+- **Data:** data/udev/60-sash-ddc.rules and data/modules-load/sash-i2c-dev.conf,
+  installed by tools/install-sash.sh under /usr/lib. When they are new or changed, it
+  also runs modprobe and an i2c-dev-only udev trigger.
+- **Tests:**
+  - The stand-in monitor with a fake clock: busy, NAK, bad checksum, slow, a lying
+    maximum, ignored writes.
+  - Fake sysfs trees: a ddc link and AUX, NVIDIA matched by EDID, identical EDIDs.
+  - The latest value wins with one write in flight (never closer than 250 ms, the last
+    value written).
+  - The manager threads.
+  - Monitor names never in what is printed.
+  - The relay and its refusals; a display plugged in again keeping its value.
+  - The real shell with a stand-in bus in sash-wm's harness: the claim, Settings to
+    the monitor, the keys across displays, the read request, the shell gone.
+  - The ramp with night light.
+  - Quick settings goldens (shut, open, light) and the Displays goldens with the new
+    row.
+- **Only the owner's hardware can verify:**
+  - the real `/dev/i2c-N` ioctl path;
+  - which NVIDIA bus answers for HDMI-A-1;
+  - whether the monitor answers VCP 0x10 (DDC/CI on in its menu);
+  - whether NVIDIA's I2C needs the `NVreg_RegistryDwords` workaround.

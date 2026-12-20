@@ -122,6 +122,8 @@ fn two() -> SettingsApp {
             ("logical", "2560x1440"),
             ("default_mode", "tiled"),
             ("dock_position", "bottom"),
+            ("brightness_via", "ddc"),
+            ("brightness", "70"),
         ],
     );
     display(
@@ -138,6 +140,8 @@ fn two() -> SettingsApp {
             ("size_mm", "527x296"),
             ("number", "2"),
             ("position", "2560,0"),
+            ("brightness_via", "software"),
+            ("brightness", "40"),
             ("logical", "1920x1080"),
             ("default_mode", "floating"),
             ("dock_position", "bottom"),
@@ -596,10 +600,10 @@ fn several_displays_by_keyboard() {
             "Refresh rate",
             "Scale",
             "Orientation",
+            "Brightness",
             "Dock position",
             "Default layout",
             "Night light",
-            "Schedule",
         ]
     );
     // Enter on a display selects it.
@@ -654,5 +658,76 @@ fn several_displays_fit_any_window_size() {
         &draw_at(&mut app, (640, 400)),
         640,
         400,
+    );
+}
+
+/// Brightness (owner, 2026-12-20): the line says how it works (the monitor's own,
+/// the picture dimmed, or none); the slider sends the display's own key in 5% steps,
+/// never under 5; opening the page asks the shell to read the monitors again.
+#[test]
+fn brightness_by_display() {
+    let mut app = two();
+    let _ = draw(&mut app);
+    let shown = texts(&app);
+    assert!(
+        shown
+            .iter()
+            .any(|t| t == "Changes the display's own brightness"),
+        "{shown:?}"
+    );
+    assert!(shown.iter().any(|t| t == "70%"), "{shown:?}");
+    let slider = named(&app, "Brightness").expect("the slider");
+    app.ui.set_focus(Some(slider));
+    app.ui.key(Key::Right, std::time::Duration::ZERO);
+    let out = app.react();
+    assert_eq!(
+        out.display,
+        [("monitor.DP-1.brightness".to_owned(), "75".to_owned())]
+    );
+    for _ in 0..30 {
+        app.ui.key(Key::Left, std::time::Duration::ZERO);
+    }
+    let out = app.react();
+    assert_eq!(
+        out.display.last(),
+        Some(&("monitor.DP-1.brightness".to_owned(), "5".to_owned())),
+        "never under 5"
+    );
+    let shown = texts(&app);
+    assert!(shown.iter().any(|t| t == "5%"), "the percentage follows");
+
+    // The second display is dimmed in software; a third kind has none.
+    app.values
+        .insert("monitor.DP-1.brightness_via".into(), "software".into());
+    app.rebuild();
+    let _ = draw(&mut app);
+    assert!(
+        texts(&app)
+            .iter()
+            .any(|t| t == "Dims the picture; the display's own brightness is not changed")
+    );
+    app.values
+        .insert("monitor.DP-1.brightness_via".into(), "none".into());
+    app.rebuild();
+    let _ = draw(&mut app);
+    let shown = texts(&app);
+    assert!(
+        shown
+            .iter()
+            .any(|t| t == "This display does not accept brightness changes"),
+        "{shown:?}"
+    );
+    assert!(named(&app, "Brightness").is_none(), "no slider");
+
+    // Opened from another page: the shell is asked to read the monitors.
+    let mut app = two();
+    app.page = Page::Sound;
+    app.rebuild();
+    let out = press_named(&mut app, "Displays");
+    assert!(
+        out.settings
+            .iter()
+            .any(|(k, v)| *k == "monitor.brightness_read" && v == "1"),
+        "{out:?}"
     );
 }

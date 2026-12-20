@@ -167,14 +167,17 @@ impl SettingsApp {
             .add(text, Node::label(detail).level(TextLevel::Secondary));
     }
 
-    /// An app's icon by its id (the icon theme's, Flatpak's exported icons
-    /// included), else the generic app glyph.
+    /// An app's icon by its Flatpak id: the installed app's (the shared resolver),
+    /// else the id as an icon name (Flatpak's exported icons included).
     fn update_icon(&mut self, id: &str) -> Node {
-        let source: Rc<dyn sash_ui::IconSource> =
-            match sash_ui::icon::IconName::parse(id.as_bytes()) {
-                Ok(name) => sash_ui::icon::ThemedIcon::new(self.loader.clone(), name),
-                Err(_) => self.symbol(Symbol::Apps),
-            };
+        let source: Rc<dyn sash_ui::IconSource> = match &self.apps_data {
+            Some(data) => sash_ui::icon::window_icon(&self.loader, &data.apps, id),
+            None => sash_ui::icon::window_icon(
+                &self.loader,
+                &sash_ui::apps::Apps::from_entries(Vec::new()),
+                id,
+            ),
+        };
         Node::icon(source).icon_size(APP_ICON)
     }
 }

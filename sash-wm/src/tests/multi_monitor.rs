@@ -348,6 +348,49 @@ fn mod_arrows_cross_a_shared_edge_and_wrap_across_the_arrangement() {
     });
 }
 
+/// mod+arrows across a shared edge and mod+Ctrl+arrows take the pointer to the centre
+/// of the newly focused window on the other monitor (owner, 2026-12-20); its client
+/// gets the pointer.
+#[test]
+fn the_pointer_follows_focus_across_monitors() {
+    use super::harness::keys::{CTRL, RIGHT};
+    let mut harness = two();
+    let socket = harness.socket_path();
+    harness.run_with_remote(move |server| {
+        let mut w = three_windows(&server, &socket);
+        let at = |server: &Remote| {
+            ask(server, |h| {
+                let p = h
+                    .server
+                    .state
+                    .seat
+                    .get_pointer()
+                    .unwrap()
+                    .current_location();
+                (p.x, p.y)
+            })
+        };
+        server.on_server(|h| h.server.state.focus_window(WindowId(3)));
+        assert_eq!(at(&server), (700.0, 300.0), "a plain focus change: stays");
+        // Right from monitor 0's right tile: window 1, alone on monitor 1.
+        server.on_server(|h| h.chord(&[ALT, RIGHT]));
+        assert_eq!(focused(&server), Some(1));
+        assert_eq!(at(&server), (1200.0, 300.0), "the centre of window 1");
+        let (c, win) = &mut w[0];
+        c.roundtrip();
+        c.roundtrip();
+        assert_eq!(
+            c.events.pointer_focus.as_ref(),
+            Some(&wayland_client::Proxy::id(&win.surface))
+        );
+        assert_eq!(ask(&server, |h| h.server.state.windows.active_monitor()), 1);
+        // mod+Ctrl+Right wraps to monitor 0: its most recently focused window, 3.
+        server.on_server(|h| h.chord(&[ALT, CTRL, RIGHT]));
+        assert_eq!(focused(&server), Some(3));
+        assert_eq!(at(&server), (600.0, 300.0), "the centre of window 3");
+    });
+}
+
 #[test]
 fn mod_shift_arrows_move_a_tile_and_a_floating_window_to_the_next_monitor() {
     use super::harness::keys::{LEFT, RIGHT, SHIFT};

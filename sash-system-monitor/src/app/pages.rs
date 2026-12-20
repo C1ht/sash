@@ -9,7 +9,6 @@ use std::rc::Rc;
 use sash_text::ClientText;
 use sash_ui::{
     Symbol, Text,
-    icon::{IconName, loader::ThemedIcon},
     theme::{Overlay, Surface, TextLevel},
     tree::{Align, Insets, Node, NodeId, Paint, Size, TextStyle},
 };
@@ -996,13 +995,13 @@ impl MonitorApp {
             );
         }
         let editable = self.autostart.0.is_some();
-        let rows: Vec<(ClientText, Option<String>, bool, bool)> = self
+        let rows: Vec<(ClientText, Rc<dyn sash_ui::IconSource>, bool, bool)> = self
             .startups
             .iter()
             .map(|s| {
                 (
                     s.entry.name.clone(),
-                    s.entry.icon.clone(),
+                    sash_ui::icon::entry_icon(&self.loader, &s.entry),
                     s.enabled,
                     s.user_file && s.system_file.is_none(),
                 )
@@ -1018,15 +1017,7 @@ impl MonitorApp {
                     .spacing(13)
                     .align(Align::Center),
             );
-            let source: Rc<dyn sash_ui::IconSource> = match icon
-                .as_deref()
-                .filter(|n| !n.starts_with('/'))
-                .and_then(|n| IconName::parse(n.as_bytes()).ok())
-            {
-                Some(n) => ThemedIcon::new(self.loader.clone(), n),
-                None => self.symbol(Symbol::App),
-            };
-            self.ui.add(r, Node::icon(source).icon_size(STARTUP_ICON));
+            self.ui.add(r, Node::icon(icon).icon_size(STARTUP_ICON));
             let names = self
                 .ui
                 .add(r, Node::column().width(Size::Flex(1)).spacing(2));

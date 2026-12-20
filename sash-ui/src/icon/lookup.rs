@@ -111,6 +111,19 @@ impl Themes {
         }
     }
 
+    /// Forgets every index.theme and directory listing read (owner, 2026-12-20: an app
+    /// installed while an app runs put its icon in a folder already listed, so it kept
+    /// the generic icon until the next login). They are read again on the next lookup.
+    pub fn forget(&mut self) {
+        self.themes.clear();
+        self.listings.clear();
+    }
+
+    /// How many directory listings are kept (tests).
+    pub fn listings(&self) -> usize {
+        self.listings.len()
+    }
+
     pub fn roots(&self) -> impl Iterator<Item = &PathBuf> {
         self.icons.iter().chain(&self.pixmaps)
     }

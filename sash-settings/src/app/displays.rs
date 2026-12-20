@@ -32,6 +32,14 @@
 //! its new workspaces start in. Nothing of it is on a trial: nothing can go dark, and
 //! a move is undone by moving it back.
 //!
+//! Brightness (owner, 2026-12-20; docs/brightness-investigation.md): a row after
+//! Orientation, a slider in 5% steps (5 to 100) with the percentage, and a line saying
+//! how it works, from sash-wm's `monitor.<connector>.brightness_via`: the monitor's own
+//! brightness (DDC/CI or a laptop's backlight, driven by the shell), the picture dimmed
+//! (sash-wm's colour ramp), or none. Opening the page asks the shell to read the
+//! monitors again (`monitor.brightness_read`), so a change made with the monitor's own
+//! buttons shows. A drag sends every step; the shell writes at most one every 250 ms.
+//!
 //! Night light (owner, 2026-12-14; sash-wm's night_light.rs): a switch, the schedule
 //! (Always on, or Manual: the hours on a sub-page, half hours written as the clock
 //! setting writes them) and the warmth as a slider of its three stops. The switch and
@@ -1139,6 +1147,8 @@ impl SettingsApp {
             shown.into(),
             options,
         );
+        self.ui.add(group, hairline());
+        self.brightness_row(group, c);
         if several {
             self.ui.add(group, hairline());
             self.dock_row(group, c);
@@ -1154,6 +1164,55 @@ impl SettingsApp {
         );
         self.ui
             .add(row, Node::label("Not available").level(TextLevel::Muted));
+    }
+
+    /// Brightness: the slider and its percentage, and how it works (PROPOSAL,
+    /// docs/design.md "Displays, brightness").
+    fn brightness_row(&mut self, group: NodeId, c: &str) {
+        let via = self.display_value(c, "brightness_via").to_owned();
+        let value = self
+            .display_value(c, "brightness")
+            .parse::<u8>()
+            .ok()
+            .filter(|p| (BRIGHTNESS_FLOOR..=100).contains(p));
+        let line = match via.as_str() {
+            "ddc" | "backlight" => "Changes the display's own brightness",
+            "software" => "Dims the picture; the display's own brightness is not changed",
+            _ => "This display does not accept brightness changes",
+        };
+        let row = self.ui.add(group, self.row_node());
+        self.text_pair(row, "Brightness", Some(line));
+        self.own.displays.brightness = None;
+        if !matches!(via.as_str(), "ddc" | "backlight" | "software") {
+            self.ui
+                .add(row, Node::label("Not available").level(TextLevel::Muted));
+            return;
+        }
+        let Some(percent) = value else {
+            self.ui.add(
+                row,
+                Node::label("Reading\u{2026}").level(TextLevel::Secondary),
+            );
+            return;
+        };
+        let word = self.ui.add(
+            row,
+            Node::label(format!("{percent}%"))
+                .level(TextLevel::Secondary)
+                .width(Size::Fixed(BRIGHTNESS_WORD))
+                .align(sash_ui::Align::End),
+        );
+        let slider = self.ui.add(
+            row,
+            Node::slider(u16::from(percent / BRIGHTNESS_STEP), BRIGHTNESS_STOPS)
+                .width(Size::Fixed(SLIDER_WIDTH))
+                .named("Brightness"),
+        );
+        self.targets.push((
+            slider,
+            Target::Act(PageAction::Displays(Action::Brightness(c.to_owned()))),
+        ));
+        self.own.displays.brightness = Some((slider, word));
     }
 
     /// The schedule shown: the setting while night light is on, else the one the page
@@ -1374,6 +1433,19 @@ mod tests {
     }
 }
 
+/// Brightness: 5% steps from 0 (shown as the floor) to 100, never under 5
+/// (sash-wm's brightness.rs), the percentage's width (PROPOSAL).
+const BRIGHTNESS_STEP: u8 = 5;
+const BRIGHTNESS_STOPS: u16 = 21;
+const BRIGHTNESS_FLOOR: u8 = 5;
+const BRIGHTNESS_WORD: i32 = 34;
+
+/// Settings > Displays opened: the shell reads the monitors again (their own buttons
+/// may have changed them).
+fn entered(_app: &mut SettingsApp, _from: Page, out: &mut Reaction) {
+    out.settings.push(("monitor.brightness_read", "1".into()));
+}
+
 /// The page in the sidebar and in search.
 pub(super) const PAGE: PageInfo = PageInfo::new(
     Page::Displays,
@@ -1382,12 +1454,14 @@ pub(super) const PAGE: PageInfo = PageInfo::new(
     "Arrangement, resolution and night light.",
     build,
 )
-.terms("monitors resolution refresh rate hz scale screen night light warm blue identify")
+.terms("monitors resolution refresh rate hz scale screen night light warm blue identify brightness")
+.enter(entered)
 .rows(&[
     find("Resolution", "size monitor screen"),
     find("Refresh rate", "hz monitor screen"),
     find("Scale", "zoom dpi hidpi bigger"),
     find("Orientation", "rotate portrait landscape"),
+    find("Brightness", "dim bright backlight monitor ddc"),
     find("Variable refresh rate", "vrr freesync gsync adaptive"),
     find("Night light", "warm blue evening"),
     find("Warmth", "night light warm"),
@@ -1406,6 +1480,8 @@ pub(super) enum Action {
     Identify,
     /// A display of the arrangement selected (its connector): its rows show.
     Select(String),
+    /// A display's brightness slider moved (its connector).
+    Brightness(String),
 }
 
 /// Acts on one of the page's own controls; true: the page is built again.
@@ -1448,6 +1524,23 @@ pub(super) fn act(app: &mut SettingsApp, action: Action, out: &mut Reaction) -> 
             }
             false
         }
+        Action::Brightness(c) => {
+            let Some((slider, word)) = app.own.displays.brightness else {
+                return false;
+            };
+            let stop = app.ui.slider_value(slider).unwrap_or(BRIGHTNESS_STOPS - 1);
+            let percent =
+                (stop.min(BRIGHTNESS_STOPS - 1) as u8 * BRIGHTNESS_STEP).max(BRIGHTNESS_FLOOR);
+            let key = display_key(&c, "brightness");
+            if app.values.get(&key).map(String::as_str) == Some(percent.to_string().as_str()) {
+                return false;
+            }
+            // In place: a drag goes on; the shell paces what reaches the monitor.
+            app.values.insert(key.clone(), percent.to_string());
+            out.display.push((key, percent.to_string()));
+            app.ui.set_text(word, format!("{percent}%"));
+            false
+        }
         Action::Identify => {
             out.settings.push(("monitor.identify", "now".into()));
             false
@@ -1470,6 +1563,8 @@ pub(super) struct State {
     /// The warmth slider and its word, while the page shows.
     pub warmth: Option<NodeId>,
     pub warmth_word: Option<NodeId>,
+    /// The brightness slider and its percentage, while the page shows.
+    pub brightness: Option<(NodeId, NodeId)>,
     /// The display whose rows show (its connector; None: the primary).
     pub selected: Option<String>,
     /// A display being dragged in the arrangement.

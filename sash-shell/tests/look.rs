@@ -36,6 +36,14 @@ fn win(identifier: &str, app_id: &str, state: u32) -> Win {
     }
 }
 
+/// The fixture icon theme (sash-ui/tests/fixtures/icons): goldens never read the
+/// host's icon themes.
+fn fixture_icons() -> IconLoader {
+    let root =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../sash-ui/tests/fixtures/icons");
+    IconLoader::new(vec![root], Vec::new(), "hicolor", false)
+}
+
 fn golden(name: &str, pixels: &[u8], w: u32, h: u32) {
     let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests/golden")
@@ -79,7 +87,7 @@ fn golden(name: &str, pixels: &[u8], w: u32, h: u32) {
 fn the_dock() {
     use sash_shell::status::{Network, Power, Status, Volume};
     let apps = apps();
-    let loader = Rc::new(RefCell::new(IconLoader::system()));
+    let loader = Rc::new(RefCell::new(fixture_icons()));
     let mut dock = Dock::new(Theme::dark(), loader, dock::Side::Bottom);
     let mut windows = HashMap::new();
     // The terminal focused, the browser running, a minimized window of Files.
@@ -208,7 +216,7 @@ fn the_status_button() {
         let mut w = 0;
         let mut h = 0;
         for (i, status) in cases.iter().enumerate() {
-            let loader = Rc::new(RefCell::new(IconLoader::system()));
+            let loader = Rc::new(RefCell::new(fixture_icons()));
             let mut dock = Dock::new(theme, loader, dock::Side::Bottom);
             dock.update(&apps(), &HashMap::new(), false, None);
             dock.set_status(*status);
@@ -291,7 +299,7 @@ fn the_dock_with_workspaces() {
         ("dock-workspaces-dark-x1", Theme::dark()),
         ("dock-workspaces-light-x1", Theme::light()),
     ] {
-        let loader = Rc::new(RefCell::new(IconLoader::system()));
+        let loader = Rc::new(RefCell::new(fixture_icons()));
         let mut dock = Dock::new(theme, loader, dock::Side::Bottom);
         dock.set_workspaces(4, 1);
         dock.update(&apps, &windows, false, Some(clock));
@@ -321,7 +329,7 @@ fn the_dock_with_workspaces() {
         assert_eq!(dock.take_events(), [dock::DockEvent::Workspace(2)]);
     }
     // The empty one at the end shown: its number, no +.
-    let loader = Rc::new(RefCell::new(IconLoader::system()));
+    let loader = Rc::new(RefCell::new(fixture_icons()));
     let mut dock = Dock::new(Theme::dark(), loader, dock::Side::Left);
     dock.set_workspaces(3, 2);
     dock.update(&apps, &windows, false, Some(clock));
@@ -369,7 +377,7 @@ fn a_second_monitors_dock() {
         month: 10,
         year: 2026,
     };
-    let loader = Rc::new(RefCell::new(IconLoader::system()));
+    let loader = Rc::new(RefCell::new(fixture_icons()));
     let primary = Dock::new(Theme::dark(), loader, dock::Side::Bottom);
     let mut dock = primary.remade(dock::Side::Bottom, primary.icon());
     dock.set_tray_shown(false);
@@ -464,7 +472,7 @@ fn the_dock_at_other_icon_sizes() {
         year: 2026,
     };
     for icon in [34, 89] {
-        let loader = Rc::new(RefCell::new(IconLoader::system()));
+        let loader = Rc::new(RefCell::new(fixture_icons()));
         let mut dock = Dock::sized(Theme::dark(), loader, dock::Side::Bottom, icon);
         dock.update(&apps, &windows, false, Some(clock));
         let (w, h) = dock.size();
@@ -929,6 +937,7 @@ fn the_popovers() {
             output: None,
             input: None,
             brightness: None,
+            displays: Vec::new(),
             wifi: None,
             bluetooth: None,
             floating: false,
@@ -956,6 +965,7 @@ fn the_popovers() {
                 muted: false,
             }),
             brightness: Some(75),
+            displays: Vec::new(),
             // A made-up network name.
             wifi: Some(sash_shell::popover::QuickWifi {
                 enabled: true,
@@ -1013,6 +1023,7 @@ fn the_popovers() {
             .map(|i| sash_shell::system::audio::Stream {
                 id: i + 1,
                 name: sash_text::ClientText::from(names[i as usize]),
+                identity: Default::default(),
                 level: Some(sash_shell::system::audio::Level {
                     percent: [70, 40, 100, 25, 55][i as usize],
                     muted: false,
@@ -1029,6 +1040,67 @@ fn the_popovers() {
     quick.ui.set_theme(Theme::light());
     let pixels = draw_over_ink(&mut quick.ui, w, h);
     golden("quick-settings-light-x1", &pixels, w, h);
+
+    // Three displays (owner, 2026-12-20): the bar is the dock's display, the arrow
+    // lists the others (one not read yet).
+    let mut lights = Popover::quick_settings(
+        Theme::dark(),
+        true,
+        loader.clone(),
+        Quick {
+            dark: true,
+            keep_awake: false,
+            do_not_disturb: false,
+            settings: true,
+            output: Some(sash_shell::system::audio::Level {
+                percent: 60,
+                muted: false,
+            }),
+            input: None,
+            brightness: Some(70),
+            displays: vec![
+                sash_shell::popover::QuickDisplay {
+                    connector: "DP-2".into(),
+                    label: "Display 2, 27 inch".into(),
+                    percent: Some(40),
+                },
+                sash_shell::popover::QuickDisplay {
+                    connector: "HDMI-A-1".into(),
+                    label: "Display 3".into(),
+                    percent: None,
+                },
+            ],
+            wifi: None,
+            bluetooth: None,
+            floating: false,
+        },
+    );
+    let (lw, lh) = lights.size();
+    let pixels = draw_over_ink(&mut lights.ui, lw, lh);
+    golden("quick-settings-displays-shut-dark-x1", &pixels, lw, lh);
+    View::configure(&mut lights.ui, (lw, lh));
+    let arrow = lights
+        .ui
+        .semantics()
+        .iter()
+        .find(
+            |s| matches!(s.name, Some(sash_ui::Text::Own(n)) if n == "Other displays' brightness"),
+        )
+        .map(|s| s.id)
+        .expect("the displays' arrow");
+    lights.ui.set_focus(Some(arrow));
+    lights
+        .ui
+        .key(sash_ui::Key::Enter, std::time::Duration::ZERO);
+    lights.handle();
+    lights.ui.set_focus(None);
+    let (ow, oh) = lights.size();
+    assert!(oh > lh, "the list opened under the bar");
+    let pixels = draw_over_ink(&mut lights.ui, ow, oh);
+    golden("quick-settings-displays-dark-x1", &pixels, ow, oh);
+    lights.ui.set_theme(Theme::light());
+    let pixels = draw_over_ink(&mut lights.ui, ow, oh);
+    golden("quick-settings-displays-light-x1", &pixels, ow, oh);
 
     let today = Local {
         hour: 14,
@@ -1570,7 +1642,7 @@ fn the_dock_with_the_tray() {
         (Theme::light(), "dock-tray-light-x1"),
     ] {
         let apps = apps();
-        let loader = Rc::new(RefCell::new(IconLoader::system()));
+        let loader = Rc::new(RefCell::new(fixture_icons()));
         let mut dock = Dock::new(theme, loader.clone(), dock::Side::Bottom);
         let tiles = pictures
             .iter()
@@ -2476,7 +2548,7 @@ fn the_cast_picker() {
 #[test]
 fn the_dock_while_sharing() {
     let apps = apps();
-    let loader = Rc::new(RefCell::new(IconLoader::system()));
+    let loader = Rc::new(RefCell::new(fixture_icons()));
     for (name, theme) in [
         ("dock-sharing-dark-x1", Theme::dark()),
         ("dock-sharing-light-x1", Theme::light()),

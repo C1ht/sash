@@ -124,10 +124,18 @@ pub fn factors(kelvin: u32) -> [f64; 3] {
 /// The red, green and blue ramps of `size` entries for a temperature (None:
 /// daylight, the plain ramp). Each is non-decreasing from 0 and at most 65535.
 pub fn ramp(size: usize, kelvin: Option<u32>) -> Option<[Vec<u16>; 3]> {
+    ramp_dimmed(size, kelvin, 100)
+}
+
+/// The ramps for a temperature and a software brightness (brightness.rs; 100: none):
+/// each channel's encoded value times the warmth's factor times the brightness's.
+/// Black stays black (the first entry is 0); each ramp is non-decreasing.
+pub fn ramp_dimmed(size: usize, kelvin: Option<u32>, brightness: u8) -> Option<[Vec<u16>; 3]> {
     if !(2..=MAX_RAMP).contains(&size) {
         return None;
     }
-    let f = kelvin.map_or([1.0; 3], factors);
+    let dim = crate::brightness::ramp_factor(brightness);
+    let f = kelvin.map_or([1.0; 3], factors).map(|c| c * dim);
     let last = (size - 1) as f64;
     Some(f.map(|factor| {
         (0..size)
@@ -365,6 +373,36 @@ mod tests {
         }
         assert!(ramp(0, None).is_none() && ramp(1, None).is_none());
         assert!(ramp(MAX_RAMP + 1, None).is_none());
+    }
+
+    /// Software brightness (brightness.rs) multiplies into the warmth: black stays 0,
+    /// every channel is scaled by (p / 100)^(1 / 2.2) on top of the warmth's factor, the
+    /// ramp still rises, and 100 changes nothing.
+    #[test]
+    fn brightness_multiplies_into_the_warmth() {
+        let size = 1024;
+        assert_eq!(ramp_dimmed(size, Some(4000), 100), ramp(size, Some(4000)));
+        for p in [5u8, 30, 50, 95] {
+            let k = crate::brightness::ramp_factor(p);
+            for warmth in [None, Some(4000), Some(3400)] {
+                let full = ramp(size, warmth).unwrap();
+                let dimmed = ramp_dimmed(size, warmth, p).unwrap();
+                for (f, d) in full.iter().zip(&dimmed) {
+                    assert_eq!(d[0], 0, "black stays black");
+                    assert!(d.windows(2).all(|w| w[0] <= w[1]), "rising");
+                    let want = f64::from(f[size - 1]) * k;
+                    assert!(
+                        (f64::from(d[size - 1]) - want).abs() <= 1.0,
+                        "{p} {warmth:?}: white {} vs {want}",
+                        d[size - 1]
+                    );
+                }
+            }
+        }
+        // The light at the top is about p% of full (gamma 2.2).
+        let [r, ..] = ramp_dimmed(size, None, 50).unwrap();
+        let light = (f64::from(r[size - 1]) / 65535.0).powf(2.2);
+        assert!((light - 0.5).abs() < 0.001, "{light}");
     }
 
     #[test]

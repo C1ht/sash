@@ -136,4 +136,9 @@ impl IconPath {
     pub(crate) fn path(&self) -> &Path {
         &self.0
     }
+
+    /// A path the loader already checked and resolved ([`super::IconLoader::entry_path`]).
+    pub(crate) fn resolved(real: PathBuf) -> Self {
+        Self(real)
+    }
 }

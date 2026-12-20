@@ -195,10 +195,12 @@ pub type SetMode = Box<dyn FnMut(&mut Sash, &str, Change) -> Option<ModeName>>;
 /// `size_mm` (the panel's size, "WxH" millimetres), `number` (as Identify shows it),
 /// and from M4.1 `position` (its origin in the arrangement, "x,y" logical), `logical`
 /// (its logical size, "WxH"), `default_mode` (the mode its new workspaces start in) and
-/// `dock_position` (the dock's side on it, never a side another display touches).
+/// `dock_position` (the dock's side on it, never a side another display touches);
+/// from 2026-12-20 `brightness` and `brightness_via` (brightness.rs, set through
+/// `Sash::brightness_request`, never here).
 /// Settings sets `.try` (a mode or "automatic"), `.scale`, `.transform`, `.position`,
 /// `.default_mode` and `.dock_position`; the rest are sent only.
-pub const PER_OUTPUT: [&str; 13] = [
+pub const PER_OUTPUT: [&str; 15] = [
     "modes",
     "current",
     "recommended",
@@ -212,6 +214,8 @@ pub const PER_OUTPUT: [&str; 13] = [
     "logical",
     "default_mode",
     "dock_position",
+    crate::brightness::FIELD,
+    crate::brightness::VIA_FIELD,
 ];
 
 /// The per-display fields that move when the arrangement changes (M4.1).
@@ -567,6 +571,9 @@ impl Sash {
                 .monitor_named(name)
                 .map(|m| crate::settings::dock_position_text(self.dock_side(m)).into())
                 .unwrap_or_default(),
+            // brightness.rs (owner, 2026-12-20).
+            crate::brightness::FIELD => self.brightness_text(name),
+            crate::brightness::VIA_FIELD => self.brightness_via(name).text().into(),
             _ => String::new(),
         }
     }
