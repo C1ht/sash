@@ -1292,6 +1292,7 @@ fn insert_sources(
                     });
                     drm.timing_point(&mut server.state, "resume start", None);
                     drm.recheck.resumed(now());
+                    server.state.forget_held_input();
                     drm.tracker.resume()
                 }
             };

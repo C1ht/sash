@@ -6210,3 +6210,97 @@ the rate cap may drop a release when more than 200 keys a second arrive; passwor
 on surfaces not exposed to AT-SPI (quick settings' Wi-Fi password, other apps' fields) are
 not known to sash-wm, so their letters reach Orca (A3 exposes more surfaces); X11 apps' keys
 reach Orca the same way (they pass the same filter). Not verified with the real Orca.
+
+## Optimisation pass (2026-12-20)
+
+The owner measured sash-wm at 479 MB RSS with glass on and 201 MB with it off, and
+sash-shell at 71 MB and 21 MB. What was found, fixed and measured:
+
+### Where the blur memory goes
+
+- Textures are not process memory on the owner's NVIDIA driver (620): four 5120x1440
+  textures (118 MB) raised a test process's RSS by 5.7 MB, all of it at the first
+  (driver set-up). The blur's scratch (29 MB at 5120x1440) and levels live in VRAM.
+- The two largest parts of the "glass on" breakdown are file-backed library pages:
+  libLLVM (82 MB, Mesa's, loaded by glvnd's Mesa vendor library even on NVIDIA) and
+  libnvidia-gpucomp (62 MB, NVIDIA's shader compiler). They are shared and reclaimable;
+  in the owner's running sash-wm (glass off, 1 h 23 min) both were mapped with 0 kB
+  resident. In a test process libLLVM was 43 MB resident right after the EGL context,
+  before any blur. Not blur memory, and not something sash-wm can free; keeping Mesa
+  out of the process (an EGL vendor setting) is a question for the owner.
+- What blur does cost in RSS is driver bookkeeping per texture made: 500 animated
+  frames of a glass window changing size grew /dev/nvidiactl by 4 MB before and 2 MB
+  after this pass (it plateaus).
+- The client shared memory (memfd:smithay-client-toolkit, 31 to 47 MB in sash-wm) is
+  the shell's and the apps' buffers, mapped by sash-wm; the shell's pool never shrank
+  (below).
+
+### Fixed
+
+- blur.rs: level textures in 64 px buckets, drawn into again while they hold the new
+  sizes (the taps are clamped to the used part, so edges extend as with exact sizes):
+  40 frames of a glass window growing 3 x 2 px a frame made 21 textures, was 280. The
+  clamp also stops the down pass from reading outside the area: the edges of a blur no
+  longer darken from what lay outside (up to 20 levels different at the far edges of
+  the test scene; the middle is unchanged; sigma tests unchanged).
+- blur.rs: blurs kept per surface and output. Drawing an output with no glass let go of
+  the other output's blurs, which were then drawn again on every frame of their own
+  output (with two outputs, every frame); a picture of one window let go of the
+  output's blurs too. One scratch for every output (grown to the largest), freed with
+  the last blur.
+- sash-ui: each surface has its own shared-memory pool, made for its size and dropped
+  with it. One pool for the whole process only ever grew, so a full-screen launcher,
+  lock screen or screenshot tool kept its buffers (up to 3 x 29 MB at 5120x1440)
+  resident in the shell, and mapped in sash-wm, after it closed. A panel drawn at
+  scale 2 then 1 now holds 277 kB (was its largest, 1.1 MB, for good).
+- sash-wm: a title change of a window that shows no title (tiled, own decorations,
+  hidden workspace) asked for a frame every time; now at most 20 a second per window
+  (10 000 titles a second: 22 frames in 1.2 s, was a frame per presented frame).
+- sash-wm: the launcher's closing picture (GPU textures of every launcher surface) is
+  let go once it has faded, not when the launcher opens again.
+- sash-wm: a KDE decoration mode for a surface destroyed before it became a toplevel is
+  forgotten with it (it was kept for good).
+- sash-wm: keys and buttons whose release was to be swallowed are forgotten when the
+  session comes back from a VT switch (the next press of that key looked held to the
+  app; a kept button turned focus follows cursor off).
+- sash-wm: a layer surface's centred offset no longer overflows on extreme margins
+  (a panic in debug builds).
+- sash-wm: X11 configure requests, size hints and drags use the window's own layout,
+  not the focused monitor's (an X11 window on another monitor could not resize itself
+  and lost its hint changes).
+- sash-shell: one lock-screen media tick chain (each media change started another that
+  ticked every second until playback stopped) and one idle timer (one per key before).
+- sash-shell: launches and desktop opens waiting for their token keep the app's id: a
+  rescan in between launched another app, or panicked on a shorter list.
+- sash-shell: a wallpaper configure at an unchanged size no longer decodes the picture
+  again on the main loop.
+
+### Flaky tests
+
+- The X11 paste tests waited for the keyboard, not for the bridge to own the X
+  selection: a paste sent in between went to the test's own window and no
+  SelectionNotify came (1 in 6 runs failed; 0 in 8 after).
+- The silent-client test treated one roundtrip as proof that a pong was read; a second
+  roundtrip, sent after the pong, waits for it.
+- priority_of_a_child judges from the child's own nice (under nice 19 Low is a raise).
+- Test servers take their own socket names (sash-test-<pid>-<n>), so test runs side by
+  side never run out of the 32 wayland-N names; the harness removes its Wayland socket,
+  lock and synthetic input socket (the listening source is never dropped: sources that
+  hold a loop handle keep the loop alive); debug sash-wm removes its input socket at
+  exit.
+- The harness's and the shell tests' failure deadlines are 20 s (were 5 s): a debug
+  shell starting, drawing and encoding under other builds took longer.
+
+### Open, for the owner
+
+- The window list sends every title change to the shell at once (no rate limit); a
+  title spammer fills the shell's event buffer. Limiting it changes when the shell
+  sees titles.
+- Explicit sync: a client that never signals its acquire points piles up blockers and
+  eventfd sources (DRM only); a cap per surface is a behaviour choice.
+- The shell decodes the wallpaper on its main loop when the picture or size changes
+  (hundreds of ms for a large JPEG); a worker thread like the lock glass would fix it.
+- sash-shell keeps per-output maps (workspaces, floating, sizes) after an output goes,
+  and `early_states` has no cap; small, but output ids are reused.
+- The launcher's Recent reads at most 4096 bookmarks in file order before sorting.
+- Mesa in sash-wm's process on NVIDIA (above).

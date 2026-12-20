@@ -274,6 +274,38 @@ fn a_live_change_draws_the_panel_again_at_the_new_scale() {
     });
 }
 
+/// The memory follows the size (optimisation pass, 2026-12-20): after the panel was
+/// drawn at 2 and is drawn at 1 again, it holds memory for its size at 1 (one pool for
+/// the whole process kept its largest size for good).
+#[test]
+fn the_panels_memory_follows_its_size() {
+    let mut harness = Harness::new();
+    let stream = harness.server.state.privileged_connection_for_tests();
+    harness.run_with_remote(move |server| {
+        let mut rt =
+            Runtime::connect(stream, Probe::new(false), |a, ctl| a.start(ctl)).expect("probe");
+        pump(&mut rt, "the panel", |rt| rt.size(1).is_some());
+        settle(&mut rt);
+        let at_one = rt.pool_bytes();
+        let buffer = 343 * 101 * 4;
+        assert!(at_one >= buffer, "a buffer's room: {at_one}");
+        server.on_server(|h| h.server.state.set_output_scale(2.0));
+        pump(&mut rt, "scale 2", |rt| rt.scale(1) == 2.0);
+        settle(&mut rt);
+        let at_two = rt.pool_bytes();
+        assert!(at_two >= 4 * buffer, "room for the larger buffer: {at_two}");
+        server.on_server(|h| h.server.state.set_output_scale(1.0));
+        pump(&mut rt, "scale 1", |rt| rt.scale(1) == 1.0);
+        settle(&mut rt);
+        let again = rt.pool_bytes();
+        println!("pool bytes: at 1 {at_one}, at 2 {at_two}, at 1 again {again}");
+        assert!(
+            again <= 4 * buffer && again < at_two,
+            "back at 1 it holds {again} bytes (at 2: {at_two})"
+        );
+    });
+}
+
 /// A window (Files' and Settings' kind) at 1.25 and 1.75, then a popup on the panel:
 /// both at the exact scale with logical sizes for the app.
 #[test]

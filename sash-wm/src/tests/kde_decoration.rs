@@ -219,3 +219,32 @@ fn a_mode_asked_before_the_toplevel_exists_is_kept_for_it() {
         assert_eq!(size(&c, &w), (798, 564), "Sash's bar");
     });
 }
+
+/// A mode asked for a surface that is destroyed before it becomes a toplevel (without
+/// Release) is forgotten with it (optimisation pass, 2026-12-20: it was kept for good).
+#[test]
+fn a_mode_for_a_surface_that_goes_away_is_forgotten() {
+    let mut harness = Harness::new();
+    let socket = harness.socket_path();
+    harness.run_with_remote(move |server| {
+        let mut c = TestClient::connect(&socket);
+        let mut kde = KdeClient::bind(&c);
+        let qh = kde.queue.handle();
+        for _ in 0..20 {
+            let surface = c
+                .events
+                .compositor
+                .as_ref()
+                .unwrap()
+                .create_surface(&c.qh(), ());
+            let decoration = kde.manager.create(&surface, &qh, ());
+            decoration.request_mode(Mode::Server);
+            kde.roundtrip();
+            surface.destroy();
+            c.roundtrip();
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        server.on_server(move |h| tx.send(h.server.state.kde_pending_count()).unwrap());
+        assert_eq!(rx.recv().unwrap(), 0, "nothing kept for gone surfaces");
+    });
+}

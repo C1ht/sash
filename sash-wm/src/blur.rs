@@ -11,9 +11,16 @@
 //! up-sampling passes (dual Kawase) and drawn through the rounded shape at half
 //! resolution. The client's translucent tint goes on top.
 //!
-//! The result is cached per surface: it is drawn again only when something below it
-//! changed (an element's id, commit, place or opacity in the area), so a still desktop
-//! still costs no frames and no passes.
+//! The result is cached per surface and output: it is drawn again only when something
+//! below it changed (an element's id, commit, place or opacity in the area), so a still
+//! desktop still costs no frames and no passes.
+//!
+//! Memory (optimisation pass, 2026-12-20): the textures are allocated in steps of
+//! `BUCKET` pixels and reused while the sizes fit, so a surface that changes size every
+//! frame (a popover opening, a window being resized) draws into the same textures instead
+//! of allocating new ones each frame; the passes sample only the used part (clamped, so
+//! the edges extend as they did with exact sizes). The scratch is shared by every output
+//! (grown to the largest), and both are freed when no surface asks for blur.
 
 use std::{
     cell::RefCell,
@@ -62,6 +69,24 @@ pub const SATURATION: f32 = 1.35;
 const MARGIN_SIGMAS: f32 = 2.0;
 /// Down-sampling passes: each halves the size; the last level is at most this deep.
 const MAX_LEVELS: usize = 6;
+/// Textures are allocated in steps of this many pixels per side and reused while the
+/// sizes they hold fit (and they are no more than four times the area needed).
+const BUCKET: i32 = 64;
+
+/// `size` rounded up to whole buckets.
+fn bucketed(size: Size<i32, BufferCoords>) -> Size<i32, BufferCoords> {
+    let up = |v: i32| (v.max(1) + BUCKET - 1) / BUCKET * BUCKET;
+    Size::from((up(size.w), up(size.h)))
+}
+
+/// Whether a texture of `capacity` may hold `need` (it fits, and it is not much more
+/// than the bucketed need, so a surface that shrank lets its large textures go).
+fn reusable(capacity: Size<i32, BufferCoords>, need: Size<i32, BufferCoords>) -> bool {
+    let want = bucketed(need);
+    capacity.w >= need.w
+        && capacity.h >= need.h
+        && (capacity.w as i64 * capacity.h as i64) <= 4 * (want.w as i64 * want.h as i64)
+}
 
 /// A surface's blur region: surface-local logical rectangle and corner radius.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -284,14 +309,22 @@ impl RenderElement<GlesRenderer> for Slot {
     }
 }
 
-/// One surface's blur, kept between frames.
+/// A texture of `capacity` pixels of which the top left `used` part is drawn.
+#[derive(Clone)]
+struct Level {
+    texture: GlesTexture,
+    used: Size<i32, BufferCoords>,
+    capacity: Size<i32, BufferCoords>,
+}
+
+/// One surface's blur on one output, kept between frames.
 struct Entry {
     key: u64,
     id: Id,
     commit: CommitCounter,
     /// Level 0 is half the drawn area; each next level half the one before; the
     /// last texture is the result: the shape's bounds at half size, saturated.
-    levels: Vec<(GlesTexture, Size<i32, BufferCoords>)>,
+    levels: Vec<Level>,
     /// The drawn area (the shape's bounds plus the margin, inside the output).
     area: Rectangle<i32, Physical>,
     /// The shape's bounds.
@@ -299,14 +332,65 @@ struct Entry {
     seen: bool,
 }
 
+/// What a blur is kept for: the surface, and the output it is drawn on (a dock on
+/// each monitor, or one surface seen on two, keeps one blur per output).
+type EntryKey = (ObjectId, String);
+
 /// The cache of every blurred surface, and the scratch the content below is drawn
-/// into (output-sized, one per GL context).
+/// into (as large as the largest output drawn, one per GL context).
 #[derive(Default)]
 pub struct Cache {
-    entries: HashMap<ObjectId, Entry>,
+    entries: HashMap<EntryKey, Entry>,
     scratch: Option<(GlesTexture, Size<i32, BufferCoords>, ContextId<GlesTexture>)>,
     /// Passes drawn since startup (tests: a still desktop draws none).
     pub passes: u64,
+    /// Textures allocated since startup and their bytes (tests: an animation reuses
+    /// its textures).
+    pub textures_made: u64,
+    pub bytes_made: u64,
+}
+
+impl Cache {
+    fn make(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        size: Size<i32, BufferCoords>,
+    ) -> Result<GlesTexture, GlesError> {
+        let texture: GlesTexture = renderer.create_buffer(Fourcc::Abgr8888, size)?;
+        self.textures_made += 1;
+        self.bytes_made += size.w as u64 * size.h as u64 * 4;
+        Ok(texture)
+    }
+}
+
+#[cfg(all(test, debug_assertions))]
+impl Cache {
+    /// The bytes of the textures held now (the scratch and every kept level).
+    pub fn bytes_held(&self) -> u64 {
+        let bytes = |s: Size<i32, BufferCoords>| s.w.max(0) as u64 * s.h.max(0) as u64 * 4;
+        self.scratch.as_ref().map_or(0, |(_, s, _)| bytes(*s))
+            + self
+                .entries
+                .values()
+                .flat_map(|e| e.levels.iter())
+                .map(|l| bytes(l.capacity))
+                .sum::<u64>()
+    }
+
+    /// The blurs kept (tests).
+    pub fn entries(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Tests: the scratch made at least `size` (as when a larger output drew).
+    pub fn grow_scratch_for_tests(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        size: Size<i32, BufferCoords>,
+    ) {
+        let texture = self.make(renderer, size).expect("scratch");
+        self.scratch = Some((texture, size, renderer.context_id()));
+    }
 }
 
 #[cfg(test)]
@@ -358,6 +442,12 @@ uniform float tint;
 uniform vec2 texel;
 uniform float offset;
 uniform float saturation;
+// The part of the texture that holds the picture (texture coordinates, half a texel
+// inside): taps beyond it read its edge, as the edge of an exact-sized texture would.
+uniform vec4 limit;
+vec4 tap(vec2 at) {{
+    return texture2D(tex, clamp(at, limit.xy, limit.zw));
+}}
 void main() {{
     vec2 uv = v_coords;
 {body}
@@ -372,25 +462,25 @@ void main() {{
 /// Dual Kawase down-sampling: the centre and four diagonal taps.
 const DOWN: &str = r#"
     vec2 o = texel * offset;
-    vec4 sum = texture2D(tex, uv) * 4.0;
-    sum += texture2D(tex, uv - o);
-    sum += texture2D(tex, uv + o);
-    sum += texture2D(tex, uv + vec2(o.x, -o.y));
-    sum += texture2D(tex, uv - vec2(o.x, -o.y));
+    vec4 sum = tap(uv) * 4.0;
+    sum += tap(uv - o);
+    sum += tap(uv + o);
+    sum += tap(uv + vec2(o.x, -o.y));
+    sum += tap(uv - vec2(o.x, -o.y));
     sum = sum / 8.0;
 "#;
 
 /// Dual Kawase up-sampling: eight taps around the point.
 const UP: &str = r#"
     vec2 o = texel * offset * 0.5;
-    vec4 sum = texture2D(tex, uv + vec2(-o.x * 2.0, 0.0));
-    sum += texture2D(tex, uv + vec2(-o.x, o.y)) * 2.0;
-    sum += texture2D(tex, uv + vec2(0.0, o.y * 2.0));
-    sum += texture2D(tex, uv + vec2(o.x, o.y)) * 2.0;
-    sum += texture2D(tex, uv + vec2(o.x * 2.0, 0.0));
-    sum += texture2D(tex, uv + vec2(o.x, -o.y)) * 2.0;
-    sum += texture2D(tex, uv + vec2(0.0, -o.y * 2.0));
-    sum += texture2D(tex, uv + vec2(-o.x, -o.y)) * 2.0;
+    vec4 sum = tap(uv + vec2(-o.x * 2.0, 0.0));
+    sum += tap(uv + vec2(-o.x, o.y)) * 2.0;
+    sum += tap(uv + vec2(0.0, o.y * 2.0));
+    sum += tap(uv + vec2(o.x, o.y)) * 2.0;
+    sum += tap(uv + vec2(o.x * 2.0, 0.0));
+    sum += tap(uv + vec2(o.x, -o.y)) * 2.0;
+    sum += tap(uv + vec2(0.0, -o.y * 2.0));
+    sum += tap(uv + vec2(-o.x, -o.y)) * 2.0;
     sum = sum / 12.0;
 "#;
 
@@ -404,6 +494,7 @@ fn programs(renderer: &mut GlesRenderer) -> Option<Programs> {
         UniformName::new("texel", UniformType::_2f),
         UniformName::new("offset", UniformType::_1f),
         UniformName::new("saturation", UniformType::_1f),
+        UniformName::new("limit", UniformType::_4f),
     ];
     let compiled = (|| -> Result<Programs, GlesError> {
         Ok(Programs {
@@ -448,12 +539,15 @@ pub fn passes_for(sigma: f32) -> (usize, f32) {
 }
 
 /// Fills every blur slot of `elements` (front to back), bottom first so a blur sees
-/// the blurs below it.
+/// the blurs below it. `prune`: the frame is the output's whole picture, so the kept
+/// blurs of this output that it did not use are let go (an offscreen picture of one
+/// window keeps them).
 pub fn fill(
     state: &Sash,
     renderer: &mut GlesRenderer,
     elements: &mut [OutputElement],
     scale: Scale<f64>,
+    prune: bool,
 ) {
     let slots: Vec<usize> = elements
         .iter()
@@ -461,9 +555,12 @@ pub fn fill(
         .filter(|(_, e)| matches!(e, OutputElement::Blur(_)))
         .map(|(i, _)| i)
         .collect();
+    let output_name = state.output().map(|o| o.name()).unwrap_or_default();
     let mut cache = state.blur.borrow_mut();
-    for entry in cache.entries.values_mut() {
-        entry.seen = false;
+    for ((_, on), entry) in cache.entries.iter_mut() {
+        if *on == output_name {
+            entry.seen = false;
+        }
     }
     if !slots.is_empty()
         && let (Some(programs), Some(size)) = (
@@ -481,30 +578,59 @@ pub fn fill(
             let OutputElement::Blur(slot) = &mut head[i] else {
                 continue;
             };
-            if let Err(err) = fill_slot(
-                &mut cache, renderer, &programs, slot, below, scale, size, sigma,
-            ) {
+            let target = Target {
+                output: &output_name,
+                size,
+                scale,
+                sigma,
+            };
+            if let Err(err) = fill_slot(&mut cache, renderer, &programs, slot, below, &target) {
                 tracing::debug!(%err, "a blur pass failed: drawn without blur");
             }
         }
     }
-    cache.entries.retain(|_, e| e.seen);
+    if prune {
+        cache
+            .entries
+            .retain(|(_, on), e| e.seen || *on != output_name);
+    } else {
+        for ((_, on), entry) in cache.entries.iter_mut() {
+            if *on == output_name {
+                entry.seen = true;
+            }
+        }
+    }
+    // Nothing asks for blur any more: the scratch goes too.
+    if cache.entries.is_empty() {
+        cache.scratch = None;
+    }
 }
 
-#[allow(clippy::too_many_arguments)]
+/// The output a frame is drawn for.
+struct Target<'a> {
+    output: &'a str,
+    size: Size<i32, Physical>,
+    scale: Scale<f64>,
+    sigma: f32,
+}
+
 fn fill_slot(
     cache: &mut Cache,
     renderer: &mut GlesRenderer,
     programs: &Programs,
     slot: &mut Slot,
     below: &[OutputElement],
-    scale: Scale<f64>,
-    output: Size<i32, Physical>,
-    sigma: f32,
+    target: &Target<'_>,
 ) -> Result<(), GlesError> {
     let Some(request) = slot.request.take() else {
         return Ok(());
     };
+    let Target {
+        output,
+        size: output_size,
+        scale,
+        sigma,
+    } = *target;
     let shape = request.shape;
     let bounds = Rectangle::<i32, Physical>::new(
         (shape.x.floor() as i32, shape.y.floor() as i32).into(),
@@ -515,7 +641,7 @@ fn fill_slot(
         bounds.loc - Point::from((margin, margin)),
         bounds.size + Size::from((2 * margin, 2 * margin)),
     )
-    .intersection(Rectangle::from_size(output)) else {
+    .intersection(Rectangle::from_size(output_size)) else {
         return Ok(());
     };
     let (levels, offset) = passes_for(sigma);
@@ -547,22 +673,22 @@ fn fill_slot(
         hasher.finish()
     };
     let context = renderer.context_id();
-    let fresh = match cache.entries.get(&request.owner) {
+    let entry_key = (request.owner.clone(), output.to_owned());
+    let fresh = match cache.entries.get(&entry_key) {
         Some(entry) => entry.key != key || entry.area != area,
         None => true,
     };
     if fresh {
-        // The textures of the last time are drawn over when the sizes still fit.
+        // The textures of the last time are drawn over while the sizes still fit.
         let old = cache
             .entries
-            .get_mut(&request.owner)
-            .filter(|e| e.area.size == area.size && e.bounds.size == bounds.size)
+            .get_mut(&entry_key)
             .map(|e| std::mem::take(&mut e.levels))
             .unwrap_or_default();
         let job = Job {
             below,
             scale,
-            output,
+            output: output_size,
             area,
             bounds,
             levels,
@@ -572,7 +698,7 @@ fn fill_slot(
         draw_passes(cache, renderer, programs, &job, old).map(|levels| {
             let entry = cache
                 .entries
-                .entry(request.owner.clone())
+                .entry(entry_key.clone())
                 .or_insert_with(|| Entry {
                     key,
                     id: Id::new(),
@@ -589,11 +715,11 @@ fn fill_slot(
             entry.commit.increment();
         })?;
     }
-    let Some(entry) = cache.entries.get_mut(&request.owner) else {
+    let Some(entry) = cache.entries.get_mut(&entry_key) else {
         return Ok(());
     };
     entry.seen = true;
-    let Some((texture, texture_size)) = entry.levels.last() else {
+    let Some(result) = entry.levels.last() else {
         return Ok(());
     };
     // The result covers the shape's bounds (in logical size: the element scales it).
@@ -605,26 +731,25 @@ fn fill_slot(
         entry.id.clone(),
         context,
         bounds.loc.to_f64(),
-        texture.clone(),
+        result.texture.clone(),
         1,
         Transform::Normal,
         (request.alpha < 1.0).then_some(request.alpha),
-        // The whole texture (Smithay sizes an element by its src; from 0, as the mask
-        // expects).
+        // The used part, from 0 (Smithay sizes an element by its src; the mask is told
+        // the whole texture's size below).
         Some(Rectangle::from_size(
-            (texture_size.w as f64, texture_size.h as f64).into(),
+            (result.used.w as f64, result.used.h as f64).into(),
         )),
         Some(size),
         None,
         Kind::Unspecified,
     );
+    let capacity = (result.capacity.w as f64, result.capacity.h as f64).into();
     let mask = crate::rounded::programs(renderer).map(|p| (p.mask, shape));
-    slot.inner = Some(MaskedSurface::scaled(
-        element,
-        bounds.loc,
-        Scale::from(1.0),
-        mask,
-    ));
+    slot.inner = Some(
+        MaskedSurface::scaled(element, bounds.loc, Scale::from(1.0), mask)
+            .with_texture_size(capacity),
+    );
     slot.id = entry.id.clone();
     slot.commit = entry.commit;
     slot.at = bounds;
@@ -643,17 +768,31 @@ struct Job<'a> {
     context: &'a ContextId<GlesTexture>,
 }
 
-type Levels = Vec<(GlesTexture, Size<i32, BufferCoords>)>;
+/// The sizes of the levels for `job`: half the area, then half again; the result last.
+fn level_sizes(job: &Job<'_>) -> Vec<Size<i32, BufferCoords>> {
+    let mut sizes = Vec::with_capacity(job.levels + 1);
+    let mut size =
+        Size::<i32, BufferCoords>::from(((job.area.size.w + 1) / 2, (job.area.size.h + 1) / 2));
+    for _ in 0..job.levels {
+        sizes.push(size);
+        size = Size::from((((size.w + 1) / 2).max(1), ((size.h + 1) / 2).max(1)));
+    }
+    sizes.push(Size::from((
+        (job.bounds.size.w + 1) / 2,
+        (job.bounds.size.h + 1) / 2,
+    )));
+    sizes
+}
 
 /// Draws the content below into the scratch, then the passes; returns the levels
-/// (drawn into `old` when its sizes fit).
+/// (drawn into `old`'s textures where they may hold the new sizes).
 fn draw_passes(
     cache: &mut Cache,
     renderer: &mut GlesRenderer,
     programs: &Programs,
     job: &Job<'_>,
-    old: Levels,
-) -> Result<Levels, GlesError> {
+    old: Vec<Level>,
+) -> Result<Vec<Level>, GlesError> {
     let Job {
         below,
         scale,
@@ -665,15 +804,22 @@ fn draw_passes(
         context,
     } = *job;
     let output_buffer = Size::<i32, BufferCoords>::from((output.w, output.h));
-    let scratch_ok =
-        matches!(&cache.scratch, Some((_, s, c)) if *s == output_buffer && c == context);
-    if !scratch_ok {
-        let texture: GlesTexture = renderer.create_buffer(Fourcc::Abgr8888, output_buffer)?;
-        cache.scratch = Some((texture, output_buffer, context.clone()));
+    // One scratch for every output: grown to hold the largest (the frame draws in its
+    // top left part).
+    let scratch_size = match &cache.scratch {
+        Some((_, s, c)) if c == context && s.w >= output.w && s.h >= output.h => None,
+        Some((_, s, c)) if c == context => Some(Size::from((s.w.max(output.w), s.h.max(output.h)))),
+        _ => Some(output_buffer),
+    };
+    if let Some(size) = scratch_size {
+        cache.scratch = None;
+        let texture = cache.make(renderer, size)?;
+        cache.scratch = Some((texture, size, context.clone()));
     }
-    let Some((scratch, _, _)) = cache.scratch.as_mut() else {
+    let Some((scratch, scratch_capacity, _)) = cache.scratch.as_mut() else {
         return Ok(Vec::new());
     };
+    let scratch_capacity = *scratch_capacity;
     {
         let mut target = renderer.bind(scratch)?;
         let mut frame = renderer.render(&mut target, output, Transform::Normal)?;
@@ -682,44 +828,65 @@ fn draw_passes(
         // Same GL context as the frame that samples it: GL keeps the order.
         let _ = frame.finish()?;
     }
-    let scratch = scratch.clone();
-    // The levels: half the area, then half again.
-    let mut sizes = Vec::new();
-    let mut size = Size::<i32, BufferCoords>::from(((area.size.w + 1) / 2, (area.size.h + 1) / 2));
-    for _ in 0..levels {
-        sizes.push(size);
-        size = Size::from((((size.w + 1) / 2).max(1), ((size.h + 1) / 2).max(1)));
-    }
-    let result_size =
-        Size::<i32, BufferCoords>::from(((bounds.size.w + 1) / 2, (bounds.size.h + 1) / 2));
-    sizes.push(result_size);
-    let mut textures = if old.iter().map(|(_, s)| *s).eq(sizes.iter().copied()) {
-        old
-    } else {
-        let mut textures = Vec::with_capacity(levels);
-        for size in &sizes {
-            let texture: GlesTexture = renderer.create_buffer(Fourcc::Abgr8888, *size)?;
-            textures.push((texture, *size));
-        }
-        textures
+    let scratch = Level {
+        texture: scratch.clone(),
+        used: output_buffer,
+        capacity: scratch_capacity,
     };
+    let sizes = level_sizes(job);
+    let mut textures = if old.len() == sizes.len()
+        && old
+            .iter()
+            .zip(&sizes)
+            .all(|(level, need)| reusable(level.capacity, *need))
+    {
+        old.into_iter()
+            .zip(&sizes)
+            .map(|(level, need)| Level {
+                used: *need,
+                ..level
+            })
+            .collect::<Vec<_>>()
+    } else {
+        drop(old);
+        let mut made = Vec::with_capacity(sizes.len());
+        for need in &sizes {
+            let capacity = bucketed(*need);
+            made.push(Level {
+                texture: cache.make(renderer, capacity)?,
+                used: *need,
+                capacity,
+            });
+        }
+        made
+    };
+    // One pass: `src` (buffer pixels of `from`) into the used part of `to`; the taps
+    // stay inside `bound`, the part of `from` the picture was drawn in.
+    #[allow(clippy::too_many_arguments)]
     let pass = |renderer: &mut GlesRenderer,
-                from: &GlesTexture,
-                from_size: Size<i32, BufferCoords>,
+                from: &Level,
                 src: Rectangle<f64, BufferCoords>,
-                to: &mut GlesTexture,
-                to_size: Size<i32, BufferCoords>,
+                bound: Rectangle<f64, BufferCoords>,
+                to: &mut Level,
                 program: &GlesTexProgram,
                 saturation: f32,
                 tap: f32|
      -> Result<(), GlesError> {
-        let size = Size::<i32, Physical>::from((to_size.w, to_size.h));
-        let mut target = renderer.bind(to)?;
+        let size = Size::<i32, Physical>::from((to.used.w, to.used.h));
+        let (cw, ch) = (from.capacity.w as f32, from.capacity.h as f32);
+        let (x0, y0) = (bound.loc.x as f32 + 0.5, bound.loc.y as f32 + 0.5);
+        let limit = [
+            x0 / cw,
+            y0 / ch,
+            ((bound.loc.x + bound.size.w) as f32 - 0.5).max(x0) / cw,
+            ((bound.loc.y + bound.size.h) as f32 - 0.5).max(y0) / ch,
+        ];
+        let mut target = renderer.bind(&mut to.texture)?;
         let mut frame = renderer.render(&mut target, size, Transform::Normal)?;
         let dest = Rectangle::from_size(size);
         frame.clear(Color32F::new(0.0, 0.0, 0.0, 0.0), &[dest])?;
         frame.render_texture_from_to(
-            from,
+            &from.texture,
             src,
             dest,
             &[dest],
@@ -728,48 +895,42 @@ fn draw_passes(
             1.0,
             Some(program),
             &[
-                Uniform::new(
-                    "texel",
-                    [1.0 / from_size.w as f32, 1.0 / from_size.h as f32],
-                ),
+                Uniform::new("texel", [1.0 / cw, 1.0 / ch]),
                 Uniform::new("offset", tap),
                 Uniform::new("saturation", saturation),
+                Uniform::new("limit", limit),
             ],
         )?;
         // Same GL context as the frame that samples it: GL keeps the order.
         let _ = frame.finish()?;
         Ok(())
     };
+    let whole = |level: &Level| {
+        Rectangle::<f64, BufferCoords>::from_size((level.used.w as f64, level.used.h as f64).into())
+    };
     // Down: the scratch's area into level 0, then each level into the next.
     let area_src = Rectangle::<f64, BufferCoords>::new(
         (area.loc.x as f64, area.loc.y as f64).into(),
         (area.size.w as f64, area.size.h as f64).into(),
     );
-    {
-        let (to, to_size) = &mut textures[0];
-        pass(
-            renderer,
-            &scratch,
-            output_buffer,
-            area_src,
-            to,
-            *to_size,
-            &programs.down,
-            1.0,
-            offset,
-        )?;
-    }
+    pass(
+        renderer,
+        &scratch,
+        area_src,
+        area_src,
+        &mut textures[0],
+        &programs.down,
+        1.0,
+        offset,
+    )?;
     for i in 1..levels {
-        let (from, from_size) = textures[i - 1].clone();
-        let (to, to_size) = &mut textures[i];
-        let src = Rectangle::from_size((from_size.w as f64, from_size.h as f64).into());
+        let from = textures[i - 1].clone();
         pass(
             renderer,
             &from,
-            from_size,
-            src,
-            to,
-            *to_size,
+            whole(&from),
+            whole(&from),
+            &mut textures[i],
             &programs.down,
             1.0,
             offset,
@@ -777,16 +938,13 @@ fn draw_passes(
     }
     // Up: each level into the one above; the last pass adds the saturation.
     for i in (1..levels).rev() {
-        let (from, from_size) = textures[i].clone();
-        let (to, to_size) = &mut textures[i - 1];
-        let src = Rectangle::from_size((from_size.w as f64, from_size.h as f64).into());
+        let from = textures[i].clone();
         pass(
             renderer,
             &from,
-            from_size,
-            src,
-            to,
-            *to_size,
+            whole(&from),
+            whole(&from),
+            &mut textures[i - 1],
             &programs.up,
             1.0,
             offset,
@@ -795,7 +953,7 @@ fn draw_passes(
     // The result: the shape's bounds out of level 0 (half the area), saturated; an
     // up pass with no offset only copies.
     {
-        let (from, from_size) = textures[0].clone();
+        let from = textures[0].clone();
         let src = Rectangle::<f64, BufferCoords>::new(
             (
                 (bounds.loc.x - area.loc.x) as f64 / 2.0,
@@ -804,14 +962,13 @@ fn draw_passes(
                 .into(),
             (bounds.size.w as f64 / 2.0, bounds.size.h as f64 / 2.0).into(),
         );
-        let (to, to_size) = &mut textures[levels];
+        let bound = whole(&from);
         pass(
             renderer,
             &from,
-            from_size,
             src,
-            to,
-            *to_size,
+            bound,
+            &mut textures[levels],
             &programs.up,
             SATURATION,
             0.0,

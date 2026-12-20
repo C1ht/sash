@@ -396,6 +396,16 @@ impl Ghosts {
         {
             self.lock.leaving = None;
         }
+        // The launcher's last picture, once it has faded (it held the GPU textures of
+        // every launcher surface until the launcher opened again).
+        if self
+            .launcher
+            .closing
+            .as_ref()
+            .is_some_and(|(_, start)| progress(*start, now, crate::motion::STEP) >= 1.0)
+        {
+            self.launcher.closing = None;
+        }
     }
 
     /// The closing and minimizing windows, oldest first.

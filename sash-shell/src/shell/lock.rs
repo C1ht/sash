@@ -66,6 +66,12 @@ pub(super) struct LockState {
     /// When the lock began (seconds since the epoch): notifications from then on show.
     pub since: i64,
     pub last_input: Instant,
+    /// The idle timer is armed (its handler re-arms it from `last_input`): one at a
+    /// time, not one per key (optimisation pass, 2026-12-20).
+    pub idle_armed: bool,
+    /// When the armed media tick fires: one chain of ticks, not one more per media
+    /// change (each used to start another chain that ticked every second for good).
+    pub media_armed: Option<Instant>,
     /// Which PAM service checks the password; None: none can (tests that need none).
     pub pam: Option<Service>,
     pub answers: Option<Receiver<Answer>>,
@@ -107,6 +113,8 @@ impl Default for LockState {
             size: None,
             since: 0,
             last_input: Instant::now(),
+            idle_armed: false,
+            media_armed: None,
             pam: None,
             answers: None,
             message: None,
@@ -272,6 +280,11 @@ impl Shell {
 
     /// The card's time, once a second while it plays.
     pub(super) fn media_tick(&mut self, ctl: &mut Ctl) {
+        // A tick from a chain that was replaced by an earlier one: nothing.
+        match self.lock.media_armed {
+            Some(at) if Instant::now() + Duration::from_millis(5) < at => return,
+            _ => self.lock.media_armed = None,
+        }
         let (Some(screen), Some(now)) = (&mut self.lock.screen, &self.lock.playing) else {
             return;
         };
@@ -282,7 +295,7 @@ impl Shell {
 
     /// The next tick when the shown second changes (only while the lock screen shows
     /// something playing with a length).
-    fn next_media_tick(&self, ctl: &mut Ctl) {
+    fn next_media_tick(&mut self, ctl: &mut Ctl) {
         let Some(now) = self
             .lock
             .playing
@@ -297,7 +310,26 @@ impl Shell {
         let into = now.elapsed(Instant::now()).subsec_nanos();
         let left = Duration::from_nanos(u64::from(1_000_000_000 - into));
         let wait = Duration::from_secs_f64(left.as_secs_f64() / now.rate.min(1000.0));
-        ctl.timer(MEDIA_TIMER, wait.max(Duration::from_millis(50)));
+        let wait = wait.max(Duration::from_millis(50));
+        let at = Instant::now() + wait;
+        // One already armed for about then (or sooner) does it.
+        if self
+            .lock
+            .media_armed
+            .is_some_and(|armed| armed > Instant::now() && armed <= at + Duration::from_millis(20))
+        {
+            return;
+        }
+        self.lock.media_armed = Some(at);
+        ctl.timer(MEDIA_TIMER, wait);
+    }
+
+    /// Arms the idle timer unless it is armed (its handler waits out the rest).
+    fn arm_lock_idle(&mut self, ctl: &mut Ctl, wait: Duration) {
+        if !self.lock.idle_armed {
+            self.lock.idle_armed = true;
+            ctl.timer(LOCK_IDLE_TIMER, wait);
+        }
     }
 
     /// The card for what plays now, on the lock screen if it shows.
@@ -372,6 +404,9 @@ impl Shell {
     }
 
     /// Where the lock stands (tests).
+    /// The lock screen's idle timer's tag (tests).
+    pub const LOCK_IDLE_TIMER: u64 = LOCK_IDLE_TIMER;
+
     pub fn lock_phase(&self) -> LockPhase {
         self.lock.phase
     }
@@ -551,7 +586,7 @@ impl Shell {
                     if let Some(screen) = &mut self.lock.screen {
                         screen.set_mode(Mode::Active, ctl.now());
                         self.lock.last_input = Instant::now();
-                        ctl.timer(LOCK_IDLE_TIMER, IDLE_AFTER);
+                        self.arm_lock_idle(ctl, IDLE_AFTER);
                     }
                     self.damage_lock(ctl);
                 }
@@ -814,7 +849,11 @@ impl Shell {
         };
         if wakes {
             self.lock.last_input = Instant::now();
-            ctl.timer(LOCK_IDLE_TIMER, IDLE_AFTER);
+            // (Disjoint from `screen`: arm_lock_idle inline.)
+            if !self.lock.idle_armed {
+                self.lock.idle_armed = true;
+                ctl.timer(LOCK_IDLE_TIMER, IDLE_AFTER);
+            }
             if screen.mode() == Mode::Idle {
                 screen.set_mode(Mode::Active, now);
                 ctl.damage_all(surface);
@@ -901,18 +940,22 @@ impl Shell {
 
     /// 15 s with no input: only the clock (the field emptied), unless a check runs.
     pub(super) fn lock_idle_timer(&mut self, ctl: &mut Ctl) {
-        let Some(screen) = &mut self.lock.screen else {
+        self.lock.idle_armed = false;
+        if self.lock.screen.is_none() {
             return;
-        };
+        }
         let quiet = self.lock.last_input.elapsed();
         if quiet < IDLE_AFTER {
-            ctl.timer(LOCK_IDLE_TIMER, IDLE_AFTER - quiet);
+            self.arm_lock_idle(ctl, IDLE_AFTER - quiet);
             return;
         }
         if self.lock.answers.is_some() {
-            ctl.timer(LOCK_IDLE_TIMER, IDLE_AFTER);
+            self.arm_lock_idle(ctl, IDLE_AFTER);
             return;
         }
+        let Some(screen) = &mut self.lock.screen else {
+            return;
+        };
         if screen.mode() != Mode::Idle {
             screen.set_mode(Mode::Idle, ctl.now());
             self.lock.message = None;

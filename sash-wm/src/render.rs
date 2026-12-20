@@ -1552,7 +1552,8 @@ fn session_elements(
         state.ghosts.borrow_mut().end_frame();
     }
     if only.is_some() {
-        crate::blur::fill(state, renderer, &mut elements, scale);
+        // A picture of one window: the output's other blurs are kept.
+        crate::blur::fill(state, renderer, &mut elements, scale, false);
         return elements;
     }
     // The launcher: drawn last frame and not now, it closes from its last frame.
@@ -1614,7 +1615,7 @@ fn session_elements(
     elements.splice(at..at, unmanaged);
     elements.extend(layer_elements(state, renderer, Level::Bottom, scale));
     elements.extend(layer_elements(state, renderer, Level::Background, scale));
-    crate::blur::fill(state, renderer, &mut elements, scale);
+    crate::blur::fill(state, renderer, &mut elements, scale, true);
     elements
 }
 

@@ -894,3 +894,22 @@ fn a_maximized_tiled_window_moves_focus_on_arrows() {
         });
     });
 }
+
+/// A VT switch away and back (optimisation pass, 2026-12-20): a keybind's key let go
+/// while away never sent its release, so it stayed in the swallowed list and the next
+/// ordinary press of it had its release swallowed (the app saw the key held). The
+/// session's return forgets it.
+#[test]
+fn keys_let_go_while_switched_away_are_forgotten_on_return() {
+    let mut h = Harness::new();
+    h.key(ALT, KeyState::Pressed);
+    h.key(F, KeyState::Pressed);
+    assert!(
+        !h.server.state.keybinds.swallowed.is_empty(),
+        "the keybind's release is to be swallowed"
+    );
+    // Away: neither release arrives. Back:
+    h.server.state.forget_held_input();
+    assert!(h.server.state.keybinds.swallowed.is_empty());
+    assert!(h.server.state.windows.swallowed_buttons.is_empty());
+}

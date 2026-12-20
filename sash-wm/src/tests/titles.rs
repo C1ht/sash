@@ -562,3 +562,59 @@ fn title_redraw_time() {
         median(unchanged)
     );
 }
+
+/// The same spam from a tiled window, which shows no title (optimisation pass,
+/// 2026-12-20): it is never shaped, and still asks for at most 20 frames a second (it
+/// asked for one with every title).
+#[test]
+fn title_spam_without_a_bar_asks_for_few_frames() {
+    let mut h = Harness::new();
+    let socket = h.socket_path();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+    let (sent_tx, sent_rx) = std::sync::mpsc::channel();
+    let client = std::thread::spawn(move || {
+        let (mut c, w, _d) = decorated(&socket, None);
+        w.toplevel.set_title("start".into());
+        c.roundtrip();
+        tx.send(()).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let start = Instant::now();
+        let mut n = 0u32;
+        while start.elapsed().as_secs_f64() < 1.0 {
+            for _ in 0..100 {
+                w.toplevel.set_title(format!("Spam {n}"));
+                n += 1;
+            }
+            let _ = c.conn.flush();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        c.roundtrip();
+        sent_tx.send(n).unwrap();
+        let _ = done_rx.recv();
+    });
+    h.run_until("connected", |_| rx.try_recv().is_ok());
+    let (frames0, shapings0, t0) = (
+        h.frames,
+        h.server.state.titles.shapings.get(),
+        Instant::now(),
+    );
+    let mut sent = None;
+    h.run_until("the spam", |_| {
+        sent = sent_rx.try_recv().ok();
+        sent.is_some()
+    });
+    let elapsed = t0.elapsed().as_secs_f64();
+    let frames = h.frames - frames0;
+    let shapings = h.server.state.titles.shapings.get() - shapings0;
+    eprintln!(
+        "tiled title spam: {sent:?} titles, {frames} frames, {shapings} shapings in {elapsed:.2} s"
+    );
+    assert!(sent.unwrap_or(0) > 5000, "the client spammed");
+    assert!(
+        frames as f64 <= 20.0 * elapsed + 10.0,
+        "{frames} frames in {elapsed:.2} s"
+    );
+    done_tx.send(()).unwrap();
+    client.join().unwrap();
+}

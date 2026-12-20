@@ -105,6 +105,28 @@ fn script(socket: &Path, commands: &[&str]) {
     }
 }
 
+/// Test servers leave nothing in `$XDG_RUNTIME_DIR` (optimisation pass, 2026-12-20):
+/// each takes a socket name of its own (runs side by side never run out of the 32
+/// `wayland-N` names), and the Wayland and synthetic input sockets go with the harness.
+#[cfg(debug_assertions)]
+#[test]
+fn test_servers_take_their_own_socket_names_and_clean_up() {
+    let first = Harness::new();
+    let second = Harness::new();
+    let (a, b) = (first.socket_path(), second.socket_path());
+    assert_ne!(a, b);
+    for path in [&a, &b] {
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        assert!(name.starts_with("sash-test-"), "{name}");
+    }
+    let input = first.listen_synthetic();
+    assert!(a.exists() && input.exists());
+    drop(first);
+    assert!(!a.exists(), "the Wayland socket is removed");
+    assert!(!input.exists(), "the input socket is removed");
+    assert!(b.exists());
+}
+
 /// The synthetic input socket exists in debug builds only.
 #[cfg(debug_assertions)]
 #[test]

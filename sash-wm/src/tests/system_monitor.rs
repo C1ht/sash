@@ -108,6 +108,15 @@ fn only_the_monitor_sees_it_and_a_guessed_bind_fails() {
     });
 }
 
+/// Dispatches `c`'s events (a ping is answered as it is read) and makes sure sash-wm
+/// has read the answer: a roundtrip's reply can arrive before the pong it queued is
+/// read, so a second roundtrip, sent after the pong, waits for it (a race under load:
+/// the answering client, sharing the test's pid, looked silent for a tick).
+fn answered(c: &mut TestClient) {
+    c.roundtrip();
+    c.roundtrip();
+}
+
 /// A client that never answers pings is reported with its pid once it has been silent
 /// for SILENT_AFTER, once; a client that answers is never reported; a late pong and a
 /// closed window both bring "responding".
@@ -127,11 +136,11 @@ fn a_client_that_never_answers_is_reported_by_pid_and_recovers() {
         let pid = std::process::id();
         let t0 = Instant::now();
         tick(&server, t0);
-        good.roundtrip();
+        answered(&mut good);
         hung.roundtrip();
         assert_eq!((good.events.pings, hung.events.pings), (1, 1));
         tick(&server, t0 + PING_EVERY);
-        good.roundtrip();
+        answered(&mut good);
         hung.roundtrip();
         monitor.roundtrip();
         assert!(
@@ -150,7 +159,7 @@ fn a_client_that_never_answers_is_reported_by_pid_and_recovers() {
         // The late pong: responding.
         hung.pong_last();
         hung.roundtrip();
-        good.roundtrip();
+        answered(&mut good);
         monitor.roundtrip();
         assert_eq!(monitor.events.monitor.got.last(), Some(&(pid, None)));
         // Silent again, then its window closes: responding at the next tick.
@@ -158,7 +167,7 @@ fn a_client_that_never_answers_is_reported_by_pid_and_recovers() {
         tick(&server, t1);
         hung.roundtrip();
         // The answering client shares the test's pid: its pong must arrive first.
-        good.roundtrip();
+        answered(&mut good);
         tick(&server, t1 + SILENT_AFTER);
         monitor.roundtrip();
         assert_eq!(monitor.events.monitor.got.len(), 3);

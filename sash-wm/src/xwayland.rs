@@ -641,7 +641,11 @@ impl Sash {
             let _ = x11.configure(rect);
             return;
         };
-        let layout = &self.windows.layout;
+        // The layout of the window's own workspace (another monitor's, or a hidden one).
+        let Some(layout) = self.windows.layout_of(id) else {
+            let _ = x11.configure(None);
+            return;
+        };
         // Only a plain floating window may change its own size; its position stays ours.
         let plain_floating = layout.mode(id) == Some(Mode::Floating)
             && layout.snapped_zone(id).is_none()
@@ -660,8 +664,8 @@ impl Sash {
             let (ow, oh) = decoration.outer_size(want);
             if self
                 .windows
-                .layout
-                .set_floating_rect(id, Rect::new(rect.x, rect.y, ow, oh))
+                .layout_of_mut(id)
+                .and_then(|l| l.set_floating_rect(id, Rect::new(rect.x, rect.y, ow, oh)))
                 .is_some()
             {
                 self.arrange();
@@ -696,9 +700,9 @@ impl Sash {
             | WmWindowProperty::WindowType
             | WmWindowProperty::MotifHints => {
                 let (forced, parent, limits) = self.x11_classify(x11);
-                if self.windows.contains(id) {
-                    self.windows.layout.set_limits(id, limits);
-                    if self.windows.layout.set_forced(id, forced, parent) {
+                if let Some(layout) = self.windows.layout_of_mut(id) {
+                    layout.set_limits(id, limits);
+                    if layout.set_forced(id, forced, parent) {
                         self.arrange();
                     }
                 }
@@ -728,7 +732,8 @@ impl Sash {
             return;
         }
         // Client resizes of tiled windows stay ignored, as for xdg windows.
-        if matches!(kind, DragKind::Resize(_)) && self.windows.layout.mode(id) == Some(Mode::Tiled)
+        if matches!(kind, DragKind::Resize(_))
+            && self.windows.layout_of(id).and_then(|l| l.mode(id)) == Some(Mode::Tiled)
         {
             return;
         }

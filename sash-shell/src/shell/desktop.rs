@@ -48,8 +48,9 @@ pub(super) struct DesktopConfig {
 pub(super) struct DesktopState {
     pub desktop: Desktop,
     watch: Option<Watch>,
-    /// Opens waiting for their activation token: the app (index) and the file.
-    opens: HashMap<u64, (usize, Option<String>)>,
+    /// Opens waiting for their activation token: the app (by id: the list may be
+    /// rescanned meanwhile) and the file.
+    opens: HashMap<u64, (String, Option<String>)>,
     /// The reading of the folder is armed.
     armed: bool,
     /// A drag the desktop started is running.
@@ -290,11 +291,14 @@ impl Shell {
             self.start_app_from(app, self.wallpaper_surface, ctl);
             return;
         }
+        let Some(id) = self.apps.entries.get(app).map(|e| e.id.clone()) else {
+            return;
+        };
         let Some(d) = &mut self.desktop else {
             return;
         };
         self.next_tag += 1;
-        d.opens.insert(self.next_tag, (app, Some(path)));
+        d.opens.insert(self.next_tag, (id, Some(path)));
         ctl.token(self.next_tag, self.wallpaper_surface);
     }
 
@@ -306,7 +310,7 @@ impl Shell {
         let Some((app, path)) = d.opens.remove(&tag) else {
             return false;
         };
-        let Some(entry) = self.apps.entries.get(app) else {
+        let Some(entry) = self.apps.by_id(&app).and_then(|i| self.apps.entries.get(i)) else {
             return true;
         };
         match path {

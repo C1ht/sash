@@ -1589,6 +1589,11 @@ struct Surf {
     /// The configured size, logical pixels (the buffer is `scaling.buffer(size)`).
     size: Option<(u32, u32)>,
     scaling: scaling::Scaling,
+    /// The surface's own shared memory (optimisation pass, 2026-12-20): made for its
+    /// size, let go with it on a new size and when the surface goes, so a large surface
+    /// that closed (the launcher at full screen) or a size it no longer has keeps no
+    /// memory (one pool for the whole process only ever grew).
+    pool: Option<SlotPool>,
     slots: Vec<Slot>,
     last: Option<usize>,
     pending: Damage,
@@ -1608,6 +1613,7 @@ impl Surf {
             wanted,
             size: None,
             scaling,
+            pool: None,
             slots: Vec::new(),
             last: None,
             pending: Damage::default(),
@@ -1624,7 +1630,10 @@ impl Surf {
 
     /// A new size or scale: new buffers, all of it drawn again.
     fn reset_buffers(&mut self) {
+        // The buffers first (they return their space to the pool), then the pool; a
+        // buffer the compositor still holds lives on until it is released.
         self.slots.clear();
+        self.pool = None;
         self.last = None;
         self.pending = match self.buffer() {
             Some((w, h)) => Damage::full(Rect::sized(w as i32, h as i32)),
@@ -1716,6 +1725,8 @@ struct Inner<A: App> {
     next_window: WindowKey,
     grabs: HashMap<ObjectId, (SashDismissGrabV1, SurfaceId)>,
     tokens: HashMap<ObjectId, u64>,
+    /// Timers armed and not fired yet, by tag (tests: a timer is not armed per event).
+    timers_pending: HashMap<u64, usize>,
     quit: bool,
     /// Screen readers (`a11y::enable` only).
     access: Option<access::Access>,
@@ -1915,6 +1926,7 @@ impl<A: App> Runtime<A> {
             next_window: 0,
             grabs: HashMap::new(),
             tokens: HashMap::new(),
+            timers_pending: HashMap::new(),
             quit: false,
             access,
         };
@@ -1993,14 +2005,29 @@ impl<A: App> Runtime<A> {
         self.inner.ctl.scale(surface)
     }
 
+    /// Timers with `tag` armed and not fired yet (tests).
+    pub fn timers_pending(&self, tag: u64) -> usize {
+        self.inner.timers_pending.get(&tag).copied().unwrap_or(0)
+    }
+
+    /// The bytes of shared memory the surfaces hold (tests: it follows their sizes).
+    pub fn pool_bytes(&self) -> usize {
+        self.inner
+            .surfaces
+            .values()
+            .filter_map(|s| s.pool.as_ref())
+            .map(SlotPool::len)
+            .sum()
+    }
+
     /// The pixels of a surface's last committed buffer (premultiplied RGBA), tests.
     pub fn last_pixels(&mut self, surface: SurfaceId) -> Option<Vec<u8>> {
         let inner = &mut self.inner;
-        let s = inner.surfaces.get(&surface)?;
+        let s = inner.surfaces.get_mut(&surface)?;
         let slot = s.slots.get(s.last?)?;
         let len = (slot.buffer.height() * slot.buffer.stride()) as usize;
         let slot = slot.buffer.slot();
-        Some(inner.pool.raw_data_mut(&slot)[..len].to_vec())
+        Some(s.pool.as_mut()?.raw_data_mut(&slot)[..len].to_vec())
     }
 }
 
@@ -2549,9 +2576,13 @@ impl<A: App> Inner<A> {
             }
             Command::StopRepeat => self.no_repeat = self.held,
             Command::Timer(tag, after) => {
+                *self.timers_pending.entry(tag).or_default() += 1;
                 let _ =
                     self.handle
                         .insert_source(Timer::from_duration(after), move |_, _, inner| {
+                            if let Some(n) = inner.timers_pending.get_mut(&tag) {
+                                *n = n.saturating_sub(1);
+                            }
                             let now = inner.now();
                             inner.tell(Event::Timer { tag, now });
                             inner.draw_all();
@@ -2871,7 +2902,7 @@ impl<A: App> Inner<A> {
         if s.pending.is_empty() {
             return;
         }
-        let Some(index) = free_slot(s, &mut self.pool, width, height) else {
+        let Some(index) = free_slot(s, &self.shm, width, height) else {
             return;
         };
         let damage = std::mem::take(&mut s.pending);
@@ -2890,7 +2921,7 @@ impl<A: App> Inner<A> {
             }
         }
         let slot = &s.slots[index];
-        let Some(pixels) = slot.buffer.canvas(&mut self.pool) else {
+        let Some(pixels) = s.pool.as_mut().and_then(|pool| slot.buffer.canvas(pool)) else {
             return;
         };
         for rect in region.rects() {
@@ -3042,7 +3073,13 @@ fn anchor(edges: Edges) -> wlr_layer::Anchor {
     anchor
 }
 
-fn free_slot(s: &mut Surf, pool: &mut SlotPool, width: u32, height: u32) -> Option<usize> {
+fn free_slot(s: &mut Surf, shm: &Shm, width: u32, height: u32) -> Option<usize> {
+    let bytes = width as usize * height as usize * 4;
+    if s.pool.is_none() {
+        // Room for two buffers (most surfaces never need a third).
+        s.pool = Some(SlotPool::new((2 * bytes).max(4096), shm).ok()?);
+    }
+    let pool = s.pool.as_mut()?;
     if let Some(i) = s
         .slots
         .iter()

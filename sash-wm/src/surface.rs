@@ -44,6 +44,9 @@ impl CompositorHandler for Sash {
         self.forget_layer(surface);
         // The lock surface's wl_surface gone: the session stays locked.
         self.lock_wl_surface_destroyed(surface);
+        // A KDE decoration mode asked for a surface that never became a toplevel
+        // (Smithay releases the object only on its Release request).
+        self.forget_kde_pending(surface);
     }
 
     fn commit(&mut self, surface: &WlSurface) {

@@ -119,6 +119,15 @@ smithay::reexports::wayland_server::delegate_dispatch!(Sash: [smithay::reexports
 smithay::reexports::wayland_server::delegate_dispatch!(Sash: [smithay::reexports::wayland_server::protocol::wl_touch::WlTouch: smithay::wayland::seat::TouchUserData<Sash>] => smithay::input::SeatState<Sash>);
 
 impl Sash {
+    /// The session is back (a VT switch): keys and buttons whose release was to be
+    /// swallowed were let go while away, and their releases never came. Kept, the next
+    /// ordinary press of such a key had its release swallowed (the app saw it held),
+    /// and a kept button held off focus follows the cursor for good.
+    pub fn forget_held_input(&mut self) {
+        self.keybinds.swallowed.clear();
+        self.windows.swallowed_buttons.clear();
+    }
+
     /// A global point kept on the monitors: inside the union of their logical outputs,
     /// at most w - 1 on each (M1.2; one monitor: its output, as before).
     pub fn clamp_to_monitors(&self, x: f64, y: f64) -> (f64, f64) {

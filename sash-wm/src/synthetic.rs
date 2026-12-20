@@ -37,8 +37,27 @@ use crate::{
 
 const BTN_MIDDLE: u32 = 0x112;
 
-/// Opens the input socket next to the Wayland socket. Returns its path.
-pub fn listen(event_loop: &EventLoop<'static, Server>, socket_name: &OsStr) -> io::Result<PathBuf> {
+/// The input socket's file, removed when this is dropped (it was left behind in
+/// `$XDG_RUNTIME_DIR` by every run and test).
+pub struct SocketFile(PathBuf);
+
+impl SocketFile {
+    pub fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+impl Drop for SocketFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// Opens the input socket next to the Wayland socket.
+pub fn listen(
+    event_loop: &EventLoop<'static, Server>,
+    socket_name: &OsStr,
+) -> io::Result<SocketFile> {
     let runtime_dir = std::env::var_os("XDG_RUNTIME_DIR")
         .ok_or_else(|| io::Error::other("XDG_RUNTIME_DIR is not set"))?;
     let path = PathBuf::from(runtime_dir).join(format!(
@@ -51,6 +70,7 @@ pub fn listen(event_loop: &EventLoop<'static, Server>, socket_name: &OsStr) -> i
         std::fs::remove_file(&path)?;
     }
     let listener = UnixListener::bind(&path)?;
+    let file = SocketFile(path.clone());
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
     listener.set_nonblocking(true)?;
     let started = Instant::now();
@@ -69,7 +89,7 @@ pub fn listen(event_loop: &EventLoop<'static, Server>, socket_name: &OsStr) -> i
             },
         )
         .map_err(|err| err.error)?;
-    Ok(path)
+    Ok(file)
 }
 
 fn add_connection(

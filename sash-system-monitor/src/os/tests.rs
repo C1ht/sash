@@ -137,8 +137,10 @@ fn force_quit_ends_a_child_that_ignores_end_task() {
     assert_eq!(child.wait().expect("ended").signal(), Some(libc::SIGKILL));
 }
 
-/// Low always works for the user's own process; back to Normal and High only as far
-/// as RLIMIT_NICE allows (what the menu shows as unavailable).
+/// Low always works for the user's own process (from a nice of 10 or less); back to
+/// Normal and High only as far as RLIMIT_NICE allows (what the menu shows as
+/// unavailable). Judged from the child's own nice (it inherits the test's: under
+/// `nice -n 19`, Low is a raise and RLIMIT_NICE decides it too).
 #[test]
 fn priority_of_a_child() {
     let mut child = Command::new("sleep").arg("30").spawn().expect("sleep");
@@ -156,17 +158,25 @@ fn priority_of_a_child() {
     };
     let before = nice();
     let lowest = lowest_nice();
-    set_priority(target, Priority::Low, &ProcLookup).expect("lower priority");
-    assert_eq!(nice(), 10);
+    let low = set_priority(target, Priority::Low, &ProcLookup);
+    assert_eq!(
+        low.is_ok(),
+        may_set(before, 10, lowest),
+        "{low:?}, from {before}, lowest {lowest}"
+    );
+    if before <= 10 {
+        assert!(low.is_ok(), "lowering always works");
+    }
+    let now = nice();
+    assert_eq!(now, if low.is_ok() { 10 } else { before });
     let back = set_priority(target, Priority::Normal, &ProcLookup);
     assert_eq!(
         back.is_ok(),
-        may_set(10, 0, lowest),
-        "{back:?}, lowest {lowest}"
+        may_set(now, 0, lowest),
+        "{back:?}, from {now}, lowest {lowest}"
     );
     let high = set_priority(target, Priority::High, &ProcLookup);
     assert_eq!(high.is_ok(), may_set(nice(), -5, lowest), "{high:?}");
-    let _ = before;
     let _ = child.kill();
     let _ = child.wait();
 }

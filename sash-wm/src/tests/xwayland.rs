@@ -14,6 +14,7 @@ use std::{
 use smithay::{
     backend::input::ButtonState,
     reexports::x11rb::{
+        self as x11rb,
         connection::Connection,
         protocol::{
             Event,
@@ -496,6 +497,27 @@ fn answer_targets(x: &X, wait: Duration) -> bool {
     false
 }
 
+/// Waits until X says the bridge owns CLIPBOARD (it takes it after the keyboard moved
+/// to an X11 window): a paste asked for before then goes to the earlier owner (`xw`
+/// itself, if it copied before, whose requests the caller does not answer) or to none.
+fn wait_bridge_owns(x: &X, clipboard: Atom, xw: Window) {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let owner = x
+            .conn
+            .get_selection_owner(clipboard)
+            .expect("owner")
+            .reply()
+            .expect("owner reply")
+            .owner;
+        if owner != xw && owner != x11rb::NONE {
+            return;
+        }
+        assert!(Instant::now() < deadline, "the bridge owns the X selection");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 /// Copy in an X11 app, paste in a Wayland app; and the other way. The X11 selection is
 /// taken only while an X11 window has the keyboard.
 #[test]
@@ -567,6 +589,7 @@ fn x11_copy_and_paste_both_ways() {
         wait_for(&server, "the keyboard on X11 again", move |h| {
             h.keyboard_focus() == Some(x_id.0)
         });
+        wait_bridge_owns(&x, clipboard, xw);
         let property = x.atom("SASH_TEST_PASTE");
         x.conn
             .convert_selection(xw, clipboard, utf8, property, 0u32)
@@ -689,6 +712,7 @@ fn a_kept_copy_is_pasted_into_x11() {
         });
         let clipboard = x.atom("CLIPBOARD");
         let utf8 = x.atom("UTF8_STRING");
+        wait_bridge_owns(&x, clipboard, xw);
         let property = x.atom("SASH_TEST_PASTE");
         x.conn
             .convert_selection(xw, clipboard, utf8, property, 0u32)

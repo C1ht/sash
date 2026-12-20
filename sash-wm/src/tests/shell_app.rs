@@ -33,7 +33,7 @@ fn apps() -> Apps {
 }
 
 fn pump(rt: &mut Runtime<Shell>, what: &str, done: impl Fn(&mut Runtime<Shell>) -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + super::harness::WAIT;
     while !done(rt) {
         assert!(Instant::now() < deadline, "timed out waiting for {what}");
         rt.dispatch(Some(Duration::from_millis(5))).expect("shell");
@@ -775,7 +775,7 @@ fn the_dock_menu_pins_moves_and_handles_several_windows() {
         });
         // The pins are written by the shell's state-writer thread: wait for it.
         let want = "foot.desktop\norg.example.Other.desktop\n";
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let deadline = std::time::Instant::now() + super::harness::WAIT;
         let mut text = String::new();
         while std::time::Instant::now() < deadline {
             text = std::fs::read_to_string(&saved).unwrap_or_default();
@@ -1065,7 +1065,7 @@ fn banners_when(
     what: &str,
     done: impl Fn(&[crate::layout::Rect]) -> bool,
 ) -> Vec<crate::layout::Rect> {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + super::harness::WAIT;
     loop {
         for _ in 0..3 {
             rt.dispatch(Some(Duration::from_millis(2))).expect("shell");
@@ -1155,7 +1155,7 @@ fn notifications_show_as_banners_stack_and_close() {
             rt.app().banner_surfaces().len() == 1
         });
         let mut signals = Vec::new();
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + super::harness::WAIT;
         while signals.is_empty() && Instant::now() < deadline {
             rt.dispatch(Some(Duration::from_millis(5))).expect("shell");
             signals.extend(feed.signals());
@@ -1176,7 +1176,7 @@ fn notifications_show_as_banners_stack_and_close() {
             h.button(BTN_LEFT, ButtonState::Released);
         });
         let mut signals = Vec::new();
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + super::harness::WAIT;
         while signals.len() < 2 && Instant::now() < deadline {
             rt.dispatch(Some(Duration::from_millis(5))).expect("shell");
             signals.extend(feed.signals());
@@ -1202,7 +1202,7 @@ fn notifications_show_as_banners_stack_and_close() {
         pump(&mut rt, "closed by the app", |rt| {
             rt.app().banner_surfaces().is_empty()
         });
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + super::harness::WAIT;
         let mut signals = Vec::new();
         while signals.is_empty() && Instant::now() < deadline {
             rt.dispatch(Some(Duration::from_millis(5))).expect("shell");
@@ -1293,7 +1293,7 @@ fn notification_rules_and_do_not_disturb_reach_the_shell() {
         let mail = feed.notify(0, named("org.example.Mail", "Kept quietly"));
         let chat = feed.notify(0, named("org.example.Chat", "Never shown"));
         let mut signals = Vec::new();
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + super::harness::WAIT;
         while signals.is_empty() && Instant::now() < deadline {
             rt.dispatch(Some(Duration::from_millis(5))).expect("shell");
             signals.extend(feed.signals());
@@ -1494,7 +1494,7 @@ fn the_tray_shows_items_activates_them_with_a_token_and_lists_the_rest() {
             h.button(BTN_LEFT, ButtonState::Released);
         });
         let activations = |rt: &mut Runtime<Shell>| {
-            let deadline = Instant::now() + Duration::from_secs(5);
+            let deadline = Instant::now() + super::harness::WAIT;
             loop {
                 let got = feed.activations();
                 if !got.is_empty() {
@@ -1622,7 +1622,7 @@ fn tray_menus_open_go_into_submenus_and_click_with_a_token() {
         let rects = rt.app().dock().tray_rects().0;
         let at = |rt: &Runtime<Shell>, i: usize| on_dock(rt, rects[i].1, (1600, 1100));
         let calls = |rt: &mut Runtime<Shell>, what: &str, pick: &dyn Fn(&TrayCall) -> bool| {
-            let deadline = Instant::now() + Duration::from_secs(5);
+            let deadline = Instant::now() + super::harness::WAIT;
             loop {
                 let got = feed.take(pick);
                 if !got.is_empty() {
@@ -1633,7 +1633,7 @@ fn tray_menus_open_go_into_submenus_and_click_with_a_token() {
             }
         };
         let rows = |rt: &mut Runtime<Shell>, what: &str, want: Vec<Action>| {
-            let deadline = Instant::now() + Duration::from_secs(5);
+            let deadline = Instant::now() + super::harness::WAIT;
             loop {
                 let now = rt.app().menu.as_ref().map(|m| m.actions());
                 if now.as_ref() == Some(&want)
@@ -1769,7 +1769,7 @@ fn dark_mode_in_quick_settings_is_the_appearance_everywhere() {
         };
         let shown =
             |settings: &Runtime<SettingsApp>| settings.app().values.get("appearance").cloned();
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + super::harness::WAIT;
         while shown(&settings).as_deref() != Some("automatic") {
             assert!(Instant::now() < deadline, "Settings read the settings");
             both(&mut rt, &mut settings);
@@ -1777,7 +1777,7 @@ fn dark_mode_in_quick_settings_is_the_appearance_everywhere() {
 
         // The dock's volume button opens quick settings (once Settings' window is in
         // the dock's workspaces: its + chip widens the dock).
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + super::harness::WAIT;
         while rt.app().dock().workspace_chips().len() != 2 {
             assert!(Instant::now() < deadline, "Settings' window");
             both(&mut rt, &mut settings);
@@ -1834,7 +1834,7 @@ fn dark_mode_in_quick_settings_is_the_appearance_everywhere() {
             ("dark", sash_theme::Appearance::Dark),
         ] {
             tap(&server, ENTER);
-            let deadline = Instant::now() + Duration::from_secs(5);
+            let deadline = Instant::now() + super::harness::WAIT;
             while shown(&settings).as_deref() != Some(want) {
                 assert!(Instant::now() < deadline, "Settings shows {want}");
                 both(&mut rt, &mut settings);
@@ -2035,7 +2035,7 @@ fn screenshots_are_saved_copied_and_told() {
             *found.lock().unwrap()
         };
         let wait_mapped = |rt: &mut Runtime<Shell>, namespace: &'static str| {
-            let deadline = Instant::now() + Duration::from_secs(5);
+            let deadline = Instant::now() + super::harness::WAIT;
             loop {
                 rt.dispatch(Some(Duration::from_millis(5))).expect("shell");
                 if let Some(r) = mapped(&server, namespace) {
@@ -2081,7 +2081,7 @@ fn screenshots_are_saved_copied_and_told() {
             rt.app().banner_surfaces().is_empty(),
             "the card, not a banner"
         );
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + super::harness::WAIT;
         loop {
             rt.dispatch(Some(Duration::from_millis(5))).expect("shell");
             if holds(&server, |h| h.server.state.clipboard.has_selection()) {
@@ -2101,7 +2101,7 @@ fn screenshots_are_saved_copied_and_told() {
             h.button(BTN_LEFT, ButtonState::Pressed);
             h.button(BTN_LEFT, ButtonState::Released);
         });
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + super::harness::WAIT;
         while !holds(&server, |h| h.server.state.gallery.waiting() == 1) {
             assert!(
                 Instant::now() < deadline,
@@ -2197,7 +2197,7 @@ fn screenshots_are_saved_copied_and_told() {
         let mut c = TestClient::connect(&socket);
         let _w = c.create_window_titled("a window", "org.example.Window");
         c.roundtrip();
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + super::harness::WAIT;
         while !holds(&server, |h| !h.server.state.visible_windows().is_empty()) {
             assert!(Instant::now() < deadline, "the window shown");
             c.roundtrip();
@@ -2221,7 +2221,7 @@ fn screenshots_are_saved_copied_and_told() {
         pump(&mut rt, "the tool closed", |rt| {
             rt.app().screenshot_tool().is_none()
         });
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + super::harness::WAIT;
         while !holds(&server, |h| {
             let s = &h.server.state.screenshots;
             s.pending_for_tests().iter().any(|&(id, kind)| {
@@ -2310,7 +2310,7 @@ fn the_portal_asks_and_takes_through_the_shell() {
         let mut rt = Runtime::connect(stream, shell, |s, ctl| s.start(ctl)).expect("the shell");
         pump(&mut rt, "the dock", |rt| rt.size(2).is_some());
         let mapped = |rt: &mut Runtime<Shell>, namespace: &'static str| {
-            let deadline = Instant::now() + Duration::from_secs(5);
+            let deadline = Instant::now() + super::harness::WAIT;
             while !holds(&server, move |h| {
                 h.server
                     .state
@@ -2343,7 +2343,7 @@ fn the_portal_asks_and_takes_through_the_shell() {
 
         // An interactive screenshot: sash-wm is asked for a region with an id.
         let mut shot = requests.ask_screenshot_for_tests(true);
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + super::harness::WAIT;
         let id = loop {
             rt.dispatch(Some(Duration::from_millis(5))).expect("shell");
             let found = std::sync::Arc::new(std::sync::Mutex::new(None));
@@ -2382,7 +2382,7 @@ fn the_portal_asks_and_takes_through_the_shell() {
         });
         mapped(&mut rt, "screenshot");
         tap(&server, ENTER);
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + super::harness::WAIT;
         let png = loop {
             rt.dispatch(Some(Duration::from_millis(5))).expect("shell");
             match shot.poll_now() {
@@ -2508,7 +2508,7 @@ fn workspaces_in_the_dock_and_the_switcher() {
             });
             rx.recv().unwrap()
         };
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + super::harness::WAIT;
         while cards(&server) != Some(3) {
             assert!(Instant::now() < deadline, "timed out waiting for the cards");
             rt.dispatch(Some(Duration::from_millis(5))).expect("shell");
@@ -2684,7 +2684,7 @@ fn switcher_first_show(
             &mut rt,
             "the panel drawn and its previews kept",
             Duration::from_secs(1),
-            Duration::from_secs(5),
+            super::harness::WAIT,
             |rt| {
                 new(rt).is_some_and(|s| {
                     let (w, h) = rt.size(s).unwrap();
@@ -2867,7 +2867,7 @@ fn a_plugged_in_drive_gets_a_notice_that_opens_it() {
             h.button(BTN_LEFT, ButtonState::Pressed);
             h.button(BTN_LEFT, ButtonState::Released);
         });
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + super::harness::WAIT;
         while files.events.files.got.is_empty() {
             assert!(Instant::now() < deadline, "timed out waiting for the open");
             rt.dispatch(Some(Duration::from_millis(5))).expect("shell");

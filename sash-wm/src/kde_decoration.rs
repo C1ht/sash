@@ -64,6 +64,17 @@ impl Sash {
         self.kde_decorations.pending.remove(&surface.id())
     }
 
+    /// `surface` is gone: its pending mode with it.
+    pub fn forget_kde_pending(&mut self, surface: &WlSurface) {
+        self.kde_decorations.pending.remove(&surface.id());
+    }
+
+    /// The pending modes (tests).
+    #[cfg(test)]
+    pub fn kde_pending_count(&self) -> usize {
+        self.kde_decorations.pending.len()
+    }
+
     fn kde_mode(&mut self, surface: &WlSurface, server_side: bool, requested: &str) {
         let window = self.windows.by_surface(surface).map(|m| m.id);
         #[cfg(not(feature = "debug-record"))]

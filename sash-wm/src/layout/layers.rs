@@ -237,7 +237,8 @@ fn place_axis(
         (true, false) => margin_start,
         (false, true) => margin_start + room - size,
         // Between both anchors, or neither: centered in the room.
-        _ => margin_start + (room - size) / 2,
+        // (Saturating: a client's margins may be anything, e.g. i32::MAX and -i32::MAX.)
+        _ => margin_start.saturating_add((room - size) / 2),
     };
     (start.saturating_add(offset), size)
 }
@@ -294,6 +295,22 @@ mod tests {
     use super::*;
 
     const OUTPUT: Rect = Rect::new(0, 0, 1920, 1080);
+
+    /// Extreme margins between two anchors never overflow (optimisation pass,
+    /// 2026-12-20: the centred offset added them unchecked, a panic in debug builds).
+    #[test]
+    fn extreme_margins_do_not_overflow() {
+        for (a, b) in [
+            (i32::MAX, -i32::MAX),
+            (i32::MIN, i32::MAX),
+            (-i32::MAX, i32::MAX),
+        ] {
+            for size in [0, 1, 100, u32::MAX] {
+                let (_, len) = place_axis(0, 1080, true, true, a, b, size);
+                assert!(len >= 0);
+            }
+        }
+    }
 
     fn anchors(spec: &str) -> Edges {
         Edges {

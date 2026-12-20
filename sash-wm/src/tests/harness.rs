@@ -29,7 +29,11 @@ use crate::{
     server::Server,
 };
 
-const TIMEOUT: Duration = Duration::from_secs(5);
+/// How long a test waits for something that should happen: a deadline for a failure
+/// only (the wait ends as soon as it happens). 5 s was too short while the machine was
+/// busy (a debug shell started, drew and encoded under other builds; 2026-12-20).
+pub const WAIT: Duration = Duration::from_secs(20);
+const TIMEOUT: Duration = WAIT;
 
 /// The dmabuf main device the harness advertises: 226:128 (a render node's numbers).
 /// The configure size of a window without a bar in a w x h tile (or a snapped or
@@ -70,6 +74,9 @@ pub struct Harness {
     /// How long `run_until` waits (TIMEOUT; longer for replays).
     pub timeout: Duration,
     redraw_requested: Rc<Cell<bool>>,
+    /// The synthetic input sockets opened (their files go with the harness).
+    #[cfg(debug_assertions)]
+    synthetic: std::cell::RefCell<Vec<crate::synthetic::SocketFile>>,
 }
 
 impl Harness {
@@ -198,14 +205,19 @@ impl Harness {
             frames_on: vec![0],
             timeout: TIMEOUT,
             redraw_requested,
+            #[cfg(debug_assertions)]
+            synthetic: Default::default(),
         }
     }
 
     /// Opens the synthetic input socket (debug builds) and returns its path.
     #[cfg(debug_assertions)]
     pub fn listen_synthetic(&self) -> PathBuf {
-        crate::synthetic::listen(&self.event_loop, &self.server.socket_name)
-            .expect("synthetic input socket")
+        let file = crate::synthetic::listen(&self.event_loop, &self.server.socket_name)
+            .expect("synthetic input socket");
+        let path = file.path().to_path_buf();
+        self.synthetic.borrow_mut().push(file);
+        path
     }
 
     pub fn socket_path(&self) -> PathBuf {
@@ -385,6 +397,15 @@ impl Harness {
 impl Drop for Harness {
     fn drop(&mut self) {
         self.server.state.stop_xwayland();
+        // The Wayland socket's files: the listening source is not dropped with the
+        // harness (sources that hold a loop handle keep the loop alive), so its own
+        // clean-up never ran and every test left `wayland-N` and its lock behind. The
+        // name is this test's own (clients.rs), so nothing else uses it.
+        let socket = self.socket_path();
+        let _ = std::fs::remove_file(&socket);
+        let mut lock = socket.into_os_string();
+        lock.push(".lock");
+        let _ = std::fs::remove_file(lock);
     }
 }
 

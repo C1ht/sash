@@ -131,6 +131,8 @@ fn mod_l_locks_and_only_the_password_unlocks() {
         pump(&mut rt, "typed", |rt| {
             field_text(rt).as_deref() == Some("sassa")
         });
+        // One idle timer however many keys (optimisation pass, 2026-12-20: one per key).
+        assert_eq!(rt.timers_pending(Shell::LOCK_IDLE_TIMER), 1);
         let held = Instant::now();
         server.on_server(|h| h.key(BACKSPACE, KeyState::Pressed));
         pump(&mut rt, "deleted by repeat", |rt| {

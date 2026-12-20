@@ -129,6 +129,10 @@ struct Title {
     shaped: Option<Shaped>,
     /// When a new title was last shaped.
     last_new: Option<Instant>,
+    /// When a new title last asked for a frame at once: a window that shows no title
+    /// (tiled, its own decorations, a hidden workspace) is never shaped, so without
+    /// this every title change asked for a frame (optimisation pass, 2026-12-20).
+    last_asked: Option<Instant>,
     timer_armed: bool,
     drawn: Option<Drawn>,
 }
@@ -154,10 +158,14 @@ impl Titles {
         }
         title.text = text;
         title.generation += 1;
-        let wait = title.last_new.map_or(Duration::ZERO, |at| {
-            (at + SHAPING_INTERVAL).saturating_duration_since(now)
-        });
+        let wait = [title.last_new, title.last_asked]
+            .into_iter()
+            .flatten()
+            .map(|at| (at + SHAPING_INTERVAL).saturating_duration_since(now))
+            .max()
+            .unwrap_or(Duration::ZERO);
         if wait.is_zero() {
+            title.last_asked = Some(now);
             return Some(Duration::ZERO);
         }
         if title.timer_armed {
@@ -170,6 +178,8 @@ impl Titles {
     fn timer_fired(&self, id: WindowId) {
         if let Some(title) = self.map.borrow_mut().get_mut(&id) {
             title.timer_armed = false;
+            // The timer's frame counts as asked for (the next one waits its turn).
+            title.last_asked = Some(Instant::now());
         }
     }
 

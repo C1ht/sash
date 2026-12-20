@@ -265,7 +265,10 @@ pub struct Shell {
     focus_counter: u64,
     /// Activation tokens asked for: what to start when each arrives.
     /// Launches waiting for their token: the app, and one of its desktop actions.
-    launches: HashMap<u64, (usize, Option<usize>)>,
+    // By the app's id, not its index: the list may be rescanned (an app installed
+    // or removed) before the token comes, and an index then names another app or
+    // none (a panic; optimisation pass, 2026-12-20).
+    launches: HashMap<u64, (String, Option<usize>)>,
     next_tag: u64,
     /// The modifier keys held at the last pointer press on the shell's surfaces
     /// (sash-wm tells: the dock never takes the keyboard). Shift+click on a dock tile
@@ -2587,7 +2590,8 @@ impl Shell {
             return;
         }
         self.next_tag += 1;
-        self.launches.insert(self.next_tag, (index, Some(action)));
+        let id = self.apps.entries[index].id.clone();
+        self.launches.insert(self.next_tag, (id, Some(action)));
         let surface = self.docks[self.menu_dock.min(self.docks.len() - 1)].surface;
         ctl.token(self.next_tag, surface);
     }
@@ -2617,9 +2621,9 @@ impl Shell {
             return;
         }
         self.next_tag += 1;
-        self.launches.insert(self.next_tag, (index, None));
-        ctl.token(self.next_tag, surface);
         let id = self.apps.entries[index].id.clone();
+        self.launches.insert(self.next_tag, (id.clone(), None));
+        ctl.token(self.next_tag, surface);
         recents::note(&mut self.recents, &id, recents::now());
         self.save_recents();
     }
@@ -3493,8 +3497,14 @@ impl Shell {
                     self.output_sizes.insert(*output, size);
                 } else if Some(surface) == self.wallpaper_surface {
                     self.wallpaper_size = size;
-                    self.wallpaper_px = sash_ui::app::buffer_size(size, ctl.scale(surface));
-                    self.load_wallpaper();
+                    let px = sash_ui::app::buffer_size(size, ctl.scale(surface));
+                    // A configure at the same size keeps the decoded picture (and the
+                    // lock glass made from it): decoding again froze the shell for a
+                    // large picture (optimisation pass, 2026-12-20).
+                    if px != self.wallpaper_px || self.wallpaper_pixels.is_none() {
+                        self.wallpaper_px = px;
+                        self.load_wallpaper();
+                    }
                     self.sync_desktop(ctl);
                 }
             }
@@ -3922,16 +3932,17 @@ impl Shell {
                 if self.desktop_token(tag, &token) {
                     return;
                 }
-                match self.launches.remove(&tag) {
-                    Some((index, None)) => {
-                        apps::launch(&self.apps.entries[index], Some(&token));
-                    }
-                    Some((index, Some(action))) => {
-                        if let Some(entry) = self.apps.entries.get(index) {
+                if let Some((id, action)) = self.launches.remove(&tag)
+                    && let Some(entry) = self.apps.by_id(&id).and_then(|i| self.apps.entries.get(i))
+                {
+                    match action {
+                        None => {
+                            apps::launch(entry, Some(&token));
+                        }
+                        Some(action) => {
                             apps::launch_action(entry, action, Some(&token));
                         }
                     }
-                    None => {}
                 }
             }
             Event::Timer { tag, .. } => {

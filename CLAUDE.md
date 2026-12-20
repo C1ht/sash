@@ -2939,6 +2939,9 @@ change this file without the owner's approval.
   stopped background task's child processes are killed by PID. Build caches are not
   deleted to free space without asking (rebuilds take hours).
 - Debug builds keep line tables only (`[profile.dev] debug = "line-tables-only"`).
+- Test servers take their own socket names (`sash-test-<pid>-<n>`, never `wayland-N`) and
+  remove their sockets at the end (owner, 2026-12-20: parallel runs exhausted the 32
+  `wayland-N` names and left stale sockets).
 - Synced state-file writes never run on a main loop (owner, 2026-12-19: a synced write of
   the desktop's positions held the shell 3.5 s while the disk was busy): sash-wm's
   settings file goes through its settings-writer thread (the newest text wins, what waits

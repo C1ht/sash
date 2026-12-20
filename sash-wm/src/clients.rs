@@ -190,7 +190,19 @@ pub fn listen(
                 .into(),
         );
     }
+    #[cfg(not(test))]
     let socket = ListeningSocketSource::new_auto()?;
+    // Tests: a name of this process's own, so test runs side by side never run out of
+    // the 32 `wayland-N` names (`Server::new` failed when they did).
+    #[cfg(test)]
+    let socket = {
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        ListeningSocketSource::with_name(&format!(
+            "sash-test-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ))?
+    };
     let name = socket.socket_name().to_os_string();
     event_loop
         .handle()

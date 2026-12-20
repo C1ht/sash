@@ -285,11 +285,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     // Debug builds: synthetic input, never while a login screen takes passwords.
+    // (Kept until sash-wm exits, then its file is removed.)
     #[cfg(debug_assertions)]
-    if !args.greeter {
-        let path = synthetic::listen(&event_loop, &server.socket_name)?;
-        tracing::info!(path = %path.display(), "synthetic input socket (debug build)");
-    }
+    let _synthetic = if args.greeter {
+        None
+    } else {
+        let file = synthetic::listen(&event_loop, &server.socket_name)?;
+        tracing::info!(path = %file.path().display(), "synthetic input socket (debug build)");
+        Some(file)
+    };
     #[cfg(not(debug_assertions))]
     {
         use nix::sys::signal::{SigHandler, Signal, signal};

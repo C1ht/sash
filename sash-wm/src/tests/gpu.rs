@@ -2032,6 +2032,19 @@ fn gpu_launcher_opens_and_closes() {
     harness.step();
     let (c, _) = sample(&mut renderer, &harness, &[(400, 300)]);
     assert!(near(c[0], page), "gone: {:?}", c[0]);
+    // Its last picture's textures are let go once it has faded (optimisation pass,
+    // 2026-12-20: they were kept until the launcher opened again).
+    assert!(
+        harness
+            .server
+            .state
+            .ghosts
+            .borrow()
+            .launcher
+            .closing
+            .is_none(),
+        "the launcher's last picture is let go"
+    );
 }
 
 /// Window motion cost (owner, 2026-12-10): ten tiles with bars' worth of decorations,
@@ -2605,6 +2618,147 @@ fn gpu_blur_cost() {
             );
         }
     }
+}
+
+/// The blur's memory (optimisation pass, 2026-12-20): a glass window changing size every
+/// frame (a popover opening, a window being resized) draws into the textures it has
+/// while they hold the new sizes, instead of allocating new ones each frame; the
+/// picture is the same as with fresh textures; and when nothing asks for blur any more,
+/// every texture (the scratch included) is let go.
+/// Run: `cargo test -p sash-wm -- --ignored --nocapture gpu_blur_reuses`.
+#[test]
+#[ignore = "needs a GPU"]
+#[cfg(debug_assertions)]
+fn gpu_blur_reuses_its_textures_while_a_glass_window_changes_size() {
+    let mut harness = blur_scene(crate::layout::Rect::new(150, 100, 400, 300), None);
+    let mut gpu = renderer();
+    let _ = frame_at_scale(&mut gpu, &harness.server.state, 1.0);
+    let (made, bytes) = {
+        let cache = harness.server.state.blur.borrow();
+        (cache.textures_made, cache.bytes_made)
+    };
+    println!(
+        "first frame: {made} textures, {bytes} bytes made, {} held",
+        harness.server.state.blur.borrow().bytes_held()
+    );
+    // 40 frames, 3 px wider and 2 px taller each (an opening popover).
+    let frames = 40;
+    for i in 1..=frames {
+        harness.server.state.windows.layout.set_floating_rect(
+            crate::layout::WindowId(4),
+            crate::layout::Rect::new(150, 100, 400 + 3 * i, 300 + 2 * i),
+        );
+        harness.server.state.arrange();
+        let _ = frame_at_scale(&mut gpu, &harness.server.state, 1.0);
+    }
+    let cache = harness.server.state.blur.borrow();
+    let (made_after, passes) = (cache.textures_made - made, cache.passes);
+    println!(
+        "{frames} frames changing size: {made_after} textures ({} bytes) made, {passes} passes, \
+         {} bytes held",
+        cache.bytes_made - bytes,
+        cache.bytes_held()
+    );
+    assert!(
+        passes > frames as u64,
+        "the blur was drawn again each frame"
+    );
+    // Each level crosses a bucket only a few times over 120 px (it was one set of
+    // textures per frame: 280 for the 6 levels and the result).
+    assert!(
+        made_after <= 4 * 7,
+        "{made_after} textures made in {frames} frames"
+    );
+    drop(cache);
+    // The same picture as with textures made for this size.
+    let (w, _, reused) = frame_at_scale(&mut gpu, &harness.server.state, 1.0);
+    *harness.server.state.blur.borrow_mut() = crate::blur::Cache::default();
+    let (_, _, fresh) = frame_at_scale(&mut gpu, &harness.server.state, 1.0);
+    let worst = reused
+        .iter()
+        .zip(&fresh)
+        .map(|(a, b)| a.abs_diff(*b))
+        .max()
+        .unwrap_or(0);
+    println!("reused against fresh textures: largest difference {worst} (width {w})");
+    assert!(worst <= 1, "the reused textures draw the same picture");
+    // No glass any more: every texture goes.
+    let surface = harness
+        .server
+        .state
+        .windows
+        .by_id(crate::layout::WindowId(4))
+        .and_then(|m| m.window.toplevel().map(|t| t.wl_surface().clone()))
+        .expect("window 4");
+    crate::blur::set_region(&surface, None);
+    let _ = frame_at_scale(&mut gpu, &harness.server.state, 1.0);
+    let cache = harness.server.state.blur.borrow();
+    assert_eq!(
+        (cache.entries(), cache.bytes_held()),
+        (0, 0),
+        "nothing held once nothing asks for blur"
+    );
+}
+
+/// Two outputs (optimisation pass, 2026-12-20): drawing an output with no glass on it
+/// keeps the other output's blur (it was let go and drawn again on the next frame of
+/// its own output, every frame, while both outputs drew), and a picture of one window
+/// keeps the output's other blurs.
+/// Run: `cargo test -p sash-wm -- --ignored --nocapture gpu_blur_keeps`.
+#[test]
+#[ignore = "needs a GPU"]
+#[cfg(debug_assertions)]
+fn gpu_blur_keeps_each_outputs_blur() {
+    let mut harness = blur_scene(crate::layout::Rect::new(150, 100, 400, 300), None);
+    harness.add_output("TEST-2", (1600, 1000), 1.0);
+    let mut gpu = renderer();
+    let draw = |gpu: &mut GlesRenderer, harness: &Harness, m: usize| {
+        let _ = render::monitor_elements(&harness.server.state, gpu, m, 1.0);
+    };
+    draw(&mut gpu, &harness, 0);
+    let first = harness.server.state.blur.borrow().passes;
+    assert!(first >= 1, "the glass window is blurred");
+    for _ in 0..10 {
+        draw(&mut gpu, &harness, 1);
+        draw(&mut gpu, &harness, 0);
+    }
+    let cache = harness.server.state.blur.borrow();
+    println!(
+        "passes after 10 frames of both outputs: {} (first frame {first}), {} kept",
+        cache.passes,
+        cache.entries()
+    );
+    assert_eq!(cache.passes, first, "a still desktop draws no pass");
+    assert_eq!(cache.entries(), 1);
+}
+
+/// The scratch shared by outputs (optimisation pass, 2026-12-20): a frame drawn with a
+/// scratch larger than the output (grown for a larger output) is the same picture.
+/// Run: `cargo test -p sash-wm -- --ignored --nocapture gpu_blur_larger`.
+#[test]
+#[ignore = "needs a GPU"]
+#[cfg(debug_assertions)]
+fn gpu_blur_larger_scratch_draws_the_same_picture() {
+    let harness = blur_scene(crate::layout::Rect::new(150, 100, 400, 300), None);
+    let state = &harness.server.state;
+    let mut gpu = renderer();
+    let (_, _, exact) = frame_at_scale(&mut gpu, state, 1.0);
+    state
+        .blur
+        .borrow_mut()
+        .grow_scratch_for_tests(&mut gpu, (1931, 1277).into());
+    state.blur.borrow_mut().invalidate();
+    let before = state.blur.borrow().passes;
+    let (_, _, larger) = frame_at_scale(&mut gpu, state, 1.0);
+    assert!(state.blur.borrow().passes > before, "drawn again");
+    let worst = exact
+        .iter()
+        .zip(&larger)
+        .map(|(a, b)| a.abs_diff(*b))
+        .max()
+        .unwrap_or(0);
+    println!("larger scratch against exact: largest difference {worst}");
+    assert!(worst <= 1, "the same picture");
 }
 
 /// The session lock (session_lock.rs): a frame drawn while the lock is active shows the
