@@ -128,8 +128,13 @@ impl Shell {
             if let Some(s) = self.auth.surface.take() {
                 ctl.destroy(s.surface);
             }
+            // The password prompt is gone: typed characters may reach the screen reader.
+            ctl.set_secure_input(false);
             return;
         };
+        // A password is typed here (A2): sash-wm keeps typed characters from the screen
+        // reader while the keyboard is on the shell.
+        ctl.set_secure_input(true);
         match &mut self.auth.surface {
             Some(s) if s.id == id => {
                 s.prompt.update(shown);

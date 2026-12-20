@@ -256,6 +256,81 @@ pub fn outer_pixel(strip: Rectangle<i32, Physical>, side: Outer) -> Rectangle<i3
 
 /// The fill cache key of the bar-tone part of an outline strip (beside the strip's own).
 const UNDER_KEY: usize = 1 << 20;
+/// The cache keys of the backing strips (`backing_elements`), beside the pieces' own.
+const BACKING_KEY: usize = 1 << 21;
+
+/// What fills the part of a window's client area its buffer does not reach yet (a slow
+/// client still at an old size during a resize, owner 2026-12-20): the window's own
+/// surface tone, the theme's page (what Sash's apps fill their windows with), or the
+/// glass tint of a glass window (as its bar). Never sampled from the client.
+pub fn backing_color(theme: &Theme, look: &Look) -> Color {
+    match look.glass {
+        Some(t) => t.tint(theme.glass),
+        None => theme.page,
+    }
+}
+
+/// The backing strips of window `id` (physical rectangles inside its client area that
+/// its buffer leaves uncovered), filled with `color` through its rounded `shape` (so
+/// they stay inside the mask), at the window's opacity `fade`. Drawn below the client's
+/// surfaces, so under the dim and the outline; kept from frame to frame like the
+/// pieces so damage tracking sees unchanged strips as unchanged. `area` is the client
+/// area (logical) the strips lie in.
+#[allow(clippy::too_many_arguments)]
+pub fn backing_elements(
+    state: &Sash,
+    renderer: &mut GlesRenderer,
+    id: WindowId,
+    area: Rect,
+    strips: &[Rectangle<i32, Physical>],
+    shape: Option<Shape>,
+    color: Color,
+    fade: f32,
+    scale: f64,
+) -> Vec<OutputElement> {
+    let programs = crate::rounded::programs(renderer);
+    let decorations = &state.decorations;
+    let mut out = Vec::with_capacity(strips.len());
+    for (i, strip) in strips.iter().enumerate() {
+        let index = BACKING_KEY + i;
+        match (shape, &programs) {
+            (Some(shape), Some(programs)) => {
+                let mut rgba = color.rgba_f32();
+                rgba[3] *= fade;
+                let paint = crate::rounded::Paint::Fill;
+                let key = ShaderKey::new(area, *strip, paint, rgba, &shape, scale);
+                let mut cache = decorations.shaders.borrow_mut();
+                let element = match cache.remove(&(id, index)) {
+                    Some((element, was)) if was == key => element,
+                    cached => crate::rounded::shape_element(
+                        &programs.shape,
+                        cached.map(|(e, _)| e),
+                        area,
+                        *strip,
+                        &shape,
+                        scale,
+                        paint,
+                        rgba,
+                    ),
+                };
+                cache.insert((id, index), (element.clone(), key));
+                out.push(OutputElement::Shader(element));
+            }
+            _ => {
+                // Keyed by the strip itself (drawn only by `element_at`), so a strip that
+                // moves is a new commit.
+                let key = Rect::new(strip.loc.x, strip.loc.y, strip.size.w, strip.size.h);
+                let mut fills = decorations.fills.borrow_mut();
+                let solid = fills
+                    .entry((id, index))
+                    .or_insert_with(|| Fill::new(key, color.rgba_f32()));
+                solid.update(key, color.rgba_f32());
+                out.push(OutputElement::Solid(solid.element_at(*strip, fade)));
+            }
+        }
+    }
+    out
+}
 
 /// How wide the border band (`BORDER` logical px) is in physical pixels at `scale`,
 /// when it is wider than the outline (else None: the outline covers it).

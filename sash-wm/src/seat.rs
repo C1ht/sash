@@ -10,7 +10,7 @@ use smithay::{
     },
     input::{
         Seat, SeatHandler, SeatState,
-        keyboard::{FilterResult, Keycode, Keysym},
+        keyboard::{FilterResult, Keycode, Keysym, KeysymHandle, ModifiersState},
         pointer::{AxisFrame, ButtonEvent, CursorImageStatus, GrabStartData, MotionEvent},
     },
     reexports::wayland_server::protocol::wl_surface::WlSurface,
@@ -22,6 +22,41 @@ use crate::{
     state::Sash,
     windows::DragKind,
 };
+
+/// A key for the screen reader's path (screen_reader.rs): its keysyms, the X modifier
+/// mask and the character it types. Never logged.
+fn reader_key(
+    code: Keycode,
+    key: &KeysymHandle<'_>,
+    mods: &ModifiersState,
+    released: bool,
+    time_msec: u32,
+) -> crate::screen_reader::Key {
+    use crate::screen_reader::mask;
+    let sym = key.modified_sym();
+    let state = [
+        (mods.shift, mask::SHIFT),
+        (mods.caps_lock, mask::LOCK),
+        (mods.ctrl, mask::CONTROL),
+        (mods.alt, mask::MOD1),
+        (mods.num_lock, mask::MOD2),
+        (mods.logo, mask::MOD4),
+    ]
+    .into_iter()
+    .filter(|(on, _)| *on)
+    .fold(0, |m, (_, bit)| m | bit);
+    crate::screen_reader::Key {
+        code: code.raw(),
+        sym: sym.raw(),
+        raw_sym: key
+            .raw_latin_sym_or_raw_current_sym()
+            .map_or(sym.raw(), |s| s.raw()),
+        state,
+        unichar: sym.key_char().map_or(0, u32::from),
+        released,
+        time_msec,
+    }
+}
 
 /// Linux input event codes (linux/input-event-codes.h).
 pub const BTN_LEFT: u32 = 0x110;
@@ -338,9 +373,28 @@ impl Sash {
                             state.keybinds.swallowed.push(code);
                             return FilterResult::Intercept(None);
                         }
+                        // The keys that come before the screen reader's grabs (owner,
+                        // 2026-12-20): quit, the recovery keys and its own toggle.
+                        let raw = key.raw_latin_sym_or_raw_current_sym();
+                        let first = keybinds::lookup(modifier, mods, raw)
+                            .filter(|a| a.before_screen_reader());
                         // While the session lock is active every key but the VT
-                        // switch goes to the lock surface: no keybind, global or not.
+                        // switch and the screen reader's toggle goes to the lock
+                        // surface: no other keybind, global or not. The screen reader
+                        // still hears keys that type nothing (and holds back its own).
                         if state.session_lock.active() {
+                            if first == Some(keybinds::Action::ToggleScreenReader) {
+                                let k = reader_key(code, &key, mods, false, time_msec);
+                                state.screen_reader_key(&k, true, false);
+                                state.keybinds.swallowed.push(code);
+                                return FilterResult::Intercept(Some(Intercepted::Action(
+                                    keybinds::Action::ToggleScreenReader,
+                                )));
+                            }
+                            let k = reader_key(code, &key, mods, false, time_msec);
+                            if state.screen_reader_key(&k, true, true) {
+                                return FilterResult::Intercept(None);
+                            }
                             return FilterResult::Forward;
                         }
                         // The login screen (greeter mode) likewise: every key goes to
@@ -359,6 +413,13 @@ impl Sash {
                                 )));
                             }
                             return FilterResult::Forward;
+                        }
+                        // The screen reader's grabs, before Sash's keybinds (never the
+                        // keys that come first). Not in greeter mode (no screen reader).
+                        let secure = state.secure_input(focus.as_ref());
+                        let k = reader_key(code, &key, mods, false, time_msec);
+                        if state.screen_reader_key(&k, secure, first.is_none()) {
+                            return FilterResult::Intercept(None);
                         }
                         // The open window switcher takes Tab, the arrows, Q and Esc; any
                         // other key does nothing. Modifiers still reach the app. Opened
@@ -450,6 +511,15 @@ impl Sash {
                         }
                     }
                     KeyState::Released => {
+                        // The screen reader hears the release; one whose press it held
+                        // back is held back too.
+                        if !state.greeter_mode() {
+                            let secure = state.secure_input(focus.as_ref());
+                            let k = reader_key(code, &key, mods, true, time_msec);
+                            if state.screen_reader_key(&k, secure, true) {
+                                return FilterResult::Intercept(None);
+                            }
+                        }
                         // The mod key let go with nothing pressed since: the launcher,
                         // once the release went to the client (it saw the press).
                         if state.keybinds.tap.take() == Some(code)

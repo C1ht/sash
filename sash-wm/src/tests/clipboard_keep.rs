@@ -385,8 +385,12 @@ fn a_source_dying_mid_copy_keeps_nothing() {
         let (mut c1, mut c2) = two_clients(&socket);
         c2.copy_serving(&[TEXT], b"the first half".to_vec(), Serve::Hold);
         assert!(ask(&server, |h| h.server.state.clipboard.keeper.reading()));
+        // The pipe stays open until the disconnect is seen: its end of file must not
+        // pass for a complete copy (a pipe closing with its client is a race).
+        let held = c2.events.data.take_held();
         quit(&server, c2);
         assert!(ask(&server, |h| !h.server.state.clipboard.keeper.reading()));
+        drop(held);
         c1.roundtrip();
         assert_eq!(c1.events.data.selection, Some(None), "nothing kept");
     });

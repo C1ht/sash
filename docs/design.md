@@ -406,6 +406,14 @@ glass; the bar is the window glass (no separate bar tone), title 13/500.
   right: another display is there") and Default layout (a dropdown 180, Tiled and
   Floating; "How new workspaces on this display start"). No new colour, size or
   radius: every value is one already in this entry or the design's tokens.
+- Accessibility page, PROPOSAL (2026-12-20, step A2): in the System group after Keyboard
+  and mouse, the Tabler "eye" glyph (the set has no accessibility glyph bundled); title
+  "Accessibility", description "Help with seeing the screen."; one section "Seeing" with
+  one grouped row, the Screen reader switch (detail "Orca reads out what is on the
+  screen. Super+Alt+S turns it on or off anywhere, also on the lock screen", or, when
+  sash-wm says Orca is not installed, "Orca is not installed. Install the orca package,
+  then turn this on"; the switch stays). No new colour, size or radius: the grouped rows'
+  values below.
 - Identify, PROPOSAL (2026-12-16): the shell shows the display's number for 2 s: a
   card 144 x 144, radius 34, in the volume indicator's glass (opaque chrome with the
   glass off), the number 89/600 centred; centred on the screen on the top layer, no

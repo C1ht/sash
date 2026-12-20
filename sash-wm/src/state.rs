@@ -170,6 +170,8 @@ pub struct Sash {
     pub workspace_switcher: crate::workspace_switcher::WorkspaceSwitcher,
     /// sash-shell's process (shell_process.rs).
     pub shell_process: crate::shell_process::ShellProcess,
+    /// The screen reader and the keys it asked for (screen_reader.rs).
+    pub screen_reader: crate::screen_reader::ScreenReader,
     /// `sash-wm --greeter` (greeter.rs): the login screen's process; None otherwise.
     pub greeter: Option<crate::greeter::Greeter>,
     /// xdg-activation tokens (activation.rs).
@@ -303,6 +305,7 @@ impl Sash {
             pointer_lock: Default::default(),
             xdg_hints,
             shell_process: Default::default(),
+            screen_reader: Default::default(),
             greeter: None,
             keybinds: Keybinds::new(modifier, socket_name),
             started,

@@ -175,6 +175,12 @@ impl SessionLock {
         has_buffer.then(|| (surface.clone(), Point::default()))
     }
 
+    /// Tests: locked with no locker (as after a locker went away).
+    #[cfg(test)]
+    pub fn lock_for_tests(&mut self) {
+        self.state = State::Locked(None);
+    }
+
     #[cfg(test)]
     /// Whether any lock surface exists.
     pub fn has_surface(&self) -> bool {

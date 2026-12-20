@@ -35,6 +35,9 @@ pub enum Program {
     /// A terminal for recovery (unprivileged).
     #[cfg_attr(test, expect(dead_code, reason = "tests start no terminal"))]
     Terminal,
+    /// The screen reader (owner, 2026-12-20, "Accessibility"): Orca, unprivileged like
+    /// the terminal (screen_reader.rs).
+    ScreenReader,
 }
 
 /// The candidates for each program, in order: the first that passes the checks wins.
@@ -51,6 +54,7 @@ fn candidates(program: Program) -> &'static [&'static str] {
         Program::Greeter => &["/usr/bin/sash-greeter"],
         // Debian's alternatives link is checked after it is resolved.
         Program::Terminal => &["/usr/bin/foot", "/usr/bin/x-terminal-emulator"],
+        Program::ScreenReader => &["/usr/bin/orca"],
     }
 }
 
@@ -116,6 +120,12 @@ fn trusted(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The screen reader is Orca at its absolute path, and nothing else (A2).
+    #[test]
+    fn the_screen_reader_is_orca_by_its_absolute_path() {
+        assert_eq!(candidates(Program::ScreenReader), ["/usr/bin/orca"]);
+    }
 
     #[test]
     fn relative_and_missing_paths_are_never_trusted() {

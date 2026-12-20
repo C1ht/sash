@@ -785,6 +785,13 @@ impl Ui {
         self.focus
     }
 
+    /// Whether the focused widget is a masked text field (a password).
+    pub fn masked_field_focused(&self) -> bool {
+        self.focus
+            .and_then(|f| self.tree.get(f))
+            .is_some_and(|n| matches!(&n.kind, crate::tree::Kind::TextField(t) if t.masked))
+    }
+
     /// Whether the focus ring is shown (keyboard focus).
     pub fn focus_visible(&self) -> bool {
         self.focus_visible && self.focus.is_some()
@@ -2995,6 +3002,22 @@ mod tests {
         let mut ui = Ui::new(Node::column().named("Test"), Theme::dark(), Surface::Page);
         ui.resize(800, 4000);
         ui
+    }
+
+    /// A focused masked field is a password (sash-wm then keeps typed characters from
+    /// the screen reader); a plain field or a button is not.
+    #[test]
+    fn a_focused_masked_field_is_a_password() {
+        let mut ui = sized();
+        let root = ui.root();
+        let plain = ui.add(root, Node::text_field("Name", None));
+        let secret = ui.add(root, Node::text_field("Password", None).masked());
+        let button = ui.add(root, Node::button("Go"));
+        assert!(!ui.masked_field_focused(), "nothing focused");
+        for (node, masked) in [(plain, false), (secret, true), (button, false)] {
+            ui.set_focus(Some(node));
+            assert_eq!(ui.masked_field_focused(), masked);
+        }
     }
 
     /// A page built in a batch is laid out once, not once per widget, and ends up

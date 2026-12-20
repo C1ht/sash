@@ -51,6 +51,13 @@ pub struct ShellEvents {
     pub sleep_asked: u32,
     /// media_key events, in order.
     pub media_keys: Vec<sash_shell_v1::MediaKey>,
+    /// screen_reader_process events (version 23): the pidfds, newest last.
+    pub reader_pidfds: Vec<std::os::fd::OwnedFd>,
+    /// screen_reader_ended events (version 23).
+    pub reader_ended: u32,
+    /// screen_reader_key events (version 23), in order: (released, state, keysym,
+    /// unichar, keycode).
+    pub reader_keys: Vec<(u32, u32, u32, u32, u32)>,
     /// layout events, in order.
     pub layouts: Vec<sash_shell_v1::Layout>,
     /// The switcher's list being received, and each one shown: (identifier, width,
@@ -259,6 +266,20 @@ impl Dispatch<SashShellV1, ()> for Events {
                 events.shell.capture_counts.push(count)
             }
             sash_shell_v1::Event::Sleep => events.shell.sleep_asked += 1,
+            sash_shell_v1::Event::ScreenReaderProcess { pidfd } => {
+                events.shell.reader_pidfds.push(pidfd)
+            }
+            sash_shell_v1::Event::ScreenReaderEnded => events.shell.reader_ended += 1,
+            sash_shell_v1::Event::ScreenReaderKey {
+                released,
+                state,
+                keysym,
+                unichar,
+                keycode,
+            } => events
+                .shell
+                .reader_keys
+                .push((released, state, keysym, unichar, keycode)),
             sash_shell_v1::Event::MediaKey { key } => {
                 if let wayland_client::WEnum::Value(k) = key {
                     events.shell.media_keys.push(k);

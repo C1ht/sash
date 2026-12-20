@@ -127,6 +127,10 @@ pub enum Action {
     /// holds the keyboard (the launcher can be captured) and touches no window; never
     /// while the session is locked (no keybind is).
     Screenshot(crate::screenshot::Kind),
+    /// Starts or stops the screen reader: flips `accessibility.screen_reader` (owner,
+    /// 2026-12-20, "Accessibility"; screen_reader.rs). Global, and it also works while the
+    /// session is locked (the one exception besides the VT switch).
+    ToggleScreenReader,
     /// Pointer: drag to move the window under the pointer.
     MoveDrag,
     /// Pointer: drag to resize the window under the pointer (floating: the 3x3 grid;
@@ -150,6 +154,18 @@ impl Action {
                 | Action::Media(_)
                 | Action::StartSystemMonitor
                 | Action::Screenshot(_)
+                | Action::ToggleScreenReader
+        )
+    }
+
+    /// Whether the action comes before the screen reader's grabs (owner, 2026-12-20, key
+    /// order: the VT switch, quit and the recovery keys, then the grabs, then the other
+    /// keybinds): its key is never held back for the screen reader, so it can never
+    /// trap the keyboard.
+    pub fn before_screen_reader(self) -> bool {
+        matches!(
+            self,
+            Action::Quit | Action::SpawnTerminal | Action::StartShell | Action::ToggleScreenReader
         )
     }
 
@@ -201,6 +217,9 @@ pub enum Mods {
     /// the keybind modifier; nested the host keeps it (mod+Ctrl+Tab stands in).
     Super,
     SuperShift,
+    /// Super and Alt, neither Ctrl nor Shift, on both backends: the screen reader's
+    /// Super+Alt+S (owner, 2026-12-20, as GNOME's).
+    SuperAlt,
 }
 
 impl Mods {
@@ -220,6 +239,7 @@ impl Mods {
             Mods::Shift => "Shift+",
             Mods::Super => "Super+",
             Mods::SuperShift => "Super+Shift+",
+            Mods::SuperAlt => "Super+Alt+",
         }
     }
 
@@ -337,7 +357,7 @@ const fn pointer(
 
 use crate::screenshot::Kind as Shot;
 use Direction::{Down, Left, Right, Up};
-use Mods::{Alt, AltShift, Mod, ModCtrl, ModCtrlShift, ModShift, Super, SuperShift};
+use Mods::{Alt, AltShift, Mod, ModCtrl, ModCtrlShift, ModShift, Super, SuperAlt, SuperShift};
 
 const fn media(k: Keysym, m: MediaKey, description: &'static str) -> Binding {
     key(Mods::Any, k, Action::Media(m), description)
@@ -617,6 +637,18 @@ pub const TABLE: &[Binding] = &[
         Action::StartShell,
         "Start the shell again (recovery: the dock and the launcher)",
     ),
+    key(
+        SuperAlt,
+        Keysym::s,
+        Action::ToggleScreenReader,
+        "Start or stop the screen reader (also on the lock screen)",
+    ),
+    key(
+        ModCtrl,
+        Keysym::s,
+        Action::ToggleScreenReader,
+        "Start or stop the screen reader, also inside another desktop that keeps Super",
+    ),
     key(Mod, Keysym::_1, Action::Workspace(0), "Go to workspace 1"),
     key(
         Mod,
@@ -822,6 +854,8 @@ pub fn lookup(modifier: Modifier, mods: &ModifiersState, key: Option<Keysym>) ->
     } else {
         Mods::Super
     });
+    // Super and Alt together (the screen reader's Super+Alt+S, both backends).
+    let super_alt = (mods.logo && mods.alt && !mods.ctrl && !mods.shift).then_some(Mods::SuperAlt);
     TABLE
         .iter()
         .filter(active)
@@ -830,6 +864,7 @@ pub fn lookup(modifier: Modifier, mods: &ModifiersState, key: Option<Keysym>) ->
                 Mods::Bare | Mods::Shift => Some(b.mods) == exact,
                 Mods::Alt | Mods::AltShift => Some(b.mods) == alt,
                 Mods::Super | Mods::SuperShift => Some(b.mods) == sup,
+                Mods::SuperAlt => Some(b.mods) == super_alt,
                 Mods::Any => true,
                 other => other == held,
             };
@@ -945,6 +980,7 @@ fn markdown() -> String {
             Mods::Shift => "Shift alone",
             Mods::Super => "Super, no Ctrl or Alt",
             Mods::SuperShift => "Super+Shift, no Ctrl or Alt",
+            Mods::SuperAlt => "Super+Alt, no Ctrl or Shift",
         };
         let builds = if b.debug_only { "debug only" } else { "all" };
         let _ = writeln!(
@@ -1269,6 +1305,55 @@ mod tests {
         assert!(!Action::StartSystemMonitor.changes_focus());
     }
 
+    /// The screen reader (owner, 2026-12-20): Super+Alt+S on both backends, mod+Ctrl+S
+    /// nested too; global; before the screen reader's grabs, with quit and the recovery
+    /// keys only.
+    #[test]
+    fn super_alt_s_toggles_the_screen_reader() {
+        let s = |modifier, m: ModifiersState| lookup(modifier, &m, Some(Keysym::s));
+        for modifier in [Modifier::Alt, Modifier::Super] {
+            assert_eq!(
+                s(modifier, mods(true, true, false, false)),
+                Some(Action::ToggleScreenReader)
+            );
+            // Shift or Ctrl with it is not the chord.
+            assert_ne!(
+                s(modifier, mods(true, true, true, false)),
+                Some(Action::ToggleScreenReader)
+            );
+            assert_ne!(
+                s(modifier, mods(true, true, false, true)),
+                Some(Action::ToggleScreenReader)
+            );
+        }
+        // mod+Ctrl+S: Alt+Ctrl+S nested, Super+Ctrl+S on a real session.
+        assert_eq!(
+            s(Modifier::Alt, mods(true, false, false, true)),
+            Some(Action::ToggleScreenReader)
+        );
+        assert_eq!(
+            s(Modifier::Super, mods(false, true, false, true)),
+            Some(Action::ToggleScreenReader)
+        );
+        assert!(Action::ToggleScreenReader.is_global());
+        assert!(!Action::ToggleScreenReader.changes_focus());
+        let first: Vec<Action> = TABLE
+            .iter()
+            .map(|b| b.action)
+            .filter(|a| a.before_screen_reader())
+            .collect();
+        assert_eq!(
+            first,
+            [
+                Action::Quit,
+                Action::SpawnTerminal,
+                Action::StartShell,
+                Action::ToggleScreenReader,
+                Action::ToggleScreenReader
+            ]
+        );
+    }
+
     /// Workspaces (owner, 2026-12-16): mod+1-9 goes, mod+Shift+1-9 sends the focused
     /// window, mod+scroll wheel steps; Ctrl or the other main modifier is not them.
     #[test]
@@ -1570,11 +1655,17 @@ mod tests {
                 } else {
                     Mods::Super
                 });
+                let super_alt = (m.logo && m.alt && !m.ctrl && !m.shift).then_some(Mods::SuperAlt);
                 let rows: Vec<&Binding> = TABLE
                     .iter()
                     .filter(active)
                     .filter(|b| matches!(b.trigger, Trigger::Key(_)))
-                    .filter(|b| b.mods == held || Some(b.mods) == alt || Some(b.mods) == sup)
+                    .filter(|b| {
+                        b.mods == held
+                            || Some(b.mods) == alt
+                            || Some(b.mods) == sup
+                            || Some(b.mods) == super_alt
+                    })
                     .collect();
                 for (i, a) in rows.iter().enumerate() {
                     for b in &rows[i + 1..] {

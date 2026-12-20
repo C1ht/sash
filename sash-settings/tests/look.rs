@@ -108,6 +108,8 @@ fn defaults() -> SettingsApp {
         ("launcher.key", "super_space"),
         ("notifications.apps", ""),
         ("notifications.dnd", "off"),
+        ("accessibility.screen_reader", "off"),
+        ("accessibility.screen_reader.available", "yes"),
     ] {
         app.values.insert(k.into(), v.into());
     }
@@ -175,8 +177,10 @@ fn the_shortcut_list() {
     // three screenshot keys, the workspace switcher's four (Super+Tab,
     // Super+Shift+Tab and the two stand-ins), Super+J (togglesplit, 2026-12-19) and
     // Super+Shift+S (the screenshot tool without a Print key, 2026-12-19), and
-    // Super+Ctrl+arrows (focus the monitor that way, multi-monitor M1).
-    assert_eq!(seen.len(), 68, "{seen:?}");
+    // Super+Ctrl+arrows (focus the monitor that way, multi-monitor M1), and the screen
+    // reader's Super+Alt+S and its stand-in (2026-12-20).
+    assert_eq!(seen.len(), 70, "{seen:?}");
+    assert!(seen.iter().any(|t| t == "Super+Alt+S"), "the screen reader");
     assert!(
         seen.iter().any(|t| t == "Super+Ctrl+Left"),
         "focus a monitor"
@@ -394,6 +398,79 @@ fn the_power_page() {
     light.values.insert("appearance".into(), "light".into());
     light.apply_settings_for_tests();
     golden("settings-power-light-x1", &draw(&mut light), w, h);
+}
+
+/// Accessibility (owner, 2026-12-20, step A2): the screen reader's switch, off by
+/// default; a press sends `accessibility.screen_reader`; with Orca missing the row says
+/// so and can still be set. Every control named, and reached by Tab.
+#[test]
+fn the_accessibility_page() {
+    use sash_ui::Key;
+    let (w, h) = WINDOW;
+    let mut app = defaults();
+    app.page = Page::Accessibility;
+    app.rebuild();
+    golden("settings-accessibility-dark-x1", &draw(&mut app), w, h);
+    assert!(app.ui.issues().is_empty(), "{:?}", app.ui.issues());
+    let said = texts(&app);
+    for text in ["Accessibility", "Seeing", "Screen reader"] {
+        assert!(said.iter().any(|t| t == text), "{text}: {said:?}");
+    }
+    assert!(
+        said.iter().any(|t| t.contains("Super+Alt+S")),
+        "the key is told: {said:?}"
+    );
+    // Tab reaches the switch, which is named.
+    let mut reached = false;
+    for _ in 0..40 {
+        app.ui.key(Key::Tab, std::time::Duration::ZERO);
+        let Some(f) = app.ui.focused() else { break };
+        let node = app.ui.tree().get(f).expect("focused");
+        assert!(node.name().is_some(), "a control with no name");
+        if matches!(node.name(), Some(sash_ui::Text::Own(n)) if n == "Screen reader") {
+            reached = true;
+            break;
+        }
+    }
+    assert!(reached, "Tab reaches the screen reader's switch");
+    let sent = press_named(&mut app, "Screen reader").settings;
+    assert_eq!(
+        sent.last().map(|(k, v)| (*k, v.as_str())),
+        Some(("accessibility.screen_reader", "on"))
+    );
+    let sent = press_named(&mut app, "Screen reader").settings;
+    assert_eq!(
+        sent.last().map(|(k, v)| (*k, v.as_str())),
+        Some(("accessibility.screen_reader", "off"))
+    );
+    let mut light = defaults();
+    light.page = Page::Accessibility;
+    light.values.insert("appearance".into(), "light".into());
+    light.apply_settings_for_tests();
+    golden("settings-accessibility-light-x1", &draw(&mut light), w, h);
+    // Orca missing: said calmly, still a switch.
+    let mut missing = defaults();
+    missing.page = Page::Accessibility;
+    missing
+        .values
+        .insert("accessibility.screen_reader.available".into(), "no".into());
+    missing.rebuild();
+    golden(
+        "settings-accessibility-missing-dark-x1",
+        &draw(&mut missing),
+        w,
+        h,
+    );
+    let said = texts(&missing);
+    assert!(
+        said.iter().any(|t| t.contains("Orca is not installed")),
+        "{said:?}"
+    );
+    let sent = press_named(&mut missing, "Screen reader").settings;
+    assert_eq!(
+        sent.last().map(|(k, v)| (*k, v.as_str())),
+        Some(("accessibility.screen_reader", "on"))
+    );
 }
 
 /// Each power row opens its choices; a choice sends sash-wm's value (minutes, or

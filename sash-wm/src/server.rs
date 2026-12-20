@@ -33,7 +33,7 @@ impl Server {
             .handle()
             .set_default_max_buffer_size(limits::EVENT_BUFFER);
         let socket_name = clients::listen(event_loop)?;
-        let state = Sash::new(
+        let mut state = Sash::new(
             display.handle(),
             event_loop.get_signal(),
             event_loop.handle(),
@@ -42,6 +42,7 @@ impl Server {
             modifier,
             socket_name.clone(),
         );
+        state.watch_screen_reader();
 
         // Wake up when clients send requests. A duplicate of the display's fd lets the
         // callback borrow the display and the state separately.

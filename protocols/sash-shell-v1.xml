@@ -30,11 +30,13 @@
     the screenshot tool's windows (screenshot_window, take_window_screenshot); version
     22 adds get_output and sash_shell_output_v1 (more than one monitor: each monitor's
     workspaces, layout, windows and screenshots; the version 16 and 7 events and
-    requests on sash_shell_v1 keep meaning the primary monitor). Versions 14 and 15 are
-    other features' numbers.
+    requests on sash_shell_v1 keep meaning the primary monitor); version 23 adds the
+    screen reader's keys (screen_reader_process, screen_reader_ended,
+    set_screen_reader_keys, screen_reader_key). Versions 14 and 15 are other features'
+    numbers.
   </description>
 
-  <interface name="sash_shell_v1" version="22">
+  <interface name="sash_shell_v1" version="23">
     <description summary="window state and actions for the shell">
       Bound once by the shell. Right after the bind, sash-wm sends window_state
       for every listed window. Unknown identifiers in requests are ignored.
@@ -642,6 +644,68 @@
       <arg name="id" type="new_id" interface="sash_shell_output_v1"/>
       <arg name="output" type="object" interface="wl_output"/>
     </request>
+
+    <event name="screen_reader_process" since="23">
+      <description summary="the screen reader sash-wm started">
+        A pidfd of the screen reader (/usr/bin/orca) sash-wm started itself, from the
+        fixed list of programs (owner, 2026-12-20, "Accessibility"). Sent when it
+        starts, and right after the bind while it runs. The shell gives the keys
+        (org.freedesktop.a11y.KeyboardMonitor on the session bus) only to a bus caller
+        whose process is the one this pidfd names. A new event replaces the last.
+      </description>
+      <arg name="pidfd" type="fd"/>
+    </event>
+
+    <event name="screen_reader_ended" since="23">
+      <description summary="the screen reader is gone">
+        The process of the last screen_reader_process exited (or was stopped). The
+        shell forgets it and its callers; sash-wm has already dropped the keys it held
+        back for it.
+      </description>
+    </event>
+
+    <request name="set_screen_reader_keys" since="23">
+      <description summary="what the verified screen reader asked for">
+        The shell's mirror of what the verified screen reader asked for over D-Bus; each
+        request replaces the last. watch (0 or 1): every key is sent with
+        screen_reader_key and still delivered. grab_all (0 or 1): every key is sent and
+        held back. modifiers: keysyms (native-endian uint32 each, at most 16) whose
+        press is held back unless pressed twice within the key repeat delay, and while
+        one of them is held every other key is held back. keystrokes: pairs of keysym
+        and X modifier mask (native-endian uint32 each, at most 256 pairs) held back
+        when pressed with exactly that mask (Caps Lock and Num Lock ignored). Beyond the
+        caps the rest is ignored. Arrays whose length is not a multiple of the item size
+        are ignored whole.
+
+        sash-wm decides at once, per key: the VT switch, quit, the recovery keys and the
+        screen reader's own toggle first (never held back); then these; then Sash's
+        keybinds; then the focused client. While the session is locked, or a
+        first-party password field has the keyboard (sash_settings_v1
+        set_secure_input), keys that type a character are neither sent nor matched (held
+        back only while a held-back modifier is down); modifiers and keys that type
+        nothing still are. Forgotten when the screen reader ends or this object goes.
+      </description>
+      <arg name="watch" type="uint"/>
+      <arg name="grab_all" type="uint"/>
+      <arg name="modifiers" type="array"/>
+      <arg name="keystrokes" type="array"/>
+    </request>
+
+    <event name="screen_reader_key" since="23">
+      <description summary="a key for the screen reader">
+        A key press or release, sent only to the shell object whose
+        set_screen_reader_keys asked for some, at most 200 a second. released is 0 or
+        1; state is the X modifier mask (Shift 1, Lock 2, Control 4, Mod1 8, Mod2 16,
+        Mod4 64); keysym is the key's keysym at the current level; unichar the
+        character it types (0: none); keycode the XKB keycode. Never logged or
+        recorded.
+      </description>
+      <arg name="released" type="uint"/>
+      <arg name="state" type="uint"/>
+      <arg name="keysym" type="uint"/>
+      <arg name="unichar" type="uint"/>
+      <arg name="keycode" type="uint"/>
+    </event>
   </interface>
 
   <interface name="sash_shell_output_v1" version="1">

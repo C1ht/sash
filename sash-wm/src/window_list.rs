@@ -47,7 +47,7 @@ const APP_ID_BYTES: usize = 256;
 /// Dismiss grabs at most (one launcher; a few for safety).
 const GRABS: usize = 4;
 /// The version of sash_shell_v1 sash-wm offers.
-const VERSION: u32 = 22;
+const VERSION: u32 = 23;
 /// The first version with workspaces (events, requests and the workspace switcher).
 pub(crate) const WORKSPACES_SINCE: u32 = 16;
 
@@ -623,7 +623,10 @@ impl GlobalDispatch<SashShellV1, ()> for Sash {
         if shell.version() >= crate::image_capture::SHELL_VERSION {
             shell.capture_sessions(state.image_capture.live() as u32);
         }
+        // The running screen reader's pidfd (version 23); at login it waits for this.
+        state.screen_reader_shell_bound(&shell);
         state.window_list.shells.push(shell);
+        state.sync_screen_reader();
     }
 
     fn can_view(client: Client, _: &()) -> bool {
@@ -824,6 +827,12 @@ impl Dispatch<SashShellV1, ()> for Sash {
                 }
             }
             Request::ClearMenuPreviews => state.clear_menu_previews(),
+            Request::SetScreenReaderKeys {
+                watch,
+                grab_all,
+                modifiers,
+                keystrokes,
+            } => state.set_screen_reader_keys(resource, watch, grab_all, &modifiers, &keystrokes),
             Request::ShowAppWindows { identifier } => {
                 if let Some(id) = state.window_list.window(&identifier) {
                     state.show_app_windows(id);
@@ -874,6 +883,8 @@ impl Dispatch<SashShellV1, ()> for Sash {
 
     fn destroyed(state: &mut Self, _client: ClientId, resource: &SashShellV1, _: &()) {
         state.window_list.shells.retain(|s| s != resource);
+        // What it mirrored for the screen reader goes with it.
+        state.screen_reader_shell_gone(resource);
         // The shell's menu went with it.
         state.clear_menu_previews();
         if state.window_list.keep_awake.as_ref() == Some(resource) {

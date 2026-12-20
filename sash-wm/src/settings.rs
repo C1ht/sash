@@ -26,7 +26,7 @@ use std::{
 
 use sash_theme::{Accent, Appearance};
 use smithay::reexports::wayland_server::{
-    Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, backend::ClientId,
+    Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource, backend::ClientId,
 };
 
 use crate::{
@@ -213,6 +213,10 @@ pub struct Settings {
     /// Notifications page): `notification_rules`' form, only the apps whose rule is not
     /// the default. The shell applies it; sash-wm only checks it.
     pub notification_apps: String,
+    /// The screen reader (owner, 2026-12-20, "Accessibility": key
+    /// `accessibility.screen_reader`, on or off, default off): sash-wm starts and stops
+    /// /usr/bin/orca (screen_reader.rs).
+    pub screen_reader: bool,
 }
 
 impl Default for Settings {
@@ -277,12 +281,13 @@ impl Default for Settings {
             dock_tray: true,
             launcher_key: LauncherKey::SuperSpace,
             notification_apps: String::new(),
+            screen_reader: false,
         }
     }
 }
 
 /// Every key, in the order they are sent.
-pub const KEYS: [&str; 52] = [
+pub const KEYS: [&str; 53] = [
     "appearance",
     "accent",
     "effects.dim",
@@ -335,6 +340,7 @@ pub const KEYS: [&str; 52] = [
     "dock.tray",
     "launcher.key",
     "notifications.apps",
+    "accessibility.screen_reader",
 ];
 
 /// The minutes offered for `power.screen_off` and `power.lock`, and for `power.sleep`
@@ -635,11 +641,11 @@ pub fn notification_rules(value: &str) -> bool {
 /// it is off when sash-wm starts (each login), as the shell's own state was.
 pub const DND_KEY: &str = "notifications.dnd";
 
-/// Tests: how many keys a bind receives (the stored settings, the monitor's keys and
-/// night_light.available).
+/// Tests: how many keys a bind receives (the stored settings, the monitor's keys,
+/// night_light.available and accessibility.screen_reader.available).
 #[cfg(test)]
 pub const SENT_KEYS: usize =
-    KEYS.len() + crate::display_mode::KEYS.len() + 1 + crate::display_mode::PER_OUTPUT.len() + 2;
+    KEYS.len() + crate::display_mode::KEYS.len() + 1 + crate::display_mode::PER_OUTPUT.len() + 3;
 
 /// "tiled" or "floating".
 pub fn parse_mode(text: &str) -> Option<Mode> {
@@ -776,6 +782,7 @@ impl Settings {
             "dock.tray" => on_off(self.dock_tray),
             "launcher.key" => self.launcher_key.key().into(),
             "notifications.apps" => self.notification_apps.clone(),
+            "accessibility.screen_reader" => on_off(self.screen_reader),
             k if k.starts_with("lock.preset.") => {
                 let n: usize = k["lock.preset.".len()..].parse().ok()?;
                 self.lock_presets.get(n.checked_sub(1)?)?.clone()
@@ -865,6 +872,9 @@ impl Settings {
             "calculator.online" => self.calculator_online = parse_on_off(value).ok_or(invalid)?,
             "media.online" => self.media_online = parse_on_off(value).ok_or(invalid)?,
             "desktop.icons" => self.desktop_icons = parse_on_off(value).ok_or(invalid)?,
+            "accessibility.screen_reader" => {
+                self.screen_reader = parse_on_off(value).ok_or(invalid)?
+            }
             "privacy.location" => self.privacy_location = parse_on_off(value).ok_or(invalid)?,
             "privacy.camera" => self.privacy_camera = parse_on_off(value).ok_or(invalid)?,
             "privacy.microphone" => self.privacy_microphone = parse_on_off(value).ok_or(invalid)?,
@@ -1213,7 +1223,8 @@ pub struct SettingsState {
 
 impl SettingsState {
     pub fn advertise(display: &DisplayHandle) {
-        display.create_global::<Sash, SashSettingsV1, ()>(1, ());
+        // Version 2 adds set_secure_input (the screen reader, A2).
+        display.create_global::<Sash, SashSettingsV1, ()>(2, ());
     }
 }
 
@@ -1320,6 +1331,11 @@ impl Sash {
                 self.idle_settings_changed();
                 return;
             }
+            "accessibility.screen_reader" => {
+                // Started or stopped; nothing is drawn.
+                self.sync_screen_reader();
+                return;
+            }
             "font.size" => {
                 crate::titles::set_font_px(s.font_size);
                 self.titles.reshape_all();
@@ -1370,6 +1386,10 @@ impl Sash {
             crate::night_light::available_text(self.night_light.available),
         );
         to.setting(DND_KEY.into(), on_off(self.settings.dnd));
+        to.setting(
+            crate::screen_reader::AVAILABLE_KEY.into(),
+            crate::screen_reader::available_text(self.screen_reader.available()).into(),
+        );
         to.done();
     }
 
@@ -1483,6 +1503,9 @@ impl Dispatch<SashSettingsV1, ()> for Sash {
     ) {
         match request {
             sash_settings_v1::Request::Destroy => {}
+            sash_settings_v1::Request::SetSecureInput { on } => {
+                state.set_secure_input(client.id(), on != 0);
+            }
             sash_settings_v1::Request::Set { key, value } => {
                 if !may_set(crate::trust::role_of(client), &key) {
                     resource.refused(key, Refusal::ReadOnly);
@@ -1518,7 +1541,16 @@ impl Dispatch<SashSettingsV1, ()> for Sash {
                 state.save_settings();
                 let value = state.settings.values.get(&key).unwrap_or_default();
                 let every_display = key == "default_mode" || key == "dock_position";
-                state.broadcast_settings(&[(key, value)]);
+                // Whether the screen reader is there is checked again as it is turned on.
+                let mut pairs = vec![(key.clone(), value)];
+                if key == "accessibility.screen_reader" {
+                    pairs.push((
+                        crate::screen_reader::AVAILABLE_KEY.into(),
+                        crate::screen_reader::available_text(state.screen_reader.available())
+                            .into(),
+                    ));
+                }
+                state.broadcast_settings(&pairs);
                 if every_display {
                     state.send_monitor_choices();
                     state.request_redraw();
@@ -1529,8 +1561,17 @@ impl Dispatch<SashSettingsV1, ()> for Sash {
         }
     }
 
-    fn destroyed(state: &mut Self, _client: ClientId, resource: &SashSettingsV1, _: &()) {
+    fn destroyed(state: &mut Self, client: ClientId, resource: &SashSettingsV1, _: &()) {
         state.settings.bound.retain(|b| b != resource);
+        // A secure-input flag goes with the client's last object.
+        if !state
+            .settings
+            .bound
+            .iter()
+            .any(|b| b.client().is_some_and(|c| c.id() == client))
+        {
+            state.set_secure_input(client, false);
+        }
     }
 }
 
@@ -1817,6 +1858,9 @@ mod tests {
             ("launcher.key", "super+space"),
             ("launcher.key", "ctrl_escape"),
             ("launcher.key", ""),
+            ("accessibility.screen_reader", "yes"),
+            ("accessibility.screen_reader", "On"),
+            ("accessibility.screen_reader", ""),
         ] {
             assert_eq!(s.set(key, bad), Err(Refusal::InvalidValue), "{key}={bad}");
         }

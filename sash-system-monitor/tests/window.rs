@@ -147,6 +147,7 @@ fn snapshot(step: usize) -> Snapshot {
             cached: 7 * GB,
             reclaimable: 0,
             shmem: 200 * MB,
+            anon: 9 * GB,
             swap_total: 8 * GB,
             swap_free: 8 * GB - 300 * MB,
         },

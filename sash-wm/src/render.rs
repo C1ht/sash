@@ -503,6 +503,10 @@ struct Placed {
     scale_origin: Point<i32, Physical>,
     content_scale: Scale<f64>,
     clip: Rectangle<i32, Physical>,
+    /// The parts of the client area (`clip`) the client's buffer does not reach: a
+    /// still window whose client is behind its rectangle (a slow app during a resize).
+    /// Empty while moving (option A scales the buffer to the drawn client area).
+    uncovered: Vec<Rectangle<i32, Physical>>,
 }
 
 impl Placed {
@@ -538,6 +542,11 @@ impl Placed {
             // the size it was given (a buffer still at an old size is drawn as it is,
             // clipped); exactly 1 at scale 1 and 2.
             let content_scale = fill_scale(visible, surface_at, clip, scale);
+            let uncovered = if visible.layer == Layer::Fullscreen || frame.is_none() {
+                Vec::new()
+            } else {
+                uncovered_of(visible, surface_at, clip, scale)
+            };
             return Self {
                 outer: visible.outer,
                 frame,
@@ -546,6 +555,7 @@ impl Placed {
                 scale_origin: clip.loc,
                 content_scale,
                 clip,
+                uncovered,
             };
         };
         let frame = crate::layout::gaps::Frame::plain(drawn, px);
@@ -578,8 +588,80 @@ impl Placed {
             scale_origin: corner,
             content_scale,
             clip: frame.map(inner),
+            uncovered: Vec::new(),
         }
     }
+}
+
+/// Where a still window's client buffer leaves its client area `clip` uncovered: a
+/// client still at an old, smaller size (M3: its last buffer is drawn at the new
+/// rectangle's origin, clipped). Nothing when the client is at its rectangle's size
+/// (its buffer is then stretched to the frame by `fill_scale`) or larger.
+fn uncovered_of(
+    visible: &Visible<'_>,
+    surface_at: Point<i32, Physical>,
+    clip: Rectangle<i32, Physical>,
+    scale: f64,
+) -> Vec<Rectangle<i32, Physical>> {
+    let geometry = visible.window.geometry();
+    if geometry.size.w >= visible.rect.w && geometry.size.h >= visible.rect.h {
+        return Vec::new();
+    }
+    // The client area's far edges where Smithay draws them (as `fill_scale`).
+    let offset = geometry.loc.to_f64().to_physical(scale);
+    let far = |at: i32, start: f64, len: i32| {
+        (f64::from(at) + start + f64::from(len.max(0)) * scale).round() as i32
+    };
+    uncovered_strips(
+        clip,
+        far(surface_at.x, offset.x, geometry.size.w),
+        far(surface_at.y, offset.y, geometry.size.h),
+    )
+}
+
+/// A client area as drawn (physical) and the parts of it its buffer leaves uncovered.
+#[cfg(test)]
+pub type Uncovered = (Rectangle<i32, Physical>, Vec<Rectangle<i32, Physical>>);
+
+/// Window `id`'s client area as drawn (physical) and the parts of it its buffer leaves
+/// uncovered, at `scale` (tests: what `session_elements` fills with the backing).
+#[cfg(test)]
+pub fn uncovered_for_tests(
+    state: &Sash,
+    id: crate::layout::WindowId,
+    scale: f64,
+) -> Option<Uncovered> {
+    let visible = state.visible_windows().into_iter().find(|v| v.id == id)?;
+    let placed = Placed::of(state, &visible, scale);
+    Some((placed.clip, placed.uncovered))
+}
+
+/// The parts of `clip` right of `right` and below `bottom` (the buffer's far edges): a
+/// strip down the right side (the full height) and one along the bottom (up to the
+/// right strip), each only when it is not empty.
+pub fn uncovered_strips(
+    clip: Rectangle<i32, Physical>,
+    right: i32,
+    bottom: i32,
+) -> Vec<Rectangle<i32, Physical>> {
+    let (x0, y0) = (clip.loc.x, clip.loc.y);
+    let (x1, y1) = (x0 + clip.size.w, y0 + clip.size.h);
+    let right = right.clamp(x0, x1);
+    let bottom = bottom.clamp(y0, y1);
+    let mut out = Vec::new();
+    if right < x1 && y1 > y0 {
+        out.push(Rectangle::new(
+            (right, y0).into(),
+            (x1 - right, y1 - y0).into(),
+        ));
+    }
+    if bottom < y1 && right > x0 {
+        out.push(Rectangle::new(
+            (x0, bottom).into(),
+            (right - x0, y1 - bottom).into(),
+        ));
+    }
+    out
 }
 
 /// The most a client's drawn size may differ from its frame's client rectangle and
@@ -1420,6 +1502,22 @@ fn session_elements(
                 elements.extend(surfaces.into_iter().map(masked).map(OutputElement::Masked));
             }
         }
+        // Where a slow client's buffer does not reach yet, the window's own surface tone
+        // (below its surfaces, so under the dim and the outline; owner, 2026-12-20).
+        if !placed.uncovered.is_empty() {
+            let look = state.decoration_look(visible.id, placed.shape.is_some());
+            elements.extend(crate::decorations::backing_elements(
+                state,
+                renderer,
+                visible.id,
+                visible.rect,
+                &placed.uncovered,
+                placed.shape,
+                crate::decorations::backing_color(state.theme(), &look),
+                fade,
+                scale.x,
+            ));
+        }
         elements.extend(blur.map(OutputElement::Blur));
         if visible.layer == Layer::Fullscreen
             && only.is_none()
@@ -1523,6 +1621,48 @@ fn session_elements(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn r(x: i32, y: i32, w: i32, h: i32) -> Rectangle<i32, Physical> {
+        Rectangle::new((x, y).into(), (w, h).into())
+    }
+
+    /// A buffer short of its client area on both axes leaves a full-height strip on the
+    /// right and a strip along the bottom up to it: together with the buffer exactly
+    /// the client area, never overlapping.
+    #[test]
+    fn uncovered_strips_tile_the_rest_of_the_client_area() {
+        let clip = r(10, 20, 300, 200);
+        assert_eq!(
+            uncovered_strips(clip, 110, 70),
+            vec![r(110, 20, 200, 200), r(10, 70, 100, 150)]
+        );
+        // Short on one axis only.
+        assert_eq!(uncovered_strips(clip, 400, 70), vec![r(10, 70, 300, 150)]);
+        assert_eq!(uncovered_strips(clip, 110, 900), vec![r(110, 20, 200, 200)]);
+        // Covered, or larger: nothing.
+        assert_eq!(uncovered_strips(clip, 310, 220), vec![]);
+        assert_eq!(uncovered_strips(clip, 900, 900), vec![]);
+        // No buffer reaching in at all: the whole area, once.
+        assert_eq!(uncovered_strips(clip, 0, 0), vec![clip]);
+        // Every pixel of the area is the buffer's or exactly one strip's.
+        for (right, bottom) in [(110, 70), (309, 219), (10, 20), (200, 500)] {
+            let strips = uncovered_strips(clip, right, bottom);
+            for y in clip.loc.y..clip.loc.y + clip.size.h {
+                for x in clip.loc.x..clip.loc.x + clip.size.w {
+                    let buffer = x < right && y < bottom;
+                    let n = strips
+                        .iter()
+                        .filter(|s| s.contains(Point::from((x, y))))
+                        .count();
+                    assert_eq!(
+                        n + usize::from(buffer),
+                        1,
+                        "({x}, {y}) at {right}, {bottom}"
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn the_arrow_has_an_outline_and_its_tip_at_the_origin() {

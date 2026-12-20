@@ -70,6 +70,7 @@ mod record;
 mod render;
 mod rounded;
 mod sash_protocols;
+mod screen_reader;
 mod screenshot;
 pub mod seat;
 mod server;
@@ -310,10 +311,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         // Only a session on the console is a login (autostart entries start once).
         server.state.shell_process.login = matches!(backend, Backend::Drm);
         server.state.shell_process.own_session = matches!(backend, Backend::Drm);
+        // The screen reader only in a session sash-wm runs (screen_reader.rs).
+        server.state.screen_reader.allowed = matches!(backend, Backend::Drm);
         // X11 apps (xwayland.rs): started before the shell, so DISPLAY is known to
         // everything sash-wm and the shell start.
         server.state.start_xwayland();
         server.state.start_shell();
+        server.state.sync_screen_reader();
     }
     event_loop.run(None, &mut server, Server::flush)?;
     // Xwayland's display files go with it (the event loop's sources are not dropped).

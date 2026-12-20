@@ -432,7 +432,13 @@ fn ten_floating(harness: &mut Harness, server_side: bool) {
 /// `ten_floating` on an output of `size`: the same cascade scaled to it (at 800x600,
 /// windows of 360x260 every 40 px right and 30 px down).
 /// Ten tiled windows with server-side decorations on a `(ow, oh)` output (M18a).
-fn ten_tiled_on(harness: &mut Harness, (ow, oh): (i32, i32)) {
+fn ten_tiled_on(harness: &mut Harness, size: (i32, i32)) {
+    ten_tiled_behind(harness, size, false);
+}
+
+/// `ten_tiled_on`; with `behind`, every client's last buffer is 100 x 100 whatever its
+/// tile (a slow client during a resize).
+fn ten_tiled_behind(harness: &mut Harness, (ow, oh): (i32, i32), behind: bool) {
     harness.server.state.set_layout_area((ow, oh).into());
     let socket = harness.socket_path();
     harness.run_with_remote(move |server| {
@@ -457,6 +463,9 @@ fn ten_tiled_on(harness: &mut Harness, (ow, oh): (i32, i32)) {
             c.roundtrip();
             if c.events.configures > *acked {
                 c.ack_and_commit(w);
+            }
+            if behind {
+                c.commit_size(w, (100, 100));
             }
         }
         std::mem::forget(clients);
@@ -3790,4 +3799,242 @@ fn gpu_orientation_blur_turns_with_the_frame() {
     save_rgba("orientation-blur-panel.png", panel.0, panel.1, &panel.2);
     let worst = compare_turned("blur", Transform::_90, &panel, &picture, 600, 3);
     println!("blur at 90: worst difference {worst}, passes {passes}");
+}
+
+/// Renders the output at `scale` over the clear colour `clear`: RGBA rows.
+#[cfg(debug_assertions)]
+fn frame_over(
+    renderer: &mut GlesRenderer,
+    state: &crate::state::Sash,
+    scale: f64,
+    clear: [f32; 4],
+) -> (usize, usize, Vec<u8>) {
+    use smithay::backend::renderer::ExportMem;
+    use smithay::utils::{Buffer, Physical, Rectangle};
+    let (w, h) = (
+        (800.0 * scale).round() as i32,
+        (600.0 * scale).round() as i32,
+    );
+    let size: Size<i32, Physical> = (w, h).into();
+    let buffer_size = Size::<i32, Buffer>::from((w, h));
+    let mut target: GlesTexture = renderer
+        .create_buffer(Fourcc::Abgr8888, buffer_size)
+        .expect("offscreen buffer");
+    let elements = render::output_elements(state, renderer, scale);
+    let mapping = {
+        let mut framebuffer = renderer.bind(&mut target).expect("bind");
+        let mut damage = OutputDamageTracker::new(size, scale, Transform::Normal);
+        damage
+            .render_output(renderer, &mut framebuffer, 0, &elements, clear)
+            .expect("render");
+        renderer
+            .copy_framebuffer(
+                &framebuffer,
+                Rectangle::from_size(buffer_size),
+                Fourcc::Abgr8888,
+            )
+            .expect("copy")
+    };
+    (
+        w as usize,
+        h as usize,
+        renderer.map_texture(&mapping).expect("map").to_vec(),
+    )
+}
+
+/// A slow client during a resize (owner, 2026-12-20), on the real GPU path at scales 1
+/// and 1.5: two rounded tiles with gaps, the left one (unfocused, dimmed) still at a
+/// small old buffer. Over a magenta clear colour (standing in for whatever is behind
+/// the window), every pixel of its client area inside the rounded shape is either its
+/// buffer's colour or the backing (the page under the dim); none is magenta. Its
+/// cut-off bottom-right corner still shows the clear colour (the backing stays inside
+/// the mask). With SASH_CAPTURE_DIR set, writes the frames (solid-colour test windows).
+/// Run: `cargo test -p sash-wm -- --ignored --nocapture gpu_backing`.
+#[test]
+#[ignore = "needs a GPU"]
+#[cfg(debug_assertions)]
+fn gpu_backing_fills_what_a_slow_buffer_leaves() {
+    const MAGENTA: [u8; 3] = [255, 0, 255];
+    const CLIENT: [u8; 3] = [0x20, 0x90, 0x40];
+    let mut harness = Harness::new();
+    harness
+        .server
+        .state
+        .windows
+        .layout
+        .set_gaps(crate::layout::gaps::Gaps::DEFAULT);
+    harness
+        .server
+        .state
+        .windows
+        .layout
+        .set_radius(crate::layout::shape::RADIUS);
+    let socket = harness.socket_path();
+    harness.run_with_remote(move |server| {
+        let mut c1 = TestClient::connect(&socket);
+        let mut w1 = c1.create_window_without_commit();
+        w1.color = 0xff00_0000 | u32::from_be_bytes([0, CLIENT[0], CLIENT[1], CLIENT[2]]);
+        std::mem::forget(c1.decorate(&w1, None));
+        w1.surface.commit();
+        c1.dispatch_until("configure", |e| e.configures >= 1);
+        c1.ack_and_commit(&w1);
+        let acked = c1.events.configures;
+        server.pointer_over_focused();
+        let mut c2 = TestClient::connect(&socket);
+        let mut w2 = c2.create_window_without_commit();
+        w2.color = 0xff_30_40_c0;
+        std::mem::forget(c2.decorate(&w2, None));
+        w2.surface.commit();
+        c2.dispatch_until("configure", |e| e.configures >= 1);
+        c2.ack_and_commit(&w2);
+        // Window 1 was halved: it acks, but its buffer is still small (behind).
+        c1.roundtrip();
+        assert!(c1.events.configures > acked, "window 1 reconfigured");
+        c1.ack_and_commit_size(&w1, (200, 150));
+        std::mem::forget((c1, c2, w1, w2));
+    });
+    for _ in 0..20 {
+        harness.step();
+    }
+    let state = &harness.server.state;
+    assert_eq!(state.windows.focused(), Some(crate::layout::WindowId(2)));
+    let theme = state.theme();
+    let backing = sash_theme::over(theme.dim, theme.page);
+    let backing = [backing.r(), backing.g(), backing.b()];
+    let client = {
+        let dimmed = sash_theme::over(
+            theme.dim,
+            sash_theme::Color::hex(u32::from_be_bytes([0, CLIENT[0], CLIENT[1], CLIENT[2]])),
+        );
+        [dimmed.r(), dimmed.g(), dimmed.b()]
+    };
+    let near = |a: [u8; 3], b: [u8; 3]| a.iter().zip(b).all(|(x, y)| x.abs_diff(y) <= 3);
+    let mut gpu = renderer();
+    for scale in [1.0, 1.5] {
+        let (clip, strips) =
+            render::uncovered_for_tests(state, crate::layout::WindowId(1), scale).expect("drawn");
+        assert_eq!(strips.len(), 2, "right and bottom at {scale}");
+        let shape = state
+            .windows
+            .layout
+            .shape(crate::layout::WindowId(1), state.px(scale))
+            .expect("rounded");
+        let (w, h, pixels) = frame_over(&mut gpu, state, scale, [1.0, 0.0, 1.0, 1.0]);
+        save_rgba(&format!("backing-x{scale}.png"), w, h, &pixels);
+        let at = |x: i32, y: i32| {
+            let i = (y as usize * w + x as usize) * 4;
+            [pixels[i], pixels[i + 1], pixels[i + 2]]
+        };
+        let (mut backed, mut buffered) = (0, 0);
+        for y in clip.loc.y..clip.loc.y + clip.size.h {
+            for x in clip.loc.x..clip.loc.x + clip.size.w {
+                // Inside the rounded shape, clear of the outline's ring and the border band
+                // along it (pixels there blend with the edge, the ring and the band).
+                if shape.distance(x as f32 + 0.5, y as f32 + 0.5) > -(1.0 + scale as f32) {
+                    continue;
+                }
+                let p = at(x, y);
+                assert!(
+                    !near(p, MAGENTA),
+                    "({x}, {y}) shows what is behind at {scale}"
+                );
+                let strip = strips
+                    .iter()
+                    .any(|s| s.contains(smithay::utils::Point::from((x, y))));
+                if strip {
+                    assert!(
+                        near(p, backing),
+                        "({x}, {y}) {p:?} not the backing at {scale}"
+                    );
+                    backed += 1;
+                } else {
+                    assert!(
+                        near(p, client),
+                        "({x}, {y}) {p:?} not the buffer at {scale}"
+                    );
+                    buffered += 1;
+                }
+            }
+        }
+        // The cut-off corner: the clear colour, outside the mask.
+        let frame = state
+            .windows
+            .layout
+            .frame(crate::layout::WindowId(1), state.px(scale))
+            .expect("frame")
+            .physical;
+        let corner = at(
+            frame.loc.x + frame.size.w - 1,
+            frame.loc.y + frame.size.h - 1,
+        );
+        assert!(
+            near(corner, MAGENTA),
+            "{corner:?}: the corner is cut at {scale}"
+        );
+        println!("scale {scale}: {backed} backing pixels, {buffered} buffer pixels, none behind");
+    }
+}
+
+/// The backing's cost (owner, 2026-12-20): full-frame render time of ten tiles with
+/// gaps and bars at 3440x1440, every client at its tile's size (no backing drawn), then
+/// every client behind at 100 x 100 (two backing strips each), the dim on.
+/// Run: `cargo test -p sash-wm --release -- --ignored --nocapture gpu_backing_cost`.
+#[test]
+#[ignore = "needs a GPU"]
+fn gpu_backing_cost() {
+    let mut renderer = renderer();
+    let (w, h) = (3440, 1440);
+    let size: Size<i32, smithay::utils::Physical> = (w, h).into();
+    let mut target: GlesTexture = renderer
+        .create_buffer(Fourcc::Abgr8888, (w, h).into())
+        .expect("offscreen buffer");
+    for behind in [false, true, false, true] {
+        let mut harness = Harness::new();
+        harness
+            .server
+            .state
+            .windows
+            .layout
+            .set_gaps(crate::layout::gaps::Gaps::DEFAULT);
+        ten_tiled_behind(&mut harness, (w, h), behind);
+        harness
+            .server
+            .state
+            .windows
+            .layout
+            .set_radius(crate::layout::shape::RADIUS);
+        let strips: usize = (1..=10)
+            .filter_map(|i| {
+                render::uncovered_for_tests(&harness.server.state, crate::layout::WindowId(i), 1.0)
+            })
+            .map(|(_, s)| s.len())
+            .sum();
+        let mut times = Vec::new();
+        for _ in 0..300 {
+            let start = Instant::now();
+            let elements = render::output_elements(&harness.server.state, &mut renderer, 1.0);
+            let mut framebuffer = renderer.bind(&mut target).expect("bind");
+            let mut damage = OutputDamageTracker::new(size, 1.0, Transform::Normal);
+            let result = damage
+                .render_output(
+                    &mut renderer,
+                    &mut framebuffer,
+                    0,
+                    &elements,
+                    render::clear_color(&harness.server.state),
+                )
+                .expect("render");
+            result.sync.wait().expect("GPU done");
+            times.push(start.elapsed());
+        }
+        let scene = if behind {
+            "clients behind"
+        } else {
+            "clients at size"
+        };
+        percentiles(
+            &format!("{w}x{h}, full frame, 10 tiles, {scene}, {strips} backing strips"),
+            times,
+        );
+    }
 }

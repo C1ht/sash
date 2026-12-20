@@ -279,6 +279,61 @@ pub enum ShellEvent {
         output: OutputId,
         shot: Screenshot,
     },
+    /// The screen reader sash-wm started (sash_shell_v1 version 23): its pidfd. The shell
+    /// gives its keys only to the bus caller this process is.
+    ScreenReaderProcess(std::os::fd::OwnedFd),
+    /// That screen reader is gone.
+    ScreenReaderEnded,
+    /// A key for the screen reader (version 23). Never logged.
+    ScreenReaderKey(ReaderKey),
+}
+
+/// A key for the screen reader, as sash-wm sent it (sash_shell_v1 screen_reader_key):
+/// what org.freedesktop.a11y.KeyboardMonitor's KeyEvent carries. Its Debug shows nothing.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct ReaderKey {
+    pub released: bool,
+    /// The X modifier mask.
+    pub state: u32,
+    pub keysym: u32,
+    /// The character the key types; 0: none.
+    pub unichar: u32,
+    /// The XKB keycode.
+    pub keycode: u32,
+}
+
+impl std::fmt::Debug for ReaderKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ReaderKey")
+    }
+}
+
+/// What the verified screen reader asked for, mirrored to sash-wm
+/// (`Ctl::set_screen_reader_keys`).
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct ReaderKeys {
+    /// Every key is sent, and still delivered.
+    pub watch: bool,
+    /// Every key is sent and held back.
+    pub grab_all: bool,
+    /// Keysyms held back when pressed alone (pressed twice: delivered).
+    pub modifiers: Vec<u32>,
+    /// (keysym, X modifier mask) pairs held back.
+    pub keystrokes: Vec<(u32, u32)>,
+}
+
+impl std::fmt::Debug for ReaderKeys {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Counts only (a grab set is never logged).
+        write!(
+            f,
+            "ReaderKeys(watch {}, grab {}, {} modifiers, {} keystrokes)",
+            self.watch,
+            self.grab_all,
+            self.modifiers.len(),
+            self.keystrokes.len()
+        )
+    }
 }
 
 /// What a screenshot shows (sash_shell_v1 version 17).
@@ -442,6 +497,9 @@ impl std::fmt::Debug for ShellEvent {
             ShellEvent::OutputScreenshot { output, shot } => {
                 write!(f, "OutputScreenshot({}, {shot:?})", output.0)
             }
+            ShellEvent::ScreenReaderProcess(_) => write!(f, "ScreenReaderProcess"),
+            ShellEvent::ScreenReaderEnded => write!(f, "ScreenReaderEnded"),
+            ShellEvent::ScreenReaderKey(_) => write!(f, "ScreenReaderKey"),
         }
     }
 }
@@ -733,6 +791,8 @@ enum Command {
     OutputScreenshot(OutputId, u32, ScreenshotKind),
     OutputMoveToWorkspace(OutputId, String, usize),
     KeepAwake(bool),
+    ReaderKeys(ReaderKeys),
+    SecureInput(bool),
     SwitcherPreviews(SurfaceId, Vec<Rect>),
     MenuPreview(SurfaceId, String, Rect),
     ClearMenuPreviews,
@@ -1052,6 +1112,19 @@ impl Ctl {
     /// (sash_shell_v1 version 12; nothing on an older compositor).
     pub fn set_keep_awake(&mut self, on: bool) {
         self.commands.push(Command::KeepAwake(on));
+    }
+
+    /// The screen reader's keys as the verified screen reader asked for them, for sash-wm
+    /// to hold back and send (sash_shell_v1 version 23; nothing on an older compositor).
+    pub fn set_screen_reader_keys(&mut self, keys: ReaderKeys) {
+        self.commands.push(Command::ReaderKeys(keys));
+    }
+
+    /// One of this app's password fields has the keyboard (or no longer has), besides
+    /// the masked text fields sash-ui finds itself in exposed surfaces: sash-wm then keeps
+    /// typed characters from the screen reader (sash_settings_v1 version 2).
+    pub fn set_secure_input(&mut self, on: bool) {
+        self.commands.push(Command::SecureInput(on));
     }
 
     /// Where sash-wm draws the window switcher's previews on `surface` (logical, the
@@ -1622,6 +1695,10 @@ struct Inner<A: App> {
     epoch: Instant,
     shell: Option<SashShellV1>,
     settings: Option<SashSettingsV1>,
+    /// The app said a password field of its has the keyboard (`Ctl::set_secure_input`).
+    secure_asked: bool,
+    /// What sash-wm was last told (sash_settings_v1.set_secure_input).
+    secure_sent: bool,
     blur: Option<SashBlurV1>,
     text_editor: Option<SashTextEditorV1>,
     gallery: Option<SashGalleryV1>,
@@ -1709,12 +1786,14 @@ impl<A: App> Runtime<A> {
         // the window switcher, 11 start_calculator, 12 sleep and keep awake, 13
         // start_new and press_modifiers, 19 start_file_chooser; an older compositor
         // never gets them.
-        let shell = globals.bind::<SashShellV1, _, _>(&qh, 1..=22, ()).ok();
+        // 23 the screen reader's keys.
+        let shell = globals.bind::<SashShellV1, _, _>(&qh, 1..=23, ()).ok();
         let list = bind_optional::<ExtForeignToplevelListV1, A>(&globals, &qh);
         let activation = bind_optional::<XdgActivationV1, A>(&globals, &qh);
         let importer = bind_optional::<ZxdgImporterV2, A>(&globals, &qh);
         let wm_dialog = bind_optional::<XdgWmDialogV1, A>(&globals, &qh);
-        let settings = bind_optional::<SashSettingsV1, A>(&globals, &qh);
+        // Version 2 adds set_secure_input.
+        let settings = globals.bind::<SashSettingsV1, _, _>(&qh, 1..=2, ()).ok();
         let blur = bind_optional::<SashBlurV1, A>(&globals, &qh);
         let text_editor = bind_optional::<SashTextEditorV1, A>(&globals, &qh);
         let gallery = bind_optional::<SashGalleryV1, A>(&globals, &qh);
@@ -1819,6 +1898,8 @@ impl<A: App> Runtime<A> {
             epoch,
             shell,
             settings,
+            secure_asked: false,
+            secure_sent: false,
             blur,
             text_editor,
             gallery,
@@ -1878,6 +1959,7 @@ impl<A: App> Runtime<A> {
         {
             let _phase = crate::stall::phase(crate::stall::Phase::named("accessibility"));
             self.inner.access_update();
+            self.inner.secure_update();
         }
         Ok(!self.inner.quit)
     }
@@ -2178,6 +2260,27 @@ impl<A: App> Inner<A> {
                 {
                     shell.set_keep_awake(u32::from(on));
                 }
+            }
+            Command::ReaderKeys(keys) => {
+                if let Some(shell) = &self.shell
+                    && shell.version() >= 23
+                {
+                    let words = |w: &mut dyn Iterator<Item = u32>| -> Vec<u8> {
+                        w.flat_map(u32::to_ne_bytes).collect()
+                    };
+                    let modifiers = words(&mut keys.modifiers.iter().copied());
+                    let keystrokes = words(&mut keys.keystrokes.iter().flat_map(|(k, m)| [*k, *m]));
+                    shell.set_screen_reader_keys(
+                        u32::from(keys.watch),
+                        u32::from(keys.grab_all),
+                        modifiers,
+                        keystrokes,
+                    );
+                }
+            }
+            Command::SecureInput(on) => {
+                self.secure_asked = on;
+                self.secure_update();
             }
             Command::SwitcherPreviews(id, rects) => {
                 if let (Some(shell), Some(s)) = (&self.shell, self.surfaces.get(&id))
@@ -3840,6 +3943,23 @@ impl<A: App> Dispatch<SashShellV1, ()> for Inner<A> {
                 identifier,
                 rect: Rect::new(x, y, width, height),
             },
+            sash_shell_v1::Event::ScreenReaderProcess { pidfd } => {
+                ShellEvent::ScreenReaderProcess(pidfd)
+            }
+            sash_shell_v1::Event::ScreenReaderEnded => ShellEvent::ScreenReaderEnded,
+            sash_shell_v1::Event::ScreenReaderKey {
+                released,
+                state,
+                keysym,
+                unichar,
+                keycode,
+            } => ShellEvent::ScreenReaderKey(ReaderKey {
+                released: released != 0,
+                state,
+                keysym,
+                unichar,
+                keycode,
+            }),
             sash_shell_v1::Event::Layout { layout } => ShellEvent::Layout {
                 floating: matches!(
                     layout,

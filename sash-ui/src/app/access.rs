@@ -156,6 +156,27 @@ impl<A: App> Inner<A> {
         popups
     }
 
+    /// Tells sash-wm whether a password field of this app has the keyboard (the screen
+    /// reader then hears no typed characters; sash_settings_v1 version 2): the app said
+    /// so (`Ctl::set_secure_input`), or the keyboard's surface, as the app exposes it,
+    /// has a masked text field focused.
+    pub(super) fn secure_update(&mut self) {
+        let found = self
+            .keyboard_on
+            .and_then(|s| self.app.accessible(s))
+            .is_some_and(|a| a.ui.masked_field_focused());
+        let secure = self.secure_asked || found;
+        if secure == self.secure_sent {
+            return;
+        }
+        if let Some(settings) = &self.settings
+            && smithay_client_toolkit::reexports::client::Proxy::version(settings) >= 2
+        {
+            settings.set_secure_input(u32::from(secure));
+        }
+        self.secure_sent = secure;
+    }
+
     /// Sends the trees of the roots drawn since the last call (nothing is built while no
     /// screen reader listens: AccessKit calls back only when active).
     pub(super) fn access_update(&mut self) {

@@ -13,6 +13,7 @@ pub mod drive_notes;
 pub mod file_manager;
 pub mod greetd;
 pub mod greeter;
+pub mod keyboard_monitor;
 pub mod launcher;
 pub mod lock_presets;
 pub mod lockscreen;

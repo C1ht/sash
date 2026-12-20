@@ -33,6 +33,7 @@ use sash_ui::{
 };
 
 mod about;
+mod accessibility;
 mod appearance;
 mod apps;
 mod bluetooth;
@@ -131,6 +132,7 @@ pub enum Page {
     Users,
     Privacy,
     Keyboard,
+    Accessibility,
     DateTime,
     Storage,
     Updates,
@@ -138,7 +140,7 @@ pub enum Page {
 }
 
 /// Every page, in sidebar order.
-pub const PAGES: [Page; 17] = [
+pub const PAGES: [Page; 18] = [
     Page::Network,
     Page::Bluetooth,
     Page::Displays,
@@ -152,6 +154,7 @@ pub const PAGES: [Page; 17] = [
     Page::Users,
     Page::Privacy,
     Page::Keyboard,
+    Page::Accessibility,
     Page::DateTime,
     Page::Storage,
     Page::Updates,

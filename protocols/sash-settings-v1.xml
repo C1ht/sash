@@ -13,7 +13,8 @@
     the appearance (quick settings' Dark mode) and notifications.dnd only.
 
     Keys and values are short ASCII strings from a closed list; anything else is
-    refused. Version 1. Changes are made by adding a new version.
+    refused. Version 1. Changes are made by adding a new version; version 2 adds
+    set_secure_input.
 
     The monitor's mode (step S3, sash-wm's display_mode.rs) uses keys only, so the
     wire format is unchanged: sash-wm sends monitor.modes (the offered modes as
@@ -74,9 +75,15 @@
     output off, power.lock (the same choices; default "5") asks the shell to lock,
     power.sleep ("15", "30", "60", "120"; default "never") asks the shell to lock and
     suspend.
+
+    accessibility.screen_reader ("on" or "off"; default "off") says whether sash-wm runs
+    the screen reader (/usr/bin/orca, on its fixed list) in the session; only Settings
+    may set it (and sash-wm's own keybind, Super+Alt+S, flips it). sash-wm also sends
+    accessibility.screen_reader.available ("yes" or "no": whether /usr/bin/orca is
+    installed and trusted), which cannot be set.
   </description>
 
-  <interface name="sash_settings_v1" version="1">
+  <interface name="sash_settings_v1" version="2">
     <description summary="read and change the settings">
       Right after the bind, sash-wm sends every setting once, then done. Afterwards it
       sends each change, then done.
@@ -116,5 +123,16 @@
       <arg name="key" type="string"/>
       <arg name="reason" type="uint" enum="refusal"/>
     </event>
+
+    <request name="set_secure_input" since="2">
+      <description summary="a password field of this client has the keyboard">
+        on (0 or 1): one of this client's password fields has keyboard focus. While it
+        is on and the keyboard is on one of this client's surfaces, keys that type a
+        character are not given to the screen reader (sash_shell_v1
+        set_screen_reader_keys). It can only take keys away from the screen reader.
+        Forgotten when this object goes.
+      </description>
+      <arg name="on" type="uint"/>
+    </request>
   </interface>
 </protocol>

@@ -1173,7 +1173,11 @@ change this file without the owner's approval.
   only, no new settings.
 - Resize synchronisation: configure every affected window in one batch.
   Until a client commits a buffer at the new size, draw its last buffer
-  at the new rectangle's origin, clipped to the rectangle.
+  at the new rectangle's origin, clipped to the rectangle. The part it
+  leaves uncovered is filled with the theme's page (a glass window: the
+  glass tint), through the window's rounded shape, below its surfaces
+  (under the dim and outline); never on a fullscreen window or while the
+  window animates; client pixels are never sampled (owner, 2026-12-20).
 - Layout updates keep running while the output is hidden (requests are
   served; only frame callbacks stop).
 - Owner decisions (M3):
@@ -2871,6 +2875,8 @@ change this file without the owner's approval.
   on the shell's dock through. A press elsewhere still only closes the launcher (owner,
   2026-12-20).
 - Clipboard keeping: built (see "Clipboard keeping").
+- A dock's "Move to workspace N" lists its own monitor's workspaces and leaves out only the
+  window's current one, and only when the window is on that monitor (owner, 2026-12-20).
 
 ## Drives everywhere (owner, 2026-12-19)
 
@@ -3066,6 +3072,19 @@ change this file without the owner's approval.
   ids stay stable across page rebuilds; screen-reader actions become keyboard input. Settings
   and the launcher (only while shown) are exposed. tools/check-deps.sh lists the accessibility
   crates as client-only. Details: docs/plan.md ("Accessibility A1, as built").
+- A2 as built (2026-12-20): sash-wm starts /usr/bin/orca from the fixed list (unprivileged,
+  clean environment; only when it runs the session, never in greeter mode or nested), stops it
+  by its pidfd (SIGTERM, SIGKILL after 3 s), restarts it after 0.5/1/2/4 s, at most 5 starts in
+  60 s; Super+Alt+S toggles the setting, and mod+Ctrl+S too (for nested runs), also while
+  locked. The shell serves org.freedesktop.a11y.KeyboardMonitor only to the bus caller whose
+  ProcessFD is the process sash-wm started (sash_shell_v1 version 23: the pidfd, the grab
+  mirror, the keys; caps 16 modifiers, 256 keystrokes, 200 keys a second, 8 callers). Nothing
+  that types reaches it while locked or while a first-party password field has the keyboard
+  (sash_settings_v1 version 2 `set_secure_input`; sash-ui sends it for a focused masked field
+  on an exposed surface, the polkit prompt while shown). Settings > Accessibility (eye glyph):
+  the Screen reader switch, saying so when Orca is not installed. Known limits: Caps Lock as
+  Orca's key still toggles; password fields not exposed to AT-SPI are not known to sash-wm.
+  Details: docs/plan.md ("Accessibility A2, as built").
 - docs/v1.md gate: "Orca reads and operates the shell, Settings and the lock screen by
   keyboard alone: every control has a role, a name and its state, focus is followed, Orca's
   own commands work, and the screen can be unlocked with it."

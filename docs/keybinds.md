@@ -55,6 +55,8 @@
 | Alt+Print | Alt, no Ctrl or Super | Screenshot of the focused window | all |
 | mod+Return | mod | Start a terminal (recovery: also when the shell is not running) | all |
 | mod+Shift+Return | mod+Shift | Start the shell again (recovery: the dock and the launcher) | all |
+| Super+Alt+S | Super+Alt, no Ctrl or Shift | Start or stop the screen reader (also on the lock screen) | all |
+| mod+Ctrl+S | mod+Ctrl | Start or stop the screen reader, also inside another desktop that keeps Super | all |
 | mod+1 | mod | Go to workspace 1 | all |
 | mod+2 | mod | Go to workspace 2 (or the empty one at the end, if there are fewer) | all |
 | mod+3 | mod | Go to workspace 3 (or the empty one at the end, if there are fewer) | all |

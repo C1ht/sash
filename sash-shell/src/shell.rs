@@ -94,6 +94,8 @@ const KEEP_AWAKE_TIMER: u64 = 2;
 const SYSTEM_WAKE: u64 = 3;
 /// "Show in folder" arrived (file_manager.rs).
 const FILE_MANAGER_WAKE: u64 = 44;
+/// The screen reader asked for other keys (keyboard_monitor.rs).
+const KEYBOARD_MONITOR_WAKE: u64 = 45;
 /// A level the user just set wins over replies this long (older reads in flight).
 const LEVEL_HOLD: Duration = Duration::from_secs(1);
 /// Do not disturb as sash-wm relays it (never stored; owner, 2026-12-16).
@@ -368,6 +370,8 @@ pub struct Shell {
     portal: Option<crate::portal::Portal>,
     /// "Show in folder" (org.freedesktop.FileManager1; main.rs only).
     file_manager: Option<crate::file_manager::FileManager>,
+    /// The screen reader's keys (org.freedesktop.a11y.KeyboardMonitor; main.rs only).
+    keyboard_monitor: Option<crate::keyboard_monitor::KeyboardMonitor>,
     /// The plug-in notification's drives (shell/drives.rs).
     drives: drives::DriveWatch,
     /// The tray items, in registration order.
@@ -576,6 +580,16 @@ impl Shell {
         self
     }
 
+    /// The screen reader's keys (sash-shell's main: the session bus, when sash-wm runs
+    /// the session; tests: a private bus).
+    pub fn with_keyboard_monitor(
+        mut self,
+        monitor: Option<crate::keyboard_monitor::KeyboardMonitor>,
+    ) -> Self {
+        self.keyboard_monitor = monitor;
+        self
+    }
+
     /// Where screen casts' frames go (tests: a fake; no PipeWire).
     pub fn with_producer(mut self, producer: Box<dyn crate::screencast::Producer>) -> Self {
         self.producer = producer;
@@ -634,6 +648,7 @@ impl Shell {
             tray: None,
             portal: None,
             file_manager: None,
+            keyboard_monitor: None,
             drives: drives::DriveWatch::default(),
             tray_items: Vec::new(),
             tray_clicks: HashMap::new(),
@@ -854,6 +869,7 @@ impl Shell {
         self.start_polkit(ctl);
         self.start_portal(ctl);
         self.start_file_manager(ctl);
+        self.start_keyboard_monitor(ctl);
         self.start_drives(ctl);
         self.start_casts(ctl);
         self.start_logind(ctl);
@@ -1164,8 +1180,6 @@ impl Shell {
         };
         let vertical = self.docks[k].dock.side.vertical();
         let desktop = self.desktop.is_some();
-        // "Move to workspace N" lists this dock's monitor's workspaces.
-        let workspaces = self.workspaces_of(k).map(|(count, _)| count);
         let menu = match &item {
             Item::Launcher => return,
             Item::App(index) => {
@@ -1178,6 +1192,10 @@ impl Shell {
                 let displays = match windows.as_slice() {
                     [win] => self.other_displays(&win.identifier),
                     _ => Vec::new(),
+                };
+                let workspaces = match windows.as_slice() {
+                    [win] => self.workspace_choice(k, &win.identifier),
+                    _ => None,
                 };
                 Menu::for_app_in(
                     self.theme,
@@ -1202,7 +1220,7 @@ impl Shell {
                     &self.apps,
                     win,
                     desktop,
-                    workspaces,
+                    self.workspace_choice(k, identifier),
                     &self.other_displays(identifier),
                 )
             }
@@ -2642,6 +2660,21 @@ impl Shell {
         }
     }
 
+    fn start_keyboard_monitor(&mut self, ctl: &mut Ctl) {
+        if let Some(m) = &self.keyboard_monitor {
+            let waker = ctl.waker();
+            m.set_wake(move || waker.wake(KEYBOARD_MONITOR_WAKE));
+        }
+        self.screen_reader_keys(ctl);
+    }
+
+    /// What the verified screen reader asks for now, to sash-wm (keyboard_monitor.rs).
+    fn screen_reader_keys(&mut self, ctl: &mut Ctl) {
+        if let Some(keys) = self.keyboard_monitor.as_ref().and_then(|m| m.take()) {
+            ctl.set_screen_reader_keys(keys);
+        }
+    }
+
     fn start_file_manager(&mut self, ctl: &mut Ctl) {
         if let Some(fm) = &self.file_manager {
             let waker = ctl.waker();
@@ -3708,6 +3741,23 @@ impl Shell {
                         self.lock_follow_active(ctl);
                     }
                     ShellEvent::LockAsked => self.lock_now(ctl),
+                    ShellEvent::ScreenReaderProcess(pidfd) => {
+                        if let Some(m) = &self.keyboard_monitor {
+                            m.reader_started(pidfd);
+                        }
+                        self.screen_reader_keys(ctl);
+                    }
+                    ShellEvent::ScreenReaderEnded => {
+                        if let Some(m) = &self.keyboard_monitor {
+                            m.reader_ended();
+                        }
+                        self.screen_reader_keys(ctl);
+                    }
+                    ShellEvent::ScreenReaderKey(key) => {
+                        if let Some(m) = &self.keyboard_monitor {
+                            m.key(key);
+                        }
+                    }
                     ShellEvent::SleepAsked => self.sleep_now(ctl),
                     ShellEvent::MediaKey(key) => self.media_key(key),
                     ShellEvent::Switcher { windows, selected } => {
@@ -4022,6 +4072,9 @@ impl Shell {
                 }
                 if tag == FILE_MANAGER_WAKE {
                     self.show_in_folder(ctl);
+                }
+                if tag == KEYBOARD_MONITOR_WAKE {
+                    self.screen_reader_keys(ctl);
                 }
                 if tag == drives::DRIVES_WAKE {
                     self.drives_arrived(ctl);

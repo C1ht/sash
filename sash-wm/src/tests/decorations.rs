@@ -865,3 +865,68 @@ fn mod_f_during_the_drag_gives_the_bar_at_the_release() {
         });
     });
 }
+
+fn ask<T: Send + 'static>(
+    server: &Remote,
+    f: impl FnOnce(&mut Harness) -> T + Send + 'static,
+) -> T {
+    let (tx, rx) = std::sync::mpsc::channel();
+    server.on_server(move |h| {
+        let _ = tx.send(f(h));
+    });
+    rx.recv().expect("server answer")
+}
+
+/// A slow client during a resize (owner, 2026-12-20): while its buffer is smaller than
+/// its client area, the rest of the area is drawn as backing strips (the window's
+/// surface tone, under its surfaces), which together with the buffer cover the client
+/// area exactly, at scales 1 and 1.5; once the buffer is the area's size there are
+/// none; a fullscreen window never gets any.
+#[test]
+fn a_buffer_behind_its_rectangle_leaves_nothing_uncovered() {
+    for scale in [1.0, 1.5] {
+        let mut harness = Harness::new();
+        harness.server.state.set_output_scale(scale);
+        let socket = harness.socket_path();
+        harness.run_with_remote(move |server| {
+            let (mut c, w, _d) = decorated(&socket, None);
+            let full = size(&c, &w);
+            // Behind: an old, smaller buffer.
+            c.ack_and_commit_size(&w, (300, 200));
+            let (clip, strips) = ask(&server, move |h| {
+                crate::render::uncovered_for_tests(&h.server.state, WindowId(1), scale)
+            })
+            .expect("drawn");
+            assert_eq!(strips.len(), 2, "right and bottom at {scale}: {strips:?}");
+            let buffer_w = (300.0 * scale).round() as i32;
+            let buffer_h = (200.0 * scale).round() as i32;
+            let (x0, y0) = (clip.loc.x, clip.loc.y);
+            for y in y0..y0 + clip.size.h {
+                for x in x0..x0 + clip.size.w {
+                    let buffer = x < x0 + buffer_w && y < y0 + buffer_h;
+                    let n = strips
+                        .iter()
+                        .filter(|s| s.contains(smithay::utils::Point::from((x, y))))
+                        .count();
+                    assert_eq!(n + usize::from(buffer), 1, "({x}, {y}) at {scale}");
+                }
+            }
+            // Caught up: nothing.
+            c.commit_size(&w, full);
+            let (_, strips) = ask(&server, move |h| {
+                crate::render::uncovered_for_tests(&h.server.state, WindowId(1), scale)
+            })
+            .expect("drawn");
+            assert_eq!(strips, vec![], "covered at {scale}");
+            // Fullscreen, even with a small buffer: nothing.
+            w.toplevel.set_fullscreen(None);
+            c.roundtrip();
+            c.ack_and_commit_size(&w, (300, 200));
+            let (_, strips) = ask(&server, move |h| {
+                crate::render::uncovered_for_tests(&h.server.state, WindowId(1), scale)
+            })
+            .expect("drawn");
+            assert_eq!(strips, vec![], "fullscreen at {scale}");
+        });
+    }
+}

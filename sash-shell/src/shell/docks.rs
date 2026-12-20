@@ -16,7 +16,10 @@ use std::{collections::HashSet, time::Duration};
 use sash_ui::app::{Ctl, OutputId, SurfaceId};
 
 use super::Shell;
-use crate::dock::{Dock, Side};
+use crate::{
+    dock::{Dock, Side},
+    menu,
+};
 
 /// One monitor's dock and its state.
 pub(crate) struct DockSlot {
@@ -144,6 +147,26 @@ impl Shell {
         }
         let output = self.docks.get(k)?.output?;
         self.output_workspaces.get(&output).copied()
+    }
+
+    /// The dock menu's "Move to workspace N" rows for window `identifier` from dock
+    /// `k`: dock `k`'s monitor's workspaces, leaving out the window's own only when it
+    /// is on that monitor (from another monitor's dock every workspace there is a real
+    /// choice). None before sash-wm told the workspaces.
+    pub fn workspace_choice(&self, k: usize, identifier: &str) -> Option<menu::Workspaces> {
+        let (count, _) = self.workspaces_of(k)?;
+        let current = (self.dock_of_window(identifier) == k).then(|| {
+            self.window_outputs.get(identifier).map_or_else(
+                || {
+                    self.windows
+                        .values()
+                        .find(|w| w.identifier == identifier)
+                        .map_or(0, |w| w.workspace)
+                },
+                |(_, workspace)| *workspace,
+            )
+        });
+        Some(menu::Workspaces { count, current })
     }
 
     /// The dock menu's "Move to display N" (owner, 2026-12-20): with two or more

@@ -540,3 +540,96 @@ fn the_dock_menu_moves_a_window_to_the_other_display() {
         });
     });
 }
+
+/// "Move to workspace N" from another monitor's dock (found after M4): a window on
+/// monitor 0's first workspace, a window on monitor 1 (so monitor 1 has two
+/// workspaces). From monitor 1's dock the window's rows are monitor 1's workspaces and
+/// none is left out (its own index on monitor 0 is a real choice there); from monitor
+/// 0's dock its own workspace stays out.
+#[test]
+fn another_monitors_dock_offers_every_workspace_there() {
+    use sash_shell::{dock::Item, menu::Workspaces};
+    let mut harness = two();
+    let stream = harness.server.state.privileged_connection_for_tests();
+    let socket = harness.socket_path();
+    harness.run_with_remote(move |server| {
+        let mut rt = shell(stream);
+        pump(&mut rt, "two docks", |rt| {
+            let docks = rt.app().docks_for_tests();
+            docks.len() == 2
+                && docks
+                    .iter()
+                    .all(|(_, s)| s.is_some_and(|s| rt.size(s).is_some()))
+        });
+        wait_shown(&mut rt, &server, "dock", &[0, 1]);
+        server.on_server(|h| h.pointer_to(400.0, 300.0));
+        let mut first = TestClient::connect(&socket);
+        let _w1 = first.map_window();
+        server.on_server(|h| h.pointer_to(1200.0, 300.0));
+        let mut second = TestClient::connect(&socket);
+        let _w2 = second.map_window();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while ask(&server, |h| {
+            (
+                h.server.state.windows.monitor_of(WindowId(1)),
+                h.server.state.windows.monitor_of(WindowId(2)),
+            )
+        }) != (Some(0), Some(1))
+        {
+            assert!(Instant::now() < deadline, "a window on each monitor");
+            rt.dispatch(Some(Duration::from_millis(5))).expect("shell");
+        }
+        // Window 1's identifier: of the two window tiles, once both monitors'
+        // workspaces and both windows' monitors are told, the one whose other display
+        // is monitor 1's.
+        let monitor_1 = rt.app().docks_for_tests()[1].0.expect("monitor 1's output");
+        let identifier = {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                rt.dispatch(Some(Duration::from_millis(5))).expect("shell");
+                let shell = rt.app();
+                let tiles: Vec<String> = shell
+                    .dock()
+                    .items()
+                    .iter()
+                    .filter_map(|i| match i {
+                        Item::Window(id) => Some(id.clone()),
+                        _ => None,
+                    })
+                    .collect();
+                let told = tiles.len() == 2
+                    && tiles.iter().all(|id| {
+                        !shell.other_displays(id).is_empty()
+                            && shell.workspace_choice(0, id).is_some_and(|w| w.count == 2)
+                            && shell.workspace_choice(1, id).is_some_and(|w| w.count == 2)
+                    });
+                let found = tiles
+                    .iter()
+                    .find(|id| shell.other_displays(id) == vec![(2, monitor_1)]);
+                if told && let Some(id) = found {
+                    break id.clone();
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "both monitors' workspaces and both windows' monitors told"
+                );
+            }
+        };
+        assert_eq!(
+            rt.app().workspace_choice(0, &identifier),
+            Some(Workspaces {
+                count: 2,
+                current: Some(0)
+            }),
+            "its own monitor's dock leaves its workspace out"
+        );
+        assert_eq!(
+            rt.app().workspace_choice(1, &identifier),
+            Some(Workspaces {
+                count: 2,
+                current: None
+            }),
+            "the other monitor's dock offers both of its workspaces"
+        );
+    });
+}

@@ -6045,3 +6045,168 @@ current, A4 does the rest); only Settings and the launcher are exposed (A3, A4);
 positions are window-relative (Wayland gives no global coordinates); the runtime glue
 (app/access.rs) is exercised only through the bridge in tests, not over a real Wayland
 connection with a bus.
+
+### System monitor memory split (2026-12-20)
+
+- Apps is AnonPages + Shmem from /proc/meminfo (at most what is in use), System the rest
+  of what is in use (total less available, less apps). Before, Apps summed every
+  process's resident size, which counts shared pages once per process and swallowed the
+  whole figure, so System read 0. The per-process list still shows resident sizes.
+
+## A slow client's resize and the dock menu's workspaces, as built (2026-12-20)
+
+- No hole while a slow client catches up (owner asked, 2026-12-20). Before: during a
+  resize sash-wm drew the frame (outline, bar, rounded mask, dim) at the new rectangle
+  at once and the client's last, smaller buffer at its origin, clipped (M3); the rest
+  of the client area had nothing of the window in it, so whatever was behind showed
+  through: the wallpaper, the windows below, or the clear colour (the dark page, near
+  black). After: a still window whose client geometry is smaller than its rectangle
+  (on either axis) gets backing strips in the part its buffer does not reach (a strip
+  down the right side, the full height, and one along the bottom up to it; the far
+  edges where Smithay draws the buffer, render.rs `uncovered_of`/`uncovered_strips`),
+  filled with the theme's page (what Sash's apps fill their windows with; the glass
+  tint for a glass window, as its bar), through the window's rounded shape, below its
+  surfaces (so under the dim and the outline), cached like the decoration pieces
+  (decorations.rs `backing_elements`). Never on a fullscreen window, never while the
+  window moves (option A already scales the newest buffer to the drawn rectangle),
+  none once the buffer is the rectangle's size (the 2 px stretch, `fill_scale`, covers
+  rounding). A client that keeps a buffer smaller than its tile (no wish to fill it)
+  now shows the page there instead of the wallpaper. Client pixels are never sampled.
+  A client that commits a new-size buffer whose content it has not painted yet (black
+  from the app itself) is not something sash-wm can see or fix.
+  Tests: render `uncovered_strips_tile_the_rest_of_the_client_area`, decorations
+  `a_buffer_behind_its_rectangle_leaves_nothing_uncovered` (scales 1 and 1.5;
+  covered: none; fullscreen: none), gpu `gpu_backing_fills_what_a_slow_buffer_leaves`
+  (GPU, scales 1 and 1.5, over a magenta clear colour: no magenta inside the shape,
+  the strips are the dimmed page, the cut-off corner still the clear colour; frames
+  looked at), `gpu_backing_cost` (3440x1440, ten tiles with gaps, release, full
+  frames; before = the strips turned off in the source for the run): clients at their
+  size p50 327/329 us before, 328/314 us after (no strips: unchanged); all ten clients
+  behind (15 strips) p50 295/291 us before, 372/359 us after, p95 under 0.5 ms.
+- "Move to workspace N" from another monitor's dock offered every workspace of that
+  monitor but the index of the window's own workspace on its own monitor (the filter
+  compared the window's index with the dock monitor's workspaces). The rows now leave
+  out only the window's current workspace, and only when the window is on the dock's
+  monitor (`Shell::workspace_choice`, `menu::Workspaces`). Tests: menu
+  `another_monitors_dock_offers_every_workspace`, shell_monitors
+  `another_monitors_dock_offers_every_workspace_there` (the real shell, two monitors).
+
+## Accessibility A2, as built (2026-12-20)
+
+docs/accessibility-investigation.md, step A2 (key path option A): Orca's own commands
+reach it in Sash. sash-wm starts and stops Orca by a setting and a key; the shell serves
+`org.freedesktop.a11y.KeyboardMonitor` (the interface GNOME 48 serves, which Orca 48 and
+later use on Wayland) to that one process only; sash-wm decides per key what Orca holds
+back.
+
+- The setting `accessibility.screen_reader` (on, off; default off; a new key on the closed
+  list, for the owner to confirm): validated, stored and broadcast by sash-wm like the
+  others, set only by Settings (the shell may not). sash-wm also sends the read-only
+  `accessibility.screen_reader.available` ("yes" when /usr/bin/orca is on the fixed list's
+  terms: present and root-owned; "no" otherwise), with every bind and after every change.
+- Settings > Accessibility (System group, after Keyboard and mouse; Tabler "eye", the set
+  has no accessibility glyph bundled): one section "Seeing" with the Screen reader switch;
+  with Orca missing its detail says "Orca is not installed. Install the orca package, then
+  turn this on" (the switch stays settable). docs/design.md has the PROPOSAL; no new value.
+  Adding the sidebar row moved every full-size golden's sidebar (90 goldens re-blessed;
+  each checked to differ only in the sidebar rows below Keyboard and mouse, the shortcut
+  count "81 set" on the Keyboard page, and the small windows' scroll position).
+- Starting it (sash-wm/src/screen_reader.rs): /usr/bin/orca is a new fixed-list entry
+  (`Program::ScreenReader`, absolute, root-owned, never looked up in PATH), started
+  unprivileged like the recovery terminal: the dock's clean environment, its own session,
+  DISPLAY and WAYLAND_DISPLAY, stdin and stdout to /dev/null; never the debug program
+  directory override (it reads only the fixed list). Only when sash-wm runs the session
+  (the DRM backend) and never in greeter mode: nested, Orca would join the host desktop's
+  buses. At login it starts once the shell has bound sash_shell_v1 (the shell serves its
+  keys). sash-wm keeps a pidfd of it (pidfd_open by raw syscall; no crate) and a reaper
+  thread reports its exit to the main loop.
+- Stopping: turned off, SIGTERM through the pidfd, SIGKILL after STOP_GRACE (3 s) if it is
+  still there; never a signal by pid or by name.
+- Restarting (constants, proposed): an exit while wanted restarts it after 0.5, 1, 2, then
+  4 s (RESTART_DELAYS); at most 5 starts in 60 s (MAX_STARTS, WINDOW), then it is left off
+  with an error in the log until the setting is turned on again (Settings, or the key
+  twice). Each start, stop, exit and the give-up are logged (pid only) and recorded.
+- The key: Super+Alt+S toggles the setting (saved and sent to Settings, as Settings would);
+  mod+Ctrl+S does the same where Super is the host's (nested runs; Super+Ctrl+S on a real
+  session). Both are global, come before the screen reader's grabs, work while locked
+  (the only keybind besides the VT switch that does) and never reach a client. Clash test:
+  `super_alt_s_toggles_the_screen_reader` and the table's duplicate check.
+- The pidfd to the shell: sash_shell_v1 version 23 (protocols/sash-shell-v1.xml):
+  events `screen_reader_process(fd pidfd)` (sent at bind and at each start to shells of
+  version 23) and `screen_reader_ended`; request `set_screen_reader_keys(uint watch, uint
+  grab_all, array modifiers, array keystrokes)` (native-endian u32 words: keysyms;
+  keysym-and-mask pairs; at most 16 and 256 kept; an array whose length is not a multiple
+  of its word size is ignored whole; ignored while no screen reader runs); event
+  `screen_reader_key(uint released, uint state, uint keysym, uint unichar, uint keycode)`,
+  sent only to the shell object whose mirror is in force.
+- The shell (sash-shell/src/keyboard_monitor.rs, zbus on its own thread, no new crate):
+  name `org.freedesktop.a11y.Manager` at `/org/freedesktop/a11y/Manager`, asked for
+  without replacing another owner (queued behind it), only when sash-wm runs the session
+  (SASH_OWN_SESSION=1, main.rs); WatchKeyboard, UnwatchKeyboard, GrabKeyboard,
+  UngrabKeyboard, SetKeyGrabs(au, a(uu)) and the KeyEvent signal (b released, u state,
+  u keysym, u unichar, q keycode), sent to each verified caller, never broadcast.
+  Verification: the caller's `GetConnectionCredentials` `ProcessFD` and sash-wm's pidfd
+  must name the same live pid (/proc/self/fdinfo "Pid:"); a reader that changed or died
+  since voids it. Anyone else, or a bus that gives no ProcessFD, gets AccessDenied and no
+  signal. At most 8 verified connections; more than 16 modifiers or 256 keystrokes in one
+  call is InvalidArgs. The callers' requests are merged and mirrored to sash-wm; a caller
+  leaving the bus (NameOwnerChanged), the reader ending or the shell going drops them.
+- The key order in sash-wm (seat.rs): the wake key, the VT switch, then quit, the
+  recovery keys and the toggle (never held back), then the screen reader's grabs, then
+  Sash's keybinds, the switchers and the client. Held back: every key under grab-all; a
+  grabbed keystroke (its keysym, with the mask less Caps Lock and Num Lock); a grabbed
+  modifier pressed alone (Insert, Caps Lock), and every key while it is down; the same
+  modifier pressed again within the key repeat delay passes (its own meaning). A key whose
+  press was held back has its release held back. Every key is sent while anything is
+  asked for, at most 200 a second (MAX_KEYS_PER_SECOND; the rest dropped and counted).
+- Typed characters (decision, for the owner): while the session is locked, and while a
+  first-party password field has the keyboard, keys that type (a non-control character)
+  are never sent and never match a keystroke grab; keys that type nothing (modifiers,
+  arrows, Tab, Enter, Escape) still are, so Orca can still be driven. A password field is
+  known through sash_settings_v1 version 2 `set_secure_input(uint on)`: sash-ui sends it
+  by itself while the keyboard's surface, as the app exposes it to AT-SPI (Settings'
+  window and the launcher, A1), has a focused masked text field, and the shell's polkit
+  prompt sends it while
+  shown (Ctl::set_secure_input); sash-wm honours it only while the keyboard is on that
+  client's surface and forgets it when the client's last settings object goes. The lock
+  screen needs none (the lock covers it). Greeter mode starts no screen reader.
+- Privacy: no key, keysym, character, grab set or bus name is logged or recorded; the
+  debug log has counts only (watch, grab-all, how many grabs). ReaderKey and ReaderKeys in
+  sash-ui show nothing or counts only in Debug.
+
+Tests (real output in the A2 report):
+- sash-wm/src/tests/screen_reader.rs (the harness, stand-in program /bin/sleep through the
+  same spawn path, /bin/true for the cap; the real Orca never runs): off by default; on
+  starts it and the shell's pidfd names its pid; off stops it and the shell is told; a
+  killed reader is restarted, one that keeps exiting is given up on, turning it on again
+  starts it; Super+Alt+S toggles (Settings hears on and available yes; the key reaches no
+  client), also while locked, both ways; a mirror before any reader is ignored; watch
+  sends press and release and delivers them; Ctrl+H grabbed is held back from the client
+  while Ctrl is delivered, and every key is sent in order; Insert held back with Alt+C
+  under it (no window closed); Insert twice passes; grab-all keeps Alt+C from Sash's
+  keybind but Super+Alt+S still toggles; another shell object hears nothing; with the
+  reader gone Alt+C closes again; a password field (set_secure_input) and the lock keep
+  letters from the reader (Tab and Shift still sent, the field still gets its letters);
+  the caps (16 and 256 kept, bad lengths ignored, 200 a second); no /usr/bin/orca: Settings
+  is told "no" and nothing starts. Unit tests in screen_reader.rs for the decisions, the
+  backoff and the caps; keybinds, programs and settings tests for the new rows.
+- sash-shell/src/keyboard_monitor.rs (a private dbus-daemon; the "screen reader" is the
+  test process, whose pidfd sash-wm would have sent): the verified caller's watch, grabs
+  and grab-all are mirrored, KeyEvent arrives in order, too many grabs are refused, unwatch
+  and leaving the bus take them back; another process's caller gets AccessDenied for every
+  method and no signal, before and after a reader exists, and after the reader ends; a dead
+  pidfd and a non-pidfd name no pid.
+- sash-settings/tests/look.rs `the_accessibility_page`: goldens dark, light and Orca
+  missing (looked at), the switch named "Screen reader" and reached by Tab, a press sends
+  on then off, the missing detail; the shortcut list counts the two new rows.
+- sash-ui: `a_focused_masked_field_is_a_password`.
+
+Known limits: Caps Lock as Orca's modifier still toggles the keyboard's Caps Lock state
+(Smithay updates the state before the filter sees the key; the key itself is held back);
+whether the owner's dbus-broker gives `ProcessFD` is to be checked on the machine (without
+it the shell refuses every caller: nothing breaks, Orca's commands just do not work);
+whether Orca re-registers its grabs after the shell restarts is to be heard on hardware;
+the rate cap may drop a release when more than 200 keys a second arrive; password fields
+on surfaces not exposed to AT-SPI (quick settings' Wi-Fi password, other apps' fields) are
+not known to sash-wm, so their letters reach Orca (A3 exposes more surfaces); X11 apps' keys
+reach Orca the same way (they pass the same filter). Not verified with the real Orca.

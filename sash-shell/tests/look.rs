@@ -683,7 +683,10 @@ fn the_dock_menu() {
                     Some((0, 2)),
                     false,
                     true,
-                    Some(2),
+                    Some(sash_shell::menu::Workspaces {
+                        count: 2,
+                        current: Some(0),
+                    }),
                     &[
                         (2, sash_ui::app::OutputId(7)),
                         (3, sash_ui::app::OutputId(9)),

@@ -54,6 +54,7 @@ mod reference;
 mod replay;
 mod sash_client;
 mod scale;
+mod screen_reader;
 mod screen_sharing;
 mod screenshots;
 mod scroll_speed;

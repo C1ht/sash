@@ -88,8 +88,15 @@ Therefore:
   `the_calculator_reads_the_settings_and_blurs_and_nothing_more` and
   `the_calculator_started_for_real_reads_settings_and_its_apps_get_nothing`),
   /usr/bin/sash-greeter (the login screen, owner 2026-12-16: in `sash-wm --greeter`
-  only, below; layer-shell and nothing else privileged), and a terminal for recovery
-  (/usr/bin/foot or x-terminal-emulator, unprivileged; never in greeter mode).
+  only, below; layer-shell and nothing else privileged), a terminal for recovery
+  (/usr/bin/foot or x-terminal-emulator, unprivileged; never in greeter mode), and the
+  screen reader /usr/bin/orca (owner, 2026-12-20, accessibility A2: unprivileged like the
+  terminal, the dock's clean environment, its own session; only while
+  `accessibility.screen_reader` is on and sash-wm runs the session, never in greeter mode
+  or nested; stopped by its own pidfd). Its keys reach it through the shell's
+  org.freedesktop.a11y.KeyboardMonitor, served only to the bus connection whose ProcessFD
+  names the process sash-wm started (sash-wm hands the shell that pidfd); see docs/plan.md
+  ("Accessibility A2, as built").
 - More than one copy (owner, 2026-12-16): every app above but Settings may run as
   several processes, each with its own privileged connection of the app's role (the
   same small role; nothing more is granted to a second copy). The start_* requests

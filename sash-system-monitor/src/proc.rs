@@ -204,6 +204,8 @@ pub struct MemInfo {
     pub cached: u64,
     pub reclaimable: u64,
     pub shmem: u64,
+    /// Anonymous memory of every process (AnonPages): what apps hold themselves.
+    pub anon: u64,
     pub swap_total: u64,
     pub swap_free: u64,
 }
@@ -218,6 +220,18 @@ impl MemInfo {
     /// reclaimable slabs, less shared memory, which is not given back).
     pub fn cache(&self) -> u64 {
         (self.buffers + self.cached + self.reclaimable).saturating_sub(self.shmem)
+    }
+
+    /// What apps hold: their anonymous memory and shared memory (tmpfs and shared
+    /// buffers apps make), at most what is in use. Summing every process's resident
+    /// size instead counts shared pages once per process and can exceed what is in use.
+    pub fn apps(&self) -> u64 {
+        (self.anon + self.shmem).min(self.used())
+    }
+
+    /// The rest of what is in use: the kernel, drivers and memory it cannot give back.
+    pub fn system(&self) -> u64 {
+        self.used().saturating_sub(self.apps())
     }
 
     pub fn swap_used(&self) -> u64 {
@@ -253,6 +267,7 @@ pub fn parse_meminfo(text: &[u8]) -> Option<MemInfo> {
             "Cached" => m.cached = bytes,
             "SReclaimable" => m.reclaimable = bytes,
             "Shmem" => m.shmem = bytes,
+            "AnonPages" => m.anon = bytes,
             "SwapTotal" => m.swap_total = bytes,
             "SwapFree" => m.swap_free = bytes,
             _ => {}

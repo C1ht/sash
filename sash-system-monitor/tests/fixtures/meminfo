@@ -5,6 +5,7 @@ Buffers:           10000 kB
 Cached:          6000000 kB
 SwapCached:            0 kB
 Shmem:            500000 kB
+AnonPages:       9000000 kB
 SReclaimable:     700000 kB
 SwapTotal:       8000000 kB
 SwapFree:        7700000 kB

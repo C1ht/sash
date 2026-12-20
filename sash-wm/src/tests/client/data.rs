@@ -92,6 +92,15 @@ pub struct DataEvents {
 }
 
 impl DataEvents {
+    /// Takes the pipes Hold sources keep open, so a test can keep them open past the
+    /// client's disconnect.
+    pub fn take_held(&mut self) -> Vec<OwnedFd> {
+        self.sources
+            .values_mut()
+            .flat_map(|s| std::mem::take(&mut s.held))
+            .collect()
+    }
+
     pub fn source(&self, source: &WlDataSource) -> &SourceInfo {
         &self.sources[&source.id()]
     }

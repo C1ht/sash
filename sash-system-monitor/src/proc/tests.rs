@@ -75,6 +75,21 @@ fn meminfo_in_bytes() {
     assert_eq!(m.used(), 12_000_000 * 1024);
     assert_eq!(m.cache(), (10_000 + 6_000_000 + 700_000 - 500_000) * 1024);
     assert_eq!(m.swap_used(), 300_000 * 1024);
+    assert_eq!(m.apps(), (9_000_000 + 500_000) * 1024);
+    assert_eq!(m.system(), (12_000_000 - 9_500_000) * 1024);
+}
+
+#[test]
+fn apps_never_exceed_what_is_in_use() {
+    let m = MemInfo {
+        total: 100,
+        available: 60,
+        anon: 70,
+        shmem: 5,
+        ..MemInfo::default()
+    };
+    assert_eq!(m.apps(), 40);
+    assert_eq!(m.system(), 0);
 }
 
 #[test]

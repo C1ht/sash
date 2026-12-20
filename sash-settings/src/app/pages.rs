@@ -28,8 +28,8 @@ use sash_ui::{NodeId, Text, icon::Symbol};
 
 use super::{Page, Reaction, SettingsApp};
 use super::{
-    about, appearance, apps, bluetooth, datetime, desktop, displays, keyboard, lock, network,
-    notifications, power, privacy, sound, storage, updates, users,
+    about, accessibility, appearance, apps, bluetooth, datetime, desktop, displays, keyboard, lock,
+    network, notifications, power, privacy, sound, storage, updates, users,
 };
 
 /// Why a page holds no controls (no page needs it now; kept for pages to come).
@@ -156,7 +156,8 @@ impl PageInfo {
 }
 
 /// The sidebar: (group header, pages), the mockups' order; Power after Displays and
-/// Date and time after Keyboard and mouse (pages the mockups do not show).
+/// Date and time after Keyboard and mouse, Accessibility between them (pages the
+/// mockups do not show).
 pub(super) const GROUPS: [(Option<&str>, &[&PageInfo]); 3] = [
     (
         None,
@@ -184,6 +185,7 @@ pub(super) const GROUPS: [(Option<&str>, &[&PageInfo]); 3] = [
             &users::PAGE,
             &privacy::PAGE,
             &keyboard::PAGE,
+            &accessibility::PAGE,
             &datetime::PAGE,
             &storage::PAGE,
             &updates::PAGE,
@@ -205,6 +207,7 @@ pub(super) fn page_info(page: Page) -> &'static PageInfo {
 #[derive(Default)]
 pub(super) struct Own {
     pub about: about::State,
+    pub accessibility: accessibility::State,
     pub appearance: appearance::State,
     pub apps: apps::State,
     pub bluetooth: bluetooth::State,
@@ -229,6 +232,7 @@ pub(super) struct Own {
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum PageAction {
     About(about::Action),
+    Accessibility(accessibility::Action),
     Appearance(appearance::Action),
     Apps(apps::Action),
     Bluetooth(bluetooth::Action),
@@ -251,6 +255,7 @@ pub(super) enum PageAction {
 pub(super) fn act(app: &mut SettingsApp, action: PageAction, out: &mut Reaction) -> bool {
     match action {
         PageAction::About(a) => about::act(app, a, out),
+        PageAction::Accessibility(a) => accessibility::act(app, a, out),
         PageAction::Appearance(a) => appearance::act(app, a, out),
         PageAction::Apps(a) => apps::act(app, a, out),
         PageAction::Bluetooth(a) => bluetooth::act(app, a, out),

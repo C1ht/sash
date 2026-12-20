@@ -59,6 +59,15 @@ pub const MAX_WINDOWS: usize = 13;
 pub const MAX_WORKSPACE_ROWS: usize = 9;
 /// "Move to display N" rows, at most (a cap on the displays sash-wm tells of).
 pub const MAX_DISPLAY_ROWS: usize = 8;
+
+/// What the "Move to workspace N" rows offer: the workspaces of the monitor whose dock
+/// the menu is on, and the window's own workspace there, which is left out (None: the
+/// window is on another monitor, so every workspace here is a real choice).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Workspaces {
+    pub count: usize,
+    pub current: Option<usize>,
+}
 /// The dock app menu (docs/design.md, "DOCK APP MENU (mockup 52)"): 233 wide, on the
 /// power menu's panel and rows; a section name 21 high; window rows 65 high with a
 /// preview of 89 x 55 (radius 5, a 1 px line around it), the title in two lines of 17
@@ -611,15 +620,15 @@ impl Menu {
         }
     }
 
-    /// "Move to workspace N" for `win`, on every workspace of `count` but its own (the
-    /// last, empty one: "Move to a new workspace"). Nothing with one workspace or before
-    /// sash-wm told them.
-    fn workspace_rows(&mut self, win: &Win, count: Option<usize>) {
-        let Some(count) = count.filter(|c| *c > 1) else {
+    /// "Move to workspace N" for `win`, on every workspace of the dock's monitor but the
+    /// one it is on (the last, empty one: "Move to a new workspace"). Nothing with one
+    /// workspace or before sash-wm told them.
+    fn workspace_rows(&mut self, win: &Win, workspaces: Option<Workspaces>) {
+        let Some(Workspaces { count, current }) = workspaces.filter(|w| w.count > 1) else {
             return;
         };
         for index in (0..count)
-            .filter(|i| *i != win.workspace)
+            .filter(|i| Some(*i) != current)
             .take(MAX_WORKSPACE_ROWS)
         {
             let label = if index + 1 == count {
@@ -758,7 +767,7 @@ impl Menu {
         )
     }
 
-    /// `for_app` with `workspaces` (how many, once sash-wm told them): an app with one
+    /// `for_app` with `workspaces` (the dock's monitor's, once sash-wm told them): an app with one
     /// window gets the "Move to workspace N" rows (mockup 52's order, docs/design.md),
     /// then "Move to display N" for each of `displays` (the other displays, by number).
     #[allow(clippy::too_many_arguments)]
@@ -771,7 +780,7 @@ impl Menu {
         place: Option<(usize, usize)>,
         vertical: bool,
         desktop: bool,
-        workspaces: Option<usize>,
+        workspaces: Option<Workspaces>,
         displays: &[(u32, OutputId)],
     ) -> Self {
         // The focused window, then the most recently focused (newest first).
@@ -823,7 +832,7 @@ impl Menu {
         Self::for_window_in(theme, loader, apps, win, desktop, None, &[])
     }
 
-    /// `for_window` with `workspaces` (how many, once sash-wm told them): the "Move to
+    /// `for_window` with `workspaces` (the dock's monitor's, once sash-wm told them): the "Move to
     /// workspace N" rows. Mockup 52: a minimized window's menu has its app's rows,
     /// then Restore and Close after the line; the pin, Add to desktop and workspace rows
     /// the earlier menu had stay between them; "Move to display N" for each of
@@ -834,7 +843,7 @@ impl Menu {
         apps: &Apps,
         win: &Win,
         desktop: bool,
-        workspaces: Option<usize>,
+        workspaces: Option<Workspaces>,
         displays: &[(u32, OutputId)],
     ) -> Self {
         let mut menu = Self::panel(
@@ -1242,6 +1251,14 @@ mod tests {
         }
     }
 
+    /// `count` workspaces on the dock's monitor, the window on number `current` there.
+    fn on(count: usize, current: usize) -> Option<Workspaces> {
+        Some(Workspaces {
+            count,
+            current: Some(current),
+        })
+    }
+
     /// Draws the menu at its size; returns the pixels and the size.
     pub(super) fn render(menu: &mut Menu) -> (Vec<u8>, u32, u32) {
         let (w, h) = menu.size();
@@ -1580,7 +1597,7 @@ mod tests {
             None,
             false,
             false,
-            Some(4),
+            on(4, 1),
             &[],
         );
         let moves: Vec<Action> = menu
@@ -1605,7 +1622,7 @@ mod tests {
             assert!(names.iter().any(|n| n == wanted), "{wanted} in {names:?}");
         }
         assert_eq!(menu.ui.issues(), vec![], "every row has a name");
-        let menu = Menu::for_window_in(dark, &loader, &apps, &w, false, Some(2), &[]);
+        let menu = Menu::for_window_in(dark, &loader, &apps, &w, false, on(2, 1), &[]);
         assert!(
             menu.actions()
                 .contains(&Action::MoveToWorkspace("w".into(), 0))
@@ -1626,7 +1643,7 @@ mod tests {
             None,
             false,
             false,
-            Some(4),
+            on(4, 1),
             &[]
         )));
         assert!(none(&Menu::for_window_in(
@@ -1635,17 +1652,77 @@ mod tests {
             &apps,
             &w,
             false,
-            Some(1),
+            on(1, 1),
             &[]
         )));
         assert!(none(&Menu::for_window(dark, &loader, &apps, &w, false)));
-        let menu = Menu::for_window_in(dark, &loader, &apps, &w, false, Some(30), &[]);
+        let menu = Menu::for_window_in(dark, &loader, &apps, &w, false, on(30, 1), &[]);
         let rows = menu
             .actions()
             .iter()
             .filter(|a| matches!(a, Action::MoveToWorkspace(..)))
             .count();
         assert_eq!(rows, MAX_WORKSPACE_ROWS);
+    }
+
+    /// From the dock of another monitor than the window's, the rows are that monitor's
+    /// workspaces and none of them is the window's: every one is offered, its own
+    /// workspace's number on its own monitor included (found after M4: it was left out).
+    #[test]
+    fn another_monitors_dock_offers_every_workspace() {
+        let loader = loader();
+        let apps = apps();
+        let foot = apps.pinned[0];
+        let dark = Theme::dark();
+        let mut w = win("w", "Window", 0, 1);
+        w.workspace = 1;
+        let elsewhere = Some(Workspaces {
+            count: 3,
+            current: None,
+        });
+        let moves = |menu: &Menu| -> Vec<Action> {
+            menu.actions()
+                .into_iter()
+                .filter(|a| matches!(a, Action::MoveToWorkspace(..)))
+                .collect()
+        };
+        let every = vec![
+            Action::MoveToWorkspace("w".into(), 0),
+            Action::MoveToWorkspace("w".into(), 1),
+            Action::MoveToWorkspace("w".into(), 2),
+        ];
+        let menu = Menu::for_app_in(
+            dark,
+            &loader,
+            &apps,
+            foot,
+            &[&w],
+            None,
+            false,
+            false,
+            elsewhere,
+            &[],
+        );
+        assert_eq!(moves(&menu), every);
+        let names = names_of(&menu);
+        for wanted in [
+            "Move to workspace 1",
+            "Move to workspace 2",
+            "Move to a new workspace",
+        ] {
+            assert!(names.iter().any(|n| n == wanted), "{wanted} in {names:?}");
+        }
+        let menu = Menu::for_window_in(dark, &loader, &apps, &w, false, elsewhere, &[]);
+        assert_eq!(moves(&menu), every);
+        // On its own monitor's dock its workspace stays out.
+        let menu = Menu::for_window_in(dark, &loader, &apps, &w, false, on(3, 1), &[]);
+        assert_eq!(
+            moves(&menu),
+            vec![
+                Action::MoveToWorkspace("w".into(), 0),
+                Action::MoveToWorkspace("w".into(), 2),
+            ]
+        );
     }
 
     /// "Move to display N" (owner, 2026-12-20): a single window's menu (app tile or
@@ -1669,7 +1746,7 @@ mod tests {
             None,
             false,
             false,
-            Some(2),
+            on(2, 0),
             &displays,
         );
         let actions = menu.actions();
@@ -1710,7 +1787,7 @@ mod tests {
             None,
             false,
             false,
-            Some(2),
+            on(2, 0),
             &displays
         )));
         assert!(none(&Menu::for_window_in(

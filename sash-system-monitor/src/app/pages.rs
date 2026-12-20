@@ -450,9 +450,8 @@ impl MonitorApp {
         let track = self.theme.tokens.overlay(Overlay::Pressed);
         if self.section(0) {
             let used = mem.used() as f64;
-            let processes: f64 = self.rows.iter().map(|r| r.memory as f64).sum();
-            let apps = processes.min(used);
-            let system = (used - apps).max(0.0);
+            let apps = mem.apps() as f64;
+            let system = mem.system() as f64;
             let cache = mem.cache() as f64;
             let free = (total - used - cache).max(0.0);
             let card = self.card(page, insets(16, 21, 16, 21));

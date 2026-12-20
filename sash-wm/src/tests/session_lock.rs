@@ -240,8 +240,8 @@ fn code_of(sym: smithay::input::keyboard::Keysym) -> u32 {
     }
 }
 
-/// While locked, every row of the keybind table does nothing (global ones too:
-/// quit, the launcher, the shell restart, the terminal) and its key reaches the lock
+/// While locked, every row of the keybind table but the screen reader's toggle does
+/// nothing (global ones too: quit, the launcher, the shell restart, the terminal) and its key reaches the lock
 /// surface (a key a keybind takes is never delivered); mouse rows start nothing.
 #[test]
 fn every_keybind_is_off_while_locked() {
@@ -264,6 +264,11 @@ fn every_keybind_is_off_while_locked() {
             let Trigger::Key(sym) = binding.trigger else {
                 continue;
             };
+            // The screen reader's toggle works while locked (owner, 2026-12-20; tested
+            // in tests/screen_reader.rs).
+            if binding.action == crate::keybinds::Action::ToggleScreenReader {
+                continue;
+            }
             let mut keys = vec![ALT];
             match binding.mods {
                 Mods::CtrlShift => keys = vec![CTRL, SHIFT],

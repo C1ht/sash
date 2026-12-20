@@ -67,6 +67,14 @@ fn main() {
                 .is_some_and(|v| v == "1")
                 .then(sash_shell::file_manager::FileManager::session),
         )
+        // The screen reader's keys (org.freedesktop.a11y.KeyboardMonitor, owner
+        // 2026-12-20): only here, and only when sash-wm runs the session (nested, the bus
+        // is another desktop's and no screen reader is started).
+        .with_keyboard_monitor(
+            std::env::var_os("SASH_OWN_SESSION")
+                .is_some_and(|v| v == "1")
+                .then(sash_shell::keyboard_monitor::KeyboardMonitor::session),
+        )
         // Screen casts' streams on the session's PipeWire (owner, 2026-12-17); none
         // reachable: no sharing is offered. Only here, never in tests.
         .with_producer(

@@ -53,6 +53,8 @@ pub(super) const SHORTCUTS: &[(&str, &str)] = &[
     ("Alt+Print", "Screenshot of the focused window"),
     ("Super+Return", "Start a terminal (recovery: also when the shell is not running)"),
     ("Super+Shift+Return", "Start the shell again (recovery: the dock and the launcher)"),
+    ("Super+Alt+S", "Start or stop the screen reader (also on the lock screen)"),
+    ("Super+Ctrl+S", "Start or stop the screen reader, also inside another desktop that keeps Super"),
     ("Super+1", "Go to workspace 1"),
     ("Super+2", "Go to workspace 2 (or the empty one at the end, if there are fewer)"),
     ("Super+3", "Go to workspace 3 (or the empty one at the end, if there are fewer)"),

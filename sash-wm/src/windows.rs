@@ -2549,6 +2549,7 @@ impl Sash {
                 | Action::Media(_)
                 | Action::StartSystemMonitor
                 | Action::Screenshot(_)
+                | Action::ToggleScreenReader
         ) && let Some(id) = focused
         {
             self.dismiss_popups(id);
@@ -2611,6 +2612,7 @@ impl Sash {
                 }
             }
             Action::StartShell => self.restart_shell_by_hand(),
+            Action::ToggleScreenReader => self.toggle_screen_reader(),
             Action::StartSystemMonitor => self.start_system_monitor(),
             // Its menus stay open: they are part of the picture.
             Action::Screenshot(kind) => self.want_screenshot(0, kind),

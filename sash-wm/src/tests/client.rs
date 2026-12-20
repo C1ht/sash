@@ -944,13 +944,15 @@ impl Dispatch<WlRegistry, ()> for Events {
             }
             "sash_shell_v1" => {
                 tracing::trace!("{}", shell::MARKER);
-                events.shell.shell = Some(registry.bind(name, version.min(22), qh, ()))
+                events.shell.shell = Some(registry.bind(name, version.min(23), qh, ()))
             }
             "xdg_activation_v1" => events.activation.manager = Some(registry.bind(name, 1, qh, ())),
             "zwp_idle_inhibit_manager_v1" => {
                 events.idle_inhibit = Some(registry.bind(name, 1, qh, ()))
             }
-            "sash_settings_v1" => events.settings.object = Some(registry.bind(name, 1, qh, ())),
+            "sash_settings_v1" => {
+                events.settings.object = Some(registry.bind(name, version.min(2), qh, ()))
+            }
             "sash_text_editor_v1" => {
                 events.text_editor.object = Some(registry.bind(name, 1, qh, ()))
             }
