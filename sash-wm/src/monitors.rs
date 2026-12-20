@@ -113,6 +113,170 @@ pub fn arrange_left_to_right(sizes: &[(i32, i32)]) -> Vec<(i32, i32)> {
         .collect()
 }
 
+/// Whether two rectangles overlap (share any area).
+fn overlaps(a: Rect, b: Rect) -> bool {
+    a.x < b.right() && b.x < a.right() && a.y < b.bottom() && b.y < a.bottom()
+}
+
+/// Whether two rectangles touch along an edge of positive length (the pointer can
+/// cross there); a shared corner alone does not count.
+pub fn touching(a: Rect, b: Rect) -> bool {
+    let vertical = (a.right() == b.x || b.right() == a.x)
+        && spans_overlap((a.y, a.bottom()), (b.y, b.bottom()));
+    let horizontal = (a.bottom() == b.y || b.bottom() == a.y)
+        && spans_overlap((a.x, a.right()), (b.x, b.right()));
+    vertical || horizontal
+}
+
+/// The arrangement the user chose (multi-monitor M4.1; docs/multi-monitor-plan.md,
+/// sections 3.1 and 5): every monitor at its wanted origin when that keeps the
+/// arrangement whole, else at the nearest place that does. `sizes` are the logical
+/// sizes in arrangement order; `wanted[i]` monitor i's wanted origin (None: to the
+/// right of what is placed, tops aligned, as the default arrangement); `order` the
+/// order in which monitors keep their wanted place (a moved monitor comes last, so the
+/// others stay and it adapts). The result has no overlaps, every monitor touches
+/// another along an edge (one connected arrangement), and its top-left corner is
+/// (0, 0) (X11's root starts there).
+///
+/// Placing: in `order`, a monitor takes its wanted place if it overlaps nothing placed
+/// and touches something placed (the first one always); else it waits. When a pass
+/// places nothing more, the first one waiting goes to the nearest place flush against
+/// a placed monitor's side (sliding along it towards its wanted place) that overlaps
+/// nothing; one always exists (right of the monitor reaching farthest right).
+pub fn normalize_arrangement(
+    sizes: &[(i32, i32)],
+    wanted: &[Option<(i32, i32)>],
+    order: &[usize],
+) -> Vec<(i32, i32)> {
+    let n = sizes.len();
+    let size = |i: usize| (sizes[i].0.max(1), sizes[i].1.max(1));
+    let mut placed: Vec<Option<Rect>> = vec![None; n];
+    let mut waiting: Vec<usize> = order.iter().copied().filter(|i| *i < n).collect();
+    // Monitors left out of `order` come after it, in arrangement order.
+    for i in 0..n {
+        if !waiting.contains(&i) {
+            waiting.push(i);
+        }
+    }
+    let rects =
+        |placed: &[Option<Rect>]| -> Vec<Rect> { placed.iter().flatten().copied().collect() };
+    let default_for = |placed: &[Option<Rect>]| -> (i32, i32) {
+        let all = rects(placed);
+        let x = all.iter().map(|r| r.right()).max().unwrap_or(0);
+        let y = all.iter().map(|r| r.y).min().unwrap_or(0);
+        (x, y)
+    };
+    while !waiting.is_empty() {
+        let mut progress = false;
+        let mut k = 0;
+        while k < waiting.len() {
+            let i = waiting[k];
+            let (w, h) = size(i);
+            let all = rects(&placed);
+            let at = wanted
+                .get(i)
+                .copied()
+                .flatten()
+                .unwrap_or_else(|| default_for(&placed));
+            let r = Rect::new(at.0, at.1, w, h);
+            let fits = all.is_empty()
+                || (!all.iter().any(|p| overlaps(*p, r)) && all.iter().any(|p| touching(*p, r)));
+            if fits {
+                placed[i] = Some(r);
+                waiting.remove(k);
+                progress = true;
+            } else {
+                k += 1;
+            }
+        }
+        if progress || waiting.is_empty() {
+            continue;
+        }
+        // Nobody could take their place: the first waiting one goes to the nearest
+        // free place flush against a placed monitor.
+        let i = waiting.remove(0);
+        let (w, h) = size(i);
+        let all = rects(&placed);
+        let at = wanted
+            .get(i)
+            .copied()
+            .flatten()
+            .unwrap_or_else(|| default_for(&placed));
+        placed[i] = Some(nearest_flush(&all, (w, h), at));
+    }
+    let all: Vec<Rect> = placed
+        .into_iter()
+        .map(|r| r.expect("every monitor placed"))
+        .collect();
+    let x0 = all.iter().map(|r| r.x).min().unwrap_or(0);
+    let y0 = all.iter().map(|r| r.y).min().unwrap_or(0);
+    all.iter().map(|r| (r.x - x0, r.y - y0)).collect()
+}
+
+/// The free place for a `size` monitor nearest to `at` that is flush against one of
+/// `placed`'s sides with a shared edge of positive length and overlaps none of them.
+fn nearest_flush(placed: &[Rect], (w, h): (i32, i32), at: (i32, i32)) -> Rect {
+    let mut candidates = Vec::new();
+    for p in placed {
+        // Along a vertical side: y slides from just touching at the bottom to just
+        // touching at the top, towards the wanted y; also aligned tops and bottoms.
+        let ys = [at.1.clamp(p.y - h + 1, p.bottom() - 1), p.y, p.bottom() - h];
+        let xs = [at.0.clamp(p.x - w + 1, p.right() - 1), p.x, p.right() - w];
+        for y in ys {
+            candidates.push(Rect::new(p.right(), y, w, h));
+            candidates.push(Rect::new(p.x - w, y, w, h));
+        }
+        for x in xs {
+            candidates.push(Rect::new(x, p.bottom(), w, h));
+            candidates.push(Rect::new(x, p.y - h, w, h));
+        }
+    }
+    let distance = |r: &Rect| {
+        let (dx, dy) = (i64::from(r.x - at.0), i64::from(r.y - at.1));
+        dx * dx + dy * dy
+    };
+    candidates
+        .into_iter()
+        .filter(|r| {
+            !placed.iter().any(|p| overlaps(*p, *r)) && placed.iter().any(|p| touching(*p, *r))
+        })
+        .min_by_key(distance)
+        .unwrap_or_else(|| {
+            // Right of the monitor reaching farthest right, tops aligned: nothing can
+            // be there.
+            let far = placed
+                .iter()
+                .max_by_key(|r| r.right())
+                .copied()
+                .unwrap_or_default();
+            Rect::new(far.right(), far.y, w, h)
+        })
+}
+
+/// An origin as the state file and Settings write it: "x,y" (logical pixels; each at
+/// most POSITION_LIMIT away from 0).
+pub fn parse_position(text: &str) -> Option<(i32, i32)> {
+    let (x, y) = text.split_once(',')?;
+    let number = |s: &str| -> Option<i32> {
+        let digits = s.strip_prefix('-').unwrap_or(s);
+        if digits.is_empty() || digits.len() > 6 || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let v: i32 = s.parse().ok()?;
+        (v.abs() <= POSITION_LIMIT).then_some(v)
+    };
+    Some((number(x)?, number(y)?))
+}
+
+/// "x,y".
+pub fn position_text((x, y): (i32, i32)) -> String {
+    format!("{x},{y}")
+}
+
+/// The farthest an origin may be from 0 on each axis (16 displays of 16384 px; the
+/// dmabuf limit).
+pub const POSITION_LIMIT: i32 = 16 * 16384;
+
 /// The edges of `rect` (one monitor, global) that no other monitor touches, as
 /// segments: for each side, the parts with no neighbour beyond it. `others` are the
 /// other monitors' global rectangles. Used for snap triggers (outer edges only) and
@@ -525,8 +689,13 @@ impl crate::state::Sash {
         tracing::info!(connector, "monitor added");
         record!(self, "monitor_added", "connector" => connector.clone());
         // Its kept scale and orientation (a real display), before its workspaces come
-        // back on its logical size.
+        // back on its logical size; its kept place, primary, default mode and dock side
+        // (M4.1).
         self.apply_kept_monitor_on(m);
+        self.apply_kept_arrangement_on(m);
+        if self.windows.rearrange_monitors() {
+            self.arrangement_applied(false);
+        }
         if self.windows.return_workspaces(m, &connector) {
             tracing::info!(connector, "its workspaces came back");
             self.arrange();

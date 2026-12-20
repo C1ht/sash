@@ -151,8 +151,14 @@ pub struct Settings {
     /// scale and orientation per connector (`monitor.<connector>.mode`, `.scale`,
     /// `.transform` in the state file), sorted by connector name, at most
     /// MAX_SAVED_OUTPUTS. Only real displays (DRM connectors) are kept; the plain
-    /// `monitor.*` values above are an alias for the primary's.
+    /// `monitor.*` values above are the primary's when it is not a real display
+    /// (since M4 they are no longer keys of the protocol), with the place
+    /// (`.position`), `.default_mode` and `.dock_position` (M4).
     pub monitor_outputs: Vec<(String, OutputSaved)>,
+    /// The display chosen as the primary (`monitors.primary`, multi-monitor M4.1): a
+    /// connector name, empty for the first in connector order. Kept only for real
+    /// displays.
+    pub monitors_primary: String,
     /// Night light (owner, 2026-12-14; night_light.rs): off, on or scheduled, the
     /// schedule's ends in minutes after midnight, the warmth in kelvin.
     pub night_light: crate::night_light::Mode,
@@ -244,6 +250,7 @@ impl Default for Settings {
             monitor_scale: "1".into(),
             monitor_transform: "normal".into(),
             monitor_outputs: Vec::new(),
+            monitors_primary: String::new(),
             software_online: true,
             calculator_online: true,
             media_online: true,
@@ -634,6 +641,40 @@ pub const DND_KEY: &str = "notifications.dnd";
 pub const SENT_KEYS: usize =
     KEYS.len() + crate::display_mode::KEYS.len() + 1 + crate::display_mode::PER_OUTPUT.len() + 2;
 
+/// "tiled" or "floating".
+pub fn parse_mode(text: &str) -> Option<Mode> {
+    match text {
+        "tiled" => Some(Mode::Tiled),
+        "floating" => Some(Mode::Floating),
+        _ => None,
+    }
+}
+
+pub fn mode_text(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Tiled => "tiled",
+        Mode::Floating => "floating",
+    }
+}
+
+/// "bottom", "left" or "right".
+pub fn parse_dock_position(text: &str) -> Option<DockPosition> {
+    match text {
+        "bottom" => Some(DockPosition::Bottom),
+        "left" => Some(DockPosition::Left),
+        "right" => Some(DockPosition::Right),
+        _ => None,
+    }
+}
+
+pub fn dock_position_text(side: DockPosition) -> &'static str {
+    match side {
+        DockPosition::Bottom => "bottom",
+        DockPosition::Left => "left",
+        DockPosition::Right => "right",
+    }
+}
+
 fn on_off(on: bool) -> String {
     if on { "on" } else { "off" }.into()
 }
@@ -697,12 +738,7 @@ impl Settings {
             }
             .into(),
             "focus_follows_cursor" => on_off(self.focus_follows_cursor),
-            "dock_position" => match self.dock_position {
-                DockPosition::Bottom => "bottom",
-                DockPosition::Left => "left",
-                DockPosition::Right => "right",
-            }
-            .into(),
+            "dock_position" => dock_position_text(self.dock_position).into(),
             "wallpaper" => self.wallpaper.clone(),
             "keyboard.layout" => self.keyboard_layout.clone(),
             "keyboard.variant" => self.keyboard_variant.clone(),
@@ -765,24 +801,11 @@ impl Settings {
             }
             "effects.dim" => self.dim = parse_on_off(value).ok_or(invalid)?,
             "effects.animations" => self.animations = parse_on_off(value).ok_or(invalid)?,
-            "default_mode" => {
-                self.default_mode = match value {
-                    "tiled" => Mode::Tiled,
-                    "floating" => Mode::Floating,
-                    _ => return Err(invalid),
-                }
-            }
+            "default_mode" => self.default_mode = parse_mode(value).ok_or(invalid)?,
             "focus_follows_cursor" => {
                 self.focus_follows_cursor = parse_on_off(value).ok_or(invalid)?
             }
-            "dock_position" => {
-                self.dock_position = match value {
-                    "bottom" => DockPosition::Bottom,
-                    "left" => DockPosition::Left,
-                    "right" => DockPosition::Right,
-                    _ => return Err(invalid),
-                }
-            }
+            "dock_position" => self.dock_position = parse_dock_position(value).ok_or(invalid)?,
             "wallpaper" if wallpaper_value(value) => self.wallpaper = value.into(),
             "keyboard.layout" if xkb_name(value, true) => self.keyboard_layout = value.into(),
             "keyboard.variant" if xkb_name(value, true) => self.keyboard_variant = value.into(),
@@ -942,6 +965,12 @@ impl Settings {
                     }
                     continue;
                 }
+                if key == crate::display_mode::PRIMARY_KEY {
+                    if crate::display_mode::connector_name_ok(value) {
+                        settings.monitors_primary = value.into();
+                    }
+                    continue;
+                }
                 if settings.parse_monitor_output(key, value) {
                     continue;
                 }
@@ -966,6 +995,22 @@ impl Settings {
                 "monitor.{connector}.transform={}\n",
                 saved.transform
             ));
+            for (field, value) in [
+                ("position", &saved.position),
+                ("default_mode", &saved.default_mode),
+                ("dock_position", &saved.dock_position),
+            ] {
+                if !value.is_empty() {
+                    text.push_str(&format!("monitor.{connector}.{field}={value}\n"));
+                }
+            }
+        }
+        if !self.monitors_primary.is_empty() {
+            text.push_str(&format!(
+                "{}={}\n",
+                crate::display_mode::PRIMARY_KEY,
+                self.monitors_primary
+            ));
         }
         text
     }
@@ -977,6 +1022,12 @@ pub struct OutputSaved {
     pub mode: String,
     pub scale: String,
     pub transform: String,
+    /// Multi-monitor M4.1, each empty until chosen: the origin ("x,y", logical), the
+    /// mode new workspaces start in ("tiled", "floating"; empty: `default_mode`) and
+    /// the dock's side ("bottom", "left", "right"; empty: `dock_position`).
+    pub position: String,
+    pub default_mode: String,
+    pub dock_position: String,
 }
 
 impl Default for OutputSaved {
@@ -985,6 +1036,9 @@ impl Default for OutputSaved {
             mode: "automatic".into(),
             scale: "1".into(),
             transform: "normal".into(),
+            position: String::new(),
+            default_mode: String::new(),
+            dock_position: String::new(),
         }
     }
 }
@@ -1036,12 +1090,18 @@ impl Settings {
             "mode" => crate::display_mode::Choice::parse(value).is_some(),
             "scale" => crate::display_mode::parse_scale(value).is_some(),
             "transform" => crate::display_mode::parse_transform(value).is_some(),
+            "position" => crate::monitors::parse_position(value).is_some(),
+            "default_mode" => parse_mode(value).is_some(),
+            "dock_position" => parse_dock_position(value).is_some(),
             _ => return false,
         };
         if valid && let Some(saved) = self.monitor_output_mut(connector) {
             match field {
                 "mode" => saved.mode = value.into(),
                 "scale" => saved.scale = value.into(),
+                "position" => saved.position = value.into(),
+                "default_mode" => saved.default_mode = value.into(),
+                "dock_position" => saved.dock_position = value.into(),
                 _ => saved.transform = value.into(),
             }
         }
@@ -1184,6 +1244,13 @@ impl Sash {
         for m in 0..self.windows.monitors().len() {
             self.apply_kept_monitor_on(m);
         }
+        // The kept arrangement and primary (M4.1).
+        for m in 0..self.windows.monitors().len() {
+            self.apply_kept_arrangement_on(m);
+        }
+        if self.windows.rearrange_monitors() {
+            self.arrangement_applied(false);
+        }
     }
 
     /// Monitor `m`'s kept scale and orientation (`apply_kept_monitor`), if it is the
@@ -1192,7 +1259,7 @@ impl Sash {
         let Some(name) = self.windows.monitor(m).output.as_ref().map(|o| o.name()) else {
             return;
         };
-        if m != 0 && !self.monitor.is_saved(&name) {
+        if m != self.windows.primary_index() && !self.monitor.is_saved(&name) {
             return;
         }
         let scale = crate::output::chosen_scale(self.kept_scale(&name));
@@ -1218,7 +1285,12 @@ impl Sash {
                 // The mode new workspaces start in (owner, 2026-12-19); the workspaces
                 // in use keep theirs. The Layout switch shows the shown workspace's, which
                 // changes only if it is the unused one at the end.
-                self.windows.layout.set_new_mode(s.default_mode);
+                // Every display without its own choice (M4.1).
+                for m in 0..self.windows.monitors().len() {
+                    let mode = self.default_mode_of(m);
+                    self.windows.monitor_mut(m).layout.set_new_mode(mode);
+                }
+                let _ = s.default_mode;
                 self.refresh_window_list();
             }
             "focus_follows_cursor" => self.focus.follows_pointer = s.focus_follows_cursor,
@@ -1321,6 +1393,7 @@ impl Sash {
     pub fn set_default_mode_setting(&mut self, mode: Mode) {
         let changed = self.settings.values.default_mode != mode;
         self.settings.values.default_mode = mode;
+        self.forget_monitor_choices("default_mode");
         // Applied even when the kept value is the same: the layout's may differ (a
         // test or the debug toggle set it directly).
         self.apply_setting("default_mode");
@@ -1331,6 +1404,7 @@ impl Sash {
         self.save_settings();
         let value = self.settings.values.get("default_mode").unwrap_or_default();
         self.broadcast_settings(&[("default_mode".into(), value)]);
+        self.send_monitor_choices();
     }
 
     /// Writes the state file (if kept).
@@ -1426,7 +1500,10 @@ impl Dispatch<SashSettingsV1, ()> for Sash {
                     return;
                 }
                 // The monitor's mode goes through its trial (display_mode.rs).
-                if key.starts_with("monitor.") || key == crate::display_mode::MONITORS_KEY {
+                if key.starts_with("monitor.")
+                    || key == crate::display_mode::MONITORS_KEY
+                    || key == crate::display_mode::PRIMARY_KEY
+                {
                     state.monitor_request(resource, &key, &value);
                     return;
                 }
@@ -1435,10 +1512,17 @@ impl Dispatch<SashSettingsV1, ()> for Sash {
                     return;
                 }
                 tracing::info!(key, "setting changed");
+                // The global default mode and dock side are every display's (M4.1).
+                state.forget_monitor_choices(&key);
                 state.apply_setting(&key);
                 state.save_settings();
                 let value = state.settings.values.get(&key).unwrap_or_default();
+                let every_display = key == "default_mode" || key == "dock_position";
                 state.broadcast_settings(&[(key, value)]);
+                if every_display {
+                    state.send_monitor_choices();
+                    state.request_redraw();
+                }
                 // Theme changes redraw every bar.
                 state.arrange();
             }

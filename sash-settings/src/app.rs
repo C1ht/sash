@@ -194,6 +194,9 @@ enum Target {
     #[allow(dead_code)]
     Act(PageAction),
     Set(&'static str, String),
+    /// A display's own key (`monitor.<connector>.<field>` or `monitors.primary`; the
+    /// Displays page, multi-monitor M4) and its value.
+    SetDisplay(String, String),
     Toggle(&'static str),
     /// Opens or closes a picker row's choices.
     Open(&'static str),
@@ -304,6 +307,8 @@ enum FocusAfter {
 #[derive(Debug, Default, PartialEq)]
 pub struct Reaction {
     pub settings: Vec<(&'static str, String)>,
+    /// Keys made from a display's connector (the Displays page): sent like `settings`.
+    pub display: Vec<(String, String)>,
     pub quit: bool,
     /// What to ask the system thread (the Sound and Network pages).
     pub audio: Vec<SystemRequest>,
@@ -901,6 +906,9 @@ impl SettingsApp {
         for (key, value) in reaction.settings {
             ctl.set_setting(key, &value);
         }
+        for (key, value) in reaction.display {
+            ctl.set_setting(&key, &value);
+        }
         if let Some(system) = &self.system {
             for request in reaction.audio {
                 system.send(request);
@@ -1083,16 +1091,24 @@ impl SettingsApp {
                                 rebuild = true;
                             }
                         }
-                        Some(Target::Set(key, value)) => {
-                            if key == "monitor.try"
-                                || key == "monitor.scale"
-                                || key == "monitor.transform"
+                        Some(Target::SetDisplay(key, value)) => {
+                            // A mode, a scale or an orientation goes on trial.
+                            if [".try", ".scale", ".transform"]
+                                .iter()
+                                .any(|f| key.ends_with(f))
                             {
                                 self.mode_refused = false;
-                                if let Some(open) = self.open {
-                                    self.focus_after = Some(FocusAfter::Opener(open));
-                                }
                             }
+                            if let Some(open) = self.open {
+                                self.focus_after = Some(FocusAfter::Opener(open));
+                            }
+                            self.values.insert(key.clone(), value.clone());
+                            out.display.push((key, value));
+                            self.values_changed = true;
+                            self.open = None;
+                            rebuild = true;
+                        }
+                        Some(Target::Set(key, value)) => {
                             self.set(key, value, &mut out);
                             if key == "keyboard.layout" {
                                 out.settings.push(("keyboard.variant", String::new()));
@@ -1588,6 +1604,14 @@ impl App for SettingsApp {
                     self.flush(ctl);
                     return;
                 }
+                // The Displays page's arrangement: its drags and arrow keys.
+                if let Some(out) = self.displays_input(&input) {
+                    for (key, value) in out.display {
+                        ctl.set_setting(&key, &value);
+                    }
+                    self.flush(ctl);
+                    return;
+                }
                 if self.sidebar_input(&input) {
                     if let Some(surface) = self.surface {
                         ctl.damage_all(surface);
@@ -1611,7 +1635,9 @@ impl App for SettingsApp {
                 self.handle(ctl);
             }
             Event::Setting { key, value } => self.setting_arrived(key, value),
-            Event::SettingRefused { key, .. } if key == "monitor.try" => {
+            Event::SettingRefused { key, .. }
+                if key.starts_with("monitor.") && key.ends_with(".try") =>
+            {
                 self.mode_refused = true;
                 self.rebuild();
                 self.flush(ctl);

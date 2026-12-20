@@ -493,7 +493,7 @@ fn the_shell_follows_the_scale() {
         assert!(shell_surfaces_exact(&server, 1.75, "started") >= 2);
 
         // A live change through the setting (S3): the shell draws again at 1.25.
-        object.set("monitor.scale".into(), "1.25".into());
+        object.set("monitor.headless.scale".into(), "1.25".into());
         app.roundtrip();
         pump(&mut rt, "the new scale", &|rt| {
             rt.scale(1) == 1.25 && rt.scale(2) == 1.25

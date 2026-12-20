@@ -96,6 +96,7 @@ impl Sash {
             return;
         }
         let active = self.windows.active_monitor();
+        let primary_index = self.windows.primary_index();
         // Each monitor's windows (listed ones only: the shell knows those).
         let mut on: HashMap<MonitorId, HashMap<WindowId, u32>> = HashMap::new();
         for id in self.windows.all().map(|m| m.id).collect::<Vec<_>>() {
@@ -148,9 +149,10 @@ impl Sash {
                 sent.number = Some(number);
                 changed = true;
             }
-            if sent.primary != Some(index == 0) {
-                r.primary(u32::from(index == 0));
-                sent.primary = Some(index == 0);
+            let primary = index == primary_index;
+            if sent.primary != Some(primary) {
+                r.primary(u32::from(primary));
+                sent.primary = Some(primary);
                 changed = true;
             }
             if sent.active != Some(index == active) {

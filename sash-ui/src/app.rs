@@ -127,7 +127,7 @@ pub struct OutputInfo {
     pub id: OutputId,
     /// The connector's name ("" until sash-wm says it).
     pub connector: String,
-    /// The display's number in Settings (1 for the primary; 0 until said).
+    /// The display's number in Settings (by connector order; 0 until said).
     pub number: u32,
     /// The primary monitor (the tray, banners; sash_shell_output_v1.primary).
     pub primary: bool,

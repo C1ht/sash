@@ -871,7 +871,8 @@ fn dock_origin(
 /// One logical pixel towards the dock, as (x, y): the launcher rises from the dock's
 /// side and sinks back into it.
 fn towards_dock(state: &Sash) -> (f64, f64) {
-    match state.settings.values.dock_position {
+    // The dock of the monitor drawn (each has its own side, M4.1).
+    match state.dock_side(state.windows.current()) {
         crate::settings::DockPosition::Bottom => (0.0, 1.0),
         crate::settings::DockPosition::Left => (-1.0, 0.0),
         crate::settings::DockPosition::Right => (1.0, 0.0),

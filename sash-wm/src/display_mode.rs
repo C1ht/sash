@@ -55,18 +55,14 @@ pub const TRIAL: Duration = Duration::from_secs(15);
 /// At most this many modes are offered (the rest, the smallest, are left out).
 pub const MAX_MODES: usize = 64;
 
-/// The keys sent besides the stored settings, in order.
-pub const KEYS: [&str; 9] = [
-    "monitor.modes",
-    "monitor.current",
-    "monitor.recommended",
-    "monitor.trial",
-    "monitor.mode",
-    "monitor.connector",
-    "monitor.size_mm",
-    SCALE_KEY,
-    TRANSFORM_KEY,
-];
+/// The keys sent besides the stored settings and each display's keys, in order (M4.1:
+/// the plain `monitor.*` alias of the primary is gone; `monitor.trial` stays single:
+/// one trial at a time).
+pub const KEYS: [&str; 2] = ["monitor.trial", PRIMARY_KEY];
+
+/// The primary display (multi-monitor M4.1): a connected output's name, sent and set by
+/// Settings.
+pub const PRIMARY_KEY: &str = "monitors.primary";
 
 /// The scale in use (sent) and the scale asked for (set by Settings).
 pub const SCALE_KEY: &str = "monitor.scale";
@@ -116,7 +112,8 @@ pub fn transform_text(transform: Transform) -> &'static str {
 /// Settings asks for the display's number on the screen (never stored, never sent at
 /// bind).
 pub const IDENTIFY: &str = "monitor.identify";
-/// The number of the one display Sash drives.
+/// The number sent with `monitor.identify` (each monitor shows its own number; the
+/// shell takes it from sash_shell_output_v1).
 pub const DISPLAY_NUMBER: &str = "1";
 /// The longest connector name sent (the kernel's are short).
 const CONNECTOR_LEN: usize = 16;
@@ -191,11 +188,17 @@ pub enum Change {
 pub type SetMode = Box<dyn FnMut(&mut Sash, &str, Change) -> Option<ModeName>>;
 
 /// The keys sent for each display (multi-monitor M2.4; docs/multi-monitor-plan.md,
-/// section 2.3), as `monitor.<connector>.<field>`: the meanings of the plain keys of
-/// the same names (`mode` the kept choice, `connector` the connector's kind, `number`
-/// the display's number as Identify shows it). Settings sets `.try` (a mode or
-/// "automatic", like `monitor.try`), `.scale` and `.transform`; the rest are sent only.
-pub const PER_OUTPUT: [&str; 9] = [
+/// section 2.3), as `monitor.<connector>.<field>`: `modes` (offered, "WxH@mHz" joined
+/// by commas; empty when the backend cannot change the mode, as nested), `current`,
+/// `recommended` (the M9 rule's choice), `mode` (the kept choice: "automatic" or a
+/// mode), `scale`, `transform`, `connector` (the connector's kind: "DP", "HDMI-A"...),
+/// `size_mm` (the panel's size, "WxH" millimetres), `number` (as Identify shows it),
+/// and from M4.1 `position` (its origin in the arrangement, "x,y" logical), `logical`
+/// (its logical size, "WxH"), `default_mode` (the mode its new workspaces start in) and
+/// `dock_position` (the dock's side on it, never a side another display touches).
+/// Settings sets `.try` (a mode or "automatic"), `.scale`, `.transform`, `.position`,
+/// `.default_mode` and `.dock_position`; the rest are sent only.
+pub const PER_OUTPUT: [&str; 13] = [
     "modes",
     "current",
     "recommended",
@@ -205,7 +208,14 @@ pub const PER_OUTPUT: [&str; 9] = [
     "connector",
     "size_mm",
     "number",
+    "position",
+    "logical",
+    "default_mode",
+    "dock_position",
 ];
+
+/// The per-display fields that move when the arrangement changes (M4.1).
+const ARRANGEMENT_FIELDS: [&str; 4] = ["position", "logical", "dock_position", "number"];
 
 /// The connected displays' connectors in arrangement order, joined by commas (sent
 /// only; M2.4).
@@ -283,9 +293,19 @@ impl Trial {
     }
 }
 
+/// One display's own choices for the session (M4.1), besides the kept ones: the mode
+/// its new workspaces start in and the dock's side (None: the global setting).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Overrides {
+    pub default_mode: Option<crate::layout::Mode>,
+    pub dock: Option<crate::settings::DockPosition>,
+}
+
 /// The displays' modes and the trial.
 pub struct Monitor {
     outputs: Vec<OutputModes>,
+    /// Each display's own default mode and dock side for the session, by output name.
+    pub overrides: Vec<(String, Overrides)>,
     /// Set by the DRM backend.
     pub set_mode: Option<SetMode>,
     /// TRIAL, shorter in tests.
@@ -298,6 +318,7 @@ impl Default for Monitor {
     fn default() -> Self {
         Self {
             outputs: Vec::new(),
+            overrides: Vec::new(),
             set_mode: None,
             trial_length: TRIAL,
             trial: None,
@@ -362,13 +383,26 @@ impl Monitor {
     fn trial_part(&self, name: &str) -> Option<&TrialPart> {
         self.trial.as_ref()?.part(name)
     }
-}
 
-/// The plain key a per-output field is the primary's alias of.
-fn plain_key(field: &str) -> Option<&'static str> {
-    KEYS.iter()
-        .copied()
-        .find(|k| k.strip_prefix("monitor.") == Some(field))
+    /// Output `name`'s own choices (the defaults when none).
+    pub fn overrides(&self, name: &str) -> Overrides {
+        self.overrides
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, o)| *o)
+            .unwrap_or_default()
+    }
+
+    fn overrides_mut(&mut self, name: &str) -> &mut Overrides {
+        let at = match self.overrides.iter().position(|(n, _)| n == name) {
+            Some(at) => at,
+            None => {
+                self.overrides.push((name.to_owned(), Overrides::default()));
+                self.overrides.len() - 1
+            }
+        };
+        &mut self.overrides[at].1
+    }
 }
 
 impl Sash {
@@ -439,7 +473,8 @@ impl Sash {
     /// The first start with per-connector values (plan, section 2.3): the plain
     /// `monitor.mode`, `.scale` and `.transform` move to the primary's connector when
     /// it is a real display and nothing is kept per connector yet, so the display keeps
-    /// its values. The plain ones stay as the primary's alias.
+    /// its values. The plain ones stay in the state file for the primary (a display
+    /// that is not real); the protocol has no plain keys since M4.
     pub fn migrate_monitor_values(&mut self) {
         let primary = self.primary_output_name();
         if !self.monitor.is_saved(&primary) || !self.settings.values.monitor_outputs.is_empty() {
@@ -450,6 +485,7 @@ impl Sash {
             mode: values.monitor_mode.clone(),
             scale: values.monitor_scale.clone(),
             transform: values.monitor_transform.clone(),
+            ..Default::default()
         };
         if saved == crate::settings::OutputSaved::default() {
             return;
@@ -464,26 +500,21 @@ impl Sash {
         }
     }
 
-    /// The value of one of `KEYS` (the primary's), of MONITORS_KEY, or of a
-    /// per-output key.
+    /// The value of one of `KEYS`, of MONITORS_KEY, or of a per-output key.
     pub fn monitor_value(&self, key: &str) -> String {
         match key {
             MONITORS_KEY => self.output_names().join(","),
+            PRIMARY_KEY => self.primary_output_name(),
             "monitor.trial" => if self.monitor.trial.is_some() {
                 "on"
             } else {
                 "off"
             }
             .into(),
-            _ => {
-                if let Some(field) = key.strip_prefix("monitor.").filter(|f| !f.contains('.')) {
-                    return self.output_value(&self.primary_output_name(), field);
-                }
-                match per_output_key(key) {
-                    Some((name, field)) => self.output_value(name, field),
-                    None => String::new(),
-                }
-            }
+            _ => match per_output_key(key) {
+                Some((name, field)) => self.output_value(name, field),
+                None => String::new(),
+            },
         }
     }
 
@@ -515,6 +546,27 @@ impl Sash {
                 .monitor_named(name)
                 .map(|m| (m + 1).to_string())
                 .unwrap_or_default(),
+            "position" => self
+                .monitor_named(name)
+                .map(|m| crate::monitors::position_text(self.windows.monitor(m).origin))
+                .unwrap_or_default(),
+            "logical" => self
+                .monitor_named(name)
+                .map(|m| {
+                    let r = self.windows.monitor(m).global();
+                    format!("{}x{}", r.w, r.h)
+                })
+                .unwrap_or_default(),
+            "default_mode" => self
+                .monitor_named(name)
+                .map(|m| {
+                    crate::settings::mode_text(self.windows.monitor(m).layout.new_mode()).into()
+                })
+                .unwrap_or_default(),
+            "dock_position" => self
+                .monitor_named(name)
+                .map(|m| crate::settings::dock_position_text(self.dock_side(m)).into())
+                .unwrap_or_default(),
             _ => String::new(),
         }
     }
@@ -535,11 +587,27 @@ impl Sash {
     }
 
     /// A display came or went (hotplug, M3): Settings gets the connectors and every
-    /// display's keys again (numbers change), and the primary's plain keys.
+    /// display's keys again (numbers change), and the primary.
     pub fn send_outputs_changed(&mut self) {
         let mut pairs = self.outputs_settings();
         for key in KEYS {
             pairs.push((key.to_owned(), self.monitor_value(key)));
+        }
+        self.broadcast_settings(&pairs);
+    }
+
+    /// The arrangement changed (an origin, a size or the primary; M4.1): every display's
+    /// place, size, dock side and number, and the primary, to Settings and the shell
+    /// (the docks follow `dock_position`).
+    pub fn send_arrangement(&self) {
+        let mut pairs = vec![(PRIMARY_KEY.to_owned(), self.primary_output_name())];
+        for name in self.output_names() {
+            for field in ARRANGEMENT_FIELDS {
+                pairs.push((
+                    format!("monitor.{name}.{field}"),
+                    self.output_value(&name, field),
+                ));
+            }
         }
         self.broadcast_settings(&pairs);
     }
@@ -612,18 +680,15 @@ impl Sash {
         self.set_monitor(Vec::new(), Some(name), None);
     }
 
-    /// Sends these fields of output `name` (its per-output keys, and the plain keys too
-    /// when it is the primary).
+    /// Sends these fields of output `name` (its per-output keys).
     fn send_output_keys(&self, name: &str, fields: &[&str]) {
-        let primary = name == self.primary_output_name();
         let mut pairs = Vec::new();
-        for field in fields {
-            let value = self.output_value(name, field);
-            if primary && let Some(plain) = plain_key(field) {
-                pairs.push((plain.to_owned(), value.clone()));
-            }
-            if connector_name_ok(name) && self.monitor_named(name).is_some() {
-                pairs.push((format!("monitor.{name}.{field}"), value));
+        if connector_name_ok(name) && self.monitor_named(name).is_some() {
+            for field in fields {
+                pairs.push((
+                    format!("monitor.{name}.{field}"),
+                    self.output_value(name, field),
+                ));
             }
         }
         self.broadcast_settings(&pairs);
@@ -638,14 +703,8 @@ impl Sash {
 
     /// A set request for a `monitor.` key (only Settings gets here).
     pub fn monitor_request(&mut self, resource: &SashSettingsV1, key: &str, value: &str) {
-        let primary = self.primary_output_name();
         let refused = match key {
-            "monitor.try" => match Choice::parse(value) {
-                Some(choice) => self.try_mode(&primary, choice),
-                None => Err(Refusal::InvalidValue),
-            },
-            SCALE_KEY => self.try_scale(&primary, value),
-            TRANSFORM_KEY => self.try_transform(&primary, value),
+            PRIMARY_KEY => self.choose_primary(value),
             "monitor.trial" => match value {
                 "keep" => {
                     self.keep_mode();
@@ -675,6 +734,9 @@ impl Sash {
                         },
                         "scale" => self.try_scale(&name, value),
                         "transform" => self.try_transform(&name, value),
+                        "position" => self.choose_position(&name, value),
+                        "default_mode" => self.choose_default_mode(&name, value),
+                        "dock_position" => self.choose_dock_position(&name, value),
                         _ => Err(Refusal::InvalidValue),
                     }
                 }
@@ -961,6 +1023,7 @@ impl Sash {
                 mode: values.monitor_mode.clone(),
                 scale: values.monitor_scale.clone(),
                 transform: values.monitor_transform.clone(),
+                ..Default::default()
             };
             set(&mut plain);
             values.monitor_mode = plain.mode;
@@ -991,6 +1054,255 @@ impl Sash {
         if self.kept_mode(name) != before {
             self.send_output_keys(name, &["mode"]);
         }
+    }
+}
+
+/// The arrangement, the primary and each display's own default mode and dock side
+/// (multi-monitor M4.1; docs/multi-monitor-plan.md, sections 2.3, 3.1 and 3.2, the
+/// owner's answers 10 and 14). They apply at once, with no trial (nothing can go dark:
+/// a display moved or a primary chosen is undone the same way), and are kept per
+/// connector for real displays.
+impl Sash {
+    /// The dock's side on monitor `m`: its own choice, else the global setting, unless
+    /// another display touches that side (answer 14: a dock only on an outer edge);
+    /// then bottom, left or right, the first no display touches (bottom when every
+    /// side is touched).
+    pub fn dock_side(&self, m: usize) -> crate::settings::DockPosition {
+        use crate::settings::DockPosition;
+        let name = self
+            .windows
+            .monitors()
+            .get(m)
+            .and_then(|x| x.output.as_ref())
+            .map(|o| o.name())
+            .unwrap_or_default();
+        let wanted = self
+            .monitor
+            .overrides(&name)
+            .dock
+            .unwrap_or(self.settings.values.dock_position);
+        let free = |side| !self.dock_side_shared(m, side);
+        if free(wanted) {
+            return wanted;
+        }
+        [
+            DockPosition::Bottom,
+            DockPosition::Left,
+            DockPosition::Right,
+        ]
+        .into_iter()
+        .find(|s| free(*s))
+        .unwrap_or(DockPosition::Bottom)
+    }
+
+    /// Whether another display touches monitor `m`'s `side` along an edge.
+    pub fn dock_side_shared(&self, m: usize, side: crate::settings::DockPosition) -> bool {
+        use crate::settings::DockPosition;
+        let rects = self.windows.monitor_rects();
+        let Some(r) = rects.get(m).copied() else {
+            return false;
+        };
+        rects.iter().enumerate().any(|(i, o)| {
+            i != m
+                && crate::monitors::touching(r, *o)
+                && match side {
+                    DockPosition::Bottom => o.y == r.bottom(),
+                    DockPosition::Left => o.right() == r.x,
+                    DockPosition::Right => o.x == r.right(),
+                }
+        })
+    }
+
+    /// Settings chooses the primary: a connected display (`monitors.primary`). The
+    /// banners, the tray, the desktop items, the old sash_shell_v1 events and the
+    /// windows of a display that goes move to it; numbers stay.
+    fn choose_primary(&mut self, value: &str) -> Result<(), Refusal> {
+        if self.monitor_named(value).is_none() {
+            return Err(Refusal::InvalidValue);
+        }
+        let name = value.to_owned();
+        if self.monitor.is_saved(&name) && self.settings.values.monitors_primary != name {
+            self.settings.values.monitors_primary = name.clone();
+            self.save_settings();
+        }
+        if self.windows.set_primary_name(Some(name.clone())) {
+            tracing::info!(connector = name, "the primary display changed");
+            record!(self, "primary_changed", "connector" => name.clone());
+            self.refresh_window_list();
+            self.request_redraw();
+        }
+        self.send_arrangement();
+        Ok(())
+    }
+
+    /// Settings moves display `name` to `value` ("x,y"): it goes as near there as the
+    /// arrangement allows (touching another display, overlapping none; monitors.rs),
+    /// the others stay, and the whole arrangement is kept as it then is.
+    fn choose_position(&mut self, name: &str, value: &str) -> Result<(), Refusal> {
+        let origin = crate::monitors::parse_position(value).ok_or(Refusal::InvalidValue)?;
+        let m = self.monitor_named(name).ok_or(Refusal::InvalidValue)?;
+        // Every display's place is chosen from now on: where they are, this one where
+        // asked.
+        for i in 0..self.windows.monitors().len() {
+            let monitor = self.windows.monitor(i);
+            if let Some(o) = monitor.output.as_ref() {
+                let at = if i == m { origin } else { monitor.origin };
+                self.windows.set_wanted_origin(&o.name(), Some(at));
+            }
+        }
+        self.windows.rearrange_monitors_moving(Some(m));
+        tracing::info!(connector = name, "display moved in the arrangement");
+        record!(self, "monitor_moved", "connector" => name.to_owned());
+        self.arrangement_applied(true);
+        Ok(())
+    }
+
+    /// After origins changed: the Space, the pointer, the layout and Settings follow;
+    /// `keep` also keeps every display's origin (per connector, real displays only).
+    pub fn arrangement_applied(&mut self, keep: bool) {
+        let placed: Vec<(String, (i32, i32))> = self
+            .windows
+            .monitors()
+            .iter()
+            .filter_map(|m| m.output.as_ref().map(|o| (o.name(), m.origin)))
+            .collect();
+        if keep {
+            let before = self.settings.values.clone();
+            for (name, origin) in &placed {
+                // The session's wanted origins are the normalised ones.
+                self.windows.set_wanted_origin(name, Some(*origin));
+                if self.monitor.is_saved(name)
+                    && let Some(saved) = self.settings.values.monitor_output_mut(name)
+                {
+                    saved.position = crate::monitors::position_text(*origin);
+                }
+            }
+            if self.settings.values != before {
+                self.save_settings();
+            }
+        }
+        self.map_outputs();
+        self.keep_pointer_on_output();
+        self.arrange();
+        self.space.refresh();
+        self.send_arrangement();
+        self.request_redraw();
+    }
+
+    /// Settings chooses the mode display `name`'s new workspaces start in (the
+    /// per-monitor default mode; its unused empty workspace too, as the global one).
+    fn choose_default_mode(&mut self, name: &str, value: &str) -> Result<(), Refusal> {
+        let mode = crate::settings::parse_mode(value).ok_or(Refusal::InvalidValue)?;
+        let m = self.monitor_named(name).ok_or(Refusal::InvalidValue)?;
+        self.monitor.overrides_mut(name).default_mode = Some(mode);
+        self.keep_saved(name, |s| s.default_mode = value.into());
+        self.windows.monitor_mut(m).layout.set_new_mode(mode);
+        self.refresh_window_list();
+        self.send_output_keys(name, &["default_mode"]);
+        Ok(())
+    }
+
+    /// Settings chooses the dock's side on display `name`; a side another display
+    /// touches is refused (answer 14).
+    fn choose_dock_position(&mut self, name: &str, value: &str) -> Result<(), Refusal> {
+        let side = crate::settings::parse_dock_position(value).ok_or(Refusal::InvalidValue)?;
+        let m = self.monitor_named(name).ok_or(Refusal::InvalidValue)?;
+        if self.dock_side_shared(m, side) {
+            return Err(Refusal::InvalidValue);
+        }
+        self.monitor.overrides_mut(name).dock = Some(side);
+        self.keep_saved(name, |s| s.dock_position = value.into());
+        self.send_output_keys(name, &["dock_position"]);
+        self.request_redraw();
+        Ok(())
+    }
+
+    /// Changes output `name`'s kept values when it is a real display; saved when they
+    /// changed.
+    fn keep_saved(&mut self, name: &str, set: impl FnOnce(&mut crate::settings::OutputSaved)) {
+        if !self.monitor.is_saved(name) {
+            return;
+        }
+        let before = self.settings.values.clone();
+        if let Some(saved) = self.settings.values.monitor_output_mut(name) {
+            set(saved);
+        }
+        if self.settings.values != before {
+            self.save_settings();
+        }
+    }
+
+    /// Settings set the global `default_mode` or `dock_position` (the Desktop and dock
+    /// page: every display): each display's own choice of it is forgotten.
+    pub fn forget_monitor_choices(&mut self, key: &str) {
+        let default_mode = key == "default_mode";
+        if !default_mode && key != "dock_position" {
+            return;
+        }
+        for (_, o) in &mut self.monitor.overrides {
+            if default_mode {
+                o.default_mode = None;
+            } else {
+                o.dock = None;
+            }
+        }
+        for (_, saved) in &mut self.settings.values.monitor_outputs {
+            if default_mode {
+                saved.default_mode.clear();
+            } else {
+                saved.dock_position.clear();
+            }
+        }
+    }
+
+    /// Every display's `default_mode` and `dock_position` keys (after the global ones
+    /// changed).
+    pub fn send_monitor_choices(&self) {
+        let mut pairs = Vec::new();
+        for name in self.output_names() {
+            for field in ["default_mode", "dock_position"] {
+                pairs.push((
+                    format!("monitor.{name}.{field}"),
+                    self.output_value(&name, field),
+                ));
+            }
+        }
+        self.broadcast_settings(&pairs);
+    }
+
+    /// The mode monitor `m`'s new workspaces start in: its own choice, else the
+    /// global setting.
+    pub fn default_mode_of(&self, m: usize) -> crate::layout::Mode {
+        self.windows
+            .monitors()
+            .get(m)
+            .and_then(|x| x.output.as_ref())
+            .and_then(|o| self.monitor.overrides(&o.name()).default_mode)
+            .unwrap_or(self.settings.values.default_mode)
+    }
+
+    /// A display's kept arrangement values (a real display at startup or plugged in):
+    /// its origin, its own default mode and dock side; the primary when it is the one
+    /// kept.
+    pub fn apply_kept_arrangement_on(&mut self, m: usize) {
+        let Some(name) = self.windows.monitor(m).output.as_ref().map(|o| o.name()) else {
+            return;
+        };
+        if self.monitor.is_saved(&name)
+            && let Some(saved) = self.settings.values.monitor_output(&name).cloned()
+        {
+            if let Some(origin) = crate::monitors::parse_position(&saved.position) {
+                self.windows.set_wanted_origin(&name, Some(origin));
+            }
+            let o = self.monitor.overrides_mut(&name);
+            o.default_mode = crate::settings::parse_mode(&saved.default_mode);
+            o.dock = crate::settings::parse_dock_position(&saved.dock_position);
+        }
+        if self.settings.values.monitors_primary == name && self.monitor.is_saved(&name) {
+            self.windows.set_primary_name(Some(name.clone()));
+        }
+        let mode = self.default_mode_of(m);
+        self.windows.monitor_mut(m).layout.set_new_mode(mode);
     }
 }
 

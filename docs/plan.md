@@ -230,6 +230,13 @@ Proposals (no work until approved):
   1. Keep as is. For: sash-wm never sees a payload (the M10 rule holds), no memory or privacy cost, the standard Wayland behaviour. Against: copy, close the app, paste gives nothing (surprises users coming from desktops with a clipboard keeper).
   2. A small compositor-side keeper for text only: when the source goes away, sash-wm has already read the text types (bounded size) and serves them itself. For: the common case (copy text, close the app) works with nothing to install. Against: breaks the current rule that sash-wm never reads a payload; the compositor holds copied passwords in its memory (they outlive the app, and a debug build's recorder must be proven never to see them); a read can block or be slow (needs a bounded async reader and limits); MIME choice and size limits become policy.
   3. A separate opt-in clipboard app (a sash-ui client) that copies the selection when its source goes away. For: sash-wm stays payload-free; users who want history opt in; it can show and clear what it keeps (no hidden state). Against: it needs a way to read the selection without keyboard focus, which is exactly the data-control access M10 refused, unless a narrower native Sash protocol grants it to that one first-party app; one more app to build.
+  - Investigation (owner asked, 2026-12-20): docs/clipboard-investigation.md. How GNOME (mutter keeps one
+    text or image type, read eagerly), KDE (Klipper over data-control), wl-clip-persist, X11, Windows and macOS
+    keep the clipboard; why a Wayland keeper must read on every copy (nothing can be read once the source is
+    gone). Recommended: sash-wm keeps one text type (else one image type) of each selection, read eagerly through
+    non-blocking pipes (text 4 MiB, images 32 MiB, 5 s deadlines), never for sources offering
+    x-kde-passwordManagerHint, never file lists, memory only; served once the source has gone. Waiting for the
+    owner's answers (8 questions in the report); nothing built.
 - **M11 Cursor themes and xdg-decoration: investigate and propose first.** Rules: CLAUDE.md ("Cursor themes, xdg-decoration (M11)"). Report: docs/m11-investigation.md. No implementation; waiting for the owner.
   - Nested window going blank: the swap fails (Smithay recreates the EGL window surface, eglCreateWindowSurface gives EGL_BAD_ALLOC, reported as "context lost") in about half the runs with GPU Firefox, also before M10; the nested backend then never draws again. Neither backend recreates its renderer; a recovery rule is proposed.
   - Cursor themes: proposal: the system's Adwaita (Debian adwaita-icon-theme 48.1, CC-BY-SA-3.0 or LGPL-3, all 36 shapes, sizes 24 to 96), not bundled, size 24, built-in arrow as fallback, xcursor 0.3.11 as a direct dependency (to approve) or an own parser.
@@ -5750,4 +5757,86 @@ per-display page) is not started; it needs its design values first (question 11)
 - Only one GPU; a display on another GPU is not driven.
 - Changed modes while a display stays connected are only shown, not applied, until a
   reconnect (as before M3).
-- Settings > Displays shows the primary only until M4.
+- Settings > Displays shows the primary only until M4 (built: "Multi-monitor M4, as
+  built").
+
+## Multi-monitor M4, as built (2026-12-20)
+
+docs/multi-monitor-plan.md section 5, M4.1 and M4.2. M4.3 (the dock menu's "Move to
+display N") is not built: it adds a row to the dock app menu, which matches mockup 52,
+so it waits for the owner; the dock's workspace chips per monitor were built in M1.8b.
+Built and tested headless only (nothing on a real display, no DRM).
+
+### sash-wm (M4.1)
+
+- Keys, per display (sent; `.position`, `.default_mode` and `.dock_position` also set by
+  Settings): `monitor.<connector>.position` ("x,y", global logical pixels),
+  `.logical` ("WxH", sent only), `.default_mode` (tiled, floating) and
+  `.dock_position` (bottom, left, right); `monitors.primary` (a connected connector).
+  The plain `monitor.*` keys (the primary's alias since M2.4) are gone from the
+  protocol: `monitor.try`, `monitor.scale`, `monitor.transform` and the sent plain keys
+  are unknown keys now. The state file keeps its plain lines for the primary (the
+  migration and a primary that is not a real display read them).
+- The arrangement: monitors::normalize_arrangement places the displays in index order,
+  the one just moved last; each takes its wanted place when it overlaps none placed and
+  touches one (the first always); one that cannot waits, and when nothing more can be
+  placed the first waiting goes to the nearest place flush against a placed display's
+  side (sliding along it towards where it was wanted, edges aligned where possible).
+  The result is shifted so the top left of them all is 0,0. A move freezes every
+  display's place at what it is, then normalises; a display plugged in takes its kept
+  place (or the right of the others). Positions are numbers of at most 6 digits, at
+  most 16 x 16384 from 0. A place is applied at once, with no trial (nothing can go
+  dark; moving it back undoes it), saved per connector for real displays only, and
+  sent back for every display (sash-wm's normalised places win). Outputs move in the
+  space, the pointer stays on its output, layouts are re-arranged.
+- The primary: `monitors.primary` chooses it (refused for a display that is not
+  connected); saved for real displays, applied when that display is connected. The old
+  sash_shell_v1 events and requests, the shell's primary flag (sash_shell_output_v1),
+  old screenshot requests and the windows of a monitor that goes away follow it. The
+  numbers stay by connector order.
+- Per display: `default_mode` is the mode new workspaces on that display start in;
+  `dock_position` its dock's side, refused (invalid value) when another display touches
+  that side. A side that a later move makes shared is shown on the first free side of
+  bottom, left, right (bottom when none is free) without changing the choice. The
+  Desktop page's global `default_mode` and `dock_position` set every display and clear
+  the per-display choices (kept and saved). Saved per connector for real displays.
+- The dock side for sash-wm's own drawing (towards the dock, autohide) is per monitor
+  (`dock_side`). The OSD and the switchers still use the primary's side (known limit).
+
+### The shell
+
+- Each dock takes its monitor's side (`monitor.<connector>.dock_position`, else
+  `dock_position`); a dock whose side changes is made again on its new edge, the others
+  stay. The main wallpaper (with the desktop items) moves to the primary; the others get
+  the extra wallpapers.
+- Fixed: a dock made for a monitor after start (another primary gives the old one a
+  new dock) was created at width 0, a layer-shell protocol error that cut the shell's
+  connection; it is created at its size.
+
+### Settings > Displays (M4.2)
+
+- Every row reads and sets the shown display's own keys (`monitor.<connector>.*`, the
+  new Target::SetDisplay). With one display the page is as it was: its five goldens are
+  unchanged.
+- With two or more: the arrangement card draws each display at its place and logical
+  size, scaled together to fit (docs/design.md "Displays, several", PROPOSAL); a click
+  or Tab and Enter selects one, and the section below follows it ("Display N", its
+  inches and connector). A drag (after 4 px) moves it, snapped flush against a
+  neighbour's side with its edges caught within 13 px of the drawing, drawn where it
+  would go, and sent once at the release; leaving the window cancels it. The arrow keys
+  on the focused display move it 34 px of the drawing, then to the nearest flush place
+  that way. Main display, Dock position (only free sides; the detail names the shared
+  ones) and Default layout are rows of the selected display; Identify is for all.
+- Tests: sash-settings/tests/displays.rs (10: goldens of two and three displays, dark
+  and light, one at 1.5, one at 640 x 400; rows and their keys; drag; arrow keys; main
+  display; tab order; window sizes 400 x 300 to 2560 x 400 with every control reachable
+  and shown), sash-wm/src/tests/arrangement.rs (6: a proptest of 512 random
+  arrangements, kept places, the keys with refusals, saving and replugging, per-display
+  layout and dock side, the primary flag, and the real shell's tray and dock side).
+
+### Known limits
+
+- The dock side picker leaves shared sides out of its list (menus have no disabled
+  rows); the plan said "greyed out".
+- An arrangement change is not on the trial (decided here, for the owner).
+- Move to display N (M4.3) is not built.

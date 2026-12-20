@@ -16,7 +16,7 @@ use std::{collections::HashSet, time::Duration};
 use sash_ui::app::{Ctl, OutputId, SurfaceId};
 
 use super::Shell;
-use crate::dock::Dock;
+use crate::dock::{Dock, Side};
 
 /// One monitor's dock and its state.
 pub(crate) struct DockSlot {
@@ -65,6 +65,15 @@ impl Shell {
     /// The docks: each one's output and surface (tests).
     pub fn docks_for_tests(&self) -> Vec<(Option<OutputId>, Option<SurfaceId>)> {
         self.docks.iter().map(|d| (d.output, d.surface)).collect()
+    }
+
+    /// The connector of dock `k`'s monitor, when told (tests).
+    pub fn dock_connector_for_tests(&self, k: usize) -> Option<String> {
+        let output = self.docks.get(k)?.output?;
+        self.outputs
+            .iter()
+            .find(|o| o.id == output)
+            .map(|o| o.connector.clone())
     }
 
     /// Dock `k` (0 is the primary's), if there is one (tests).
@@ -256,8 +265,9 @@ impl Shell {
             if self.docks.iter().skip(1).any(|d| d.output == Some(output)) {
                 continue;
             }
+            let side = self.side_for_output(Some(output));
             let first = &self.docks[0].dock;
-            let mut dock = first.remade(first.side, first.icon());
+            let mut dock = first.remade(side, first.icon());
             dock.set_tray_shown(false);
             dock.set_quick_open(false);
             if let Some((count, active)) = self.output_workspaces.get(&output) {
@@ -266,12 +276,84 @@ impl Shell {
             self.docks.push(DockSlot::new(dock, Some(output)));
             added = true;
             if started {
+                // Made at its size (a surface of width 0 on a bottom dock is a protocol
+                // error): found when another primary (M4) gave the old one a new dock.
                 let k = self.docks.len() - 1;
+                self.docks[k].size = self.docks[k].dock.size();
                 self.make_dock_surface(k, ctl);
             }
         }
         if removed || added {
             self.refresh_dock(ctl);
+        }
+        // A dock that changed monitors (another primary) takes that monitor's side.
+        if started && (0..self.docks.len()).any(|k| self.side_of_dock(k) != self.docks[k].dock.side)
+        {
+            self.sync_dock_sides(ctl);
+        }
+    }
+
+    /// The dock's side on output `output` (multi-monitor M4: sash-wm's
+    /// `monitor.<connector>.dock_position`, which is never a side another display
+    /// touches), else the global `dock_position`.
+    pub(super) fn side_for_output(&self, output: Option<OutputId>) -> Side {
+        let connector = output
+            .and_then(|o| self.outputs.iter().find(|i| i.id == o))
+            .map(|i| i.connector.as_str())
+            .filter(|c| !c.is_empty());
+        connector
+            .and_then(|c| self.settings.get(&format!("monitor.{c}.dock_position")))
+            .and_then(|v| Side::parse(v))
+            .or_else(|| {
+                self.settings
+                    .get("dock_position")
+                    .and_then(|v| Side::parse(v))
+            })
+            .unwrap_or_default()
+    }
+
+    /// Dock `k`'s side (the first is on the primary, or sash-wm's choice with one
+    /// monitor).
+    pub(super) fn side_of_dock(&self, k: usize) -> Side {
+        let output = match k {
+            0 => self.docks[0].output.or_else(|| self.main_output()),
+            _ => self.docks.get(k).and_then(|d| d.output),
+        };
+        self.side_for_output(output)
+    }
+
+    /// Each dock whose side changed is made again on its new edge (its layout turns
+    /// with it); menus, popovers and drags placed over the old tiles close.
+    pub(super) fn sync_dock_sides(&mut self, ctl: &mut Ctl) {
+        let sides: Vec<Side> = (0..self.docks.len())
+            .map(|k| self.side_of_dock(k))
+            .collect();
+        let changed: Vec<usize> = (0..self.docks.len())
+            .filter(|k| sides[*k] != self.docks[*k].dock.side)
+            .collect();
+        if changed.is_empty() {
+            return;
+        }
+        self.close_menu(ctl);
+        self.close_popover(ctl);
+        self.drag = None;
+        self.icon_rects.clear();
+        for &k in &changed {
+            let slot = &mut self.docks[k];
+            if let Some(surface) = slot.surface.take() {
+                self.blurred.remove(&surface);
+                ctl.destroy(surface);
+            }
+            let icon = slot.dock.icon();
+            slot.dock = slot.dock.remade(sides[k], icon);
+            slot.size = (0, 0);
+        }
+        self.refresh_dock(ctl);
+        for &k in &changed {
+            self.make_dock_surface(k, ctl);
+        }
+        if self.launcher_open {
+            self.close_launcher(ctl);
         }
     }
 

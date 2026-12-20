@@ -114,65 +114,71 @@ fn a_tried_mode_goes_back_unless_kept_and_only_a_kept_choice_is_saved() {
             crate::settings::SENT_KEYS
         );
         assert_eq!(
-            value(&settings, "monitor.modes"),
+            value(&settings, "monitor.headless.modes"),
             "2560x1440@60000,1920x1080@60000,1920x1080@144000,1280x720@60000"
         );
-        assert_eq!(value(&settings, "monitor.current"), "1920x1080@60000");
-        assert_eq!(value(&settings, "monitor.recommended"), "1920x1080@60000");
+        assert_eq!(
+            value(&settings, "monitor.headless.current"),
+            "1920x1080@60000"
+        );
+        assert_eq!(
+            value(&settings, "monitor.headless.recommended"),
+            "1920x1080@60000"
+        );
         assert_eq!(value(&settings, "monitor.trial"), "off");
-        assert_eq!(value(&settings, "monitor.mode"), "automatic");
+        assert_eq!(value(&settings, "monitor.headless.mode"), "automatic");
         let object = settings.events.settings.object.clone().unwrap();
 
         // Refused: not offered, not a mode, sent-only keys, a failing test commit;
         // the shell may not try at all. Nothing changes.
-        object.set("monitor.try".into(), "800x600@60000".into());
-        object.set("monitor.try".into(), "fast".into());
-        object.set("monitor.current".into(), "1920x1080@144000".into());
-        object.set("monitor.mode".into(), "1920x1080@144000".into());
-        object.set("monitor.try".into(), D.text());
+        object.set("monitor.headless.try".into(), "800x600@60000".into());
+        object.set("monitor.headless.try".into(), "fast".into());
+        object.set("monitor.headless.current".into(), "1920x1080@144000".into());
+        object.set("monitor.headless.mode".into(), "1920x1080@144000".into());
+        object.set("monitor.headless.try".into(), D.text());
         settings.roundtrip();
         let shell_object = shell.events.settings.object.clone().unwrap();
-        shell_object.set("monitor.try".into(), B.text());
+        shell_object.set("monitor.headless.try".into(), B.text());
         shell.roundtrip();
         assert_eq!(
             settings.events.settings.refused,
             [
-                ("monitor.try".into(), INVALID),
-                ("monitor.try".into(), INVALID),
-                ("monitor.current".into(), INVALID),
-                ("monitor.mode".into(), INVALID),
-                ("monitor.try".into(), INVALID),
+                ("monitor.headless.try".into(), INVALID),
+                ("monitor.headless.try".into(), INVALID),
+                ("monitor.headless.current".into(), INVALID),
+                ("monitor.headless.mode".into(), INVALID),
+                ("monitor.headless.try".into(), INVALID),
             ]
         );
         assert_eq!(
             shell.events.settings.refused,
-            [("monitor.try".into(), READ_ONLY)]
+            [("monitor.headless.try".into(), READ_ONLY)]
         );
         assert_eq!(
             *calls.lock().unwrap(),
             [Change::Try(D)],
             "only D reached the backend"
         );
-        assert_eq!(value(&settings, "monitor.current"), A.text());
+        assert_eq!(value(&settings, "monitor.headless.current"), A.text());
 
         // B, then C during the trial: the end of the trial goes back to A, the mode
         // kept before the first try, and nothing is saved.
-        object.set("monitor.try".into(), B.text());
+        object.set("monitor.headless.try".into(), B.text());
         settings.roundtrip();
-        assert_eq!(value(&settings, "monitor.current"), B.text());
+        assert_eq!(value(&settings, "monitor.headless.current"), B.text());
         assert_eq!(value(&settings, "monitor.trial"), "on");
-        object.set("monitor.try".into(), C.text());
+        object.set("monitor.headless.try".into(), C.text());
         settings.roundtrip();
-        assert_eq!(value(&settings, "monitor.current"), C.text());
+        assert_eq!(value(&settings, "monitor.headless.current"), C.text());
         wait(&mut settings, "the trial ends", |s| {
             value(s, "monitor.trial") == "off"
         });
-        assert_eq!(value(&settings, "monitor.current"), A.text());
+        assert_eq!(value(&settings, "monitor.headless.current"), A.text());
         assert_eq!(
             calls.lock().unwrap()[1..],
             [Change::Try(B), Change::Try(C), Change::Revert(A)]
         );
-        assert_eq!(value(&settings, "monitor.mode"), "automatic");
+        assert_eq!(value(&settings, "monitor.headless.mode"), "automatic");
         let kept = std::fs::read_to_string(&saved).unwrap_or_default();
         assert!(
             !kept.contains("1920x1080@144000") && !kept.contains("1280x720"),
@@ -180,32 +186,32 @@ fn a_tried_mode_goes_back_unless_kept_and_only_a_kept_choice_is_saved() {
         );
 
         // Revert asked for at once.
-        object.set("monitor.try".into(), C.text());
+        object.set("monitor.headless.try".into(), C.text());
         object.set("monitor.trial".into(), "revert".into());
         settings.roundtrip();
-        assert_eq!(value(&settings, "monitor.current"), A.text());
+        assert_eq!(value(&settings, "monitor.headless.current"), A.text());
         assert_eq!(value(&settings, "monitor.trial"), "off");
 
         // B kept: saved, and the timer no longer goes back.
-        object.set("monitor.try".into(), B.text());
+        object.set("monitor.headless.try".into(), B.text());
         object.set("monitor.trial".into(), "keep".into());
         settings.roundtrip();
         assert_eq!(value(&settings, "monitor.trial"), "off");
-        assert_eq!(value(&settings, "monitor.mode"), B.text());
+        assert_eq!(value(&settings, "monitor.headless.mode"), B.text());
         std::thread::sleep(Duration::from_millis(1300));
         settings.roundtrip();
-        assert_eq!(value(&settings, "monitor.current"), B.text());
+        assert_eq!(value(&settings, "monitor.headless.current"), B.text());
         let kept = std::fs::read_to_string(&saved).expect("the state file");
         assert!(kept.contains("monitor.mode=1920x1080@144000"), "{kept}");
 
         // Automatic: the recommended mode on trial; kept as "automatic".
-        object.set("monitor.try".into(), "automatic".into());
+        object.set("monitor.headless.try".into(), "automatic".into());
         settings.roundtrip();
-        assert_eq!(value(&settings, "monitor.current"), A.text());
+        assert_eq!(value(&settings, "monitor.headless.current"), A.text());
         assert_eq!(value(&settings, "monitor.trial"), "on");
         object.set("monitor.trial".into(), "keep".into());
         settings.roundtrip();
-        assert_eq!(value(&settings, "monitor.mode"), "automatic");
+        assert_eq!(value(&settings, "monitor.headless.mode"), "automatic");
         assert!(
             std::fs::read_to_string(&saved)
                 .unwrap()
@@ -213,7 +219,7 @@ fn a_tried_mode_goes_back_unless_kept_and_only_a_kept_choice_is_saved() {
         );
 
         // Settings closes during a trial: sash-wm goes back by itself.
-        object.set("monitor.try".into(), C.text());
+        object.set("monitor.headless.try".into(), C.text());
         settings.roundtrip();
         drop(settings);
         let start = Instant::now();
@@ -223,7 +229,7 @@ fn a_tried_mode_goes_back_unless_kept_and_only_a_kept_choice_is_saved() {
                 server.on_server(move |h| {
                     let s = &h.server.state;
                     let _ = tx.send((
-                        s.monitor_value("monitor.current"),
+                        s.monitor_value("monitor.headless.current"),
                         s.monitor_value("monitor.trial"),
                     ));
                 });
@@ -253,17 +259,17 @@ fn nested_offers_no_modes() {
     harness.run_with_remote(move |_| {
         let mut settings = connect(settings);
         settings.roundtrip();
-        assert_eq!(value(&settings, "monitor.modes"), "");
-        assert_eq!(value(&settings, "monitor.current"), "1280x800@0");
+        assert_eq!(value(&settings, "monitor.headless.modes"), "");
+        assert_eq!(value(&settings, "monitor.headless.current"), "1280x800@0");
         let object = settings.events.settings.object.clone().unwrap();
-        object.set("monitor.try".into(), "1280x800@0".into());
-        object.set("monitor.try".into(), "automatic".into());
+        object.set("monitor.headless.try".into(), "1280x800@0".into());
+        object.set("monitor.headless.try".into(), "automatic".into());
         settings.roundtrip();
         assert_eq!(
             settings.events.settings.refused,
             [
-                ("monitor.try".into(), INVALID),
-                ("monitor.try".into(), INVALID)
+                ("monitor.headless.try".into(), INVALID),
+                ("monitor.headless.try".into(), INVALID)
             ]
         );
     });
@@ -303,8 +309,8 @@ fn the_panel_and_identify() {
         let mut shell = connect(shell);
         settings.roundtrip();
         shell.roundtrip();
-        assert_eq!(value(&settings, "monitor.connector"), "DP");
-        assert_eq!(value(&settings, "monitor.size_mm"), "1190x340");
+        assert_eq!(value(&settings, "monitor.headless.connector"), "DP");
+        assert_eq!(value(&settings, "monitor.headless.size_mm"), "1190x340");
         assert!(
             !shell
                 .events
@@ -330,9 +336,9 @@ fn the_panel_and_identify() {
         // A placeholder size and a strange name: empty.
         server.on_server(|h| h.server.state.set_panel("not a name!", (160, 90)));
         wait(&mut settings, "the panel again", |c| {
-            value(c, "monitor.size_mm").is_empty()
+            value(c, "monitor.headless.size_mm").is_empty()
         });
-        assert_eq!(value(&settings, "monitor.connector"), "");
+        assert_eq!(value(&settings, "monitor.headless.connector"), "");
     });
 }
 
@@ -365,7 +371,7 @@ fn a_tried_scale_goes_back_unless_kept_and_only_a_kept_scale_is_saved() {
         let mut shell = connect(shell);
         settings.roundtrip();
         shell.roundtrip();
-        assert_eq!(value(&settings, "monitor.scale"), "1");
+        assert_eq!(value(&settings, "monitor.headless.scale"), "1");
         let physical = on_server(&server, |h| {
             let o = h.server.state.output().cloned().unwrap();
             crate::output::physical_size(&o)
@@ -381,7 +387,7 @@ fn a_tried_scale_goes_back_unless_kept_and_only_a_kept_scale_is_saved() {
 
         // Refused: not one of the five, a percentage, the shell.
         for bad in ["1.3", "125%", "3", "", "1.50"] {
-            object.set("monitor.scale".into(), bad.into());
+            object.set("monitor.headless.scale".into(), bad.into());
         }
         settings.roundtrip();
         assert_eq!(settings.events.settings.refused.len(), 5);
@@ -391,25 +397,25 @@ fn a_tried_scale_goes_back_unless_kept_and_only_a_kept_scale_is_saved() {
                 .settings
                 .refused
                 .iter()
-                .all(|(k, r)| k == "monitor.scale" && *r == INVALID)
+                .all(|(k, r)| k == "monitor.headless.scale" && *r == INVALID)
         );
         let shell_object = shell.events.settings.object.clone().unwrap();
-        shell_object.set("monitor.scale".into(), "2".into());
+        shell_object.set("monitor.headless.scale".into(), "2".into());
         shell.roundtrip();
         assert_eq!(
             shell.events.settings.refused,
-            [("monitor.scale".into(), READ_ONLY)]
+            [("monitor.headless.scale".into(), READ_ONLY)]
         );
         assert_eq!(logical(&server).0, 1.0);
 
         // 1.5 on trial: the output at 1.5 (its logical size round(physical / 1.5)),
         // sent to every bound client; back to 1 by itself, nothing saved.
-        object.set("monitor.scale".into(), "1.5".into());
+        object.set("monitor.headless.scale".into(), "1.5".into());
         settings.roundtrip();
         shell.roundtrip();
         assert_eq!(value(&settings, "monitor.trial"), "on");
-        assert_eq!(value(&settings, "monitor.scale"), "1.5");
-        assert_eq!(value(&shell, "monitor.scale"), "1.5");
+        assert_eq!(value(&settings, "monitor.headless.scale"), "1.5");
+        assert_eq!(value(&shell, "monitor.headless.scale"), "1.5");
         let want = |s: f64| {
             (
                 s,
@@ -419,13 +425,13 @@ fn a_tried_scale_goes_back_unless_kept_and_only_a_kept_scale_is_saved() {
         };
         assert_eq!(logical(&server), want(1.5));
         // 1.75 during the trial still goes back to 1, the scale before the first try.
-        object.set("monitor.scale".into(), "1.75".into());
+        object.set("monitor.headless.scale".into(), "1.75".into());
         settings.roundtrip();
         assert_eq!(logical(&server), want(1.75));
         wait(&mut settings, "the trial ends", |s| {
             value(s, "monitor.trial") == "off"
         });
-        assert_eq!(value(&settings, "monitor.scale"), "1");
+        assert_eq!(value(&settings, "monitor.headless.scale"), "1");
         assert_eq!(logical(&server), want(1.0));
         assert!(
             !std::fs::read_to_string(&saved)
@@ -435,50 +441,50 @@ fn a_tried_scale_goes_back_unless_kept_and_only_a_kept_scale_is_saved() {
         );
 
         // Revert asked for at once.
-        object.set("monitor.scale".into(), "2".into());
+        object.set("monitor.headless.scale".into(), "2".into());
         object.set("monitor.trial".into(), "revert".into());
         settings.roundtrip();
-        assert_eq!(value(&settings, "monitor.scale"), "1");
+        assert_eq!(value(&settings, "monitor.headless.scale"), "1");
         assert_eq!(value(&settings, "monitor.trial"), "off");
 
         // 1.25 kept: saved, and the timer no longer goes back.
-        object.set("monitor.scale".into(), "1.25".into());
+        object.set("monitor.headless.scale".into(), "1.25".into());
         object.set("monitor.trial".into(), "keep".into());
         settings.roundtrip();
         assert_eq!(value(&settings, "monitor.trial"), "off");
         std::thread::sleep(Duration::from_millis(900));
         settings.roundtrip();
-        assert_eq!(value(&settings, "monitor.scale"), "1.25");
+        assert_eq!(value(&settings, "monitor.headless.scale"), "1.25");
         assert_eq!(logical(&server), want(1.25));
         let kept = std::fs::read_to_string(&saved).expect("the state file");
         assert!(kept.contains("monitor.scale=1.25\n"), "{kept}");
 
         // The scale in use set again: kept at once, no trial.
-        object.set("monitor.scale".into(), "1.25".into());
+        object.set("monitor.headless.scale".into(), "1.25".into());
         settings.roundtrip();
         assert_eq!(value(&settings, "monitor.trial"), "off");
 
         // A mode and a scale tried together go back together, each to what was kept.
-        object.set("monitor.try".into(), B.text());
-        object.set("monitor.scale".into(), "2".into());
+        object.set("monitor.headless.try".into(), B.text());
+        object.set("monitor.headless.scale".into(), "2".into());
         settings.roundtrip();
-        assert_eq!(value(&settings, "monitor.current"), B.text());
-        assert_eq!(value(&settings, "monitor.scale"), "2");
+        assert_eq!(value(&settings, "monitor.headless.current"), B.text());
+        assert_eq!(value(&settings, "monitor.headless.scale"), "2");
         wait(&mut settings, "the joint trial ends", |s| {
             value(s, "monitor.trial") == "off"
         });
-        assert_eq!(value(&settings, "monitor.current"), A.text());
-        assert_eq!(value(&settings, "monitor.scale"), "1.25");
+        assert_eq!(value(&settings, "monitor.headless.current"), A.text());
+        assert_eq!(value(&settings, "monitor.headless.scale"), "1.25");
         assert_eq!(
             calls.lock().unwrap()[..],
             [Change::Try(B), Change::Revert(A)]
         );
         // And are kept together.
-        object.set("monitor.try".into(), C.text());
-        object.set("monitor.scale".into(), "1.75".into());
+        object.set("monitor.headless.try".into(), C.text());
+        object.set("monitor.headless.scale".into(), "1.75".into());
         object.set("monitor.trial".into(), "keep".into());
         settings.roundtrip();
-        assert_eq!(value(&settings, "monitor.mode"), C.text());
+        assert_eq!(value(&settings, "monitor.headless.mode"), C.text());
         let kept = std::fs::read_to_string(&saved).expect("the state file");
         assert!(kept.contains("monitor.scale=1.75\n"), "{kept}");
         assert!(kept.contains("monitor.mode=1280x720@60000\n"), "{kept}");
@@ -497,7 +503,7 @@ fn nested_changes_the_scale() {
         let mut settings = connect(settings);
         settings.roundtrip();
         let object = settings.events.settings.object.clone().unwrap();
-        object.set("monitor.scale".into(), "1.75".into());
+        object.set("monitor.headless.scale".into(), "1.75".into());
         settings.roundtrip();
         assert!(settings.events.settings.refused.is_empty());
         assert_eq!(value(&settings, "monitor.trial"), "on");

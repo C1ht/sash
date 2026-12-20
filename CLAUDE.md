@@ -2820,6 +2820,27 @@ change this file without the owner's approval.
   non-primary outputs, a second GPU. Not verified on hardware until
   docs/multi-monitor-hardware.md is run by the owner.
 
+## Multi-monitor M4 (owner, 2026-12-20), as built
+
+- Keys under "monitors": `monitor.<connector>.position` ("x,y"; sash-wm normalises:
+  touching, no overlap, top left 0,0), `.logical` (sent), `.default_mode`, `.dock_position`
+  (a side another display touches is refused; if a later move shares it, the dock shows on a
+  free side and the choice is kept), `monitors.primary`; saved per connector for real
+  displays only. The plain `monitor.*` protocol keys are removed (state-file plain lines stay
+  for the primary).
+- An arrangement or main-display change applies at once, not on the trial. Numbers stay by
+  connector order. The global default layout and dock position (Desktop and dock) set every
+  display and clear per-display choices. The main display gets banners, the tray, the main
+  wallpaper and desktop items.
+- Settings > Displays: one display looks as before; with several, the arrangement drawn to
+  scale (click, drag with snapping, arrow keys), Main display, Dock position (free sides
+  only), Default layout, per display Resolution, Refresh rate, Scale, Orientation. Values:
+  docs/design.md "Displays, several" (PROPOSAL). Not built: "Move to display N" in the dock
+  menu (M4.3, waits on the owner: mockup 52). Open (owner): stronger unselected displays in
+  light mode.
+- Clipboard keeping: docs/clipboard-investigation.md written (2026-12-20), not decided, not
+  built.
+
 ## Drives everywhere (owner, 2026-12-19)
 
 - Files' Devices shows every block with a filesystem, internal partitions too, except system

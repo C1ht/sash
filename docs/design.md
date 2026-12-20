@@ -383,6 +383,26 @@ glass; the bar is the window glass (no separate bar tone), title 13/500.
   apart, 13 between them); the Hours sub-page "Night light hours" holds From and To,
   each a dropdown 110 wide whose menu is a long list (233, the search box); the hint
   says "Sash drives one display, so there is nothing to drag yet."
+- Displays, several (multi-monitor M4.2, 2026-12-20), PROPOSAL: with two or more
+  displays the arrangement card (the same 199, radius 13, raised, hairline) draws every
+  display at its place and logical size, scaled together to fit the card's width less
+  21 each side and 108 high, centred; each display inset 2 on every edge (4 between
+  neighbours), radius 8; the selected one as the one display is drawn (the accent at
+  14% inside a 2 px accent ring), the others the pressed overlay (8%) inside a
+  hairline ring; its number 21/600, and its "27 inch, main" line 13 secondary 2 below
+  only where the drawn display is at least 144 x 60 (the number from 34 high). The
+  hint becomes "Drag a display, or select it and use the arrow keys." A drag starts
+  after 4 px and snaps flush against a neighbour's side, its edges caught by the
+  neighbour's (starts, ends, centres) within 13 px of the drawing; an arrow key moves
+  the selected display 34 px of the drawing, then to the nearest flush place that way.
+  The section title is the selected display's ("Display 2", the note its inches and
+  connector); the group starts with Main display (a dropdown 180 of "Display N"; detail
+  "This one: banners, the tray and the desktop's icons show here" or "... show
+  there") and gains, after Orientation, Dock position (a dropdown 180 of only the
+  sides no other display touches, the detail naming the shared ones, e.g. "Not on the
+  right: another display is there") and Default layout (a dropdown 180, Tiled and
+  Floating; "How new workspaces on this display start"). No new colour, size or
+  radius: every value is one already in this entry or the design's tokens.
 - Identify, PROPOSAL (2026-12-16): the shell shows the display's number for 2 s: a
   card 144 x 144, radius 34, in the volume indicator's glass (opaque chrome with the
   glass off), the number 89/600 centred; centred on the screen on the top layer, no

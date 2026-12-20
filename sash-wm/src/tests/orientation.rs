@@ -350,8 +350,8 @@ fn a_tried_orientation_goes_back_unless_kept_and_only_a_kept_one_is_saved() {
         let mut shell = TestClient::from_connection(Connection::from_socket(shell).unwrap());
         settings.roundtrip();
         shell.roundtrip();
-        assert_eq!(value(&settings, "monitor.transform"), "normal");
-        assert_eq!(value(&shell, "monitor.transform"), "normal");
+        assert_eq!(value(&settings, "monitor.headless.transform"), "normal");
+        assert_eq!(value(&shell, "monitor.headless.transform"), "normal");
         let now = |server: &Remote| {
             ask(server, |h| {
                 let s = &h.server.state;
@@ -363,7 +363,7 @@ fn a_tried_orientation_goes_back_unless_kept_and_only_a_kept_one_is_saved() {
 
         // Refused: not one of the four, and the shell.
         for bad in ["", "Normal", "0", "45", "flipped", "90 "] {
-            object.set("monitor.transform".into(), bad.into());
+            object.set("monitor.headless.transform".into(), bad.into());
         }
         settings.roundtrip();
         assert_eq!(settings.events.settings.refused.len(), 6);
@@ -373,33 +373,33 @@ fn a_tried_orientation_goes_back_unless_kept_and_only_a_kept_one_is_saved() {
                 .settings
                 .refused
                 .iter()
-                .all(|(k, r)| k == "monitor.transform" && *r == INVALID)
+                .all(|(k, r)| k == "monitor.headless.transform" && *r == INVALID)
         );
         let shell_object = shell.events.settings.object.clone().unwrap();
-        shell_object.set("monitor.transform".into(), "90".into());
+        shell_object.set("monitor.headless.transform".into(), "90".into());
         shell.roundtrip();
         assert_eq!(
             shell.events.settings.refused,
-            [("monitor.transform".into(), READ_ONLY)]
+            [("monitor.headless.transform".into(), READ_ONLY)]
         );
         assert_eq!(now(&server), (Transform::Normal, 800, 600));
 
         // 90 on trial: portrait at once, sent to every bound client; 270 during the
         // trial still goes back to normal, by itself, nothing saved.
-        object.set("monitor.transform".into(), "90".into());
+        object.set("monitor.headless.transform".into(), "90".into());
         settings.roundtrip();
         shell.roundtrip();
         assert_eq!(value(&settings, "monitor.trial"), "on");
-        assert_eq!(value(&settings, "monitor.transform"), "90");
-        assert_eq!(value(&shell, "monitor.transform"), "90");
+        assert_eq!(value(&settings, "monitor.headless.transform"), "90");
+        assert_eq!(value(&shell, "monitor.headless.transform"), "90");
         assert_eq!(now(&server), (Transform::_90, 600, 800));
-        object.set("monitor.transform".into(), "270".into());
+        object.set("monitor.headless.transform".into(), "270".into());
         settings.roundtrip();
         assert_eq!(now(&server), (Transform::_270, 600, 800));
         wait(&mut settings, "the trial ends", |s| {
             value(s, "monitor.trial") == "off"
         });
-        assert_eq!(value(&settings, "monitor.transform"), "normal");
+        assert_eq!(value(&settings, "monitor.headless.transform"), "normal");
         assert_eq!(now(&server), (Transform::Normal, 800, 600));
         assert!(
             !std::fs::read_to_string(&saved)
@@ -409,43 +409,43 @@ fn a_tried_orientation_goes_back_unless_kept_and_only_a_kept_one_is_saved() {
         );
 
         // Revert asked for at once.
-        object.set("monitor.transform".into(), "180".into());
+        object.set("monitor.headless.transform".into(), "180".into());
         object.set("monitor.trial".into(), "revert".into());
         settings.roundtrip();
-        assert_eq!(value(&settings, "monitor.transform"), "normal");
+        assert_eq!(value(&settings, "monitor.headless.transform"), "normal");
         assert_eq!(value(&settings, "monitor.trial"), "off");
 
         // 180 kept: saved, and the timer no longer goes back.
-        object.set("monitor.transform".into(), "180".into());
+        object.set("monitor.headless.transform".into(), "180".into());
         object.set("monitor.trial".into(), "keep".into());
         settings.roundtrip();
         std::thread::sleep(Duration::from_millis(900));
         settings.roundtrip();
-        assert_eq!(value(&settings, "monitor.transform"), "180");
+        assert_eq!(value(&settings, "monitor.headless.transform"), "180");
         assert_eq!(now(&server), (Transform::_180, 800, 600));
         let kept = std::fs::read_to_string(&saved).expect("the state file");
         assert!(kept.contains("monitor.transform=180\n"), "{kept}");
 
         // The transform in use set again: kept at once, no trial.
-        object.set("monitor.transform".into(), "180".into());
+        object.set("monitor.headless.transform".into(), "180".into());
         settings.roundtrip();
         assert_eq!(value(&settings, "monitor.trial"), "off");
 
         // With the scale: tried together, back together (each to what was kept).
-        object.set("monitor.transform".into(), "90".into());
-        object.set("monitor.scale".into(), "1.5".into());
+        object.set("monitor.headless.transform".into(), "90".into());
+        object.set("monitor.headless.scale".into(), "1.5".into());
         settings.roundtrip();
         let want = logical_output_size((600, 800), 1.5);
         assert_eq!(now(&server), (Transform::_90, want.0, want.1));
         wait(&mut settings, "the joint trial ends", |s| {
             value(s, "monitor.trial") == "off"
         });
-        assert_eq!(value(&settings, "monitor.transform"), "180");
-        assert_eq!(value(&settings, "monitor.scale"), "1");
+        assert_eq!(value(&settings, "monitor.headless.transform"), "180");
+        assert_eq!(value(&settings, "monitor.headless.scale"), "1");
         assert_eq!(now(&server), (Transform::_180, 800, 600));
         // And kept together.
-        object.set("monitor.transform".into(), "270".into());
-        object.set("monitor.scale".into(), "2".into());
+        object.set("monitor.headless.transform".into(), "270".into());
+        object.set("monitor.headless.scale".into(), "2".into());
         object.set("monitor.trial".into(), "keep".into());
         settings.roundtrip();
         let kept = std::fs::read_to_string(&saved).expect("the state file");
@@ -470,7 +470,7 @@ fn nested_turns_the_output() {
         let mut settings = TestClient::from_connection(Connection::from_socket(settings).unwrap());
         settings.roundtrip();
         let object = settings.events.settings.object.clone().unwrap();
-        object.set("monitor.transform".into(), "270".into());
+        object.set("monitor.headless.transform".into(), "270".into());
         settings.roundtrip();
         assert!(settings.events.settings.refused.is_empty());
         assert_eq!(value(&settings, "monitor.trial"), "on");

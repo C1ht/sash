@@ -1422,17 +1422,18 @@ fn shows(app: &SettingsApp, name: &str) -> bool {
 fn displays_app() -> SettingsApp {
     let mut app = defaults();
     for (k, v) in [
+        ("monitors", "DP-1"),
         (
-            "monitor.modes",
+            "monitor.DP-1.modes",
             "5120x1440@239761,5120x1440@119986,5120x1440@59977,3840x1080@119974,\
              2560x1440@59951,1920x1080@60000",
         ),
-        ("monitor.current", "5120x1440@239761"),
-        ("monitor.recommended", "5120x1440@239761"),
+        ("monitor.DP-1.current", "5120x1440@239761"),
+        ("monitor.DP-1.recommended", "5120x1440@239761"),
         ("monitor.trial", "off"),
-        ("monitor.mode", "automatic"),
-        ("monitor.connector", "DP"),
-        ("monitor.size_mm", "1190x340"),
+        ("monitor.DP-1.mode", "automatic"),
+        ("monitor.DP-1.connector", "DP"),
+        ("monitor.DP-1.size_mm", "1190x340"),
     ] {
         app.values.insert(k.into(), v.into());
     }
@@ -1493,12 +1494,12 @@ fn displays_resolution_refresh_and_the_trial() {
     }
     let out = press_named(&mut app, "2560 × 1440");
     assert_eq!(
-        out.settings,
-        [("monitor.try", "2560x1440@59951".to_owned())]
+        out.display,
+        [("monitor.DP-1.try".to_owned(), "2560x1440@59951".to_owned())]
     );
     // sash-wm tried it: on trial.
     app.values
-        .insert("monitor.current".into(), "2560x1440@59951".into());
+        .insert("monitor.DP-1.current".into(), "2560x1440@59951".into());
     app.values.insert("monitor.trial".into(), "on".into());
     app.rebuild();
     // The focus ring's glide to the row's new place, finished.
@@ -1554,12 +1555,15 @@ fn displays_resolution_refresh_and_the_trial() {
     assert_eq!(out.settings, [("monitor.trial", "revert".to_owned())]);
 
     // Nested: the window's size, nothing to choose, no inches or connector.
-    app.values.insert("monitor.modes".into(), String::new());
     app.values
-        .insert("monitor.current".into(), "1280x800@0".into());
+        .insert("monitor.DP-1.modes".into(), String::new());
+    app.values
+        .insert("monitor.DP-1.current".into(), "1280x800@0".into());
     app.values.insert("monitor.trial".into(), "off".into());
-    app.values.insert("monitor.connector".into(), String::new());
-    app.values.insert("monitor.size_mm".into(), String::new());
+    app.values
+        .insert("monitor.DP-1.connector".into(), String::new());
+    app.values
+        .insert("monitor.DP-1.size_mm".into(), String::new());
     app.rebuild();
     let _ = draw(&mut app);
     let shown = texts(&app);
@@ -1580,7 +1584,8 @@ fn displays_resolution_refresh_and_the_trial() {
 #[test]
 fn displays_scale() {
     let mut app = displays_app();
-    app.values.insert("monitor.scale".into(), "1.25".into());
+    app.values
+        .insert("monitor.DP-1.scale".into(), "1.25".into());
     app.rebuild();
     let _ = draw(&mut app);
     assert!(texts(&app).iter().any(|t| t == "125%"));
@@ -1592,7 +1597,10 @@ fn displays_scale() {
     }
     assert!(app.ui.issues().is_empty(), "{:?}", app.ui.issues());
     let out = press_named(&mut app, "175%");
-    assert_eq!(out.settings, [("monitor.scale", "1.75".to_owned())]);
+    assert_eq!(
+        out.display,
+        [("monitor.DP-1.scale".to_owned(), "1.75".to_owned())]
+    );
     let _ = draw(&mut app);
     assert_eq!(
         app.ui.focused(),
@@ -1616,7 +1624,8 @@ fn displays_scale() {
 #[test]
 fn displays_orientation() {
     let mut app = displays_app();
-    app.values.insert("monitor.transform".into(), "180".into());
+    app.values
+        .insert("monitor.DP-1.transform".into(), "180".into());
     app.rebuild();
     let _ = draw(&mut app);
     assert!(texts(&app).iter().any(|t| t == "Landscape flipped"));
@@ -1638,7 +1647,10 @@ fn displays_orientation() {
     }
     assert!(app.ui.issues().is_empty(), "{:?}", app.ui.issues());
     let out = press_named(&mut app, "Portrait");
-    assert_eq!(out.settings, [("monitor.transform", "90".to_owned())]);
+    assert_eq!(
+        out.display,
+        [("monitor.DP-1.transform".to_owned(), "90".to_owned())]
+    );
     let _ = draw(&mut app);
     assert_eq!(
         app.ui.focused(),
@@ -1646,7 +1658,8 @@ fn displays_orientation() {
         "back on the dropdown"
     );
     // sash-wm's answer: the orientation in use, on trial.
-    app.values.insert("monitor.transform".into(), "90".into());
+    app.values
+        .insert("monitor.DP-1.transform".into(), "90".into());
     app.values.insert("monitor.trial".into(), "on".into());
     app.rebuild();
     let _ = draw(&mut app);
@@ -1666,7 +1679,10 @@ fn displays_orientation() {
         let _ = press_named(&mut app, "Orientation");
         let _ = draw(&mut app);
         let out = press_named(&mut app, label);
-        assert_eq!(out.settings, [("monitor.transform", value.to_owned())]);
+        assert_eq!(
+            out.display,
+            [("monitor.DP-1.transform".to_owned(), value.to_owned())]
+        );
     }
 }
 
@@ -1726,8 +1742,8 @@ fn displays_by_keyboard() {
     let chosen = app.ui.focused().unwrap();
     let out = press(&mut app, chosen);
     assert_eq!(
-        out.settings,
-        [("monitor.try", "5120x1440@119986".to_owned())]
+        out.display,
+        [("monitor.DP-1.try".to_owned(), "5120x1440@119986".to_owned())]
     );
     let _ = draw(&mut app);
     assert_eq!(app.ui.focused(), named(&app, "Refresh rate"));
@@ -1744,11 +1760,12 @@ fn displays_with_many_modes_fit() {
             .map(|i| format!("{}x{}@60000", 5120 - i * 64, 1440 - i * 16))
             .collect();
         for (k, v) in [
-            ("monitor.modes", modes.join(",")),
-            ("monitor.current", modes[0].clone()),
-            ("monitor.recommended", modes[0].clone()),
+            ("monitors", "DP-1".into()),
+            ("monitor.DP-1.modes", modes.join(",")),
+            ("monitor.DP-1.current", modes[0].clone()),
+            ("monitor.DP-1.recommended", modes[0].clone()),
             ("monitor.trial", "on".into()),
-            ("monitor.mode", "automatic".into()),
+            ("monitor.DP-1.mode", "automatic".into()),
         ] {
             app.values.insert(k.into(), v);
         }
@@ -2515,13 +2532,14 @@ fn every_search_result_outlines_its_row() {
             Page::Displays => {
                 let mut app = defaults();
                 for (k, v) in [
+                    ("monitors", "DP-1"),
                     (
-                        "monitor.modes",
+                        "monitor.DP-1.modes",
                         "1920x1080@60000,1920x1080@50000,1280x720@60000",
                     ),
-                    ("monitor.current", "1920x1080@60000"),
-                    ("monitor.recommended", "1920x1080@60000"),
-                    ("monitor.mode", "automatic"),
+                    ("monitor.DP-1.current", "1920x1080@60000"),
+                    ("monitor.DP-1.recommended", "1920x1080@60000"),
+                    ("monitor.DP-1.mode", "automatic"),
                 ] {
                     app.values.insert(k.into(), v.into());
                 }
@@ -3394,7 +3412,8 @@ fn small_window_goldens() {
 fn displays_at_fractional_scales() {
     for (scale, tag) in [(1.25f32, "1_25"), (1.75, "1_75")] {
         let mut app = displays_app();
-        app.values.insert("monitor.scale".into(), "1.75".into());
+        app.values
+            .insert("monitor.DP-1.scale".into(), "1.75".into());
         app.rebuild();
         let (w, h) = WINDOW;
         app.set_width(w);

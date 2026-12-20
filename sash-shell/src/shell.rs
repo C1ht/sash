@@ -235,6 +235,9 @@ pub struct Shell {
     /// the lock's surfaces on the other outputs.
     pub(crate) outputs: Vec<sash_ui::app::OutputInfo>,
     extra_wallpapers: Vec<(sash_ui::app::OutputId, SurfaceId)>,
+    /// The output the main wallpaper was made on, once a primary other than the first
+    /// moved it there (M4); None: made with no output (the first).
+    wallpaper_output: Option<sash_ui::app::OutputId>,
     lock_others: Vec<SurfaceId>,
     /// The clock on each other monitor's lock surface once configured (owner,
     /// 2026-12-20): the lock screen's idle view with the clock only.
@@ -709,6 +712,7 @@ impl Shell {
             wallpaper_surface: None,
             outputs: Vec::new(),
             extra_wallpapers: Vec::new(),
+            wallpaper_output: None,
             lock_others: Vec::new(),
             lock_clocks: HashMap::new(),
             lock_sizes: HashMap::new(),
@@ -727,10 +731,25 @@ impl Shell {
         }
     }
 
-    /// The outputs changed (multi-monitor M1): a wallpaper on each output but the first
-    /// (the main wallpaper's), and none on outputs that are gone.
+    /// The outputs changed (multi-monitor M1): a wallpaper on each output but the
+    /// primary's (the main wallpaper's, with the desktop items), and none on outputs
+    /// that are gone. Another primary chosen (M4) takes the main wallpaper.
     fn outputs_changed(&mut self, list: Vec<sash_ui::app::OutputInfo>, ctl: &mut Ctl) {
-        let main = list.first().map(|o| o.id);
+        let first = list.first().map(|o| o.id);
+        let main = list.iter().find(|o| o.primary).map(|o| o.id).or(first);
+        // The main wallpaper was made with no output (sash-wm's choice: the first at
+        // start) until a primary moved it.
+        let current = self.wallpaper_output.or(first);
+        if list.len() >= 2
+            && main != current
+            && let Some(old) = self.wallpaper_surface.take()
+        {
+            ctl.destroy(old);
+            let mut spec = wallpaper_spec();
+            spec.output = main;
+            self.wallpaper_surface = Some(ctl.create_layer(spec));
+            self.wallpaper_output = main;
+        }
         self.extra_wallpapers.retain(|(id, surface)| {
             let keep = Some(*id) != main && list.iter().any(|o| o.id == *id);
             if !keep {
@@ -738,7 +757,7 @@ impl Shell {
             }
             keep
         });
-        for output in list.iter().skip(1) {
+        for output in list.iter().filter(|o| Some(o.id) != main) {
             if self.extra_wallpapers.iter().any(|(id, _)| *id == output.id) {
                 continue;
             }
@@ -1411,7 +1430,8 @@ impl Shell {
         if let Some(media) = &self.lock.media {
             media.set_online(get("media.online") == "on");
         }
-        let side = dock::Side::parse(get("dock_position")).unwrap_or_default();
+        // The primary's dock's side (each dock has its own: `side_of_dock`, M4).
+        let side = self.side_of_dock(0);
         // The dock's icon size, whether it hides by itself and whether it shows the tray
         // (owner, 2026-12-16).
         let icon = dock::icon_size(get("dock.icon_size"));
@@ -1596,27 +1616,8 @@ impl Shell {
             }
             self.refresh_dock(ctl);
         }
-        if side != self.dock().side {
-            // New docks on the new edge (their layout turns with it).
-            self.close_menu(ctl);
-            self.close_popover(ctl);
-            self.drag = None;
-            self.icon_rects.clear();
-            for slot in &mut self.docks {
-                if let Some(surface) = slot.surface.take() {
-                    self.blurred.remove(&surface);
-                    ctl.destroy(surface);
-                }
-                slot.dock = slot.dock.remade(side, icon);
-                slot.size = (0, 0);
-            }
-            self.refresh_dock(ctl);
-            for k in 0..self.docks.len() {
-                self.make_dock_surface(k, ctl);
-            }
-            if self.launcher_open {
-                self.close_launcher(ctl);
-            }
+        if (0..self.docks.len()).any(|k| self.side_of_dock(k) != self.docks[k].dock.side) {
+            self.sync_dock_sides(ctl);
         } else if icon != self.dock().icon() {
             // Another icon size: the same surfaces, a new size and zone (refresh_dock);
             // menus and popovers placed over the old tiles close.
@@ -1625,7 +1626,7 @@ impl Shell {
             self.drag = None;
             self.icon_rects.clear();
             for slot in &mut self.docks {
-                slot.dock = slot.dock.remade(side, icon);
+                slot.dock = slot.dock.remade(slot.dock.side, icon);
                 slot.size = (0, 0);
             }
             self.refresh_dock(ctl);
@@ -1634,7 +1635,7 @@ impl Shell {
                     && let Some(surface) = slot.surface
                 {
                     // Still off the edge at its new thickness.
-                    ctl.set_margins(surface, on_edge(side, -slot.dock.height()));
+                    ctl.set_margins(surface, on_edge(slot.dock.side, -slot.dock.height()));
                 }
             }
         }

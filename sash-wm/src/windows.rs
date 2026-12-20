@@ -194,8 +194,9 @@ struct Retile {
 }
 
 pub struct Windows {
-    /// The monitors in arrangement order (monitors.rs); never empty. The first is the
-    /// primary. `Windows` dereferences to the focus monitor (or the monitor being
+    /// The monitors in arrangement order (monitors.rs: the connector order; their
+    /// numbers); never empty. The primary is `primary_name`'s, else the first.
+    /// `Windows` dereferences to the focus monitor (or the monitor being
     /// drawn), so `windows.layout` is its workspaces.
     monitors: Vec<crate::monitors::Monitor>,
     /// The monitor holding the keyboard-focused window (monitors.rs).
@@ -214,6 +215,12 @@ pub struct Windows {
     departed: Vec<Departed>,
     /// The next hotplug tag for a workspace (`MonitorLayout::home`).
     next_home: u64,
+    /// Multi-monitor M4.1: the origin chosen for each output (by its name), kept for
+    /// the session; the arrangement is normalised from them (monitors.rs). An output
+    /// without one goes to the right of the others.
+    wanted_origins: Vec<(String, (i32, i32))>,
+    /// The output chosen as the primary (`monitors.primary`), if it is connected.
+    primary_name: Option<String>,
     list: Vec<Managed>,
     next_id: u64,
     /// The drag in progress.
@@ -276,6 +283,8 @@ impl Windows {
             focus_stamp: 0,
             departed: Vec::new(),
             next_home: 1,
+            wanted_origins: Vec::new(),
+            primary_name: None,
             list: Vec::new(),
             next_id: 1,
             drag: None,
@@ -321,9 +330,50 @@ impl Windows {
         &mut self.monitors[index]
     }
 
-    /// The primary monitor (the first in the arrangement).
+    /// The primary monitor: the one chosen (`monitors.primary`, M4.1) while it is
+    /// connected, else the first in the arrangement.
     pub fn primary(&self) -> &crate::monitors::Monitor {
-        &self.monitors[0]
+        &self.monitors[self.primary_index()]
+    }
+
+    /// The primary monitor's index.
+    pub fn primary_index(&self) -> usize {
+        self.primary_name
+            .as_deref()
+            .and_then(|name| self.index_named(name))
+            .unwrap_or(0)
+    }
+
+    /// The index of the monitor whose output is `name`.
+    pub fn index_named(&self, name: &str) -> Option<usize> {
+        self.monitors
+            .iter()
+            .position(|m| m.output.as_ref().is_some_and(|o| o.name() == name))
+    }
+
+    /// Chooses the primary by its output's name (None: the first). Returns whether
+    /// the primary changed.
+    pub fn set_primary_name(&mut self, name: Option<String>) -> bool {
+        let before = self.primary_index();
+        self.primary_name = name;
+        self.primary_index() != before
+    }
+
+    /// The origin wanted for output `name` (M4.1), if one was chosen.
+    pub fn wanted_origin(&self, name: &str) -> Option<(i32, i32)> {
+        self.wanted_origins
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, o)| *o)
+    }
+
+    /// Chooses output `name`'s origin (None: forgotten); applied by the next
+    /// `rearrange_monitors`.
+    pub fn set_wanted_origin(&mut self, name: &str, origin: Option<(i32, i32)>) {
+        self.wanted_origins.retain(|(n, _)| n != name);
+        if let Some(origin) = origin {
+            self.wanted_origins.push((name.to_owned(), origin));
+        }
     }
 
     /// The focus monitor's index.
@@ -560,7 +610,12 @@ impl Windows {
         if self.monitors.len() <= 1 || m >= self.monitors.len() {
             return None;
         }
-        let to = if m == 0 { 1 } else { 0 };
+        let primary = self.primary_index();
+        let to = if m == primary {
+            if m == 0 { 1 } else { 0 }
+        } else {
+            primary
+        };
         let (mut used, shown_at) = self.monitors[m].layout.take_used();
         let mut homes = Vec::new();
         for layout in &mut used {
@@ -706,15 +761,38 @@ impl Windows {
         true
     }
 
-    /// Places every monitor again, left to right in arrangement order, tops aligned
-    /// (sizes changed). Returns whether an origin moved.
+    /// Places every monitor again (sizes or wanted origins changed): with no origin
+    /// chosen, left to right in arrangement order, tops aligned (M1); else each at its
+    /// chosen origin, normalised to touch with no overlap (M4.1, monitors.rs). Returns
+    /// whether an origin moved.
     pub(crate) fn rearrange_monitors(&mut self) -> bool {
+        self.rearrange_monitors_moving(None)
+    }
+
+    /// `rearrange_monitors`, with monitor `moved` (just given a new origin) placed
+    /// last, so the others keep their places and it adapts to them.
+    pub(crate) fn rearrange_monitors_moving(&mut self, moved: Option<usize>) -> bool {
         let sizes: Vec<(i32, i32)> = self
             .monitors
             .iter()
             .map(|m| (m.local.w, m.local.h))
             .collect();
-        let origins = crate::monitors::arrange_left_to_right(&sizes);
+        let wanted: Vec<Option<(i32, i32)>> = self
+            .monitors
+            .iter()
+            .map(|m| {
+                m.output
+                    .as_ref()
+                    .and_then(|o| self.wanted_origin(&o.name()))
+            })
+            .collect();
+        let origins = if wanted.iter().all(Option::is_none) {
+            crate::monitors::arrange_left_to_right(&sizes)
+        } else {
+            let mut order: Vec<usize> = (0..sizes.len()).filter(|i| Some(*i) != moved).collect();
+            order.extend(moved);
+            crate::monitors::normalize_arrangement(&sizes, &wanted, &order)
+        };
         let mut moved = false;
         for (m, origin) in self.monitors.iter_mut().zip(origins) {
             moved |= m.origin != origin;
@@ -1292,18 +1370,24 @@ impl Sash {
         }
         let layout = &monitor.layout;
         let changed = layout.output() != output || layout.area() != arrangement.usable;
+        let resized = layout.output() != output;
         record_context!(self, "output size");
         let monitor = self.windows.monitor_mut(m);
         monitor.layout.set_geometry(output, arrangement.usable);
         monitor.local = output;
         monitor.layer_surfaces = surfaces;
         monitor.arrangement = arrangement;
-        if self.windows.rearrange_monitors() {
+        let moved = self.windows.rearrange_monitors();
+        if moved {
             self.map_outputs();
         }
         self.arrange();
         if changed {
             self.reconstrain_popups(true);
+        }
+        // Settings' drawing and the docks' sides follow the arrangement (M4.1).
+        if moved || resized {
+            self.send_arrangement();
         }
     }
 

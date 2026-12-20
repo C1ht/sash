@@ -161,7 +161,7 @@ impl Sash {
             Kind::Window => vec![window.and_then(|w| self.windows.monitor_of(w)).unwrap_or(0)],
             Kind::Region if id == 0 => (0..self.windows.monitors().len()).collect(),
             Kind::Screen if id == 0 => vec![self.windows.active_monitor()],
-            _ => vec![0],
+            _ => vec![self.windows.primary_index()],
         };
         for m in monitors {
             self.want_screenshot_of(id, kind, window, m, false);

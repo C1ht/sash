@@ -4,8 +4,8 @@
 //! with two outputs and a stand-in backend: Settings sees the connectors and every
 //! display's keys; `monitor.<connector>.try`, `.scale` and `.transform` change only that
 //! display; one trial covers every display changed and goes back or is kept as a whole;
-//! a kept value is saved per connector for real displays (the plain keys stay the
-//! primary's alias); the state file's per-connector lines are checked and capped; the
+//! a kept value is saved per connector for real displays (the plain values stay
+//! in the state file for the primary; M4 took the plain keys out of the protocol); the state file's per-connector lines are checked and capped; the
 //! plain values move to the primary's connector once; a display plugged in again gets
 //! its kept scale.
 
@@ -144,14 +144,14 @@ fn every_display_has_its_keys_and_one_trial_covers_them() {
         // changes for its keys.
         object.set("monitor.DP-1.try".into(), B.text());
         object.set("monitor.DP-1.scale".into(), "1.5".into());
-        object.set("monitor.scale".into(), "2".into());
+        object.set("monitor.headless.scale".into(), "2".into());
         settings.roundtrip();
         assert_eq!(value(&settings, "monitor.trial"), "on");
         assert_eq!(value(&settings, "monitor.DP-1.current"), B.text());
         assert_eq!(
-            value(&settings, "monitor.current"),
+            value(&settings, "monitor.headless.current"),
             A.text(),
-            "the primary's alias"
+            "the primary's mode is not on trial"
         );
         assert_eq!(value(&settings, "monitor.headless.scale"), "2");
         assert_eq!(value(&settings, "monitor.DP-1.scale"), "1.5");
@@ -175,13 +175,13 @@ fn every_display_has_its_keys_and_one_trial_covers_them() {
         // a real display) as the plain values only.
         object.set("monitor.DP-1.try".into(), B.text());
         object.set("monitor.DP-1.transform".into(), "90".into());
-        object.set("monitor.scale".into(), "1.25".into());
+        object.set("monitor.headless.scale".into(), "1.25".into());
         object.set("monitor.trial".into(), "keep".into());
         settings.roundtrip();
         assert_eq!(value(&settings, "monitor.trial"), "off");
         assert_eq!(value(&settings, "monitor.DP-1.mode"), B.text());
         assert_eq!(value(&settings, "monitor.DP-1.transform"), "90");
-        assert_eq!(value(&settings, "monitor.mode"), "automatic");
+        assert_eq!(value(&settings, "monitor.headless.mode"), "automatic");
         let kept = std::fs::read_to_string(&saved).expect("the state file");
         assert!(
             kept.contains("monitor.DP-1.mode=1920x1080@144000\n"),
