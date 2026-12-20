@@ -30,6 +30,7 @@
 
 mod cache;
 pub mod fonts;
+pub mod markup;
 mod raster;
 mod shape;
 mod untrusted;
@@ -37,6 +38,7 @@ mod untrusted;
 pub use raster::Image;
 pub use shape::Line;
 
+pub use markup::{Marks, Segment, StyledText};
 pub use untrusted::ClientText;
 
 /// The byte offsets where the user-perceived characters (grapheme clusters, as the
@@ -97,7 +99,14 @@ pub struct Style {
     /// Extra space after each cluster, in logical pixels (negative: tighter), as CSS
     /// letter-spacing.
     pub tracking: f32,
+    /// Slanted (a synthetic italic: the bundled faces have no italic): each glyph's
+    /// outline is sheared by [`SLANT_DEGREES`] when it is rasterised. Shaping and
+    /// measurement are those of the upright text.
+    pub slant: bool,
 }
+
+/// The shear of a slanted style (a notification body's `<i>`; owner, 2026-12-20).
+pub const SLANT_DEGREES: f32 = 12.0;
 
 impl Default for Style {
     fn default() -> Self {
@@ -113,6 +122,7 @@ impl Style {
             weight,
             family: Family::Manrope,
             tracking: 0.0,
+            slant: false,
         }
     }
 
@@ -138,6 +148,7 @@ impl Style {
             weight: self.weight.clamp(low, high),
             family: self.family,
             tracking,
+            slant: self.slant,
         }
     }
 }
@@ -253,6 +264,122 @@ impl TextStack {
             text.was_cut(),
         ));
         lines
+    }
+
+    /// `text` broken into lines as [`TextStack::wrap`] does, each line in pieces of
+    /// one [`Marks`] (bold pieces at `bold_weight`, slanted ones slanted; underline is
+    /// the caller's). Widths are measured piece by piece. The last line holds the rest,
+    /// cut after the first piece that does not fit: the caller draws every piece at its
+    /// width and the last one cut to what is left, with an ellipsis.
+    pub fn wrap_styled(
+        &mut self,
+        text: &StyledText,
+        style: Style,
+        bold_weight: u16,
+        width: f32,
+        max_lines: usize,
+    ) -> Vec<Vec<Segment>> {
+        let s = text.str();
+        let mut lines = Vec::new();
+        let mut pos = s.len() - s.trim_start_matches(' ').len();
+        if max_lines == 0 || s[pos..].trim().is_empty() {
+            return lines;
+        }
+        let style = style.sanitized();
+        let fits_width = width.is_finite() && width > 0.0;
+        while lines.len() + 1 < max_lines && fits_width {
+            let rest = &s[pos..];
+            let mut end = None;
+            for (at, _) in rest
+                .match_indices(' ')
+                .chain(std::iter::once((rest.len(), "")))
+            {
+                let candidate = rest[..at].trim_end_matches(' ');
+                if candidate.is_empty() {
+                    continue;
+                }
+                let w: f32 = self
+                    .styled_pieces(text, pos, pos + candidate.len(), style, bold_weight)
+                    .iter()
+                    .map(|p| p.width)
+                    .sum();
+                if w > width && end.is_some() {
+                    break;
+                }
+                end = Some(at);
+                if w > width {
+                    break;
+                }
+            }
+            let Some(at) = end else { break };
+            if at >= rest.len() {
+                break;
+            }
+            let line_end = pos + rest[..at].trim_end_matches(' ').len();
+            lines.push(self.styled_pieces(text, pos, line_end, style, bold_weight));
+            pos += at;
+            pos += s[pos..].len() - s[pos..].trim_start_matches(' ').len();
+            if pos >= s.len() {
+                return lines;
+            }
+        }
+        let end = pos + s[pos..].trim_end_matches(' ').len();
+        let mut last = self.styled_pieces(text, pos, end, style, bold_weight);
+        let mut used = 0.0;
+        let mut keep = last.len();
+        for (i, piece) in last.iter().enumerate() {
+            used += piece.width;
+            if fits_width && used > width {
+                keep = i + 1;
+                break;
+            }
+        }
+        let cut = keep < last.len() || text.text().was_cut();
+        last.truncate(keep);
+        if let Some(piece) = last.last_mut() {
+            piece.text = ClientText::from_parts(piece.text.as_str(), cut);
+        }
+        lines.push(last);
+        lines
+    }
+
+    /// The pieces of `text[start..end]`, one per run of marks, measured.
+    fn styled_pieces(
+        &mut self,
+        text: &StyledText,
+        start: usize,
+        end: usize,
+        style: Style,
+        bold_weight: u16,
+    ) -> Vec<Segment> {
+        text.pieces(start, end)
+            .into_iter()
+            .map(|(a, b, marks)| {
+                let piece = Style {
+                    weight: if marks.bold {
+                        bold_weight
+                    } else {
+                        style.weight
+                    },
+                    slant: marks.italic,
+                    ..style
+                };
+                let width = shape::line(
+                    &mut self.fonts,
+                    &mut self.shaper,
+                    &text.str()[a..b],
+                    false,
+                    piece.sanitized(),
+                    None,
+                )
+                .width();
+                Segment {
+                    text: ClientText::from_parts(&text.str()[a..b], false),
+                    marks,
+                    width,
+                }
+            })
+            .collect()
     }
 
     /// Rasterises `line` at `scale` in `color` (RGBA, straight alpha) to a premultiplied

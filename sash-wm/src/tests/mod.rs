@@ -29,6 +29,7 @@ mod gtk_glyphs;
 mod gtk_probe;
 mod harness;
 mod hotplug;
+mod input_region;
 mod kde_decoration;
 mod launcher_dock;
 mod layer_shell;

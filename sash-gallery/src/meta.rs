@@ -53,6 +53,96 @@ pub struct Camera {
     pub aperture: Option<String>,
     pub shutter: Option<String>,
     pub iso: Option<String>,
+    /// "Fujifilm X-T5" (the make left out when the model starts with it).
+    pub camera: Option<String>,
+    pub lens: Option<String>,
+    /// "Fired", "Did not fire".
+    pub flash: Option<&'static str>,
+    /// "Auto", "Manual".
+    pub white_balance: Option<&'static str>,
+    pub software: Option<String>,
+    /// "sRGB", "Uncalibrated".
+    pub colour_space: Option<&'static str>,
+    /// Where it was taken: personal data, shown as text only, never logged or sent.
+    pub location: Option<Location>,
+}
+
+/// GPS coordinates from EXIF, in degrees (north and east positive), and the altitude in
+/// metres when the camera wrote it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Location {
+    pub latitude: f64,
+    pub longitude: f64,
+    pub altitude: Option<f64>,
+}
+
+impl Eq for Location {}
+
+impl Location {
+    /// "55.67610° N, 12.56830° E".
+    pub fn text(&self) -> String {
+        let ns = if self.latitude < 0.0 { 'S' } else { 'N' };
+        let ew = if self.longitude < 0.0 { 'W' } else { 'E' };
+        format!(
+            "{:.5}\u{b0} {ns}, {:.5}\u{b0} {ew}",
+            self.latitude.abs(),
+            self.longitude.abs()
+        )
+    }
+
+    /// "12 m", "-3 m".
+    pub fn altitude_text(&self) -> Option<String> {
+        self.altitude.map(|a| format!("{} m", a.round() as i64))
+    }
+}
+
+/// Text a camera wrote (client text): control characters and NULs out, trimmed, at most
+/// 128 bytes; None when nothing is left.
+fn exif_text(value: &Value) -> Option<String> {
+    let Value::Ascii(parts) = value else {
+        return None;
+    };
+    let raw: Vec<u8> = parts.iter().flatten().copied().take(256).collect();
+    let text: String = String::from_utf8_lossy(&raw)
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect();
+    let mut text = text.trim().to_owned();
+    if text.len() > 128 {
+        let mut cut = 128;
+        while !text.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        text.truncate(cut);
+    }
+    (!text.is_empty()).then_some(text)
+}
+
+/// The orientation in words; None for 1 (as stored).
+pub fn orientation_text(o: u16) -> Option<&'static str> {
+    match o {
+        2 => Some("Mirrored"),
+        3 => Some("Turned 180\u{b0}"),
+        4 => Some("Mirrored, turned 180\u{b0}"),
+        5 => Some("Mirrored, turned 90\u{b0}"),
+        6 => Some("Turned 90\u{b0} clockwise"),
+        7 => Some("Mirrored, turned 270\u{b0}"),
+        8 => Some("Turned 90\u{b0} anticlockwise"),
+        _ => None,
+    }
+}
+
+/// "17.5 MP" (a decimal under 10, else whole).
+pub fn megapixels(size: (u32, u32)) -> Option<String> {
+    let mp = f64::from(size.0) * f64::from(size.1) / 1_000_000.0;
+    if mp < 0.05 {
+        return None;
+    }
+    Some(if mp < 10.0 {
+        format!("{mp:.1} MP")
+    } else {
+        format!("{} MP", mp.round() as u64)
+    })
 }
 
 /// The size in pixels a PNG's or JPEG's header gives, as stored (before the EXIF
@@ -176,6 +266,70 @@ fn from_exif(e: &exif::Exif) -> Camera {
         .and_then(|v| v.get_uint(0))
         .filter(|i| *i > 0)
         .map(|i| i.to_string());
+    let text = |tag| field(tag).and_then(exif_text);
+    let camera = match (text(Tag::Make), text(Tag::Model)) {
+        (Some(make), Some(model)) => {
+            let first = make.split_whitespace().next().unwrap_or("").to_lowercase();
+            if !first.is_empty() && model.to_lowercase().starts_with(&first) {
+                Some(model)
+            } else {
+                Some(format!("{make} {model}"))
+            }
+        }
+        (make, model) => model.or(make),
+    };
+    let lens = text(Tag::LensModel);
+    let flash = field(Tag::Flash)
+        .and_then(|v| v.get_uint(0))
+        .map(|f| if f & 1 == 1 { "Fired" } else { "Did not fire" });
+    let white_balance = field(Tag::WhiteBalance)
+        .and_then(|v| v.get_uint(0))
+        .and_then(|w| match w {
+            0 => Some("Auto"),
+            1 => Some("Manual"),
+            _ => None,
+        });
+    let software = text(Tag::Software);
+    let colour_space = field(Tag::ColorSpace)
+        .and_then(|v| v.get_uint(0))
+        .and_then(|c| match c {
+            1 => Some("sRGB"),
+            2 => Some("Adobe RGB"),
+            0xFFFF => Some("Uncalibrated"),
+            _ => None,
+        });
+    let degrees = |tag, reference, negative: u8| {
+        let Some(Value::Rational(v)) = field(tag) else {
+            return None;
+        };
+        if v.len() < 3 || v.iter().take(3).any(|r| r.denom == 0) {
+            return None;
+        }
+        let d = v[0].to_f64() + v[1].to_f64() / 60.0 + v[2].to_f64() / 3600.0;
+        let sign = match field(reference) {
+            Some(Value::Ascii(r)) if r.first().and_then(|r| r.first()) == Some(&negative) => -1.0,
+            _ => 1.0,
+        };
+        Some(sign * d)
+    };
+    let location = match (
+        degrees(Tag::GPSLatitude, Tag::GPSLatitudeRef, b'S'),
+        degrees(Tag::GPSLongitude, Tag::GPSLongitudeRef, b'W'),
+    ) {
+        (Some(latitude), Some(longitude)) if latitude.abs() <= 90.0 && longitude.abs() <= 180.0 => {
+            let below =
+                matches!(field(Tag::GPSAltitudeRef), Some(Value::Byte(b)) if b.first() == Some(&1));
+            let altitude = rational(Tag::GPSAltitude)
+                .filter(|a| a.is_finite() && *a < 100_000.0)
+                .map(|a| if below { -a } else { a });
+            Some(Location {
+                latitude,
+                longitude,
+                altitude,
+            })
+        }
+        _ => None,
+    };
     Camera {
         taken,
         orientation,
@@ -183,6 +337,13 @@ fn from_exif(e: &exif::Exif) -> Camera {
         aperture,
         shutter,
         iso,
+        camera,
+        lens,
+        flash,
+        white_balance,
+        software,
+        colour_space,
+        location,
     }
 }
 

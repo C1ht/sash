@@ -179,6 +179,10 @@ pub struct Settings {
     /// `desktop.icons`, on or off, default on). The shell applies it; sash-wm only
     /// keeps it (and gives the desktop the keyboard on mod+D only while it is on).
     pub desktop_icons: bool,
+    /// A short sound when a toast comes in (owner, 2026-12-20: key
+    /// `notifications.sounds`, on or off, default on). The shell plays it; sash-wm only
+    /// keeps it.
+    pub notification_sounds: bool,
     /// What apps may use through the portals (owner, 2026-12-16: keys
     /// `privacy.location`, `privacy.camera`, `privacy.microphone`, on or off, default
     /// on). The shell's portal Lockdown backend applies them (off disables that portal
@@ -259,6 +263,7 @@ impl Default for Settings {
             calculator_online: true,
             media_online: true,
             desktop_icons: true,
+            notification_sounds: true,
             privacy_location: true,
             privacy_camera: true,
             privacy_microphone: true,
@@ -287,7 +292,7 @@ impl Default for Settings {
 }
 
 /// Every key, in the order they are sent.
-pub const KEYS: [&str; 53] = [
+pub const KEYS: [&str; 54] = [
     "appearance",
     "accent",
     "effects.dim",
@@ -319,6 +324,7 @@ pub const KEYS: [&str; 53] = [
     "calculator.online",
     "media.online",
     "desktop.icons",
+    "notifications.sounds",
     "privacy.location",
     "privacy.camera",
     "privacy.microphone",
@@ -769,6 +775,7 @@ impl Settings {
             "calculator.online" => on_off(self.calculator_online),
             "media.online" => on_off(self.media_online),
             "desktop.icons" => on_off(self.desktop_icons),
+            "notifications.sounds" => on_off(self.notification_sounds),
             "privacy.location" => on_off(self.privacy_location),
             "privacy.camera" => on_off(self.privacy_camera),
             "privacy.microphone" => on_off(self.privacy_microphone),
@@ -872,6 +879,9 @@ impl Settings {
             "calculator.online" => self.calculator_online = parse_on_off(value).ok_or(invalid)?,
             "media.online" => self.media_online = parse_on_off(value).ok_or(invalid)?,
             "desktop.icons" => self.desktop_icons = parse_on_off(value).ok_or(invalid)?,
+            "notifications.sounds" => {
+                self.notification_sounds = parse_on_off(value).ok_or(invalid)?
+            }
             "accessibility.screen_reader" => {
                 self.screen_reader = parse_on_off(value).ok_or(invalid)?
             }
@@ -1851,6 +1861,8 @@ mod tests {
             ("media.online", ""),
             ("desktop.icons", "yes"),
             ("desktop.icons", ""),
+            ("notifications.sounds", "yes"),
+            ("notifications.sounds", ""),
             ("privacy.location", "yes"),
             ("privacy.location", ""),
             ("privacy.camera", "true"),

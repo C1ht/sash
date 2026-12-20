@@ -27,8 +27,11 @@ pub const MAX_DEPTH: usize = 8;
 pub const MAX_ENTRIES: usize = 400_000;
 pub const MAX_ITEMS: usize = 100_000;
 
-/// The video files listed (shown, not yet played: docs/plan.md "Gallery").
-const VIDEO_EXTENSIONS: [&str; 6] = ["mp4", "m4v", "mkv", "webm", "mov", "avi"];
+/// The video files listed (played through GStreamer: docs/plan.md "Gallery video").
+pub const VIDEO_EXTENSIONS: [&str; 20] = [
+    "mp4", "m4v", "mkv", "webm", "mov", "avi", "mpg", "mpeg", "m2v", "vob", "ogv", "3gp", "3g2",
+    "ts", "m2ts", "mts", "flv", "wmv", "asf", "divx",
+];
 const PICTURE_EXTENSIONS: [&str; 3] = ["jpg", "jpeg", "png"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -128,6 +131,44 @@ pub fn item(path: &Path, root: usize, sub: Option<OsString>) -> Option<Item> {
         size,
         bytes: meta.len(),
         camera,
+    })
+}
+
+/// What a file given by path is (Files, the desktop, the command line): as `item`, else
+/// any other regular file as a video, so GStreamer decides whether it plays (and the
+/// viewer says calmly when it does not) instead of nothing happening.
+pub fn opened(path: &Path) -> Option<Item> {
+    if let Some(item) = item(path, 0, None) {
+        return Some(item);
+    }
+    // A link (a file on the desktop that points into ~/Videos): what it points at,
+    // shown under the name it was opened by. The library's walk never follows links.
+    if let Ok(target) = std::fs::canonicalize(path)
+        && target != path
+        && let Some(mut item) = item(&target, 0, None)
+    {
+        item.path = path.to_path_buf();
+        return Some(item);
+    }
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    let modified = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .and_then(|d| Civil::from_unix(d.as_secs() as i64))
+        .unwrap_or_default();
+    Some(Item {
+        path: path.to_path_buf(),
+        root: 0,
+        sub: None,
+        kind: Kind::Video,
+        taken: modified,
+        size: (0, 0),
+        bytes: meta.len(),
+        camera: Camera::default(),
     })
 }
 
@@ -434,5 +475,32 @@ mod tests {
             "~/Pictures/Camera"
         );
         assert_eq!(folder_text(Path::new("/srv/x.jpg"), Some(home)), "/srv");
+    }
+
+    #[test]
+    fn a_file_opened_from_elsewhere_is_shown() {
+        let dir = std::env::temp_dir().join(format!("sash-gallery-opened-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // A known video extension, an unknown one (shown as a video the viewer says
+        // it cannot play) and a link to a video under the name it was opened by.
+        let mkv = dir.join("clip.MKV");
+        std::fs::write(&mkv, b"x").unwrap();
+        assert_eq!(opened(&mkv).map(|i| i.kind), Some(Kind::Video));
+        let odd = dir.join("clip.unknownext");
+        std::fs::write(&odd, b"x").unwrap();
+        assert_eq!(opened(&odd).map(|i| i.kind), Some(Kind::Video));
+        let link = dir.join("link-name");
+        std::os::unix::fs::symlink(&mkv, &link).unwrap();
+        let item = opened(&link).expect("through the link");
+        assert_eq!(item.path, link);
+        assert_eq!(item.kind, Kind::Video);
+        // A folder or nothing at all: not opened.
+        assert!(opened(&dir).is_none());
+        assert!(opened(&dir.join("missing.mp4")).is_none());
+        for ext in VIDEO_EXTENSIONS {
+            assert_eq!(ext, ext.to_ascii_lowercase());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

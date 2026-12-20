@@ -9,9 +9,11 @@
 //! they send notifications (X-GNOME-UsesNotifications), then the rest; nothing records
 //! which apps sent one. App names are client text, never logged.
 //!
+//! Sounds (`notifications.sounds`; owner, 2026-12-20): one switch, on by default.
+//!
 //! Not built (for the owner): Do not disturb on a schedule ("Turn it on by itself": a
-//! new setting), the toasts' place and time (fixed: top right, 5 s), and sounds (Sash
-//! plays none, so no rule or switch offers one).
+//! new setting) and the toasts' place and time (fixed: top right, 5 s unless the app
+//! asks, within 2 to 30 s).
 
 use sash_shell::notifications::{Rule, rules, rules_value};
 use sash_ui::controls::{self, MenuItem};
@@ -25,6 +27,13 @@ pub(super) const DND: Switch = Switch {
     key: "notifications.dnd",
     title: "Do not disturb",
     detail: "Toasts stay quiet and wait in the panel",
+};
+
+/// A sound when a toast comes in (never for low urgency or during Do not disturb).
+pub(super) const SOUNDS: Switch = Switch {
+    key: "notifications.sounds",
+    title: "Sounds",
+    detail: "A short sound when a toast comes in",
 };
 
 /// The rules an app can have, as the menu names them (the default first).
@@ -196,6 +205,8 @@ impl SettingsApp {
             self.ui
                 .add(row, Node::label(value).level(TextLevel::Secondary));
         }
+        self.ui.add(group, hairline());
+        self.switch(group, &SOUNDS);
         self.apps_section(column);
         if let Some(note) = self.own.notifications.note {
             self.ui.add(column, space(10));

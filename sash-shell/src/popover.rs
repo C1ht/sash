@@ -18,10 +18,11 @@
 //! and restart ask first, as in the launcher).
 //!
 //! The calendar: the time, the date, the ISO week and the time zone's city; the month
-//! with week numbers, today marked; the notifications (B4b, in the agenda's place
-//! while no calendar source exists): newest first, three to a page, each with a
-//! close button, and Clear all; Open Calendar starts a calendar app if one is
-//! installed.
+//! with week numbers, today marked; the notifications (mockup 58, in the agenda's
+//! place while no calendar source exists): critical first, then the newest, as cards
+//! that scroll inside the popover; several from one app pile under the newest and
+//! open into a group; each card has Clear, and the header Clear all; Open Calendar
+//! starts a calendar app if one is installed.
 //! "Date and time settings" is shown unavailable: Settings has no such page yet.
 
 pub(crate) mod glyphs;
@@ -94,12 +95,41 @@ const SECTION: i32 = 13;
 const GLYPH: i32 = 21;
 const FOOTER_GLYPH: i32 = 15;
 const CELL: i32 = 34;
-/// Notifications on one page of the list.
-pub const NOTES_PAGE: usize = 3;
-/// A row of the list (the agenda's row).
-const NOTE_ROW: i32 = 55;
-const NOTE_CLOSE: i32 = 21;
-const NOTE_CLOSE_RADIUS: f32 = 5.0;
+/// The list (docs/design.md, "NOTIFICATIONS (mockup 58)"): cards radius 13, padding
+/// 10 13 10 10, gap 10, 5 apart; the icon 34; Clear 21 square, 8 from the top and the
+/// right; a picture 34; a pile's edges 8 and 16 in, 5 lower each, 34 high; a group's
+/// line 34 high, padding 0 8 0 10, gap 8, its cards 13 under it.
+const NOTE_RADIUS: f32 = 13.0;
+const NOTE_PADDING: Insets = Insets {
+    top: 10,
+    right: 13,
+    bottom: 10,
+    left: 10,
+};
+const NOTE_GAP: i32 = 10;
+const NOTES_GAP: i32 = 5;
+const NOTE_ICON: i32 = 34;
+const NOTE_PLATE_GLYPH: i32 = 21;
+const NOTE_CLEAR: i32 = 21;
+const NOTE_CLEAR_RADIUS: f32 = 6.0;
+const NOTE_CLEAR_GLYPH: i32 = 13;
+const NOTE_CLEAR_INSET: i32 = 8;
+const NOTE_PICTURE: i32 = 34;
+const NOTE_PICTURE_RADIUS: f32 = 8.0;
+const NOTE_BODY_LINES: usize = 2;
+const PILE_IN: i32 = 8;
+const PILE_DROP: i32 = 5;
+const PILE_EDGE: i32 = 34;
+const GROUP_PADDING: Insets = Insets {
+    top: 0,
+    right: 8,
+    bottom: 0,
+    left: 10,
+};
+const GROUP_GAP: i32 = 13;
+/// The list scrolls inside the popover past this height (PROPOSAL, 2026-12-20).
+const NOTES_HEIGHT: i32 = 377;
+const LIST_TITLE: TextStyle = TextStyle::new(17.0, 600);
 
 /// One notification in the calendar's list. Everything shown is client text.
 #[derive(Clone)]
@@ -111,6 +141,51 @@ pub struct ListItem {
     /// The arrival time as shown.
     pub time: Option<String>,
     pub icon: NoteIcon,
+    /// Its app's icon as the shell resolved it (else the note's own, else a plate).
+    pub app_icon: Option<Rc<dyn sash_ui::IconSource>>,
+    /// The shell's own notices: the plate's glyph.
+    pub plate: Option<Symbol>,
+    pub critical: bool,
+    /// The app as it names itself (piles and groups), else its name.
+    pub entry: Option<String>,
+    /// Arrived since the list was last seen ("N new").
+    pub fresh: bool,
+}
+
+impl ListItem {
+    /// From one app: the same id it gives, else the same name.
+    fn same_app(&self, other: &ListItem) -> bool {
+        match (&self.entry, &other.entry) {
+            (Some(a), Some(b)) => a == b,
+            _ => !self.app.is_empty() && self.app == other.app,
+        }
+    }
+}
+
+/// A pile's two edges under a card in the list (only where the card does not cover
+/// them), and nothing else.
+struct ListPile {
+    near: sash_ui::Color,
+    far: sash_ui::Color,
+}
+
+impl sash_ui::Painter for ListPile {
+    fn paint(&self, canvas: &mut sash_ui::Canvas, rect: Rect) {
+        use sash_ui::canvas::ShadowMask;
+        let s = canvas.scale();
+        let px = |v: i32| (v as f32 * s).round() as i32;
+        let card = Rect::new(rect.x, rect.y, rect.w, rect.h - px(2 * PILE_DROP));
+        let r = NOTE_RADIUS * s;
+        for (k, tint) in [(2, self.far), (1, self.near)] {
+            let edge = Rect::new(
+                rect.x + px(k * PILE_IN),
+                card.bottom() + px(k * PILE_DROP) - px(PILE_EDGE),
+                rect.w - 2 * px(k * PILE_IN),
+                px(PILE_EDGE),
+            );
+            canvas.shadow(&ShadowMask::sharp(edge, r, None), card, r, tint);
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -366,8 +441,12 @@ enum Target {
     OpenCalendar,
     Dismiss(u32),
     ClearAll,
-    NotesPrevious,
-    NotesNext,
+    /// Opens an app's pile into its group (the index of its first note in the list),
+    /// or shuts the group.
+    OpenGroup(usize),
+    ShutGroup,
+    /// Clear for a group: every note of the app of the note at that index.
+    DismissGroup(usize),
     /// Opens or closes the apps' volumes.
     SoundApps,
     /// Opens or closes the other displays' brightness.
@@ -411,7 +490,8 @@ pub struct Popover {
     calendar_app: bool,
     /// The notifications, newest first, and the page shown.
     notes: Vec<ListItem>,
-    notes_page: usize,
+    /// The group opened (a note of it), if any.
+    notes_open: Option<u32>,
     loader: Rc<RefCell<IconLoader>>,
     /// The volume and brightness bars, when shown (values change in place).
     volume: Option<NodeId>,
@@ -483,9 +563,18 @@ type Drawn = (u32, u32, Rc<Vec<u8>>);
 
 /// A cover as a container's picture, scaled to fill its square (the container cuts
 /// it to its radius); kept at the last size drawn.
-struct Cover {
+pub(crate) struct Cover {
     art: std::sync::Arc<crate::system::media::Art>,
     drawn: RefCell<Option<Drawn>>,
+}
+
+impl Cover {
+    pub(crate) fn new(art: std::sync::Arc<crate::system::media::Art>) -> Self {
+        Self {
+            art,
+            drawn: RefCell::new(None),
+        }
+    }
 }
 
 impl sash_ui::tree::PictureSource for Cover {
@@ -578,7 +667,7 @@ impl Popover {
             city: None,
             calendar_app: false,
             notes: Vec::new(),
-            notes_page: 0,
+            notes_open: None,
             loader,
             volume: None,
             brightness: None,
@@ -752,8 +841,14 @@ impl Popover {
             return;
         }
         self.notes = notes;
-        let pages = self.notes.len().div_ceil(NOTES_PAGE).max(1);
-        self.notes_page = self.notes_page.min(pages - 1);
+        // Critical first, then the newest (the order given).
+        self.notes.sort_by_key(|n| !n.critical);
+        if self
+            .notes_open
+            .is_some_and(|id| !self.notes.iter().any(|n| n.id == id))
+        {
+            self.notes_open = None;
+        }
         self.rebuild();
     }
 
@@ -1854,36 +1949,31 @@ impl Popover {
         );
     }
 
-    /// The list: a card like the agenda's (radius 13, fill 8%, padding 8 13), the
-    /// header with Clear all, rows 55 high (the icon, the summary and the body, the
-    /// time, a close button), and Previous, Next and "Page n of m" past one page.
+    /// The list: the header ("Notifications", "N new", Clear all), then the cards, 5
+    /// apart, scrolling past 377; several from one app pile under the newest, opened
+    /// into a group by its "N more".
     fn build_notes(&mut self, root: NodeId) {
-        let card = self.ui.add(
-            root,
-            Node::column()
-                .width(Size::Flex(1))
-                .padding(symmetric(8, 13))
-                .fill(Paint::Overlay(Overlay::Pressed))
-                .radius(TILE_RADIUS)
-                .group()
-                .named("Notifications"),
-        );
         let head = self.ui.add(
-            card,
+            root,
             Node::row()
                 .width(Size::Flex(1))
                 .height(Size::Fixed(SMALL_BUTTON))
+                .spacing(GAP)
                 .align(Align::Center),
         );
-        self.ui.add(
-            head,
-            Node::label("Notifications")
-                .text_style(TextStyle::HEADER)
-                .width(Size::Flex(1)),
-        );
+        self.ui
+            .add(head, Node::label("Notifications").text_style(LIST_TITLE));
+        let fresh = self.notes.iter().filter(|n| n.fresh).count();
+        if fresh > 0 {
+            self.ui.add(
+                head,
+                Node::label(format!("{fresh} new")).level(TextLevel::Tertiary),
+            );
+        }
+        self.ui.add(head, Node::spacer().height(Size::Fixed(1)));
         if self.notes.is_empty() {
             let row = self.ui.add(
-                card,
+                root,
                 Node::row()
                     .width(Size::Flex(1))
                     .height(Size::Fixed(SMALL_BUTTON))
@@ -1895,135 +1985,341 @@ impl Popover {
             );
             return;
         }
-        self.text_button(
-            head,
-            None,
-            "Clear all",
-            Some(Target::ClearAll),
-            Size::Content,
+        self.bare_button(head, "Clear all", Target::ClearAll);
+        let list = self.ui.add(
+            root,
+            Node::column()
+                .width(Size::Flex(1))
+                .spacing(NOTES_GAP)
+                .align(Align::Stretch)
+                .scrolls("notifications")
+                .named("Notifications"),
         );
-        let start = self.notes_page * NOTES_PAGE;
-        let page: Vec<ListItem> = self
-            .notes
-            .iter()
-            .skip(start)
-            .take(NOTES_PAGE)
-            .cloned()
-            .collect();
-        for note in page {
-            self.note_row(card, note);
-        }
-        let pages = self.notes.len().div_ceil(NOTES_PAGE);
-        if pages > 1 {
-            let nav = self.ui.add(
-                card,
-                Node::row()
-                    .width(Size::Flex(1))
-                    .height(Size::Fixed(SMALL_BUTTON))
-                    .align(Align::Center),
-            );
-            self.ui.add(
-                nav,
-                Node::label(format!("Page {} of {}", self.notes_page + 1, pages))
-                    .level(TextLevel::Secondary)
-                    .width(Size::Flex(1)),
-            );
-            let first = self.notes_page == 0;
-            let last = self.notes_page + 1 == pages;
-            for (symbol, name, target, off) in [
-                (
-                    Symbol::ChevronLeft,
-                    "Previous notifications",
-                    Target::NotesPrevious,
-                    first,
-                ),
-                (
-                    Symbol::ChevronRight,
-                    "Next notifications",
-                    Target::NotesNext,
-                    last,
-                ),
-            ] {
-                let node = Node::stack()
-                    .width(Size::Fixed(CELL))
-                    .height(Size::Fixed(CELL))
-                    .align(Align::Center)
-                    .radius(SMALL_RADIUS);
-                let node = if off {
-                    node.disabled(true).named(name)
-                } else {
-                    node.pressable(name)
-                };
-                let button = self.ui.add(nav, node);
-                self.ui.add(
-                    button,
-                    Node::icon(self.symbol(symbol)).icon_size(FOOTER_GLYPH),
-                );
-                if !off {
-                    self.targets.push((button, target));
-                }
+        // Groups by app, in the list's order (each app where its first note is).
+        let notes = self.notes.clone();
+        let mut done = vec![false; notes.len()];
+        for i in 0..notes.len() {
+            if done[i] {
+                continue;
             }
+            let group: Vec<usize> = (i..notes.len())
+                .filter(|&k| !done[k] && notes[k].same_app(&notes[i]))
+                .collect();
+            for &k in &group {
+                done[k] = true;
+            }
+            let open = self
+                .notes_open
+                .is_some_and(|id| group.iter().any(|&k| notes[k].id == id));
+            if open && group.len() > 1 {
+                self.group_line(list, &notes[i], i);
+                let cards = self.ui.add(
+                    list,
+                    Node::column()
+                        .width(Size::Flex(1))
+                        .spacing(NOTES_GAP)
+                        .align(Align::Stretch)
+                        .padding(Insets {
+                            top: GROUP_GAP - NOTES_GAP,
+                            right: 0,
+                            bottom: 0,
+                            left: 0,
+                        }),
+                );
+                for &k in &group {
+                    self.note_card(cards, &notes[k], false, 0, i);
+                }
+            } else {
+                self.note_card(list, &notes[i], true, group.len() - 1, i);
+            }
+        }
+        // At most 377 high; past it the list scrolls.
+        let (_, h) = self.ui.natural_size_of(list);
+        if h > NOTES_HEIGHT {
+            self.ui.set_height(list, Size::Fixed(NOTES_HEIGHT));
         }
     }
 
-    /// One notification: its icon (21), the summary and one line of the body (or the
-    /// app's name), the time, and its close button.
-    fn note_row(&mut self, card: NodeId, note: ListItem) {
-        let row = self.ui.add(
-            card,
+    /// A text button with no fill (Clear all, Show less, "N more"): 13, the glassed
+    /// secondary.
+    fn bare_button(&mut self, parent: NodeId, label: impl Into<Text>, target: Target) {
+        let label = label.into();
+        let button = self.ui.add(
+            parent,
+            Node::row()
+                .height(Size::Fixed(NOTE_CLEAR))
+                .align(Align::Center)
+                .radius(NOTE_CLEAR_RADIUS)
+                .pressable(label.clone()),
+        );
+        self.ui
+            .add(button, Node::label(label).level(TextLevel::Secondary));
+        self.targets.push((button, target));
+    }
+
+    /// An opened group's line: the app's name 13 / 600, Show less, Clear for the app.
+    fn group_line(&mut self, list: NodeId, first: &ListItem, index: usize) {
+        let line = self.ui.add(
+            list,
             Node::row()
                 .width(Size::Flex(1))
-                .height(Size::Fixed(NOTE_ROW))
-                .spacing(SECTION)
-                .align(Align::Center),
+                .height(Size::Fixed(SMALL_BUTTON))
+                .padding(GROUP_PADDING)
+                .spacing(GAP)
+                .align(Align::Center)
+                .group()
+                .named(first.app.clone()),
         );
-        match note_icon(&self.loader, &note.icon) {
-            Some(source) => {
-                self.ui.add(row, Node::icon(source).icon_size(GLYPH));
-            }
-            None => {
-                self.ui.add(
-                    row,
-                    Node::icon(self.symbol(Symbol::Notifications)).icon_size(GLYPH),
-                );
-            }
-        }
-        let text = self.ui.add(row, Node::column().width(Size::Flex(1)));
-        let (first, second) = match (note.summary.is_empty(), note.body.is_empty()) {
-            (false, false) => (note.summary, note.body),
-            (false, true) => (note.summary, note.app),
-            (true, _) => (note.app, note.body),
-        };
         self.ui.add(
-            text,
-            Node::label(first)
+            line,
+            Node::label(first.app.clone())
                 .text_style(TextStyle::HEADER)
                 .width(Size::Flex(1)),
         );
+        self.bare_button(line, "Show less", Target::ShutGroup);
+        let clear = self.clear_chip(line, None, first.app.prefixed("Clear notifications from"));
+        self.targets.push((clear, Target::DismissGroup(index)));
+    }
+
+    /// Clear: 21 square, radius 6, the overlay's 12%, the close glyph 13; at (x, y) in
+    /// a stack when given.
+    fn clear_chip(
+        &mut self,
+        parent: NodeId,
+        at: Option<(i32, i32)>,
+        name: impl Into<Text>,
+    ) -> NodeId {
+        let tokens = self.tokens();
+        let mut node = Node::stack()
+            .width(Size::Fixed(NOTE_CLEAR))
+            .height(Size::Fixed(NOTE_CLEAR))
+            .align(Align::Center)
+            .radius(NOTE_CLEAR_RADIUS)
+            .fill(Paint::Token(tokens.overlays[2]))
+            .pressable(name);
+        if let Some((x, y)) = at {
+            node = node.at(x, y);
+        }
+        let chip = self.ui.add(parent, node);
         self.ui.add(
-            text,
-            Node::label(second)
-                .level(TextLevel::Secondary)
+            chip,
+            Node::icon(self.symbol(Symbol::Close)).icon_size(NOTE_CLEAR_GLYPH),
+        );
+        chip
+    }
+
+    fn tokens(&self) -> &'static sash_theme::Theme {
+        let tokens = self.ui.theme().tokens;
+        if self.ui.glass() {
+            tokens.glassed()
+        } else {
+            tokens
+        }
+    }
+
+    /// One card: the icon 34 (or a plate), the title on one line with the time of day
+    /// and Clear, the body in at most two lines, the app's name (`app_line`) with "N
+    /// more" when `piled`, a picture 34 at the right; a pile's edges under it.
+    fn note_card(
+        &mut self,
+        parent: NodeId,
+        note: &ListItem,
+        app_line: bool,
+        piled: usize,
+        index: usize,
+    ) {
+        let tokens = self.tokens();
+        let toast = self.ui.theme().tokens.toast();
+        let width = WIDTH - 2 * PADDING;
+        let holder = if piled > 0 {
+            self.ui.add(
+                parent,
+                Node::stack()
+                    .width(Size::Flex(1))
+                    .padding(Insets {
+                        top: 0,
+                        right: 0,
+                        bottom: 2 * PILE_DROP,
+                        left: 0,
+                    })
+                    .painter(Rc::new(ListPile {
+                        near: sash_ui::theme::color(toast.list_pile_near),
+                        far: sash_ui::theme::color(toast.list_pile_far),
+                    })),
+            )
+        } else {
+            parent
+        };
+        let card = self.ui.add(
+            holder,
+            Node::stack()
+                .width(Size::Fixed(width))
+                .radius(NOTE_RADIUS)
+                .fill(Paint::Overlay(Overlay::Pressed))
+                .group()
+                .named(note.summary.clone()),
+        );
+        let row = self.ui.add(
+            card,
+            Node::row()
+                .width(Size::Fixed(width))
+                .padding(NOTE_PADDING)
+                .spacing(NOTE_GAP)
+                .align(Align::Start),
+        );
+        match note
+            .plate
+            .is_none()
+            .then(|| {
+                note.app_icon
+                    .clone()
+                    .or_else(|| note_icon(&self.loader, &note.icon))
+            })
+            .flatten()
+        {
+            Some(source)
+                if !matches!(note.icon, NoteIcon::Image { .. }) || note.app_icon.is_some() =>
+            {
+                self.ui.add(row, Node::icon(source).icon_size(NOTE_ICON));
+            }
+            _ => {
+                let plate = self.ui.add(
+                    row,
+                    Node::stack()
+                        .width(Size::Fixed(NOTE_ICON))
+                        .height(Size::Fixed(NOTE_ICON))
+                        .radius(NOTE_PICTURE_RADIUS)
+                        .align(Align::Center)
+                        .fill(Paint::Token(tokens.overlays[1])),
+                );
+                let level = if note.critical && note.plate.is_some() {
+                    TextLevel::Danger
+                } else {
+                    TextLevel::Primary
+                };
+                self.ui.add(
+                    plate,
+                    Node::icon(self.symbol(note.plate.unwrap_or(Symbol::Notifications)))
+                        .icon_size(NOTE_PLATE_GLYPH)
+                        .level(level),
+                );
+            }
+        }
+        let text_w = width - NOTE_PADDING.left - NOTE_PADDING.right - NOTE_ICON - NOTE_GAP;
+        let column = self.ui.add(
+            row,
+            Node::column()
+                .width(Size::Fixed(text_w))
+                .align(Align::Stretch),
+        );
+        // The title row ends 8 before Clear (which sits 8 from the top and right).
+        let clear_left = width - NOTE_CLEAR_INSET - NOTE_CLEAR;
+        let column_right = width - NOTE_PADDING.right;
+        let head = self.ui.add(
+            column,
+            Node::row()
+                .width(Size::Flex(1))
+                .height(Size::Fixed(18))
+                .spacing(GAP)
+                .align(Align::Center),
+        );
+        let title = if note.summary.is_empty() {
+            note.app.clone()
+        } else {
+            note.summary.clone()
+        };
+        self.ui.add(
+            head,
+            Node::label(title)
+                .text_style(TextStyle::HEADER)
                 .width(Size::Flex(1)),
         );
-        if let Some(time) = note.time {
+        if let Some(time) = note.time.clone() {
             self.ui
-                .add(row, Node::label(time).level(TextLevel::Secondary));
+                .add(head, Node::label(time).level(TextLevel::Tertiary));
         }
-        let close = self.ui.add(
-            row,
-            Node::stack()
-                .width(Size::Fixed(NOTE_CLOSE))
-                .height(Size::Fixed(NOTE_CLOSE))
-                .align(Align::Center)
-                .radius(NOTE_CLOSE_RADIUS)
-                .pressable("Close notification"),
-        );
         self.ui.add(
-            close,
-            Node::icon(self.symbol(Symbol::Close)).icon_size(FOOTER_GLYPH),
+            head,
+            Node::row().width(Size::Fixed((column_right - clear_left).max(0))),
         );
-        self.targets.push((close, Target::Dismiss(note.id)));
+        let picture = match &note.icon {
+            NoteIcon::Image {
+                width,
+                height,
+                rgba,
+            } => Some(Rc::new(crate::screenshot_tool::CardPicture::from_small(
+                rgba.to_vec(),
+                *width,
+                *height,
+            ))),
+            _ => None,
+        };
+        let body_w = if picture.is_some() {
+            text_w - NOTE_GAP - NOTE_PICTURE
+        } else {
+            text_w
+        };
+        let below = self.ui.add(
+            column,
+            Node::row()
+                .width(Size::Flex(1))
+                .spacing(NOTE_GAP)
+                .align(Align::Start),
+        );
+        let words = self.ui.add(
+            below,
+            Node::column()
+                .width(Size::Fixed(body_w))
+                .align(Align::Stretch),
+        );
+        if !note.summary.is_empty() && !note.body.is_empty() {
+            let lines = self
+                .ui
+                .wrap(&note.body, TextStyle::SMALL, body_w, NOTE_BODY_LINES);
+            for line in lines {
+                self.ui.add(
+                    words,
+                    Node::label(line)
+                        .level(TextLevel::Secondary)
+                        .width(Size::Flex(1)),
+                );
+            }
+        }
+        if app_line && !note.app.is_empty() {
+            let line = self.ui.add(
+                words,
+                Node::row()
+                    .width(Size::Flex(1))
+                    .spacing(GAP)
+                    .align(Align::Center),
+            );
+            self.ui.add(
+                line,
+                Node::label(note.app.clone())
+                    .level(TextLevel::Tertiary)
+                    .width(Size::Flex(1)),
+            );
+            if piled > 0 {
+                self.bare_button(line, format!("{piled} more"), Target::OpenGroup(index));
+            }
+        }
+        if let Some(picture) = picture {
+            self.ui.add(
+                below,
+                Node::row()
+                    .width(Size::Fixed(NOTE_PICTURE))
+                    .height(Size::Fixed(NOTE_PICTURE))
+                    .radius(NOTE_PICTURE_RADIUS)
+                    .picture(picture as Rc<dyn sash_ui::tree::PictureSource>)
+                    .ring(Paint::Token(toast.ring), 1.0),
+            );
+        }
+        let clear = self.clear_chip(
+            card,
+            Some((clear_left, NOTE_CLEAR_INSET)),
+            "Clear notification",
+        );
+        self.targets.push((clear, Target::Dismiss(note.id)));
     }
 
     /// The month: week numbers, then Monday to Sunday; today a 34 circle in the accent.
@@ -2196,13 +2492,23 @@ impl Popover {
                     }
                     Some(Target::Dismiss(id)) => out.push(Request::Dismiss(id)),
                     Some(Target::ClearAll) => out.push(Request::ClearAll),
-                    Some(Target::NotesPrevious) => {
-                        self.notes_page = self.notes_page.saturating_sub(1);
+                    Some(Target::OpenGroup(index)) => {
+                        self.notes_open = self.notes.get(index).map(|n| n.id);
                         rebuild = true;
                     }
-                    Some(Target::NotesNext) => {
-                        self.notes_page += 1;
+                    Some(Target::ShutGroup) => {
+                        self.notes_open = None;
                         rebuild = true;
+                    }
+                    Some(Target::DismissGroup(index)) => {
+                        if let Some(first) = self.notes.get(index) {
+                            out.extend(
+                                self.notes
+                                    .iter()
+                                    .filter(|n| n.same_app(first))
+                                    .map(|n| Request::Dismiss(n.id)),
+                            );
+                        }
                     }
                     Some(Target::SoundApps) => {
                         self.apps_open = !self.apps_open;
@@ -2429,17 +2735,22 @@ pub fn spec(
 mod tests {
     use super::*;
 
-    /// Made-up notifications for the list, newest first.
+    /// Made-up notifications for the list, newest first, each from its own app.
     fn notes(n: u32) -> Vec<ListItem> {
         (0..n)
             .rev()
             .map(|i| ListItem {
                 id: i + 1,
-                app: ClientText::from("Mail"),
+                app: ClientText::from(format!("App {}", i + 1).as_str()),
                 summary: ClientText::from(format!("Message {}", i + 1).as_str()),
                 body: ClientText::from("Lunch at noon?"),
                 time: Some("12:0".to_owned() + &i.to_string()),
                 icon: NoteIcon::None,
+                app_icon: None,
+                plate: None,
+                critical: false,
+                entry: None,
+                fresh: i >= 3,
             })
             .collect()
     }
@@ -2459,9 +2770,9 @@ mod tests {
         p.handle()
     }
 
-    /// The calendar's list (B4b): newest first, three to a page with Previous and
-    /// Next, a close button on each, Clear all; every control named and reachable
-    /// by Tab.
+    /// The calendar's list (mockup 58): every card, newest first, critical first;
+    /// "N new"; Clear on each and Clear all; it scrolls past 377 instead of pages;
+    /// every control named and reachable by Tab.
     #[test]
     fn the_calendar_lists_the_notifications() {
         let mut p = Popover::calendar(
@@ -2477,42 +2788,71 @@ mod tests {
         assert_eq!(p.ui.issues(), vec![]);
         assert!(p.size().1 > empty, "the list makes it taller");
         let all = labels(&p.ui);
-        // Rows are told apart by their times (12:04 is note 5's): the summaries are
+        // Cards are told apart by their times (12:04 is note 5's): the summaries are
         // client text, which has no plain text to compare.
-        for want in ["12:04", "12:03", "12:02", "Page 1 of 2"] {
+        for want in ["12:04", "12:03", "12:02", "12:01", "12:00", "2 new"] {
             assert!(all.iter().any(|l| l == want), "{want}: {all:?}");
         }
-        assert!(!all.iter().any(|l| l == "12:01"), "the second page");
+        let clears = names(&p.ui)
+            .iter()
+            .filter(|n| *n == "Clear notification")
+            .count();
+        assert_eq!(clears, 5);
+        // The first Clear is the newest's.
         assert_eq!(
-            names(&p.ui),
-            [
-                "Previous month",
-                "Next month",
-                "Clear all",
-                "Close notification",
-                "Close notification",
-                "Close notification",
-                "Next notifications",
-            ],
-            "Previous is unavailable on the first page"
-        );
-        assert_eq!(press(&mut p, "Next notifications"), vec![]);
-        let all = labels(&p.ui);
-        assert!(all.iter().any(|l| l == "12:01") && all.iter().any(|l| l == "Page 2 of 2"));
-        assert!(names(&p.ui).contains(&"Previous notifications".to_owned()));
-        // The first close button on page 2 is note 2's.
-        assert_eq!(
-            press(&mut p, "Close notification"),
-            vec![Request::Dismiss(2)]
+            press(&mut p, "Clear notification"),
+            vec![Request::Dismiss(5)]
         );
         assert_eq!(press(&mut p, "Clear all"), vec![Request::ClearAll]);
-        // Fewer notes: the page comes back into range.
-        p.set_notes(notes(2));
-        assert!(labels(&p.ui).iter().any(|l| l == "12:01"));
-        assert!(!labels(&p.ui).iter().any(|l| l.starts_with("Page ")));
+        // Many: the list scrolls (the popover stops growing).
+        p.set_notes(notes(9));
+        let nine = p.size().1;
+        p.set_notes(notes(12));
+        assert_eq!(p.size().1, nine, "past 377 the list scrolls");
+        // A critical one goes first.
+        let mut list = notes(3);
+        list[2].critical = true;
+        p.set_notes(list);
+        assert_eq!(
+            press(&mut p, "Clear notification"),
+            vec![Request::Dismiss(1)]
+        );
         p.set_notes(Vec::new());
         assert!(labels(&p.ui).iter().any(|l| l == "No notifications"));
         assert!(!names(&p.ui).contains(&"Clear all".to_owned()));
+    }
+
+    /// Several from one app pile under its newest card; "N more" opens the group (the
+    /// app's line with Show less and Clear for the app), Show less shuts it.
+    #[test]
+    fn notes_from_one_app_pile_and_open_into_a_group() {
+        let mut p = Popover::calendar(
+            Theme::dark(),
+            true,
+            loader(),
+            Some(day(2026, 10, 7)),
+            None,
+            false,
+        );
+        let mut list = notes(4);
+        for n in &mut list[..3] {
+            n.app = ClientText::from("Mail");
+        }
+        p.set_notes(list);
+        assert_eq!(p.ui.issues(), vec![]);
+        let clears = |p: &Popover| {
+            names(&p.ui)
+                .iter()
+                .filter(|n| *n == "Clear notification")
+                .count()
+        };
+        assert_eq!(clears(&p), 2, "one card for Mail, one for the other app");
+        assert!(names(&p.ui).contains(&"2 more".to_owned()));
+        assert_eq!(press(&mut p, "2 more"), vec![]);
+        assert_eq!(clears(&p), 4);
+        assert!(names(&p.ui).contains(&"Show less".to_owned()));
+        assert_eq!(press(&mut p, "Show less"), vec![]);
+        assert_eq!(clears(&p), 2);
     }
 
     /// Quick settings has no list.

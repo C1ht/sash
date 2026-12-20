@@ -13,4 +13,6 @@ pub mod library;
 pub mod meta;
 pub mod picture;
 pub mod store;
+pub mod subtitles;
 pub mod thumbs;
+pub mod video;

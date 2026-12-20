@@ -46,7 +46,8 @@ DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends bu
     curl ca-certificates fonts-dejavu-core fonts-noto-core fonts-noto-cjk \
     fonts-noto-color-emoji pkg-config libxkbcommon-dev libwayland-client0 libseat-dev \
     libinput-dev libudev-dev libgbm-dev libpam0g-dev \
-    libpipewire-0.3-dev libspa-0.2-dev libclang-dev > /dev/null 2>&1
+    libpipewire-0.3-dev libspa-0.2-dev libclang-dev \
+    libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev > /dev/null 2>&1
 [ -x /cache/cargo/bin/cargo ] || curl -sSf https://sh.rustup.rs |
     sh -s -- -y -q --default-toolchain none --profile minimal --no-modify-path > /dev/null 2>&1
 export PATH=/cache/cargo/bin:$PATH

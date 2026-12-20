@@ -274,22 +274,21 @@ impl Shell {
         let Some(path) = path.to_str().map(str::to_owned) else {
             return;
         };
-        if self.apps.text_editor == Some(app) && ctl.has_text_editor() {
-            ctl.open_in_text_editor(&path);
-            return;
-        }
-        if self.apps.gallery == Some(app) && ctl.has_gallery() {
-            ctl.open_in_gallery(&path);
-            return;
-        }
-        if self.apps.files_app == Some(app) && ctl.has_files() {
-            ctl.open_in_files(&path);
-            return;
-        }
-        if self.apps.is_built_in(app) {
-            // Built-ins started by sash-wm take no file: brought forward.
-            self.start_app_from(app, self.wallpaper_surface, ctl);
-            return;
+        let through = Through {
+            text_editor: ctl.has_text_editor(),
+            gallery: ctl.has_gallery(),
+            files: ctl.has_files(),
+        };
+        match route(&self.apps, app, through) {
+            Route::TextEditor => return ctl.open_in_text_editor(&path),
+            Route::Gallery => return ctl.open_in_gallery(&path),
+            Route::Files => return ctl.open_in_files(&path),
+            Route::BuiltIn => {
+                // Built-ins started by sash-wm take no file: brought forward.
+                self.start_app_from(app, self.wallpaper_surface, ctl);
+                return;
+            }
+            Route::Launch => {}
         }
         let Some(id) = self.apps.entries.get(app).map(|e| e.id.clone()) else {
             return;
@@ -611,5 +610,86 @@ impl Shell {
             d.desktop.frame(now);
         }
         self.flush_desktop(ctl);
+    }
+}
+
+/// What sash-wm offers the shell for opening a file in Sash's own apps.
+#[derive(Clone, Copy)]
+pub(crate) struct Through {
+    pub text_editor: bool,
+    pub gallery: bool,
+    pub files: bool,
+}
+
+/// How a file the desktop opens with `app` gets there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Route {
+    /// Through sash-wm to the Text Editor, Gallery or Files.
+    TextEditor,
+    Gallery,
+    Files,
+    /// A built-in app that takes no file: brought forward.
+    BuiltIn,
+    /// Started with the file and an activation token.
+    Launch,
+}
+
+pub(crate) fn route(apps: &apps::Apps, app: usize, through: Through) -> Route {
+    if apps.text_editor == Some(app) && through.text_editor {
+        Route::TextEditor
+    } else if apps.gallery == Some(app) && through.gallery {
+        Route::Gallery
+    } else if apps.files_app == Some(app) && through.files {
+        Route::Files
+    } else if apps.is_built_in(app) {
+        Route::BuiltIn
+    } else {
+        Route::Launch
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A video on the desktop opens in Gallery through sash-wm (owner, 2026-12-20):
+    /// its type as the desktop reads it (a stand-in MIME database), the default app
+    /// (Gallery: built in, and every video type falls back to it), then the route.
+    #[test]
+    fn a_video_on_the_desktop_opens_in_gallery() {
+        let dir = std::env::temp_dir().join(format!("sash-desktop-video-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("globs2"),
+            "50:video/mp4:*.mp4\n50:video/matroska:*.mkv\n50:video/mp2t:*.m2ts\n50:text/plain:*.txt\n",
+        )
+        .unwrap();
+        let mime = sash_files::mime::Mime::load(&dir);
+        let mut apps = apps::Apps::from_entries(Vec::new());
+        apps.add_gallery();
+        apps.add_text_editor();
+        let through = Through {
+            text_editor: true,
+            gallery: true,
+            files: true,
+        };
+        for name in ["Holiday.mp4", "Holiday.MKV", "camera.m2ts"] {
+            let app = recent_files::default_app(&apps, mime.of_name(name), &[]);
+            assert_eq!(app, apps.gallery, "{name}");
+            assert_eq!(
+                route(&apps, app.unwrap(), through),
+                Route::Gallery,
+                "{name}"
+            );
+        }
+        let notes = recent_files::default_app(&apps, mime.of_name("notes.txt"), &[]).unwrap();
+        assert_eq!(route(&apps, notes, through), Route::TextEditor);
+        // An older compositor without Gallery's request: Gallery is only brought forward.
+        let old = Through {
+            gallery: false,
+            ..through
+        };
+        assert_eq!(route(&apps, apps.gallery.unwrap(), old), Route::BuiltIn);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

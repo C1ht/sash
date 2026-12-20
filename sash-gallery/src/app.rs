@@ -29,11 +29,14 @@ use sash_ui::{
     Canvas, IconSource, Input, Key, Pointer, Rect, Symbol, Text, Ui, UiEvent, View,
     app::{App, Ctl, Event, SurfaceId, WindowSpec},
     canvas::Color,
+    controls::{self, Menu, MenuItem},
     icon::{IconLoader, loader::SymbolIcon},
     input::Modifiers,
     sidebar::{Sidebar, SidebarMode},
     theme::{Overlay, Surface, TextLevel, Theme},
-    tree::{Align, Insets, Node, NodeId, Paint, Painter, PictureSource, Size, TextStyle},
+    tree::{
+        AccessRole, Align, Insets, Node, NodeId, Paint, Painter, PictureSource, Size, TextStyle,
+    },
 };
 use tiny_skia::FilterQuality;
 
@@ -44,7 +47,9 @@ use crate::{
     meta,
     picture::{self, Image},
     store::{self, Store},
+    subtitles::{self, Cue, Sidecar},
     thumbs::{self, Loader},
+    video::{self, Audio, Controls, Frame, Info, Note, Player, Probes, Woke},
 };
 
 /// docs/design.md, "GALLERY" (logical px).
@@ -125,12 +130,48 @@ const SLIDER_STOPS: u16 = 2 * edit::RANGE as u16 + 1;
 const EDIT_PREVIEW: u32 = 1600;
 /// Wheel travel that moves the timeline by one line.
 const SCROLL_LINE: i32 = 40;
+/// The video controls (docs/design.md, "GALLERY", Video): the bar over the video, 34
+/// above its bottom edge, at most 760 wide (the video's width less 21 each side, at
+/// least 377, PROPOSAL), 55 high, radius 21, padding 0 21 0 16, gap 13; glyphs 21 (the
+/// full screen one 19) in 34 x 34 buttons (PROPOSAL); the volume slider 76 (PROPOSAL).
+const CONTROLS: (i32, i32) = (760, 55);
+const CONTROLS_MIN: i32 = 377;
+const CONTROLS_SIDE: i32 = 21;
+const CONTROLS_BOTTOM: i32 = 34;
+const CONTROLS_RADIUS: f32 = 21.0;
+const CONTROLS_GAP: i32 = 13;
+const CONTROLS_GLYPH: i32 = 21;
+const FULLSCREEN_GLYPH: i32 = 19;
+const VOLUME_SLIDER: i32 = 76;
+/// The audio and subtitle pickers on the controls (PROPOSAL, from the mockup's speed
+/// chip): a 34-high button around a chip 21 high, radius 6, a 1 px edge of white 12%,
+/// 13/500, 44 wide; their menus at least 233 wide.
+const PICK_CHIP: (i32, i32) = (44, 21);
+const CHIP_RADIUS: f32 = 6.0;
+const PICK_MENU: i32 = 233;
+/// Subtitles over the video (PROPOSAL): 21/500 in white on the badge colour, padding 2
+/// 8, radius 6, 13 above the controls; lines wrapped to the video's width less 42.
+const CUE_STYLE: TextStyle = TextStyle::new(21.0, 500);
+const CUE_PADDING: (i32, i32) = (2, 8);
+const CUE_RADIUS: f32 = 6.0;
+const CUE_GAP: i32 = 13;
+/// The details pane's section headers (PROPOSAL, as the sidebar's "Folders"): 13/600
+/// tertiary, 16 above and 6 below.
+const SECTION: (i32, i32) = (16, 6);
+/// The elapsed time and the seek bar follow playback this often.
+const VIDEO_TICK: Duration = Duration::from_millis(250);
 
 /// Wake tags.
 const INDEX_WAKE: u64 = 1;
 const DECODE_WAKE: u64 = 2;
 const SAVE_WAKE: u64 = 3;
 const FOLDER_WAKE: u64 = 4;
+const FRAME_WAKE: u64 = 5;
+const NOTE_WAKE: u64 = 6;
+const LENGTH_WAKE: u64 = 7;
+const CUE_WAKE: u64 = 8;
+/// Timer tags.
+const TICK_TIMER: u64 = 1;
 
 /// What a control does.
 #[derive(Clone, Debug, PartialEq)]
@@ -166,7 +207,39 @@ enum Target {
     Crop,
     Ratio(Ratio),
     Slider(usize),
+    /// The video controls.
+    PlayPause,
+    Seek,
+    Mute,
+    Volume,
+    Fullscreen,
+    /// The pickers and their menus' rows.
+    AudioPick,
+    SubtitlePick,
+    AudioItem(usize),
+    SubtitleItem(usize),
+    /// The details pane's "Show in Files".
+    ShowInFiles,
 }
+
+/// Which picker's menu is open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Pick {
+    Audio,
+    Subtitles,
+}
+
+/// The subtitles shown: none, one of the video's own streams, or a file next to it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Subs {
+    #[default]
+    Off,
+    Stream(usize),
+    File(usize),
+}
+
+/// What "Show in Files" calls: the file, and the activation token ("" without one).
+pub type ShowInFiles = Rc<dyn Fn(&Path, &str)>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Screen {
@@ -253,6 +326,42 @@ fn space(height: i32) -> Node {
         .width(Size::Fixed(1))
 }
 
+/// `text`'s lines, each wrapped at the words to about `width` letters (a word longer
+/// than that is a line of its own, cut where it is drawn).
+fn wrap_words(text: &str, width: usize) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let mut current = String::new();
+        for word in line.split_whitespace() {
+            let len = current.chars().count();
+            if len > 0 && len + 1 + word.chars().count() > width {
+                out.push(std::mem::take(&mut current));
+            }
+            if !current.is_empty() {
+                current.push(' ');
+            }
+            current.push_str(word);
+        }
+        if !current.is_empty() {
+            out.push(current);
+        }
+    }
+    out
+}
+
+/// A file's modified and created times (local), as far as the filesystem knows them.
+fn file_times(path: &Path) -> (Option<Civil>, Option<Civil>) {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return (None, None);
+    };
+    let civil = |t: std::io::Result<std::time::SystemTime>| {
+        t.ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .and_then(|d| Civil::from_unix(i64::try_from(d.as_secs()).ok()?))
+    };
+    (civil(meta.modified()), civil(meta.created()))
+}
+
 fn client(text: &str) -> Text {
     Text::Client(ClientText::new(text.as_bytes()))
 }
@@ -279,13 +388,23 @@ struct Thumb {
     path: PathBuf,
     orientation: u16,
     alpha: f32,
+    /// A video's frame, read by `video::Probes` (never decoded here; asked for again
+    /// when the cache let it go).
+    video: Option<Rc<Probes>>,
 }
 
 impl PictureSource for Thumb {
     fn raster(&self, width: u32, height: u32) -> Option<Rc<Vec<u8>>> {
-        let image = self
-            .loader
-            .get(&self.path, self.orientation, thumbs::Size::Thumb)?;
+        let image = if let Some(probes) = &self.video {
+            let image = self.loader.cached_thumb(&self.path);
+            if image.is_none() {
+                probes.rethumb(&self.path);
+            }
+            image?
+        } else {
+            self.loader
+                .get(&self.path, self.orientation, thumbs::Size::Thumb)?
+        };
         let pixels = picture::cover(&image, (width, height))?;
         Some(Rc::new(if self.alpha < 1.0 {
             picture::faded(&pixels, self.alpha)
@@ -469,8 +588,28 @@ fn prepared(cache: &Prepared, image: &Rc<Image>, size: (u32, u32)) -> Rc<Image> 
     out
 }
 
+/// A video's newest frame as the stage shows it (shared by the window and the stage).
+type FrameCell = Rc<RefCell<Option<Rc<Image>>>>;
+
+/// `image` at exactly `size` (scaled once and kept while the same frame is shown at
+/// the same size; GStreamer usually makes frames at that size already).
+fn frame_at(cache: &Prepared, image: &Rc<Image>, size: (u32, u32)) -> Rc<Image> {
+    if image.size() == size {
+        return image.clone();
+    }
+    if let Some((from, s, i)) = &*cache.borrow()
+        && Rc::ptr_eq(from, image)
+        && *s == size
+    {
+        return i.clone();
+    }
+    let out = picture::scaled(image, size).map_or_else(|| image.clone(), Rc::new);
+    *cache.borrow_mut() = Some((image.clone(), size, out.clone()));
+    out
+}
+
 /// The viewer's stage: the picture fitted, zoomed and panned (the thumbnail until the
-/// picture is decoded), or a video's plate.
+/// picture is decoded), or a video's frame (its plate until the first one).
 struct Stage {
     loader: Rc<Loader>,
     item: Item,
@@ -480,20 +619,50 @@ struct Stage {
     cache: Prepared,
     view: ViewportCache,
     plate: Color,
+    /// Logical px around the picture (none in full screen).
+    inset: (i32, i32),
+    frame: FrameCell,
+    /// The video's own size (its proportions), once known.
+    natural: Option<(u32, u32)>,
 }
 
 impl Painter for Stage {
     fn paint(&self, canvas: &mut Canvas, rect: Rect) {
         let s = canvas.scale();
         let area = (rect.x as f32, rect.y as f32, rect.w as f32, rect.h as f32);
-        let inset = (STAGE_INSET.0 as f32 * s, STAGE_INSET.1 as f32 * s);
+        let inset = (self.inset.0 as f32 * s, self.inset.1 as f32 * s);
         if self.item.is_video() {
-            let (x, y, w, h) = fit_in(area, inset, (16, 9));
-            canvas.fill_rounded(
-                Rect::new(x as i32, y as i32, w as i32, h as i32),
-                PICTURE_RADIUS * s,
-                self.plate,
+            let (x, y, w, h) = fit_in(area, inset, self.natural.unwrap_or((16, 9)));
+            let dest = Rect::new(
+                x.round() as i32,
+                y.round() as i32,
+                (w.round() as i32).max(1),
+                (h.round() as i32).max(1),
             );
+            let frame = self.frame.borrow().clone();
+            match frame {
+                Some(image) => {
+                    // A frame within 2 px of the shown size (rounding at fractional
+                    // scales) is drawn as it is, not scaled again every frame.
+                    let close = (image.width as i32 - dest.w).abs() <= 2
+                        && (image.height as i32 - dest.h).abs() <= 2;
+                    let size = if close {
+                        image.size()
+                    } else {
+                        (dest.w as u32, dest.h as u32)
+                    };
+                    let shown = frame_at(&self.cache, &image, size);
+                    canvas.pixels_rounded(
+                        &shown.pixels,
+                        shown.width,
+                        shown.height,
+                        dest.x,
+                        dest.y,
+                        PICTURE_RADIUS * s,
+                    );
+                }
+                None => canvas.fill_rounded(dest, PICTURE_RADIUS * s, self.plate),
+            }
             return;
         }
         let o = self.item.camera.orientation;
@@ -712,6 +881,26 @@ impl Places {
     }
 }
 
+/// The video in the viewer (docs/plan.md, "Gallery video, as built").
+#[derive(Default)]
+struct VideoState {
+    path: Option<PathBuf>,
+    player: Option<Player>,
+    controls: Controls,
+    frame: FrameCell,
+    natural: Option<(u32, u32)>,
+    cache: Prepared,
+    /// What the video holds, once the player is ready (tracks for the pickers).
+    info: Option<Info>,
+    /// Subtitle files next to it, the subtitles chosen, a file's cues and the text
+    /// shown now (client text, never logged).
+    sidecars: Vec<Sidecar>,
+    subs: Subs,
+    file_cues: Rc<Vec<Cue>>,
+    cue: Option<String>,
+    audio_track: usize,
+}
+
 pub struct GalleryApp {
     pub ui: Ui,
     surface: Option<SurfaceId>,
@@ -783,12 +972,51 @@ pub struct GalleryApp {
     body: Option<NodeId>,
     targets: Vec<(NodeId, Target)>,
     focus_after: Option<Target>,
+    /// The video in the viewer: its player, controls and newest frame.
+    video: VideoState,
+    /// Whether videos are played (tests: off unless asked for).
+    plays_video: bool,
+    /// Where a video's sound goes (tests: nowhere).
+    audio: Audio,
+    probes: Rc<Probes>,
+    /// The window's content and the layer over it (a picker's menu).
+    main: Option<NodeId>,
+    layer: Option<NodeId>,
+    menu: Option<Pick>,
+    menu_rows: Vec<NodeId>,
+    menu_node: Option<NodeId>,
+    /// The cue shown over the video (its label rows' column).
+    cue_place: Option<NodeId>,
+    /// The audio track and subtitles chosen per video, for the session.
+    audio_choice: HashMap<PathBuf, usize>,
+    subs_choice: HashMap<PathBuf, Subs>,
+    /// "Show in Files" (main: FileManager1 on the session bus; tests: recorded), and
+    /// the files waiting for their activation token.
+    show_in_files: ShowInFiles,
+    /// A file's modified and created times (tests: fixed ones).
+    times_of: fn(&Path) -> (Option<Civil>, Option<Civil>),
+    showing: HashMap<u64, PathBuf>,
+    next_token: u64,
+    /// Full screen asked for (a video), and what was last asked of the compositor.
+    pub fullscreen: bool,
+    fullscreen_sent: bool,
+    /// The primary button is held (a seek bar drag seeks to key frames).
+    pressing: bool,
+    elapsed_label: Option<NodeId>,
+    seek_slider: Option<NodeId>,
+    /// The compositor's last word on full screen.
+    look_fullscreen: bool,
+    /// The timer that moves the elapsed time is set (one at a time).
+    tick_pending: bool,
+    /// The last seek went to a key frame (a drag): the release seeks exactly.
+    rough_seek: bool,
 }
 
 impl GalleryApp {
     pub fn new(places: Places) -> Self {
         let theme = Theme::dark();
-        let ui = Ui::new(Node::column().named("Gallery"), theme, Surface::Chrome);
+        // A stack: the content, and the layer over it for a picker's menu.
+        let ui = Ui::new(Node::stack().named("Gallery"), theme, Surface::Chrome);
         let store = places.store.as_deref().map(Store::load).unwrap_or_default();
         let now = sash_ui::clock::epoch_now();
         let mut app = Self {
@@ -850,9 +1078,73 @@ impl GalleryApp {
             body: None,
             targets: Vec::new(),
             focus_after: None,
+            video: VideoState::default(),
+            plays_video: false,
+            audio: Audio::Silent,
+            probes: Rc::new(Probes::fixed(HashMap::new())),
+            main: None,
+            layer: None,
+            menu: None,
+            menu_rows: Vec::new(),
+            menu_node: None,
+            cue_place: None,
+            audio_choice: HashMap::new(),
+            subs_choice: HashMap::new(),
+            show_in_files: Rc::new(|_, _| {}),
+            times_of: file_times,
+            showing: HashMap::new(),
+            next_token: 0,
+            fullscreen: false,
+            fullscreen_sent: false,
+            pressing: false,
+            elapsed_label: None,
+            seek_slider: None,
+            look_fullscreen: false,
+            tick_pending: false,
+            rough_seek: false,
         };
         app.rebuild();
         app
+    }
+
+    /// Plays videos (main and the playback test), their sound to `audio`.
+    pub fn with_playback(mut self, audio: Audio) -> Self {
+        self.plays_video = true;
+        self.audio = audio;
+        self
+    }
+
+    /// Videos as the library reads them: lengths, what they hold, thumbnails (tests:
+    /// fixed ones).
+    pub fn with_probes(mut self, probes: Probes) -> Self {
+        self.probes = Rc::new(probes);
+        self.take_probes();
+        self.rebuild();
+        self
+    }
+
+    /// Fixed file times for the details pane (tests: goldens that do not change).
+    pub fn with_file_times(mut self, times: fn(&Path) -> (Option<Civil>, Option<Civil>)) -> Self {
+        self.times_of = times;
+        self
+    }
+
+    /// What "Show in Files" does (main: the session bus; tests: a recorder).
+    pub fn with_show_in_files(mut self, show: ShowInFiles) -> Self {
+        self.show_in_files = show;
+        self
+    }
+
+    /// Takes what the probes read: thumbnails into the picture cache. True when
+    /// anything arrived.
+    fn take_probes(&mut self) -> bool {
+        let Some(thumbs) = self.probes.drain() else {
+            return false;
+        };
+        for (path, image) in thumbs {
+            self.loader.put_thumb(path, image);
+        }
+        true
     }
 
     /// Another icon loader (tests: no machine icons in goldens).
@@ -885,6 +1177,10 @@ impl GalleryApp {
         self.waker = Some(waker.clone());
         let wake = waker.clone();
         self.loader = Rc::new(Loader::threaded(Arc::new(move || wake.wake(DECODE_WAKE))));
+        if self.plays_video {
+            let wake = waker.clone();
+            self.probes = Rc::new(Probes::threaded(Arc::new(move || wake.wake(LENGTH_WAKE))));
+        }
         self.start_index();
         self.rebuild();
     }
@@ -931,7 +1227,8 @@ impl GalleryApp {
         if !path.is_absolute() {
             return;
         }
-        let Some(item) = library::item(path, 0, None) else {
+        // Anything that is a file opens: what Gallery cannot show says so calmly.
+        let Some(item) = library::opened(path) else {
             return;
         };
         self.v_items = Rc::new(vec![item]);
@@ -1182,9 +1479,31 @@ impl GalleryApp {
         self.ui.begin_batch();
         self.rebuild_now();
         self.ui.end_batch();
+        // A picker's menu after the layout (it needs the picker's place).
+        if self.menu.is_some()
+            && let Some(layer) = self.layer
+        {
+            self.ui.begin_batch();
+            self.build_menu(layer);
+            self.ui.end_batch();
+            if !self
+                .ui
+                .focused()
+                .is_some_and(|f| self.menu_rows.contains(&f))
+            {
+                let chosen = self.chosen_row();
+                let row = self
+                    .menu_rows
+                    .get(chosen)
+                    .or(self.menu_rows.first())
+                    .copied();
+                self.ui.refocus(row);
+            }
+        }
     }
 
     fn rebuild_now(&mut self) {
+        self.sync_video();
         let focused = self.ui.focused();
         let focused_target = focused.and_then(|f| self.target(f));
         let search_focused = focused.is_some() && focused == self.search_field;
@@ -1199,6 +1518,9 @@ impl GalleryApp {
         self.edit_live.set(self.edit);
         self.pan_live.set(self.pan);
         self.zoom_slider = None;
+        self.elapsed_label = None;
+        self.seek_slider = None;
+        self.cue_place = None;
         self.sidebar
             .set_fits(Sidebar::fits(self.size.0, SIDEBAR + 1, PAGE_MIN));
         let root = self.ui.root();
@@ -1211,11 +1533,33 @@ impl GalleryApp {
         for c in children {
             self.ui.remove(c);
         }
+        self.menu_rows.clear();
+        let main = self.ui.add(
+            root,
+            Node::column().width(Size::Flex(1)).height(Size::Flex(1)),
+        );
+        self.main = Some(main);
         match self.screen {
-            Screen::Library => self.build_library(root),
-            Screen::Viewer => self.build_viewer(root),
-            Screen::Edit => self.build_edit(root),
+            Screen::Library => self.build_library(main),
+            Screen::Viewer => self.build_viewer(main),
+            Screen::Edit => self.build_edit(main),
         }
+        let layer = self.ui.add(
+            root,
+            Node::stack().width(Size::Flex(1)).height(Size::Flex(1)),
+        );
+        self.layer = Some(layer);
+        if self.menu.is_some() && !self.showing_video() {
+            self.menu = None;
+        }
+        self.menu_node = None;
+        if self.menu.is_some() {
+            self.ui.set_inert(main, true);
+            self.focus_after = None;
+            self.fit_video();
+            return;
+        }
+        self.fit_video();
         let want = self.focus_after.take().or(if search_focused {
             Some(Target::Search)
         } else {
@@ -1803,8 +2147,18 @@ impl GalleryApp {
         let item = self.items[index].clone();
         let selected = self.selecting && self.selected.contains(&item.path);
         let mut name = item.name();
+        // A video's length, once read (on a thread; "Video" until then).
+        let length = item
+            .is_video()
+            .then(|| self.probes.get(&item.path))
+            .flatten()
+            .map(video::time_text);
         if item.is_video() {
             name.push_str(", video");
+            if let Some(l) = &length {
+                name.push_str(", ");
+                name.push_str(l);
+            }
         }
         let mut node = Node::stack()
             .width(Size::Fixed(w))
@@ -1818,14 +2172,13 @@ impl GalleryApp {
         if selected {
             node = node.ring(Paint::Accent, 2.0);
         }
-        if !item.is_video() {
-            node = node.picture(Rc::new(Thumb {
-                loader: self.loader.clone(),
-                path: item.path.clone(),
-                orientation: item.camera.orientation,
-                alpha: 1.0,
-            }));
-        }
+        node = node.picture(Rc::new(Thumb {
+            loader: self.loader.clone(),
+            path: item.path.clone(),
+            orientation: item.camera.orientation,
+            alpha: 1.0,
+            video: item.is_video().then(|| self.probes.clone()),
+        }));
         let id = self.ui.add(parent, node);
         self.targets.push((id, Target::Tile(index)));
         let on = TextLevel::Fixed(g.on_picture);
@@ -1866,13 +2219,15 @@ impl GalleryApp {
             );
             self.ui.add(
                 badge,
-                Node::icon(self.symbol(Symbol::Movie))
+                Node::icon(self.symbol(Symbol::Play))
                     .icon_size(13)
                     .level(on),
             );
             self.ui.add(
                 badge,
-                Node::label("Video").text_style(TextStyle::LABEL).level(on),
+                Node::label(length.unwrap_or_else(|| "Video".to_owned()))
+                    .text_style(TextStyle::LABEL)
+                    .level(on),
             );
         }
     }
@@ -1977,6 +2332,9 @@ impl GalleryApp {
             self.screen = Screen::Library;
             return self.build_library(root);
         };
+        if self.fullscreen_view() {
+            return self.build_fullscreen(root, &item);
+        }
         let g = self.gallery();
         let bar = self.toolbar(root);
         self.icon_button(
@@ -2032,41 +2390,12 @@ impl GalleryApp {
                 .height(Size::Flex(1))
                 .fill(Paint::Token(g.stage))
                 .radius(0.0)
-                .painter(Rc::new(Stage {
-                    loader: self.loader.clone(),
-                    item: item.clone(),
-                    zoom: ZOOMS[self.view_zoom],
-                    pan: self.pan_live.clone(),
-                    cache: self.view_cache.clone(),
-                    view: self.viewport.clone(),
-                    plate: color(g.plate),
-                }))
+                .painter(self.stage_painter(&item))
                 .named(client(&item.name())),
         );
         self.stage = Some(stage);
         if item.is_video() {
-            let note = self.ui.add(
-                stage,
-                Node::column()
-                    .width(Size::Flex(1))
-                    .height(Size::Flex(1))
-                    .align(Align::Center)
-                    .spacing(8),
-            );
-            self.ui.add(note, Node::spacer());
-            self.ui.add(
-                note,
-                Node::icon(self.symbol(Symbol::Movie))
-                    .icon_size(34)
-                    .level(TextLevel::Fixed(g.on_picture)),
-            );
-            self.ui.add(
-                note,
-                Node::label("Videos cannot play yet")
-                    .text_style(TextStyle::SUBTITLE)
-                    .level(TextLevel::Fixed(g.on_picture)),
-            );
-            self.ui.add(note, Node::spacer());
+            self.build_trouble(stage);
         }
         let arrows = self.ui.add(
             stage,
@@ -2092,12 +2421,273 @@ impl GalleryApp {
             Target::Next,
             self.at + 1 < n,
         );
+        if item.is_video() {
+            self.build_cue(stage);
+            self.build_controls(stage);
+        }
         self.ui.add(left, hairline());
         self.build_strip(left, n);
         if self.info_shown() {
             self.ui.add(body, vline());
             self.build_details(body, &item);
         }
+    }
+
+    fn stage_painter(&self, item: &Item) -> Rc<Stage> {
+        let g = self.gallery();
+        Rc::new(Stage {
+            loader: self.loader.clone(),
+            item: item.clone(),
+            zoom: ZOOMS[self.view_zoom],
+            pan: self.pan_live.clone(),
+            cache: if item.is_video() {
+                self.video.cache.clone()
+            } else {
+                self.view_cache.clone()
+            },
+            view: self.viewport.clone(),
+            plate: color(g.plate),
+            inset: self.stage_inset(),
+            frame: self.video.frame.clone(),
+            natural: self.video.natural,
+        })
+    }
+
+    /// A video that does not play says why, calmly, over its plate.
+    fn build_trouble(&mut self, stage: NodeId) {
+        let Some(trouble) = self.video.controls.trouble else {
+            return;
+        };
+        let g = self.gallery();
+        let note = self.ui.add(
+            stage,
+            Node::column()
+                .width(Size::Flex(1))
+                .height(Size::Flex(1))
+                .align(Align::Center)
+                .spacing(8),
+        );
+        self.ui.add(note, Node::spacer());
+        self.ui.add(
+            note,
+            Node::icon(self.symbol(Symbol::Movie))
+                .icon_size(34)
+                .level(TextLevel::Fixed(g.on_picture)),
+        );
+        self.ui.add(
+            note,
+            Node::label(trouble.text())
+                .text_style(TextStyle::SUBTITLE)
+                .level(TextLevel::Fixed(g.on_picture)),
+        );
+        self.ui.add(note, Node::spacer());
+    }
+
+    /// A 34 x 34 button on the video controls with a glyph in white.
+    fn control_button(
+        &mut self,
+        parent: NodeId,
+        symbol: Symbol,
+        name: &str,
+        target: Target,
+        enabled: bool,
+        on: Option<bool>,
+    ) {
+        let g = self.gallery();
+        let mut node = Node::stack()
+            .width(Size::Fixed(BUTTON))
+            .height(Size::Fixed(BUTTON))
+            .align(Align::Center)
+            .radius(RADIUS)
+            .pressable(name.to_owned())
+            .disabled(!enabled);
+        if let Some(on) = on {
+            node = node.checked(on);
+        }
+        let id = self.ui.add(parent, node);
+        let level = if enabled {
+            TextLevel::Fixed(g.on_picture)
+        } else {
+            TextLevel::Fixed(g.on_picture_secondary)
+        };
+        let glyph = if target == Target::Fullscreen {
+            FULLSCREEN_GLYPH
+        } else {
+            CONTROLS_GLYPH
+        };
+        self.ui.add(
+            id,
+            Node::icon(self.symbol(symbol))
+                .icon_size(glyph)
+                .level(level),
+        );
+        self.targets.push((id, target));
+    }
+
+    /// The video controls (mockup 25's video view): play or pause, the elapsed time,
+    /// the seek bar, the length, mute and the volume, full screen; over the video, 34
+    /// above its bottom edge.
+    fn build_controls(&mut self, stage: NodeId) {
+        let g = self.gallery();
+        let (sw, sh) = self.stage_size();
+        let (vx, vy, vw, vh) = self.video_rect();
+        let width = (vw.round() as i32 - 2 * CONTROLS_SIDE)
+            .clamp(CONTROLS_MIN, CONTROLS.0)
+            .min(sw - 2 * CONTROLS_SIDE)
+            .max(1);
+        let left = ((vx + vw / 2.0).round() as i32 - width / 2).clamp(0, (sw - width).max(0));
+        let bottom =
+            (sh - (vy + vh).round() as i32 + CONTROLS_BOTTOM).clamp(0, (sh - CONTROLS.1).max(0));
+        let place = self.ui.add(
+            stage,
+            Node::column()
+                .width(Size::Flex(1))
+                .height(Size::Flex(1))
+                .padding(insets(0, 0, bottom, left)),
+        );
+        self.ui.add(place, Node::spacer());
+        let c = self.video.controls.clone();
+        let playable = c.playable();
+        // The pickers: audio only for more than one track, subtitles when there are
+        // any. A narrow bar lets go of the volume slider, then the length, then the
+        // elapsed time, keeping the seek bar at least 89 wide (PROPOSAL).
+        let audio = self.audio_tracks();
+        let (streams, files) = self.subtitle_count();
+        let pickers = usize::from(audio.len() > 1) + usize::from(streams + files > 0);
+        let letters = |t: &str| t.chars().count() as i32 * 8;
+        let mut used =
+            3 * BUTTON + pickers as i32 * (PICK_CHIP.0 + CONTROLS_GAP) + 3 * CONTROLS_GAP;
+        let room = width - CONTROLS_SIDE - 16 - 89;
+        let mut shown = [true; 3];
+        let optional = [
+            letters(&c.elapsed_text()) + CONTROLS_GAP,
+            letters(&c.total_text()) + CONTROLS_GAP,
+            VOLUME_SLIDER + CONTROLS_GAP,
+        ];
+        used += optional.iter().sum::<i32>();
+        for k in [2, 1, 0] {
+            if used > room {
+                shown[k] = false;
+                used -= optional[k];
+            }
+        }
+        let [show_elapsed, show_total, show_volume] = shown;
+        let bar = self.ui.add(
+            place,
+            Node::row()
+                .width(Size::Fixed(width))
+                .height(Size::Fixed(CONTROLS.1))
+                .padding(insets(0, CONTROLS_SIDE, 0, 16))
+                .spacing(CONTROLS_GAP)
+                .align(Align::Center)
+                .radius(CONTROLS_RADIUS)
+                .fill(Paint::Token(g.button))
+                .ring(Paint::Token(g.controls_edge), 1.0)
+                .named("Video controls")
+                .group(),
+        );
+        let (symbol, name) = if c.playing {
+            (Symbol::Pause, "Pause")
+        } else {
+            (Symbol::Play, "Play")
+        };
+        self.control_button(bar, symbol, name, Target::PlayPause, playable, None);
+        let on = TextLevel::Fixed(g.on_picture);
+        if show_elapsed {
+            let elapsed = self.ui.add(
+                bar,
+                Node::label(c.elapsed_text())
+                    .text_style(TextStyle::LABEL)
+                    .level(on),
+            );
+            self.elapsed_label = Some(elapsed);
+        }
+        let seek = self.ui.add(
+            bar,
+            Node::slider(c.stop(), video::SEEK_STOPS)
+                .seek_track(g.seek_track)
+                .named("Position")
+                .value_text(c.value_text())
+                .disabled(!playable || c.duration.is_none())
+                .width(Size::Flex(1)),
+        );
+        self.seek_slider = Some(seek);
+        self.targets.push((seek, Target::Seek));
+        if show_total {
+            self.ui.add(
+                bar,
+                Node::label(c.total_text())
+                    .text_style(TextStyle::LABEL)
+                    .level(TextLevel::Fixed(g.on_picture_secondary)),
+            );
+        }
+        let symbol = if c.muted {
+            Symbol::Muted
+        } else {
+            Symbol::Volume
+        };
+        self.control_button(bar, symbol, "Mute", Target::Mute, playable, Some(c.muted));
+        if show_volume {
+            let volume = self.ui.add(
+                bar,
+                Node::slider(c.volume_stop(), video::VOLUME_STOPS)
+                    .seek_track(g.seek_track)
+                    .named("Volume")
+                    .value_text(format!("{}%", c.volume))
+                    .disabled(!playable)
+                    .width(Size::Fixed(VOLUME_SLIDER)),
+            );
+            self.targets.push((volume, Target::Volume));
+        }
+        if audio.len() > 1 {
+            let i = self.video.audio_track.min(audio.len() - 1);
+            // Named without the track's own title (client text stays in the menu).
+            let name = format!("Audio track {} of {}", i + 1, audio.len());
+            self.chip_button(bar, audio[i].chip(i + 1), name, Target::AudioPick, false);
+        }
+        if streams + files > 0 {
+            let on = self.video.subs != Subs::Off;
+            let name = if on {
+                "Subtitles: on"
+            } else {
+                "Subtitles: off"
+            };
+            self.chip_button(
+                bar,
+                "CC".to_owned(),
+                name.to_owned(),
+                Target::SubtitlePick,
+                on,
+            );
+        }
+        let full = self.fullscreen_view();
+        self.control_button(
+            bar,
+            Symbol::Fullscreen,
+            "Full screen",
+            Target::Fullscreen,
+            true,
+            Some(full),
+        );
+    }
+
+    /// A video in full screen: only its stage and controls (PROPOSAL).
+    fn build_fullscreen(&mut self, root: NodeId, item: &Item) {
+        let g = self.gallery();
+        let stage = self.ui.add(
+            root,
+            Node::stack()
+                .width(Size::Flex(1))
+                .height(Size::Flex(1))
+                .fill(Paint::Token(g.stage))
+                .radius(0.0)
+                .painter(self.stage_painter(item))
+                .named(client(&item.name())),
+        );
+        self.stage = Some(stage);
+        self.build_trouble(stage);
+        self.build_cue(stage);
+        self.build_controls(stage);
     }
 
     fn round_button(
@@ -2191,14 +2781,17 @@ impl GalleryApp {
             if current {
                 node = node.ring(Paint::Accent, 2.0);
             }
-            if !item.is_video() {
-                node = node.picture(Rc::new(Thumb {
-                    loader: self.loader.clone(),
-                    path: item.path.clone(),
-                    orientation: item.camera.orientation,
-                    alpha: if current { 1.0 } else { STRIP_FADE },
-                }));
+            if item.is_video() {
+                // Asked for here too (a video opened from Files, not in the library).
+                let _ = self.probes.get(&item.path);
             }
+            node = node.picture(Rc::new(Thumb {
+                loader: self.loader.clone(),
+                path: item.path.clone(),
+                orientation: item.camera.orientation,
+                alpha: if current { 1.0 } else { STRIP_FADE },
+                video: item.is_video().then(|| self.probes.clone()),
+            }));
             let id = self.ui.add(thumbs, node);
             if item.is_video() {
                 let corner = self.ui.add(
@@ -2247,7 +2840,9 @@ impl GalleryApp {
         );
     }
 
-    fn detail_row(&mut self, pane: NodeId, label: &'static str, value: Text) {
+    /// A row of the details pane: the label, and the value cut at the right (client
+    /// text where it is the user's).
+    fn detail_row(&mut self, pane: NodeId, label: impl Into<Text>, value: Text) {
         self.ui.add(pane, hairline());
         let row = self.ui.add(
             pane,
@@ -2259,10 +2854,34 @@ impl GalleryApp {
         );
         self.ui
             .add(row, Node::label(label).level(TextLevel::Secondary));
-        self.ui.add(row, Node::spacer());
-        self.ui.add(row, Node::label(value));
+        self.ui
+            .add(row, Node::label(value).width(Size::Flex(1)).text_end());
     }
 
+    /// A section of the details pane: its header (13/600 tertiary) and its rows; none
+    /// when it has no rows.
+    fn detail_section(&mut self, pane: NodeId, header: &'static str, rows: Vec<(Text, Text)>) {
+        if rows.is_empty() {
+            return;
+        }
+        self.ui.add(pane, space(SECTION.0));
+        self.ui.add(
+            pane,
+            Node::label(header)
+                .text_style(TextStyle::HEADER)
+                .level(TextLevel::Tertiary)
+                .access_role(AccessRole::Heading(2)),
+        );
+        self.ui.add(pane, space(SECTION.1));
+        for (label, value) in rows {
+            self.detail_row(pane, label, value);
+        }
+    }
+
+    /// The details pane (docs/design.md "GALLERY", the details pane): the name, then
+    /// File, Picture, Camera, Location (personal data, marked so), Video, Audio and
+    /// Subtitles, each only with what is known; the brightness of a picture; Show in
+    /// Files and Set as wallpaper.
     fn build_details(&mut self, body: NodeId, item: &Item) {
         let g = self.gallery();
         let pane = self.ui.add(
@@ -2296,44 +2915,180 @@ impl GalleryApp {
             Node::label(format!("{kind}, {}", meta::file_size(item.bytes)))
                 .level(TextLevel::Secondary),
         );
-        self.ui.add(pane, space(16));
-        let taken = if item.camera.taken.is_some() {
-            "Taken"
-        } else {
-            "Modified"
-        };
-        self.detail_row(pane, taken, item.taken.short().into());
+        let own = |t: &str| Text::Own(t.to_owned().into());
+        // File.
+        let (modified, created) = (self.times_of)(&item.path);
         let folder = library::folder_text(&item.path, self.places.home.as_deref());
-        self.detail_row(pane, "Folder", client(&folder));
-        if item.size.0 > 0 {
-            self.detail_row(
-                pane,
-                "Dimensions",
-                format!("{} x {}", item.size.0, item.size.1).into(),
-            );
+        let mut file: Vec<(Text, Text)> = vec![
+            (own("Folder"), client(&folder)),
+            (own("Size"), meta::file_size(item.bytes).into()),
+            (own("Type"), kind.into()),
+        ];
+        if let Some(m) = modified {
+            file.push((own("Modified"), m.short().into()));
         }
-        let c = &item.camera;
-        let facts: Vec<(&'static str, String)> = [
-            ("Focal length", c.focal_length.clone()),
-            ("Aperture", c.aperture.clone()),
-            ("Shutter", c.shutter.clone()),
-            ("ISO", c.iso.clone()),
-        ]
-        .into_iter()
-        .filter_map(|(l, v)| v.map(|v| (l, v)))
-        .collect();
-        if !facts.is_empty() {
-            self.ui.add(pane, hairline());
-            self.ui.add(pane, space(13));
-            for (l, v) in facts {
-                self.detail_row(pane, l, v.into());
+        if let Some(c) = created {
+            file.push((own("Created"), c.short().into()));
+        }
+        self.detail_section(pane, "File", file);
+        let c = item.camera.clone();
+        if !item.is_video() {
+            let mut picture: Vec<(Text, Text)> = Vec::new();
+            if item.size.0 > 0 {
+                picture.push((
+                    own("Dimensions"),
+                    format!("{} x {}", item.size.0, item.size.1).into(),
+                ));
             }
+            if let Some(mp) = meta::megapixels(item.size) {
+                picture.push((own("Megapixels"), mp.into()));
+            }
+            if let Some(o) = meta::orientation_text(c.orientation) {
+                picture.push((own("Orientation"), o.into()));
+            }
+            if let Some(cs) = c.colour_space {
+                picture.push((own("Colour space"), cs.into()));
+            }
+            self.detail_section(pane, "Picture", picture);
+            let mut camera: Vec<(Text, Text)> = Vec::new();
+            if let Some(t) = c.taken {
+                camera.push((own("Taken"), t.short().into()));
+            }
+            let texts = [("Camera", c.camera.clone()), ("Lens", c.lens.clone())];
+            for (label, value) in texts {
+                if let Some(v) = value {
+                    camera.push((own(label), client(&v)));
+                }
+            }
+            let facts = [
+                ("Focal length", c.focal_length.clone()),
+                ("Aperture", c.aperture.clone()),
+                ("Shutter", c.shutter.clone()),
+                ("ISO", c.iso.clone()),
+                ("Flash", c.flash.map(str::to_owned)),
+                ("White balance", c.white_balance.map(str::to_owned)),
+            ];
+            for (label, value) in facts {
+                if let Some(v) = value {
+                    camera.push((own(label), v.into()));
+                }
+            }
+            if let Some(v) = &c.software {
+                camera.push((own("Software"), client(v)));
+            }
+            self.detail_section(pane, "Camera", camera);
+            if let Some(at) = c.location {
+                // Where it was taken: shown as text only (no map, nothing fetched),
+                // never logged; said plainly.
+                let mut rows = vec![(own("Coordinates"), client(&at.text()))];
+                if let Some(alt) = at.altitude_text() {
+                    rows.push((own("Altitude"), client(&alt)));
+                }
+                self.detail_section(pane, "Location", rows);
+                self.ui.add(pane, space(6));
+                for line in [
+                    "Personal data: where it was taken.",
+                    "Gallery never sends it anywhere.",
+                ] {
+                    self.ui.add(
+                        pane,
+                        Node::label(line)
+                            .text_style(TextStyle::SMALL)
+                            .level(TextLevel::Secondary),
+                    );
+                }
+            }
+        } else {
+            let info = self.video_shown_info(item);
+            let mut rows: Vec<(Text, Text)> = Vec::new();
+            let length = if self.video.path.as_deref() == Some(item.path.as_path()) {
+                self.video.controls.duration
+            } else {
+                None
+            }
+            .or_else(|| self.probes.get(&item.path));
+            if let Some(d) = length {
+                rows.push((own("Length"), video::time_text(d).into()));
+            }
+            let size = info
+                .as_ref()
+                .and_then(|i| i.size)
+                .or(self.video.natural.filter(|_| self.showing_video()));
+            if let Some((w, h)) = size.filter(|s| s.0 > 0) {
+                rows.push((own("Dimensions"), format!("{w} x {h}").into()));
+            }
+            if let Some(info) = &info {
+                if let Some(f) = info
+                    .frame_rate
+                    .and_then(|(n, d)| video::frame_rate_text(n, d))
+                {
+                    rows.push((own("Frame rate"), f.into()));
+                }
+                if let Some(v) = &info.codec {
+                    rows.push((own("Codec"), client(v)));
+                }
+                if let Some(b) = info.bitrate {
+                    rows.push((own("Bit rate"), video::bitrate_text(b).into()));
+                }
+                if let Some(v) = &info.container {
+                    rows.push((own("Container"), client(v)));
+                }
+            }
+            self.detail_section(pane, "Video", rows);
+            if let Some(info) = &info {
+                let track_rows = |tracks: &[video::Track]| -> Vec<(Text, Text)> {
+                    tracks
+                        .iter()
+                        .enumerate()
+                        .map(|(i, t)| {
+                            let value = match t.detail() {
+                                Some(d) => format!("{}, {d}", t.name(i + 1)),
+                                None => t.name(i + 1),
+                            };
+                            (own(&format!("Track {}", i + 1)), client(&value))
+                        })
+                        .collect()
+                };
+                let audio = track_rows(&info.audio);
+                self.detail_section(pane, "Audio", audio);
+            }
+            let mut subs: Vec<(Text, Text)> = info
+                .as_ref()
+                .map(|i| {
+                    i.text
+                        .iter()
+                        .enumerate()
+                        .map(|(k, t)| {
+                            let value = match t.detail() {
+                                Some(d) => format!("{}, {d}", t.name(k + 1)),
+                                None => t.name(k + 1),
+                            };
+                            (own(&format!("Track {}", k + 1)), client(&value))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            if self.video.path.as_deref() == Some(item.path.as_path()) {
+                for s in &self.video.sidecars {
+                    let file = s
+                        .path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    subs.push((own("File"), client(&file)));
+                }
+            }
+            self.detail_section(pane, "Subtitles", subs);
         }
         if !item.is_video() {
-            self.ui.add(pane, hairline());
-            self.ui.add(pane, space(16));
-            self.ui
-                .add(pane, Node::label("Brightness").level(TextLevel::Secondary));
+            self.ui.add(pane, space(SECTION.0));
+            self.ui.add(
+                pane,
+                Node::label("Brightness")
+                    .text_style(TextStyle::HEADER)
+                    .level(TextLevel::Tertiary)
+                    .access_role(AccessRole::Heading(2)),
+            );
             self.ui.add(pane, space(8));
             let mut node = Node::row()
                 .width(Size::Flex(1))
@@ -2348,7 +3103,7 @@ impl GalleryApp {
             }
             self.ui.add(pane, node);
         }
-        // At least a gap above the button when the pane is too short and scrolls.
+        // At least a gap above the buttons when the pane is too short and scrolls.
         self.ui.add(pane, space(13));
         self.ui.add(pane, Node::spacer());
         if let Some(note) = &self.note {
@@ -2360,12 +3115,19 @@ impl GalleryApp {
                 .add(pane, Node::label(note).level(TextLevel::Secondary));
             self.ui.add(pane, space(8));
         }
+        self.pane_button(pane, "Show in Files", Target::ShowInFiles, true);
+        self.ui.add(pane, space(8));
         let wallpaper = self.can_wallpaper
             && !item.is_video()
             && item
                 .path
                 .to_str()
                 .is_some_and(|p| !p.chars().any(char::is_control));
+        self.pane_button(pane, "Set as wallpaper", Target::Wallpaper, wallpaper);
+    }
+
+    /// A full-width button at the foot of the details pane.
+    fn pane_button(&mut self, pane: NodeId, label: &'static str, target: Target, enabled: bool) {
         let id = self.ui.add(
             pane,
             Node::row()
@@ -2374,22 +3136,33 @@ impl GalleryApp {
                 .align(Align::Center)
                 .radius(RADIUS)
                 .fill(Paint::Overlay(Overlay::Pressed))
-                .pressable("Set as wallpaper")
-                .disabled(!wallpaper),
+                .pressable(label)
+                .disabled(!enabled),
         );
         self.ui.add(id, Node::spacer());
         self.ui.add(
             id,
-            Node::label("Set as wallpaper")
+            Node::label(label)
                 .text_style(TextStyle::LABEL)
-                .level(if wallpaper {
+                .level(if enabled {
                     TextLevel::Primary
                 } else {
                     TextLevel::Secondary
                 }),
         );
         self.ui.add(id, Node::spacer());
-        self.targets.push((id, Target::Wallpaper));
+        self.targets.push((id, target));
+    }
+
+    /// What a video in the details pane holds: from its player when it is the one
+    /// playing, else from the library's probe.
+    fn video_shown_info(&self, item: &Item) -> Option<Info> {
+        if self.video.path.as_deref() == Some(item.path.as_path())
+            && let Some(info) = &self.video.info
+        {
+            return Some(info.clone());
+        }
+        self.probes.info(&item.path)
     }
 
     // ---- The editor ----------------------------------------------------------------
@@ -2800,6 +3573,692 @@ impl GalleryApp {
         self.rebuild();
     }
 
+    // ---- Video ---------------------------------------------------------------------
+
+    /// Whether the viewer shows a video.
+    fn showing_video(&self) -> bool {
+        self.screen == Screen::Viewer && self.current().is_some_and(Item::is_video)
+    }
+
+    /// Whether the viewer shows a video in full screen.
+    fn fullscreen_view(&self) -> bool {
+        self.fullscreen && self.showing_video()
+    }
+
+    /// The viewer's stage (logical px): the window less the toolbar, the strip and the
+    /// details pane; the whole window in full screen.
+    fn stage_size(&self) -> (i32, i32) {
+        if self.fullscreen_view() {
+            return (self.size.0.max(1), self.size.1.max(1));
+        }
+        let pane = if self.info_shown() { PANE + 1 } else { 0 };
+        (
+            (self.size.0 - pane).max(1),
+            (self.size.1 - (TOOLBAR + 1) - (STRIP + 1)).max(1),
+        )
+    }
+
+    fn stage_inset(&self) -> (i32, i32) {
+        if self.fullscreen_view() {
+            (0, 0)
+        } else {
+            STAGE_INSET
+        }
+    }
+
+    /// The video's rectangle in the stage (logical px from its top left corner): fitted
+    /// as a picture is, 16:9 until its own size is known.
+    fn video_rect(&self) -> (f32, f32, f32, f32) {
+        let (w, h) = self.stage_size();
+        let inset = self.stage_inset();
+        fit_in(
+            (0.0, 0.0, w as f32, h as f32),
+            (inset.0 as f32, inset.1 as f32),
+            self.video.natural.unwrap_or((16, 9)),
+        )
+    }
+
+    /// Opens a player for the viewer's video, or lets go of one no longer shown (which
+    /// stops it).
+    fn sync_video(&mut self) {
+        let want = if self.screen == Screen::Viewer {
+            self.current()
+                .filter(|i| i.is_video())
+                .map(|i| i.path.clone())
+        } else {
+            None
+        };
+        if want == self.video.path {
+            return;
+        }
+        // The volume and mute last for the session.
+        let (volume, muted) = (self.video.controls.volume, self.video.controls.muted);
+        self.video = VideoState::default();
+        self.video.controls.volume = volume;
+        self.video.controls.muted = muted;
+        self.elapsed_label = None;
+        self.seek_slider = None;
+        let Some(path) = want else {
+            self.fullscreen = false;
+            return;
+        };
+        self.video.path = Some(path.clone());
+        // Subtitle files next to it (local only), and the choice made for it before.
+        self.video.sidecars = subtitles::sidecars(&path);
+        if let Some(Subs::File(i)) = self.subs_choice.get(&path).copied() {
+            self.apply_subs(Subs::File(i));
+        }
+        if let Some(i) = self.audio_choice.get(&path).copied() {
+            self.video.audio_track = i;
+        }
+        if !self.plays_video {
+            return;
+        }
+        let waker = self.waker.clone();
+        let wake: video::Wake = Arc::new(move |w| {
+            if let Some(waker) = &waker {
+                waker.wake(match w {
+                    Woke::Frame => FRAME_WAKE,
+                    Woke::Note => NOTE_WAKE,
+                    Woke::Cue => CUE_WAKE,
+                });
+            }
+        });
+        match Player::open(&path, self.audio, wake) {
+            Ok(player) => {
+                player.set_volume(self.video.controls.linear_volume());
+                player.set_muted(muted);
+                // A video plays when it is opened (PROPOSAL).
+                player.play();
+                self.video.controls.playing = true;
+                self.video.player = Some(player);
+            }
+            Err(trouble) => self.video.controls.trouble = Some(trouble),
+        }
+    }
+
+    /// Asks GStreamer for frames of the size the video is shown at (device px); a
+    /// paused video is drawn again at it.
+    fn fit_video(&mut self) {
+        if self.video.natural.is_none() || !self.showing_video() {
+            return;
+        }
+        let (_, _, w, h) = self.video_rect();
+        let size = (
+            (w * self.scale).round().max(1.0) as u32,
+            (h * self.scale).round().max(1.0) as u32,
+        );
+        let c = &self.video.controls;
+        let (playing, ended, at) = (c.playing, c.ended, c.position);
+        if let Some(player) = self.video.player.as_mut()
+            && player.fit(size)
+            && !playing
+            && !ended
+        {
+            player.seek(at, true);
+        }
+    }
+
+    /// A new frame arrived: the stage is drawn again (nothing is built, unless it is
+    /// the first and the video's proportions are new).
+    pub fn frame_arrived(&mut self) {
+        let Some(frame) = self.video.player.as_ref().and_then(Player::take_frame) else {
+            return;
+        };
+        self.set_frame(frame);
+    }
+
+    fn set_frame(&mut self, frame: Frame) {
+        let natural = Some(frame.natural);
+        *self.video.frame.borrow_mut() = Some(Rc::new(frame.image));
+        if natural != self.video.natural {
+            self.video.natural = natural;
+            self.rebuild();
+            return;
+        }
+        if let Some(r) = self
+            .stage
+            .and_then(|s| self.ui.tree().get(s))
+            .map(|n| n.rect())
+        {
+            self.ui.repaint(r);
+        }
+    }
+
+    /// What the player's bus said.
+    pub fn notes_arrived(&mut self) {
+        let Some(player) = &self.video.player else {
+            return;
+        };
+        let notes = player.notes();
+        let duration = player.duration();
+        let mut changed = false;
+        let mut ready = false;
+        for note in notes {
+            let c = &mut self.video.controls;
+            match note {
+                Note::Ready => {
+                    if duration.is_some() && duration != c.duration {
+                        c.duration = duration;
+                    }
+                    ready = true;
+                    changed = true;
+                }
+                Note::Playing if !c.playing && !c.ended => {
+                    c.playing = true;
+                    changed = true;
+                }
+                Note::Paused if c.playing => {
+                    c.playing = false;
+                    changed = true;
+                }
+                Note::Playing | Note::Paused => {}
+                Note::Ended => {
+                    if c.duration.is_none() {
+                        c.duration = duration;
+                    }
+                    c.end();
+                    changed = true;
+                }
+                Note::Trouble(t) => {
+                    c.trouble = Some(t);
+                    c.playing = false;
+                    // Stopped and let go: nothing more comes from it.
+                    self.video.player = None;
+                    changed = true;
+                    break;
+                }
+            }
+        }
+        if ready {
+            self.video_ready();
+        }
+        if changed {
+            self.rebuild();
+        }
+    }
+
+    /// The elapsed time and the seek bar follow playback (the timer, while playing).
+    pub fn tick(&mut self) {
+        if !self.video.controls.playing {
+            return;
+        }
+        let dragging = self.seek_slider.is_some() && self.ui.pressed() == self.seek_slider;
+        if !dragging && let Some(at) = self.video.player.as_ref().and_then(Player::position) {
+            self.video.controls.seek(at);
+            self.controls_in_place();
+        }
+        self.update_cue();
+    }
+
+    /// The elapsed time and the seek bar's knob, changed without building again.
+    fn controls_in_place(&mut self) {
+        let c = &self.video.controls;
+        let (text, stop) = (c.elapsed_text(), c.stop());
+        if let Some(label) = self.elapsed_label {
+            let same = self
+                .ui
+                .tree()
+                .get(label)
+                .and_then(|n| n.label_text())
+                .is_some_and(|(t, _)| matches!(t, Text::Own(o) if *o == text));
+            if !same {
+                self.ui.set_text(label, text);
+            }
+        }
+        if let Some(slider) = self.seek_slider
+            && self.ui.slider_value(slider) != Some(stop)
+        {
+            self.ui.set_slider_value(slider, stop);
+        }
+    }
+
+    /// Play or pause (Space, the button); from the end it starts again.
+    pub fn play_pause(&mut self) {
+        if !self.video.controls.playable() || self.video.path.is_none() {
+            return;
+        }
+        let restart = self.video.controls.toggle();
+        if let Some(p) = &self.video.player {
+            if restart {
+                p.seek(Duration::ZERO, true);
+            }
+            if self.video.controls.playing {
+                p.play();
+            } else {
+                p.pause();
+            }
+        }
+        self.rebuild();
+    }
+
+    /// Seeks to `to`: exactly, or to a key frame while the seek bar is dragged.
+    fn seek_to(&mut self, to: Duration, exact: bool) {
+        let to = self.video.controls.seek(to);
+        if let Some(p) = &self.video.player {
+            p.seek(to, exact);
+        }
+        self.controls_in_place();
+        self.update_cue();
+    }
+
+    /// Left and Right: 5 s back or on.
+    fn seek_by(&mut self, forward: bool) {
+        let c = &self.video.controls;
+        if !c.playable() || c.duration.is_none() {
+            return;
+        }
+        let to = video::stepped(c.position, video::SEEK_STEP, forward, c.duration);
+        self.seek_to(to, true);
+    }
+
+    pub fn toggle_mute(&mut self) {
+        if !self.video.controls.playable() || self.video.path.is_none() {
+            return;
+        }
+        let muted = !self.video.controls.muted;
+        self.video.controls.muted = muted;
+        if let Some(p) = &self.video.player {
+            p.set_muted(muted);
+        }
+        self.rebuild();
+    }
+
+    pub fn toggle_fullscreen(&mut self) {
+        if !self.showing_video() {
+            return;
+        }
+        self.fullscreen = !self.fullscreen;
+        self.focus_after = Some(Target::Fullscreen);
+        self.rebuild();
+    }
+
+    // ---- Audio tracks and subtitles ------------------------------------------------
+
+    /// What the shown video holds: from its player once ready, else from the probe.
+    fn video_info(&self) -> Option<Info> {
+        self.video
+            .info
+            .clone()
+            .or_else(|| self.video.path.as_ref().and_then(|p| self.probes.info(p)))
+    }
+
+    /// The audio picker shows only for more than one track.
+    fn audio_tracks(&self) -> Vec<video::Track> {
+        self.video_info().map(|i| i.audio).unwrap_or_default()
+    }
+
+    /// The subtitle streams and files offered (the picker shows when there is any).
+    fn subtitle_count(&self) -> (usize, usize) {
+        let streams = self.video_info().map_or(0, |i| i.text.len());
+        (streams, self.video.sidecars.len())
+    }
+
+    /// The player is ready: what it holds, and the choices made for this video before
+    /// (else a forced subtitle stream, else none: PROPOSAL).
+    fn video_ready(&mut self) {
+        let Some(player) = &self.video.player else {
+            return;
+        };
+        let info = player.info();
+        let path = self.video.path.clone();
+        if let Some(i) = path
+            .as_ref()
+            .and_then(|p| self.audio_choice.get(p))
+            .copied()
+            && i < info.audio.len()
+        {
+            player.set_audio_track(i);
+            self.video.audio_track = i;
+        } else {
+            self.video.audio_track = player.audio_track();
+        }
+        let remembered = path.as_ref().and_then(|p| self.subs_choice.get(p)).copied();
+        let forced = info.text.iter().position(|t| t.forced).map(Subs::Stream);
+        self.video.info = Some(info);
+        let subs = remembered.or(forced).unwrap_or(self.video.subs);
+        self.apply_subs(subs);
+    }
+
+    fn set_audio(&mut self, i: usize) {
+        if let Some(path) = self.video.path.clone() {
+            self.audio_choice.insert(path, i);
+        }
+        self.video.audio_track = i;
+        if let Some(p) = &self.video.player {
+            p.set_audio_track(i);
+        }
+        self.focus_after = Some(Target::AudioPick);
+        self.rebuild();
+    }
+
+    fn set_subs(&mut self, subs: Subs) {
+        if let Some(path) = self.video.path.clone() {
+            self.subs_choice.insert(path, subs);
+        }
+        self.apply_subs(subs);
+        self.focus_after = Some(Target::SubtitlePick);
+        self.rebuild();
+    }
+
+    /// Shows `subs`: a stream through the player, a file read here (capped; a file
+    /// that does not parse shows nothing).
+    fn apply_subs(&mut self, subs: Subs) {
+        let (streams, files) = self.subtitle_count();
+        let subs = match subs {
+            Subs::Stream(i) if i >= streams => Subs::Off,
+            Subs::File(i) if i >= files => Subs::Off,
+            s => s,
+        };
+        self.video.subs = subs;
+        self.video.file_cues = Rc::new(match subs {
+            Subs::File(i) => subtitles::load(&self.video.sidecars[i].path).unwrap_or_default(),
+            _ => Vec::new(),
+        });
+        // Off and a file leave the player's stream as it is: it keeps gathering that
+        // stream's cues (shown only while it is chosen), so turning it on shows the cue
+        // of the moment at once.
+        if let Some(p) = &self.video.player
+            && let Subs::Stream(i) = subs
+        {
+            p.set_text_track(Some(i));
+        }
+        self.video.cue = None;
+        self.update_cue();
+    }
+
+    /// The cue for the current position, built again only when it changes.
+    fn update_cue(&mut self) {
+        let at = self.video.controls.position;
+        let text = match self.video.subs {
+            Subs::Off => None,
+            Subs::Stream(_) => self
+                .video
+                .player
+                .as_ref()
+                .and_then(|p| subtitles::shown(&p.cues(), at)),
+            Subs::File(_) => subtitles::shown(&self.video.file_cues, at),
+        };
+        if text != self.video.cue {
+            self.video.cue = text;
+            self.rebuild();
+        }
+    }
+
+    /// The chosen subtitles as the menu's row (Off first, the streams, the files).
+    fn subs_row(&self) -> usize {
+        let streams = self.subtitle_count().0;
+        match self.video.subs {
+            Subs::Off => 0,
+            Subs::Stream(i) => 1 + i,
+            Subs::File(i) => 1 + streams + i,
+        }
+    }
+
+    fn chosen_row(&self) -> usize {
+        match self.menu {
+            Some(Pick::Audio) => self.video.audio_track,
+            Some(Pick::Subtitles) => self.subs_row(),
+            None => 0,
+        }
+    }
+
+    fn open_menu(&mut self, pick: Pick) {
+        self.menu = Some(pick);
+        self.rebuild();
+    }
+
+    fn close_menu(&mut self) {
+        if let Some(pick) = self.menu.take() {
+            self.focus_after = Some(match pick {
+                Pick::Audio => Target::AudioPick,
+                Pick::Subtitles => Target::SubtitlePick,
+            });
+            self.rebuild();
+        }
+    }
+
+    /// The open picker's menu, under or over its chip (controls::add_menu).
+    fn build_menu(&mut self, layer: NodeId) {
+        let Some(pick) = self.menu else {
+            return;
+        };
+        let (anchor_target, name, items): (Target, &str, Vec<MenuItem>) = match pick {
+            Pick::Audio => {
+                let chosen = self.video.audio_track;
+                let items = self
+                    .audio_tracks()
+                    .iter()
+                    .enumerate()
+                    .map(|(i, t)| {
+                        let mut item = MenuItem::new(client(&t.name(i + 1))).chosen(i == chosen);
+                        if let Some(d) = t.detail() {
+                            item = item.detail(client(&d));
+                        }
+                        item
+                    })
+                    .collect();
+                (Target::AudioPick, "Audio track", items)
+            }
+            Pick::Subtitles => {
+                let chosen = self.subs_row();
+                let mut items = vec![MenuItem::new("Off").chosen(chosen == 0)];
+                let info = self.video_info();
+                for (i, t) in info.iter().flat_map(|n| n.text.iter()).enumerate() {
+                    let mut item =
+                        MenuItem::new(client(&t.name(i + 1))).chosen(chosen == items.len());
+                    if let Some(d) = t.detail() {
+                        item = item.detail(client(&d));
+                    }
+                    items.push(item);
+                }
+                for s in &self.video.sidecars {
+                    let label = match &s.tag {
+                        Some(tag) => subtitles::language_name(tag).unwrap_or_else(|| tag.clone()),
+                        None => "Subtitle file".to_owned(),
+                    };
+                    let file = s
+                        .path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    let item = MenuItem::new(client(&label))
+                        .detail(client(&format!("{}, {file}", s.format.describe())))
+                        .chosen(chosen == items.len());
+                    items.push(item);
+                }
+                (Target::SubtitlePick, "Subtitles", items)
+            }
+        };
+        let Some(anchor) = self
+            .node_of(&anchor_target)
+            .and_then(|n| self.ui.tree().get(n))
+            .map(|n| n.rect())
+        else {
+            self.menu = None;
+            return;
+        };
+        let rows = items.len().min(8);
+        let first = self.chosen_row().saturating_sub(rows - 1);
+        let nodes = controls::add_menu(
+            &mut self.ui,
+            layer,
+            anchor,
+            Menu {
+                name: name.into(),
+                items: &items,
+                search: None,
+                search_name: "".into(),
+                first,
+                rows,
+                width: PICK_MENU,
+            },
+            &self.icons,
+        );
+        self.menu_node = Some(nodes.menu);
+        for (node, i) in nodes.rows {
+            self.targets.push((
+                node,
+                match pick {
+                    Pick::Audio => Target::AudioItem(i),
+                    Pick::Subtitles => Target::SubtitleItem(i),
+                },
+            ));
+            self.menu_rows.push(node);
+        }
+    }
+
+    /// A picker on the controls: a chip with text in it (the audio track's language,
+    /// "CC" for subtitles; the chip is filled while subtitles show).
+    fn chip_button(
+        &mut self,
+        parent: NodeId,
+        text: String,
+        name: String,
+        target: Target,
+        on: bool,
+    ) {
+        let g = self.gallery();
+        let id = self.ui.add(
+            parent,
+            Node::stack()
+                .width(Size::Fixed(PICK_CHIP.0))
+                .height(Size::Fixed(BUTTON))
+                .align(Align::Center)
+                .radius(RADIUS)
+                .pressable(name)
+                .checked(on),
+        );
+        let mut chip = Node::row()
+            .width(Size::Fixed(PICK_CHIP.0 - 8))
+            .height(Size::Fixed(PICK_CHIP.1))
+            .align(Align::Center)
+            .radius(CHIP_RADIUS)
+            .ring(Paint::Token(g.controls_edge), 1.0);
+        if on {
+            chip = chip.fill(Paint::Token(g.seek_track));
+        }
+        let chip = self.ui.add(id, chip);
+        self.ui.add(chip, Node::spacer());
+        self.ui.add(
+            chip,
+            Node::label(text)
+                .text_style(TextStyle::LABEL)
+                .level(TextLevel::Fixed(g.on_picture)),
+        );
+        self.ui.add(chip, Node::spacer());
+        self.targets.push((id, target));
+    }
+
+    /// The cue over the video, above the controls, centred, each line on the badge
+    /// colour (wrapped by the words to the video's width).
+    fn build_cue(&mut self, stage: NodeId) {
+        let Some(text) = self.video.cue.clone() else {
+            return;
+        };
+        let g = self.gallery();
+        let (sw, sh) = self.stage_size();
+        let (vx, vy, vw, vh) = self.video_rect();
+        let bottom = (sh - (vy + vh).round() as i32 + CONTROLS_BOTTOM + CONTROLS.1 + CUE_GAP)
+            .clamp(0, (sh - CONTROLS.1).max(0));
+        let width = (vw.round() as i32 - 42).clamp(55, (sw - 2 * CONTROLS_SIDE).max(55));
+        let left = ((vx + vw / 2.0).round() as i32 - width / 2).clamp(0, (sw - width).max(0));
+        let place = self.ui.add(
+            stage,
+            Node::column()
+                .width(Size::Flex(1))
+                .height(Size::Flex(1))
+                .padding(insets(0, 0, bottom, left))
+                .named("Subtitles shown"),
+        );
+        self.cue_place = Some(place);
+        self.ui.add(place, Node::spacer());
+        let column = self.ui.add(
+            place,
+            Node::column()
+                .width(Size::Fixed(width))
+                .align(Align::Center)
+                .spacing(2),
+        );
+        // About half the size in width per letter (an estimate; cut beyond it).
+        let per_line =
+            ((width - 2 * CUE_PADDING.1) as f32 / (CUE_STYLE.size * 0.55)).max(8.0) as usize;
+        for line in wrap_words(&text, per_line)
+            .into_iter()
+            .take(2 * subtitles::MAX_SHOWN)
+        {
+            let row = self.ui.add(
+                column,
+                Node::row()
+                    .padding(insets(
+                        CUE_PADDING.0,
+                        CUE_PADDING.1,
+                        CUE_PADDING.0,
+                        CUE_PADDING.1,
+                    ))
+                    .radius(CUE_RADIUS)
+                    .fill(Paint::Token(g.badge)),
+            );
+            self.ui.add(
+                row,
+                Node::label(client(&line))
+                    .text_style(CUE_STYLE)
+                    .level(TextLevel::Fixed(g.on_picture)),
+            );
+        }
+    }
+
+    /// The subtitles chosen and the track (tests).
+    pub fn subtitles_shown(&self) -> (Subs, Option<String>) {
+        (self.video.subs, self.video.cue.clone())
+    }
+
+    /// Shows what a video holds as if its player had read it (tests: no GStreamer).
+    pub fn set_video_info_for_tests(&mut self, info: Info) {
+        self.video.info = Some(info);
+        self.rebuild();
+    }
+
+    /// Moves the shown position (tests: subtitles follow it).
+    pub fn set_position_for_tests(&mut self, at: Duration) {
+        self.video.controls.seek(at);
+        self.update_cue();
+    }
+
+    /// Whether a picker's menu is open (tests).
+    pub fn menu_open(&self) -> bool {
+        self.menu.is_some()
+    }
+
+    /// The video controls' state (tests).
+    pub fn video_controls(&self) -> &Controls {
+        &self.video.controls
+    }
+
+    /// Shows `frame` with the controls in `controls` as if a player had sent them
+    /// (tests: a deterministic frame for goldens).
+    pub fn set_video_for_tests(&mut self, frame: Option<Frame>, controls: Controls) {
+        self.video.controls = controls;
+        match frame {
+            Some(f) => {
+                self.video.natural = None;
+                self.set_frame(f);
+            }
+            None => {
+                *self.video.frame.borrow_mut() = None;
+                self.video.natural = None;
+            }
+        }
+        self.rebuild();
+    }
+
+    /// Takes what the player sent (tests without a loop: frames and notes).
+    pub fn pump_video(&mut self) {
+        self.notes_arrived();
+        self.frame_arrived();
+        self.tick();
+    }
+
     // ---- Input ---------------------------------------------------------------------
 
     /// The stage's picture rectangle in logical px (the editor's crop counts from it).
@@ -2840,6 +4299,59 @@ impl GalleryApp {
     pub fn input(&mut self, input: &Input) -> bool {
         if let Input::Modifiers(m) = input {
             self.modifiers = *m;
+            return true;
+        }
+        match input {
+            Input::Pointer(Pointer::Press { .. }) => self.pressing = true,
+            Input::Pointer(Pointer::Release { .. }) => {
+                self.pressing = false;
+                // A seek bar dragged to key frames lands exactly where it was let go.
+                if std::mem::take(&mut self.rough_seek) {
+                    let at = self.video.controls.position;
+                    self.seek_to(at, true);
+                }
+            }
+            _ => {}
+        }
+        // A picker's menu holds the keyboard: Up and Down move, Escape or a press
+        // beside it closes it (Enter and Space choose through the widgets).
+        if self.menu.is_some() {
+            match input {
+                Input::Key(Key::Escape) => {
+                    self.close_menu();
+                    return false;
+                }
+                Input::Pointer(Pointer::Press { x, y }) => {
+                    let inside = self
+                        .menu_node
+                        .and_then(|m| self.ui.tree().get(m))
+                        .is_some_and(|n| n.rect().contains(*x as i32, *y as i32));
+                    if !inside {
+                        self.pressing = false;
+                        self.close_menu();
+                        return false;
+                    }
+                }
+                Input::Key(k @ (Key::Up | Key::Down | Key::Home | Key::End)) => {
+                    let at = self
+                        .ui
+                        .focused()
+                        .and_then(|f| self.menu_rows.iter().position(|r| *r == f));
+                    let n = self.menu_rows.len();
+                    if n > 0 {
+                        let next = match (k, at) {
+                            (Key::Home, _) => 0,
+                            (Key::End, _) => n - 1,
+                            (Key::Up, Some(i)) => i.saturating_sub(1),
+                            (Key::Down, Some(i)) => (i + 1).min(n - 1),
+                            _ => 0,
+                        };
+                        self.ui.set_focus(Some(self.menu_rows[next]));
+                    }
+                    return false;
+                }
+                _ => {}
+            }
             return true;
         }
         // Ctrl+B shows or hides the library's sidebar, wherever the focus is (also in
@@ -2959,6 +4471,35 @@ impl GalleryApp {
                     }
                 }
             }
+            // A video: Space plays and pauses (unless a button has the focus, which
+            // Space presses), Left and Right seek 5 s, M mutes, F is full screen.
+            (Screen::Viewer, Input::Key(Key::Space))
+                if self.showing_video()
+                    && matches!(focused, None | Some(Target::Seek) | Some(Target::Volume)) =>
+            {
+                self.play_pause();
+                return false;
+            }
+            (Screen::Viewer, Input::Key(k @ (Key::Left | Key::Right)))
+                if self.showing_video()
+                    && !self.modifiers.ctrl
+                    && !matches!(focused, Some(Target::Strip(_)) | Some(Target::Volume)) =>
+            {
+                self.seek_by(*k == Key::Right);
+                return false;
+            }
+            (Screen::Viewer, Input::Text(t))
+                if self.showing_video() && t.eq_ignore_ascii_case("m") =>
+            {
+                self.toggle_mute();
+                return false;
+            }
+            (Screen::Viewer, Input::Text(t))
+                if self.showing_video() && t.eq_ignore_ascii_case("f") =>
+            {
+                self.toggle_fullscreen();
+                return false;
+            }
             (Screen::Viewer, Input::Key(k @ (Key::Left | Key::Right | Key::Up | Key::Down))) => {
                 if self.modifiers.ctrl && self.view_zoom > 0 {
                     let (dx, dy) = match k {
@@ -2974,7 +4515,8 @@ impl GalleryApp {
                 }
                 // The strip's thumbnails and the buttons keep their arrows (focus
                 // moves); elsewhere Left and Right step through the pictures.
-                if matches!(k, Key::Left | Key::Right) && !matches!(focused, Some(Target::Strip(_)))
+                if matches!(k, Key::Left | Key::Right)
+                    && !matches!(focused, Some(Target::Strip(_) | Target::Volume))
                 {
                     self.step(if *k == Key::Left { -1 } else { 1 });
                     return false;
@@ -3055,6 +4597,21 @@ impl GalleryApp {
                         set_slider(&mut self.edit.adjust, i, v);
                         self.edit_changed_in_place(i);
                     }
+                    Some(Target::Seek) => {
+                        let stop = self.ui.slider_value(node).unwrap_or(0);
+                        let to = video::position_of(stop, self.video.controls.duration);
+                        // A drag goes to key frames (quick); the release lands exactly.
+                        let exact = !self.pressing;
+                        self.rough_seek |= !exact;
+                        self.seek_to(to, exact);
+                    }
+                    Some(Target::Volume) => {
+                        let stop = self.ui.slider_value(node).unwrap_or(0);
+                        self.video.controls.set_volume_stop(stop);
+                        if let Some(p) = &self.video.player {
+                            p.set_volume(self.video.controls.linear_volume());
+                        }
+                    }
                     _ => {}
                 },
                 UiEvent::Scroll(dy) if self.screen == Screen::Library => {
@@ -3071,6 +4628,11 @@ impl GalleryApp {
                         self.rebuild();
                     }
                     Screen::Edit => self.leave_edit(),
+                    Screen::Viewer if self.fullscreen_view() => {
+                        self.fullscreen = false;
+                        self.focus_after = Some(Target::Fullscreen);
+                        self.rebuild();
+                    }
                     Screen::Viewer => self.back_to_library(),
                     Screen::Library if self.selecting => {
                         self.selecting = false;
@@ -3156,7 +4718,12 @@ impl GalleryApp {
                     }
                     self.rebuild();
                 } else {
-                    self.focus_after = Some(Target::Back);
+                    // A video: the focus on Play, so Space plays and pauses it.
+                    self.focus_after = Some(if self.items[i].is_video() {
+                        Target::PlayPause
+                    } else {
+                        Target::Back
+                    });
                     self.open_index(i);
                 }
             }
@@ -3230,6 +4797,43 @@ impl GalleryApp {
             }
             Target::Dial => {}
             Target::Ratio(r) => self.set_ratio(r),
+            Target::PlayPause => self.play_pause(),
+            Target::Mute => self.toggle_mute(),
+            Target::Fullscreen => self.toggle_fullscreen(),
+            Target::Seek | Target::Volume => {}
+            Target::AudioPick => self.open_menu(Pick::Audio),
+            Target::SubtitlePick => self.open_menu(Pick::Subtitles),
+            Target::AudioItem(i) => {
+                self.close_menu();
+                self.set_audio(i);
+            }
+            Target::SubtitleItem(i) => {
+                self.close_menu();
+                let choice = match i {
+                    0 => Subs::Off,
+                    i => {
+                        let streams = self.video.info.as_ref().map_or(0, |n| n.text.len());
+                        if i - 1 < streams {
+                            Subs::Stream(i - 1)
+                        } else {
+                            Subs::File(i - 1 - streams)
+                        }
+                    }
+                };
+                self.set_subs(choice);
+            }
+            Target::ShowInFiles => {
+                if let Some(path) = self.current().map(|i| i.path.clone()) {
+                    match (ctl, self.surface) {
+                        (Some(ctl), Some(surface)) => {
+                            self.next_token += 1;
+                            self.showing.insert(self.next_token, path);
+                            ctl.token(self.next_token, Some(surface));
+                        }
+                        _ => (self.show_in_files)(&path, ""),
+                    }
+                }
+            }
         }
     }
 
@@ -3281,6 +4885,15 @@ impl GalleryApp {
 
     fn flush(&mut self, ctl: &mut Ctl) {
         if let Some(surface) = self.surface {
+            let full = self.fullscreen_view();
+            if full != self.fullscreen_sent {
+                self.fullscreen_sent = full;
+                ctl.set_fullscreen(surface, full);
+            }
+            if self.video.controls.playing && self.video.player.is_some() && !self.tick_pending {
+                self.tick_pending = true;
+                ctl.timer(TICK_TIMER, VIDEO_TICK);
+            }
             for rect in self.ui.take_damage().rects() {
                 ctl.damage(surface, *rect);
             }
@@ -3310,6 +4923,8 @@ impl App for GalleryApp {
             }
             Event::Closed { surface } if Some(surface) == self.surface => {
                 self.stop.store(true, Ordering::Relaxed);
+                // A video stops with its window.
+                self.video.player = None;
                 // A copy being saved is finished first; the process ends after it.
                 if self.saving.is_some() {
                     self.closing = true;
@@ -3355,6 +4970,19 @@ impl App for GalleryApp {
                         return;
                     }
                 }
+                if tag == FRAME_WAKE {
+                    self.frame_arrived();
+                }
+                if tag == NOTE_WAKE {
+                    self.notes_arrived();
+                }
+                if tag == LENGTH_WAKE && self.take_probes() && self.screen != Screen::Edit {
+                    self.rebuild();
+                    self.ui.redraw_all();
+                }
+                if tag == CUE_WAKE {
+                    self.update_cue();
+                }
                 if tag == DECODE_WAKE && self.loader.drain() {
                     // A picture arrived: draw again what shows pictures.
                     self.histograms.borrow_mut().clear();
@@ -3362,6 +4990,26 @@ impl App for GalleryApp {
                     self.ui.redraw_all();
                 }
                 self.flush(ctl);
+            }
+            Event::Timer { tag, .. } if tag == TICK_TIMER => {
+                self.tick_pending = false;
+                self.tick();
+                self.flush(ctl);
+            }
+            Event::WindowLook { surface, look } if Some(surface) == self.surface => {
+                // Full screen left another way (a keybind): the layout follows.
+                let was = std::mem::replace(&mut self.look_fullscreen, look.fullscreen);
+                if was && !look.fullscreen && self.fullscreen {
+                    self.fullscreen = false;
+                    self.fullscreen_sent = false;
+                    self.rebuild();
+                    self.flush(ctl);
+                }
+            }
+            Event::Token { tag, token } => {
+                if let Some(path) = self.showing.remove(&tag) {
+                    (self.show_in_files)(&path, &token);
+                }
             }
             Event::Gallery(open) => {
                 self.open_path(&open.0);
@@ -3405,4 +5053,63 @@ impl App for GalleryApp {
 /// The app as main.rs starts it.
 pub fn system() -> GalleryApp {
     GalleryApp::new(Places::system())
+        .with_playback(Audio::Speakers)
+        .with_show_in_files(Rc::new(show_in_files))
+}
+
+/// Asks the session's file manager to show `path` selected in its folder
+/// (org.freedesktop.FileManager1.ShowItems, which sash-shell serves when Sash runs the
+/// session), with the activation token, on a thread of its own (the window never
+/// waits). The path is the user's: never logged; a failure is quiet.
+fn show_in_files(path: &Path, token: &str) {
+    let Some(uri) = file_uri(path) else {
+        return;
+    };
+    let token = token.to_owned();
+    let _ = std::thread::Builder::new()
+        .name("gallery-show".into())
+        .spawn(move || {
+            let Ok(bus) = zbus::blocking::Connection::session() else {
+                return;
+            };
+            let _ = bus.call_method(
+                Some("org.freedesktop.FileManager1"),
+                "/org/freedesktop/FileManager1",
+                Some("org.freedesktop.FileManager1"),
+                "ShowItems",
+                &(vec![uri.as_str()], token.as_str()),
+            );
+        });
+}
+
+/// `file://` and the absolute path, percent-encoded but for the unreserved bytes and
+/// `/`; None for a relative path.
+pub fn file_uri(path: &Path) -> Option<String> {
+    use std::os::unix::ffi::OsStrExt;
+    if !path.is_absolute() {
+        return None;
+    }
+    let mut out = String::from("file://");
+    for &b in path.as_os_str().as_bytes() {
+        if b.is_ascii_alphanumeric() || b"-._~/".contains(&b) {
+            out.push(char::from(b));
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn show_in_files_sends_an_escaped_file_uri() {
+        assert_eq!(
+            file_uri(Path::new("/home/a/My clip #1 (å).mkv")).as_deref(),
+            Some("file:///home/a/My%20clip%20%231%20%28%C3%A5%29.mkv")
+        );
+        assert_eq!(file_uri(Path::new("relative.mkv")), None);
+    }
 }

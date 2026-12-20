@@ -623,6 +623,42 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    /// Draws `mask` in `color`, only outside the rounded rectangle `shape` of
+    /// `radius` (device pixels): a box shadow is never under the box (a glass card
+    /// shows no shadow through its tint).
+    pub fn shadow(&mut self, mask: &ShadowMask, shape: Rect, radius: f32, color: Color) {
+        let area = mask.bounds.intersect(&self.clip);
+        if area.is_empty() || color.a == 0 {
+            return;
+        }
+        let stride = self.pixmap.width() as usize * 4;
+        let data = self.pixmap.data_mut();
+        let ca = f32::from(color.a) / 255.0;
+        for py in area.y..area.bottom() {
+            for px in area.x..area.right() {
+                let i = ((py - mask.bounds.y) * mask.bounds.w + (px - mask.bounds.x)) as usize;
+                let m = f32::from(mask.alpha[i]) / 255.0;
+                if m == 0.0 {
+                    continue;
+                }
+                let outside = 1.0 - rounded_coverage(shape, radius, px, py);
+                let a = ((m * ca * outside) * 255.0).round() as u32;
+                if a == 0 {
+                    continue;
+                }
+                let d = py as usize * stride + px as usize * 4;
+                let keep = 255 - a;
+                for (k, c) in [color.r, color.g, color.b].into_iter().enumerate() {
+                    let src = (u32::from(c) * a + 127) / 255;
+                    let dst = u32::from(data[d + k]);
+                    data[d + k] = (src + (dst * keep + 127) / 255).min(255) as u8;
+                }
+                let dst = u32::from(data[d + 3]);
+                data[d + 3] = (a + (dst * keep + 127) / 255).min(255) as u8;
+            }
+        }
+    }
+
     /// Blends a premultiplied RGBA image (`size` x `size`) with its top-left corner at
     /// (x, y): a full-colour icon.
     /// Blends `rgba` (premultiplied, `w` x `h`) over the canvas at (x, y), cut to a
@@ -792,6 +828,92 @@ impl<'a> Canvas<'a> {
     }
 }
 
+/// How much of the pixel at (px, py) (its centre) lies inside the rounded rectangle
+/// `shape` of `radius` (device pixels): 1 inside, 0 outside, a one-pixel ramp at the
+/// edge.
+fn rounded_coverage(shape: Rect, radius: f32, px: i32, py: i32) -> f32 {
+    let r = radius.clamp(0.0, shape.w.min(shape.h) as f32 / 2.0);
+    let (hw, hh) = (shape.w as f32 / 2.0, shape.h as f32 / 2.0);
+    let cx = px as f32 + 0.5 - (shape.x as f32 + hw);
+    let cy = py as f32 + 0.5 - (shape.y as f32 + hh);
+    let qx = cx.abs() - (hw - r);
+    let qy = cy.abs() - (hh - r);
+    let outside = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt();
+    let d = outside + qx.max(qy).min(0.0) - r;
+    (0.5 - d).clamp(0.0, 1.0)
+}
+
+/// A box shadow's alpha, made once and drawn as often as needed (`Canvas::shadow`):
+/// the rounded shape moved down `dy` and blurred like CSS `box-shadow` with a blur
+/// radius `blur` (a Gaussian of sigma blur / 2), all in device pixels. `bounds` is the
+/// part of the canvas it covers.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ShadowMask {
+    pub bounds: Rect,
+    alpha: Vec<u8>,
+}
+
+impl ShadowMask {
+    pub fn new(shape: Rect, radius: f32, dy: i32, blur_radius: f32) -> Self {
+        let sigma = (blur_radius / 2.0).max(0.0);
+        let reach = (sigma * 3.0).ceil() as i32 + 1;
+        let moved = Rect::new(shape.x, shape.y + dy, shape.w, shape.h);
+        let bounds = Rect::new(
+            moved.x - reach,
+            moved.y - reach,
+            (moved.w + 2 * reach).max(0),
+            (moved.h + 2 * reach).max(0),
+        );
+        let (w, h) = (bounds.w as u32, bounds.h as u32);
+        if shape.is_empty() || w == 0 || h == 0 {
+            return Self {
+                bounds: Rect::new(0, 0, 0, 0),
+                alpha: Vec::new(),
+            };
+        }
+        // The shape's coverage in the alpha byte, then the blur (which keeps
+        // premultiplied colour channels, all zero here).
+        let mut rgba = vec![0u8; (w * h * 4) as usize];
+        for y in 0..bounds.h {
+            for x in 0..bounds.w {
+                let c = rounded_coverage(moved, radius, bounds.x + x, bounds.y + y);
+                rgba[((y * bounds.w + x) * 4 + 3) as usize] = (c * 255.0).round() as u8;
+            }
+        }
+        blur(&mut rgba, w, h, sigma);
+        let alpha = rgba.as_chunks::<4>().0.iter().map(|p| p[3]).collect();
+        Self { bounds, alpha }
+    }
+}
+
+impl ShadowMask {
+    /// A sharp mask of `shape` (no blur) or of its ring `line` wide just inside it:
+    /// drawn with [`Canvas::shadow`] it shows only outside another shape (a pile's
+    /// edges under a toast).
+    pub fn sharp(shape: Rect, radius: f32, line: Option<i32>) -> Self {
+        let mut mask = Self::new(shape, radius, 0, 0.0);
+        if let Some(line) = line {
+            let inner = Rect::new(
+                shape.x + line,
+                shape.y + line,
+                (shape.w - 2 * line).max(0),
+                (shape.h - 2 * line).max(0),
+            );
+            let r = (radius - line as f32).max(0.0);
+            let b = mask.bounds;
+            for y in 0..b.h {
+                for x in 0..b.w {
+                    let c = rounded_coverage(inner, r, b.x + x, b.y + y);
+                    let i = (y * b.w + x) as usize;
+                    let a = f32::from(mask.alpha[i]) / 255.0;
+                    mask.alpha[i] = ((a - c).max(0.0) * 255.0).round() as u8;
+                }
+            }
+        }
+        mask
+    }
+}
+
 /// Blurs premultiplied RGBA (`w` x `h`, rows without padding) in place: three box
 /// passes each way, close to a Gaussian of `sigma` pixels (CSS `blur()` takes the
 /// sigma; a text shadow's blur radius is twice it). Edges extend their last pixel.
@@ -885,6 +1007,41 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
+
+    /// A box shadow (a notification's, owner 2026-12-20): nothing under the shape,
+    /// darker below than above (moved down), fading with distance, mirror-symmetric
+    /// left and right, and within its bounds only.
+    #[test]
+    fn a_shadow_falls_outside_its_shape_only() {
+        let (w, h) = (120u32, 120u32);
+        let mut px = vec![0u8; (w * h * 4) as usize];
+        let shape = Rect::new(30, 30, 60, 40);
+        let mask = ShadowMask::new(shape, 10.0, 8, 21.0);
+        let mut canvas = Canvas::new(&mut px, w, h, Rect::sized(120, 120)).unwrap();
+        canvas.shadow(&mask, shape, 10.0, Color::rgb(0).with_alpha(0.45));
+        let alpha = |x: u32, y: u32| px[((y * w + x) * 4 + 3) as usize];
+        for (x, y) in [(60, 50), (35, 40), (85, 65), (40, 31)] {
+            assert_eq!(alpha(x, y), 0, "under the shape at ({x}, {y})");
+        }
+        assert!(alpha(60, 75) > alpha(60, 25), "below darker than above");
+        assert!(alpha(60, 75) > alpha(60, 90), "fading with distance");
+        assert!(alpha(60, 75) > 0);
+        for y in 0..h {
+            for x in 0..w / 2 {
+                let (a, b) = (alpha(x, y), alpha(w - 1 - x, y));
+                assert!(a.abs_diff(b) <= 1, "not symmetric at ({x}, {y}): {a} {b}");
+            }
+        }
+        // Nothing past the bounds.
+        let b = mask.bounds;
+        for y in 0..h as i32 {
+            for x in 0..w as i32 {
+                if !b.contains(x, y) {
+                    assert_eq!(alpha(x as u32, y as u32), 0, "outside the bounds");
+                }
+            }
+        }
+    }
 
     /// The history chart: a flat line at half height colours the middle row, the area
     /// under it is filled with less alpha towards the bottom, nothing above it, and

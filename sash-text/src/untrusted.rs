@@ -108,6 +108,71 @@ impl ClientText {
         let query = query.to_lowercase();
         query.is_empty() || self.text.to_lowercase().contains(&query)
     }
+
+    /// How well `query` matches the text, ignoring case (the launcher's ranking);
+    /// lower is better, None is no match. Gives no content back. The ranks, best
+    /// first: the whole text; its start; the start of a later word; the words'
+    /// initials ("vsc" for "Visual Studio Code"); anywhere inside; pieces taken in
+    /// order from the starts of the words ("symo" for "System monitor").
+    pub fn match_rank(&self, query: &str) -> Option<u8> {
+        let query = query.trim().to_lowercase();
+        if query.is_empty() {
+            return Some(0);
+        }
+        let text = self.text.to_lowercase();
+        if text == query {
+            return Some(0);
+        }
+        if text.starts_with(&query) {
+            return Some(1);
+        }
+        let words: Vec<&str> = text
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .collect();
+        if words.iter().skip(1).any(|w| w.starts_with(&query)) {
+            return Some(2);
+        }
+        let initials: String = words.iter().filter_map(|w| w.chars().next()).collect();
+        if query.chars().count() >= 2 && initials.starts_with(&query) {
+            return Some(3);
+        }
+        if text.contains(&query) {
+            return Some(4);
+        }
+        if query.chars().count() >= 2 && word_prefixes_in_order(&words, &query) {
+            return Some(5);
+        }
+        None
+    }
+}
+
+/// Whether `query` is made of pieces taken in order from the starts of `words`
+/// (each piece a prefix of a different word, later words only).
+fn word_prefixes_in_order(words: &[&str], query: &str) -> bool {
+    let q: Vec<char> = query.chars().collect();
+    let w: Vec<Vec<char>> = words.iter().map(|w| w.chars().collect()).collect();
+    // Bounded: at most 16 words and 64 letters, and each (word, position) state is
+    // decided once, so the work is at most 16 x 65 states.
+    if w.len() > 16 || q.len() > 64 {
+        return false;
+    }
+    // reach[i][p]: the first p letters of the query are made from words before i.
+    let mut reach = vec![vec![false; q.len() + 1]; w.len() + 1];
+    reach[0][0] = true;
+    for i in 0..w.len() {
+        for p in 0..=q.len() {
+            if !reach[i][p] {
+                continue;
+            }
+            reach[i + 1][p] = true;
+            let common = w[i].iter().zip(&q[p..]).take_while(|(a, b)| a == b).count();
+            for n in 1..=common {
+                reach[i + 1][p + n] = true;
+            }
+        }
+    }
+    reach[w.len()][q.len()]
 }
 
 impl From<&str> for ClientText {
@@ -119,6 +184,24 @@ impl From<&str> for ClientText {
 #[cfg(test)]
 mod caseless_tests {
     use super::ClientText;
+
+    #[test]
+    fn match_ranks() {
+        let r = |t: &str, q: &str| ClientText::from(t).match_rank(q);
+        assert_eq!(r("Files", "files"), Some(0));
+        assert_eq!(r("Files", "fi"), Some(1));
+        assert_eq!(r("Text Editor", "ed"), Some(2));
+        assert_eq!(r("Visual Studio Code", "vsc"), Some(3));
+        assert_eq!(r("Calculator", "cul"), Some(4));
+        assert_eq!(r("System monitor", "symo"), Some(5));
+        assert_eq!(r("Calculator", "fi"), None);
+        assert_eq!(r("Discord", "se"), None);
+        assert_eq!(r("Æble", "æ"), Some(1));
+        assert_eq!(r("Anything", "  "), Some(0));
+        // Hostile sizes never blow up.
+        let long = "a ".repeat(500);
+        assert_eq!(r(&long, &"b".repeat(200)), None);
+    }
 
     #[test]
     fn caseless_order_and_search() {

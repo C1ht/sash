@@ -16,10 +16,14 @@ path = "src/main.rs"
 sash-text = { path = "../sash-text" }
 sash-theme = { path = "../sash-theme" }
 sash-ui = { path = "../sash-ui" }
-# Video: GStreamer through the gstreamer-rs crates (owner, 2026-12-15) is not used yet:
-# their build dependency system-deps needs cfg-expr's `targets` feature, which pulls
-# target-lexicon ("Apache-2.0 WITH LLVM-exception", every version), outside deny.toml's
-# list. Stopped and reported to the owner (docs/plan.md, "Gallery").
+# Video (owner, 2026-12-15): GStreamer through the gstreamer-rs crates (MIT OR
+# Apache-2.0; the GStreamer libraries are LGPL), default features off and no version
+# feature, so they build against trixie's GStreamer 1.26 (and anything from 1.14).
+# Their build dependency system-deps pulls target-lexicon ("Apache-2.0 WITH
+# LLVM-exception"), allowed in deny.toml since 2026-12-17 (docs/plan.md "Gallery video").
+gstreamer = { version = "0.25", default-features = false }
+gstreamer-app = { version = "0.25", default-features = false }
+gstreamer-video = { version = "0.25", default-features = false }
 # Camera details (EXIF) (owner, 2026-12-15). jpeg-encoder (also approved) is not used:
 # its licence is "(MIT OR Apache-2.0) AND IJG", outside deny.toml's list (its DCT comes
 # from libjpeg in every version), so edited copies are saved as PNG (docs/plan.md).
@@ -31,3 +35,6 @@ tiny-skia = { version = "=0.12.0", default-features = false, features = ["std", 
 # Opening only regular files without blocking (O_NONBLOCK); the crate and feature
 # sash-wm and Files already use.
 nix = { version = "0.31", default-features = false, features = ["fs"] }
+# "Show in Files" (owner, 2026-12-20): org.freedesktop.FileManager1 on the session bus,
+# through the same zbus sash-ui's accessibility already pulls in (no new crate).
+zbus = { version = "=5.19.0", default-features = false, features = ["async-io", "blocking-api"] }

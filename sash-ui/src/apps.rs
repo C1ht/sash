@@ -124,11 +124,13 @@ pub const GALLERY_ID: &str = "sash-gallery.desktop";
 /// without a choice in mimeapps.list it opens them before any other app
 /// (`recent_files::default_app`). Started any other way it is given the file.
 const GALLERY_ENTRY: &str = "[Desktop Entry]\nType=Application\nName=Gallery\n\
-    Comment=Look through and edit your pictures\n\
+    Comment=Look through and edit your pictures, and play your videos\n\
     Keywords=Photos;Pictures;Images;Viewer;Videos;Camera;\n\
     Icon=multimedia-photo-viewer\n\
-    MimeType=image/jpeg;image/png;video/mp4;video/x-m4v;video/x-matroska;video/webm;\
-    video/quicktime;video/x-msvideo;\n\
+    MimeType=image/jpeg;image/png;video/mp4;video/x-m4v;video/x-matroska;video/matroska;\
+    video/webm;video/quicktime;video/x-msvideo;video/vnd.avi;video/mpeg;video/ogg;\
+    video/3gpp;video/3gpp2;video/mp2t;video/x-flv;video/x-ms-wmv;video/x-ms-asf;\
+    application/vnd.ms-asf;video/x-ogm+ogg;video/dv;\n\
     Categories=Graphics;Photography;Viewer;\nExec=sash-gallery %f\n";
 
 /// Whether a program sash-wm starts (sash-settings, sash-files, sash-software,
@@ -860,7 +862,14 @@ mod tests {
             "image/jpeg",
             "video/mp4",
             "video/x-matroska",
+            "video/matroska",
             "video/webm",
+            "video/mpeg",
+            "video/ogg",
+            "video/3gpp",
+            "video/mp2t",
+            "video/x-flv",
+            "video/x-ms-wmv",
         ] {
             assert!(opens(apps.gallery, mime), "{mime}");
         }

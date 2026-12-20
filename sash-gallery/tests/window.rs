@@ -21,6 +21,7 @@ use sash_gallery::{
     dates::Civil,
     edit::Ratio,
     library::{self, Item},
+    video::{self, Controls, Frame, Probes},
 };
 use sash_ui::{Canvas, Input, Key, Pointer, Rect, View};
 
@@ -162,10 +163,19 @@ fn app(root: &Path) -> GalleryApp {
     };
     let mut app = GalleryApp::new(places)
         .with_icons(icons(root))
-        .with_today(today());
+        .with_today(today())
+        .with_file_times(fixed_times);
     app.set_size(SIZE);
     app.set_items(pictures(root));
     app
+}
+
+/// The details pane's file times, the same on every run.
+fn fixed_times(_: &Path) -> (Option<Civil>, Option<Civil>) {
+    (
+        Civil::new(2026, 11, 7, 9, 30, 0),
+        Civil::new(2026, 11, 6, 18, 5, 0),
+    )
 }
 
 fn render(app: &mut GalleryApp) -> (Vec<u8>, u32, u32) {
@@ -498,24 +508,164 @@ fn opening_a_picture_shows_its_folder() {
     assert_eq!(other.screen, Screen::Library);
 }
 
-/// A video is listed and shown, and says it cannot play. Playing it waits for a
-/// decoder Sash may use (GStreamer's Rust crates pull a build dependency whose licence
-/// is outside deny.toml's list: docs/plan.md, "Gallery").
+/// A video shows with its controls (no player in these tests: GStreamer is driven by
+/// tests/video.rs); every control is named and the keys work on the controls' state.
 #[test]
-fn a_video_is_shown_but_not_played() {
+fn a_video_shows_its_controls_and_keys() {
     let s = Scratch::new("video");
     let mut app = app(&s.0);
     click(&mut app, "VID_0388.mp4, video");
     assert_eq!(app.screen, Screen::Viewer);
     let edit = app.control("Edit").unwrap();
     assert!(app.ui.tree().is_disabled(edit), "a video is not edited");
+    for name in [
+        "Play",
+        "Position",
+        "Mute",
+        "Volume",
+        "Full screen",
+        "Video controls",
+    ] {
+        assert!(app.control(name).is_some(), "{name}");
+    }
     issues(&app, "video");
+    let length = Controls {
+        position: Duration::from_secs(40),
+        duration: Some(Duration::from_secs(96)),
+        ..Controls::default()
+    };
+    app.set_video_for_tests(None, length);
+    // Space plays and pauses.
+    send(&mut app, Input::Key(Key::Space));
+    assert!(app.video_controls().playing);
+    assert!(app.control("Pause").is_some(), "the button follows");
+    send(&mut app, Input::Key(Key::Space));
+    assert!(!app.video_controls().playing);
+    // Left and Right seek 5 s, kept within the video.
+    send(&mut app, Input::Key(Key::Right));
+    assert_eq!(app.video_controls().position, Duration::from_secs(45));
+    for _ in 0..12 {
+        send(&mut app, Input::Key(Key::Left));
+    }
+    assert_eq!(app.video_controls().position, Duration::ZERO);
+    let seek = app.control("Position").unwrap();
+    assert_eq!(app.ui.slider_value(seek), Some(0), "the seek bar follows");
+    for _ in 0..30 {
+        send(&mut app, Input::Key(Key::Right));
+    }
+    assert_eq!(app.video_controls().position, Duration::from_secs(96));
+    assert_eq!(app.ui.slider_value(seek), Some(video::SEEK_STOPS - 1));
+    // M mutes, by key and by the button.
+    send(&mut app, Input::Text("m".into()));
+    assert!(app.video_controls().muted);
+    click(&mut app, "Mute");
+    assert!(!app.video_controls().muted);
+    // The volume slider by the keyboard (its arrows are its own).
+    let volume = app.control("Volume").unwrap();
+    app.ui.refocus(Some(volume));
+    send(&mut app, Input::Key(Key::Left));
+    send(&mut app, Input::Key(Key::Left));
+    assert_eq!(app.video_controls().volume, 90);
+    assert_eq!(
+        app.video_controls().position,
+        Duration::from_secs(96),
+        "no seek"
+    );
+    // The seek bar's own keys: Home goes to the start.
+    let seek = app.control("Position").unwrap();
+    app.ui.refocus(Some(seek));
+    send(&mut app, Input::Key(Key::Home));
+    assert_eq!(app.video_controls().position, Duration::ZERO);
+    // F is full screen: only the stage and the controls; Escape leaves it, then the
+    // viewer.
+    send(&mut app, Input::Text("f".into()));
+    assert!(app.fullscreen);
+    assert!(app.control("Back to the library").is_none(), "no toolbar");
+    assert!(app.control("Play").is_some(), "the controls stay");
+    issues(&app, "full screen");
+    let full = app.control("Full screen").unwrap();
+    assert_eq!(app.ui.is_on(full), Some(true));
+    send(&mut app, Input::Key(Key::Escape));
+    assert!(!app.fullscreen);
+    assert_eq!(app.screen, Screen::Viewer);
+    assert!(app.control("Back to the library").is_some());
+    send(&mut app, Input::Key(Key::Escape));
+    assert_eq!(app.screen, Screen::Library);
+    // Leaving a video leaves full screen too.
+    click(&mut app, "VID_0388.mp4, video");
+    click(&mut app, "Full screen");
+    assert!(app.fullscreen);
+    click(&mut app, "Full screen");
+    assert!(!app.fullscreen);
 }
 
+/// A frame drawn the same every time (bands of colour and a diagonal), 640 x 360.
+fn test_frame() -> Frame {
+    let (w, h) = (640u32, 360u32);
+    let mut px = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            let band = (x * 7 / w) as u8;
+            let c = [
+                [200, 200, 200],
+                [200, 200, 40],
+                [40, 200, 200],
+                [40, 200, 40],
+                [200, 40, 200],
+                [200, 40, 40],
+                [40, 40, 200],
+            ][band as usize];
+            let dark = (x + y) % 120 < 6;
+            for v in c {
+                px.push(if dark { v / 4 } else { v });
+            }
+            px.push(255);
+        }
+    }
+    Frame::from_rgba(w, h, px)
+}
+
+/// Goldens of the video view, paused with its controls (a deterministic frame), dark
+/// and light; and the length on a library tile's badge.
 #[test]
-#[ignore = "skipped: video playback is not built (GStreamer's crates need target-lexicon, Apache-2.0 WITH LLVM-exception, outside deny.toml; reported to the owner)"]
-fn video_plays_from_videotestsrc() {
-    unreachable!("no video decoder in Gallery yet");
+fn goldens_of_the_video_view() {
+    let s = Scratch::new("video-goldens");
+    let mut lengths = std::collections::HashMap::new();
+    lengths.insert(s.0.join("Videos/VID_0388.mp4"), Duration::from_secs(96));
+    let mut app = app(&s.0).with_probes(Probes::lengths(lengths));
+    assert!(
+        app.control("VID_0388.mp4, video, 1:36").is_some(),
+        "the badge"
+    );
+    click(&mut app, "VID_0388.mp4, video, 1:36");
+    let paused = Controls {
+        position: Duration::from_secs(40),
+        duration: Some(Duration::from_secs(96)),
+        ..Controls::default()
+    };
+    app.set_video_for_tests(Some(test_frame()), paused);
+    issues(&app, "video view");
+    let (p, w, h) = render(&mut app);
+    golden("video-dark-x1", &p, w, h);
+    app.set_value_for_tests("appearance", "light");
+    let (p, w, h) = render(&mut app);
+    golden("video-light-x1", &p, w, h);
+    // A video that cannot play says so; its controls are unavailable.
+    app.set_value_for_tests("appearance", "dark");
+    let broken = Controls {
+        trouble: Some(video::Trouble::Format),
+        ..Controls::default()
+    };
+    app.set_video_for_tests(None, broken);
+    let play = app.control("Play").unwrap();
+    assert!(app.ui.tree().is_disabled(play));
+    issues(&app, "a video that cannot play");
+    let (p, w, h) = render(&mut app);
+    golden("video-trouble-dark-x1", &p, w, h);
+    // The library's tile.
+    send(&mut app, Input::Key(Key::Escape));
+    let (p, w, h) = render(&mut app);
+    golden("library-video-badge-dark-x1", &p, w, h);
 }
 
 fn centre(app: &GalleryApp, node: sash_ui::tree::NodeId) -> (f64, f64) {
@@ -729,6 +879,12 @@ fn every_screen_fits_any_window_size() {
         app.toggle_sidebar();
         click(&mut app, "IMG_0412.jpg");
         check_fits(&mut app.ui, &format!("viewer at {w}x{h}"), reach);
+        // A video with its controls, and in full screen.
+        send(&mut app, Input::Key(Key::Escape));
+        app.open_path(&s.0.join("Videos/VID_0388.mp4"));
+        check_fits(&mut app.ui, &format!("video at {w}x{h}"), reach);
+        click(&mut app, "Full screen");
+        check_fits(&mut app.ui, &format!("full screen video at {w}x{h}"), reach);
     }
 }
 
@@ -896,4 +1052,221 @@ fn collapsed_sidebar_goldens() {
         w as u32,
         h as u32,
     );
+}
+
+/// A picture with every detail: the details pane's sections (File, Picture, Camera,
+/// Location with its note), dark and light; "Show in Files" hands the file over (a
+/// recorder here, never the session bus).
+#[test]
+fn goldens_of_the_details_pane() {
+    let s = Scratch::new("details");
+    let mut app = app(&s.0);
+    let path = s.0.join("Pictures/Camera/DSCF0001.jpg");
+    common::jpeg_full(&path);
+    let mut item = library::item(&path, 0, Some("Camera".into())).expect("the JPEG");
+    item.taken = Civil::new(2026, 11, 7, 2, 0, 0).unwrap();
+    assert_eq!(
+        item.camera.location.map(|l| l.text()).as_deref(),
+        Some("55.67610\u{b0} N, 12.56997\u{b0} W")
+    );
+    let mut items = pictures(&s.0);
+    items.push(item);
+    library::sort(&mut items);
+    app.set_items(items);
+    let shown = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let record = shown.clone();
+    let mut app = app.with_show_in_files(std::rc::Rc::new(move |p: &Path, token: &str| {
+        record
+            .borrow_mut()
+            .push((p.to_path_buf(), token.to_owned()));
+    }));
+    click(&mut app, "DSCF0001.jpg");
+    assert_eq!(app.screen, Screen::Viewer);
+    issues(&app, "the details pane");
+    let (p, w, h) = render(&mut app);
+    golden("details-dark-x1", &p, w, h);
+    app.set_value_for_tests("appearance", "light");
+    let (p, w, h) = render(&mut app);
+    golden("details-light-x1", &p, w, h);
+    // By the keyboard (the pane scrolls it into view).
+    app.set_value_for_tests("appearance", "dark");
+    let show = app.control("Show in Files").expect("Show in Files");
+    app.ui.refocus(Some(show));
+    app.ui.scroll_into_view(show);
+    // The end of the pane: the location and its note, the buttons.
+    let (p, w, h) = render(&mut app);
+    golden("details-end-dark-x1", &p, w, h);
+    send(&mut app, Input::Key(Key::Enter));
+    assert_eq!(*shown.borrow(), vec![(path.clone(), String::new())]);
+}
+
+/// What the generated video holds, as a player would read it: two audio tracks and a
+/// subtitle stream.
+fn two_track_info() -> video::Info {
+    let track = |language: &str, code: &str, title: Option<&str>, channels| video::Track {
+        language: Some(language.to_owned()),
+        title: title.map(str::to_owned),
+        codec: Some("Opus".to_owned()),
+        channels: Some(channels),
+        rate: Some(48_000),
+        forced: false,
+        code: Some(code.to_owned()),
+    };
+    video::Info {
+        size: Some((640, 360)),
+        frame_rate: Some((30, 1)),
+        codec: Some("VP8".to_owned()),
+        container: Some("Matroska".to_owned()),
+        bitrate: Some(1_200_000),
+        audio: vec![
+            track("English", "en", None, 2),
+            track("Danish", "da", Some("Director's commentary"), 6),
+        ],
+        text: vec![video::Track {
+            language: Some("English".to_owned()),
+            codec: Some("SubRip".to_owned()),
+            code: Some("en".to_owned()),
+            ..video::Track::default()
+        }],
+    }
+}
+
+/// The audio and subtitle pickers (by pointer and by keyboard), a subtitle file next
+/// to the video drawn over it at its time, the choices kept for the session, the
+/// details pane of a video, and a video's thumbnail on its tile; goldens dark and
+/// light.
+#[test]
+fn pickers_subtitles_and_video_details() {
+    let s = Scratch::new("pickers");
+    let video_path = s.0.join("Videos/VID_0388.mp4");
+    let mut probes = std::collections::HashMap::new();
+    // A thumbnail as the probe would make it (bands, 160 x 90).
+    let frame = test_frame();
+    let mut thumb = Vec::with_capacity(160 * 90 * 4);
+    for y in 0..90u32 {
+        for x in 0..160u32 {
+            let i = ((y * 4 * 640 + x * 4) * 4) as usize;
+            thumb.extend_from_slice(&frame.image.pixels[i..i + 4]);
+        }
+    }
+    probes.insert(
+        video_path.clone(),
+        video::Probe {
+            length: Some(Duration::from_secs(96)),
+            info: Some(two_track_info()),
+            thumb: Some(sash_gallery::picture::Image {
+                pixels: thumb,
+                width: 160,
+                height: 90,
+            }),
+        },
+    );
+    let mut app = app(&s.0).with_probes(Probes::fixed(probes));
+    std::fs::write(
+        s.0.join("Videos/VID_0388.en.srt"),
+        "1\n00:00:01,000 --> 00:00:04,000\nThe <i>first</i> line\nand the second\n\n\
+         2\n00:00:05,000 --> 00:00:06,000\nLater\n",
+    )
+    .unwrap();
+    issues(&app, "a video's thumbnail");
+    let (p, w, h) = render(&mut app);
+    golden("library-video-thumb-dark-x1", &p, w, h);
+    click(&mut app, "VID_0388.mp4, video, 1:36");
+    let paused = Controls {
+        position: Duration::from_secs(40),
+        duration: Some(Duration::from_secs(96)),
+        ..Controls::default()
+    };
+    app.set_video_for_tests(Some(test_frame()), paused);
+    app.set_video_info_for_tests(two_track_info());
+    assert!(app.control("Audio track 1 of 2").is_some());
+    assert!(app.control("Subtitles: off").is_some());
+    issues(&app, "the pickers");
+    let (p, w, h) = render(&mut app);
+    golden("video-details-dark-x1", &p, w, h);
+    // The subtitles' menu: Off, the stream, the file.
+    click(&mut app, "Subtitles: off");
+    assert!(app.menu_open());
+    issues(&app, "the subtitles' menu");
+    let (p, w, h) = render(&mut app);
+    golden("video-subtitles-menu-dark-x1", &p, w, h);
+    app.set_value_for_tests("appearance", "light");
+    let (p, w, h) = render(&mut app);
+    golden("video-subtitles-menu-light-x1", &p, w, h);
+    app.set_value_for_tests("appearance", "dark");
+    // By the keyboard: Down twice (to the file) and Enter.
+    send(&mut app, Input::Key(Key::Down));
+    send(&mut app, Input::Key(Key::Down));
+    send(&mut app, Input::Key(Key::Enter));
+    assert!(!app.menu_open());
+    let (subs, cue) = app.subtitles_shown();
+    assert_eq!(subs, sash_gallery::app::Subs::File(0));
+    assert_eq!(cue, None, "nothing at 0:40");
+    app.set_position_for_tests(Duration::from_millis(1500));
+    assert_eq!(
+        app.subtitles_shown().1.as_deref(),
+        Some("The first line\nand the second")
+    );
+    assert!(app.control("Subtitles: on").is_some());
+    issues(&app, "a subtitle shown");
+    let (p, w, h) = render(&mut app);
+    golden("video-cue-dark-x1", &p, w, h);
+    app.set_position_for_tests(Duration::from_millis(4500));
+    assert_eq!(app.subtitles_shown().1, None, "between cues");
+    // Escape and a press beside the menu close it without choosing.
+    click(&mut app, "Audio track 1 of 2");
+    assert!(app.menu_open());
+    send(&mut app, Input::Key(Key::Escape));
+    assert!(!app.menu_open());
+    click(&mut app, "Audio track 1 of 2");
+    send(
+        &mut app,
+        Input::Pointer(Pointer::Press { x: 5.0, y: 400.0 }),
+    );
+    send(
+        &mut app,
+        Input::Pointer(Pointer::Release { x: 5.0, y: 400.0 }),
+    );
+    assert!(!app.menu_open());
+    // The commentary by pointer; kept when the video is opened again.
+    click(&mut app, "Audio track 1 of 2");
+    click(&mut app, "Director's commentary (Danish)");
+    assert!(app.control("Audio track 2 of 2").is_some());
+    send(&mut app, Input::Key(Key::Escape));
+    assert_eq!(app.screen, Screen::Library);
+    click(&mut app, "VID_0388.mp4, video, 1:36");
+    app.set_video_info_for_tests(two_track_info());
+    assert!(
+        app.control("Audio track 2 of 2").is_some(),
+        "kept for the session"
+    );
+    assert_eq!(app.subtitles_shown().0, sash_gallery::app::Subs::File(0));
+}
+
+/// A narrow window keeps the seek bar: the volume, then the length, then the elapsed
+/// time make room for the pickers.
+#[test]
+fn narrow_controls_keep_the_seek_bar() {
+    let s = Scratch::new("narrow-controls");
+    let video_path = s.0.join("Videos/VID_0388.mp4");
+    let mut probes = std::collections::HashMap::new();
+    probes.insert(
+        video_path,
+        video::Probe {
+            length: Some(Duration::from_secs(96)),
+            info: Some(two_track_info()),
+            thumb: None,
+        },
+    );
+    let mut app = app(&s.0).with_probes(Probes::fixed(probes));
+    click(&mut app, "VID_0388.mp4, video, 1:36");
+    app.set_video_info_for_tests(two_track_info());
+    for width in [MIN_WINDOW.0, 520, 640, 900] {
+        app.set_size((width as i32, 600));
+        app.rebuild();
+        issues(&app, &format!("the controls at {width}"));
+        let seek = app.control("Position").expect("the seek bar");
+        assert!(app.ui.tree().get(seek).unwrap().rect().w >= 60, "{width}");
+        assert!(app.control("Audio track 1 of 2").is_some(), "{width}");
+    }
 }

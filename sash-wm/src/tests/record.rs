@@ -529,7 +529,8 @@ fn notification_text_never_reaches_a_bundle() {
             feed.notify(
                 0,
                 Request {
-                    app_name: "APP-NOTE-MARKER-5e2d".into(),
+                    // Each its own app: from one app they would pile on one toast.
+                    app_name: format!("APP-NOTE-MARKER-5e2d {i}"),
                     app_icon: "ICON-NOTE-MARKER-5e2d".into(),
                     summary: format!("SUMMARY-NOTE-MARKER-5e2d {i}"),
                     body: "BODY-NOTE-MARKER-5e2d ".repeat(20),

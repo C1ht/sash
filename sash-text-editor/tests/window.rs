@@ -119,6 +119,7 @@ fn golden(name: &str, pixels: &[u8], w: u32, h: u32) {
 fn focused() -> WindowLook {
     WindowLook {
         maximized: false,
+        fullscreen: false,
         focused: true,
         own_bar: false,
     }

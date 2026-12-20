@@ -24,8 +24,11 @@ fn value(v: Value<'_>) -> OwnedValue {
     OwnedValue::try_from(v).expect("a plain value")
 }
 
+/// A note from its own app ("App <id>"): notes from one app would pile.
 fn note(id: u32) -> Note {
-    Note::new(id, request("Hello"), 0)
+    let mut r = request("Hello");
+    r.app_name = format!("App {id}");
+    Note::new(id, r, 0)
 }
 
 fn secs(s: u64) -> Duration {
@@ -47,8 +50,15 @@ fn a_request_becomes_a_capped_note() {
     let n = Note::new(7, r, 0);
     assert_eq!(n.summary.len(), sash_text::MAX_TEXT_BYTES);
     assert!(n.default_action);
-    // "Open" takes one of the three slots.
-    assert_eq!(n.actions.len(), ACTIONS - 1);
+    // "Open" is one of the actions; all five fit (8 in all, owner 2026-12-20).
+    assert_eq!(n.actions.len(), 4);
+    let mut r = request("Hi");
+    r.actions = (0..12)
+        .flat_map(|i| [format!("k{i}"), format!("Label {i}")])
+        .collect();
+    r.actions
+        .splice(0..0, ["default".to_owned(), "Open".to_owned()]);
+    assert_eq!(Note::new(2, r, 0).actions.len(), ACTIONS - 1);
     assert_eq!(n.actions[0].key, "reply");
     assert_eq!(n.urgency, Urgency::Critical);
     assert_eq!(n.timeout, None, "critical never expires");
@@ -62,10 +72,13 @@ fn a_request_becomes_a_capped_note() {
         "a long key and an empty label are dropped"
     );
 
+    // An app's own time is kept within 2 and 30 s.
     let timeouts = [
         (-1, Some(TIMEOUT)),
         (0, None),
         (2500, Some(Duration::from_millis(2500))),
+        (1, Some(TIMEOUT_MIN)),
+        (600_000, Some(TIMEOUT_MAX)),
     ];
     for (ms, want) in timeouts {
         let mut r = request("Hi");
@@ -139,28 +152,86 @@ fn icons_are_names_or_checked_pixels_never_paths() {
     assert!(matches!(Note::new(1, r, 0).icon, NoteIcon::Image { .. }));
 }
 
+/// Three toasts at most; a fourth sends the oldest to the list (owner, 2026-12-20),
+/// unless it is critical.
 #[test]
-fn banners_show_three_and_the_rest_wait() {
+fn three_toasts_and_a_fourth_sends_the_oldest_to_the_list() {
     let mut c = Center::default();
     for id in 1..=5 {
         c.add(note(id), secs(0));
     }
-    assert_eq!(c.shown(), vec![3, 2, 1], "newest at the top");
+    assert_eq!(c.shown(), vec![5, 4, 3], "newest at the top");
     let out = c.take();
-    assert_eq!(out.changes, (1..=3).map(Change::Shown).collect::<Vec<_>>());
-    assert!(out.signals.is_empty());
-    assert_eq!(c.next_deadline(), Some(TIMEOUT));
-
-    // Their time is up: they go (kept), the waiting ones come, oldest first.
-    c.tick(TIMEOUT);
-    assert_eq!(c.shown(), vec![5, 4]);
-    let out = c.take();
-    assert!(out.changes.contains(&Change::Hidden(1)) && out.changes.contains(&Change::Shown(4)));
-    assert!(
-        out.signals.is_empty(),
-        "an expired banner stays in the list"
-    );
+    assert!(out.changes.contains(&Change::Hidden(1)) && out.changes.contains(&Change::Hidden(2)));
+    assert!(out.signals.is_empty(), "the oldest stay in the list");
     assert_eq!(c.len(), 5);
+    assert_eq!(c.next_deadline(), Some(TIMEOUT));
+    c.tick(TIMEOUT);
+    assert!(c.shown().is_empty(), "nothing waits to come back");
+
+    // A critical toast is not pushed away.
+    let mut c = Center::default();
+    let mut r = request("Battery low");
+    r.hints.insert("urgency".into(), value(Value::U8(2)));
+    c.add(Note::new(1, r, 0), secs(0));
+    for id in 2..=4 {
+        c.add(note(id), secs(0));
+    }
+    assert_eq!(c.shown(), vec![4, 3, 1]);
+}
+
+/// A full-screen window: the shown toasts go back to waiting with their time stopped,
+/// a critical one is shown again (over it); when it ends the newest three come.
+#[test]
+fn a_full_screen_window_holds_all_but_critical_toasts() {
+    let mut c = Center::default();
+    c.add(note(1), secs(0));
+    c.take();
+    c.set_hold(true, secs(1));
+    assert!(c.held() && c.shown().is_empty());
+    assert_eq!(c.take().changes, vec![Change::Hidden(1)]);
+    for id in 2..=5 {
+        c.add(note(id), secs(2));
+    }
+    assert!(
+        c.shown().is_empty() && c.next_deadline().is_none(),
+        "time stopped"
+    );
+    let mut r = request("Battery low");
+    r.hints.insert("urgency".into(), value(Value::U8(2)));
+    c.add(Note::new(9, r, 0), secs(3));
+    assert_eq!(c.shown(), vec![9]);
+    c.take();
+    // A critical one shown when the hold starts is made again (the other layer).
+    c.set_hold(false, secs(4));
+    c.take();
+    c.set_hold(true, secs(5));
+    let out = c.take();
+    assert!(out.changes.contains(&Change::Hidden(9)) && out.changes.contains(&Change::Shown(9)));
+    c.set_hold(false, secs(10));
+    let shown = c.shown();
+    assert_eq!(shown.len(), 3);
+    assert!(shown.contains(&9) && shown.contains(&5) && shown.contains(&4));
+    assert_eq!(
+        c.next_deadline(),
+        Some(secs(10) + TIMEOUT),
+        "their time starts now"
+    );
+    assert_eq!(c.len(), 6, "the rest are in the list");
+}
+
+/// The slide is 233 ms on the design's curve, from where it was drawn.
+#[test]
+fn a_slide_eases_over_233_ms() {
+    let s = Slide::new(21, 121, secs(1));
+    assert_eq!(s.at(secs(1)), 21);
+    let mid = s.at(secs(1) + Duration::from_millis(116));
+    assert!(mid > 71, "ease-out: past halfway at half time ({mid})");
+    assert!(!s.done(secs(1) + Duration::from_millis(232)));
+    assert_eq!(s.at(secs(1) + SLIDE), 121);
+    assert!(s.done(secs(1) + SLIDE));
+    // Upwards as well.
+    assert_eq!(Slide::new(121, 21, secs(0)).at(secs(5)), 21);
 }
 
 #[test]
@@ -188,10 +259,7 @@ fn closing_dismissing_and_actions_send_their_reasons() {
     let out = c.take();
     assert_eq!(out.signals, vec![Signal::Closed(2, Reason::Closed)]);
     assert_eq!(out.forget, vec![2]);
-    assert!(
-        out.changes.contains(&Change::Shown(4)),
-        "the waiting one moves up"
-    );
+    assert_eq!(c.shown(), vec![4, 3], "nothing waited");
 
     c.dismiss(3, secs(1));
     assert_eq!(c.take().signals, vec![Signal::Closed(3, Reason::Dismissed)]);
@@ -289,9 +357,9 @@ fn only_the_last_kept_are_kept() {
     }
     assert_eq!(c.len(), KEPT);
     let out = c.take();
-    // The three shown first are never dropped while showing; the oldest waiting are.
+    // The oldest kept go; the three shown never do while showing.
     assert_eq!(out.forget.len(), 10);
-    assert!(!out.forget.contains(&1) && out.forget.contains(&4));
+    assert!(out.forget.contains(&1) && !out.forget.contains(&(KEPT as u32 + 10)));
     assert!(
         out.signals
             .iter()
@@ -304,21 +372,33 @@ fn only_the_last_kept_are_kept() {
 fn debug_output_shows_no_content() {
     let mut r = request("SUMMARY-MARK");
     r.app_name = "APP-MARK".into();
-    r.body = "BODY-MARK".into();
+    r.body = "<b>BODY-MARK</b> <i>BODY-MARK</i>".into();
     r.actions = vec!["KEY-MARK".into(), "LABEL-MARK".into()];
+    r.hints.insert(
+        "desktop-entry".into(),
+        value(Value::from("org.ENTRY-MARK.App")),
+    );
     let n = Note::new(5, r, 0);
+    assert!(n.entry.as_deref().is_some_and(|e| e.contains("MARK")));
     let signal = Signal::Action {
         id: 5,
         key: "KEY-MARK".into(),
         token: "TOKEN-MARK".into(),
     };
     let pressed = banner::Pressed::Action("KEY-MARK".into());
+    let reply = Signal::Replied {
+        id: 5,
+        text: "REPLY-MARK".into(),
+    };
+    let sent = banner::Pressed::Reply("REPLY-MARK".into());
     let incoming = server::Incoming::Notify(Box::new(n.clone()));
     for text in [
         format!("{n:?}"),
         format!("{signal:?}"),
         format!("{pressed:?}"),
         format!("{incoming:?}"),
+        format!("{reply:?}"),
+        format!("{sent:?}"),
     ] {
         assert!(!text.contains("MARK"), "{text}");
     }
@@ -444,4 +524,207 @@ fn a_rule_keeps_banners_or_notes_away() {
     // Banner is the plain path.
     c.add_ruled(note(5), Rule::Banner, secs(2));
     assert_eq!(c.take().changes, vec![Change::Shown(5)]);
+}
+
+/// The body's markup (owner, 2026-12-20): bold, italic and underline are kept as
+/// spans; a link keeps its text; the plain body (the list, the lock screen) has no
+/// tags; anything else shows as sent.
+#[test]
+fn the_body_markup_is_read_into_spans() {
+    let mut r = request("Hi");
+    r.body = "<b>Alex</b> sent <a href=\"https://example.invalid\">a link</a> &amp; <img/>".into();
+    let n = Note::new(1, r, 0);
+    assert!(n.body == sash_text::ClientText::from("Alex sent a link & <img/>"));
+    assert!(!n.styled.is_plain() && n.styled.has_bold());
+}
+
+/// A toast takes the pointer on its card only (its shadow lets presses through), and on
+/// an open More menu; a click on the card that hits no control is Open.
+#[test]
+fn a_toast_takes_the_pointer_on_its_card_only() {
+    use std::{cell::RefCell, rc::Rc};
+
+    use sash_ui::{Input, Pointer, icon::IconLoader, theme::Theme};
+
+    use super::banner::{Banner, Pressed, SHADOW, WIDTH};
+    let loader = Rc::new(RefCell::new(IconLoader::system()));
+    let mut r = request("Hi");
+    r.actions = ["default", "Open", "a", "A", "b", "B", "c", "C"]
+        .map(String::from)
+        .to_vec();
+    let note = Note::new(1, r, 0);
+    let mut b = Banner::with_time(Theme::dark(), true, loader, &note, None);
+    let (w, h) = b.size();
+    let region = b.input_region();
+    assert_eq!(region.len(), 1);
+    let card = region[0];
+    assert_eq!(
+        (card.x, card.y, card.w, card.h),
+        (
+            SHADOW.left,
+            SHADOW.top,
+            WIDTH,
+            h as i32 - SHADOW.top - SHADOW.bottom
+        )
+    );
+    assert_eq!(w as i32, SHADOW.left + WIDTH + SHADOW.right);
+    sash_ui::View::configure(&mut b.ui, (w, h));
+    // A click on the card's text: Open.
+    let (x, y) = (f64::from(card.x + 120), f64::from(card.y + 40));
+    let t = Duration::ZERO;
+    b.input(Input::Pointer(Pointer::Motion { x, y }), t);
+    b.input(Input::Pointer(Pointer::Press { x, y }), t);
+    b.input(Input::Pointer(Pointer::Release { x, y }), t);
+    assert_eq!(b.handle(), vec![Pressed::Open]);
+    // More opens the menu: the region grows by it.
+    b.set_menu_open(true);
+    b.take_relaid();
+    let region = b.input_region();
+    assert_eq!(region.len(), 2);
+    assert!(region[1].y > card.bottom() - 13, "under the buttons");
+}
+
+/// KDE's inline reply: the `inline-reply` action becomes the reply (its hints name the
+/// button and the placeholder); a reply sends NotificationReplied and closes it.
+#[test]
+fn an_inline_reply_is_read_and_sent() {
+    let mut r = request("Alex");
+    r.actions = ["default", "", "inline-reply", "Reply", "mute", "Mute"]
+        .map(String::from)
+        .to_vec();
+    r.hints.insert(
+        "x-kde-reply-placeholder-text".into(),
+        value(Value::from("Answer Alex")),
+    );
+    let n = Note::new(4, r, 0);
+    let reply = n.reply.as_ref().expect("a reply");
+    assert_eq!(reply.button.for_assistive_technology(), "Reply");
+    assert_eq!(reply.placeholder.for_assistive_technology(), "Answer Alex");
+    assert_eq!(n.actions.len(), 1, "the reply is not an ordinary action");
+    let mut c = Center::default();
+    c.add(n, secs(0));
+    c.take();
+    // Held while writing: its time does not run.
+    c.pin(4, true, secs(0));
+    c.tick(secs(60));
+    assert!(c.take().changes.is_empty());
+    c.replied(4, "See you at noon", secs(61));
+    let out = c.take();
+    assert_eq!(
+        out.signals,
+        vec![
+            Signal::Replied {
+                id: 4,
+                text: "See you at noon".into()
+            },
+            Signal::Closed(4, Reason::Dismissed)
+        ]
+    );
+    assert!(c.note(4).is_none());
+}
+
+/// A progress bar (`value`): clamped to 0..100, a `cancel` action beside it, no
+/// countdown: it goes only when not updated for 89 s.
+#[test]
+fn a_progress_bar_has_no_countdown() {
+    let mut r = request("Copying");
+    r.actions = ["cancel", "Cancel"].map(String::from).to_vec();
+    r.hints.insert("value".into(), value(Value::from(140i32)));
+    r.expire_timeout = 3000;
+    let n = Note::new(2, r, 0);
+    assert_eq!(n.value, Some(100));
+    assert!(n.cancel);
+    assert!(n.actions.is_empty());
+    assert_eq!(n.timeout, Some(STALL));
+    let mut r = request("Copying");
+    r.hints.insert("value".into(), value(Value::from(-3i32)));
+    assert_eq!(Note::new(3, r, 0).value, Some(0));
+    // A `cancel` action without a value stays an ordinary action.
+    let mut r = request("Plain");
+    r.actions = ["cancel", "Cancel"].map(String::from).to_vec();
+    let n = Note::new(5, r, 0);
+    assert!(!n.cancel);
+    assert_eq!(n.actions.len(), 1);
+}
+
+/// Several from one app pile on one toast (it counts once among the three); the list
+/// keeps every one.
+#[test]
+fn toasts_from_one_app_pile() {
+    let mut c = Center::default();
+    for id in 1..=3 {
+        c.add(Note::new(id, request("Hello"), 0), secs(0));
+    }
+    let mut other = request("Other");
+    other.app_name = "Chat".into();
+    c.add(Note::new(9, other, 0), secs(0));
+    assert_eq!(c.shown(), vec![9, 3]);
+    assert_eq!(c.pile_count(3), 2);
+    assert_eq!(c.pile_count(9), 0);
+    assert_eq!(c.list().count(), 4);
+    // The top of the pile closed: the rest stay in the list, the pile is gone.
+    c.dismiss(3, secs(1));
+    assert_eq!(c.pile_count(3), 0);
+    assert_eq!(c.list().count(), 3);
+}
+
+/// What came in during Do not disturb is summed up when it ends (critical ones were
+/// shown, so they are not counted); nothing when nothing came.
+#[test]
+fn do_not_disturb_ends_with_a_summary() {
+    let mut c = Center::default();
+    c.set_dnd(true, secs(0));
+    c.set_dnd(false, secs(1));
+    assert!(c.take().summary.is_none(), "nothing came in");
+    c.set_dnd(true, secs(1));
+    for (id, app) in [(1, "Mail"), (2, "Chat"), (3, "Mail"), (4, "Calendar")] {
+        let mut r = request("Hi");
+        r.app_name = app.into();
+        c.add(Note::new(id, r, 0), secs(2));
+    }
+    let mut r = request("Battery");
+    r.hints.insert("urgency".into(), value(Value::from(2u8)));
+    c.add(Note::new(5, r, 0), secs(2));
+    c.take();
+    c.set_dnd(false, secs(3));
+    let summary = c.take().summary.expect("a summary");
+    assert_eq!(summary.count, 4);
+    let apps: Vec<_> = summary
+        .apps
+        .iter()
+        .map(|a| a.for_assistive_technology())
+        .collect();
+    assert_eq!(apps, ["Mail", "Chat", "Calendar"]);
+    assert!(!format!("{summary:?}").contains("Mail"));
+}
+
+/// Sound names are theme names only (never a path); the sound comes from the
+/// freedesktop theme by name, category or urgency, and is never a file outside it.
+#[test]
+fn sounds_are_theme_names_only() {
+    assert!(sound_name("message-new-instant"));
+    for bad in [
+        "",
+        "../x",
+        "/usr/share/sounds/a.oga",
+        "a b",
+        "Message",
+        "-x",
+    ] {
+        assert!(!sound_name(bad), "{bad}");
+    }
+    let mut r = request("Hi");
+    r.hints
+        .insert("sound-name".into(), value(Value::from("../../etc/passwd")));
+    r.hints
+        .insert("sound-file".into(), value(Value::from("/tmp/x.oga")));
+    let n = Note::new(1, r, 0);
+    assert!(n.sound.is_none());
+    if let Some(file) = sound_file(&n) {
+        assert!(file.starts_with(SOUND_THEME));
+    }
+    let mut r = request("Hi");
+    r.hints
+        .insert("suppress-sound".into(), value(Value::from(true)));
+    assert!(Note::new(2, r, 0).suppress_sound);
 }

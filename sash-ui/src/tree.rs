@@ -251,6 +251,9 @@ pub struct Label {
     pub text: Text,
     pub level: TextLevel,
     pub style: TextStyle,
+    /// Drawn at the end (right) of its slot when it fits, else cut at the slot's width
+    /// like any label (an info pane's values).
+    pub end: bool,
 }
 
 /// The interface font size the type ramp is drawn for (docs/design.md: 13).
@@ -283,6 +286,10 @@ pub struct TextStyle {
     pub family: sash_text::Family,
     /// Letter spacing in logical pixels (the lock screen's clock).
     pub tracking: f32,
+    /// Slanted (sash-text's synthetic italic: a notification body's `<i>`).
+    pub italic: bool,
+    /// A line under the text (a notification body's `<u>`).
+    pub underline: bool,
 }
 
 impl TextStyle {
@@ -293,6 +300,8 @@ impl TextStyle {
             weight,
             family: sash_text::Family::Manrope,
             tracking: 0.0,
+            italic: false,
+            underline: false,
         }
     }
 
@@ -307,6 +316,22 @@ impl TextStyle {
     /// The same step with letter spacing (logical pixels).
     pub const fn tracking(self, tracking: f32) -> Self {
         Self { tracking, ..self }
+    }
+
+    /// The same step slanted (a synthetic italic).
+    pub const fn italic(self) -> Self {
+        Self {
+            italic: true,
+            ..self
+        }
+    }
+
+    /// The same step with a line under the text.
+    pub const fn underlined(self) -> Self {
+        Self {
+            underline: true,
+            ..self
+        }
     }
 
     /// Secondary text, labels, window titles, dates.
@@ -343,6 +368,7 @@ impl TextStyle {
             weight: self.weight,
             family: self.family,
             tracking: self.tracking * ratio,
+            slant: self.italic,
         }
     }
 }
@@ -454,6 +480,9 @@ pub struct Slider {
     /// "GALLERY"): a thin track with a mark at the middle, the fill from the middle to
     /// the knob, a smaller knob.
     pub centred: bool,
+    /// A media seek bar (Gallery's video controls, docs/design.md "GALLERY"): the
+    /// track in this colour, the accent up to the value, the smaller knob (13).
+    pub seek: Option<sash_theme::Color>,
 }
 
 /// A centred slider (docs/design.md, "GALLERY"): track 3, the middle mark 1 x 9, knob
@@ -517,6 +546,8 @@ pub struct TextField {
     pub icon: Option<Icon>,
     /// The compact field (a sidebar's search): 34 high, 13 px text.
     pub small: bool,
+    /// No fill of its own: its container draws it (a notification's reply field).
+    pub bare: bool,
     /// A password: drawn as one dot per character, never shown.
     pub masked: bool,
     /// The most characters it holds (`MAX_FIELD_CHARS` unless the app says: Files' path
@@ -739,6 +770,7 @@ impl Node {
                 text: text.into(),
                 level: TextLevel::Primary,
                 style: TextStyle::SMALL,
+                end: false,
             }),
             Size::Content,
             Size::Content,
@@ -851,6 +883,7 @@ impl Node {
                     name: None,
                 }),
                 small: false,
+                bare: false,
                 masked: false,
                 limit: MAX_FIELD_CHARS,
                 all_selected: false,
@@ -1005,16 +1038,35 @@ impl Node {
                 look: None,
                 compact: false,
                 centred: false,
+                seek: None,
             }),
             Size::Content,
             Size::Fixed(SLIDER_KNOB),
         )
     }
 
+    /// A label drawn at the end of its slot (give it a flexible width): short text sits
+    /// at the right, long text is cut with an ellipsis.
+    pub fn text_end(mut self) -> Self {
+        if let Kind::Label(l) = &mut self.kind {
+            l.end = true;
+        }
+        self
+    }
+
     /// Draws a slider with its zero in the middle (see `Slider::centred`).
     pub fn centred(mut self) -> Self {
         if let Kind::Slider(s) = &mut self.kind {
             s.centred = true;
+        }
+        self
+    }
+
+    /// Draws a slider as a media seek bar over a picture: its track in `track`, the
+    /// knob 13 (see `Slider::seek`).
+    pub fn seek_track(mut self, track: sash_theme::Color) -> Self {
+        if let Kind::Slider(s) = &mut self.kind {
+            s.seek = Some(track);
         }
         self
     }
@@ -1161,10 +1213,13 @@ impl Node {
         self.access.as_deref()
     }
 
-    /// Tiles: a glyph without the stand-in plate.
+    /// Tiles: a glyph without the stand-in plate. A text field: no fill of its own
+    /// (its container draws one).
     pub fn bare(mut self) -> Self {
-        if let Kind::Button(b) = &mut self.kind {
-            b.bare = true;
+        match &mut self.kind {
+            Kind::Button(b) => b.bare = true,
+            Kind::TextField(f) => f.bare = true,
+            _ => {}
         }
         self
     }

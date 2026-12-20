@@ -14,7 +14,7 @@ use sash_ui::app::Ctl;
 use super::{Shell, lock::LockPhase};
 use crate::{
     drive_notes::{CONNECTED, DriveNotes, EJECT, Effect},
-    notifications::{Action, Note, NoteIcon, Urgency},
+    notifications::{Action, Note, NoteIcon},
 };
 
 /// The drives thread's wake (a list or a reply is waiting).
@@ -126,14 +126,11 @@ impl Shell {
     }
 }
 
-/// One of the shell's own notes about a drive: from "Files", the drive's name, `body`;
-/// with Open and Eject when `actions`.
+/// One of the shell's own notes about a drive: from "Devices" (a system notice with the
+/// drive plate; owner, 2026-12-20), the drive's name, `body`; with Open and Eject when
+/// `actions`.
 fn drive_note(id: u32, label: sash_text::ClientText, body: &'static str, actions: bool) -> Note {
     Note {
-        id,
-        app: "Files".into(),
-        summary: label,
-        body: body.into(),
         default_action: actions,
         actions: if actions {
             vec![Action {
@@ -146,11 +143,6 @@ fn drive_note(id: u32, label: sash_text::ClientText, body: &'static str, actions
         icon: crate::notifications::icon_name(ICON)
             .map(NoteIcon::Name)
             .unwrap_or(NoteIcon::None),
-        urgency: Urgency::Normal,
-        entry: None,
-        timeout: Some(crate::notifications::TIMEOUT),
-        transient: false,
-        resident: false,
-        arrived: sash_ui::clock::epoch_now(),
+        ..Note::own(id, "Devices", label, body, sash_ui::Symbol::Removable)
     }
 }

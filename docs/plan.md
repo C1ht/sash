@@ -2732,10 +2732,11 @@ Built to the mockup (docs/design.md, "VOLUME AND BRIGHTNESS INDICATOR"):
 - Opening from Files and the launcher's recent files: relayed through sash-wm as the
   Text Editor's are (sash_gallery_v1: `open(path)` from the shell and Files only, an
   absolute path of at most 4096 bytes, at most 16 waiting while Gallery starts; the
-  event goes to Gallery only). Files sends a picture when Gallery is the default app
-  for its type; the built-in desktop entry claims image/jpeg and image/png only (not
-  videos, which it cannot play). A picture opened this way shows with its folder's
-  other pictures around it.
+  event goes to Gallery only). Files sends a picture or a video when Gallery is the
+  default app for its type; the built-in desktop entry claims image/jpeg, image/png and
+  the video types the library lists (since 2026-12-16; video/vnd.avi added
+  2026-12-20). A picture or video opened this way shows with its folder's other
+  pictures and videos around it.
 - The index runs on a thread (no indexer process): caps of depth 8, 400 000 entries
   and 100 000 items; links are never followed (the watched folder itself may be one),
   hidden files and folders are skipped, only regular files are opened (O_NONBLOCK,
@@ -2755,28 +2756,199 @@ Built to the mockup (docs/design.md, "VOLUME AND BRIGHTNESS INDICATOR"):
 - Licence stops (the owner's instruction: stop and report, never widen deny.toml):
   - Video (gstreamer-rs, approved): every gstreamer `-sys` crate builds through
     system-deps, whose cfg-expr needs its `targets` feature, which pulls target-lexicon
-    "Apache-2.0 WITH LLVM-exception" (every version; cfg-expr 0.20.11 is under the
-    same licence, 0.20.10 is MIT OR Apache-2.0 but still needs target-lexicon). Not
-    used: videos are listed with a badge and say "Videos cannot play yet"; the
-    playback test is ignored with that reason. The trixie apt lists are unchanged (no
-    libgstreamer1.0-dev or libgstreamer-plugins-base1.0-dev). For the owner: allow the
-    LLVM exception in deny.toml (it only widens Apache-2.0), or no video.
+    "Apache-2.0 WITH LLVM-exception". Lifted: the owner allowed that licence in
+    deny.toml on 2026-12-17 (for pipewire's system-deps); video is built since
+    2026-12-20 ("Gallery video, as built", below).
   - jpeg-encoder (approved): "(MIT OR Apache-2.0) AND IJG" from 0.6.1; 0.6.0 says MIT
     OR Apache-2.0 but already carries the IJG-derived DCT, so pinning it would only hide
     the licence. Not used: copies are saved as PNG ("<name> (edited).png", then
     "(edited 2)" and on; created with create_new, so nothing is ever overwritten). For
     the owner: allow IJG, or keep PNG copies.
-- Known limits: no video playback (above); no folder picker, so only ~/Pictures and
+- Known limits: video as in "Gallery video, as built" (below); no folder picker, so only ~/Pictures and
   ~/Videos are watched (no "Add a folder"); no live watching (a new picture shows at
-  the next start, or after a copy is saved); no Show in Files, no share, no delete, no
+  the next start, or after a copy is saved); no share, no delete, no
   "Replace the original" (the mockup's menu); XDG user folders (localised Pictures
   names) are not read; the timeline scrolls by rows, not pixels; tiles beyond the page
   are not in the tab order until scrolled to; HEIC, WebP, RAW and GIF are not listed;
-  a video's length is not shown; the light theme's stage and plate colours are a
-  PROPOSAL.
+  the light theme's stage and plate colours are a PROPOSAL.
   calculator, photos, system monitor) have no Sash app and are not bundled. (The
   system monitor's was added with System monitor, below.)
 
+
+## Gallery video, as built (owner, 2026-12-20)
+
+- The owner asked for videos to open in Gallery. GStreamer through gstreamer-rs (approved
+  2026-12-15; the licence stop lifted 2026-12-17): gstreamer 0.25.4, gstreamer-app
+  0.25.2 and gstreamer-video 0.25.4 (MIT OR Apache-2.0; the GStreamer libraries LGPL,
+  linked dynamically), default features off and no `v1_*` feature, so they build
+  against GStreamer 1.14 and up (trixie ships 1.26; the host has 1.28). New crates in
+  Cargo.lock, all in sash-gallery's tree only: gstreamer, gstreamer-sys, gstreamer-app,
+  gstreamer-app-sys, gstreamer-base, gstreamer-base-sys, gstreamer-video,
+  gstreamer-video-sys, glib, glib-sys, glib-macros, gobject-sys, gio-sys, system-deps
+  9.0.1 (beside pipewire's 7.0.8), atomic_refcell, futures-channel, futures-executor,
+  futures-sink, itertools 0.15, kstring, muldiv, num-integer, num-rational,
+  option-operations, pastey 0.2. sash-wm's tree is unchanged (tools/check-deps.sh).
+  The trixie apt lists (tools/vm/build-iso.sh, tools/text-goldens.sh) gain
+  libgstreamer1.0-dev and libgstreamer-plugins-base1.0-dev; at run time
+  gstreamer1.0-plugins-base and -good (and -bad or -libav for more codecs) when the .deb
+  returns.
+- sash-gallery/src/video.rs: GStreamer starts once, lazily (the first video opened or
+  length read), quietly: GLib's default log handler drops everything, GStreamer's default
+  log function is removed (so GST_DEBUG in the environment prints nothing; Gallery
+  never sets it), and every element factory of the demuxer kind whose class says
+  "Adaptive" (HLS, DASH, MSS: they fetch from the network) gets rank none in the
+  process. A guard on each pipeline (deep-element-added) stops it if an adaptive
+  demuxer or any URI source other than filesrc turns up anyway.
+- One playbin per open video: the URI is `file://` made from the absolute path by GLib
+  (nothing else, never http); flags video+audio+soft-volume+native-video (no playbin
+  conversion; text added 2026-12-20, "Gallery tracks, subtitles, thumbnails and
+  details"); the video sink is a bin videoconvert ! videoflip
+  (video-direction auto: a phone's rotation tag) ! videoscale ! capsfilter (RGBA,
+  pixel-aspect-ratio 1/1, and once the video's size is known, the size the stage shows
+  it at in device pixels) ! appsink (max-buffers 1, drop, sync, qos). New samples and
+  prerolls are copied into a packed frame on GStreamer's thread (frames over 8192 a side
+  dropped) and put in a newest-wins slot (`Latest`): at most one waits, so at most three
+  frames exist (being made, waiting, shown); a replaced one is counted as dropped.
+  Audio: autoaudiosink. The bus is read on a "gallery-video" thread (timed pops of
+  100 ms, ending when the player is dropped) that turns messages into notes (ready,
+  playing, paused, ended, trouble) and wakes the loop; frames wake it too.
+- The window: a video plays when opened (PROPOSAL); a frame arriving repaints only the
+  stage (nothing is built, except when the first frame tells the video's size); the
+  elapsed time and the seek bar follow on a 250 ms timer set only while playing, and
+  change in place; paused, nothing is drawn (idle 0 frames). A stage of another size
+  asks GStreamer for frames of that size (a paused video is sought to where it is to be
+  drawn again); a frame within 2 px of the shown size is drawn as it is, another is
+  scaled once. The controls, keys and full screen: docs/design.md "GALLERY", Video. Full
+  screen goes through sash-ui's new `Ctl::set_fullscreen` (xdg set_fullscreen);
+  `WindowLook::fullscreen` tells the app when the compositor ends it. The volume and mute
+  last for the session; leaving a video (another item, the library, closing) drops its
+  player (set to Null).
+- Errors: a bus error of the stream kinds (codec or type not found, wrong type, format,
+  demux, decode) or core missing-plugin, and a missing-plugin element message, say "This
+  video's format can't be played"; anything else "This video couldn't be played". The
+  messages and debug texts (which can hold the path) are never read or printed.
+- Lengths for the library's badges: one "gallery-lengths" thread prerolls a video with
+  fakesinks (playbin, the same guard) and asks its duration, 3 s at most each; newest
+  request first, 256 waiting at most (the oldest dropped), 4096 a run (PROPOSAL); kept
+  in memory only.
+- Tests: video.rs unit tests (times, seek maths, the controls' state, the newest-frame
+  slot from four threads, file URIs); tests/video.rs: a 3 s 320 x 240 video made at test
+  time (videotestsrc ! vp8enc ! webmmux, else jpegenc with matroskamux or avimux,
+  skipped with the missing elements named) plays: the first frame at its own size while
+  paused, its length, frames at the fitted size, a seek while paused, no frames while
+  paused, the end; a file of noise says Format; Gallery's window plays it from a path
+  with its folder around it, Space pauses and plays, the end, a broken neighbour says
+  so; the leak test runs a child with GST_DEBUG=filesrc:6,playbin:6,... set and a marker
+  in the file names (a played video, a broken one, lengths, the window) and finds the
+  marker in none of its output, while a second child that starts GStreamer plainly does
+  show it. tests/window.rs: the controls named and driven by keys and clicks (Space,
+  Left and Right, M, the volume's own keys, Home on the seek bar, F and Escape), goldens
+  video-dark-x1, video-light-x1, video-trouble-dark-x1 and library-video-badge-dark-x1
+  (looked at), and every size of the fit check with a video and in full screen.
+- For the owner (not verifiable here): real codecs on their machine (H.264 and HEVC from
+  a phone need gstreamer1.0-libav or the bad plugins' decoders; nvcodec's are plugged
+  when they rank highest, giving software frames through videoconvert), sound through
+  their audio setup, the frame rate of 4K video at 5120 x 1440, and the full screen
+  request with sash-wm.
+- Known limits: no speed chip (the mockup's "1x"), no deinterlacing, frames are
+  copied through system memory (no dmabuf or GL path), the controls' glass blur and the
+  knob's shadow are left out, a stream that changes size keeps the first size's
+  proportions until it is opened again.
+
+## Gallery tracks, subtitles, thumbnails and details (owner, 2026-12-20), as built
+
+- The owner asked to switch between audio tracks and subtitles, for video thumbnails and
+  for a more comprehensive side panel. No new crate: zbus (already in the tree through
+  sash-ui, the same pinned version and features) becomes a direct dependency of
+  sash-gallery for Show in Files.
+- Tracks (sash-gallery/src/video.rs `Info`, `Track`): what a ready playbin holds, read
+  from its stream tags (`get-audio-tags`, `get-text-tags`, `get-video-tags`) and caps:
+  per audio track its language (the ISO code and its English name), title, codec,
+  channels and rate; per subtitle stream its language and title; the video's codec,
+  frame rate, bit rate and container. Tag text is client text: control characters
+  out, at most 128 bytes, never logged. GStreamer has no "forced" flag; a subtitle
+  stream whose title says "forced" counts as forced.
+- Switching: `set_audio_track` and `set_text_track` set playbin's current-audio and
+  current-text. playbin refuses a switch while paused and just after it starts playing
+  (found with GStreamer 1.28: the property keeps its old value), so the choice is kept
+  and set again whenever the app looks (`notes`, `audio_track`) until playbin has it.
+  A subtitle stream turned on is followed by an exact seek to where the video is, once
+  playbin takes it, so the cue showing now is sent again. Off and a subtitle file leave
+  playbin's stream as it is (it picks the first by default), so its cues keep being
+  gathered and turning it on shows the cue of the moment at once. The text sink is an appsink
+  (text/x-raw, unsynced); its samples become cues at their stream time (at most 256
+  kept, `subtitles::MAX_LIVE`), and the window shows the one for the position. The
+  choices last for the session, per video path, in memory only.
+- Subtitle files (sash-gallery/src/subtitles.rs): files in the video's folder whose
+  names start with its stem and end in .srt, .vtt, .ass or .ssa ("clip.srt",
+  "clip.en.srt"; the tag after the stem names the language), at most 16, from a listing
+  of at most 4096 entries, regular files only (links skipped); never fetched. Read
+  only when chosen: at most 4 MiB, 20 000 cues, 1024 bytes and 4 lines a cue; UTF-8,
+  UTF-16 with a byte order mark, else Latin-1; parsed by hand (SubRip, WebVTT, and
+  SubStation's Dialogue lines with their override blocks taken out); tags such as <b>
+  and {\an8} are removed and the text shows plain. A hostile file gives fewer cues,
+  never a panic. Cue text is the user's data: never logged or recorded.
+- Thumbnails: the probe thread (renamed from the lengths thread, still
+  "gallery-lengths") prerolls a video once with fakesinks and a thumbnail appsink, reads
+  its length and what it holds, seeks to about a tenth in and takes that frame at the
+  thumbnail size (at most `thumbs::THUMB_SIDE` a side), with the 3 s cap each; it goes
+  into the picture thumbnails' cache (the same byte budget, memory only). The library's
+  tiles and the strip show it with the badge and film glyph kept; a video GStreamer
+  cannot read keeps the plate. A thumbnail evicted from the cache is made again when
+  the tile is drawn.
+- The details pane: sections (docs/design.md "GALLERY", the details pane), filled from
+  the file system (created and modified times), the EXIF reader (sash-gallery/src/meta.rs
+  gains the camera's make and model, lens, flash, white balance, software, colour space
+  and GPS position and altitude) and the video's Info. GPS is shown as text only,
+  marked as personal data, never logged, recorded or fetched as a map. Show in Files
+  calls org.freedesktop.FileManager1.ShowItems on the session bus (a "gallery-show"
+  thread, zbus blocking) with the file's escaped file:// URI and an xdg-activation token
+  asked for with the press; with no bus it does nothing.
+- Tests: subtitles.rs unit tests (SubRip, WebVTT, SubStation, markup out, UTF-16 and
+  Latin-1, a huge file refused, hostile timings and binary noise, the caps, cue timing
+  and which cue shows); meta.rs tests over a synthetic EXIF block (camera, lens, flash,
+  white balance, colour space, GPS); tests/video.rs makes a Matroska file at test time
+  with two audio tracks (English; Danish titled "Director's commentary") and an English
+  subtitle stream: the probe lists them and gives a thumbnail of the right proportions,
+  a player switches to the second track while playing, the cues arrive at their times
+  with markup out, subtitles turned on mid-play get the current cue, and the window's
+  pickers drive the player; the leak child also plays a video whose track title and
+  cue hold the marker; tests/window.rs: goldens details-dark-x1, details-light-x1,
+  details-end-dark-x1, library-video-thumb-dark-x1, video-details-dark-x1,
+  video-subtitles-menu-dark-x1, video-subtitles-menu-light-x1 and video-cue-dark-x1
+  (looked at), Show in Files by keyboard, the narrow controls keeping the seek bar.
+- For the owner (not verifiable here): real files' tracks (MKV and MP4 from their own
+  library), switching with sound through their speakers, Show in Files through the
+  real shell and Files.
+- Known limits: subtitle styling and positions are left out; bitmap subtitles (DVD and
+  Blu-ray PGS) are not shown (only text streams reach the text sink); a subtitle file
+  is only found next to the video with the same stem; the audio chip shows a language
+  code only when the file has one.
+
+## Videos open in Gallery (owner, 2026-12-20), as built
+
+- The owner double-clicked a video in Files and on the desktop and it did not open in
+  Gallery. Found: (1) a .mkv file's type is video/matroska (shared-mime-info 2.4), while
+  Gallery's entry and the owner's mimeapps.list said video/x-matroska (an alias), so
+  no default matched; (2) an open Files window kept the app list it read at its start,
+  so Gallery's entry (or a new default) was never seen; (3) Gallery's `open_path` did
+  nothing for a file whose extension it did not list.
+- Fixed: `recent_files::default_app` matches a type by its aliases too
+  (`mime_names`: a built-in list plus /usr/share/mime/aliases, read once, capped); a
+  video/* type with no default and no entry listing it goes to Gallery when it is
+  installed; an explicit mimeapps choice of another player still wins. Gallery's entry
+  lists more video types (video/matroska, mpeg, ogg, 3gpp, 3gpp2, mp2t, x-flv,
+  x-ms-wmv, x-ms-asf, application/vnd.ms-asf, video/x-ogm+ogg, video/dv). Gallery
+  knows 20 video extensions (mp4, m4v, mkv, webm, mov, avi, mpg, mpeg, m2v, vob, ogv,
+  3gp, 3g2, ts, m2ts, mts, flv, wmv, asf, divx) and `library::opened` shows any regular
+  file it is given (through a link under the name it was opened by; an unknown one as a
+  video the viewer says it cannot play). Files reads the app list again when it is more
+  than 5 s old. The desktop's routing (Text Editor, Gallery, Files, built in, launch)
+  is one function with tests.
+- Tests: sash-ui `videos_open_in_gallery_unless_a_list_says_otherwise`, sash-files
+  `videos_open_in_gallery` (mp4, mkv and flv through sash-wm's Gallery route), sash-shell
+  `a_video_on_the_desktop_opens_in_gallery`, sash-gallery
+  `a_file_opened_from_elsewhere_is_shown`; stand-in files and lists only.
 
 ## System monitor, as built (owner, 2026-12-15, mockups 26 to 28)
 
@@ -6665,3 +6837,111 @@ every display, the gamma fallback kept per connector, the design values as PROPO
   - which NVIDIA bus answers for HDMI-A-1;
   - whether the monitor answers VCP 0x10 (DDC/CI on in its menu);
   - whether NVIDIA's I2C needs the `NVreg_RegistryDwords` workaround.
+
+## Notifications redesign (mockup 58): investigation (2026-12-20)
+
+docs/notifications-redesign-investigation.md; the values are in docs/design.md,
+"NOTIFICATIONS (mockup 58)" (all PROPOSAL). Nothing is built. Waiting for the owner.
+
+- **The mockup:** 30 kinds on one frame, a toast that is the dock's glass with a
+  six-layer edge (two shadows, three hairlines).
+  - The toast: 377 wide, padding 13, radius 21; icon 34, title 2 lines, body 3 (8
+    opened); 21 from the top and right, 13 apart.
+  - What it adds: buttons, a More menu past three, an inline reply field, a 55
+    picture, a progress bar with Cancel, Now playing, system notices with a glyph
+    plate, piles per app, a summary after Do not disturb.
+  - A list with cards, piles and opened groups in the calendar popover.
+  - Dark only.
+- **Compared with today:**
+  - The frame, the list, the placement constants and the time words change.
+  - The screenshot card exists as drawn (mockup 56).
+  - New: More, reply, progress, piles, the DND summary, Now playing, expand, critical
+    over full screen, waiting under full screen, sounds, the slide.
+  - Shadows are drawn by no Sash surface yet, and need input regions in sash-ui.
+- **Rule conflicts for the owner:**
+  - body lines (2 → title 2, body 3, opened 8);
+  - 3 actions (→ More, up to 8);
+  - the confirmed Open button against a click on the toast;
+  - Close only under the pointer ("No hidden controls");
+  - "no markup is parsed";
+  - "never file paths or URIs" (image-path, sound-file);
+  - the 89 x 89 picture cap (→ 144);
+  - "a banner stays 5 s" (→ a duration setting, app times clamped to 2 to 30 s);
+  - "a banner never takes the keyboard" (inline reply).
+- **Optional:** inline reply, progress, piles and groups, the DND summary, sounds (a
+  setting, pw-play or a crate, sound-theme-freedesktop), Now playing (a third MPRIS
+  place), the slide (compositor or one surface; 144 or 233 ms, not 160), shadows,
+  full-screen rules, the list's place, the font, light values, new system senders.
+- **Steps, each with a report and a STOP:**
+  - N0: input regions, shadows and line boxes in sash-ui.
+  - N1: toasts restyled.
+  - N2: new behaviours, each as approved.
+  - N3: the list.
+  - N4: Now playing.
+  - N5: other senders, investigated first.
+  - Goldens for every kind (dark, light; scales 1, 1.5, 2) and leak tests for every
+    client string, the reply text included.
+
+## Launcher search ranking (owner, 2026-12-20), as built
+
+- Was: every listed app whose name, generic name or a keyword contained the query, in
+  alphabetical order ("fi" gave Calculator, by a keyword, before Files).
+- Now `ClientText::match_rank` (sash-text, gives back only a rank) and the launcher's
+  `search_rank`: name ranks 0 to 5 (whole, start, a later word's start, initials from two
+  letters, inside, word-start pieces in order such as "symo" for "System monitor", bounded at
+  16 words and 64 letters, decided by a small table so hostile names cost nothing), generic
+  name 10 to 14, keywords 20 to 22 (word starts only, so "nan" no longer finds "finance").
+  Ties: the shell's recents (newest first), the shorter name, the list order.
+- Tests: sash-text `match_ranks`; sash-shell `search_tests` (the owner's two examples, recency).
+
+## Copied app entries on the desktop (owner, 2026-12-20)
+
+- A full copy of an installed app's entry (Steam's 7.5 KB steam.desktop, copied to
+  ~/Desktop) showed as a text file: only Sash's own X-Sash-App shortcuts (4 KiB cap) were
+  apps. Now a regular file named exactly as an installed app's desktop file id stands for
+  that app; the file itself is not read, so its Exec never runs (the installed entry is
+  launched, as for X-Sash-App). A copy under another name, or naming no installed app,
+  stays a plain file. Steam's per-game shortcuts (steam://rungameid) are such plain files
+  (known limit). Test: shortcut `a_copied_entry_named_by_an_installed_id_is_a_shortcut`.
+
+## Xwayland idle end ended running apps (owner, 2026-12-20), fixed
+
+- The owner's Steam crashed (steamwebhelper SIGSEGV after "X connection to :0 broken"):
+  the session log showed "no X11 app left: ending Xwayland" 35 s after every X11 start.
+  /proc/net/unix lists a socket by the name it was bound at; the display's socket is bound
+  as `.X<n>-sash-new` and renamed over `X<n>` (at a renewal), so its accepted connections
+  carry the fresh name and counting `X<n>` found none. Now every name sash-wm binds or moves
+  the socket to counts (X<n>, the fresh and the aside names). Test
+  `connections_to_a_renamed_socket_count` checks it against the kernel's own table.
+
+
+
+## Notifications redesign, as built (owner, 2026-12-20)
+
+Steps N0 to N4 on the branch, one commit each (CLAUDE.md "Notifications redesign").
+
+- N0: sash-ui input regions (`Ctl::set_input_region`), box shadows (`ShadowMask`,
+  `Canvas::shadow`, drawn only outside the shape), slanted and underlined text
+  (sash-text `Style::slant`, a 12-degree shear; sash-ui underline from the line's ascent).
+  sash-wm test: a layer surface takes the pointer only in its input region.
+- N1: the toast (banner.rs), the markup parser (sash-text markup.rs, StyledText and
+  `wrap_styled`), the toast colours in sash-theme (`Theme::toast()`, a test reads the
+  design.md line), the centre's clamp (2 to 30 s), 8 actions, pictures kept at 144, the
+  displacement rule, the full-screen hold, the 233 ms slide.
+- The slide: each toast keeps its own top-layer surface and the shell animates its top
+  margin on a 16 ms timer. One surface for the whole stack would need several blur
+  regions per surface (a sash_blur_v1 change and new sash-wm code: more trust surface for
+  no gain), so the per-surface approach was chosen.
+- N2: inline reply (Keyboard::Exclusive only while the field shows; the time is held),
+  progress, piles, the Do not disturb summary (the shell's own note with Show them),
+  sounds (`notifications.sounds` through sash-wm's settings, the protocol text, Settings'
+  switch; pw-play on a reaper thread, one at a time). Capabilities now: body,
+  body-markup, actions, icon-static, persistence, inline-reply, sound.
+- N3: the calendar's list (critical first, piles and groups, Clear per card and per
+  group, "N new" since the list was last closed, scrolling past 377).
+- N4: the Now playing toast (a track change is told by the player, title and artist,
+  not `mpris:trackid`, which the media worker does not read).
+- Known limits: "held" counts any display's focused full-screen window; the toast's
+  More menu grows the surface rather than being a popup; Now playing cannot Raise a
+  player with no window (no MPRIS Raise call); pile edges are not blurred; light values
+  are PROPOSALs.

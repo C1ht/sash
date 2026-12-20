@@ -266,40 +266,115 @@ fn valid_mime(m: &str) -> bool {
 /// The app that opens `mime` (the freedesktop MIME apps rules, simplified): the first
 /// installed app a mimeapps.list names under [Default Applications], in the config
 /// and data directories' order; else the Text Editor when it is added and lists it
-/// (owner, 2026-12-14: Sash's own editor before other installed ones); else the first
-/// app whose MimeType lists it; for text types, then text/plain's.
+/// (owner, 2026-12-14: Sash's own editor before other installed ones), then Gallery;
+/// else the first app whose MimeType lists it; for text types, then text/plain's. A
+/// type's aliases count as the type (shared-mime-info renamed video/x-matroska to
+/// video/matroska: either spelling in a list or an entry matches). A video type nothing
+/// claims opens in Gallery when it is installed (owner, 2026-12-20: Gallery is the
+/// default video player; a list's choice of another player still wins).
 pub fn default_app(apps: &Apps, mime: &str, lists: &[PathBuf]) -> Option<usize> {
     if mime.is_empty() {
         return None;
     }
-    let mut wanted = vec![mime.to_owned()];
+    let mut wanted = vec![mime_names(mime)];
     if mime.starts_with("text/") && mime != "text/plain" {
-        wanted.push("text/plain".to_owned());
+        wanted.push(vec!["text/plain".to_owned()]);
     }
-    for m in &wanted {
+    for names in &wanted {
         for list in lists {
-            for id in defaults_in(list, m) {
-                if let Some(i) = apps.entries.iter().position(|e| e.id == id) {
-                    return Some(i);
+            for m in names {
+                for id in defaults_in(list, m) {
+                    if let Some(i) = apps.entries.iter().position(|e| e.id == id) {
+                        return Some(i);
+                    }
                 }
             }
         }
-        let lists_it = |i: &usize| apps.entries[*i].mime_types.iter().any(|t| t == m);
+        let lists_it = |i: &usize| {
+            apps.entries[*i]
+                .mime_types
+                .iter()
+                .any(|t| names.contains(t))
+        };
         if let Some(i) = apps.text_editor.filter(lists_it) {
             return Some(i);
         }
         if let Some(i) = apps.gallery.filter(lists_it) {
             return Some(i);
         }
-        if let Some(i) = apps
-            .entries
-            .iter()
-            .position(|e| e.mime_types.iter().any(|t| t == m))
-        {
+        if let Some(i) = (0..apps.entries.len()).find(lists_it) {
             return Some(i);
         }
     }
+    if mime.starts_with("video/") {
+        return apps.gallery;
+    }
     None
+}
+
+/// Aliases of MIME types the shared-mime-info database has renamed, kept even
+/// without the database (the video types Gallery plays).
+const KNOWN_ALIASES: &[(&str, &str)] = &[
+    ("video/x-matroska", "video/matroska"),
+    ("video/x-msvideo", "video/vnd.avi"),
+    ("video/avi", "video/vnd.avi"),
+    ("video/msvideo", "video/vnd.avi"),
+    ("video/x-avi", "video/vnd.avi"),
+    ("video/divx", "video/vnd.avi"),
+    ("video/vnd.divx", "video/vnd.avi"),
+    ("audio/x-matroska", "audio/matroska"),
+];
+
+/// The database's aliases (/usr/share/mime/aliases, root-owned, read once, capped):
+/// alias and canonical type per line.
+fn database_aliases() -> &'static [(String, String)] {
+    static ALIASES: std::sync::OnceLock<Vec<(String, String)>> = std::sync::OnceLock::new();
+    ALIASES.get_or_init(|| {
+        let path = Path::new("/usr/share/mime/aliases");
+        let Ok(meta) = std::fs::metadata(path) else {
+            return Vec::new();
+        };
+        if meta.len() > 1024 * 1024 {
+            return Vec::new();
+        }
+        let Ok(text) = std::fs::read_to_string(path) else {
+            return Vec::new();
+        };
+        text.lines()
+            .filter_map(|l| l.split_once(' '))
+            .filter(|(a, c)| valid_mime(a) && valid_mime(c.trim()))
+            .map(|(a, c)| (a.to_owned(), c.trim().to_owned()))
+            .take(4096)
+            .collect()
+    })
+}
+
+/// `mime` and the names it also goes by (its canonical type and that type's other
+/// aliases), `mime` first.
+pub fn mime_names(mime: &str) -> Vec<String> {
+    let pairs = KNOWN_ALIASES.iter().map(|(a, c)| (*a, *c)).chain(
+        database_aliases()
+            .iter()
+            .map(|(a, c)| (a.as_str(), c.as_str())),
+    );
+    let pairs: Vec<(&str, &str)> = pairs.collect();
+    let canonical = pairs
+        .iter()
+        .find(|(a, _)| *a == mime)
+        .map_or(mime, |(_, c)| *c);
+    let mut out = vec![mime.to_owned()];
+    let mut add = |m: &str| {
+        if !out.iter().any(|o| o == m) {
+            out.push(m.to_owned());
+        }
+    };
+    add(canonical);
+    for (a, c) in &pairs {
+        if *c == canonical {
+            add(a);
+        }
+    }
+    out
 }
 
 /// The desktop ids a mimeapps.list gives `mime` under [Default Applications].
@@ -501,7 +576,63 @@ mod tests {
             "text falls back to plain"
         );
         assert_eq!(default_app(&apps, "image/png", &[]), Some(1));
-        assert_eq!(default_app(&apps, "video/mp4", &[]), None);
+        assert_eq!(default_app(&apps, "video/mp4", &[]), None, "no Gallery");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Videos open in Gallery (owner, 2026-12-20): every video type it does not list
+    /// too, an alias spelling either way, and a list's choice of another player wins.
+    #[test]
+    fn videos_open_in_gallery_unless_a_list_says_otherwise() {
+        let entry = |id: &str, mime: &str| {
+            let text = format!(
+                "[Desktop Entry]\nType=Application\nName={id}\nExec=/bin/true %f\nMimeType={mime};\n"
+            );
+            crate::desktop::parse(text.as_bytes(), id, "", None).expect("entry")
+        };
+        let mut apps = Apps::from_entries(vec![
+            entry("player.desktop", "video/mp4;video/x-matroska"),
+            entry("other.desktop", "video/x-flv"),
+        ]);
+        apps.add_gallery();
+        let gallery = apps.gallery.expect("Gallery is built in");
+        assert_eq!(default_app(&apps, "video/mp4", &[]), Some(gallery));
+        // shared-mime-info's new name for .mkv, which Gallery's entry spells the old way
+        // too, and a type no entry lists.
+        assert_eq!(default_app(&apps, "video/matroska", &[]), Some(gallery));
+        assert_eq!(default_app(&apps, "video/x-matroska", &[]), Some(gallery));
+        assert_eq!(
+            default_app(&apps, "video/x-nobody-knows", &[]),
+            Some(gallery)
+        );
+        let other = apps.entries.iter().position(|e| e.id == "other.desktop");
+        assert_eq!(
+            default_app(&apps, "video/x-flv", &[]),
+            Some(gallery),
+            "Gallery lists flv"
+        );
+        assert_eq!(default_app(&apps, "audio/x-nobody", &[]), None);
+        let dir = std::env::temp_dir().join(format!("sash-mimeapps-video-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let list = dir.join("mimeapps.list");
+        std::fs::write(
+            &list,
+            "[Default Applications]\nvideo/x-matroska=player.desktop;\nvideo/x-flv=other.desktop;\n",
+        )
+        .expect("list");
+        let player = apps.entries.iter().position(|e| e.id == "player.desktop");
+        let lists = std::slice::from_ref(&list);
+        assert_eq!(
+            default_app(&apps, "video/matroska", lists),
+            player,
+            "the alias"
+        );
+        assert_eq!(default_app(&apps, "video/x-flv", lists), other);
+        assert_eq!(default_app(&apps, "video/mp4", lists), Some(gallery));
+        assert_eq!(
+            mime_names("video/matroska")[..2],
+            ["video/matroska".to_owned(), "video/x-matroska".to_owned()]
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

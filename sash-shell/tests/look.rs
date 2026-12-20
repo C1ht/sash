@@ -1123,7 +1123,8 @@ fn the_popovers() {
     let pixels = draw_over_ink(&mut calendar.ui, w, h);
     golden("calendar-dark-x1", &pixels, w, h);
 
-    // The notification list (B4b; made-up content): four, so three and a second page.
+    // The notification list (mockup 58; made-up content): a critical system notice
+    // first, a pile of two from Mail, a picture, a plain one; then Mail's group opened.
     let note =
         |id: u32, app: &str, summary: &str, body: &str, time: &str| sash_shell::popover::ListItem {
             id,
@@ -1132,26 +1133,97 @@ fn the_popovers() {
             body: sash_text::ClientText::from(body),
             time: Some(time.to_owned()),
             icon: sash_shell::notifications::NoteIcon::None,
+            app_icon: Some(Rc::new(TestAppIcon)),
+            plate: None,
+            critical: false,
+            entry: None,
+            fresh: id >= 4,
         };
-    calendar.set_notes(vec![
-        note(4, "Mail", "Alex Doe", "Lunch at noon?", "14:30"),
-        note(3, "Calendar", "Stand-up in 10 minutes", "", "14:20"),
+    let mut pixels = Vec::new();
+    for y in 0..48u8 {
+        for x in 0..48u8 {
+            pixels.extend_from_slice(&[200 - x * 2, 120 + y, 90 + x, 255]);
+        }
+    }
+    let mut picture = note(3, "Messages", "Sam Lee", "Look at this view!", "13:40");
+    picture.icon = sash_shell::notifications::NoteIcon::Image {
+        width: 48,
+        height: 48,
+        rgba: std::sync::Arc::from(pixels),
+    };
+    let mut critical = note(
+        1,
+        "Devices",
+        "Backup disk was removed",
+        "Files that were being copied may be incomplete.",
+        "08:55",
+    );
+    critical.critical = true;
+    critical.plate = Some(sash_ui::Symbol::Removable);
+    critical.app_icon = None;
+    let list = vec![
         note(
-            2,
-            "Updates",
-            "Updates installed",
-            "Restart to finish",
-            "13:05",
+            5,
+            "Mail",
+            "Alex Doe",
+            "Lunch at noon by the harbour? I booked a table for four, bring whoever wants \
+             to come along.",
+            "14:30",
         ),
-        note(1, "Mail", "Alex Doe", "The plan, attached", "09:12"),
-    ]);
+        note(4, "Calendar", "Stand-up in 10 minutes", "", "14:20"),
+        picture,
+        note(2, "Mail", "Kim Park", "The plan, attached", "09:12"),
+        critical,
+    ];
+    calendar.set_notes(list);
     assert!(calendar.ui.issues().is_empty(), "every control is named");
-    let (w, h) = calendar.size();
-    let pixels = draw_over_ink(&mut calendar.ui, w, h);
-    golden("calendar-notifications-dark-x1", &pixels, w, h);
-    calendar.ui.set_theme(Theme::light());
-    let pixels = draw_over_ink(&mut calendar.ui, w, h);
-    golden("calendar-notifications-light-x1", &pixels, w, h);
+    let shots = |calendar: &mut Popover, name: &str| {
+        for (theme, mode) in [(Theme::dark(), "dark"), (Theme::light(), "light")] {
+            calendar.ui.set_theme(theme);
+            for (scale, tag) in [(1.0f32, "x1"), (1.5, "x1.5"), (2.0, "x2")] {
+                calendar.ui.set_scale(scale);
+                let (w, h) = calendar.size();
+                let (dw, dh) = (
+                    (w as f32 * scale).round() as u32,
+                    (h as f32 * scale).round() as u32,
+                );
+                View::configure(&mut calendar.ui, (dw, dh));
+                let mut pixels = vec![0u8; (dw * dh * 4) as usize];
+                let mut canvas =
+                    Canvas::new(&mut pixels, dw, dh, Rect::new(0, 0, dw as i32, dh as i32))
+                        .expect("canvas")
+                        .with_scale(scale);
+                calendar.ui.draw(&mut canvas);
+                assert!(
+                    calendar.ui.layout_issues().is_empty(),
+                    "{name}: {:?}",
+                    calendar.ui.layout_issues()
+                );
+                let mut out = backdrop(dw, dh);
+                over(&pixels, &mut out);
+                golden(&format!("{name}-{mode}-{tag}"), &out, dw, dh);
+            }
+        }
+        calendar.ui.set_scale(1.0);
+        calendar.ui.set_theme(Theme::dark());
+    };
+    shots(&mut calendar, "calendar-notifications");
+    // Mail's group opened (its "1 more").
+    let id = calendar
+        .ui
+        .semantics()
+        .iter()
+        .find(|s| matches!(&s.name, Some(sash_ui::Text::Own(n)) if n == "1 more"))
+        .map(|s| s.id)
+        .expect("1 more");
+    calendar.ui.set_focus(Some(id));
+    calendar
+        .ui
+        .key(sash_ui::Key::Enter, std::time::Duration::ZERO);
+    calendar.handle();
+    calendar.ui.focus_quietly(None);
+    assert!(calendar.ui.issues().is_empty(), "every control is named");
+    shots(&mut calendar, "calendar-notifications-group");
 }
 
 /// A recent file opens with its default app; one with no app is not a control; every
@@ -1413,19 +1485,20 @@ fn the_launcher_moves_by_keyboard() {
     assert_eq!(launcher.handle(&apps), vec![]);
     View::configure(&mut launcher.ui, size);
     assert_eq!(launcher.search_text(), "2");
-    assert!(launcher_selected(&launcher, "App 02"), "the first result");
+    // A word starting with the query ranks above one only containing it.
+    assert!(launcher_selected(&launcher, "App 20"), "the first result");
     // Space types (it would open the app otherwise), Backspace edits the search.
     assert_eq!(press(&mut launcher, Key::Space), vec![]);
     assert_eq!(launcher.search_text(), "2 ");
     assert_eq!(press(&mut launcher, Key::Backspace), vec![]);
     assert_eq!(launcher.search_text(), "2");
-    assert!(launcher_selected(&launcher, "App 02"));
+    assert!(launcher_selected(&launcher, "App 20"));
     press(&mut launcher, Key::Right);
-    assert!(launcher_selected(&launcher, "App 12"));
-    let twelve = apps.listed()[11];
+    assert!(launcher_selected(&launcher, "App 21"));
+    let twenty_one = apps.listed()[20];
     assert_eq!(
         press(&mut launcher, Key::Enter),
-        vec![Request::Launch(twelve)]
+        vec![Request::Launch(twenty_one)]
     );
     // In the search field Space is typed and opens nothing.
     press(&mut launcher, Key::Up);
@@ -1534,59 +1607,330 @@ fn the_launcher_fits_a_short_output() {
     }
 }
 
-/// A notification banner (made-up content; the icon is image-data, so no theme is
-/// needed): the header with the time given, the summary, a body wrapped to two lines,
-/// Open and Reply. Dark and light at scale 1, dark at 2.
+/// A made-up app icon: a teal rounded square (goldens read no icon theme).
+struct TestAppIcon;
+
+impl sash_ui::IconSource for TestAppIcon {
+    fn raster(&self, px: u32, _scale: f32) -> Option<Rc<sash_ui::IconRaster>> {
+        let mut out = Vec::with_capacity((px * px * 4) as usize);
+        let r = px as f32 * 0.22;
+        for y in 0..px {
+            for x in 0..px {
+                let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
+                let cx = fx.clamp(r, px as f32 - r);
+                let cy = fy.clamp(r, px as f32 - r);
+                let d = ((fx - cx).powi(2) + (fy - cy).powi(2)).sqrt();
+                let a = (r + 0.5 - d).clamp(0.0, 1.0);
+                let a8 = (a * 255.0) as u8;
+                let pre = |v: f32| (v * a) as u8;
+                out.extend_from_slice(&[pre(40.0), pre(150.0 + y as f32), pre(140.0), a8]);
+            }
+        }
+        Some(Rc::new(sash_ui::IconRaster::Color(out)))
+    }
+}
+
+/// A made-up wallpaper to look at glass over: a diagonal gradient with a light band.
+fn backdrop(w: u32, h: u32) -> Vec<u8> {
+    let mut px = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            let t = (x + y) as f32 / (w + h) as f32;
+            let band = if (x / 40 + y / 40) % 7 == 0 {
+                60.0
+            } else {
+                0.0
+            };
+            px.extend_from_slice(&[
+                (40.0 + 140.0 * t + band).min(255.0) as u8,
+                (70.0 + 60.0 * (1.0 - t) + band).min(255.0) as u8,
+                (110.0 + 90.0 * t).min(255.0) as u8,
+                255,
+            ]);
+        }
+    }
+    px
+}
+
+/// `top` (premultiplied RGBA) over `bottom` (opaque).
+fn over(top: &[u8], bottom: &mut [u8]) {
+    for (t, b) in top
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(bottom.as_chunks_mut::<4>().0)
+    {
+        let keep = 255 - u32::from(t[3]);
+        for c in 0..4 {
+            b[c] = (u32::from(t[c]) + (u32::from(b[c]) * keep + 127) / 255).min(255) as u8;
+        }
+    }
+}
+
+/// A request as an app sends it (made-up content).
+fn toast_request(
+    app: &str,
+    summary: &str,
+    body: &str,
+    actions: &[&str],
+) -> sash_shell::notifications::Request {
+    sash_shell::notifications::Request {
+        app_name: app.into(),
+        app_icon: String::new(),
+        summary: summary.into(),
+        body: body.into(),
+        actions: actions.iter().map(|a| a.to_string()).collect(),
+        hints: HashMap::new(),
+        expire_timeout: -1,
+    }
+}
+
+/// Every kind of toast of mockup 58 built so far (owner, 2026-12-20), dark and light,
+/// at scales 1, 1.5 and 2, drawn over a made-up wallpaper.
 #[test]
-fn a_notification_banner() {
-    use sash_shell::notifications::{Note, Request, banner::Banner};
+fn every_kind_of_toast() {
+    use sash_shell::notifications::{Note, Urgency, banner::Banner};
     use zbus::zvariant::{OwnedValue, Value};
     let mut pixels = Vec::new();
-    for y in 0..32u8 {
-        for x in 0..32u8 {
-            pixels.extend_from_slice(&[94, 196 - y * 2, 190 - x * 2, 255]);
+    for y in 0..48u8 {
+        for x in 0..48u8 {
+            pixels.extend_from_slice(&[200 - x * 2, 120 + y, 90 + x, 255]);
         }
     }
     let image = OwnedValue::try_from(Value::from((
-        32i32, 32i32, 128i32, true, 8i32, 4i32, pixels,
+        48i32, 48i32, 192i32, true, 8i32, 4i32, pixels,
     )))
     .expect("image-data");
-    let note = Note::new(
-        1,
-        Request {
-            app_name: "Mail".into(),
-            app_icon: String::new(),
-            summary: "Alex Doe".into(),
-            body: "Lunch at noon by the harbour? I booked a table for four, so bring \
-                   whoever wants to come along and we can talk about the plan there."
-                .into(),
-            actions: ["default", "Open", "reply", "Reply"]
-                .map(String::from)
-                .to_vec(),
-            hints: HashMap::from([("image-data".to_owned(), image)]),
-            expire_timeout: -1,
-        },
+    let mut with_picture = toast_request(
+        "Messages",
+        "Alex Doe",
+        "Look at this view from the harbour!",
+        &["default", "Open", "reply", "Reply"],
+    );
+    with_picture.hints.insert("image-data".to_owned(), image);
+    let mut drive = Note::new(
+        6,
+        toast_request(
+            "Devices",
+            "Backup disk",
+            "A drive was connected",
+            &["default", "Open", "eject", "Eject"],
+        ),
         0,
     );
+    drive.plate = Some(sash_ui::Symbol::Removable);
+    let mut critical = Note::new(
+        7,
+        toast_request(
+            "Devices",
+            "Backup disk was removed",
+            "Files that were being copied may be incomplete.",
+            &[],
+        ),
+        0,
+    );
+    critical.plate = Some(sash_ui::Symbol::Removable);
+    critical.urgency = Urgency::Critical;
+    let long = "Lunch at noon by the harbour? I booked a table for four, so bring whoever \
+                wants to come along and we can talk about the plan there. The forecast says \
+                sun until three, then wind from the west, so a coat is a good idea. We can \
+                walk to the old crane after and look at the boats coming in.";
+    let mut reply = toast_request(
+        "Chat",
+        "Sam Lee",
+        "Are you coming to the meeting?",
+        &["default", "Open", "inline-reply", "Reply", "mute", "Mute"],
+    );
+    reply.hints.insert(
+        "x-kde-reply-placeholder-text".to_owned(),
+        OwnedValue::from(zbus::zvariant::Str::from("Reply to Sam")),
+    );
+    let reply = Note::new(11, reply, 0);
+    let mut progress = toast_request(
+        "Files",
+        "Copying 3 files to Backup",
+        "1.2 GB of 2.0 GB, about a minute left",
+        &["cancel", "Cancel"],
+    );
+    progress
+        .hints
+        .insert("value".to_owned(), OwnedValue::from(62i32));
+    let mut summary = Note::own(
+        10,
+        "Do not disturb",
+        "7 notifications came in".into(),
+        "From Mail, Chat and 2 others.",
+        sash_ui::Symbol::Suspend,
+    );
+    summary.actions = vec![sash_shell::notifications::Action {
+        key: "show".into(),
+        label: "Show them".into(),
+    }];
+    let mut playing = Note::own(
+        14,
+        "Music",
+        "Northern Lights".into(),
+        "",
+        sash_ui::Symbol::Play,
+    );
+    playing.media = true;
+    fn now_playing(cover: bool, playing: bool) -> sash_shell::popover::QuickMedia {
+        sash_shell::popover::QuickMedia {
+            key: 1,
+            title: "Northern Lights".into(),
+            artist: "The Harbour Band".into(),
+            player: "Music".into(),
+            icon: None,
+            art: cover.then(quadrant_art),
+            playing,
+            can_previous: true,
+            can_next: true,
+            can_play_pause: true,
+        }
+    }
+    type Setup = fn(&mut Banner);
+    let kinds: Vec<(&str, Note, bool, Setup)> = vec![
+        (
+            "plain",
+            Note::new(
+                1,
+                toast_request("Calendar", "Stand-up in 5 minutes", "Room 2", &[]),
+                0,
+            ),
+            true,
+            |_| {},
+        ),
+        (
+            "buttons",
+            Note::new(
+                2,
+                toast_request(
+                    "Mail",
+                    "Alex Doe",
+                    "Lunch at noon by the harbour?",
+                    &["default", "Open", "reply", "Reply"],
+                ),
+                0,
+            ),
+            true,
+            |_| {},
+        ),
+        (
+            "more",
+            Note::new(
+                3,
+                toast_request(
+                    "Chat",
+                    "Sam Lee",
+                    "Are you coming to the meeting?",
+                    &[
+                        "default", "Open", "yes", "Yes", "no", "No", "later", "Later", "mute",
+                        "Mute",
+                    ],
+                ),
+                0,
+            ),
+            true,
+            |b| b.set_menu_open(true),
+        ),
+        ("picture", Note::new(4, with_picture, 0), true, |_| {}),
+        (
+            "long",
+            Note::new(
+                5,
+                toast_request("Mail", "Alex Doe, Sam Lee and Kim Park", long, &[]),
+                0,
+            ),
+            true,
+            |_| {},
+        ),
+        (
+            "opened",
+            Note::new(
+                5,
+                toast_request("Mail", "Alex Doe, Sam Lee and Kim Park", long, &[]),
+                0,
+            ),
+            true,
+            |b| b.set_opened(true),
+        ),
+        (
+            "markup",
+            Note::new(
+                8,
+                toast_request(
+                    "Build",
+                    "Build finished",
+                    "<b>sash-shell</b> built in <i>3 min 12 s</i>, see the <u>log</u> &amp; \
+                     <a href=\"https://example.invalid\">report</a>",
+                    &[],
+                ),
+                0,
+            ),
+            true,
+            |_| {},
+        ),
+        ("reply", reply.clone(), true, |_| {}),
+        ("replying", reply, true, |b| b.set_replying(true)),
+        ("progress", Note::new(12, progress, 0), true, |_| {}),
+        (
+            "pile",
+            Note::new(
+                13,
+                toast_request("Mail", "Kim Park", "The minutes from today", &[]),
+                0,
+            ),
+            true,
+            |b| b.set_pile(3),
+        ),
+        ("summary", summary, false, |_| {}),
+        ("playing", playing.clone(), false, |b| {
+            b.set_media(Some(now_playing(true, true)))
+        }),
+        ("playing-plate", playing, false, |b| {
+            b.set_media(Some(now_playing(false, false)))
+        }),
+        ("system", drive, false, |_| {}),
+        ("critical", critical, false, |_| {}),
+    ];
     let loader = Rc::new(RefCell::new(IconLoader::system()));
-    let mut banner = Banner::with_time(Theme::dark(), true, loader, &note, Some("14:05".into()));
-    let (w, h) = banner.size();
-    let pixels = draw_over_ink(&mut banner.ui, w, h);
-    assert!(banner.ui.issues().is_empty(), "every control is named");
-    golden("notification-dark-x1", &pixels, w, h);
-    banner.ui.set_theme(Theme::light());
-    let pixels = draw_over_ink(&mut banner.ui, w, h);
-    golden("notification-light-x1", &pixels, w, h);
-    banner.ui.set_theme(Theme::dark());
-    banner.ui.set_scale(2.0);
-    let (w2, h2) = (w * 2, h * 2);
-    View::configure(&mut banner.ui, (w2, h2));
-    let mut pixels = vec![0u8; (w2 * h2 * 4) as usize];
-    let mut canvas = Canvas::new(&mut pixels, w2, h2, Rect::new(0, 0, w2 as i32, h2 as i32))
-        .expect("canvas")
-        .with_scale(2.0);
-    banner.ui.draw(&mut canvas);
-    golden("notification-dark-x2", &pixels, w2, h2);
+    for (name, note, app_icon, setup) in kinds {
+        for (theme, mode) in [(Theme::dark(), "dark"), (Theme::light(), "light")] {
+            for (scale, tag) in [(1.0f32, "x1"), (1.5, "x1.5"), (2.0, "x2")] {
+                let mut banner =
+                    Banner::with_time(theme, true, loader.clone(), &note, Some("now".into()));
+                banner.ui.set_scale(scale);
+                if app_icon {
+                    banner.set_app_icon(Some(Rc::new(TestAppIcon)), &note);
+                }
+                setup(&mut banner);
+                let (w, h) = banner.size();
+                let (dw, dh) = (
+                    (w as f32 * scale).round() as u32,
+                    (h as f32 * scale).round() as u32,
+                );
+                View::configure(&mut banner.ui, (dw, dh));
+                let mut toast = vec![0u8; (dw * dh * 4) as usize];
+                let mut canvas =
+                    Canvas::new(&mut toast, dw, dh, Rect::new(0, 0, dw as i32, dh as i32))
+                        .expect("canvas")
+                        .with_scale(scale);
+                banner.ui.draw(&mut canvas);
+                assert!(
+                    banner.ui.issues().is_empty(),
+                    "{name}: every control is named"
+                );
+                assert!(
+                    banner.ui.layout_issues().is_empty(),
+                    "{name}: {:?}",
+                    banner.ui.layout_issues()
+                );
+                let mut out = backdrop(dw, dh);
+                over(&toast, &mut out);
+                golden(&format!("toast-{name}-{mode}-{tag}"), &out, dw, dh);
+            }
+        }
+    }
 }
 
 /// The tray capsule (mockup 09; CLAUDE.md, "The tray"): three items (made-up

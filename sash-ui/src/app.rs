@@ -581,6 +581,8 @@ impl std::fmt::Debug for SoftwarePlace {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct WindowLook {
     pub maximized: bool,
+    /// The window fills its output (xdg's fullscreen state; `Ctl::set_fullscreen`).
+    pub fullscreen: bool,
     /// The window has the keyboard focus (xdg's activated state).
     pub focused: bool,
     /// The window draws its own top row (asked with `WindowSpec::own_bar` and granted:
@@ -774,6 +776,7 @@ enum Command {
     CreatePopup(SurfaceId, PopupSpec),
     SetIconRect(String, SurfaceId, Rect),
     SetBlur(SurfaceId, Option<(Rect, u32)>),
+    InputRegion(SurfaceId, Option<Vec<Rect>>),
     Destroy(SurfaceId),
     Damage(SurfaceId, Option<Rect>),
     Resize(SurfaceId, (u32, u32), i32),
@@ -816,6 +819,7 @@ enum Command {
     OpenInTextEditor(String),
     MoveWindow(SurfaceId),
     SetMaximized(SurfaceId, bool),
+    SetFullscreen(SurfaceId, bool),
     MinimizeWindow(SurfaceId),
     ExitSession,
     DismissGrab(SurfaceId),
@@ -939,6 +943,14 @@ impl Ctl {
     /// None removes it. Only the shell and Settings can; elsewhere nothing happens.
     pub fn set_blur(&mut self, surface: SurfaceId, region: Option<(Rect, u32)>) {
         self.commands.push(Command::SetBlur(surface, region));
+    }
+
+    /// The part of `surface` that takes pointer input (wl_surface.set_input_region,
+    /// logical pixels; the union of `rects`); `None` is the whole surface again. Where
+    /// it is not, presses and motion go to what is below (a notification's shadow).
+    /// Committed at once.
+    pub fn set_input_region(&mut self, surface: SurfaceId, rects: Option<Vec<Rect>>) {
+        self.commands.push(Command::InputRegion(surface, rects));
     }
 
     /// Whether the compositor blurs (sash_blur_v1 bound): glass can be see-through.
@@ -1295,6 +1307,12 @@ impl Ctl {
     /// on it). Uses the latest pointer press.
     pub fn move_window(&mut self, surface: SurfaceId) {
         self.commands.push(Command::MoveWindow(surface));
+    }
+
+    /// Asks for the window `surface` to fill its output, or to leave that (Gallery's
+    /// video); `Event::WindowLook` says what the compositor did.
+    pub fn set_fullscreen(&mut self, surface: SurfaceId, on: bool) {
+        self.commands.push(Command::SetFullscreen(surface, on));
     }
 
     /// Maximizes the window `surface` or makes it normal again (its own button).
@@ -2275,6 +2293,25 @@ impl<A: App> Inner<A> {
                     blur.set_region(s.layer.wl_surface(), rect.x, rect.y, rect.w, rect.h, radius);
                 }
             }
+            Command::InputRegion(id, rects) => {
+                if let Some(s) = self.surfaces.get(&id) {
+                    let surface = s.layer.wl_surface();
+                    match rects {
+                        None => surface.set_input_region(None),
+                        Some(rects) => {
+                            if let Ok(region) =
+                                smithay_client_toolkit::compositor::Region::new(&self.compositor)
+                            {
+                                for r in rects.iter().filter(|r| r.w > 0 && r.h > 0) {
+                                    region.add(r.x, r.y, r.w, r.h);
+                                }
+                                surface.set_input_region(Some(region.wl_region()));
+                            }
+                        }
+                    }
+                    s.layer.commit();
+                }
+            }
             Command::SetIconRect(identifier, id, rect) => {
                 if let (Some(shell), Some(s)) = (&self.shell, self.surfaces.get(&id))
                     && shell.version() >= 2
@@ -2658,6 +2695,19 @@ impl<A: App> Inner<A> {
                         window.set_maximized();
                     } else {
                         window.unset_maximized();
+                    }
+                }
+            }
+            Command::SetFullscreen(id, on) => {
+                if let Some(Surf {
+                    layer: Role::Window(window),
+                    ..
+                }) = self.surfaces.get(&id)
+                {
+                    if on {
+                        window.set_fullscreen(None);
+                    } else {
+                        window.unset_fullscreen();
                     }
                 }
             }
@@ -3494,6 +3544,7 @@ impl<A: App> WindowHandler for Inner<A> {
         };
         let look = WindowLook {
             maximized: configure.is_maximized(),
+            fullscreen: configure.is_fullscreen(),
             focused: configure.is_activated(),
             own_bar: configure.decoration_mode
                 == smithay_client_toolkit::shell::xdg::window::DecorationMode::Client,

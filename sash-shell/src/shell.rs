@@ -61,7 +61,7 @@ mod update;
 mod workspaces;
 
 use identify::IDENTIFY_TIMER;
-use notify::{BannerSurface, NOTIFY_TIMER, NOTIFY_WAKE};
+use notify::{BannerSurface, NOTIFY_MINUTE, NOTIFY_SLIDE, NOTIFY_TIMER, NOTIFY_WAKE};
 use osd::{OSD_TIMER, OsdSurface};
 use tray::TRAY_WAKE;
 
@@ -378,6 +378,23 @@ pub struct Shell {
     pub center: Center,
     /// The banners' surfaces, top to bottom.
     banners: Vec<BannerSurface>,
+    /// The toasts' slide timer is running.
+    sliding: bool,
+    /// The toasts' minute timer is running.
+    minute_armed: bool,
+    /// The Now playing toast's id while it is held, the track it last showed, and
+    /// whether a first snapshot of the players came (what played at start shows none).
+    playing_note: Option<u32>,
+    last_track: Option<(u64, sash_text::ClientText, sash_text::ClientText)>,
+    media_seen: bool,
+    /// When the calendar's list was last closed (seconds since the epoch): later notes
+    /// are "new".
+    notes_seen: i64,
+    /// The Do not disturb summary's id while it is held (its Show them opens the
+    /// list).
+    summary_note: Option<u32>,
+    /// A notification sound is playing (one at a time).
+    chiming: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// The polkit agent and its prompt (auth.rs).
     auth: auth::AuthState,
     /// The prompt's surface size, once configured.
@@ -686,6 +703,14 @@ impl Shell {
             tray_menu: None,
             center: Center::default(),
             banners: Vec::new(),
+            sliding: false,
+            minute_armed: false,
+            summary_note: None,
+            notes_seen: 0,
+            playing_note: None,
+            last_track: None,
+            media_seen: false,
+            chiming: Default::default(),
             auth: auth::AuthState::default(),
             auth_size: None,
             lock: lock::LockState::default(),
@@ -2362,10 +2387,11 @@ impl Shell {
             self.blurred.remove(&surface);
             ctl.destroy(surface);
         }
-        let quick = self
-            .popover
-            .take()
-            .is_some_and(|p| p.kind == popover::Kind::QuickSettings);
+        let kind = self.popover.take().map(|p| p.kind);
+        let quick = kind == Some(popover::Kind::QuickSettings);
+        if kind == Some(popover::Kind::Calendar) {
+            self.notes_seen = sash_ui::clock::epoch_now();
+        }
         if quick && let Some(slot) = self.docks.get_mut(self.popover_dock) {
             slot.dock.set_quick_open(false);
             self.flush_dock(ctl);
@@ -2660,6 +2686,8 @@ impl Shell {
                 (f, app)
             })
             .collect();
+        self.launcher
+            .set_launched(self.recents.iter().map(|r| r.id.clone()).collect());
         self.launcher.reset(&self.apps, files);
         // Apps are dragged out only onto the desktop's items (none while they are off).
         self.launcher.set_drag_out(self.desktop.is_some());
@@ -4041,6 +4069,7 @@ impl Shell {
                     }
                     ShellEvent::WindowClosed { window } => {
                         self.windows.remove(&window);
+                        self.refresh_note_hold(ctl);
                     }
                     ShellEvent::WindowState { identifier, state } => {
                         self.focus_counter += 1;
@@ -4065,6 +4094,7 @@ impl Shell {
                                 }
                             }
                         }
+                        self.refresh_note_hold(ctl);
                     }
                     ShellEvent::ToggleLauncher { .. } => self.toggle_launcher(ctl),
                     ShellEvent::Dismissed { surface } => {
@@ -4129,6 +4159,12 @@ impl Shell {
                 }
                 if tag == NOTIFY_TIMER {
                     self.notify_timer(ctl);
+                }
+                if tag == NOTIFY_SLIDE {
+                    self.slide_banners(ctl);
+                }
+                if tag == NOTIFY_MINUTE {
+                    self.banner_minute(ctl);
                 }
                 if tag == OSD_TIMER {
                     self.osd_timer(ctl);

@@ -1122,8 +1122,9 @@ fn notification(
     actions: &[&str],
     expire_timeout: i32,
 ) -> sash_shell::notifications::Request {
+    // Each from its own app (toasts from one app would pile).
     sash_shell::notifications::Request {
-        app_name: "Mail".into(),
+        app_name: format!("Mail {summary}"),
         app_icon: String::new(),
         summary: summary.into(),
         body: "Alex Doe: lunch at noon?".into(),
@@ -1133,8 +1134,11 @@ fn notification(
     }
 }
 
-/// The banners' layer surfaces as the compositor placed them, top to bottom.
+/// The toasts' cards as the compositor placed their layer surfaces, top to bottom (each
+/// surface is its card with the shadow's room around it: 55 left, 21 above and right,
+/// 76 below).
 fn banners(h: &mut Harness) -> Vec<crate::layout::Rect> {
+    use sash_shell::notifications::banner::SHADOW;
     let mut rects: Vec<_> = h
         .server
         .state
@@ -1142,7 +1146,12 @@ fn banners(h: &mut Harness) -> Vec<crate::layout::Rect> {
         .entries
         .iter()
         .filter(|e| e.namespace == "notification" && e.mapped.is_some())
-        .map(|e| e.rect)
+        .map(|e| crate::layout::Rect {
+            x: e.rect.x + SHADOW.left,
+            y: e.rect.y + SHADOW.top,
+            w: e.rect.w - SHADOW.left - SHADOW.right,
+            h: e.rect.h - SHADOW.top - SHADOW.bottom,
+        })
         .collect();
     rects.sort_by_key(|r| r.y);
     rects
@@ -1180,9 +1189,10 @@ fn banners_when(
     }
 }
 
-/// Notifications (B4a, CLAUDE.md "Notifications"): a banner per notification on the
-/// top layer, 13 from the top and right, 377 wide, newest at the top and the others
-/// moved down 8 apart; the close button dismisses (reason 2); an action sends an
+/// Notifications (B4a, CLAUDE.md "Notifications"; mockup 58, owner 2026-12-20): a toast
+/// per notification on the top layer, its card 21 from the top and right, 377 wide,
+/// newest at the top and the others moved down 13 apart; the close button dismisses
+/// (reason 2); an action sends an
 /// activation token, then the action, then closes (reason 2); the app's own close
 /// closes (reason 3); a banner whose time is up goes and stays in the list.
 #[test]
@@ -1207,7 +1217,7 @@ fn notifications_show_as_banners_stack_and_close() {
         let first_rect = banners_when(&mut rt, &server, "the banner mapped", |r| r.len() == 1)[0];
         assert_eq!(
             (first_rect.x + first_rect.w, first_rect.y, first_rect.w),
-            (1600 - 13, 13, 377)
+            (1600 - 21, 21, 377)
         );
 
         let second = feed.notify(0, notification("Build done", &[], 0));
@@ -1215,11 +1225,11 @@ fn notifications_show_as_banners_stack_and_close() {
             rt.app().banner_surfaces().len() == 2
         });
         let rects = banners_when(&mut rt, &server, "the first moved down", |r| {
-            r.len() == 2 && r[1].y > 13
+            r.len() == 2 && r[1].y == r[0].y + r[0].h + 13
         });
         let (top, below) = (rects[0], rects[1]);
-        assert_eq!(top.y, 13, "the newest at the top");
-        assert_eq!(below.y, top.y + top.h + 8, "8 apart");
+        assert_eq!(top.y, 21, "the newest at the top");
+        assert_eq!(below.y, top.y + top.h + 13, "13 apart");
         assert_eq!(below.h, first_rect.h, "the first one, moved");
 
         // A replacement of the top banner that makes it taller (actions now): the one
@@ -1229,15 +1239,15 @@ fn notifications_show_as_banners_stack_and_close() {
             second
         );
         let rects = banners_when(&mut rt, &server, "the top banner taller", move |r| {
-            r.len() == 2 && r[0].h > top.h && r[1].y == 13 + r[0].h + 8
+            r.len() == 2 && r[0].h > top.h && r[1].y == 21 + r[0].h + 13
         });
         let top = rects[0];
 
-        // The close button of the top banner (21 x 21, 13 from its top right corner).
+        // The close button of the top card (21 x 21, 10 from its top right corner).
         server.on_server(move |h| {
             h.pointer_to(
-                f64::from(top.x + top.w - 13 - 10),
-                f64::from(top.y + 13 + 10),
+                f64::from(top.x + top.w - 10 - 10),
+                f64::from(top.y + 10 + 10),
             );
             h.button(BTN_LEFT, ButtonState::Pressed);
             h.button(BTN_LEFT, ButtonState::Released);
@@ -1255,7 +1265,7 @@ fn notifications_show_as_banners_stack_and_close() {
 
         // Reply: the second of two buttons sharing the row (Open, Reply), 34 high.
         let rect = banners_when(&mut rt, &server, "one banner, back at the top", |r| {
-            r.len() == 1 && r[0].y == 13
+            r.len() == 1 && r[0].y == 21
         })[0];
         server.on_server(move |h| {
             let half = (377 - 2 * 13 - 8) / 2;
@@ -1333,9 +1343,193 @@ fn notifications_show_as_banners_stack_and_close() {
             older
         );
         let rects = banners_when(&mut rt, &server, "the older one below", |r| {
-            r.len() == 2 && r[1].y == 13 + r[0].h + 8
+            r.len() == 2 && r[1].y == 21 + r[0].h + 13
         });
-        assert_eq!(rects[0].y, 13);
+        assert_eq!(rects[0].y, 21);
+    });
+}
+
+/// An inline reply (KDE's, mockup 58; owner 2026-12-20): Reply puts a field in the
+/// buttons' place and the toast takes the keyboard (exclusively) only then; typed text
+/// goes to the field, Enter sends NotificationReplied to the app and closes the toast,
+/// and the keyboard returns. A press on the toast's shadow reaches nothing of it (the
+/// input region is the card).
+#[test]
+fn an_inline_reply_takes_the_keyboard_only_while_writing() {
+    use super::harness::keys::{ENTER, H};
+    use sash_shell::notifications::{Reason, Signal, server::Notifications};
+    use smithay::backend::input::KeyState;
+    let mut harness = Harness::new();
+    harness.server.state.set_layout_area((1600, 1100).into());
+    let stream = harness.server.state.privileged_connection_for_tests();
+    harness.run_with_remote(move |server| {
+        let (n, feed) = Notifications::for_tests();
+        let shell = Shell::new(apps(), None).with_notifications(Some(n));
+        let mut rt = Runtime::connect(stream, shell, |s, ctl| s.start(ctl)).expect("the shell");
+        pump(&mut rt, "the dock", |rt| rt.size(2).is_some());
+        let id = feed.notify(0, notification("Lunch", &["inline-reply", "Reply"], 0));
+        let rect = banners_when(&mut rt, &server, "the toast mapped", |r| r.len() == 1)[0];
+        let holds = |rt: &mut Runtime<Shell>, want: bool| {
+            let deadline = Instant::now() + super::harness::WAIT;
+            loop {
+                for _ in 0..3 {
+                    rt.dispatch(Some(Duration::from_millis(2))).expect("shell");
+                }
+                let out = std::sync::Arc::new(std::sync::Mutex::new(false));
+                let kept = out.clone();
+                server.on_server(move |h| {
+                    for _ in 0..3 {
+                        h.step();
+                    }
+                    *kept.lock().unwrap() = h.server.state.exclusive_layer().is_some();
+                });
+                if *out.lock().unwrap() == want {
+                    return;
+                }
+                assert!(Instant::now() < deadline, "the keyboard held: {want}");
+            }
+        };
+        holds(&mut rt, false);
+        // A press on the shadow (left of the card, inside the surface): not the toast's.
+        server.on_server(move |h| {
+            h.pointer_to(f64::from(rect.x - 30), f64::from(rect.y + 20));
+            h.button(BTN_LEFT, ButtonState::Pressed);
+            h.button(BTN_LEFT, ButtonState::Released);
+        });
+        holds(&mut rt, false);
+        assert_eq!(rt.app().banner_surfaces().len(), 1);
+        assert!(feed.signals().is_empty());
+        // Reply, the only button (the whole width, 13 from the card's bottom).
+        server.on_server(move |h| {
+            h.pointer_to(
+                f64::from(rect.x + rect.w / 2),
+                f64::from(rect.y + rect.h - 13 - 17),
+            );
+            h.button(BTN_LEFT, ButtonState::Pressed);
+            h.button(BTN_LEFT, ButtonState::Released);
+        });
+        holds(&mut rt, true);
+        for _ in 0..2 {
+            server.on_server(move |h| {
+                h.key(H, KeyState::Pressed);
+                h.key(H, KeyState::Released);
+            });
+        }
+        server.on_server(move |h| {
+            h.key(ENTER, KeyState::Pressed);
+            h.key(ENTER, KeyState::Released);
+        });
+        let mut signals = Vec::new();
+        let deadline = Instant::now() + super::harness::WAIT;
+        while signals.len() < 2 && Instant::now() < deadline {
+            rt.dispatch(Some(Duration::from_millis(5))).expect("shell");
+            signals.extend(feed.signals());
+        }
+        assert_eq!(
+            signals,
+            vec![
+                Signal::Replied {
+                    id,
+                    text: "hh".into()
+                },
+                Signal::Closed(id, Reason::Dismissed)
+            ]
+        );
+        pump(&mut rt, "the toast gone", |rt| {
+            rt.app().banner_surfaces().is_empty()
+        });
+        holds(&mut rt, false);
+    });
+}
+
+/// Now playing (mockup 58; owner 2026-12-20): a new track while a player plays shows
+/// one toast (none for what played when the shell started), a quick skip changes it in
+/// place, it is never listed, the player's own toast for that track is dropped, and its
+/// Pause calls the player.
+#[test]
+fn a_new_track_shows_one_now_playing_toast() {
+    use sash_shell::{
+        notifications::{Reason, Signal, server::Notifications},
+        system::media::{Media, MediaCall, NowPlaying},
+    };
+    let mut harness = Harness::new();
+    harness.server.state.set_layout_area((1600, 1100).into());
+    let stream = harness.server.state.privileged_connection_for_tests();
+    harness.run_with_remote(move |server| {
+        let (n, feed) = Notifications::for_tests();
+        let (media, player) = Media::for_tests();
+        let shell = Shell::new(apps(), None)
+            .with_notifications(Some(n))
+            .with_media(Some(media));
+        let mut rt = Runtime::connect(stream, shell, |s, ctl| s.start(ctl)).expect("the shell");
+        pump(&mut rt, "the dock", |rt| rt.size(2).is_some());
+        let track = |title: &str| NowPlaying {
+            key: 1,
+            player: "Music".into(),
+            desktop: None,
+            title: title.into(),
+            artist: "The Band".into(),
+            length: None,
+            position: Duration::ZERO,
+            read_at: Instant::now(),
+            rate: 1.0,
+            playing: true,
+            can_previous: true,
+            can_next: true,
+            can_play_pause: true,
+            art: None,
+        };
+        let settle = |rt: &mut Runtime<Shell>| {
+            let t = Instant::now();
+            while t.elapsed() < Duration::from_millis(200) {
+                rt.dispatch(Some(Duration::from_millis(5))).expect("shell");
+            }
+        };
+        player.set(Some(track("One")));
+        settle(&mut rt);
+        assert!(
+            rt.app().banner_surfaces().is_empty(),
+            "what played at start"
+        );
+        player.set(Some(track("Two")));
+        let rect = banners_when(&mut rt, &server, "the toast", |r| r.len() == 1)[0];
+        assert_eq!(rect.h, 81, "one row: 13 + 55 + 13");
+        player.set(Some(track("Three")));
+        settle(&mut rt);
+        assert_eq!(rt.app().banner_surfaces().len(), 1, "changed in place");
+        assert_eq!(rt.app().center.list().count(), 0, "never listed");
+        // The player's own toast for the track: dropped, answered as expired.
+        let mut own = notification("Three", &[], 0);
+        own.app_name = "Music".into();
+        let id = feed.notify(0, own);
+        let mut signals = Vec::new();
+        let deadline = Instant::now() + super::harness::WAIT;
+        while signals.is_empty() && Instant::now() < deadline {
+            rt.dispatch(Some(Duration::from_millis(5))).expect("shell");
+            signals.extend(feed.signals());
+        }
+        assert_eq!(signals, vec![Signal::Closed(id, Reason::Expired)]);
+        assert_eq!(rt.app().banner_surfaces().len(), 1);
+        // Pause: the second control (the cover 55, the names 168, then three of 34).
+        server.on_server(move |h| {
+            let x = rect.x + 13 + 55 + 13 + 168 + 13 + 34 + 17;
+            h.pointer_to(f64::from(x), f64::from(rect.y + 81 / 2));
+            h.button(BTN_LEFT, ButtonState::Pressed);
+            h.button(BTN_LEFT, ButtonState::Released);
+        });
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut calls = Vec::new();
+        while calls.is_empty() && Instant::now() < deadline {
+            rt.dispatch(Some(Duration::from_millis(5))).expect("shell");
+            calls.extend(player.calls());
+        }
+        assert_eq!(
+            calls,
+            vec![MediaCall::PlayPause],
+            "{} toasts, {rect:?}",
+            rt.app().banner_surfaces().len()
+        );
+        assert_eq!(rt.app().banner_surfaces().len(), 1, "the toast stays");
     });
 }
 
@@ -1448,8 +1642,8 @@ fn popover_reach(rt: &mut Runtime<Shell>, server: &super::harness::Remote, key: 
     panic!("{name} not reached: {:?}", popover_focus(rt));
 }
 
-/// The calendar's list end to end (B4b): two notifications with banners; the clock
-/// opens the calendar, which lists both; its close button (reached by Tab) closes one
+/// The calendar's list end to end (B4b; mockup 58): two notifications with banners; the
+/// clock opens the calendar, which lists both; a card's Clear (reached by Tab) closes one
 /// (the app hears reason 2) and takes its banner away; Clear all closes the rest.
 #[test]
 fn the_calendar_lists_notifications_and_closes_them() {
@@ -1490,7 +1684,7 @@ fn the_calendar_lists_notifications_and_closes_them() {
             rt.app().popover.as_ref().map_or(0, |p| {
                 p.ui.semantics()
                     .iter()
-                    .filter(|s| matches!(&s.name, Some(sash_ui::Text::Own(n)) if n == "Close notification"))
+                    .filter(|s| matches!(&s.name, Some(sash_ui::Text::Own(n)) if n == "Clear notification"))
                     .count()
             })
         };
@@ -1502,11 +1696,10 @@ fn the_calendar_lists_notifications_and_closes_them() {
                 && closes(rt) == 2
         });
 
-        // Tab reaches the list (a group: Clear all first), Down its first close button
-        // (the newest's), Enter.
-        use super::harness::keys::{DOWN, ENTER, TAB};
+        // Tab reaches Clear all, then the first card's Clear (the newest's), Enter.
+        use super::harness::keys::{ENTER, TAB};
         popover_reach(&mut rt, &server, TAB, "Clear all");
-        popover_reach(&mut rt, &server, DOWN, "Close notification");
+        popover_reach(&mut rt, &server, TAB, "Clear notification");
         tap(&server, ENTER);
         pump(&mut rt, "one left", |rt| {
             closes(rt) == 1 && rt.app().banner_surfaces().len() == 1

@@ -148,3 +148,70 @@ fn oversized_exif_chunks() {
     small.extend_from_slice(&[0; 4]);
     assert_eq!(camera_in(&small).focal_length.as_deref(), Some("35 mm"));
 }
+
+fn rationals(v: &[(u32, u32)]) -> Value {
+    Value::Rational(
+        v.iter()
+            .map(|&(num, denom)| Rational { num, denom })
+            .collect(),
+    )
+}
+
+/// The rest of what the details pane shows: the camera, lens, flash, white balance,
+/// software, colour space and where it was taken.
+#[test]
+fn more_of_the_cameras_details_and_the_location() {
+    let ascii = |s: &[u8]| Value::Ascii(vec![s.to_vec()]);
+    let block = tiff(&[
+        field(Tag::Make, ascii(b"FUJIFILM")),
+        field(Tag::Model, ascii(b"X-T5")),
+        field(Tag::LensModel, ascii(b"XF16mmF1.4 R WR\x1b[31m")),
+        field(Tag::Flash, Value::Short(vec![0x10])),
+        field(Tag::WhiteBalance, Value::Short(vec![0])),
+        field(Tag::Software, ascii(b"Digital Camera X-T5 Ver2.00")),
+        field(Tag::ColorSpace, Value::Short(vec![1])),
+        field(Tag::GPSLatitudeRef, ascii(b"N")),
+        field(
+            Tag::GPSLatitude,
+            rationals(&[(55, 1), (40, 1), (3396, 100)]),
+        ),
+        field(Tag::GPSLongitudeRef, ascii(b"W")),
+        field(
+            Tag::GPSLongitude,
+            rationals(&[(12, 1), (34, 1), (1188, 100)]),
+        ),
+        field(Tag::GPSAltitudeRef, Value::Byte(vec![0])),
+        field(Tag::GPSAltitude, rational(124, 10)),
+    ]);
+    let c = camera_from_tiff(block);
+    assert_eq!(c.camera.as_deref(), Some("FUJIFILM X-T5"));
+    assert_eq!(
+        c.lens.as_deref(),
+        Some("XF16mmF1.4 R WR[31m"),
+        "control characters out"
+    );
+    assert_eq!(c.flash, Some("Did not fire"));
+    assert_eq!(c.white_balance, Some("Auto"));
+    assert_eq!(c.software.as_deref(), Some("Digital Camera X-T5 Ver2.00"));
+    assert_eq!(c.colour_space, Some("sRGB"));
+    let at = c.location.expect("a location");
+    assert_eq!(at.text(), "55.67610\u{b0} N, 12.56997\u{b0} W");
+    assert_eq!(at.altitude_text().as_deref(), Some("12 m"));
+    // The make is not said twice.
+    let block = tiff(&[
+        field(Tag::Make, ascii(b"Canon")),
+        field(Tag::Model, ascii(b"Canon EOS R6")),
+        field(Tag::Flash, Value::Short(vec![0x19])),
+        field(Tag::GPSLatitude, rationals(&[(95, 1), (0, 1), (0, 1)])),
+        field(Tag::GPSLongitude, rationals(&[(10, 1), (0, 1), (0, 1)])),
+    ]);
+    let c = camera_from_tiff(block);
+    assert_eq!(c.camera.as_deref(), Some("Canon EOS R6"));
+    assert_eq!(c.flash, Some("Fired"));
+    assert_eq!(c.location, None, "a latitude past the pole is no place");
+    assert_eq!(megapixels((5120, 3413)).as_deref(), Some("17 MP"));
+    assert_eq!(megapixels((1920, 1080)).as_deref(), Some("2.1 MP"));
+    assert_eq!(megapixels((10, 10)), None);
+    assert_eq!(orientation_text(1), None);
+    assert_eq!(orientation_text(6), Some("Turned 90\u{b0} clockwise"));
+}

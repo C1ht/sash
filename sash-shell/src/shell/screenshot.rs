@@ -28,7 +28,7 @@ use sash_ui::{
 
 use super::Shell;
 use crate::{
-    notifications::{Note, NoteIcon, Urgency},
+    notifications::{Note, NoteIcon},
     screenshot::{self, Outcome, Selector},
     screenshot_tool::{
         self, Capture, Card, CardAction, CardPicture, CardState, Countdown, DockPlace, Remembered,
@@ -1074,12 +1074,7 @@ impl Shell {
         let default_action = path.is_some();
         self.shots.notes.insert(id, path);
         let note = Note {
-            id,
-            app: "Screenshots".into(),
-            summary: summary.into(),
-            body: body.into(),
             default_action,
-            actions: Vec::new(),
             icon: if tw > 0 && th > 0 {
                 NoteIcon::Image {
                     width: tw,
@@ -1089,12 +1084,13 @@ impl Shell {
             } else {
                 NoteIcon::None
             },
-            urgency: Urgency::Normal,
-            entry: None,
-            timeout: Some(crate::notifications::TIMEOUT),
-            transient: false,
-            resident: false,
-            arrived: sash_ui::clock::epoch_now(),
+            ..Note::own(
+                id,
+                "Screenshots",
+                summary.into(),
+                body,
+                sash_ui::Symbol::Photo,
+            )
         };
         let now = self.epoch.elapsed();
         self.center.add(note, now);

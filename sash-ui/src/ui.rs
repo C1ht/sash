@@ -69,6 +69,9 @@ struct CachedText {
     key: (u32, [u8; 4], i32, u32),
     image: Image,
     height: f32,
+    ascent: f32,
+    /// The advance width (logical).
+    advance: f32,
 }
 
 pub struct Ui {
@@ -770,6 +773,11 @@ impl Ui {
             self.scale = scale;
             self.mark_all();
         }
+    }
+
+    /// The logical size last given (`resize` or a configure).
+    pub fn logical_size(&self) -> (i32, i32) {
+        self.size
     }
 
     /// The logical size of the surface.
@@ -1761,6 +1769,26 @@ impl Ui {
         self.text.wrap(text, style.text(), width as f32, lines)
     }
 
+    /// `text` broken as [`Ui::wrap`] does, each line in pieces of one style
+    /// (sash-text's `wrap_styled`; bold pieces at `bold_weight`).
+    pub fn wrap_styled(
+        &mut self,
+        text: &sash_text::StyledText,
+        style: TextStyle,
+        bold_weight: u16,
+        width: i32,
+        lines: usize,
+    ) -> Vec<Vec<sash_text::Segment>> {
+        self.text
+            .wrap_styled(text, style.text(), bold_weight, width as f32, lines)
+    }
+
+    /// The advance width of `text` set on one line in `style` (logical pixels): an
+    /// app laying out styled runs itself (a notification body's markup).
+    pub fn text_width(&mut self, text: &sash_text::ClientText, style: TextStyle) -> f32 {
+        self.text.line(text, style.text(), None).width()
+    }
+
     /// The size the content takes (logical pixels): what a panel sized to its content
     /// asks the compositor for (the dock).
     pub fn natural_size(&mut self) -> (i32, i32) {
@@ -2014,6 +2042,17 @@ impl Ui {
                         l.level
                     };
                     let color = self.drawn.text(level);
+                    let rect = if l.end {
+                        let width = self
+                            .text
+                            .line(&l.text.shaped(), l.style.text(), Some(rect.w as f32))
+                            .width()
+                            .ceil() as i32;
+                        let x = rect.x + (rect.w - width).max(0);
+                        Rect::new(x, rect.y, rect.w - (x - rect.x), rect.h)
+                    } else {
+                        rect
+                    };
                     self.draw_text(canvas, id, &l.text, rect, color, l.style);
                 }
                 Kind::Icon(i) => {
@@ -2288,7 +2327,10 @@ impl Ui {
         let cy = rect.y + rect.h / 2;
         let track = to_device(Rect::new(rect.x + k / 2, cy - t / 2, span, t), s);
         let tr = t as f32 / 2.0 * s;
-        canvas.fill_rounded(track, tr, theme.overlay(Overlay::Strong));
+        let track_ink = sl
+            .seek
+            .map_or_else(|| theme.overlay(Overlay::Strong), crate::theme::color);
+        canvas.fill_rounded(track, tr, track_ink);
         let filled = to_device(
             Rect::new(rect.x + k / 2, cy - t / 2, at - rect.x - k / 2, t),
             s,
@@ -2301,6 +2343,12 @@ impl Ui {
         if filled.w > 0 {
             canvas.fill_rounded(filled, tr, ink);
         }
+        // A seek bar's knob is the smaller one, on the same span.
+        let k = if sl.seek.is_some() {
+            crate::tree::CENTRED_KNOB
+        } else {
+            k
+        };
         let knob = to_device(Rect::new(at - k / 2, cy - k / 2, k, k), s);
         let knob_ink = if off {
             theme.text(TextLevel::Secondary)
@@ -2643,7 +2691,9 @@ impl Ui {
         } else {
             (13.0, 21, 13, 13, TextStyle::LARGE)
         };
-        canvas.fill_rounded(r, corner * s, theme.overlay(Overlay::Pressed));
+        if !f.bare {
+            canvas.fill_rounded(r, corner * s, theme.overlay(Overlay::Pressed));
+        }
         let mut x = rect.x + left;
         if let Some(icon) = &f.icon {
             let slot = Rect::new(x, rect.y, icon.size, rect.h);
@@ -2780,6 +2830,8 @@ impl Ui {
                     key,
                     image,
                     height: line.height(),
+                    ascent: line.ascent(),
+                    advance: line.width(),
                 },
             );
         }
@@ -2788,6 +2840,14 @@ impl Ui {
         let x = (slot.x as f32 * s).round() as i32;
         let y = (top * s).round() as i32;
         canvas.text(&cached.image, x, y);
+        if style.underline {
+            // One line (1 px at 1x, growing with the scale) 2 px under the baseline,
+            // the width of the text as drawn.
+            let thick = (s.round() as i32).max(1);
+            let under = ((top + cached.ascent + 2.0) * s).round() as i32;
+            let width = (cached.advance * s).round() as i32;
+            canvas.fill(Rect::new(x, under, width.max(0), thick), color);
+        }
     }
 
     /// The raster of `icon` at `px` device pixels (cached per widget and size).

@@ -225,6 +225,24 @@ impl Loader {
         }
     }
 
+    /// Keeps a thumbnail made elsewhere (a video's frame, read by `video::Probes`) in
+    /// the same cache and budget.
+    pub fn put_thumb(&self, path: PathBuf, image: Image) {
+        let mut cache = self.cache.borrow_mut();
+        Self::insert(&mut cache, (path, Size::Thumb), Some(image));
+    }
+
+    /// A thumbnail if one is kept, never decoded (a video's).
+    pub fn cached_thumb(&self, path: &Path) -> Option<Rc<Image>> {
+        let mut cache = self.cache.borrow_mut();
+        cache.tick += 1;
+        let tick = cache.tick;
+        cache.thumbs.get_mut(path).map(|(image, t)| {
+            *t = tick;
+            image.clone()
+        })
+    }
+
     /// Whether `path` could not be decoded at `size`.
     pub fn failed(&self, path: &Path, size: Size) -> bool {
         self.cache

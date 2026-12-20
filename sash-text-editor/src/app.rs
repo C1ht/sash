@@ -619,6 +619,7 @@ impl EditorApp {
             scale: 1.0,
             look: WindowLook {
                 maximized: false,
+                fullscreen: false,
                 focused: true,
                 own_bar: false,
             },

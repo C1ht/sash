@@ -52,6 +52,10 @@
     desktop.icons ("on" or "off") says whether the shell shows the desktop folder's
     items on the wallpaper; off, the shell reads and draws nothing of the folder.
 
+    notifications.sounds ("on" or "off"; default "on") says whether the shell plays a
+    short sound from the freedesktop sound theme when a toast comes in (never for low
+    urgency or during Do not disturb).
+
     The dock (the shell applies them): dock.icon_size ("34", "44", "55", "72" or "89";
     default "55"), dock.autohide ("on" or "off"; default "off": the dock hides until
     the pointer reaches its screen edge and reserves no space) and dock.tray ("on" or

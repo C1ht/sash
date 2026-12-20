@@ -251,6 +251,13 @@ pub struct Dock {
 }
 
 impl Dock {
+    /// The clock's place on the dock (the calendar popover opens over it).
+    pub fn clock_rect(&self) -> Option<Rect> {
+        self.clock
+            .and_then(|n| self.ui.tree().get(n))
+            .map(|n| n.rect())
+    }
+
     pub fn new(theme: Theme, loader: Rc<RefCell<IconLoader>>, side: Side) -> Self {
         Self::sized(theme, loader, side, ICON)
     }

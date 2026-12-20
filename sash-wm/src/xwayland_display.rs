@@ -194,27 +194,37 @@ impl Drop for Reserved {
     }
 }
 
-/// How many X apps are connected to the display: the connected sockets bound to its
-/// address in /proc/net/unix (Xwayland's end of each accepted connection carries the
-/// listening socket's address, whichever socket accepted it; app ends and the window
-/// manager's socket pair have none). None when the table cannot be read.
+/// How many X apps are connected to the display: the connected sockets bound to one of
+/// its addresses in /proc/net/unix (Xwayland's end of each accepted connection carries
+/// the address the listening socket was *bound* at, which a rename does not change: a
+/// socket renewed under the fresh name and renamed over X<n> still reports the fresh
+/// name, so every name sash-wm binds counts; app ends and the window manager's socket
+/// pair have none). None when the table cannot be read.
+///
+/// Owner, 2026-12-20: counting only X<n> found 0 after the first renewal, so every X11
+/// app (Steam) lost its server 35 s after it connected.
 pub fn connected_apps(number: u32) -> Option<usize> {
     let table = std::fs::read_to_string("/proc/net/unix").ok()?;
-    Some(count_connected(
-        &table,
-        &socket_path(number).to_string_lossy(),
-    ))
+    let names = [socket_path(number), fresh_path(number), aside_path(number)];
+    let names: Vec<String> = names
+        .iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
+    Some(count_connected(&table, &names))
 }
 
 /// `connected_apps` on the table's text. Columns: Num RefCount Protocol Flags Type St
 /// Inode Path; St 03 is connected.
-fn count_connected(table: &str, address: &str) -> usize {
+fn count_connected(table: &str, addresses: &[String]) -> usize {
     table
         .lines()
         .skip(1)
         .filter(|line| {
             let fields: Vec<&str> = line.split_whitespace().collect();
-            fields.get(5) == Some(&"03") && fields.get(7) == Some(&address)
+            fields.get(5) == Some(&"03")
+                && fields
+                    .get(7)
+                    .is_some_and(|path| addresses.iter().any(|a| a == path))
         })
         .count()
 }
@@ -289,8 +299,30 @@ mod tests {
 0000000000000000: 00000003 00000000 00000000 0001 03 104 /tmp/.X11-unix/X31
 0000000000000000: 00000003 00000000 00000000 0001 03 105 /tmp/.X11-unix/X3
 ";
-        assert_eq!(count_connected(table, "/tmp/.X11-unix/X3"), 2);
-        assert_eq!(count_connected(table, "/tmp/.X11-unix/X4"), 0);
+        assert_eq!(count_connected(table, &["/tmp/.X11-unix/X3".into()]), 2);
+        assert_eq!(count_connected(table, &["/tmp/.X11-unix/X4".into()]), 0);
+    }
+
+    /// A socket bound under the fresh name and renamed over X<n> still reports the fresh
+    /// name in /proc/net/unix (the owner's Steam lost its server 35 s after starting):
+    /// its connections count. Checked against the kernel's own table.
+    #[test]
+    fn connections_to_a_renamed_socket_count() {
+        let dir = std::env::temp_dir().join(format!("sash-x11-count-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let fresh = dir.join(".X9-sash-new");
+        let name = dir.join("X9");
+        let listener = UnixListener::bind(&fresh).unwrap();
+        std::fs::rename(&fresh, &name).unwrap();
+        let _client = std::os::unix::net::UnixStream::connect(&name).unwrap();
+        let (_accepted, _) = listener.accept().unwrap();
+        let table = std::fs::read_to_string("/proc/net/unix").unwrap();
+        let fresh_name = fresh.to_string_lossy().into_owned();
+        let only_name = name.to_string_lossy().into_owned();
+        assert_eq!(count_connected(&table, std::slice::from_ref(&only_name)), 0);
+        assert_eq!(count_connected(&table, &[only_name, fresh_name]), 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A reservation holds the lock and the socket, clients can connect while nothing

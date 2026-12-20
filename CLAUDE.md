@@ -507,6 +507,44 @@ change this file without the owner's approval.
   at most 89 x 89). The test VM guest gets dbus-user-session and libnotify-bin
   (apt in the guest).
 
+## Notifications redesign (owner, 2026-12-20; mockup 58)
+
+- docs/notifications-redesign-investigation.md, the owner's answers as proposed; values in
+  docs/design.md ("NOTIFICATIONS (mockup 58)"; the light values stay PROPOSAL). It
+  supersedes the conflicting lines of "Notifications (owner, 2026-12-12)": no markup, 3
+  actions, two body lines, image-data kept at 89, no animation, the fixed 5 s.
+- Toasts: DM Sans; one top-layer surface per toast, the card inside its shadow's room;
+  only the card (and an open More menu) takes the pointer (an input region). The title in
+  at most 2 lines, the body 3 (8 when opened with Show all); up to 3 buttons, the third
+  More with a menu, 8 actions in all; Close always shown (the time left of it); both a
+  click on the card and the Open button are the default action; pictures kept up to 144.
+  An app's own expire time is clamped to 2 to 30 s (default 5 s); no duration setting.
+  21 from the top and right of the main display's usable area, 13 apart, 3 at most (a
+  pile counts once; a fourth sends the oldest to the list); the others slide 233 ms
+  (margins of each surface: no protocol change). A focused full-screen window holds the
+  toasts; critical ones show over it on the overlay layer.
+- Markup (body-markup): `<b>`, `<i>`, `<u>` drawn; `<a>` keeps its text only and no link
+  is ever opened; entities decoded; anything else shows as sent. The parser (sash-text's
+  StyledText) is strict, capped (8192 bytes looked at, depth 16) and never panics.
+  image-path and sound-file stay refused.
+- Inline reply (KDE's inline-reply, NotificationReplied to the sender only): the toast
+  takes the keyboard (exclusive) only while its field shows; reply text is the user's,
+  never logged. Progress bars (`value`, an action keyed `cancel`; no countdown, 89 s
+  without an update sends it to the list). Piles on the screen and piles and groups in the
+  list. The Do not disturb summary when it ends. The list stays in the calendar popover,
+  critical first, scrolling past 377.
+- Sounds: `notifications.sounds` (on, off; default on), on the closed list and in Settings
+  > Notifications. A freedesktop theme name (`sound-name`, else by category or urgency)
+  from /usr/share/sounds/freedesktop/stereo only, played by /usr/bin/pw-play, one at a
+  time; never for low urgency, `suppress-sound` or during Do not disturb; silent when the
+  file or pw-play is missing. Arch ships the theme as sound-theme-freedesktop; trixie's
+  package is sound-theme-freedesktop (for the .deb's Recommends when packaging resumes).
+- Now playing (MPRIS): a toast for a new track while a player plays (5 s, never listed,
+  changed in place); none while its window has the keyboard, during Do not disturb, while
+  held or locked, or when its app rule is not toasts; the player's own toast for that
+  track is dropped. New system senders (Bluetooth, battery, copy jobs) are later work.
+- Details and known limits: docs/plan.md ("Notifications redesign, as built").
+
 ## The tray (owner, 2026-12-13)
 
 - docs/tray-investigation.md accepted with these answers: build it with the caps;
@@ -703,6 +741,29 @@ change this file without the owner's approval.
 - jpeg-encoder (saving edited copies) and kamadak-exif (camera details) approved.
 - Editing saves a copy next to the original. File names, paths, pictures and EXIF
   are the user's data: never logged or recorded.
+- Video plays (owner, 2026-12-20), as built: gstreamer, gstreamer-app and
+  gstreamer-video 0.25 (default features off, no version feature: trixie's 1.26
+  builds), one playbin per open video from a `file://` URI of the absolute path only
+  (adaptive demuxers never plugged), frames to an appsink at the size
+  shown (newest wins), autoaudiosink, the bus on a thread; the controls of mockup 25
+  (play, seek, times, mute and volume, full screen) and the length on library tiles.
+  GStreamer's log is off, its error texts never printed. Limits: no speed chip, no
+  deinterlacing, software frames only. Details: docs/plan.md ("Gallery video, as built").
+- Tracks, subtitles, thumbnails and details (owner, 2026-12-20), as built: an audio
+  picker when a video has more than one audio track and a subtitle picker (Off, the
+  video's own text streams, and .srt/.vtt/.ass/.ssa files next to it with its stem,
+  local only, read with caps); off at first unless a stream's title says forced
+  (PROPOSAL); choices kept per video for the session; cues drawn by Gallery over the
+  frame. A frame about a tenth in is a video's thumbnail (the probe thread, the picture
+  thumbnails' memory budget). The details pane has sections (File, Picture, Camera,
+  Location, Video, Audio, Subtitles) and Show in Files (FileManager1 over zbus, already
+  in the tree). Track titles, cue text and GPS are client text: never logged or
+  recorded; GPS is text only, marked as personal data, never fetched as a map. Details:
+  docs/plan.md ("Gallery tracks, subtitles, thumbnails and details").
+- Videos open in Gallery (owner, 2026-12-20): a type matches its aliases
+  (video/x-matroska is video/matroska); a video/* type with no default goes to Gallery;
+  an explicit mimeapps choice of another player still wins. Files reads the app list
+  again when it is over 5 s old. Details: docs/plan.md ("Videos open in Gallery").
 
 ## System monitor (owner, 2026-12-15)
 
@@ -746,6 +807,10 @@ change this file without the owner's approval.
   the pointer (else the next free cell), like Add to desktop; anywhere else, or Escape,
   makes nothing.
 - Desktop entries may have up to 2048 keys in a group (Firefox's has 567).
+- Search ranks (owner, 2026-12-20: "fi" showed Calculator before Files): by the name first
+  (the whole name, its start, a later word's start, the initials, anywhere inside, pieces of
+  its words in order), then the generic name, then keywords (only at a word's start); ties go
+  to the app launched most recently (the recents), then the shorter name, then the list.
 
 ## Desktop items (owner, 2026-12-15)
 
@@ -758,6 +823,9 @@ change this file without the owner's approval.
 - An app on the desktop is a shortcut naming an installed app: a click starts the
   installed app's own entry, never the command in the file; a .desktop file naming no
   installed app is a plain file, never run.
+- A copy of an installed app's own entry named exactly as its desktop file id (a
+  "steam.desktop" dropped on the desktop) also stands for that installed app; the file
+  is not read and its Exec never runs (owner, 2026-12-20).
 - Positions are remembered as keyed hashes of the names (a random per-user key) in a
   0600 file under ~/.local/state/sash/; names are never stored, logged or recorded.
 - `desktop.icons` (on by default) on the closed settings list, in Settings > Appearance;
@@ -926,8 +994,10 @@ change this file without the owner's approval.
   waiting app itself. Smithay's `XWayland::spawn` is kept (its client data is what
   `X11Wm` needs) with PATH set to a root-owned shim, /usr/lib/sash/xwayland/Xwayland
   (data/xwayland, installed by tools/install-sash.sh), which adds the socket. Xwayland is
-  ended 30 s after the last X11 app left (sash-wm counts the connected sockets at the
-  display's address in /proc/net/unix every 5 s while it runs; Xwayland's own `-terminate`
+  ended 30 s after the last X11 app left (sash-wm counts the connected sockets at every
+  address it bound the display's socket at, X<n> and its fresh and aside names, in
+  /proc/net/unix every 5 s while it runs (owner, 2026-12-20: a renamed socket keeps its
+  bound name, so counting X<n> alone ended Steam's server after 35 s); Xwayland's own `-terminate`
   never fires because Smithay 0.7's window manager connection counts as a client) and the
   display waits again: the same number, DISPLAY unchanged. An idle end is no failure; each new Xwayland gets a fresh xwayland_shell state
   (Smithay's keeps old serials, which a restarted Xwayland reuses). Whenever sash-wm lets an
@@ -3147,6 +3217,8 @@ change this file without the owner's approval.
     touchpad), Sash's apps, other apps and X11 apps alike; mod+scroll reads it unscaled
   - the screen reader, `accessibility.screen_reader` (on, off; default off; owner,
     2026-12-20, "Accessibility")
+  - notification sounds, `notifications.sounds` (on, off; default on; owner, 2026-12-20,
+    "Notifications redesign")
   - per-app notification rules, `notifications.apps` (`id=panel|off`, comma-separated,
     ids ascending, at most 34 apps and 2048 bytes; the default, toasts, never stored;
     owner, 2026-12-16)

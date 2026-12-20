@@ -15,25 +15,39 @@ pub mod server;
 
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
-use sash_text::ClientText;
-use sash_ui::icon::IconName;
+use sash_text::{ClientText, StyledText};
+use sash_ui::{Symbol, icon::IconName};
 use zbus::zvariant::OwnedValue;
 
 /// A banner's time when the app leaves it to the server (expire -1).
 pub const TIMEOUT: Duration = Duration::from_secs(5);
+/// An app's own time is kept within these (owner, 2026-12-20).
+pub const TIMEOUT_MIN: Duration = Duration::from_secs(2);
+pub const TIMEOUT_MAX: Duration = Duration::from_secs(30);
 /// Banners shown at once; the rest wait their turn.
 pub const SHOWN: usize = 3;
 /// Notifications kept (the list, B4b); the oldest is dropped.
 pub const KEPT: usize = 89;
 /// Notifications shown per second per sender; more are answered, not shown.
 pub const PER_SECOND: usize = 13;
-/// Action buttons on a banner (an app's default action counts as one, "Open").
-pub const ACTIONS: usize = 3;
+/// Actions on a toast in all (an app's default action counts as one, "Open"): up to
+/// three buttons, the rest under More (owner, 2026-12-20).
+pub const ACTIONS: usize = 8;
 /// The largest image-data side accepted (pixels).
 pub const IMAGE_SIDE: i32 = 1024;
-/// image-data is kept at most this large (pixels per side; the banner's 21 px icon
-/// up to scale 4): 89 kept notes hold at most 89 x 89 x 89 x 4 bytes of pictures.
-pub const IMAGE_KEPT: u32 = 89;
+/// image-data is kept at most this large (pixels per side; the toast's 55 px picture
+/// at scale 2 and more; owner, 2026-12-20): 89 kept notes hold at most
+/// 89 x 144 x 144 x 4 bytes (7.4 MB) of pictures.
+pub const IMAGE_KEPT: u32 = 144;
+/// A toast with a progress bar goes to the list when it has not been updated for this
+/// long (owner, 2026-12-20: no countdown while a value is given).
+pub const STALL: Duration = Duration::from_secs(89);
+/// A reply is at most this long (bytes; the field holds no more characters anyway).
+pub const REPLY_BYTES: usize = 4096;
+/// Apps named by the Do not disturb summary (the rest are counted).
+const SUMMARY_APPS: usize = 34;
+/// A sound name (the `sound-name` hint) or a category longer than this is not used.
+const NAME_BYTES: usize = 64;
 /// An app id (the `desktop-entry` hint, or a rule's id) longer than this (bytes) is
 /// not used (sash-wm's cap for `notifications.apps`).
 pub const APP_ID_BYTES: usize = 96;
@@ -133,6 +147,14 @@ impl std::fmt::Debug for NoteIcon {
     }
 }
 
+/// An inline reply the app offers (KDE's `inline-reply` action): the button's label and
+/// the field's placeholder.
+#[derive(Clone)]
+pub struct Reply {
+    pub button: ClientText,
+    pub placeholder: ClientText,
+}
+
 /// An action button: the key goes back to the app, the label is shown.
 #[derive(Clone)]
 pub struct Action {
@@ -146,7 +168,25 @@ pub struct Note {
     pub id: u32,
     pub app: ClientText,
     pub summary: ClientText,
+    /// The body as plain text (its markup read: the list and the lock screen).
     pub body: ClientText,
+    /// The body with its bold, slanted and underlined spans (owner, 2026-12-20).
+    pub styled: StyledText,
+    /// The shell's own notices: the plate's glyph instead of an app icon.
+    pub plate: Option<Symbol>,
+    /// An inline reply (the `inline-reply` action), shown as the accent button.
+    pub reply: Option<Reply>,
+    /// A progress bar (the `value` hint, 0 to 100).
+    pub value: Option<u8>,
+    /// With a value: an action keyed `cancel`, shown as the bar's Cancel.
+    pub cancel: bool,
+    /// The sound the app names (`sound-name`, a freedesktop sound theme name; never a
+    /// file), whether it asks for none (`suppress-sound`), and its category.
+    pub sound: Option<String>,
+    pub suppress_sound: bool,
+    pub category: Option<String>,
+    /// The shell's Now playing toast (MPRIS): never listed, never kept.
+    pub media: bool,
     /// The app offered a default action (shown as "Open").
     pub default_action: bool,
     pub actions: Vec<Action>,
@@ -198,6 +238,94 @@ fn head(s: &str, max: usize) -> &str {
 
 fn hint<T: TryFrom<OwnedValue>>(hints: &HashMap<String, OwnedValue>, name: &str) -> Option<T> {
     T::try_from(hints.get(name)?.try_clone().ok()?).ok()
+}
+
+/// The freedesktop sound theme (Arch: sound-theme-freedesktop; Debian trixie:
+/// sound-theme-freedesktop), the only place sounds are read from.
+pub const SOUND_THEME: &str = "/usr/share/sounds/freedesktop/stereo";
+/// The player, by absolute path (PipeWire's pw-play).
+pub const PLAYER: &str = "/usr/bin/pw-play";
+
+/// The sound file for `note`: the app's sound name, else one for its category, else
+/// for its urgency; only a regular file in the sound theme.
+pub fn sound_file(note: &Note) -> Option<std::path::PathBuf> {
+    let by_category = note.category.as_deref().and_then(|c| {
+        Some(match c {
+            "im" | "im.received" => "message-new-instant",
+            "email" | "email.arrived" => "message",
+            "device.added" => "device-added",
+            "device.removed" => "device-removed",
+            "device.error" | "network.error" | "transfer.error" => "dialog-error",
+            "transfer.complete" => "complete",
+            "network.connected" => "network-connectivity-established",
+            "network.disconnected" => "network-connectivity-lost",
+            "call.incoming" => "phone-incoming-call",
+            _ => return None,
+        })
+    });
+    let fallback = if note.urgency == Urgency::Critical {
+        "dialog-warning"
+    } else {
+        "message"
+    };
+    let names = note
+        .sound
+        .as_deref()
+        .into_iter()
+        .chain(by_category)
+        .chain(std::iter::once(fallback));
+    for name in names {
+        for ext in ["oga", "ogg", "wav"] {
+            let path = std::path::Path::new(SOUND_THEME).join(format!("{name}.{ext}"));
+            if std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_file()) {
+                return Some(path);
+            }
+        }
+    }
+    None
+}
+
+/// Plays `file` with pw-play unless a sound is playing; the child is waited for on its
+/// own thread. Nothing happens when pw-play is missing.
+pub fn play(file: std::path::PathBuf, playing: std::sync::Arc<std::sync::atomic::AtomicBool>) {
+    use std::sync::atomic::Ordering;
+    if !std::path::Path::new(PLAYER).is_file() || playing.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let child = std::process::Command::new(PLAYER)
+        .arg("--")
+        .arg(&file)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+    match child {
+        Ok(mut child) => {
+            let spawned = std::thread::Builder::new()
+                .name("sash-chime".into())
+                .spawn({
+                    let playing = playing.clone();
+                    move || {
+                        let _ = child.wait();
+                        playing.store(false, Ordering::Release);
+                    }
+                });
+            if spawned.is_err() {
+                playing.store(false, Ordering::Release);
+            }
+        }
+        Err(_) => playing.store(false, Ordering::Release),
+    }
+}
+
+/// Whether `name` reads as a sound theme name ("message-new-instant"): never a path.
+pub fn sound_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= NAME_BYTES
+        && name.as_bytes()[0].is_ascii_alphanumeric()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'))
 }
 
 /// A theme icon name from an app: never a path or a URI.
@@ -312,6 +440,35 @@ fn image_hint(hints: &HashMap<String, OwnedValue>) -> Option<NoteIcon> {
 }
 
 impl Note {
+    /// One of the shell's own notices (a drive's, a screenshot's): from `app`, with
+    /// `plate`'s glyph, plain text, the default time, arrived now.
+    pub fn own(id: u32, app: &str, summary: ClientText, body: &str, plate: Symbol) -> Self {
+        Self {
+            id,
+            app: app.into(),
+            summary,
+            body: body.into(),
+            styled: StyledText::plain(body.into()),
+            plate: Some(plate),
+            reply: None,
+            value: None,
+            cancel: false,
+            sound: None,
+            suppress_sound: false,
+            category: None,
+            media: false,
+            default_action: false,
+            actions: Vec::new(),
+            icon: NoteIcon::None,
+            urgency: Urgency::Normal,
+            timeout: Some(TIMEOUT),
+            transient: false,
+            resident: false,
+            arrived: sash_ui::clock::epoch_now(),
+            entry: None,
+        }
+    }
+
     /// The note for `request` with `id`, arrived at `arrived`.
     pub fn new(id: u32, request: Request, arrived: i64) -> Self {
         let hints = &request.hints;
@@ -320,11 +477,40 @@ impl Note {
             Some(2) => Urgency::Critical,
             _ => Urgency::Normal,
         };
+        let value = hint::<i32>(hints, "value")
+            .or_else(|| hint::<u32>(hints, "value").map(|v| v.min(100) as i32))
+            .or_else(|| hint::<u8>(hints, "value").map(i32::from))
+            .map(|v| v.clamp(0, 100) as u8);
         let mut default_action = false;
         let mut actions = Vec::new();
+        let mut reply = None;
+        let mut cancel = false;
         for [key, label] in request.actions.as_chunks::<2>().0 {
             if key == "default" {
                 default_action = true;
+                continue;
+            }
+            if key == "inline-reply" {
+                let button = hint::<String>(hints, "x-kde-reply-submit-button-text")
+                    .filter(|t| !t.trim().is_empty())
+                    .unwrap_or_else(|| {
+                        if label.trim().is_empty() {
+                            "Reply".to_owned()
+                        } else {
+                            label.clone()
+                        }
+                    });
+                let placeholder = hint::<String>(hints, "x-kde-reply-placeholder-text")
+                    .filter(|t| !t.trim().is_empty())
+                    .unwrap_or_else(|| "Write a reply".to_owned());
+                reply = Some(Reply {
+                    button: ClientText::from(head(&button, ACTION_LABEL_BYTES)),
+                    placeholder: ClientText::from(head(&placeholder, ACTION_LABEL_BYTES)),
+                });
+                continue;
+            }
+            if key == "cancel" && value.is_some() {
+                cancel = true;
                 continue;
             }
             if key.is_empty() || key.len() > ACTION_KEY_BYTES || label.trim().is_empty() {
@@ -348,15 +534,33 @@ impl Note {
             })
             .unwrap_or(NoteIcon::None);
         let timeout = match (urgency, request.expire_timeout) {
-            (Urgency::Critical, _) | (_, 0) => None,
+            (Urgency::Critical, _) => None,
+            // A progress bar has no countdown: it goes only when it stalls.
+            _ if value.is_some() => Some(STALL),
+            (_, 0) => None,
             (_, ms) if ms < 0 => Some(TIMEOUT),
-            (_, ms) => Some(Duration::from_millis(ms as u64)),
+            (_, ms) => Some(Duration::from_millis(ms as u64).clamp(TIMEOUT_MIN, TIMEOUT_MAX)),
         };
+        let styled = StyledText::from_markup(&request.body);
         Self {
             id,
             app: ClientText::from(request.app_name.as_str()),
             summary: ClientText::from(request.summary.as_str()),
-            body: ClientText::from(request.body.as_str()),
+            body: styled.text().clone(),
+            styled,
+            plate: None,
+            reply,
+            value,
+            cancel,
+            sound: hint::<String>(hints, "sound-name").filter(|n| sound_name(n)),
+            suppress_sound: hint::<bool>(hints, "suppress-sound").unwrap_or(false),
+            media: false,
+            category: hint::<String>(hints, "category").filter(|c| {
+                !c.is_empty()
+                    && c.len() <= NAME_BYTES
+                    && c.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+            }),
             default_action,
             actions,
             icon,
@@ -371,6 +575,35 @@ impl Note {
                 .or_else(|| app_id(&request.app_name))
                 .map(str::to_owned),
         }
+    }
+}
+
+/// The toasts' slide (docs/design.md, "NOTIFICATIONS"): 233 ms on the design's curve.
+pub const SLIDE: Duration = Duration::from_millis(233);
+
+/// A toast's card on its way from one place to another (logical, from the top of the
+/// usable area); time is passed in.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Slide {
+    from: i32,
+    to: i32,
+    start: Duration,
+}
+
+impl Slide {
+    pub fn new(from: i32, to: i32, start: Duration) -> Self {
+        Self { from, to, start }
+    }
+
+    /// Where it is at `now` (whole pixels).
+    pub fn at(&self, now: Duration) -> i32 {
+        let t = now.saturating_sub(self.start).as_secs_f32() / SLIDE.as_secs_f32();
+        let k = sash_ui::anim::ease(t);
+        (self.from as f32 + (self.to - self.from) as f32 * k).round() as i32
+    }
+
+    pub fn done(&self, now: Duration) -> bool {
+        now.saturating_sub(self.start) >= SLIDE
     }
 }
 
@@ -392,6 +625,19 @@ pub enum Signal {
         key: String,
         token: String,
     },
+    /// NotificationReplied (KDE's inline reply): what the user wrote, to the app only.
+    Replied {
+        id: u32,
+        text: String,
+    },
+}
+
+impl Signal {
+    pub fn id(&self) -> u32 {
+        match self {
+            Signal::Closed(id, _) | Signal::Action { id, .. } | Signal::Replied { id, .. } => *id,
+        }
+    }
 }
 
 impl std::fmt::Debug for Signal {
@@ -399,6 +645,7 @@ impl std::fmt::Debug for Signal {
         match self {
             Signal::Closed(id, reason) => write!(f, "Closed({id}, {reason:?})"),
             Signal::Action { id, .. } => write!(f, "Action({id})"),
+            Signal::Replied { id, .. } => write!(f, "Replied({id})"),
         }
     }
 }
@@ -426,6 +673,8 @@ enum State {
 struct Entry {
     note: Note,
     state: State,
+    /// Piled under this toast (several from one app on the screen).
+    under: Option<u32>,
 }
 
 /// The notifications and their banners, on the UI thread; time comes from outside
@@ -435,12 +684,34 @@ pub struct Center {
     /// Newest first, at most KEPT.
     entries: Vec<Entry>,
     dnd: bool,
+    /// A full-screen window shows on the toasts' display: only critical toasts show
+    /// (over it), the rest wait with their time stopped (owner, 2026-12-20).
+    held: bool,
+    /// What came in quietly during Do not disturb: how many, and from which apps.
+    missed: usize,
+    missed_apps: Vec<ClientText>,
     changes: Vec<Change>,
+    summary: Option<Summary>,
+    chimes: Vec<u32>,
     signals: Vec<Signal>,
     /// Ids no longer live (the server forgets them).
     forget: Vec<u32>,
     /// Counts every change to the list (a note added, replaced or removed).
     revision: u64,
+}
+
+/// What came in during Do not disturb, said when it ends.
+#[derive(Clone, Default, PartialEq)]
+pub struct Summary {
+    pub count: usize,
+    /// The apps, first come first, at most 34.
+    pub apps: Vec<ClientText>,
+}
+
+impl std::fmt::Debug for Summary {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Summary({}, {} apps)", self.count, self.apps.len())
+    }
 }
 
 /// What a `Center` call changed.
@@ -449,6 +720,10 @@ pub struct Outcome {
     pub changes: Vec<Change>,
     pub signals: Vec<Signal>,
     pub forget: Vec<u32>,
+    /// Do not disturb ended with notes that came in meanwhile.
+    pub summary: Option<Summary>,
+    /// New toasts that may sound (the shell checks the setting, urgency and hints).
+    pub chimes: Vec<u32>,
 }
 
 impl Center {
@@ -457,6 +732,21 @@ impl Center {
             changes: std::mem::take(&mut self.changes),
             signals: std::mem::take(&mut self.signals),
             forget: std::mem::take(&mut self.forget),
+            summary: self.summary.take(),
+            chimes: std::mem::take(&mut self.chimes),
+        }
+    }
+
+    /// How many notes are piled under toast `id`.
+    pub fn pile_count(&self, id: u32) -> usize {
+        self.entries.iter().filter(|e| e.under == Some(id)).count()
+    }
+
+    /// Whether two notes come from the same app (its id, else its name).
+    fn same_app(a: &Note, b: &Note) -> bool {
+        match (&a.entry, &b.entry) {
+            (Some(x), Some(y)) => x == y,
+            _ => !a.app.is_empty() && a.app == b.app,
         }
     }
 
@@ -483,7 +773,19 @@ impl Center {
 
     /// Every notification held (shown, waiting or kept), newest first: the list.
     pub fn list(&self) -> impl Iterator<Item = &Note> {
-        self.entries.iter().map(|e| &e.note)
+        self.entries.iter().map(|e| &e.note).filter(|n| !n.media)
+    }
+
+    /// Starts a shown toast's time again (a Now playing control was used).
+    pub fn restart(&mut self, id: u32, now: Duration) {
+        let Some(i) = self.index(id) else { return };
+        let entry = &mut self.entries[i];
+        let timeout = entry.note.timeout;
+        if let State::Shown { deadline, hovered } = &mut entry.state
+            && !*hovered
+        {
+            *deadline = timeout.map(|t| now + t);
+        }
     }
 
     /// Changes when the list does (not when a banner's time runs or stops).
@@ -555,7 +857,52 @@ impl Center {
             return;
         } else {
             let state = if quiet { State::Kept } else { State::Waiting };
-            self.entries.insert(0, Entry { note, state });
+            let critical = note.urgency == Urgency::Critical;
+            if self.dnd && !critical && rule == Rule::Banner {
+                self.missed += 1;
+                if self.missed_apps.len() < SUMMARY_APPS
+                    && !note.app.is_empty()
+                    && !self.missed_apps.contains(&note.app)
+                {
+                    self.missed_apps.push(note.app.clone());
+                }
+            }
+            let id = note.id;
+            if !quiet {
+                self.chimes.push(id);
+            }
+            // A toast from an app that already shows one piles on it.
+            let pile = (!quiet && (critical || !self.held))
+                .then(|| {
+                    self.entries.iter().position(|e| {
+                        matches!(e.state, State::Shown { .. })
+                            && !e.note.media
+                            && !note.media
+                            && e.note.urgency == note.urgency
+                            && Self::same_app(&e.note, &note)
+                    })
+                })
+                .flatten();
+            self.entries.insert(
+                0,
+                Entry {
+                    note,
+                    state,
+                    under: None,
+                },
+            );
+            if let Some(old) = pile {
+                let old = old + 1;
+                let old_id = self.entries[old].note.id;
+                self.hide(old);
+                for e in &mut self.entries {
+                    if e.under == Some(old_id) || e.note.id == old_id {
+                        e.under = Some(id);
+                    }
+                }
+            } else if !quiet && (critical || !self.held) {
+                self.make_room();
+            }
             if self.entries.len() > KEPT
                 && let Some(old) = self
                     .entries
@@ -570,15 +917,27 @@ impl Center {
         self.fill(now);
     }
 
-    /// Shows waiting notifications, oldest first, while there is room.
+    /// A new toast comes: with three on the screen the oldest that is not critical goes
+    /// to the list (owner, 2026-12-20: "a fourth sends the oldest to the list").
+    fn make_room(&mut self) {
+        if self.shown().len() < SHOWN {
+            return;
+        }
+        if let Some(i) = self.entries.iter().rposition(|e| {
+            matches!(e.state, State::Shown { .. }) && e.note.urgency != Urgency::Critical
+        }) {
+            self.hide(i);
+        }
+    }
+
+    /// Shows waiting notifications, oldest first, while there is room (while held,
+    /// critical ones only).
     fn fill(&mut self, now: Duration) {
         while self.shown().len() < SHOWN {
-            let Some(entry) = self
-                .entries
-                .iter_mut()
-                .rev()
-                .find(|e| e.state == State::Waiting)
-            else {
+            let held = self.held;
+            let Some(entry) = self.entries.iter_mut().rev().find(|e| {
+                e.state == State::Waiting && (!held || e.note.urgency == Urgency::Critical)
+            }) else {
                 break;
             };
             entry.state = State::Shown {
@@ -601,6 +960,11 @@ impl Center {
         self.revision += 1;
         self.hide(i);
         let id = self.entries.remove(i).note.id;
+        for e in &mut self.entries {
+            if e.under == Some(id) {
+                e.under = None;
+            }
+        }
         self.signals.push(Signal::Closed(id, reason));
         self.forget.push(id);
     }
@@ -694,12 +1058,81 @@ impl Center {
         self.dnd
     }
 
+    /// The user sent a reply: NotificationReplied, then the toast closes (reason 2).
+    pub fn replied(&mut self, id: u32, text: &str, now: Duration) {
+        let Some(i) = self.index(id) else { return };
+        let mut end = text.len().min(REPLY_BYTES);
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        self.signals.push(Signal::Replied {
+            id,
+            text: text[..end].to_owned(),
+        });
+        self.remove(i, Reason::Dismissed);
+        self.fill(now);
+    }
+
+    /// Holds a toast's time while the user writes a reply (as the pointer does).
+    pub fn pin(&mut self, id: u32, on: bool, now: Duration) {
+        self.hover(id, on, now);
+    }
+
+    pub fn held(&self) -> bool {
+        self.held
+    }
+
+    /// A full-screen window shows on the toasts' display (on) or no longer (off). On:
+    /// toasts that are not critical go back to waiting, their time stopped; critical
+    /// ones are shown again (the shell puts them over the full-screen window). Off: the
+    /// newest three waiting show, older waiting ones go to the list.
+    pub fn set_hold(&mut self, on: bool, now: Duration) {
+        if self.held == on {
+            return;
+        }
+        self.held = on;
+        // Every toast leaves the screen: critical ones come back at once on the other
+        // layer (the shell makes their surfaces again), the rest wait.
+        let shown = self.shown();
+        for id in shown {
+            if let Some(i) = self.index(id) {
+                self.changes.push(Change::Hidden(id));
+                self.entries[i].state = State::Waiting;
+            }
+        }
+        if !on {
+            let mut seen = 0;
+            for entry in &mut self.entries {
+                if entry.state == State::Waiting {
+                    seen += 1;
+                    if seen > SHOWN {
+                        entry.state = State::Kept;
+                    }
+                }
+            }
+        }
+        self.fill(now);
+    }
+
     /// Do not disturb: on hides every banner that is not critical (they are kept);
     /// off shows nothing again.
     pub fn set_dnd(&mut self, on: bool, now: Duration) {
+        let was = self.dnd;
         self.dnd = on;
         if !on {
+            if was && self.missed > 0 {
+                self.summary = Some(Summary {
+                    count: self.missed,
+                    apps: std::mem::take(&mut self.missed_apps),
+                });
+            }
+            self.missed = 0;
+            self.missed_apps.clear();
             return;
+        }
+        if !was {
+            self.missed = 0;
+            self.missed_apps.clear();
         }
         let quiet: Vec<u32> = self
             .entries

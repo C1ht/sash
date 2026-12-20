@@ -251,6 +251,7 @@ impl Shell {
         };
         self.lock.playing = now;
         self.show_media(ctl);
+        self.playing_toast(ctl);
         // Quick settings' Now playing card (mockup 11c).
         let media = self.quick_media();
         if let Some(p) = &mut self.popover {

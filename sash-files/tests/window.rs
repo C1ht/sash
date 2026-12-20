@@ -127,7 +127,8 @@ fn fixtures(root: &Path) -> (IconLoader, Mime) {
     std::fs::write(
         mime.join("globs2"),
         "50:image/png:*.png\n50:text/plain:*.txt\n\
-         50:application/vnd.oasis.opendocument.spreadsheet:*.ods\n",
+         50:application/vnd.oasis.opendocument.spreadsheet:*.ods\n\
+         50:video/mp4:*.mp4\n50:video/matroska:*.mkv\n50:video/x-flv:*.flv\n",
     )
     .unwrap();
     std::fs::write(
@@ -452,6 +453,67 @@ fn the_keyboard_moves_selects_and_opens() {
     // Ctrl+F opens the search with the keyboard in it.
     send(&mut app, Input::Shortcut('f'), t);
     assert!(app.search_open);
+}
+
+/// Videos open in Gallery (owner, 2026-12-20): a double-click on an .mp4, an .mkv
+/// (shared-mime-info's video/matroska, which Gallery's entry also spells
+/// video/x-matroska) and a type Gallery does not list goes through sash-wm to Gallery;
+/// a mimeapps.list choice of another player still wins. Stand-in apps and lists only.
+#[test]
+fn videos_open_in_gallery() {
+    let s = Scratch::new("videos");
+    let (loader, mime) = fixtures(&s.0);
+    let home = home(&s.0);
+    for name in ["clip.mp4", "clip.mkv", "clip.flv"] {
+        write(&home.join("Documents").join(name), b"\0\0\0\x18ftypmp42");
+    }
+    let mut apps = sash_ui::apps::Apps::from_entries(Vec::new());
+    apps.add_gallery();
+    apps.add_text_editor();
+    let mut files = app(&s.0, &home, mime, loader).with_apps(apps, Vec::new());
+    files.through_sash_wm = Some((Vec::new(), Vec::new()));
+    for (i, name) in ["clip.mp4", "clip.mkv", "clip.flv", "Notes.txt"]
+        .iter()
+        .enumerate()
+    {
+        let t = 100 * (i as u64 + 1);
+        click_item(&mut files, name, Duration::from_millis(t * 100));
+        click_item(&mut files, name, Duration::from_millis(t * 100 + 200));
+    }
+    let (gallery, editor) = files.through_sash_wm.clone().unwrap();
+    let docs = home.join("Documents");
+    assert_eq!(
+        gallery,
+        vec![
+            docs.join("clip.mp4"),
+            docs.join("clip.mkv"),
+            docs.join("clip.flv")
+        ]
+    );
+    assert_eq!(editor, vec![docs.join("Notes.txt")]);
+    assert!(files.opened.is_empty());
+    // Another player chosen in mimeapps.list wins (it is opened with a token).
+    let list = s.0.join("mimeapps.list");
+    write(
+        &list,
+        b"[Default Applications]\nvideo/x-matroska=player.desktop;\n",
+    );
+    let player = sash_ui::desktop::parse(
+        b"[Desktop Entry]\nType=Application\nName=Player\nExec=/bin/true %f\nMimeType=video/x-matroska;\n",
+        "player.desktop",
+        "",
+        None,
+    )
+    .unwrap();
+    let mut apps = sash_ui::apps::Apps::from_entries(vec![player]);
+    apps.add_gallery();
+    let (loader, mime) = fixtures(&s.0);
+    let mut other = app(&s.0, &home, mime, loader).with_apps(apps, vec![list]);
+    other.through_sash_wm = Some((Vec::new(), Vec::new()));
+    click_item(&mut other, "clip.mkv", Duration::from_secs(1));
+    click_item(&mut other, "clip.mkv", Duration::from_millis(1200));
+    assert!(other.through_sash_wm.as_ref().unwrap().0.is_empty());
+    assert_eq!(other.opened.len(), 1, "the player, with a token");
 }
 
 #[test]

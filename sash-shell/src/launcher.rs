@@ -167,6 +167,9 @@ pub struct Launcher {
     mime: Option<sash_files::mime::Mime>,
     /// An app tile pressed (where, and the app) while it may still become a drag.
     press: Option<((f64, f64), usize)>,
+    /// The apps launched lately, newest first (desktop ids from the shell's recents):
+    /// among equally good search matches the one used last comes first.
+    launched: Vec<String>,
     /// Apps may be dragged out (the desktop shows its items; set by the shell).
     drag_out: bool,
     /// What the launcher asks for that did not come from a widget's event.
@@ -335,6 +338,7 @@ impl Launcher {
             power_open: false,
             mime: None,
             press: None,
+            launched: Vec::new(),
             drag_out: false,
             pending: Vec::new(),
             select_first: false,
@@ -402,6 +406,11 @@ impl Launcher {
             .to_owned()
     }
 
+    /// The apps launched lately, newest first (the shell's recents), for ranking.
+    pub fn set_launched(&mut self, ids: Vec<String>) {
+        self.launched = ids;
+    }
+
     /// The apps the grid shows now.
     fn shown(&self, apps: &Apps) -> Vec<usize> {
         let query = self.query();
@@ -409,14 +418,10 @@ impl Launcher {
             return apps
                 .listed()
                 .into_iter()
-                .filter(|&i| {
-                    let e = &apps.entries[i];
-                    e.name.contains_caseless(&query)
-                        || e.generic_name
-                            .as_ref()
-                            .is_some_and(|g| g.contains_caseless(&query))
-                        || e.keywords.iter().any(|k| k.contains_caseless(&query))
-                })
+                .filter_map(|i| search_rank(apps, i, &query, &self.launched).map(|r| (r, i)))
+                .collect::<std::collections::BTreeSet<_>>()
+                .into_iter()
+                .map(|(_, i)| i)
                 .take(COLUMNS * self.rows)
                 .collect();
         }
@@ -1311,5 +1316,103 @@ pub fn when(at: i64, now: i64) -> String {
             date.split_once(' ')
                 .map_or(date.clone(), |(_, rest)| rest.to_owned())
         }
+    }
+}
+
+/// How well app `i` matches `query`, as a sort key (smaller first), or None. The
+/// name decides first (whole name, its start, a later word's start, the initials,
+/// anywhere inside, pieces of its words in order); then the generic name ("Web
+/// browser") and keywords count, keywords only at a word's start, so a keyword
+/// that merely contains the letters never puts an app ahead of one whose name
+/// starts with them. Ties: launched more recently, then the shorter name, then
+/// the list's order.
+fn search_rank(
+    apps: &Apps,
+    i: usize,
+    query: &str,
+    launched: &[String],
+) -> Option<(u8, usize, usize, usize)> {
+    let e = &apps.entries[i];
+    let name = e.name.match_rank(query);
+    let generic = e
+        .generic_name
+        .as_ref()
+        .and_then(|g| g.match_rank(query))
+        .filter(|&r| r <= 4)
+        .map(|r| 10 + r);
+    let keyword = e
+        .keywords
+        .iter()
+        .filter_map(|k| k.match_rank(query))
+        .filter(|&r| r <= 2)
+        .min()
+        .map(|r| 20 + r);
+    let rank = [name, generic, keyword].into_iter().flatten().min()?;
+    let used = launched
+        .iter()
+        .position(|id| *id == e.id)
+        .unwrap_or(usize::MAX);
+    Some((rank, used, e.name.len(), i))
+}
+
+#[cfg(test)]
+mod search_tests {
+    use super::search_rank;
+    use sash_ui::apps::Apps;
+    use sash_ui::desktop;
+
+    fn app(id: &str, name: &str, extra: &str) -> desktop::DesktopEntry {
+        let text =
+            format!("[Desktop Entry]\nType=Application\nName={name}\nExec=/usr/bin/true\n{extra}");
+        desktop::parse(text.as_bytes(), id, "", None).unwrap()
+    }
+
+    fn order(apps: &Apps, query: &str, launched: &[String]) -> Vec<String> {
+        let mut ranked: Vec<_> = (0..apps.entries.len())
+            .filter_map(|i| search_rank(apps, i, query, launched).map(|r| (r, i)))
+            .collect();
+        ranked.sort();
+        ranked
+            .into_iter()
+            .map(|(_, i)| apps.entries[i].id.clone())
+            .collect()
+    }
+
+    /// The owner's examples (2026-12-20): "fi" put Calculator before Files and "se"
+    /// put Discord before Settings, because every app whose name or keywords held
+    /// the letters was listed alphabetically.
+    #[test]
+    fn names_that_start_with_the_query_come_first() {
+        let apps = Apps::from_entries(vec![
+            app("calc.desktop", "Calculator", "Keywords=finance;math;\n"),
+            app(
+                "discord.desktop",
+                "Discord",
+                "GenericName=Internet Messenger\nKeywords=chat;voip;user;\n",
+            ),
+            app("files.desktop", "Files", ""),
+            app("settings.desktop", "Settings", "Keywords=preferences;\n"),
+            app("monitor.desktop", "System monitor", ""),
+        ]);
+        assert_eq!(order(&apps, "fi", &[])[0], "files.desktop");
+        assert_eq!(order(&apps, "fi", &[]), ["files.desktop", "calc.desktop"]);
+        assert_eq!(order(&apps, "se", &[])[0], "settings.desktop");
+        assert_eq!(order(&apps, "mon", &[]), ["monitor.desktop"]);
+        assert_eq!(order(&apps, "symo", &[]), ["monitor.desktop"]);
+        // A keyword that only contains the letters does not match at all.
+        assert!(!order(&apps, "nan", &[]).contains(&"calc.desktop".to_owned()));
+    }
+
+    #[test]
+    fn equal_matches_prefer_the_app_used_last() {
+        let apps = Apps::from_entries(vec![
+            app("a.desktop", "Signal", ""),
+            app("b.desktop", "Sigil", ""),
+        ]);
+        assert_eq!(order(&apps, "si", &[]), ["b.desktop", "a.desktop"]);
+        assert_eq!(
+            order(&apps, "si", &["a.desktop".into()]),
+            ["a.desktop", "b.desktop"]
+        );
     }
 }

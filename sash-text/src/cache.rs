@@ -20,6 +20,8 @@ pub(crate) struct Key {
     pub weight: u16,
     /// The logical size in 1/4 px (the optical size axis follows it, not the pixels).
     pub optical: u16,
+    /// Sheared (a slanted style).
+    pub slant: bool,
 }
 
 /// A rasterised glyph: an alpha mask, or premultiplied RGBA for colour glyphs.

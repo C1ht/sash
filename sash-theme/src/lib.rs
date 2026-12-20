@@ -682,8 +682,84 @@ impl Theme {
             histogram: ink.at(34),
             tick: ink.at(62),
             tick_minor: ink.at(30),
+            controls_edge: WHITE.at(8),
+            seek_track: WHITE.at(22),
+            on_picture_secondary: WHITE.at(62),
         }
     }
+}
+
+impl Theme {
+    /// A notification toast's own colours (docs/design.md, "NOTIFICATIONS (mockup 58)").
+    /// Dark: the mockup's; light: PROPOSAL. The tint, the text and the fills are the
+    /// glass tokens.
+    pub const fn toast(&self) -> Toast {
+        match self.mode {
+            Mode::Dark => Toast {
+                soft_shadow: BLACK.at(25),
+                contact_shadow: BLACK.at(20),
+                outer: BLACK.at(8),
+                edge: WHITE.at(8),
+                highlight: WHITE.at(10),
+                ring: WHITE.at(14),
+                field: BLACK.at(22),
+                track: WHITE.at(12),
+                pile_near: Color::hex(0x15191C).at(48),
+                pile_far: Color::hex(0x15191C).at(34),
+                list_pile_near: WHITE.at(6),
+                list_pile_far: WHITE.at(4),
+                menu_edge: WHITE.at(10),
+                menu_soft: BLACK.at(45),
+                menu_contact: BLACK.at(25),
+            },
+            Mode::Light => Toast {
+                soft_shadow: BLACK.at(14),
+                contact_shadow: BLACK.at(10),
+                outer: BLACK.at(8),
+                edge: WHITE.at(38),
+                highlight: WHITE.at(55),
+                ring: BLACK.at(10),
+                field: WHITE.at(46),
+                track: WHITE.at(46),
+                pile_near: Color::hex(0xE8ECF1).at(48),
+                pile_far: Color::hex(0xE8ECF1).at(34),
+                list_pile_near: BLACK.at(4),
+                list_pile_far: BLACK.at(3),
+                menu_edge: BLACK.at(8),
+                menu_soft: BLACK.at(22),
+                menu_contact: BLACK.at(12),
+            },
+        }
+    }
+}
+
+/// A notification toast's own colours (mockup 58).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Toast {
+    /// The soft shadow (0 21 55) and the contact shadow (0 1 2), outside the shape.
+    pub soft_shadow: Color,
+    pub contact_shadow: Color,
+    /// The 1 px line just outside the shape.
+    pub outer: Color,
+    /// The 1 px line just inside, and the top highlight.
+    pub edge: Color,
+    pub highlight: Color,
+    /// The 1 px ring around a picture or a cover.
+    pub ring: Color,
+    /// The reply field's fill.
+    pub field: Color,
+    /// A progress bar's track.
+    pub track: Color,
+    /// The two sheets under a pile on the screen.
+    pub pile_near: Color,
+    pub pile_far: Color,
+    /// The two edges under a pile in the list.
+    pub list_pile_near: Color,
+    pub list_pile_far: Color,
+    /// The More menu's inner line and its two shadows (0 13 34, 0 1 2).
+    pub menu_edge: Color,
+    pub menu_soft: Color,
+    pub menu_contact: Color,
 }
 
 /// The dock app menu's own colours (mockup 52).
@@ -723,6 +799,12 @@ pub struct Gallery {
     /// The straighten dial's marks: every fifth, and the rest.
     pub tick: Color,
     pub tick_minor: Color,
+    /// The video controls over a playing video (owner, 2026-12-20, mockup 25's video
+    /// view): the bar is the round buttons' colour with this 1 px edge; the seek and
+    /// volume tracks; the total time (secondary text on a picture).
+    pub controls_edge: Color,
+    pub seek_track: Color,
+    pub on_picture_secondary: Color,
 }
 
 /// The System monitor's colours (owner, 2026-12-15; docs/design.md, "SYSTEM MONITOR",
@@ -1229,6 +1311,42 @@ mod tests {
         }
     }
 
+    /// The toast's colours are docs/design.md's ("NOTIFICATIONS (mockup 58)").
+    #[test]
+    fn the_toast_colours_are_the_design() {
+        let spec = SPEC.split_whitespace().collect::<Vec<_>>().join(" ");
+        let named = |c: Color| match c.rgb {
+            0xFFFFFF => format!("white {}%", percent(c)),
+            0x000000 => format!("black {}%", percent(c)),
+            _ => format!("{} at {}%", hex(c), percent(c)),
+        };
+        for (theme, mode) in [(Theme::DARK, "dark"), (Theme::LIGHT, "light")] {
+            let t = theme.toast();
+            let line = format!(
+                "{mode}: soft shadow {}, contact shadow {}, outer line {}, inner line {}, \
+                 top highlight {}, picture ring {}, reply field {}, progress track {}, \
+                 screen pile {} and {}, list pile {} and {}, menu line {}, menu shadows {} \
+                 and {}",
+                named(t.soft_shadow),
+                named(t.contact_shadow),
+                named(t.outer),
+                named(t.edge),
+                named(t.highlight),
+                named(t.ring),
+                named(t.field),
+                named(t.track),
+                named(t.pile_near),
+                named(t.pile_far),
+                named(t.list_pile_near),
+                named(t.list_pile_far),
+                named(t.menu_edge),
+                named(t.menu_soft),
+                named(t.menu_contact),
+            );
+            assert!(spec.contains(&line), "{line}");
+        }
+    }
+
     /// Gallery's colours are docs/design.md's ("GALLERY").
     #[test]
     fn the_gallery_colours_are_the_design() {
@@ -1243,7 +1361,7 @@ mod tests {
         for (theme, mode) in [(Theme::DARK, "dark"), (Theme::LIGHT, "light")] {
             let g = theme.gallery();
             let line = format!(
-                "{mode}: stage {}, plate {}, badge {} with {} text, round buttons {} with an edge of {}, crop shade {}, crop edge {}, thirds {}, histogram {}, dial marks {} and {}",
+                "{mode}: stage {}, plate {}, badge {} with {} text, round buttons {} with an edge of {}, crop shade {}, crop edge {}, thirds {}, histogram {}, dial marks {} and {}, video controls' edge {}, seek track {}, secondary text on a picture {}",
                 named(g.stage),
                 named(g.plate),
                 named(g.badge),
@@ -1256,6 +1374,9 @@ mod tests {
                 named(g.histogram),
                 named(g.tick),
                 named(g.tick_minor),
+                named(g.controls_edge),
+                named(g.seek_track),
+                named(g.on_picture_secondary),
             );
             assert!(spec.contains(&line), "docs/design.md lacks: {line}");
         }

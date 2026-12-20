@@ -1681,11 +1681,14 @@ Files; at least 720 x 480 (PROPOSAL, as Software).
   the accent are the theme's tokens):
   - dark: stage #0F1215, plate #111111, badge black 55% with white text, round buttons
     #15191C at 62% with an edge of white 12%, crop shade #0A0C0E at 62%, crop edge white
-    90%, thirds white 35%, histogram white 34%, dial marks white 62% and white 30%
+    90%, thirds white 35%, histogram white 34%, dial marks white 62% and white 30%,
+    video controls' edge white 8%, seek track white 22%, secondary text on a picture
+    white 62%
   - light: stage #E3E7EA, plate #D5DADE, badge black 55% with white text, round buttons #15191C at
     62% with an edge of white 12%, crop shade #0A0C0E at 62%, crop edge white 90%,
     thirds white 35%, histogram #1B2126 at 34%, dial marks #1B2126 at 62% and #1B2126 at
-    30% (PROPOSAL; what is drawn over a picture keeps the dark values)
+    30%, video controls' edge white 8%, seek track white 22%, secondary text on a
+    picture white 62% (PROPOSAL; what is drawn over a picture keeps the dark values)
 - Toolbar 55 high, padding 0 13, gap 8, a hairline below; buttons 34 high, radius 8,
   white 8% (the overlay at 8%), glyphs 17, labels 13/500; a toggle that is on: the
   overlay at 12% with a 1 px edge of white 14% (the outline token of a focused window).
@@ -1718,9 +1721,9 @@ Library
     (it is not stretched); no row is higher than half again the height.
   - On a thumbnail: a favourite's filled heart 17 in white, 8 from the top right; a
     video's badge 8 from the bottom left: 21 high, radius 11, padding 0 8 0 5, gap 4,
-    the badge colour, a film glyph 13 and "Video" 13/500 in white (the mockup shows the
-    length; Gallery cannot read it yet). A selected thumbnail (while selecting) a 2 px
-    accent ring.
+    the badge colour, the play glyph 13 (Tabler's filled one) and the length 13/500 in
+    white ("0:24"; "Video" until it is read, and for a video GStreamer cannot read). A
+    selected thumbnail (while selecting) a 2 px accent ring.
   - The scrubber: this year's months by name ("Nov") then the years before ("2025"),
     newest first, spread over the column's height (every n-th when they do not fit);
     each 21 high, padding 0 8, radius 11, 13 tertiary; the one at the top of the page
@@ -1738,8 +1741,7 @@ Viewer (also a picture opened from Files: its folder's pictures around it)
   at the top and bottom, radius 3; the thumbnail until the whole picture is decoded.
   Previous and next: round buttons 44 (radius 22), the round button colour and edge,
   chevrons 17 in white, 34 from the stage's sides, centred; not shown before the first
-  and after the last. A video: a 16:9 plate of the plate colour, radius 3, a film glyph
-  34 and "Videos cannot play yet" 17/600 in white (known limit).
+  and after the last. A video: see Video below.
 - The strip 89 high, the page token, a hairline above, padding 0 13 0 21, gap 13: "3 of
   2,481" 13 secondary in a 150 column; the neighbours' thumbnails 55 x 55, radius 5, 8
   apart, centred on the current one, the others at 62%, the current one with a 2 px
@@ -1747,17 +1749,96 @@ Viewer (also a picture opened from Files: its folder's pictures around it)
   right in a 150 column, 5 apart: zoom out (34 x 34), Fit (padding 0 13), zoom in.
   Zoom steps over the fitted size: 1, 1.5, 2, 3 and 4 (PROPOSAL); a drag pans, as do
   Ctrl and the arrows (55 a press, PROPOSAL). Left and right step through the pictures.
-- The details pane 300, the page token, a hairline on its left, padding 21: the name
-  17/600; "JPEG image, 8.4 MB" 13 secondary, 3 below it and 16 above the rows; rows 34
-  with a hairline above each, the label 13 secondary at the left, the value 13 at the
-  right: Taken (Modified when the file has no camera time), Folder (~ for the home),
-  Dimensions ("5120 x 3413"); after a hairline and 13: Focal length, Aperture, Shutter,
-  ISO (those the camera wrote). Then a hairline, 16, "Brightness" 13 secondary, 8, the
-  histogram 64 high, radius 8, the overlay at 8% under 64 bars of the histogram colour.
-  At the bottom "Set as wallpaper" 34 high, radius 8, the overlay at 8%, 13/500 centred
-  (unavailable unless sash-wm started Gallery, and for a video); a note above it after
-  an action ("Set as the wallpaper", "Saved as ...") 13 secondary, 8 above the button.
-  No "Show in Files" (Files cannot be asked to show a file yet: known limit).
+- The details pane 300, the page token, a hairline on its left, padding 21, scrolling
+  (a sash-ui scroll container): the name 17/600; "JPEG image, 8.4 MB" 13 secondary, 3
+  below it. Superseded in part (owner, 2026-12-20, "a more comprehensive side panel"):
+  the rows sit in sections, each only when something in it is known: a header 13/600
+  tertiary (as the sidebar's "Folders"), 16 above it and 6 below (PROPOSAL), exposed as
+  a heading; rows 34 with a hairline above each, the label 13 secondary at the left,
+  the value 13 at the right (cut with an ellipsis). The sections and rows:
+  - File: Folder (~ for the home), Size, Type, Modified, Created (where the file
+    system knows it).
+  - Picture: Dimensions ("5120 x 3413"), Megapixels ("17.5 MP"), Orientation
+    (the camera's tag when it is not upright: "Turned 90° clockwise", "Mirrored"), Colour
+    space (sRGB, Adobe RGB, Uncalibrated).
+  - Camera: Taken, Camera (make and model, the make once), Lens, Focal length,
+    Aperture, Shutter, ISO, Flash (Fired, Did not fire), White balance (Auto, Manual),
+    Software (those the camera wrote).
+  - Location: Coordinates ("55.67610° N, 12.56997° W", text only: no map, nothing
+    fetched) and Altitude ("12 m"), then a note in two lines 13 secondary, "Personal
+    data: where it was taken." and "Gallery never sends it anywhere."
+  - Video: Length, Dimensions, Frame rate ("29.97 fps"), Codec, Bit rate ("8.2
+    Mb/s"), Container.
+  - Audio: a row per track, "Track 1" and its name and detail ("English, AAC, stereo,
+    48 kHz").
+  - Subtitles: a row per subtitle stream ("Track 1", its name) and per subtitle file
+    next to the video ("File", the file's name).
+  Then (a picture) a hairline, 16, "Brightness" 13 secondary, 8, the histogram 64 high,
+  radius 8, the overlay at 8% under 64 bars of the histogram colour. At the bottom, 8
+  apart, "Show in Files" and "Set as wallpaper", each 34 high, radius 8, the overlay at
+  8%, 13/500 centred. Show in Files asks the session's file manager to show the file
+  selected (org.freedesktop.FileManager1 ShowItems, with an activation token from the
+  press); Set as wallpaper is unavailable unless sash-wm started Gallery, and for a
+  video. A note above them after an action ("Set as the wallpaper", "Saved as ...") 13
+  secondary, 8 above the buttons.
+Video (owner, 2026-12-20, from the mockup 25's video view; the viewer's toolbar, strip
+and details pane as for a picture, Edit unavailable)
+- The stage as for a picture: the video's frames fitted inside it inset 21 at the sides
+  and 42 at the top and bottom, radius 3; a 16:9 plate of the plate colour until the
+  first frame. A video plays when it is opened (PROPOSAL); the frames are made at the
+  size shown.
+- The controls over the video, centred on it, 34 above its bottom edge: 760 wide (the
+  mockup's), never wider than the video less 21 each side and never narrower than 377
+  (PROPOSAL), nor wider than the stage less 21 each side; 55 high, radius 21, the round
+  buttons' colour (#15191C at 62%; the mockup's glass blur is left out) with a 1 px edge
+  of the video controls' edge colour; padding 0 21 0 16, gap 13, items centred. In
+  order: play or pause (Tabler's filled glyphs, 21), the elapsed time 13/500 in white
+  ("0:40"), the seek bar (the rest of the width), the length 13/500 in the secondary
+  text on a picture ("1:36"; "-:--" until it is known), mute (the volume glyph 21; the
+  muted one while muted), the volume slider 76 wide (PROPOSAL: the mockup shows the
+  glyph only), full screen (the arrows glyph 19). Each glyph in a 34 x 34 button, radius
+  8, the hover and pressed overlays (PROPOSAL); mute and full screen are toggles.
+  Unavailable controls (a video that cannot play) show their glyphs in the secondary
+  text on a picture. The mockup's speed chip ("1x") is not built.
+- The audio and subtitle pickers (owner, 2026-12-20; PROPOSAL, from the mockup's speed
+  chip), between the volume and full screen: a 44 x 34 button (radius 8, the hover and
+  pressed overlays) around a chip 36 x 21, radius 6, a 1 px edge of white 12%, 13/500
+  in white. Audio, only for a video with more than one audio track: the track's
+  language code in capitals ("EN"; "A2" with none), named "Audio track 2 of 3".
+  Subtitles, when the video has a subtitle stream or a subtitle file next to it: "CC",
+  the chip filled with the overlay at 12% while subtitles show, named "Subtitles: on"
+  or "off". Each opens a menu (the shared menu, at least 233 wide, at most 8 rows
+  before it scrolls) above the controls: the tracks by name with their detail
+  ("Director's commentary (Danish)", "AAC, 5.1, 44.1 kHz"), the chosen one ticked;
+  Subtitles starts with Off, then the streams, then the files ("English", "SubRip,
+  clip.en.srt"). Up, Down, Home and End move, Enter chooses, Escape or a press beside
+  it closes. The choice lasts for the session, per video. Subtitles are off at first,
+  unless a stream's title calls it forced (PROPOSAL).
+- A narrow bar lets go of the volume slider, then the length, then the elapsed time, so
+  the seek bar keeps at least 89 (PROPOSAL).
+- Subtitles over the video (PROPOSAL): the cue's lines (at most 3 shown, wrapped to the
+  video's width less 42) 21/500 in white, each line on the badge colour (black 55%),
+  padding 2 8, radius 6, centred 13 above the controls (in full screen too). Styling
+  and positions in the file are left out: the text shows plain.
+- The seek bar (sash-ui `Node::seek_track`): the track 5 high, radius 3, the seek track
+  colour; the accent up to the position; the knob 13, white (the mockup's knob shadow
+  is left out). A thousand steps over the length; the volume slider the same look, 0 to
+  100% in steps of 5. Dragging seeks to key frames as it goes and exactly where it is
+  let go.
+- Keys: Space plays and pauses (unless a button has the focus), Left and Right seek 5 s
+  back and on (PROPOSAL), M mutes, F switches full screen, Escape leaves full screen
+  (else goes back to the library). Ctrl with the arrows, the strip and the buttons keep
+  their meaning; the strip's Left and Right still walk its thumbnails.
+- Full screen (PROPOSAL): the window asks the compositor for it; only the stage (the
+  video fitted with no inset) and the controls show.
+- A video that does not play says why over its plate, calmly: a film glyph 34 and
+  "This video's format can't be played" (no decoder for it, or not a video GStreamer
+  knows) or "This video couldn't be played" 17/600 in white (PROPOSAL).
+- The details pane: "Video, 24.1 MB" and the sections above (File, Video, Audio,
+  Subtitles), filled in as the video is read.
+- Thumbnails (owner, 2026-12-20): a video's tile in the library and in the strip shows
+  a frame about a tenth in (the badge and the film glyph stay on it); until it is made,
+  and for a video GStreamer cannot read, the plate.
 Edit
 - The toolbar: Cancel (padding 0 13), "Edit" 13/600 over the name 13 secondary
   (padding-left 5); at the right Reset and "Save a copy": the accent fill, padding 0 16,
@@ -2252,3 +2333,144 @@ at 1x; all PROPOSAL)
   the details pane is left out under 716. The file dialog's Save footer goes to two rows
   under 700. The Text Editor's find and replace fields narrow to 89 at the least (the
   rest of the find row with its padding: 300).
+
+NOTIFICATIONS (mockup 58) (2026-12-20; the owner's mockup 58 "Notifications every kind,
+with dimensions"; docs/notifications-redesign-investigation.md; logical px at 1x)
+
+Accepted by the owner (2026-12-20). It is taken from the mockup unless it says
+otherwise, and supersedes the B4 and B4b PROPOSALS (PANELS) where they differ. The
+mockup is dark only: every light value is still a PROPOSAL. Font DM Sans (as the
+mockup, the lock screen and the screenshot tool).
+
+- Colours in one line (the tests read it): dark: soft shadow black 25%, contact shadow
+  black 20%, outer line black 8%, inner line white 8%, top highlight white 10%, picture
+  ring white 14%, reply field black 22%, progress track white 12%, screen pile #15191C at
+  48% and #15191C at 34%, list pile white 6% and white 4%, menu line white 10%, menu
+  shadows black 45% and black 25%; (the light values are a PROPOSAL) light: soft
+  shadow black 14%, contact
+  shadow black 10%, outer line black 8%, inner line white 38%, top highlight white 55%,
+  picture ring black 10%, reply field white 46%, progress track white 46%, screen pile
+  #E8ECF1 at 48% and #E8ECF1 at 34%, list pile black 4% and black 3%, menu line black 8%,
+  menu shadows black 22% and black 12%.
+- The surface: each toast is its own top-layer surface, the card inside its shadow
+  (55 to the left, 21 above, 76 below, 21 to the right, the right margin itself); only
+  the card (and an open More menu) takes the pointer (an input region).
+
+- The toast (every kind keeps this frame):
+  - Shape: 377 wide, padding 13, radius 21.
+  - Glass: the glass tint (#15191C at 62%; light #E8ECF1 at 62%), the chosen blur
+    (Medium 55), saturation 135%.
+  - The edge, painted back to front:
+    1. soft shadow 0 21 55 black 25%;
+    2. contact shadow 0 1 2 black 20%;
+    3. outer line: a 1 px ring just outside the shape, black 8%;
+    4. the glass;
+    5. inner line: a 1 px ring just inside, white 8% (light 38%, the osd's);
+    6. top highlight: the shape less itself moved 1 px down, white 10% (light 55%).
+  - Edge rules: shadows and the outer line only outside the shape (nothing under the
+    glass); the shape snapped to whole pixels first; every line 1 px at 1x, growing with
+    the scale, taking no layout room. Light shadows: 10% and 14% (the spec's light glass
+    shadows).
+- The content row: the app icon 34, 13, then the text column (304 wide; less 13 + 55
+  with a picture).
+  - A system notice (the shell's own) has a plate instead: 34, radius 8, white 8%, the
+    glyph 21 at a 1.7 stroke, white 85% (light: the text token). A critical one's glyph
+    is the danger colour (#F2879B, light #B4233F); urgency changes nothing else in the
+    look.
+  - Theme icons are drawn at 34 as given.
+- Text: 13 everywhere, lines 18 (13 at 1.35; the mockup's 17.55 rounded, as the
+  screenshot card).
+  - The app line: the app name in the glassed secondary (white 72%; light #1B2126 at
+    80%) at the left; the time in the glassed tertiary (white 55%; light the muted text)
+    at the right, never wrapped, 8 apart.
+  - The title 13 / 600, at most 2 lines.
+  - The body in the glassed secondary, at most 3 lines; opened, at most 8; each cut
+    with an ellipsis.
+  - A pile's count line ("3 more from Telegram") in the glassed tertiary.
+  - Times: "now" under a minute, "N min ago" under an hour, then the time of day
+    past the hour.
+- Heights: 26 + 18 x the lines (the app line counted), plus 13 + 34 with buttons.
+- Buttons:
+  - 13 under the text, 34 high, radius 8, 8 apart, sharing the width, the overlay's 8%,
+    13 / 500, in the app's order.
+  - An inline-reply action is the accent with the on-accent text at 13 / 600.
+  - More than three: the third is "More" with a chevron 13 at a 2 stroke, 5 after its
+    label. It opens a menu 178 wide, its right 13 in from the toast's right, 5 under the
+    button: the popover token, radius 13, padding 5, an inner line white 10%, no outer
+    line, shadow 0 1 2 black 25% + 0 13 34 black 45%; rows 34, radius 8, padding 0 10,
+    13 / 500, the row under the pointer 8%.
+- Close and Show all:
+  - 21 square, radius 6, the overlay's 12%, glyph 13 at a 2 stroke, white 85% (close;
+    chevron down to open, up to shut); 10 from the top and the right, 5 apart, in the
+    time's place.
+  - Close always shown, the time moving left of it (8 apart); Show all only when the
+    text is cut (owner, 2026-12-20). A click on the card elsewhere is the default action,
+    as is the Open button.
+- Reply: the field takes the buttons' place.
+  - The field: 34 high, radius 8, fill black 22% (light: white 46%, PROPOSAL), an inset
+    line of 1.5 in the accent, padding 0 10, text 13 in the text token.
+  - 8 to Send: 34 square, radius 8, the accent, an arrow-up glyph 17 at a 2 stroke in
+    the on-accent text.
+  - Enter sends and closes the toast; Esc brings the buttons back.
+- A picture (image-data; image-path is refused): 55 square, radius 8, cover-fit,
+  13 from the text at the top right; a 1 px ring outside it of white 14% (light black
+  10%, PROPOSAL). The app icon stays.
+- Progress (`value` 0 to 100):
+  - Under the title, a row 21 high, gap 8: the track 5 high, radius 3, white 12% (light:
+    the light glass's strong fill), the fill the accent.
+  - Cancel (an action keyed `cancel`) 21 square, radius 6, the overlay's 8%, the close
+    glyph 13.
+  - Under it the body on one line in the glassed secondary (tabular figures when
+    sash-text has them). No countdown while a value is given.
+- The screenshot card: as "SCREENSHOT TOOL (mockup 56)" (the mockup draws its picture
+  111 x 89; that section's 55 to 144 wide holds).
+- Now playing (owner decision 15):
+  - One row, centred, gap 13, 81 high.
+  - The cover 55, radius 8, the picture ring. No cover: a plate 55, radius 8, white 8%,
+    a music-note glyph 21 at a 1.7 stroke, white 85%.
+  - The names (168 wide with three controls): title 13 / 600, artist glassed secondary,
+    player glassed tertiary, each on one line with an ellipsis.
+  - The controls 34 square, side by side, bare (under the pointer white 8%, radius 8):
+    previous and next glyphs 17, pause and play 21, stroke 1.8, white 96%. A player that
+    cannot skip shows play or pause only.
+- A pile (several from one app on the screen): two glass edges under the toast. The
+  first is 13 in from each side, 8 lower, the tint at 48%. The second is 26 in, 16
+  lower, the tint at 34%. Both radius 21, the same blur, the inner line only, no
+  shadows. The slot is 16 taller.
+- The Do not disturb summary: the plate with the moon glyph, the app line "Do not
+  disturb", "N notifications came in", "From A, B and C." (more than three: "From A, B
+  and N others"), and the button "Show them".
+- On the screen:
+  - The main display's usable area, top right: 21 from the top and the right, 13
+    between toasts, the newest on top, three at most (a pile counts once); a fourth
+    sends the oldest to the list.
+  - The top layer; a critical toast on the overlay layer while a full-screen window
+    shows.
+  - The others slide down when one comes: 233 ms on the design's curve (the Motion
+    ramp; decided 2026-12-20).
+- The list (the calendar popover, 377 wide, padding 21, the glass):
+  - The header: 34 high, 8 into the padding. "Notifications" 17 / 600, 8 to "N new" 13
+    in the glassed tertiary on the same baseline. "Clear all" is a bare text button, 13,
+    glassed secondary.
+  - A card: radius 13, the overlay's 8%, padding 10 13 10 10, gap 10, the icon 34 or the
+    plate. The title 13 / 600 on one line, with the time of day in the glassed tertiary
+    at the right. The body in the glassed secondary, at most 2 lines. The app's name in
+    the glassed tertiary. A picture 34 square, radius 8, its ring, at the right. Cards
+    5 apart.
+  - Under the pointer the time gives way to Clear (21 square, 8 from the top and the
+    right, the overlay's 12%, the close glyph 13); same decision as Close above.
+  - A pile: two edges under the card, 8 and 16 in from the sides, 5 lower each, 34 high,
+    radius 13, white 6% and 4% (light: black 4% and 3%, PROPOSAL).
+  - An opened group: a line 34 high, padding 0 8 0 10, gap 8: the app's name 13 / 600,
+    "Show less" (a bare text button, glassed secondary), Clear for the app (21 square).
+    Then its cards without the app line, 13 under the group.
+  - Order: critical first, then the newest. Empty: "No notifications" in the glassed
+    secondary where the cards would be. It scrolls inside the popover (replacing
+    the 3 to a page): at most 377 high, then it scrolls (PROPOSAL, 2026-12-20).
+- As built (2026-12-20), where it differs: the picture sits below the app line (so Close
+  never covers it); a pile's edges on the screen get no blur of their own (one blur
+  region per surface) and are drawn only where the card does not cover them; the list's
+  Clear is always shown (left of the time's place) and a pile opens by its "N more" text
+  button; the Now playing toast has no Close and, with no cover, shows the player's
+  icon (else the play glyph: there is no music-note glyph in the set) on the plate; the
+  Now playing names are DM Sans 13 like the rest of the toast.

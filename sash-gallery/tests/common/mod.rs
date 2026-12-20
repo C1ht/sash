@@ -93,6 +93,67 @@ pub fn jpeg(path: &Path, when: &str, orientation: u16) {
     std::fs::write(path, out).unwrap();
 }
 
+/// The fixture JPEG with every detail the details pane shows: the camera, the lens,
+/// the flash, the white balance, the software, the colour space and a GPS position
+/// at 55.67610 N, 12.56997 W, 12 m.
+pub fn jpeg_full(path: &Path) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let ascii = |s: &[u8]| Value::Ascii(vec![s.to_vec()]);
+    let rationals = |v: &[(u32, u32)]| {
+        Value::Rational(
+            v.iter()
+                .map(|&(num, denom)| Rational { num, denom })
+                .collect(),
+        )
+    };
+    let fields = [
+        field(Tag::DateTimeOriginal, ascii(b"2026:11:07 01:12:33")),
+        field(Tag::Orientation, Value::Short(vec![1])),
+        field(Tag::FocalLength, rational(23, 1)),
+        field(Tag::FNumber, rational(14, 10)),
+        field(Tag::ExposureTime, rational(1, 250)),
+        field(Tag::PhotographicSensitivity, Value::Short(vec![200])),
+        field(Tag::Make, ascii(b"FUJIFILM")),
+        field(Tag::Model, ascii(b"X-T5")),
+        field(Tag::LensModel, ascii(b"XF23mmF1.4 R LM WR")),
+        field(Tag::Flash, Value::Short(vec![0x10])),
+        field(Tag::WhiteBalance, Value::Short(vec![0])),
+        field(Tag::Software, ascii(b"Digital Camera X-T5 Ver2.00")),
+        field(Tag::ColorSpace, Value::Short(vec![1])),
+        field(Tag::GPSLatitudeRef, ascii(b"N")),
+        field(
+            Tag::GPSLatitude,
+            rationals(&[(55, 1), (40, 1), (3396, 100)]),
+        ),
+        field(Tag::GPSLongitudeRef, ascii(b"W")),
+        field(
+            Tag::GPSLongitude,
+            rationals(&[(12, 1), (34, 1), (1188, 100)]),
+        ),
+        field(Tag::GPSAltitudeRef, Value::Byte(vec![0])),
+        field(Tag::GPSAltitude, rational(124, 10)),
+    ];
+    write_jpeg(path, &fields);
+}
+
+fn write_jpeg(path: &Path, fields: &[Field]) {
+    let mut writer = Writer::new();
+    for f in fields {
+        writer.push_field(f);
+    }
+    let mut tiff = std::io::Cursor::new(Vec::new());
+    writer.write(&mut tiff, false).unwrap();
+    let tiff = tiff.into_inner();
+    let base = include_bytes!("../fixtures/bars.jpg");
+    let mut out = base[..2].to_vec();
+    out.extend_from_slice(&[0xFF, 0xE1]);
+    out.extend_from_slice(&((2 + 6 + tiff.len()) as u16).to_be_bytes());
+    out.extend_from_slice(b"Exif\0\0");
+    out.extend_from_slice(&tiff);
+    out.extend_from_slice(&base[2..]);
+    std::fs::write(path, out).unwrap();
+}
+
 /// Sets a file's modification time (seconds since the epoch).
 pub fn touch(path: &Path, secs: u64) {
     let f = std::fs::File::options().write(true).open(path).unwrap();

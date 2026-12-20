@@ -20,6 +20,7 @@ fn key(id: u16) -> Key {
         size: 13 * 64,
         weight: 400,
         optical: 13 * 4,
+        slant: false,
     }
 }
 
@@ -396,4 +397,68 @@ fn thumbnail_scales_are_kept() {
         assert_eq!(sanitize_scale(scale), scale);
     }
     assert_eq!(sanitize_scale(0.01), crate::MIN_SCALE);
+}
+
+/// A slanted line (a notification's `<i>`, owner 2026-12-20) measures as the upright
+/// one and draws sheared: its ink differs, and the glyph cache keeps both.
+#[test]
+fn a_slanted_line_measures_as_upright_and_draws_sheared() {
+    let mut stack = TextStack::new();
+    let text = ClientText::from("Harbour walk");
+    let upright = Style::new(13.0, 400);
+    let slanted = Style {
+        slant: true,
+        ..upright
+    };
+    let a = stack.line(&text, upright, None);
+    let b = stack.line(&text, slanted, None);
+    assert_eq!(a.width(), b.width());
+    let ia = stack.draw(&a, 2.0, [0, 0, 0, 255]);
+    let ib = stack.draw(&b, 2.0, [0, 0, 0, 255]);
+    assert_ne!(ia.pixels, ib.pixels, "the slant did nothing");
+    // Drawn again: the same pixels (deterministic, cached per slant).
+    assert_eq!(stack.draw(&b, 2.0, [0, 0, 0, 255]).pixels, ib.pixels);
+    assert_eq!(stack.draw(&a, 2.0, [0, 0, 0, 255]).pixels, ia.pixels);
+}
+
+/// A styled body (owner, 2026-12-20): lines break like the plain text, each line in
+/// pieces of one style; the last line stops after the piece that overflows and keeps
+/// the cut mark.
+#[test]
+fn styled_text_wraps_into_pieces() {
+    let mut stack = TextStack::new();
+    let text = crate::StyledText::from_markup(
+        "The <b>harbour walk</b> starts at <i>noon</i> by the old <u>crane</u>, \
+         bring a coat because the wind off the water is cold this time of year",
+    );
+    let style = Style {
+        family: crate::Family::DmSans,
+        ..Style::new(13.0, 400)
+    };
+    let lines = stack.wrap_styled(&text, style, 600, 200.0, 3);
+    assert_eq!(lines.len(), 3);
+    for line in &lines[..2] {
+        let w: f32 = line.iter().map(|p| p.width).sum();
+        assert!(w <= 200.0, "a full line is {w}");
+    }
+    assert!(lines[0].iter().any(|p| p.marks.bold));
+    let flat: Vec<_> = lines.iter().flatten().collect();
+    assert!(flat.iter().any(|p| p.marks.italic));
+    // The rest overflows the last line: its final piece is drawn cut to the width.
+    let rest: f32 = lines[2].iter().map(|p| p.width).sum();
+    assert!(rest > 200.0, "the rest is {rest}");
+    let before: f32 = lines[2][..lines[2].len() - 1].iter().map(|p| p.width).sum();
+    assert!(before <= 200.0, "only the final piece overflows");
+    // Plain text wraps where `wrap` does.
+    let plain = crate::StyledText::plain(ClientText::from("one two three four five six"));
+    let a = stack.wrap_styled(&plain, style, 600, 60.0, 9);
+    let b = stack.wrap(plain.text(), style, 60.0, 9);
+    assert_eq!(a.len(), b.len());
+    // Nothing, and zero lines.
+    assert!(
+        stack
+            .wrap_styled(&crate::StyledText::default(), style, 600, 60.0, 3)
+            .is_empty()
+    );
+    assert!(stack.wrap_styled(&plain, style, 600, 60.0, 0).is_empty());
 }

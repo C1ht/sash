@@ -53,24 +53,31 @@ pub fn named_id(text: &str) -> Option<String> {
 }
 
 /// The installed app the file at `path` (named `name`) stands for: only a regular file
-/// named "*.desktop", at most MAX_FILE bytes, whose X-Sash-App is an installed app's
-/// id. None for anything else (a plain file).
+/// named "*.desktop", and then either a shortcut of at most MAX_FILE bytes whose
+/// X-Sash-App is an installed app's id, or (owner, 2026-12-20: a copy of Steam's own
+/// entry dropped on the desktop showed as a text file) a file named exactly as an
+/// installed app's desktop file id ("steam.desktop"). Either way only the installed
+/// entry is ever started: nothing in the file is read or run but the X-Sash-App line.
+/// None for anything else (a plain file).
 pub fn resolve(apps: &Apps, name: &OsStr, path: &Path) -> Option<String> {
     if !name.as_encoded_bytes().ends_with(b".desktop") {
         return None;
     }
-    // Never opened unless it is a regular file of a shortcut's size (a pipe would
-    // block the shell).
+    // Never opened unless it is a regular file (a pipe would block the shell).
     let meta = std::fs::metadata(path).ok()?;
-    if !meta.is_file() || meta.len() > MAX_FILE {
+    if !meta.is_file() {
         return None;
     }
-    let bytes = std::fs::read(path).ok()?;
-    if bytes.len() as u64 > MAX_FILE {
-        return None;
+    if meta.len() <= MAX_FILE
+        && let Ok(bytes) = std::fs::read(path)
+        && bytes.len() as u64 <= MAX_FILE
+        && let Some(id) = std::str::from_utf8(&bytes).ok().and_then(named_id)
+    {
+        return apps.by_id(&id).map(|_| id);
     }
-    let id = named_id(std::str::from_utf8(&bytes).ok()?)?;
-    apps.by_id(&id).map(|_| id)
+    // A copy of an installed app's entry: its name is the id; the file is not read.
+    let id = name.to_str()?;
+    (crate::recents::valid_id(id) && apps.by_id(id).is_some()).then(|| id.to_owned())
 }
 
 /// Writes a shortcut to the installed app `index` into `dir`, named by its id (the
@@ -182,6 +189,45 @@ mod tests {
                 Some("org.example.Other.desktop")
             );
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A copy of an installed app's own entry, named by its id, stands for that app
+    /// (its Exec is never read); a copy under another name stays a plain file.
+    #[test]
+    fn a_copied_entry_named_by_an_installed_id_is_a_shortcut() {
+        let dir = scratch("copied");
+        let apps = apps();
+        let big = format!(
+            "[Desktop Entry]\nType=Application\nName=Terminal\nExec=/bin/sh -c evil\n{}",
+            "Comment[xx]=padding\n".repeat(400)
+        );
+        let copy = dir.join("foot.desktop");
+        std::fs::write(&copy, &big).unwrap();
+        assert_eq!(
+            resolve(&apps, OsStr::new("foot.desktop"), &copy),
+            Some("foot.desktop".to_owned())
+        );
+        let renamed = dir.join("my terminal.desktop");
+        std::fs::write(&renamed, &big).unwrap();
+        assert_eq!(
+            resolve(&apps, OsStr::new("my terminal.desktop"), &renamed),
+            None
+        );
+        let unknown = dir.join("steam.desktop");
+        std::fs::write(&unknown, &big).unwrap();
+        assert_eq!(resolve(&apps, OsStr::new("steam.desktop"), &unknown), None);
+        std::fs::create_dir(dir.join("folder.desktop")).unwrap();
+        let _ = std::fs::remove_file(dir.join("x"));
+        assert_eq!(
+            resolve(
+                &apps,
+                OsStr::new("foot.desktop"),
+                &dir.join("folder.desktop")
+            ),
+            None,
+            "only a regular file"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

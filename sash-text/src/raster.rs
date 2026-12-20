@@ -4,7 +4,7 @@
 
 use swash::{
     scale::{Render, ScaleContext, Source, StrikeWith, image::Content},
-    zeno::Format,
+    zeno::{Angle, Format, Transform},
 };
 
 use crate::{
@@ -76,6 +76,7 @@ pub(crate) fn draw(
                 size: (px * 64.0).round() as u32,
                 weight: line.style.weight,
                 optical: (line.style.size * 4.0).round() as u16,
+                slant: line.style.slant,
             };
             let rendered = cache.get(key, || rasterise(fonts, scaler, key, px));
             let x = (glyph.x * scale).round() as i32 + rendered.left;
@@ -130,6 +131,12 @@ fn rasterise(fonts: &mut Fonts, scaler: &mut ScaleContext, key: Key, px: f32) ->
             Source::Outline,
         ])
         .format(Format::Alpha)
+        .transform(key.slant.then(|| {
+            Transform::skew(
+                Angle::from_degrees(crate::SLANT_DEGREES),
+                Angle::from_degrees(0.0),
+            )
+        }))
         .render(&mut scaler, key.id)
     }));
     let Ok(Some(rendered)) = rendered else {

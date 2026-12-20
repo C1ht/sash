@@ -166,9 +166,17 @@ struct Interface(Inbox);
 #[zbus::interface(name = "org.freedesktop.Notifications")]
 impl Interface {
     fn get_capabilities(&self) -> Vec<String> {
-        ["body", "actions", "icon-static", "persistence"]
-            .map(String::from)
-            .to_vec()
+        [
+            "body",
+            "body-markup",
+            "actions",
+            "icon-static",
+            "persistence",
+            "inline-reply",
+            "sound",
+        ]
+        .map(String::from)
+        .to_vec()
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -356,9 +364,7 @@ impl Notifications {
 
     /// Sends `signal` to the app that sent its notification (call before `forget`).
     pub fn send(&self, signal: Signal) {
-        let id = match &signal {
-            Signal::Closed(id, _) | Signal::Action { id, .. } => *id,
-        };
+        let id = signal.id();
         let to = self.inbox.shared.lock().unwrap().senders.get(&id).cloned();
         if let Some(tx) = &self.outgoing {
             let _ = tx.send((to, signal));
@@ -428,6 +434,10 @@ fn emit(connection: &zbus::blocking::Connection, to: Option<&str>, signal: Signa
                 );
             }
             let _ = connection.emit_signal(to, PATH, NAME, "ActionInvoked", &(id, key.as_str()));
+        }
+        Signal::Replied { id, text } => {
+            let _ =
+                connection.emit_signal(to, PATH, NAME, "NotificationReplied", &(id, text.as_str()));
         }
     }
 }
@@ -593,7 +603,18 @@ mod tests {
             .body()
             .deserialize()
             .unwrap();
-        assert_eq!(caps, ["body", "actions", "icon-static", "persistence"]);
+        assert_eq!(
+            caps,
+            [
+                "body",
+                "body-markup",
+                "actions",
+                "icon-static",
+                "persistence",
+                "inline-reply",
+                "sound"
+            ]
+        );
         let info: (String, String, String, String) = client
             .call_method(None::<&str>, PATH, Some(NAME), "GetServerInformation", &())
             .unwrap()

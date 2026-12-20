@@ -257,6 +257,10 @@ pub fn named_icon(loader: &Rc<RefCell<IconLoader>>, names: &[&str]) -> Rc<dyn Ic
     })
 }
 
+/// The installed apps are read again after this long (an app installed while a
+/// window stays open).
+const APPS_FRESH: std::time::Duration = std::time::Duration::from_secs(5);
+
 pub struct FilesApp {
     pub ui: Ui,
     surface: Option<SurfaceId>,
@@ -319,7 +323,16 @@ pub struct FilesApp {
     thumbs_asked: HashSet<ThumbKey>,
     dimensions: HashMap<PathBuf, (u32, u32)>,
     mime: Option<mime::Mime>,
+    /// The installed apps, read again when older than `APPS_FRESH` (an app installed,
+    /// or Gallery updated, while this window stays open); fixed in tests.
     apps: Option<sash_ui::apps::Apps>,
+    apps_read: Option<std::time::Instant>,
+    apps_fixed: bool,
+    /// The mimeapps.list files (tests: their own; else the user's, read at each open).
+    lists: Option<Vec<PathBuf>>,
+    /// Tests: what would go through sash-wm to Gallery and the Text Editor (as if
+    /// sash-wm offered both), recorded instead.
+    pub through_sash_wm: Option<(Vec<PathBuf>, Vec<PathBuf>)>,
     opening: HashMap<u64, usize>,
     next_tag: u64,
     focus_after: Option<Target>,
@@ -518,6 +531,10 @@ impl FilesApp {
             dimensions: HashMap::new(),
             mime: None,
             apps: None,
+            apps_read: None,
+            apps_fixed: false,
+            lists: None,
+            through_sash_wm: None,
             opening: HashMap::new(),
             next_tag: 0,
             focus_after: None,
@@ -1230,6 +1247,23 @@ impl FilesApp {
         }
         // A file the Text Editor opens goes to it through sash-wm (CLAUDE.md, "Text
         // Editor"): it is started there, with its own role, and brought forward.
+        if let Some((gallery, editor)) = self.through_sash_wm.take() {
+            // Tests: as if sash-wm offered both.
+            let (mut gallery, mut editor) = (gallery, editor);
+            let routed = if self.editor_opens(&item.mime) {
+                editor.push(item.path.clone());
+                true
+            } else if self.gallery_opens(&item.mime) {
+                gallery.push(item.path.clone());
+                true
+            } else {
+                false
+            };
+            self.through_sash_wm = Some((gallery, editor));
+            if routed {
+                return;
+            }
+        }
         let can = ctl.as_deref().is_some_and(Ctl::has_text_editor);
         if can
             && let Some(path) = item.path.to_str()
@@ -1239,7 +1273,8 @@ impl FilesApp {
             ctl.open_in_text_editor(path);
             return;
         }
-        // A picture Gallery shows goes to it the same way (CLAUDE.md, "Gallery").
+        // A picture or video Gallery shows goes to it the same way (CLAUDE.md,
+        // "Gallery").
         let can = ctl.as_deref().is_some_and(Ctl::has_gallery);
         if can
             && let Some(path) = item.path.to_str()
@@ -1257,28 +1292,52 @@ impl FilesApp {
         }
     }
 
-    /// Whether the default app for `mime` is the Text Editor (added to the apps when it
-    /// is installed).
-    fn editor_opens(&mut self, mime: &str) -> bool {
-        let apps = self.apps.get_or_insert_with(sash_ui::apps::Apps::scan);
-        if sash_ui::apps::built_in_installed("sash-text-editor") {
-            apps.add_text_editor();
+    /// The installed apps, read again when older than `APPS_FRESH`, with the Text
+    /// Editor and Gallery added when they are installed.
+    fn apps(&mut self) -> &mut sash_ui::apps::Apps {
+        let stale = !self.apps_fixed && self.apps_read.is_none_or(|t| t.elapsed() > APPS_FRESH);
+        if self.apps.is_none() || stale {
+            let mut apps = sash_ui::apps::Apps::scan();
+            if sash_ui::apps::built_in_installed("sash-text-editor") {
+                apps.add_text_editor();
+            }
+            if sash_ui::apps::built_in_installed("sash-gallery") {
+                apps.add_gallery();
+            }
+            self.apps = Some(apps);
+            self.apps_read = Some(std::time::Instant::now());
         }
-        let lists = sash_ui::recent_files::mimeapps_lists();
+        self.apps.get_or_insert_with(sash_ui::apps::Apps::scan)
+    }
+
+    fn lists(&self) -> Vec<PathBuf> {
+        self.lists
+            .clone()
+            .unwrap_or_else(sash_ui::recent_files::mimeapps_lists)
+    }
+
+    /// Whether the default app for `mime` is the Text Editor.
+    fn editor_opens(&mut self, mime: &str) -> bool {
+        let lists = self.lists();
+        let apps = self.apps();
         apps.text_editor.is_some()
             && sash_ui::recent_files::default_app(apps, mime, &lists) == apps.text_editor
     }
 
-    /// Whether the default app for `mime` is Gallery (added to the apps when it is
-    /// installed).
+    /// Whether the default app for `mime` is Gallery.
     fn gallery_opens(&mut self, mime: &str) -> bool {
-        let apps = self.apps.get_or_insert_with(sash_ui::apps::Apps::scan);
-        if sash_ui::apps::built_in_installed("sash-gallery") {
-            apps.add_gallery();
-        }
-        let lists = sash_ui::recent_files::mimeapps_lists();
+        let lists = self.lists();
+        let apps = self.apps();
         apps.gallery.is_some()
             && sash_ui::recent_files::default_app(apps, mime, &lists) == apps.gallery
+    }
+
+    /// Fixed apps and mimeapps lists (tests: no machine's apps or the user's lists).
+    pub fn with_apps(mut self, apps: sash_ui::apps::Apps, lists: Vec<PathBuf>) -> Self {
+        self.apps = Some(apps);
+        self.apps_fixed = true;
+        self.lists = Some(lists);
+        self
     }
 
     /// The token for an open arrived: starts the app.
@@ -1298,8 +1357,8 @@ impl FilesApp {
             // (known limit).
             return;
         };
-        let apps = self.apps.get_or_insert_with(sash_ui::apps::Apps::scan);
-        let lists = sash_ui::recent_files::mimeapps_lists();
+        let lists = self.lists();
+        let apps = self.apps();
         if let Some(app) = sash_ui::recent_files::default_app(apps, &item.mime, &lists) {
             sash_ui::apps::launch_with(&apps.entries[app], &[path], Some(&token));
         }
