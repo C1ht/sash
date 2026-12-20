@@ -29,6 +29,7 @@ enum Op {
     Focus(u32),
     Popup(usize),
     Copy(usize),
+    Clear(usize),
     Paste(usize),
     DragStart(usize),
     PointerTo(f64, f64),
@@ -45,6 +46,7 @@ fn op() -> impl Strategy<Value = Op> {
         2 => prop_oneof![Just(H), Just(J), Just(K), Just(L)].prop_map(Op::Focus),
         1 => i.clone().prop_map(Op::Popup),
         2 => i.clone().prop_map(Op::Copy),
+        1 => i.clone().prop_map(Op::Clear),
         2 => i.clone().prop_map(Op::Paste),
         2 => i.clone().prop_map(Op::DragStart),
         3 => (0.0..800.0f64, 0.0..600.0f64).prop_map(|(x, y)| Op::PointerTo(x, y)),
@@ -68,6 +70,21 @@ fn check(server: &Remote) {
         let pointer = state.seat.get_pointer().unwrap();
         if state.clipboard.drag.is_some() {
             assert!(pointer.is_grabbed(), "a drag holds the pointer grab");
+        }
+        // One selection at most: a live source, an X11 one or the kept copy.
+        let clipboard = &state.clipboard;
+        let live = [
+            clipboard.wayland_selection().is_some(),
+            clipboard.x11_selection().is_some(),
+            clipboard.has_kept_selection(),
+        ];
+        assert!(live.iter().filter(|l| **l).count() <= 1, "one selection");
+        // A standby copy only beside a live source.
+        if clipboard.keeper.standby().is_some() {
+            assert!(
+                clipboard.wayland_selection().is_some(),
+                "standby without a source"
+            );
         }
     });
 }
@@ -121,6 +138,29 @@ fn run(ops: Vec<Op>) {
                 }
                 Op::Copy(i) if n > 0 => {
                     clients[i % n].c.copy(&[TEXT], b"data".to_vec());
+                }
+                Op::Clear(i) if n > 0 => {
+                    let k = i % n;
+                    let focused = clients[k].id;
+                    let has_focus = {
+                        let (tx, rx) = std::sync::mpsc::channel();
+                        server.on_server(move |h| {
+                            let _ = tx.send(h.keyboard_focus() == Some(focused));
+                        });
+                        rx.recv().unwrap()
+                    };
+                    clients[k].c.clear_selection();
+                    if has_focus {
+                        // A clear by the focused client never leaves a kept copy.
+                        server.on_server(|h| {
+                            let clipboard = &h.server.state.clipboard;
+                            assert!(!clipboard.has_kept_selection(), "kept after a clear");
+                            assert!(
+                                clipboard.keeper.standby().is_none(),
+                                "standby after a clear"
+                            );
+                        });
+                    }
                 }
                 Op::Paste(i) if n > 0 => {
                     let k = i % n;

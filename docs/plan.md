@@ -226,7 +226,7 @@ Proposals (no work until approved):
     - If built later: the same focus rule as the clipboard (offered only to the keyboard-focused client, no data-control).
 
 - **After M10 (owner):** decisions confirmed (MIME name limits, close/swap/quit cancel a drag, reused sources accepted). New process rule for networked and crash-reporting clients and for clients that show device names (CLAUDE.md, enforced in tools/). Investigate only: the nested window stops drawing once Firefox runs (lost EGL context).
-- **Known limit: the clipboard empties when its source closes.** sash-wm passes the reader's fd to the source client and keeps no copy, so once the copying app closes, there is nothing to paste. Options (none built; owner decides):
+- **Known limit: the clipboard empties when its source closes.** Superseded (owner, 2026-12-20): option 2, widened to one image type, is built ("Clipboard keeping, as built" below). Kept as the record: sash-wm passes the reader's fd to the source client and keeps no copy, so once the copying app closes, there is nothing to paste. Options (none built; owner decides):
   1. Keep as is. For: sash-wm never sees a payload (the M10 rule holds), no memory or privacy cost, the standard Wayland behaviour. Against: copy, close the app, paste gives nothing (surprises users coming from desktops with a clipboard keeper).
   2. A small compositor-side keeper for text only: when the source goes away, sash-wm has already read the text types (bounded size) and serves them itself. For: the common case (copy text, close the app) works with nothing to install. Against: breaks the current rule that sash-wm never reads a payload; the compositor holds copied passwords in its memory (they outlive the app, and a debug build's recorder must be proven never to see them); a read can block or be slow (needs a bounded async reader and limits); MIME choice and size limits become policy.
   3. A separate opt-in clipboard app (a sash-ui client) that copies the selection when its source goes away. For: sash-wm stays payload-free; users who want history opt in; it can show and clear what it keeps (no hidden state). Against: it needs a way to read the selection without keyboard focus, which is exactly the data-control access M10 refused, unless a narrower native Sash protocol grants it to that one first-party app; one more app to build.
@@ -235,8 +235,60 @@ Proposals (no work until approved):
     keep the clipboard; why a Wayland keeper must read on every copy (nothing can be read once the source is
     gone). Recommended: sash-wm keeps one text type (else one image type) of each selection, read eagerly through
     non-blocking pipes (text 4 MiB, images 32 MiB, 5 s deadlines), never for sources offering
-    x-kde-passwordManagerHint, never file lists, memory only; served once the source has gone. Waiting for the
-    owner's answers (8 questions in the report); nothing built.
+    x-kde-passwordManagerHint, never file lists, memory only; served once the source has gone. Answered by the
+    owner (2026-12-20): option a with all 8 recommended answers; built (below).
+- **Clipboard keeping, as built (owner, 2026-12-20).** docs/clipboard-investigation.md option a, the 8 answers as
+  recommended. sash-wm/src/data_device/keeper.rs; the swap in data_device/mod.rs; X11 through
+  xwayland_clipboard.rs.
+  - What is read: at set_selection (also the shell's screenshot selection and an X11 app's CLIPBOARD), one
+    type: the first of `text/plain;charset=utf-8`, `text/plain`, `UTF8_STRING` the source offers, else (only
+    with no text) the first of `image/png`, `image/jpeg`, `image/webp`, `image/gif`, `image/bmp`. Never read: a
+    source offering `x-kde-passwordManagerHint` (presence only, its value is never read); every other type
+    (rich text, `text/uri-list`, `x-special/gnome-copied-files`, TIFF, SVG). A Files copy offering paths as text
+    keeps that text. Kept text is offered back under the text names the source offered (the same bytes); an
+    image under its one type.
+  - Constants: text cap 4 MiB, image cap 32 MiB (exactly the cap is kept; one byte more keeps nothing, never a
+    cut copy); read deadline 5 s; serve deadline 5 s per reader; 64 KiB read or written per wake-up; one read at
+    a time (a new selection or a clear cancels it); 16 copy-time reads per client per second (the M10
+    ReceiveRate; every X11 app counts as one client); 4 serves at once (a fifth reader's fd is closed at once).
+  - Never blocking: the source's pipe end is non-blocking and a calloop Generic source; a calloop timer holds
+    the deadline; serving makes the reader's fd non-blocking and writes it on readiness (an fd that cannot be
+    polled, a regular file, is refused). A partial, over-cap, failed or timed-out read keeps nothing; a source
+    that goes away before its end of file keeps nothing.
+  - The swap: a complete copy waits as the standby of the live selection. When the source is destroyed or its
+    client disconnects (`source_gone`), or the X11 owner goes away (`cleared_selection`, also when Xwayland
+    exits; X11 cannot tell an owner that quit from one that cleared, so both keep the copy), the standby becomes
+    the selection in the same function: the focused client is offered it at once (offers carry a number like
+    X11 offers; one counter for both). A new copy or a clear by the focused client drops it.
+  - Readers: the M10 rules unchanged: only the focused client is offered it and can read it; 16 live offers per
+    client, 16 receives per offer per second. X11: the kept copy is announced to X as the window manager's
+    while an X11 window has the keyboard and served into Smithay's pipe (the X11 bridge's shared rate).
+  - Memory: each copy lives in its own anonymous private mapping (`mmap` of the cap plus one byte,
+    MAP_NORESERVE, through `nix::libc`: no new crate or feature), marked MADV_DONTDUMP; reads go straight into
+    it (no other copy); a complete copy gives the unused tail back (`munmap`). Dropping it (replaced, cleared,
+    superseded, at exit) zeroes it (`fill(0)` and a compiler fence, before munmap). A paste still being
+    written holds its copy until it ends (at most 5 s). Never on disk; no history; no setting.
+  - Lock: kept while locked and offered to nobody (focus is nobody's); after unlocking the focused client is
+    offered it again.
+  - Recorder: `selection_kept` (reason `complete` when read, `takeover` when it becomes the selection) and
+    `selection_not_kept` (reason `hint`, `type`, `size`, `timeout`, `gone`, `rate`, `replaced`, `error`); debug
+    log lines with the same words; never MIME names, sizes or bytes.
+  - Tests (sash-wm/src/tests/clipboard_keep.rs, xwayland.rs, clipboard_props.rs, record.rs, keeper.rs): copy,
+    quit, paste for text (both names) and an image; text wins over an image; the never-kept cases (the source is
+    never asked); caps (over keeps nothing, the source still serves its whole copy while alive; exactly the cap
+    is kept; a source writing forever is cut at the cap); a source that never writes or never closes (deadline);
+    one dying mid-copy; replaced and cleared copies dropped; the rate (16 started, 4 refused at a fixed clock);
+    1000 copies in a second (16 reads started, 984 refused; event-loop iterations p99 about 1 ms, max 1.2 ms);
+    a 32 MiB copy read and served (about 15 ms each; iterations max 2 ms, the harness's dispatch timeout); the
+    reader limits (MAX_SERVES, the serve deadline, focus); the lock; an X11 copy kept after the X11 app quits and
+    a kept copy pasted into X11 (real Xwayland); property tests (one selection at most, a standby only beside a
+    live source, no kept copy after a clear; and the type choice); the buffer is zeroed after a wipe; the M10
+    marker test covers kept text and image bytes and checks the keeper's events carry only a reason.
+  - Known limits: the copy can be swapped out like any memory (no mlock); X11 image copies make Smithay look up
+    the type's atom with a synchronous request to Xwayland (as an X11 paste already did); a source writing its
+    whole copy and exiting in the same instant can lose the copy if sash-wm sees the disconnect before the end
+    of file; rich text and file lists end with their app; images over 32 MiB and text over 4 MiB end with their
+    app; an X11 owner clearing CLIPBOARD on purpose is treated like one that quit.
 - **M11 Cursor themes and xdg-decoration: investigate and propose first.** Rules: CLAUDE.md ("Cursor themes, xdg-decoration (M11)"). Report: docs/m11-investigation.md. No implementation; waiting for the owner.
   - Nested window going blank: the swap fails (Smithay recreates the EGL window surface, eglCreateWindowSurface gives EGL_BAD_ALLOC, reported as "context lost") in about half the runs with GPU Firefox, also before M10; the nested backend then never draws again. Neither backend recreates its renderer; a recovery rule is proposed.
   - Cursor themes: proposal: the system's Adwaita (Debian adwaita-icon-theme 48.1, CC-BY-SA-3.0 or LGPL-3, all 36 shapes, sizes 24 to 96), not bundled, size 24, built-in arrow as fallback, xcursor 0.3.11 as a direct dependency (to approve) or an own parser.
@@ -845,6 +897,7 @@ The report is docs/m19-investigation.md: tables A to E and eight questions for t
   - **sash-settings** (new crate, approved by name after M16): one window (960 x 640, at least 720 x 480), a sidebar plate of pages (Appearance, Desktop, Windows, Keyboard, Mouse and touchpad, About), each setting a picker (title 17 px, description 13 px secondary, choices as buttons, the chosen one the accent button), changes sent through `sash_settings_v1` and shown at once, nothing to save or confirm, Escape or the bar's close quits. Appearance (appearance, accent, the dim), Desktop (dock position; the wallpaper: Default plus PNG and SVG files found under /usr/share/backgrounds, /usr/share/wallpapers and ~/Pictures, at most 48, names as client text), Windows (default mode, focus follows the pointer), Keyboard (layout: a search over xkb's evdev.lst, the current one marked; repeat delay and rate), Mouse and touchpad (speed, natural scrolling, tap to click, cursor size), About. It follows the theme it sets. Started only by sash-wm (`start_settings`: the launcher's Settings pill and tile), with the settings role.
   - **Tests:** `settings_opens_a_window_and_a_click_changes_a_setting` (the real app on the settings role in the harness: a window, values from sash-wm, a click on "Light" changes sash-wm's appearance); goldens of the Appearance and Mouse and touchpad pages (dark, scale 1, looked at); the xkb list parser.
   - **Known limit:** the AccessKit adapter (Q2): the semantics tree and keyboard navigation are there, a screen reader cannot read them yet.
+  - Investigation (owner asked, 2026-12-20): docs/accessibility-investigation.md. How Orca works on Wayland (AT-SPI on the a11y bus; its keys through the compositor's `org.freedesktop.a11y.KeyboardMonitor`, which libatspi 2.56 and Orca 48 in trixie use); AccessKit 0.25 / accesskit_unix 0.24.2 on the zbus 5.19 Sash pins (17 new crates, all on deny.toml's list; one idle thread per process until a screen reader turns `IsEnabled` on); what sash-ui's tree lacks (stable ids, roles, states, actions, text runs). Recommended: AccessKit in sash-ui; the shell serves the key monitor, only to the Orca sash-wm started (pidfd check), no printable keys while locked or in a first-party password field; a screen reader keybind (Super+Alt+S, also while locked) and an `accessibility.screen_reader` setting; steps A1 (Settings and the launcher) to A5 (the greeter). Waiting for the owner's answers (9 questions); nothing built.
 - [ ] D8 snapped groups in floating mode (not started)
 - [ ] D9 blur, shadows, grain (investigate first; not started)
 - [x] D10 proof in the VM (tools/vm/desktop.py, release builds from the trixie container, the shell and Settings installed root-owned in the guest's /usr/bin): 7 of 7 checks: sash-wm starts the shell with the shell role and it keeps running; Super+Space, typing "foot" and Enter start foot from its desktop entry with a shell activation token; the launcher's Settings pill starts Settings with the settings role; the keyboard (Tab, Tab, Right, Enter) chooses Light and sash-wm keeps it in its 0600 state file; after a session restart the shell starts again and the setting holds. Screendumps looked at (wallpaper and dock; the launcher with results; foot with the dock's pill; Settings; light applied live to windows, dock and wallpaper; light after the restart). **Hardware unverified** until the owner runs it.
@@ -5762,9 +5815,9 @@ per-display page) is not started; it needs its design values first (question 11)
 
 ## Multi-monitor M4, as built (2026-12-20)
 
-docs/multi-monitor-plan.md section 5, M4.1 and M4.2. M4.3 (the dock menu's "Move to
-display N") is not built: it adds a row to the dock app menu, which matches mockup 52,
-so it waits for the owner; the dock's workspace chips per monitor were built in M1.8b.
+docs/multi-monitor-plan.md section 5, M4.1 and M4.2; M4.3 (the dock menu's "Move to
+display N") was built after the owner approved it (2026-12-20, below); the dock's
+workspace chips per monitor were built in M1.8b.
 Built and tested headless only (nothing on a real display, no DRM).
 
 ### sash-wm (M4.1)
@@ -5839,4 +5892,44 @@ Built and tested headless only (nothing on a real display, no DRM).
 - The dock side picker leaves shared sides out of its list (menus have no disabled
   rows); the plan said "greyed out".
 - An arrangement change is not on the trial (decided here, for the owner).
-- Move to display N (M4.3) is not built.
+
+### Follow-ups (owner, 2026-12-20), as built
+
+- Unselected displays in the arrangement: the page surface inside a 1 px ring of the
+  tertiary token (was the pressed overlay and the hairline, 1.17:1 and 1.21:1 against
+  the light card; 1.27:1 and 1.15:1 dark). The ring against the card: 5.61:1 light
+  (#5A636A on #F3F5F7), 4.07:1 dark (#838688 on #22282C); a unit test keeps it at 3:1 or
+  more in both appearances. Six goldens re-blessed (two and three displays).
+- Move to display N (M4.3): the dock app menu's single-window rows (app tile with one
+  window, a window's own tile), after Move to workspace, one per display but the
+  window's own (Shell::other_displays: two or more outputs, numbered and with their
+  workspaces told), by number. No protocol change: the row sends
+  sash_shell_output_v1.move_to_workspace on that display's object with its shown
+  workspace. sash-wm's cross-monitor move there now shifts a floating window by the
+  usable areas' offset (as mod+Shift+arrows, M1.4) instead of keeping its global place
+  (which left it on the monitor it came from, held only by the visibility rule); a
+  tile goes in by the insertion rule with no point (the focused tile there). The menu's
+  "Move to workspace N" on another dock gets the same fix. Minimized windows stay
+  minimized, a fullscreen one stays fullscreen there (it replaces that monitor's), a
+  dialog goes with its parent's family (what the workspace rows did; mod+Shift+arrows
+  still refuses those three). Tests: menu unit tests, a golden
+  (dock-menu-displays-{dark,light}-x1), multi_monitor
+  `move_to_display_sends_a_window_to_another_monitors_shown_workspace` (three outputs),
+  shell_monitors `the_dock_menu_moves_a_window_to_the_other_display` (the real shell:
+  rows, keyboard choice, the move, then display 1 offered).
+- The dock over fullscreen while the launcher is open: while the launcher (the shell's
+  layer surface with a dismiss grab) is mapped on a monitor showing a fullscreen
+  window, that monitor's dock (the shell's top-layer "dock") is drawn above the
+  fullscreen window with its blur, below the overlay layer, and hit-tested there
+  (`Sash::dock_lifted`, render.rs, layer_above). Nothing is laid out again, fullscreen
+  stays, no zone changes; other monitors unchanged; never while locked. With
+  `dock.autohide` the launcher already holds its dock shown. Tests: launcher_dock.rs
+  (two monitors with a fullscreen window each; hit-testing and the lifted flag; the
+  harness draws nothing, so the drawing order itself is checked only by reading).
+- A press on the dock while the launcher is open goes through: sash-wm's dismiss grab
+  lets a press on the shell's dock reach it (the grab stays; protocol text updated, no
+  version change); the shell closes the launcher on that press and the release does
+  what the dock does (calendar, quick settings, tray, chips, tiles); the launcher's own
+  tile only closes it (the click that closed it does not reopen it). A press elsewhere
+  still only closes it. Tests: launcher_dock.rs (clock, status area, an app tile, the
+  launcher tile, a press elsewhere).

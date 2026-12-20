@@ -60,7 +60,8 @@ Compositor-level data only, kept in a 60-second ring buffer in memory:
   replay with no gap);
 - clipboard and drag and drop (M10): `selection_set` and `selection_cleared` (with the
   window and a reason), `dnd_start`, `dnd_drop` (window, action) and `dnd_cancel` (a
-  reason); never MIME type names, sizes or the data itself;
+  reason); the clipboard keeper's `selection_kept` and `selection_not_kept` (a reason
+  word only, owner 2026-12-20); never MIME type names, sizes or the data itself;
 - frames: start and end, page flip completed, whether the cursor went to the hardware
   cursor plane, was composited or was hidden (`frame_end`, field `cursor`); on DRM a
   `cursor_path` event each time that changes (`path`, and the `before` path);
@@ -151,6 +152,11 @@ README and a test like `the_owners_nvidia_session_replays` in
 `sash-wm/src/tests/replay.rs`.
 
 ## Known limit: the clipboard empties when its source closes
+
+Superseded (owner, 2026-12-20): sash-wm keeps one text (else one image) type of each copy
+and serves it after the copying app closes (docs/plan.md, "Clipboard keeping, as built");
+the recorder logs `selection_kept` with the reason "takeover" then, not
+`selection_cleared`. Kept as the record:
 
 Not a recorder matter, but a question that comes up when reading bundles: after the app
 that copied something closes, there is nothing to paste. sash-wm passes the reader's

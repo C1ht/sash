@@ -100,7 +100,11 @@ change this file without the owner's approval.
     gap). At other `dock.icon_size` values the zone is the icon
     + 55; with `dock.autohide` on the dock reserves none: it slides across its
     edge only (drawn by sash-wm), a 1 px edge strip brings it back, and it never
-    comes over a fullscreen window (owner, 2026-12-16).
+    comes over a fullscreen window (owner, 2026-12-16), except while the
+    launcher is open on that monitor: then that monitor's dock (with its
+    blur) is drawn and hit above the fullscreen window, below the overlay
+    layer, without ending fullscreen or laying anything out again; never
+    while locked (owner, 2026-12-20).
   - Unfocused windows are dimmed: 14% in the dark theme, 4% in the light
     theme.
 - Two new settings on the closed list (see "Settings and
@@ -1753,12 +1757,16 @@ change this file without the owner's approval.
   without keyboard focus gets no selection offer, and a receive request
   on any offer from a client without keyboard focus is refused (the fd
   is closed at once). No client can read the clipboard otherwise.
-- The selection survives its source losing focus. It ends when replaced,
-  cleared, or when its source is destroyed or its client disconnects;
-  then the focused client is told there is no selection.
+- The selection survives its source losing focus. It ends when replaced
+  or cleared. When its source is destroyed or its client disconnects (or
+  the X11 owner goes away), its complete kept copy takes its place in the
+  same step; with none, the focused client is told there is no selection.
 - Transfers go through client pipes: a receive request's fd is passed to
   the source client's send event and sash-wm closes its copy. sash-wm
-  never reads, writes or waits on a payload and never blocks on one.
+  never blocks on a payload. The one exception is the clipboard keeper
+  (owner, 2026-12-20; "Clipboard keeping"): it reads one type of each
+  selection eagerly and serves it after the source has gone, through
+  non-blocking pipes with caps and deadlines.
 - Limits (constants, owner, M10). Beyond a limit the excess is ignored
   and logged at debug level; no client is disconnected for it:
   - 32 MIME types per source; a MIME string of at most 256 bytes; at
@@ -1807,7 +1815,8 @@ change this file without the owner's approval.
   limit). Copy and paste work between sash-wm's own clients only.
 - Debug recorder (owner, M10): `selection_set`, `selection_cleared`,
   `dnd_start`, `dnd_drop` and `dnd_cancel` events with window ids and
-  the action only; never MIME names, sizes or payloads. A test puts a
+  the action only; `selection_kept` and `selection_not_kept` with a
+  reason word only (owner, 2026-12-20); never MIME names, sizes or payloads. A test puts a
   marker in a copied payload and in a MIME name and proves it is in no
   bundle file, screenshots and log included.
 - VM scenario: copy and paste between two clients on DRM with
@@ -1817,9 +1826,25 @@ change this file without the owner's approval.
   focus keybinds; a reused source is accepted. The used_source change
   was made together with the code (commit 78558ed), from the by-hand
   run, not in a rules commit first.
-- Known limit (owner, after M10): the clipboard is empty once its source
-  client closes (sash-wm keeps no copy; it never reads payloads). The
-  options are in docs/plan.md and docs/DEBUG.md; none is built.
+
+## Clipboard keeping (owner, 2026-12-20)
+
+- docs/clipboard-investigation.md option a, all 8 answers as recommended. At set_selection
+  sash-wm reads one type: `text/plain;charset=utf-8`, `text/plain`, `UTF8_STRING` (first
+  offered), else only with no text one of `image/png`, `image/jpeg`, `image/webp`,
+  `image/gif`, `image/bmp`. Never: a source offering `x-kde-passwordManagerHint` (presence
+  only), file lists (`text/uri-list`, `x-special/gnome-copied-files`), rich text, TIFF, SVG.
+- Caps: text 4 MiB, images 32 MiB (over keeps nothing). Read and serve deadlines 5 s; 64 KiB
+  per wake-up; one read at a time (a new copy cancels it); 16 copy-time reads per client per
+  second; 4 serves at once. The main loop never waits: non-blocking pipes on calloop; a
+  partial, over-cap, timed-out read, or one whose source died, keeps nothing.
+- Readers keep the M10 rules; kept while locked, offered to nobody. X11 copies kept through
+  the bridge's pipe; a kept copy is announced to X11 only while an X11 window has the
+  keyboard.
+- Memory only (an anonymous mapping marked MADV_DONTDUMP), zeroed when dropped (a paste
+  still being written holds it at most 5 s); never on disk; no setting; no history.
+- Known limits: no mlock; an X11 owner clearing on purpose counts as gone; rich text, file
+  lists and copies over the caps end with their app.
 
 ## Cursor themes, xdg-decoration (M11): investigate and propose first
 
@@ -2362,10 +2387,8 @@ change this file without the owner's approval.
 - Accessibility (owner): roles, labels, states and the focus model are
   part of sash-ui from day one. Every interactive widget has an
   accessible name (a test fails otherwise). Full keyboard navigation
-  with a defined focus order. The AccessKit adapter is a known limit,
-  decided before the Settings app. docs/v1.md has a candidate gate
-  (owner's decision pending): a screen reader is usable for the shell
-  and Settings.
+  with a defined focus order. The AccessKit adapter: approved, see
+  "Accessibility (owner, 2026-12-20)".
 - Input methods (owner): no IME in v1 (known limit, decided with the IME
   trust question). Dead keys and compose work in text fields; the test
   comes with the text field.
@@ -2835,11 +2858,19 @@ change this file without the owner's approval.
 - Settings > Displays: one display looks as before; with several, the arrangement drawn to
   scale (click, drag with snapping, arrow keys), Main display, Dock position (free sides
   only), Default layout, per display Resolution, Refresh rate, Scale, Orientation. Values:
-  docs/design.md "Displays, several" (PROPOSAL). Not built: "Move to display N" in the dock
-  menu (M4.3, waits on the owner: mockup 52). Open (owner): stronger unselected displays in
-  light mode.
-- Clipboard keeping: docs/clipboard-investigation.md written (2026-12-20), not decided, not
-  built.
+  docs/design.md "Displays, several" (PROPOSAL). Unselected displays in the arrangement are
+  the page surface inside a 1 px tertiary ring (at least 3:1 against the card in both
+  appearances; owner, 2026-12-20).
+- The dock menu has "Move to display N" for a single window with several monitors (every
+  display but its own, by number), sent as sash_shell_output_v1.move_to_workspace with that
+  display's shown workspace; a floating window keeps its place in the usable area, a tile
+  goes in by the insertion rule; minimized, fullscreen and dialog windows move as with
+  "Move to workspace" (owner, 2026-12-20).
+- A press on the dock while the launcher is open closes the launcher and does what it does
+  on the dock (the launcher's own tile only closes it); sash-wm's dismiss grab lets presses
+  on the shell's dock through. A press elsewhere still only closes the launcher (owner,
+  2026-12-20).
+- Clipboard keeping: built (see "Clipboard keeping").
 
 ## Drives everywhere (owner, 2026-12-19)
 
@@ -2993,6 +3024,8 @@ change this file without the owner's approval.
   - scroll speed, `pointer.scroll_speed` (50, 75, 100, 150, 200, 300 percent; default
     100; owner, 2026-12-19): sash-wm scales every client's scrolling (wheel and
     touchpad), Sash's apps, other apps and X11 apps alike; mod+scroll reads it unscaled
+  - the screen reader, `accessibility.screen_reader` (on, off; default off; owner,
+    2026-12-20, "Accessibility")
   - per-app notification rules, `notifications.apps` (`id=panel|off`, comma-separated,
     ids ascending, at most 34 apps and 2048 bytes; the default, toasts, never stored;
     owner, 2026-12-16)
@@ -3006,6 +3039,30 @@ change this file without the owner's approval.
   size: medium 24 (default), large 36, extra large 48) joins
   the closed settings list when the settings protocol is built; no
   input setting exists before then.
+
+## Accessibility (owner, 2026-12-20)
+
+- docs/accessibility-investigation.md, all nine answers as recommended. accesskit_unix
+  (default features off, `async-io`, on the pinned zbus) and its 17 new crates are approved
+  in sash-ui: every sash-ui app connects to the session bus for accessibility (sash-wm
+  never does). One adapter per window and layer surface; idle until a screen reader turns
+  `org.a11y.Status.IsEnabled` on.
+- New setting `accessibility.screen_reader` (on, off; default off) and a Settings >
+  Accessibility page; Super+Alt+S starts and stops the screen reader, also while locked.
+- Keys for the screen reader (org.freedesktop.a11y.KeyboardMonitor) are served by sash-shell,
+  mirrored to sash-wm over sash_shell_v1, and given only to the /usr/bin/orca sash-wm started
+  (on the fixed list, unprivileged; checked by pidfd). No printable keys while locked or in a
+  first-party password field. Order: VT switch, quit and recovery keys, then the screen
+  reader's grabs, then Sash's keybinds, then the client. Never recorded.
+- The lock screen is exposed as drawn (the password field a PasswordInput holding only the
+  bullets; other monitors' lock clocks only the clock and date). Consent controls refuse
+  AT-SPI actions (keyboard and pointer only). The greeter is not accessible until A5.
+- Steps A1 (Settings and the launcher), A2 (the key path, starting Orca), A3 (the rest of the
+  shell), A4 (text and the other apps), A5 (the greeter, investigated first); a report and a
+  STOP after each. Tests use private buses only.
+- docs/v1.md gate: "Orca reads and operates the shell, Settings and the lock screen by
+  keyboard alone: every control has a role, a name and its state, focus is followed, Orca's
+  own commands work, and the screen can be unlocked with it."
 
 ## Frame callbacks
 

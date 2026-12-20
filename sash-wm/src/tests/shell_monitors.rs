@@ -401,3 +401,142 @@ fn identify_shows_each_monitor_its_own_number() {
         wait_shown(&mut rt, &server, "identify", &[0, 1]);
     });
 }
+
+/// The dock menu's "Move to display N" (owner, 2026-12-20): with two monitors a
+/// window's menu offers the other display only (by number); choosing it moves the
+/// window to that monitor's shown workspace; then its menu offers display 1.
+#[test]
+fn the_dock_menu_moves_a_window_to_the_other_display() {
+    use sash_shell::{dock::Item, menu::Action};
+    use smithay::backend::input::KeyState;
+    let tap = |server: &Remote, key: u32| {
+        server.on_server(move |h| {
+            h.key(key, KeyState::Pressed);
+            h.key(key, KeyState::Released);
+        });
+    };
+    let mut harness = two();
+    let stream = harness.server.state.privileged_connection_for_tests();
+    let socket = harness.socket_path();
+    harness.run_with_remote(move |server| {
+        let mut rt = shell(stream);
+        pump(&mut rt, "two docks", |rt| {
+            let docks = rt.app().docks_for_tests();
+            docks.len() == 2
+                && docks
+                    .iter()
+                    .all(|(_, s)| s.is_some_and(|s| rt.size(s).is_some()))
+        });
+        wait_shown(&mut rt, &server, "dock", &[0, 1]);
+        server.on_server(|h| h.pointer_to(400.0, 300.0));
+        let mut app = TestClient::connect(&socket);
+        let _w = app.map_window();
+        let identifier = {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                rt.dispatch(Some(Duration::from_millis(5))).expect("shell");
+                let found = rt.app().dock().items().iter().find_map(|i| match i {
+                    Item::Window(id) => Some(id.clone()),
+                    _ => None,
+                });
+                if let Some(id) = found
+                    && !rt.app().other_displays(&id).is_empty()
+                {
+                    break id;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "the window's tile and its monitor"
+                );
+            }
+        };
+        let outputs = rt.app().docks_for_tests();
+        let second = outputs[1].0.expect("monitor 1's output");
+        assert_eq!(rt.app().other_displays(&identifier), vec![(2, second)]);
+
+        // Its tile's menu on monitor 0's dock: "Move to display 2" only.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            for _ in 0..20 {
+                rt.dispatch(Some(Duration::from_millis(5))).expect("shell");
+            }
+            let dock = dock_on_monitor(&server, 0);
+            let (x, y) = {
+                let shell = rt.app();
+                let ui = &shell.dock().ui;
+                let item = Item::Window(identifier.clone());
+                let node = ui
+                    .tree()
+                    .order()
+                    .into_iter()
+                    .find(|n| shell.dock().item(*n) == Some(&item))
+                    .expect("the window's tile");
+                let r = ui.tree().get(node).unwrap().rect();
+                (
+                    f64::from(dock.x + r.x + r.w / 2),
+                    f64::from(dock.y + r.y + r.h / 2),
+                )
+            };
+            server.on_server(move |h| {
+                h.pointer_to(x, y);
+                h.button(crate::seat::BTN_RIGHT, ButtonState::Pressed);
+                h.button(crate::seat::BTN_RIGHT, ButtonState::Released);
+            });
+            let until = Instant::now() + Duration::from_secs(1);
+            while Instant::now() < until && rt.app().menu.is_none() {
+                rt.dispatch(Some(Duration::from_millis(5))).expect("shell");
+            }
+            if rt.app().menu.is_some() {
+                break;
+            }
+            assert!(Instant::now() < deadline, "the menu opened");
+        }
+        for _ in 0..20 {
+            rt.dispatch(Some(Duration::from_millis(5))).expect("shell");
+        }
+        let actions = rt.app().menu.as_ref().unwrap().actions();
+        let moves: Vec<&Action> = actions
+            .iter()
+            .filter(|a| matches!(a, Action::MoveToDisplay(..)))
+            .collect();
+        assert_eq!(
+            moves,
+            vec![&Action::MoveToDisplay(identifier.clone(), second)],
+            "{actions:?}"
+        );
+        // Chosen by keyboard (Down to its row, Enter).
+        let wanted = Action::MoveToDisplay(identifier.clone(), second);
+        let target = rt.app().menu.as_ref().and_then(|m| m.node_of(&wanted));
+        for _ in 0..34 {
+            if rt.app().menu.as_ref().and_then(|m| m.ui.focused()) == target {
+                break;
+            }
+            let before = rt.app().menu.as_ref().and_then(|m| m.ui.focused());
+            tap(&server, super::harness::keys::DOWN);
+            pump(&mut rt, "the focus moved", |rt| {
+                rt.app().menu.as_ref().and_then(|m| m.ui.focused()) != before
+            });
+        }
+        assert_eq!(
+            rt.app().menu.as_ref().and_then(|m| m.ui.focused()),
+            target,
+            "the row has the focus"
+        );
+        tap(&server, super::harness::keys::ENTER);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while ask(&server, |h| h.server.state.windows.monitor_of(WindowId(1))) != Some(1) {
+            assert!(Instant::now() < deadline, "the window on monitor 1");
+            rt.dispatch(Some(Duration::from_millis(5))).expect("shell");
+        }
+        // Its menu now offers display 1.
+        let first = outputs[0].0;
+        pump(&mut rt, "display 1 offered", |rt| {
+            rt.app()
+                .other_displays(&identifier)
+                .iter()
+                .map(|(n, o)| (*n, Some(*o)))
+                .collect::<Vec<_>>()
+                == vec![(1, first)]
+        });
+    });
+}

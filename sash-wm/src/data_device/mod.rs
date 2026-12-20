@@ -6,15 +6,20 @@
 //!
 //! The selection is offered only to the client with keyboard focus, and only that
 //! client can read it. Payloads go from the source client to the reading client
-//! through the reader's pipe; sash-wm passes the fd on and never reads, writes or waits
-//! on it. Nothing here is recorded beyond the fact that a selection or drag happened.
+//! through the reader's pipe; sash-wm passes the fd on and never waits on it. The one
+//! exception is the clipboard keeper (keeper.rs, owner 2026-12-20): it reads one text
+//! (else one image) type of each selection without blocking and serves that copy once
+//! the source has gone. Nothing here is recorded beyond the fact that a selection or
+//! drag happened, and whether (with a reason word) a copy was kept.
 
 mod drag;
+pub mod keeper;
 pub mod limits;
 
 use std::{
     collections::HashMap,
     os::fd::AsFd,
+    rc::Rc,
     sync::Mutex,
     time::{Duration, Instant},
 };
@@ -32,7 +37,10 @@ use smithay::reexports::wayland_server::{
 };
 
 pub use self::drag::Drag;
-use self::limits::{MAX_OFFERS_PER_CLIENT, MimeList, ReceiveRate};
+use self::{
+    keeper::{Keeper, Kept, NotKept, Origin, RateKey},
+    limits::{MAX_OFFERS_PER_CLIENT, MimeList, ReceiveRate},
+};
 use crate::{layout::WindowId, state::Sash};
 
 /// The version advertised (CLAUDE.md: version 3).
@@ -47,6 +55,13 @@ pub struct DataDevices {
     /// Or an X11 app's selection (xwayland_clipboard.rs): its MIME types and a number
     /// that tells its offers from those of earlier X11 selections.
     x11_selection: Option<(MimeList, u64)>,
+    /// Or the kept copy of a selection whose source has gone (keeper.rs), with its
+    /// number (like an X11 selection's).
+    kept: Option<(Rc<Kept>, u64)>,
+    /// Numbers of X11 selections and kept copies (one counter for both).
+    generation: u64,
+    /// The clipboard keeper.
+    pub keeper: Keeper,
     /// The client with keyboard focus (the only one offered the selection).
     focus: Option<ClientId>,
     /// Live offers per client.
@@ -73,6 +88,9 @@ impl DataDevices {
             devices: Vec::new(),
             selection: None,
             x11_selection: None,
+            kept: None,
+            generation: 0,
+            keeper: Keeper::default(),
             focus: None,
             offers: HashMap::new(),
             drag: None,
@@ -81,6 +99,22 @@ impl DataDevices {
             #[cfg(test)]
             fake_now: None,
         }
+    }
+
+    /// Whether the selection is the kept copy of a gone source (tests).
+    #[cfg(test)]
+    pub fn has_kept_selection(&self) -> bool {
+        self.kept.is_some()
+    }
+
+    /// The kept copy serving as the selection, with its number.
+    pub fn kept_selection(&self) -> Option<(&Rc<Kept>, u64)> {
+        self.kept.as_ref().map(|(k, g)| (k, *g))
+    }
+
+    fn next_generation(&mut self) -> u64 {
+        self.generation += 1;
+        self.generation
     }
 
     fn now(&self) -> Duration {
@@ -121,6 +155,7 @@ impl DataDevices {
             client: client.id(),
             state: Mutex::new(OfferState::default()),
             x11: None,
+            kept: None,
         };
         let offer = client
             .create_resource::<WlDataOffer, OfferData, Sash>(dh, device.version(), data)
@@ -138,12 +173,14 @@ impl DataDevices {
         Some(offer)
     }
 
-    /// An offer of the X11 selection `generation` for `device` (the offer limit holds).
-    fn new_x11_offer(
+    /// An offer of the X11 selection or of the kept copy (`tag`) for `device`, with
+    /// `names` (the offer limit holds).
+    fn new_named_offer(
         &mut self,
         dh: &DisplayHandle,
         device: &WlDataDevice,
-        generation: u64,
+        names: Vec<String>,
+        tag: Tag,
     ) -> Option<WlDataOffer> {
         let client = device.client()?;
         let held = self.offers.entry(client.id()).or_default();
@@ -156,15 +193,22 @@ impl DataDevices {
             kind: OfferKind::Selection,
             client: client.id(),
             state: Mutex::new(OfferState::default()),
-            x11: Some(generation),
+            x11: match tag {
+                Tag::X11(g) => Some(g),
+                Tag::Kept(_) => None,
+            },
+            kept: match tag {
+                Tag::Kept(g) => Some(g),
+                Tag::X11(_) => None,
+            },
         };
         let offer = client
             .create_resource::<WlDataOffer, OfferData, Sash>(dh, device.version(), data)
             .ok()?;
         *held += 1;
         device.data_offer(&offer);
-        for name in self.x11_selection.as_ref()?.0.names() {
-            offer.offer(name.clone());
+        for name in names {
+            offer.offer(name);
         }
         Some(offer)
     }
@@ -203,13 +247,18 @@ impl DataDevices {
         }) {
             return;
         }
-        if source.is_none()
-            && let Some(generation) = self.x11_selection.as_ref().map(|(_, g)| *g)
-        {
-            if let Some(offer) = self.new_x11_offer(dh, device, generation) {
-                device.selection(Some(&offer));
+        if source.is_none() {
+            let named = match (&self.x11_selection, &self.kept) {
+                (Some((mimes, g)), _) => Some((mimes.names().to_vec(), Tag::X11(*g))),
+                (None, Some((kept, g))) => Some((kept.names().to_vec(), Tag::Kept(*g))),
+                (None, None) => None,
+            };
+            if let Some((names, tag)) = named {
+                if let Some(offer) = self.new_named_offer(dh, device, names, tag) {
+                    device.selection(Some(&offer));
+                }
+                return;
             }
-            return;
         }
         match source {
             Some(source) => {
@@ -221,6 +270,15 @@ impl DataDevices {
             None => device.selection(None),
         }
     }
+}
+
+/// A selection offer with no wl_data_source behind it.
+#[derive(Clone, Copy, Debug)]
+enum Tag {
+    /// The X11 selection with this number.
+    X11(u64),
+    /// The kept copy with this number.
+    Kept(u64),
 }
 
 /// What an offer is for.
@@ -278,6 +336,8 @@ pub struct OfferData {
     pub state: Mutex<OfferState>,
     /// An offer of the X11 selection with this number (xwayland_clipboard.rs).
     x11: Option<u64>,
+    /// An offer of the kept copy with this number (keeper.rs).
+    kept: Option<u64>,
 }
 
 #[derive(Debug)]
@@ -339,10 +399,13 @@ impl Sash {
 
     /// set_selection from `client` (checked for keyboard focus by the caller).
     fn set_selection(&mut self, source: Option<WlDataSource>) {
-        if let Some(old) = self.clipboard.selection.take()
-            && Some(&old) != source.as_ref()
-        {
-            old.cancelled();
+        let mut same = false;
+        if let Some(old) = self.clipboard.selection.take() {
+            if Some(&old) != source.as_ref() {
+                old.cancelled();
+            } else {
+                same = true;
+            }
         }
         #[cfg(feature = "debug-record")]
         if self.recorder.is_some() {
@@ -356,32 +419,76 @@ impl Sash {
                 record!(self, "selection_cleared", "reason" => "cleared");
             }
         }
-        self.clipboard.selection = source;
+        self.clipboard.selection = source.clone();
         self.clipboard.x11_selection = None;
+        // A new copy or a clear replaces the kept copy (dropped: zeroed).
+        self.clipboard.kept = None;
         let dh = self.display_handle.clone();
         self.clipboard.offer_selection(&dh);
         self.x11_clipboard_focus_changed();
+        // The same source set again keeps its read or its copy (Firefox does this).
+        if !same {
+            match source {
+                Some(source) => self.keep_wayland_selection(&source),
+                None => self.keeper_drop_live(NotKept::Replaced),
+            }
+        }
+    }
+
+    /// Starts keeping a Wayland selection: the source is asked for the kept type into
+    /// the keeper's pipe.
+    fn keep_wayland_selection(&mut self, source: &WlDataSource) {
+        let Some(client) = source.client() else {
+            self.keeper_drop_live(NotKept::Gone);
+            return;
+        };
+        let offered = source_data(source).mime_names();
+        if let Some((mime, fd)) = self.keeper_begin(
+            Origin::Wayland(source.id()),
+            &offered,
+            RateKey::Client(client.id()),
+        ) {
+            source.send(mime, fd.as_fd());
+            // sash-wm's copy of the write end closes here.
+        }
     }
 
     /// An X11 app's selection (`Some`: its MIME types, within the limits) or its end
     /// (`None`): the bridge (xwayland_clipboard.rs) checked the focus rule.
+    /// The end (`None`) is treated as the X11 owner going away: a complete kept copy
+    /// takes its place (X11 cannot tell an owner that quit from one that cleared).
     pub fn set_x11_selection(&mut self, mimes: Option<MimeList>) {
         if let Some(old) = self.clipboard.selection.take() {
             old.cancelled();
         }
-        let generation = self
-            .clipboard
-            .x11_selection
-            .as_ref()
-            .map_or(1, |(_, g)| g + 1);
-        self.clipboard.x11_selection = mimes.map(|m| (m, generation));
-        if self.clipboard.x11_selection.is_some() {
-            record!(self, "selection_set", "x11" => true);
-        } else {
-            record!(self, "selection_cleared", "reason" => "x11 cleared");
-        }
         let dh = self.display_handle.clone();
+        let Some(mimes) = mimes else {
+            let gone = self.clipboard.x11_selection.take();
+            if let Some((_, generation)) = gone
+                && let Some(kept) = self.keeper_take_over(&Origin::X11(generation))
+            {
+                let generation = self.clipboard.next_generation();
+                self.clipboard.kept = Some((kept, generation));
+                self.clipboard.offer_selection(&dh);
+                self.x11_clipboard_focus_changed();
+                return;
+            }
+            self.clipboard.kept = None;
+            self.keeper_drop_live(NotKept::Replaced);
+            record!(self, "selection_cleared", "reason" => "x11 cleared");
+            self.clipboard.offer_selection(&dh);
+            return;
+        };
+        let generation = self.clipboard.next_generation();
+        let offered = mimes.names().to_vec();
+        self.clipboard.x11_selection = Some((mimes, generation));
+        self.clipboard.kept = None;
+        record!(self, "selection_set", "x11" => true);
         self.clipboard.offer_selection(&dh);
+        if let Some((mime, fd)) = self.keeper_begin(Origin::X11(generation), &offered, RateKey::X11)
+        {
+            self.x11_keep_selection(mime, fd);
+        }
     }
 
     /// sash_shell_v1.set_screenshot_selection (owner, 2026-12-16): the shell's own
@@ -410,7 +517,13 @@ impl Sash {
             .is_some_and(|s| s.id() == *id)
         {
             self.clipboard.selection = None;
-            record!(self, "selection_cleared", "reason" => "source gone");
+            // In the same step: its complete kept copy becomes the selection.
+            if let Some(kept) = self.keeper_take_over(&Origin::Wayland(id.clone())) {
+                let generation = self.clipboard.next_generation();
+                self.clipboard.kept = Some((kept, generation));
+            } else {
+                record!(self, "selection_cleared", "reason" => "source gone");
+            }
             let dh = self.display_handle.clone();
             self.clipboard.offer_selection(&dh);
             self.x11_clipboard_focus_changed();
@@ -428,6 +541,30 @@ impl Sash {
     /// wl_data_offer.receive: passes `fd` to the source, or closes it.
     fn receive(&mut self, offer: &WlDataOffer, mime_type: String, fd: std::os::fd::OwnedFd) {
         let data = offer_data(offer);
+        if let Some(generation) = data.kept {
+            // The kept copy: only the focused client, only the current copy, a name it
+            // is offered under, within the rate; served without blocking.
+            let current = self
+                .clipboard
+                .kept
+                .as_ref()
+                .filter(|(kept, g)| *g == generation && kept.names().contains(&mime_type))
+                .map(|(kept, _)| kept.clone());
+            let Some(kept) =
+                current.filter(|_| self.clipboard.focus.as_ref() == Some(&data.client))
+            else {
+                tracing::debug!("receive refused: not the focused client or not current");
+                return;
+            };
+            let now = self.clipboard.now();
+            if !data.state.lock().unwrap().receives.allow(now) {
+                self.clipboard.receives_refused += 1;
+                tracing::debug!("receive refused: rate limit");
+                return;
+            }
+            self.keeper_serve(kept, fd);
+            return;
+        }
         if let Some(generation) = data.x11 {
             // The X11 selection: only the focused client, only the current one, a type
             // it offers, within the rate (the bridge moves the bytes).

@@ -26,6 +26,7 @@ use super::{
 use crate::data_device::limits::{MAX_MIME_TYPES, MAX_OFFERS_PER_CLIENT};
 
 const TEXT: &str = "text/plain;charset=utf-8";
+const OCTETS: &str = "application/octet-stream";
 
 fn read_all(mut reader: PipeReader) -> Vec<u8> {
     let mut out = Vec::new();
@@ -118,7 +119,8 @@ fn copy_and_paste_follow_keyboard_focus() {
             read_all(reader).is_empty(),
             "end of file for an unfocused client"
         );
-        assert!(c2.events.data.sources.values().all(|s| s.sends.len() == 2));
+        // Two pastes, and the clipboard keeper's own copy at the copy.
+        assert!(c2.events.data.sources.values().all(|s| s.sends.len() == 3));
     });
 }
 
@@ -224,11 +226,12 @@ fn a_source_disconnecting_mid_transfer_ends_the_selection() {
         // c2 copies a source whose payload is written by the test, half, by hand.
         server.on_server(|h| focus_key(h, LEFT)); // focus c1
         c1.roundtrip();
-        c1.copy(&[TEXT], vec![b'x'; 4 * 1024 * 1024]);
+        // A type the clipboard keeper does not keep: the selection ends with its source.
+        c1.copy(&[OCTETS], vec![b'x'; 4 * 1024 * 1024]);
         server.on_server(|h| focus_key(h, RIGHT)); // focus c2, which reads
         c2.roundtrip();
         let offer = c2.events.data.selection_offer().expect("offered");
-        let reader = c2.receive(&offer, TEXT);
+        let reader = c2.receive(&offer, OCTETS);
         c2.roundtrip();
         // c1 disconnects before dispatching the send event: its pipe end goes away.
         drop(c1);

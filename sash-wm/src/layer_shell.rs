@@ -126,6 +126,19 @@ impl Layers {
     }
 }
 
+/// Whether `entry` is the shell's dock: a mapped top-layer surface named "dock" of the
+/// shell's own connection (another client's surface of that name never counts).
+pub(crate) fn is_shell_dock(entry: &LayerEntry) -> bool {
+    entry.namespace == "dock"
+        && entry.mapped.is_some()
+        && level(cached(&entry.handle).layer) == Level::Top
+        && entry
+            .handle
+            .wl_surface()
+            .client()
+            .is_some_and(|c| crate::trust::role_of(&c) == Some(crate::trust::Role::Shell))
+}
+
 /// The committed protocol state of a layer surface.
 fn cached(handle: &Handle) -> LayerSurfaceCachedState {
     compositor::with_states(handle.wl_surface(), |states| {
@@ -583,14 +596,35 @@ impl Sash {
     pub fn shell_dock_axis(&self, surface: &WlSurface) -> Option<bool> {
         let e = &self.layers.entries[self.layers.by_surface(surface)?];
         let state = cached(&e.handle);
-        let dock = e.namespace == "dock"
-            && e.mapped.is_some()
-            && level(state.layer) == Level::Top
-            && surface
-                .client()
-                .is_some_and(|c| crate::trust::role_of(&c) == Some(crate::trust::Role::Shell));
+        let dock = is_shell_dock(e);
         let side = state.anchor.contains(Anchor::LEFT) != state.anchor.contains(Anchor::RIGHT);
         dock.then_some(!side)
+    }
+
+    /// Whether the shell's dock on monitor `m` is lifted over its fullscreen window
+    /// (owner, 2026-12-20): while the launcher (the shell's layer surface with a dismiss
+    /// grab) is mapped on that monitor and a fullscreen window is shown there, the dock
+    /// is drawn and hit above the fullscreen window, below the overlay layer. Nothing is
+    /// laid out again, fullscreen is not ended; never while the session is locked.
+    pub fn dock_lifted(&self, m: usize) -> bool {
+        if self.session_lock.active() || m >= self.windows.monitors().len() {
+            return false;
+        }
+        let monitor = self.windows.monitor(m);
+        if monitor.layout.fullscreen().is_none() {
+            return false;
+        }
+        self.layers.entries.iter().any(|e| {
+            e.mapped.is_some() && e.monitor == monitor.id && self.is_launcher(e.handle.wl_surface())
+        })
+    }
+
+    /// Whether the topmost layer surface at `location` (above the windows) is the
+    /// shell's dock or one of its popups.
+    pub fn shell_dock_at(&self, location: Point<f64, Logical>) -> bool {
+        self.layer_above(location)
+            .and_then(|(id, _)| self.layers.by_id(id))
+            .is_some_and(is_shell_dock)
     }
 
     /// A window was focused (click or keybind): an on_demand surface loses the
@@ -605,12 +639,23 @@ impl Sash {
     /// that order, and the surface hit with its origin (global for a global caller;
     /// `Sash::localize`).
     fn layer_hit(&self, location: Point<f64, Logical>, levels: &[Level]) -> Option<LayerHit> {
+        self.layer_hit_where(location, levels, &|_| true)
+    }
+
+    /// `layer_hit` among the surfaces `pick` takes (their popups with them).
+    fn layer_hit_where(
+        &self,
+        location: Point<f64, Logical>,
+        levels: &[Level],
+        pick: &dyn Fn(&LayerEntry) -> bool,
+    ) -> Option<LayerHit> {
         let at = self.localize(location)?;
         let monitor = self.windows.monitor(at.monitor).id;
         let location = at.local;
         let shift = at.shift;
         for level in levels {
-            let stacked = self.layers.stacked(*level, monitor);
+            let mut stacked = self.layers.stacked(*level, monitor);
+            stacked.retain(|e| pick(e));
             // Popups of a layer are above all its surfaces.
             for entry in stacked.iter().rev() {
                 for (popup, origin) in layer_popups(entry) {
@@ -643,7 +688,13 @@ impl Sash {
     pub fn layer_above(&self, location: Point<f64, Logical>) -> Option<LayerHit> {
         let at = self.localize(location)?;
         let found = if self.windows.layout.fullscreen().is_some() {
-            self.layer_hit(at.local, &[Level::Overlay])
+            // The shell's dock, lifted over the fullscreen window while the launcher is
+            // open there (owner, 2026-12-20), is under the overlay layer only.
+            self.layer_hit(at.local, &[Level::Overlay]).or_else(|| {
+                self.dock_lifted(at.monitor)
+                    .then(|| self.layer_hit_where(at.local, &[Level::Top], &is_shell_dock))
+                    .flatten()
+            })
         } else {
             self.layer_hit(at.local, &[Level::Overlay, Level::Top])
         };
@@ -664,9 +715,15 @@ impl Sash {
     /// Mapped surfaces of `level` on the monitor being drawn (the view; else the focus
     /// monitor) to draw, top first, each with its popups first: (popups with their
     /// origins, the surface, its origin), in that monitor's coordinates.
-    pub fn layers_to_draw(&self, level: Level) -> Vec<(WlSurface, Point<i32, Logical>)> {
+    /// Only the surfaces `pick` takes (their popups with them).
+    pub fn layers_to_draw_where(
+        &self,
+        level: Level,
+        pick: &dyn Fn(&LayerEntry) -> bool,
+    ) -> Vec<(WlSurface, Point<i32, Logical>)> {
         let monitor = self.windows.id;
-        let stacked = self.layers.stacked(level, monitor);
+        let mut stacked = self.layers.stacked(level, monitor);
+        stacked.retain(|e| pick(e));
         let mut out: Vec<(WlSurface, Point<i32, Logical>)> = Vec::new();
         for entry in stacked.iter().rev() {
             out.extend(

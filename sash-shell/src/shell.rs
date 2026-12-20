@@ -269,6 +269,10 @@ pub struct Shell {
     /// (sash-wm tells: the dock never takes the keyboard). Shift+click on a dock tile
     /// opens a new window.
     press_modifiers: sash_ui::Modifiers,
+    /// The last press on a dock closed the launcher (owner, 2026-12-20: the press goes
+    /// through and does its own thing too; on the launcher's tile that is only the
+    /// closing, so the click does not open it again).
+    press_closed_launcher: bool,
     pub launcher_open: bool,
     pub launcher: Launcher,
     launcher_surface: Option<SurfaceId>,
@@ -727,6 +731,7 @@ impl Shell {
             launches: HashMap::new(),
             next_tag: 100,
             press_modifiers: sash_ui::Modifiers::default(),
+            press_closed_launcher: false,
             launcher_open: false,
         }
     }
@@ -1170,6 +1175,10 @@ impl Shell {
                     .filter(|w| self.apps.for_app_id(&w.app_id) == Some(*index))
                     .collect();
                 let place = self.docks[k].dock.place(&item);
+                let displays = match windows.as_slice() {
+                    [win] => self.other_displays(&win.identifier),
+                    _ => Vec::new(),
+                };
                 Menu::for_app_in(
                     self.theme,
                     &self.loader,
@@ -1180,6 +1189,7 @@ impl Shell {
                     vertical,
                     desktop,
                     workspaces,
+                    &displays,
                 )
             }
             Item::Window(identifier) => {
@@ -1193,6 +1203,7 @@ impl Shell {
                     win,
                     desktop,
                     workspaces,
+                    &self.other_displays(identifier),
                 )
             }
         };
@@ -1256,6 +1267,12 @@ impl Shell {
                             ctl.move_to_output_workspace(output, &identifier, index)
                         }
                         _ => ctl.move_to_workspace(&identifier, index),
+                    }
+                }
+                Action::MoveToDisplay(identifier, output) => {
+                    // To that display's shown workspace (owner, 2026-12-20).
+                    if let Some((_, shown)) = self.output_workspaces.get(&output) {
+                        ctl.move_to_output_workspace(output, &identifier, *shown);
                     }
                 }
                 Action::Tray(key) => self.tray_click(key, ctl),
@@ -2866,7 +2883,12 @@ impl Shell {
                     None => ctl.activate(&identifier),
                 }
             }
-            Item::Launcher => self.toggle_launcher_from(Some(self.dock_in_use), ctl),
+            Item::Launcher => {
+                // The click that closed the launcher only closes it.
+                if !std::mem::take(&mut self.press_closed_launcher) {
+                    self.toggle_launcher_from(Some(self.dock_in_use), ctl);
+                }
+            }
         }
     }
 
@@ -2893,7 +2915,12 @@ impl Shell {
     /// A dock tile was activated.
     fn activate(&mut self, item: Item, ctl: &mut Ctl) {
         match item {
-            Item::Launcher => self.toggle_launcher_from(Some(self.dock_in_use), ctl),
+            Item::Launcher => {
+                // The click that closed the launcher only closes it.
+                if !std::mem::take(&mut self.press_closed_launcher) {
+                    self.toggle_launcher_from(Some(self.dock_in_use), ctl);
+                }
+            }
             Item::Window(identifier) => ctl.activate(&identifier),
             Item::App(index) => {
                 let mine: Vec<&Win> = self
@@ -3517,6 +3544,20 @@ impl Shell {
                     let shift_click = release && self.press_modifiers.shift;
                     if release {
                         self.press_modifiers = sash_ui::Modifiers::default();
+                    }
+                    // A press on the dock while the launcher is open closes it and goes on
+                    // to do what it does on the dock (owner, 2026-12-20; sash-wm lets
+                    // the press through the launcher's dismiss grab).
+                    if matches!(
+                        input,
+                        Input::Pointer(
+                            Pointer::Press { .. } | Pointer::Menu { .. } | Pointer::Middle { .. }
+                        )
+                    ) {
+                        self.press_closed_launcher = self.launcher_open;
+                        if self.launcher_open {
+                            self.close_launcher(ctl);
+                        }
                     }
                     let input = self.drag_input(input, now, ctl);
                     // A drag that ended may have held the hiding dock.

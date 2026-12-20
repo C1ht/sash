@@ -94,6 +94,13 @@
         While the grab exists and the surface is mapped, a pointer button press
         outside the surface (and outside its popups) is not delivered to anything:
         sash-wm sends dismissed and the grab ends. Used by the launcher.
+
+        A press on the shell's own dock (its top-layer surface named "dock") is the
+        exception (owner, 2026-12-20): it is delivered to the dock as usual and the
+        grab stays; the shell closes the launcher itself. While such a surface is
+        mapped on a monitor with a fullscreen window, that monitor's dock is drawn and
+        hit above the fullscreen window (below the overlay layer); nothing is laid
+        out again.
       </description>
       <arg name="id" type="new_id" interface="sash_dismiss_grab_v1"/>
       <arg name="surface" type="object" interface="wl_surface"/>

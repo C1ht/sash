@@ -88,11 +88,15 @@ const DRAWN_FILL: u8 = 14;
 const DRAWN_RING: f32 = 2.0;
 /// The arrangement of several displays (PROPOSAL, docs/design.md "Displays, several"):
 /// the drawing fits the card's width less 21 on each side and DRAWN's height; each
-/// display drawn 2 inside its place (4 between neighbours); the unselected ones the
-/// pressed overlay with a hairline ring, the selected one as the one display is drawn.
+/// display drawn 2 inside its place (4 between neighbours); the unselected ones the page
+/// surface inside a 1 px ring of the tertiary token (owner, 2026-12-20: the pressed
+/// overlay and the hairline were barely visible in light mode; the ring is at least 3:1
+/// against the card in both appearances), the selected one as the one display is drawn.
 /// A drag starts after 4 px; edges are caught within 13 px of the drawing; an arrow key
 /// moves 34 px of the drawing.
 const AREA_SIDE: i32 = 21;
+const UNSELECTED_FILL: Surface = Surface::Page;
+const UNSELECTED_RING: TextLevel = TextLevel::Tertiary;
 const DRAWN_INSET: i32 = 2;
 const DRAG_START: f64 = 4.0;
 const SNAP: f64 = 13.0;
@@ -584,8 +588,8 @@ impl SettingsApp {
                 node.fill(Paint::AccentAt(DRAWN_FILL))
                     .ring(Paint::Accent, DRAWN_RING)
             } else {
-                node.fill(Paint::Overlay(Overlay::Pressed))
-                    .ring(Paint::Hairline, 1.0)
+                node.fill(Paint::Surface(UNSELECTED_FILL))
+                    .ring(Paint::Text(UNSELECTED_RING), 1.0)
             };
             let id = self.ui.add(area, node);
             self.ui.add(id, Node::spacer());
@@ -1297,6 +1301,33 @@ impl SettingsApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An unselected display in the arrangement: its ring (the tertiary token over the
+    /// page fill it is drawn on) against the raised card is at least the non-text 3:1
+    /// in both appearances (owner, 2026-12-20). Prints the ratios for the report.
+    #[test]
+    fn unselected_displays_stand_out_from_the_card() {
+        for mode in [sash_theme::Mode::Dark, sash_theme::Mode::Light] {
+            let tokens = sash_theme::Theme::of(mode);
+            let fill = match UNSELECTED_FILL {
+                Surface::Page => tokens.page,
+                Surface::Raised => tokens.raised,
+                Surface::Chrome => tokens.chrome,
+            };
+            let ring = sash_theme::over(sash_ui::Theme::of(mode).text_token(UNSELECTED_RING), fill);
+            let card = tokens.raised;
+            let edge = sash_theme::contrast(ring, card);
+            let inner = sash_theme::contrast(ring, fill);
+            let body = sash_theme::contrast(fill, card);
+            println!(
+                "{mode:?}: ring {} on card {}: {edge:.2}:1; ring on fill {}: {inner:.2}:1; fill on card: {body:.2}:1",
+                ring.hex_string(),
+                card.hex_string(),
+                fill.hex_string()
+            );
+            assert!(edge >= sash_theme::NON_TEXT_CONTRAST, "{mode:?}: {edge:.2}");
+        }
+    }
 
     #[test]
     fn times_follow_the_clock_setting() {

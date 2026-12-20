@@ -567,6 +567,93 @@ fn the_shell_gets_an_object_per_monitor() {
     });
 }
 
+/// The dock menu's "Move to display N" (owner, 2026-12-20): sash_shell_output_v1's
+/// move_to_workspace with the monitor's shown workspace. Three monitors (the middle one
+/// smaller): a tile goes into the other monitor by the insertion rule; a floating
+/// window keeps its place relative to the usable area (not its global place, which is
+/// on the monitor it left), stays floating and on screen; asked for its own monitor,
+/// nothing moves.
+#[test]
+fn move_to_display_sends_a_window_to_another_monitors_shown_workspace() {
+    let mut harness = Harness::new_with_outputs(&[
+        ("A", (800, 600), 1.0),
+        ("B", (640, 480), 1.0),
+        ("C", (800, 600), 1.0),
+    ]);
+    let shell = harness.server.state.privileged_connection_for_tests();
+    let socket = harness.socket_path();
+    harness.run_with_remote(move |server| {
+        let mut sh = TestClient::from_connection(Connection::from_socket(shell).unwrap());
+        sh.roundtrip();
+        let objects: Vec<_> = (0..3).map(|n| sh.shell_output(n)).collect();
+        let mut clients = Vec::new();
+        for (title, x) in [("tile", 300.0), ("float", 700.0), ("there", 1840.0)] {
+            server.on_server(move |h| h.pointer_to(x, 300.0));
+            let mut c = TestClient::connect(&socket);
+            let w = c.create_window_titled(title, "org.example.App");
+            c.roundtrip();
+            clients.push((c, w));
+        }
+        assert_eq!(
+            (1..=3).map(|n| monitor_of(&server, n)).collect::<Vec<_>>(),
+            vec![Some(0), Some(0), Some(2)]
+        );
+        sh.roundtrip();
+        let id = |sh: &TestClient, t: &str| sh.events.shell.identifier(t).expect("listed");
+        let shown = |sh: &TestClient, o: usize| sh.output_seen(&objects[o]).workspaces.1;
+
+        // The tile to display 3: tiled there beside "there", gone from monitor 0.
+        objects[2].move_to_workspace(id(&sh, "tile"), shown(&sh, 2));
+        sh.roundtrip();
+        assert_eq!(monitor_of(&server, 1), Some(2));
+        assert_eq!(mode(&server, 1), Some(Mode::Tiled));
+        let mut widths =
+            [rect_on(&server, 1).unwrap(), rect_on(&server, 3).unwrap()].map(|r| (r.x, r.w));
+        widths.sort();
+        assert_eq!(widths, [(0, 400), (400, 400)]);
+        assert_eq!(rect_on(&server, 2), Some(Rect::new(0, 0, 800, 600)));
+        assert!(
+            sh.output_seen(&objects[2])
+                .windows
+                .contains_key(&id(&sh, "tile"))
+        );
+        assert!(
+            !sh.output_seen(&objects[0])
+                .windows
+                .contains_key(&id(&sh, "tile"))
+        );
+
+        // A floating window to display 2: the same place in the usable area.
+        server.on_server(|h| {
+            h.server.state.focus_window(WindowId(2));
+            h.chord(&[ALT, F]);
+        });
+        let before = rect_on(&server, 2).unwrap();
+        objects[1].move_to_workspace(id(&sh, "float"), shown(&sh, 1));
+        sh.roundtrip();
+        assert_eq!(monitor_of(&server, 2), Some(1));
+        assert_eq!(mode(&server, 2), Some(Mode::Floating));
+        let after = rect_on(&server, 2).unwrap();
+        assert_eq!((after.x, after.y), (before.x, before.y));
+        assert!(
+            after.x + 55 <= 640 && after.y >= 0 && after.y + 55 <= 480,
+            "{after:?}"
+        );
+
+        // Its own monitor: nothing moves.
+        objects[1].move_to_workspace(id(&sh, "float"), shown(&sh, 1));
+        sh.roundtrip();
+        assert_eq!(monitor_of(&server, 2), Some(1));
+        assert_eq!(rect_on(&server, 2), Some(after));
+        ask(&server, |h| {
+            for m in h.server.state.windows.monitors() {
+                m.layout.check_invariants();
+            }
+        });
+        drop(clients);
+    });
+}
+
 mod fuzz {
     //! The server side of sash_shell_output_v1 (M1.7) in any order with any arguments,
     //! mixed with the keys that cross monitors and pointer moves between them: sash-wm

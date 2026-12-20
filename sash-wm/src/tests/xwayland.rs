@@ -553,7 +553,8 @@ fn x11_copy_and_paste_both_ways() {
             .expect("the X11 selection offered");
         let mut reader = c.receive(&offer, TEXT);
         c.roundtrip();
-        serve_clipboard(&x, xw, b"from X11", 1);
+        // Two requests: the clipboard keeper's copy at the copy, then the paste.
+        serve_clipboard(&x, xw, b"from X11", 2);
         let mut got = Vec::new();
         reader.read_to_end(&mut got).expect("read");
         assert_eq!(got, b"from X11");
@@ -590,6 +591,125 @@ fn x11_copy_and_paste_both_ways() {
             .reply()
             .expect("property reply");
         assert_eq!(value.value, b"from Wayland");
+    });
+}
+
+/// An X11 app's copy stays pasteable after the app quits: the clipboard keeper read it
+/// through the bridge when it was copied, and its copy becomes the selection when the X
+/// owner goes away.
+#[test]
+fn an_x11_copy_survives_the_x11_app_quitting() {
+    let Some((mut h, display)) = harness_with_xwayland("an_x11_copy_survives_the_x11_app_quitting")
+    else {
+        return;
+    };
+    let socket = h.socket_path();
+    h.run_with_remote(move |server| {
+        let mut c = TestClient::connect(&socket);
+        c.data_device();
+        let _w = c.map_window();
+        c.roundtrip();
+        server.pointer_over_focused();
+        let x = X::connect(&display);
+        let xw = x.window((0, 0, 300, 200), false);
+        x.map(xw);
+        wait_for(&server, "the X11 window", |h| x11_windows(h).len() == 1);
+        let x_id = ask(&server, |h| x11_windows(h)[0]);
+        wait_for(&server, "the keyboard on X11", move |h| {
+            h.keyboard_focus() == Some(x_id.0)
+        });
+        let clipboard = x.atom("CLIPBOARD");
+        x.conn
+            .set_selection_owner(xw, clipboard, 0u32)
+            .expect("owner");
+        x.conn.flush().expect("flush");
+        assert!(answer_targets(&x, WAIT), "the TARGETS request");
+        // The keeper asks for the text at once.
+        serve_clipboard(&x, xw, b"kept from X11", 1);
+        wait_for(&server, "the X11 copy kept", |h| {
+            let k = &h.server.state.clipboard.keeper;
+            !k.reading() && k.standby().is_some()
+        });
+        // The X11 app quits: its copy becomes the selection.
+        drop(x);
+        wait_for(&server, "the kept copy as the selection", |h| {
+            h.server.state.clipboard.has_kept_selection()
+        });
+        wait_for(&server, "the keyboard on the Wayland window", move |h| {
+            h.keyboard_focus().is_some() && h.keyboard_focus() != Some(x_id.0)
+        });
+        c.roundtrip();
+        let offer = c
+            .events
+            .data
+            .selection_offer()
+            .expect("the kept copy offered");
+        let mut reader = c.receive(&offer, TEXT);
+        let mut got = Vec::new();
+        reader.read_to_end(&mut got).expect("read");
+        assert_eq!(got, b"kept from X11");
+    });
+}
+
+/// A Wayland copy kept after its app quit is announced to X11 only while an X11 window
+/// has the keyboard, and an X11 app pastes it from sash-wm's copy.
+#[test]
+fn a_kept_copy_is_pasted_into_x11() {
+    let Some((mut h, display)) = harness_with_xwayland("a_kept_copy_is_pasted_into_x11") else {
+        return;
+    };
+    let socket = h.socket_path();
+    h.run_with_remote(move |server| {
+        let x = X::connect(&display);
+        let xw = x.window((0, 0, 300, 200), false);
+        x.map(xw);
+        wait_for(&server, "the X11 window", |h| x11_windows(h).len() == 1);
+        let x_id = ask(&server, |h| x11_windows(h)[0]);
+        server.pointer_over_focused();
+        let mut c = TestClient::connect(&socket);
+        c.data_device();
+        let w = c.map_window();
+        c.roundtrip();
+        wait_for(&server, "the keyboard on the Wayland window", move |h| {
+            h.keyboard_focus().is_some() && h.keyboard_focus() != Some(x_id.0)
+        });
+        c.copy(&[TEXT], b"kept for X11".to_vec());
+        wait_for(&server, "the copy kept", |h| {
+            let k = &h.server.state.clipboard.keeper;
+            !k.reading() && k.standby().is_some()
+        });
+        c.join_writers();
+        drop(w);
+        drop(c);
+        wait_for(&server, "the kept copy as the selection", |h| {
+            h.server.state.clipboard.has_kept_selection()
+        });
+        wait_for(&server, "the keyboard on X11", move |h| {
+            h.keyboard_focus() == Some(x_id.0)
+        });
+        let clipboard = x.atom("CLIPBOARD");
+        let utf8 = x.atom("UTF8_STRING");
+        let property = x.atom("SASH_TEST_PASTE");
+        x.conn
+            .convert_selection(xw, clipboard, utf8, property, 0u32)
+            .expect("convert");
+        x.conn.flush().expect("flush");
+        let deadline = Instant::now() + WAIT;
+        let notify = loop {
+            assert!(Instant::now() < deadline, "the SelectionNotify");
+            match x.conn.poll_for_event().expect("event") {
+                Some(Event::SelectionNotify(n)) => break n,
+                _ => std::thread::sleep(Duration::from_millis(5)),
+            }
+        };
+        assert_eq!(notify.property, property, "the transfer succeeded");
+        let value = x
+            .conn
+            .get_property(true, xw, property, AtomEnum::ANY, 0, 1024)
+            .expect("property")
+            .reply()
+            .expect("property reply");
+        assert_eq!(value.value, b"kept for X11");
     });
 }
 
@@ -751,9 +871,10 @@ fn unfocused_x11_apps_neither_set_nor_read_the_clipboard() {
             }
         };
         assert_eq!(notify.property, u32::from(AtomEnum::NONE), "refused");
+        // Asked once only: the clipboard keeper's own copy at the copy, never for X11.
         assert!(
-            c.events.data.sources.values().all(|s| s.sends.is_empty()),
-            "the Wayland source was never asked"
+            c.events.data.sources.values().all(|s| s.sends.len() == 1),
+            "the Wayland source was never asked for X11"
         );
 
         // The X11 app takes CLIPBOARD (and answers TARGETS if asked): not taken up.

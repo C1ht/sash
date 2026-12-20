@@ -255,13 +255,30 @@ impl Sash {
     }
 
     /// Sends window `id` to workspace `index` of monitor `m`, moving it (with its
-    /// dialogs) to that monitor first.
+    /// dialogs) to that monitor first: as mod+Shift+arrows across monitors (M1.4), a
+    /// tile goes in by the insertion rule (no point: the focused tile there) and a
+    /// floating window keeps its place relative to the usable area (a snapped or
+    /// maximized one its zone), then is kept on the monitor by the visibility rule;
+    /// the dock menu's "Move to display N" (owner, 2026-12-20) sends the monitor's
+    /// shown workspace. A minimized window stays minimized, a fullscreen one stays
+    /// fullscreen there (the one-per-monitor rule), a dialog goes with its parent.
     pub fn move_window_to_monitor_workspace(&mut self, id: WindowId, m: usize, index: usize) {
         if self.windows.drag.is_some() || m >= self.windows.monitors().len() {
             return;
         }
-        if self.windows.monitor_of(id).is_some_and(|own| own != m)
-            && self.windows.move_to_monitor(id, m, None, false)
+        let shift = self
+            .windows
+            .monitor_of(id)
+            .filter(|own| *own != m)
+            .map(|own| {
+                let (a, b) = (
+                    self.windows.monitor(own).layout.area(),
+                    self.windows.monitor(m).layout.area(),
+                );
+                (b.x - a.x, b.y - a.y)
+            });
+        if let Some(shift) = shift
+            && self.windows.move_to_monitor_by(id, m, None, false, shift)
         {
             self.window_monitor_changed(id);
             self.arrange();

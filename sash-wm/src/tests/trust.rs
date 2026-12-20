@@ -458,8 +458,10 @@ fn a_privileged_clients_own_descriptor_never_becomes_a_connection() {
                 .spawn_privileged(command, crate::trust::Role::Shell)
                 .expect("spawn");
         });
+        // Two send events: the clipboard keeper's own copy at the copy, then the
+        // helper's receive.
         source.dispatch_until("the send event", |e| {
-            !e.data.source(&copied).sends.is_empty()
+            e.data.source(&copied).sends.len() >= 2
         });
         source.join_writers();
         server.on_server(|h| {

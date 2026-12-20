@@ -422,7 +422,9 @@ impl Sash {
         let in_popup = self
             .surface_at(location)
             .is_some_and(|(surface, _)| self.popups.in_grab_chain(&surface));
-        if on_grabbed || in_popup {
+        // A press on the shell's dock goes through and keeps the grab (owner,
+        // 2026-12-20): the shell closes the launcher and does what the press does there.
+        if on_grabbed || in_popup || self.shell_dock_at(location) {
             return false;
         }
         let shown = self.layer_roots();

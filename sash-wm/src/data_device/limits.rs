@@ -83,6 +83,13 @@ impl ReceiveRate {
         self.recent.push_back(now);
         true
     }
+
+    /// Whether nothing was allowed in the RECEIVE_WINDOW before `now` (the entry can go).
+    pub fn is_idle(&self, now: Duration) -> bool {
+        self.recent
+            .back()
+            .is_none_or(|t| now.saturating_sub(*t) >= RECEIVE_WINDOW)
+    }
 }
 
 #[cfg(test)]

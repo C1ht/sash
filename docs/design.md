@@ -388,8 +388,11 @@ glass; the bar is the window glass (no separate bar tone), title 13/500.
   display at its place and logical size, scaled together to fit the card's width less
   21 each side and 108 high, centred; each display inset 2 on every edge (4 between
   neighbours), radius 8; the selected one as the one display is drawn (the accent at
-  14% inside a 2 px accent ring), the others the pressed overlay (8%) inside a
-  hairline ring; its number 21/600, and its "27 inch, main" line 13 secondary 2 below
+  14% inside a 2 px accent ring), the others the page surface inside a 1 px ring of the
+  tertiary token (owner, 2026-12-20: the pressed overlay and the hairline were barely
+  visible in light mode; the ring against the raised card is 5.61:1 light, #5A636A on
+  #F3F5F7, and 4.07:1 dark, white 45% over the page = #838688 on #22282C, both over
+  the non-text 3:1); its number 21/600, and its "27 inch, main" line 13 secondary 2 below
   only where the drawn display is at least 144 x 60 (the number from 34 high). The
   hint becomes "Drag a display, or select it and use the arrow keys." A drag starts
   after 4 px and snaps flush against a neighbour's side, its edges caught by the
@@ -2170,10 +2173,15 @@ previews", owner, 2026-12-18; logical px at 1x; PROPOSAL where marked)
   most 8), then from two windows up a line, "Windows", a row per window (the newest
   first, at most 4), Show all windows ("Show all N windows" past 4); a line; Pin to dock
   or Unpin from dock, Add to desktop (desktop items on), Move left and Move right (up
-  and down on a side dock), Move to workspace N (one window), Close window or Close all
-  windows. A window's own tile (minimized, or no known app): the app's rows, a line,
+  and down on a side dock), Move to workspace N (one window), Move to display N (one
+  window, PROPOSAL below), Close window or Close all windows. A window's own tile (minimized, or no known app): the app's rows, a line,
   Restore (Show window when not minimized), the pin, Add to desktop and workspace
   rows (kept from the earlier menu), Close window.
+- Move to display N (owner, 2026-12-20; changes mockup 52; PROPOSAL): only with two or
+  more displays, for one window (an app with one window, or a window's own tile), a row
+  "Move to display N" for every display but the window's own, by number (connector
+  order, as Settings and Identify), right after the workspace rows; no glyph (as Move
+  to workspace). It moves the window to that display's shown workspace.
 - Keys: Up and Down move, Enter chooses, Delete closes the window on the row with the
   focus, Esc closes the menu. A choice, a press outside or Esc closes it.
 

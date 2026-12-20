@@ -774,8 +774,26 @@ fn layer_elements(
     level: Level,
     scale: Scale<f64>,
 ) -> Vec<OutputElement> {
+    // The shell's dock lifted over a fullscreen window is drawn there instead
+    // (`session_elements`; owner, 2026-12-20).
+    if level == Level::Top && state.dock_lifted(state.windows.current()) {
+        return layer_elements_where(state, renderer, level, scale, &|e| {
+            !crate::layer_shell::is_shell_dock(e)
+        });
+    }
+    layer_elements_where(state, renderer, level, scale, &|_| true)
+}
+
+/// `layer_elements` for the surfaces `pick` takes.
+fn layer_elements_where(
+    state: &Sash,
+    renderer: &mut GlesRenderer,
+    level: Level,
+    scale: Scale<f64>,
+    pick: &dyn Fn(&crate::layer_shell::LayerEntry) -> bool,
+) -> Vec<OutputElement> {
     let mut out = Vec::new();
-    for (surface, origin) in state.layers_to_draw(level) {
+    for (surface, origin) in state.layers_to_draw_where(level, pick) {
         let launcher =
             level == Level::Overlay && state.motion.enabled() && state.is_launcher(&surface);
         if launcher {
@@ -1213,6 +1231,17 @@ fn session_elements(
     }
     if only.is_none() {
         elements.extend(layer_elements(state, renderer, Level::Overlay, scale));
+        // While the launcher is open over a fullscreen window, the shell's dock (and its
+        // blur) is drawn above that window, below the overlay layer (owner, 2026-12-20).
+        if state.dock_lifted(state.windows.current()) {
+            elements.extend(layer_elements_where(
+                state,
+                renderer,
+                Level::Top,
+                scale,
+                &crate::layer_shell::is_shell_dock,
+            ));
+        }
     }
     // X11 menus and tooltips (override-redirect, xwayland.rs): above a fullscreen
     // window; else above the windows and below the top layer (spliced in below).

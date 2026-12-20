@@ -254,6 +254,8 @@ fn clipboard_and_drag_data_never_reach_a_bundle() {
 
     const MIME: &str = "x-sash/MIME-MARKER-91c4";
     const PAYLOAD: &[u8] = b"PAYLOAD-MARKER-91c4";
+    const KEPT_TEXT: &[u8] = b"KEPT-TEXT-MARKER-91c4";
+    const KEPT_IMAGE: &[u8] = b"\x89PNG\r\n\x1a\nKEPT-IMAGE-MARKER-91c4";
     // One global subscriber for the test binary (a thread-local one misses callsites
     // other tests hit first); in tests it writes only to the recording thread's log.
     static LOG: std::sync::Once = std::sync::Once::new();
@@ -315,6 +317,40 @@ fn clipboard_and_drag_data_never_reach_a_bundle() {
         drag.finish();
         c2.roundtrip();
         c1.join_writers();
+        // The clipboard keeper (owner, 2026-12-20): a text and an image with markers,
+        // kept, their app quits, pasted from sash-wm's copy.
+        for (mime, payload) in [
+            ("text/plain;charset=utf-8", KEPT_TEXT),
+            ("image/png", KEPT_IMAGE),
+        ] {
+            let mut c3 = TestClient::connect(&socket);
+            c3.data_device();
+            let _w3 = c3.map_window();
+            c3.roundtrip();
+            c3.copy(&[mime], payload.to_vec());
+            server.on_server(|h| {
+                h.run_until("the copy kept", |h| {
+                    !h.server.state.clipboard.keeper.reading()
+                });
+            });
+            c3.join_writers();
+            drop(c3);
+            server.on_server(|h| {
+                h.run_until("the kept copy as the selection", |h| {
+                    h.server.state.clipboard.has_kept_selection()
+                });
+            });
+            // A new window (focused when it maps) pastes.
+            let mut c4 = TestClient::connect(&socket);
+            c4.data_device();
+            let _w4 = c4.map_window();
+            c4.roundtrip();
+            let offer = c4.events.data.selection_offer().expect("the kept copy");
+            let mut reader = c4.receive(&offer, mime);
+            let mut got = Vec::new();
+            reader.read_to_end(&mut got).unwrap();
+            assert_eq!(got, payload, "pasted from the kept copy");
+        }
         server.on_server(|h| {
             h.chord(&[KEY_ALT, KEY_F11]);
             record::flush_bundle(&mut h.server.state);
@@ -347,11 +383,23 @@ fn clipboard_and_drag_data_never_reach_a_bundle() {
             assert!(log.contains("debug hotkey"), "the log was captured");
         }
     }
-    for kind in ["selection_set", "dnd_start", "dnd_drop"] {
+    for kind in ["selection_set", "dnd_start", "dnd_drop", "selection_kept"] {
         assert!(
             events.contains(&format!(r#""kind":"{kind}""#)),
             "{kind} recorded"
         );
+    }
+    // The keeper's events carry a reason word and nothing else (no type, size or bytes).
+    for line in events
+        .lines()
+        .filter(|l| l.contains("selection_kept") || l.contains("selection_not_kept"))
+    {
+        let rest = line
+            .split(',')
+            .filter(|f| !f.contains("\"t_us\"") && !f.contains("\"kind\""))
+            .collect::<Vec<_>>();
+        assert_eq!(rest.len(), 1, "one field besides time and kind: {line}");
+        assert!(rest[0].starts_with(r#""reason":""#), "{line}");
     }
     let _ = fs::remove_dir_all(&dir);
 }

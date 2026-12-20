@@ -7,7 +7,7 @@
 use std::{
     collections::HashMap,
     io::{PipeReader, Write},
-    os::fd::AsFd,
+    os::fd::{AsFd, OwnedFd},
     sync::Arc,
     thread::JoinHandle,
 };
@@ -36,10 +36,26 @@ pub struct OfferInfo {
     pub action: Option<DndAction>,
 }
 
+/// How a source answers a send event (the clipboard keeper's tests).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Serve {
+    /// Writes the payload, then closes the pipe (a real client).
+    #[default]
+    Write,
+    /// Writes the payload (small: it must fit the pipe), then keeps the pipe open
+    /// without writing more (never closes; the payload may be empty: never writes).
+    Hold,
+    /// Writes the payload again and again until the pipe is closed on it.
+    Endless,
+}
+
 /// What a source was told, and the payload it serves for every MIME type.
 #[derive(Debug, Default)]
 pub struct SourceInfo {
     payload: Arc<Vec<u8>>,
+    serve: Serve,
+    /// Pipes kept open by a Hold source.
+    held: Vec<OwnedFd>,
     pub sends: Vec<String>,
     pub targets: Vec<Option<String>>,
     pub cancelled: bool,
@@ -135,6 +151,17 @@ impl TestClient {
         payload: Vec<u8>,
         actions: Option<DndAction>,
     ) -> WlDataSource {
+        self.new_source_serving(mimes, payload, actions, Serve::Write)
+    }
+
+    /// A source answering send events as `serve` says.
+    pub fn new_source_serving(
+        &mut self,
+        mimes: &[&str],
+        payload: Vec<u8>,
+        actions: Option<DndAction>,
+        serve: Serve,
+    ) -> WlDataSource {
         let qh = self.qh();
         let manager = self.events.data.manager.clone().expect("manager");
         let source = manager.create_data_source(&qh, ());
@@ -148,6 +175,7 @@ impl TestClient {
             source.id(),
             SourceInfo {
                 payload: Arc::new(payload),
+                serve,
                 ..Default::default()
             },
         );
@@ -160,6 +188,24 @@ impl TestClient {
         let source = self.new_source(mimes, payload, None);
         device.set_selection(Some(&source), 0);
         self.roundtrip();
+        source
+    }
+
+    /// Copies with a source answering as `serve` says.
+    pub fn copy_serving(&mut self, mimes: &[&str], payload: Vec<u8>, serve: Serve) -> WlDataSource {
+        let device = self.data_device();
+        let source = self.new_source_serving(mimes, payload, None, serve);
+        device.set_selection(Some(&source), 0);
+        self.roundtrip();
+        source
+    }
+
+    /// Copies without waiting for the server (a client copying as fast as it can).
+    pub fn copy_no_wait(&mut self, mimes: &[&str], payload: Vec<u8>) -> WlDataSource {
+        let device = self.data_device();
+        let source = self.new_source(mimes, payload, None);
+        device.set_selection(Some(&source), 0);
+        self.conn.flush().expect("flush");
         source
     }
 
@@ -322,12 +368,23 @@ impl Dispatch<WlDataSource, ()> for Events {
         match event {
             wl_data_source::Event::Send { mime_type, fd } => {
                 info.sends.push(mime_type);
-                // Like a real client: write the payload, then close the pipe.
                 let payload = info.payload.clone();
-                info.writers.push(std::thread::spawn(move || {
-                    let mut file = std::fs::File::from(fd);
-                    let _ = file.write_all(&payload);
-                }));
+                match info.serve {
+                    // Like a real client: write the payload, then close the pipe.
+                    Serve::Write => info.writers.push(std::thread::spawn(move || {
+                        let mut file = std::fs::File::from(fd);
+                        let _ = file.write_all(&payload);
+                    })),
+                    Serve::Hold => {
+                        let mut file = std::fs::File::from(fd);
+                        let _ = file.write_all(&payload);
+                        info.held.push(file.into());
+                    }
+                    Serve::Endless => info.writers.push(std::thread::spawn(move || {
+                        let mut file = std::fs::File::from(fd);
+                        while file.write_all(&payload).is_ok() {}
+                    })),
+                }
             }
             wl_data_source::Event::Target { mime_type } => info.targets.push(mime_type),
             wl_data_source::Event::Cancelled => info.cancelled = true,

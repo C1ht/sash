@@ -18,6 +18,9 @@
 //! - Every X client can read what the window manager announces, not only the focused
 //!   one: inherent to X11 (a known limit). PRIMARY is never bridged (no primary
 //!   selection, M10).
+//! - The clipboard keeper (data_device/keeper.rs) reads an X11 copy through the same
+//!   bridge, into its own pipe, so an X11 app's copy stays pasteable after it quits;
+//!   a kept copy is announced to X11 and served like a Wayland selection.
 //! - Payloads and MIME names are never logged or recorded (Smithay's own log lines that
 //!   name MIME types are capped, main.rs).
 
@@ -33,11 +36,20 @@ use crate::{
     state::Sash,
 };
 
+/// What the bridge announced to X11.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Announced {
+    /// A Wayland source (by object id).
+    Wayland(smithay::reexports::wayland_server::backend::ObjectId),
+    /// The kept copy with this number.
+    Kept(u64),
+}
+
 /// The bridge's state.
 #[derive(Default)]
 pub struct Bridge {
-    /// The Wayland source announced to X11 (by object id), if any.
-    announced: Option<smithay::reexports::wayland_server::backend::ObjectId>,
+    /// What is announced to X11, if anything.
+    announced: Option<Announced>,
     /// X clients' reads of the Wayland selection (the M10 receive rate, for all of
     /// them together: they share one connection to sash-wm).
     reads: ReceiveRate,
@@ -98,8 +110,21 @@ impl Sash {
         }
     }
 
+    /// The keeper reads the new X11 selection's `mime_type` into its pipe `fd`.
+    pub fn x11_keep_selection(&mut self, mime_type: String, fd: OwnedFd) {
+        let handle = self.loop_handle.clone();
+        let sent = self.xwayland.wm.as_mut().map(|wm| {
+            wm.send_selection(SelectionTarget::Clipboard, mime_type, fd, handle)
+                .is_ok()
+        });
+        if sent != Some(true) {
+            self.keeper_abort();
+        }
+    }
+
     /// An X client reads the Wayland selection: `fd` goes to the source (whose bytes
-    /// Smithay moves into the X property), or is closed.
+    /// Smithay moves into the X property), or the kept copy is written into it, or it
+    /// is closed.
     pub fn x11_reads_selection(
         &mut self,
         selection: SelectionTarget,
@@ -115,6 +140,21 @@ impl Sash {
             .filter(|s| s.is_alive())
             .cloned()
         else {
+            let kept = self
+                .clipboard
+                .kept_selection()
+                .filter(|(kept, _)| kept.names().contains(&mime_type))
+                .map(|(kept, _)| kept.clone());
+            let Some(kept) = kept else {
+                return;
+            };
+            let now = self.xwayland.clipboard.now();
+            if !self.xwayland.clipboard.reads.allow(now) {
+                self.clipboard.receives_refused += 1;
+                tracing::debug!("X11 read refused: rate limit");
+                return;
+            }
+            self.keeper_serve(kept, fd);
             return;
         };
         if !source_data(&source).has_mime(&mime_type) {
@@ -136,12 +176,24 @@ impl Sash {
         if self.xwayland.wm.is_none() {
             return;
         }
-        let want = self
-            .clipboard
-            .wayland_selection()
-            .filter(|_| self.x11_has_keyboard())
-            .cloned();
-        let want_id = want.as_ref().map(|s| s.id());
+        let want = if self.x11_has_keyboard() {
+            match (
+                self.clipboard.wayland_selection(),
+                self.clipboard.kept_selection(),
+            ) {
+                (Some(source), _) => Some((
+                    Announced::Wayland(source.id()),
+                    source_data(source).mime_names(),
+                )),
+                (None, Some((kept, generation))) => {
+                    Some((Announced::Kept(generation), kept.names().to_vec()))
+                }
+                (None, None) => None,
+            }
+        } else {
+            None
+        };
+        let want_id = want.as_ref().map(|(id, _)| id.clone());
         if want_id == self.xwayland.clipboard.announced {
             return;
         }
@@ -150,7 +202,7 @@ impl Sash {
             self.xwayland.clipboard.announced = None;
             return;
         }
-        let mimes = want.as_ref().map(|s| source_data(s).mime_names());
+        let mimes = want.map(|(_, names)| names);
         let Some(wm) = self.xwayland.wm.as_mut() else {
             return;
         };

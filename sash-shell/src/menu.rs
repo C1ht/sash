@@ -11,8 +11,9 @@
 //! title on up to two lines, a status line, a close chip on the row under the pointer;
 //! at most four, then Show all windows), then Pin or Unpin, Add to desktop, Move left
 //! and Move right (up and down on a side dock), "Move to workspace N" for a single
-//! window (owner, 2026-12-16; step W2; at most MAX_WORKSPACE_ROWS), and Close window or
-//! Close all windows. A window's own tile (a minimized window, or one of no known app):
+//! window (owner, 2026-12-16; step W2; at most MAX_WORKSPACE_ROWS), with several
+//! monitors "Move to display N" for every other display (owner, 2026-12-20; at most
+//! MAX_DISPLAY_ROWS), and Close window or Close all windows. A window's own tile (a minimized window, or one of no known app):
 //! the app's rows, then Restore, the pin and workspace rows and Close window.
 //!
 //! The other menus (the tray's, the desktop's, sharing, the launcher's app menu) keep
@@ -30,6 +31,7 @@ use std::{
 
 use sash_ui::{
     Align, IconName, IconSource, Insets, Node, NodeId, Paint, Size, TextStyle, Ui, UiEvent,
+    app::OutputId,
     controls,
     geometry::Rect,
     icon::{IconLoader, Symbol, SymbolIcon, ThemedIcon},
@@ -55,6 +57,8 @@ pub const GAP: i32 = 8;
 pub const MAX_WINDOWS: usize = 13;
 /// "Move to workspace N" rows, at most (mod+Shift+1 to 9 reach as many).
 pub const MAX_WORKSPACE_ROWS: usize = 9;
+/// "Move to display N" rows, at most (a cap on the displays sash-wm tells of).
+pub const MAX_DISPLAY_ROWS: usize = 8;
 /// The dock app menu (docs/design.md, "DOCK APP MENU (mockup 52)"): 233 wide, on the
 /// power menu's panel and rows; a section name 21 high; window rows 65 high with a
 /// preview of 89 x 55 (radius 5, a 1 px line around it), the title in two lines of 17
@@ -107,6 +111,8 @@ pub enum Action {
     AppAction(usize, usize),
     /// Send this window to workspace n (0 is workspace 1; the last, the empty one).
     MoveToWorkspace(String, usize),
+    /// Send this window to that display's shown workspace (owner, 2026-12-20).
+    MoveToDisplay(String, OutputId),
     /// Put a shortcut to the app on the desktop.
     AddToDesktop(usize),
     /// A row of the desktop's menu.
@@ -629,6 +635,18 @@ impl Menu {
         }
     }
 
+    /// "Move to display N" for `win`, on every display of `displays` (the shell leaves
+    /// out the window's own and gives none with one monitor), by number.
+    fn display_rows(&mut self, win: &Win, displays: &[(u32, OutputId)]) {
+        for (number, output) in displays.iter().take(MAX_DISPLAY_ROWS) {
+            self.item(
+                None,
+                format!("Move to display {number}"),
+                Action::MoveToDisplay(win.identifier.clone(), *output),
+            );
+        }
+    }
+
     /// Pin or Unpin, then Add to desktop while the desktop shows items (`desktop`).
     fn pin_rows(&mut self, apps: &Apps, index: usize, desktop: bool) {
         // No pin glyph in the bundled set: its place stays empty.
@@ -727,12 +745,22 @@ impl Menu {
         desktop: bool,
     ) -> Self {
         Self::for_app_in(
-            theme, loader, apps, index, windows, place, vertical, desktop, None,
+            theme,
+            loader,
+            apps,
+            index,
+            windows,
+            place,
+            vertical,
+            desktop,
+            None,
+            &[],
         )
     }
 
     /// `for_app` with `workspaces` (how many, once sash-wm told them): an app with one
-    /// window gets the "Move to workspace N" rows (mockup 52's order, docs/design.md).
+    /// window gets the "Move to workspace N" rows (mockup 52's order, docs/design.md),
+    /// then "Move to display N" for each of `displays` (the other displays, by number).
     #[allow(clippy::too_many_arguments)]
     pub fn for_app_in(
         theme: Theme,
@@ -744,6 +772,7 @@ impl Menu {
         vertical: bool,
         desktop: bool,
         workspaces: Option<usize>,
+        displays: &[(u32, OutputId)],
     ) -> Self {
         // The focused window, then the most recently focused (newest first).
         let mut sorted: Vec<&Win> = windows.to_vec();
@@ -776,6 +805,7 @@ impl Menu {
         }
         if let [win] = windows {
             menu.workspace_rows(win, workspaces);
+            menu.display_rows(win, displays);
         }
         menu.close_row(windows);
         menu.start();
@@ -790,13 +820,14 @@ impl Menu {
         win: &Win,
         desktop: bool,
     ) -> Self {
-        Self::for_window_in(theme, loader, apps, win, desktop, None)
+        Self::for_window_in(theme, loader, apps, win, desktop, None, &[])
     }
 
     /// `for_window` with `workspaces` (how many, once sash-wm told them): the "Move to
     /// workspace N" rows. Mockup 52: a minimized window's menu has its app's rows,
     /// then Restore and Close after the line; the pin, Add to desktop and workspace rows
-    /// the earlier menu had stay between them.
+    /// the earlier menu had stay between them; "Move to display N" for each of
+    /// `displays` follows the workspace rows.
     pub fn for_window_in(
         theme: Theme,
         loader: &Rc<RefCell<IconLoader>>,
@@ -804,6 +835,7 @@ impl Menu {
         win: &Win,
         desktop: bool,
         workspaces: Option<usize>,
+        displays: &[(u32, OutputId)],
     ) -> Self {
         let mut menu = Self::panel(
             theme,
@@ -832,6 +864,7 @@ impl Menu {
             menu.pin_rows(apps, index, desktop);
         }
         menu.workspace_rows(win, workspaces);
+        menu.display_rows(win, displays);
         menu.close_row(&[win]);
         menu.start();
         menu
@@ -1548,6 +1581,7 @@ mod tests {
             false,
             false,
             Some(4),
+            &[],
         );
         let moves: Vec<Action> = menu
             .actions()
@@ -1571,7 +1605,7 @@ mod tests {
             assert!(names.iter().any(|n| n == wanted), "{wanted} in {names:?}");
         }
         assert_eq!(menu.ui.issues(), vec![], "every row has a name");
-        let menu = Menu::for_window_in(dark, &loader, &apps, &w, false, Some(2));
+        let menu = Menu::for_window_in(dark, &loader, &apps, &w, false, Some(2), &[]);
         assert!(
             menu.actions()
                 .contains(&Action::MoveToWorkspace("w".into(), 0))
@@ -1592,7 +1626,8 @@ mod tests {
             None,
             false,
             false,
-            Some(4)
+            Some(4),
+            &[]
         )));
         assert!(none(&Menu::for_window_in(
             dark,
@@ -1600,16 +1635,93 @@ mod tests {
             &apps,
             &w,
             false,
-            Some(1)
+            Some(1),
+            &[]
         )));
         assert!(none(&Menu::for_window(dark, &loader, &apps, &w, false)));
-        let menu = Menu::for_window_in(dark, &loader, &apps, &w, false, Some(30));
+        let menu = Menu::for_window_in(dark, &loader, &apps, &w, false, Some(30), &[]);
         let rows = menu
             .actions()
             .iter()
             .filter(|a| matches!(a, Action::MoveToWorkspace(..)))
             .count();
         assert_eq!(rows, MAX_WORKSPACE_ROWS);
+    }
+
+    /// "Move to display N" (owner, 2026-12-20): a single window's menu (app tile or
+    /// window tile) gets a row per display the shell gives (the others, by number),
+    /// after the workspace rows and before Close; none with no displays (one monitor)
+    /// or for an app with several windows.
+    #[test]
+    fn a_single_window_moves_to_the_other_displays() {
+        let loader = loader();
+        let apps = apps();
+        let foot = apps.pinned[0];
+        let dark = Theme::dark();
+        let w = win("w", "Window", 0, 1);
+        let displays = [(1, OutputId(4)), (3, OutputId(6))];
+        let menu = Menu::for_app_in(
+            dark,
+            &loader,
+            &apps,
+            foot,
+            &[&w],
+            None,
+            false,
+            false,
+            Some(2),
+            &displays,
+        );
+        let actions = menu.actions();
+        let n = actions.len();
+        assert_eq!(
+            actions[n - 4..],
+            [
+                Action::MoveToWorkspace("w".into(), 1),
+                Action::MoveToDisplay("w".into(), OutputId(4)),
+                Action::MoveToDisplay("w".into(), OutputId(6)),
+                Action::Close(vec!["w".into()]),
+            ]
+        );
+        let names = names_of(&menu);
+        for wanted in ["Move to display 1", "Move to display 3"] {
+            assert!(names.iter().any(|n| n == wanted), "{wanted} in {names:?}");
+        }
+        assert!(!names.iter().any(|n| n == "Move to display 2"));
+        assert_eq!(menu.ui.issues(), vec![], "every row has a name");
+        let menu = Menu::for_window_in(dark, &loader, &apps, &w, false, None, &displays);
+        assert!(
+            menu.actions()
+                .contains(&Action::MoveToDisplay("w".into(), OutputId(6)))
+        );
+        let none = |menu: &Menu| {
+            !menu
+                .actions()
+                .iter()
+                .any(|a| matches!(a, Action::MoveToDisplay(..)))
+        };
+        let v = win("v", "Other window", 0, 2);
+        assert!(none(&Menu::for_app_in(
+            dark,
+            &loader,
+            &apps,
+            foot,
+            &[&w, &v],
+            None,
+            false,
+            false,
+            Some(2),
+            &displays
+        )));
+        assert!(none(&Menu::for_window_in(
+            dark,
+            &loader,
+            &apps,
+            &w,
+            false,
+            None,
+            &[]
+        )));
     }
 
     /// The dock menus are 233 wide whatever the titles, rounded; the window rows'

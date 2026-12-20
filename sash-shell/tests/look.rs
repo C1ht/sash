@@ -671,6 +671,26 @@ fn the_dock_menu() {
                 ),
             ),
             (
+                // Several monitors (owner, 2026-12-20): a single window's menu moves it to
+                // a new workspace or to display 2 or 3 (its own, display 1, left out).
+                "displays",
+                Menu::for_app_in(
+                    theme,
+                    &loader,
+                    &apps,
+                    foot,
+                    &[&a],
+                    Some((0, 2)),
+                    false,
+                    true,
+                    Some(2),
+                    &[
+                        (2, sash_ui::app::OutputId(7)),
+                        (3, sash_ui::app::OutputId(9)),
+                    ],
+                ),
+            ),
+            (
                 "none",
                 Menu::for_app(
                     theme,

@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 4cc53e1967f7da109038a4976776c3cb7eac89a7d28bb14769ab0a4ac3d03810 # shrinks to ops = [PointerTo(219.73865539499238, 143.37787060439803), PointerTo(619.2821670961854, 17.93133369255185), PointerTo(283.1258742984484, 339.7196167667632), PointerTo(729.8900126949688, 240.24182324706004), Close(2), PointerTo(697.3310753942789, 37.543355399716226), Float, PointerTo(568.3474730830442, 565.7890329090982), PointerTo(171.6258716606817, 527.3529118438566), PointerTo(713.5851770663029, 273.17795012615676), Float, Open, PointerTo(286.94342034688185, 257.9007159164655), Keyboard(35), Close(3), Float, Click, PointerTo(195.85657093460608, 461.2097148836907), PointerTo(617.4282766170592, 382.108173746768), PointerTo(268.4261820963264, 204.14016860431641), PointerTo(548.425977109521, 241.75860136409307), Click]

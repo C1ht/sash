@@ -146,6 +146,27 @@ impl Shell {
         self.output_workspaces.get(&output).copied()
     }
 
+    /// The dock menu's "Move to display N" (owner, 2026-12-20): with two or more
+    /// monitors, every display but window `identifier`'s own, by number (connector
+    /// order, as Settings and Identify show it), once sash-wm told its number and
+    /// workspaces; none with one monitor or while the window's monitor is unknown.
+    pub fn other_displays(&self, identifier: &str) -> Vec<(u32, OutputId)> {
+        if self.outputs.len() < 2 {
+            return Vec::new();
+        }
+        let Some((own, _)) = self.window_outputs.get(identifier) else {
+            return Vec::new();
+        };
+        let mut out: Vec<(u32, OutputId)> = self
+            .outputs
+            .iter()
+            .filter(|o| o.id != *own && o.number > 0 && self.output_workspaces.contains_key(&o.id))
+            .map(|o| (o.number, o.id))
+            .collect();
+        out.sort_unstable_by_key(|(n, _)| *n);
+        out
+    }
+
     /// Whether dock `k`'s monitor's shown workspace floats (quick settings' Layout).
     pub(super) fn floating_of(&self, k: usize) -> bool {
         if k == 0 {
