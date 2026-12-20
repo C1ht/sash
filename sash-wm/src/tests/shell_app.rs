@@ -773,8 +773,18 @@ fn the_dock_menu_pins_moves_and_handles_several_windows() {
         pump(&mut rt, "pinned", |rt| {
             rt.app().apps.pinned == vec![foot, other]
         });
-        let text = std::fs::read_to_string(&saved).expect("saved");
-        assert_eq!(text, "foot.desktop\norg.example.Other.desktop\n");
+        // The pins are written by the shell's state-writer thread: wait for it.
+        let want = "foot.desktop\norg.example.Other.desktop\n";
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let mut text = String::new();
+        while std::time::Instant::now() < deadline {
+            text = std::fs::read_to_string(&saved).unwrap_or_default();
+            if text == want {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(text, want);
         let mode = std::fs::metadata(&saved).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
 

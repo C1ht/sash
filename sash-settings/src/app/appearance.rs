@@ -49,7 +49,8 @@ impl SettingsApp {
                 .spacing(21)
                 .width(Size::Flex(1))
                 .group()
-                .named("Theme"),
+                .named("Theme")
+                .access_role(AccessRole::RadioGroup),
         );
         let chosen = match self.value("appearance") {
             "light" => "light",
@@ -71,7 +72,11 @@ impl SettingsApp {
         );
         let swatches = self.ui.add(
             column,
-            Node::row().spacing(13 - 8).group().named("Accent colour"),
+            Node::row()
+                .spacing(13 - 8)
+                .group()
+                .named("Accent colour")
+                .access_role(AccessRole::RadioGroup),
         );
         let mode = self.theme.tokens.mode;
         let current = sash_theme::Accent::from_key(self.value("accent")).unwrap_or_default();
@@ -84,7 +89,8 @@ impl SettingsApp {
                 .align(Align::Center)
                 .radius((SWATCH + 8) as f32 / 2.0)
                 .pressable(accent.name())
-                .checked(selected);
+                .checked(selected)
+                .access_role(AccessRole::RadioButton);
             if selected {
                 outer = outer.ring(Paint::Token(colour), 2.0);
             }
@@ -475,7 +481,8 @@ impl SettingsApp {
                 .width(Size::Flex(1))
                 .radius(CARD_RADIUS)
                 .pressable(label)
-                .checked(selected),
+                .checked(selected)
+                .access_role(AccessRole::RadioButton),
         );
         self.targets
             .push((card, Target::Set("appearance", value.to_owned())));

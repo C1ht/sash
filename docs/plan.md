@@ -5933,3 +5933,115 @@ Built and tested headless only (nothing on a real display, no DRM).
   tile only closes it (the click that closed it does not reopen it). A press elsewhere
   still only closes it. Tests: launcher_dock.rs (clock, status area, an app tile, the
   launcher tile, a press elsewhere).
+
+## Accessibility A1, as built (2026-12-20)
+
+docs/accessibility-investigation.md, step A1 (the owner's nine answers as recommended):
+Settings and the launcher are read and operated over AT-SPI. A2 (the key path, starting
+Orca, the setting, the keybind) is not started, so Orca's own commands (Insert+...) do not
+reach it yet; Tab, the arrows, Enter and Space do, and Orca speaks what they focus.
+
+- Crates: `accesskit` =0.25.2 and `accesskit_unix` =0.24.2 (default features off,
+  `async-io`) in sash-ui on the pinned zbus =5.19.0. Cargo.lock gained exactly the 17
+  approved crates and changed no other version: accesskit 0.25.2, accesskit_atspi_common
+  0.21.2, accesskit_consumer 0.39.3, accesskit_unix 0.24.2, atspi 0.29.0, atspi-common
+  0.13.0, atspi-proxies 0.13.0, foldhash 0.2.0, futures-macro 0.3.34, phf 0.14.0,
+  phf_generator 0.14.0, phf_macros 0.14.0, phf_shared 0.14.0, static_assertions 1.1.0,
+  zbus-lockstep 0.5.2, zbus-lockstep-macros 0.5.2, zbus_xml 5.2.1. cargo deny: ok.
+  Dev-dependencies only (already in the tree): zbus in sash-ui, atspi-common in sash-ui,
+  sash-settings and sash-shell (the tests read AT-SPI roles and states).
+- sash-ui/src/a11y.rs: `Bridge`, one AccessKit adapter per window or layer surface the app
+  exposes (`App::accessible` / `App::accessible_mut`, default none); popups of that surface
+  are subtrees of its tree. The adapter's handlers only post a `Message` to a calloop
+  channel (sash-ui's `Ui` is not `Send`); `request_initial_tree` returns none, and the main
+  loop builds the tree and sends it with `update_if_active` (the closure runs only while a
+  screen reader listens: nothing is built otherwise). After the first full tree only the
+  nodes that differ are sent.
+- When trees are sent (sash-ui/src/app/access.rs): after an exposed surface (or one of its
+  popups) is drawn, on activation, after an action, on a keyboard enter or leave. The
+  window's focused state follows wl_keyboard.
+- Stable ids: each node's id is a hash of its parent's id, its role, its name and its
+  place among siblings with the same role and name, never the widget's slot, so a page
+  Settings builds again keeps every object (tested).
+- The mapping: an access role on `Node` (`AccessRole`: heading levels, list and list item,
+  combo box, check box, radio group and button, menu, menu item and radio menu item,
+  dialog, search field), a description, a value text, expanded and selected; without one,
+  sash-ui's own roles map (button, toggle as a switch, slider, text field; a masked field
+  is a password input; an editable container a multiline input). Unnamed groups are
+  flattened; inside a pressable only interactive children are nodes and its labels become
+  its description (a dropdown keeps its value label as a child: AT-SPI has no value text
+  for a combo box). Sliders carry their value, range and step; text fields carry their
+  text as a text run with the caret (or selection) and the placeholder. A password field
+  carries one bullet per character, never the text.
+- Actions become the keyboard: Focus focuses the widget; Click (DoAction 0) focuses it and
+  gives the app Enter (a text field is only focused); Increment and Decrement are Right
+  and Left on a slider; SetValue (Value.CurrentValue) is that many arrows (at most 256);
+  ScrollIntoView scrolls. Apps need no new code for them.
+- sash-ui controls: the dropdown is a combo box with its value, the menu a menu of radio
+  items (or plain items for rows that leave), the segmented control a radio group, the
+  dialog card a dialog with its message as the description and its title a heading, the
+  checkbox a check box, the page title (`add_back_header`) a heading.
+- Settings: the window ("Settings", menus and dialogs included, as they are in its tree);
+  the page title heading 1, section headers heading 2; the page list a list whose rows are
+  items, the shown page selected; switches carry their detail as the description; picker
+  rows say whether they are open; the theme cards and accent swatches are radio groups;
+  the search field a search field.
+- The launcher (only while shown): the search field, the "Pinned" / "All apps" /
+  "Results" heading and "Recent files" heading, the app grid and the recent files as
+  lists of items (a file's folder and time as its description), the footer's buttons.
+  The docks, menus, popovers, the lock screen and the other surfaces are not exposed (A3).
+- The adapter exists only in processes whose `main` calls `sash_ui::a11y::enable()`:
+  sash-settings and sash-shell. Every other app and every test is unchanged.
+- Client text (app names, file names) goes into the accessible tree, as a screen reader
+  must read it; sash-text's `ClientText::for_assistive_technology` is its only way out
+  there. a11y.rs logs nothing and has no Debug output of text.
+
+Tests (private dbus-daemons only, never the owner's buses; one test per binary because
+AccessKit keeps one connection per process): sash-ui/tests/support/atspi.rs is a stand-in
+world: a session bus with a stand-in `org.a11y.Bus` (GetAddress, `org.a11y.Status`
+IsEnabled off until the reader sets it), an accessibility bus with a stand-in registry
+(`Socket.Embed`), and a reader that walks GetChildren, GetRole, Name, Description,
+GetState, reads Text and Value, calls DoAction, GrabFocus and sets CurrentValue, and hears
+`Event.Object` signals.
+- sash-ui/tests/a11y_bus.rs: nothing built, embedded or posted while IsEnabled is off;
+  the tree's roles, names, description and states; a slider's value; the password only
+  bullets (the secret in no name or description); Tab is heard as a focus event on the
+  switch; DoAction flips the switch and the same object reads as pressed and focused
+  after the page was built again; setting the slider's value moves it; GrabFocus
+  focuses; IsEnabled off stops all building.
+- sash-settings/tests/a11y.rs: the Appearance page: the window, "Pages" list with
+  Appearance selected, the headings, the search field, the Theme radio group with Dark
+  checked, "Glass effect" as a toggle button with its description and pressed state, the
+  "Icon theme" combo box with its value inside; Tab heard; DoAction turns the glass off
+  (the value changes, the same object is announced unpressed: a `pressed` StateChanged);
+  DoAction on the dropdown opens its menu with the chosen radio item checked; Escape
+  closes it.
+- sash-shell/tests/a11y_launcher.rs: the search field (editable), the headings, the app
+  grid and the recent files as lists in reading order, a file's folder in its
+  description; typing "bro" shows in the field's text with the caret at 3, the heading
+  becomes "Results" and the list holds Browser only; Down focuses the tile and the focus
+  is heard; DoAction on it starts the app (`Request::Launch`).
+- Unit tests in a11y.rs: roles, states and values; a password is only bullets; ids stay
+  when a page is built again; actions become keys.
+
+Measured (release, this machine):
+- Binary size, stripped: sash-settings 12 489 936 -> 14 648 056 bytes (+2.06 MiB),
+  sash-shell 16 835 040 -> 18 962 168 bytes (+2.03 MiB). (Before: the release build of
+  main at 7422f7b's time.)
+- With no screen reader: 100 updates of the Settings window cost 0.8 µs in all (the
+  closure is never called; no tree built, counted by the test). The cost in every process
+  that calls `enable` is AccessKit's thread and its session-bus connection watching
+  IsEnabled: in the Settings test process RSS 10 476 -> 11 712 KiB (+1.2 MiB) and threads
+  10 -> 11. While a screen reader reads: 12 512 KiB (+0.8 MiB more), still 11 threads.
+- A Settings page (Appearance, 72 nodes): the first tree 149 µs, an update with nothing
+  changed 66 µs (the tree is built and compared on each draw while a screen reader
+  listens).
+
+Known limits: no key path (A2), so Orca's own commands do not work in Sash yet; AccessKit
+0.21's AT-SPI side has no expanded state (picker rows and dropdowns set it, AT-SPI does not
+carry it) and no value text for a combo box (its value is read from the label inside);
+caret movement inside text is not announced as Orca expects (the text and caret are
+current, A4 does the rest); only Settings and the launcher are exposed (A3, A4);
+positions are window-relative (Wayland gives no global coordinates); the runtime glue
+(app/access.rs) is exercised only through the bridge in tests, not over a real Wayland
+connection with a bus.

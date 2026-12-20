@@ -40,6 +40,70 @@ CLIENT_ONLY=(
     # JPEG wallpapers (owner, 2026-12-12).
     zune-jpeg@v0.5.15
     zune-core@v0.5.4
+    # Accessibility (owner, 2026-12-20): AccessKit, AT-SPI and the zbus stack they run on.
+    accesskit_atspi_common@v0.21.2
+    accesskit_consumer@v0.39.3
+    accesskit_unix@v0.24.2
+    accesskit@v0.25.2
+    async-broadcast@v0.7.2
+    async-channel@v2.5.0
+    async-executor@v1.14.1
+    async-io@v2.6.0
+    async-lock@v3.5.0
+    async-process@v2.6.0
+    async-recursion@v1.2.0
+    async-signal@v0.2.15
+    async-task@v4.8.0
+    async-trait@v0.1.92
+    atomic-waker@v1.1.2
+    atspi-common@v0.13.0
+    atspi-proxies@v0.13.0
+    atspi@v0.29.0
+    blocking@v1.7.0
+    concurrent-queue@v2.5.0
+    crossbeam-utils@v0.8.23
+    endi@v1.1.1
+    enumflags2_derive@v0.7.12
+    enumflags2@v0.7.12
+    event-listener-strategy@v0.5.4
+    event-listener@v5.4.2
+    foldhash@v0.2.0
+    futures-core@v0.3.34
+    futures-io@v0.3.34
+    futures-lite@v2.7.0
+    futures-macro@v0.3.34
+    futures-task@v0.3.34
+    futures-util@v0.3.34
+    hex@v0.4.3
+    ordered-stream@v0.2.0
+    parking@v2.2.1
+    phf_generator@v0.14.0
+    phf_macros@v0.14.0
+    phf_shared@v0.14.0
+    phf@v0.14.0
+    piper@v0.2.5
+    proc-macro-crate@v3.5.0
+    serde_core@v1.0.229
+    serde_derive@v1.0.229
+    serde_repr@v0.1.21
+    serde@v1.0.229
+    signal-hook-registry@v1.4.9
+    static_assertions@v1.1.0
+    toml_datetime@v1.1.2+spec-1.1.0
+    toml_edit@v0.25.17+spec-1.1.0
+    toml_parser@v1.1.5+spec-1.1.0
+    uuid@v1.29.3
+    winnow@v1.0.4
+    zbus-lockstep-macros@v0.5.2
+    zbus-lockstep@v0.5.2
+    zbus_macros@v5.19.0
+    zbus_names@v4.3.5
+    zbus@v5.19.0
+    zbus_xml@v5.2.1
+    zcheapstr@v1.4.0
+    zvariant_derive@v5.15.1
+    zvariant_utils@v4.2.0
+    zvariant@v5.15.1
 )
 
 tree() {

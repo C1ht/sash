@@ -589,6 +589,44 @@ pub enum Action {
     Activate,
 }
 
+/// What a screen reader is told a widget is, where its kind alone does not say
+/// (owner, 2026-12-20, "Accessibility"): a heading, a list and its items, a dropdown, a
+/// checkbox, a choice of a few, a menu and its rows, a dialog, a search field. The
+/// widget's kind still decides how it draws and takes input.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum AccessRole {
+    /// A heading of `level` (1: a page title, 2: a section).
+    Heading(u8),
+    List,
+    ListItem,
+    /// A dropdown: its value and whether its menu is open (`Access::value`,
+    /// `Access::expanded`).
+    ComboBox,
+    CheckBox,
+    RadioGroup,
+    RadioButton,
+    Menu,
+    MenuItem,
+    /// A menu row that shows the current choice (a tick).
+    MenuItemRadio,
+    Dialog,
+    SearchField,
+}
+
+/// A widget's accessibility details beyond its kind, name and states (`Node::access`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Access {
+    pub role: Option<AccessRole>,
+    /// Read after the name (a Settings row's detail line).
+    pub description: Option<Text>,
+    /// A dropdown's shown value, or a slider's value as shown ("55 px").
+    pub value: Option<Text>,
+    /// A dropdown or a row that opens: whether it is open.
+    pub expanded: Option<bool>,
+    /// A list item that is the current one (a sidebar's page).
+    pub selected: Option<bool>,
+}
+
 #[derive(Clone, Debug)]
 pub struct Node {
     pub kind: Kind,
@@ -613,6 +651,8 @@ pub struct Node {
     /// above the parent's other children and taking no room in it (a menu under its
     /// control: `Node::at`).
     pub(crate) at: Option<(i32, i32)>,
+    /// What a screen reader is told beyond the kind (`Node::access`).
+    pub(crate) access: Option<Box<Access>>,
 }
 
 /// Logical metrics of the widgets (docs/design.md; owner, M18c).
@@ -653,6 +693,7 @@ impl Node {
             frame: Rect::default(),
             clip: None,
             at: None,
+            access: None,
         }
     }
 
@@ -1080,6 +1121,44 @@ impl Node {
             c.checked = Some(on);
         }
         self
+    }
+
+    /// Changes what a screen reader is told of it beyond its kind (`Access`).
+    pub fn access(mut self, change: impl FnOnce(&mut Access)) -> Self {
+        change(self.access.get_or_insert_with(Box::default));
+        self
+    }
+
+    /// Announced as this role (see `AccessRole`).
+    pub fn access_role(self, role: AccessRole) -> Self {
+        self.access(|a| a.role = Some(role))
+    }
+
+    /// Read after its name (a row's detail line).
+    pub fn description(self, text: impl Into<Text>) -> Self {
+        let text = text.into();
+        self.access(|a| a.description = Some(text))
+    }
+
+    /// A dropdown's value, or a slider's value as shown.
+    pub fn value_text(self, text: impl Into<Text>) -> Self {
+        let text = text.into();
+        self.access(|a| a.value = Some(text))
+    }
+
+    /// Whether what it opens is open.
+    pub fn expanded(self, open: bool) -> Self {
+        self.access(|a| a.expanded = Some(open))
+    }
+
+    /// Whether it is the current item of its list.
+    pub fn selected(self, on: bool) -> Self {
+        self.access(|a| a.selected = Some(on))
+    }
+
+    /// What a screen reader is told beyond the kind, if anything.
+    pub fn access_details(&self) -> Option<&Access> {
+        self.access.as_deref()
     }
 
     /// Tiles: a glyph without the stand-in plate.

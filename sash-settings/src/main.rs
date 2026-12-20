@@ -6,6 +6,9 @@ use sash_settings::app;
 use sash_ui::app::Runtime;
 
 fn main() {
+    // Screen readers (owner, 2026-12-20, "Accessibility"): the window is exposed on the
+    // accessibility bus once a screen reader turns it on; only here, never in tests.
+    sash_ui::a11y::enable();
     let result = Runtime::connect_env(
         app::system()
             .with_audio(

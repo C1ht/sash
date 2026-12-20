@@ -21,8 +21,12 @@ impl SettingsApp {
                 .spacing(8)
                 .align(Align::Center),
         );
-        self.ui
-            .add(row, Node::label(title).text_style(TextStyle::HEADER));
+        self.ui.add(
+            row,
+            Node::label(title)
+                .text_style(TextStyle::HEADER)
+                .access_role(AccessRole::Heading(2)),
+        );
         // A search result may name a section ("Startup apps").
         self.outline(row, title);
         if let Some(note) = note {
@@ -80,7 +84,9 @@ impl SettingsApp {
         let row = self.ui.add(group, self.row_node());
         self.text_pair(row, s.title, Some(s.detail));
         let on = self.on(s.key);
-        let id = self.ui.add(row, Node::toggle(on).named(s.title));
+        let id = self
+            .ui
+            .add(row, Node::toggle(on).named(s.title).description(s.detail));
         self.targets.push((id, Target::Toggle(s.key)));
     }
 
@@ -120,9 +126,13 @@ impl SettingsApp {
         per_line: usize,
     ) -> Option<NodeId> {
         let open = self.open == Some(key);
-        let row = self
-            .ui
-            .add(group, self.row_node().pressable(title).checked(open));
+        let row = self.ui.add(
+            group,
+            self.row_node()
+                .pressable(title)
+                .checked(open)
+                .expanded(open),
+        );
         self.targets.push((row, Target::Open(key)));
         self.text_pair(row, title, detail);
         let value = self

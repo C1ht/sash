@@ -25,8 +25,8 @@ use std::{
 
 use sash_text::ClientText;
 use sash_ui::{
-    Align, Canvas, Insets, Node, NodeId, Paint, PictureSource, Rect, Size, TextStyle, Ui, UiEvent,
-    View,
+    AccessRole, Align, Canvas, Insets, Node, NodeId, Paint, PictureSource, Rect, Size, TextStyle,
+    Ui, UiEvent, View,
     app::{App, Ctl, Event, SurfaceId, WindowSpec},
     icon::{IconLoader, Symbol, SymbolIcon},
     theme::{Overlay, Surface, TextLevel, Theme},
@@ -875,8 +875,12 @@ impl SettingsApp {
             (info.build)(self, column);
             return;
         }
-        self.ui
-            .add(column, Node::label(info.title).text_style(TextStyle::TITLE));
+        self.ui.add(
+            column,
+            Node::label(info.title)
+                .text_style(TextStyle::TITLE)
+                .access_role(AccessRole::Heading(1)),
+        );
         self.ui.add(column, space(2));
         self.ui.add(
             column,
@@ -1743,6 +1747,20 @@ impl App for SettingsApp {
         for rect in View::frame(&mut self.ui, now).rects() {
             ctl.damage(surface, *rect);
         }
+    }
+
+    // Screen readers (owner, 2026-12-20, "Accessibility", A1): the window's widgets,
+    // its menus and dialogs included (they are in the same tree).
+    fn accessible(&self, surface: SurfaceId) -> Option<sash_ui::a11y::Accessible<'_>> {
+        (Some(surface) == self.surface).then(|| sash_ui::a11y::Accessible {
+            ui: &self.ui,
+            name: "Settings".into(),
+            dialog: false,
+        })
+    }
+
+    fn accessible_mut(&mut self, surface: SurfaceId) -> Option<&mut Ui> {
+        (Some(surface) == self.surface).then_some(&mut self.ui)
     }
 }
 

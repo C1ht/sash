@@ -3067,6 +3067,23 @@ impl App for Shell {
             || (Some(surface) == self.wallpaper_surface && self.desktop_animating())
     }
 
+    // Screen readers (owner, 2026-12-20, "Accessibility"): in step A1 only the launcher
+    // is exposed; the docks, menus, popovers, the lock screen and the rest come in A3.
+    fn accessible(&self, surface: SurfaceId) -> Option<sash_ui::a11y::Accessible<'_>> {
+        (Some(surface) == self.launcher_surface && self.launcher_shown()).then(|| {
+            sash_ui::a11y::Accessible {
+                ui: &self.launcher.ui,
+                name: "Launcher".into(),
+                dialog: false,
+            }
+        })
+    }
+
+    fn accessible_mut(&mut self, surface: SurfaceId) -> Option<&mut sash_ui::Ui> {
+        (Some(surface) == self.launcher_surface && self.launcher_shown())
+            .then_some(&mut self.launcher.ui)
+    }
+
     fn frame(&mut self, surface: SurfaceId, now: Duration, ctl: &mut Ctl) {
         if Some(surface) == self.wallpaper_surface {
             self.desktop_frame(now, ctl);

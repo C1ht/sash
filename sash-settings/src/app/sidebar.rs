@@ -165,7 +165,8 @@ pub(super) fn add_sidebar(ui: &mut Ui, parent: NodeId, loader: &Rc<RefCell<IconL
             Some(SymbolIcon::new(loader.clone(), Symbol::Search)),
         )
         .small()
-        .width(Size::Flex(1)),
+        .width(Size::Flex(1))
+        .access_role(AccessRole::SearchField),
     );
     let nav = ui.add(
         sidebar,
@@ -175,7 +176,8 @@ pub(super) fn add_sidebar(ui: &mut Ui, parent: NodeId, loader: &Rc<RefCell<IconL
             .height(Size::Flex(1))
             .scrolls("settings.nav")
             .group()
-            .named("Pages"),
+            .named("Pages")
+            .access_role(AccessRole::List),
     );
     Built {
         root: sidebar,
@@ -464,7 +466,9 @@ impl SettingsApp {
                     .align(Align::Center)
                     .radius(ROW_RADIUS)
                     .pressable(p.title)
-                    .checked(selected);
+                    .checked(selected)
+                    .access_role(AccessRole::ListItem)
+                    .selected(selected);
                 if selected {
                     row = row.fill(Paint::Overlay(Overlay::Strong));
                 }

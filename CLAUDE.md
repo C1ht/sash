@@ -3060,6 +3060,12 @@ change this file without the owner's approval.
 - Steps A1 (Settings and the launcher), A2 (the key path, starting Orca), A3 (the rest of the
   shell), A4 (text and the other apps), A5 (the greeter, investigated first); a report and a
   STOP after each. Tests use private buses only.
+- A1 as built (2026-12-20): sash-ui has AccessKit, one adapter per window or layer surface an
+  app exposes, only in processes whose main calls `sash_ui::a11y::enable()` (sash-settings and
+  sash-shell for now); nothing is built or sent until a screen reader turns IsEnabled on; node
+  ids stay stable across page rebuilds; screen-reader actions become keyboard input. Settings
+  and the launcher (only while shown) are exposed. tools/check-deps.sh lists the accessibility
+  crates as client-only. Details: docs/plan.md ("Accessibility A1, as built").
 - docs/v1.md gate: "Orca reads and operates the shell, Settings and the lock screen by
   keyboard alone: every control has a role, a name and its state, focus is followed, Orca's
   own commands work, and the screen can be unlocked with it."

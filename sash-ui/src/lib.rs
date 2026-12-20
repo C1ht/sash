@@ -12,6 +12,7 @@
 //! focus ([`ui::Ui`]), theme tokens with contrast rules, and animation that never
 //! delays logical state.
 
+pub mod a11y;
 pub mod anim;
 pub mod app;
 pub mod apps;
@@ -46,7 +47,7 @@ pub use input::{Input, Key, Modifiers, Pointer};
 pub use panel::{Edges, Keyboard, Layer, Panel, PanelSpec, Stats, View};
 pub use theme::{Surface, TextLevel, Theme};
 pub use tree::{
-    Align, Axis, Decor, Indicator, IndicatorSide, Insets, Node, NodeId, Paint, Painted, Painter,
-    Picture, PictureSource, Role, Semantics, Size, Text, TextStyle,
+    Access, AccessRole, Align, Axis, Decor, Indicator, IndicatorSide, Insets, Node, NodeId, Paint,
+    Painted, Painter, Picture, PictureSource, Role, Semantics, Size, Text, TextStyle,
 };
 pub use ui::{Ui, UiEvent};

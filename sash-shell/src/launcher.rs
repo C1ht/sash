@@ -41,8 +41,8 @@ use std::{cell::RefCell, path::PathBuf, rc::Rc, time::Duration};
 
 use sash_text::ClientText;
 use sash_ui::{
-    Align, Damage, Input, Insets, Key, Node, NodeId, Paint, Pointer, Size, TextStyle, Ui, UiEvent,
-    View,
+    AccessRole, Align, Damage, Input, Insets, Key, Node, NodeId, Paint, Pointer, Size, TextStyle,
+    Ui, UiEvent, View,
     icon::{IconLoader, IconName, IconSource, Symbol, SymbolIcon, ThemedIcon},
     theme::{Overlay, Surface, TextLevel, Theme},
 };
@@ -235,7 +235,8 @@ impl Launcher {
         let search = SymbolIcon::new(loader.clone(), Symbol::Search);
         let field = ui.add(
             search_row,
-            Node::text_field("Search apps and files", Some(search)),
+            Node::text_field("Search apps and files", Some(search))
+                .access_role(AccessRole::SearchField),
         );
         let hint_row = ui.add(
             search_row,
@@ -259,7 +260,9 @@ impl Launcher {
         let header_box = ui.add(head, Node::row().padding(inset_left(HEADER_INSET)));
         let header = ui.add(
             header_box,
-            Node::label("Pinned").text_style(TextStyle::HEADER),
+            Node::label("Pinned")
+                .text_style(TextStyle::HEADER)
+                .access_role(AccessRole::Heading(2)),
         );
         ui.add(head, Node::spacer().height(Size::Fixed(1)));
         let all_slot = ui.add(head, Node::row().align(Align::Center));
@@ -270,7 +273,8 @@ impl Launcher {
                 .spacing(GAP)
                 .width(Size::Flex(1))
                 .group()
-                .named("Apps"),
+                .named("Apps")
+                .access_role(AccessRole::List),
         );
         ui.add(root, space(BREAK));
         let files_head = ui.add(
@@ -288,7 +292,8 @@ impl Launcher {
                 .width(Size::Flex(1))
                 .height(Size::Fixed(2 * ROW + GAP))
                 .group()
-                .named("Recent files"),
+                .named("Recent files")
+                .access_role(AccessRole::List),
         );
         ui.add(root, space(BREAK));
         ui.add(
@@ -901,7 +906,8 @@ impl Launcher {
                     true,
                 )
                 .width(Size::Flex(1))
-                .height(Size::Fixed(CELL_HEIGHT));
+                .height(Size::Fixed(CELL_HEIGHT))
+                .access_role(AccessRole::ListItem);
                 let id = self.ui.add(r, tile);
                 self.targets.push((id, Target::App(index)));
             }
@@ -945,7 +951,9 @@ impl Launcher {
         if self.recent_shown {
             self.ui.add(
                 self.files_head,
-                Node::label("Recent files").text_style(TextStyle::HEADER),
+                Node::label("Recent files")
+                    .text_style(TextStyle::HEADER)
+                    .access_role(AccessRole::Heading(2)),
             );
         }
         if self.recent.is_empty() && self.recent_shown {
@@ -1008,7 +1016,8 @@ impl Launcher {
             .spacing(13)
             .align(Align::Center)
             .fill(Paint::Overlay(Overlay::Pressed))
-            .radius(ROW_RADIUS);
+            .radius(ROW_RADIUS)
+            .access_role(AccessRole::ListItem);
         node = if opens {
             node.pressable(name.clone())
         } else {

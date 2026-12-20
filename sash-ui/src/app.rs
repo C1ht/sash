@@ -446,6 +446,7 @@ impl std::fmt::Debug for ShellEvent {
     }
 }
 
+mod access;
 mod capture;
 mod scaling;
 mod transfer;
@@ -1415,6 +1416,19 @@ pub trait App: 'static {
 
     /// A frame of an animating surface.
     fn frame(&mut self, _surface: SurfaceId, _now: Duration, _ctl: &mut Ctl) {}
+
+    /// What `surface` (a window, a layer surface or a popup on one) shows a screen
+    /// reader (owner, 2026-12-20, "Accessibility"); None: nothing. A popup's widgets are
+    /// a subtree of its parent's. Asked only in a process that called `a11y::enable`.
+    fn accessible(&self, _surface: SurfaceId) -> Option<crate::a11y::Accessible<'_>> {
+        None
+    }
+
+    /// The same widgets, for a screen reader's action (focus, scroll into view); the
+    /// keys an action becomes arrive as `Event::Input`.
+    fn accessible_mut(&mut self, _surface: SurfaceId) -> Option<&mut crate::ui::Ui> {
+        None
+    }
 }
 
 struct Slot {
@@ -1626,6 +1640,8 @@ struct Inner<A: App> {
     grabs: HashMap<ObjectId, (SashDismissGrabV1, SurfaceId)>,
     tokens: HashMap<ObjectId, u64>,
     quit: bool,
+    /// Screen readers (`a11y::enable` only).
+    access: Option<access::Access>,
 }
 
 /// The app and its connection, driven by `run` or `dispatch`.
@@ -1729,6 +1745,22 @@ impl<A: App> Runtime<A> {
                 }
             })
             .map_err(|err| Error::Io(io::Error::other(err.error)))?;
+        // Screen readers: AccessKit's messages come in on the loop (`a11y::enable` only).
+        let access = if crate::a11y::enabled() {
+            let (access_tx, access_rx) = channel::channel::<crate::a11y::Message>();
+            event_loop
+                .handle()
+                .insert_source(access_rx, |event, _, inner: &mut Inner<A>| {
+                    if let channel::Event::Msg(message) = event {
+                        inner.access_message(message);
+                        inner.run_commands();
+                    }
+                })
+                .map_err(|err| Error::Io(io::Error::other(err.error)))?;
+            Some(access::Access::new(access_tx))
+        } else {
+            None
+        };
         let mut inner = Inner {
             conn: conn.clone(),
             registry: RegistryState::new(&globals),
@@ -1803,6 +1835,7 @@ impl<A: App> Runtime<A> {
             grabs: HashMap::new(),
             tokens: HashMap::new(),
             quit: false,
+            access,
         };
         queue
             .roundtrip(&mut inner)
@@ -1841,6 +1874,10 @@ impl<A: App> Runtime<A> {
         {
             let _phase = crate::stall::phase(crate::stall::Phase::named("drawing"));
             self.inner.draw_all();
+        }
+        {
+            let _phase = crate::stall::phase(crate::stall::Phase::named("accessibility"));
+            self.inner.access_update();
         }
         Ok(!self.inner.quit)
     }
@@ -2594,6 +2631,7 @@ impl<A: App> Inner<A> {
         popup.wl_surface().commit();
         self.surfaces
             .insert(id, Surf::new(Role::Popup(popup), spec.size, scaling));
+        self.access_popup(id, spec.parent);
     }
 
     fn create_layer(&mut self, id: SurfaceId, spec: &PanelSpec) {
@@ -2734,6 +2772,12 @@ impl<A: App> Inner<A> {
             return;
         };
         let damage = std::mem::take(&mut s.pending);
+        if let Some(access) = &mut self.access {
+            access.drawn(id);
+        }
+        let Some(s) = self.surfaces.get_mut(&id) else {
+            return;
+        };
         let mut region = s.slots[index].missed.clone();
         region.add_all(&damage);
         s.slots[index].missed.clear();
@@ -3313,6 +3357,7 @@ impl<A: App> KeyboardHandler for Inner<A> {
         if let Some(id) = self.id_of(surface) {
             self.keyboard_on = Some(id);
             self.serial = Some(serial);
+            self.access_keyboard(id, true);
             self.tell(Event::KeyboardFocus {
                 surface: id,
                 focused: true,
@@ -3343,6 +3388,7 @@ impl<A: App> KeyboardHandler for Inner<A> {
                     now,
                 });
             }
+            self.access_keyboard(id, false);
             self.tell(Event::KeyboardFocus {
                 surface: id,
                 focused: false,

@@ -24,6 +24,9 @@ fn desktop_dirs() -> Option<(
 }
 
 fn main() {
+    // Screen readers (owner, 2026-12-20, "Accessibility"): exposed surfaces go on the
+    // accessibility bus once a screen reader turns it on; only here, never in tests.
+    sash_ui::a11y::enable();
     // A main loop busy for more than half a second is logged (stderr, which sash-wm
     // sends to its own log): stability fixes, 2026-12-17.
     sash_ui::stall::watch("sash-shell");

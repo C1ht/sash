@@ -30,3 +30,5 @@ png = "0.18"
 zbus = { version = "=5.19.0", default-features = false, features = ["async-io", "blocking-api"] }
 
 [dev-dependencies]
+# The accessibility tests read AT-SPI roles and states (already in the tree, from accesskit).
+atspi-common = { version = "=0.13.0", default-features = false }

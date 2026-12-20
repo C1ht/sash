@@ -1604,6 +1604,18 @@ impl Ui {
 
     fn reveal_focus(&mut self) {
         let Some(focus) = self.focus else { return };
+        self.reveal(focus);
+    }
+
+    /// Scrolls the scroll containers holding `id` so that it shows (a screen reader's
+    /// "scroll into view").
+    pub fn scroll_into_view(&mut self, id: NodeId) {
+        if self.tree.get(id).is_some() {
+            self.reveal(id);
+        }
+    }
+
+    fn reveal(&mut self, focus: NodeId) {
         let mut next = self.tree.get(focus).and_then(Node::parent);
         while let Some(id) = next {
             next = self.tree.get(id).and_then(Node::parent);

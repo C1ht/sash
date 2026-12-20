@@ -26,6 +26,14 @@ zune-jpeg = { version = "=0.5.15", default-features = false, features = ["std", 
 # 2026-12-02; both already in the tree, no new crate).
 wayland-scanner = "0.31"
 bitflags = "2"
+# Screen readers (owner, 2026-12-20, "Accessibility"): the AccessKit adapter on the
+# pinned zbus (async-io, no tokio). Idle until org.a11y.Status.IsEnabled is on.
+accesskit = "=0.25.2"
+accesskit_unix = { version = "=0.24.2", default-features = false, features = ["async-io"] }
 
 [dev-dependencies]
+# The accessibility tests' stand-in screen reader on private buses (already in the tree).
+zbus = { version = "=5.19.0", default-features = false, features = ["async-io", "blocking-api"] }
+# The accessibility tests read AT-SPI roles and states (already in the tree, from accesskit).
+atspi-common = { version = "=0.13.0", default-features = false }
 proptest = "1"

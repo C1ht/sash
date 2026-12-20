@@ -44,6 +44,8 @@ png = "0.18"
 pipewire = "0.10.1"
 
 [dev-dependencies]
+# The accessibility tests read AT-SPI roles and states (already in the tree, from accesskit).
+atspi-common = { version = "=0.13.0", default-features = false }
 # A stand-in logind over a socket pair (tests only).
 zbus = { version = "=5.19.0", default-features = false, features = ["async-io", "blocking-api", "p2p"] }
 proptest = "1"

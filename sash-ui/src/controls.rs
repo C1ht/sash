@@ -22,7 +22,7 @@ use crate::{
     geometry::Rect,
     icon::{IconLoader, IconSource, Symbol, SymbolIcon},
     theme::{Overlay, TextLevel},
-    tree::{Align, Insets, Node, NodeId, Paint, Size, Text, TextStyle},
+    tree::{AccessRole, Align, Insets, Node, NodeId, Paint, Size, Text, TextStyle},
     ui::Ui,
 };
 
@@ -131,7 +131,11 @@ pub fn add_dropdown(ui: &mut Ui, parent: NodeId, d: Dropdown, icons: &Icons) -> 
         .align(Align::Center)
         .radius(CONTROL_RADIUS)
         .pressable(d.name)
-        .checked(d.open);
+        .checked(d.open)
+        // A screen reader hears a dropdown, its value and whether it is open.
+        .access_role(AccessRole::ComboBox)
+        .value_text(d.value.clone())
+        .expanded(d.open);
     node = if d.open {
         node.fill(Paint::Overlay(Overlay::Strong))
             .ring(Paint::Hairline, 1.0)
@@ -335,7 +339,8 @@ pub fn add_menu(ui: &mut Ui, layer: NodeId, anchor: Rect, menu: Menu, icons: &Ic
         Node::column()
             .width(Size::Flex(1))
             .group()
-            .named(menu.name.clone()),
+            .named(menu.name.clone())
+            .access_role(AccessRole::Menu),
     );
     let mut out = Vec::new();
     let mut divided = false;
@@ -371,7 +376,12 @@ pub fn add_menu(ui: &mut Ui, layer: NodeId, anchor: Rect, menu: Menu, icons: &Ic
                 .align(Align::Center)
                 .radius(CONTROL_RADIUS)
                 .pressable(item.label.clone())
-                .checked(item.chosen),
+                .checked(item.chosen)
+                .access_role(if item.leaves {
+                    AccessRole::MenuItem
+                } else {
+                    AccessRole::MenuItemRadio
+                }),
         );
         if item.chosen {
             ui.add(
@@ -474,7 +484,8 @@ pub fn add_segmented(
             .fill(Paint::Overlay(Overlay::Pressed))
             .radius(CONTROL_RADIUS)
             .group()
-            .named(name),
+            .named(name)
+            .access_role(AccessRole::RadioGroup),
     );
     options
         .iter()
@@ -487,7 +498,8 @@ pub fn add_segmented(
                 .align(Align::Center)
                 .radius(SEGMENT_RADIUS)
                 .pressable(label.clone())
-                .checked(on);
+                .checked(on)
+                .access_role(AccessRole::RadioButton);
             if on {
                 node = node.fill(Paint::Overlay(Overlay::Strong));
             }
@@ -620,6 +632,18 @@ pub fn add_dialog(
     message: Option<Text>,
 ) -> DialogNodes {
     let title: Text = title.into();
+    let mut card_node = Node::column()
+        .width(Size::Fixed(DIALOG_WIDTH))
+        .padding(Insets::all(DIALOG_PADDING))
+        .fill(Paint::Popover)
+        .radius(DIALOG_RADIUS)
+        .ring(Paint::Hairline, 1.0)
+        .group()
+        .named(title.clone())
+        .access_role(AccessRole::Dialog);
+    if let Some(m) = &message {
+        card_node = card_node.description(m.clone());
+    }
     let scrim = ui.add(
         layer,
         Node::stack()
@@ -629,18 +653,13 @@ pub fn add_dialog(
             .fill(Paint::Scrim)
             .radius(0.0),
     );
-    let card = ui.add(
-        scrim,
-        Node::column()
-            .width(Size::Fixed(DIALOG_WIDTH))
-            .padding(Insets::all(DIALOG_PADDING))
-            .fill(Paint::Popover)
-            .radius(DIALOG_RADIUS)
-            .ring(Paint::Hairline, 1.0)
-            .group()
-            .named(title.clone()),
+    let card = ui.add(scrim, card_node);
+    ui.add(
+        card,
+        Node::label(title)
+            .text_style(TextStyle::TITLE)
+            .access_role(AccessRole::Heading(2)),
     );
-    ui.add(card, Node::label(title).text_style(TextStyle::TITLE));
     if let Some(message) = message {
         let inner = DIALOG_WIDTH - 2 * DIALOG_PADDING;
         let lines = ui.wrap(&message.shaped(), TextStyle::SMALL, inner, DIALOG_LINES);
@@ -713,7 +732,8 @@ pub fn add_checkbox(
             .align(Align::Center)
             .radius(CHECKBOX_RADIUS)
             .pressable(label.clone())
-            .checked(on),
+            .checked(on)
+            .access_role(AccessRole::CheckBox),
     );
     let mut mark = Node::stack()
         .width(Size::Fixed(CHECKBOX))
@@ -889,7 +909,12 @@ pub fn add_back_header(
     );
     let titles = ui.add(row, Node::column().width(Size::Flex(1)));
     ui.add(titles, Node::label(from).level(TextLevel::Secondary));
-    ui.add(titles, Node::label(title).text_style(TextStyle::TITLE));
+    ui.add(
+        titles,
+        Node::label(title)
+            .text_style(TextStyle::TITLE)
+            .access_role(AccessRole::Heading(1)),
+    );
     back
 }
 

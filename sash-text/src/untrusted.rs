@@ -54,6 +54,14 @@ impl ClientText {
         &self.text
     }
 
+    /// The text for an assistive technology's tree (a screen reader reading what is
+    /// shown; owner, 2026-12-20, "Accessibility"). Used only by sash-ui's AccessKit
+    /// adapter: putting shown text on the accessibility bus is the point of a screen
+    /// reader; it is never logged, recorded or formatted.
+    pub fn for_assistive_technology(&self) -> String {
+        self.text.clone()
+    }
+
     /// Whether the input was cut to MAX_TEXT_BYTES.
     pub fn was_cut(&self) -> bool {
         self.cut
