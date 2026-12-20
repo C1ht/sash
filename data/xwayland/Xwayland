@@ -1,0 +1,15 @@
+#!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
+#
+# Xwayland on demand (owner, 2026-12-20): sash-wm starts Xwayland through Smithay, which
+# runs "Xwayland" from PATH with arguments of its own. sash-wm sets PATH to this file's
+# folder (root-owned, /usr/lib/sash/xwayland) and adds what Smithay cannot say: its own
+# listening socket of the X display, where the X11 app that asked for Xwayland is
+# waiting, so Xwayland accepts it itself. Nothing else is changed; anything unexpected
+# starts nothing.
+fd=$SASH_XWAYLAND_LISTENFD
+unset SASH_XWAYLAND_LISTENFD
+case $fd in '' | *[!0-9]*) exit 64 ;; esac
+PATH=/usr/bin
+export PATH
+exec /usr/bin/Xwayland "$@" -listenfd "$fd"

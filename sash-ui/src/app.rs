@@ -1509,6 +1509,45 @@ struct Slot {
     missed: Damage,
 }
 
+/// A surface that has not drawn for this long gives back the memory of its buffers the
+/// compositor no longer holds (all of them drawn again when they are next used): an idle
+/// full-screen surface keeps one buffer resident, not two (RAM pass, 2026-12-20).
+const TRIM_AFTER: Duration = Duration::from_secs(5);
+
+unsafe extern "C" {
+    fn madvise(addr: *mut std::ffi::c_void, len: usize, advice: i32) -> i32;
+    fn sysconf(name: i32) -> std::ffi::c_long;
+    /// glibc: gives the free memory of every malloc arena back to the system.
+    fn malloc_trim(pad: usize) -> i32;
+}
+
+/// madvise: free the range's backing store (shared memory: a hole in the file).
+const MADV_REMOVE: i32 = 9;
+/// sysconf: the page size.
+const SC_PAGESIZE: i32 = 30;
+
+fn page_size() -> usize {
+    // SAFETY: sysconf has no preconditions.
+    let size = unsafe { sysconf(SC_PAGESIZE) };
+    if size > 0 { size as usize } else { 4096 }
+}
+
+/// Gives the whole pages inside `bytes` back to the system (they read as zeros after);
+/// pages it only shares with what lies around it are kept. False if nothing was freed.
+fn release_pages(bytes: &mut [u8]) -> bool {
+    let page = page_size();
+    let start = bytes.as_mut_ptr() as usize;
+    let first = start.div_ceil(page) * page;
+    let end = (start + bytes.len()) / page * page;
+    if end <= first {
+        return false;
+    }
+    // SAFETY: [first, end) lies inside `bytes`, a writable shared mapping this process
+    // owns exclusively (the compositor released the buffer); MADV_REMOVE frees its
+    // pages, which read as zeros afterwards, and never touches memory outside the range.
+    unsafe { madvise(first as *mut std::ffi::c_void, end - first, MADV_REMOVE) == 0 }
+}
+
 /// A surface's role: a layer surface (the shell) or a window (apps: Settings).
 enum Role {
     Layer(LayerSurface),
@@ -1603,6 +1642,10 @@ struct Surf {
     /// A window whose size is its own (the last configure was not maximized,
     /// fullscreen or tiled): `Ctl::request_window_size` may change it.
     free_size: bool,
+    /// When it last committed a picture, and whether its idle buffers were given back
+    /// since (`TRIM_AFTER`).
+    drawn_at: Option<Instant>,
+    trimmed: bool,
 }
 
 impl Surf {
@@ -1620,7 +1663,34 @@ impl Surf {
             frame_pending: false,
             look: None,
             free_size: false,
+            drawn_at: None,
+            trimmed: false,
         }
+    }
+
+    /// Gives back the memory of the buffers the compositor does not hold, but the one
+    /// shown last (the compositor may still read it); each is drawn whole when next used.
+    /// Returns the bytes given back.
+    fn trim(&mut self) -> usize {
+        let Some(pool) = self.pool.as_mut() else {
+            return 0;
+        };
+        let mut freed = 0;
+        for (i, slot) in self.slots.iter_mut().enumerate() {
+            if Some(i) == self.last {
+                continue;
+            }
+            let Some(bytes) = slot.buffer.canvas(pool) else {
+                continue;
+            };
+            let len = bytes.len();
+            if release_pages(bytes) {
+                freed += len;
+                let (w, h) = (slot.buffer.stride() / 4, slot.buffer.height());
+                slot.missed = Damage::full(Rect::sized(w, h));
+            }
+        }
+        freed
     }
 
     /// The buffer for the configured size (None: not configured).
@@ -1730,6 +1800,8 @@ struct Inner<A: App> {
     quit: bool,
     /// Screen readers (`a11y::enable` only).
     access: Option<access::Access>,
+    /// The timer that gives idle surfaces' buffers back is armed (`TRIM_AFTER`).
+    trim_armed: bool,
 }
 
 /// The app and its connection, driven by `run` or `dispatch`.
@@ -1929,6 +2001,7 @@ impl<A: App> Runtime<A> {
             timers_pending: HashMap::new(),
             quit: false,
             access,
+            trim_armed: false,
         };
         queue
             .roundtrip(&mut inner)
@@ -2017,6 +2090,53 @@ impl<A: App> Runtime<A> {
             .values()
             .filter_map(|s| s.pool.as_ref())
             .map(SlotPool::len)
+            .sum()
+    }
+
+    /// The bytes of the surfaces' shared memory that are resident (tests: idle buffers
+    /// are given back).
+    pub fn pool_resident_bytes(&mut self) -> usize {
+        unsafe extern "C" {
+            fn mincore(addr: *mut std::ffi::c_void, len: usize, vec: *mut u8) -> i32;
+        }
+        let page = page_size();
+        let mut resident = 0;
+        for s in self.inner.surfaces.values_mut() {
+            let Some(pool) = s.pool.as_mut() else {
+                continue;
+            };
+            for slot in &s.slots {
+                let bytes = pool.raw_data_mut(&slot.buffer.slot());
+                let start = bytes.as_mut_ptr() as usize / page * page;
+                let end = (bytes.as_mut_ptr() as usize + bytes.len()).div_ceil(page) * page;
+                let mut vec = vec![0u8; (end - start) / page];
+                // SAFETY: the range covers mapped pages of this pool (rounded out to
+                // whole pages, which mincore needs); mincore only reads residency.
+                if unsafe {
+                    mincore(
+                        start as *mut std::ffi::c_void,
+                        end - start,
+                        vec.as_mut_ptr(),
+                    )
+                } == 0
+                {
+                    resident += vec.iter().filter(|b| *b & 1 != 0).count() * page;
+                }
+            }
+        }
+        resident
+    }
+
+    /// Gives every surface's idle buffers back now, as `TRIM_AFTER` without drawing does
+    /// (tests). Returns the bytes given back.
+    pub fn trim_now(&mut self) -> usize {
+        self.inner
+            .surfaces
+            .values_mut()
+            .map(|s| {
+                s.trimmed = true;
+                s.trim()
+            })
             .sum()
     }
 
@@ -2943,6 +3063,8 @@ impl<A: App> Inner<A> {
         s.layer.commit();
         s.frame_pending = true;
         s.last = Some(index);
+        s.drawn_at = Some(Instant::now());
+        s.trimmed = false;
         // A dialog shows: it asks for focus with its token (once).
         if let (Some(token), Some(activation)) = (
             self.dialogs.get_mut(&id).and_then(|d| d.token.take()),
@@ -2950,7 +3072,54 @@ impl<A: App> Inner<A> {
         ) {
             activation.activate(token, s.layer.wl_surface());
         }
+        self.arm_trim(TRIM_AFTER);
         let _ = self.conn.flush();
+    }
+
+    /// Arms the timer that gives idle surfaces' buffers back, unless it is armed.
+    fn arm_trim(&mut self, after: Duration) {
+        if self.trim_armed {
+            return;
+        }
+        let armed = self
+            .handle
+            .insert_source(Timer::from_duration(after), |_, _, inner| {
+                inner.trim_armed = false;
+                inner.trim_idle();
+                TimeoutAction::Drop
+            });
+        self.trim_armed = armed.is_ok();
+    }
+
+    /// Surfaces idle for `TRIM_AFTER` give back their buffers the compositor does not
+    /// hold; the timer waits again for the ones that drew since.
+    fn trim_idle(&mut self) {
+        let now = Instant::now();
+        let mut next: Option<Duration> = None;
+        let mut went_idle = false;
+        for s in self.surfaces.values_mut() {
+            let Some(at) = s.drawn_at.filter(|_| !s.trimmed) else {
+                continue;
+            };
+            let idle = now.saturating_duration_since(at);
+            if idle >= TRIM_AFTER {
+                s.trimmed = true;
+                s.trim();
+                went_idle = true;
+            } else {
+                let wait = TRIM_AFTER - idle;
+                next = Some(next.map_or(wait, |n| n.min(wait)));
+            }
+        }
+        if went_idle {
+            // What the busy spell freed (decoded pictures, layouts, the threads' arenas)
+            // goes back to the system too; nothing in use is touched.
+            // SAFETY: malloc_trim only releases memory malloc holds free.
+            unsafe { malloc_trim(0) };
+        }
+        if let Some(wait) = next {
+            self.arm_trim(wait);
+        }
     }
 
     fn input(&mut self, surface: SurfaceId, input: Input) {

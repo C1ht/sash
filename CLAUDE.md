@@ -897,8 +897,8 @@ change this file without the owner's approval.
 - The Screenshot and Access portals are served by the shell with Sash's own consent dialogs;
   Settings > Privacy lists the granted apps and can remove them.
 - X11 apps: Smithay's X11 window manager (the `xwayland` feature) with one shared Xwayland
-  (/usr/bin/Xwayland, root-owned, started with PATH=/usr/bin) at login, restarted when it
-  exits. The X11 clipboard bridge is allowed: an exception to "sash-wm never touches a
+  (/usr/bin/Xwayland, root-owned), started on demand (owner, 2026-12-20, "Xwayland on
+  demand" below). The X11 clipboard bridge is allowed: an exception to "sash-wm never touches a
   payload", for X11 transfers only. X11 apps can see each other (inherent), never Wayland
   windows. An X11 window's pid is not trusted for the focus rules.
 - As built (2026-12-16): sash_shell_v1 version 17 (`screenshot`, `screenshot_failed`,
@@ -907,10 +907,27 @@ change this file without the owner's approval.
   for apps go to `$XDG_RUNTIME_DIR/sash-screenshots`; the Access (1) and Screenshot (2)
   backends answer only the owner of `org.freedesktop.portal.Desktop`; an unanswered dialog
   stores nothing.
-- Xwayland as built (2026-12-16): never in greeter mode; restarted 0.5 s after an exit;
-  an exit within 5 s of ready or a start error is a failure, retried after 0.5, 1, 2 and
-  4 s, and after 5 in 60 s it is not started again. DISPLAY goes to the shell, the apps it
-  starts and the recovery terminal. Transients, dialogs, utility, splash, toolbar, modal
+- Xwayland as built (2026-12-16): never in greeter mode; an exit within 5 s of ready, a
+  death before ready or a start error is a failure, retried after 0.5, 1, 2 and 4 s, and
+  after 5 in 60 s it is not started again. DISPLAY goes to the shell, the apps it starts
+  and the recovery terminal.
+- Xwayland on demand (owner, 2026-12-20), as built: at login sash-wm takes the display (its
+  lock and socket file, no abstract socket) and gives out DISPLAY; the first X11 app's
+  connection starts Xwayland, which gets that listening socket (`-listenfd`) and accepts the
+  waiting app itself. Smithay's `XWayland::spawn` is kept (its client data is what
+  `X11Wm` needs) with PATH set to a root-owned shim, /usr/lib/sash/xwayland/Xwayland
+  (data/xwayland, installed by tools/install-sash.sh), which adds the socket. Xwayland is
+  ended 30 s after the last X11 app left (sash-wm counts the connected sockets at the
+  display's address in /proc/net/unix every 5 s while it runs; Xwayland's own `-terminate`
+  never fires because Smithay 0.7's window manager connection counts as a client) and the
+  display waits again: the same number, DISPLAY unchanged. An idle end is no failure; each new Xwayland gets a fresh xwayland_shell state
+  (Smithay's keeps old serials, which a restarted Xwayland reuses). Whenever sash-wm lets an
+  Xwayland go (exit, crash, idle end; not a failed start), a fresh socket is renamed over
+  X<n> before the old instance is dropped, so a server that lingers keeps only an
+  unreachable socket; the idle end does not wait for the old server's end.
+  After giving up the display's socket goes, so apps are refused at once. Without the shim
+  Xwayland starts at login and is restarted 0.5 s after an exit, as before. Details:
+  docs/plan.md ("Xwayland on demand (owner, 2026-12-20), as built"). Transients, dialogs, utility, splash, toolbar, modal
   and fixed-size X11 windows float; override-redirect windows are placed as asked and
   never managed; Motif "no decorations" means no bar; title and WM_CLASS are client text.
   A second seat with no global (`sash-x11-focus`) only gives X input focus. The clipboard:
@@ -2633,9 +2650,10 @@ change this file without the owner's approval.
   step 1 on the real crate; a test that nothing from titles reaches the
   recorder, screenshots or logs.
 - After M14 (owner):
-  1. Fonts are read into memory, never memory-mapped; the ~20 MB of
-     Noto Sans CJK is a known cost (docs/plan.md lists when to
-     reconsider).
+  1. Superseded (owner, 2026-12-20): fallback fonts that are root's own files no one
+     else may write are memory-mapped read-only, so every process shares one copy
+     (Noto Sans CJK ~20 MB, Noto Color Emoji ~10 MB); other files are read into
+     memory as before. The bundled fonts stay embedded.
   2. The release profile's panic strategy is unwind (Cargo's default; no
      profile sets it). It is not changed without asking. A release-build
      test proves a panic inside the swash call is caught and the line
@@ -2678,6 +2696,8 @@ change this file without the owner's approval.
   coalesced, the last title wins). A client changing its title 10 000
   times a second must not raise CPU use visibly (tested). Glyphs come
   from sash-text's cache.
+- The window list sends the shell at most 20 title or app id updates a second per
+  window; the last always arrives (owner, 2026-12-20).
 - Hit-testing: the title area is part of the bar and is the drag
   handle; nothing else changes.
 - Tests: bars with Latin, Danish, accents, CJK, emoji and an empty
@@ -2978,6 +2998,9 @@ change this file without the owner's approval.
 - A commit bringing a new dmabuf waits (a transaction blocker, syncobj.rs) for its
   acquire point, else for the dmabuf's implicit fence. Release points are signalled
   by Smithay when the buffer is no longer used.
+- At most 16 commits per surface wait for their buffer; the commit beyond it is never
+  applied and the client is disconnected (wl_display.error.no_memory), as for too many
+  binds (owner, 2026-12-20).
 
 ## Backends and frame pacing
 

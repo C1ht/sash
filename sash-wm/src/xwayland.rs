@@ -4,10 +4,23 @@
 //! Xwayland for the session, with Smithay's X11 window manager in sash-wm.
 //!
 //! - Xwayland is /usr/bin/Xwayland, checked like the fixed program list (root-owned,
-//!   writable by nobody else). Smithay starts it by name, so it gets `PATH=/usr/bin`
-//!   and nothing else of ours. It listens on its socket files only (no abstract
-//!   socket). It is started at login and again whenever it exits, on the same display
-//!   number, so `DISPLAY` stays valid for the apps started before.
+//!   writable by nobody else). It listens on socket files only (no abstract socket).
+//! - On demand (owner, 2026-12-20): at login sash-wm only takes the display
+//!   (xwayland_display.rs) and gives out `DISPLAY`; the first X11 app to connect starts
+//!   Xwayland, which accepts that waiting connection itself. Smithay's `XWayland::spawn`
+//!   is kept (only it makes the Wayland client Smithay's X11 window manager needs),
+//!   with PATH set to sash-wm's shim (programs::XWAYLAND_SHIM_DIR), which adds the
+//!   waiting socket to Smithay's arguments.
+//! - Xwayland is ended IDLE_DELAY after the last X11 app left, and the display waits
+//!   for the next app: the same number, so `DISPLAY` stays valid all session long.
+//!   Xwayland's own `-terminate` cannot do it: it counts every X connection that has
+//!   not asked to be ignored (XFixes SetClientDisconnectMode), and Smithay 0.7's window
+//!   manager never asks. So sash-wm counts the X apps itself while Xwayland runs: the
+//!   connected sockets under the display's address in /proc/net/unix (Xwayland's end of
+//!   every accepted app connection carries it; the window manager's socket pair has no
+//!   address), read every IDLE_POLL.
+//! - Without the shim (not installed), Xwayland starts at login and again whenever it
+//!   exits, as before.
 //! - Managed X11 windows are ordinary windows of the layout (`Window::new_x11_window`):
 //!   tiled or floating by the default mode; transients, dialogs, utility windows,
 //!   splash screens, toolbars, modal windows and fixed-size windows are forced
@@ -29,7 +42,7 @@
 
 use std::{
     collections::VecDeque,
-    os::fd::OwnedFd,
+    os::fd::{AsFd, AsRawFd, OwnedFd},
     process::Stdio,
     time::{Duration, Instant},
 };
@@ -71,16 +84,33 @@ const FAILURE_DELAYS: [Duration; 4] = [
     Duration::from_secs(2),
     Duration::from_secs(4),
 ];
-/// An ordinary exit (`-terminate`: the last X client left) restarts after this.
+/// Without the shim, an ordinary exit restarts after this.
 const RESTART_DELAY: Duration = Duration::from_millis(500);
+/// On demand: Xwayland ends this long after the last X11 app left (proposed 30 s: an
+/// app closed and opened again, or a helper run right after another, does not pay for
+/// a new start; an idle Xwayland costs ~100 MB on NVIDIA).
+const IDLE_DELAY: Duration = Duration::from_secs(30);
+/// How often the X apps are counted while Xwayland runs (at most a quarter of the idle
+/// delay).
+const IDLE_POLL: Duration = Duration::from_secs(5);
 /// At most this many failures within FAILURE_WINDOW; then sash-wm stops starting it
 /// (logged). X11 apps then cannot start; Wayland apps are not affected.
-const MAX_FAILURES: usize = 5;
+pub(crate) const MAX_FAILURES: usize = 5;
 const FAILURE_WINDOW: Duration = Duration::from_secs(60);
 /// How soon a start waits again while the old connection is still being cleaned up.
 const CLOSING_RETRY: Duration = Duration::from_millis(50);
-/// An exit this soon after Xwayland became ready counts as a failure.
+/// An exit this soon after Xwayland became ready counts as a failure (not an idle end,
+/// which sash-wm does itself).
 const EARLY_EXIT: Duration = Duration::from_secs(5);
+
+/// What a timer does when it fires.
+#[derive(Clone, Copy)]
+enum Next {
+    /// Start Xwayland (without the shim; or again once an old connection is cleaned up).
+    Spawn,
+    /// Wait for an X11 app again (on demand, after a failure's delay).
+    Watch,
+}
 
 /// The name of the second seat used only to give X11 windows X input focus.
 const X11_FOCUS_SEAT: &str = "sash-x11-focus";
@@ -95,7 +125,8 @@ pub struct Xwayland {
     source: Option<RegistrationToken>,
     /// Xwayland's Wayland connection.
     client: Option<Client>,
-    /// The display number, chosen at the first start and kept for every restart.
+    /// The display number: taken at login (on demand) or at the first start, kept all
+    /// session.
     display: Option<u32>,
     /// When the running Xwayland became ready.
     ready_at: Option<Instant>,
@@ -107,6 +138,32 @@ pub struct Xwayland {
     pub gave_up: bool,
     /// Started at least once (main.rs at login, or a test).
     enabled: bool,
+    /// On demand: the display sash-wm holds while no Xwayland runs.
+    reserved: Option<crate::xwayland_display::Reserved>,
+    /// Waiting for an X11 app on the reserved display.
+    watch: Option<RegistrationToken>,
+    /// How long Xwayland stays after the last X11 app left (IDLE_DELAY; tests shorten
+    /// it).
+    pub(crate) idle_delay: Duration,
+    /// When the running Xwayland was started (for the time to ready).
+    spawned_at: Option<Instant>,
+    /// The X apps are counted (on demand, while Xwayland is ready).
+    idle_timer: Option<RegistrationToken>,
+    /// Since when no X app was counted.
+    idle_since: Option<Instant>,
+    /// The window manager sash-wm still counts as running: set when it starts,
+    /// cleared when sash-wm lets that Xwayland go (later events of it are ignored).
+    current: Option<XwmId>,
+    /// A copy of the window manager's X connection, shut down when that Xwayland is
+    /// let go, so a server that lingers sends nothing more.
+    wm_socket: Option<std::os::unix::net::UnixStream>,
+    /// Watches a starting Xwayland for dying before it is ready (see
+    /// `xwayland_start_check`).
+    start_watch: Option<RegistrationToken>,
+    /// The xwayland_shell state served an Xwayland already (replaced at the next start).
+    shell_used: bool,
+    /// A killed Xwayland connection still to be cleaned up (Server::flush).
+    pub(crate) killed: Option<smithay::reexports::wayland_server::backend::ClientId>,
     /// Mapped override-redirect windows, bottom first.
     unmanaged: Vec<X11Surface>,
     /// The seat whose keyboard gives X11 windows X input focus (no wl_seat global).
@@ -135,6 +192,17 @@ impl Xwayland {
             restart_pending: false,
             gave_up: false,
             enabled: false,
+            reserved: None,
+            watch: None,
+            idle_delay: IDLE_DELAY,
+            spawned_at: None,
+            idle_timer: None,
+            idle_since: None,
+            current: None,
+            wm_socket: None,
+            killed: None,
+            shell_used: false,
+            start_watch: None,
             unmanaged: Vec::new(),
             focus_seat: None,
             clipboard: Default::default(),
@@ -145,8 +213,8 @@ impl Xwayland {
         }
     }
 
-    /// `DISPLAY` for the programs sash-wm and the shell start, once Xwayland was
-    /// started (the number stays the same across restarts).
+    /// `DISPLAY` for the programs sash-wm and the shell start, once the display was
+    /// taken (on demand) or Xwayland started (the number stays the same all session).
     pub fn display_name(&self) -> Option<String> {
         self.display.map(|n| format!(":{n}"))
     }
@@ -155,6 +223,27 @@ impl Xwayland {
     #[cfg(test)]
     pub fn ready(&self) -> bool {
         self.wm.is_some() && self.ready_at.is_some()
+    }
+
+    /// Whether an Xwayland was started and not yet dropped (tests).
+    #[cfg(test)]
+    pub fn running(&self) -> bool {
+        self.source.is_some()
+    }
+
+    /// Whether sash-wm waits for an X11 app on the reserved display (tests).
+    #[cfg(test)]
+    pub fn waiting(&self) -> bool {
+        self.watch.is_some()
+    }
+
+    /// The inode of the socket the display waits on (tests).
+    #[cfg(test)]
+    pub fn display_socket_inode(&self) -> Option<u64> {
+        let reserved = self.reserved.as_ref()?;
+        nix::sys::stat::fstat(reserved.listener())
+            .ok()
+            .map(|st| st.st_ino)
     }
 
     /// Xwayland's Wayland connection.
@@ -247,17 +336,51 @@ fn to_rectangle(rect: Rect) -> Rectangle<i32, Logical> {
 }
 
 impl Sash {
-    /// Starts Xwayland (main.rs, at login; never in greeter mode). Does nothing if
-    /// /usr/bin/Xwayland is missing or not root-owned.
+    /// X11 apps from now on (main.rs, at login; never in greeter mode): the display is
+    /// taken and Xwayland starts with the first X11 app; without the shim, Xwayland
+    /// starts now. Does nothing if /usr/bin/Xwayland is missing or not root-owned.
     pub fn start_xwayland(&mut self) {
         self.xwayland.enabled = true;
-        self.spawn_xwayland();
+        if !crate::programs::xwayland_trusted() {
+            tracing::warn!(
+                path = crate::programs::XWAYLAND,
+                "no X11 apps: Xwayland is missing, or not root-owned"
+            );
+            return;
+        }
+        if !crate::programs::xwayland_shim_trusted() {
+            tracing::warn!(
+                path = crate::programs::XWAYLAND_SHIM_DIR,
+                "Xwayland on demand needs its shim: Xwayland starts now and stays"
+            );
+            self.spawn_xwayland();
+            return;
+        }
+        match crate::xwayland_display::Reserved::new() {
+            Ok(reserved) => {
+                let number = reserved.number();
+                self.xwayland.display = Some(number);
+                self.xwayland.reserved = Some(reserved);
+                tracing::info!(
+                    display = number,
+                    "X display taken: Xwayland starts with the first X11 app"
+                );
+                record!(self, "xwayland_display", "display" => number);
+                self.watch_x_display();
+            }
+            Err(err) => tracing::warn!(%err, "no X11 apps: no X display"),
+        }
     }
 
     /// Ends Xwayland for good (sash-wm is quitting): its display's lock and socket
     /// files are removed.
     pub fn stop_xwayland(&mut self) {
         self.xwayland.enabled = false;
+        self.unwatch_x_display();
+        self.stop_start_watch();
+        self.stop_idle_count();
+        self.xwayland.current = None;
+        self.xwayland.wm_socket = None;
         self.xwayland.wm = None;
         // Dropping Smithay's instance closes the connection (when it is not closing
         // already, see `xwayland_closing`) and removes the display's files.
@@ -267,6 +390,7 @@ impl Sash {
             self.loop_handle.remove(token);
         }
         self.xwayland.client = None;
+        self.xwayland.reserved = None;
     }
 
     /// Xwayland's Wayland connection was closed and is not cleaned up yet. Dropping
@@ -284,6 +408,53 @@ impl Sash {
         known && !open
     }
 
+    /// On demand: waits for an X11 app to connect to the display (readable listening
+    /// socket; nothing is accepted here: Xwayland accepts it).
+    fn watch_x_display(&mut self) {
+        if !self.xwayland.enabled || self.xwayland.gave_up || self.xwayland.watch.is_some() {
+            return;
+        }
+        let Some(reserved) = self.xwayland.reserved.as_mut() else {
+            return;
+        };
+        reserved.ensure_named();
+        let fd = match reserved.listener().try_clone_to_owned() {
+            Ok(fd) => fd,
+            Err(err) => {
+                tracing::warn!(%err, "the X display cannot be watched");
+                return;
+            }
+        };
+        let source = smithay::reexports::calloop::generic::Generic::new(
+            fd,
+            smithay::reexports::calloop::Interest::READ,
+            smithay::reexports::calloop::Mode::Level,
+        );
+        let inserted = self
+            .loop_handle
+            .insert_source(source, |_, _, server: &mut Server| {
+                server.state.xwayland.watch = None;
+                server.state.x_client_waiting();
+                Ok(smithay::reexports::calloop::PostAction::Remove)
+            });
+        match inserted {
+            Ok(token) => self.xwayland.watch = Some(token),
+            Err(err) => tracing::warn!(err = %err.error, "the X display cannot be watched"),
+        }
+    }
+
+    fn unwatch_x_display(&mut self) {
+        if let Some(token) = self.xwayland.watch.take() {
+            self.loop_handle.remove(token);
+        }
+    }
+
+    /// An X11 app is waiting on the display: Xwayland starts.
+    fn x_client_waiting(&mut self) {
+        tracing::info!("an X11 app connected: starting Xwayland");
+        self.spawn_xwayland();
+    }
+
     fn spawn_xwayland(&mut self) {
         self.xwayland.restart_pending = false;
         if !crate::programs::xwayland_trusted() {
@@ -295,30 +466,81 @@ impl Sash {
         }
         // A closed connection is cleaned up at the next client dispatch: wait for it.
         if self.xwayland_closing() {
-            self.schedule_xwayland(CLOSING_RETRY);
+            self.schedule_xwayland(CLOSING_RETRY, Next::Spawn);
             return;
         }
-        // The old instance goes first: it holds the display's lock and sockets, and
-        // dropping it ends the old server if it still runs.
-        if let Some(token) = self.xwayland.source.take() {
-            self.loop_handle.remove(token);
-        }
-        self.xwayland.client = None;
         self.xwayland.ready_at = None;
-        #[cfg_attr(not(test), expect(unused_mut))]
-        let mut envs: Vec<(String, String)> = vec![("PATH".into(), "/usr/bin".into())];
+        let mut envs: Vec<(String, String)> = Vec::new();
+        // On demand: Xwayland gets the display's socket (a copy without close-on-exec
+        // for the shim's `-listenfd`, closed again once it started) and the delay.
+        let listener = match self.xwayland.reserved.as_mut() {
+            Some(reserved) => {
+                let copy = reserved.listener().try_clone_to_owned().and_then(|fd| {
+                    nix::fcntl::fcntl(
+                        fd.as_fd(),
+                        nix::fcntl::FcntlArg::F_SETFD(nix::fcntl::FdFlag::empty()),
+                    )
+                    .map_err(std::io::Error::from)?;
+                    Ok(fd)
+                });
+                match copy {
+                    Ok(fd) => {
+                        reserved.give();
+                        envs.push(("PATH".into(), crate::programs::XWAYLAND_SHIM_DIR.into()));
+                        envs.push(("SASH_XWAYLAND_LISTENFD".into(), fd.as_raw_fd().to_string()));
+                        Some(fd)
+                    }
+                    Err(err) => {
+                        tracing::warn!(%err, "the X display socket cannot be given to Xwayland");
+                        self.xwayland_failed();
+                        return;
+                    }
+                }
+            }
+            None => {
+                envs.push(("PATH".into(), "/usr/bin".into()));
+                None
+            }
+        };
         #[cfg(test)]
         envs.extend(self.xwayland.test_env.iter().cloned());
-        let spawned = XWayland::spawn(
-            &self.display_handle,
-            self.xwayland.display,
-            envs,
-            // Socket files only: no abstract socket.
-            false,
-            Stdio::null(),
-            Stdio::null(),
-            |_| {},
-        );
+        // Smithay's xwayland_shell keeps every surface it paired by serial and never
+        // forgets them, while each Xwayland counts serials from 1 again: after a restart
+        // a new window could be paired with a dead surface of the old server (seen in
+        // the tests under load). A fresh state (a new global) for every new Xwayland.
+        if self.xwayland.shell_used {
+            let fresh = XWaylandShellState::new::<Sash>(&self.display_handle);
+            let old = std::mem::replace(&mut self.xwayland.shell, fresh);
+            self.display_handle.remove_global::<Sash>(old.global());
+        }
+        self.xwayland.shell_used = true;
+        let display = self.xwayland.display;
+        let mut reserved = self.xwayland.reserved.take();
+        let spawn = || {
+            // The old instance goes first: it holds the display's lock (and without the
+            // shim, its sockets), and dropping it ends the old server if it still runs.
+            if let Some(token) = self.xwayland.source.take() {
+                self.loop_handle.remove(token);
+            }
+            self.xwayland.client = None;
+            XWayland::spawn(
+                &self.display_handle,
+                display,
+                envs,
+                // Socket files only: no abstract socket.
+                false,
+                Stdio::null(),
+                Stdio::null(),
+                |_| {},
+            )
+        };
+        // Smithay makes the display's files again; ours keeps the name (xwayland_display.rs).
+        let spawned = match reserved.as_mut() {
+            Some(reserved) => reserved.aside(spawn),
+            None => spawn(),
+        };
+        self.xwayland.reserved = reserved;
+        drop(listener);
         let (xwayland, client) = match spawned {
             Ok(spawned) => spawned,
             Err(err) => {
@@ -329,10 +551,14 @@ impl Sash {
         };
         let number = xwayland.display_number();
         self.xwayland.display = Some(number);
+        self.xwayland.spawned_at = Some(Instant::now());
         #[cfg(test)]
         {
             self.xwayland.starts += 1;
         }
+        // Smithay reports an Xwayland that dies before it is ready only on a read error:
+        // at the end of its ready pipe it keeps polling (100% CPU) and never says so.
+        let start_fd = xwayland.poll_fd().try_clone_to_owned();
         let inserted =
             self.loop_handle
                 .insert_source(xwayland, move |event, _, server: &mut Server| match event {
@@ -350,6 +576,10 @@ impl Sash {
                 self.xwayland.client = Some(client);
                 tracing::info!(display = number, "Xwayland started");
                 record!(self, "xwayland_started", "display" => number);
+                match start_fd {
+                    Ok(fd) => self.watch_xwayland_start(fd),
+                    Err(err) => tracing::warn!(%err, "a starting Xwayland is not watched"),
+                }
             }
             Err(err) => {
                 tracing::warn!(err = %err.error, "Xwayland not added to the event loop");
@@ -358,17 +588,84 @@ impl Sash {
         }
     }
 
+    /// Watches Xwayland's ready pipe (a copy of Smithay's) until it is ready.
+    fn watch_xwayland_start(&mut self, fd: OwnedFd) {
+        self.stop_start_watch();
+        let source = smithay::reexports::calloop::generic::Generic::new(
+            fd,
+            smithay::reexports::calloop::Interest::READ,
+            smithay::reexports::calloop::Mode::Level,
+        );
+        let inserted = self
+            .loop_handle
+            .insert_source(source, |_, _, server: &mut Server| {
+                Ok(if server.state.xwayland_start_check() {
+                    smithay::reexports::calloop::PostAction::Continue
+                } else {
+                    server.state.xwayland.start_watch = None;
+                    smithay::reexports::calloop::PostAction::Remove
+                })
+            });
+        match inserted {
+            Ok(token) => self.xwayland.start_watch = Some(token),
+            Err(err) => tracing::warn!(err = %err.error, "a starting Xwayland is not watched"),
+        }
+    }
+
+    fn stop_start_watch(&mut self) {
+        if let Some(token) = self.xwayland.start_watch.take() {
+            self.loop_handle.remove(token);
+        }
+    }
+
+    /// The ready pipe is readable: ready (Smithay says so in the same round), or the
+    /// end of the pipe because Xwayland died. Died: its Wayland connection is gone too;
+    /// Smithay's source is turned off (it would poll the closed pipe for ever) and it
+    /// counts as a failure. Returns whether to keep watching.
+    fn xwayland_start_check(&mut self) -> bool {
+        if self.xwayland.ready_at.is_some() {
+            return false;
+        }
+        let Some(client) = &self.xwayland.client else {
+            return false;
+        };
+        let mut open = false;
+        self.display_handle
+            .backend_handle()
+            .with_all_clients(|id| open |= id == client.id());
+        if open {
+            // Ready data, or a death the backend has not seen yet.
+            return true;
+        }
+        tracing::warn!("Xwayland exited while starting");
+        record!(self, "xwayland_exited", "early" => true);
+        if let Some(token) = &self.xwayland.source {
+            self.loop_handle.disable(token).ok();
+        }
+        self.xwayland_failed();
+        false
+    }
+
     /// Xwayland is ready: sash-wm becomes its window manager.
     fn xwayland_ready(&mut self, x11_socket: std::os::unix::net::UnixStream) {
+        self.stop_start_watch();
+        let copy = x11_socket.try_clone().ok();
         let Some(client) = self.xwayland.client.clone() else {
             return;
         };
         match X11Wm::start_wm(self.loop_handle.clone(), x11_socket, client) {
             Ok(wm) => {
+                self.xwayland.current = Some(wm.id());
+                self.xwayland.wm_socket = copy;
                 self.xwayland.wm = Some(wm);
                 self.xwayland.ready_at = Some(Instant::now());
                 self.xwayland.unmanaged.clear();
-                tracing::info!("X11 window manager running");
+                let ms = self
+                    .xwayland
+                    .spawned_at
+                    .map_or(0, |at| at.elapsed().as_millis() as u64);
+                tracing::info!(ms, "X11 window manager running");
+                self.start_idle_count();
                 // The clipboard as it is, if an X11 window has the keyboard already.
                 self.x11_clipboard_focus_changed();
             }
@@ -379,19 +676,46 @@ impl Sash {
         }
     }
 
-    /// The X server went away (an ordinary exit, a crash, or its connection closed).
-    fn xwayland_disconnected(&mut self) {
-        let early = self
-            .xwayland
-            .ready_at
-            .is_none_or(|at| at.elapsed() < EARLY_EXIT);
-        tracing::info!(early, "Xwayland exited");
+    /// sash-wm lets the running Xwayland go as when its window manager connection
+    /// ends, whatever the process does (tests: a stopped process).
+    #[cfg(test)]
+    pub(crate) fn let_xwayland_go(&mut self) {
+        if let Some(xwm) = self.xwayland.current {
+            self.xwayland_disconnected(xwm);
+        }
+    }
+
+    /// The window manager's X connection ended (an ordinary exit, a crash, or the
+    /// connection killed). Only for the window manager sash-wm still counts as running:
+    /// one already let go (idle) says so again when its process finally ends.
+    fn xwayland_disconnected(&mut self, xwm: XwmId) {
+        if self.xwayland.current != Some(xwm) {
+            return;
+        }
+        self.xwayland_gone(false);
+    }
+
+    /// sash-wm lets the running Xwayland go: it went away, or (`idle`) sash-wm ends it.
+    /// Its process may live on for a while (it dies once it sees its connections
+    /// closed); nothing waits for that.
+    fn xwayland_gone(&mut self, idle: bool) {
+        self.xwayland.current = None;
+        if let Some(socket) = self.xwayland.wm_socket.take() {
+            let _ = socket.shutdown(std::net::Shutdown::Both);
+        }
+        self.stop_idle_count();
+        let early = !idle
+            && self
+                .xwayland
+                .ready_at
+                .is_none_or(|at| at.elapsed() < EARLY_EXIT);
+        tracing::info!(early, idle, "Xwayland exited");
         record!(self, "xwayland_exited", "early" => early);
         self.xwayland.ready_at = None;
         // The window manager's X connection can also end with the X server still
-        // running (an X client may kill any connection): the restart drops Smithay's
-        // instance, which ends that server, so the one started next is the only one.
-        // Its windows went with it (their surfaces are destroyed with the client).
+        // running (an X client may kill any connection): the instance is dropped, which
+        // ends that server, so the one started next is the only one. Its windows went
+        // with it (their surfaces are destroyed with the client).
         self.xwayland.unmanaged.clear();
         let gone: Vec<WindowId> = self
             .windows
@@ -403,37 +727,130 @@ impl Sash {
             self.forget_window(id);
         }
         self.x11_clipboard_gone();
-        if early {
+        if self.xwayland.reserved.is_some() {
+            // On demand: the display waits on a fresh socket, and the old server goes
+            // now (when its connection is not being cleaned up already).
+            self.drop_xwayland_instance();
+            if early {
+                self.xwayland_failed();
+            } else {
+                self.watch_x_display();
+            }
+        } else if early {
             self.xwayland_failed();
         } else {
-            self.schedule_xwayland(RESTART_DELAY);
+            self.schedule_xwayland(RESTART_DELAY, Next::Spawn);
         }
     }
 
+    /// On demand: drops Smithay's instance (ending that server, if it still runs)
+    /// unless its connection is being cleaned up already; the display's files stay ours.
+    fn drop_xwayland_instance(&mut self) {
+        // First the fresh socket: a server that lingers keeps only the old one.
+        if let Some(reserved) = self.xwayland.reserved.as_mut() {
+            reserved.renew();
+        }
+        if self.xwayland_closing() {
+            return;
+        }
+        let token = self.xwayland.source.take();
+        let mut reserved = self.xwayland.reserved.take();
+        if let (Some(token), Some(reserved)) = (token, reserved.as_mut()) {
+            reserved.aside(|| self.loop_handle.remove(token));
+        }
+        self.xwayland.reserved = reserved;
+        // The killed connection is closed (and Xwayland sees it) only when the
+        // backend cleans up, which waits for some client's request: Server::flush asks
+        // for it at once.
+        self.xwayland.killed = self.xwayland.client.take().map(|c| c.id());
+    }
+
+    /// On demand: counts the X apps every IDLE_POLL while Xwayland is ready.
+    fn start_idle_count(&mut self) {
+        let Some(number) = self.xwayland.reserved.as_ref().map(|r| r.number()) else {
+            return;
+        };
+        self.stop_idle_count();
+        self.xwayland.idle_since = None;
+        let poll = IDLE_POLL.min(self.xwayland.idle_delay / 4);
+        let timer =
+            self.loop_handle
+                .insert_source(Timer::from_duration(poll), move |_, _, server| {
+                    server.state.count_x_apps(number);
+                    TimeoutAction::ToDuration(poll)
+                });
+        match timer {
+            Ok(token) => self.xwayland.idle_timer = Some(token),
+            Err(err) => tracing::warn!(%err, "X apps not counted: Xwayland stays"),
+        }
+    }
+
+    fn stop_idle_count(&mut self) {
+        if let Some(token) = self.xwayland.idle_timer.take() {
+            self.loop_handle.remove(token);
+        }
+    }
+
+    /// No X app for IDLE_DELAY: Xwayland is ended and the display waits again. A
+    /// count that cannot be read keeps Xwayland running.
+    fn count_x_apps(&mut self, number: u32) {
+        let busy = crate::xwayland_display::connected_apps(number).is_none_or(|n| n > 0);
+        if busy {
+            self.xwayland.idle_since = None;
+            return;
+        }
+        let since = *self.xwayland.idle_since.get_or_insert_with(Instant::now);
+        if since.elapsed() < self.xwayland.idle_delay {
+            return;
+        }
+        tracing::info!("no X11 app left: ending Xwayland");
+        record!(self, "xwayland_idle");
+        self.xwayland_gone(true);
+    }
+
     fn xwayland_failed(&mut self) {
+        // The socket is not renewed here: an Xwayland that failed to start accepted
+        // nothing, and the app waiting in the queue goes to the next one.
         match self.xwayland.failure_delay(Instant::now()) {
-            Some(delay) => self.schedule_xwayland(delay),
+            Some(delay) => {
+                let next = if self.xwayland.reserved.is_some() {
+                    Next::Watch
+                } else {
+                    Next::Spawn
+                };
+                self.schedule_xwayland(delay, next);
+            }
             None => {
                 self.xwayland.gave_up = true;
                 tracing::warn!(
                     failures = MAX_FAILURES,
                     "Xwayland keeps failing: not started again this session"
                 );
+                // No X11 app is left waiting: the display's socket goes, so they are
+                // refused at once.
+                self.unwatch_x_display();
+                self.xwayland.reserved = None;
             }
         }
     }
 
-    fn schedule_xwayland(&mut self, delay: Duration) {
+    fn schedule_xwayland(&mut self, delay: Duration, next: Next) {
         if !self.xwayland.enabled || self.xwayland.restart_pending || self.xwayland.gave_up {
             return;
         }
         self.xwayland.restart_pending = true;
-        let timer = self
-            .loop_handle
-            .insert_source(Timer::from_duration(delay), |_, _, server| {
-                server.state.spawn_xwayland();
-                TimeoutAction::Drop
-            });
+        let timer =
+            self.loop_handle
+                .insert_source(Timer::from_duration(delay), move |_, _, server| {
+                    match next {
+                        Next::Spawn => server.state.spawn_xwayland(),
+                        Next::Watch => {
+                            server.state.xwayland.restart_pending = false;
+                            server.state.watch_x_display();
+                        }
+                    }
+                    TimeoutAction::Drop
+                });
         if timer.is_err() {
             self.xwayland.restart_pending = false;
         }
@@ -875,11 +1292,17 @@ impl XwmHandler for Sash {
 
     fn new_override_redirect_window(&mut self, _xwm: XwmId, _window: X11Surface) {}
 
-    fn map_window_request(&mut self, _xwm: XwmId, window: X11Surface) {
+    fn map_window_request(&mut self, xwm: XwmId, window: X11Surface) {
+        if self.xwayland.current != Some(xwm) {
+            return;
+        }
         self.x11_map_request(window);
     }
 
-    fn mapped_override_redirect_window(&mut self, _xwm: XwmId, window: X11Surface) {
+    fn mapped_override_redirect_window(&mut self, xwm: XwmId, window: X11Surface) {
+        if self.xwayland.current != Some(xwm) {
+            return;
+        }
         let xid = window.window_id();
         self.xwayland.unmanaged.retain(|x| x.window_id() != xid);
         self.xwayland.unmanaged.push(window);
@@ -980,8 +1403,8 @@ impl XwmHandler for Sash {
         self.x11_set_selection(selection, None);
     }
 
-    fn disconnected(&mut self, _xwm: XwmId) {
-        self.xwayland_disconnected();
+    fn disconnected(&mut self, xwm: XwmId) {
+        self.xwayland_disconnected(xwm);
     }
 }
 

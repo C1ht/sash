@@ -96,6 +96,10 @@ const SYSTEM_WAKE: u64 = 3;
 const FILE_MANAGER_WAKE: u64 = 44;
 /// The screen reader asked for other keys (keyboard_monitor.rs).
 const KEYBOARD_MONITOR_WAKE: u64 = 45;
+/// States and workspaces kept for windows not known yet, at most (by identifier).
+pub(super) const EARLY_WINDOWS: usize = 4096;
+/// The wallpaper was decoded on its worker (load_wallpaper).
+const WALLPAPER_WAKE: u64 = 47;
 /// A level the user just set wins over replies this long (older reads in flight).
 const LEVEL_HOLD: Duration = Duration::from_secs(1);
 /// Do not disturb as sash-wm relays it (never stored; owner, 2026-12-16).
@@ -113,6 +117,20 @@ type GlassKey = (String, u32, u32, u32);
 /// What the job made: the preset's own picture decoded (None for the desktop's), and
 /// the glass (None when the picture did not load).
 type GlassMade = (Option<Vec<u8>>, Option<crate::lockscreen::Glass>);
+/// What a wallpaper picture is decoded for: the file and the surface's size in pixels.
+type WallpaperKey = (String, (u32, u32));
+
+/// The decoded desktop picture when it was made for `px` (Shell::desktop_pixels, for
+/// callers holding other fields of the shell).
+pub(super) fn desktop_pixels_of<'a>(
+    pixels: &'a Option<Vec<u8>>,
+    shown: &Option<WallpaperKey>,
+    px: (u32, u32),
+) -> Option<&'a Vec<u8>> {
+    pixels
+        .as_ref()
+        .filter(|_| shown.as_ref().is_some_and(|(_, made)| *made == px))
+}
 
 /// The pictures a folder gives at most (the first by name).
 const FOLDER_PICTURES: usize = 1000;
@@ -296,6 +314,11 @@ pub struct Shell {
     /// The chosen wallpaper and its picture at the surface's size.
     wallpaper_path: String,
     wallpaper_pixels: Option<Vec<u8>>,
+    /// What `wallpaper_pixels` was decoded for (also when it did not load: it is not
+    /// tried again for the same file and size), and the worker decoding the newest
+    /// request (never on the main loop; a newer request supersedes it).
+    wallpaper_shown: Option<WallpaperKey>,
+    wallpaper_job: Option<(WallpaperKey, std::sync::mpsc::Receiver<Option<Vec<u8>>>)>,
     /// Where the lock preset's picture comes from and its blur (mockup 46), and the
     /// folder's next picture (an index into its sorted pictures, in memory only: it
     /// moves on after each lock).
@@ -423,6 +446,8 @@ pub struct Shell {
     /// The window switcher while sash-wm shows it (Alt+Tab).
     switcher: Option<switcher::SwitcherSurface>,
     osd_wanted: Option<crate::osd::Kind>,
+    /// The indicator's timer is armed (one at a time; osd.rs).
+    osd_timer_armed: bool,
     /// Where the desktop's items come from (`with_desktop`; None: no items), and
     /// the desktop while they are shown (desktop.icons on).
     desktop_config: Option<desktop::DesktopConfig>,
@@ -683,6 +708,7 @@ impl Shell {
             identify: Vec::new(),
             switcher: None,
             osd_wanted: None,
+            osd_timer_armed: false,
             desktop_config: None,
             desktop: None,
             settings_seen: false,
@@ -714,6 +740,8 @@ impl Shell {
             settings: HashMap::new(),
             wallpaper_path: String::new(),
             wallpaper_pixels: None,
+            wallpaper_shown: None,
+            wallpaper_job: None,
             lock_picture: LockPicture::default(),
             folder_turn: 0,
             login_backgrounds: None,
@@ -789,8 +817,13 @@ impl Shell {
             let surface = ctl.create_layer(spec);
             self.extra_wallpapers.push((output.id, surface));
         }
-        self.output_sizes
-            .retain(|id, _| list.iter().any(|o| o.id == *id));
+        // What was kept per output goes with it: output ids are used again by a later
+        // output (optimisation pass, 2026-12-20).
+        let known = |id: &sash_ui::app::OutputId| list.iter().any(|o| o.id == *id);
+        self.output_sizes.retain(|id, _| known(id));
+        self.output_workspaces.retain(|id, _| known(id));
+        self.output_floating.retain(|id, _| known(id));
+        self.window_outputs.retain(|_, (id, _)| known(id));
         let active_before = self.outputs.iter().find(|o| o.active).map(|o| o.id);
         self.outputs = list;
         self.sync_docks(ctl);
@@ -813,6 +846,22 @@ impl Shell {
         self.lock_clocks.get_mut(&surface)
     }
 
+    /// How many outputs the shell keeps something for: (sizes, workspaces, layouts,
+    /// windows' places) (tests).
+    pub fn per_output_kept(&self) -> (usize, usize, usize, usize) {
+        (
+            self.output_sizes.len(),
+            self.output_workspaces.len(),
+            self.output_floating.len(),
+            self.window_outputs.len(),
+        )
+    }
+
+    /// Windows' states and workspaces kept before the windows are known (tests).
+    pub fn early_kept(&self) -> (usize, usize) {
+        (self.early_states.len(), self.early_workspaces.len())
+    }
+
     /// The outputs the shell was told of, and its surfaces on the other outputs (the
     /// wallpapers, the lock's): for tests.
     pub fn outputs_for_tests(&self) -> (usize, usize, usize) {
@@ -831,9 +880,20 @@ impl Shell {
         self.outputs.iter().find(|o| o.primary).map(|o| o.id)
     }
 
+    /// The desktop's picture when it is decoded for the wallpaper surface's size (the
+    /// previous picture stays shown while a new one is decoded; at another size the
+    /// stand-in shows until it is ready).
+    pub(super) fn desktop_pixels(&self) -> Option<&Vec<u8>> {
+        desktop_pixels_of(
+            &self.wallpaper_pixels,
+            &self.wallpaper_shown,
+            self.wallpaper_px,
+        )
+    }
+
     fn draw_plain_wallpaper(&self, canvas: &mut Canvas) {
         let (w, h) = self.wallpaper_px;
-        match &self.wallpaper_pixels {
+        match self.desktop_pixels() {
             Some(pixels) if canvas.size() == (w, h) => canvas.pixels(pixels, w, h, 0, 0),
             _ => {
                 let (from, to) = wallpaper::stand_in(self.theme.tokens);
@@ -1685,10 +1745,7 @@ impl Shell {
         }
         if wallpaper != self.wallpaper_path {
             self.wallpaper_path = wallpaper;
-            self.load_wallpaper();
-            if let Some(surface) = self.wallpaper_surface {
-                ctl.damage_all(surface);
-            }
+            self.load_wallpaper(ctl);
         }
         // The lock preset in use: its widgets and its picture (made ready at once, so
         // locking never waits for it). No preset: no widgets, the desktop's picture.
@@ -1798,7 +1855,7 @@ impl Shell {
             return;
         }
         let job: Box<dyn FnOnce() -> GlassMade + Send> = if source.is_empty() {
-            let Some(pixels) = self.wallpaper_pixels.clone() else {
+            let Some(pixels) = self.desktop_pixels().cloned() else {
                 return;
             };
             Box::new(move || {
@@ -1807,7 +1864,7 @@ impl Shell {
             })
         } else {
             let picture = self.lock_picture.clone();
-            let desktop = self.wallpaper_pixels.clone();
+            let desktop = self.desktop_pixels().cloned();
             // The desktop's picture blurred waits for the desktop's (load_wallpaper asks
             // again).
             if picture.from == PictureFrom::Desktop && desktop.is_none() {
@@ -1912,28 +1969,111 @@ impl Shell {
 
     /// Whether a chosen wallpaper picture is shown (not the stand-in).
     pub fn wallpaper_loaded(&self) -> bool {
-        self.wallpaper_pixels.is_some()
+        self.desktop_pixels().is_some()
+            && self
+                .wallpaper_shown
+                .as_ref()
+                .is_some_and(|(path, _)| *path == self.wallpaper_path)
     }
 
-    /// Decodes the chosen wallpaper at the surface's size; a file that does not load
-    /// leaves the stand-in (one line on stderr, never the path).
-    fn load_wallpaper(&mut self) {
-        self.wallpaper_pixels = None;
+    /// Decodes the chosen wallpaper at the surface's size on a worker thread (never on
+    /// the main loop: a large JPEG takes hundreds of ms); the picture shown stays until
+    /// the new one is ready, and a newer request supersedes an older one. A file that
+    /// does not load leaves the stand-in (one line on stderr, never the path).
+    fn load_wallpaper(&mut self, ctl: &mut Ctl) {
+        if self.wallpaper_path.is_empty() || self.wallpaper_px.0 == 0 {
+            self.wallpaper_job = None;
+            if self.wallpaper_pixels.is_some() || self.wallpaper_shown.is_some() {
+                self.wallpaper_pixels = None;
+                self.wallpaper_shown = None;
+                self.lock_glass = None;
+                self.lock_pixels = None;
+                self.glass_job = None;
+            }
+            return;
+        }
+        let key = (self.wallpaper_path.clone(), self.wallpaper_px);
+        if self.wallpaper_shown.as_ref() == Some(&key) {
+            // Shown (or tried) already: a newer job for something else is dropped.
+            self.wallpaper_job = None;
+            return;
+        }
+        if self.wallpaper_job.as_ref().is_some_and(|(k, _)| *k == key) {
+            return;
+        }
+        if self
+            .wallpaper_shown
+            .as_ref()
+            .is_none_or(|(_, px)| *px != key.1)
+        {
+            // Pictures made for another size are not drawn at this one.
+            self.lock_glass = None;
+            self.lock_pixels = None;
+            self.glass_job = None;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let waker = ctl.waker();
+        let (path, px) = key.clone();
+        let spawned = std::thread::Builder::new()
+            .name("wallpaper".into())
+            .spawn(move || {
+                let decoded = match sash_ui::wallpaper::load(std::path::Path::new(&path), px) {
+                    Ok(pixels) => Some(pixels),
+                    Err(err) => {
+                        eprintln!(
+                            "sash-shell: the wallpaper did not load ({err:?}); the default shows"
+                        );
+                        None
+                    }
+                };
+                let _ = tx.send(decoded);
+                waker.wake(WALLPAPER_WAKE);
+            });
+        if spawned.is_ok() {
+            self.wallpaper_job = Some((key, rx));
+        }
+    }
+
+    /// The wallpaper worker finished: the picture is shown if it is still the newest
+    /// request, and the lock screen's pictures are made again from it.
+    fn wallpaper_arrived(&mut self, ctl: &mut Ctl) {
+        let Some((key, rx)) = &self.wallpaper_job else {
+            return;
+        };
+        let Ok(decoded) = rx.try_recv() else {
+            return;
+        };
+        let key = key.clone();
+        self.wallpaper_job = None;
+        if key != (self.wallpaper_path.clone(), self.wallpaper_px) {
+            return;
+        }
+        self.wallpaper_pixels = decoded;
+        self.wallpaper_shown = Some(key);
         self.lock_glass = None;
         self.lock_pixels = None;
         self.glass_job = None;
-        if self.wallpaper_path.is_empty() || self.wallpaper_px.0 == 0 {
-            return;
+        if let Some(surface) = self.wallpaper_surface {
+            ctl.damage_all(surface);
         }
-        match sash_ui::wallpaper::load(
-            std::path::Path::new(&self.wallpaper_path),
-            self.wallpaper_px,
-        ) {
-            Ok(pixels) => self.wallpaper_pixels = Some(pixels),
-            Err(err) => {
-                eprintln!("sash-shell: the wallpaper did not load ({err:?}); the default shows")
-            }
+        for (_, surface) in &self.extra_wallpapers {
+            ctl.damage_all(*surface);
         }
+        for surface in &self.lock_others {
+            ctl.damage_all(*surface);
+        }
+        self.damage_lock(ctl);
+    }
+
+    /// The first pixel of the desktop picture shown, if any (tests).
+    pub fn wallpaper_sample(&self) -> Option<[u8; 4]> {
+        let pixels = self.desktop_pixels()?;
+        Some([pixels[0], pixels[1], pixels[2], pixels[3]])
+    }
+
+    /// Whether a wallpaper is being decoded (tests).
+    pub fn wallpaper_decoding(&self) -> bool {
+        self.wallpaper_job.is_some()
     }
 
     fn flush_dock(&mut self, ctl: &mut Ctl) {
@@ -3051,7 +3191,7 @@ impl App for Shell {
             s.consent.ui.draw(canvas);
         } else if self.cast_picker_draw(surface, canvas) || self.screenshot_draw(surface, canvas) {
         } else if Some(surface) == self.wallpaper_surface {
-            match &self.wallpaper_pixels {
+            match self.desktop_pixels() {
                 Some(pixels) => {
                     let (w, h) = self.wallpaper_px;
                     canvas.pixels(pixels, w, h, 0, 0);
@@ -3499,12 +3639,10 @@ impl Shell {
                     self.wallpaper_size = size;
                     let px = sash_ui::app::buffer_size(size, ctl.scale(surface));
                     // A configure at the same size keeps the decoded picture (and the
-                    // lock glass made from it): decoding again froze the shell for a
-                    // large picture (optimisation pass, 2026-12-20).
-                    if px != self.wallpaper_px || self.wallpaper_pixels.is_none() {
-                        self.wallpaper_px = px;
-                        self.load_wallpaper();
-                    }
+                    // lock glass made from it); a new size is decoded on the worker
+                    // (optimisation pass, 2026-12-20).
+                    self.wallpaper_px = px;
+                    self.load_wallpaper(ctl);
                     self.sync_desktop(ctl);
                 }
             }
@@ -3893,7 +4031,12 @@ impl Shell {
                                 }
                             }
                             None => {
-                                self.early_states.insert(identifier, state);
+                                // Bounded: sash-wm sends a state only for windows it lists.
+                                if self.early_states.len() < EARLY_WINDOWS
+                                    || self.early_states.contains_key(&identifier)
+                                {
+                                    self.early_states.insert(identifier, state);
+                                }
                             }
                         }
                     }
@@ -4086,6 +4229,9 @@ impl Shell {
                 }
                 if tag == KEYBOARD_MONITOR_WAKE {
                     self.screen_reader_keys(ctl);
+                }
+                if tag == WALLPAPER_WAKE {
+                    self.wallpaper_arrived(ctl);
                 }
                 if tag == drives::DRIVES_WAKE {
                     self.drives_arrived(ctl);

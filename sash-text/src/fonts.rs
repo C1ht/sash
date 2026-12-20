@@ -4,6 +4,8 @@
 //! /usr/share/fonts (Debian 13 package paths) when first needed. Fallback fonts are
 //! never bundled or downloaded.
 
+use std::ffi::c_void;
+
 use swash::{CacheKey, FontRef};
 
 /// Manrope (SIL OFL 1.1, fonts/OFL.txt), a variable font with a weight axis.
@@ -95,15 +97,88 @@ pub(crate) struct FontData {
 
 enum Data {
     Static(&'static [u8]),
-    Owned(Vec<u8>),
+    /// A fallback font file mapped read-only (owner, 2026-12-20): the pages are the
+    /// page cache's, shared by every process that maps the same file, instead of a
+    /// private copy in each (Noto Sans CJK is about 20 MB).
+    Mapped(Mapping),
+    /// A file read into memory (not root's, or the mapping failed).
+    Read(Vec<u8>),
+}
+
+impl Data {
+    fn bytes(&self) -> &[u8] {
+        match self {
+            Data::Static(b) => b,
+            Data::Mapped(m) => m.bytes(),
+            Data::Read(b) => b.as_slice(),
+        }
+    }
+}
+
+unsafe extern "C" {
+    fn mmap(addr: *mut c_void, len: usize, prot: i32, flags: i32, fd: i32, off: i64)
+    -> *mut c_void;
+    fn munmap(addr: *mut c_void, len: usize) -> i32;
+}
+
+const PROT_READ: i32 = 1;
+const MAP_PRIVATE: i32 = 2;
+const MAP_FAILED: *mut c_void = !0usize as *mut c_void;
+
+/// A whole file mapped read-only and private, unmapped when dropped.
+struct Mapping {
+    ptr: *const u8,
+    len: usize,
+}
+
+// SAFETY: the mapping is read-only and owned by this value alone; nothing writes it.
+unsafe impl Send for Mapping {}
+// SAFETY: as above, shared reads of read-only memory.
+unsafe impl Sync for Mapping {}
+
+impl Mapping {
+    /// Maps `file` (`len` bytes, not empty). Only root-owned files nobody else may
+    /// write are mapped (the package's own files, replaced by rename on an upgrade,
+    /// so a mapping never sees them change); anything else is read as before.
+    fn new(file: &std::fs::File, len: usize) -> Option<Self> {
+        use std::os::fd::AsRawFd;
+        if len == 0 {
+            return None;
+        }
+        // SAFETY: a fresh read-only private mapping of a whole open file; the result
+        // is checked before use and unmapped exactly once in Drop.
+        let ptr = unsafe {
+            mmap(
+                std::ptr::null_mut(),
+                len,
+                PROT_READ,
+                MAP_PRIVATE,
+                file.as_raw_fd(),
+                0,
+            )
+        };
+        (ptr != MAP_FAILED && !ptr.is_null()).then_some(Self {
+            ptr: ptr as *const u8,
+            len,
+        })
+    }
+
+    fn bytes(&self) -> &[u8] {
+        // SAFETY: `ptr` maps `len` readable bytes for as long as `self` lives.
+        unsafe { std::slice::from_raw_parts(self.ptr, self.len) }
+    }
+}
+
+impl Drop for Mapping {
+    fn drop(&mut self) {
+        // SAFETY: the mapping made in `new`, unmapped once.
+        unsafe { munmap(self.ptr as *mut c_void, self.len) };
+    }
 }
 
 impl FontData {
     fn new(name: &'static str, data: Data, index: u32) -> Option<Self> {
-        let bytes = match &data {
-            Data::Static(b) => *b,
-            Data::Owned(b) => b.as_slice(),
-        };
+        let bytes = data.bytes();
         let font = FontRef::from_index(bytes, index as usize)?;
         let (offset, key) = (font.offset, font.key);
         let has = |tag: &[u8; 4]| {
@@ -122,12 +197,8 @@ impl FontData {
     }
 
     pub fn font(&self) -> FontRef<'_> {
-        let data = match &self.data {
-            Data::Static(b) => *b,
-            Data::Owned(b) => b.as_slice(),
-        };
         FontRef {
-            data,
+            data: self.data.bytes(),
             offset: self.offset,
             key: self.key,
         }
@@ -250,10 +321,64 @@ impl Fonts {
 }
 
 fn load(name: &'static str, path: &str, index: u32) -> Option<FontData> {
-    let size = std::fs::metadata(path).ok()?.len();
-    if size > MAX_FONT_FILE {
+    use std::os::unix::fs::MetadataExt;
+    let file = std::fs::File::open(path).ok()?;
+    let meta = file.metadata().ok()?;
+    let size = meta.len();
+    if size > MAX_FONT_FILE || !meta.is_file() {
         return None;
     }
-    let bytes = std::fs::read(path).ok()?;
-    FontData::new(name, Data::Owned(bytes), index)
+    // Root's own file that no one else may write (the package's): mapped and shared.
+    if meta.uid() == 0
+        && meta.mode() & 0o022 == 0
+        && let Some(map) = Mapping::new(&file, size as usize)
+    {
+        return FontData::new(name, Data::Mapped(map), index);
+    }
+    let mut bytes = Vec::with_capacity(size as usize);
+    std::io::Read::read_to_end(&mut std::io::Read::take(&file, MAX_FONT_FILE), &mut bytes).ok()?;
+    FontData::new(name, Data::Read(bytes), index)
+}
+
+#[cfg(test)]
+mod mapping_tests {
+    use super::{Data, FALLBACK, FontData, load};
+
+    /// A root-owned fallback font is mapped (shared); its bytes are the file's.
+    #[test]
+    fn a_system_fallback_font_is_mapped_with_the_files_bytes() {
+        use std::os::unix::fs::MetadataExt;
+        let Some((name, path, index)) = FALLBACK.iter().copied().find(|(_, path, _)| {
+            std::fs::metadata(path).is_ok_and(|m| m.uid() == 0 && m.mode() & 0o022 == 0)
+        }) else {
+            eprintln!("skipped: no root-owned fallback font installed at its Debian path");
+            return;
+        };
+        let font = load(name, path, index).expect("the font loads");
+        assert!(matches!(font.data, Data::Mapped(_)), "mapped");
+        assert_eq!(font.data.bytes(), std::fs::read(path).unwrap().as_slice());
+        assert!(font.font().charmap().map('a') != 0 || font.font().charmap().map('中') != 0);
+    }
+
+    /// A file others may write is read into memory, never mapped.
+    #[test]
+    fn a_font_file_others_may_write_is_read_not_mapped() {
+        let path = std::env::temp_dir().join(format!("sash-text-font-{}.ttf", std::process::id()));
+        std::fs::write(&path, super::MANROPE).unwrap();
+        // Writable by others: never mapped, whoever owns it (the container runs as root).
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o666)).unwrap();
+        let font = load("Manrope copy", path.to_str().unwrap(), 0);
+        // The mapping itself (used for root's files) gives the file's bytes too.
+        let file = std::fs::File::open(&path).unwrap();
+        let map = super::Mapping::new(&file, super::MANROPE.len()).expect("mapped");
+        drop(file);
+        let mapped = FontData::new("Manrope mapped", Data::Mapped(map), 0).expect("parses");
+        assert_eq!(mapped.data.bytes(), super::MANROPE);
+        assert!(mapped.font().charmap().map('a') != 0);
+        std::fs::remove_file(&path).unwrap();
+        let font = font.expect("the copy loads");
+        assert!(matches!(font.data, Data::Read(_)), "read");
+        assert_eq!(font.data.bytes(), super::MANROPE);
+    }
 }

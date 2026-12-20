@@ -31,8 +31,10 @@ while [ $# -gt 0 ]; do
 done
 SRC=$(mktemp -d)
 trap 'rm -rf -- "$SRC"' EXIT
-cp -r "$ROOT"/Cargo.toml "$ROOT"/Cargo.lock "$ROOT"/rust-toolchain.toml "$ROOT"/sash-wm \
-    "$ROOT"/sash-ui "$ROOT"/sash-text "$ROOT"/sash-theme "$SRC"/
+# Every workspace crate (sash-wm's test dev-dependencies name the apps), the spec the
+# theme reads (docs/), the data files and protocol XML crates include.
+cp -r "$ROOT"/Cargo.toml "$ROOT"/Cargo.lock "$ROOT"/rust-toolchain.toml "$ROOT"/sash-* \
+    "$ROOT"/docs "$ROOT"/data "$ROOT"/protocols "$SRC"/
 mounts=(-v "$SRC":/src:Z -v "$CACHE":/cache:Z)
 [ -n "$report" ] && mounts+=(-v "$report":/report:Z)
 podman run --rm "${mounts[@]}" -e BLESS="$bless" -e LONG="$long" -e BENCH="$bench" \
@@ -43,7 +45,8 @@ apt-get update -qq > /dev/null
 DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends build-essential \
     curl ca-certificates fonts-dejavu-core fonts-noto-core fonts-noto-cjk \
     fonts-noto-color-emoji pkg-config libxkbcommon-dev libwayland-client0 libseat-dev \
-    libinput-dev libudev-dev libgbm-dev libpam0g-dev > /dev/null 2>&1
+    libinput-dev libudev-dev libgbm-dev libpam0g-dev \
+    libpipewire-0.3-dev libspa-0.2-dev libclang-dev > /dev/null 2>&1
 [ -x /cache/cargo/bin/cargo ] || curl -sSf https://sh.rustup.rs |
     sh -s -- -y -q --default-toolchain none --profile minimal --no-modify-path > /dev/null 2>&1
 export PATH=/cache/cargo/bin:$PATH

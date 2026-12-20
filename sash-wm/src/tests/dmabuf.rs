@@ -530,3 +530,51 @@ proptest::proptest! {
         run_ops(ops);
     }
 }
+
+/// A client whose dmabufs never become readable (a pipe nobody writes to stands in for a
+/// fence that never signals): its commits wait, at most `syncobj::WAITS` of them; the
+/// next one disconnects it with wl_display.error.no_memory, and the waits it left are
+/// unregistered (optimisation pass, 2026-12-20).
+#[test]
+fn commits_waiting_for_their_buffers_are_capped() {
+    use crate::syncobj::WAITS;
+    let mut harness = Harness::new();
+    let socket = harness.socket_path();
+    let error = harness.run_with_remote(move |server| {
+        let mut c = TestClient::connect(&socket);
+        let w = c.map_window();
+        server.on_server(|h| assert_eq!(h.server.state.buffer_waits, 0));
+        let (read, write) = nix::unistd::pipe().expect("pipe");
+        // A buffer per commit (each plane fd is polled on its own).
+        let pipe_buffer = |c: &mut TestClient| {
+            let params = c.dmabuf_params();
+            params.add(read.as_fd(), 0, 0, 64 * 4, 0, 0);
+            let buffer =
+                params.create_immed(64, 32, DrmFourcc::ARGB8888, Flags::empty(), &c.qh(), ());
+            params.destroy();
+            buffer
+        };
+        for _ in 0..WAITS {
+            let buffer = pipe_buffer(&mut c);
+            w.surface.attach(Some(&buffer), 0, 0);
+            w.surface.commit();
+        }
+        c.roundtrip();
+        server.on_server(|h| assert_eq!(h.server.state.buffer_waits, WAITS));
+        let buffer = pipe_buffer(&mut c);
+        w.surface.attach(Some(&buffer), 0, 0);
+        w.surface.commit();
+        assert!(c.try_roundtrip().is_err(), "the client stays connected");
+        drop(write);
+        // The error may still be unread when the closed socket stops the client.
+        c.conn.protocol_error()
+    });
+    if let Some(error) = error {
+        assert_eq!(error.code, 2, "wl_display.error.no_memory");
+        assert_eq!(error.object_interface, "wl_display");
+    }
+    assert_compositor_alive(&mut harness);
+    harness.run_until("the waits unregistered", |h| {
+        h.server.state.buffer_waits == 0
+    });
+}

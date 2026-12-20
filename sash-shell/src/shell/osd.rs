@@ -34,6 +34,9 @@ pub(super) struct OsdSurface {
 }
 
 impl Shell {
+    /// The indicator's timer tag (tests).
+    pub const OSD_TIMER: u64 = OSD_TIMER;
+
     fn osd_now(&self) -> Duration {
         self.epoch.elapsed()
     }
@@ -90,11 +93,22 @@ impl Shell {
         s.leave_at = now + osd::STAY;
         s.gone_at = None;
         let surface = s.surface;
-        ctl.timer(OSD_TIMER, osd::STAY);
+        // One timer: armed already, it finds the later `leave_at` and waits again (one
+        // per key press before; optimisation pass, 2026-12-20).
+        self.arm_osd_timer(osd::STAY, ctl);
         self.flush_osd(surface, ctl);
     }
 
+    /// Arms the indicator's timer unless it is armed.
+    fn arm_osd_timer(&mut self, after: Duration, ctl: &mut Ctl) {
+        if !self.osd_timer_armed {
+            self.osd_timer_armed = true;
+            ctl.timer(OSD_TIMER, after);
+        }
+    }
+
     pub(super) fn osd_timer(&mut self, ctl: &mut Ctl) {
+        self.osd_timer_armed = false;
         let now = self.osd_now();
         let animate = self.animations();
         let Some(s) = &mut self.osd else {
@@ -104,20 +118,21 @@ impl Shell {
             if now >= gone {
                 self.close_osd(ctl);
             } else {
-                ctl.timer(OSD_TIMER, gone - now);
+                self.arm_osd_timer(gone - now, ctl);
             }
             return;
         }
         if now < s.leave_at {
             // Changed since the timer was armed.
-            ctl.timer(OSD_TIMER, s.leave_at - now);
+            let wait = s.leave_at - now;
+            self.arm_osd_timer(wait, ctl);
             return;
         }
         s.osd.leave(now, animate);
         let out = if animate { osd::OUT } else { Duration::ZERO };
         s.gone_at = Some(now + out);
         let surface = s.surface;
-        ctl.timer(OSD_TIMER, out);
+        self.arm_osd_timer(out, ctl);
         self.flush_osd(surface, ctl);
     }
 

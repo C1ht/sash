@@ -68,6 +68,14 @@ impl Server {
 
     /// Sends queued events to clients. Run after every event loop iteration.
     pub fn flush(&mut self) {
+        // A killed Xwayland connection is closed now (xwayland.rs), not at some later
+        // client's request.
+        if let Some(id) = self.state.xwayland.killed.take() {
+            let _ = self
+                .display
+                .backend()
+                .dispatch_single_client(&mut self.state, id);
+        }
         if let Err(err) = self.display.flush_clients() {
             tracing::warn!(%err, "flushing clients failed");
         }

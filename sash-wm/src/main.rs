@@ -101,6 +101,7 @@ mod workspace_switcher;
 mod xdg_hints;
 mod xwayland;
 mod xwayland_clipboard;
+mod xwayland_display;
 
 use std::time::{Duration, Instant};
 

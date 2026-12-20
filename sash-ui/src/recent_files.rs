@@ -7,7 +7,7 @@
 //!
 //! The file is untrusted input: read up to MAX_FILE bytes, scanned for `<bookmark>`
 //! elements without a general XML parser (no DTD, no entities beyond the five XML
-//! ones and character references, so nothing expands), at most MAX_BOOKMARKS of them.
+//! ones and character references, so nothing expands); the newest MAX_BOOKMARKS are kept.
 //! Only `file://` URIs of files that still exist are shown. File names and folders are
 //! client text: shown, never logged or recorded.
 
@@ -19,7 +19,7 @@ use crate::apps::Apps;
 
 /// The file is never read past this size.
 pub const MAX_FILE: u64 = 4 * 1024 * 1024;
-/// Bookmarks looked at, at most.
+/// Bookmarks kept, at most (the newest).
 pub const MAX_BOOKMARKS: usize = 4096;
 /// The launcher shows this many.
 pub const SHOWN: usize = 4;
@@ -82,29 +82,40 @@ pub fn load_newest(path: &Path, count: usize) -> Vec<RecentFile> {
         .collect()
 }
 
-/// Every file bookmark in `text`, newest first (not checked on disk).
+/// The file bookmarks in `text`, newest first (not checked on disk): every bookmark is
+/// read (the file is capped at MAX_FILE bytes) and the newest MAX_BOOKMARKS are kept,
+/// wherever they are in the file (apps append the newest at the end).
 pub fn parse(text: &str) -> Vec<RecentFile> {
+    let newest_first = |out: &mut Vec<RecentFile>| {
+        out.sort_by_key(|f| std::cmp::Reverse(f.at));
+        out.truncate(MAX_BOOKMARKS);
+    };
     let mut out = Vec::new();
     let mut rest = text;
-    while out.len() < MAX_BOOKMARKS {
-        let Some(start) = rest.find("<bookmark ") else {
-            break;
-        };
+    while let Some(start) = rest.find("<bookmark ") {
         rest = &rest[start + "<bookmark ".len()..];
         let Some(end) = rest.find('>') else {
             break;
         };
         let tag = &rest[..end];
-        // The element's body, for its MIME type (up to its end tag).
-        let body_end = rest.find("</bookmark>").unwrap_or(rest.len());
+        // The element's body, for its MIME type (up to its end tag, never past the next
+        // bookmark: each part of the file is scanned a bounded number of times).
+        let next = rest[end..]
+            .find("<bookmark ")
+            .map_or(rest.len(), |i| end + i);
+        let body_end = rest[..next].find("</bookmark>").unwrap_or(next);
         // A start tag with no '>' of its own ends inside the end tag: no body.
         let body = rest.get(end..body_end).unwrap_or("");
         if let Some(file) = bookmark(tag, body) {
             out.push(file);
+            // Bounded: the newest MAX_BOOKMARKS so far.
+            if out.len() >= 2 * MAX_BOOKMARKS {
+                newest_first(&mut out);
+            }
         }
         rest = &rest[end..];
     }
-    out.sort_by_key(|f| std::cmp::Reverse(f.at));
+    newest_first(&mut out);
     out
 }
 
@@ -383,6 +394,48 @@ mod tests {
         assert_eq!(files[0].at, 1_794_061_231, "2026-11-07T14:20:31Z");
         assert_eq!(files[1].path, Path::new("/home/u/Pictures/a&b.png"));
         assert_eq!(files[1].mime, "image/png");
+    }
+
+    /// The newest entries are kept wherever they are in the file: apps append, so the
+    /// newest are at the end of a long list (optimisation pass, 2026-12-20).
+    #[test]
+    fn the_newest_bookmarks_are_kept_from_a_long_list() {
+        let n = MAX_BOOKMARKS + 1500;
+        let mut text = String::from("<xbel>\n");
+        for i in 0..n {
+            // One a minute, oldest first.
+            let (h, m) = (i / 60 % 24, i % 60);
+            let day = 1 + i / (60 * 24);
+            text.push_str(&format!(
+                "<bookmark href=\"file:///f/{i}.txt\" visited=\"2026-11-{day:02}T{h:02}:{m:02}:00Z\"><mime:mime-type type=\"text/plain\"/></bookmark>\n"
+            ));
+        }
+        text.push_str("</xbel>");
+        assert!(text.len() as u64 <= MAX_FILE);
+        let files = parse(&text);
+        assert_eq!(files.len(), MAX_BOOKMARKS);
+        assert_eq!(
+            files[0].path,
+            Path::new(&format!("/f/{}.txt", n - 1)),
+            "the newest first"
+        );
+        assert_eq!(
+            files[MAX_BOOKMARKS - 1].path,
+            Path::new(&format!("/f/{}.txt", n - MAX_BOOKMARKS))
+        );
+        assert!(files.windows(2).all(|w| w[0].at >= w[1].at));
+    }
+
+    /// Start tags with no end tag fill the whole file: still read in linear time.
+    #[test]
+    fn unclosed_bookmarks_are_read_in_linear_time() {
+        let one = "<bookmark href=\"file:///x\" visited=\"2026-11-07T14:20:31Z\">";
+        let text = one.repeat(MAX_FILE as usize / one.len());
+        let started = std::time::Instant::now();
+        let files = parse(&text);
+        let took = started.elapsed();
+        assert_eq!(files.len(), MAX_BOOKMARKS);
+        assert!(took < std::time::Duration::from_secs(5), "{took:?}");
     }
 
     #[test]

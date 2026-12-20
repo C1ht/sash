@@ -392,6 +392,97 @@ fn dead_keys_compose_in_the_search_field() {
     });
 }
 
+/// The wallpaper is decoded on a worker (optimisation pass, 2026-12-20): the shell's
+/// loop keeps dispatching while a large picture decodes, the picture shown stays until
+/// the new one is ready, and a newer choice supersedes one still being decoded.
+#[test]
+fn the_wallpaper_decodes_off_the_main_loop() {
+    use crate::trust::Role;
+    let dir = std::env::temp_dir().join(format!("sash-shell-wallpaper-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let write = |name: &str, (w, h): (u32, u32), grey: u8| {
+        let path = dir.join(name);
+        let file = std::fs::File::create(&path).unwrap();
+        let mut enc = png::Encoder::new(std::io::BufWriter::new(file), w, h);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        let mut data = vec![grey; (w * h * 4) as usize];
+        // Opaque, with a little noise so the picture does not compress to nothing.
+        for (i, px) in data.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            px[0] = grey.wrapping_add((i % 3) as u8);
+            px[3] = 255;
+        }
+        enc.write_header().unwrap().write_image_data(&data).unwrap();
+        path.to_string_lossy().into_owned()
+    };
+    let first = write("first.png", (4, 2), 0x40);
+    let big = write("big.png", (4000, 3000), 0x80);
+    let last = write("last.png", (4, 2), 0xC0);
+    let mut harness = Harness::new();
+    let stream = harness.server.state.privileged_connection_for_tests();
+    let settings = harness
+        .server
+        .state
+        .privileged_connection_for_tests_as(Role::Settings);
+    harness.run_with_remote(move |_server| {
+        let mut rt = Runtime::connect(stream, Shell::new(apps(), None), |s, ctl| s.start(ctl))
+            .expect("the shell");
+        pump(&mut rt, "the dock", |rt| rt.size(2).is_some());
+        let mut app = TestClient::from_connection(
+            wayland_client::Connection::from_socket(settings).expect("connection"),
+        );
+        let object = app
+            .events
+            .settings
+            .object
+            .clone()
+            .expect("sash_settings_v1");
+        object.set("wallpaper".into(), first.clone());
+        app.roundtrip();
+        pump(&mut rt, "the first picture", |rt| rt.app().wallpaper_loaded());
+        let first_sample = rt.app().wallpaper_sample().expect("shown");
+        // The large picture: the loop goes on while it decodes, the first stays shown.
+        object.set("wallpaper".into(), big.clone());
+        app.roundtrip();
+        pump(&mut rt, "the large picture decoding", |rt| {
+            rt.app().wallpaper_decoding()
+        });
+        let mut slowest = Duration::ZERO;
+        for _ in 0..10 {
+            let t = Instant::now();
+            rt.dispatch(Some(Duration::from_millis(5))).expect("shell");
+            slowest = slowest.max(t.elapsed());
+        }
+        let still_decoding = rt.app().wallpaper_decoding();
+        assert_eq!(
+            rt.app().wallpaper_sample(),
+            Some(first_sample),
+            "the picture shown stays until the new one is ready"
+        );
+        // A newer choice while it decodes: the newest wins.
+        object.set("wallpaper".into(), last.clone());
+        app.roundtrip();
+        pump(&mut rt, "the last picture", |rt| {
+            rt.app().wallpaper_loaded() && !rt.app().wallpaper_decoding()
+        });
+        let shown = rt.app().wallpaper_sample().expect("shown");
+        eprintln!(
+            "wallpaper worker: slowest dispatch {slowest:?} while decoding ({still_decoding}); shown {shown:?}"
+        );
+        assert!(
+            slowest < Duration::from_millis(100),
+            "the loop was held {slowest:?}"
+        );
+        assert_eq!(shown[0], 0xC0, "the newest picture is shown");
+        // The large picture that finished later never replaces it.
+        for _ in 0..40 {
+            rt.dispatch(Some(Duration::from_millis(5))).expect("shell");
+        }
+        assert_eq!(rt.app().wallpaper_sample(), Some(shown));
+    });
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The shell follows the settings (sash_settings_v1): the Settings app moves the dock
 /// to the left edge (the usable area follows), turns the appearance light and picks a
 /// PNG wallpaper, which the shell decodes and shows.
@@ -2637,6 +2728,47 @@ fn the_volume_indicator_comes_in_by_itself_on_its_first_show() {
             Duration::from_millis(1400),
             |rt| alpha_at(rt, osd, middle) > 64,
         );
+    });
+}
+
+/// Volume keys pressed in a row re-arm the indicator's one timer instead of arming one
+/// each (optimisation pass, 2026-12-20); it still leaves and goes by itself.
+#[test]
+fn volume_keys_keep_one_indicator_timer() {
+    use super::harness::keys::VOLUME_UP;
+    use smithay::backend::input::KeyState;
+    let mut harness = Harness::new();
+    let stream = harness.server.state.privileged_connection_for_tests();
+    harness.run_with_remote(move |server| {
+        let shell = Shell::new(apps(), None).with_audio(Some(Box::new(FakeVolume(
+            sash_shell::system::audio::Level {
+                percent: 40,
+                muted: false,
+            },
+        ))));
+        let mut rt = Runtime::connect(stream, shell, |s, ctl| s.start(ctl)).expect("the shell");
+        pump(&mut rt, "the dock", |rt| rt.size(2).is_some());
+        let size = sash_shell::osd::Osd::size();
+        let mut most = 0;
+        for n in 0..8 {
+            server.on_server(|h| {
+                h.key(VOLUME_UP, KeyState::Pressed);
+                h.key(VOLUME_UP, KeyState::Released);
+            });
+            let level = 40 + 5 * (n + 1);
+            pump(&mut rt, "the level read back", |rt| {
+                surface_sized(rt, size).is_some()
+                    && rt.app().audio.0.map(|l| l.percent) == Some(level as u8)
+            });
+            for _ in 0..3 {
+                rt.dispatch(Some(Duration::from_millis(5))).expect("shell");
+            }
+            most = most.max(rt.timers_pending(Shell::OSD_TIMER));
+        }
+        assert_eq!(most, 1, "one indicator timer however many keys");
+        pump(&mut rt, "the indicator gone", |rt| {
+            surface_sized(rt, size).is_none() && rt.timers_pending(Shell::OSD_TIMER) == 0
+        });
     });
 }
 

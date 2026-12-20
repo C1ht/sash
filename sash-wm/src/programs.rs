@@ -68,6 +68,24 @@ pub fn xwayland_trusted() -> bool {
     trusted(Path::new(XWAYLAND))
 }
 
+/// Xwayland on demand (owner, 2026-12-20): the folder whose `Xwayland` (data/xwayland,
+/// installed by tools/install-sash.sh) Smithay runs instead, with PATH set to it; it
+/// starts XWAYLAND with sash-wm's waiting socket and the idle delay added. Root-owned
+/// like the list; tests use the repository's copy.
+#[cfg(not(test))]
+pub const XWAYLAND_SHIM_DIR: &str = "/usr/lib/sash/xwayland";
+#[cfg(test)]
+pub const XWAYLAND_SHIM_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../data/xwayland");
+
+/// Whether the shim passes the list's checks (tests: it is executable).
+pub fn xwayland_shim_trusted() -> bool {
+    let shim = Path::new(XWAYLAND_SHIM_DIR).join("Xwayland");
+    #[cfg(test)]
+    return is_executable_file(&shim);
+    #[cfg(not(test))]
+    trusted(&shim)
+}
+
 /// The path to start `program` from, or None if no candidate passes the checks.
 pub fn find(program: Program) -> Option<PathBuf> {
     #[cfg(debug_assertions)]

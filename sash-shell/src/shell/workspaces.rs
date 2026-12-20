@@ -42,7 +42,9 @@ impl Shell {
             Some(w) => w.workspace = workspace,
             None => {
                 // Bounded like early_states: sash-wm sends each window once.
-                if self.early_workspaces.len() < 4096 {
+                if self.early_workspaces.len() < super::EARLY_WINDOWS
+                    || self.early_workspaces.contains_key(&identifier)
+                {
                     self.early_workspaces.insert(identifier, workspace);
                 }
             }

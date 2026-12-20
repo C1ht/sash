@@ -42,6 +42,8 @@ pub struct ShellEvents {
     /// Handles by object, with what they said (after their `done`).
     pub windows: HashMap<ObjectId, Listed>,
     pending: HashMap<ObjectId, Listed>,
+    /// Title events received, over every handle.
+    pub title_events: u32,
     /// The last state per identifier.
     pub states: HashMap<String, u32>,
     pub launcher_toggles: Vec<u32>,
@@ -223,7 +225,10 @@ impl Dispatch<ExtForeignToplevelHandleV1, ()> for Events {
             .or_insert_with(|| shell.windows.get(&handle.id()).cloned().unwrap_or_default());
         match event {
             Event::Identifier { identifier } => pending.identifier = identifier,
-            Event::Title { title } => pending.title = title,
+            Event::Title { title } => {
+                pending.title = title;
+                shell.title_events += 1;
+            }
             Event::AppId { app_id } => pending.app_id = app_id,
             Event::Closed => pending.closed = true,
             Event::Done => {

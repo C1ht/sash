@@ -365,3 +365,73 @@ fn a_removed_output_leaves_the_registry() {
         assert_eq!(count(&c), 2);
     });
 }
+
+/// The shell forgets what it kept for an output when the output goes (its size, its
+/// workspaces and layout, its windows' places): output ids are used again by a later
+/// output (optimisation pass, 2026-12-20).
+#[test]
+fn the_shell_forgets_a_removed_output() {
+    use std::time::{Duration, Instant};
+
+    use sash_shell::{apps::Apps, shell::Shell};
+    use sash_ui::app::Runtime;
+
+    fn pump(rt: &mut Runtime<Shell>, what: &str, done: impl Fn(&mut Runtime<Shell>) -> bool) {
+        let deadline = Instant::now() + super::harness::WAIT;
+        while !done(rt) {
+            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+            rt.dispatch(Some(Duration::from_millis(5))).expect("shell");
+        }
+    }
+
+    let mut harness = Harness::new_with_outputs(&[("A", (800, 600), 1.0), ("B", (640, 480), 1.0)]);
+    let stream = harness.server.state.privileged_connection_for_tests();
+    let socket = harness.socket_path();
+    harness.run_with_remote(move |server| {
+        let shell = Shell::new(Apps::from_entries(Vec::new()), None);
+        let mut rt = Runtime::connect(stream, shell, |s, ctl| s.start(ctl)).expect("the shell");
+        // A window on B (the active monitor follows the pointer).
+        server.on_server(|h| h.pointer_to(1000.0, 200.0));
+        let mut c = TestClient::connect(&socket);
+        let _w = c.map_window();
+        pump(&mut rt, "both outputs and the window's place", |rt| {
+            let kept = rt.app().per_output_kept();
+            rt.app().outputs_for_tests().0 == 2 && kept.0 == 1 && kept.1 == 2 && kept.3 == 1
+        });
+        let before = rt.app().per_output_kept();
+        assert!(ask(&server, |h| h.remove_output(1)));
+        pump(&mut rt, "one output", |rt| {
+            rt.app().outputs_for_tests().0 == 1
+        });
+        for _ in 0..20 {
+            rt.dispatch(Some(Duration::from_millis(5))).expect("shell");
+        }
+        let after = rt.app().per_output_kept();
+        eprintln!("kept per output: before {before:?}, after B went {after:?}");
+        assert_eq!(after.0, 0, "B's size forgotten");
+        assert!(
+            after.1 <= 1 && after.2 <= 1,
+            "only A's workspaces and layout"
+        );
+        // The window moved to A: its place is A's (B's is forgotten).
+        assert!(after.3 <= 1);
+        // Added again (and once more): nothing piles up.
+        for name in ["C", "D"] {
+            let i = ask(&server, move |h| h.add_output(name, (640, 480), 1.0));
+            assert_eq!(i, 1);
+            pump(&mut rt, "two outputs again", |rt| {
+                rt.app().outputs_for_tests().0 == 2 && rt.app().per_output_kept().0 == 1
+            });
+            assert!(ask(&server, |h| h.remove_output(1)));
+            pump(&mut rt, "one output again", |rt| {
+                rt.app().outputs_for_tests().0 == 1
+            });
+            for _ in 0..20 {
+                rt.dispatch(Some(Duration::from_millis(5))).expect("shell");
+            }
+            let kept = rt.app().per_output_kept();
+            assert_eq!(kept.0, 0);
+            assert!(kept.1 <= 1 && kept.2 <= 1 && kept.3 <= 1, "{kept:?}");
+        }
+    });
+}

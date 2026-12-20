@@ -101,6 +101,8 @@ pub struct Sash {
     /// Explicit sync (syncobj.rs): set by the DRM backend when the device can wait on
     /// syncobj points; None nested and on devices without it.
     pub syncobj: Option<smithay::wayland::drm_syncobj::DrmSyncobjState>,
+    /// Commits waiting for their buffer (syncobj.rs): sources registered and not ended.
+    pub buffer_waits: usize,
     pub cursor: Cursor,
     /// Set when sash-wm must exit with an error (renderer recovery gave up).
     pub fatal: Option<String>,
@@ -268,6 +270,7 @@ impl Sash {
             xwayland,
             dmabufs: Dmabufs::default(),
             syncobj: None,
+            buffer_waits: 0,
             cursor: Cursor::default(),
             cursor_theme: crate::cursor_theme::CursorTheme::system(),
             fatal: None,

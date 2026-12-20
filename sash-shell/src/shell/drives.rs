@@ -18,7 +18,7 @@ use crate::{
 };
 
 /// The drives thread's wake (a list or a reply is waiting).
-pub(super) const DRIVES_WAKE: u64 = 45;
+pub(super) const DRIVES_WAKE: u64 = 46;
 /// The notice's icon (the system's theme).
 const ICON: &str = "drive-removable-media";
 

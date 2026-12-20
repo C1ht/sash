@@ -527,7 +527,11 @@ impl Shell {
             .as_ref()
             .filter(|(p, _)| !source.is_empty() && *p == source)
             .map(|(_, px)| px);
-        let wallpaper = match own.or(self.wallpaper_pixels.as_ref()) {
+        let wallpaper = match own.or(super::desktop_pixels_of(
+            &self.wallpaper_pixels,
+            &self.wallpaper_shown,
+            self.wallpaper_px,
+        )) {
             Some(pixels) => Wallpaper::Pixels(pixels, self.wallpaper_px),
             None => Wallpaper::StandIn(stand_in.0, stand_in.1),
         };
@@ -793,7 +797,11 @@ impl Shell {
         {
             screen.set_glass(glass);
         }
-        let wallpaper = match own.or(self.wallpaper_pixels.as_ref()) {
+        let wallpaper = match own.or(super::desktop_pixels_of(
+            &self.wallpaper_pixels,
+            &self.wallpaper_shown,
+            self.wallpaper_px,
+        )) {
             Some(pixels) => Wallpaper::Pixels(pixels, self.wallpaper_px),
             None => Wallpaper::StandIn(stand_in.0, stand_in.1),
         };

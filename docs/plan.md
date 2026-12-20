@@ -6291,16 +6291,196 @@ sash-shell at 71 MB and 21 MB. What was found, fixed and measured:
 - The harness's and the shell tests' failure deadlines are 20 s (were 5 s): a debug
   shell starting, drawing and encoding under other builds took longer.
 
+### Follow-ups, done (owner approved, 2026-12-20)
+
+- Window list titles: at most 20 title or app id updates a second per window reach the
+  shell (`window_list::STRINGS_PER_SECOND`, as the bars' shapings); the rest are
+  coalesced and a timer brings the last one. 10 000 titles a second from one client:
+  the shell heard 21 in 1.0 s and the final title (`title_spam_reaches_the_shell_rate_limited`).
+- Explicit sync: at most 16 commits per surface wait for their buffer
+  (`syncobj::WAITS`; acquire points and implicit dmabuf fences alike). The protocol lets
+  the compositor neither sample a buffer before its acquire point nor drop a commit, and
+  names no error for too many waits, so the commit beyond the cap is cancelled and the
+  client is disconnected with wl_display.error.no_memory (as for too many binds), logged
+  at warn. A destroyed surface's waits are unregistered (a client that went away left
+  its sources in the loop for good). Test: a pipe nobody writes to stands in for a fence
+  that never signals (`commits_waiting_for_their_buffers_are_capped`).
+- The shell decodes the wallpaper on a worker thread ("wallpaper") when the picture or
+  its size changes; the picture shown stays until the new one is ready (at a new size
+  the stand-in shows meanwhile, as other monitors already did); a newer request
+  supersedes an older one, and a file that did not load is not tried again for the same
+  size. A 4000 x 3000 PNG decoding: the slowest dispatch 5 ms
+  (`the_wallpaper_decodes_off_the_main_loop`). Wake tag 45 was used twice (drives and
+  the screen reader's keys); drives now 46.
+- sash-shell forgets an output's size, workspaces, layout and its windows' places when
+  the output goes (`the_shell_forgets_a_removed_output`); states and workspaces of
+  windows not known yet are capped at 4096 (`EARLY_WINDOWS`).
+- The launcher's Recent: every bookmark is read (the file stays capped at 4 MiB) and
+  the newest 4096 are kept wherever they are; the end tag is looked for only up to the
+  next bookmark, so a file of unclosed start tags is read in linear time.
+- The volume and brightness indicator arms one timer, re-armed, instead of one per key
+  (`volume_keys_keep_one_indicator_timer`).
+
+### RAM pass (owner, 2026-12-20: "save on RAM as long as nothing works or looks different")
+
+Measured on the owner's session before it: sash-shell 120 MB RSS (its wallpaper layer's
+pool 38.7 MB, two full buffers; the decoded wallpaper 19.4 MB; heap 21 MB; 54 threads),
+sash-wm 153 MB (21 MB of it the shell's wallpaper buffer, mapped to read it).
+
+- Built: a sash-ui surface that has not drawn for 5 s (`TRIM_AFTER`) gives back the pages
+  of its buffers the compositor does not hold, but the one it showed last (madvise
+  MADV_REMOVE on the shared memory: the pages leave both processes' memory), and marks
+  each whole to be drawn when it is next used; then malloc_trim(0) returns what malloc
+  holds free. One timer, re-armed only while something draws (idle stays 0 frames).
+  Every Sash app and the shell. Test `idle_buffers_are_given_back_and_drawn_whole_again`:
+  a 512 x 101 panel resident 417 792 bytes, 206 848 given back, 212 992 after; each
+  partial redraw afterwards equals a whole draw byte for byte (it fails without the
+  whole redraw). Expected on the owner's session: about 19 MB off the shell (one of the
+  wallpaper's two buffers) and the same pages off sash-wm's count, plus each idle app's
+  and panel's second buffer; malloc_trim's share is not measured.
+  Cost: the first change after 5 s idle redraws that buffer whole (once).
+- Not done, and why:
+  - Dropping the decoded wallpaper: the wallpaper surface (its next whole draw), other
+    monitors and the lock screen draw from it; re-decoding on demand would show the
+    stand-in until it is ready, which looks different.
+  - Lower cache caps (icons 8 MiB, glyphs 4 MiB): they bound memory already; lower caps
+    cost CPU on redraws and were not measured to help.
+  - Thread stacks: idle threads hold a few pages each; not worth a change.
+  - Fallback fonts: loaded lazily already, but a character missing from Manrope and Noto
+    Sans walks the list and keeps Noto Sans CJK (~20 MB) or Noto Color Emoji (~10 MB) in
+    memory for good. Mapping the files instead of reading them would share them between
+    all apps and keep only the pages used, but "fonts are read into memory, never
+    memory-mapped" is an owner rule (after M14): open, for the owner.
+
 ### Open, for the owner
 
-- The window list sends every title change to the shell at once (no rate limit); a
-  title spammer fills the shell's event buffer. Limiting it changes when the shell
-  sees titles.
-- Explicit sync: a client that never signals its acquire points piles up blockers and
-  eventfd sources (DRM only); a cap per surface is a behaviour choice.
-- The shell decodes the wallpaper on its main loop when the picture or size changes
-  (hundreds of ms for a large JPEG); a worker thread like the lock glass would fix it.
-- sash-shell keeps per-output maps (workspaces, floating, sizes) after an output goes,
-  and `early_states` has no cap; small, but output ids are reused.
-- The launcher's Recent reads at most 4096 bookmarks in file order before sorting.
 - Mesa in sash-wm's process on NVIDIA (above).
+
+## Shared fallback fonts (owner, 2026-12-20)
+
+- The owner approved sharing the fallback fonts as long as nothing looks or works
+  differently. sash-text maps a fallback font file read-only (mmap, MAP_PRIVATE, declared
+  through `extern "C"` as sash-ui does for madvise: no new dependency) when it is owned by
+  root and not writable by group or others; the pages are the page cache's, shared by every
+  Sash process that loaded the same font, instead of a private copy each (Noto Sans CJK
+  ~20 MB, Noto Color Emoji ~10 MB per process before). Any other file is read into memory
+  as before. The bytes swash sees are the same, so shaping and drawing are unchanged (the
+  golden tests run against them).
+- Known limit: a font file truncated in place while mapped would fault the process.
+  Package managers replace files by writing a new file and renaming it, so a mapping keeps
+  the old inode; only root can write these files at all.
+
+## Xwayland on demand (owner, 2026-12-20), as built
+
+Why: the owner's session keeps an idle Xwayland of ~100 MB resident (measured: 102 268 kB
+after 46 minutes, NVIDIA, no X11 app running). It never ended by itself: Smithay starts it
+with `-terminate`, but Xwayland's terminate check (dix/dispatch.c, `CloseDownClient` and
+`ShouldDisconnectRemainingClients`; xfixes/disconnect.c) counts every client that has not
+asked to be ignored with XFixes SetClientDisconnectMode, and Smithay 0.7's window manager
+connection never asks (wlroots' does). So Xwayland stayed up from login to logout.
+
+What Smithay 0.7 allows: `XWayland::spawn` always grabs the lock, removes the socket file,
+binds a new socket, and starts "Xwayland" from PATH with fixed arguments (no extra
+`-listenfd`, no terminate delay); `X11Wm::start_wm` needs a client carrying
+`XWaylandClientData`, whose fields are private, so only `XWayland::spawn` can make that
+client. Starting Xwayland with our own Command was therefore not possible without
+patching Smithay (we stay on the crates.io 0.7.0 release).
+
+As built:
+- At login (`start_xwayland`, never in greeter mode) sash-wm takes the display itself
+  (sash-wm/src/xwayland_display.rs): the lock `/tmp/.X<n>-lock` (our pid, as X servers
+  write it; a stale lock of a dead process is taken over) and a listening socket at
+  `/tmp/.X11-unix/X<n>` (socket files only, as before). DISPLAY goes out as before.
+  Xwayland does not start.
+- The listening socket is watched on calloop for readability (nothing is accepted). The
+  first X11 app's connection waits in its queue and starts Xwayland.
+- Smithay's `XWayland::spawn` is still used, with PATH set to a root-owned folder holding a
+  small shim, `/usr/lib/sash/xwayland/Xwayland` (data/xwayland/Xwayland, installed by
+  tools/install-sash.sh, checked like the fixed program list). The shim execs
+  /usr/bin/Xwayland with Smithay's arguments plus `-listenfd <our socket>` (passed as a
+  copy without close-on-exec, its number in SASH_XWAYLAND_LISTENFD, which the shim checks
+  and removes); PATH=/usr/bin for Xwayland as before. Xwayland accepts the waiting app
+  itself: no connection is refused, lost or proxied.
+- Smithay's own socket and lock: around the spawn (and around dropping Smithay's instance,
+  which removes the display's files) our socket's file is renamed aside
+  (`/tmp/.X11-unix/.X<n>-sash`) and renamed back over whatever Smithay made, and the lock
+  is retaken when Smithay's is gone. So the name always leads to our socket; Smithay's
+  new socket is nameless after the spawn (Xwayland listens on it too, harmless). A mutex
+  keeps these moves apart from other harnesses in one test process.
+- Idle end: while Xwayland is ready, sash-wm counts the X11 apps every 5 s (at most a
+  quarter of the delay): the connected sockets at the display's address in /proc/net/unix
+  (Xwayland's end of each accepted connection carries the listening socket's address;
+  apps' ends and the window manager's socket pair have none). No app for 30 s (IDLE_DELAY;
+  proposed: closing and reopening an app, or a helper run after another, does not pay for
+  a new start): Smithay's instance is dropped (its Wayland connection killed, then
+  cleaned up at once in `Server::flush`: the backend otherwise closes a killed connection
+  only at some other client's request, and Xwayland would never notice), Xwayland exits,
+  and the display waits again: the same number, DISPLAY unchanged. An idle end is not a
+  failure. A count that cannot be read keeps Xwayland running.
+- Failures as before (an exit within 5 s of ready, a start error), now also an Xwayland
+  that dies before it is ready: Smithay reports that only on a read error and otherwise
+  polls the closed ready pipe for ever (100% CPU, never reported; measured in a test before
+  the fix), so sash-wm watches a copy of the pipe and, when Xwayland's Wayland connection
+  is gone before ready, turns Smithay's source off and counts a failure. After a failure's
+  delay (0.5, 1, 2, 4 s) the display is watched again (an app still waiting starts the next
+  try at once). The sixth failure within 60 s gives up: the watch stops and the display's
+  socket and files go, so apps are refused at once rather than left waiting.
+- Without the shim (not installed), Xwayland starts at login and is restarted 0.5 s after
+  an exit, as before (logged).
+- A restart bug found by the new tests (also there before, on every crash restart):
+  Smithay's `XWaylandShellState` keeps each surface it paired by serial for ever, while
+  every Xwayland counts serials from 1 again, so under load a window of a new Xwayland was
+  paired with a dead surface of the old one and never showed. Each new Xwayland now gets a
+  fresh state (a new xwayland_shell_v1 global; the old one is removed).
+- A server let go can linger (found by check-all, 2026-12-20: `xwayland_starts_again_after_it_exits`
+  failed once with ECONNRESET). When sash-wm lets an Xwayland go (its window manager
+  connection ended, it crashed, or the idle end), that process can live on for a moment,
+  or for good if it hangs, and it still holds the listening socket it was given: it
+  accepted the next app from the shared queue and died with it. Now, before Smithay's
+  instance is dropped, a fresh socket is bound as `/tmp/.X11-unix/.X<n>-sash-new` and
+  renamed over `X<n>` (atomic: an app finds one socket or the other, never none) and
+  sash-wm closes its copy of the old one; the old server keeps only a socket nobody can
+  reach. Not after a failed start (that server accepted nothing; the app still queued goes
+  to the retry). The idle end no longer waits for the old server to report its end: sash-wm
+  forgets that window manager at once (its later events, and its disconnect, are ignored by
+  id; its X connection is shut down) and waits again, so a hung Xwayland cannot keep the
+  display from being served.
+- Unchanged and covered by the tests on restarts: the X11 clipboard bridge and the keeper
+  (copy and paste both ways after an idle restart), the `sash-x11-focus` seat (made once,
+  kept), X11 dialog parents in the file chooser, `_NET_STARTUP_ID` tokens, unmanaged
+  windows, scale 1 only.
+
+Tests (real Xwayland, skipped visibly without it): `xwayland_starts_with_the_first_x11_app`
+(only the lock and socket before; nothing runs; the first client served and mapped),
+`xwayland_ends_when_idle_and_starts_again` (2 s test delay; stays while an app is connected;
+ends after the delay, not a failure, same DISPLAY and socket, the process gone; a second app
+starts it again), `x11_copy_and_paste_after_an_idle_restart`,
+`xwayland_starts_again_after_it_exits` (a crash: not restarted by itself; the next app
+starts it; a killed window manager connection ends that server),
+`xwayland_failures_stop_the_display` (killed at ready six times: gives up, the socket gone,
+an app refused at once), `xwayland_dying_while_starting_is_a_failure` (no busy loop while
+retrying; the queued app refused after giving up),
+`an_old_xwayland_still_alive_takes_no_app_after_the_idle_end` and
+`an_old_xwayland_still_alive_takes_no_app_after_it_was_let_go` (the old Xwayland stopped
+with SIGSTOP before sash-wm lets it go: the display waits on a socket the old process does
+not hold, the next app is served by a new Xwayland and keeps its connection when the old
+one wakes and dies; before the fix the first never waited again and the second found the
+old process holding the socket); unit tests of the hand-over, the renewal and the socket
+count.
+
+Measured (headless harness, no GPU, so not the NVIDIA numbers): first X11 connect to its
+setup reply 45 to 51 ms, Xwayland started on demand; Xwayland resident 250 MB there with
+one app (llvmpipe-free shm path; the number to compare is the owner's 102 MB idle with
+GL). With no X11 app sash-wm now runs no Xwayland at all.
+
+Known limits: an app that connects in the instant between the last count and the socket's
+renewal waits on the old socket and loses its connection (sub-millisecond window, at most
+once per idle end); the first X11 app pays Xwayland's start (with GL on NVIDIA likely a
+few hundred ms, not measured); the shim must be installed (tools/install-sash.sh) for the
+saving.
+- tools/text-goldens.sh had been failing silently since sash-wm's tests came to depend on
+  the app crates (it copied only four crates into the container); it now copies every
+  crate, docs/, data/ and protocols/ and installs the PipeWire headers. Its first real run
+  found `titles::bars_with_cjk_and_emoji` out of date (bar-cjk-x1: 33 of 13532 pixels
+  differ, worst 216), the same with the old font loading: an earlier bar change, not the
+  mapping. Open: re-bless it in the container and look at it.

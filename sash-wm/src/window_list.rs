@@ -14,7 +14,10 @@
 //! Both globals are visible only to the shell's privileged connection
 //! (`trust::shell_only`).
 
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    time::{Duration, Instant},
+};
 
 use smithay::{
     reexports::wayland_server::{
@@ -46,6 +49,12 @@ const TITLE_BYTES: usize = 1024;
 const APP_ID_BYTES: usize = 256;
 /// Dismiss grabs at most (one launcher; a few for safety).
 const GRABS: usize = 4;
+/// Title and app id updates sent to the shell per second and window, at most, like the
+/// bars' shapings (titles.rs): the rest are coalesced and the last one always arrives
+/// (a timer brings it in), so a title spammer cannot fill the shell's event buffer
+/// (optimisation pass, 2026-12-20).
+pub(crate) const STRINGS_PER_SECOND: u32 = 20;
+const STRINGS_INTERVAL: Duration = Duration::from_millis(1000 / STRINGS_PER_SECOND as u64);
 /// The version of sash_shell_v1 sash-wm offers.
 const VERSION: u32 = 23;
 /// The first version with workspaces (events, requests and the workspace switcher).
@@ -58,6 +67,10 @@ struct Listed {
     sent: Option<State>,
     /// The workspace index last sent to the shells (version 16).
     sent_workspace: Option<u32>,
+    /// When a title or app id change was last sent (the rate limit).
+    strings_sent: Option<Instant>,
+    /// A timer will send the waiting title or app id.
+    strings_timer: bool,
 }
 
 /// A dismiss grab: the surface it guards.
@@ -209,6 +222,8 @@ impl Sash {
                 handle,
                 sent: None,
                 sent_workspace: None,
+                strings_sent: None,
+                strings_timer: false,
             },
         );
     }
@@ -313,6 +328,30 @@ impl Sash {
         state
     }
 
+    /// Brings window `id`'s waiting title or app id to the shells after `wait`.
+    fn arm_strings_timer(&mut self, id: WindowId, wait: Duration) {
+        use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
+        let armed =
+            self.loop_handle
+                .insert_source(Timer::from_duration(wait), move |_, _, server| {
+                    let state = &mut server.state;
+                    if let Some(listed) = state.window_list.listed.get_mut(&id) {
+                        listed.strings_timer = false;
+                        state.window_list.dirty.insert(id);
+                        state.refresh_window_list();
+                    }
+                    TimeoutAction::Drop
+                });
+        if armed.is_err()
+            && let Some(listed) = self.window_list.listed.get_mut(&id)
+        {
+            // No timer: the next refresh sends it.
+            listed.strings_timer = false;
+            listed.strings_sent = None;
+            self.window_list.dirty.insert(id);
+        }
+    }
+
     /// Sends what changed to the shells: titles and app ids, then states. Called after
     /// every layout or focus change (`sync_keyboard_focus`).
     pub fn refresh_window_list(&mut self) {
@@ -320,18 +359,36 @@ impl Sash {
         if let Some(focused) = self.activated_window() {
             self.window_list.attention.remove(&focused);
         }
+        let now = Instant::now();
         for id in std::mem::take(&mut self.window_list.dirty) {
+            let Some(listed) = self.window_list.listed.get_mut(&id) else {
+                continue;
+            };
+            // At most STRINGS_PER_SECOND updates a second: a newer change waits for the
+            // timer, which sends the strings as they are then (the last one wins).
+            let wait = listed
+                .strings_sent
+                .map(|at| (at + STRINGS_INTERVAL).saturating_duration_since(now))
+                .unwrap_or(Duration::ZERO);
+            if !wait.is_zero() {
+                if !listed.strings_timer {
+                    listed.strings_timer = true;
+                    self.arm_strings_timer(id, wait);
+                }
+                continue;
+            }
             let Some((title, app_id)) = self.windows.by_id(id).map(|m| window_strings(&m.window))
             else {
                 continue;
             };
-            if let Some(listed) = self.window_list.listed.get(&id) {
+            if let Some(listed) = self.window_list.listed.get_mut(&id) {
                 let handle = &listed.handle;
                 let changed = handle.title() != title || handle.app_id() != app_id;
                 if changed {
                     handle.send_title(&title);
                     handle.send_app_id(&app_id);
                     handle.send_done();
+                    listed.strings_sent = Some(now);
                 }
             }
         }

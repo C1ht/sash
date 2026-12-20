@@ -619,3 +619,119 @@ fn a_drag_picture_takes_the_scale() {
         });
     }
 }
+
+/// A panel painted in bands: each wake paints the next band and marks only it.
+struct Bands {
+    surface: Option<SurfaceId>,
+    waker: Option<Waker>,
+    bands: u32,
+}
+
+impl App for Bands {
+    fn draw(&mut self, _surface: SurfaceId, canvas: &mut Canvas) {
+        let theme = sash_theme::Theme::DARK;
+        let (w, h) = canvas.size();
+        canvas.fill(Rect::sized(w as i32, h as i32), color(theme.chrome));
+        for band in 0..self.bands {
+            canvas.fill(
+                Rect::new(band as i32 * 8, 0, 8, h as i32),
+                color(theme.text),
+            );
+        }
+    }
+
+    fn event(&mut self, event: Event, ctl: &mut Ctl) {
+        if let (Event::Woken { .. }, Some(surface)) = (event, self.surface) {
+            ctl.damage(surface, Rect::new(self.bands as i32 * 8, 0, 8, 101));
+            self.bands += 1;
+        }
+    }
+}
+
+/// RAM pass (2026-12-20): an idle surface gives back the memory of the buffers the
+/// compositor does not hold, and what it draws next is exactly what it would have drawn
+/// (a given-back buffer is drawn whole, not only where the change was).
+#[test]
+fn idle_buffers_are_given_back_and_drawn_whole_again() {
+    let mut harness = Harness::new();
+    let stream = harness.server.state.privileged_connection_for_tests();
+    harness.run_with_remote(move |_server| {
+        let app = Bands {
+            surface: None,
+            waker: None,
+            bands: 0,
+        };
+        let mut rt = Runtime::connect(stream, app, |a, ctl| {
+            a.waker = Some(ctl.waker());
+            a.surface = Some(ctl.create_layer(PanelSpec {
+                namespace: "bands".into(),
+                layer: Layer::Top,
+                anchor: Edges {
+                    top: false,
+                    bottom: true,
+                    left: false,
+                    right: false,
+                },
+                size: (512, 101),
+                margin: 13,
+                margins: None,
+                exclusive_zone: 0,
+                keyboard: Keyboard::None,
+                output: None,
+            }));
+        })
+        .expect("bands");
+        pump_bands(&mut rt, "the panel", |rt| rt.last_pixels(1).is_some());
+        // Changes in quick succession: the compositor holds one buffer while the next
+        // is drawn, so the surface has two.
+        let wake = |rt: &mut Runtime<Bands>, bands: u32| {
+            rt.app().waker.as_ref().unwrap().wake(0);
+            pump_bands(rt, "the band", |rt| {
+                rt.last_pixels(1).is_some_and(|p| {
+                    // The band's first pixel is the text colour, not the chrome.
+                    let x = (bands - 1) as usize * 8;
+                    p[x * 4..x * 4 + 4] != p[511 * 4..512 * 4]
+                })
+            });
+        };
+        for bands in 1..=4 {
+            wake(&mut rt, bands);
+        }
+        for _ in 0..20 {
+            rt.dispatch(Some(Duration::from_millis(5))).expect("bands");
+        }
+        assert_eq!(rt.buffer_size(1), Some((512, 101)));
+        let buffer = 512 * 101 * 4;
+        let before = rt.pool_resident_bytes();
+        let freed = rt.trim_now();
+        let after = rt.pool_resident_bytes();
+        eprintln!("resident {before} bytes, {freed} given back, {after} after");
+        assert!(before >= 2 * buffer - 8192, "two buffers drawn: {before}");
+        assert!(freed >= buffer - 8192, "{freed}");
+        assert!(after + buffer - 8192 <= before, "{after}");
+        // Each following change marks one band only; the pictures are whole.
+        for bands in 5..=8 {
+            wake(&mut rt, bands);
+            let pixels = rt.last_pixels(1).expect("drawn");
+            let mut want = Bands {
+                surface: None,
+                waker: None,
+                bands,
+            };
+            let mut reference = vec![0u8; pixels.len()];
+            let mut canvas =
+                Canvas::new(&mut reference, 512, 101, Rect::sized(512, 101)).expect("canvas");
+            canvas.clear();
+            want.draw(1, &mut canvas);
+            assert!(pixels == reference, "{bands} bands: the picture is whole");
+        }
+    });
+}
+
+fn pump_bands(rt: &mut Runtime<Bands>, what: &str, done: impl Fn(&mut Runtime<Bands>) -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !done(rt) {
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        rt.dispatch(Some(Duration::from_millis(5))).expect("bands");
+    }
+}

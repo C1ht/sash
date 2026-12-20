@@ -196,6 +196,55 @@ fn windows_their_state_and_the_actions() {
     });
 }
 
+/// A client changing its title 10 000 times a second: the shell hears at most
+/// `STRINGS_PER_SECOND` title updates a second for it, and the final title arrives
+/// (optimisation pass, 2026-12-20).
+#[test]
+fn title_spam_reaches_the_shell_rate_limited() {
+    let mut harness = Harness::new();
+    let socket = harness.socket_path();
+    let shell = privileged(&mut harness, Role::Shell);
+    harness.run_with_remote(move |_server| {
+        let mut shell = client(shell);
+        let mut c1 = TestClient::connect(&socket);
+        let w1 = c1.create_window_titled("start", "org.example.Spam");
+        shell.dispatch_until("listed", |e| e.shell.identifier("start").is_some());
+        let before = shell.events.shell.title_events;
+        let start = std::time::Instant::now();
+        let mut n = 0u32;
+        while start.elapsed().as_secs_f64() < 1.0 {
+            for _ in 0..100 {
+                w1.toplevel.set_title(format!("Spam {n}"));
+                n += 1;
+            }
+            let _ = c1.conn.flush();
+            let target = start + std::time::Duration::from_micros(u64::from(n) * 100);
+            if let Some(wait) = target.checked_duration_since(std::time::Instant::now()) {
+                std::thread::sleep(wait);
+            }
+        }
+        w1.toplevel.set_title("Spam final".into());
+        c1.roundtrip();
+        let took = start.elapsed();
+        shell.dispatch_until("the final title", |e| {
+            e.shell.identifier("Spam final").is_some()
+        });
+        let elapsed = start.elapsed().as_secs_f64();
+        let heard = shell.events.shell.title_events - before;
+        eprintln!(
+            "title spam to the shell: {n} titles in {took:?} ({:.0}/s); the shell heard {heard} in {elapsed:.2} s",
+            f64::from(n) / took.as_secs_f64()
+        );
+        assert!(f64::from(n) / took.as_secs_f64() > 9000.0, "the client spammed");
+        let cap = f64::from(crate::window_list::STRINGS_PER_SECOND);
+        assert!(
+            f64::from(heard) <= cap * elapsed + 3.0,
+            "{heard} title updates in {elapsed:.2} s"
+        );
+        drop(w1);
+    });
+}
+
 /// mod+M minimizes the focused window; mod+Space tells the shell to toggle the
 /// launcher (and is never delivered to the client).
 #[test]
