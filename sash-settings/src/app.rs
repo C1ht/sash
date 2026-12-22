@@ -452,6 +452,8 @@ pub struct SettingsApp {
     own: Own,
     /// A setting sash-wm sent differs from what Settings held (built again at done).
     values_changed: bool,
+    /// A page the shell asked for, opened with the next `done`.
+    asked_page: Option<Page>,
     /// A dialog the frame's tests open (overlay.rs).
     #[cfg(test)]
     test_dialog: bool,
@@ -640,6 +642,7 @@ impl SettingsApp {
             notify_answer: None,
             own: Own::default(),
             values_changed: false,
+            asked_page: None,
             layout_query: String::new(),
             found: None,
             found_row: None,
@@ -910,6 +913,10 @@ impl SettingsApp {
     /// Acts on what the widgets reported (through `react`).
     fn handle(&mut self, ctl: &mut Ctl) {
         let reaction = self.react();
+        self.run_reaction(reaction, ctl);
+    }
+
+    fn run_reaction(&mut self, reaction: Reaction, ctl: &mut Ctl) {
         for (key, value) in reaction.settings {
             ctl.set_setting(key, &value);
         }
@@ -1518,6 +1525,12 @@ impl SettingsApp {
 
     /// A value sash-wm sent (the page is built again at its done when one changed).
     fn setting_arrived(&mut self, key: String, value: String) {
+        // The menu on your name asked for this page (relayed by sash-wm, never kept).
+        if key == "settings.page" {
+            self.asked_page = (value == "users").then_some(Page::Users);
+            self.values_changed = true;
+            return;
+        }
         if self.values.get(&key) != Some(&value) {
             self.values_changed = true;
         }
@@ -1721,6 +1734,11 @@ impl App for SettingsApp {
             // being dragged leaves the page as it is.
             Event::SettingsDone if !std::mem::take(&mut self.values_changed) => {}
             Event::SettingsDone => {
+                if let Some(page) = self.asked_page.take() {
+                    let mut out = Reaction::default();
+                    self.open_page(page, &mut out);
+                    self.run_reaction(out, ctl);
+                }
                 let glass = self.glass;
                 self.apply_theme();
                 self.rebuild();

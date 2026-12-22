@@ -98,11 +98,11 @@ impl std::fmt::Debug for Positions {
     }
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn unhex(text: &str) -> Option<Vec<u8>> {
+pub(crate) fn unhex(text: &str) -> Option<Vec<u8>> {
     if !text.len().is_multiple_of(2) || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }
@@ -113,7 +113,7 @@ fn unhex(text: &str) -> Option<Vec<u8>> {
 }
 
 /// A new random key (None when /dev/urandom cannot be read: nothing is kept then).
-fn new_key() -> Option<[u8; 16]> {
+pub(crate) fn new_key() -> Option<[u8; 16]> {
     let mut key = [0u8; 16];
     std::fs::File::open("/dev/urandom")
         .and_then(|mut f| f.read_exact(&mut key))

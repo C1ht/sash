@@ -2,14 +2,17 @@
 
 use super::*;
 
-fn item(key: u64, status: Status) -> Item {
+pub(super) fn item(key: u64, status: Status) -> Item {
     Item {
         key,
+        identity: key.to_le_bytes().as_slice().into(),
         id: ClientText::from("app"),
         title: ClientText::from("App"),
+        status_line: ClientText::default(),
         status,
         icon: NoteIcon::None,
         attention_icon: NoteIcon::None,
+        overlay: NoteIcon::None,
         item_is_menu: false,
         has_menu: false,
     }
@@ -21,31 +24,14 @@ fn solid(w: i32, h: i32, argb: [u8; 4]) -> (i32, i32, Vec<u8>) {
 }
 
 #[test]
-fn the_capsule_shows_three_and_never_a_passive_item() {
-    let items = vec![
-        item(1, Status::Active),
-        item(2, Status::Passive),
-        item(3, Status::NeedsAttention),
-        item(4, Status::Active),
-        item(5, Status::Active),
-    ];
-    let (shown, hidden) = split(&items);
-    let keys = |v: &[&Item]| v.iter().map(|i| i.key).collect::<Vec<_>>();
-    assert_eq!(keys(&shown), [1, 3, 4]);
-    assert_eq!(keys(&hidden), [2, 5]);
-    let (shown, hidden) = split(&items[..1]);
-    assert_eq!(
-        (shown.len(), hidden.len()),
-        (1, 0),
-        "no chevron for one item"
-    );
-    let passive = [item(1, Status::Passive)];
-    let (shown, hidden) = split(&passive);
-    assert_eq!(
-        (shown.len(), hidden.len()),
-        (0, 1),
-        "only under the chevron"
-    );
+fn a_status_line_is_one_plain_line() {
+    let line = |t: &str| status_line(t);
+    assert!(line("All files are synced") == ClientText::from("All files are synced"));
+    assert!(line("<b>Synced</b><br>2 files") == ClientText::from("Synced"));
+    assert!(line("\n  \nLast &amp; least") == ClientText::from("Last & least"));
+    assert!(line("").is_empty() && line("\n<b></b>\n").is_empty());
+    let long = "é".repeat(9000);
+    assert!(!line(&long).is_empty());
 }
 
 #[test]

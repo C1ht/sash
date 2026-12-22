@@ -629,7 +629,7 @@ impl MonitorLayout {
             && !self.floating.contains(window)
         {
             let state = &self.windows[&window];
-            if let Some(rect) = rect.or(state.last_floating) {
+            if let Some(rect) = rect.or(state.last_floating.map(non_empty)) {
                 self.floating.insert_at(window, rect);
             }
         }
@@ -1738,7 +1738,7 @@ impl MonitorLayout {
                 let zone_rect = state.snap.and_then(|s| self.zone_rect(s.zone));
                 // A tile floats from its visible (inset) rectangle: nothing jumps.
                 let rect = zone_rect
-                    .or(state.last_floating)
+                    .or(state.last_floating.map(non_empty))
                     .or_else(|| self.tree.rect_of(window).map(|r| non_empty(self.inset(r))));
                 self.windows
                     .get_mut(&window)

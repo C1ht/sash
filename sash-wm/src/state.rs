@@ -133,6 +133,8 @@ pub struct Sash {
     pub accent: sash_theme::Accent,
     /// The settings and sash_settings_v1 (settings.rs).
     pub settings: crate::settings::SettingsState,
+    /// The windows mod+D put away (show_desktop.rs).
+    pub put_away: Vec<crate::show_desktop::PutAway>,
     /// Applies the pointer settings to the input devices (the DRM backend sets it).
     pub input_settings: Option<crate::settings::ApplyInput>,
     /// The monitor's modes and a mode on trial (display_mode.rs).
@@ -189,6 +191,9 @@ pub struct Sash {
     /// Process start; the clock for frame callback timestamps and startup time.
     pub started: Instant,
     pub loop_signal: LoopSignal,
+    /// The shell ended the session (the tests' loop does not stop).
+    #[cfg(test)]
+    pub session_ended: bool,
     /// Switches to another VT through the session (DRM backend); None when nested.
     pub vt_switch: Option<Box<dyn FnMut(i32)>>,
     /// wp_presentation, advertised by the DRM backend (real on-screen times).
@@ -287,6 +292,7 @@ impl Sash {
             blur: Default::default(),
             accent: sash_theme::Accent::default(),
             settings: Default::default(),
+            put_away: Vec::new(),
             input_settings: None,
             monitor: crate::display_mode::Monitor::default(),
             night_light: crate::night_light::NightLight::default(),
@@ -316,6 +322,8 @@ impl Sash {
             keybinds: Keybinds::new(modifier, socket_name),
             started,
             loop_signal,
+            #[cfg(test)]
+            session_ended: false,
             vt_switch: None,
             presentation: None,
             loop_handle,

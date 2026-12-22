@@ -2578,6 +2578,7 @@ impl Sash {
                     | Action::FocusMonitor(_)
                     | Action::SnapQuarter(_)
                     | Action::Minimize
+                    | Action::ShowDesktop
                     | Action::MoveTile(_)
                     | Action::ToggleSplit
                     | Action::FloatAll
@@ -2633,9 +2634,7 @@ impl Sash {
             Action::StartSystemMonitor => self.start_system_monitor(),
             // Its menus stay open: they are part of the picture.
             Action::Screenshot(kind) => self.want_screenshot(0, kind),
-            Action::FocusDesktop => {
-                self.focus_desktop();
-            }
+            Action::ShowDesktop => self.toggle_show_desktop(),
             Action::Minimize => {
                 if let Some(id) = focused {
                     self.minimize_window(id);

@@ -2,6 +2,7 @@
 
 //! End-to-end tests: a real wayland-client talks to sash-wm over a socket.
 
+mod account_menu;
 mod arrangement;
 mod brightness;
 mod calculator;
@@ -66,6 +67,7 @@ mod settings_app;
 mod shell_app;
 mod shell_monitors;
 mod shell_protocol;
+mod show_desktop;
 mod snapping;
 mod software_open;
 mod switcher;

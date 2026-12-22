@@ -19,6 +19,7 @@ pub mod lock_presets;
 pub mod lockscreen;
 pub mod login;
 pub mod login_background;
+pub mod logout;
 pub mod menu;
 pub mod notifications;
 pub mod osd;

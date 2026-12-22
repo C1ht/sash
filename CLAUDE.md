@@ -560,6 +560,14 @@ change this file without the owner's approval.
   IconThemePath never read.
 - Titles and menu labels are client text, never logged or recorded. Steps T1 and T2,
   a report and a STOP after each; tests never reach the owner's session bus.
+- The tray popup (owner, 2026-12-22, mockup 60; docs/design.md "TRAY POPUP"), superseding
+  the chevron's text list, "only when there are more than 3 icons" and the hiding of
+  Passive items: the user chooses which icons are in the dock (at most five; a new app goes
+  there while fewer than three are) and which in the popup behind the arrow, by dragging
+  or the icon's menu. An item asking for attention steps in beside the arrow until it
+  stops. A middle click, the wheel and ContextMenu are passed to the app. Places are kept
+  as keyed hashes in `~/.local/state/sash/tray` (0600), never names. Details:
+  docs/plan.md ("The tray popup").
 
 ## Files (owner, 2026-12-13)
 
@@ -812,6 +820,23 @@ change this file without the owner's approval.
   its words in order), then the generic name, then keywords (only at a word's start); ties go
   to the app launched most recently (the recents), then the shorter name, then the list.
 
+## The menu on your name (owner, 2026-12-22; mockup 61)
+
+- Your name in the launcher's footer opens a menu: Account settings, Lock, Log out and
+  Switch to (docs/design.md, "ACCOUNT MENU"). The launcher stays open when it closes. The
+  power menu keeps Lock and Log out.
+- `settings.page` (only `users`) is a request, not a setting: only the shell sends it,
+  sash-wm passes it to Settings only (kept at most 13 s while that starts), never stored.
+- The other people come from AccountsService and logind on sash-shell's own thread. A
+  person whose session runs can be switched to: yours is locked first, and logind's
+  ActivateSession runs only after `locked`. One with no session is disabled ("log out
+  first"). No guest. Names and session ids are never logged or recorded.
+- Log out anywhere in the shell asks every window to close and ends the session when none
+  is left; after 3 s (PROPOSAL) it asks, naming the windows still open (Cancel, Log out
+  anyway). mod+Shift+E still quits at once.
+- Tests that start an app through sash-wm set `trust.fake_starts`: never an installed
+  program. Details: docs/plan.md ("The menu on your name and showing the desktop").
+
 ## Desktop items (owner, 2026-12-15)
 
 - docs/desktop-investigation.md, with the owner's answers. sash-shell shows the
@@ -830,6 +855,10 @@ change this file without the owner's approval.
   0600 file under ~/.local/state/sash/; names are never stored, logged or recorded.
 - `desktop.icons` (on by default) on the closed settings list, in Settings > Appearance;
   off, nothing is read or drawn. mod+D gives the desktop the keyboard.
+- mod+D shows the desktop (owner, 2026-12-22): it minimizes every window on every monitor's
+  shown workspace, then gives the desktop the keyboard; again with nothing shown, it
+  restores exactly those (own leaves, stacking order, fullscreen, focus). A window opened
+  in between: only what the last press put away comes back. Nothing while a tile is dragged.
 - Gaps and the desktop (owner, 2026-12-15, keeping "a gap belongs to nothing"): a
   plain press in a gap between tiles, with no layer surface above it, reaches
   nothing (not the wallpaper); a drop over a gap goes to the tile it borders even

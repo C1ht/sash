@@ -23,7 +23,7 @@
 | mod+J | mod | Turn the focused tile's split the other way (side by side or stacked) | all |
 | mod+M | mod | Minimize the focused window (the dock restores it) | all |
 | mod+XK_space | mod | Open or close the launcher | all |
-| mod+D | mod | Give the desktop the keyboard (its items: arrows, Enter, Delete, F2, the menu key) | all |
+| mod+D | mod | Show the desktop, minimizing every window, and give its items the keyboard; again, bring the windows back | all |
 | mod+Shift+F | mod+Shift | Float all windows on the workspace | all |
 | mod+Shift+T | mod+Shift | Tile all windows on the workspace | all |
 | mod+Ctrl+H | mod+Ctrl | Move the window 34 px left (floats a tiled window) | all |

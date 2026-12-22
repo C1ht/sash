@@ -82,6 +82,7 @@ mod settings;
 mod shell;
 mod shell_output;
 mod shell_process;
+mod show_desktop;
 mod software;
 mod state;
 mod surface;

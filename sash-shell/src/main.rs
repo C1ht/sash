@@ -52,6 +52,7 @@ fn main() {
     }
     let mut shell = Shell::new(Apps::scan(), recents::state_dir())
         .with_user(recent_files::path(), &launcher::account_name())
+        .with_login_name(&std::env::var("USER").unwrap_or_default())
         .with_audio(
             sash_shell::system::audio::WpCtl::system()
                 .map(|w| Box::new(w) as Box<dyn sash_shell::system::audio::Backend>),
@@ -121,6 +122,11 @@ fn main() {
         .with_account_picture(
             sash_shell::login_background::own_uid()
                 .map(sash_shell::system::account_picture::AccountPicture::system),
+        )
+        // The other people, for the menu on your name (AccountsService and logind on the
+        // system bus; owner, 2026-12-22); only here, never in tests.
+        .with_people(
+            sash_shell::login_background::own_uid().map(sash_shell::system::people::People::system),
         )
         // Drives plugged in get a notification (owner, 2026-12-19): UDisks2 on the
         // system bus, read as Files reads it; only here, never in tests.

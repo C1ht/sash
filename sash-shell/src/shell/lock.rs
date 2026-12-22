@@ -615,6 +615,7 @@ impl Shell {
         self.close_selector(ctl);
         self.screenshots_lock(ctl);
         self.portal_lock(ctl);
+        self.stop_log_out(ctl);
         self.cast_lock(ctl);
         if !ctl.can_lock() {
             eprintln!("sash-shell: the compositor offers no session lock");
@@ -815,6 +816,7 @@ impl Shell {
         if std::mem::take(&mut self.lock.suspend_after) {
             self.run_power("suspend");
         }
+        self.switch_when_locked();
         self.damage_lock(ctl);
     }
 
@@ -838,6 +840,7 @@ impl Shell {
         self.lock.answers = None;
         self.lock.message = None;
         self.lock.suspend_after = false;
+        self.forget_switch();
     }
 
     pub(super) fn lock_input(&mut self, input: Input, now: Duration, ctl: &mut Ctl) {

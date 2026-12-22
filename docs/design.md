@@ -1474,6 +1474,32 @@ lock screen's (above) unless marked PROPOSAL.
 - Motion: the lock screen's fades (what leaves 144 ms, what arrives 233 ms and rises
   13); the pickers' choices fade and rise like the restart question.
 
+TRAY POPUP (mockup 60) (owner, 2026-12-22; "Tray: the popup for hidden icons, with
+dimensions"; logical px at 1x)
+
+- The arrow: a 13 glyph in a 21 square, radius 6, first in the capsule, 4 from its edge
+  and 4 before the first icon (the capsule stays 116 with three icons). Closed: it points
+  away from the dock in the secondary token (white 62%). Open: back at the dock, the text
+  token (white 92%) on white 12%.
+- The popup: the dock's glass, radius 21, padding 13; 8 from the dock, centred on the
+  arrow, 13 from the screen edges at least. Cells 34, 8 apart, the icon 21; three to a row
+  up to 9 icons, four up to 16, five beyond; as wide as its cells (six: 144 x 102).
+- Hover: the toolkit's (5% and a hairline, 8% pressed), radius 8; the mockup has a plain
+  8% (a hover is never only a fill).
+- The label, 400 ms after the pointer rests on an icon: the name 13/500, under it the
+  app's status line 13/400 at white 72%; #15191C at 86%, a 1 px line white 14%, radius 8,
+  padding 5 and 10; 8 above the popup (or 8 from the dock), centred on the icon; at most
+  377 of text (PROPOSAL). Light (PROPOSAL): white 86%, #1B2126 at 14% and 72%.
+- The menu: the dock menu (233 wide), 8 above the popup, centred on the icon; the app's
+  rows, a line, "Show in the dock" or "Hide in the popup" (no pin glyph in the bundled
+  set: its place stays empty, as for "Pin to dock").
+- Dragging: the icon at its size under the pointer; its cell in the popup white 5%,
+  radius 8; the gap in the tray 21 wide, white 12%, radius 6. An icon from the dock keeps
+  its own gap open until it is over another place (PROPOSAL).
+- An overlay icon: 13, over the lower right corner of the 21.
+- Motion: the popup comes and goes as sash-wm's panels do (the mockup: a fade and 8 px in
+  120 ms).
+
 VOLUME AND BRIGHTNESS INDICATOR (owner, 2026-12-15, from the mockup 23 "Volume OSD
 close-up with dimensions"; logical px at 1x)
 
@@ -2479,3 +2505,24 @@ mockup, the lock screen and the screenshot tool).
   button; the Now playing toast has no Close and, with no cover, shows the player's
   icon (else the play glyph: there is no music-note glyph in the set) on the plate; the
   Now playing names are DM Sans 13 like the rest of the toast.
+
+ACCOUNT MENU (mockup 61) (owner, 2026-12-22; "Launcher: the menu on your name, with
+dimensions")
+
+- Your name in the launcher's footer is a button: 34 high, radius 17, the avatar 34, 13,
+  the name (body text), 13. No fill at rest, the toolkit's hover, the overlay at 12% while
+  its menu is open. The name is cut past 233 (PROPOSAL).
+- The menu is the power menu's box (208 wide, padding 5, radius 13, the popover token, the
+  hairline), its left edge in line with the name's, 8 above it.
+- First row 55 high: avatar 34, 10, the full name 13/600, "Account settings" in the menu's
+  label colour. Rows 34 high as in the power menu, "Super+L" at the right of Lock. Lines as
+  there. "Switch to" is a section label (21 high); a person's row has an avatar of 21 in the
+  glyph's place and a note at the right: "logged in", or "log out first" on a disabled row.
+  At most 8 people (PROPOSAL). Avatars without a picture: initials on the accent at 20%.
+- The log out question: the scrim; a card 440 wide, padding 26, radius 21, the popover
+  token, an edge of the menu's edge token; the title in the title style, 8, the line in
+  secondary text, 21; a list of radius 13 on the raised surface with a hairline, rows 55
+  high (icon 34, 13, the app's name over its window's title, 16 at the sides), five rows at
+  most, the last counting the rest (PROPOSAL); 26; Cancel and "Log out anyway" 34 high,
+  radius 8, 10 apart, at the right, the second the danger colour on itself at 16%.
+- Apps have 3 s to close before the question (PROPOSAL). The light values are PROPOSAL.

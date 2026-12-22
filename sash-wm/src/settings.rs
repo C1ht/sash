@@ -1243,6 +1243,8 @@ pub struct SettingsState {
     pub path: Option<PathBuf>,
     /// Do not disturb (DND_KEY): relayed, never stored.
     pub dnd: bool,
+    /// The page the shell asked Settings for while that was starting (PAGE_KEY).
+    page: Option<(String, std::time::Instant)>,
     bound: Vec<SashSettingsV1>,
     /// The keymap came from the settings at least once.
     keymap_set: bool,
@@ -1430,6 +1432,22 @@ impl Sash {
         to.done();
     }
 
+    /// The shell asked for a page of Settings: told now, or when it has started.
+    fn open_settings_page(&mut self, page: String) {
+        let mut told = false;
+        for bound in &self.settings.bound {
+            let settings = bound
+                .client()
+                .is_some_and(|c| crate::trust::role_of(&c) == Some(Role::Settings));
+            if settings {
+                bound.setting(PAGE_KEY.into(), page.clone());
+                bound.done();
+                told = true;
+            }
+        }
+        self.settings.page = (!told).then(|| (page, std::time::Instant::now()));
+    }
+
     /// Sends these values to every bound object, then done.
     pub fn broadcast_settings(&self, pairs: &[(String, String)]) {
         if pairs.is_empty() {
@@ -1523,6 +1541,13 @@ impl GlobalDispatch<SashSettingsV1, ()> for Sash {
         let bound = data_init.init(resource, ());
         crate::limits::count_bind(dh, client);
         state.send_settings(&bound);
+        if crate::trust::role_of(client) == Some(Role::Settings)
+            && let Some((page, asked)) = state.settings.page.take()
+            && asked.elapsed() < PAGE_WAIT
+        {
+            bound.setting(PAGE_KEY.into(), page);
+            bound.done();
+        }
         state.settings.bound.push(bound);
     }
 
@@ -1559,6 +1584,17 @@ impl Dispatch<SashSettingsV1, ()> for Sash {
                             state.broadcast_settings(&[(key, value)]);
                         }
                         None => resource.refused(key, Refusal::InvalidValue),
+                    }
+                    return;
+                }
+                // The page Settings opens at: for Settings only, never stored.
+                if key == PAGE_KEY {
+                    if crate::trust::role_of(client) != Some(Role::Shell) {
+                        resource.refused(key, Refusal::ReadOnly);
+                    } else if !PAGES.contains(&value.as_str()) {
+                        resource.refused(key, Refusal::InvalidValue);
+                    } else {
+                        state.open_settings_page(value);
                     }
                     return;
                 }
@@ -1644,7 +1680,14 @@ fn may_set(role: Option<Role>, key: &str) -> bool {
 }
 
 /// The settings the shell may change.
-const SHELL_KEYS: [&str; 2] = ["appearance", DND_KEY];
+const SHELL_KEYS: [&str; 3] = ["appearance", DND_KEY, PAGE_KEY];
+
+/// The page the shell asks Settings to open at (owner, 2026-12-22, the menu on your
+/// name): a request relayed to Settings, not a setting.
+const PAGE_KEY: &str = "settings.page";
+const PAGES: [&str; 1] = ["users"];
+/// How long Settings has to start for a page asked for.
+const PAGE_WAIT: std::time::Duration = std::time::Duration::from_secs(13);
 
 /// The settings the login screen may change (owner, 2026-12-22).
 const GREETER_KEYS: [&str; 2] = ["keyboard.layout", "keyboard.variant"];

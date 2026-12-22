@@ -562,7 +562,7 @@ impl Sash {
         }
     }
 
-    /// mod+D (owner, 2026-12-15): the desktop takes the keyboard, as a click on it
+    /// mod+D (owner, 2026-12-15; show_desktop.rs): the desktop takes the keyboard, as a click on it
     /// would. The desktop is the shell's mapped background-layer surface named
     /// "wallpaper" that takes the keyboard (the shell asks for on_demand only while
     /// `desktop.icons` is on); another client's surface of that name never counts.

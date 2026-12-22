@@ -1726,10 +1726,13 @@ fn tray_item(key: u64, status: sash_shell::tray::Status) -> sash_shell::tray::It
     sash_shell::tray::Item {
         key,
         id: sash_text::ClientText::from(format!("example-{key}").as_str()),
+        identity: format!("example-{key}").into_bytes().into(),
         title: sash_text::ClientText::from("Example"),
+        status_line: sash_text::ClientText::from("Up to date"),
         status,
         icon: NoteIcon::None,
         attention_icon: NoteIcon::None,
+        overlay: NoteIcon::None,
         item_is_menu: false,
         has_menu: false,
     }
@@ -1747,115 +1750,399 @@ fn on_dock(rt: &Runtime<Shell>, r: sash_ui::Rect, output: (i32, i32)) -> (f64, f
     )
 }
 
-/// The tray (CLAUDE.md, "The tray"): the capsule shows up to three items that are not
-/// Passive, the chevron only when some are not in it; a click asks sash-wm for an
-/// activation token and the item is activated with it; the chevron lists the rest and
-/// a row activates its item the same way.
+/// Where a hidden icon's cell is on the output (its centre).
+fn in_popup(rt: &Runtime<Shell>, key: u64, output: (i32, i32)) -> (f64, f64) {
+    let popup = rt.app().tray_popup().expect("the popup");
+    let r = popup.rect(key).expect("the cell");
+    let [_, _, bottom, left] = rt.app().tray_popup_margins();
+    // Above the dock's zone (110).
+    let top = output.1 - 110 - bottom - popup.size().1 as i32;
+    (
+        f64::from(left + r.x + r.w / 2),
+        f64::from(top + r.y + r.h / 2),
+    )
+}
+
+/// The shell with a made-up tray of `n` icons (1 to 3 in the dock, the rest hidden).
+fn tray_shell(
+    stream: std::os::unix::net::UnixStream,
+    n: u64,
+    state: Option<std::path::PathBuf>,
+) -> (Runtime<Shell>, sash_shell::tray::watcher::TrayFeed) {
+    use sash_shell::tray::{Status, watcher::Tray};
+    let (tray, feed) = Tray::for_tests();
+    let shell = Shell::new(apps(), state).with_tray(Some(tray));
+    let mut rt = Runtime::connect(stream, shell, |s, ctl| s.start(ctl)).expect("the shell");
+    pump(&mut rt, "the dock", |rt| rt.size(2).is_some());
+    for key in 1..=n {
+        feed.change(tray_item(key, Status::Active));
+    }
+    pump(&mut rt, "the icons", |rt| {
+        rt.app().dock().tray_rects().0.len() as u64 == n.min(3)
+    });
+    (rt, feed)
+}
+
+fn tray_keys(rt: &Runtime<Shell>) -> Vec<u64> {
+    let (items, _) = rt.app().dock().tray_rects();
+    items.iter().map(|(k, _)| *k).collect()
+}
+
+fn settle_shell(rt: &mut Runtime<Shell>) {
+    for _ in 0..20 {
+        rt.dispatch(Some(Duration::from_millis(5))).expect("shell");
+    }
+}
+
+fn click_at(server: &super::harness::Remote, (x, y): (f64, f64), button: u32) {
+    server.on_server(move |h| {
+        h.pointer_to(x, y);
+        h.button(button, ButtonState::Pressed);
+        h.button(button, ButtonState::Released);
+    });
+}
+
+/// Clicks the arrow and waits for the popup to be on the screen.
+fn open_tray(rt: &mut Runtime<Shell>, server: &super::harness::Remote) {
+    let arrow = rt.app().dock().tray_rects().1.expect("the arrow");
+    click_at(server, on_dock(rt, arrow, (1600, 1100)), BTN_LEFT);
+    pump(rt, "the popup", |rt| {
+        rt.app()
+            .tray_popup_surface()
+            .is_some_and(|s| rt.size(s).is_some())
+    });
+    settle_shell(rt);
+}
+
+fn tray_calls(
+    rt: &mut Runtime<Shell>,
+    feed: &sash_shell::tray::watcher::TrayFeed,
+    what: &str,
+    pick: &dyn Fn(&sash_shell::tray::watcher::TrayCall) -> bool,
+) -> Vec<sash_shell::tray::watcher::TrayCall> {
+    let deadline = Instant::now() + super::harness::WAIT;
+    loop {
+        let got = feed.take(pick);
+        if !got.is_empty() {
+            return got;
+        }
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        rt.dispatch(Some(Duration::from_millis(5))).expect("shell");
+    }
+}
+
+/// The tray (CLAUDE.md, "The tray"; mockup 60): the first three icons go into the dock,
+/// the rest into the popup the arrow opens; a click activates with sash-wm's token and
+/// closes it; the arrow, Escape and a press elsewhere close it; one that asks for
+/// attention steps into the dock; with nothing hidden there is no arrow.
 #[test]
-fn the_tray_shows_items_activates_them_with_a_token_and_lists_the_rest() {
-    use sash_shell::{menu::Action, tray::Status, tray::watcher::Tray};
+fn the_tray_popup_opens_activates_and_closes() {
+    use sash_shell::tray::{Status, watcher::TrayCall};
     let mut harness = Harness::new();
+    harness.timeout = Duration::from_secs(60);
     harness.server.state.set_layout_area((1600, 1100).into());
     let stream = harness.server.state.privileged_connection_for_tests();
     harness.run_with_remote(move |server| {
-        let (tray, feed) = Tray::for_tests();
-        let shell = Shell::new(apps(), None).with_tray(Some(tray));
-        let mut rt = Runtime::connect(stream, shell, |s, ctl| s.start(ctl)).expect("the shell");
-        pump(&mut rt, "the dock", |rt| rt.size(2).is_some());
-        assert_eq!(
-            rt.app().dock().tray_rects(),
-            (Vec::new(), None),
-            "no capsule"
-        );
-
-        feed.change(tray_item(1, Status::Active));
-        pump(&mut rt, "one item", |rt| {
-            rt.app().dock().tray_rects().0.len() == 1
+        let (mut rt, feed) = tray_shell(stream, 1, None);
+        assert_eq!(rt.app().dock().tray_rects().1, None, "nothing hidden");
+        let first = rt.app().dock().tray_rects().0[0].1;
+        click_at(&server, on_dock(&rt, first, (1600, 1100)), BTN_LEFT);
+        let got = tray_calls(&mut rt, &feed, "a click", &|c| {
+            matches!(c, TrayCall::Activate(..))
         });
-        let (items, chevron) = rt.app().dock().tray_rects();
-        assert_eq!(chevron, None, "no chevron for one item");
-        assert_eq!((items[0].1.w, items[0].1.h), (21, 21));
-        let (x, y) = on_dock(&rt, items[0].1, (1600, 1100));
-        server.on_server(move |h| {
-            h.pointer_to(x, y);
-            h.button(BTN_LEFT, ButtonState::Pressed);
-            h.button(BTN_LEFT, ButtonState::Released);
-        });
-        let activations = |rt: &mut Runtime<Shell>| {
-            let deadline = Instant::now() + super::harness::WAIT;
-            loop {
-                let got = feed.activations();
-                if !got.is_empty() {
-                    return got;
-                }
-                assert!(
-                    Instant::now() < deadline,
-                    "timed out waiting for an activation"
-                );
-                rt.dispatch(Some(Duration::from_millis(5))).expect("shell");
-            }
-        };
-        let got = activations(&mut rt);
-        assert_eq!(got.len(), 1);
-        assert_eq!(got[0].0, 1);
-        assert!(
-            got[0].1.as_deref().is_some_and(|t| !t.is_empty()),
-            "activated with sash-wm's token"
-        );
+        assert!(matches!(&got[0], TrayCall::Activate(1, Some(t)) if !t.is_empty()));
 
-        // Three shown; a Passive one and a fourth active one are under the chevron.
-        feed.change(tray_item(2, Status::NeedsAttention));
-        feed.change(tray_item(3, Status::Passive));
-        feed.change(tray_item(4, Status::Active));
-        feed.change(tray_item(5, Status::Active));
-        pump(&mut rt, "the chevron", |rt| {
+        // Passive makes no difference.
+        for key in 2..=6 {
+            feed.change(tray_item(key, Status::Passive));
+        }
+        pump(&mut rt, "the arrow", |rt| {
             rt.app().dock().tray_rects().1.is_some()
         });
-        let (items, chevron) = rt.app().dock().tray_rects();
-        assert_eq!(
-            items.iter().map(|(k, _)| *k).collect::<Vec<_>>(),
-            [1, 2, 4],
-            "never a Passive item in the capsule"
-        );
-        let chevron = chevron.unwrap();
-        assert_eq!((chevron.w, chevron.h), (13, 13));
-        assert!(chevron.x + chevron.w <= items[0].1.x, "the chevron first");
-        assert_eq!(items[1].1.x - (items[0].1.x + 21), 8, "8 apart");
+        assert_eq!(tray_keys(&rt), [1, 2, 3]);
+        open_tray(&mut rt, &server);
+        let popup = rt.app().tray_popup().unwrap();
+        assert_eq!(popup.keys(), [Some(4), Some(5), Some(6)]);
+        assert_eq!(popup.size(), (144, 60));
+        assert_eq!(rt.app().tray_popup_margins()[2], 8, "8 from the dock");
+        // Centred on the arrow.
+        let arrow = rt.app().dock().tray_rects().1.unwrap();
+        let (x, _) = on_dock(&rt, arrow, (1600, 1100));
+        assert!((in_popup(&rt, 5, (1600, 1100)).0 - x).abs() <= 1.0);
 
-        let (x, y) = on_dock(&rt, chevron, (1600, 1100));
-        server.on_server(move |h| {
-            h.pointer_to(x, y);
-            h.button(BTN_LEFT, ButtonState::Pressed);
-            h.button(BTN_LEFT, ButtonState::Released);
+        click_at(&server, in_popup(&rt, 5, (1600, 1100)), BTN_LEFT);
+        let got = tray_calls(&mut rt, &feed, "a click in the popup", &|c| {
+            matches!(c, TrayCall::Activate(..))
         });
-        pump(&mut rt, "the chevron's list", |rt| rt.app().menu.is_some());
-        for _ in 0..5 {
-            rt.dispatch(Some(Duration::from_millis(5))).expect("shell");
+        assert!(matches!(&got[0], TrayCall::Activate(5, Some(t)) if !t.is_empty()));
+        assert!(rt.app().tray_popup().is_none(), "closed");
+
+        // By keyboard: Right, Enter; then the three ways to close it.
+        use super::harness::keys::{ENTER, ESC, RIGHT};
+        open_tray(&mut rt, &server);
+        tap(&server, RIGHT);
+        tap(&server, RIGHT);
+        tap(&server, ENTER);
+        let got = tray_calls(&mut rt, &feed, "Enter", &|c| {
+            matches!(c, TrayCall::Activate(..))
+        });
+        assert!(matches!(&got[0], TrayCall::Activate(6, _)));
+        open_tray(&mut rt, &server);
+        tap(&server, ESC);
+        pump(&mut rt, "Escape", |rt| rt.app().tray_popup().is_none());
+        open_tray(&mut rt, &server);
+        let arrow = rt.app().dock().tray_rects().1.unwrap();
+        click_at(&server, on_dock(&rt, arrow, (1600, 1100)), BTN_LEFT);
+        pump(&mut rt, "the arrow again", |rt| {
+            rt.app().tray_popup().is_none()
+        });
+        open_tray(&mut rt, &server);
+        click_at(&server, (300.0, 300.0), BTN_LEFT);
+        pump(&mut rt, "a press elsewhere", |rt| {
+            rt.app().tray_popup().is_none()
+        });
+
+        // Asking for attention: beside the arrow until it stops, the popup open or not.
+        open_tray(&mut rt, &server);
+        feed.change(tray_item(6, Status::NeedsAttention));
+        pump(&mut rt, "it steps in", |rt| tray_keys(rt) == [6, 1, 2, 3]);
+        assert_eq!(rt.app().tray_popup().unwrap().keys(), [Some(4), Some(5)]);
+        feed.change(tray_item(6, Status::Active));
+        pump(&mut rt, "it goes back", |rt| tray_keys(rt) == [1, 2, 3]);
+        for key in 4..=6 {
+            feed.remove(key);
         }
-        assert_eq!(
-            rt.app().menu.as_ref().unwrap().actions(),
-            [Action::Tray(3), Action::Tray(5)]
-        );
-        pick(&server, 1);
-        let got = activations(&mut rt);
-        assert_eq!(got[0].0, 5);
-        assert!(got[0].1.as_deref().is_some_and(|t| !t.is_empty()));
-        pump(&mut rt, "the list closed", |rt| rt.app().menu.is_none());
-
-        // Back to three active items and nothing else: no chevron.
-        feed.remove(3);
-        feed.remove(5);
-        pump(&mut rt, "no chevron", |rt| {
-            rt.app().dock().tray_rects().1.is_none()
+        pump(&mut rt, "no arrow", |rt| {
+            rt.app().dock().tray_rects().1.is_none() && rt.app().tray_popup().is_none()
         });
-        assert_eq!(rt.app().dock().tray_rects().0.len(), 3);
-        feed.remove(1);
-        feed.remove(2);
-        feed.remove(4);
-        pump(&mut rt, "no capsule", |rt| {
+        for key in 1..=3 {
+            feed.remove(key);
+        }
+        pump(&mut rt, "no tray", |rt| {
             rt.app().dock().tray_rects() == (Vec::new(), None)
         });
     });
+}
+
+/// The label after 400 ms, the middle button, the wheel, and the menu with Sash's own
+/// row, which moves the icon to the dock and back.
+#[test]
+fn the_tray_popups_label_buttons_and_menu() {
+    use crate::seat::BTN_RIGHT;
+    use sash_shell::{
+        menu::Action,
+        tray::{
+            places::Place,
+            watcher::{TrayCall, TrayEvent},
+        },
+    };
+    const BTN_MIDDLE: u32 = 0x112;
+    let mut harness = Harness::new();
+    harness.timeout = Duration::from_secs(60);
+    harness.server.state.set_layout_area((1600, 1100).into());
+    let stream = harness.server.state.privileged_connection_for_tests();
+    harness.run_with_remote(move |server| {
+        let (mut rt, feed) = tray_shell(stream, 5, None);
+        let output = (1600, 1100);
+        // The label over an icon in the dock, then in the popup; gone with the pointer.
+        let first = rt.app().dock().tray_rects().0[0].1;
+        let (x, y) = on_dock(&rt, first, output);
+        let rested = Instant::now();
+        server.on_server(move |h| h.pointer_to(x, y));
+        pump(&mut rt, "the dock icon's label", |rt| {
+            rt.app().tray_label_surface().is_some()
+        });
+        assert!(rested.elapsed() >= Duration::from_millis(390));
+        open_tray(&mut rt, &server);
+        assert_eq!(rt.app().tray_label_surface(), None);
+        let (x, y) = in_popup(&rt, 4, output);
+        server.on_server(move |h| h.pointer_to(x, y));
+        pump(&mut rt, "the label", |rt| {
+            let label = rt.app().tray_label_surface();
+            label.is_some_and(|s| rt.size(s).is_some())
+        });
+        settle_shell(&mut rt);
+        assert!(rt.app().tray_popup().is_some(), "the popup keeps its place");
+
+        click_at(&server, (x, y), BTN_MIDDLE);
+        let got = tray_calls(&mut rt, &feed, "a middle click", &|c| {
+            matches!(c, TrayCall::Secondary(..))
+        });
+        assert!(matches!(&got[0], TrayCall::Secondary(4, Some(t)) if !t.is_empty()));
+        assert_eq!(rt.app().tray_label_surface(), None, "a press hides it");
+
+        // No menu of its own: the app is asked to show one; it has none: Sash's row.
+        click_at(&server, (x, y), BTN_RIGHT);
+        tray_calls(&mut rt, &feed, "ContextMenu", &|c| {
+            matches!(c, TrayCall::ContextMenu(4))
+        });
+        feed.send(TrayEvent::NoContextMenu(4));
+        let rows = |rt: &mut Runtime<Shell>, want: &[Action]| {
+            pump(rt, "the menu", |rt| {
+                rt.app().menu.as_ref().map(|m| m.actions()).as_deref() == Some(want)
+                    && rt
+                        .app()
+                        .menu_surface()
+                        .is_some_and(|s| rt.size(s).is_some())
+            });
+            settle_shell(rt);
+        };
+        rows(&mut rt, &[Action::TrayPlace(Place::Dock)]);
+        choose(&mut rt, &server, Action::TrayPlace(Place::Dock));
+        pump(&mut rt, "in the dock", |rt| tray_keys(rt) == [1, 2, 3, 4]);
+        assert_eq!(rt.app().tray_popup().unwrap().keys(), [Some(5)]);
+
+        // The app's rows, then Sash's; the last hidden one shown closes the popup.
+        let mut item = tray_item(5, sash_shell::tray::Status::Active);
+        item.has_menu = true;
+        feed.change(item);
+        settle_shell(&mut rt);
+        click_at(&server, in_popup(&rt, 5, output), BTN_RIGHT);
+        tray_calls(&mut rt, &feed, "the menu asked for", &|c| {
+            matches!(c, TrayCall::Menu(5))
+        });
+        feed.send(TrayEvent::Menu(5, vec![entry(10, "Open", vec![])]));
+        rows(
+            &mut rt,
+            &[Action::TrayEntry(10), Action::TrayPlace(Place::Dock)],
+        );
+        choose(&mut rt, &server, Action::TrayPlace(Place::Dock));
+        pump(&mut rt, "all in the dock", |rt| {
+            tray_keys(rt) == [1, 2, 3, 4, 5] && rt.app().tray_popup().is_none()
+        });
+        assert_eq!(rt.app().dock().tray_rects().1, None);
+
+        // Hide in the popup, from the dock.
+        let last = rt.app().dock().tray_rects().0[4].1;
+        click_at(&server, on_dock(&rt, last, output), BTN_RIGHT);
+        tray_calls(&mut rt, &feed, "the menu from the dock", &|c| {
+            matches!(c, TrayCall::Menu(5))
+        });
+        feed.send(TrayEvent::Menu(5, Vec::new()));
+        rows(&mut rt, &[Action::TrayPlace(Place::Popup)]);
+        choose(&mut rt, &server, Action::TrayPlace(Place::Popup));
+        pump(&mut rt, "hidden", |rt| {
+            tray_keys(rt) == [1, 2, 3, 4] && rt.app().dock().tray_rects().1.is_some()
+        });
+    });
+}
+
+/// Icons dragged between the popup and the dock through the compositor: in at a place,
+/// a new order in the dock, back out, and nothing for a drop anywhere else or Escape.
+#[test]
+fn tray_icons_are_dragged_between_the_popup_and_the_dock() {
+    use super::harness::keys::ESC;
+    use sash_shell::tray::{Status, places};
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("sash-shell-tray-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let state = dir.clone();
+    let mut harness = Harness::new();
+    harness.timeout = Duration::from_secs(60);
+    harness.server.state.set_layout_area((1600, 1100).into());
+    let stream = harness.server.state.privileged_connection_for_tests();
+    harness.run_with_remote(move |server| {
+        let (mut rt, _feed) = tray_shell(stream, 6, Some(state));
+        let output = (1600, 1100);
+        // Press, and move in steps to `to`; the button stays down.
+        let hold = |rt: &mut Runtime<Shell>, from: (f64, f64), to: (f64, f64)| {
+            server.on_server(move |h| {
+                h.pointer_to(from.0, from.1);
+                h.button(BTN_LEFT, ButtonState::Pressed);
+            });
+            settle_shell(rt);
+            for k in 1..=8 {
+                let t = f64::from(k) / 8.0;
+                let at = (from.0 + (to.0 - from.0) * t, from.1 + (to.1 - from.1) * t);
+                server.on_server(move |h| h.pointer_to(at.0, at.1));
+                settle_shell(rt);
+            }
+            let (tx, rx) = std::sync::mpsc::channel();
+            server.on_server(move |h| {
+                let _ = tx.send(h.server.state.clipboard.drag.is_some());
+            });
+            assert!(rx.recv().unwrap(), "the compositor's drag");
+        };
+        let release = |rt: &mut Runtime<Shell>| {
+            server.on_server(|h| h.button(BTN_LEFT, ButtonState::Released));
+            settle_shell(rt);
+        };
+        let dock = |rt: &Runtime<Shell>, i: usize, off: f64| {
+            let (x, y) = on_dock(rt, rt.app().dock().tray_rects().0[i].1, output);
+            (x + off, y)
+        };
+
+        // From the popup in front of the dock's second icon.
+        open_tray(&mut rt, &server);
+        let (from, to) = (in_popup(&rt, 5, output), dock(&rt, 1, -3.0));
+        hold(&mut rt, from, to);
+        assert_eq!(tray_keys(&rt), [1, 2, 3], "only a gap while it is held");
+        let icons = rt.app().dock().tray_rects().0;
+        assert_eq!(icons[1].1.x - icons[0].1.right(), 37, "a gap of 21");
+        assert_eq!(
+            rt.app().tray_popup().unwrap().keys(),
+            [Some(4), None, Some(6)],
+            "its place stays marked"
+        );
+        release(&mut rt);
+        pump(&mut rt, "dropped in", |rt| tray_keys(rt) == [1, 5, 2, 3]);
+        assert_eq!(rt.app().tray_popup().unwrap().keys(), [Some(4), Some(6)]);
+
+        // Another order in the dock, the popup still open.
+        let (from, to) = (dock(&rt, 0, 0.0), dock(&rt, 3, 5.0));
+        hold(&mut rt, from, to);
+        release(&mut rt);
+        pump(&mut rt, "moved", |rt| tray_keys(rt) == [5, 2, 3, 1]);
+
+        // Out of the dock, onto the popup's first place.
+        // (The popup grows a column to the left and right while the icon is over it.)
+        let first = in_popup(&rt, 4, output);
+        let (from, to) = (dock(&rt, 0, 0.0), (first.0 - 10.0, first.1));
+        hold(&mut rt, from, to);
+        release(&mut rt);
+        pump(&mut rt, "dropped out", |rt| tray_keys(rt) == [2, 3, 1]);
+        assert_eq!(
+            rt.app().tray_popup().unwrap().keys(),
+            [Some(5), Some(4), Some(6)]
+        );
+
+        // Onto the arrow: into the popup, last.
+        let arrow = rt.app().dock().tray_rects().1.unwrap();
+        let (from, to) = (dock(&rt, 2, 0.0), on_dock(&rt, arrow, output));
+        hold(&mut rt, from, to);
+        release(&mut rt);
+        pump(&mut rt, "onto the arrow", |rt| tray_keys(rt) == [2, 3]);
+        let hidden = [Some(5), Some(4), Some(6), Some(1)];
+        assert_eq!(rt.app().tray_popup().unwrap().keys(), hidden);
+
+        // Dropped on nothing, and Escape: everything stays.
+        let from = in_popup(&rt, 4, output);
+        hold(&mut rt, from, (300.0, 300.0));
+        release(&mut rt);
+        assert_eq!(tray_keys(&rt), [2, 3]);
+        if rt.app().tray_popup().is_none() {
+            open_tray(&mut rt, &server);
+        }
+        assert_eq!(rt.app().tray_popup().unwrap().keys(), hidden);
+        let (from, to) = (in_popup(&rt, 4, output), dock(&rt, 0, 0.0));
+        hold(&mut rt, from, to);
+        tap(&server, ESC);
+        settle_shell(&mut rt);
+        release(&mut rt);
+        assert_eq!(tray_keys(&rt), [2, 3]);
+        if let Some(p) = rt.app().tray_popup() {
+            assert_eq!(p.keys(), hidden);
+        }
+    });
+    // Kept for the next login (the shell is gone: its writer has finished), by hashes.
+    let file = dir.join(places::FILE);
+    let mode = std::fs::metadata(&file).expect("kept").permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    assert!(!std::fs::read_to_string(&file).unwrap().contains("example"));
+    let items: Vec<_> = (1..=6).map(|k| tray_item(k, Status::Active)).collect();
+    let again = places::Places::load(Some(&file)).arrange(&items);
+    assert_eq!((again.dock, again.popup), (vec![2, 3], vec![5, 4, 6, 1]));
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A made-up menu entry.
@@ -1890,6 +2177,7 @@ fn tray_menus_open_go_into_submenus_and_click_with_a_token() {
         },
     };
     let mut harness = Harness::new();
+    harness.timeout = Duration::from_secs(60);
     harness.server.state.set_layout_area((1600, 1100).into());
     let stream = harness.server.state.privileged_connection_for_tests();
     harness.run_with_remote(move |server| {
@@ -1968,27 +2256,35 @@ fn tray_menus_open_go_into_submenus_and_click_with_a_token() {
         rows(
             &mut rt,
             "the menu",
-            vec![Action::TrayEntry(10), Action::TraySubmenu(2)],
+            vec![
+                Action::TrayEntry(10),
+                Action::TraySubmenu(2),
+                Action::TrayPlace(sash_shell::tray::places::Place::Popup),
+            ],
         );
-        pick(&server, 1);
+        choose(&mut rt, &server, Action::TraySubmenu(2));
         rows(
             &mut rt,
             "the submenu",
             vec![Action::TrayBack, Action::TrayEntry(13)],
         );
-        pick(&server, 0);
+        choose(&mut rt, &server, Action::TrayBack);
         rows(
             &mut rt,
             "back at the top",
-            vec![Action::TrayEntry(10), Action::TraySubmenu(2)],
+            vec![
+                Action::TrayEntry(10),
+                Action::TraySubmenu(2),
+                Action::TrayPlace(sash_shell::tray::places::Place::Popup),
+            ],
         );
-        pick(&server, 1);
+        choose(&mut rt, &server, Action::TraySubmenu(2));
         rows(
             &mut rt,
             "the submenu again",
             vec![Action::TrayBack, Action::TrayEntry(13)],
         );
-        pick(&server, 1);
+        choose(&mut rt, &server, Action::TrayEntry(13));
         let got = calls(&mut rt, "the click", &|c| {
             matches!(c, TrayCall::MenuClick(..))
         });

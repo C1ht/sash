@@ -41,6 +41,7 @@ use crate::{
     wallpaper,
 };
 
+mod account;
 mod auth;
 mod cast;
 mod desktop;
@@ -64,7 +65,7 @@ mod workspaces;
 use identify::IDENTIFY_TIMER;
 use notify::{BannerSurface, NOTIFY_MINUTE, NOTIFY_SLIDE, NOTIFY_TIMER, NOTIFY_WAKE};
 use osd::{OSD_TIMER, OsdSurface};
-use tray::TRAY_WAKE;
+use tray::{TRAY_LABEL_TIMER, TRAY_WAKE};
 
 /// How far an app tile is dragged before it moves (logical pixels; the spec's 8, as
 /// the snap edge trigger and the inner gap).
@@ -423,6 +424,10 @@ pub struct Shell {
     drives: drives::DriveWatch,
     /// The tray items, in registration order.
     tray_items: Vec<crate::tray::Item>,
+    /// The menu on your name, the other people, and logging out.
+    account_ui: account::AccountUi,
+    /// The popup of hidden icons, the label, the places and the drag.
+    tray_ui: tray::TrayUi,
     /// Activation tokens asked for by a tray click or a tray menu entry.
     tray_clicks: HashMap<u64, tray::TrayPending>,
     /// A tray item's menu (asked for or shown).
@@ -648,6 +653,7 @@ impl Shell {
     }
 
     pub fn new(mut apps: Apps, state_dir: Option<PathBuf>) -> Self {
+        let tray_ui = tray::TrayUi::new(state_dir.as_deref());
         let theme = Theme::dark();
         let loader = Rc::new(RefCell::new(IconLoader::system()));
         let recents = state_dir
@@ -702,6 +708,8 @@ impl Shell {
             keyboard_monitor: None,
             drives: drives::DriveWatch::default(),
             tray_items: Vec::new(),
+            tray_ui,
+            account_ui: account::AccountUi::default(),
             tray_clicks: HashMap::new(),
             tray_menu: None,
             center: Center::default(),
@@ -972,6 +980,7 @@ impl Shell {
         self.start_logind(ctl);
         self.start_media(ctl);
         self.start_account_picture(ctl);
+        self.start_people(ctl);
         self.start_update_watch(ctl);
     }
 
@@ -1065,13 +1074,15 @@ impl Shell {
     fn dock_held(&self, k: usize) -> bool {
         let owner = self.menu.as_ref().map(|m| &m.owner);
         // The tray (and its menus) is on the first dock only.
-        let tray_menu = k == 0 && matches!(owner, Some(Owner::TrayMore | Owner::TrayMenu(_)));
+        let tray_menu = k == 0 && matches!(owner, Some(Owner::TrayMenu(_)));
+        let tray_popup = k == 0 && self.tray_popup_open();
         let dock_menu = self.menu_dock == k
             && matches!(
                 owner,
                 Some(Owner::DockApp(_) | Owner::DockWindow(_) | Owner::Sharing)
             );
         tray_menu
+            || tray_popup
             || dock_menu
             || (self.popover.is_some() && self.popover_dock == k)
             || (self.launcher_shown() && self.launcher_dock == k)
@@ -1213,7 +1224,7 @@ impl Shell {
     }
 
     fn close_menu(&mut self, ctl: &mut Ctl) {
-        let power = self.power_menu_open();
+        let power = self.power_menu_open() || self.account_menu_open();
         // The dock app menu's window pictures go with it.
         if self.menu.as_ref().is_some_and(|m| !m.previews().is_empty()) {
             ctl.clear_menu_previews();
@@ -1239,6 +1250,7 @@ impl Shell {
     fn power_menu_closed(&mut self, ctl: &mut Ctl) {
         if self.launcher_open {
             self.launcher.set_power_open(false, &self.apps);
+            self.launcher.set_account_open(false, &self.apps);
             self.damage_launcher(ctl);
         }
     }
@@ -1265,6 +1277,7 @@ impl Shell {
                 self.close_launcher(ctl);
                 self.power(power, ctl);
             }
+            // (Log out closes the launcher itself: the apps' own questions are under it.)
             Power::Lock | Power::LogOut => self.power(power, ctl),
         }
     }
@@ -1395,8 +1408,9 @@ impl Shell {
                         ctl.move_to_output_workspace(output, &identifier, *shown);
                     }
                 }
-                Action::Tray(key) => self.tray_click(key, ctl),
                 Action::Power(power) => self.launcher_power(power, ctl),
+                Action::Users => self.open_users_page(ctl),
+                Action::SwitchTo(session) => self.switch_to_person(session, ctl),
                 Action::StopSharing(id) => self.cast_stop_from_dock(Some(id), ctl),
                 Action::StopAllSharing => self.cast_stop_from_dock(None, ctl),
                 Action::AddToDesktop(index) => {
@@ -1406,7 +1420,10 @@ impl Shell {
                     }
                 }
                 Action::Desktop(action) => self.desktop_menu_action(action, ctl),
-                Action::TrayEntry(_) | Action::TraySubmenu(_) | Action::TrayBack => {
+                Action::TrayEntry(_)
+                | Action::TraySubmenu(_)
+                | Action::TrayBack
+                | Action::TrayPlace(_) => {
                     if let Owner::TrayMenu(key) = owner {
                         self.tray_menu_row(key, action, ctl);
                     }
@@ -1711,6 +1728,7 @@ impl Shell {
             // The lock's stand-in picture follows the theme.
             self.damage_lock(ctl);
         }
+        self.restyle_tray(ctl);
         self.restyle_banners(ctl);
         self.restyle_auth(ctl);
         if autohide != self.dock_autohide {
@@ -1745,11 +1763,12 @@ impl Shell {
             if !tray_shown {
                 if matches!(
                     self.menu.as_ref().map(|m| &m.owner),
-                    Some(Owner::TrayMore | Owner::TrayMenu(_))
+                    Some(Owner::TrayMenu(_))
                 ) {
                     self.close_menu(ctl);
                 }
                 self.tray_menu = None;
+                self.close_tray_popup(ctl);
             }
             self.refresh_dock(ctl);
         }
@@ -2413,6 +2432,9 @@ impl Shell {
     }
 
     pub fn close_popover(&mut self, ctl: &mut Ctl) {
+        // The tray's popup is one of them: what closes a popover closes it.
+        self.close_tray_popup(ctl);
+        self.hide_tray_label(ctl);
         if let Some(surface) = self.popover_surface.take() {
             self.blurred.remove(&surface);
             ctl.destroy(surface);
@@ -2639,7 +2661,7 @@ impl Shell {
     /// A power action (the launcher's and quick settings').
     fn power(&mut self, power: Power, ctl: &mut Ctl) {
         match power {
-            Power::LogOut => ctl.exit_session(),
+            Power::LogOut => self.log_out(ctl),
             Power::Lock => self.lock_now(ctl),
             // Always locked before sleep (owner, 2026-12-14): the machine sleeps once
             // the lock is in place (logind's own sleep signal also locks first).
@@ -2690,6 +2712,7 @@ impl Shell {
         self.rescan_apps(ctl);
         // Your picture may have changed with no word from AccountsService.
         self.check_account_picture();
+        self.check_people();
         // The recent files and their default apps, read now (the list changes while
         // the launcher is closed); none read or shown while `privacy.recent_files` is
         // off (owner, 2026-12-16).
@@ -2780,7 +2803,7 @@ impl Shell {
         // Its menu goes first (a popup never outlives its parent).
         if matches!(
             self.menu.as_ref().map(|m| &m.owner),
-            Some(Owner::LauncherApp(_) | Owner::LauncherPower)
+            Some(Owner::LauncherApp(_) | Owner::LauncherPower | Owner::LauncherAccount)
         ) {
             self.close_menu(ctl);
         }
@@ -3066,6 +3089,7 @@ impl Shell {
                     }
                     self.power(power, ctl);
                 }
+                Request::AccountMenu(button) => self.open_account_menu(button, ctl),
                 Request::PowerMenu(button) => {
                     if let Some(parent) = self.launcher_surface {
                         let menu = Menu::for_power(self.theme, &self.loader);
@@ -3243,6 +3267,8 @@ impl App for Shell {
             if let Some(p) = &mut self.popover {
                 p.ui.draw(canvas);
             }
+        } else if let Some(ui) = self.tray_ui_of(surface) {
+            ui.draw(canvas);
         } else if let Some(i) = self.banner_index(surface) {
             self.banners[i].banner.ui.draw(canvas);
         } else if let Some(s) = self.osd.as_mut().filter(|s| s.surface == surface) {
@@ -3273,6 +3299,8 @@ impl App for Shell {
             .filter(|s| s.surface == surface)
         {
             s.consent.ui.draw(canvas);
+        } else if let Some(ui) = self.log_out_ui(surface) {
+            ui.draw(canvas);
         } else if self.cast_picker_draw(surface, canvas) || self.screenshot_draw(surface, canvas) {
         } else if Some(surface) == self.wallpaper_surface {
             match self.desktop_pixels() {
@@ -3309,6 +3337,7 @@ impl App for Shell {
                 && self.menu.as_ref().is_some_and(|m| m.ui.animating()))
             || (Some(surface) == self.popover_surface
                 && self.popover.as_ref().is_some_and(|p| p.ui.animating()))
+            || self.tray_animating(surface)
             || self
                 .banner_index(surface)
                 .is_some_and(|i| self.banners[i].banner.ui.animating())
@@ -3348,6 +3377,12 @@ impl App for Shell {
     fn frame(&mut self, surface: SurfaceId, now: Duration, ctl: &mut Ctl) {
         if Some(surface) == self.wallpaper_surface {
             self.desktop_frame(now, ctl);
+            return;
+        }
+        if let Some(ui) = self.tray_ui_of(surface) {
+            for rect in View::frame(ui, now).rects() {
+                ctl.damage(surface, *rect);
+            }
             return;
         }
         let ui = if let Some(k) = self.dock_index(surface) {
@@ -3671,6 +3706,11 @@ impl Shell {
                     // The tiles moved with the new size.
                     self.report_icons(ctl);
                     self.blur(Some(surface), size, dock::RADIUS as u32, ctl);
+                    if k == 0 {
+                        self.place_tray_popup(ctl);
+                    }
+                } else if let Some(ui) = self.tray_ui_of(surface) {
+                    View::configure(ui, size);
                 } else if Some(surface) == self.popover_surface {
                     if let Some(p) = &mut self.popover {
                         View::configure(&mut p.ui, size);
@@ -3701,6 +3741,8 @@ impl Shell {
                     self.switcher_configured(size, ctl);
                 } else if Some(surface) == self.screenshot_selector() {
                     self.selector_configured(size);
+                } else if let Some(ui) = self.log_out_ui(surface) {
+                    View::configure(ui, size);
                 } else if Some(surface) == self.consent_surface() {
                     self.consent_configured(size);
                 } else if Some(surface) == self.cast_picker_surface() {
@@ -3733,7 +3775,7 @@ impl Shell {
             Event::Closed { surface } => {
                 if Some(surface) == self.menu_surface {
                     // Dismissed by the compositor (a press outside it).
-                    let power = self.power_menu_open();
+                    let power = self.power_menu_open() || self.account_menu_open();
                     self.menu_surface = None;
                     self.menu = None;
                     if power {
@@ -3793,6 +3835,8 @@ impl Shell {
                         system.send(SystemRequest::WatchStreams(false));
                     }
                 }
+                self.tray_surface_closed(surface, ctl);
+                self.log_out_closed(surface);
                 self.blurred.remove(&surface);
                 // A menu or popover that held the hiding dock may be gone.
                 self.sync_autohide(ctl);
@@ -3841,7 +3885,18 @@ impl Shell {
                             self.close_launcher(ctl);
                         }
                     }
-                    let input = self.drag_input(input, now, ctl);
+                    if let Input::Pointer(
+                        Pointer::Press { x, y } | Pointer::Menu { x, y } | Pointer::Middle { x, y },
+                    ) = input
+                    {
+                        self.dock_pressed_beside_tray(x, y, ctl);
+                    }
+                    let input = if k == 0 {
+                        self.tray_input(input, false, ctl)
+                    } else {
+                        Some(input)
+                    };
+                    let input = input.and_then(|i| self.drag_input(i, now, ctl));
                     // A drag that ended may have held the hiding dock.
                     self.sync_autohide(ctl);
                     let Some(input) = input else {
@@ -3863,8 +3918,8 @@ impl Shell {
                                 self.toggle_popover(popover::Kind::Calendar, rect, ctl)
                             }
                             DockEvent::Tray(key) => self.tray_click(key, ctl),
-                            DockEvent::TrayMore(rect) => self.tray_more(rect, ctl),
-                            DockEvent::TrayMenu(key, rect) => self.open_tray_menu(key, Some(rect)),
+                            DockEvent::TrayMore => self.toggle_tray_popup(ctl),
+                            DockEvent::TrayMenu(key) => self.tray_menu_asked(key, false, ctl),
                             DockEvent::Workspace(index) => {
                                 // This dock's monitor's workspace.
                                 match self.docks[k].output {
@@ -3899,6 +3954,8 @@ impl Shell {
                         self.close_menu(ctl);
                     }
                     self.menu_actions(outcome.actions, owner, now, ctl);
+                } else if Some(surface) == self.tray_popup_surface() {
+                    self.tray_popup_input(input, now, ctl);
                 } else if Some(surface) == self.popover_surface {
                     let Some(p) = &mut self.popover else {
                         return;
@@ -3921,6 +3978,8 @@ impl Shell {
                     self.auth_input(input, now, ctl);
                 } else if Some(surface) == self.screenshot_selector() {
                     self.selector_input(input, ctl);
+                } else if Some(surface) == self.log_out_surface() {
+                    self.log_out_input(input, now, ctl);
                 } else if Some(surface) == self.consent_surface() {
                     self.consent_input(input, now, ctl);
                 } else if Some(surface) == self.cast_picker_surface() {
@@ -4099,6 +4158,7 @@ impl Shell {
                     }
                     ShellEvent::WindowClosed { window } => {
                         self.windows.remove(&window);
+                        self.log_out_progress(ctl);
                         self.refresh_note_hold(ctl);
                     }
                     ShellEvent::WindowState { identifier, state } => {
@@ -4128,6 +4188,9 @@ impl Shell {
                     }
                     ShellEvent::ToggleLauncher { .. } => self.toggle_launcher(ctl),
                     ShellEvent::Dismissed { surface } => {
+                        if self.tray_popup_surface() == Some(surface) {
+                            self.close_tray_popup(ctl);
+                        }
                         if Some(surface) == self.launcher_surface {
                             self.close_launcher(ctl);
                         }
@@ -4177,6 +4240,12 @@ impl Shell {
             Event::Timer { tag, .. } => {
                 if tag == CLOCK_TIMER {
                     self.tick(ctl);
+                }
+                if tag == account::LOG_OUT_TIMER {
+                    self.log_out_timer(ctl);
+                }
+                if tag == TRAY_LABEL_TIMER {
+                    self.tray_label_timer(ctl);
                 }
                 if tag == desktop::LAUNCHER_DRAG_TIMER {
                     self.launcher_drag_seen(ctl);
@@ -4259,6 +4328,14 @@ impl Shell {
                     self.desktop_pasted(data, ctl);
                 }
             }
+            Event::DragOver { surface, x, y } if self.tray_dragging() => {
+                self.tray_drag_over(surface, x, y, ctl);
+            }
+            Event::DragLeft { .. } if self.tray_dragging() => self.tray_drag_left(ctl),
+            Event::Dropped { surface, x, y, .. } if self.tray_dragging() => {
+                self.tray_dropped(surface, (x, y), ctl);
+            }
+            Event::DragEnded { .. } if self.tray_dragging() => self.tray_drag_ended(ctl),
             Event::DragOver { surface, x, y } => {
                 self.launcher_drag_seen(ctl);
                 self.desktop_drag_over(surface, x, y, ctl);
@@ -4313,6 +4390,9 @@ impl Shell {
                 }
                 if tag == lock::PICTURE_WAKE {
                     self.account_picture_arrived(ctl);
+                }
+                if tag == account::PEOPLE_WAKE {
+                    self.people_arrived();
                 }
                 if tag == desktop::DESKTOP_WAKE {
                     self.desktop_woken(ctl);

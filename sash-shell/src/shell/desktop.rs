@@ -57,6 +57,14 @@ pub(super) struct DesktopState {
     dragging: bool,
 }
 
+/// What the shell's surfaces take in a drop: files and the launcher's apps (the
+/// desktop), and the tray's icons (the dock and the tray's popup).
+pub(super) const DROPS: &[&str] = &[
+    uri::URI_LIST,
+    desktop_items::APP_MIME,
+    super::tray::TRAY_MIME,
+];
+
 impl Shell {
     /// The desktop folder's items on the wallpaper: `folder`, the positions kept in
     /// `positions`, the Trash under `data_home` (main.rs; tests give temporary folders).
@@ -151,7 +159,7 @@ impl Shell {
         });
         ctl.set_keyboard(wallpaper, Keyboard::OnDemand);
         // Files from other apps, and apps dragged out of the launcher.
-        ctl.accept_drops(&[uri::URI_LIST, desktop_items::APP_MIME]);
+        ctl.accept_drops(DROPS);
         let size = (self.wallpaper_size.0 as i32, self.wallpaper_size.1 as i32);
         if let Some(d) = &mut self.desktop
             && size.0 > 0
@@ -427,7 +435,7 @@ impl Shell {
         // Its menu goes first (a popup never outlives its parent's place).
         if matches!(
             self.menu.as_ref().map(|m| &m.owner),
-            Some(Owner::LauncherApp(_) | Owner::LauncherPower)
+            Some(Owner::LauncherApp(_) | Owner::LauncherPower | Owner::LauncherAccount)
         ) {
             self.close_menu(ctl);
         }

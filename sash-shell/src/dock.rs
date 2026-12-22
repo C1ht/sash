@@ -103,13 +103,17 @@ const CLOCK_WIDTH: i32 = 72;
 /// height), drawn without a fill until hovered.
 const ZONE_BUTTON: i32 = 34;
 /// The tray capsule (docs/design.md, "PANELS"; mockup 09): 34 high, radius 13, the
-/// overlay at 8%, padding 8 at the ends, items 8 apart; icons 21; the chevron 13.
+/// overlay at 8%, padding 8 at the ends, items 8 apart; icons 21; the chevron 13, in a
+/// 21 square of radius 6 that reaches 4 into the padding and the gap (mockup 60); the
+/// gap a dragged icon opens is as an icon, radius 6.
 const TRAY_HEIGHT: i32 = 34;
 const TRAY_RADIUS: f32 = 13.0;
 const TRAY_PADDING: i32 = 8;
 const TRAY_GAP: i32 = 8;
 const TRAY_ICON: i32 = 21;
 const TRAY_CHEVRON: i32 = 13;
+const TRAY_ARROW: i32 = 21;
+const TRAY_ARROW_RADIUS: f32 = 6.0;
 /// The workspaces' chips (PROPOSAL W2): 21 square (the switcher's number chip), radius
 /// 6 (the minimized badge's), the + glyph 15.
 const WORKSPACE_CHIP: i32 = 21;
@@ -123,6 +127,14 @@ pub struct TrayTile {
     pub icon: Rc<dyn IconSource>,
     /// Its accessible name (the item's title: client text).
     pub name: Text,
+}
+
+/// What of the tray is under the pointer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TraySpot {
+    Arrow,
+    /// Before the icon at this place (past the end: last).
+    Slot(usize),
 }
 
 /// What a dock tile stands for.
@@ -147,12 +159,12 @@ pub enum DockEvent {
     Calendar(Rect),
     /// A tray item was activated (a left click, or Enter).
     Tray(u64),
-    /// The tray's chevron: the items not in the capsule, over its rectangle.
-    TrayMore(Rect),
+    /// The tray's arrow: the popup of hidden icons.
+    TrayMore,
     /// A workspace's chip: show that workspace (0 is workspace 1).
     Workspace(usize),
-    /// A tray item's menu (a right click, or the Menu key), over its rectangle.
-    TrayMenu(u64, Rect),
+    /// A tray item's menu (a right click).
+    TrayMenu(u64),
     /// The screen sharing indicator: what is shared, with Stop, over its rectangle.
     Sharing(Rect),
 }
@@ -228,7 +240,11 @@ pub struct Dock {
     /// chevron shows), and what is built (keys and names; a change rebuilds the dock,
     /// a new icon only swaps the picture).
     tray: (Vec<TrayTile>, bool),
-    tray_built: (Vec<(u64, Text)>, bool),
+    /// The gap a dragged icon opens, and whether the popup is open.
+    tray_gap: Option<usize>,
+    tray_open: bool,
+    tray_capsule: Option<NodeId>,
+    tray_built: (Vec<(u64, Text)>, bool, Option<usize>),
     tray_nodes: Vec<(NodeId, u64)>,
     chevron: Option<NodeId>,
     /// New pictures to swap in at the next `update`.
@@ -248,6 +264,13 @@ pub struct Dock {
     sharing_built: bool,
     sharing_button: Option<NodeId>,
     loader: Rc<RefCell<IconLoader>>,
+}
+
+fn within(r: Rect, x: f64, y: f64) -> bool {
+    x >= f64::from(r.x)
+        && y >= f64::from(r.y)
+        && x < f64::from(r.right())
+        && y < f64::from(r.bottom())
 }
 
 impl Dock {
@@ -297,7 +320,10 @@ impl Dock {
             quick_open: false,
             status_drawn: None,
             tray: (Vec::new(), false),
-            tray_built: (Vec::new(), false),
+            tray_gap: None,
+            tray_open: false,
+            tray_capsule: None,
+            tray_built: (Vec::new(), false, None),
             tray_nodes: Vec::new(),
             chevron: None,
             tray_icons_new: false,
@@ -494,9 +520,10 @@ impl Dock {
                     .map(|t| (t.key, t.name.clone()))
                     .collect::<Vec<_>>(),
                 self.tray.1,
+                self.tray_gap,
             )
         } else {
-            (Vec::new(), false)
+            (Vec::new(), false, None)
         };
         let rebuilt = wanted != current
             || self.time.is_none()
@@ -744,6 +771,7 @@ impl Dock {
             self.show_held();
         }
         self.sync_status();
+        self.sync_tray_arrow();
         rebuilt
     }
 
@@ -845,14 +873,91 @@ impl Dock {
         );
     }
 
-    /// What the tray shows: the capsule's items (at most `tray::SHOWN`) and whether the
-    /// chevron shows (some items are not in the capsule). Takes effect at `update`.
-    pub fn set_tray(&mut self, tiles: Vec<TrayTile>, more: bool) {
+    /// What the tray shows: the icons in it, whether the arrow shows (some are in the
+    /// popup), and the gap a dragged icon opens. Takes effect at `update`.
+    pub fn set_tray(&mut self, tiles: Vec<TrayTile>, more: bool, gap: Option<usize>) {
         self.tray = (tiles, more);
+        self.tray_gap = gap;
         self.tray_icons_new = true;
     }
 
-    /// The capsule's tray items and their rectangles, and the chevron's (tests).
+    /// The popup opened or closed: the arrow points back at the dock while it is open.
+    pub fn set_tray_open(&mut self, open: bool) {
+        self.tray_open = open;
+        self.sync_tray_arrow();
+    }
+
+    fn sync_tray_arrow(&mut self) {
+        let Some(arrow) = self.chevron else {
+            return;
+        };
+        let symbol = match (self.side, self.tray_open) {
+            (Side::Bottom, false) => Symbol::ChevronUp,
+            (Side::Bottom, true) => Symbol::ChevronDown,
+            (Side::Left, false) | (Side::Right, true) => Symbol::ChevronRight,
+            (Side::Right, false) | (Side::Left, true) => Symbol::ChevronLeft,
+        };
+        self.ui.set_checked(arrow, self.tray_open);
+        self.ui.set_decor(
+            arrow,
+            Decor {
+                fill: self.tray_open.then_some(Paint::Overlay(Overlay::Strong)),
+                radius: Some(TRAY_ARROW_RADIUS),
+                ring: None,
+            },
+        );
+        let glyph = self
+            .ui
+            .tree()
+            .get(arrow)
+            .and_then(|n| n.children().first().copied());
+        if let Some(glyph) = glyph {
+            self.ui
+                .set_icon(glyph, SymbolIcon::new(self.loader.clone(), symbol));
+            self.ui.set_level(
+                glyph,
+                if self.tray_open {
+                    TextLevel::Primary
+                } else {
+                    TextLevel::Secondary
+                },
+            );
+        }
+    }
+
+    /// The tray icon under the pointer.
+    pub fn tray_at(&self, x: f64, y: f64) -> Option<u64> {
+        let (icons, _) = self.tray_rects();
+        icons
+            .into_iter()
+            .find(|(_, r)| within(*r, x, y))
+            .map(|(k, _)| k)
+    }
+
+    /// Where in the tray a dragged icon is, across the dock's whole thickness (None:
+    /// beside the tray).
+    pub fn tray_spot(&self, x: f64, y: f64) -> Option<TraySpot> {
+        let capsule = self.ui.tree().get(self.tray_capsule?)?.rect();
+        let vertical = self.side.vertical();
+        let (at, from, to) = if vertical {
+            (y, capsule.y, capsule.bottom())
+        } else {
+            (x, capsule.x, capsule.right())
+        };
+        if at < f64::from(from) || at >= f64::from(to) {
+            return None;
+        }
+        let (icons, arrow) = self.tray_rects();
+        let start = |r: &Rect| f64::from(if vertical { r.y } else { r.x });
+        if arrow.is_some_and(|a| at < start(&a) + f64::from(TRAY_ARROW)) {
+            return Some(TraySpot::Arrow);
+        }
+        let half = f64::from(TRAY_ICON) / 2.0;
+        let before = icons.iter().filter(|(_, r)| start(r) + half < at).count();
+        Some(TraySpot::Slot(before))
+    }
+
+    /// The capsule's tray items and their rectangles, and the chevron's.
     pub fn tray_rects(&self) -> (Vec<(u64, Rect)>, Option<Rect>) {
         let rect = |n: NodeId| self.ui.tree().get(n).map(|n| n.rect());
         (
@@ -871,8 +976,10 @@ impl Dock {
     fn build_tray(&mut self, zone: NodeId, reach: i32, vertical: bool) {
         self.tray_nodes.clear();
         self.chevron = None;
+        self.tray_capsule = None;
         let (tiles, more) = self.tray.clone();
-        if !self.tray_shown || (tiles.is_empty() && !more) {
+        let gap = self.tray_gap;
+        if !self.tray_shown || (tiles.is_empty() && !more && gap.is_none()) {
             return;
         }
         let around = if vertical {
@@ -889,11 +996,18 @@ impl Dock {
             }
         };
         let wrap = self.ui.add(zone, Node::stack().padding(around));
-        let (capsule, ends) = if vertical {
+        // The arrow's square starts 4 in and ends 4 before the first icon.
+        let lead = if more {
+            TRAY_PADDING - (TRAY_ARROW - TRAY_CHEVRON) / 2
+        } else {
+            TRAY_PADDING
+        };
+        let (capsule, icons, ends) = if vertical {
             (
                 Node::column().width(Size::Fixed(TRAY_HEIGHT)),
+                Node::column(),
                 Insets {
-                    top: TRAY_PADDING,
+                    top: lead,
                     bottom: TRAY_PADDING,
                     ..Insets::default()
                 },
@@ -901,8 +1015,9 @@ impl Dock {
         } else {
             (
                 Node::row().height(Size::Fixed(TRAY_HEIGHT)),
+                Node::row(),
                 Insets {
-                    left: TRAY_PADDING,
+                    left: lead,
                     right: TRAY_PADDING,
                     ..Insets::default()
                 },
@@ -912,38 +1027,55 @@ impl Dock {
             wrap,
             capsule
                 .padding(ends)
-                .spacing(TRAY_GAP)
+                .spacing(TRAY_GAP - (TRAY_ARROW - TRAY_CHEVRON) / 2)
                 .align(Align::Center)
                 .fill(Paint::Overlay(Overlay::Pressed))
                 .radius(TRAY_RADIUS)
                 .group()
                 .named("Tray"),
         );
+        self.tray_capsule = Some(capsule);
         if more {
-            let symbol = match self.side {
-                Side::Bottom => Symbol::ChevronUp,
-                Side::Left => Symbol::ChevronRight,
-                Side::Right => Symbol::ChevronLeft,
-            };
-            let chevron = self.ui.add(
+            let arrow = self.ui.add(
                 capsule,
                 Node::stack()
-                    .width(Size::Fixed(TRAY_CHEVRON))
-                    .height(Size::Fixed(TRAY_CHEVRON))
+                    .width(Size::Fixed(TRAY_ARROW))
+                    .height(Size::Fixed(TRAY_ARROW))
                     .align(Align::Center)
-                    .pressable("Tray: more items"),
+                    .radius(TRAY_ARROW_RADIUS)
+                    .pressable("Hidden tray icons"),
             );
+            // Its direction and look: `sync_tray_arrow`.
             self.ui.add(
-                chevron,
-                Node::icon(SymbolIcon::new(self.loader.clone(), symbol))
-                    .icon_size(TRAY_CHEVRON)
-                    .level(TextLevel::Secondary),
+                arrow,
+                Node::icon(SymbolIcon::new(self.loader.clone(), Symbol::ChevronUp))
+                    .icon_size(TRAY_CHEVRON),
             );
-            self.chevron = Some(chevron);
+            self.chevron = Some(arrow);
         }
-        for tile in tiles {
+        if tiles.is_empty() && gap.is_none() {
+            return;
+        }
+        let icons = self
+            .ui
+            .add(capsule, icons.spacing(TRAY_GAP).align(Align::Center));
+        let count = tiles.len();
+        for (i, tile) in tiles.into_iter().map(Some).chain([None]).enumerate() {
+            if gap.is_some_and(|g| g.min(count) == i) {
+                self.ui.add(
+                    icons,
+                    Node::stack()
+                        .width(Size::Fixed(TRAY_ICON))
+                        .height(Size::Fixed(TRAY_ICON))
+                        .radius(TRAY_ARROW_RADIUS)
+                        .fill(Paint::Overlay(Overlay::Strong)),
+                );
+            }
+            let Some(tile) = tile else {
+                continue;
+            };
             let node = self.ui.add(
-                capsule,
+                icons,
                 Node::tile(tile.icon.clone(), tile.name.clone(), TRAY_ICON, false).bare(),
             );
             self.tray_nodes.push((node, tile.key));
@@ -1082,11 +1214,7 @@ impl Dock {
                     .tree()
                     .get(node)
                     .map(|n| DockEvent::Calendar(n.rect())),
-                UiEvent::Activated(node) if Some(node) == self.chevron => self
-                    .ui
-                    .tree()
-                    .get(node)
-                    .map(|n| DockEvent::TrayMore(n.rect())),
+                UiEvent::Activated(node) if Some(node) == self.chevron => Some(DockEvent::TrayMore),
                 UiEvent::Activated(node)
                     if self.workspace_nodes.iter().any(|(n, _)| *n == node) =>
                 {
@@ -1103,8 +1231,7 @@ impl Dock {
                 UiEvent::Activated(node) => self.item(node).cloned().map(DockEvent::Activated),
                 UiEvent::Menu(node) if self.tray_nodes.iter().any(|(n, _)| *n == node) => {
                     let key = self.tray_nodes.iter().find(|(n, _)| *n == node)?.1;
-                    let rect = self.ui.tree().get(node)?.rect();
-                    Some(DockEvent::TrayMenu(key, rect))
+                    Some(DockEvent::TrayMenu(key))
                 }
                 // The launcher's tile has no menu.
                 UiEvent::Menu(node) => self
@@ -1439,7 +1566,7 @@ mod tests {
             icon: SymbolIcon::new(loader.clone(), Symbol::App),
             name: "Item".into(),
         };
-        d.set_tray(vec![tile(1), tile(2)], true);
+        d.set_tray(vec![tile(1), tile(2)], true, None);
         let _ = shown(&mut d, &apps, &windows);
         let with = d.size().0;
         assert_eq!(d.tray_rects().0.len(), 2);

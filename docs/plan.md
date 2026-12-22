@@ -7002,3 +7002,62 @@ Steps N0 to N4 on the branch, one commit each (CLAUDE.md "Notifications redesign
 - Tests: the label, the shared file (bad contents, taken away), the greeter picking users,
   the greeter's rights and the keymap, acceleration on mice only (a stand-in device).
   Not run on hardware: the real login screen, a real mouse.
+
+## The tray popup (owner, 2026-12-22, mockup 60), as built
+
+- Which icons are in the dock and which in the popup is the user's choice
+  (`sash-shell/src/tray/places.rs`): at most five in the dock (a sixth pushes the last into
+  the popup), a new app goes into the dock while fewer than three are there. Places and
+  order are kept in `~/.local/state/sash/tray` (0600) as keyed hashes of the item's id and
+  its program's file name (many apps share an id); never a name. When returning apps make
+  more than five, the last ones show in the popup and keep their place.
+- The popup (`tray/popup.rs`) is an overlay layer surface like quick settings: the arrow
+  again, Escape, a press elsewhere, activating an icon or choosing a menu row closes it. A
+  press on the tray's own icons keeps it open, so they can be dragged into it. Arrows,
+  Enter and the Menu key work in it.
+- Passive items are no longer hidden. An item asking for attention steps in beside the
+  arrow until it stops (at most five).
+- Passed to the app: a middle click (SecondaryActivate, with a token first), the wheel
+  (Scroll, 120 a whole notch), a right click on an item without a menu (ContextMenu; when
+  it fails, a menu with Sash's row alone). The label's second line is the ToolTip's text,
+  its first line, without markup. OverlayIconName is drawn over the icon.
+- Dragging is the compositor's drag with a private type, so an icon crosses from one
+  surface to the other; a drop anywhere else, or Escape, changes nothing.
+- No protocol change and no change in sash-wm.
+- Known limits: the horizontal wheel is not passed on; an overlay is drawn on full-colour
+  icons only; two icons with the same id and program are told apart by the order they
+  started in; ContextMenu gets no position (Wayland has none), so an app draws
+  its menu where it likes.
+- Tests: the places (filling, pushing, returning, the file), the grid, the keys, the calls
+  on a private bus, goldens (dark, light, scale 2), and the real shell in sash-wm: opening,
+  the ways it closes, attention, the label, the menus, drags both ways. Not tried with real
+  apps.
+
+## The menu on your name and showing the desktop (owner, 2026-12-22, mockup 61), as built
+
+- The launcher's name is a button (`Request::AccountMenu`) with a menu
+  (`Menu::for_account`): Account settings, Lock, Log out, and the other people. The
+  launcher stays open when the menu closes. The power menu is unchanged (the mockup only
+  proposes taking Lock and Log out out of it).
+- Account settings opens Settings on Users: the shell sets `settings.page` to `users`, which
+  sash-wm passes to Settings only (kept at most 13 s for one that is starting). It is a
+  request, not a setting: never stored, and only the shell may send it.
+- People (`system/people.rs`): AccountsService's users and logind's sessions on this seat,
+  read on their own thread when the launcher opens. Someone whose session runs can be
+  switched to: yours is locked, and only once sash-wm says `locked` does logind's
+  ActivateSession run. Someone with no running session is shown disabled, "log out first":
+  neither greetd nor ly shows a login screen beside a running session. No guest row: Sash
+  has no guest account.
+- Log out (this menu, the power menu and quick settings) asks every window to close and ends
+  the session when none is left. After 3 s with some still open it asks, naming them;
+  Cancel keeps the session, "Log out anyway" ends it, and it ends by itself once they
+  close. Locking drops the question. Only an app knows whether its work is saved, so the
+  question lists what is still open. mod+Shift+E still quits at once.
+- mod+D (`sash-wm/src/show_desktop.rs`) minimizes every window on every monitor's shown
+  workspace and gives the desktop the keyboard; pressed again with nothing shown it
+  restores exactly those: tiles to their own leaves, floating windows in their order,
+  fullscreen again, the keyboard where it was. If a window was opened in between, the
+  press puts that away and only that comes back. Ignored while a tile is dragged.
+- Tests: sash-wm tests::show_desktop, tests::account_menu (the real shell and Settings,
+  stand-in people), system::people on a private bus, goldens (dark, light, scale 2). Not
+  tried: a real switch between two people's sessions, and logging out with real apps.

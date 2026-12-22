@@ -1417,6 +1417,8 @@ fn the_launcher_moves_by_keyboard() {
     // Nothing pinned: Down from the field goes past the empty grid to the footer.
     assert!(launcher_selected(&launcher, search));
     press(&mut launcher, Key::Down);
+    assert!(launcher_selected(&launcher, "Your account"));
+    press(&mut launcher, Key::Right);
     assert!(launcher_selected(&launcher, "Power"));
     // All apps (Enter on its button); Down enters the grid at the first app.
     let all = launcher_node(&launcher, "All apps");
@@ -1454,7 +1456,7 @@ fn the_launcher_moves_by_keyboard() {
         // The row below is shorter: its last app.
         (Key::Down, "App 26"),
         // Below the grid: no recent files, so the footer; Up comes back to the last row.
-        (Key::Down, "Power"),
+        (Key::Down, "Your account"),
         (Key::Up, "App 25"),
         (Key::Home, "App 01"),
         (Key::PageDown, "App 19"),
@@ -1933,15 +1935,9 @@ fn every_kind_of_toast() {
     }
 }
 
-/// The tray capsule (mockup 09; CLAUDE.md, "The tray"): three items (made-up
-/// pictures: a teal disc, a blue square, a white ring) with the chevron, dark and light.
-#[test]
-fn the_dock_with_the_tray() {
-    use sash_shell::{
-        dock::TrayTile,
-        notifications::{NoteIcon, banner::note_icon},
-    };
-    use sash_ui::Text;
+/// Made-up tray icons: a teal disc, a blue square, a white ring.
+fn tray_pictures() -> [sash_shell::notifications::NoteIcon; 3] {
+    use sash_shell::notifications::NoteIcon;
     let picture = |paint: &dyn Fn(f32, f32) -> [u8; 4]| {
         let side = 42u32;
         let mut rgba = Vec::with_capacity((side * side * 4) as usize);
@@ -1957,7 +1953,7 @@ fn the_dock_with_the_tray() {
             rgba: rgba.into(),
         }
     };
-    let pictures = [
+    [
         picture(&|dx, dy| {
             if dx * dx + dy * dy < 400.0 {
                 [94, 196, 190, 255]
@@ -1980,10 +1976,22 @@ fn the_dock_with_the_tray() {
                 [0; 4]
             }
         }),
-    ];
-    for (theme, name) in [
-        (Theme::dark(), "dock-tray-dark-x1"),
-        (Theme::light(), "dock-tray-light-x1"),
+    ]
+}
+
+/// The tray capsule (mockup 60; CLAUDE.md, "The tray"): three icons with the arrow, dark
+/// and light; the arrow while the popup is open; the gap a dragged icon opens.
+#[test]
+fn the_dock_with_the_tray() {
+    use sash_shell::{dock::TrayTile, notifications::banner::note_icon};
+    use sash_ui::Text;
+    let pictures = tray_pictures();
+    for (theme, name, open, gap) in [
+        (Theme::dark(), "dock-tray-dark-x1", false, None),
+        (Theme::light(), "dock-tray-light-x1", false, None),
+        (Theme::dark(), "dock-tray-open-dark-x1", true, None),
+        (Theme::light(), "dock-tray-open-light-x1", true, None),
+        (Theme::dark(), "dock-tray-gap-dark-x1", true, Some(1)),
     ] {
         let apps = apps();
         let loader = Rc::new(RefCell::new(fixture_icons()));
@@ -1997,7 +2005,8 @@ fn the_dock_with_the_tray() {
                 name: Text::from("Example"),
             })
             .collect();
-        dock.set_tray(tiles, true);
+        dock.set_tray(tiles, true, gap);
+        dock.set_tray_open(open);
         let mut windows = HashMap::new();
         windows.insert(1, win("t", "foot", dock::FOCUSED));
         let clock = Local {
@@ -2017,12 +2026,88 @@ fn the_dock_with_the_tray() {
         let mut canvas =
             Canvas::new(&mut pixels, w, h, Rect::new(0, 0, w as i32, h as i32)).expect("canvas");
         dock.ui.draw(&mut canvas);
-        // The capsule: 116 wide (8 + 13 + 3 x (8 + 21) + 8) and 34 high, 17 past the
-        // last tile's gap and 25 from the network glyph.
-        let (items, chevron) = dock.tray_rects();
-        let chevron = chevron.expect("the chevron");
-        assert_eq!(chevron.x - 8, items[2].1.x + 21 + 8 - 116);
+        // The capsule: 116 wide; the arrow's square 4 in, 4 before the first icon.
+        let (items, arrow) = dock.tray_rects();
+        let arrow = arrow.expect("the arrow");
+        assert_eq!((arrow.w, arrow.h), (21, 21));
+        if gap.is_none() {
+            assert_eq!(arrow.x - 4, items[2].1.x + 21 + 8 - 116);
+            assert_eq!(items[0].1.x - arrow.right(), 4);
+        } else {
+            assert_eq!(items[1].1.x - items[0].1.right(), 8 + 21 + 8, "the gap");
+        }
         golden(name, &pixels, w, h);
+    }
+}
+
+/// The popup of hidden icons (mockup 60): six and eleven icons, one pointed at, a marked
+/// place; the label over an icon with and without a status line. Over a made-up
+/// backdrop, as the glass is translucent.
+#[test]
+fn the_tray_popup_and_its_label() {
+    use sash_shell::{
+        notifications::banner::note_icon,
+        tray::popup::{Cell, Popup, label},
+    };
+    use sash_text::ClientText;
+    use sash_ui::{Input, Pointer, Text};
+    let loader = Rc::new(RefCell::new(fixture_icons()));
+    let pictures = tray_pictures();
+    let shot = |ui: &mut sash_ui::Ui, (w, h): (u32, u32), scale: f32, name: &str| {
+        View::configure(ui, (w, h));
+        ui.set_scale(scale);
+        let px = |v: u32| (v as f32 * scale).round() as u32;
+        let (dw, dh) = (px(w), px(h));
+        let mut pixels = vec![0u8; (dw * dh * 4) as usize];
+        let mut canvas = Canvas::new(&mut pixels, dw, dh, Rect::sized(dw as i32, dh as i32))
+            .expect("canvas")
+            .with_scale(scale);
+        ui.draw(&mut canvas);
+        assert!(ui.issues().is_empty(), "{name}: every control is named");
+        assert!(ui.layout_issues().is_empty(), "{name}");
+        let mut out = backdrop(dw, dh);
+        over(&pixels, &mut out);
+        golden(name, &out, dw, dh);
+    };
+    for (theme, mode) in [(Theme::dark(), "dark"), (Theme::light(), "light")] {
+        for (n, marked, scale, name) in [
+            (6, None, 1.0, "6"),
+            (6, None, 2.0, "6-x2"),
+            (11, None, 1.0, "11"),
+            (4, Some(1), 1.0, "marked"),
+        ] {
+            let mut popup = Popup::new(theme, true);
+            let cells = (0..n)
+                .map(|i| Cell {
+                    key: i,
+                    icon: note_icon(&loader, &pictures[i as usize % 3]).expect("a picture"),
+                    name: Text::from("Example"),
+                })
+                .collect();
+            popup.set(cells, marked);
+            let size = popup.size();
+            View::configure(&mut popup.ui, size);
+            if marked.is_none() {
+                let r = popup.rect(1).expect("the second");
+                let (x, y) = (f64::from(r.x + 17), f64::from(r.y + 17));
+                popup.input(
+                    Input::Pointer(Pointer::Motion { x, y }),
+                    std::time::Duration::ZERO,
+                );
+                View::frame(&mut popup.ui, std::time::Duration::from_secs(1));
+            }
+            shot(
+                &mut popup.ui,
+                size,
+                scale,
+                &format!("tray-popup-{name}-{mode}"),
+            );
+        }
+        for (status, name) in [("All files are synced", "status"), ("", "name")] {
+            let title = Text::Client(ClientText::from("Example Drive"));
+            let (mut ui, size) = label(theme, title, &ClientText::from(status));
+            shot(&mut ui, size, 1.0, &format!("tray-label-{name}-{mode}"));
+        }
     }
 }
 
@@ -2045,7 +2130,7 @@ fn the_tray_on_a_side_dock_is_a_column() {
                 name: Text::from("Example"),
             })
             .collect();
-        dock.set_tray(tiles, true);
+        dock.set_tray(tiles, true, None);
         dock.update(&apps(), &HashMap::new(), false, None);
         let size = dock.size();
         View::configure(&mut dock.ui, size);
@@ -2110,7 +2195,7 @@ fn a_tray_menu() {
         ("tray-menu-dark-x1", &entries[..], false),
         ("tray-submenu-dark-x1", &entries[4].children[..], true),
     ] {
-        let mut menu = Menu::for_tray_menu(Theme::dark(), &loader, 1, level, nested);
+        let mut menu = Menu::for_tray_menu(Theme::dark(), &loader, 1, level, nested, true);
         let (w, h) = menu.size();
         View::configure(&mut menu.ui, (w, h));
         let mut pixels = vec![0u8; (w * h * 4) as usize];
@@ -3278,5 +3363,123 @@ fn the_screenshot_tool() {
         let out = draw_over_ink(&mut card.ui, cw, ch);
         assert!(card.ui.issues().is_empty(), "{:?}", card.ui.issues());
         golden(&format!("screenshot-card-{mode}-x1"), &out, cw, ch);
+    }
+}
+
+/// The menu on your name (mockup 61): the account row, Lock, Log out, the others.
+#[test]
+fn the_account_menu() {
+    use sash_shell::{
+        menu::{Action, Menu},
+        system::people::Person,
+    };
+    let person = |name: &str, initials: &str, session: Option<&str>| Person {
+        name: name.into(),
+        initials: initials.into(),
+        picture: None,
+        session: session.map(str::to_owned),
+    };
+    let others = [person("maya", "M", Some("7")), person("sam", "S", None)];
+    let light = Theme::with(sash_theme::Mode::Light, sash_theme::Accent::Teal);
+    let cases = [
+        (
+            "account-menu-dark",
+            Theme::dark(),
+            1.0,
+            "Alex Doe",
+            &others[..],
+            (208, 244),
+        ),
+        (
+            "account-menu-dark-x2",
+            Theme::dark(),
+            2.0,
+            "Alex Doe",
+            &others[..],
+            (208, 244),
+        ),
+        (
+            "account-menu-light",
+            light,
+            1.0,
+            "Alex Doe",
+            &others[..],
+            (208, 244),
+        ),
+        (
+            "account-menu-alone-long-dark",
+            Theme::dark(),
+            1.0,
+            "Alexandria Featherstonehaugh",
+            &others[..0],
+            (208, 144),
+        ),
+    ];
+    for (file, theme, scale, name, others, size) in cases {
+        let loader = Rc::new(RefCell::new(IconLoader::system()));
+        let mut menu = Menu::for_account(theme, &loader, name, None, others);
+        let (w, h) = menu.size();
+        let (pw, ph) = ((w as f32 * scale) as u32, (h as f32 * scale) as u32);
+        menu.ui.set_scale(scale);
+        View::configure(&mut menu.ui, (pw, ph));
+        assert!(menu.ui.issues().is_empty(), "{:?}", menu.ui.issues());
+        let mut pixels = vec![0u8; (pw * ph * 4) as usize];
+        let mut canvas = Canvas::new(&mut pixels, pw, ph, Rect::new(0, 0, pw as i32, ph as i32))
+            .expect("canvas")
+            .with_scale(scale);
+        menu.ui.draw(&mut canvas);
+        golden(file, &pixels, pw, ph);
+        assert_eq!((w, h), size);
+        // Enter on the first row: Settings.
+        menu.ui.key(sash_ui::Key::Enter, std::time::Duration::ZERO);
+        let outcome = menu.take();
+        assert_eq!(outcome.actions, [Action::Users]);
+        assert!(outcome.close);
+    }
+}
+
+/// "Log out with unsaved work?": the apps still open, Cancel focused; more than five
+/// are counted.
+#[test]
+fn the_log_out_question() {
+    use sash_shell::logout::{Answer, Open, Question};
+    let open = |n: usize| -> Vec<Open> {
+        let loader = Rc::new(RefCell::new(IconLoader::system()));
+        (0..n)
+            .map(|i| Open {
+                icon: sash_ui::icon::SymbolIcon::new(loader.clone(), sash_ui::icon::Symbol::App),
+                app: "Text Editor".into(),
+                title: sash_ui::Text::Client(format!("notes-{i}.md").as_str().into()),
+            })
+            .collect()
+    };
+    let light = Theme::with(sash_theme::Mode::Light, sash_theme::Accent::Teal);
+    for (file, theme, n) in [
+        ("log-out-dark", Theme::dark(), 2),
+        ("log-out-light", light, 2),
+        ("log-out-many-dark", Theme::dark(), 9),
+    ] {
+        let (w, h) = (700u32, 560u32);
+        let mut question = Question::new(theme);
+        question.set(open(n));
+        View::configure(&mut question.ui, (w, h));
+        assert!(
+            question.ui.issues().is_empty(),
+            "{:?}",
+            question.ui.issues()
+        );
+        let mut pixels = vec![0u8; (w * h * 4) as usize];
+        let mut canvas =
+            Canvas::new(&mut pixels, w, h, Rect::new(0, 0, w as i32, h as i32)).expect("canvas");
+        question.ui.draw(&mut canvas);
+        golden(file, &pixels, w, h);
+        let now = std::time::Duration::ZERO;
+        question.ui.key(sash_ui::Key::Enter, now);
+        assert_eq!(question.handle(), Some(Answer::Cancel));
+        question.ui.key(sash_ui::Key::Right, now);
+        question.ui.key(sash_ui::Key::Enter, now);
+        assert_eq!(question.handle(), Some(Answer::LogOut));
+        question.ui.key(sash_ui::Key::Escape, now);
+        assert_eq!(question.handle(), Some(Answer::Cancel));
     }
 }

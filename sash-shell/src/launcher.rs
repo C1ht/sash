@@ -67,6 +67,8 @@ const SECTION: i32 = 21;
 /// The space between the launcher's sections (the mockup's 21).
 const BREAK: i32 = 21;
 const BUTTON: i32 = 34;
+/// Your name on its button is cut past this (PROPOSAL).
+const ACCOUNT_NAME: i32 = 233;
 const BUTTON_RADIUS: f32 = 8.0;
 const ROW: i32 = 55;
 const ROW_RADIUS: f32 = 13.0;
@@ -111,6 +113,8 @@ pub enum Request {
     Power(Power),
     /// The power menu, above the power button (the launcher surface's coordinates).
     PowerMenu(sash_ui::Rect),
+    /// Your name was pressed: the menu over it.
+    AccountMenu(sash_ui::Rect),
     Close,
     /// An app's menu (a right-click or the Menu key), next to its tile (the launcher
     /// surface's coordinates).
@@ -126,6 +130,7 @@ enum Target {
     AllApps,
     File(usize),
     Power,
+    Account,
     Confirm(Power),
     Cancel,
 }
@@ -163,6 +168,9 @@ pub struct Launcher {
     account_picture: Option<Rc<crate::system::account_picture::AvatarPicture>>,
     /// The power menu is open (the button's fill is 12%).
     power_open: bool,
+    account_open: bool,
+    /// Your login name, on the button (else the display name).
+    login_name: ClientText,
     /// The MIME database for the recent files' icons, read when first needed.
     mime: Option<sash_files::mime::Mime>,
     /// An app tile pressed (where, and the app) while it may still become a drag.
@@ -336,6 +344,8 @@ impl Launcher {
             account: (ClientText::from(""), String::new()),
             account_picture: None,
             power_open: false,
+            account_open: false,
+            login_name: ClientText::default(),
             mime: None,
             press: None,
             launched: Vec::new(),
@@ -449,6 +459,7 @@ impl Launcher {
         self.mode = Mode::Pinned;
         self.footer_state = Footer::Normal;
         self.power_open = false;
+        self.account_open = false;
         self.recent = files
             .into_iter()
             .filter(|_| self.recent_shown)
@@ -552,7 +563,12 @@ impl Launcher {
     fn footer_targets(&self) -> Vec<NodeId> {
         self.targets
             .iter()
-            .filter(|(_, t)| matches!(t, Target::Power | Target::Confirm(_) | Target::Cancel))
+            .filter(|(_, t)| {
+                matches!(
+                    t,
+                    Target::Account | Target::Power | Target::Confirm(_) | Target::Cancel
+                )
+            })
             .map(|(n, _)| *n)
             .collect()
     }
@@ -575,7 +591,7 @@ impl Launcher {
             }
             Target::AllApps => Some(Spot::Header),
             Target::File(i) => Some(Spot::File(i)),
-            Target::Power | Target::Confirm(_) | Target::Cancel => self
+            Target::Account | Target::Power | Target::Confirm(_) | Target::Cancel => self
                 .footer_targets()
                 .iter()
                 .position(|&n| n == focused)
@@ -809,6 +825,18 @@ impl Launcher {
             self.power_open = open;
             self.rebuild(apps);
         }
+    }
+
+    /// The menu on your name opened or closed: the name keeps its fill while it is open.
+    pub fn set_account_open(&mut self, open: bool, apps: &Apps) {
+        if self.account_open != open {
+            self.account_open = open;
+            self.rebuild(apps);
+        }
+    }
+
+    pub fn set_login_name(&mut self, name: &str) {
+        self.login_name = ClientText::from(name);
     }
 
     /// Restart or Shut down was chosen in the power menu: the footer asks first.
@@ -1098,16 +1126,28 @@ impl Launcher {
         self.targets.push((button, target));
     }
 
-    /// The account (an avatar: your picture, else your initials; the name), then the
-    /// power button.
+    /// Your name (an avatar: your picture, else your initials; the name), a button that
+    /// opens its menu (mockup 61), then the power button.
     fn account_row(&mut self) {
-        let account = self.ui.add(
-            self.footer,
-            Node::row()
-                .spacing(13)
-                .align(Align::Center)
-                .width(Size::Flex(1)),
-        );
+        let room = self.ui.add(self.footer, Node::row().width(Size::Flex(1)));
+        let mut node = Node::row()
+            .height(Size::Fixed(BUTTON))
+            .padding(Insets {
+                top: 0,
+                right: 13,
+                bottom: 0,
+                left: 0,
+            })
+            .spacing(13)
+            .align(Align::Center)
+            .radius(BUTTON as f32 / 2.0)
+            .checked(self.account_open)
+            .pressable("Your account");
+        if self.account_open {
+            node = node.fill(Paint::Overlay(Overlay::Strong));
+        }
+        let account = self.ui.add(room, node);
+        self.targets.push((account, Target::Account));
         let avatar = Node::stack()
             .width(Size::Fixed(BUTTON))
             .height(Size::Fixed(BUTTON))
@@ -1128,8 +1168,17 @@ impl Launcher {
                 );
             }
         }
-        self.ui
+        let name = if self.login_name.is_empty() {
+            name
+        } else {
+            self.login_name.clone()
+        };
+        let label = self
+            .ui
             .add(account, Node::label(name).text_style(TextStyle::BODY));
+        if self.ui.natural_size_of(label).0 > ACCOUNT_NAME {
+            self.ui.set_width(label, Size::Fixed(ACCOUNT_NAME));
+        }
         let open = self.power_open;
         self.small_button(Symbol::Power, "Power", Some(Target::Power), open);
     }
@@ -1218,6 +1267,11 @@ impl Launcher {
                         }) = self.recent.get(i)
                         {
                             out.push(Request::OpenFile(file.path.clone(), *app));
+                        }
+                    }
+                    Some(Target::Account) => {
+                        if let Some(rect) = self.ui.tree().get(node).map(|n| n.rect()) {
+                            out.push(Request::AccountMenu(rect));
                         }
                     }
                     Some(Target::Power) => {

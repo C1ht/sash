@@ -45,7 +45,10 @@ use sash_ui::{
 use crate::{
     apps::Apps,
     dock::{FOCUSED, MINIMIZED, Win},
-    tray::menu::{Entry, Toggle},
+    tray::{
+        menu::{Entry, Toggle},
+        places::Place,
+    },
 };
 
 /// Padding around the rows.
@@ -99,6 +102,12 @@ pub const MAX_APP_ACTIONS: usize = 8;
 /// above the power button.
 pub const POWER_WIDTH: i32 = 208;
 const POWER_GLYPH: i32 = 17;
+/// The menu on your name (mockup 61): its first row, the avatars, and how many other
+/// people it lists (PROPOSAL).
+const ACCOUNT_ROW: i32 = 55;
+const ACCOUNT_AVATAR: i32 = 34;
+const PERSON_AVATAR: i32 = 21;
+const ACCOUNT_PEOPLE: usize = 8;
 const POWER_ROW_GAP: i32 = 10;
 pub const POWER_GAP: i32 = 8;
 
@@ -133,8 +142,12 @@ pub enum Action {
     AddToDesktop(usize),
     /// A row of the desktop's menu.
     Desktop(crate::desktop_items::MenuAction),
-    /// Activate this tray item (the chevron's list).
-    Tray(u64),
+    /// Settings, on Users.
+    Users,
+    /// Lock, then show this running session.
+    SwitchTo(String),
+    /// Move this tray icon to the dock or the popup.
+    TrayPlace(Place),
     /// A tray item's menu: choose its entry with this id.
     TrayEntry(i32),
     /// A tray item's menu: show the submenu of the entry at this place in the rows.
@@ -155,14 +168,14 @@ pub enum Owner {
     DockApp(usize),
     DockWindow(String),
     LauncherApp(usize),
-    /// The tray's chevron: the items not in the capsule.
-    TrayMore,
     /// A tray item's own menu (com.canonical.dbusmenu).
     TrayMenu(u64),
     /// The desktop's menu (its items, or the empty desktop).
     Desktop,
     /// The launcher's power button.
     LauncherPower,
+    /// The launcher's menu on your name.
+    LauncherAccount,
     /// The dock's screen sharing indicator.
     Sharing,
 }
@@ -1109,39 +1122,25 @@ impl Menu {
         menu
     }
 
-    /// The chevron's list: the tray items not in the capsule, by name (CLAUDE.md, "The
-    /// tray"); a row activates its item.
-    pub fn for_tray(theme: Theme, items: &[(u64, sash_ui::Text)]) -> Self {
-        let mut menu = Self::new(theme, Owner::TrayMore, "Tray items");
-        for (key, name) in items {
-            menu.row(name.clone(), Action::Tray(*key));
-        }
-        menu
-    }
-
-    /// A tray item's menu at one level (CLAUDE.md, "The tray"): the app's labels
-    /// (client text, access keys gone), separators, disabled entries shown disabled,
-    /// a check glyph on chosen check and radio entries, a chevron on entries with a
-    /// submenu. A submenu replaces the rows, with a Back row first (`nested`).
+    /// A tray item's menu at one level (CLAUDE.md, "The tray"; mockup 60) in the dock
+    /// menu's look: the app's labels (client text, access keys gone), separators,
+    /// disabled entries shown disabled, a check glyph on chosen check and radio entries,
+    /// a chevron on entries with a submenu. A submenu replaces the rows, with a Back row
+    /// first (`nested`). The top level ends with Sash's own row: Show in the dock, or
+    /// Hide in the popup for one `in_dock`.
     pub fn for_tray_menu(
         theme: Theme,
-        loader: &std::rc::Rc<std::cell::RefCell<sash_ui::IconLoader>>,
+        loader: &Rc<RefCell<IconLoader>>,
         key: u64,
         entries: &[Entry],
         nested: bool,
+        in_dock: bool,
     ) -> Self {
-        let mut menu = Self::new(theme, Owner::TrayMenu(key), "App menu");
-        let glyph = |symbol| sash_ui::icon::SymbolIcon::new(loader.clone(), symbol);
+        let mut menu = Self::panel(theme, Owner::TrayMenu(key), "App menu", DOCK_WIDTH);
+        menu.loader = Some(loader.clone());
         if nested {
-            let root = menu.ui.root();
-            let node = menu.ui.add(
-                root,
-                Node::button("Back")
-                    .with_icon(glyph(sash_ui::Symbol::ChevronLeft))
-                    .width(Size::Flex(1)),
-            );
-            menu.rows.push((node, Action::TrayBack));
-            menu.separator();
+            menu.item(Some(Symbol::ChevronLeft), "Back", Action::TrayBack);
+            menu.line();
         }
         // No separator first, last or twice in a row.
         let mut pending_separator = false;
@@ -1152,7 +1151,7 @@ impl Menu {
                 continue;
             }
             if pending_separator {
-                menu.separator();
+                menu.line();
                 pending_separator = false;
             }
             any = true;
@@ -1161,24 +1160,31 @@ impl Menu {
             } else {
                 sash_ui::Text::Client(e.label.clone())
             };
-            let mut node = Node::button(label)
-                .width(Size::Flex(1))
-                .disabled(!e.enabled);
             let chosen = matches!(e.toggle, Toggle::Check(true) | Toggle::Radio(true));
-            if e.submenu {
-                node = node.with_icon(glyph(sash_ui::Symbol::ChevronRight));
-            } else if chosen {
-                node = node.with_icon(glyph(sash_ui::Symbol::Check));
-            }
-            let action = if e.submenu {
-                Action::TraySubmenu(place)
+            let (glyph, action) = if e.submenu {
+                (Some(Symbol::ChevronRight), Action::TraySubmenu(place))
             } else {
-                Action::TrayEntry(e.id)
+                (chosen.then_some(Symbol::Check), Action::TrayEntry(e.id))
             };
-            let root = menu.ui.root();
-            let id = menu.ui.add(root, node);
-            menu.rows.push((id, action));
+            menu.item(glyph, label, action);
+            if !e.enabled
+                && let Some((row, _)) = menu.rows.last()
+            {
+                menu.ui.set_disabled(*row, true);
+            }
         }
+        if !nested {
+            if any {
+                menu.line();
+            }
+            // No pin glyph in the bundled set, as for "Pin to dock".
+            if in_dock {
+                menu.item(None, "Hide in the popup", Action::TrayPlace(Place::Popup));
+            } else {
+                menu.item(None, "Show in the dock", Action::TrayPlace(Place::Dock));
+            }
+        }
+        menu.start();
         menu
     }
 
@@ -1204,6 +1210,153 @@ impl Menu {
         }
         menu.start();
         menu
+    }
+
+    /// The menu on your name (mockup 61): your account, Lock, Log out, and the other
+    /// people. One whose session runs can be switched to; one with none is shown with
+    /// what it takes.
+    pub fn for_account(
+        theme: Theme,
+        loader: &Rc<RefCell<IconLoader>>,
+        name: &str,
+        picture: Option<std::sync::Arc<crate::system::media::Art>>,
+        others: &[crate::system::people::Person],
+    ) -> Self {
+        use crate::launcher::Power;
+        let mut menu = Self::panel(theme, Owner::LauncherAccount, "Your account", POWER_WIDTH);
+        menu.loader = Some(loader.clone());
+        let root = menu.ui.root();
+        let row = menu.ui.add(
+            root,
+            Node::row()
+                .height(Size::Fixed(ACCOUNT_ROW))
+                .padding(Insets {
+                    top: 0,
+                    right: POWER_ROW_GAP,
+                    bottom: 0,
+                    left: POWER_ROW_GAP,
+                })
+                .spacing(POWER_ROW_GAP)
+                .align(Align::Center)
+                .radius(controls::CONTROL_RADIUS)
+                .pressable("Account settings"),
+        );
+        menu.avatar(
+            row,
+            ACCOUNT_AVATAR,
+            &crate::launcher::initials(name),
+            picture,
+        );
+        let texts = menu.ui.add(row, Node::column().width(Size::Flex(1)));
+        let name = sash_ui::Text::Client(name.into());
+        menu.ui.add(
+            texts,
+            Node::label(name)
+                .text_style(TextStyle::HEADER)
+                .width(Size::Flex(1)),
+        );
+        let label = theme.tokens.dock_menu().label;
+        menu.ui.add(
+            texts,
+            Node::label("Account settings")
+                .text_style(TextStyle::SMALL)
+                .level(TextLevel::Fixed(label)),
+        );
+        menu.rows.push((row, Action::Users));
+        menu.line();
+        menu.item(Some(Symbol::Lock), "Lock", Action::Power(Power::Lock));
+        let lock = menu.rows.last().expect("just added").0;
+        menu.side_note(lock, "Super+L");
+        menu.item(
+            Some(Symbol::LogOut),
+            "Log out",
+            Action::Power(Power::LogOut),
+        );
+        if !others.is_empty() {
+            menu.line();
+            menu.section("Switch to");
+        }
+        for person in others.iter().take(ACCOUNT_PEOPLE) {
+            let action = Action::SwitchTo(person.session.clone().unwrap_or_default());
+            let name = sash_ui::Text::Client(person.name.clone());
+            let row = menu.ui.add(
+                root,
+                Node::row()
+                    .height(Size::Fixed(controls::CONTROL_HEIGHT))
+                    .padding(Insets {
+                        top: 0,
+                        right: POWER_ROW_GAP,
+                        bottom: 0,
+                        // The avatar's middle is the glyphs'.
+                        left: POWER_ROW_GAP - 2,
+                    })
+                    .spacing(POWER_ROW_GAP - 2)
+                    .align(Align::Center)
+                    .radius(controls::CONTROL_RADIUS)
+                    .pressable(name.clone()),
+            );
+            menu.avatar(row, PERSON_AVATAR, &person.initials, person.picture.clone());
+            menu.ui.add(
+                row,
+                Node::label(name)
+                    .text_style(TextStyle::LABEL)
+                    .width(Size::Flex(1)),
+            );
+            if person.session.is_some() {
+                menu.side_note(row, "logged in");
+            } else {
+                menu.side_note(row, "log out first");
+                menu.ui.set_disabled(row, true);
+            }
+            menu.rows.push((row, action));
+        }
+        menu.start();
+        menu
+    }
+
+    /// Quiet text at the right end of a row.
+    fn side_note(&mut self, row: NodeId, text: &'static str) {
+        self.ui.add(
+            row,
+            Node::label(text)
+                .text_style(TextStyle::SMALL)
+                .level(TextLevel::Secondary),
+        );
+    }
+
+    /// A round picture, else the initials on the accent.
+    fn avatar(
+        &mut self,
+        row: NodeId,
+        side: i32,
+        initials: &str,
+        picture: Option<std::sync::Arc<crate::system::media::Art>>,
+    ) {
+        let node = Node::stack()
+            .width(Size::Fixed(side))
+            .height(Size::Fixed(side))
+            .align(Align::Center)
+            .radius(side as f32 / 2.0);
+        match picture {
+            Some(art) => {
+                let picture = crate::system::account_picture::AvatarPicture::new(art);
+                self.ui.add(row, node.picture(Rc::new(picture)));
+            }
+            None => {
+                let avatar = self.ui.add(row, node.fill(Paint::AccentAt(20)));
+                let style = if side < ACCOUNT_AVATAR {
+                    TextStyle::TINY
+                } else {
+                    TextStyle::HEADER
+                };
+                self.ui.add(
+                    avatar,
+                    Node::label(initials.to_owned())
+                        .text_style(style)
+                        .level(TextLevel::Accent),
+                );
+            }
+        }
     }
 
     /// The size the menu asks for (logical): its rows, between the width limits.

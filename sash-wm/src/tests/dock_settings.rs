@@ -364,6 +364,9 @@ fn the_tray_can_be_turned_off() {
         let item = |key: u64| {
             use sash_shell::notifications::NoteIcon;
             sash_shell::tray::Item {
+                identity: Vec::new().into(),
+                status_line: Default::default(),
+                overlay: sash_shell::notifications::NoteIcon::None,
                 key,
                 id: sash_text::ClientText::from(format!("example-{key}").as_str()),
                 title: sash_text::ClientText::from("Example"),

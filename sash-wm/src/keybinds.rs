@@ -103,11 +103,11 @@ pub enum Action {
     /// A media or level key, to the shell. Global: it works whatever holds the
     /// keyboard and touches no window.
     Media(MediaKey),
-    /// Gives the desktop (the shell's wallpaper surface and the desktop folder's items
-    /// on it) the keyboard (owner, 2026-12-15, docs/desktop-investigation.md). Not
-    /// global: it does nothing while the launcher or another exclusive surface holds
-    /// the keyboard.
-    FocusDesktop,
+    /// Minimizes every shown window and gives the desktop (the desktop folder's items on
+    /// the shell's wallpaper surface) the keyboard; again, restores them (owner,
+    /// 2026-12-22, show_desktop.rs). Not global: it does nothing while the launcher or
+    /// another exclusive surface holds the keyboard.
+    ShowDesktop,
     /// Starts the System monitor, or brings its window forward (owner, 2026-12-15).
     /// Global: it works whatever holds the keyboard (an app that froze) and touches no
     /// window.
@@ -182,7 +182,7 @@ impl Action {
                 | Action::CloseFocused
                 | Action::MoveTile(_)
                 | Action::Quit
-                | Action::FocusDesktop
+                | Action::ShowDesktop
                 | Action::Workspace(_)
                 | Action::MoveToWorkspace(_)
         )
@@ -453,8 +453,8 @@ pub const TABLE: &[Binding] = &[
     key(
         Mod,
         Keysym::d,
-        Action::FocusDesktop,
-        "Give the desktop the keyboard (its items: arrows, Enter, Delete, F2, the menu key)",
+        Action::ShowDesktop,
+        "Show the desktop, minimizing every window, and give its items the keyboard; again, bring the windows back",
     ),
     key(
         ModShift,

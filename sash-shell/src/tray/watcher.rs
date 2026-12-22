@@ -28,7 +28,7 @@ use zbus::{fdo::RequestNameFlags, zvariant::OwnedValue};
 use super::{
     Item, PER_CONNECTION, PER_SECOND, Status, TOTAL, icon_name,
     menu::{self, Entry},
-    pixmap,
+    pixmap, status_line,
 };
 use crate::notifications::{NoteIcon, server::Status as BusStatus};
 
@@ -57,6 +57,8 @@ pub enum TrayEvent {
     Menu(u64, Vec<Entry>),
     /// Activate is not there (libayatana's items): the menu is the way in.
     NoActivate(u64),
+    /// It has neither a menu nor ContextMenu.
+    NoContextMenu(u64),
     /// The item's menu changed (re-read it if it is open).
     MenuChanged(u64),
 }
@@ -65,6 +67,12 @@ pub enum TrayEvent {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TrayCall {
     Activate(u64, Option<String>),
+    /// A middle click.
+    Secondary(u64, Option<String>),
+    /// The wheel (120 a notch, positive up).
+    Scroll(u64, i32),
+    /// A right click on an item without a menu.
+    ContextMenu(u64),
     Menu(u64),
     MenuClick(u64, i32, Option<String>),
 }
@@ -75,6 +83,9 @@ enum Work {
     Dirty,
     /// A left click: the activation token first (if any), then Activate.
     Activate(Option<String>),
+    Secondary(Option<String>),
+    Scroll(i32),
+    ContextMenu,
     /// Read the menu (AboutToShow, then GetLayout).
     Menu,
     /// A menu entry was chosen: the token first (if any), then "clicked".
@@ -384,6 +395,25 @@ impl Tray {
         );
     }
 
+    /// A middle click on `key`: the token (if any) first, then SecondaryActivate.
+    pub fn secondary(&self, key: u64, token: Option<String>) {
+        self.ask(
+            key,
+            TrayCall::Secondary(key, token.clone()),
+            Work::Secondary(token),
+        );
+    }
+
+    /// The wheel turned over `key`.
+    pub fn scroll(&self, key: u64, delta: i32) {
+        self.ask(key, TrayCall::Scroll(key, delta), Work::Scroll(delta));
+    }
+
+    /// A right click on `key`, which has no menu to draw: the app shows its own.
+    pub fn context_menu(&self, key: u64) {
+        self.ask(key, TrayCall::ContextMenu(key), Work::ContextMenu);
+    }
+
     /// Reads `key`'s menu: a [`TrayEvent::Menu`] follows.
     pub fn menu(&self, key: u64) {
         self.ask(key, TrayCall::Menu(key), Work::Menu);
@@ -530,7 +560,7 @@ fn get<T: TryFrom<OwnedValue>>(props: &HashMap<String, OwnedValue>, name: &str) 
 }
 
 /// The item from its properties.
-fn item_from(key: u64, props: &HashMap<String, OwnedValue>) -> Item {
+fn item_from(key: u64, program: &str, props: &HashMap<String, OwnedValue>) -> Item {
     let text = |name: &str| get::<String>(props, name).unwrap_or_default();
     let pixmaps = |name: &str| get::<Vec<(i32, i32, Vec<u8>)>>(props, name).unwrap_or_default();
     // A name from the system's themes, unless the app points to its own icon directory
@@ -548,16 +578,58 @@ fn item_from(key: u64, props: &HashMap<String, OwnedValue>) -> Item {
     };
     let menu =
         get::<zbus::zvariant::OwnedObjectPath>(props, "Menu").is_some_and(|p| p.as_str() != "/");
+    let id = text("Id");
+    let (tip, about) = tooltip(props);
+    // Many apps leave Title empty and name themselves in the tooltip.
+    let (title, about) = match (text("Title"), about) {
+        (title, about) if title.trim().is_empty() => (tip, about),
+        (title, about) if about.trim().is_empty() && tip != title => (title, tip),
+        (title, about) => (title, about),
+    };
     Item {
         key,
-        id: ClientText::from(text("Id").as_str()),
-        title: ClientText::from(text("Title").as_str()),
+        identity: format!("{id}\0{program}").into_bytes().into(),
+        id: ClientText::from(id.as_str()),
+        title: ClientText::from(title.as_str()),
+        status_line: status_line(&about),
         status: Status::parse(&text("Status")),
         icon: icon("IconName", "IconPixmap"),
         attention_icon: icon("AttentionIconName", "AttentionIconPixmap"),
+        overlay: icon("OverlayIconName", "OverlayIconPixmap"),
         item_is_menu: get::<bool>(props, "ItemIsMenu").unwrap_or(false),
         has_menu: menu,
     }
+}
+
+/// ToolTip (sa(iiay)ss): its title and its text.
+fn tooltip(props: &HashMap<String, OwnedValue>) -> (String, String) {
+    use zbus::zvariant::Value;
+    if let Some(Value::Structure(s)) = props.get("ToolTip").map(|v| &**v)
+        && let [_, _, Value::Str(title), Value::Str(about)] = s.fields()
+    {
+        return (title.to_string(), about.to_string());
+    }
+    Default::default()
+}
+
+/// The file name of the program behind connection `owner` (empty if it cannot be told):
+/// many apps give the same id ("chrome_status_icon_1").
+fn program(conn: &zbus::blocking::Connection, owner: &str) -> String {
+    let pid = conn
+        .call_method(
+            Some("org.freedesktop.DBus"),
+            "/org/freedesktop/DBus",
+            Some("org.freedesktop.DBus"),
+            "GetConnectionUnixProcessID",
+            &(owner,),
+        )
+        .ok()
+        .and_then(|r| r.body().deserialize::<u32>().ok());
+    let exe = pid.and_then(|p| std::fs::read_link(format!("/proc/{p}/exe")).ok());
+    let name = exe.as_deref().and_then(|e| e.file_name()?.to_str());
+    // A program replaced by an update while it runs.
+    let name = name.unwrap_or_default();
+    name.strip_suffix(" (deleted)").unwrap_or(name).to_owned()
 }
 
 /// The owner of a well-known name, asked of the bus directly.
@@ -678,6 +750,22 @@ impl ItemCalls {
                     self.shared.send(TrayEvent::NoActivate(self.key));
                 }
             }
+            Work::Secondary(token) => {
+                self.token(token);
+                let at = (0i32, 0i32);
+                let _ = self.call(&self.path, self.interface, "SecondaryActivate", &at);
+            }
+            Work::Scroll(delta) => {
+                let _ = self.call(&self.path, self.interface, "Scroll", &(delta, "vertical"));
+            }
+            Work::ContextMenu => {
+                let at = (0i32, 0i32);
+                if let Err(zbus::Error::MethodError(..)) =
+                    self.call(&self.path, self.interface, "ContextMenu", &at)
+                {
+                    self.shared.send(TrayEvent::NoContextMenu(self.key));
+                }
+            }
             Work::Menu => {
                 let entries = self.read_menu().unwrap_or_default();
                 self.shared.send(TrayEvent::Menu(self.key, entries));
@@ -738,7 +826,8 @@ fn item_thread(
         shared.remove(key);
         return;
     };
-    shared.send(TrayEvent::Changed(item_from(key, &props)));
+    let program = program(&conn, &owner);
+    shared.send(TrayEvent::Changed(item_from(key, &program, &props)));
     let name = format!("{service}{path}");
     emit(&conn, "StatusNotifierItemRegistered", &name);
     let gap = Duration::from_secs(1) / PER_SECOND;
@@ -776,7 +865,7 @@ fn item_thread(
                 && let Some((_, props)) = read(&conn, &service, &path, Some(interface))
             {
                 item.menu = menu_path(&props);
-                shared.send(TrayEvent::Changed(item_from(key, &props)));
+                shared.send(TrayEvent::Changed(item_from(key, &program, &props)));
             }
             if flags.menu_dirty {
                 shared.send(TrayEvent::MenuChanged(key));
@@ -827,6 +916,23 @@ mod tests {
         #[zbus(property)]
         fn menu(&self) -> zbus::zvariant::OwnedObjectPath {
             zbus::zvariant::OwnedObjectPath::try_from("/MenuBar").unwrap()
+        }
+        #[zbus(property)]
+        #[allow(clippy::type_complexity)]
+        fn tool_tip(&self) -> (String, Vec<(i32, i32, Vec<u8>)>, String, String) {
+            let about = "<b>Up to date</b><br/>2 files".into();
+            (String::new(), Vec::new(), "Example".into(), about)
+        }
+        #[zbus(property)]
+        fn overlay_icon_name(&self) -> String {
+            "emblem-default".into()
+        }
+        fn secondary_activate(&self, _x: i32, _y: i32) {
+            self.calls.lock().unwrap().push("secondary".into());
+        }
+        fn scroll(&self, delta: i32, orientation: &str) {
+            let call = format!("scroll {delta} {orientation}");
+            self.calls.lock().unwrap().push(call);
         }
         fn activate(&self, _x: i32, _y: i32) {
             self.calls.lock().unwrap().push("activate".into());
@@ -888,6 +994,12 @@ mod tests {
                 assert_eq!(i.status, Status::Active);
                 assert!(matches!(i.icon, NoteIcon::Name(_)));
                 assert!(matches!(i.attention_icon, NoteIcon::Image { .. }));
+                assert!(matches!(i.overlay, NoteIcon::Name(_)));
+                assert!(i.status_line == ClientText::from("Up to date"));
+                // Its id and this test's own program, whatever that is called.
+                let exe = std::env::current_exe().unwrap();
+                let exe = exe.file_name().unwrap().to_str().unwrap();
+                assert_eq!(*i.identity, *format!("example\0{exe}").as_bytes());
                 true
             }
             TrayEvent::Removed(_) => panic!("removed"),
@@ -916,6 +1028,21 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert_eq!(*item.calls.lock().unwrap(), ["token token-1", "activate"]);
+
+        // The middle button and the wheel; no ContextMenu here: the shell is told.
+        item.calls.lock().unwrap().clear();
+        tray.secondary(key, Some("token-2".into()));
+        tray.scroll(key, -120);
+        tray.context_menu(key);
+        until(
+            &tray,
+            "no ContextMenu",
+            |e| matches!(e, TrayEvent::NoContextMenu(k) if *k == key),
+        );
+        assert_eq!(
+            *item.calls.lock().unwrap(),
+            ["token token-2", "secondary", "scroll -120 vertical"]
+        );
 
         drop(conn);
         until(

@@ -2,7 +2,7 @@
 
 //! The desktop's items end to end (owner, 2026-12-15): the real shell on the shell's
 //! privileged connection shows a made-up desktop folder on its wallpaper; mod+D gives
-//! the wallpaper the keyboard (and nothing while desktop.icons is off); a file dragged
+//! the wallpaper the keyboard (not while desktop.icons is off); a file dragged
 //! from another client onto the wallpaper is copied into the folder. Temporary folders
 //! only, never the user's home.
 
@@ -120,6 +120,7 @@ fn mod_d_gives_the_desktop_the_keyboard_unless_its_items_are_off() {
         server.on_server(|h| h.chord(&[ALT, D]));
         settle(&mut rt);
         assert!(wallpaper_has_keyboard(&server), "mod+D");
+        server.on_server(|h| assert_eq!(h.server.state.windows.focused(), None, "minimized"));
         server.on_server(|h| {
             h.key(DOWN, KeyState::Pressed);
             h.key(DOWN, KeyState::Released);
@@ -131,7 +132,13 @@ fn mod_d_gives_the_desktop_the_keyboard_unless_its_items_are_off() {
             rt.app().desktop().is_some_and(|d| d.items.len() == 3)
         });
 
-        // desktop.icons off: nothing shown, and mod+D does nothing.
+        // Again: the window is back with the keyboard.
+        server.on_server(|h| h.chord(&[ALT, D]));
+        settle(&mut rt);
+        assert!(!wallpaper_has_keyboard(&server), "mod+D again");
+        server.on_server(|h| assert_eq!(h.keyboard_focus(), Some(1)));
+
+        // desktop.icons off: nothing shown; mod+D does not give it the keyboard.
         let mut app = TestClient::from_connection(
             wayland_client::Connection::from_socket(settings).expect("connection"),
         );
@@ -155,7 +162,7 @@ fn mod_d_gives_the_desktop_the_keyboard_unless_its_items_are_off() {
         assert!(!wallpaper_has_keyboard(&server));
         server.on_server(|h| h.chord(&[ALT, D]));
         settle(&mut rt);
-        assert!(!wallpaper_has_keyboard(&server), "off: mod+D does nothing");
+        assert!(!wallpaper_has_keyboard(&server), "off: not to the desktop");
         server.on_server(|h| assert!(!h.server.state.focus_desktop()));
     });
 }

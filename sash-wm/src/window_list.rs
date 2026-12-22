@@ -283,6 +283,11 @@ impl Sash {
     /// where its minimize had got to).
     pub fn restore_minimized(&mut self, id: WindowId) {
         let pointer = self.restore_pointer();
+        self.restore_minimized_at(id, pointer);
+    }
+
+    /// As `restore_minimized`; a tile goes to the tile at `pointer`, else its own leaf.
+    pub fn restore_minimized_at(&mut self, id: WindowId, pointer: Option<(i32, i32)>) {
         let tile = self.icon_rect(id);
         let now = self.motion.clock_now();
         let from = self.ghosts.borrow_mut().restore(id, now, tile).or(tile);
@@ -903,6 +908,10 @@ impl Dispatch<SashShellV1, ()> for Sash {
             Request::ExitSession => {
                 tracing::info!("the shell ended the session");
                 state.loop_signal.stop();
+                #[cfg(test)]
+                {
+                    state.session_ended = true;
+                }
             }
             Request::GetDismissGrab { id, surface } => {
                 let grab = data_init.init(id, ());

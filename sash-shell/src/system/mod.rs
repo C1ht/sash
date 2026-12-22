@@ -21,6 +21,7 @@ pub mod displays;
 pub mod host;
 pub mod media;
 pub mod pairing;
+pub mod people;
 pub mod privacy;
 pub mod session;
 pub mod wifi;

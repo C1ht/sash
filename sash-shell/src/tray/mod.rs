@@ -3,8 +3,8 @@
 //! The tray (CLAUDE.md, "The tray"; docs/tray-investigation.md): apps' status items
 //! (StatusNotifierItem) on the session bus. sash-shell is the watcher and the host
 //! ([`watcher`]); this module holds what the UI thread keeps: each item checked and
-//! capped, and which items the dock's capsule shows (up to [`SHOWN`]; the rest, and
-//! Passive items, under the chevron).
+//! capped. Which icons are in the dock's tray and which in the popup is the user's
+//! choice ([`places`]); [`popup`] is that popup and the label over an icon.
 //!
 //! Any program on the session bus can register an item: nothing says whose it is.
 //! Titles are client text, never logged or recorded; icons are theme names or checked
@@ -17,10 +17,10 @@ use sash_text::ClientText;
 use crate::notifications::{self, NoteIcon};
 
 pub mod menu;
+pub mod places;
+pub mod popup;
 pub mod watcher;
 
-/// Items in the dock's capsule; more go under the chevron.
-pub const SHOWN: usize = 3;
 /// Items one bus connection may register.
 pub const PER_CONNECTION: usize = 3;
 /// Items in all.
@@ -59,11 +59,18 @@ impl Status {
 pub struct Item {
     /// Sash's own key for it (registration order).
     pub key: u64,
+    /// What its place is remembered by: its id and its program (never shown or written
+    /// down, only hashed; `places`).
+    pub identity: Arc<[u8]>,
     pub id: ClientText,
     pub title: ClientText,
+    /// What the app says it is doing (its ToolTip), one line.
+    pub status_line: ClientText,
     pub status: Status,
     pub icon: NoteIcon,
     pub attention_icon: NoteIcon,
+    /// Drawn over the icon's lower right corner.
+    pub overlay: NoteIcon,
     /// A left click opens its menu instead of activating it (menus: T2).
     pub item_is_menu: bool,
     /// It has a dbusmenu menu (T2).
@@ -141,18 +148,15 @@ pub fn pixmap(entries: &[(i32, i32, Vec<u8>)]) -> NoteIcon {
     }
 }
 
-/// The items as the dock shows them, in registration order: the capsule (up to
-/// [`SHOWN`] items that are not Passive) and those under the chevron (the rest).
-pub fn split(items: &[Item]) -> (Vec<&Item>, Vec<&Item>) {
-    let (mut shown, mut hidden) = (Vec::new(), Vec::new());
-    for item in items {
-        if item.status != Status::Passive && shown.len() < SHOWN {
-            shown.push(item);
-        } else {
-            hidden.push(item);
-        }
-    }
-    (shown, hidden)
+/// A tooltip's text as the label's one line: its first line with text, without markup.
+pub fn status_line(tooltip: &str) -> ClientText {
+    // Looked at no further than client text is kept.
+    let end = tooltip.floor_char_boundary(4096);
+    let text = tooltip[..end].replace("<br>", "\n").replace("<br/>", "\n");
+    text.lines()
+        .map(|l| sash_text::StyledText::from_markup(l.trim()).text().clone())
+        .find(|l| !l.is_empty())
+        .unwrap_or_default()
 }
 
 #[cfg(test)]
