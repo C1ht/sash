@@ -3048,7 +3048,7 @@ fn the_desktop_and_dock_page() {
     assert!(app.ui.issues().is_empty(), "{:?}", app.ui.issues());
     let said = texts(&app);
     for text in [
-        "55 px",
+        "Medium",
         "Super+Space",
         "Super+1 to 9, Super+Tab",
         "Icons on the desktop",
@@ -3067,14 +3067,14 @@ fn the_desktop_and_dock_page() {
     let r = app.react();
     assert_eq!(r.settings, vec![("dock.icon_size", "72".to_owned())]);
     let _ = draw(&mut app);
-    assert!(texts(&app).iter().any(|t| t == "72 px"));
+    assert!(texts(&app).iter().any(|t| t == "Large"));
     // sash-wm's echo changes nothing: the slider stays (a drag is not ended); a value
     // that did change builds the page again.
     assert!(!app.settings_arrived_for_tests(&[("dock.icon_size", "72")]));
     assert_eq!(named(&app, "Icon size"), Some(slider));
     assert!(app.settings_arrived_for_tests(&[("dock.icon_size", "89")]));
     let _ = draw(&mut app);
-    assert!(texts(&app).iter().any(|t| t == "89 px"));
+    assert!(texts(&app).iter().any(|t| t == "Extra large"));
     // A value Settings set the ordinary way is built again when it comes back.
     let _ = press_named(&mut app, "Show the tray");
     assert!(app.settings_arrived_for_tests(&[("dock.tray", "off")]));

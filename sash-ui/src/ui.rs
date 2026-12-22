@@ -1140,8 +1140,15 @@ impl Ui {
         // Compared by content: a text replaced by one of the same length ("~" by "/")
         // changed too.
         let before = field.text.clone();
-        change(&mut field.text);
         let limit = field.limit;
+        // A password never moves to a larger buffer while it is typed (the old one would
+        // be freed with it inside): room for the longest text, made once.
+        if field.masked && field.text.capacity() < limit.saturating_mul(4) {
+            let mut roomy = String::with_capacity(limit.saturating_mul(4));
+            roomy.push_str(&field.text);
+            crate::tree::wipe(std::mem::replace(&mut field.text, roomy));
+        }
+        change(&mut field.text);
         if field.text.chars().count() > limit {
             let end = field
                 .text
@@ -1151,6 +1158,15 @@ impl Ui {
             field.text.truncate(end);
         }
         let changed = field.text != before;
+        if field.masked {
+            // Shortened, the buffer still holds what was removed past its end.
+            if field.text.len() < before.len() && field.text.capacity() > 0 {
+                let mut clean = String::with_capacity(field.text.capacity());
+                clean.push_str(&field.text);
+                crate::tree::wipe(std::mem::replace(&mut field.text, clean));
+            }
+            crate::tree::wipe(before);
+        }
         // Any change puts the caret back at the end (a caller that knows better sets it
         // after: typing over a selected first part).
         field.selected_prefix = None;
@@ -1309,6 +1325,14 @@ impl Ui {
             t.clear();
             t.push_str(text);
         });
+    }
+
+    /// Takes what was typed out of a text field, which is empty after: a password moves
+    /// to its caller without a copy left behind (the caller wipes it).
+    pub fn take_field_text(&mut self, id: NodeId) -> String {
+        let mut taken = String::new();
+        self.edit_field(id, |t| taken = std::mem::take(t));
+        taken
     }
 
     /// Makes a text field a password field (dots) or a plain one, with `placeholder`
@@ -3062,6 +3086,25 @@ mod tests {
         let mut ui = Ui::new(Node::column().named("Test"), Theme::dark(), Surface::Page);
         ui.resize(800, 4000);
         ui
+    }
+
+    /// A password's buffer is made once and handed over whole; the field is empty after.
+    #[test]
+    fn a_password_leaves_its_field_whole() {
+        let mut ui = Ui::new(Node::column(), Theme::dark(), Surface::Page);
+        let root = ui.root();
+        let field = ui.add(root, Node::text_field("Password", None).masked());
+        ui.set_focus(Some(field));
+        ui.type_text("m", Duration::ZERO);
+        let at = ui.field_text(field).unwrap().as_ptr();
+        for _ in 0..200 {
+            ui.type_text("ø", Duration::ZERO);
+        }
+        assert_eq!(ui.field_text(field).unwrap().as_ptr(), at, "never moved");
+        let text = ui.take_field_text(field);
+        assert_eq!(text.as_ptr(), at, "handed over, not copied");
+        assert_eq!(text.chars().count(), 201);
+        assert_eq!(ui.field_text(field), Some(""));
     }
 
     /// A focused masked field is a password (sash-wm then keeps typed characters from

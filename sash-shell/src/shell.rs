@@ -48,6 +48,7 @@ mod desktop;
 mod docks;
 mod drives;
 mod identify;
+mod keyring;
 mod lights;
 mod lock;
 pub use lock::LockPhase;
@@ -401,6 +402,8 @@ pub struct Shell {
     chiming: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// The polkit agent and its prompt (auth.rs).
     auth: auth::AuthState,
+    /// The keyring's dialog (keyring.rs).
+    keyring: keyring::KeyringState,
     /// The prompt's surface size, once configured.
     auth_size: Option<(u32, u32)>,
     lock: lock::LockState,
@@ -723,6 +726,7 @@ impl Shell {
             media_seen: false,
             chiming: Default::default(),
             auth: auth::AuthState::default(),
+            keyring: keyring::KeyringState::default(),
             auth_size: None,
             lock: lock::LockState::default(),
             account: String::new(),
@@ -972,6 +976,7 @@ impl Shell {
         self.start_notifications(ctl);
         self.start_tray(ctl);
         self.start_polkit(ctl);
+        self.start_keyring(ctl);
         self.start_portal(ctl);
         self.start_file_manager(ctl);
         self.start_keyboard_monitor(ctl);
@@ -1731,6 +1736,7 @@ impl Shell {
         self.restyle_tray(ctl);
         self.restyle_banners(ctl);
         self.restyle_auth(ctl);
+        self.restyle_keyring(ctl);
         if autohide != self.dock_autohide {
             // Hiding by itself it reserves nothing, and its edge strip brings it back;
             // else it reserves its zone again and stays.
@@ -3285,6 +3291,8 @@ impl App for Shell {
             s.panel.ui.draw(canvas);
         } else if let Some(s) = self.auth.surface.as_mut().filter(|s| s.surface == surface) {
             s.prompt.ui.draw(canvas);
+        } else if let Some(ui) = self.keyring_ui(surface) {
+            ui.draw(canvas);
         } else if let Some(s) = self
             .shots
             .selector
@@ -3354,6 +3362,11 @@ impl App for Shell {
                 .surface
                 .as_ref()
                 .is_some_and(|s| s.surface == surface && s.prompt.ui.animating())
+            || self
+                .keyring
+                .surface
+                .as_ref()
+                .is_some_and(|(s, d)| *s == surface && d.ui.animating())
             || (Some(surface) == self.wallpaper_surface && self.desktop_animating())
     }
 
@@ -3380,6 +3393,12 @@ impl App for Shell {
             return;
         }
         if let Some(ui) = self.tray_ui_of(surface) {
+            for rect in View::frame(ui, now).rects() {
+                ctl.damage(surface, *rect);
+            }
+            return;
+        }
+        if let Some(ui) = self.keyring_ui(surface) {
             for rect in View::frame(ui, now).rects() {
                 ctl.damage(surface, *rect);
             }
@@ -3745,6 +3764,8 @@ impl Shell {
                     View::configure(ui, size);
                 } else if Some(surface) == self.consent_surface() {
                     self.consent_configured(size);
+                } else if Some(surface) == self.keyring_surface() {
+                    self.keyring_configured(size);
                 } else if Some(surface) == self.cast_picker_surface() {
                     self.cast_picker_configured(size);
                 } else if self.is_screenshot_surface(surface) {
@@ -3810,6 +3831,9 @@ impl Shell {
                 }
                 if Some(surface) == self.consent_surface() {
                     self.consent_closed(ctl);
+                }
+                if Some(surface) == self.keyring_surface() {
+                    self.keyring_closed(ctl);
                 }
                 if Some(surface) == self.cast_picker_surface() {
                     self.cast_picker_closed(ctl);
@@ -3982,6 +4006,8 @@ impl Shell {
                     self.log_out_input(input, now, ctl);
                 } else if Some(surface) == self.consent_surface() {
                     self.consent_input(input, now, ctl);
+                } else if Some(surface) == self.keyring_surface() {
+                    self.keyring_input(input, now, ctl);
                 } else if Some(surface) == self.cast_picker_surface() {
                     self.cast_picker_input(input, now, ctl);
                 } else if self.is_screenshot_surface(surface) {
@@ -4111,7 +4137,10 @@ impl Shell {
                         self.flush_popover(ctl);
                     }
                     ShellEvent::Locked { .. } => self.lock_locked(ctl),
-                    ShellEvent::LockFinished => self.lock_finished(),
+                    ShellEvent::LockFinished => {
+                        self.lock_finished();
+                        self.show_keyring(ctl);
+                    }
                     ShellEvent::WindowNew { window, identifier } => {
                         let state = self.early_states.remove(&identifier).unwrap_or(0);
                         let workspace = self.early_workspaces.remove(&identifier).unwrap_or(0);
@@ -4378,6 +4407,9 @@ impl Shell {
                 }
                 if tag == crate::polkit::POLKIT_WAKE {
                     self.polkit_arrived(ctl);
+                }
+                if tag == crate::keyring::KEYRING_WAKE {
+                    self.show_keyring(ctl);
                 }
                 if tag == lock::PAM_WAKE {
                     self.pam_arrived(ctl);

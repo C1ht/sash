@@ -136,6 +136,19 @@ fn it_closes_alone_and_opens_settings_on_users() {
             assert!(Instant::now() < deadline, "Settings on Users");
             app.dispatch(Some(Duration::from_millis(5))).unwrap();
         }
+
+        // Settings already open on another page: it goes to Users again.
+        app.app_mut().page = Page::Desktop;
+        app.app_mut().rebuild();
+        open_menu(&mut rt, &server);
+        choose(&mut rt, &server, &Action::Users);
+        pump(&mut rt, "the launcher closed", |rt| !rt.app().launcher_open);
+        settle(&mut rt);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while app.app().page != Page::Users {
+            assert!(Instant::now() < deadline, "the open Settings on Users");
+            app.dispatch(Some(Duration::from_millis(5))).unwrap();
+        }
     });
 }
 

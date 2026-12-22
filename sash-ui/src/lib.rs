@@ -48,6 +48,6 @@ pub use panel::{Edges, Keyboard, Layer, Panel, PanelSpec, Stats, View};
 pub use theme::{Surface, TextLevel, Theme};
 pub use tree::{
     Access, AccessRole, Align, Axis, Decor, Indicator, IndicatorSide, Insets, Node, NodeId, Paint,
-    Painted, Painter, Picture, PictureSource, Role, Semantics, Size, Text, TextStyle,
+    Painted, Painter, Picture, PictureSource, Role, Semantics, Size, TOGGLE, Text, TextStyle,
 };
 pub use ui::{Ui, UiEvent};

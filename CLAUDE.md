@@ -837,6 +837,25 @@ change this file without the owner's approval.
 - Tests that start an app through sash-wm set `trust.fake_starts`: never an installed
   program. Details: docs/plan.md ("The menu on your name and showing the desktop").
 
+## The keyring dialog (owner, 2026-12-22)
+
+- docs/secret-service-investigation.md, option a: the installed Secret Service (oo7,
+  gnome-keyring) keeps the passwords; Sash completes it. Steps K1 (the dialog, built), K2
+  (the login screen and Flatpak), K3 (NetworkManager), K4 (a Settings page); a report and a
+  STOP after each.
+- K1: sash-shell serves `org.gnome.keyring.SystemPrompter` (only when sash-wm runs the
+  session; the name asked for without replacing another owner). Only the connection that
+  owns `org.freedesktop.secrets` may ask; one question at a time, at most 8 waiting.
+- A password, a new password (typed twice, never empty) or yes and no (starting on Cancel).
+  Never shown while locked: the question waits and comes back empty after the unlock. The
+  service's words are client text; passwords are never logged and are overwritten after use.
+- Approved crates, sash-shell only: aes, cbc, crypto-bigint (with cipher, inout, ctutils,
+  cmov, cpubits); ring and base64 as direct dependencies. sash-wm never has the first three
+  (tools/check-deps.sh).
+- Tests use a private bus, never the owner's keyring. Known limits: pinentry-gnome3 and gcr's
+  ssh-agent are refused; oo7 0.7.3 gives a dead prompt after a cancelled unlock until it is
+  restarted. Details: docs/plan.md ("Secret Service K1").
+
 ## Desktop items (owner, 2026-12-15)
 
 - docs/desktop-investigation.md, with the owner's answers. sash-shell shows the
@@ -3248,6 +3267,7 @@ change this file without the owner's approval.
   - power, `power.screen_off`, `power.lock` (never, 1, 2, 5, 10, 15, 30 min;
     default 5; owner, 2026-12-16) and `power.sleep`
   - the dock (owner, 2026-12-16): `dock.icon_size` (34, 44, 55, 72, 89; default 55),
+    named Extra small, Small, Medium, Large and Extra large in Settings (owner, 2026-12-22),
     `dock.autohide` (default off), `dock.tray` (default on); the launcher key,
     `launcher.key` (super_space, super, alt_f1; default super_space)
   - privacy (owner, 2026-12-16): `privacy.location`, `privacy.camera`,

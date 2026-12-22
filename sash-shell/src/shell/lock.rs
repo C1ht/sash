@@ -629,6 +629,8 @@ impl Shell {
         self.close_osd(ctl);
         self.osd_wanted = None;
         self.lock.phase = LockPhase::Asked;
+        // A keyring question waits for the unlock.
+        self.show_keyring(ctl);
         self.lock.since = epoch_secs();
         self.lock.message = None;
         self.lock.last_input = Instant::now();
@@ -811,6 +813,7 @@ impl Shell {
         if std::mem::take(&mut self.lock.unlock_when_locked) {
             ctl.unlock_session();
             self.lock_finished();
+            self.show_keyring(ctl);
             return;
         }
         if std::mem::take(&mut self.lock.suspend_after) {
@@ -929,6 +932,7 @@ impl Shell {
                 // Only this unlocks. The surface goes with the lock.
                 ctl.unlock_session();
                 self.lock_finished();
+                self.show_keyring(ctl);
             }
             Answer::Wrong(mut messages) => {
                 self.lock.message = Some(if messages.is_empty() {

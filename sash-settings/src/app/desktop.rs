@@ -51,6 +51,8 @@ pub(super) const DOCK_SWITCHES: [Switch; 2] = [
 
 /// The dock's icon sizes (sash-wm's DOCK_ICON_SIZES): the slider's stops.
 pub(super) const ICON_SIZES: [u32; 5] = [34, 44, 55, 72, 89];
+/// What the sizes are called.
+const ICON_SIZE_NAMES: [&str; 5] = ["Extra small", "Small", "Medium", "Large", "Extra large"];
 
 /// What opens the launcher (sash-wm's `launcher.key`), with its chord as Settings
 /// writes it; mod is Super on a real session.
@@ -100,13 +102,13 @@ impl SettingsApp {
         self.text_pair(row, "Icon size", None);
         let size = self.value("dock.icon_size").parse::<u32>().unwrap_or(55);
         let stop = ICON_SIZES.iter().position(|s| *s == size).unwrap_or(2);
-        let (slider, label) = controls::add_slider_value(
+        let (slider, label) = controls::add_slider_words(
             &mut self.ui,
             row,
             "Icon size",
             stop as u16,
             ICON_SIZES.len() as u16,
-            format!("{} px", ICON_SIZES[stop]),
+            ICON_SIZE_NAMES[stop],
         );
         self.targets
             .push((slider, Target::Act(PageAction::Desktop(Action::IconSize))));
@@ -234,7 +236,7 @@ pub(super) const PAGE: PageInfo = PageInfo::new(
 .terms("dock windows tiling floating focus dim animations launcher workspaces desktop")
 .rows(&[
     find("Dock position", "bottom left right"),
-    find("Icon size", "dock big small"),
+    find("Icon size", "dock big small medium large"),
     find(
         "Hide the dock until the pointer reaches the edge",
         "autohide auto-hide",
@@ -272,9 +274,10 @@ pub(super) fn act(app: &mut SettingsApp, action: Action, out: &mut Reaction) -> 
             let Some(stop) = slider.and_then(|n| app.ui.slider_value(n)) else {
                 return false;
             };
-            let size = ICON_SIZES[usize::from(stop).min(ICON_SIZES.len() - 1)];
+            let stop = usize::from(stop).min(ICON_SIZES.len() - 1);
+            let size = ICON_SIZES[stop];
             if let Some(label) = app.own.desktop.size_label {
-                app.ui.set_text(label, format!("{size} px"));
+                app.ui.set_text(label, ICON_SIZE_NAMES[stop]);
             }
             if app.value("dock.icon_size") != size.to_string() {
                 app.set_in_place("dock.icon_size", size.to_string(), out);

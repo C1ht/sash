@@ -106,6 +106,14 @@ fn main() {
         // only here, never in tests, and only when sash-wm runs the session itself
         // (nested, the session and its password prompts are another desktop's).
         .with_polkit_agent(std::env::var_os("SASH_OWN_SESSION").is_some_and(|v| v == "1"))
+        // The keyring's dialog (org.gnome.keyring.SystemPrompter, owner 2026-12-22) for
+        // the Secret Service that is installed: only here, never in tests, and only when
+        // sash-wm runs the session (nested, the bus is another desktop's).
+        .with_keyring(
+            std::env::var_os("SASH_OWN_SESSION")
+                .is_some_and(|v| v == "1")
+                .then(sash_shell::keyring::Keyring::session),
+        )
         // The lock screen checks the password through the system's PAM service; only
         // here. logind's lock-session and sleep (the system bus) only when sash-wm runs
         // the session itself: nested, they are the host desktop's.

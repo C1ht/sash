@@ -2845,6 +2845,69 @@ mod login_screen {
     }
 }
 
+/// The keyring's dialog (owner, 2026-12-22; docs/design.md, "Keyring dialog"): opening a
+/// keyring after a wrong password, and a new password with the extra choice. Dark and
+/// light at scale 1, dark at 1.5 and 2; no accessibility issue.
+#[test]
+fn the_keyring_dialog() {
+    use sash_shell::keyring::{Ask, Kind, Shown, dialog::Dialog};
+    use sash_text::ClientText;
+    let unlock = Shown {
+        ask: Ask {
+            id: 1,
+            kind: Kind::Password,
+            title: ClientText::from("Unlock Keyring"),
+            message: ClientText::from("Authentication required"),
+            description: ClientText::from(
+                "An application wants access to the keyring “Login”, but it is locked",
+            ),
+            warning: ClientText::from("The unlock password was incorrect"),
+            choice: None,
+            go: Some(ClientText::from("Unlock")),
+            cancel: Some(ClientText::from("Cancel")),
+        },
+        busy: false,
+    };
+    let mut new = unlock.clone();
+    new.ask.kind = Kind::NewPassword;
+    new.ask.title = ClientText::from("New Keyring Password");
+    new.ask.message = ClientText::from("Choose password for new keyring");
+    new.ask.description = ClientText::from(
+        "An application wants to create a new keyring called “Made-up”. Choose the password \
+         you want to use for it.",
+    );
+    new.ask.warning = ClientText::default();
+    new.ask.choice = Some((
+        ClientText::from("Automatically unlock this keyring whenever I’m logged in"),
+        true,
+    ));
+    new.ask.go = Some(ClientText::from("Create"));
+    let (w, h) = (900u32, 600u32);
+    let draw = |d: &mut Dialog, scale: f32| {
+        let (pw, ph) = ((w as f32 * scale) as u32, (h as f32 * scale) as u32);
+        d.ui.set_scale(scale);
+        View::configure(&mut d.ui, (pw, ph));
+        let mut pixels = vec![0u8; (pw * ph * 4) as usize];
+        let mut canvas = Canvas::new(&mut pixels, pw, ph, Rect::new(0, 0, pw as i32, ph as i32))
+            .expect("canvas")
+            .with_scale(scale);
+        d.ui.draw(&mut canvas);
+        assert!(d.ui.issues().is_empty(), "{:?}", d.ui.issues());
+        (pixels, pw, ph)
+    };
+    for (shown, name) in [(&unlock, "keyring-unlock"), (&new, "keyring-new")] {
+        let mut d = Dialog::new(Theme::dark(), shown);
+        d.ui.type_text("made-up-secret", std::time::Duration::ZERO);
+        for (scale, size) in [(1.0, "x1"), (1.5, "x1_5"), (2.0, "x2")] {
+            let (pixels, pw, ph) = draw(&mut d, scale);
+            golden(&format!("{name}-dark-{size}"), &pixels, pw, ph);
+        }
+        let mut d = Dialog::new(Theme::light(), shown);
+        let (pixels, pw, ph) = draw(&mut d, 1.0);
+        golden(&format!("{name}-light-x1"), &pixels, pw, ph);
+    }
+}
+
 /// Sash's consent dialog (the Access portal, owner 2026-12-16): the polkit prompt's
 /// dimmed overlay and card, the portal's own words for a screenshot request. Dark and
 /// light at scale 1, dark at 1.5 and 2; no accessibility issue.

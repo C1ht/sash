@@ -59,6 +59,8 @@ pub const SEGMENT_PADDING: i32 = 12;
 pub const SLIDER_ROW: i32 = 291;
 pub const SLIDER_GAP: i32 = 10;
 pub const SLIDER_VALUE: i32 = 48;
+/// The room for a value in words (PROPOSAL).
+const SLIDER_WORDS: i32 = 89;
 /// A dialog: width, padding, radius, the message's distances, the content's spacing,
 /// the buttons' distance, width and gap.
 pub const DIALOG_WIDTH: i32 = 440;
@@ -530,6 +532,30 @@ pub fn add_slider_value(
     stops: u16,
     shown: impl Into<Text>,
 ) -> (NodeId, NodeId) {
+    slider_beside(ui, parent, name, (value, stops), shown, SLIDER_VALUE)
+}
+
+/// [`add_slider_value`] for a value in words ("Extra large"): the value has more room,
+/// the slider less.
+pub fn add_slider_words(
+    ui: &mut Ui,
+    parent: NodeId,
+    name: impl Into<Text>,
+    value: u16,
+    stops: u16,
+    shown: impl Into<Text>,
+) -> (NodeId, NodeId) {
+    slider_beside(ui, parent, name, (value, stops), shown, SLIDER_WORDS)
+}
+
+fn slider_beside(
+    ui: &mut Ui,
+    parent: NodeId,
+    name: impl Into<Text>,
+    (value, stops): (u16, u16),
+    shown: impl Into<Text>,
+    room: i32,
+) -> (NodeId, NodeId) {
     let row = ui.add(
         parent,
         Node::row()
@@ -543,9 +569,7 @@ pub fn add_slider_value(
     );
     let value_box = ui.add(
         row,
-        Node::row()
-            .width(Size::Fixed(SLIDER_VALUE))
-            .align(Align::Center),
+        Node::row().width(Size::Fixed(room)).align(Align::Center),
     );
     ui.add(value_box, Node::spacer().height(Size::Fixed(1)));
     let label = ui.add(value_box, Node::label(shown).level(TextLevel::Secondary));

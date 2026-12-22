@@ -168,7 +168,6 @@ impl Prompt {
                 .spacing(SPACE)
                 .fill(Paint::Surface(Surface::Chrome))
                 .radius(RADIUS)
-                .group()
                 .named("Authentication required"),
         );
         self.ui.add(
@@ -291,14 +290,35 @@ impl Prompt {
                 }
                 Some(Target::Authenticate) if !self.shown.busy => {
                     if let Some(f) = self.field {
-                        let text = self.ui.field_text(f).unwrap_or_default().to_owned();
-                        self.ui.set_field_text(f, "");
-                        out.push(Pressed::Authenticate(text));
+                        out.push(Pressed::Authenticate(self.ui.take_field_text(f)));
                     }
                 }
                 _ => {}
             }
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sash_ui::{Input, Key, View};
+    use std::time::Duration;
+
+    #[test]
+    fn tab_goes_from_the_field_to_the_buttons() {
+        let shown = Shown {
+            prompt: Some(ClientText::from("Password: ")),
+            ..Shown::default()
+        };
+        let mut p = Prompt::new(Theme::dark(), shown);
+        View::configure(&mut p.ui, (1280, 800));
+        assert_eq!(p.ui.focused(), p.field);
+        for target in [Target::Cancel, Target::Authenticate] {
+            View::input(&mut p.ui, Input::Key(Key::Tab), Duration::ZERO);
+            let focused = p.ui.focused().and_then(|n| p.target(n));
+            assert!(focused == Some(target), "Tab reaches the buttons in order");
+        }
     }
 }

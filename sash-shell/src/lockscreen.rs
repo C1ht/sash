@@ -2564,8 +2564,7 @@ impl LockScreen {
             match target {
                 Some(Target::Unlock) if !busy => {
                     if let Some(f) = self.parts.field {
-                        let text = self.ui.field_text(f).unwrap_or_default().to_owned();
-                        self.ui.set_field_text(f, "");
+                        let text = self.ui.take_field_text(f);
                         if !text.is_empty() {
                             out.push(Pressed::Unlock(text));
                         }

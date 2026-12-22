@@ -7061,3 +7061,40 @@ Steps N0 to N4 on the branch, one commit each (CLAUDE.md "Notifications redesign
 - Tests: sash-wm tests::show_desktop, tests::account_menu (the real shell and Settings,
   stand-in people), system::people on a private bus, goldens (dark, light, scale 2). Not
   tried: a real switch between two people's sessions, and logging out with real apps.
+
+## Secret Service K1, the keyring dialog (owner, 2026-12-22), as built
+
+- docs/secret-service-investigation.md, option a: the installed Secret Service (oo7 here,
+  gnome-keyring on trixie) keeps the passwords; Sash draws its dialog. sash-shell serves
+  `org.gnome.keyring.SystemPrompter` on the session bus (`sash-shell/src/keyring/`), only
+  when sash-wm runs the session, asking for the name without replacing another owner.
+- Only the connection owning `org.freedesktop.secrets` may ask; when that owner goes, its
+  questions go. One question at a time, at most 8 waiting. A callback that does not answer
+  within 25 s is dropped and the next one gets its turn.
+- The password travels encrypted (the services' "sx-aes-1": Diffie-Hellman over RFC 3526's
+  1536-bit group, HKDF-SHA256, AES-128-CBC). Public keys of 0, 1 and p-1 are refused.
+  Crates approved for sash-shell only: aes 0.8, cbc 0.1, crypto-bigint 0.7 (with cipher,
+  inout, ctutils, cmov, cpubits); ring and base64 were in the tree. tools/check-deps.sh
+  proves sash-wm holds none of the first three.
+- The dialog: a password, a new password (typed twice), or yes and no (starting on Cancel).
+  An empty password is not sent. After an answer it stays until the service says what is
+  next, so a wrong password is asked again in place; Cancel then lets the question go.
+- Locked: nothing shows and what was typed is dropped; the question waits and comes back
+  after the unlock. The screen reader gets no typed characters while a field shows.
+- Password fields (sash-ui, so also the lock screen, the login screen and the polkit
+  prompt): the text no longer leaves copies in freed memory while it is typed; it is moved
+  out for use and overwritten after.
+- Found on the way: Tab did not reach the buttons of the polkit prompt (its card was one
+  group, where Tab moves past and arrows move inside); it does now.
+- Tests: the exchange against values from an independent model; the service on a private
+  bus with a stand-in keyring; the dialog in the harness (typed, cancelled, locked,
+  unlocked); goldens. By hand (`--ignored the_real_oo7`): the real oo7 0.7.3 on a private
+  bus with an empty home makes a keyring, refuses a wrong password, opens with the right
+  one.
+- Known limits: pinentry-gnome3 and gcr's ssh-agent use the same dialog and are refused.
+  oo7 0.7.3 keeps the path of a cancelled Unlock (`pending_unlocks` is cleared only by an
+  unlock), so after Cancel later Unlocks of that keyring get a dead prompt until oo7 is
+  restarted: its bug, not worked around. oo7 takes any password for an empty keyring.
+  gnome-keyring itself is not tried. Not tried on the owner's session.
+- Next, each asked first: K2 (the login screen and Flatpak), K3 (NetworkManager), K4 (a
+  Settings page).

@@ -43,6 +43,15 @@ serde_json = "1.0"
 # use (no new crate).
 png = "0.18"
 pipewire = "0.10.1"
+# The keyring's dialog (owner, 2026-12-22, docs/secret-service-investigation.md): the
+# password goes to the Secret Service encrypted (Diffie-Hellman, HKDF-SHA256,
+# AES-128-CBC). aes, cbc and crypto-bigint approved by the owner; ring and base64 are
+# the ones rustls and ureq already bring.
+aes = { version = "0.8.4", default-features = false, features = ["zeroize"] }
+cbc = { version = "0.1.2", default-features = false, features = ["zeroize"] }
+crypto-bigint = { version = "0.7.12", default-features = false }
+ring = { version = "0.17", default-features = false }
+base64 = { version = "0.23", default-features = false, features = ["alloc"] }
 
 [dev-dependencies]
 # The accessibility tests read AT-SPI roles and states (already in the tree, from accesskit).

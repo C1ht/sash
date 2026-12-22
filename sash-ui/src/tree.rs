@@ -577,6 +577,26 @@ pub struct FieldEdit {
     pub caret: Option<usize>,
 }
 
+/// Overwrites a password's whole buffer before it is freed.
+pub(crate) fn wipe(text: String) {
+    let mut bytes = text.into_bytes();
+    // The full capacity: a shortened String keeps old bytes past its length, and
+    // resizing within the capacity never reallocates.
+    let capacity = bytes.capacity();
+    bytes.resize(capacity, 0);
+    bytes.fill(0);
+    std::hint::black_box(&mut bytes);
+}
+
+/// A password field's text is overwritten when the field goes.
+impl Drop for TextField {
+    fn drop(&mut self) {
+        if self.masked {
+            wipe(std::mem::take(&mut self.text));
+        }
+    }
+}
+
 impl fmt::Debug for TextField {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("TextField")

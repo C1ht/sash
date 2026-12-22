@@ -72,7 +72,8 @@ about 68% fails 4.5:1 over a white wallpaper (my calculation, to be
 confirmed by a test). Glass A (82%, blur 55, saturation 110%) was rejected.
 
 Dock (PROPOSAL, owner 2026-12-16, `dock.icon_size`): the icon size is a setting,
-34, 44, 55 (default), 72 or 89; the tile is the icon, the dock is icon + 2 x 21 thick
+34, 44, 55 (default), 72 or 89, called Extra small, Small, Medium, Large and Extra large
+in Settings (owner, 2026-12-22; the words get 89 beside the slider, PROPOSAL); the tile is the icon, the dock is icon + 2 x 21 thick
 and its zone 13 more (76/89, 86/99, 97/110, 114/127, 131/144); padding, gap, margin,
 radius 34, separator, badge and the right zone keep their sizes. The values below are
 at the default size.
@@ -360,6 +361,13 @@ glass; the bar is the window glass (no separate bar tone), title 13/500.
   "Password for" 13/400 secondary; whose password as buttons (the chosen one accent,
   at most 4); the password field with dots; the helper's messages 13/400; Cancel and
   Authenticate (accent) at the end of the last row.
+- Keyring dialog (secret service K1, 2026-12-22), PROPOSAL: the authentication prompt's
+  overlay and card (377 wide, padding 21, radius 21, rows 13 apart, the chrome surface).
+  The keyring service's title 21/600 in at most 2 lines, its message in the label style
+  (3 lines), its explanation small and secondary (5 lines); the password field with dots,
+  a second one ("Type it again") for a new password; an extra choice as small words (2
+  lines) with a toggle at the end; what went wrong, or "Checking", small and primary (3
+  lines); Cancel and the service's own word (accent) at the end, 8 apart.
 - Displays (mockup 40, 2026-12-16): the arrangement card 199 high (radius 13, raised,
   hairline), 21 below the description; the display drawn at most 384 x 108 keeping
   its resolution's shape, radius 8, the accent at 14% inside a 2 px accent ring, its

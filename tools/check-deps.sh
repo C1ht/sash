@@ -132,8 +132,9 @@ if grep -q '^sash-wm@' <<< "$ui_all"; then
 fi
 # D-Bus (CLAUDE.md, "Wallpapers and D-Bus"): only sash-shell and sash-settings connect;
 # sash-wm's normal and build tree holds neither them nor zbus or its runtime. PipeWire
-# (screen sharing, owner 2026-12-17): only sash-shell; sash-wm never connects.
-for crate in sash-shell sash-settings sash-files sash-software sash-text-editor sash-gallery sash-system-monitor sash-calculator zbus zbus_names zvariant async-io async-executor pipewire pipewire-sys libspa libspa-sys; do
+# (screen sharing, owner 2026-12-17): only sash-shell; sash-wm never connects. The
+# keyring dialog's cryptography (owner, 2026-12-22): only sash-shell.
+for crate in sash-shell sash-settings sash-files sash-software sash-text-editor sash-gallery sash-system-monitor sash-calculator zbus zbus_names zvariant async-io async-executor pipewire pipewire-sys libspa libspa-sys aes cbc crypto-bigint; do
     if grep -q "^$crate@" <<< "$wm"; then
         echo "FAIL: sash-wm's normal or build tree contains $crate"
         failed=1
@@ -149,6 +150,10 @@ if ! grep -q '^zbus@' <<< "$shell_tree"; then
 fi
 if ! grep -q '^pipewire@' <<< "$shell_tree"; then
     echo "FAIL: control: sash-shell has no pipewire, the PipeWire check is stale"
+    failed=1
+fi
+if ! grep -q '^crypto-bigint@' <<< "$shell_tree"; then
+    echo "FAIL: control: sash-shell has no crypto-bigint, the keyring check is stale"
     failed=1
 fi
 # Control: the dev-dependency is there, so the edge check above is not vacuous.

@@ -28,10 +28,10 @@ const S: u32 = 31;
 const A: u32 = 30;
 
 /// A test PAM service that takes "sash" (pam_exec compares it), removed when dropped.
-struct Services(PathBuf);
+pub(super) struct Services(pub PathBuf);
 
 impl Services {
-    fn new(tag: &str) -> Self {
+    pub fn new(tag: &str) -> Self {
         let dir = std::env::temp_dir().join(format!("sash-lock-pam-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
