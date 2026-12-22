@@ -51,7 +51,7 @@ mod session;
 use std::{
     cell::{Cell, RefCell},
     error::Error,
-    path::PathBuf,
+    path::{Path, PathBuf},
     rc::{Rc, Weak},
     time::{Duration, Instant},
 };
@@ -1119,18 +1119,59 @@ fn wait_until_active(
     Ok(dispatcher.into_source_inner())
 }
 
-/// The GPU to use: udev's primary GPU on the seat, else the first one. Only one GPU is
-/// driven; others are listed and left alone.
+/// The GPU to use: udev's primary GPU on the seat when a display is connected to it,
+/// else the first GPU with a connected display, else the primary (or the first) GPU.
+/// Only one GPU is driven; others are listed and left alone. The primary GPU is the
+/// one the firmware booted on (`boot_vga`), which on a machine with an iGPU and a
+/// graphics card is often the iGPU with nothing plugged in (owner, 2026-12-22: Sash
+/// stopped with "no connected display" once the kernel numbered the cards the other
+/// way round).
 fn choose_gpu(seat: &str) -> Result<PathBuf, Box<dyn Error>> {
     let all = all_gpus(seat).unwrap_or_default();
     if all.len() > 1 {
-        tracing::warn!(?all, "several GPUs; only the primary one is used");
+        tracing::warn!(?all, "several GPUs; only one is used");
     }
-    primary_gpu(seat)
-        .ok()
-        .flatten()
-        .or_else(|| all.into_iter().next())
-        .ok_or_else(|| format!("no GPU found on seat {seat}").into())
+    let primary = primary_gpu(seat).ok().flatten();
+    pick_gpu(primary, &all, |gpu| {
+        has_connected_display(Path::new("/sys/class/drm"), gpu)
+    })
+    .ok_or_else(|| format!("no GPU found on seat {seat}").into())
+}
+
+/// choose_gpu's rule, apart from udev and sysfs.
+fn pick_gpu(
+    primary: Option<PathBuf>,
+    all: &[PathBuf],
+    connected: impl Fn(&Path) -> bool,
+) -> Option<PathBuf> {
+    if let Some(primary) = primary.as_ref().filter(|p| connected(p)) {
+        return Some(primary.clone());
+    }
+    if let Some(other) = all.iter().find(|gpu| connected(gpu)) {
+        tracing::info!(gpu = ?other, "the primary GPU has no display connected; using this one");
+        return Some(other.clone());
+    }
+    primary.or_else(|| all.first().cloned())
+}
+
+/// Whether a connector of this GPU (a /dev/dri/cardN path) reports a connected display
+/// in sysfs (`<drm>/cardN-*/status`). Unreadable means not connected.
+fn has_connected_display(drm: &Path, gpu: &Path) -> bool {
+    let Some(card) = gpu.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    let prefix = format!("{card}-");
+    let Ok(entries) = std::fs::read_dir(drm) else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        entry
+            .file_name()
+            .to_str()
+            .is_some_and(|n| n.starts_with(&prefix))
+            && std::fs::read_to_string(entry.path().join("status"))
+                .is_ok_and(|s| s.trim() == "connected")
+    })
 }
 
 /// "WxH@R" with the exact refresh rate, for logs.
@@ -2708,6 +2749,54 @@ impl Drm {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_gpu_with_a_display_wins_over_an_empty_primary() {
+        use std::path::{Path, PathBuf};
+        let root = std::env::temp_dir().join(format!("sash-gpu-pick-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir(&root).unwrap();
+        struct Gone(PathBuf);
+        impl Drop for Gone {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let drm = Gone(root);
+        for (name, status) in [
+            ("card0-HDMI-A-1", "connected"),
+            ("card1-HDMI-A-2", "disconnected"),
+            ("card1-Writeback-1", "unknown"),
+        ] {
+            std::fs::create_dir(drm.0.join(name)).unwrap();
+            std::fs::write(drm.0.join(name).join("status"), format!("{status}\n")).unwrap();
+        }
+        let (card0, card1) = (
+            PathBuf::from("/dev/dri/card0"),
+            PathBuf::from("/dev/dri/card1"),
+        );
+        let connected = |gpu: &Path| super::has_connected_display(&drm.0, gpu);
+        assert!(connected(&card0));
+        assert!(!connected(&card1));
+        let all = [card0.clone(), card1.clone()];
+        // The iGPU the firmware booted on has nothing plugged in: the card does.
+        assert_eq!(
+            super::pick_gpu(Some(card1.clone()), &all, connected),
+            Some(card0.clone())
+        );
+        // A primary with a display keeps it.
+        assert_eq!(
+            super::pick_gpu(Some(card0.clone()), &all, connected),
+            Some(card0.clone())
+        );
+        // Nothing connected anywhere: the primary as before (it then says why).
+        assert_eq!(
+            super::pick_gpu(Some(card1.clone()), &all, |_| false),
+            Some(card1.clone())
+        );
+        assert_eq!(super::pick_gpu(None, &all, |_| false), Some(card0));
+        assert_eq!(super::pick_gpu(None, &[], |_| false), None);
+    }
+
     use super::{Gamma, GammaStep, gamma_step, master_gone, validate};
 
     /// Night light's ramp: set once per change, between flips; nothing after it is on

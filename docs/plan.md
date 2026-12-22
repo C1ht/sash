@@ -6945,3 +6945,15 @@ Steps N0 to N4 on the branch, one commit each (CLAUDE.md "Notifications redesign
   More menu grows the surface rather than being a popup; Now playing cannot Raise a
   player with no window (no MPRIS Raise call); pile edges are not blurred; light values
   are PROPOSALs.
+
+## Choosing the GPU (owner, 2026-12-22), as built
+
+- On a machine with an AMD iGPU and an NVIDIA card, udev's primary GPU is the iGPU
+  (`boot_vga=1`). Once the kernel numbered the cards the other way round (amdgpu card1,
+  nvidia card0), sash-wm drove the iGPU, found no connected connector and exited with
+  "no connected display" at every login, while the monitor sat on the NVIDIA card's
+  HDMI.
+- `choose_gpu` keeps the primary only when one of its connectors reports `connected`
+  in `/sys/class/drm/cardN-*/status`; else it takes the first GPU on the seat that
+  does; else the primary (or the first GPU), which then says why it stops. Still one
+  GPU is driven. Test: `the_gpu_with_a_display_wins_over_an_empty_primary`.

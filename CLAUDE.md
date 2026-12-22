@@ -2947,6 +2947,11 @@ change this file without the owner's approval.
   displays only; the plain monitor.* keys stay the primary's alias until M4; the plain
   values move to the primary's connector at the first start.
 - The login screen is on the primary; other outputs show its wallpaper.
+- The GPU (owner, 2026-12-22): udev's primary GPU (the one the firmware booted on) only
+  when a display is connected to it; else the first GPU with a connected display (sysfs
+  connector status); else the primary as before. An iGPU with nothing plugged in no
+  longer stops Sash with "no connected display" when the kernel numbers the cards the
+  other way round.
 - SASH_DEBUG_REJECT_MODES takes CONNECTOR:WxH@R (debug builds only).
 - Not built: the Displays arrangement editor (M4, design values first), screen capture of
   non-primary outputs, a second GPU. Not verified on hardware until
