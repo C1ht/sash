@@ -10,6 +10,7 @@ use sash_text::ClientText;
 use sash_ui::{
     Align, IconRaster, Input, Insets, Key, Node, NodeId, Paint, Pointer, Rect, Size, Text,
     TextStyle, Ui, UiEvent,
+    anim::TRAVEL,
     icon::IconSource,
     theme::{Overlay, Surface, TextLevel, Theme},
 };
@@ -39,6 +40,47 @@ pub enum PopupEvent {
     Activate(u64),
     Menu(u64),
     Close,
+}
+
+/// Where the tray's icons were drawn before a change (the dock's or the popup's).
+pub type Drawn = Vec<(NodeId, u64, Rect)>;
+
+pub fn drawn(ui: &Ui, icons: impl Iterator<Item = (NodeId, u64)>) -> Drawn {
+    icons
+        .filter_map(|(n, key)| Some((n, key, ui.drawn_rect(n)?)))
+        .collect()
+}
+
+/// Rearranging glides, as the dock's tiles do (owner, 2026-12-22): an icon that has
+/// another place now is drawn from where it was, and one just dropped from `landed` (its
+/// middle, the pointer). An icon still on the same node keeps the glide it has.
+pub fn glide(
+    ui: &mut Ui,
+    icons: impl Iterator<Item = (NodeId, u64)>,
+    before: &Drawn,
+    landed: Option<(u64, (f64, f64))>,
+    now: std::time::Duration,
+) {
+    for (node, key) in icons {
+        let Some(place) = ui.tree().get(node).map(|n| n.rect()) else {
+            continue;
+        };
+        let from = match landed.filter(|(k, _)| *k == key) {
+            Some((_, (x, y))) => Rect::new(
+                x.round() as i32 - place.w / 2,
+                y.round() as i32 - place.h / 2,
+                place.w,
+                place.h,
+            ),
+            None => match before.iter().find(|(_, k, _)| *k == key) {
+                Some((old, _, from)) if *old != node => *from,
+                _ => continue,
+            },
+        };
+        if (from.x, from.y) != (place.x, place.y) {
+            ui.slide_from(node, from, now, TRAVEL);
+        }
+    }
 }
 
 /// Icons to a row for `n` places.
@@ -142,6 +184,31 @@ impl Popup {
     fn focused(&self) -> Option<u64> {
         let focused = self.ui.focused()?;
         self.cells.iter().find(|(n, _)| *n == focused)?.1
+    }
+
+    fn icons(&self) -> impl Iterator<Item = (NodeId, u64)> + use<> {
+        let icons: Vec<_> = self
+            .cells
+            .iter()
+            .filter_map(|(n, k)| Some((*n, (*k)?)))
+            .collect();
+        icons.into_iter()
+    }
+
+    /// Where the icons are drawn now, for [`Popup::glide`] after a change.
+    pub fn drawn(&self) -> Drawn {
+        drawn(&self.ui, self.icons())
+    }
+
+    /// The icons that changed place glide there ([`glide`]).
+    pub fn glide(
+        &mut self,
+        before: &Drawn,
+        landed: Option<(u64, (f64, f64))>,
+        now: std::time::Duration,
+    ) {
+        let icons = self.icons();
+        glide(&mut self.ui, icons, before, landed, now);
     }
 
     /// The icons' keys in order (tests).
@@ -352,6 +419,46 @@ mod tests {
         assert_eq!(p.slot(100.0, 60.0, 6), 5);
         assert_eq!(p.slot(-9.0, 999.0, 5), 4, "past the end: the last");
         assert_eq!(popup(2, Some(1)).keys(), [Some(1), None, Some(2)]);
+    }
+
+    #[test]
+    fn icons_glide_to_a_new_place() {
+        let ms = std::time::Duration::from_millis;
+        let mut p = popup(4, None);
+        let at = |p: &Popup, key: u64| {
+            let icon = p.drawn().into_iter().find(|(_, k, _)| *k == key).unwrap();
+            (icon.2.x, icon.2.y)
+        };
+        let old: Vec<_> = (1..=4).map(|k| at(&p, k)).collect();
+        let cells = |keys: &[u64]| {
+            keys.iter()
+                .map(|key| Cell {
+                    key: *key,
+                    icon: Rc::new(Flat([1, 2, 3, 255])),
+                    name: "Example".into(),
+                })
+                .collect::<Vec<_>>()
+        };
+        // 1 is dropped on 4's place, over 4: the others move up, 4 across the rows.
+        let before = p.drawn();
+        p.set(cells(&[2, 3, 4, 1]), None);
+        p.ui.resize(144, 102);
+        p.glide(&before, Some((1, (40.0, 60.0))), ms(1000));
+        assert_eq!(p.rect(4).map(|r| (r.x, r.y)), Some(old[2]), "final at once");
+        assert_eq!(at(&p, 4), old[3], "drawn where it was");
+        assert_eq!(at(&p, 1), (23, 43), "from the pointer");
+        sash_ui::View::frame(&mut p.ui, ms(1000) + TRAVEL / 2);
+        let mid = at(&p, 2).0;
+        assert!(old[0].0 < mid && mid < old[1].0, "on its way");
+        // The same again (another icon's picture came): it goes on from there.
+        let before = p.drawn();
+        p.set(cells(&[2, 3, 4, 1]), None);
+        p.ui.resize(144, 102);
+        p.glide(&before, None, ms(1000) + TRAVEL / 2);
+        assert_eq!(at(&p, 2).0, mid);
+        sash_ui::View::frame(&mut p.ui, ms(1000) + TRAVEL * 2);
+        assert_eq!([at(&p, 2), at(&p, 3), at(&p, 4), at(&p, 1)], old[..]);
+        assert!(!p.ui.animating());
     }
 
     #[test]

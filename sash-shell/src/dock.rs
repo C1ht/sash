@@ -969,6 +969,22 @@ impl Dock {
         )
     }
 
+    /// Where the tray's icons are drawn now, for [`Dock::glide_tray`] after a change.
+    pub fn tray_drawn(&self) -> crate::tray::popup::Drawn {
+        crate::tray::popup::drawn(&self.ui, self.tray_nodes.iter().copied())
+    }
+
+    /// The tray icons that changed place glide there, one just dropped from the pointer.
+    pub fn glide_tray(
+        &mut self,
+        before: &crate::tray::popup::Drawn,
+        landed: Option<(u64, (f64, f64))>,
+        now: Duration,
+    ) {
+        let icons = self.tray_nodes.iter().copied();
+        crate::tray::popup::glide(&mut self.ui, icons, before, landed, now);
+    }
+
     /// The capsule, first in the right zone, when there is something to show: the
     /// chevron (pointing away from the screen edge), then the items. It sits
     /// ZONE_GAP from its neighbours' glyphs: the zone's spacing reaches their boxes,

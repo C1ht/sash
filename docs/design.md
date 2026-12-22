@@ -1504,6 +1504,9 @@ dimensions"; logical px at 1x)
 - Dragging: the icon at its size under the pointer; its cell in the popup white 5%,
   radius 8; the gap in the tray 21 wide, white 12%, radius 6. An icon from the dock keeps
   its own gap open until it is over another place (PROPOSAL).
+- Rearranging glides as the dock's tiles do (owner, 2026-12-22): the other icons slide out
+  of the way and the dropped one from the pointer into its place, 233 ms on the motion
+  curve, in the dock and in the popup; at once with Animations off.
 - An overlay icon: 13, over the lower right corner of the 21.
 - Motion: the popup comes and goes as sash-wm's panels do (the mockup: a fade and 8 px in
   120 ms).

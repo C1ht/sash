@@ -2091,8 +2091,18 @@ fn tray_icons_are_dragged_between_the_popup_and_the_dock() {
         // Another order in the dock, the popup still open.
         let (from, to) = (dock(&rt, 0, 0.0), dock(&rt, 3, 5.0));
         hold(&mut rt, from, to);
-        release(&mut rt);
-        pump(&mut rt, "moved", |rt| tray_keys(rt) == [5, 2, 3, 1]);
+        server.on_server(|h| h.button(BTN_LEFT, ButtonState::Released));
+        // Let go beside its place, it glides there (owner, 2026-12-22) and rests.
+        let placed = |rt: &Runtime<Shell>| {
+            let dock = rt.app().dock();
+            let drawn = dock.tray_drawn().into_iter().map(|(_, k, r)| (k, r));
+            drawn.eq(dock.tray_rects().0)
+        };
+        pump(&mut rt, "gliding", |rt| {
+            tray_keys(rt) == [5, 2, 3, 1] && !placed(rt)
+        });
+        pump(&mut rt, "at rest", |rt| placed(rt));
+        settle_shell(&mut rt);
 
         // Out of the dock, onto the popup's first place.
         // (The popup grows a column to the left and right while the icon is over it.)

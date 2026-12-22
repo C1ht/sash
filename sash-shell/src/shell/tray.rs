@@ -56,6 +56,9 @@ pub(super) struct TrayUi {
     /// Wheel motion not yet a whole notch.
     wheel: f64,
     drag: Option<TrayDrag>,
+    /// The icon just dropped, whether in the popup, and where (its surface's
+    /// coordinates): it glides into its place from there.
+    landed: Option<(u64, bool, (f64, f64))>,
 }
 
 struct TrayDrag {
@@ -89,6 +92,7 @@ impl TrayUi {
             hover: None,
             wheel: 0.0,
             drag: None,
+            landed: None,
         }
     }
 }
@@ -298,9 +302,27 @@ impl Shell {
                 name: name(item),
             })
             .collect();
+        let before = self.docks[0].dock.tray_drawn();
         self.docks[0].dock.set_tray(tiles, more, gap);
         self.refresh_dock(ctl);
+        if self.animations() {
+            let landed = self.landed(false);
+            let dock = &mut self.docks[0].dock;
+            dock.glide_tray(&before, landed, ctl.now());
+            self.flush_dock(ctl);
+        }
         self.sync_tray_popup(ctl);
+        if !self.tray_dragging() {
+            self.tray_ui.landed = None;
+        }
+    }
+
+    /// The icon just dropped in the popup (else on the dock), once the drag is over.
+    fn landed(&self, in_popup: bool) -> Option<(u64, (f64, f64))> {
+        self.tray_ui
+            .landed
+            .filter(|(_, popup, _)| *popup == in_popup && !self.tray_dragging())
+            .map(|(key, _, at)| (key, at))
     }
 
     /// Brings the open popup up to date; it closes when nothing is hidden (never during
@@ -335,15 +357,20 @@ impl Shell {
             })
             .collect();
         let (theme, glass) = (self.theme, self.glass());
+        let (animate, landed) = (self.animations(), self.landed(true));
         let Some((surface, popup)) = &mut self.tray_ui.popup else {
             return;
         };
         let surface = *surface;
+        let before = popup.drawn();
         popup.ui.set_theme(theme);
         popup.ui.set_glass(glass);
         popup.set(cells, marked);
         let size = popup.size();
         popup.ui.resize(size.0 as i32, size.1 as i32);
+        if animate {
+            popup.glide(&before, landed, ctl.now());
+        }
         popup.ui.take_damage();
         ctl.damage_all(surface);
         if size != self.tray_ui.popup_size {
@@ -782,6 +809,10 @@ impl Shell {
             Some(Over::Popup(at)) => (Place::Popup, at),
             None => return,
         };
+        if d.over != Some(Over::Arrow) {
+            let in_popup = place == Place::Popup;
+            self.tray_ui.landed = Some((d.key, in_popup, at));
+        }
         self.tray_ui
             .places
             .put(&self.tray_items, d.key, place, index);

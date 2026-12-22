@@ -7098,3 +7098,10 @@ Steps N0 to N4 on the branch, one commit each (CLAUDE.md "Notifications redesign
   gnome-keyring itself is not tried. Not tried on the owner's session.
 - Next, each asked first: K2 (the login screen and Flatpak), K3 (NetworkManager), K4 (a
   Settings page).
+
+## Tray icons glide (owner, 2026-12-22), as built
+
+- Rearranging the tray's icons glides as the dock's tiles do (`tray/popup.rs`, `glide`):
+  dragging one, the others slide out of its way; let go, it slides from the pointer into
+  its place. In the dock and in the popup, also for "Show in the dock" and "Hide in the
+  popup". Only the drawing moves; drops are judged at the final places.

@@ -568,6 +568,9 @@ change this file without the owner's approval.
   stops. A middle click, the wheel and ContextMenu are passed to the app. Places are kept
   as keyed hashes in `~/.local/state/sash/tray` (0600), never names. Details:
   docs/plan.md ("The tray popup").
+- Rearranging tray icons glides like the dock's tiles (233 ms), in the dock and in the
+  popup; only the drawing moves, the order is final at once; at once with Animations off
+  (owner, 2026-12-22).
 
 ## Files (owner, 2026-12-13)
 
