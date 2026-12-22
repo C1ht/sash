@@ -121,6 +121,8 @@ pub struct Settings {
     pub repeat_rate: u32,
     pub cursor_size: u32,
     pub pointer_speed: i8,
+    /// Mouse acceleration (owner, 2026-12-22); off: libinput's flat profile.
+    pub pointer_acceleration: bool,
     /// Percent, one of SCROLL_SPEEDS.
     pub scroll_speed: u32,
     pub natural_scrolling: bool,
@@ -241,6 +243,7 @@ impl Default for Settings {
             repeat_rate: 25,
             cursor_size: 24,
             pointer_speed: 0,
+            pointer_acceleration: true,
             scroll_speed: 100,
             natural_scrolling: false,
             tap_to_click: true,
@@ -292,7 +295,7 @@ impl Default for Settings {
 }
 
 /// Every key, in the order they are sent.
-pub const KEYS: [&str; 54] = [
+pub const KEYS: [&str; 55] = [
     "appearance",
     "accent",
     "effects.dim",
@@ -307,6 +310,7 @@ pub const KEYS: [&str; 54] = [
     "keyboard.repeat_rate",
     "cursor.size",
     "pointer.speed",
+    "pointer.acceleration",
     "pointer.scroll_speed",
     "pointer.natural_scrolling",
     "pointer.tap_to_click",
@@ -758,6 +762,7 @@ impl Settings {
             "keyboard.repeat_rate" => self.repeat_rate.to_string(),
             "cursor.size" => self.cursor_size.to_string(),
             "pointer.speed" => self.pointer_speed.to_string(),
+            "pointer.acceleration" => on_off(self.pointer_acceleration),
             "pointer.scroll_speed" => self.scroll_speed.to_string(),
             "pointer.natural_scrolling" => on_off(self.natural_scrolling),
             "pointer.tap_to_click" => on_off(self.tap_to_click),
@@ -850,6 +855,9 @@ impl Settings {
                     return Err(invalid);
                 }
                 self.pointer_speed = v;
+            }
+            "pointer.acceleration" => {
+                self.pointer_acceleration = parse_on_off(value).ok_or(invalid)?
             }
             "pointer.scroll_speed" => {
                 let v: u32 = value.parse().map_err(|_| invalid)?;
@@ -1236,6 +1244,8 @@ pub struct SettingsState {
     /// Do not disturb (DND_KEY): relayed, never stored.
     pub dnd: bool,
     bound: Vec<SashSettingsV1>,
+    /// The keymap came from the settings at least once.
+    keymap_set: bool,
     /// The writer thread (the real session; tests write at once).
     writer: Option<Writer>,
 }
@@ -1336,7 +1346,10 @@ impl Sash {
                 self.cursor_theme =
                     crate::cursor_theme::CursorTheme::at_scale(s.cursor_size, self.output_scale());
             }
-            "pointer.speed" | "pointer.natural_scrolling" | "pointer.tap_to_click" => {
+            "pointer.speed"
+            | "pointer.acceleration"
+            | "pointer.natural_scrolling"
+            | "pointer.tap_to_click" => {
                 if let Some(apply) = self.input_settings.as_mut() {
                     apply(&crate::settings::InputSettings::from(&s));
                 }
@@ -1372,9 +1385,12 @@ impl Sash {
     /// environment. A keymap that does not compile keeps the old one.
     fn apply_keymap(&mut self) {
         let s = &self.settings.values;
-        if s.keyboard_layout.is_empty() {
+        // Never set: the environment's keymap is already in use. Set and then emptied
+        // (the login screen's next user): back to it, as empty names mean it.
+        if s.keyboard_layout.is_empty() && !self.settings.keymap_set {
             return;
         }
+        self.settings.keymap_set = true;
         let (layout, variant) = (s.keyboard_layout.clone(), s.keyboard_variant.clone());
         let Some(keyboard) = self.seat.get_keyboard() else {
             return;
@@ -1478,6 +1494,8 @@ pub type ApplyInput = Box<dyn FnMut(&InputSettings)>;
 pub struct InputSettings {
     /// -1 to 1.
     pub speed: f64,
+    /// Mice only; off: the flat profile.
+    pub acceleration: bool,
     pub natural_scrolling: bool,
     pub tap_to_click: bool,
 }
@@ -1486,6 +1504,7 @@ impl From<&Settings> for InputSettings {
     fn from(s: &Settings) -> Self {
         Self {
             speed: f64::from(s.pointer_speed) / 4.0,
+            acceleration: s.pointer_acceleration,
             natural_scrolling: s.natural_scrolling,
             tap_to_click: s.tap_to_click,
         }
@@ -1508,7 +1527,7 @@ impl GlobalDispatch<SashSettingsV1, ()> for Sash {
     }
 
     fn can_view(client: Client, _: &()) -> bool {
-        crate::trust::first_party(&client)
+        crate::trust::settings_allowed(&client)
     }
 }
 
@@ -1617,6 +1636,8 @@ fn may_set(role: Option<Role>, key: &str) -> bool {
             SHELL_KEYS.contains(&key)
                 || (crate::brightness::is_key(key) && key != crate::brightness::READ_KEY)
         }
+        // The chosen user's keyboard layout; nothing is saved in greeter mode.
+        Some(Role::Greeter) => GREETER_KEYS.contains(&key),
         Some(Role::Gallery) => GALLERY_KEYS.contains(&key),
         _ => false,
     }
@@ -1624,6 +1645,9 @@ fn may_set(role: Option<Role>, key: &str) -> bool {
 
 /// The settings the shell may change.
 const SHELL_KEYS: [&str; 2] = ["appearance", DND_KEY];
+
+/// The settings the login screen may change (owner, 2026-12-22).
+const GREETER_KEYS: [&str; 2] = ["keyboard.layout", "keyboard.variant"];
 
 /// The settings Gallery may change.
 const GALLERY_KEYS: [&str; 1] = ["wallpaper"];

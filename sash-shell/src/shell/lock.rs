@@ -680,7 +680,7 @@ impl Shell {
             date: now.map(|t| t.day_and_month()).unwrap_or_default(),
             time: now.map(|t| t.time()).unwrap_or_default(),
             status: Status {
-                layout: keyboard_layout(),
+                layout: self.keyboard_layout(),
                 wifi: self
                     .wifi
                     .as_ref()
@@ -968,10 +968,19 @@ impl Shell {
     }
 }
 
-/// The keyboard layout's short name ("EN" from XKB_DEFAULT_LAYOUT=us is not guessed:
-/// the layout's own code, upper case, at most 3 letters); None when not set.
-fn keyboard_layout() -> Option<String> {
-    let layout = std::env::var("XKB_DEFAULT_LAYOUT").ok()?;
+impl Shell {
+    /// The layout in use: the setting, else the environment's, as sash-wm picks it.
+    fn keyboard_layout(&self) -> Option<String> {
+        match self.settings.get("keyboard.layout") {
+            Some(layout) if !layout.is_empty() => layout_code(layout),
+            _ => layout_code(&std::env::var("XKB_DEFAULT_LAYOUT").ok()?),
+        }
+    }
+}
+
+/// A keyboard layout's short name ("EN" for us is not guessed: the first layout's own
+/// code, upper case, at most 3 letters); None when there is none.
+pub(crate) fn layout_code(layout: &str) -> Option<String> {
     let first = layout.split(',').next()?.trim();
     let code: String = first
         .chars()
@@ -986,6 +995,18 @@ fn keyboard_layout() -> Option<String> {
 mod tests {
     use super::*;
     use crate::{apps::Apps, system::session};
+
+    /// The label is the layout set in Settings (it showed only the environment's).
+    #[test]
+    fn the_layout_label_follows_the_setting() {
+        let mut shell = Shell::new(Apps::from_entries(Vec::new()), None);
+        shell
+            .settings
+            .insert("keyboard.layout".into(), "dk,us".into());
+        assert_eq!(shell.lock_shown().status.layout.as_deref(), Some("DK"));
+        assert_eq!(layout_code("us").as_deref(), Some("US"));
+        assert_eq!(layout_code(""), None);
+    }
 
     /// The delay inhibitor is let go only while logind waits to sleep: a lock that
     /// ends (unlocked or refused) with no sleep waiting keeps it, so the next lid close

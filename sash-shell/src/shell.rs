@@ -50,6 +50,7 @@ mod identify;
 mod lights;
 mod lock;
 pub use lock::LockPhase;
+pub(crate) use lock::layout_code;
 mod notify;
 mod osd;
 mod portal_ui;
@@ -328,6 +329,8 @@ pub struct Shell {
     /// Where the lock screen's picture is shared with the login screen (main.rs only;
     /// None in tests), and the picture shared last.
     login_backgrounds: Option<std::path::PathBuf>,
+    /// The keyboard layout last shared with the login screen.
+    shared_keyboard: Option<crate::login_background::Keyboard>,
     shared_background: Option<String>,
     /// The preset's widgets in the places (None until the compositor sent the presets:
     /// the lock screen's own default, the music card in the centre), and its look.
@@ -774,6 +777,7 @@ impl Shell {
             lock_picture: LockPicture::default(),
             folder_turn: 0,
             login_backgrounds: None,
+            shared_keyboard: None,
             shared_background: None,
             lock_layout: None,
             lock_row: None,
@@ -1813,6 +1817,7 @@ impl Shell {
             self.damage_lock(ctl);
         }
         self.share_login_background();
+        self.share_login_keyboard();
         // The desktop's items: shown or not, in the new look and dock side.
         self.sync_desktop(ctl);
     }
@@ -1847,6 +1852,26 @@ impl Shell {
                 );
             }
         });
+    }
+
+    /// Shares the keyboard layout with the login screen when it changed, so a password
+    /// is typed there with the same keys (owner, 2026-12-22).
+    fn share_login_keyboard(&mut self) {
+        let (Some(dir), Some(layout)) = (
+            self.login_backgrounds.clone(),
+            self.settings.get("keyboard.layout").cloned(),
+        ) else {
+            return;
+        };
+        let variant = self.settings.get("keyboard.variant").cloned();
+        let keyboard = (layout, variant.unwrap_or_default());
+        if self.shared_keyboard.as_ref() == Some(&keyboard) {
+            return;
+        }
+        self.shared_keyboard = Some(keyboard.clone());
+        if let Some(uid) = crate::login_background::own_uid() {
+            crate::login_background::share_keyboard_later(dir, uid, keyboard);
+        }
     }
 
     /// Shares the lock screen's picture with the login screen through `dir` (main.rs

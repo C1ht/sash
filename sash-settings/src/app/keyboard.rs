@@ -78,6 +78,12 @@ pub(super) const POINTER_SWITCHES: [Switch; 2] = [
     },
 ];
 
+pub(super) const ACCELERATION: Switch = Switch {
+    key: "pointer.acceleration",
+    title: "Mouse acceleration",
+    detail: "The pointer goes further when the mouse moves faster",
+};
+
 pub(super) const CURSOR: Choice = Choice {
     key: "cursor.size",
     title: "Cursor size",
@@ -329,6 +335,14 @@ impl SettingsApp {
         let group = self.group(column);
         self.step_slider(group, &SPEED, "Pointer speed", devices.mouse);
         self.ui.add(group, hairline());
+        self.device_switch(
+            group,
+            &ACCELERATION,
+            ACCELERATION.title,
+            Some(ACCELERATION.detail),
+            devices.mouse,
+        );
+        self.ui.add(group, hairline());
         self.step_slider(
             group,
             &SCROLL,
@@ -385,6 +399,7 @@ pub(super) const PAGE: PageInfo = PageInfo::new(
     find("Repeat speed", "repeat rate held key"),
     find("Shortcuts", "keybinds keyboard shortcuts"),
     find("Pointer speed", "mouse touchpad"),
+    find("Mouse acceleration", "flat raw pointer games precision"),
     find("Scroll the way the content moves", "natural scrolling"),
     find("Tap to click", "touchpad"),
     find("Cursor size", "pointer large"),

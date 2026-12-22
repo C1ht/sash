@@ -406,6 +406,54 @@ fn another_user_cancels_and_starts_over() {
     server.join().unwrap();
 }
 
+/// The chosen user's shared keyboard layout is in use and named on the screen; a user
+/// who shared none gets the system's back (owner, 2026-12-22).
+#[test]
+fn the_chosen_users_keyboard_layout_is_used() {
+    let root = memory_dir("keyboard");
+    let uid = crate::login_background::own_uid().unwrap();
+    let mine = root.join(uid.to_string());
+    std::fs::create_dir_all(&mine).unwrap();
+    std::fs::write(mine.join("keyboard"), "dk\nnodeadkeys\n").unwrap();
+    for path in [&mine, &mine.join("keyboard")] {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = if path.is_dir() { 0o755 } else { 0o644 };
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+    let mut people = accounts();
+    people[0].uid = uid;
+    people[1].uid = uid.wrapping_add(1);
+    let mut g = Greeter::new(people, sessions(), None, None)
+        .with_animations(false)
+        .with_backgrounds(Some(root.clone()));
+    let mut ctl = Ctl::detached();
+    g.start(&mut ctl);
+    assert_eq!(g.keyboard, ("dk".to_owned(), "nodeadkeys".to_owned()));
+    assert_eq!(g.shown().status.layout.as_deref(), Some("DK"));
+    let surface = g.surface().expect("a surface");
+    g.event(
+        Event::Configured {
+            surface,
+            size: (1024, 640),
+        },
+        &mut ctl,
+    );
+    press(&mut g, &mut ctl, "User");
+    let bob = choice(&g, "bob");
+    g.screen.as_mut().unwrap().ui.set_focus(Some(bob));
+    g.event(
+        Event::Input {
+            surface,
+            input: Input::Key(Key::Enter),
+            now: ctl.now(),
+        },
+        &mut ctl,
+    );
+    assert_eq!(g.keyboard, Default::default(), "none shared");
+    assert_eq!(g.shown().status.layout, None);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// No greetd: the screen says so and nothing can be sent; the power buttons still work
 /// (Sleep at once, Restart after its question).
 #[test]

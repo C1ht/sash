@@ -6984,3 +6984,21 @@ Steps N0 to N4 on the branch, one commit each (CLAUDE.md "Notifications redesign
   connection cut with no process, locked and unknown identifiers; the row asking once.
   Not tested: Force quit of an X11 app end to end (the tests' X11 clients live in the test
   process, which is refused).
+
+## Keyboard layout at the lock and login screens, mouse acceleration (owner, 2026-12-22), as built
+
+- The input group was already built (docs/gpu-games-input-investigation.md, section 3.1);
+  these close three of its gaps. Not built: several layouts with a key to switch, separate
+  speeds for mice and touchpads, left-handed buttons.
+- The lock screen's layout label is `keyboard.layout`'s first layout, else the
+  environment's (it read only the environment). Typing there always used the setting.
+- The login screen uses the chosen user's layout and names it: the shell writes it to
+  `/var/lib/sash/greeter/<uid>/keyboard` (two lines, 0644, xkb names only) when it changes,
+  on a thread; the greeter reads it by the picture's trust rules and sets it through
+  `sash_settings_v1`, where its role may set the two keyboard keys and nothing else. An
+  emptied layout gives the environment's keymap back.
+- `pointer.acceleration` (on, off; default on), Settings > Keyboard and mouse: on is the
+  device's own default profile, off the flat one; never on a device that taps.
+- Tests: the label, the shared file (bad contents, taken away), the greeter picking users,
+  the greeter's rights and the keymap, acceleration on mice only (a stand-in device).
+  Not run on hardware: the real login screen, a real mouse.

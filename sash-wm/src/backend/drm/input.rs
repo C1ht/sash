@@ -18,6 +18,8 @@ pub trait InputDevice {
     fn set_natural_scroll(&mut self, enabled: bool);
     fn has_pointer_speed(&self) -> bool;
     fn set_pointer_speed(&mut self, speed: f64);
+    /// On: the device's own default profile; off: the flat one, where it has it.
+    fn set_acceleration(&mut self, on: bool);
 }
 
 /// libinput's default pointer speed (-1 to 1).
@@ -27,6 +29,7 @@ impl Default for InputSettings {
     fn default() -> Self {
         Self {
             speed: POINTER_SPEED,
+            acceleration: true,
             natural_scrolling: false,
             tap_to_click: true,
         }
@@ -57,6 +60,10 @@ fn apply(device: &mut impl InputDevice, s: &InputSettings) {
     }
     if device.has_pointer_speed() {
         device.set_pointer_speed(s.speed);
+        // Mice only: a touchpad keeps its own curve.
+        if device.tap_finger_count() == 0 {
+            device.set_acceleration(s.acceleration);
+        }
     }
 }
 
@@ -119,6 +126,18 @@ impl InputDevice for smithay::reexports::input::Device {
     fn set_pointer_speed(&mut self, speed: f64) {
         let _ = self.config_accel_set_speed(speed);
     }
+
+    fn set_acceleration(&mut self, on: bool) {
+        use smithay::reexports::input::AccelProfile;
+        let profile = if on {
+            self.config_accel_default_profile()
+        } else {
+            Some(AccelProfile::Flat)
+        };
+        if let Some(profile) = profile.filter(|p| self.config_accel_profiles().contains(p)) {
+            let _ = self.config_accel_set_profile(profile);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -132,6 +151,7 @@ mod tests {
         natural: Option<bool>,
         speed: Option<f64>,
         tap: Option<bool>,
+        acceleration: Option<bool>,
     }
 
     impl InputDevice for Fake {
@@ -156,6 +176,9 @@ mod tests {
         fn set_pointer_speed(&mut self, speed: f64) {
             self.speed = Some(speed);
         }
+        fn set_acceleration(&mut self, on: bool) {
+            self.acceleration = Some(on);
+        }
     }
 
     #[test]
@@ -166,12 +189,41 @@ mod tests {
             tap_fingers: 3,
             natural: Some(true),
             speed: Some(0.7),
-            tap: None,
+            ..Fake::default()
         };
         assert!(devices.added(&mut touchpad));
         assert_eq!(touchpad.tap, Some(true), "tap-to-click on");
         assert_eq!(touchpad.natural, Some(false), "natural scrolling off");
         assert_eq!(touchpad.speed, Some(POINTER_SPEED));
+    }
+
+    /// Mouse acceleration (owner, 2026-12-22): on by default, changed on every mouse
+    /// and on those plugged in later, never on a touchpad.
+    #[test]
+    fn acceleration_is_for_mice_only() {
+        let mouse = |name| Fake {
+            name,
+            speed: Some(0.0),
+            ..Fake::default()
+        };
+        let mut touchpad = Fake {
+            tap_fingers: 3,
+            ..mouse("event7")
+        };
+        let mut devices = Devices::default();
+        let mut first = mouse("event5");
+        devices.added(&mut first);
+        assert_eq!(first.acceleration, Some(true));
+        devices.set(InputSettings {
+            acceleration: false,
+            ..InputSettings::default()
+        });
+        assert_eq!(devices.known["event5"].acceleration, Some(false));
+        let mut later = mouse("event6");
+        devices.added(&mut later);
+        assert_eq!(later.acceleration, Some(false));
+        devices.added(&mut touchpad);
+        assert_eq!(touchpad.acceleration, None);
     }
 
     #[test]

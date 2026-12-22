@@ -258,8 +258,14 @@ pub fn shell_only(client: &Client) -> bool {
     role_of(client) == Some(Role::Shell)
 }
 
-/// A global filter for layer-shell: the shell, and the login screen in greeter mode
-/// (its only privileged global).
+/// A global filter for the settings: the first-party programs, and the login screen in
+/// greeter mode, which sees the defaults and may set only the keyboard layout
+/// (settings.rs, `may_set`; owner, 2026-12-22).
+pub fn settings_allowed(client: &Client) -> bool {
+    first_party(client) || role_of(client) == Some(Role::Greeter)
+}
+
+/// A global filter for layer-shell: the shell, and the login screen in greeter mode.
 pub fn layer_shell_allowed(client: &Client) -> bool {
     matches!(role_of(client), Some(Role::Shell | Role::Greeter))
 }

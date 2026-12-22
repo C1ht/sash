@@ -862,6 +862,10 @@ change this file without the owner's approval.
   greeter takes it only from a folder and file owned by that uid), else a built-in
   wallpaper; the lock screen's power buttons.
 - User names, passwords and PAM messages are client text: never logged or recorded.
+- The keyboard layout there is the chosen user's (owner, 2026-12-22): their shell keeps the
+  layout and variant in the same folder as the picture (`keyboard`, trusted by the same
+  rules); none shared, the system's. For this the greeter sees `sash_settings_v1` (the
+  defaults) and may set only `keyboard.layout` and `keyboard.variant`; nothing is saved.
 - Tests use a fake greetd socket; the first real run is the owner's. Claude never
   enables or disables a login service. A `sash.desktop` session file comes with it.
 
@@ -3232,6 +3236,8 @@ change this file without the owner's approval.
   - scroll speed, `pointer.scroll_speed` (50, 75, 100, 150, 200, 300 percent; default
     100; owner, 2026-12-19): sash-wm scales every client's scrolling (wheel and
     touchpad), Sash's apps, other apps and X11 apps alike; mod+scroll reads it unscaled
+  - mouse acceleration, `pointer.acceleration` (on, off; default on; owner, 2026-12-22):
+    off is libinput's flat profile, for mice only (a touchpad keeps its own curve)
   - the screen reader, `accessibility.screen_reader` (on, off; default off; owner,
     2026-12-20, "Accessibility")
   - notification sounds, `notifications.sounds` (on, off; default on; owner, 2026-12-20,

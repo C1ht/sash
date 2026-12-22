@@ -540,6 +540,16 @@ fn the_shell_follows_the_scale() {
         });
         let has_lock = ask(&server, |h| h.server.state.session_lock.has_surface());
         assert!(has_lock, "the lock surface");
+        // Nothing is presented here, so `locked` can come before the lock surface's first
+        // picture: wait for that picture.
+        pump(&mut rt, "the lock screen's first picture", &|_| {
+            ask(&server, |h| {
+                let surfaces = &h.server.state.session_lock.surfaces;
+                surfaces
+                    .iter()
+                    .all(|l| committed(&l.surface).buffer.is_some())
+            })
+        });
         shell_surfaces_exact(&server, 1.25, "locked");
         object.set("monitor.trial".into(), "revert".into());
         app.roundtrip();

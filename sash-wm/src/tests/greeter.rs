@@ -26,7 +26,7 @@ fn client(stream: std::os::unix::net::UnixStream) -> TestClient {
 
 /// The login screen gets layer-shell (its surface) and nothing else privileged: no
 /// sash_shell_v1 (it could start Settings or Files), no window list, no session lock,
-/// no settings and no blur.
+/// no blur; the settings only for the keyboard layout (the next test).
 #[test]
 fn the_greeter_sees_layer_shell_and_nothing_else_privileged() {
     let mut harness = Harness::new();
@@ -42,7 +42,6 @@ fn the_greeter_sees_layer_shell_and_nothing_else_privileged() {
             "sash_shell_v1",
             "ext_foreign_toplevel_list_v1",
             "ext_session_lock_manager_v1",
-            "sash_settings_v1",
             "sash_blur_v1",
             "sash_text_editor_v1",
             "sash_gallery_v1",
@@ -51,6 +50,49 @@ fn the_greeter_sees_layer_shell_and_nothing_else_privileged() {
         ] {
             assert!(!sees(name), "the greeter does not see {name}");
         }
+    });
+}
+
+/// The login screen may set the keyboard layout (the chosen user's) and no other
+/// setting; the keymap follows, and an empty layout gives the system's back (owner,
+/// 2026-12-22).
+#[test]
+fn the_greeter_sets_only_the_keyboard_layout() {
+    let mut harness = Harness::new();
+    harness.server.state.enter_greeter_mode(None);
+    let connection = harness
+        .server
+        .state
+        .privileged_connection_for_tests_as(Role::Greeter);
+    // KEY_SEMICOLON: ae on a Danish keyboard.
+    fn key(h: &mut Harness) -> char {
+        use smithay::input::keyboard::Keycode;
+        let keyboard = h.server.state.seat.get_keyboard().expect("a keyboard");
+        keyboard.with_xkb_state(&mut h.server.state, |xkb| {
+            let xkb = xkb.xkb().lock().expect("xkb");
+            // SAFETY: the state is only read, under its lock.
+            let state = unsafe { xkb.state() };
+            let sym = state.key_get_one_sym(Keycode::new(39 + 8));
+            sym.key_char().unwrap_or(' ')
+        })
+    }
+    let system = key(&mut harness);
+    harness.run_with_remote(move |server| {
+        let mut c = client(connection);
+        let settings = c.events.settings.object.clone().expect("the settings");
+        settings.set("keyboard.layout".into(), "dk".into());
+        settings.set("pointer.speed".into(), "4".into());
+        settings.set("wallpaper".into(), "/a.png".into());
+        c.roundtrip();
+        server.on_server(|h| {
+            assert_eq!(key(h), '\u{e6}');
+            let s = &h.server.state.settings.values;
+            assert_eq!(s.get("pointer.speed").as_deref(), Some("0"));
+            assert_eq!(s.get("wallpaper").as_deref(), Some(""));
+        });
+        settings.set("keyboard.layout".into(), String::new());
+        c.roundtrip();
+        server.on_server(move |h| assert_eq!(key(h), system));
     });
 }
 

@@ -124,6 +124,8 @@ pub struct Greeter {
     paper: Option<Paper>,
     /// Where users' lock screen pictures are shared (main.rs only; None in tests).
     backgrounds: Option<PathBuf>,
+    /// The chosen user's keyboard layout as their shell shared it; empty: the system's.
+    keyboard: crate::login_background::Keyboard,
     pictures: Option<Receiver<(usize, Art)>>,
     /// Asks AccountsService for pictures (main.rs only; never in tests).
     fetch_pictures: bool,
@@ -174,6 +176,7 @@ impl Greeter {
             message: None,
             paper: None,
             backgrounds: None,
+            keyboard: Default::default(),
             pictures: None,
             fetch_pictures: false,
             last_input: Duration::ZERO,
@@ -237,6 +240,7 @@ impl Greeter {
         // Nothing to wake from: the password view first.
         screen.set_mode(Mode::Active, ctl.now());
         self.screen = Some(screen);
+        self.use_keyboard(ctl);
         self.open_screen(ctl);
         self.last_input = ctl.now();
         ctl.timer(IDLE_TIMER, IDLE_AFTER);
@@ -370,7 +374,10 @@ impl Greeter {
         Shown {
             date,
             time,
-            status: Status::default(),
+            status: Status {
+                layout: crate::shell::layout_code(&self.keyboard.0),
+                ..Status::default()
+            },
             notes: Vec::new(),
             initial: String::new(),
             message: self.message.clone(),
@@ -562,10 +569,33 @@ impl Greeter {
         }
     }
 
+    /// The chosen user's keyboard layout, so their password is typed with the keys they
+    /// know (owner, 2026-12-22). None shared: the system's.
+    fn use_keyboard(&mut self, ctl: &mut Ctl) {
+        let keyboard = self
+            .backgrounds
+            .as_deref()
+            .zip(self.account())
+            .and_then(|(dir, a)| crate::login_background::find_keyboard(dir, a.uid))
+            .unwrap_or_default();
+        if keyboard == self.keyboard {
+            return;
+        }
+        // The variant belongs to a layout: never the old one's with the new layout.
+        ctl.set_setting("keyboard.variant", "");
+        ctl.set_setting("keyboard.layout", &keyboard.0);
+        if !keyboard.1.is_empty() {
+            ctl.set_setting("keyboard.variant", &keyboard.1);
+        }
+        self.keyboard = keyboard;
+        self.refresh(ctl);
+    }
+
     /// Another user picked: a new session for them.
     fn user_picked(&mut self, ctl: &mut Ctl) {
         self.early = None;
         self.message = None;
+        self.use_keyboard(ctl);
         if let Some(screen) = &mut self.screen {
             screen.set_prompt(true, None);
         }

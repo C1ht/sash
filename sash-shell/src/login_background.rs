@@ -24,6 +24,7 @@ use std::{
     io::{self, Write},
     os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
+    sync::{Mutex, PoisonError},
 };
 
 /// The shared folder.
@@ -94,7 +95,11 @@ fn own_folder(dir: &Path, uid: u32) -> io::Result<Option<PathBuf>> {
         Ok(m) if m.is_dir() && m.uid() == uid => {}
         Ok(_) => return Err(io::Error::other("the folder is not the user's own")),
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            fs::create_dir(&mine)?;
+            // The layout and the picture are shared on threads of their own.
+            match fs::create_dir(&mine) {
+                Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e),
+                _ => {}
+            }
             fs::set_permissions(&mine, fs::Permissions::from_mode(0o755))?;
         }
         Err(e) => return Err(e),
@@ -105,7 +110,12 @@ fn own_folder(dir: &Path, uid: u32) -> io::Result<Option<PathBuf>> {
 /// Writes `bytes` as `mine`/background.`kind` (through a file in the user's own folder,
 /// renamed into place).
 fn keep(mine: &Path, bytes: &[u8], kind: &str) -> io::Result<()> {
-    let tmp = mine.join(".background.tmp");
+    write(mine, bytes, &format!("background.{kind}"))
+}
+
+/// Writes `name` in the user's folder, 0644, through a temporary file of its own.
+fn write(mine: &Path, bytes: &[u8], name: &str) -> io::Result<()> {
+    let tmp = mine.join(format!(".{name}.tmp"));
     {
         let mut file = fs::OpenOptions::new()
             .write(true)
@@ -117,7 +127,7 @@ fn keep(mine: &Path, bytes: &[u8], kind: &str) -> io::Result<()> {
         file.sync_all()?;
     }
     fs::set_permissions(&tmp, fs::Permissions::from_mode(0o644))?;
-    fs::rename(&tmp, mine.join(format!("background.{kind}")))
+    fs::rename(&tmp, mine.join(name))
 }
 
 /// Only one picture: the others go.
@@ -138,17 +148,87 @@ fn only(mine: &Path, kind: Option<&str>) -> io::Result<()> {
 /// folder and the file belong to `uid`, are not symbolic links, and nobody else can
 /// write them.
 pub fn find(dir: &Path, uid: u32) -> Option<PathBuf> {
+    KINDS
+        .iter()
+        .find_map(|k| trusted(dir, uid, &format!("background.{k}"), MAX_BYTES))
+}
+
+/// `name` in `uid`'s folder, when both are that user's own, nobody else may write them,
+/// and the file is a regular one of at most `max` bytes.
+fn trusted(dir: &Path, uid: u32, name: &str, max: u64) -> Option<PathBuf> {
     let mine = dir.join(uid.to_string());
     let m = fs::symlink_metadata(&mine).ok()?;
     if !m.is_dir() || m.uid() != uid || m.mode() & 0o022 != 0 {
         return None;
     }
-    KINDS.iter().find_map(|k| {
-        let path = mine.join(format!("background.{k}"));
-        let m = fs::symlink_metadata(&path).ok()?;
-        (m.is_file() && m.uid() == uid && m.mode() & 0o022 == 0 && m.len() <= MAX_BYTES)
-            .then_some(path)
-    })
+    let path = mine.join(name);
+    let m = fs::symlink_metadata(&path).ok()?;
+    (m.is_file() && m.uid() == uid && m.mode() & 0o022 == 0 && m.len() <= max).then_some(path)
+}
+
+/// A layout and its variant (xkb names; both empty: the system's).
+pub type Keyboard = (String, String);
+
+/// The keyboard layout's file in the user's folder: the layout and the variant, a line
+/// each (owner, 2026-12-22: a password is typed with the user's own layout).
+const KEYBOARD: &str = "keyboard";
+
+/// An xkb name as sash-wm takes it (settings.rs).
+fn xkb_name(name: &str) -> bool {
+    name.len() <= 64
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '_' | ',' | '-'))
+}
+
+/// Shares the user's keyboard layout with the login screen; an empty layout takes it
+/// away. On a thread of its own (it is synced); the newest of several is what stays.
+pub fn share_keyboard_later(dir: PathBuf, uid: u32, keyboard: Keyboard) {
+    static NEXT: Mutex<Option<Keyboard>> = Mutex::new(None);
+    static WRITING: Mutex<()> = Mutex::new(());
+    *NEXT.lock().unwrap_or_else(PoisonError::into_inner) = Some(keyboard);
+    std::thread::spawn(move || {
+        let _one = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
+        let next = NEXT.lock().unwrap_or_else(PoisonError::into_inner).take();
+        if let Some(keyboard) = next
+            && let Err(err) = share_keyboard(&dir, uid, &keyboard)
+        {
+            eprintln!(
+                "sash-shell: the login screen's keyboard layout was not shared ({})",
+                err.kind()
+            );
+        }
+    });
+}
+
+fn share_keyboard(dir: &Path, uid: u32, (layout, variant): &Keyboard) -> io::Result<()> {
+    let Some(mine) = own_folder(dir, uid)? else {
+        return Ok(());
+    };
+    let path = mine.join(KEYBOARD);
+    if layout.is_empty() {
+        return match fs::remove_file(&path) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        };
+    }
+    write(
+        &mine,
+        &format!("{layout}\n{variant}\n").into_bytes(),
+        KEYBOARD,
+    )
+}
+
+/// User `uid`'s keyboard layout, by `find`'s rules; None when there is none to trust.
+pub fn find_keyboard(dir: &Path, uid: u32) -> Option<Keyboard> {
+    let path = trusted(dir, uid, KEYBOARD, 256)?;
+    let text = fs::read_to_string(path).ok()?;
+    let mut lines = text.lines();
+    let keyboard = (
+        lines.next()?.to_owned(),
+        lines.next().unwrap_or_default().to_owned(),
+    );
+    (!keyboard.0.is_empty() && xkb_name(&keyboard.0) && xkb_name(&keyboard.1)).then_some(keyboard)
 }
 
 #[cfg(test)]
@@ -189,6 +269,35 @@ mod tests {
         // None: the picture goes.
         share(&shared, uid, Path::new("")).unwrap();
         assert_eq!(find(&shared, uid), None);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_keyboard_layout_is_shared_found_and_taken_away() {
+        let root = temp("keyboard");
+        let shared = root.join("greeter");
+        fs::create_dir(&shared).unwrap();
+        let uid = own_uid().unwrap();
+        let keyboard = |l: &str, v: &str| (l.to_owned(), v.to_owned());
+        share_keyboard(&shared, uid, &keyboard("dk", "nodeadkeys")).unwrap();
+        assert_eq!(
+            find_keyboard(&shared, uid),
+            Some(keyboard("dk", "nodeadkeys"))
+        );
+        assert_eq!(find(&shared, uid), None, "no picture");
+        share_keyboard(&shared, uid, &keyboard("us", "")).unwrap();
+        assert_eq!(find_keyboard(&shared, uid), Some(keyboard("us", "")));
+        let file = shared.join(uid.to_string()).join(KEYBOARD);
+        for bad in ["", "\n", "../x\n", "dk\nx y\n", "DK\n", &"a".repeat(300)] {
+            fs::write(&file, bad).unwrap();
+            assert_eq!(find_keyboard(&shared, uid), None, "{bad:?}");
+        }
+        share_keyboard(&shared, uid, &keyboard("", "")).unwrap();
+        assert!(!file.exists());
+        share_keyboard(&shared, uid, &keyboard("", "")).unwrap();
+        // Nothing without the shared folder.
+        share_keyboard(&root.join("missing"), uid, &keyboard("dk", "")).unwrap();
+        assert!(!root.join("missing").exists());
         let _ = fs::remove_dir_all(&root);
     }
 

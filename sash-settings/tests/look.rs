@@ -94,6 +94,7 @@ fn defaults() -> SettingsApp {
         ("keyboard.repeat_delay", "600"),
         ("keyboard.repeat_rate", "25"),
         ("pointer.speed", "0"),
+        ("pointer.acceleration", "on"),
         ("pointer.scroll_speed", "100"),
         ("pointer.natural_scrolling", "off"),
         ("pointer.tap_to_click", "on"),
