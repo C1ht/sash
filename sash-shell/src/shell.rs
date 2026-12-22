@@ -47,6 +47,7 @@ mod cast;
 mod desktop;
 mod docks;
 mod drives;
+mod emoji;
 mod identify;
 mod keyring;
 mod lights;
@@ -402,6 +403,8 @@ pub struct Shell {
     chiming: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// The polkit agent and its prompt (auth.rs).
     auth: auth::AuthState,
+    /// The emoji picker, while it is open (emoji.rs).
+    emoji: Option<emoji::Open>,
     /// The keyring's dialog (keyring.rs).
     keyring: keyring::KeyringState,
     /// The prompt's surface size, once configured.
@@ -726,6 +729,7 @@ impl Shell {
             media_seen: false,
             chiming: Default::default(),
             auth: auth::AuthState::default(),
+            emoji: None,
             keyring: keyring::KeyringState::default(),
             auth_size: None,
             lock: lock::LockState::default(),
@@ -1737,6 +1741,7 @@ impl Shell {
         self.restyle_banners(ctl);
         self.restyle_auth(ctl);
         self.restyle_keyring(ctl);
+        self.restyle_emoji(ctl);
         if autohide != self.dock_autohide {
             // Hiding by itself it reserves nothing, and its edge strip brings it back;
             // else it reserves its zone again and stays.
@@ -3293,6 +3298,8 @@ impl App for Shell {
             s.prompt.ui.draw(canvas);
         } else if let Some(ui) = self.keyring_ui(surface) {
             ui.draw(canvas);
+        } else if let Some(open) = self.emoji.as_mut().filter(|o| o.surface == surface) {
+            open.picker.ui.draw(canvas);
         } else if let Some(s) = self
             .shots
             .selector
@@ -3367,6 +3374,10 @@ impl App for Shell {
                 .surface
                 .as_ref()
                 .is_some_and(|(s, d)| *s == surface && d.ui.animating())
+            || self
+                .emoji
+                .as_ref()
+                .is_some_and(|o| o.surface == surface && o.picker.ui.animating())
             || (Some(surface) == self.wallpaper_surface && self.desktop_animating())
     }
 
@@ -3406,6 +3417,8 @@ impl App for Shell {
         }
         let ui = if let Some(k) = self.dock_index(surface) {
             &mut self.docks[k].dock.ui
+        } else if let Some(open) = self.emoji.as_mut().filter(|o| o.surface == surface) {
+            &mut open.picker.ui
         } else if Some(surface) == self.launcher_surface {
             &mut self.launcher.ui
         } else if Some(surface) == self.menu_surface
@@ -3766,6 +3779,8 @@ impl Shell {
                     self.consent_configured(size);
                 } else if Some(surface) == self.keyring_surface() {
                     self.keyring_configured(size);
+                } else if Some(surface) == self.emoji_surface() {
+                    self.emoji_configured(size, ctl);
                 } else if Some(surface) == self.cast_picker_surface() {
                     self.cast_picker_configured(size);
                 } else if self.is_screenshot_surface(surface) {
@@ -3834,6 +3849,9 @@ impl Shell {
                 }
                 if Some(surface) == self.keyring_surface() {
                     self.keyring_closed(ctl);
+                }
+                if Some(surface) == self.emoji_surface() {
+                    self.emoji_closed(ctl);
                 }
                 if Some(surface) == self.cast_picker_surface() {
                     self.cast_picker_closed(ctl);
@@ -4008,6 +4026,12 @@ impl Shell {
                     self.consent_input(input, now, ctl);
                 } else if Some(surface) == self.keyring_surface() {
                     self.keyring_input(input, now, ctl);
+                } else if Some(surface) == self.emoji_surface() {
+                    let released = matches!(input, Input::Pointer(Pointer::Release { .. }));
+                    self.emoji_input(input, self.press_modifiers, ctl);
+                    if released {
+                        self.press_modifiers = sash_ui::Modifiers::default();
+                    }
                 } else if Some(surface) == self.cast_picker_surface() {
                     self.cast_picker_input(input, now, ctl);
                 } else if self.is_screenshot_surface(surface) {
@@ -4216,6 +4240,13 @@ impl Shell {
                         self.refresh_note_hold(ctl);
                     }
                     ShellEvent::ToggleLauncher { .. } => self.toggle_launcher(ctl),
+                    ShellEvent::EmojiShow { display, way, at } => {
+                        self.emoji_show(display, way, at, ctl)
+                    }
+                    ShellEvent::EmojiHide => self.emoji_hide(ctl),
+                    ShellEvent::EmojiKey(input, modifiers) => {
+                        self.emoji_input(input, modifiers, ctl)
+                    }
                     ShellEvent::Dismissed { surface } => {
                         if self.tray_popup_surface() == Some(surface) {
                             self.close_tray_popup(ctl);
@@ -4272,6 +4303,9 @@ impl Shell {
                 }
                 if tag == account::LOG_OUT_TIMER {
                     self.log_out_timer(ctl);
+                }
+                if tag == emoji::LABEL_TIMER || tag == emoji::HOLD_TIMER {
+                    self.emoji_timer(ctl);
                 }
                 if tag == TRAY_LABEL_TIMER {
                     self.tray_label_timer(ctl);

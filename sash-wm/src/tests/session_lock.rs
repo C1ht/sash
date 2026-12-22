@@ -206,6 +206,8 @@ fn code_of(sym: smithay::input::keyboard::Keysym) -> u32 {
         K::q => Q,
         K::c => C,
         K::e => 18,
+        // KEY_DOT.
+        K::period => 52,
         K::d => 32,
         K::s => super::harness::keys::S,
         K::Return => ENTER,

@@ -23,10 +23,11 @@
 //!
 //! App ids are client text: never logged or recorded.
 
-#[allow(unused_imports)]
 use super::system::*;
 #[allow(unused_imports)]
 use super::*;
+#[allow(unused_imports)]
+use sash_shell::emoji::store::{Cleared, Store};
 
 use super::jobs::Ask;
 use crate::probe::{Encryption, Firewall, Grant, Resource};
@@ -62,6 +63,8 @@ struct Kind {
     switch: &'static str,
     note: &'static str,
 }
+
+const EMOJI_ROW: &str = "Emoji you picked";
 
 const KINDS: [Kind; 3] = [
     Kind {
@@ -317,6 +320,8 @@ impl SettingsApp {
             self.ui.add(group, hairline());
             self.note_row(group, text);
         }
+        self.ui.add(group, hairline());
+        self.emoji_row(group);
 
         self.section(column, "Online information", None);
         let group = self.group(column);
@@ -334,6 +339,36 @@ impl SettingsApp {
             Target::Sub(Some(SUB_ONLINE)),
         );
         self.outline(row, ONLINE_ROW);
+    }
+
+    /// What the emoji picker keeps under Recent: Clear, then Undo.
+    fn emoji_row(&mut self, group: NodeId) {
+        let row = self.ui.add(group, self.row_node());
+        let (detail, button, name, action) = if self.own.privacy.emoji_cleared.is_some() {
+            (
+                "Cleared. Undo brings them back while this page is open.",
+                "Undo",
+                "Undo clearing emoji",
+                Action::UndoEmoji,
+            )
+        } else {
+            (
+                "Recent in the emoji picker, kept on this computer only",
+                "Clear",
+                "Clear emoji you picked",
+                Action::ClearEmoji,
+            )
+        };
+        self.text_pair(row, EMOJI_ROW, Some(detail));
+        let any = action == Action::UndoEmoji
+            || self
+                .emoji_list
+                .as_ref()
+                .is_some_and(|p| Store::load(p).has_picks());
+        let button = Node::button(button).disabled(!any).named(name);
+        let button = self.ui.add(row, button);
+        self.targets
+            .push((button, Target::Act(PageAction::Privacy(action))));
     }
 
     /// What Sash fetches online: one switch each, each saying where from.
@@ -477,6 +512,7 @@ pub(super) const PAGE: PageInfo = PageInfo::new(
     find("Firewall", "network protection"),
     find("Remember recently opened files", "recent history"),
     find("Recent files", "history clear"),
+    find(EMOJI_ROW, "emoji picker recent history clear smileys characters"),
     find(ONLINE_ROW, "software ratings reviews screenshots calculator currency online media music album cover art"),
 ]);
 
@@ -489,6 +525,9 @@ pub(super) enum Action {
     Remember,
     /// Undo after turning it off: the list back, and remembering on again.
     Undo,
+    /// The emoji picker's Recent.
+    ClearEmoji,
+    UndoEmoji,
     /// Open Software at a listed app (its place in the list shown).
     OpenApp(usize),
 }
@@ -527,6 +566,32 @@ pub(super) fn act(app: &mut SettingsApp, action: Action, out: &mut Reaction) -> 
             ))));
             true
         }
+        Action::ClearEmoji => {
+            if let Some(path) = app.emoji_list.clone() {
+                let mut store = Store::load(&path);
+                let before = store.text();
+                app.own.privacy.emoji_cleared = Some((before, store.clear()));
+                app.own.privacy.saver.save(path, store.text());
+            }
+            app.focus_after = Some(FocusAfter::Target(Target::Act(PageAction::Privacy(
+                Action::UndoEmoji,
+            ))));
+            true
+        }
+        Action::UndoEmoji => {
+            if let (Some(path), Some((before, cleared))) =
+                (app.emoji_list.clone(), app.own.privacy.emoji_cleared.take())
+            {
+                let mut store = Store::load(&path);
+                // Still as it was: the clearing is waiting for the disk, and what is
+                // saved here is written after it.
+                if store.text() != before {
+                    store.undo(cleared);
+                }
+                app.own.privacy.saver.save(path, store.text());
+            }
+            true
+        }
         Action::OpenApp(i) => {
             if let Some(id) = app.own.privacy.listed.get(i) {
                 out.software = Some(id.clone());
@@ -541,6 +606,11 @@ pub(super) fn act(app: &mut SettingsApp, action: Action, out: &mut Reaction) -> 
 pub(super) struct State {
     /// The list was cleared by turning remembering off (Undo turns it on again).
     pub turned_off: bool,
+    /// The emoji cleared here (the file's text before, the picks), for Undo while the
+    /// page is open.
+    pub emoji_cleared: Option<(String, Cleared)>,
+    /// Writes the emoji file off the main loop, in order.
+    pub saver: sash_shell::recents::Saver,
     /// The app ids listed on the sub-page, in order (OpenApp's numbers).
     pub listed: Vec<String>,
 }
@@ -548,6 +618,7 @@ pub(super) struct State {
 /// Opening the page reads the permission store and this computer's protection.
 fn enter(app: &mut SettingsApp, _: Page, _: &mut Reaction) {
     app.own.privacy.turned_off = false;
+    app.own.privacy.emoji_cleared = None;
     if app.jobs.offered() {
         app.ask(Ask::Grants);
         app.ask(Ask::Protection);

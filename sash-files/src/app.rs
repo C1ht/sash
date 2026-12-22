@@ -3477,6 +3477,11 @@ impl App for FilesApp {
         self.ui.draw(canvas);
     }
 
+    fn text_cursor(&self, surface: SurfaceId) -> Option<sash_ui::app::TextCursor> {
+        let menu = self.menu.as_ref().is_some_and(|m| m.surface == surface);
+        self.ui.text_cursor().filter(|_| !menu)
+    }
+
     fn event(&mut self, event: Event, ctl: &mut Ctl) {
         match event {
             Event::Configured { surface, size } => {

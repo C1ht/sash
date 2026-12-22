@@ -493,14 +493,18 @@ impl Sash {
 
     /// sash_shell_v1.set_screenshot_selection (owner, 2026-12-16): the shell's own
     /// source becomes the selection without the keyboard, the one exception to the
-    /// focus rule. Only a source offering image/png and nothing else, never one set up
-    /// for a drag (the caller checked it is the shell's). sash-wm still never touches
-    /// the picture: readers get it from the shell's pipe.
-    pub fn shell_set_selection(&mut self, source: WlDataSource) {
+    /// focus rule, with set_text_selection (a picked emoji; owner, 2026-12-22). Only a
+    /// source offering some of `allowed` and nothing else, never one set up for a drag
+    /// (the caller checked it is the shell's).
+    pub fn shell_set_selection(&mut self, source: WlDataSource, allowed: &[&str]) {
         let data = source_data(&source);
-        let png_only = data.mimes.lock().unwrap().names() == ["image/png"];
-        if !png_only || data.actions.lock().unwrap().is_some() {
-            tracing::debug!("set_screenshot_selection ignored: not an image/png source");
+        let fits = {
+            let mimes = data.mimes.lock().unwrap();
+            let names = mimes.names();
+            !names.is_empty() && names.iter().all(|n| allowed.contains(&n.as_str()))
+        };
+        if !fits || data.actions.lock().unwrap().is_some() {
+            tracing::debug!("the shell's selection ignored: other types, or a drag's source");
             return;
         }
         data.mark_used();

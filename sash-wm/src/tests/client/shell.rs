@@ -35,10 +35,17 @@ pub struct Listed {
     pub closed: bool,
 }
 
+/// The emoji picker shown: the display, the way, the rectangle.
+pub type EmojiShow = (u32, u32, (i32, i32, i32, i32));
+
 #[derive(Default)]
 pub struct ShellEvents {
     pub list: Option<ExtForeignToplevelListV1>,
     pub shell: Option<SashShellV1>,
+    /// The emoji picker: shown, times hidden, keys.
+    pub emoji_shows: Vec<EmojiShow>,
+    pub emoji_hides: u32,
+    pub emoji_keys: Vec<(u32, String, u32)>,
     /// Handles by object, with what they said (after their `done`).
     pub windows: HashMap<ObjectId, Listed>,
     pending: HashMap<ObjectId, Listed>,
@@ -310,6 +317,26 @@ impl Dispatch<SashShellV1, ()> for Events {
             sash_shell_v1::Event::SwitcherSelect { selected } => {
                 events.shell.switcher_selects.push(selected);
             }
+            sash_shell_v1::Event::EmojiPickerShow {
+                display,
+                way,
+                x,
+                y,
+                width,
+                height,
+            } => events
+                .shell
+                .emoji_shows
+                .push((display, u32::from(way), (x, y, width, height))),
+            sash_shell_v1::Event::EmojiPickerHide => events.shell.emoji_hides += 1,
+            sash_shell_v1::Event::EmojiPickerKey {
+                keysym,
+                text,
+                modifiers,
+            } => events
+                .shell
+                .emoji_keys
+                .push((keysym, text, u32::from(modifiers))),
             sash_shell_v1::Event::SwitcherHide => events.shell.switcher_hides += 1,
             sash_shell_v1::Event::PressModifiers { modifiers } => {
                 let bits = match modifiers {

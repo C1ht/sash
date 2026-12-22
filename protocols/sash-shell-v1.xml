@@ -32,11 +32,13 @@
     workspaces, layout, windows and screenshots; the version 16 and 7 events and
     requests on sash_shell_v1 keep meaning the primary monitor); version 23 adds the
     screen reader's keys (screen_reader_process, screen_reader_ended,
-    set_screen_reader_keys, screen_reader_key). Versions 14 and 15 are other features'
+    set_screen_reader_keys, screen_reader_key); version 25 adds the emoji picker
+    (emoji_picker_show, emoji_picker_hide, emoji_picker_key, emoji_picker_pick,
+    emoji_picker_close, set_text_selection). Versions 14 and 15 are other features'
     numbers.
   </description>
 
-  <interface name="sash_shell_v1" version="24">
+  <interface name="sash_shell_v1" version="25">
     <description summary="window state and actions for the shell">
       Bound once by the shell. Right after the bind, sash-wm sends window_state
       for every listed window. Unknown identifiers in requests are ignored.
@@ -716,6 +718,77 @@
         windows close. Ignored for unknown identifiers and while the session is locked.
       </description>
       <arg name="identifier" type="string"/>
+    </request>
+
+    <enum name="emoji_way" since="25">
+      <description summary="how a picked emoji reaches the user's text"/>
+      <entry name="text" value="0" summary="committed to the focused text field (text-input)"/>
+      <entry name="keys" value="1" summary="typed as a key: the app says nothing about its text"/>
+      <entry name="copy" value="2" summary="nothing to type in: the shell copies it (set_text_selection)"/>
+    </enum>
+
+    <enum name="key_modifiers" bitfield="true" since="25">
+      <entry name="shift" value="1"/>
+      <entry name="ctrl" value="2"/>
+      <entry name="alt" value="4"/>
+    </enum>
+
+    <event name="emoji_picker_show" since="25">
+      <description summary="show the emoji picker (owner, 2026-12-22)">
+        The keybind, never while a password field has the keyboard or the session is
+        locked. The keyboard stays with the app: the picker's surface takes none, and
+        the keys come as emoji_picker_key until emoji_picker_hide. The rectangle, in the
+        display's logical coordinates, is what the picker opens beside: the text cursor
+        (text), else the pointer (keys; its size is 0). It means nothing for copy: the
+        picker goes in the middle.
+      </description>
+      <arg name="display" type="uint" summary="the monitor's number (sash_shell_output_v1.number)"/>
+      <arg name="way" type="uint" enum="emoji_way"/>
+      <arg name="x" type="int"/>
+      <arg name="y" type="int"/>
+      <arg name="width" type="int"/>
+      <arg name="height" type="int"/>
+    </event>
+
+    <event name="emoji_picker_hide" since="25">
+      <description summary="the emoji picker ended">
+        The keybind again, focus moved to another window, a press outside the picker,
+        the session locking, or the answer to emoji_picker_close and to a pick that does
+        not keep it open.
+      </description>
+    </event>
+
+    <event name="emoji_picker_key" since="25">
+      <description summary="a key pressed while the picker is open">
+        Kept from the app. Held arrows, Backspace, Delete, Page Up, Page Down and text
+        repeat at the settings' rate. Never logged.
+      </description>
+      <arg name="keysym" type="uint"/>
+      <arg name="text" type="string" summary="the character it types, or empty"/>
+      <arg name="modifiers" type="uint" enum="key_modifiers"/>
+    </event>
+
+    <request name="emoji_picker_pick" since="25">
+      <description summary="put this in the app's text">
+        Only while the picker is open with the way text or keys, and of at most 64 bytes
+        with no control characters; ignored otherwise. Never logged.
+      </description>
+      <arg name="text" type="string"/>
+      <arg name="keep_open" type="uint" summary="1: the picker stays open"/>
+    </request>
+
+    <request name="emoji_picker_close" since="25">
+      <description summary="close the emoji picker (Escape)"/>
+    </request>
+
+    <request name="set_text_selection" since="25">
+      <description summary="put a picked emoji on the clipboard without the keyboard">
+        As set_screenshot_selection, for the picker with nothing to type in: only while
+        it is open with the way copy. The source must be the shell's own, not used for a
+        drag, and offer only text/plain;charset=utf-8, text/plain and UTF8_STRING; any
+        other is ignored.
+      </description>
+      <arg name="source" type="object" interface="wl_data_source"/>
     </request>
   </interface>
 

@@ -656,6 +656,7 @@ impl crate::state::Sash {
             self.switcher_cancel();
         }
         self.workspace_switcher_cancel();
+        self.close_emoji_picker();
         let id = self.windows.monitor(m).id;
         let removed = self.windows.remove_monitor(m, &connector)?;
         self.space.unmap_output(&output);

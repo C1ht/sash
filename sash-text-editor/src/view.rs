@@ -266,6 +266,15 @@ impl Editor {
         (x, y) != (self.scroll_x, self.scroll_y)
     }
 
+    /// The caret's line at the caret (logical, from the area's top left): the emoji
+    /// picker opens beside it.
+    pub fn caret_rect(&mut self) -> sash_ui::Rect {
+        let caret = self.doc.sel.caret;
+        let x = GUTTER as f32 + self.vis_cells(caret) as f32 * self.advance - self.scroll_x;
+        let y = TOP as f32 + caret.line as f32 * LINE as f32 - self.scroll_y;
+        sash_ui::Rect::new(x.round() as i32, y.round() as i32, CARET.0, LINE)
+    }
+
     /// Scrolls so the caret is inside the area; true if it scrolled.
     pub fn reveal_caret(&mut self) -> bool {
         let (x0, y0) = (self.scroll_x, self.scroll_y);

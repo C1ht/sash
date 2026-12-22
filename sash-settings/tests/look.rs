@@ -187,8 +187,10 @@ fn the_shortcut_list() {
     // Super+Shift+Tab and the two stand-ins), Super+J (togglesplit, 2026-12-19) and
     // Super+Shift+S (the screenshot tool without a Print key, 2026-12-19), and
     // Super+Ctrl+arrows (focus the monitor that way, multi-monitor M1), and the screen
-    // reader's Super+Alt+S and its stand-in (2026-12-20).
-    assert_eq!(seen.len(), 70, "{seen:?}");
+    // reader's Super+Alt+S and its stand-in (2026-12-20), and the emoji picker's Super+.
+    // (2026-12-22).
+    assert_eq!(seen.len(), 71, "{seen:?}");
+    assert!(seen.iter().any(|t| t == "Super+."), "the emoji picker");
     assert!(seen.iter().any(|t| t == "Super+Alt+S"), "the screen reader");
     assert!(
         seen.iter().any(|t| t == "Super+Ctrl+Left"),
@@ -3517,4 +3519,38 @@ fn displays_at_fractional_scales() {
         assert!(app.ui.issues().is_empty(), "{:?}", app.ui.issues());
         golden(&format!("settings-displays-dark-x{tag}"), &pixels, pw, ph);
     }
+}
+
+/// The emoji picker's Recent, cleared and brought back; the skin tones stay. A made-up
+/// file in a temporary folder.
+#[test]
+fn clearing_picked_emoji_with_undo() {
+    use sash_shell::emoji::store::Store;
+    let dir = std::env::temp_dir().join(format!("sash-picked-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("emoji");
+    let mut store = Store::default();
+    store.picked("🎉", 1);
+    store.set_tone("👋", 2);
+    std::fs::write(&path, store.text()).unwrap();
+    // Written on a thread.
+    let wait = |picks: bool| {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while Store::load(&path).has_picks() != picks {
+            assert!(std::time::Instant::now() < end, "not written");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(Store::load(&path).tone("👋"), 2);
+    };
+    let mut app = sample().with_emoji(Some(path.clone()));
+    app.open_for_tests(Page::Privacy);
+    let _ = draw(&mut app);
+    let _ = press_named(&mut app, "Clear emoji you picked");
+    wait(false);
+    let _ = draw(&mut app);
+    let _ = press_named(&mut app, "Undo clearing emoji");
+    wait(true);
+    let _ = draw(&mut app);
+    assert!(named(&app, "Clear emoji you picked").is_some());
+    let _ = std::fs::remove_dir_all(&dir);
 }

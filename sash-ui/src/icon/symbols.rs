@@ -93,10 +93,20 @@ pub enum Symbol {
     Shield,
     // The launcher's power menu (owner, 2026-12-16).
     LogOut,
+    // The emoji picker's tabs (owner, 2026-12-22).
+    MoodSmile,
+    Hand,
+    Leaf,
+    Cup,
+    Car,
+    Ball,
+    Bulb,
+    Flag,
+    Omega,
 }
 
 impl Symbol {
-    pub const ALL: [Symbol; 79] = [
+    pub const ALL: [Symbol; 88] = [
         Symbol::Power,
         Symbol::Restart,
         Symbol::Suspend,
@@ -176,6 +186,15 @@ impl Symbol {
         Symbol::Camera,
         Symbol::Shield,
         Symbol::LogOut,
+        Symbol::MoodSmile,
+        Symbol::Hand,
+        Symbol::Leaf,
+        Symbol::Cup,
+        Symbol::Car,
+        Symbol::Ball,
+        Symbol::Bulb,
+        Symbol::Flag,
+        Symbol::Omega,
     ];
 
     /// The Tabler file name (without ".svg").
@@ -260,6 +279,15 @@ impl Symbol {
             Symbol::Camera => "camera",
             Symbol::Shield => "shield",
             Symbol::LogOut => "logout",
+            Symbol::MoodSmile => "mood-smile",
+            Symbol::Hand => "hand-stop",
+            Symbol::Leaf => "leaf",
+            Symbol::Cup => "coffee",
+            Symbol::Car => "car",
+            Symbol::Ball => "ball-football",
+            Symbol::Bulb => "bulb",
+            Symbol::Flag => "flag",
+            Symbol::Omega => "omega",
         }
     }
 
@@ -345,6 +373,15 @@ impl Symbol {
             Symbol::Camera => "Camera",
             Symbol::Shield => "Shield",
             Symbol::LogOut => "Log out",
+            Symbol::MoodSmile => "Smileys",
+            Symbol::Hand => "People",
+            Symbol::Leaf => "Animals and nature",
+            Symbol::Cup => "Food and drink",
+            Symbol::Car => "Travel",
+            Symbol::Ball => "Activities",
+            Symbol::Bulb => "Objects",
+            Symbol::Flag => "Flags",
+            Symbol::Omega => "Characters",
         }
     }
 
@@ -431,6 +468,15 @@ impl Symbol {
             Symbol::Camera => include_bytes!("../../icons/tabler/camera.svg"),
             Symbol::Shield => include_bytes!("../../icons/tabler/shield.svg"),
             Symbol::LogOut => include_bytes!("../../icons/tabler/logout.svg"),
+            Symbol::MoodSmile => include_bytes!("../../icons/tabler/mood-smile.svg"),
+            Symbol::Hand => include_bytes!("../../icons/tabler/hand-stop.svg"),
+            Symbol::Leaf => include_bytes!("../../icons/tabler/leaf.svg"),
+            Symbol::Cup => include_bytes!("../../icons/tabler/coffee.svg"),
+            Symbol::Car => include_bytes!("../../icons/tabler/car.svg"),
+            Symbol::Ball => include_bytes!("../../icons/tabler/ball-football.svg"),
+            Symbol::Bulb => include_bytes!("../../icons/tabler/bulb.svg"),
+            Symbol::Flag => include_bytes!("../../icons/tabler/flag.svg"),
+            Symbol::Omega => include_bytes!("../../icons/tabler/omega.svg"),
         }
     }
 }

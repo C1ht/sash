@@ -89,6 +89,11 @@ impl SettingsApp {
         self
     }
 
+    pub fn with_emoji(mut self, list: Option<PathBuf>) -> Self {
+        self.emoji_list = list;
+        self
+    }
+
     /// The cleared list is gone for good (no more Undo).
     pub(super) fn forget_cleared(&mut self) {
         if self.recent_cleared {

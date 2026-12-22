@@ -3112,6 +3112,10 @@ impl App for ChooserApp {
         self.ui.draw(canvas);
     }
 
+    fn text_cursor(&self, _surface: SurfaceId) -> Option<sash_ui::app::TextCursor> {
+        self.ui.text_cursor()
+    }
+
     fn event(&mut self, event: Event, ctl: &mut Ctl) {
         match event {
             Event::Configured { surface, size } if Some(surface) == self.surface => {

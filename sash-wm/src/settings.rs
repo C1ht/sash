@@ -1405,6 +1405,7 @@ impl Sash {
         if let Err(err) = keyboard.set_xkb_config(self, config) {
             tracing::warn!(%err, "the keyboard layout setting did not compile; kept the old keymap");
         }
+        self.emoji.keymap_changed();
     }
 
     fn send_settings(&self, to: &SashSettingsV1) {

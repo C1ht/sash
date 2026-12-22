@@ -127,6 +127,10 @@ pub enum Action {
     /// holds the keyboard (the launcher can be captured) and touches no window; never
     /// while the session is locked (no keybind is).
     Screenshot(crate::screenshot::Kind),
+    /// Opens or closes the emoji picker (owner, 2026-12-22; emoji.rs), beside the text
+    /// cursor. Not global: it does nothing while the launcher or another exclusive
+    /// surface holds the keyboard.
+    EmojiPicker,
     /// Starts or stops the screen reader: flips `accessibility.screen_reader` (owner,
     /// 2026-12-20, "Accessibility"; screen_reader.rs). Global, and it also works while the
     /// session is locked (the one exception besides the VT switch).
@@ -297,6 +301,7 @@ impl Trigger {
                 Keysym::XF86_MonBrightnessUp => "Brightness Up".into(),
                 Keysym::XF86_MonBrightnessDown => "Brightness Down".into(),
                 Keysym::Print => "Print".into(),
+                Keysym::period => ".".into(),
                 other => char::from_u32(other.raw())
                     .filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
                     .map(|c| c.to_ascii_uppercase().to_string())
@@ -449,6 +454,12 @@ pub const TABLE: &[Binding] = &[
         Keysym::space,
         Action::ToggleLauncher,
         "Open or close the launcher",
+    ),
+    key(
+        Mod,
+        Keysym::period,
+        Action::EmojiPicker,
+        "Emoji and characters: open the picker beside the text cursor, or close it",
     ),
     key(
         Mod,

@@ -448,6 +448,7 @@ impl Sash {
             self.switcher_cancel();
         }
         self.workspace_switcher_cancel();
+        self.close_emoji_picker();
         self.clear_menu_previews();
         // A client's cursor image is not drawn while locked: the arrow until the
         // locker sets its own.

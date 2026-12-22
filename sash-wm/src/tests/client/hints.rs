@@ -72,7 +72,7 @@ pub struct HintEvents {
 
 impl TestClient {
     /// Binds the advertised global `interface` at version 1.
-    fn bind_hint<I>(&mut self, interface: &str) -> I
+    pub fn bind_hint<I>(&mut self, interface: &str) -> I
     where
         I: Proxy + 'static,
         Events: Dispatch<I, ()>,

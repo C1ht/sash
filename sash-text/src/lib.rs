@@ -197,6 +197,14 @@ impl TextStack {
         )
     }
 
+    /// Whether `emoji` (one emoji, or a sequence that stands for one: a flag, a family, a
+    /// skin tone) is one picture of the installed Noto Color Emoji. False when the font
+    /// is missing, or older than the emoji (the picker leaves those out).
+    pub fn has_emoji(&mut self, emoji: &str) -> bool {
+        let line = self.line(&ClientText::from(emoji), Style::default(), None);
+        matches!(line.glyphs.as_slice(), [g] if g.id != 0 && usize::from(g.font) == fonts::EMOJI)
+    }
+
     /// Breaks `text` at spaces into at most `max_lines` lines of at most `width`
     /// logical pixels in `style` (a notification's body). Greedy: each line takes as
     /// many words as fit; the last line holds the rest, to be drawn cut to the width

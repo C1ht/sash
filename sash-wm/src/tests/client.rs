@@ -59,6 +59,7 @@ pub mod hints;
 pub mod layer;
 pub mod lock;
 pub mod shell;
+pub mod text_input;
 
 pub const WINDOW_SIZE: (i32, i32) = (100, 100);
 
@@ -110,6 +111,8 @@ pub struct Events {
     pub pointer_at: Option<(f64, f64)>,
     /// Pointer constraints, relative motion and the other hints (client/hints.rs).
     pub hints: hints::HintEvents,
+    /// Text input, and what the keys typed (client/text_input.rs).
+    pub text: text_input::TextEvents,
     /// Serial of the last wl_pointer.enter (for set_cursor and cursor shapes).
     pub pointer_enter_serial: Option<u32>,
     pub frames_done: u32,
@@ -944,7 +947,7 @@ impl Dispatch<WlRegistry, ()> for Events {
             }
             "sash_shell_v1" => {
                 tracing::trace!("{}", shell::MARKER);
-                events.shell.shell = Some(registry.bind(name, version.min(24), qh, ()))
+                events.shell.shell = Some(registry.bind(name, version.min(25), qh, ()))
             }
             "xdg_activation_v1" => events.activation.manager = Some(registry.bind(name, 1, qh, ())),
             "zwp_idle_inhibit_manager_v1" => {
@@ -1000,6 +1003,14 @@ impl Dispatch<WlKeyboard, ()> for Events {
         _: &QueueHandle<Self>,
     ) {
         match event {
+            wl_keyboard::Event::Keymap { fd, size, .. } => events.text.set_keymap(fd, size),
+            wl_keyboard::Event::Modifiers {
+                mods_depressed,
+                mods_latched,
+                mods_locked,
+                group,
+                ..
+            } => events.text.mods = [mods_depressed, mods_latched, mods_locked, group],
             wl_keyboard::Event::Enter { surface, .. } => {
                 events.keyboard_entered = true;
                 events.has_keyboard_focus = true;
@@ -1016,6 +1027,7 @@ impl Dispatch<WlKeyboard, ()> for Events {
                 ..
             } => {
                 events.keys_pressed.push(key);
+                events.text.key(key);
                 events.key_serial = Some(serial);
             }
             _ => {}

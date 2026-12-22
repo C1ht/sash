@@ -185,6 +185,10 @@ impl Sash {
                 None => (None, self.layer_below(location).map(|(_, s)| s)),
             },
         };
+        // The emoji picker works over an app's open menu too.
+        if self.on_emoji_picker(location) {
+            return (window, surface);
+        }
         (window, self.outside_grab_filtered(surface))
     }
 
@@ -232,6 +236,7 @@ impl Sash {
             || self.popups.grab_root().is_some()
             || self.layer_keyboard_target().is_some()
             || self.switcher.is_open()
+            || self.emoji.is_open()
             || self.workspace_switcher.is_held()
     }
 

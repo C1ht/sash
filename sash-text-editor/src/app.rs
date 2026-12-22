@@ -3136,6 +3136,22 @@ impl App for EditorApp {
         }
     }
 
+    fn text_cursor(&self, surface: SurfaceId) -> Option<sash_ui::app::TextCursor> {
+        let w = &self.windows[self.index(surface)?];
+        if w.ask.is_some() || !w.text_focused() {
+            return w.ui.text_cursor();
+        }
+        let area = w.text_rect()?;
+        let caret = w.ed.try_borrow_mut().ok()?.caret_rect();
+        // Scrolled out of sight: the edge nearest to it.
+        let x = (area.x + caret.x).clamp(area.x, area.right());
+        let y = (area.y + caret.y).clamp(area.y, (area.bottom() - caret.h).max(area.y));
+        Some(sash_ui::app::TextCursor {
+            rect: Rect::new(x, y, caret.w, caret.h),
+            secret: false,
+        })
+    }
+
     fn event(&mut self, event: Event, ctl: &mut Ctl) {
         match event {
             Event::Configured { surface, size } => {

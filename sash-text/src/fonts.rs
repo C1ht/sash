@@ -61,6 +61,10 @@ pub const FALLBACK: [(&str, &str, u32); 7] = [
     ),
 ];
 
+/// Where Noto Color Emoji is when it is not at Debian's path: Arch's noto-fonts-emoji
+/// (the development platform). The emoji picker draws nothing without it.
+const EMOJI_ELSEWHERE: &str = "/usr/share/fonts/noto/NotoColorEmoji.ttf";
+
 /// At most this many fallback fonts (owner, after M14 step 1).
 pub const MAX_FALLBACK: usize = 8;
 const _: () = assert!(FALLBACK.len() <= MAX_FALLBACK);
@@ -277,7 +281,12 @@ impl Fonts {
         }
         let slot = self.fallback.get_mut(index - 1)?;
         if let Slot::NotLoaded(name, path, face) = *slot {
-            *slot = match load(name, path, face) {
+            let elsewhere = || {
+                (index == EMOJI)
+                    .then(|| load(name, EMOJI_ELSEWHERE, face))
+                    .flatten()
+            };
+            *slot = match load(name, path, face).or_else(elsewhere) {
                 Some(font) => Slot::Loaded(font),
                 None => Slot::Missing(name),
             };

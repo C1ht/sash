@@ -840,6 +840,25 @@ change this file without the owner's approval.
 - Tests that start an app through sash-wm set `trust.fake_starts`: never an installed
   program. Details: docs/plan.md ("The menu on your name and showing the desktop").
 
+## The emoji picker (owner, 2026-12-22; mockup 68)
+
+- Super+. (nested: mod+.) opens and closes it (docs/design.md, "EMOJI PICKER"). The shell
+  draws it on an overlay surface that never takes the keyboard; while it is open sash-wm
+  gives the keys to the shell (sash_shell_v1 version 25, shell only). Never while locked.
+- Where: beside the text cursor of an app with a text field (`zwp_text_input_v3`, open to
+  every client, used for the picker only: no input methods), committed as text; an app that
+  says nothing: beside the pointer, typed as a key; nothing to type in: in the middle, copied,
+  with a notification; a field marked as a password: it does not open.
+- Sash's own apps report their text cursor (`App::text_cursor` in sash-ui): the place and
+  whether it is a password, never the text.
+- The list is Unicode's and CLDR's, English and Danish (`tools/emoji-data.py`, the licence in
+  NOTICE); offline; emoji the font cannot draw are left out; dropped from memory on close.
+- What was picked and the last skin tone per emoji are kept in `~/.local/state/sash/emoji`
+  (0600); Settings > Privacy clears the picks, with Undo. What is searched for or picked is
+  never logged or recorded.
+- Known limits: no dead keys or paste in its search; not read out by the screen reader until
+  A3. Details: docs/plan.md ("The emoji picker").
+
 ## The keyring dialog (owner, 2026-12-22)
 
 - docs/secret-service-investigation.md, option a: the installed Secret Service (oo7,

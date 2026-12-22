@@ -76,6 +76,8 @@ struct CachedText {
 
 pub struct Ui {
     tree: Tree,
+    /// Where the focused text field's caret was last drawn (logical x).
+    field_caret: Option<(NodeId, i32)>,
     /// The theme as the app gave it.
     theme: Theme,
     /// The tokens drawn with: `theme`, or its glass version on a glass surface.
@@ -143,6 +145,7 @@ pub struct Ui {
 impl Ui {
     pub fn new(root: Node, theme: Theme, background: Surface) -> Self {
         let ui = Self {
+            field_caret: None,
             tree: Tree::new(root),
             theme,
             drawn: theme,
@@ -2734,6 +2737,7 @@ impl Ui {
             )
         };
         let focused = self.focus == Some(id);
+        let mut caret_x = slot.x - 1;
         if f.text.is_empty() {
             let placeholder = f.placeholder.clone();
             self.draw_text(
@@ -2807,7 +2811,27 @@ impl Ui {
             if focused {
                 canvas.fill(caret(slot.x + caret_at + 1), theme.accent());
             }
+            caret_x = slot.x + caret_at + 1;
         }
+        if focused {
+            self.field_caret = Some((id, caret_x));
+        }
+    }
+
+    /// The focused text field's cursor, as high as the field, so what opens beside it
+    /// is clear of the field (`App::text_cursor`).
+    pub fn text_cursor(&self) -> Option<crate::app::TextCursor> {
+        let id = self.focused_field()?;
+        let node = self.tree.get(id)?;
+        let rect = node.rect;
+        let x = match self.field_caret {
+            Some((at, x)) if at == id => x.clamp(rect.x, rect.right()),
+            _ => rect.x,
+        };
+        Some(crate::app::TextCursor {
+            rect: Rect::new(x, rect.y, 2, rect.h),
+            secret: self.masked_field_focused(),
+        })
     }
 
     /// Draws `text` centred in `slot` (a tile's caption), cut with an ellipsis.

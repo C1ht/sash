@@ -43,6 +43,7 @@ mod data_device;
 mod decorations;
 mod display_mode;
 mod dmabuf;
+mod emoji;
 mod file_chooser;
 mod files;
 mod focus;
@@ -95,6 +96,7 @@ mod system_monitor;
 #[cfg(test)]
 mod tests;
 mod text_editor;
+mod text_input;
 mod titles;
 mod traffic;
 mod trust;

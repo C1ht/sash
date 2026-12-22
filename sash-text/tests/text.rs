@@ -294,3 +294,47 @@ fn long_run_any_input_is_safe() {
         stack.cache_bytes()
     );
 }
+
+/// The emoji picker's check (owner, 2026-12-22): a sequence the font knows is one
+/// picture; one it does not know falls apart, and a letter is none.
+#[test]
+fn one_emoji_is_one_picture() {
+    let mut text = TextStack::new();
+    if !text.has_emoji("😀") {
+        println!("skipped: font not installed (Noto Color Emoji)");
+        return;
+    }
+    for whole in ["❤️", "🇩🇰", "👋🏽", "👨‍👩‍👧‍👦", "1️⃣", "🏴󠁧󠁢󠁥󠁮󠁧󠁿", "👩🏻‍❤️‍💋‍👩🏻"]
+    {
+        assert!(text.has_emoji(whole), "{whole}");
+    }
+    for not in ["a", "", "😀😀", "🐸\u{200d}🚀", "\u{1FAFF}\u{1F3FB}"] {
+        assert!(!text.has_emoji(not), "{not:?}");
+    }
+}
+
+/// How much of Unicode's list the installed font draws, and how long asking takes.
+#[test]
+#[ignore = "a measurement"]
+fn the_whole_emoji_list() {
+    let list = include_str!("../../sash-shell/data/emoji.txt");
+    let mut text = TextStack::new();
+    let start = std::time::Instant::now();
+    let (mut have, mut lack) = (0, Vec::new());
+    for line in list.lines().take_while(|l| *l != "#Punctuation") {
+        let emoji = line.split('\t').next().unwrap();
+        if line.starts_with("# ") || !line.contains('\t') {
+            continue;
+        }
+        if text.has_emoji(emoji) {
+            have += 1;
+        } else {
+            lack.push(line.split('\t').nth(1).unwrap());
+        }
+    }
+    println!(
+        "{have} drawn, {} not, {:?}: {lack:?}",
+        lack.len(),
+        start.elapsed()
+    );
+}

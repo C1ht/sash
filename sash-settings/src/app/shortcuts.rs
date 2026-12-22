@@ -21,6 +21,7 @@ pub(super) const SHORTCUTS: &[(&str, &str)] = &[
     ("Super+J", "Turn the focused tile's split the other way (side by side or stacked)"),
     ("Super+M", "Minimize the focused window (the dock restores it)"),
     ("Super+Space", "Open or close the launcher"),
+    ("Super+.", "Emoji and characters: open the picker beside the text cursor, or close it"),
     ("Super+D", "Show the desktop, minimizing every window, and give its items the keyboard; again, bring the windows back"),
     ("Super+Shift+F", "Float all windows on the workspace"),
     ("Super+Shift+T", "Tile all windows on the workspace"),

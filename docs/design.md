@@ -2537,3 +2537,32 @@ dimensions")
   most, the last counting the rest (PROPOSAL); 26; Cancel and "Log out anyway" 34 high,
   radius 8, 10 apart, at the right, the second the danger colour on itself at 16%.
 - Apps have 3 s to close before the question (PROPOSAL). The light values are PROPOSAL.
+
+EMOJI PICKER (mockup 68) (owner, 2026-12-22; "Emoji picker: in place, states, how it works,
+with dimensions")
+
+- 377 x 404, radius 21, padding 13. Glass: the page tone at 80% (dark #15191C) over blur 55
+  at saturation 135%; the edge white 14%. DM Sans. No shadows, as the other popovers. The
+  light values are PROPOSAL.
+- Search: 34 high, radius 8, the overlay at 8%, padding 0 10, gap 10, the glyph 15, the text
+  13/500; Clear 21 x 21 with a glyph of 13 while there is text. "Search emoji", on the last
+  tab "Search characters".
+- The list, 5 under it: a section's name 29 high, 6 from the left, 13/600 secondary; nine
+  across, cells 39 x 39, no gaps, radius 8; emoji 25, characters 21/500. The chosen cell has
+  the overlay at 12% and a hairline (the outline rule). Search results: 8 above, no section
+  names, no tab chosen.
+- Tabs: a line of the overlay at 8% above, padding 5 13 8; eleven, 32 x 34, radius 8, glyphs
+  17, secondary; the chosen one the overlay at 12% and the text token. Recent, Smileys,
+  People, Animals and nature, Food and drink, Travel, Activities, Objects, Symbols, Flags,
+  Characters. The glyphs are Tabler's (one icon set), not the mockup's own.
+- Skin tones: a strip under the cell, 5 before its left edge and 2 below it, kept inside the
+  picker; padding 5, radius 13, the popover token, an edge of white 14%; six cells of 39, the
+  last used one chosen. The name: 25 high, padding 0 10, radius 8, centred under the cell,
+  after 0.5 s. Holding opens the tones after 0.4 s (PROPOSAL).
+- Nothing found: "Nothing for “…”" 17/600, "Try a feeling, a thing or a colour." 13
+  secondary, centred.
+- Place: 8 below the text cursor's line (above it when there is no room), its left edge 13
+  before the cursor, 13 from the display's edges. Beside the pointer the same way. In the
+  middle when there is nothing to type in; what is picked is then copied and a notification
+  says so ("Party popper copied", "Ctrl+V puts it where you want it", the emoji as its
+  picture).

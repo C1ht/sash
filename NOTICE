@@ -23,7 +23,7 @@ Open Font License, Version 1.1; the license text is in
 sash-text/fonts/OFL-JetBrainsMono.txt, next to the font, and is installed with it.
 The font is not sold on its own.
 
-This product bundles 79 icons from Tabler Icons 3.50.0 (sash-ui/icons/tabler/*.svg,
+This product bundles 88 icons from Tabler Icons 3.50.0 (sash-ui/icons/tabler/*.svg,
 unmodified, https://github.com/tabler/tabler-icons). Their license, quoted from the
 upstream LICENSE file (also kept as sash-ui/icons/tabler/LICENSE):
 
@@ -51,3 +51,10 @@ upstream LICENSE file (also kept as sash-ui/icons/tabler/LICENSE):
 
 Icons of the system's icon themes (Adwaita, hicolor) are read at run time from
 /usr/share/icons and are not bundled.
+
+The emoji picker's list (sash-shell/data/emoji.txt) is made from Unicode's
+emoji-test.txt and the Unicode CLDR annotations, English and Danish, by
+tools/emoji-data.py. Copyright 1991-2026 Unicode, Inc. They are licensed under the
+Unicode License V3; the license text is in sash-shell/data/UNICODE-LICENSE.txt, next
+to the list. The pictures come from the installed Noto Color Emoji font and are not
+bundled.

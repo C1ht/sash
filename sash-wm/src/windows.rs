@@ -2561,10 +2561,14 @@ impl Sash {
                 | Action::Media(_)
                 | Action::StartSystemMonitor
                 | Action::Screenshot(_)
+                | Action::EmojiPicker
                 | Action::ToggleScreenReader
-        ) && let Some(id) = focused
-        {
-            self.dismiss_popups(id);
+        ) {
+            // The emoji picker ends too: the action may change what it types into.
+            self.close_emoji_picker();
+            if let Some(id) = focused {
+                self.dismiss_popups(id);
+            }
         }
         // While a tile is dragged it floats only for the drag (owner, 2026-12-19):
         // actions that would snap, move, minimize or re-tile windows wait for the
@@ -2596,6 +2600,7 @@ impl Sash {
                 }
             }
             Action::Lock => self.ask_shell_to_lock(),
+            Action::EmojiPicker => self.toggle_emoji_picker(),
             Action::Media(key) => self.send_media_key(key),
             Action::MoveTile(direction) => {
                 if self.windows.layout.move_focused_tile(direction) {

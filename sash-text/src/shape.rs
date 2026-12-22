@@ -3,6 +3,8 @@
 //! One line: script runs, a font per cluster (fallback by charmap), shaping per run
 //! of one font and script, then the glyph cap and the ellipsis.
 
+use std::borrow::Cow;
+
 use swash::{
     shape::ShapeContext,
     text::{
@@ -256,7 +258,15 @@ fn shape_runs(fonts: &mut Fonts, shaper: &mut ShapeContext, text: &str, style: S
             .size(style.size)
             .variations(variations.iter().copied())
             .build();
-        run.add_str(&text[segment.start..segment.end]);
+        // Noto Color Emoji joins a keycap ("1" U+FE0F U+20E3) only without the U+FE0F,
+        // which swash hands to the font as a glyph here.
+        let source = &text[segment.start..segment.end];
+        let source = if segment.font == EMOJI && source.contains('\u{20E3}') {
+            Cow::Owned(source.replace('\u{FE0F}', ""))
+        } else {
+            Cow::Borrowed(source)
+        };
+        run.add_str(&source);
         run.shape_with(|cluster| {
             #[cfg(test)]
             if FORCE_PANIC.with(std::cell::Cell::get) {
@@ -272,7 +282,6 @@ fn shape_runs(fonts: &mut Fonts, shaper: &mut ShapeContext, text: &str, style: S
             });
             // A default-ignorable character the font lacks is invisible: no box, no
             // width.
-            let source = &text[segment.start..segment.end];
             let range = cluster.source.to_range();
             let invisible = source
                 .get(range)
@@ -408,10 +417,12 @@ fn run_script(tokens: &[Token]) -> Script {
 
 /// The first font that has every character of the cluster, starting with `first` (the
 /// family's font); else the one that has the most; else `first` (its .notdef box).
-/// Emoji (not plain ASCII like digits) try Noto Color Emoji first.
+/// Emoji (not plain ASCII like digits, unless a keycap: "1" with U+20E3) try Noto Color
+/// Emoji first.
 fn font_for(fonts: &mut Fonts, cluster: &mut CharCluster, first: usize) -> usize {
-    let emoji =
-        cluster.info().is_emoji() && cluster.chars().first().is_some_and(|c| !c.ch.is_ascii());
+    let keycap = cluster.chars().iter().any(|c| c.ch == '\u{20E3}');
+    let emoji = keycap
+        || cluster.info().is_emoji() && cluster.chars().first().is_some_and(|c| !c.ch.is_ascii());
     let order = std::iter::once(EMOJI)
         .filter(|_| emoji)
         .chain(std::iter::once(first))

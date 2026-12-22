@@ -136,7 +136,7 @@ impl Popups {
 impl Sash {
     /// The monitor of a popup's root (a window or a layer surface) and the root's
     /// geometry origin in that monitor's coordinates, if it is mapped and shown.
-    fn shown_origin(&self, root: &WlSurface) -> Option<(usize, Point<i32, Logical>)> {
+    pub fn shown_origin(&self, root: &WlSurface) -> Option<(usize, Point<i32, Logical>)> {
         if let Some(found) = self.layer_origin(root) {
             return Some(found);
         }

@@ -286,6 +286,28 @@ pub enum ShellEvent {
     ScreenReaderEnded,
     /// A key for the screen reader (version 23). Never logged.
     ScreenReaderKey(ReaderKey),
+    /// The emoji keybind (version 25): show the picker on the display with this number,
+    /// beside `at` (its logical coordinates).
+    EmojiShow {
+        display: u32,
+        way: EmojiWay,
+        at: Rect,
+    },
+    /// The picker ended: hide it.
+    EmojiHide,
+    /// A key pressed while it is open, and the modifiers held. Never logged.
+    EmojiKey(Input, crate::input::Modifiers),
+}
+
+/// How a picked emoji reaches the user's text (sash_shell_v1 version 25).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EmojiWay {
+    /// Put in the focused app's text field: the picker opens beside its cursor.
+    Text,
+    /// Typed as a key: beside the pointer.
+    Keys,
+    /// Nothing to type in: copied by the shell (`Ctl::set_text_clipboard`).
+    Copy,
 }
 
 /// A key for the screen reader, as sash-wm sent it (sash_shell_v1 screen_reader_key):
@@ -500,6 +522,11 @@ impl std::fmt::Debug for ShellEvent {
             ShellEvent::ScreenReaderProcess(_) => write!(f, "ScreenReaderProcess"),
             ShellEvent::ScreenReaderEnded => write!(f, "ScreenReaderEnded"),
             ShellEvent::ScreenReaderKey(_) => write!(f, "ScreenReaderKey"),
+            ShellEvent::EmojiShow { display, way, at } => {
+                write!(f, "EmojiShow({display}, {way:?}, {at:?})")
+            }
+            ShellEvent::EmojiHide => write!(f, "EmojiHide"),
+            ShellEvent::EmojiKey(..) => write!(f, "EmojiKey"),
         }
     }
 }
@@ -507,9 +534,11 @@ impl std::fmt::Debug for ShellEvent {
 mod access;
 mod capture;
 mod scaling;
+mod text_cursor;
 mod transfer;
 pub use capture::{CaptureFrame, CaptureSource};
 pub use scaling::buffer_size;
+pub use text_cursor::TextCursor;
 pub use transfer::{DragIcon, DropAction, Received, Transfer};
 
 /// What sash-wm passes to the Text Editor (sash_text_editor_v1). A path is the user's
@@ -801,6 +830,9 @@ enum Command {
     ClearMenuPreviews,
     ShowAppWindows(String),
     ForceQuit(String),
+    EmojiPick(String, bool),
+    EmojiClose,
+    TextClipboard(String),
     SwitcherPoint(usize),
     SwitcherChoose(usize),
     ActivateWorkspace(usize),
@@ -1177,6 +1209,24 @@ impl Ctl {
             .push(Command::ForceQuit(identifier.to_owned()));
     }
 
+    /// Puts a picked emoji in the app the picker was opened over (version 25); `keep`:
+    /// the picker stays open.
+    pub fn emoji_pick(&mut self, text: &str, keep: bool) {
+        self.commands
+            .push(Command::EmojiPick(text.to_owned(), keep));
+    }
+
+    /// Closes the emoji picker; `ShellEvent::EmojiHide` answers.
+    pub fn emoji_close(&mut self) {
+        self.commands.push(Command::EmojiClose);
+    }
+
+    /// Copies a picked emoji while the picker is open with nothing to type in
+    /// (`EmojiWay::Copy`): the shell never has the keyboard then.
+    pub fn set_text_clipboard(&mut self, text: &str) {
+        self.commands.push(Command::TextClipboard(text.to_owned()));
+    }
+
     /// The pointer points at the switcher's window `index` (pointing selects).
     pub fn switcher_point(&mut self, index: usize) {
         self.commands.push(Command::SwitcherPoint(index));
@@ -1523,6 +1573,12 @@ pub trait App: 'static {
         None
     }
 
+    /// The text cursor in `surface` while something is typed into there: the emoji
+    /// picker opens beside it, and what is picked arrives as `Input::Text`.
+    fn text_cursor(&self, surface: SurfaceId) -> Option<TextCursor> {
+        self.accessible(surface)?.ui.text_cursor()
+    }
+
     /// The same widgets, for a screen reader's action (focus, scroll into view); the
     /// keys an action becomes arrive as `Event::Input`.
     fn accessible_mut(&mut self, _surface: SurfaceId) -> Option<&mut crate::ui::Ui> {
@@ -1800,6 +1856,8 @@ struct Inner<A: App> {
     epoch: Instant,
     shell: Option<SashShellV1>,
     settings: Option<SashSettingsV1>,
+    /// Where the text cursor is, for the emoji picker (text_cursor.rs).
+    text_input: text_cursor::TextInput,
     /// The app said a password field of its has the keyboard (`Ctl::set_secure_input`).
     secure_asked: bool,
     /// What sash-wm was last told (sash_settings_v1.set_secure_input).
@@ -1895,8 +1953,8 @@ impl<A: App> Runtime<A> {
         // the window switcher, 11 start_calculator, 12 sleep and keep awake, 13
         // start_new and press_modifiers, 19 start_file_chooser; an older compositor
         // never gets them.
-        // 23 the screen reader's keys.
-        let shell = globals.bind::<SashShellV1, _, _>(&qh, 1..=24, ()).ok();
+        // 23 the screen reader's keys, 25 the emoji picker.
+        let shell = globals.bind::<SashShellV1, _, _>(&qh, 1..=25, ()).ok();
         let list = bind_optional::<ExtForeignToplevelListV1, A>(&globals, &qh);
         let activation = bind_optional::<XdgActivationV1, A>(&globals, &qh);
         let importer = bind_optional::<ZxdgImporterV2, A>(&globals, &qh);
@@ -1910,6 +1968,7 @@ impl<A: App> Runtime<A> {
         let software = bind_optional::<SashSoftwareV1, A>(&globals, &qh);
         let monitor = bind_optional::<SashSystemMonitorV1, A>(&globals, &qh);
         let data_manager = transfer::Transfers::bind::<A>(&globals, &qh);
+        let text_input = text_cursor::TextInput::bind::<A>(&globals, &qh);
         let captures = capture::Captures::bind::<A>(&globals, &qh);
         let scaling = scaling::Globals::bind::<A>(&globals, &qh);
         let epoch = Instant::now();
@@ -2007,6 +2066,7 @@ impl<A: App> Runtime<A> {
             epoch,
             shell,
             settings,
+            text_input,
             secure_asked: false,
             secure_sent: false,
             blur,
@@ -2071,6 +2131,7 @@ impl<A: App> Runtime<A> {
             let _phase = crate::stall::phase(crate::stall::Phase::named("accessibility"));
             self.inner.access_update();
             self.inner.secure_update();
+            self.inner.text_cursor_update();
         }
         Ok(!self.inner.quit)
     }
@@ -2514,6 +2575,30 @@ impl<A: App> Inner<A> {
                     shell.force_quit(identifier);
                 }
             }
+            Command::EmojiPick(text, keep) => {
+                if let Some(shell) = &self.shell
+                    && shell.version() >= 25
+                {
+                    shell.emoji_picker_pick(text, u32::from(keep));
+                }
+            }
+            Command::EmojiClose => {
+                if let Some(shell) = &self.shell
+                    && shell.version() >= 25
+                {
+                    shell.emoji_picker_close();
+                }
+            }
+            Command::TextClipboard(text) => {
+                if let Some(shell) = self.shell.clone()
+                    && shell.version() >= 25
+                {
+                    let mimes = ["text/plain;charset=utf-8", "text/plain", "UTF8_STRING"];
+                    let data = mimes.map(|m| (m.to_owned(), text.clone().into_bytes()));
+                    let data = data.into();
+                    self.set_shell_clipboard(Transfer { data }, |s| shell.set_text_selection(s));
+                }
+            }
             Command::SwitcherPoint(index) => {
                 if let Some(shell) = &self.shell
                     && shell.version() >= 10
@@ -2811,7 +2896,7 @@ impl<A: App> Inner<A> {
                 if let Some(shell) = self.shell.clone()
                     && shell.version() >= 17
                 {
-                    self.set_screenshot_clipboard(&shell, t);
+                    self.set_shell_clipboard(t, |s| shell.set_screenshot_selection(s));
                 }
             }
             Command::ClearClipboard => self.clear_clipboard(),
@@ -3242,54 +3327,57 @@ impl<A: App> Inner<A> {
         let Some(surface) = self.keyboard_on else {
             return;
         };
-        let key = match event.keysym {
-            Keysym::Tab if self.shift => Key::BackTab,
-            Keysym::Tab => Key::Tab,
-            Keysym::ISO_Left_Tab => Key::BackTab,
-            Keysym::Left => Key::Left,
-            Keysym::Right => Key::Right,
-            Keysym::Up => Key::Up,
-            Keysym::Down => Key::Down,
-            Keysym::Home => Key::Home,
-            Keysym::End => Key::End,
-            Keysym::Return | Keysym::KP_Enter => Key::Enter,
-            Keysym::space => Key::Space,
-            Keysym::Escape => Key::Escape,
-            Keysym::BackSpace => Key::Backspace,
-            Keysym::Delete => Key::Delete,
-            Keysym::F2 => Key::F2,
-            Keysym::F3 => Key::F3,
-            Keysym::F6 => Key::F6,
-            Keysym::Menu => Key::Menu,
-            Keysym::F10 if self.shift => Key::Menu,
-            Keysym::Page_Up => Key::PageUp,
-            Keysym::Page_Down => Key::PageDown,
-            _ => {
-                // Ctrl with a letter or digit: a shortcut (its character from the
-                // keysym), never text. Alt with a letter stays text as before.
-                if self.modifiers.ctrl {
-                    if let Some(c) = event.keysym.key_char()
-                        && c.is_ascii_alphanumeric()
-                    {
-                        self.input(surface, Input::Shortcut(c.to_ascii_lowercase()));
-                        self.draw_all();
-                    }
-                    return;
-                }
-                // Typed text (the launcher's search); control characters are dropped.
-                if let Some(text) = event.utf8.as_deref()
-                    && !text.is_empty()
-                    && text.chars().all(|c| !c.is_control())
-                {
-                    self.input(surface, Input::Text(text.to_owned()));
-                    self.draw_all();
-                }
-                return;
-            }
-        };
-        self.input(surface, Input::Key(key));
-        self.draw_all();
+        if let Some(input) = translate(event.keysym, event.utf8.as_deref(), self.modifiers) {
+            self.input(surface, input);
+            self.draw_all();
+        }
     }
+}
+
+/// What a key press means to a widget; None: nothing.
+fn translate(
+    keysym: Keysym,
+    utf8: Option<&str>,
+    modifiers: crate::input::Modifiers,
+) -> Option<Input> {
+    let key = match keysym {
+        Keysym::Tab if modifiers.shift => Key::BackTab,
+        Keysym::Tab => Key::Tab,
+        Keysym::ISO_Left_Tab => Key::BackTab,
+        Keysym::Left => Key::Left,
+        Keysym::Right => Key::Right,
+        Keysym::Up => Key::Up,
+        Keysym::Down => Key::Down,
+        Keysym::Home => Key::Home,
+        Keysym::End => Key::End,
+        Keysym::Return | Keysym::KP_Enter => Key::Enter,
+        Keysym::space => Key::Space,
+        Keysym::Escape => Key::Escape,
+        Keysym::BackSpace => Key::Backspace,
+        Keysym::Delete => Key::Delete,
+        Keysym::F2 => Key::F2,
+        Keysym::F3 => Key::F3,
+        Keysym::F6 => Key::F6,
+        Keysym::Menu => Key::Menu,
+        Keysym::F10 if modifiers.shift => Key::Menu,
+        Keysym::Page_Up => Key::PageUp,
+        Keysym::Page_Down => Key::PageDown,
+        // Ctrl with a letter or digit: a shortcut (its character from the keysym), never
+        // text. Alt with a letter stays text as before.
+        _ if modifiers.ctrl => {
+            return keysym
+                .key_char()
+                .filter(char::is_ascii_alphanumeric)
+                .map(|c| Input::Shortcut(c.to_ascii_lowercase()));
+        }
+        // Typed text (the launcher's search); control characters are dropped.
+        _ => {
+            return utf8
+                .filter(|t| !t.is_empty() && t.chars().all(|c| !c.is_control()))
+                .map(|t| Input::Text(t.to_owned()));
+        }
+    };
+    Some(Input::Key(key))
 }
 
 fn anchor(edges: Edges) -> wlr_layer::Anchor {
@@ -3604,6 +3692,7 @@ impl<A: App> SeatHandler for Inner<A> {
 
     fn new_seat(&mut self, _: &Connection, qh: &QueueHandle<Self>, seat: wl_seat::WlSeat) {
         self.transfers.seat(&seat, qh);
+        self.text_input.seat(&seat, qh);
         self.seat = Some(seat);
     }
 
@@ -3632,6 +3721,7 @@ impl<A: App> SeatHandler for Inner<A> {
             self.pointer = self.seats.get_pointer(qh, &seat).ok();
         }
         self.transfers.seat(&seat, qh);
+        self.text_input.seat(&seat, qh);
         self.seat = Some(seat);
     }
 
@@ -4217,6 +4307,43 @@ impl<A: App> Dispatch<SashShellV1, ()> for Inner<A> {
             },
             sash_shell_v1::Event::ScreenReaderProcess { pidfd } => {
                 ShellEvent::ScreenReaderProcess(pidfd)
+            }
+            sash_shell_v1::Event::EmojiPickerShow {
+                display,
+                way,
+                x,
+                y,
+                width,
+                height,
+            } => {
+                use sash_shell_v1::EmojiWay as Wire;
+                use smithay_client_toolkit::reexports::client::WEnum;
+                let way = match way {
+                    WEnum::Value(Wire::Text) => EmojiWay::Text,
+                    WEnum::Value(Wire::Keys) => EmojiWay::Keys,
+                    _ => EmojiWay::Copy,
+                };
+                let at = Rect::new(x, y, width, height);
+                ShellEvent::EmojiShow { display, way, at }
+            }
+            sash_shell_v1::Event::EmojiPickerHide => ShellEvent::EmojiHide,
+            sash_shell_v1::Event::EmojiPickerKey {
+                keysym,
+                text,
+                modifiers,
+            } => {
+                use sash_shell_v1::KeyModifiers;
+                use smithay_client_toolkit::reexports::client::WEnum;
+                let held = |m| matches!(modifiers, WEnum::Value(v) if v.contains(m));
+                let modifiers = crate::input::Modifiers {
+                    shift: held(KeyModifiers::Shift),
+                    ctrl: held(KeyModifiers::Ctrl),
+                    alt: held(KeyModifiers::Alt),
+                };
+                let Some(input) = translate(Keysym::new(keysym), Some(&text), modifiers) else {
+                    return;
+                };
+                ShellEvent::EmojiKey(input, modifiers)
             }
             sash_shell_v1::Event::ScreenReaderEnded => ShellEvent::ScreenReaderEnded,
             sash_shell_v1::Event::ScreenReaderKey {

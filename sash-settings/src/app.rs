@@ -430,6 +430,8 @@ pub struct SettingsApp {
     /// the last Clear or Undo says.
     recent_list: Option<std::path::PathBuf>,
     pub recent_cleared: bool,
+    /// The emoji picker's own list (None: none is looked at, as in tests).
+    emoji_list: Option<std::path::PathBuf>,
     /// Software's cache (ratings and screenshots), deleted when `software.online` is
     /// turned off (CLAUDE.md, "Software").
     software_cache: Option<std::path::PathBuf>,
@@ -626,6 +628,7 @@ impl SettingsApp {
             software_cache: None,
             calculator_cache: None,
             recent_cleared: false,
+            emoji_list: None,
             mode_refused: false,
             recent_note: None,
             apps_data: None,
@@ -1603,6 +1606,10 @@ impl App for SettingsApp {
         self.ui.draw(canvas);
     }
 
+    fn text_cursor(&self, _surface: SurfaceId) -> Option<sash_ui::app::TextCursor> {
+        self.ui.text_cursor()
+    }
+
     fn event(&mut self, event: Event, ctl: &mut Ctl) {
         match event {
             Event::Configured { size, .. } => {
@@ -1790,6 +1797,7 @@ pub fn system() -> SettingsApp {
     let mut app = SettingsApp::new(sources::layouts(), sources::wallpapers())
         .read_system_on_open()
         .with_recent_files(sash_ui::recent_files::path())
+        .with_emoji(sash_shell::emoji::store::path())
         .with_software_cache(sash_ui::desktop::session_software_cache())
         .with_calculator_cache(sash_ui::desktop::session_calculator_cache())
         .with_apps(AppsData::session())

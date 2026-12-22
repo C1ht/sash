@@ -7105,3 +7105,37 @@ Steps N0 to N4 on the branch, one commit each (CLAUDE.md "Notifications redesign
   dragging one, the others slide out of its way; let go, it slides from the pointer into
   its place. In the dock and in the popup, also for "Show in the dock" and "Hide in the
   popup". Only the drawing moves; drops are judged at the final places.
+
+## The emoji picker (owner, 2026-12-22, mockup 68), as built
+
+- Super + . (nested: Alt + .) opens and closes it. sash-wm decides where and how
+  (`sash-wm/src/emoji.rs`), the shell draws it (`sash-shell/src/emoji`,
+  `shell/emoji.rs`) on an overlay surface that never takes the keyboard: the app keeps its
+  text cursor, and while the picker is open the keys go to the shell. sash_shell_v1 version
+  25: `emoji_picker_show`, `emoji_picker_hide`, `emoji_picker_key`; `emoji_picker_pick`,
+  `emoji_picker_close`, `set_text_selection`.
+- Four ways in: an app that says it has a text field (zwp_text_input_v3, now open to every
+  client, `text_input.rs`): beside its text cursor, committed as text; an app that says
+  nothing (X11 apps, some others): beside the pointer, typed as a key through a keymap with
+  one key added; nothing to type in: in the middle, copied, with a notification; a password
+  field: it does not open. Never while locked.
+- Sash's own apps say where their text cursor is (sash-ui `App::text_cursor`,
+  `app/text_cursor.rs`): only the place and whether it is a password.
+- The emoji come from Unicode 18.0 and the CLDR annotations (`tools/emoji-data.py` makes
+  `sash-shell/data/emoji.txt`; the licence is beside it and in NOTICE), with English and
+  Danish names and words, both searched. An emoji the installed font cannot draw is left
+  out. The list is made when the picker opens and dropped when it closes. Offline.
+- Search: the name first (whole, its start, a word's start), then the other words.
+- Kept in `~/.local/state/sash/emoji` (0600): what was picked (144 at most, 18 shown, most
+  used first) and the last skin tone per emoji. Settings > Privacy > Emoji you picked clears
+  the picks, with Undo. Never logged or recorded.
+- Tests: `sash-wm/src/tests/emoji.rs` (every way in, the real shell and a real sash-ui app
+  end to end), sash-shell's `emoji` unit tests, goldens `emoji-*` (skipped, and saying so,
+  without Noto Color Emoji), Settings' clearing test.
+- Known limits: no dead keys, compose or paste in the picker's search; the copied notice is
+  not shown during Do not disturb (the copy still works); the picker is not told to a screen
+  reader yet (accessibility step A3); an app that ignores keymap changes may show nothing
+  for a typed emoji. No input method support: text-input is used for the picker only.
+- The colour emoji font is also looked for at Arch's path, so emoji show in colour in Sash's
+  own text there too.
+- Not verified on the real screen: real apps (Firefox, Electron, terminals, X11 apps).

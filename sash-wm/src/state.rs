@@ -166,6 +166,10 @@ pub struct Sash {
     /// The System monitor's bindings and who does not answer pings (system_monitor.rs).
     pub system_monitor: crate::system_monitor::Monitor,
     pub switcher: crate::switcher::Switcher,
+    /// The emoji picker (emoji.rs) and what apps say of their text fields
+    /// (text_input.rs).
+    pub emoji: crate::emoji::EmojiPicker,
+    pub text_inputs: crate::text_input::TextInputs,
     /// The dock menu's window previews (menu_previews.rs).
     pub menu_previews: crate::menu_previews::MenuPreviews,
     /// Screenshots waiting for a frame (screenshot.rs).
@@ -251,6 +255,7 @@ impl Sash {
         let clipboard = crate::data_device::DataDevices::new(&display_handle);
         crate::pointer_lock::advertise(&display_handle);
         crate::surface_hints::advertise(&display_handle);
+        let text_inputs = crate::text_input::advertise(&display_handle);
         let xdg_hints = crate::xdg_hints::advertise(&display_handle);
         let xwayland = crate::xwayland::Xwayland::new(&display_handle);
         let mut idle = crate::idle::Idle::default();
@@ -309,6 +314,8 @@ impl Sash {
             file_chooser: crate::file_chooser::Choosers::default(),
             system_monitor: Default::default(),
             switcher: Default::default(),
+            emoji: Default::default(),
+            text_inputs,
             menu_previews: Default::default(),
             screenshots: Default::default(),
             image_capture: Default::default(),

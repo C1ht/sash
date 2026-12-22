@@ -56,7 +56,7 @@ const GRABS: usize = 4;
 pub(crate) const STRINGS_PER_SECOND: u32 = 20;
 const STRINGS_INTERVAL: Duration = Duration::from_millis(1000 / STRINGS_PER_SECOND as u64);
 /// The version of sash_shell_v1 sash-wm offers.
-const VERSION: u32 = 24;
+const VERSION: u32 = 25;
 /// The first version with workspaces (events, requests and the workspace switcher).
 pub(crate) const WORKSPACES_SINCE: u32 = 16;
 
@@ -812,7 +812,7 @@ impl Dispatch<SashShellV1, ()> for Sash {
             Request::SetScreenshotSelection { source } => {
                 let ours = source.client().map(|c| c.id()) == resource.client().map(|c| c.id());
                 if ours {
-                    state.shell_set_selection(source);
+                    state.shell_set_selection(source, &["image/png"]);
                 } else {
                     tracing::debug!(
                         "set_screenshot_selection with another client's source ignored"
@@ -905,6 +905,21 @@ impl Dispatch<SashShellV1, ()> for Sash {
                     state.force_quit(id);
                 }
             }
+            Request::EmojiPickerPick { text, keep_open } => {
+                state.emoji_pick(&text, keep_open != 0);
+            }
+            Request::EmojiPickerClose => state.close_emoji_picker(),
+            Request::SetTextSelection { source } => {
+                let ours = source.client().map(|c| c.id()) == resource.client().map(|c| c.id());
+                if ours && state.emoji_copies() {
+                    state.shell_set_selection(
+                        source,
+                        &["text/plain;charset=utf-8", "text/plain", "UTF8_STRING"],
+                    );
+                } else {
+                    tracing::debug!("set_text_selection ignored: not the open picker's own copy");
+                }
+            }
             Request::ExitSession => {
                 tracing::info!("the shell ended the session");
                 state.loop_signal.stop();
@@ -956,6 +971,7 @@ impl Dispatch<SashShellV1, ()> for Sash {
         state.window_list.shells.retain(|s| s != resource);
         // What it mirrored for the screen reader goes with it.
         state.screen_reader_shell_gone(resource);
+        state.emoji_shell_gone();
         // The shell's menu went with it.
         state.clear_menu_previews();
         if state.window_list.keep_awake.as_ref() == Some(resource) {

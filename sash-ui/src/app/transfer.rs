@@ -412,12 +412,12 @@ impl<A: App> Inner<A> {
         }
     }
 
-    /// A screenshot on the clipboard through sash_shell_v1.set_screenshot_selection
-    /// (the shell only, version 17): no keyboard or serial needed.
-    pub(super) fn set_screenshot_clipboard(
+    /// A screenshot or a picked emoji on the clipboard, `set` through sash_shell_v1's
+    /// requests for it (the shell only): no keyboard or serial needed.
+    pub(super) fn set_shell_clipboard(
         &mut self,
-        shell: &crate::protocols::shell::sash_shell_v1::SashShellV1,
         transfer: Transfer,
+        set: impl FnOnce(&wl_data_source::WlDataSource),
     ) {
         let Some(manager) = self.transfers.manager.clone() else {
             return;
@@ -434,7 +434,7 @@ impl<A: App> Inner<A> {
                 action: None,
             },
         );
-        shell.set_screenshot_selection(&source);
+        set(&source);
         if let Some(old) = self.transfers.clipboard.replace(source) {
             self.transfers.sources.remove(&old.id());
             old.destroy();

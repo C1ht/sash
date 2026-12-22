@@ -73,6 +73,8 @@ enum Intercepted {
     CancelDrag,
     /// A key for the open window switcher.
     Switcher(SwitcherKey),
+    /// A key for the open emoji picker.
+    Emoji(crate::emoji::Key),
     /// A key for the held workspace switcher (Q is nothing there).
     WorkspaceSwitcher(SwitcherKey),
 }
@@ -108,6 +110,9 @@ impl SeatHandler for Sash {
     fn focus_changed(&mut self, _seat: &Seat<Self>, focused: Option<&WlSurface>) {
         let focused = focused.filter(|_| !self.session_lock.active());
         self.data_focus_changed(crate::data_device::client_of(focused));
+        // The emoji picker was opened for the text field that had the keyboard.
+        self.close_emoji_picker();
+        self.text_inputs.focus_changed(focused);
     }
 }
 
@@ -494,6 +499,17 @@ impl Sash {
                             sym,
                             keybinds::lookup(modifier, mods, sym),
                         );
+                        // The open emoji picker takes every key that is no keybind (Alt+Down
+                        // always, its skin tones); modifiers still reach the app.
+                        if state.emoji.is_open() && !key.modified_sym().is_modifier_key() {
+                            let tones = sym == Some(Keysym::Down) && mods.alt && !mods.ctrl;
+                            if found.is_none() || tones {
+                                state.keybinds.swallowed.push(code);
+                                return FilterResult::Intercept(Some(Intercepted::Emoji(
+                                    crate::emoji::Key::new(code.raw(), key.modified_sym(), mods),
+                                )));
+                            }
+                        }
                         match found {
                             // While an exclusive layer surface holds the keyboard,
                             // window keybinds do nothing (the key is still kept).
@@ -520,6 +536,7 @@ impl Sash {
                         }
                     }
                     KeyState::Released => {
+                        state.emoji_key_released(code.raw());
                         // The screen reader hears the release; one whose press it held
                         // back is held back too.
                         if !state.greeter_mode() {
@@ -579,6 +596,7 @@ impl Sash {
                 SwitcherKey::Commit => self.switcher_commit(),
                 SwitcherKey::Nothing => {}
             },
+            Some(Intercepted::Emoji(key)) => self.emoji_key(key),
             Some(Intercepted::WorkspaceSwitcher(op)) => match op {
                 SwitcherKey::Step(step) => {
                     if let Some(hold) = self.workspace_switcher.hold() {
@@ -684,7 +702,12 @@ impl Sash {
                     return;
                 }
             }
+            // A press on the emoji picker is the shell's: no binding, and the keyboard
+            // stays with the app.
+            ButtonState::Pressed if self.on_emoji_picker(location) => {}
             ButtonState::Pressed if !pointer.is_grabbed() => {
+                // Anywhere else it closes the picker, and does what it always does.
+                self.close_emoji_picker();
                 // The launcher's dismiss grab (sash_shell_v1): a press outside it closes
                 // it and reaches nothing.
                 if self.dismiss_grab_press(location) {

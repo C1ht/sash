@@ -3546,3 +3546,80 @@ fn the_log_out_question() {
         assert_eq!(question.handle(), Some(Answer::Cancel));
     }
 }
+
+/// The emoji picker (docs/design.md, "EMOJI PICKER (mockup 68)"), dark and light: the
+/// list with the skin tones open, a search, nothing found, a name and the characters.
+/// The emoji themselves need Noto Color Emoji: without it these are skipped, visibly.
+#[test]
+fn the_emoji_picker() {
+    use sash_shell::emoji::{
+        Language, List,
+        store::Store,
+        view::{Picker, SIZE},
+    };
+    use sash_ui::{Input, Key, Modifiers};
+    let mut text = sash_text::TextStack::new();
+    if !text.has_emoji("\u{1f389}") {
+        eprintln!("the_emoji_picker: skipped: font not installed (Noto Color Emoji)");
+        return;
+    }
+    let now = std::time::Duration::ZERO;
+    let alt = Modifiers {
+        alt: true,
+        ..Modifiers::default()
+    };
+    for (mode, theme) in [("dark", Theme::dark()), ("light", Theme::light())] {
+        let shot = |name: &str, p: &mut Picker, scale: f32| {
+            let (w, h) = (
+                (SIZE.0 as f32 * scale).round() as u32,
+                (SIZE.1 as f32 * scale).round() as u32,
+            );
+            p.ui.set_scale(scale);
+            p.configure((w, h));
+            let mut pixels = vec![0u8; (w * h * 4) as usize];
+            let all = Rect::new(0, 0, w as i32, h as i32);
+            let mut canvas = Canvas::new(&mut pixels, w, h, all)
+                .expect("canvas")
+                .with_scale(scale);
+            p.ui.draw(&mut canvas);
+            golden(&format!("emoji-{name}-{mode}"), &pixels, w, h);
+            assert!(
+                p.ui.layout_issues().is_empty(),
+                "{:?}",
+                p.ui.layout_issues()
+            );
+        };
+        let open = || {
+            let mut store = Store::default();
+            for (i, e) in ["🎉", "👋", "✅", "😂", "🇩🇰"].into_iter().enumerate() {
+                store.picked(e, i as i64);
+            }
+            store.set_tone("👋", 2);
+            let icons = Rc::new(RefCell::new(fixture_icons()));
+            let list = List::new(|_| true);
+            // Opaque: no blur stands behind a picture.
+            let mut p = Picker::new(theme, false, icons, list, store, Language::English);
+            p.configure(SIZE);
+            p
+        };
+        let say = |p: &mut Picker, t: &str| p.input(Input::Text(t.into()), alt, now);
+        let mut p = open();
+        shot("open-x1", &mut p, 1.0);
+        p.show_label();
+        shot("name-x1", &mut p, 1.0);
+        let mut p = open();
+        p.input(Input::Key(Key::Tab), Modifiers::default(), now);
+        p.input(Input::Key(Key::Tab), Modifiers::default(), now);
+        p.input(Input::Key(Key::Down), alt, now);
+        shot("tones-x15", &mut p, 1.5);
+        let mut p = open();
+        say(&mut p, "heart");
+        shot("search-x1", &mut p, 1.0);
+        let mut p = open();
+        say(&mut p, "spreadsheet");
+        shot("nothing-x1", &mut p, 1.0);
+        let mut p = open();
+        p.input(Input::Key(Key::BackTab), Modifiers::default(), now);
+        shot("characters-x1", &mut p, 1.0);
+    }
+}
