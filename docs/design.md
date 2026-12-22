@@ -2295,6 +2295,11 @@ previews", owner, 2026-12-18; logical px at 1x; PROPOSAL where marked)
   "Move to display N" for every display but the window's own, by number (connector
   order, as Settings and Identify), right after the workspace rows; no glyph (as Move
   to workspace). It moves the window to that display's shown workspace.
+- Force quit (owner, 2026-12-22; changes mockup 52; PROPOSAL): the last row, after Close
+  window or Close all windows, while the app has a window; no glyph; the label in the
+  danger token. The first press changes the label to "Quit and lose changes?" and the menu
+  stays; a press at least 377 ms later (so not a double click) ends the app; Esc or a
+  press outside cancels.
 - Keys: Up and Down move, Enter chooses, Delete closes the window on the row with the
   focus, Esc closes the menu. A choice, a press outside or Esc closes it.
 

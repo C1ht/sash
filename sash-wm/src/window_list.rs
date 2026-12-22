@@ -56,7 +56,7 @@ const GRABS: usize = 4;
 pub(crate) const STRINGS_PER_SECOND: u32 = 20;
 const STRINGS_INTERVAL: Duration = Duration::from_millis(1000 / STRINGS_PER_SECOND as u64);
 /// The version of sash_shell_v1 sash-wm offers.
-const VERSION: u32 = 23;
+const VERSION: u32 = 24;
 /// The first version with workspaces (events, requests and the workspace switcher).
 pub(crate) const WORKSPACES_SINCE: u32 = 16;
 
@@ -893,6 +893,11 @@ impl Dispatch<SashShellV1, ()> for Sash {
             Request::ShowAppWindows { identifier } => {
                 if let Some(id) = state.window_list.window(&identifier) {
                     state.show_app_windows(id);
+                }
+            }
+            Request::ForceQuit { identifier } => {
+                if let Some(id) = state.window_list.window(&identifier) {
+                    state.force_quit(id);
                 }
             }
             Request::ExitSession => {

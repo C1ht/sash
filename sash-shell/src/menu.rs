@@ -13,8 +13,10 @@
 //! and Move right (up and down on a side dock), "Move to workspace N" for a single
 //! window (owner, 2026-12-16; step W2; at most MAX_WORKSPACE_ROWS), with several
 //! monitors "Move to display N" for every other display (owner, 2026-12-20; at most
-//! MAX_DISPLAY_ROWS), and Close window or Close all windows. A window's own tile (a minimized window, or one of no known app):
-//! the app's rows, then Restore, the pin and workspace rows and Close window.
+//! MAX_DISPLAY_ROWS), Close window or Close all windows, and Force quit (owner,
+//! 2026-12-22), which asks once in its row. A window's own tile (a minimized window, or
+//! one of no known app): the app's rows, then Restore, the pin and workspace rows,
+//! Close window and Force quit.
 //!
 //! The other menus (the tray's, the desktop's, sharing, the launcher's app menu) keep
 //! the older look: sash-ui's flat buttons (34 high, 13 px text, padding 13, hover 5%,
@@ -26,7 +28,7 @@
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use sash_ui::{
@@ -76,6 +78,9 @@ pub struct Workspaces {
 pub const DOCK_WIDTH: i32 = 233;
 const SECTION_HEIGHT: i32 = 21;
 const WINDOW_ROW: i32 = 65;
+/// Force quit's row after its first press, and how soon a second press answers it.
+const FORCE_QUIT_QUESTION: &str = "Quit and lose changes?";
+const FORCE_QUIT_WAIT: Duration = Duration::from_millis(377);
 pub const PREVIEW: (i32, i32) = (89, 55);
 const PREVIEW_RADIUS: f32 = 5.0;
 const CHIP: i32 = 21;
@@ -114,6 +119,8 @@ pub enum Action {
     Move(usize, i32),
     /// Ask these windows to close.
     Close(Vec<String>),
+    /// End these windows' apps at once (the row asks first, `ask_force_quit`).
+    ForceQuit(Vec<String>),
     /// The window switcher with only this window's app's windows (Show all windows).
     ShowAll(String),
     /// Start one of app `.0`'s desktop actions (its place `.1` in the entry's actions).
@@ -172,6 +179,8 @@ pub struct Menu {
     loader: Option<Rc<RefCell<IconLoader>>>,
     /// Actions asked for outside a row's press (Delete on a window row).
     pending: Vec<Action>,
+    /// Force quit's label, and when its row was first pressed (it then asks).
+    force_quit: Option<(NodeId, Option<Instant>)>,
 }
 
 /// A window's row in the dock app menu.
@@ -281,6 +290,7 @@ impl Menu {
             window_rows: Vec::new(),
             loader: None,
             pending: Vec::new(),
+            force_quit: None,
         }
     }
 
@@ -307,6 +317,7 @@ impl Menu {
             window_rows: Vec::new(),
             loader: None,
             pending: Vec::new(),
+            force_quit: None,
         }
     }
 
@@ -349,12 +360,17 @@ impl Menu {
                 );
             }
         }
-        self.ui.add(
-            row,
-            Node::label(label)
-                .text_style(TextStyle::LABEL)
-                .width(Size::Flex(1)),
-        );
+        let quits = matches!(action, Action::ForceQuit(_));
+        let mut text = Node::label(label)
+            .text_style(TextStyle::LABEL)
+            .width(Size::Flex(1));
+        if quits {
+            text = text.level(TextLevel::Danger);
+        }
+        let text = self.ui.add(row, text);
+        if quits {
+            self.force_quit = Some((text, None));
+        }
         self.rows.push((row, action));
         row
     }
@@ -620,6 +636,37 @@ impl Menu {
         }
     }
 
+    /// Force quit, for the apps of `windows` (owner, 2026-12-22): last, in the danger
+    /// colour, after Close.
+    fn force_quit_row(&mut self, windows: &[&Win]) {
+        if !windows.is_empty() {
+            self.item(
+                None,
+                "Force quit",
+                Action::ForceQuit(windows.iter().map(|w| w.identifier.clone()).collect()),
+            );
+        }
+    }
+
+    /// A press on Force quit: true once it may act. The first press only asks, in the
+    /// row itself, since unsaved work is lost; the second press of a double click does
+    /// not answer.
+    fn ask_force_quit(&mut self, row: NodeId, now: Instant) -> bool {
+        let Some((label, asked)) = &mut self.force_quit else {
+            return false;
+        };
+        match *asked {
+            Some(at) => now.saturating_duration_since(at) >= FORCE_QUIT_WAIT,
+            None => {
+                *asked = Some(now);
+                let label = *label;
+                self.ui.set_text(label, FORCE_QUIT_QUESTION);
+                self.ui.set_name(row, FORCE_QUIT_QUESTION);
+                false
+            }
+        }
+    }
+
     /// "Move to workspace N" for `win`, on every workspace of the dock's monitor but the
     /// one it is on (the last, empty one: "Move to a new workspace"). Nothing with one
     /// workspace or before sash-wm told them.
@@ -816,6 +863,7 @@ impl Menu {
             menu.display_rows(win, displays);
         }
         menu.close_row(windows);
+        menu.force_quit_row(windows);
         menu.start();
         menu
     }
@@ -874,6 +922,7 @@ impl Menu {
         menu.workspace_rows(win, workspaces);
         menu.display_rows(win, displays);
         menu.close_row(&[win]);
+        menu.force_quit_row(&[win]);
         menu.start();
         menu
     }
@@ -1190,8 +1239,14 @@ impl Menu {
         for event in self.ui.take_events() {
             match event {
                 UiEvent::Activated(node) => {
-                    if let Some((_, action)) = self.rows.iter().find(|(n, _)| *n == node) {
-                        out.actions.push(action.clone());
+                    let action = self.rows.iter().find(|(n, _)| *n == node);
+                    if let Some(action) = action.map(|(_, a)| a.clone()) {
+                        if matches!(action, Action::ForceQuit(_))
+                            && !self.ask_force_quit(node, Instant::now())
+                        {
+                            continue;
+                        }
+                        out.actions.push(action);
                         out.close = true;
                     }
                 }
@@ -1381,6 +1436,7 @@ mod tests {
                 Action::AddToDesktop(foot),
                 Action::Move(foot, 1),
                 Action::Close(vec!["b".into(), "c".into(), "a".into()]),
+                Action::ForceQuit(vec!["b".into(), "c".into(), "a".into()]),
             ]
         );
         assert_eq!(menu.ui.issues(), vec![], "every row has a name");
@@ -1409,7 +1465,12 @@ mod tests {
         );
         assert_eq!(
             menu.actions(),
-            vec![Action::NewWindow(foot), Action::Unpin(foot), close("a"),]
+            vec![
+                Action::NewWindow(foot),
+                Action::Unpin(foot),
+                close("a"),
+                Action::ForceQuit(vec!["a".into()]),
+            ]
         );
         assert!(!names_of(&menu).contains(&"Windows".to_owned()));
         assert!(names_of(&menu).contains(&"Close window".to_owned()));
@@ -1455,6 +1516,7 @@ mod tests {
                 Action::Move(other, -1),
                 Action::Move(other, 1),
                 close("o"),
+                Action::ForceQuit(vec!["o".into()]),
             ]
         );
         // The launcher's menu is unchanged: Open and Pin; New window while running.
@@ -1505,6 +1567,45 @@ mod tests {
             menu.actions().contains(&Action::Close(all)),
             "Close all closes all six"
         );
+    }
+
+    /// Force quit is the last row for every window of the app; its first press only
+    /// asks, in the row; the second press of a double click does not answer, a later
+    /// one does (owner, 2026-12-22).
+    #[test]
+    fn force_quit_asks_once_in_its_row() {
+        let loader = loader();
+        let apps = apps();
+        let (a, b) = (win("a", "One", 0, 1), win("b", "Two", FOCUSED, 2));
+        let none = Menu::for_app(Theme::dark(), &loader, &apps, 0, &[], None, false, false);
+        assert!(!names_of(&none).contains(&"Force quit".to_owned()));
+        let mut menu = Menu::for_app(
+            Theme::dark(),
+            &loader,
+            &apps,
+            0,
+            &[&a, &b],
+            None,
+            false,
+            false,
+        );
+        let action = Action::ForceQuit(vec!["b".into(), "a".into()]);
+        assert_eq!(menu.actions().last(), Some(&action));
+        assert_eq!(names_of(&menu).last().unwrap(), "Force quit");
+        let row = menu.node_of(&action).unwrap();
+        let t0 = Instant::now();
+        assert!(!menu.ask_force_quit(row, t0));
+        assert_eq!(names_of(&menu).last().unwrap(), FORCE_QUIT_QUESTION);
+        assert!(!menu.ask_force_quit(row, t0 + Duration::from_millis(200)));
+        assert!(menu.ask_force_quit(row, t0 + FORCE_QUIT_WAIT));
+        assert_eq!(menu.ui.issues(), vec![], "the question fits");
+        // By keyboard, as the shell drives it: asked, nothing done, still open.
+        let mut menu = Menu::for_window(Theme::dark(), &loader, &apps, &a, false);
+        let row = menu.node_of(&Action::ForceQuit(vec!["a".into()])).unwrap();
+        menu.ui.set_focus(Some(row));
+        menu.ui.key(sash_ui::Key::Enter, Duration::ZERO);
+        assert_eq!(menu.take(), Outcome::default());
+        assert_eq!(names_of(&menu).last().unwrap(), FORCE_QUIT_QUESTION);
     }
 
     /// The app's own actions (its desktop file) follow New window; "new-window" takes
@@ -1571,6 +1672,7 @@ mod tests {
                 Action::Unpin(foot),
                 Action::AddToDesktop(foot),
                 Action::Close(vec!["w".into()]),
+                Action::ForceQuit(vec!["w".into()]),
             ]
         );
         assert!(names_of(&menu).contains(&"Restore".to_owned()));
@@ -1751,12 +1853,13 @@ mod tests {
         let actions = menu.actions();
         let n = actions.len();
         assert_eq!(
-            actions[n - 4..],
+            actions[n - 5..],
             [
                 Action::MoveToWorkspace("w".into(), 1),
                 Action::MoveToDisplay("w".into(), OutputId(4)),
                 Action::MoveToDisplay("w".into(), OutputId(6)),
                 Action::Close(vec!["w".into()]),
+                Action::ForceQuit(vec!["w".into()]),
             ]
         );
         let names = names_of(&menu);

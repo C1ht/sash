@@ -4913,7 +4913,7 @@ menus keep their look.
   `the_dock_menu_pins_moves_and_handles_several_windows` (the new order, both pictures
   placed and cleared, rows chosen by keyboard, Show all windows opening the sticky
   switcher, Delete closing only that window).
-- Not built (for the owner): Force quit and "Not responding" turning Close into Force
+- Force quit was built on 2026-12-22 ("The session log and Force quit"). Not built then (for the owner): Force quit and "Not responding" turning Close into Force
   quit (sash-wm would kill a client: a new privileged capability, a trust question);
   the long press; the 120 ms fade and 8 px rise on opening; SingleMainWindow (not parsed
   from desktop files yet); a pin glyph (none in the chrome set). The menu is one
@@ -6957,3 +6957,30 @@ Steps N0 to N4 on the branch, one commit each (CLAUDE.md "Notifications redesign
   in `/sys/class/drm/cardN-*/status`; else it takes the first GPU on the seat that
   does; else the primary (or the first GPU), which then says why it stops. Still one
   GPU is driven. Test: `the_gpu_with_a_display_wins_over_an_empty_primary`.
+
+## The session log and Force quit (owner, 2026-12-22), as built
+
+- The session log (`sash-wm/src/session_log.rs`): a freeze left nothing to read because the
+  login manager overwrites its log at the next login. On DRM (never the login screen, nested
+  or tests) sash-wm's log and the shell's stderr (through a pipe) also go to
+  `~/.local/state/sash/logs/session.log` (0600, the folder 0700); `session-1.log` is the
+  session before, up to `session-4.log`. Stdout is unchanged.
+- Its own thread writes (a queue of 4096 lines, never waited for; excess lines are dropped)
+  and syncs at most every 2 s, so the main loop hanging does not lose lines and a hard reset
+  loses about 2 s. At 4 MiB the middle goes: the first 512 KiB and the last 2 MiB stay.
+- An error that ends sash-wm ("no connected display") is in the log too. Panics in sash-wm
+  and sash-shell are written by place, with the message only when it is fixed text.
+- Known limits: other first-party apps' stderr and what the kernel or driver says are not in
+  it (`journalctl -k`); a sash-wm that hangs writes nothing about the hang itself.
+- Force quit (`sash-wm/src/force_quit.rs`, sash_shell_v1 version 24 `force_quit`): the dock
+  menu's last row. A Wayland app's process is held by a pidfd from when it connected; a
+  first-party app's is the one sash-wm started; an X11 app's comes from the X server (XRes),
+  asked on a thread. SIGKILL; with no process left to kill, a Wayland app's connection is
+  cut. Refused while locked; never the shell or sash-wm. Logs hold the pid only.
+- System monitor already had Force quit (Shift+Delete) and "Not responding". The dock menu
+  does not show "Not responding" (sash-wm pings only while System monitor is open).
+- Tests: rotation, modes, lines on disk while running, the size cap, no colours, panics
+  without their text; a frozen helper process killed while another app's window stays, the
+  connection cut with no process, locked and unknown identifiers; the row asking once.
+  Not tested: Force quit of an X11 app end to end (the tests' X11 clients live in the test
+  process, which is refused).

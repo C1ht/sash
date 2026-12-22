@@ -781,6 +781,7 @@ fn the_dock_menu_pins_moves_and_handles_several_windows() {
                 Action::Unpin(foot),
                 Action::Move(foot, 1),
                 Action::Close(vec![two.clone(), one.clone()]),
+                Action::ForceQuit(vec![two.clone(), one.clone()]),
             ],
         );
         // sash-wm draws both windows' pictures in their slots and says where.
@@ -838,6 +839,7 @@ fn the_dock_menu_pins_moves_and_handles_several_windows() {
                 // A single window: to the empty workspace after it (W2).
                 Action::MoveToWorkspace(three.clone(), 1),
                 Action::Close(vec![three.clone()]),
+                Action::ForceQuit(vec![three.clone()]),
             ]
         );
         choose(&mut rt, &server, Action::Move(other, 1));
@@ -858,6 +860,7 @@ fn the_dock_menu_pins_moves_and_handles_several_windows() {
                 // A single window: to the empty workspace after it (W2).
                 Action::MoveToWorkspace(three.clone(), 1),
                 Action::Close(vec![three.clone()]),
+                Action::ForceQuit(vec![three.clone()]),
             ]
         );
         choose(&mut rt, &server, Action::Pin(other));
@@ -950,7 +953,8 @@ fn the_dock_menu_pins_moves_and_handles_several_windows() {
         pump(&mut rt, "closed by Escape", |rt| rt.app().menu.is_none());
         right_click(&server, (fx, fy));
         let rows = menu_rows(&mut rt, 9);
-        let all = rows.last().cloned().expect("Close all windows");
+        // The row before the last: Force quit.
+        let all = rows[rows.len() - 2].clone();
         assert!(matches!(&all, Action::Close(ids) if ids.len() == 2));
         choose(&mut rt, &server, all);
         pump(&mut rt, "the menu closed by Close all", |rt| {

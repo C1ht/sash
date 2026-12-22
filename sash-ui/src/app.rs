@@ -800,6 +800,7 @@ enum Command {
     MenuPreview(SurfaceId, String, Rect),
     ClearMenuPreviews,
     ShowAppWindows(String),
+    ForceQuit(String),
     SwitcherPoint(usize),
     SwitcherChoose(usize),
     ActivateWorkspace(usize),
@@ -1167,6 +1168,13 @@ impl Ctl {
     pub fn show_app_windows(&mut self, identifier: &str) {
         self.commands
             .push(Command::ShowAppWindows(identifier.to_owned()));
+    }
+
+    /// Ends the app that window `identifier` belongs to, unsaved work and all (version
+    /// 24).
+    pub fn force_quit(&mut self, identifier: &str) {
+        self.commands
+            .push(Command::ForceQuit(identifier.to_owned()));
     }
 
     /// The pointer points at the switcher's window `index` (pointing selects).
@@ -1888,7 +1896,7 @@ impl<A: App> Runtime<A> {
         // start_new and press_modifiers, 19 start_file_chooser; an older compositor
         // never gets them.
         // 23 the screen reader's keys.
-        let shell = globals.bind::<SashShellV1, _, _>(&qh, 1..=23, ()).ok();
+        let shell = globals.bind::<SashShellV1, _, _>(&qh, 1..=24, ()).ok();
         let list = bind_optional::<ExtForeignToplevelListV1, A>(&globals, &qh);
         let activation = bind_optional::<XdgActivationV1, A>(&globals, &qh);
         let importer = bind_optional::<ZxdgImporterV2, A>(&globals, &qh);
@@ -2497,6 +2505,13 @@ impl<A: App> Inner<A> {
                     && shell.version() >= 20
                 {
                     shell.show_app_windows(identifier);
+                }
+            }
+            Command::ForceQuit(identifier) => {
+                if let Some(shell) = &self.shell
+                    && shell.version() >= 24
+                {
+                    shell.force_quit(identifier);
                 }
             }
             Command::SwitcherPoint(index) => {

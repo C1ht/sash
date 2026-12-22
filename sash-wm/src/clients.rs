@@ -5,10 +5,10 @@
 use std::{
     ffi::OsString,
     io::{ErrorKind, Read},
-    os::fd::AsRawFd,
+    os::fd::{AsRawFd, OwnedFd},
     os::unix::net::UnixStream,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicI32, AtomicUsize, Ordering},
     },
 };
@@ -44,6 +44,9 @@ pub struct ClientState {
     /// The client's process id from the socket's credentials, for the logs (0: not
     /// known). Never used to decide anything.
     pub pid: AtomicI32,
+    /// The process that connected, for Force quit (force_quit.rs); not set for sash-wm's
+    /// own process and privileged programs.
+    pub process: OnceLock<OwnedFd>,
     /// What sash-wm sent it, counted by kind (traffic.rs).
     pub traffic: Traffic,
 }
@@ -218,6 +221,9 @@ pub fn listen(
                 Ok(client) => {
                     if let Ok(credentials) = client.get_credentials(&handle) {
                         data.pid.store(credentials.pid, Ordering::Relaxed);
+                        if let Some(process) = crate::force_quit::process_of(credentials.pid) {
+                            let _ = data.process.set(process);
+                        }
                     }
                 }
                 Err(err) => tracing::warn!(%err, "could not add client"),

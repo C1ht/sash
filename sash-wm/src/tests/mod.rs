@@ -21,6 +21,7 @@ mod files_app;
 mod files_open;
 mod floating;
 mod focus;
+mod force_quit;
 mod gallery;
 mod gaps;
 mod gpu;

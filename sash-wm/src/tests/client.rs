@@ -944,7 +944,7 @@ impl Dispatch<WlRegistry, ()> for Events {
             }
             "sash_shell_v1" => {
                 tracing::trace!("{}", shell::MARKER);
-                events.shell.shell = Some(registry.bind(name, version.min(23), qh, ()))
+                events.shell.shell = Some(registry.bind(name, version.min(24), qh, ()))
             }
             "xdg_activation_v1" => events.activation.manager = Some(registry.bind(name, 1, qh, ())),
             "zwp_idle_inhibit_manager_v1" => {

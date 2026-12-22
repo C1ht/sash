@@ -1369,6 +1369,11 @@ impl Shell {
                         ctl.close(&identifier);
                     }
                 }
+                Action::ForceQuit(identifiers) => {
+                    for identifier in identifiers {
+                        ctl.force_quit(&identifier);
+                    }
+                }
                 Action::ShowAll(identifier) => ctl.show_app_windows(&identifier),
                 Action::AppAction(index, action) => self.start_action(index, action, ctl),
                 Action::MoveToWorkspace(identifier, index) => {

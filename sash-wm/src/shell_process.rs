@@ -60,6 +60,8 @@ pub struct ShellProcess {
     pub login: bool,
     /// sash-wm runs the session (main.rs: DRM only); kept for every start.
     pub own_session: bool,
+    /// The session's log, for the shell's stderr (session_log.rs; main.rs: DRM only).
+    pub log: Option<crate::session_log::Handle>,
 }
 
 impl ShellProcess {
@@ -112,7 +114,17 @@ impl Sash {
         // The shell's stderr goes where sash-wm logs (its stdout): a display manager
         // may send stderr elsewhere (ly sends it to the VT), and the shell's stall
         // watchdog and errors belong in the session log (stability fixes, 2026-12-17).
-        if let Ok(log) = std::os::fd::AsFd::as_fd(&std::io::stdout()).try_clone_to_owned() {
+        // With the session's own log it goes through a pipe to both.
+        let kept = self
+            .shell_process
+            .log
+            .as_ref()
+            .and_then(|log| log.child_stderr().ok());
+        if let Some(log) = kept.or_else(|| {
+            std::os::fd::AsFd::as_fd(&std::io::stdout())
+                .try_clone_to_owned()
+                .ok()
+        }) {
             command.stderr(log);
         }
         if std::mem::take(&mut self.shell_process.login) {

@@ -23,7 +23,7 @@
 
 use std::{
     collections::VecDeque,
-    os::fd::{AsRawFd, FromRawFd, OwnedFd},
+    os::fd::OwnedFd,
     process::Command,
     time::{Duration, Instant},
 };
@@ -36,6 +36,7 @@ use smithay::reexports::{
     wayland_server::{Resource, backend::ClientId},
 };
 
+use crate::force_quit::{SIGKILL, SIGTERM, pidfd_open, pidfd_signal};
 use crate::{
     programs::{self, Program},
     sash_protocols::shell::sash_shell_v1::SashShellV1,
@@ -344,42 +345,6 @@ impl ScreenReader {
             return true;
         }
         programs::find(Program::ScreenReader).is_some()
-    }
-}
-
-/// pidfd_open(2) and pidfd_send_signal(2) (std has no stable pidfd; the syscall numbers
-/// are the same on every architecture Linux unified them on: x86_64, aarch64, riscv64).
-const SYS_PIDFD_SEND_SIGNAL: i64 = 424;
-const SYS_PIDFD_OPEN: i64 = 434;
-const SIGTERM: i64 = 15;
-const SIGKILL: i64 = 9;
-
-unsafe extern "C" {
-    fn syscall(number: i64, ...) -> i64;
-}
-
-/// A pidfd for `pid` (our own child, not reaped yet: the pid cannot be reused).
-fn pidfd_open(pid: u32) -> std::io::Result<OwnedFd> {
-    // SAFETY: pidfd_open takes a pid and flags and returns a new descriptor or -1.
-    let fd = unsafe { syscall(SYS_PIDFD_OPEN, i64::from(pid), 0i64) };
-    if fd < 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    // SAFETY: a new descriptor this process owns from here on.
-    Ok(unsafe { OwnedFd::from_raw_fd(fd as i32) })
-}
-
-/// Sends `signal` to the process `pidfd` names (never another that took its pid).
-fn pidfd_signal(pidfd: &OwnedFd, signal: i64) -> bool {
-    // SAFETY: the descriptor is open for the call; no siginfo, no flags.
-    unsafe {
-        syscall(
-            SYS_PIDFD_SEND_SIGNAL,
-            i64::from(pidfd.as_raw_fd()),
-            signal,
-            0i64,
-            0i64,
-        ) == 0
     }
 }
 

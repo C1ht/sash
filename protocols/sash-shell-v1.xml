@@ -36,7 +36,7 @@
     numbers.
   </description>
 
-  <interface name="sash_shell_v1" version="23">
+  <interface name="sash_shell_v1" version="24">
     <description summary="window state and actions for the shell">
       Bound once by the shell. Right after the bind, sash-wm sends window_state
       for every listed window. Unknown identifiers in requests are ignored.
@@ -706,6 +706,17 @@
       <arg name="unichar" type="uint"/>
       <arg name="keycode" type="uint"/>
     </event>
+
+    <request name="force_quit" since="24">
+      <description summary="end the app a window belongs to">
+        The dock menu's Force quit: sash-wm ends the process behind the window with
+        SIGKILL, so unsaved work is lost; the shell asks the user first. The process is
+        the one that connected (for an X11 window, the one the X server names); when it
+        is gone, a Wayland app's connection is cut instead. All of that process's
+        windows close. Ignored for unknown identifiers and while the session is locked.
+      </description>
+      <arg name="identifier" type="string"/>
+    </request>
   </interface>
 
   <interface name="sash_shell_output_v1" version="1">

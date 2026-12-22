@@ -24,6 +24,21 @@ fn desktop_dirs() -> Option<(
 }
 
 fn main() {
+    // A panic is written by its place only: a formatted message can quote client text
+    // (a title, a file name), and stderr goes to the session's log.
+    std::panic::set_hook(Box::new(|info| {
+        let thread = std::thread::current();
+        let name = thread.name().unwrap_or("unnamed");
+        let (file, line) = info
+            .location()
+            .map_or(("unknown", 0), |l| (l.file(), l.line()));
+        let message = info
+            .payload()
+            .downcast_ref::<&'static str>()
+            .copied()
+            .unwrap_or("(message left out)");
+        eprintln!("sash-shell: panic in thread {name} at {file}:{line}: {message}");
+    }));
     // Screen readers (owner, 2026-12-20, "Accessibility"): exposed surfaces go on the
     // accessibility bus once a screen reader turns it on; only here, never in tests.
     sash_ui::a11y::enable();

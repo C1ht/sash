@@ -46,6 +46,7 @@ mod dmabuf;
 mod file_chooser;
 mod files;
 mod focus;
+mod force_quit;
 mod gallery;
 mod ghosts;
 mod glyphs;
@@ -76,6 +77,7 @@ mod screenshot;
 pub mod seat;
 mod server;
 mod session_lock;
+mod session_log;
 mod settings;
 mod shell;
 mod shell_output;
@@ -111,7 +113,7 @@ use smithay::reexports::calloop::{
     signals::{Signal, Signals},
     timer::{TimeoutAction, Timer},
 };
-use tracing_subscriber::EnvFilter;
+use tracing_subscriber::{EnvFilter, layer::SubscriberExt, util::SubscriberInitExt};
 
 use crate::server::Server;
 
@@ -213,17 +215,33 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .parse()
             .expect("a valid log directive"),
     );
-    #[cfg(not(feature = "debug-record"))]
-    tracing_subscriber::fmt().with_env_filter(filter).init();
-    // The log also goes to the recorder's ring (log.txt of a bundle).
-    #[cfg(feature = "debug-record")]
-    tracing_subscriber::fmt()
-        .with_env_filter(filter)
-        .with_writer(record::LogWriter::default)
-        .init();
-
     let args = parse_args(std::env::args().skip(1))?;
     let backend = choose_backend(args.backend, |name| std::env::var_os(name))?;
+    // The session's own log (session_log.rs): only a session on the console, never the
+    // login screen (it writes no state).
+    let session_log = (matches!(backend, Backend::Drm) && !args.greeter)
+        .then(session_log::dir)
+        .flatten()
+        .map(|dir| session_log::SessionLog::start(&dir));
+    let (session_log, log_error) = match session_log {
+        Some(Ok(log)) => (Some(log), None),
+        Some(Err(err)) => (None, Some(err)),
+        None => (None, None),
+    };
+    let log = session_log.as_ref().map(session_log::SessionLog::handle);
+    let console = tracing_subscriber::fmt::layer();
+    // The log also goes to the recorder's ring (log.txt of a bundle).
+    #[cfg(feature = "debug-record")]
+    let console = console.with_writer(record::LogWriter::default);
+    tracing_subscriber::registry()
+        .with(filter)
+        .with(console)
+        .with(log.clone().map(session_log::layer))
+        .init();
+    session_log::log_panics(log.clone());
+    if let Some(err) = log_error {
+        tracing::warn!(%err, "this session's log is not kept");
+    }
     tracing::info!(
         ?backend,
         chosen_by = if args.backend.is_some() {
@@ -234,6 +252,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "backend"
     );
 
+    let result = run(args, backend, start_time, log);
+    if let Err(err) = &result {
+        // Also returned (stderr), which a login manager may show or lose.
+        tracing::error!(%err, "sash-wm ended with an error");
+    }
+    // Everything of the session is dropped by now; the last lines are written.
+    drop(session_log);
+    result
+}
+
+fn run(
+    args: Args,
+    backend: Backend,
+    start_time: Instant,
+    log: Option<session_log::Handle>,
+) -> Result<(), Box<dyn std::error::Error>> {
     let mut event_loop: EventLoop<Server> = EventLoop::try_new()?;
     // SIGTERM, SIGINT and SIGHUP (the terminal went away) end the event loop, so
     // everything is dropped in order and the session gives the display and input back.
@@ -314,6 +348,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         server.state.start_greeter();
     } else {
         server.state.load_settings();
+        server.state.shell_process.log = log;
         // Only a session on the console is a login (autostart entries start once).
         server.state.shell_process.login = matches!(backend, Backend::Drm);
         server.state.shell_process.own_session = matches!(backend, Backend::Drm);

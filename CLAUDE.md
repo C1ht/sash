@@ -890,8 +890,20 @@ change this file without the owner's approval.
   4, forgotten on lock, close or surface loss, nothing drawn while locked; no window
   pixels reach the shell). `show_app_windows` opens the window switcher with one app's
   windows from every workspace. Titles are client text.
-- Force quit is not built: letting the shell have sash-wm kill a client is a trust
-  question for the owner first.
+- Force quit (owner, 2026-12-22): the menu's last row while the app has a window; the first
+  press asks in the row, the second ends the app (SIGKILL). The shell names only a window
+  (`force_quit`, sash_shell_v1 version 24); sash-wm finds the process itself: the one that
+  connected (a pidfd), or for X11 the X server's answer, never the window's own claim.
+  Never while locked, never the shell. Details: docs/plan.md ("The session log and Force
+  quit").
+
+## The session log (owner, 2026-12-22)
+
+- On DRM only (never the greeter, nested or tests), sash-wm's log and the shell's stderr also
+  go to `~/.local/state/sash/logs/session.log` (0600), with the four sessions before it as
+  `session-1.log` to `session-4.log`. Written and synced on its own thread, at most 4 MiB a
+  file (the start and the newest lines stay). Panics are logged by place, their message only
+  when it is fixed text; client text is never in it.
 
 ## Several windows of an app (owner, 2026-12-16)
 
