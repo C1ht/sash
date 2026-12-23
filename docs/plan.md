@@ -7190,15 +7190,15 @@ Pin to the dock, "download finished" and automatic updates (owner, 2026-12-23), 
   the notice for a download that ends after the window closed (both need a way to the shell).
   Not verified: a real install, update and removal in the new pages.
 
-## Folders by size (owner, 2026-12-22, design 69), as built
+## Disk Map (owner, 2026-12-22, design 69), as built
 
 - A sub-page of Settings > Storage, and one for each other drive. Values: docs/design.md
-  ("FOLDERS BY SIZE"). In sash-settings: `treemap.rs` (the squarified layout, pure),
+  ("DISK MAP"; it was called "Folders by size" until 2026-12-23). In sash-settings: `treemap.rs` (the squarified layout, pure),
   `count.rs` (the count, pure but for reading folders), `disk.rs` (whose a path is, the
   Trash, opening things; `Backend` is the real computer or a made-up one),
   `app/storage_map.rs` (the page).
-- Counting starts when the page opens, on its own thread, and stops when the page is left,
-  Settings closes or Stop is pressed. It stays on one file system, never follows links,
+- Counting starts when the Storage page opens, on a few threads ("Storage counts faster"
+  below), and stops when Storage is left, Settings closes or Stop is pressed. It stays on one file system, never follows links,
   counts a file with several names once, and reads what is used on the disk (blocks), not
   file lengths. The map fills twice a second. What the disk reports as used and the count
   did not find is one grey box ("Still counting", then "Could not look inside"), so the
@@ -7227,6 +7227,60 @@ Pin to the dock, "download finished" and automatic updates (owner, 2026-12-23), 
   Files; the sizes of three kinds are under 4.5:1 in dark (docs/design.md).
 - Not verified: a count of a real disk (time and memory), a real drive, a real Trash, and
   the look and the zoom on the real screen.
+
+## Storage counts faster (owner, 2026-12-23), as built
+
+- The cause: the page waited for one answer that came only when everything was read. One
+  thread walked the home folder, then walked Flatpak's, Steam's and the Trash's folders in it
+  a second time, for at most 30 s; a big home always took the whole 30 s and was then called
+  an estimate. The question also waited behind the other pages' slow reads (one worker), and
+  the map then read the whole disk again.
+- Now: the drive's total, used and free, the other drives and the Trash's number of items are
+  read on their own and show at once (until then, what the sidebar has). What fills the
+  drive is the Disk Map's count, shared by both pages: the rows and the bar fill in after
+  0.1 s and then twice a second; there is no time limit and no estimate. "System" is what was
+  found of it, and at the end everything used that is not another kind.
+- One count a visit to Storage; going to the map and back keeps it. Opened again in the same
+  Settings, the last finished count shows until the new one is finished. Emptying the Trash
+  or a change on the map during a count starts it again.
+- The count (`count.rs`): each folder is read once, one question to the disk an entry, by
+  half the processors but at most 4 threads (nice 10, which also lowers their turn at the
+  disk). They take folders from one list, the last found first; a finished folder goes into
+  the one above, tidied. The rules are unchanged: one file system, a file with several names
+  once, 89 names a folder and 100 000 in all.
+- Measured (release, made-up tree of 300 000 files of up to 4 KiB in 15 000 folders, XFS on an
+  NVMe drive; cold: the caches of the measuring group reclaimed, not the drive's own):
+  before 1.19 s cold and 0.49 s warm with nothing shown until the end; now 0.30 s and 0.12 s
+  with the first figures after 0.1 s (one thread 1.16 and 0.45 s, two 0.59 and 0.24 s, eight
+  0.16 and 0.07 s). `find` alone takes 1.20 s cold.
+- Not verified: the owner's real disk, a hard drive, btrfs.
+- Keeping only the five sums on disk between two runs of Settings is a proposal, not built.
+
+## Show all files on the Disk Map (owner, 2026-12-23), as built
+
+- The map opens and counts without a password. "Show all files" runs
+  `/usr/bin/pkexec --disable-internal-agent /usr/bin/find -P <mount points> -xdev -printf
+  '%D %i %n %b %y %p\0'`: no shell, an empty environment, only mount points that are in the
+  kernel's list. polkit asks through Sash's agent; Settings never sees the password and no
+  code of Sash runs as root (`count/all.rs`).
+- find's fields (device, inode, links, blocks, type, path) are what the ordinary count uses,
+  so the sums, kinds, hard links and subvolumes follow the same rules; a test compares the
+  two trees. Subvolumes are named first, so each is read as itself. find uses one thread.
+- The output is untrusted: records end with a NUL (names with newlines or invalid UTF-8 are
+  fine), over 64 KiB they are left out, and the memory caps are the same. A record that comes
+  out of order still adds up. The error output is only searched for pkexec's "No
+  authentication agent".
+- Stop and leaving close the pipe: this process may not signal root's find, which ends at its
+  next write. While the password is asked for, pkexec is still the user's and is killed. It
+  is always waited for, on the count's thread.
+- Refused, dismissed, no agent, not installed: the map stays, one sentence says why.
+- The result is in memory only and stands until Count again, also on the Storage page (which
+  then does not count by itself). It adds nothing to delete: the Trash's rules and the
+  worker's check of who owns a file are unchanged.
+- Packages on Debian 13: pkexec and polkitd (findutils is essential). No policy file is
+  installed, so the prompt has polkit's own wording.
+- Tests use a script in place of pkexec. Not verified: a real password, a real root find, its
+  time, and the prompt's look.
 
 ## Calendar, as built (owner, 2026-12-22, designs 66 and 67): step 1, on this computer
 
@@ -7267,10 +7321,56 @@ Pin to the dock, "download finished" and automatic updates (owner, 2026-12-23), 
 - Tests: dates, repeats and the store with properties and a fixed clock, in scratch folders;
   the window's behaviour, small sizes and goldens (tests/window.rs); in sash-wm the role, the
   start and the second start (tests/calendar.rs).
-- Left out, for later steps: calendar links, Danish holidays, Nextcloud and work accounts,
+- Left out, for later steps (links and holidays: step 2, below): Nextcloud and work accounts,
   sharing and inviting, reminders, Open in Maps, writing to people. An alarm in a file is
   kept but never rings.
 - Known limits: notes are edited on one line (Enter puts in a "↵"); a search shows at most 60
   past and 60 coming events; the pointer's shape does not change on an event's lower edge;
   two windows that change the same calendar at the same moment: the last one written wins.
 - Not verified: the app on the real screen, started from the real dock.
+
+## Calendar step 2, as built (owner, 2026-12-23): calendars by link, Danish holidays
+
+- Add a calendar offers On this computer, By link and Danish holidays. No new setting:
+  each is added by the user and removed at its own place; with no link nothing is ever
+  fetched, and the thread is not started.
+- Danish holidays (`holidays`): worked out from Easter by the Gregorian calendar's rule,
+  for the years from 1900 on, offline. Easter is checked against 27 known years (the
+  earliest and latest possible and the two special moons among them). The days: New
+  Year's Day (Nytårsdag, 1 January), Maundy Thursday (Skærtorsdag, Easter - 3), Good
+  Friday (Langfredag, - 2), Easter Sunday (Påskedag), Easter Monday (2. påskedag, + 1),
+  Great Prayer Day (Store bededag, + 26, to 2023 only), Ascension Day (Kristi
+  himmelfartsdag, + 39), Whit Sunday (Pinsedag, + 49), Whit Monday (2. pinsedag, + 50),
+  Christmas Day (Juledag, 25 December), Second Day of Christmas (2. juledag, 26
+  December). 1 May, 5 June, 24 and 31 December are no public holidays and are left out.
+  Shown in English, the Danish name in the notes (a search finds both). The file holds
+  only that they were added.
+- Links (`link`): `https://` or `webcal://` (fetched over HTTPS); `http://` is refused with
+  the reason. ureq and rustls as Software (no new crate in Cargo.lock): HTTPS at every
+  redirect, at most 3, 20 s in all, 8 MiB, the agent `sash-calendar`, no cookies, ETag and
+  Last-Modified sent back. On its own thread ("calendar-links"), which also parses.
+- Fetched when added or given another address, when Calendar opens and after an Undo if
+  the copy is older than an hour (PROPOSAL), and with Sync now. A window that stays open
+  does not fetch by itself.
+- The last good copy is in the calendar's own file (0600) with the address, the time and
+  the server's marks (`X-SASH-LINK`, `-SYNCED`, `-ETAG`, `-MODIFIED`). A failed or damaged
+  answer never replaces it. The states: syncing, up to date, no connection, the server has
+  a problem, the link no longer works (401, 403, 404, 410), no calendar, too large, not
+  secure. How the last fetch failed is not kept over a restart.
+- The address may hold a secret: shown only in the calendar's editor, never logged, in no
+  error and in no type with a Debug output. Only the server's name is shown elsewhere,
+  and only until the calendar's own name comes.
+- What comes is untrusted: `ical`'s caps, only events and time zones are taken, `X-SASH-*`
+  lines in it say nothing. Repeats that would keep the window busy at every look (a count
+  from long ago a thousand times over, events of years repeating daily) are refused as too
+  large: at most 2 000 000 steps (PROPOSAL).
+- Events of links and holidays are read only: no edit, delete, copy, drag or key changes
+  them, none can be moved there, and new events never go there. Undo never takes a link
+  back to older events; a removed link comes back with its last copy.
+- Tests: a stand-in server on 127.0.0.1 behind a `cfg(test)` configuration (redirects to
+  plain http refused, more than 3, caps, slow, cut and damaged answers, 304, the headers
+  sent); the window's tests never start the thread. Goldens dark, light and small.
+- Known limits: an event with no UID in a link is not shown; links are fetched one after
+  another; one with a sign-in page works only with the name and password in its address.
+- Not verified: a real link over HTTPS (every test's server is plain HTTP on this
+  machine), and the look on the real screen.

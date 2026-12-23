@@ -13,7 +13,13 @@
 //! - Another Calendar window may have written: `refresh` reads what changed on disk (the
 //!   window calls it when it gets the keyboard), never while something waits to be
 //!   written here.
-//! - Undo puts whole calendars back as they were; they share what did not change.
+//! - Undo puts whole calendars back as they were; they share what did not change. What
+//!   a link brought meanwhile stays: undo never takes a calendar back to older events.
+//! - A calendar that follows a link, and the Danish holidays, are read only: nothing
+//!   here adds to them, changes or takes away their events. A link's address (it can
+//!   hold a secret), when it was last synced and the server's marks are properties in
+//!   its file (`X-SASH-LINK`, `-SYNCED`, `-ETAG`, `-MODIFIED`), the holidays only the
+//!   line `X-SASH-HOLIDAYS:DK`: their days are worked out (`holidays`).
 //!
 //! Everything here is the user's text: no type that holds it has a Debug output.
 
@@ -35,7 +41,9 @@ use sash_theme::CalendarColor;
 
 use crate::{
     date::{Clock, DAY, Date, Here, Wall},
+    holidays,
     ical::{self, Component, MAX_BYTES, Property, Time},
+    link::{self, Marks},
     repeat::{Freq, Rule, Until},
 };
 
@@ -44,6 +52,8 @@ pub const MAX_CALENDARS: usize = 34;
 /// What a new or changed event may hold (characters).
 pub const MAX_NAME: usize = 256;
 pub const MAX_NOTES: usize = 4096;
+/// The most work the repeats of a calendar by link may be (some 15 ms a look).
+const MAX_WORK: usize = 2_000_000;
 /// Changes that can be undone.
 const UNDO_KEPT: usize = 34;
 
@@ -287,6 +297,26 @@ pub struct Draft {
     pub rule: Option<Rule>,
 }
 
+/// A calendar followed by a link.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Link {
+    /// It can hold a secret: shown only where the user edits it.
+    pub address: String,
+    /// When its events were last known to be the server's (seconds since 1970).
+    pub synced: Option<i64>,
+    pub marks: Marks,
+}
+
+/// Where a calendar's events come from.
+#[derive(Clone, PartialEq, Eq)]
+pub enum Source {
+    /// Made here.
+    Here,
+    Link(Link),
+    /// The Danish public holidays, worked out.
+    Holidays,
+}
+
 #[derive(Clone)]
 pub struct Calendar {
     pub id: Rc<str>,
@@ -298,6 +328,7 @@ pub struct Calendar {
     order: i64,
     /// Its file could not be read: listed, never touched.
     pub unreadable: bool,
+    pub source: Source,
     /// The file without its events.
     head: Component,
     events: Rc<Vec<Rc<Event>>>,
@@ -321,6 +352,21 @@ impl Calendar {
         }
         head.components = rest;
         let value = |name: &str| head.get(name).map(|p| p.value.trim());
+        let source = if let Some(address) = value("X-SASH-LINK") {
+            Source::Link(Link {
+                address: address.to_owned(),
+                synced: value("X-SASH-SYNCED").and_then(|v| v.parse().ok()),
+                marks: Marks {
+                    etag: value("X-SASH-ETAG").map(str::to_owned),
+                    modified: value("X-SASH-MODIFIED").map(str::to_owned),
+                },
+            })
+        } else if value("X-SASH-HOLIDAYS") == Some("DK") {
+            events.clear();
+            Source::Holidays
+        } else {
+            Source::Here
+        };
         let name = [head.text("X-WR-CALNAME"), head.text("NAME")]
             .into_iter()
             .find(|n| !n.trim().is_empty())
@@ -331,12 +377,13 @@ impl Calendar {
                 .and_then(CalendarColor::from_key)
                 .unwrap_or(CalendarColor::ALL[place % CalendarColor::ALL.len()]),
             shown: value("X-SASH-SHOWN") != Some("0"),
-            default: value("X-SASH-NEW-EVENTS") == Some("1"),
+            default: value("X-SASH-NEW-EVENTS") == Some("1") && source == Source::Here,
             order: value("X-SASH-ORDER")
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(i64::MAX),
             id,
             unreadable,
+            source,
             head,
             events: Rc::new(events),
         }
@@ -353,6 +400,18 @@ impl Calendar {
         self.events.is_empty()
     }
 
+    /// Whether events can be added to it and changed.
+    pub fn writable(&self) -> bool {
+        !self.unreadable && self.source == Source::Here
+    }
+
+    pub fn link(&self) -> Option<&Link> {
+        match &self.source {
+            Source::Link(link) => Some(link),
+            _ => None,
+        }
+    }
+
     fn text(&self) -> String {
         let mut head = self.head.clone();
         head.set_text("X-WR-CALNAME", &self.name);
@@ -366,6 +425,23 @@ impl Calendar {
             head.set(Property::new("X-SASH-NEW-EVENTS", "1"));
         } else {
             head.remove("X-SASH-NEW-EVENTS");
+        }
+        match &self.source {
+            Source::Here => {}
+            Source::Holidays => head.set(Property::new("X-SASH-HOLIDAYS", "DK")),
+            Source::Link(link) => {
+                head.set(Property::new("X-SASH-LINK", &*link.address));
+                for (name, value) in [
+                    ("X-SASH-SYNCED", link.synced.map(|s| s.to_string())),
+                    ("X-SASH-ETAG", link.marks.etag.clone()),
+                    ("X-SASH-MODIFIED", link.marks.modified.clone()),
+                ] {
+                    match value {
+                        Some(value) => head.set(Property::new(name, value)),
+                        None => head.remove(name),
+                    }
+                }
+            }
         }
         head.components
             .extend(self.events.iter().map(|e| e.raw.clone()));
@@ -382,6 +458,7 @@ impl Calendar {
             && self.shown == other.shown
             && self.default == other.default
             && self.order == other.order
+            && self.source == other.source
     }
 }
 
@@ -586,9 +663,23 @@ impl Store {
 
     /// Takes the last change back.
     pub fn undo(&mut self) -> bool {
-        let Some(old) = self.undo.pop() else {
+        let Some(mut old) = self.undo.pop() else {
             return false;
         };
+        // A link's events are the server's: they stay the newest that came.
+        for c in &mut old {
+            let now = self.calendars.iter().find(|n| n.id == c.id);
+            if let (Some(now), Some(was)) = (now, c.link())
+                && let Some(link) = now.link().filter(|l| l.address == was.address)
+            {
+                if was.synced.is_none() && c.name == link::host(&was.address) {
+                    c.name = now.name.clone();
+                }
+                c.source = Source::Link(link.clone());
+                c.head = now.head.clone();
+                c.events = now.events.clone();
+            }
+        }
         let now = std::mem::replace(&mut self.calendars, old);
         if self.save_since(&now).is_err() {
             self.calendars = now;
@@ -604,13 +695,24 @@ impl Store {
             .ok_or(Refused::Gone)
     }
 
+    /// One whose events can change.
+    fn writable_mut(&mut self, id: &str) -> Result<&mut Calendar, Refused> {
+        self.calendar_mut(id).and_then(|c| {
+            if c.writable() {
+                Ok(c)
+            } else {
+                Err(Refused::Gone)
+            }
+        })
+    }
+
     pub fn calendar(&self, id: &str) -> Option<&Calendar> {
         self.calendars.iter().find(|c| &*c.id == id)
     }
 
     /// Where a new event goes: the one chosen for it, else the first that shows.
     pub fn default_calendar(&self) -> Option<&Calendar> {
-        let mut usable = self.calendars.iter().filter(|c| !c.unreadable);
+        let mut usable = self.calendars.iter().filter(|c| c.writable());
         usable
             .clone()
             .find(|c| c.default)
@@ -627,6 +729,44 @@ impl Store {
     }
 
     pub fn add_calendar(&mut self, name: &str, color: CalendarColor) -> Result<Rc<str>, Refused> {
+        self.add_from(name, color, Source::Here)
+    }
+
+    /// Follows the calendar at `address` (checked by `link::address`): empty until its
+    /// first answer. With no name it gets its own then.
+    pub fn add_link(
+        &mut self,
+        address: &str,
+        name: &str,
+        color: CalendarColor,
+    ) -> Result<Rc<str>, Refused> {
+        let name = if name.trim().is_empty() {
+            link::host(address)
+        } else {
+            name.to_owned()
+        };
+        let source = Source::Link(Link {
+            address: address.to_owned(),
+            synced: None,
+            marks: Marks::default(),
+        });
+        self.add_from(&name, color, source)
+    }
+
+    pub fn has_holidays(&self) -> bool {
+        self.calendars.iter().any(|c| c.source == Source::Holidays)
+    }
+
+    pub fn add_holidays(&mut self) -> Result<Rc<str>, Refused> {
+        self.add_from("Danish holidays", CalendarColor::Blue, Source::Holidays)
+    }
+
+    fn add_from(
+        &mut self,
+        name: &str,
+        color: CalendarColor,
+        source: Source,
+    ) -> Result<Rc<str>, Refused> {
         if self.calendars.len() >= MAX_CALENDARS {
             return Err(Refused::Full);
         }
@@ -645,9 +785,10 @@ impl Store {
             name: cut(name.trim(), MAX_NAME).to_owned(),
             color,
             shown: true,
-            default: self.default_calendar().is_none(),
+            default: source == Source::Here && self.default_calendar().is_none(),
             order: order.unwrap_or(0) + 1,
             unreadable: false,
+            source,
             head,
             events: Rc::default(),
         };
@@ -673,6 +814,79 @@ impl Store {
         })
     }
 
+    /// Follows another address from now on; its events stay until that one answers.
+    pub fn change_address(&mut self, id: &str, address: &str) -> Result<(), Refused> {
+        self.change(true, |s| match &mut s.calendar_mut(id)?.source {
+            Source::Link(link) => {
+                *link = Link {
+                    address: address.to_owned(),
+                    synced: None,
+                    marks: Marks::default(),
+                };
+                Ok(())
+            }
+            _ => Err(Refused::Gone),
+        })
+    }
+
+    /// The links whose copy is older than an hour at `now` (all of them: `all`).
+    pub fn due(&self, now: i64, all: bool) -> Vec<link::Request> {
+        let old = |l: &Link| {
+            l.synced
+                .is_none_or(|s| !(0..link::FRESH).contains(&(now - s)))
+        };
+        self.calendars
+            .iter()
+            .filter(|c| !c.unreadable)
+            .filter_map(|c| Some((c, c.link()?)))
+            .filter(|(_, l)| all || old(l))
+            .map(|(c, l)| link::Request {
+                id: c.id.to_string(),
+                address: l.address.clone(),
+                marks: l.marks.clone(),
+            })
+            .collect()
+    }
+
+    /// Takes what a link brought at `now`. A failure changes nothing: the last good
+    /// copy stays. `None`: nobody waits for it any more (the calendar was removed, or
+    /// follows another address).
+    pub fn synced(&mut self, reply: link::Reply, now: i64) -> Option<Result<(), link::Trouble>> {
+        let link = self.calendar(&reply.id)?.link()?.clone();
+        if link.address != reply.address {
+            return None;
+        }
+        let id = reply.id;
+        let done = match reply.answer {
+            link::Answer::Failed(why) => return Some(Err(why)),
+            link::Answer::Same => self.change(false, |s| {
+                if let Source::Link(l) = &mut s.calendar_mut(&id)?.source {
+                    l.synced = Some(now);
+                }
+                Ok(())
+            }),
+            link::Answer::New { parts, name, marks } => self.change(false, |s| {
+                let c = s.calendar_mut(&id)?;
+                let mut file = Component::new("VCALENDAR");
+                file.components = parts;
+                let new = Calendar::read(c.id.clone(), Some(file), 0);
+                c.head.components = new.head.components;
+                c.events = new.events;
+                let own = link.synced.is_none() && c.name == link::host(&link.address);
+                if own && !name.trim().is_empty() {
+                    c.name = cut(name.trim(), MAX_NAME).to_owned();
+                }
+                c.source = Source::Link(Link {
+                    address: link.address,
+                    synced: Some(now),
+                    marks,
+                });
+                Ok(())
+            }),
+        };
+        Some(done.map_err(|_| link::Trouble::TooLarge))
+    }
+
     /// Shows or hides a calendar's events (its own switch turns it back: no undo).
     pub fn show_calendar(&mut self, id: &str, shown: bool) -> Result<(), Refused> {
         self.change(false, |s| {
@@ -684,8 +898,8 @@ impl Store {
     /// New events go to `id` from now on.
     pub fn use_calendar(&mut self, id: &str) -> Result<(), Refused> {
         self.change(false, |s| {
-            s.calendar_mut(id)?;
-            for c in s.calendars.iter_mut().filter(|c| !c.unreadable) {
+            s.writable_mut(id)?;
+            for c in s.calendars.iter_mut().filter(|c| c.writable()) {
                 c.default = &*c.id == id;
             }
             Ok(())
@@ -765,7 +979,7 @@ impl Store {
         };
         let event = Rc::new(Event::read(raw).ok_or(Refused::Gone)?);
         self.change(true, |s| {
-            let c = s.calendar_mut(&draft.calendar)?;
+            let c = s.writable_mut(&draft.calendar)?;
             Rc::make_mut(&mut c.events).push(event);
             Ok(key)
         })
@@ -795,6 +1009,16 @@ impl Store {
             .map(|e| (c, e))
     }
 
+    fn find_writable(&self, key: &Key) -> Option<(usize, usize)> {
+        self.find(key)
+            .filter(|&(c, _)| self.calendars[c].writable())
+    }
+
+    /// Whether the event `key` is of can be changed.
+    pub fn can_change(&self, key: &Key) -> bool {
+        self.calendar(&key.calendar).is_some_and(Calendar::writable)
+    }
+
     fn main_of(&self, key: &Key) -> Option<(usize, usize)> {
         let c = self
             .calendars
@@ -822,7 +1046,7 @@ impl Store {
         which: Which,
         now: i64,
     ) -> Result<Key, Refused> {
-        let (c, e) = self.find(&was.key).ok_or(Refused::Gone)?;
+        let (c, e) = self.find_writable(&was.key).ok_or(Refused::Gone)?;
         let event = self.calendars[c].events[e].clone();
         let one = event.instead_of.is_some() || !event.repeats();
         let here = self.here.clone();
@@ -871,7 +1095,7 @@ impl Store {
                     .cloned()
                     .partition(|x| x.uid == event.uid);
                 s.calendars[c].events = Rc::new(kept);
-                Rc::make_mut(&mut s.calendar_mut(&draft.calendar)?.events).extend(gone);
+                Rc::make_mut(&mut s.writable_mut(&draft.calendar)?.events).extend(gone);
             }
             Ok(key)
         })
@@ -966,7 +1190,7 @@ impl Store {
 
     /// Removes an event, or one day of it.
     pub fn remove(&mut self, key: &Key, which: Which) -> Result<(), Refused> {
-        let (c, e) = self.find(key).ok_or(Refused::Gone)?;
+        let (c, e) = self.find_writable(key).ok_or(Refused::Gone)?;
         let here = self.here.clone();
         let main = self
             .main_of(key)
@@ -1061,6 +1285,9 @@ impl Store {
         wanted: impl Fn(&Event) -> bool,
         out: &mut Vec<Occurrence>,
     ) {
+        if c.source == Source::Holidays {
+            return holidays_of(c, from, to, wanted, out);
+        }
         let here = &self.here;
         let changed: HashSet<(&str, i64)> = c
             .events
@@ -1156,6 +1383,14 @@ impl Store {
 
     /// The occurrence `key` names, wherever it is now.
     pub fn occurrence(&self, key: &Key) -> Option<Occurrence> {
+        if let Some(c) = self.calendar(&key.calendar)
+            && c.source == Source::Holidays
+        {
+            let day = Wall(key.at).date();
+            let mut out = Vec::new();
+            holidays_of(c, day, day, |_| true, &mut out);
+            return out.into_iter().find(|o| o.key == *key);
+        }
         let (c, e) = self.find(key)?;
         let calendar = &self.calendars[c];
         let event = &calendar.events[e];
@@ -1188,9 +1423,13 @@ impl Store {
         };
         let mut all = Vec::new();
         for c in self.calendars.iter().filter(|c| c.shown) {
-            let once = |e: &Event| has(e) && !e.repeats();
-            self.occurrences_of(c, Date::FIRST, Date::LAST, once, &mut all);
-            let again = |e: &Event| has(e) && e.repeats();
+            // The holidays come again every year.
+            let every = c.source == Source::Holidays;
+            if !every {
+                let once = |e: &Event| has(e) && !e.repeats();
+                self.occurrences_of(c, Date::FIRST, Date::LAST, once, &mut all);
+            }
+            let again = |e: &Event| has(e) && (every || e.repeats());
             let (from, to) = (now.date().plus(-400), now.date().plus(400));
             self.occurrences_of(c, from, to, again, &mut all);
         }
@@ -1208,6 +1447,69 @@ impl Store {
         later.truncate(most);
         (later, earlier)
     }
+}
+
+/// The holidays on the days from `from` to `to`, as events of `c`: their Danish name in
+/// the notes, where a search finds it too.
+fn holidays_of(
+    c: &Calendar,
+    from: Date,
+    to: Date,
+    wanted: impl Fn(&Event) -> bool,
+    out: &mut Vec<Occurrence>,
+) {
+    for year in from.year().max(holidays::FIRST_YEAR)..=to.year() {
+        for h in holidays::of_year(year) {
+            if h.day < from || h.day > to {
+                continue;
+            }
+            let mut raw = Component::new("VEVENT");
+            raw.set(Property::new("UID", format!("holiday-{}", h.day.days())));
+            raw.set(When::Day(h.day).property("DTSTART"));
+            raw.set_text("SUMMARY", h.name);
+            raw.set_text("DESCRIPTION", h.danish);
+            let Some(event) = Event::read(raw).filter(|e| wanted(e)) else {
+                continue;
+            };
+            out.push(Occurrence {
+                key: Key {
+                    calendar: c.id.clone(),
+                    uid: event.uid.clone(),
+                    at: h.day.at(0).0,
+                },
+                event: Rc::new(event),
+                color: c.color,
+                all_day: true,
+                start: h.day.at(0),
+                end: h.day.plus(1).at(0),
+            });
+        }
+    }
+}
+
+/// Whether showing these events would keep the window busy: what comes from outside may
+/// repeat a thousand events from long ago with a count, or each over years.
+pub fn too_much_work(parts: &[Component]) -> bool {
+    let mut work = 0;
+    for event in parts.iter().filter(|c| c.name == "VEVENT") {
+        // Those that happen once are only looked at.
+        if event.get("RRULE").is_none() && event.get("RDATE").is_none() {
+            continue;
+        }
+        let Some(e) = Event::read(event.clone()) else {
+            continue;
+        };
+        // Each day of its length may be one more of it over any day shown.
+        let days = (e.end.own().0 - e.start.own().0).max(0) / DAY;
+        work += usize::try_from(days).unwrap_or(MAX_WORK).min(MAX_WORK) * 20;
+        if let (Some(rule), Some(to)) = (&e.rule, Date::new(2100, 1, 1)) {
+            work += rule.steps(e.first_day(), to, MAX_WORK);
+        }
+        if work > MAX_WORK {
+            return true;
+        }
+    }
+    false
 }
 
 /// `rule` for an event moved from the day `from` to `to`: the weekdays and days of the

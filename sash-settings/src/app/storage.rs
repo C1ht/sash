@@ -4,9 +4,9 @@
 //! fills it where each row below is the key to its piece, the Trash (emptied after a
 //! confirmation: it cannot be undone), and the other drives plugged in.
 //!
-//! What fills the drive is counted in your home folder (crate::probe::usage, on the
-//! worker, capped); "System" is what is used outside it. Folder and file names are
-//! never shown, logged or recorded; drive labels are client text.
+//! How full the drives are is read at once (crate::probe::usage). What fills the drive is
+//! the Disk Map's own count (crate::count): the rows fill in while it runs, and "System"
+//! is all that is used and not counted as something else. Drive labels are client text.
 
 #[allow(unused_imports)]
 use super::system::*;
@@ -16,7 +16,10 @@ use super::*;
 use crate::sources::{memory_size, size};
 
 use super::jobs::Ask;
-use crate::probe::Usage;
+use crate::{
+    count::{Count, Kind},
+    probe::Usage,
+};
 use sash_ui::controls;
 
 /// The bar's height and a key dot's side (docs/design.md, "Storage": 13 and 8).
@@ -36,8 +39,16 @@ pub(super) const PIECES: [(&str, sash_theme::Accent); 5] = [
     ("Other", sash_theme::Accent::Graphite),
 ];
 
-fn sizes(u: &Usage) -> [u64; 5] {
-    [u.apps, u.photos, u.documents, u.system(), u.other]
+/// The five pieces out of `used` bytes. Until the count is finished "System" is only what
+/// was found of it; then it is the rest, so all of them are what the disk reports.
+fn sizes(count: &Count, used: u64) -> [u64; 5] {
+    let mut kinds = count.root.kinds;
+    if count.done {
+        let system = Kind::System as usize;
+        kinds[system] = 0;
+        kinds[system] = used.saturating_sub(kinds.iter().sum());
+    }
+    kinds
 }
 
 impl SettingsApp {
@@ -95,14 +106,26 @@ impl SettingsApp {
         if self.sub.is_some() {
             return self.map_page(column);
         }
-        // Whatever way the map was left, its count stops.
-        self.close_map();
-        let usage = self.jobs.facts.usage.clone();
+        self.home_count();
+        let read = self.jobs.facts.usage.clone();
+        // Until the probe answers: the system drive as the sidebar has it.
+        let volume = self.volumes.as_ref().and_then(|v| v.first());
+        let usage = read.clone().or_else(|| {
+            volume
+                .filter(|_| self.jobs.busy.contains("usage"))
+                .map(|v| Usage {
+                    total: v.total,
+                    used: v.total.saturating_sub(v.free),
+                    ..Usage::default()
+                })
+        });
+        let count = self.own.storage.map.home().cloned();
+        let counted = count.as_ref().is_some_and(|c| c.done);
         self.ui.add(column, space(21));
         let group = self.group(column);
         let Some(u) = usage else {
             let text = if self.jobs.busy.contains("usage") {
-                "Counting what is on the drive…"
+                "Reading the drives…"
             } else {
                 "The drives could not be read."
             };
@@ -139,7 +162,9 @@ impl SettingsApp {
             Node::label(format!("{} free", size(u.total.saturating_sub(u.used))))
                 .level(TextLevel::Secondary),
         );
-        let parts: Vec<(u64, sash_theme::Color)> = sizes(&u)
+        let sizes = count.as_ref().map(|c| sizes(c, u.used));
+        let parts: Vec<(u64, sash_theme::Color)> = sizes
+            .unwrap_or_default()
             .iter()
             .zip(PIECES)
             .map(|(s, (_, a))| (*s, self.piece_colour(a)))
@@ -147,9 +172,10 @@ impl SettingsApp {
         self.bar(hero, &parts, u.total, None, BAR);
 
         // The key.
-        self.section(column, "What is using it", None);
+        let note = (!counted && self.maps_offered()).then(|| "Still counting".into());
+        self.section(column, "What is using it", note);
         let group = self.group(column);
-        for (i, ((title, accent), bytes)) in PIECES.iter().zip(sizes(&u)).enumerate() {
+        for (i, (title, accent)) in PIECES.iter().enumerate() {
             if i > 0 {
                 self.ui.add(group, hairline());
             }
@@ -163,15 +189,9 @@ impl SettingsApp {
                     .fill(Paint::Token(self.piece_colour(*accent))),
             );
             self.text_pair(row, *title, None);
+            let bytes = sizes.map_or_else(String::new, |s| size(s[i]));
             self.ui
-                .add(row, Node::label(size(bytes)).level(TextLevel::Secondary));
-        }
-        if u.partial {
-            self.ui.add(group, hairline());
-            self.note_row(
-                group,
-                "Your home folder is too large to count in full: these are estimates.",
-            );
+                .add(row, Node::label(bytes).level(TextLevel::Secondary));
         }
 
         // The map of this disk (design 42: a card of its own).
@@ -181,11 +201,11 @@ impl SettingsApp {
             let row = self.ui.add(
                 group,
                 self.row_node()
-                    .pressable("Folders by size")
+                    .pressable("Disk Map")
                     .description("A map of every folder and file on this disk"),
             );
             self.targets.push((row, Target::Sub(Some(1))));
-            self.outline(row, "Folders by size");
+            self.outline(row, "Disk Map");
             self.ui.add(
                 row,
                 Node::icon(self.symbol(Symbol::Apps))
@@ -194,7 +214,7 @@ impl SettingsApp {
             );
             self.text_pair(
                 row,
-                "Folders by size",
+                "Disk Map",
                 Some("A map of every folder and file on this disk"),
             );
             self.ui
@@ -219,6 +239,7 @@ impl SettingsApp {
         );
         self.outline(row, "Trash");
         let items = match u.trash_items {
+            _ if read.is_none() => String::new(),
             0 => "Empty".to_owned(),
             1 => "1 item".to_owned(),
             n => format!("{n} items"),
@@ -230,8 +251,12 @@ impl SettingsApp {
             .add(text, Node::label("Trash").text_style(TextStyle::LABEL));
         self.ui
             .add(text, Node::label(items).level(TextLevel::Secondary));
-        self.ui
-            .add(row, Node::label(size(u.trash)).level(TextLevel::Secondary));
+        // Its size is known once all is counted.
+        let trash = count.filter(|c| c.done).map(|c| size(c.trash));
+        self.ui.add(
+            row,
+            Node::label(trash.unwrap_or_default()).level(TextLevel::Secondary),
+        );
         let busy = self.jobs.busy.contains("trash");
         let empty = self.ui.add(
             row,
@@ -259,7 +284,7 @@ impl SettingsApp {
                 let mut node = self.row_node();
                 if maps {
                     node = node.pressable(Text::Client(
-                        ClientText::from(d.name.as_str()).prefixed("Folders by size on"),
+                        ClientText::from(d.name.as_str()).prefixed("Disk Map of"),
                     ));
                 }
                 let row = self.ui.add(group, node);
@@ -359,7 +384,7 @@ pub(super) const PAGE: PageInfo = PageInfo::new(
 .terms("disk drive space free trash usb map folders size")
 .rows(&[
     find("What is using it", "disk space apps photos documents"),
-    find("Folders by size", "map biggest large files folders space"),
+    find("Disk Map", "folders by size map biggest large files space"),
     find("Trash", "empty free up space"),
     find("Other drives", "usb external disk"),
 ]);
@@ -371,7 +396,7 @@ pub(super) enum Action {
     Ask(bool),
     /// Empty it.
     Empty,
-    /// The map of folders by size.
+    /// The Disk Map.
     Map(super::storage_map::Act),
 }
 
@@ -402,11 +427,11 @@ pub(super) fn act(app: &mut SettingsApp, action: Action, out: &mut Reaction) -> 
 pub(super) struct State {
     /// "Empty the Trash?" shows.
     pub asking: bool,
-    /// The map of folders by size.
+    /// The Disk Map.
     pub map: super::storage_map::Map,
 }
 
-/// Opening the page counts again (on the worker).
+/// Opening the page reads the drives (on the worker) and counts again.
 fn enter(app: &mut SettingsApp, _: Page, _: &mut Reaction) {
     app.own.storage.asking = false;
     if app.jobs.offered() && !app.jobs.busy.contains("usage") {

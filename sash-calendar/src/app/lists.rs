@@ -2,6 +2,8 @@
 
 //! Schedule, what a search found, Your calendars and the first start.
 
+use std::rc::Rc;
+
 use sash_ui::{
     AccessRole, Node, NodeId, Size, Symbol, TextLevel, TextStyle,
     controls::Tone,
@@ -10,10 +12,13 @@ use sash_ui::{
 };
 
 use super::{
-    CalendarApp, FOUND, PAGE, Target, client, insets,
-    parts::{CONTROL, RADIUS, gap, hairline, times},
+    CalendarApp, FOUND, HERE, PAGE, Sync, Target, client, insets,
+    parts::{CONTROL, RADIUS, gap, hairline, since_words, times},
 };
-use crate::{date::Date, store::Occurrence};
+use crate::{
+    date::Date,
+    store::{Calendar, Occurrence, Source},
+};
 
 const ROW: i32 = 60;
 const DATE: i32 = 140;
@@ -305,33 +310,70 @@ impl CalendarApp {
             .add(scroll, Node::column().width(Size::Fixed(width)));
         self.title(list, "Your calendars");
         self.ui.add(list, gap(21));
-        self.ui.add(
+        let default = self.store.default_calendar().map(|c| c.id.clone());
+        for (title, ids) in self.groups() {
+            self.build_calendar_group(list, title, &ids, default.as_ref());
+            self.ui.add(list, gap(21));
+        }
+        self.button(list, Target::AddCalendar, "Add a calendar", Tone::Plain);
+    }
+
+    /// A group of Your calendars: its heading, how it stands with it, and its calendars.
+    fn build_calendar_group(
+        &mut self,
+        list: NodeId,
+        title: &'static str,
+        ids: &[Rc<str>],
+        default: Option<&Rc<str>>,
+    ) {
+        let here = title == HERE;
+        let head = self.ui.add(
             list,
-            Node::label("On this computer")
+            Node::row()
+                .width(Size::Flex(1))
+                .spacing(13)
+                .align(Align::Center),
+        );
+        let words = self.ui.add(head, Node::column().width(Size::Flex(1)));
+        self.ui.add(
+            words,
+            Node::label(title)
                 .text_style(TextStyle::TITLE)
                 .access_role(AccessRole::Heading(2)),
         );
-        self.text(
-            list,
-            "Not sent anywhere",
-            TextStyle::SMALL,
-            TextLevel::Secondary,
+        let line = if here {
+            "Not sent anywhere".to_owned()
+        } else {
+            self.sync_words(ids)
+        };
+        self.ui.add(
+            words,
+            Node::label(line)
+                .text_style(TextStyle::SMALL)
+                .level(TextLevel::Secondary)
+                .width(Size::Flex(1)),
         );
+        if !here {
+            self.button(head, Target::SyncNow, "Sync now", Tone::Plain);
+        }
         self.ui.add(list, gap(13));
-        let default = self.store.default_calendar().map(|c| c.id.clone());
         let rows: Vec<_> = self
             .store
             .calendars
             .iter()
+            .filter(|c| ids.contains(&c.id))
             .map(|c| {
                 let line = if c.unreadable {
-                    "Its file cannot be read. It is left as it is"
-                } else if Some(&c.id) == default.as_ref() {
-                    "New events go here"
-                } else if !c.shown {
-                    "Not shown"
+                    "Its file cannot be read. It is left as it is".to_owned()
+                } else if Some(&c.id) == default {
+                    "New events go here".to_owned()
                 } else {
-                    ""
+                    match &c.source {
+                        Source::Link(_) => self.link_words(c),
+                        Source::Holidays => "Worked out here, read only".to_owned(),
+                        Source::Here if !c.shown => "Not shown".to_owned(),
+                        Source::Here => String::new(),
+                    }
                 };
                 (
                     c.id.clone(),
@@ -340,10 +382,11 @@ impl CalendarApp {
                     line,
                     c.len(),
                     c.unreadable,
+                    c.source == Source::Holidays,
                 )
             })
             .collect();
-        for (id, name, color, line, events, unreadable) in rows {
+        for (id, name, color, line, events, unreadable, holidays) in rows {
             self.ui.add(list, hairline());
             let row = self.ui.add(
                 list,
@@ -373,6 +416,7 @@ impl CalendarApp {
             }
             if !unreadable {
                 let count = match events {
+                    _ if holidays => format!("{} a year", self.holidays_now()),
                     0 => "No events".to_owned(),
                     1 => "1 event".to_owned(),
                     n => format!("{n} events"),
@@ -382,9 +426,53 @@ impl CalendarApp {
                 self.bare_square(row, Target::EditCalendar(id), Symbol::More, change, CONTROL);
             }
         }
-        self.ui.add(list, hairline());
-        self.ui.add(list, gap(13));
-        self.button(list, Target::AddCalendar, "Add a calendar", Tone::Plain);
+    }
+
+    fn holidays_now(&self) -> usize {
+        crate::holidays::of_year(self.today().year()).len()
+    }
+
+    /// How the links stand together: "Up to date, 4 minutes ago" by the oldest copy.
+    fn sync_words(&self, ids: &[Rc<str>]) -> String {
+        let now = |s: &Sync| *s == Sync::Now;
+        let all = || ids.iter().filter_map(|i| self.syncs.get(i));
+        if all().any(now) {
+            return "Syncing…".into();
+        }
+        match all().count() {
+            0 => {}
+            1 if ids.len() == 1 => return "Not up to date".into(),
+            1 => return "1 calendar is not up to date".into(),
+            n => return format!("{n} calendars are not up to date"),
+        }
+        let oldest = ids
+            .iter()
+            .map(|i| self.store.calendar(i)?.link()?.synced)
+            .min()
+            .flatten();
+        match oldest {
+            Some(at) => format!("Up to date, {}", since_words((self.utc() - at) / 60)),
+            None => "Not synced yet".into(),
+        }
+    }
+
+    /// How a link stands: what is wrong with it and how old its copy is, else that it
+    /// is read only.
+    pub(super) fn link_words(&self, c: &Calendar) -> String {
+        let synced = c.link().and_then(|l| l.synced);
+        match self.syncs.get(&c.id) {
+            Some(Sync::Now) => "Syncing…".into(),
+            Some(Sync::Failed(why)) => match synced {
+                Some(at) => {
+                    let ago = since_words((self.utc() - at) / 60);
+                    format!("{}. Synced {ago}", why.words())
+                }
+                None => why.words().into(),
+            },
+            None if synced.is_none() => "Not synced yet".into(),
+            None if !c.shown => "Follows a link, read only, not shown".into(),
+            None => "Follows a link, read only".into(),
+        }
     }
 
     pub(super) fn build_first_start(&mut self, page: NodeId) {
@@ -400,8 +488,8 @@ impl CalendarApp {
         self.ui.add(scroll, gap(26));
         self.title(scroll, "Your week, in one place");
         self.ui.add(scroll, gap(5));
-        let text = "Make a calendar with a name and a colour, or start with an empty one. \
-                    Both stay on this computer.";
+        let text = "Bring in the calendars you already have, or start with an empty one that \
+                    stays on this computer.";
         let width = (self.page_width() - 42).min(460);
         let lines = self.ui.wrap(
             &sash_ui::Text::from(text).shaped(),

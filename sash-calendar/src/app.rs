@@ -13,6 +13,9 @@
 //!   a press beside it closes it.
 //! - Every change goes through `store` and can be undone (the note at the bottom, or
 //!   Ctrl+Z).
+//! - Calendars by link are fetched by `link`'s thread, started with the first of them:
+//!   when one is added, when Calendar opens (a copy older than an hour) and with Sync
+//!   now. How the last fetch went is kept here, not in the files.
 //! - The page is built again after every change; the keyboard's place is found again by
 //!   what a control does (`Target`), never by its node.
 
@@ -30,7 +33,7 @@ use sash_theme::CalendarColor;
 use sash_ui::{
     Canvas, IconLoader, Input, Key, Modifiers, Node, NodeId, Pointer, Rect, Size, Surface, Text,
     Theme, Ui, UiEvent,
-    app::{App, Ctl, Event, SurfaceId, WindowSpec},
+    app::{App, Ctl, Event, SurfaceId, Waker, WindowSpec},
     controls::Icons,
     sidebar::{Sidebar, SidebarMode},
     tree::{Align, FieldEdit, Paint},
@@ -38,9 +41,12 @@ use sash_ui::{
 
 use crate::{
     date::{Date, Here, Wall},
+    link::{self, Fetcher, Trouble},
     phrase,
     repeat::{Freq, Rule, Until},
-    store::{Draft, Key as EventKey, MAX_NOTES, Occurrence, Refused, Store, Which, nth_weekday},
+    store::{
+        Draft, Key as EventKey, MAX_NOTES, Occurrence, Refused, Source, Store, Which, nth_weekday,
+    },
 };
 
 pub const WINDOW: (u32, u32) = (1500, 1000);
@@ -64,14 +70,17 @@ const EDGE: i32 = 8;
 /// Near the hours' edge a drag scrolls them, by this much a motion.
 const SCROLL_NEAR: i32 = 21;
 const SCROLL_STEP: i32 = 13;
+/// The calendars that are in no way fetched.
+const HERE: &str = "On this computer";
 /// How long a new event is, and the step things move by (minutes).
 const LENGTH: i64 = 60;
 const STEP: i64 = 15;
 const NOTE_SHOWN: Duration = Duration::from_secs(8);
-/// Timers: the minute, and the note's end. Wakes: a write failed.
+/// Timers: the minute, and the note's end. Wakes: a write failed, a link answered.
 const MINUTE_TAG: u64 = 1;
 const NOTE_TAG: u64 = 2;
 const FAILED_WAKE: u64 = 1;
+const LINK_WAKE: u64 = 2;
 /// Events found and shown of a search, each way.
 const FOUND: usize = 60;
 
@@ -119,6 +128,11 @@ enum Target {
     Shown(Rc<str>),
     Calendars,
     AddCalendar,
+    /// The ways to add one.
+    AddEmpty,
+    AddLink,
+    AddHolidays,
+    SyncNow,
     StartEmpty,
     EditCalendar(Rc<str>),
     Day(Date),
@@ -160,6 +174,7 @@ enum Target {
     All,
     // A calendar's editor.
     CalendarName,
+    Address,
     Color(CalendarColor),
     NewEventsHere,
     RemoveCalendar,
@@ -208,6 +223,8 @@ enum What {
     /// The menu on an event, where it was asked for (None: at the event).
     Menu(EventKey, Option<(i32, i32)>),
     Which(Change),
+    /// The ways to add a calendar.
+    Add,
     Calendar(CalendarEdit),
 }
 
@@ -234,9 +251,28 @@ struct Editing {
 
 struct CalendarEdit {
     id: Option<Rc<str>>,
+    kind: Kind,
+    /// A link's address as typed, and what is wrong with it.
+    address: String,
+    wrong: Option<&'static str>,
     name: String,
     color: CalendarColor,
     default: bool,
+}
+
+/// What a calendar's editor is for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Here,
+    Link,
+    Holidays,
+}
+
+/// How a link's last fetch goes, when it did not simply end well.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Sync {
+    Now,
+    Failed(Trouble),
 }
 
 /// The note at the bottom after a change.
@@ -296,6 +332,11 @@ pub struct CalendarApp {
     /// Seconds since 1970, fixed (tests).
     clock: Option<i64>,
     store: Store,
+    /// Links that are being fetched, or could not be.
+    syncs: HashMap<Rc<str>, Sync>,
+    /// Starts the thread that fetches (None: nothing is ever fetched, as in tests).
+    waker: Option<Waker>,
+    fetcher: Option<Fetcher>,
     view: View,
     /// Where Search and Your calendars go back to.
     before: View,
@@ -375,6 +416,9 @@ impl CalendarApp {
             size: (WINDOW.0 as i32, WINDOW.1 as i32),
             clock,
             store,
+            syncs: HashMap::new(),
+            waker: None,
+            fetcher: None,
             view: View::Week,
             before: View::Week,
             day: today,
@@ -412,6 +456,8 @@ impl CalendarApp {
         self.blur = ctl.has_blur();
         let waker = ctl.waker();
         self.store.on_failure(move || waker.wake(FAILED_WAKE));
+        self.waker = Some(ctl.waker());
+        self.sync(false);
         self.apply_theme();
         self.tick(ctl);
         self.rebuild();
@@ -465,6 +511,18 @@ impl CalendarApp {
             sash_ui::View::input(&mut self.ui, input, Duration::ZERO);
             self.react();
         }
+    }
+
+    /// The links that wait for an answer (none is fetched without a compositor).
+    pub fn waiting(&self) -> Vec<Rc<str>> {
+        let now = |(id, s): (&Rc<str>, &Sync)| (*s == Sync::Now).then(|| id.clone());
+        self.syncs.iter().filter_map(now).collect()
+    }
+
+    /// An answer as the thread would bring it.
+    pub fn answer_for_tests(&mut self, reply: link::Reply) {
+        self.synced(reply);
+        self.rebuild();
     }
 
     /// Whether something lies over the page.
@@ -886,7 +944,12 @@ impl CalendarApp {
             self.focus_after = Some(from);
             self.selected = Some(key);
         } else {
-            self.open(from, What::Details(key), Target::Edit);
+            let focus = if self.store.can_change(&key) {
+                Target::Edit
+            } else {
+                Target::Close
+            };
+            self.open(from, What::Details(key), focus);
         }
     }
 
@@ -911,7 +974,7 @@ impl CalendarApp {
     fn new_event(&mut self, start: Wall, end: Wall, all_day: bool, from: Target) {
         let Some(calendar) = self.store.default_calendar().map(|c| c.id.clone()) else {
             // Nowhere to put it: a calendar first.
-            return self.edit_calendar(None, from);
+            return self.new_calendar(Kind::Here, from);
         };
         let base = Draft {
             calendar,
@@ -1008,6 +1071,9 @@ impl CalendarApp {
 
     /// Opens every field of an event.
     fn edit_event(&mut self, key: &EventKey) {
+        if self.is_read_only(key) {
+            return;
+        }
         let Some(was) = self.store.occurrence(key) else {
             self.close_all();
             return self.refused(Refused::Gone);
@@ -1100,7 +1166,17 @@ impl CalendarApp {
         }
     }
 
+    /// An event of a calendar that is only read: nothing changes it.
+    fn is_read_only(&self, key: &EventKey) -> bool {
+        self.store
+            .calendar(&key.calendar)
+            .is_some_and(|c| !c.writable())
+    }
+
     fn delete(&mut self, key: EventKey) {
+        if self.is_read_only(&key) {
+            return;
+        }
         if self.store.asks_which(&key) {
             let day = self
                 .store
@@ -1149,6 +1225,9 @@ impl CalendarApp {
 
     /// Moves the focused event or its end with the keyboard.
     fn nudge(&mut self, key: EventKey, k: Key, end: bool) {
+        if self.is_read_only(&key) {
+            return;
+        }
         let Some(was) = self.store.occurrence(&key) else {
             return;
         };
@@ -1199,23 +1278,156 @@ impl CalendarApp {
 
     // ---- Calendars -------------------------------------------------------------------
 
-    fn edit_calendar(&mut self, id: Option<Rc<str>>, from: Target) {
-        let edit = match id.as_ref().and_then(|i| self.store.calendar(i)) {
-            Some(c) => CalendarEdit {
-                name: c.name.clone(),
-                color: c.color,
-                default: self.store.default_calendar().is_some_and(|d| d.id == c.id),
-                id,
+    fn edit_calendar(&mut self, id: &str, from: Target) {
+        let Some(c) = self.store.calendar(id) else {
+            return self.refused(Refused::Gone);
+        };
+        let edit = CalendarEdit {
+            kind: match &c.source {
+                Source::Here => Kind::Here,
+                Source::Link(_) => Kind::Link,
+                Source::Holidays => Kind::Holidays,
             },
-            None => CalendarEdit {
-                id: None,
-                name: String::new(),
-                color: self.store.next_color(),
-                default: false,
-            },
+            address: c.link().map(|l| l.address.clone()).unwrap_or_default(),
+            wrong: None,
+            name: c.name.clone(),
+            color: c.color,
+            default: self.store.default_calendar().is_some_and(|d| d.id == c.id),
+            id: Some(c.id.clone()),
         };
         self.open(from, What::Calendar(edit), Target::CalendarName);
-        self.sidebar.close_over();
+    }
+
+    fn new_calendar(&mut self, kind: Kind, from: Target) {
+        let edit = CalendarEdit {
+            id: None,
+            kind,
+            address: String::new(),
+            wrong: None,
+            name: String::new(),
+            color: self.store.next_color(),
+            default: false,
+        };
+        let focus = if kind == Kind::Link {
+            Target::Address
+        } else {
+            Target::CalendarName
+        };
+        self.open(from, What::Calendar(edit), focus);
+    }
+
+    /// The address of the link being edited, when it can be followed; else the card
+    /// says why.
+    fn checked_address(&mut self) -> Option<String> {
+        let edit = self.calendar_mut()?;
+        let (typed, own) = (edit.address.clone(), edit.id.clone());
+        let wrong = match link::address(&typed) {
+            Err(bad) => bad.words(),
+            Ok(address) => {
+                let taken = self.store.calendars.iter().any(|c| {
+                    Some(&c.id) != own.as_ref() && c.link().is_some_and(|l| l.address == address)
+                });
+                if !taken {
+                    return Some(address);
+                }
+                "You follow that calendar already"
+            }
+        };
+        if let Some(edit) = self.calendar_mut() {
+            edit.wrong = Some(wrong);
+        }
+        self.focus_after = Some(Target::Address);
+        None
+    }
+
+    fn save_link(&mut self) {
+        let Some(address) = self.checked_address() else {
+            return;
+        };
+        let Some(edit) = self.calendar_mut() else {
+            return;
+        };
+        let (id, name, color) = (edit.id.clone(), edit.name.clone(), edit.color);
+        let new = id.is_none();
+        let mut ask = new;
+        let done = match id {
+            None => self.store.add_link(&address, &name, color),
+            Some(id) => {
+                let c = self.store.calendar(&id);
+                let same = c.is_some_and(|c| c.name == name.trim() && c.color == color);
+                let moved = c.and_then(|c| c.link()).map(|l| &l.address) != Some(&address);
+                let mut done = Ok(());
+                if !same {
+                    done = self.store.rename_calendar(&id, &name, color);
+                }
+                if moved && done.is_ok() {
+                    ask = true;
+                    done = self.store.change_address(&id, &address);
+                }
+                done.map(|()| id)
+            }
+        };
+        self.close();
+        match done {
+            Ok(id) => {
+                if ask {
+                    self.syncs.remove(&id);
+                    self.sync(false);
+                }
+                if new {
+                    // Where it says how the first fetch goes.
+                    self.go(View::Calendars, self.day);
+                    self.focus_after = Some(Target::EditCalendar(id));
+                    self.say("Calendar added", true);
+                }
+            }
+            Err(why) => self.refused(why),
+        }
+    }
+
+    // ---- Links -----------------------------------------------------------------------
+
+    /// Fetches the links whose copy is old (or all of them) but those on their way.
+    fn sync(&mut self, all: bool) {
+        for request in self.store.due(self.utc(), all) {
+            let id: Rc<str> = request.id.as_str().into();
+            if self.syncs.get(&id) == Some(&Sync::Now) {
+                continue;
+            }
+            let mut sent = true;
+            if let Some(waker) = &self.waker {
+                let fetcher = self.fetcher.get_or_insert_with(|| {
+                    let waker = waker.clone();
+                    Fetcher::start(link::Config::real(), move || waker.wake(LINK_WAKE))
+                });
+                sent = fetcher.send(request);
+            }
+            let how = if sent {
+                Sync::Now
+            } else {
+                Sync::Failed(Trouble::Offline)
+            };
+            self.syncs.insert(id, how);
+        }
+    }
+
+    fn synced(&mut self, reply: link::Reply) {
+        let id: Rc<str> = reply.id.as_str().into();
+        let now = self.utc();
+        match self.store.synced(reply, now) {
+            Some(Ok(())) => {
+                self.syncs.remove(&id);
+            }
+            Some(Err(why)) => {
+                self.syncs.insert(id, Sync::Failed(why));
+            }
+            // Removed meanwhile, or another address is on its way.
+            None => {
+                if self.store.calendar(&id).is_none() {
+                    self.syncs.remove(&id);
+                }
+            }
+        }
     }
 
     fn save_calendar(&mut self) {
@@ -1226,6 +1438,9 @@ impl CalendarApp {
         else {
             return;
         };
+        if edit.kind == Kind::Link {
+            return self.save_link();
+        }
         let (name, color, default) = (edit.name.clone(), edit.color, edit.default);
         let done = match edit.id.clone() {
             None => {
@@ -1303,7 +1518,25 @@ impl CalendarApp {
                 }
             }
             Target::Calendars => self.go(View::Calendars, self.day),
-            Target::AddCalendar => self.edit_calendar(None, from),
+            Target::AddCalendar => self.open(from, What::Add, Target::AddEmpty),
+            Target::AddEmpty | Target::AddLink => {
+                self.over.pop();
+                let kind = if target == Target::AddLink {
+                    Kind::Link
+                } else {
+                    Kind::Here
+                };
+                self.new_calendar(kind, Target::AddCalendar);
+            }
+            Target::AddHolidays => {
+                self.over.pop();
+                match self.store.add_holidays() {
+                    Ok(_) => self.say("Danish holidays added", true),
+                    Err(why) => self.refused(why),
+                }
+                self.focus_after = Some(Target::AddCalendar);
+            }
+            Target::SyncNow => self.sync(true),
             Target::StartEmpty => {
                 let color = self.store.next_color();
                 if let Err(why) = self.store.add_calendar("Personal", color) {
@@ -1311,7 +1544,7 @@ impl CalendarApp {
                 }
                 self.focus_after = Some(Target::New);
             }
-            Target::EditCalendar(id) => self.edit_calendar(Some(id), from),
+            Target::EditCalendar(id) => self.edit_calendar(&id, from),
             Target::Day(day) => {
                 self.over.clear();
                 self.go(View::Day, day);
@@ -1432,7 +1665,7 @@ impl CalendarApp {
             }
             Target::This => self.answer(Which::This),
             Target::All => self.answer(Which::All),
-            Target::CalendarName | Target::CalendarDone => {
+            Target::CalendarName | Target::Address | Target::CalendarDone => {
                 self.save_calendar();
             }
             Target::Color(color) => {
@@ -1469,6 +1702,8 @@ impl CalendarApp {
             .take()
             .filter(|k| self.store.occurrence(k).is_some());
         if done {
+            // A link that is back may be old.
+            self.sync(false);
             self.say("Undone", false);
         }
         self.rebuild();
@@ -1726,7 +1961,7 @@ impl CalendarApp {
         self.store
             .calendars
             .iter()
-            .filter(|c| !c.unreadable)
+            .filter(|c| c.writable())
             .map(|c| (c.id.clone(), c.name.clone(), c.color))
             .collect()
     }
@@ -1783,6 +2018,9 @@ impl CalendarApp {
         let Some(Target::Event(key, day)) = self.target(node) else {
             return None;
         };
+        if self.is_read_only(&key) {
+            return None;
+        }
         let occ = self.store.occurrence(&key)?;
         let f = self.ui.tree().get(node)?.frame();
         let (start, end, all_day) = (occ.start, occ.end, occ.all_day);
@@ -1977,7 +2215,7 @@ impl CalendarApp {
         };
         if matches!(
             self.over.last().map(|o| &o.what),
-            Some(What::Menu(..) | What::List(_))
+            Some(What::Menu(..) | What::List(_) | What::Add)
         ) {
             let back = matches!(key, Key::Left | Key::Up);
             let key = if back { Key::BackTab } else { Key::Tab };
@@ -2265,6 +2503,15 @@ impl CalendarApp {
                 // Nothing else on the page shows it.
                 return;
             }
+            Some(Target::Address) => {
+                let Some(edit) = self.calendar_mut() else {
+                    return;
+                };
+                edit.address = text;
+                if edit.wrong.take().is_none() {
+                    return;
+                }
+            }
             _ => return,
         }
         self.rebuild();
@@ -2342,6 +2589,16 @@ impl App for CalendarApp {
             Event::Woken { tag: FAILED_WAKE } => {
                 if self.store.take_failed() {
                     self.say("Changes could not be saved to the disk", false);
+                    self.rebuild();
+                }
+                self.flush(ctl);
+            }
+            Event::Woken { tag: LINK_WAKE } => {
+                let replies = self.fetcher.as_ref().map(Fetcher::replies);
+                for reply in replies.unwrap_or_default() {
+                    self.synced(reply);
+                }
+                if self.drag.is_none() {
                     self.rebuild();
                 }
                 self.flush(ctl);

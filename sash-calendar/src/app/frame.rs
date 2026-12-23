@@ -2,6 +2,8 @@
 
 //! The toolbar, the sidebar (a small month, the calendars) and a page's heading.
 
+use std::rc::Rc;
+
 use sash_ui::{
     AccessRole, Node, NodeId, Size, Symbol, TextLevel, TextStyle,
     controls::{Tone, add_segmented},
@@ -167,64 +169,11 @@ impl CalendarApp {
         self.month_grid(list, month, None);
         if !self.store.calendars.is_empty() {
             self.ui.add(list, gap(21));
-            let row = self.ui.add(
-                list,
-                Node::row()
-                    .width(Size::Flex(1))
-                    .height(Size::Fixed(CONTROL))
-                    .padding(insets(0, 0, 0, 10))
-                    .align(Align::Center),
-            );
-            self.ui.add(
-                row,
-                Node::label("On this computer")
-                    .text_style(TextStyle::HEADER)
-                    .level(TextLevel::Secondary)
-                    .width(Size::Flex(1)),
-            );
-            self.bare_square(
-                row,
-                Target::Calendars,
-                Symbol::More,
-                "Your calendars",
-                CONTROL,
-            );
-            let calendars: Vec<_> = self
-                .store
-                .calendars
-                .iter()
-                .map(|c| (c.id.clone(), c.name.clone(), c.color, c.shown, c.unreadable))
-                .collect();
-            for (id, name, color, shown, unreadable) in calendars {
-                let shown = shown && !unreadable;
-                let row = self.add(
-                    list,
-                    Target::Shown(id),
-                    Node::row()
-                        .width(Size::Flex(1))
-                        .height(Size::Fixed(CONTROL))
-                        .padding(insets(0, 8, 0, 10))
-                        .spacing(10)
-                        .align(Align::Center)
-                        .radius(RADIUS)
-                        .pressable(client(&name))
-                        .checked(shown)
-                        .disabled(unreadable)
-                        .access_role(AccessRole::CheckBox),
-                );
-                self.tick_box(row, color, shown);
-                let level = if shown {
-                    TextLevel::Primary
-                } else {
-                    TextLevel::Secondary
-                };
-                self.ui.add(
-                    row,
-                    Node::label(client(&name))
-                        .text_style(TextStyle::LABEL)
-                        .level(level)
-                        .width(Size::Flex(1)),
-                );
+            for (n, (title, calendars)) in self.groups().into_iter().enumerate() {
+                if n > 0 {
+                    self.ui.add(list, gap(5));
+                }
+                self.build_group(list, title, &calendars, n == 0);
             }
         }
         let foot = self.ui.add(
@@ -258,6 +207,90 @@ impl CalendarApp {
             TextStyle::LABEL,
             TextLevel::Secondary,
         );
+    }
+
+    /// The calendars by where they come from: those that follow a link, then those on
+    /// this computer. A group with none is left out.
+    pub(super) fn groups(&self) -> Vec<(&'static str, Vec<Rc<str>>)> {
+        let ids = |link: bool| -> Vec<Rc<str>> {
+            self.store
+                .calendars
+                .iter()
+                .filter(|c| c.link().is_some() == link)
+                .map(|c| c.id.clone())
+                .collect()
+        };
+        [("By link", ids(true)), (super::HERE, ids(false))]
+            .into_iter()
+            .filter(|(_, c)| !c.is_empty())
+            .collect()
+    }
+
+    /// A group of the sidebar: its name (the first with the way to Your calendars) and
+    /// its calendars, each with its tick box.
+    fn build_group(&mut self, list: NodeId, title: &'static str, ids: &[Rc<str>], first: bool) {
+        let row = self.ui.add(
+            list,
+            Node::row()
+                .width(Size::Flex(1))
+                .height(Size::Fixed(CONTROL))
+                .padding(insets(0, 0, 0, 10))
+                .align(Align::Center),
+        );
+        self.ui.add(
+            row,
+            Node::label(title)
+                .text_style(TextStyle::HEADER)
+                .level(TextLevel::Secondary)
+                .width(Size::Flex(1)),
+        );
+        if first {
+            self.bare_square(
+                row,
+                Target::Calendars,
+                Symbol::More,
+                "Your calendars",
+                CONTROL,
+            );
+        }
+        let calendars: Vec<_> = self
+            .store
+            .calendars
+            .iter()
+            .filter(|c| ids.contains(&c.id))
+            .map(|c| (c.id.clone(), c.name.clone(), c.color, c.shown, c.unreadable))
+            .collect();
+        for (id, name, color, shown, unreadable) in calendars {
+            let shown = shown && !unreadable;
+            let row = self.add(
+                list,
+                Target::Shown(id),
+                Node::row()
+                    .width(Size::Flex(1))
+                    .height(Size::Fixed(CONTROL))
+                    .padding(insets(0, 8, 0, 10))
+                    .spacing(10)
+                    .align(Align::Center)
+                    .radius(RADIUS)
+                    .pressable(client(&name))
+                    .checked(shown)
+                    .disabled(unreadable)
+                    .access_role(AccessRole::CheckBox),
+            );
+            self.tick_box(row, color, shown);
+            let level = if shown {
+                TextLevel::Primary
+            } else {
+                TextLevel::Secondary
+            };
+            self.ui.add(
+                row,
+                Node::label(client(&name))
+                    .text_style(TextStyle::LABEL)
+                    .level(level)
+                    .width(Size::Flex(1)),
+            );
+        }
     }
 
     /// A month as a small grid: the sidebar's (the shown days as a band) or, with a

@@ -110,19 +110,39 @@ pub fn save(path: &Path, list: &[Recent]) -> std::io::Result<()> {
 #[derive(Default)]
 pub struct Saver {
     to_writer: Option<std::sync::mpsc::Sender<(PathBuf, String)>>,
+    /// What waits to be written: per file, how many writes and the newest text.
+    waiting: Waiting,
 }
 
+type Waiting =
+    std::sync::Arc<std::sync::Mutex<std::collections::HashMap<PathBuf, (usize, String)>>>;
+
 impl Saver {
+    /// The newest text for `path` still on its way to the disk: read this before the
+    /// file, which is older until the write is done.
+    pub fn waiting(&self, path: &Path) -> Option<String> {
+        let waiting = self.waiting.lock().unwrap_or_else(|e| e.into_inner());
+        waiting.get(path).map(|(_, text)| text.clone())
+    }
+
     /// Queues `text` for `path` (written as `write_private` does).
     pub fn save(&mut self, path: PathBuf, text: String) {
         if self.to_writer.is_none() {
             let (tx, rx) = std::sync::mpsc::channel::<(PathBuf, String)>();
+            let waiting = self.waiting.clone();
             let spawned = std::thread::Builder::new()
                 .name("state-writer".into())
                 .spawn(move || {
                     for (path, text) in rx {
                         if let Err(err) = write_private(&path, &text) {
                             eprintln!("sash-shell: a state file was not saved: {err}");
+                        }
+                        let mut waiting = waiting.lock().unwrap_or_else(|e| e.into_inner());
+                        if let Some(entry) = waiting.get_mut(&path) {
+                            entry.0 -= 1;
+                            if entry.0 == 0 {
+                                waiting.remove(&path);
+                            }
                         }
                     }
                 });
@@ -131,7 +151,20 @@ impl Saver {
             }
         }
         let unsent = match &self.to_writer {
-            Some(tx) => tx.send((path, text)).err().map(|e| e.0),
+            Some(tx) => {
+                {
+                    let mut waiting = self.waiting.lock().unwrap_or_else(|e| e.into_inner());
+                    let entry = waiting.entry(path.clone()).or_default();
+                    entry.0 += 1;
+                    entry.1.clone_from(&text);
+                }
+                let unsent = tx.send((path, text)).err().map(|e| e.0);
+                if let Some((path, _)) = &unsent {
+                    let mut waiting = self.waiting.lock().unwrap_or_else(|e| e.into_inner());
+                    waiting.remove(path);
+                }
+                unsent
+            }
             None => Some((path, text)),
         };
         // No writer thread: written here, as before.
@@ -183,6 +216,33 @@ pub fn now() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A text on its way to the disk can be read back at once; when written, the file
+    /// has it and nothing waits.
+    #[test]
+    fn what_waits_to_be_written_is_known() {
+        let dir = std::env::temp_dir().join(format!("sash-saver-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("state");
+        let mut saver = Saver::default();
+        assert_eq!(saver.waiting(&path), None);
+        for n in 0..50 {
+            let text = format!("{n}\n");
+            saver.save(path.clone(), text.clone());
+            // Still waiting (the newest), or written already.
+            let seen = saver
+                .waiting(&path)
+                .unwrap_or_else(|| std::fs::read_to_string(&path).unwrap());
+            assert_eq!(seen, text);
+        }
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while saver.waiting(&path).is_some() {
+            assert!(std::time::Instant::now() < end, "never written");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "49\n");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn note_parse_and_limits() {

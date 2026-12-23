@@ -119,7 +119,15 @@ fn memory_is_bounded() {
     for f in 0..3 * KEEP {
         s.put(&format!("wide/{f}"), 1);
     }
-    let c = count_keeping(&s.disk(), &|_| 0, &AtomicBool::new(false), &mut |_| {}, 200).unwrap();
+    let c = count_keeping(
+        &s.disk(),
+        &|_| 0,
+        &AtomicBool::new(false),
+        &mut |_| {},
+        200,
+        4,
+    )
+    .unwrap();
     assert!(c.root.adds_up());
     assert_eq!(c.root.files, 1200 + 3 * KEEP as u64, "all are counted");
     assert!(c.root.items() <= 400, "{}", c.root.items());
@@ -129,28 +137,119 @@ fn memory_is_bounded() {
     assert_eq!(wide.rest.0, 2 * KEEP as u64);
 }
 
+fn with_threads(disk: &Disk, max: usize, threads: usize) -> Count {
+    let stop = AtomicBool::new(false);
+    count_keeping(disk, &|_| 1 << 30, &stop, &mut |_| {}, max, threads).unwrap()
+}
+
+/// The same tree, whatever reads it.
 #[test]
-fn a_count_so_far_adds_up() {
-    let mut a = Frame {
-        path: "/x".into(),
-        item: Item::new("", true),
-        kind: None,
-        ahead: Vec::new(),
+fn one_thread_and_several_find_the_same() {
+    let s = Scratch::new("threads");
+    for a in 0..12 {
+        for b in 0..9 {
+            for f in 0..5 {
+                s.put(
+                    &format!("home/me/d{a}/e{b}/f{f}"),
+                    1 + (a * 7 + b * 3 + f) % 40,
+                );
+            }
+        }
+    }
+    s.put("home/me/.local/share/Trash/files/x/y", 60);
+    for i in 0..30 {
+        let (from, to) = (format!("home/me/d{}/e0/f0", i % 12), format!("links/l{i}"));
+        std::fs::create_dir_all(s.0.join("links")).unwrap();
+        std::fs::hard_link(s.0.join(from), s.0.join(to)).unwrap();
+    }
+    let mut disk = s.disk();
+    disk.home = Some(s.0.join("home/me"));
+    let one = with_threads(&disk, MAX_ITEMS, 1);
+    assert!(one.root.adds_up() && one.trash >= 60 * 1024);
+    for threads in [2, 4, 8, 8, 8] {
+        let c = with_threads(&disk, MAX_ITEMS, threads);
+        assert!(c.root.adds_up());
+        // A linked file may be met first under another name: then its place differs, and
+        // its kind with it, but never the sum.
+        assert_eq!(
+            (c.root.size, c.root.files, c.root.folders, c.trash, c.unread),
+            (
+                one.root.size,
+                one.root.files,
+                one.root.folders,
+                one.trash,
+                0
+            )
+        );
+    }
+}
+
+/// What is handed over meanwhile adds up and only grows; the end is the whole.
+#[test]
+fn it_fills_in_while_it_counts() {
+    let s = Scratch::new("progress");
+    for a in 0..40 {
+        for f in 0..20 {
+            s.put(&format!("d{a}/e{}/f{f}", a % 7), 1);
+        }
+    }
+    let disk = s.disk();
+    let whole = with_threads(&disk, MAX_ITEMS, 4);
+    let stop = AtomicBool::new(false);
+    let walk = Walk::new(&disk, &stop, MAX_ITEMS);
+    let mut last = 0;
+    std::thread::scope(|scope| {
+        for _ in 0..3 {
+            scope.spawn(|| walk.work());
+        }
+        while !lock(&walk.queue).done {
+            let c = walk.so_far(1 << 30);
+            assert!(c.root.adds_up() && !c.done);
+            assert!(c.root.size >= last && c.root.size <= whole.root.size);
+            last = c.root.size;
+        }
+    });
+    let c = walk.so_far(1 << 30);
+    assert_eq!(
+        (c.root.size, c.root.files),
+        (whole.root.size, whole.root.files)
+    );
+}
+
+/// Measuring by hand (docs/plan.md, "Storage counts faster"): a made-up tree named by
+/// SASH_MEASURE_DIR, with SASH_MEASURE_THREADS threads.
+#[test]
+#[ignore = "a measurement, by hand"]
+fn measure() {
+    let dir = PathBuf::from(std::env::var_os("SASH_MEASURE_DIR").expect("SASH_MEASURE_DIR"));
+    let threads: usize =
+        std::env::var("SASH_MEASURE_THREADS").map_or(4, |t| t.parse().expect("a number"));
+    let disk = Disk {
+        point: dir.clone(),
+        home: Some(dir),
+        ..Disk::default()
     };
-    a.item.own(4096, Kind::Other);
-    a.item.add(Item::file("f", 100, Kind::Photos));
-    let mut b = Frame {
-        path: "/x/y".into(),
-        item: Item::new("y", true),
-        kind: None,
-        ahead: Vec::new(),
-    };
-    b.item.add(Item::file("g", 900, Kind::Apps));
-    let c = so_far(&[a, b], 10_000, 0);
-    assert!(!c.done && c.root.adds_up());
-    assert_eq!((c.root.size, c.hidden()), (5096, 4904));
-    assert_eq!(c.now, Path::new("/x/y"));
-    assert_eq!(c.root.kids[0].name, "y");
+    let start = Instant::now();
+    let mut first = None;
+    let mut told = 0;
+    let c = count_keeping(
+        &disk,
+        &used,
+        &AtomicBool::new(false),
+        &mut |_| {
+            first.get_or_insert(start.elapsed());
+            told += 1;
+        },
+        MAX_ITEMS,
+        threads,
+    )
+    .unwrap();
+    println!(
+        "{threads} threads: {:?}, first {first:?}, told {told}, {} files, {} bytes",
+        start.elapsed(),
+        c.root.files,
+        c.root.size
+    );
 }
 
 #[test]

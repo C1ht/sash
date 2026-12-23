@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Folders by size, a sub-page of Storage (design 69; docs/design.md, "FOLDERS BY
-//! SIZE"): a map of a disk where every box is a folder or a file and its size is the
+//! The Disk Map, a sub-page of Storage (design 69; docs/design.md, "DISK
+//! MAP"): a map of a disk where every box is a folder or a file and its size is the
 //! space it takes, the way to the folder shown, the five kinds (click one to see only
 //! that), what the chosen box is with what can be done to it, and the same folder as a
 //! list.
@@ -38,7 +38,7 @@ pub(super) const WAKE: u64 = 7;
 /// The activation token for what is opened.
 pub(super) const TOKEN: u64 = 7;
 
-/// The map (docs/design.md, "FOLDERS BY SIZE"): its height, and the least it gets in a
+/// The map (docs/design.md, "DISK MAP"): its height, and the least it gets in a
 /// short window before the list goes.
 const HIGH: i32 = 480;
 const LEAST_HIGH: i32 = 233;
@@ -73,6 +73,22 @@ const CRUMB_WIDEST: i32 = 144;
 const MENU: i32 = 233;
 const ZOOM: Duration = anim::TRAVEL;
 const DOUBLE: Duration = Duration::from_millis(400);
+
+/// "Show all files": in the header from this width (PROPOSAL), else in the row under the
+/// map; always in the grey box's row.
+const ALL: &str = "Show all files";
+const ALL_IN_HEADER: i32 = 480;
+/// The home folder's Trash.
+const TRASH: &str = ".local/share/Trash";
+
+/// The grey box: what no one but root could look into, else what is no file at all.
+fn hidden_name(count: &Count) -> &'static str {
+    if count.all {
+        "What the disk keeps for itself"
+    } else {
+        "Could not look inside"
+    }
+}
 
 /// What a box is.
 #[derive(Clone, PartialEq, Eq)]
@@ -109,6 +125,8 @@ pub(super) enum Act {
     /// Go into a folder, or up to one.
     Go(What),
     Again,
+    /// Count everything, after a password.
+    All,
     Stop,
     Only(Kind),
     Open(What),
@@ -176,6 +194,10 @@ pub(super) struct Map {
     disk: Option<Disk>,
     counter: Option<Counter>,
     count: Option<Count>,
+    /// `disk` holds the home folder: the Storage page shows this count too.
+    home: bool,
+    /// The home disk was counted since the Storage page was opened.
+    fresh: bool,
     /// The counts finished since Settings opened (memory only).
     kept: HashMap<PathBuf, Count>,
     dir: PathBuf,
@@ -202,6 +224,8 @@ pub(super) struct Map {
     node: Option<NodeId>,
     tiles: Vec<(NodeId, Tile)>,
     tip: Option<(NodeId, NodeId)>,
+    /// Whether the count was waiting for a password when last looked at.
+    asked: Option<bool>,
     zoom: Option<Zoom>,
     zoom_node: Option<NodeId>,
     opening: Option<Open>,
@@ -328,7 +352,7 @@ fn shown<'a>(disk: &Disk, dir: &Path, count: &'a Count) -> (Vec<Entry<'a>>, (u64
     let (mut list, rest) = entries(disk, dir, item);
     if dir == disk.point && count.hidden() > 0 {
         let (what, name) = if count.done {
-            (What::Hidden, "Could not look inside")
+            (What::Hidden, hidden_name(count))
         } else {
             (What::Counting, "Still counting")
         };
@@ -582,27 +606,50 @@ impl SettingsApp {
             Some((d.point.clone(), d.name.clone()))
         });
         let map = &mut self.own.storage.map;
-        map.close();
-        let Some(backend) = map.backend.as_mut() else {
-            return;
-        };
-        map.disk = match drive {
-            Some((point, name)) => Some(backend.drive(&point, &name)),
-            None => backend.home_disk(),
-        };
-        let Some(disk) = &map.disk else { return };
-        map.dir = disk.point.clone();
-        // A count kept from earlier shows at once.
-        match map.kept.get(&disk.point) {
-            Some(kept) => map.count = Some(kept.clone()),
-            None => map.start(),
+        match drive {
+            // The Storage page's count goes on here.
+            None if map.home => map.reset(),
+            None => map.open_home(),
+            Some((point, name)) => {
+                map.close();
+                if let Some(b) = map.backend.as_mut() {
+                    map.disk = Some(b.drive(&point, &name));
+                }
+                // A count kept from earlier shows at once.
+                if !map.show_kept() {
+                    map.start();
+                }
+            }
         }
         self.map_news();
     }
 
-    /// The map was left: the count stops.
+    /// The Storage page shows: the home disk is counted, once a visit. A count from
+    /// earlier shows meanwhile.
+    pub(super) fn home_count(&mut self) {
+        let map = &mut self.own.storage.map;
+        if map.home {
+            map.reset();
+        } else {
+            map.open_home();
+        }
+        let stopped = map.count.as_ref().is_none_or(|c| !c.done);
+        if map.counter.is_none() && !map.busy && (stopped || !map.fresh) {
+            map.start();
+        }
+        self.map_news();
+        self.ask_usage_again();
+    }
+
+    /// The Storage page was left: the count stops.
     pub(super) fn close_map(&mut self) {
         self.own.storage.map.close();
+        self.own.storage.map.fresh = false;
+        self.ask_usage_again();
+    }
+
+    /// After a change to the Trash.
+    fn ask_usage_again(&mut self) {
         if std::mem::take(&mut self.own.storage.map.changed) && self.jobs.offered() {
             self.ask(jobs::Ask::Usage);
         }
@@ -730,7 +777,7 @@ impl SettingsApp {
     }
 
     fn map_header(&mut self, column: NodeId, w: i32) {
-        self.sub_header(column, Target::Sub(None), "Folders by size");
+        self.sub_header(column, Target::Sub(None), "Disk Map");
         let Some(row) = self
             .targets
             .last()
@@ -744,15 +791,23 @@ impl SettingsApp {
         }
         let running = map.counter.is_some();
         let note = match &map.count {
+            _ if map.counter.as_ref().is_some_and(Counter::asking) => {
+                Some("Waiting for the password".to_owned())
+            }
             _ if running => Some("Counting".to_owned()),
             Some(c) => c.at.map(ago),
             None => None,
         };
         if let Some(note) = note
-            && w >= 480
+            && (w >= 480 && (running || !self.offers_all()) || w >= ALL_IN_HEADER + 89)
         {
             self.ui
                 .add(row, Node::label(note).level(TextLevel::Secondary));
+        }
+        if self.offers_all() && w >= ALL_IN_HEADER {
+            let all = controls::add_button(&mut self.ui, row, ALL, controls::Tone::Plain, None);
+            self.ui.set_disabled(all, self.own.storage.map.busy);
+            self.targets.push((all, target(Act::All)));
         }
         let id = if running {
             controls::add_button(&mut self.ui, row, "Stop", controls::Tone::Plain, None)
@@ -775,6 +830,12 @@ impl SettingsApp {
         };
         self.targets
             .push((id, target(if running { Act::Stop } else { Act::Again })));
+    }
+
+    /// Whether "Show all files" can still show more.
+    fn offers_all(&self) -> bool {
+        let map = &self.own.storage.map;
+        map.counter.is_none() && map.count.as_ref().is_some_and(|c| !c.all)
     }
 
     fn wide(&mut self, text: &Text, style: TextStyle) -> i32 {
@@ -1087,7 +1148,7 @@ impl SettingsApp {
 
     /// The row under the map: what is chosen, else the folder shown.
     fn map_info(&mut self, column: NodeId, disk: &Disk, w: i32) {
-        let (glyph, name, line, bytes, buttons) = self.map_said(disk);
+        let (glyph, name, line, bytes, buttons) = self.map_said(disk, w);
         // Narrow: the buttons get a line of their own.
         let mut widths = 0;
         for (label, _, _) in &buttons {
@@ -1161,8 +1222,10 @@ impl SettingsApp {
     fn map_said(
         &mut self,
         disk: &Disk,
+        w: i32,
     ) -> (Symbol, Text, Text, u64, Vec<(Text, controls::Tone, Act)>) {
         use controls::Tone;
+        let offers_all = self.offers_all();
         let map = &self.own.storage.map;
         let Some(count) = &map.count else {
             return (
@@ -1265,16 +1328,21 @@ impl SettingsApp {
             Some(what @ (What::Smaller(_) | What::Hidden | What::Counting)) => {
                 let tile = map.tiles.iter().find(|(_, t)| t.what == what);
                 let (name, bytes) = match (&what, tile) {
-                    (What::Hidden, _) => ("Could not look inside".into(), count.hidden()),
+                    (What::Hidden, _) => (hidden_name(count).into(), count.hidden()),
                     (What::Counting, _) => ("Still counting".into(), count.hidden()),
                     (_, Some((_, t))) => (t.name.clone(), t.size),
                     _ => ("Smaller items".into(), 0),
                 };
                 let mut buttons = Vec::new();
+                if what == What::Hidden && offers_all {
+                    buttons.push((ALL.into(), Tone::Plain, Act::All));
+                }
                 let (glyph, line) = match &what {
                     What::Hidden => (
                         Symbol::Lock,
                         match count.unread {
+                            _ if map.note.is_some() => map.note.unwrap_or_default().to_owned(),
+                            _ if count.all => "All files and folders are on the map".to_owned(),
                             0 => "What the disk keeps for itself".to_owned(),
                             n => format!(
                                 "{} need permission, and what the disk keeps for itself",
@@ -1322,7 +1390,11 @@ impl SettingsApp {
                     client(name_of(disk, &map.dir)),
                     map.note.map_or_else(|| line.into(), Text::from),
                     if top { count.total() } else { bytes },
-                    Vec::new(),
+                    if offers_all && w < ALL_IN_HEADER {
+                        vec![(ALL.into(), Tone::Plain, Act::All)]
+                    } else {
+                        Vec::new()
+                    },
                 )
             }
         }
@@ -1815,6 +1887,16 @@ impl SettingsApp {
                     self.map_news();
                     true
                 }
+                Act::All => {
+                    let map = &mut self.own.storage.map;
+                    if map.counter.is_some() || map.busy || map.count.is_none() {
+                        return built;
+                    }
+                    map.start_all();
+                    self.focus_after = Some(FocusAfter::Target(target(Act::Stop)));
+                    self.map_news();
+                    true
+                }
                 Act::Stop => {
                     self.own.storage.map.counter = None;
                     self.focus_after = Some(FocusAfter::Target(target(Act::Again)));
@@ -2156,10 +2238,14 @@ impl SettingsApp {
             self.own.storage.map.late = true;
             return;
         }
-        if !self.map_news() || !self.map_shown() {
+        let storage = self.page == Page::Storage && self.sub.is_none();
+        if !self.map_news() || !(self.map_shown() || storage) {
             return;
         }
         self.rebuild();
+        if storage {
+            return;
+        }
         // The box under a resting pointer keeps its name.
         if let Some((x, y)) = self.own.storage.map.pointer {
             let now = self.own.storage.map.now;
@@ -2170,23 +2256,47 @@ impl SettingsApp {
 
     /// Takes what came; true when the page changes.
     fn map_news(&mut self) -> bool {
+        let shown = self.map_shown();
         let map = &mut self.own.storage.map;
         let mut news = false;
-        if let Some(c) = map.counter.as_ref().and_then(Counter::latest) {
-            if c.done {
-                map.counter = None;
-                if let Some(disk) = &map.disk {
-                    map.kept.insert(disk.point.clone(), c.clone());
-                }
-            }
-            map.count = Some(c);
-            map.settle();
+        let asked = map.counter.as_ref().map(Counter::asking);
+        if asked != map.asked {
+            map.asked = asked;
             news = true;
+        }
+        if let Some(why) = map.counter.as_ref().and_then(Counter::refused) {
+            // What was there stays.
+            map.counter = None;
+            map.note = Some(why.text());
+            news = true;
+            self.focus_after = shown.then(|| FocusAfter::Target(target(Act::All)));
+        } else if let Some(c) = map.counter.as_ref().and_then(Counter::latest) {
+            // A finished count stays until the new one is finished too.
+            if c.done || map.count.as_ref().is_none_or(|old| !old.done) {
+                if c.done {
+                    map.counter = None;
+                    map.fresh |= map.home;
+                    if let Some(disk) = &map.disk {
+                        map.kept.insert(disk.point.clone(), c.clone());
+                    }
+                }
+                map.count = Some(c);
+                map.settle();
+                news = true;
+            }
         }
         while let Some(changed) = map.changes.as_ref().and_then(|(_, rx)| rx.try_recv().ok()) {
             map.busy = false;
             map.apply(changed);
             news = true;
+            if map.counter.is_some() {
+                // It read some of it before the change: again from the start.
+                map.start();
+            }
+            if !shown {
+                map.after = None;
+                continue;
+            }
             // The keyboard goes to what can be done next.
             let next = match (&map.after, &map.chosen) {
                 (Some(_), _) => Act::Undo,
@@ -2218,8 +2328,65 @@ impl Map {
     fn close(&mut self) {
         // Dropping the counter stops it.
         self.counter = None;
+        if self.busy
+            && let Some(disk) = &self.disk
+        {
+            // What becomes of the change is not heard any more.
+            self.kept.remove(&disk.point);
+        }
         self.disk = None;
+        self.home = false;
         self.count = None;
+        self.busy = false;
+        self.changes = None;
+        self.asked = None;
+        self.reset();
+    }
+
+    /// The home disk's count, for the Storage page.
+    pub(super) fn home(&self) -> Option<&Count> {
+        self.count.as_ref().filter(|_| self.home)
+    }
+
+    fn open_home(&mut self) {
+        self.close();
+        self.disk = self.backend.as_mut().and_then(|b| b.home_disk());
+        self.home = self.disk.is_some();
+        // Everything was counted, after a password: that stands until Count again.
+        if self.show_kept() && self.count.as_ref().is_some_and(|c| c.all) {
+            self.fresh = true;
+        }
+        self.reset();
+    }
+
+    /// The disk's count from earlier, if there is one.
+    fn show_kept(&mut self) -> bool {
+        if let Some(disk) = &self.disk {
+            self.dir = disk.point.clone();
+            self.count = self.kept.get(&disk.point).cloned();
+        }
+        self.count.is_some()
+    }
+
+    /// The Trash was emptied from the Storage page: the disk is counted again.
+    pub(super) fn trash_emptied(&mut self) {
+        self.fresh = false;
+        self.counter = None;
+        if let (Some(disk), Some(count)) = (&self.disk, self.count.as_mut())
+            && let Some(home) = disk.home.as_ref().filter(|_| self.home)
+        {
+            if let Ok(files) = home.join(TRASH).join("files").strip_prefix(&disk.point) {
+                count.root.take(files);
+            }
+            count.trash = 0;
+        }
+    }
+
+    /// Nothing is chosen or open, at the top of the disk.
+    fn reset(&mut self) {
+        if let Some(disk) = &self.disk {
+            self.dir = disk.point.clone();
+        }
         self.chosen = None;
         self.after = None;
         self.note = None;
@@ -2227,8 +2394,6 @@ impl Map {
         self.menu = None;
         self.menu_node = None;
         self.asking = false;
-        self.busy = false;
-        self.changes = None;
         self.zoom = None;
         self.zoom_node = None;
         self.node = None;
@@ -2244,6 +2409,15 @@ impl Map {
         self.note = None;
         if let (Some(b), Some(disk)) = (self.backend.as_mut(), &self.disk) {
             self.counter = Some(b.count(disk, wake));
+        }
+    }
+
+    fn start_all(&mut self) {
+        let wake = self.wake.clone().unwrap_or_else(|| Arc::new(|| {}));
+        self.after = None;
+        self.note = None;
+        if let (Some(b), Some(disk)) = (self.backend.as_mut(), &self.disk) {
+            self.counter = Some(b.count_all(disk, wake));
         }
     }
 
@@ -2275,6 +2449,8 @@ impl Map {
             return;
         };
         let rel = |p: &Path| p.strip_prefix(&disk.point).map(Path::to_path_buf).ok();
+        // The Storage page's figure for the Trash is the home folder's.
+        let own = |t: &Trashed| disk.home.as_ref().is_some_and(|h| h.join(TRASH) == t.trash);
         self.changed = true;
         match changed {
             Changed::Trashed(Ok((trashed, trash))) => {
@@ -2287,6 +2463,9 @@ impl Map {
                     count.root.put(&r, item.clone());
                 }
                 item.name = name;
+                if own(&trashed) {
+                    count.trash += item.size;
+                }
                 self.chosen = None;
                 self.after = Some(After {
                     trashed,
@@ -2303,6 +2482,9 @@ impl Map {
                         // The Trash is not kept by name: only its size gets smaller.
                         count.root.shrink(&r, &a.item);
                     }
+                    if own(&a.trashed) {
+                        count.trash = count.trash.saturating_sub(a.item.size);
+                    }
                     let mut item = a.item;
                     item.name = to.file_name().unwrap_or_default().to_owned();
                     if let Some(r) = to.parent().and_then(rel) {
@@ -2315,6 +2497,9 @@ impl Map {
             Changed::Emptied(all, used) => {
                 if let Some(a) = self.after.take() {
                     let files = rel(&a.trashed.trash.join("files"));
+                    if all && own(&a.trashed) {
+                        count.trash = 0;
+                    }
                     if all && let Some(r) = files {
                         if count.root.at(&r).is_some() {
                             count.root.take(&r);

@@ -418,11 +418,8 @@ fn mounts_and_other_drives() {
 }
 
 #[test]
-fn the_home_folder_is_counted_by_kind() {
+fn the_drive_is_read_at_once_and_the_trash_emptied() {
     let home = scratch("usage");
-    put(&home, "Pictures/a.jpg", &"x".repeat(100_000));
-    put(&home, "Documents/b.txt", &"x".repeat(50_000));
-    put(&home, ".local/share/flatpak/app/c", &"x".repeat(30_000));
     put(&home, ".local/share/Trash/files/old", &"x".repeat(20_000));
     put(
         &home,
@@ -430,15 +427,9 @@ fn the_home_folder_is_counted_by_kind() {
         "[Trash Info]\n",
     );
     put(&home, "notes", &"x".repeat(10_000));
-    let u = usage(&home, Path::new("/nonexistent"));
+    let u = usage(&home);
     assert!(u.total > 0 && u.used > 0);
-    assert!(u.photos >= 100_000, "{u:?}");
-    assert!(u.documents >= 50_000 && u.documents < u.photos);
-    assert!(u.apps >= 30_000);
-    assert!(u.trash >= 20_000);
     assert_eq!(u.trash_items, 1);
-    assert!(u.other >= 30_000, "the Trash and the rest: {u:?}");
-    assert!(!u.partial);
     assert_eq!(
         sash_files::ops::empty_trash(&home.join(".local/share/Trash")),
         0

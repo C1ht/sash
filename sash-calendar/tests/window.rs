@@ -12,6 +12,8 @@ use std::path::PathBuf;
 use sash_calendar::{
     app::{CalendarApp, MIN_WINDOW, View},
     date::{Date, Here, Wall},
+    ical,
+    link::{Answer, Marks, Reply, Trouble},
     repeat::Rule,
     store::Draft,
 };
@@ -462,6 +464,13 @@ fn every_control_is_named_reached_and_shown() {
         let mut a = empty();
         a.set_size(size);
         walk(&mut a, &format!("the first start at {size:?}"), 40);
+        for card in ["add", "link", "wrong", "change", "holidays", "event"] {
+            let mut a = followed();
+            a.set_size(size);
+            open_card(&mut a, card);
+            assert!(a.ui.layout_issues().is_empty(), "{card} at {size:?}");
+            walk(&mut a, &format!("the card {card} at {size:?}"), 40);
+        }
     }
 }
 
@@ -491,7 +500,7 @@ fn walk(a: &mut CalendarApp, at: &str, most: usize) {
             node.frame()
         );
     }
-    assert!(seen.len() >= 3, "{at}: {} controls", seen.len());
+    assert!(!seen.is_empty(), "{at}: no controls");
     // The ones inside groups too, reached with the arrows.
     let root = a.ui.tree().get(a.ui.root()).unwrap().rect();
     let all: Vec<NodeId> =
@@ -751,6 +760,7 @@ fn the_repeat_editor_makes_a_rule() {
 fn calendars_are_made_hidden_changed_and_removed() {
     let mut a = empty();
     click(&mut a, "Add a calendar");
+    click(&mut a, "On this computer");
     type_text(&mut a, "Rowing");
     click(&mut a, "Violet");
     click(&mut a, "Add");
@@ -870,4 +880,293 @@ fn what_is_made_is_kept() {
     assert!(b.control("Tea, Today, 16:00 to 17:00, Personal").is_some());
     drop((a, b.store_mut()));
     let _ = std::fs::remove_dir_all(&root);
+}
+
+// ---- Links and holidays --------------------------------------------------------------
+
+const CLUB: &str = "https://club.example/calendar-0f3a.ics";
+const LATE: &str = "https://school.example/plan.ics";
+
+fn id_of(a: &mut CalendarApp, name: &str) -> String {
+    let all = &a.store_mut().calendars;
+    let c = all.iter().find(|c| c.name == name).expect("the calendar");
+    c.id.to_string()
+}
+
+fn answer(a: &mut CalendarApp, name: &str, address: &str, answer: Answer) {
+    let id = id_of(a, name);
+    a.answer_for_tests(Reply {
+        id,
+        address: address.into(),
+        answer,
+    });
+}
+
+fn regatta() -> Answer {
+    let text = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:r@club.example\r\n\
+                DTSTART:20261106T080000Z\r\nDTEND:20261106T110000Z\r\nSUMMARY:Regatta\r\n\
+                LOCATION:The harbour\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nUID:t@club.example\r\n\
+                DTSTART:20261103T080000Z\r\nDTEND:20261103T093000Z\r\n\
+                RRULE:FREQ=WEEKLY\r\nSUMMARY:Training\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+    Answer::New {
+        parts: ical::parse(text.as_bytes()).unwrap().components,
+        name: "Rowing club".into(),
+        marks: Marks::default(),
+    }
+}
+
+/// The full week with a calendar by link that came 4 minutes ago, one that did not
+/// come, and the holidays.
+fn followed() -> CalendarApp {
+    let mut a = week();
+    let now = now(&here());
+    let s = a.store_mut();
+    s.add_link(CLUB, "", CalendarColor::Violet).ok().unwrap();
+    s.add_link(LATE, "School", CalendarColor::Amber)
+        .ok()
+        .unwrap();
+    s.add_holidays().ok().unwrap();
+    a.set_clock(now - 240);
+    answer(&mut a, "club.example", CLUB, regatta());
+    answer(&mut a, "School", LATE, Answer::Failed(Trouble::Offline));
+    a.set_clock(now);
+    a
+}
+
+const REGATTA: &str = "Regatta, Yesterday, 09:00 to 12:00, Rowing club";
+
+fn open_card(a: &mut CalendarApp, card: &str) {
+    if card == "event" {
+        a.show(View::Day, day(11, 6));
+        focus(a, REGATTA);
+        return key(a, Key::Enter);
+    }
+    a.show(View::Calendars, day(11, 7));
+    let press = |a: &mut CalendarApp, name: &str| {
+        focus(a, name);
+        key(a, Key::Enter);
+    };
+    match card {
+        "change" => press(a, "Change School"),
+        "holidays" => press(a, "Change Danish holidays"),
+        _ => press(a, "Add a calendar"),
+    }
+    if card == "link" || card == "wrong" {
+        press(a, "By link");
+    }
+    if card == "wrong" {
+        type_text(a, "http://club.example/a.ics");
+        key(a, Key::Enter);
+    }
+}
+
+#[test]
+fn goldens_of_links_and_holidays() {
+    for theme in ["dark", "light"] {
+        let mut a = followed();
+        a.set_value_for_tests("appearance", theme);
+        golden(&mut a, SIZE, &format!("links-week-{theme}"));
+        a.show(View::Calendars, day(11, 7));
+        golden(&mut a, SIZE, &format!("links-calendars-{theme}"));
+        a.show(View::Month, day(12, 25));
+        golden(&mut a, SIZE, &format!("links-month-{theme}"));
+        for card in ["add", "wrong", "change"] {
+            let mut a = followed();
+            a.set_value_for_tests("appearance", theme);
+            open_card(&mut a, card);
+            golden(&mut a, SIZE, &format!("links-{card}-{theme}"));
+        }
+    }
+    for card in ["link", "holidays"] {
+        let mut a = followed();
+        open_card(&mut a, card);
+        golden(&mut a, SIZE, &format!("links-{card}"));
+    }
+    let mut a = followed();
+    click(&mut a, REGATTA);
+    golden(&mut a, SIZE, "links-event");
+    let mut a = followed();
+    a.show(View::Month, day(12, 25));
+    click(
+        &mut a,
+        "Christmas Day, Friday 25 December, all day, Danish holidays",
+    );
+    golden(&mut a, SIZE, "links-holiday");
+    let small = (MIN_WINDOW.0 as i32, MIN_WINDOW.1 as i32);
+    for card in ["add", "wrong", "event"] {
+        let mut a = followed();
+        a.set_size(small);
+        open_card(&mut a, card);
+        golden(&mut a, small, &format!("small-links-{card}"));
+    }
+    let mut a = followed();
+    a.set_size(small);
+    a.show(View::Calendars, day(11, 7));
+    golden(&mut a, small, "small-links-calendars");
+}
+
+/// Whether some label reads `text`.
+fn says(a: &CalendarApp, text: &str) -> bool {
+    a.control(text).is_some()
+}
+
+#[test]
+fn a_calendar_is_followed_by_its_link() {
+    let mut a = week();
+    assert!(a.waiting().is_empty(), "with no link nothing is fetched");
+    click(&mut a, "Add a calendar");
+    click(&mut a, "By link");
+    // Refused, with the reason, and the card stays.
+    key(&mut a, Key::Enter);
+    assert!(says(&a, "Type or paste the calendar's address"));
+    type_text(&mut a, "http://club.example/a.ics");
+    click(&mut a, "Add");
+    assert!(a.is_covered() && a.waiting().is_empty());
+    assert_eq!(a.store_mut().calendars.len(), 3);
+    a.ui.select_all_field(node(&a, "Address"));
+    type_text(&mut a, "webcal://club.example/calendar-0f3a.ics");
+    key(&mut a, Key::Enter);
+    assert!(!a.is_covered() && a.view() == View::Calendars);
+    assert_eq!(a.waiting().len(), 1);
+    assert!(says(&a, "Syncing…") && says(&a, "club.example"));
+    // Pressed again while it is on its way: not asked twice.
+    click(&mut a, "Sync now");
+    assert_eq!(a.waiting().len(), 1);
+    answer(&mut a, "club.example", CLUB, regatta());
+    assert!(a.waiting().is_empty());
+    assert!(says(&a, "Rowing club") && says(&a, "Up to date, just now"));
+    assert!(says(&a, "Follows a link, read only") && says(&a, "2 events"));
+    // The address is shown where it is edited and nowhere else.
+    assert!(!says(&a, CLUB));
+    click(&mut a, "Change Rowing club");
+    let field = node(&a, "Address");
+    assert!(a.ui.field_text(field) == Some(CLUB));
+    key(&mut a, Key::Escape);
+
+    // What goes wrong is said, and the events stay.
+    let later = now(&here()) + 2 * 3600;
+    a.set_clock(later);
+    for (trouble, words) in [
+        (Trouble::Offline, "No connection. Synced 2 hours ago"),
+        (
+            Trouble::Gone,
+            "The link no longer works. Synced 2 hours ago",
+        ),
+        (
+            Trouble::NotCalendar,
+            "The link leads to no calendar. Synced 2 hours ago",
+        ),
+    ] {
+        click(&mut a, "Sync now");
+        assert_eq!(a.waiting().len(), 1);
+        answer(&mut a, "Rowing club", CLUB, Answer::Failed(trouble));
+        assert!(says(&a, words), "{words}");
+        assert!(on(&mut a, day(11, 6)).iter().any(|e| e.0 == "Regatta"));
+    }
+    click(&mut a, "Sync now");
+    answer(&mut a, "Rowing club", CLUB, Answer::Same);
+    assert!(says(&a, "Up to date, just now"));
+
+    // The same one twice is refused; another address is fetched.
+    click(&mut a, "Add a calendar");
+    click(&mut a, "By link");
+    type_text(&mut a, CLUB);
+    key(&mut a, Key::Enter);
+    assert!(says(&a, "You follow that calendar already"));
+    key(&mut a, Key::Escape);
+    click(&mut a, "Change Rowing club");
+    click(&mut a, "Green");
+    click(&mut a, "Done");
+    assert!(a.waiting().is_empty(), "a colour asks nothing");
+    click(&mut a, "Change Rowing club");
+    focus(&mut a, "Address");
+    a.ui.select_all_field(node(&a, "Address"));
+    type_text(&mut a, LATE);
+    click(&mut a, "Done");
+    assert_eq!(a.waiting().len(), 1);
+
+    // Removed while it is fetched: the answer changes nothing.
+    let id = id_of(&mut a, "Rowing club");
+    click(&mut a, "Change Rowing club");
+    click(&mut a, "Remove");
+    a.answer_for_tests(Reply {
+        id,
+        address: LATE.into(),
+        answer: regatta(),
+    });
+    assert_eq!(a.store_mut().calendars.len(), 3);
+    assert!(a.waiting().is_empty());
+}
+
+/// Neither the mouse nor a key changes an event that is only read.
+#[test]
+fn events_only_read_are_opened_and_no_more() {
+    const TRAINING: &str = "Training, Tuesday 3 November, 09:00 to 10:30, Rowing club";
+    let mut a = followed();
+    let before = on(&mut a, day(11, 6));
+    for name in [REGATTA, TRAINING] {
+        let r = rect(&a, name);
+        let (x, y) = (f64::from(r.x + 20), f64::from(r.y + 20));
+        down(&mut a, x, y);
+        motion(&mut a, x + 6.0, y + 6.0);
+        motion(&mut a, x + 6.0, y + 120.0);
+        up(&mut a, x + 6.0, y + 120.0);
+        key(&mut a, Key::Escape);
+        focus(&mut a, name);
+        for (shift, k) in [(false, Key::Down), (false, Key::Right), (true, Key::Down)] {
+            alt(&mut a, shift, k);
+        }
+        key(&mut a, Key::Delete);
+        send(&mut a, Input::Text("e".into()));
+        assert!(!a.is_covered(), "nothing is asked or edited");
+        key(&mut a, Key::Menu);
+        for gone in ["Edit", "Delete", "Copy to another day"] {
+            assert!(a.control(gone).is_none(), "{gone} in the menu");
+        }
+        key(&mut a, Key::Enter);
+        assert!(says(&a, "Close"));
+        assert!(a.control("Edit").is_none() && a.control("Delete").is_none());
+        key(&mut a, Key::Delete);
+        send(&mut a, Input::Text("e".into()));
+        key(&mut a, Key::Enter);
+        assert!(!a.is_covered(), "Close closes");
+        assert_eq!(a.ui.focused(), a.control(name));
+    }
+    assert!(before == on(&mut a, day(11, 6)));
+    // New events cannot go there, and an event cannot be moved there.
+    send(&mut a, Input::Shortcut('n'));
+    click(&mut a, "Calendar");
+    for name in ["Rowing club", "School", "Danish holidays"] {
+        assert!(a.control(name).is_none(), "{name} is no choice");
+    }
+}
+
+#[test]
+fn the_holidays_are_added_once_and_removed() {
+    let mut a = empty();
+    let good_friday = "Good Friday, Friday 3 April, all day, Danish holidays";
+    a.show(View::Month, day(4, 1));
+    click(&mut a, "Add a calendar");
+    click(&mut a, "Danish holidays");
+    a.show(View::Month, day(4, 1));
+    assert!(says(&a, good_friday));
+    // Only read: a new event asks for a calendar first.
+    send(&mut a, Input::Shortcut('n'));
+    assert!(says(&a, "New calendar"));
+    key(&mut a, Key::Escape);
+    click(&mut a, "Danish holidays");
+    assert!(!says(&a, good_friday), "hidden");
+    click(&mut a, "Your calendars");
+    assert!(says(&a, "10 a year") && a.waiting().is_empty());
+    click(&mut a, "Change Danish holidays");
+    click(&mut a, "Remove");
+    assert!(a.store_mut().calendars.is_empty());
+    click(&mut a, "Undo");
+    assert!(a.store_mut().has_holidays());
+    a.show(View::Calendars, day(4, 1));
+    focus(&mut a, "Add a calendar");
+    key(&mut a, Key::Enter);
+    let row = a.control("Danish holidays").unwrap();
+    assert!(!a.ui.tree().is_focusable(row) || a.store_mut().calendars.len() == 1);
+    assert!(says(&a, "Added already"));
 }

@@ -308,6 +308,7 @@ impl SettingsApp {
             }
             Answer::Emptied(ok) => {
                 self.jobs.facts.emptied = Some(ok);
+                self.own.storage.map.trash_emptied();
                 "trash"
             }
             Answer::Updates(u) => {

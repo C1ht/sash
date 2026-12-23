@@ -129,7 +129,7 @@ fn defaults() -> SettingsApp {
 fn sample() -> SettingsApp {
     defaults()
         .with_probe(Box::new(sash_settings::probe::MadeUp::sample()))
-        .with_disks(Box::new(sash_settings::disk::MadeUp::default()))
+        .with_disks(Box::new(sash_settings::disk::MadeUp::sample()))
 }
 
 #[test]
@@ -2501,6 +2501,11 @@ fn searching_settings() {
     assert!(named(&app, "Blur strength, Appearance").is_some());
     assert!(named(&app, "Glass effect, Appearance").is_some());
     assert!(app.ui.issues().is_empty(), "{:?}", app.ui.issues());
+    // The Disk Map's old name still finds it.
+    for text in ["disk map", "folders by size"] {
+        search_for(&mut app, text);
+        assert!(named(&app, "Disk Map, Storage").is_some(), "{text}");
+    }
     search_for(&mut app, "sleep");
     // The keyboard walks the results: Tab from the field, then the arrows.
     let field = named(&app, "Search settings").unwrap();

@@ -154,6 +154,15 @@ fn ago(minutes: i64) -> String {
     }
 }
 
+/// How long ago something was: "just now", "a minute ago", "3 hours ago".
+pub fn since_words(minutes: i64) -> String {
+    match minutes {
+        ..=0 => "just now".into(),
+        1 => "a minute ago".into(),
+        m => format!("{} ago", ago(m)),
+    }
+}
+
 /// "Today", "Tomorrow", "Yesterday", else "Sunday 8 November" (with the year when it is
 /// another).
 pub fn day_words(day: Date, today: Date) -> String {

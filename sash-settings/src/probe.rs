@@ -99,7 +99,7 @@ impl Default for Devices {
 pub struct Drive {
     /// Its folder's name (client text).
     pub name: String,
-    /// Where it is mounted (for its map of folders by size).
+    /// Where it is mounted (for its Disk Map).
     pub point: PathBuf,
     pub total: u64,
     pub free: u64,
@@ -114,34 +114,14 @@ impl std::fmt::Debug for Drive {
     }
 }
 
-/// What fills the drive that holds the home folder, in bytes on disk.
+/// How full the drives are, and the Trash's items. What fills the drive that holds the
+/// home folder is counted apart (crate::count): this is read at once.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Usage {
     pub total: u64,
     pub used: u64,
-    /// Flatpak apps and runtimes (the user's and the system's on this drive), what they
-    /// keep, and Steam.
-    pub apps: u64,
-    /// Pictures and Videos.
-    pub photos: u64,
-    /// Documents, Downloads, Desktop and Music.
-    pub documents: u64,
-    /// The rest of the home folder (the Trash included).
-    pub other: u64,
-    /// The Trash: its size and how many items.
-    pub trash: u64,
     pub trash_items: u64,
-    /// The walk stopped at its cap: the figures are too low.
-    pub partial: bool,
     pub drives: Vec<Drive>,
-}
-
-impl Usage {
-    /// The system and everything not counted above (used minus the parts).
-    pub fn system(&self) -> u64 {
-        self.used
-            .saturating_sub(self.apps + self.photos + self.documents + self.other)
-    }
 }
 
 /// A Flatpak app that can be updated.
@@ -462,38 +442,6 @@ pub fn devices(text: &str) -> Devices {
 
 // ---- Storage ---------------------------------------------------------------------
 
-/// The home folder's walk stops after this many entries or this long.
-pub const WALK_ENTRIES: usize = 2_000_000;
-pub const WALK_TIME: Duration = Duration::from_secs(30);
-
-/// Bytes on disk under `path` (not following links, not leaving its drive), counted
-/// against `budget`; true when the walk was cut short.
-fn walk(path: &Path, dev: u64, budget: &mut (usize, Instant)) -> (u64, bool) {
-    use std::os::unix::fs::MetadataExt;
-    let mut total = 0u64;
-    let mut stack = vec![path.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            if budget.0 == 0 || Instant::now() > budget.1 {
-                return (total, true);
-            }
-            budget.0 -= 1;
-            let Ok(meta) = entry.metadata() else { continue };
-            if meta.dev() != dev {
-                continue;
-            }
-            total = total.saturating_add(meta.blocks().saturating_mul(512));
-            if meta.is_dir() {
-                stack.push(entry.path());
-            }
-        }
-    }
-    (total, false)
-}
-
 /// A drive's size, free and available bytes.
 fn statvfs(path: &Path) -> Option<(u64, u64, u64)> {
     let s = nix::sys::statvfs::statvfs(path).ok()?;
@@ -545,68 +493,18 @@ fn unescape(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// What fills the drive of `home` (the walk is capped); `system_apps` is the system's
-/// Flatpak folder, counted when it is on the same drive.
-pub fn usage(home: &Path, system_apps: &Path) -> Usage {
-    use std::os::unix::fs::MetadataExt;
-    let mut usage = Usage::default();
+/// How full the drive of `home` is, and how many items its Trash has.
+pub fn usage(home: &Path) -> Usage {
     let Some((total, free, _)) = statvfs(home) else {
-        return usage;
+        return Usage::default();
     };
-    usage.total = total;
-    usage.used = total.saturating_sub(free);
-    let Ok(dev) = std::fs::metadata(home).map(|m| m.dev()) else {
-        return usage;
-    };
-    let mut budget = (WALK_ENTRIES, Instant::now() + WALK_TIME);
-    let mut home_total = 0u64;
-    if let Ok(entries) = std::fs::read_dir(home) {
-        for entry in entries.flatten() {
-            let Ok(meta) = entry.metadata() else { continue };
-            if meta.dev() != dev {
-                continue;
-            }
-            let own = meta.blocks().saturating_mul(512);
-            let (inner, cut) = if meta.is_dir() {
-                walk(&entry.path(), dev, &mut budget)
-            } else {
-                (0, false)
-            };
-            usage.partial |= cut;
-            let size = own + inner;
-            home_total += size;
-            match entry.file_name().to_str() {
-                Some("Pictures" | "Videos") => usage.photos += size,
-                Some("Documents" | "Downloads" | "Desktop" | "Music") => usage.documents += size,
-                _ => {}
-            }
-        }
+    Usage {
+        total,
+        used: total.saturating_sub(free),
+        trash_items: std::fs::read_dir(home.join(".local/share/Trash/files"))
+            .map_or(0, |d| d.flatten().count() as u64),
+        drives: Vec::new(),
     }
-    // The same folders as the map of folders by size (crate::count).
-    let mut user_apps = 0;
-    for folder in crate::count::HOME_APPS {
-        let (size, cut) = walk(&home.join(folder), dev, &mut budget);
-        usage.partial |= cut;
-        user_apps += size;
-    }
-    let trash = home.join(".local/share/Trash/files");
-    let (trash_size, cut) = walk(&trash, dev, &mut budget);
-    usage.partial |= cut;
-    usage.trash = trash_size;
-    usage.trash_items = std::fs::read_dir(&trash)
-        .map(|d| d.flatten().count() as u64)
-        .unwrap_or(0);
-    let system_apps_size = match std::fs::metadata(system_apps) {
-        Ok(m) if m.dev() == dev => {
-            let (size, cut) = walk(system_apps, dev, &mut budget);
-            usage.partial |= cut;
-            size
-        }
-        _ => 0,
-    };
-    usage.apps = user_apps + system_apps_size;
-    usage.other = home_total.saturating_sub(usage.photos + usage.documents + user_apps);
-    usage
 }
 
 // ---- Updates ---------------------------------------------------------------------
@@ -1074,7 +972,7 @@ impl Probe for SystemProbe {
         let Some(home) = home() else {
             return Usage::default();
         };
-        let mut u = usage(&home, Path::new("/var/lib/flatpak"));
+        let mut u = usage(&home);
         if let Some(info) = small(Path::new("/proc/self/mountinfo"), 1 << 20) {
             for (point, removable) in other_mounts(&info) {
                 if let Some((total, _, avail)) = statvfs(Path::new(&point)) {
@@ -1184,13 +1082,7 @@ impl MadeUp {
             usage: Usage {
                 total: 500 * GB,
                 used: 288 * GB,
-                apps: 96 * GB,
-                photos: 84 * GB,
-                documents: 31 * GB,
-                other: 25 * GB,
-                trash: 4_200_000_000,
                 trash_items: 212,
-                partial: false,
                 drives: vec![Drive {
                     name: "Archive".into(),
                     point: "/run/media/alex/Archive".into(),
@@ -1284,7 +1176,6 @@ impl Probe for MadeUp {
     }
     fn empty_trash(&mut self) -> bool {
         self.note("trash".into());
-        self.usage.trash = 0;
         self.usage.trash_items = 0;
         true
     }

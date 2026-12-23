@@ -2814,9 +2814,12 @@ version = "0.1.0"
 dependencies = [
  "png",
  "proptest",
+ "rustls",
+ "rustls-native-certs",
  "sash-text",
  "sash-theme",
  "sash-ui",
+ "ureq",
 ]
 
 [[package]]

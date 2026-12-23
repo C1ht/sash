@@ -16,7 +16,7 @@ use sash_ui::{
 };
 
 use super::{
-    CalendarApp, ListOf, PickFor, STEP, Target, View, What, client, fill,
+    CalendarApp, Kind, ListOf, PickFor, STEP, Target, View, What, client, fill,
     frame::CELL,
     insets,
     parts::{
@@ -28,7 +28,7 @@ use crate::{
     date::{Date, Wall, clock},
     phrase,
     repeat::{DAYS, Freq, Rule},
-    store::{Key, MAX_NAME, Occurrence, nth_weekday},
+    store::{Key, MAX_NAME, Occurrence, Source, nth_weekday},
 };
 
 /// Kept from the window's edges, and between a card and what it opened from.
@@ -99,6 +99,7 @@ impl CalendarApp {
             List(ListOf),
             Menu(Key, Option<(i32, i32)>),
             Which(bool),
+            Add,
             Calendar,
         }
         let is = match &self.over[i].what {
@@ -110,6 +111,7 @@ impl CalendarApp {
             What::List(l) => Is::List(*l),
             What::Menu(k, at) => Is::Menu(k.clone(), *at),
             What::Which(c) => Is::Which(matches!(c, super::Change::Delete(_))),
+            What::Add => Is::Add,
             What::Calendar(_) => Is::Calendar,
         };
         let anchor = self.anchor(&from);
@@ -170,6 +172,10 @@ impl CalendarApp {
                     .add(layer, fill(Node::stack()).fill(Paint::Scrim).radius(0.0));
                 let card = self.build_which(layer, delete);
                 self.place(card, None, Side::Below);
+            }
+            Is::Add => {
+                let card = self.build_add(layer);
+                self.place(card, anchor, Side::Below);
             }
             Is::Calendar => {
                 let card = self.build_calendar(layer);
@@ -393,6 +399,27 @@ impl CalendarApp {
         self.swatch(row, occ.color, ROW_GLYPH, 5.0);
         self.ui
             .add(row, Node::label(client(&calendar)).width(Size::Flex(1)));
+        let fixed = !self.store.can_change(&occ.key);
+        if fixed {
+            let holidays = self
+                .store
+                .calendar(&occ.key.calendar)
+                .is_some_and(|c| c.source == Source::Holidays);
+            let (symbol, words) = if holidays {
+                (Symbol::Flag, "A public holiday in Denmark. Read only")
+            } else {
+                (Symbol::World, "Follows a link, read only")
+            };
+            let row = self.card_row(card, symbol);
+            self.lines(
+                row,
+                words,
+                TextStyle::SMALL,
+                TextLevel::Secondary,
+                inner - 30,
+                2,
+            );
+        }
         if !event.notes.trim().is_empty() {
             self.ui.add(card, gap(8));
             self.ui.add(
@@ -414,6 +441,15 @@ impl CalendarApp {
                 inner,
                 most,
             );
+        }
+        if fixed {
+            // The pane has its own way to close.
+            if !pane {
+                self.ui.add(card, gap(13));
+                let close = self.button(card, Target::Close, "Close", Tone::Plain);
+                self.ui.set_width(close, Size::Fixed(inner));
+            }
+            return;
         }
         self.ui.add(card, gap(13));
         let buttons = self
@@ -1171,6 +1207,9 @@ impl CalendarApp {
             app.ui.add(line, hairline());
         };
         row(self, Target::Open, "Open", "Enter", TextLevel::Primary);
+        if !self.store.can_change(key) {
+            return card;
+        }
         row(self, Target::Edit, "Edit", "E", TextLevel::Primary);
         row(
             self,
@@ -1278,28 +1317,148 @@ impl CalendarApp {
         card
     }
 
+    /// The ways to add a calendar.
+    fn build_add(&mut self, layer: NodeId) -> NodeId {
+        let padding = insets(21, 8, 8, 8);
+        let card = self.card_with(layer, DETAILS, "Add a calendar", padding, 21.0);
+        let head = self.ui.add(card, Node::row().padding(insets(0, 13, 8, 13)));
+        self.ui.add(
+            head,
+            Node::label("Add a calendar")
+                .text_style(TextStyle::TITLE)
+                .access_role(AccessRole::Heading(2)),
+        );
+        let has = self.store.has_holidays();
+        for (target, symbol, name, words, off) in [
+            (
+                Target::AddEmpty,
+                Symbol::Calendar,
+                super::HERE,
+                "An empty one, for your own events",
+                false,
+            ),
+            (
+                Target::AddLink,
+                Symbol::World,
+                "By link",
+                "Follow one on the internet, read only",
+                false,
+            ),
+            (
+                Target::AddHolidays,
+                Symbol::Flag,
+                "Danish holidays",
+                if has {
+                    "Added already"
+                } else {
+                    "The public holidays, read only"
+                },
+                has,
+            ),
+        ] {
+            let row = self.add(
+                card,
+                target,
+                Node::row()
+                    .width(Size::Flex(1))
+                    .height(Size::Fixed(FIELD_HEIGHT))
+                    .padding(insets(0, 13, 0, 13))
+                    .spacing(13)
+                    .align(Align::Center)
+                    .radius(RADIUS)
+                    .pressable(name)
+                    .disabled(off),
+            );
+            let icon = self.symbol(symbol);
+            self.ui.add(
+                row,
+                Node::icon(icon)
+                    .icon_size(ROW_GLYPH)
+                    .level(Level::Secondary),
+            );
+            let both = self
+                .ui
+                .add(row, Node::column().width(Size::Flex(1)).spacing(2));
+            let level = if off {
+                TextLevel::Secondary
+            } else {
+                TextLevel::Primary
+            };
+            for (text, style, level) in [
+                (name, TextStyle::HEADER, level),
+                (words, TextStyle::SMALL, TextLevel::Secondary),
+            ] {
+                self.ui.add(
+                    both,
+                    Node::label(text)
+                        .text_style(style)
+                        .level(level)
+                        .width(Size::Flex(1)),
+                );
+            }
+        }
+        card
+    }
+
     fn build_calendar(&mut self, layer: NodeId) -> NodeId {
         let card = self.card(layer, DETAILS, "Calendar");
+        let inner = DETAILS.min(self.size.0 - 2 * EDGE) - 42;
         let Some(edit) = self.calendar_mut() else {
             return card;
         };
-        let (id, name, color, default) =
-            (edit.id.clone(), edit.name.clone(), edit.color, edit.default);
+        let (id, kind, name, color, default) = (
+            edit.id.clone(),
+            edit.kind,
+            edit.name.clone(),
+            edit.color,
+            edit.default,
+        );
+        let (address, wrong) = (edit.address.clone(), edit.wrong);
         self.ui.add(
             card,
-            Node::label(if id.is_some() {
-                "Change calendar"
-            } else {
-                "New calendar"
+            Node::label(match (&id, kind) {
+                (Some(_), _) => "Change calendar",
+                (None, Kind::Link) => "Calendar by link",
+                (None, _) => "New calendar",
             })
             .text_style(TextStyle::TITLE)
             .access_role(AccessRole::Heading(2)),
         );
         self.ui.add(card, gap(13));
+        let words = |app: &mut Self, text: &str, level| {
+            app.lines(card, text, TextStyle::SMALL, level, inner, 4);
+        };
+        if kind == Kind::Link {
+            self.add_field(
+                card,
+                Target::Address,
+                Node::text_field("Address", None)
+                    .small()
+                    .width(Size::Flex(1))
+                    .limit(crate::link::MAX_ADDRESS),
+                &address,
+            );
+            self.ui.add(card, gap(8));
+            match wrong {
+                Some(wrong) => words(self, wrong, TextLevel::Danger),
+                None => words(
+                    self,
+                    "The link its owner shares (iCal or webcal). Anyone who has it can \
+                     read the calendar.",
+                    TextLevel::Secondary,
+                ),
+            }
+            self.ui.add(card, gap(13));
+        }
+        let hint = if kind == Kind::Link {
+            "Name (its own if left empty)"
+        } else {
+            "Name"
+        };
         self.add_field(
             card,
             Target::CalendarName,
-            Node::text_field("Name", None)
+            Node::text_field(hint, None)
                 .small()
                 .width(Size::Flex(1))
                 .limit(MAX_NAME),
@@ -1317,18 +1476,35 @@ impl CalendarApp {
         for c in CalendarColor::ALL {
             self.color_choice(row, Target::Color(c), c.name(), c, 33, c == color);
         }
+        self.ui.add(card, gap(13));
         // The one new events go to stays it until another is chosen.
         let is = id.is_some() && self.store.default_calendar().map(|d| &d.id) == id.as_ref();
-        self.ui.add(card, gap(13));
-        if is {
-            self.text(
-                card,
-                "New events go here",
-                TextStyle::SMALL,
+        match kind {
+            Kind::Here if is => {
+                self.text(
+                    card,
+                    "New events go here",
+                    TextStyle::SMALL,
+                    TextLevel::Secondary,
+                );
+            }
+            Kind::Here => {
+                self.check(card, Target::NewEventsHere, "New events go here", default);
+            }
+            Kind::Link => {
+                let state = id
+                    .as_ref()
+                    .and_then(|i| self.store.calendar(i))
+                    .map(|c| self.link_words(c));
+                let text = state.unwrap_or_else(|| "Its events are read only here".into());
+                words(self, &text, TextLevel::Secondary);
+            }
+            Kind::Holidays => words(
+                self,
+                "Worked out on this computer, read only. Great Prayer Day is left out \
+                 from 2024 on.",
                 TextLevel::Secondary,
-            );
-        } else {
-            self.check(card, Target::NewEventsHere, "New events go here", default);
+            ),
         }
         let buttons = self.ui.add(
             card,

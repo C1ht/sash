@@ -347,6 +347,9 @@ glass; the bar is the window glass (no separate bar tone), title 13/500.
     colours are the accent presets in the current appearance: Apps teal, Photos and
     video blue, Documents purple, System amber, Other graphite. The key's dots 8. A
     drive's small bar 144 x 5 in the accent.
+    While it counts (PROPOSAL): the used and free sizes show at once, "Still counting"
+    secondary beside "What is using it", the rows and the bar fill in, and the Trash's size
+    stays empty until the end.
   - Updates: the hero a group row 34 higher than a row with a 44 tile (radius 13, the
     accent at 22%, the Updates glyph in the accent), the title 17/600, Check again
     (plain) and Update all (accent); app rows with the app's icon at 29.
@@ -2109,6 +2112,19 @@ changing"; logical px at 1x; step 1: calendars on this computer)
   events, a menu button. Its editor: the name, eight swatches of 33, "New events go
   here", and Remove (the danger token on it at 16%; light (PROPOSAL): #B4233F at 10%). In the
   dark theme that text is about 4.4:1 on its fill, just under 4.5 (for the owner).
+- Calendars by link (step 2). From design 67: groups with a heading, how they stand
+  ("Up to date, 4 minutes ago") and Sync now at the right; "Follows a link, read only";
+  Danish holidays under On this computer in #6EA8FE. PROPOSAL, as the design shows no
+  page for them: the group's name By link, first, in the sidebar 5 above the next group
+  and on Your calendars 21; the holidays' line "Worked out here, read only" and "10 a
+  year"; what is wrong with a link in its line ("No connection. Synced 2 hours ago").
+- Add a calendar (PROPOSAL): a card 343 wide, padding 21 8 8, with three rows 55 high,
+  padding 0 13, radius 8, a glyph 17 and two lines: On this computer, By link, Danish
+  holidays. A link's card is a calendar's editor with the address first, 8 under it what
+  it is or, in the danger token, why it is refused; in place of "New events go here" how
+  it stands.
+- The details of an event only read (PROPOSAL): under the calendar a row with a globe
+  (the holidays: a flag) and where it comes from; Close in place of Edit and Delete.
 - Popovers: the popover surface, radius 21, padding 21, 8 from what opened them. The
   details 343 wide; in Day a pane of 400 at the right instead. New event 386: the line
   21/500, the words understood on the accent at 28%; the day and times as small buttons;
@@ -2587,15 +2603,21 @@ with dimensions")
   says so ("Party popper copied", "Ctrl+V puts it where you want it", the emoji as its
   picture).
 
-FOLDERS BY SIZE (design 69, and the row on Storage from design 42) (owner, 2026-12-22;
-"Settings folders by size, with dimensions")
+DISK MAP (design 69, and the row on Storage from design 42) (owner, 2026-12-22;
+"Settings folders by size, with dimensions"; renamed Disk Map by the owner, 2026-12-23)
 
 - The row on Storage: a card of its own between "What is using it" and "Free up space", 13
   under the card above; 55 high, padding 0 16, gap 13, the four squares 17 secondary,
-  "Folders by size" 13/500, "A map of every folder and file on this disk" secondary, "Open"
+  "Disk Map" 13/500, "A map of every folder and file on this disk" secondary, "Open"
   secondary and a chevron 13. An other drive's row has the chevron and opens its own map.
-- Header: back, "Storage" and "Folders by size"; "Counted 2 minutes ago" secondary and Count
+- Header: back, "Storage" and "Disk Map"; "Counted 2 minutes ago" secondary and Count
   again, 34 x 34, radius 8, the overlay at 8%; while counting "Counting" and Stop.
+- "Show all files" (PROPOSAL): a plain button 34 high in the header, before Count again, and
+  in the row under the map when "Could not look inside" is chosen; in a page under 480 wide
+  it leaves the header for the row of the whole disk. The note beside it goes under 569.
+  While the password is asked for: "Waiting for the password" and Stop. Refused: one
+  sentence in the row under the map. With everything counted the button goes and the grey box
+  is "What the disk keeps for itself".
 - The way, 13 under: 34 high, names 13/600 (at most 144 wide, PROPOSAL), chevrons 13; the
   last one the text token, the others secondary and pressable. Right: the kinds as toggles
   34 high, radius 8, padding 0 9, gap 8, a square 9 x 9 of radius 3. Pressed: the overlay at

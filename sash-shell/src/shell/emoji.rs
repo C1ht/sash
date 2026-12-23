@@ -116,7 +116,14 @@ impl Shell {
         let store = self
             .state_dir
             .as_ref()
-            .map(|d| Store::load(&d.join(store::FILE)))
+            .map(|d| {
+                // A pick still being written is newer than the file.
+                let path = d.join(store::FILE);
+                match self.saver.waiting(&path) {
+                    Some(text) => Store::parse(&text),
+                    None => Store::load(&path),
+                }
+            })
             .unwrap_or_default();
         let mut text = TextStack::new();
         let list = List::new(|e| text.has_emoji(e));

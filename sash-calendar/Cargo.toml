@@ -16,6 +16,10 @@ path = "src/main.rs"
 sash-text = { path = "../sash-text" }
 sash-theme = { path = "../sash-theme" }
 sash-ui = { path = "../sash-ui" }
+# Calendars by link (owner, 2026-12-23): as sash-software and sash-calculator.
+ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider"] }
+rustls-native-certs = "0.8"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 
 [dev-dependencies]
 png = "0.18"

@@ -381,6 +381,27 @@ impl Rule {
         out
     }
 
+    /// How much work a look at the days up to `to` is: a rule with a count is followed
+    /// from its start every time. Stops counting past `most`.
+    pub fn steps(&self, start: Date, to: Date, most: usize) -> usize {
+        let Some(count) = self.count else {
+            return 1;
+        };
+        let (mut left, mut steps) = (count as usize, 0);
+        let mut days = Vec::new();
+        for n in (0..).take(MAX_PERIODS) {
+            match self.period(start, n) {
+                Some(first) if first <= to && left > 0 && steps <= most => {
+                    self.days_of(start, first, &mut days);
+                }
+                _ => break,
+            }
+            left -= days.len().min(left);
+            steps += 1 + days.len();
+        }
+        steps
+    }
+
     /// The rule in words, without its end: "Every 2 weeks on Tuesday and Thursday".
     pub fn words(&self, start: Date) -> String {
         let unit = match self.freq {

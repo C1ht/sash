@@ -481,3 +481,219 @@ proptest! {
         prop_assert_eq!(whole(&s)[0].start, start);
     }
 }
+
+// ---- Links and holidays --------------------------------------------------------------
+
+const LINK: &str = "https://example.org/private-0f3a/a.ics";
+
+fn parts(names: &[&str]) -> Vec<Component> {
+    let events: String = names
+        .iter()
+        .enumerate()
+        .map(|(i, n)| {
+            event(&format!("DTSTART;VALUE=DATE:202611{:02}", 10 + i))
+                .replace("a@", &format!("{i}@"))
+                .replace("Tea", n)
+        })
+        .collect();
+    ical::parse(file(&events).as_bytes()).unwrap().components
+}
+
+fn brought(id: &str, names: &[&str], etag: &str) -> link::Reply {
+    link::Reply {
+        id: id.into(),
+        address: LINK.into(),
+        answer: link::Answer::New {
+            parts: parts(names),
+            name: "Rowing club".into(),
+            marks: Marks {
+                etag: Some(etag.into()),
+                modified: None,
+            },
+        },
+    }
+}
+
+fn names(s: &Store) -> Vec<String> {
+    s.occurrences(d(11, 1), d(11, 30))
+        .iter()
+        .map(|o| o.event.name.clone())
+        .collect()
+}
+
+#[test]
+fn a_link_is_kept_and_its_last_good_copy() {
+    let dir = Scratch::new("link");
+    let mut s = Store::open(Some(dir.0.clone()), here());
+    let id = s.add_link(LINK, "", CalendarColor::Violet).unwrap();
+    assert!(s.calendars[0].name == "example.org");
+    assert!(s.default_calendar().is_none(), "new events cannot go there");
+    let due = s.due(NOW, false);
+    assert!(due.len() == 1 && due[0].address == LINK && due[0].marks == Marks::default());
+    assert_eq!(
+        s.synced(brought(&id, &["Regatta", "Training"], "\"v1\""), NOW),
+        Some(Ok(()))
+    );
+    assert!(s.calendars[0].name == "Rowing club", "its own name");
+    drop(s);
+
+    // Offline, after opening again: the events are there.
+    let path = dir.0.join(format!("{id}.ics"));
+    let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600);
+    let mut s = Store::open(Some(dir.0.clone()), here());
+    assert!(names(&s) == ["Regatta", "Training"]);
+    assert!(s.calendars[0].link().unwrap().synced == Some(NOW));
+    assert!(s.due(NOW + 3599, false).is_empty());
+    assert_eq!(s.due(NOW + 3600, false).len(), 1);
+    assert_eq!(s.due(NOW - 60, false).len(), 1, "the clock was set back");
+    let all = s.due(NOW, true);
+    assert!(all[0].marks.etag.as_deref() == Some("\"v1\""));
+    // Nothing that failed replaces them.
+    let written = fs::read(&path).unwrap();
+    for why in [
+        link::Trouble::Offline,
+        link::Trouble::NotCalendar,
+        link::Trouble::Gone,
+    ] {
+        let reply = link::Reply {
+            id: id.to_string(),
+            address: LINK.into(),
+            answer: link::Answer::Failed(why),
+        };
+        assert_eq!(s.synced(reply, NOW + 9), Some(Err(why)));
+    }
+    s.settle();
+    assert!(fs::read(&path).unwrap() == written);
+    // The same calendar still: only the time.
+    let same = link::Reply {
+        id: id.to_string(),
+        address: LINK.into(),
+        answer: link::Answer::Same,
+    };
+    assert_eq!(s.synced(same, NOW + 60), Some(Ok(())));
+    assert!(s.calendars[0].link().unwrap().synced == Some(NOW + 60));
+    // A name given stays; what is gone there is gone here.
+    s.rename_calendar(&id, "Club", CalendarColor::Green)
+        .unwrap();
+    s.synced(brought(&id, &["Party"], "\"v2\""), NOW + 90);
+    assert!(names(&s) == ["Party"] && s.calendars[0].name == "Club");
+    assert_eq!(s.calendars[0].color, CalendarColor::Green);
+}
+
+/// Sash's own properties in a fetched calendar say nothing.
+#[test]
+fn a_fetched_calendar_cannot_set_sashs_own() {
+    let (mut s, home) = memory();
+    let id = s.add_link(LINK, "Club", CalendarColor::Violet).unwrap();
+    let mut reply = brought(&id, &["Regatta"], "\"v1\"");
+    if let link::Answer::New { parts, .. } = &mut reply.answer {
+        parts[0].set(Property::new("X-SASH-LINK", "https://elsewhere.example/"));
+    }
+    s.synced(reply, NOW);
+    let c = s.calendar(&id).unwrap();
+    assert!(c.link().unwrap().address == LINK);
+    let text = c.text();
+    let again = Calendar::read(id.clone(), ical::parse(text.as_bytes()).ok(), 0);
+    assert!(again.link().unwrap().address == LINK && !again.default);
+    assert!(s.default_calendar().unwrap().id == home);
+}
+
+#[test]
+fn links_and_holidays_are_read_only() {
+    let (mut s, home) = memory();
+    let id = s.add_link(LINK, "Club", CalendarColor::Violet).unwrap();
+    s.synced(brought(&id, &["Regatta"], "\"v1\""), NOW);
+    let days = s.add_holidays().unwrap();
+    s.add(&draft(&home, "Tea", d(11, 20).at(600), 30), NOW)
+        .unwrap();
+    let mine = s.occurrences(d(11, 20), d(11, 20))[0].clone();
+    for (calendar, day) in [(&id, d(11, 10)), (&days, d(12, 25))] {
+        let was = s.occurrences(day, day)[0].clone();
+        assert!(was.key.calendar == *calendar && !s.can_change(&was.key));
+        assert!(s.occurrence(&was.key).unwrap().event.name == was.event.name);
+        let to = s.draft(&was);
+        let gone = Some(Refused::Gone);
+        assert_eq!(s.edit(&was, &to, Which::All, NOW).err(), gone);
+        let mut out = to.clone();
+        out.calendar = home.clone();
+        assert_eq!(s.edit(&was, &out, Which::All, NOW).err(), gone, "moved out");
+        assert_eq!(s.remove(&was.key, Which::All).err(), gone);
+        assert_eq!(s.add(&to, NOW).err(), gone);
+        assert_eq!(s.use_calendar(calendar).err(), gone);
+        let mut into = s.draft(&mine);
+        into.calendar = calendar.clone();
+        assert_eq!(s.edit(&mine, &into, Which::All, NOW).err(), gone, "into it");
+    }
+    assert!(names(&s) == ["Regatta", "Tea"]);
+}
+
+/// Undo takes back what the user did, never what a link brought.
+#[test]
+fn undo_keeps_what_came_meanwhile() {
+    let (mut s, home) = memory();
+    let id = s.add_link(LINK, "", CalendarColor::Violet).unwrap();
+    s.add(&draft(&home, "Tea", d(11, 20).at(600), 30), NOW)
+        .unwrap();
+    s.synced(brought(&id, &["Regatta"], "\"v1\""), NOW);
+    assert!(s.undo());
+    assert!(names(&s) == ["Regatta"], "the tea is gone, the regatta not");
+    assert!(s.calendar(&id).unwrap().name == "Rowing club");
+    assert!(s.calendar(&id).unwrap().link().unwrap().synced == Some(NOW));
+    // Removed and back, with its events.
+    s.remove_calendar(&id).unwrap();
+    assert!(names(&s).is_empty());
+    assert_eq!(
+        s.synced(brought(&id, &["Late"], "\"v2\""), NOW),
+        None,
+        "removed while asked"
+    );
+    assert!(s.undo());
+    assert!(names(&s) == ["Regatta"]);
+    // Another address: the old one's answer comes too late.
+    let other = "https://example.org/b.ics";
+    s.change_address(&id, other).unwrap();
+    assert_eq!(s.synced(brought(&id, &["Late"], "\"v2\""), NOW), None);
+    assert!(names(&s) == ["Regatta"]);
+    assert!(s.due(NOW, false)[0].address == other);
+    assert!(s.undo());
+    assert!(s.calendar(&id).unwrap().link().unwrap().address == LINK);
+    assert!(s.change_address(&home, LINK).is_err());
+}
+
+#[test]
+fn the_holidays_are_worked_out_for_the_days_asked() {
+    let dir = Scratch::new("holidays");
+    let mut s = Store::open(Some(dir.0.clone()), here());
+    assert!(!s.has_holidays());
+    let id = s.add_holidays().unwrap();
+    assert!(s.has_holidays());
+    drop(s);
+    let text = fs::read_to_string(dir.0.join(format!("{id}.ics"))).unwrap();
+    assert!(text.contains("X-SASH-HOLIDAYS:DK") && !text.contains("VEVENT"));
+    let s = Store::open(Some(dir.0.clone()), here());
+    assert_eq!(s.calendars[0].color, CalendarColor::Blue);
+    let y = |y, m, day| Date::new(y, m, day).unwrap();
+    let over_new_year = s.occurrences(y(2026, 12, 24), y(2027, 1, 2));
+    let found: Vec<_> = over_new_year
+        .iter()
+        .map(|o| (o.start.date(), o.event.name.as_str(), o.is_bar()))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            (y(2026, 12, 25), "Christmas Day", true),
+            (y(2026, 12, 26), "Second Day of Christmas", true),
+            (y(2027, 1, 1), "New Year's Day", true),
+        ]
+    );
+    let key = &over_new_year[2].key;
+    assert!(s.occurrence(key).unwrap().event.notes == "Nytårsdag");
+    // Found by either name, a year each way.
+    let now = y(2026, 11, 7).at(600);
+    let (later, earlier) = s.search("pinsedag", now, 60);
+    assert_eq!((later.len(), earlier.len()), (2, 2));
+    assert_eq!(s.search("whit monday", now, 60).0.len(), 1);
+    assert!(s.occurrences(y(2023, 5, 5), y(2023, 5, 5)).len() == 1);
+    assert!(s.occurrences(y(2024, 4, 26), y(2024, 4, 26)).is_empty());
+}

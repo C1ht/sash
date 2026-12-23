@@ -24,8 +24,8 @@ sash-software = { path = "../sash-software" }
 # The Trash with Undo and what opens a file, for the map of folders by size (sash-shell
 # uses the same library; no new crate).
 sash-files = { path = "../sash-files" }
-# Free space for the Storage page (statvfs), as sash-files has it.
-nix = { version = "0.31", default-features = false, features = ["fs", "user"] }
+# Free space for the Storage page (statvfs), and waiting on the pipe of "Show all files".
+nix = { version = "0.31", default-features = false, features = ["fs", "poll", "user"] }
 # The picture handed to AccountsService (a 256 px PNG; sash-ui already uses png).
 png = "0.18"
 # The file dialog for wallpapers you pick (owner, 2026-12-18): the FileChooser portal on

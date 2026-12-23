@@ -835,14 +835,23 @@ change this file without the owner's approval.
   "Only this one" or "All of them". The new event's line understands English only.
 - Event names, places, people, notes, searches and calendar names are the user's text:
   never logged or recorded. Tests use scratch folders and a fixed clock.
-- Later, each its own step: calendar links and Danish holidays, Nextcloud and work accounts
-  (passwords in the keyring), reminders while closed. Details: docs/plan.md ("Calendar, as
+- Calendars by link (owner, 2026-12-23, step 2, built): https or webcal only (http refused,
+  also on redirects), read only, each added and removed by the user, no setting. Fetched on
+  their own thread when added or given a new address, when Calendar opens (or after Undo) if
+  older than an hour, and with Sync now; nothing is fetched with no link. The last good copy
+  stays in the 0600 store. The address may hold a secret: shown only in its editor, never
+  logged. What comes is untrusted: capped, and repeats that would keep the window busy are
+  refused.
+- Danish holidays (owner, 2026-12-23): worked out offline, read only, off until added; Store
+  Bededag to 2023 only; 1 May, 5 June, 24 and 31 December are not among them.
+- Later, each its own step: Nextcloud and work accounts (passwords in the keyring),
+  reminders while closed. Details: docs/plan.md ("Calendar, as
   built").
 
-## Folders by size (owner, 2026-12-23; design 69)
+## Disk Map (owner, 2026-12-23; design 69)
 
 - Settings > Storage has a map of the home disk and of each other drive (docs/design.md,
-  "FOLDERS BY SIZE"). Counting starts when the page opens and stops when it is left; one
+  "DISK MAP"), called "Disk Map" (it was "Folders by size"; search finds both). Counting starts when Storage opens and stops when it is left; one
   filesystem, hard links once; the boxes add up to what the disk reports (what could not be
   read is one grey box). The last count is kept in memory only: names are never written to
   disk, logged or recorded.
@@ -850,7 +859,15 @@ change this file without the owner's approval.
   system, an app's files, the home folder and `.config`, `.local`, `.local/share`,
   `.local/state` and `.var` can never be moved to the Trash (checked again by the worker).
 - Kinds go by place, as the Storage page counts them; Flatpak apps' data and Steam are apps.
-  Tests use made-up disks and scratch folders only. Details: docs/plan.md ("Folders by size").
+  Tests use made-up disks and scratch folders only. Details: docs/plan.md ("Disk Map").
+- Storage shows the drive's figures at once; what fills it is the Disk Map's count, shared by
+  both pages, filling in while it runs (at most 4 threads, nice 10, each folder read once). A
+  finished count shows until the new one is finished.
+- Show all files (owner, 2026-12-23): only when pressed, polkit asks through Sash's agent and
+  `/usr/bin/pkexec` runs `/usr/bin/find` with fixed arguments on mount points from the
+  kernel's list; no Sash code runs as root and Settings never sees the password. Its output
+  is client text, capped, in memory only, and stands until Count again. It adds nothing that
+  can be deleted. Tests use a stand-in, never the real pkexec. Debian 13: pkexec, polkitd.
 
 ## The launcher by keyboard and dragging apps to the desktop (owner, 2026-12-17)
 
@@ -3261,7 +3278,8 @@ change this file without the owner's approval.
   the desktop's positions held the shell 3.5 s while the disk was busy): sash-wm's
   settings file goes through its settings-writer thread (the newest text wins, what waits
   is written at exit); the shell's recents, pins and desktop positions through its
-  state-writer thread.
+  state-writer thread. A state file read again while the shell runs takes the text still
+  waiting for that thread first (`Saver::waiting`; 2026-12-23).
 
 ## Apps fit any window size (owner, 2026-12-19)
 

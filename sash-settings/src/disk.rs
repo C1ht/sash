@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! What the map of folders by size (crate::count, app/storage_map.rs) asks the
+//! What the Disk Map (crate::count, app/storage_map.rs) asks the
 //! computer for: which disks there are, a running count, moving something to the Trash
 //! (sash-files' code) and back, and opening things. [`Session`] is the real one;
 //! [`MadeUp`] is for tests and goldens and touches nothing but the scratch folders it
@@ -18,7 +18,11 @@ use std::{
 
 use sash_files::ops::{self, Roots, Trashed};
 
-use crate::count::{Count, Counter, Disk, count, used};
+use crate::count::{
+    Count, Counter, Disk, Item, Kind,
+    all::{Refused, Tools},
+    count, mounted, used,
+};
 
 /// Wakes the app's loop.
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
@@ -200,6 +204,8 @@ pub trait Backend {
     fn home_disk(&mut self) -> Option<Disk>;
     fn drive(&mut self, point: &Path, name: &str) -> Disk;
     fn count(&mut self, disk: &Disk, wake: Wake) -> Counter;
+    /// Counts everything, after a password that polkit asks for.
+    fn count_all(&mut self, disk: &Disk, wake: Wake) -> Counter;
     fn change(&mut self, change: Change, done: Sender<Changed>, wake: Wake);
     fn facts(&mut self, disk: &Disk, path: &Path) -> Facts;
     /// An installed app's name.
@@ -259,6 +265,15 @@ impl Backend for Session {
 
     fn count(&mut self, disk: &Disk, wake: Wake) -> Counter {
         Counter::start(disk.clone(), move || wake())
+    }
+
+    fn count_all(&mut self, disk: &Disk, wake: Wake) -> Counter {
+        // Only what the kernel says is mounted is ever named to pkexec.
+        let info = mountinfo();
+        if !mounted(&info, &disk.point) || !disk.also.iter().all(|p| mounted(&info, p)) {
+            return Counter::refusing(Refused::Failed);
+        }
+        Counter::start_all(disk.clone(), Tools::default(), move || wake())
     }
 
     fn change(&mut self, what: Change, done: Sender<Changed>, wake: Wake) {
@@ -369,6 +384,51 @@ pub struct MadeUp {
     /// What was opened (each with its token), and the counts' stop flags.
     pub opened: Arc<std::sync::Mutex<Vec<Opened>>>,
     pub flags: Arc<std::sync::Mutex<Vec<Arc<AtomicBool>>>>,
+    /// What "Show all files" finds, or why not (None: it waits for the password).
+    pub all: Option<Result<Count, Refused>>,
+    /// What the later counts find instead of `count`.
+    pub later: Arc<std::sync::Mutex<Option<Count>>>,
+}
+
+impl MadeUp {
+    /// The home disk of the made-up computer (probe::MadeUp::sample): 288 GB used.
+    pub fn sample() -> MadeUp {
+        const GB: u64 = 1_000_000_000;
+        let kinds = [
+            ("Apps", 96, Kind::Apps),
+            ("Pictures", 84, Kind::Photos),
+            ("Documents", 31, Kind::Documents),
+            ("Other", 25, Kind::Other),
+        ];
+        let kids = kinds.map(|(name, size, kind)| Item::file(name, size * GB, kind));
+        MadeUp {
+            disk: Some(Disk {
+                point: "/".into(),
+                name: "System".into(),
+                home: Some("/home/alex".into()),
+                ..Disk::default()
+            }),
+            count: Some(Count {
+                root: Item::holding("", kids.into()),
+                used: 288 * GB,
+                trash: 4_200_000_000,
+                unread: 0,
+                all: false,
+                done: true,
+                now: PathBuf::new(),
+                at: Some(std::time::Instant::now()),
+            }),
+            ..MadeUp::default()
+        }
+    }
+
+    fn flagged(&self, counter: Counter, wake: Wake) -> Counter {
+        if let Ok(mut f) = self.flags.lock() {
+            f.push(counter.flag());
+        }
+        wake();
+        counter
+    }
 }
 
 impl Backend for MadeUp {
@@ -383,12 +443,16 @@ impl Backend for MadeUp {
         }
     }
     fn count(&mut self, _: &Disk, wake: Wake) -> Counter {
-        let counter = Counter::holding(self.count.clone());
-        if let Ok(mut f) = self.flags.lock() {
-            f.push(counter.flag());
-        }
-        wake();
-        counter
+        let later = self.later.lock().ok().and_then(|l| l.clone());
+        self.flagged(Counter::holding(later.or_else(|| self.count.clone())), wake)
+    }
+    fn count_all(&mut self, _: &Disk, wake: Wake) -> Counter {
+        let counter = match &self.all {
+            Some(Ok(count)) => Counter::holding(Some(count.clone())),
+            Some(Err(why)) => Counter::refusing(*why),
+            None => Counter::waiting(),
+        };
+        self.flagged(counter, wake)
     }
     fn change(&mut self, what: Change, done: Sender<Changed>, wake: Wake) {
         let changed = match (&self.roots, what) {

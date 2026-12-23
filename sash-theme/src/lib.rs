@@ -93,7 +93,7 @@ pub const GLASS_EDGE: Color = WHITE.at(8);
 pub const GLASS_HIGHLIGHT: Color = WHITE.at(10);
 /// A toggle's and a slider's knob (docs/design.md, "PANELS": knob white).
 pub const KNOB: Color = WHITE;
-/// The kind "Other" on the map of folders by size (docs/design.md, "FOLDERS BY SIZE").
+/// The kind "Other" on the Disk Map (docs/design.md, "DISK MAP").
 pub const MAP_OTHER: Color = Color::hex(0x9AA3AA);
 /// The minimized badge (docs/design.md, "PANELS": fill #15191C, inset 1 px white 14%;
 /// the mockup's window glyph in white 85%).

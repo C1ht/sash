@@ -326,7 +326,7 @@ pub struct Reaction {
     pub uninstall: Option<String>,
     /// Read the user's Flatpak apps again (the Apps page opened).
     pub read_installed: bool,
-    /// Open this, with an activation token (the map of folders by size).
+    /// Open this, with an activation token (the Disk Map).
     pub open: Option<crate::disk::Open>,
     /// Open the file dialog to add wallpapers (the Appearance page's Add pictures).
     pub pick_wallpapers: bool,
@@ -1657,7 +1657,7 @@ impl App for SettingsApp {
                     self.flush(ctl);
                     return;
                 }
-                // The map of folders by size: its keys, a press beside its menu.
+                // The Disk Map: its keys, a press beside its menu.
                 if let Some(out) = self.map_input(&input, now) {
                     self.run_reaction(out, ctl);
                     return;

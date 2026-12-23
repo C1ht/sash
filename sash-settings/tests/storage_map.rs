@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Folders by size (docs/design.md, "FOLDERS BY SIZE"): the map, its keys and presses,
+//! The Disk Map (docs/design.md, "DISK MAP"): the map, its keys and presses,
 //! the menu, the Trash with Undo, counting and leaving, small windows and goldens
 //! (SASH_UI_BLESS=1 writes them, looked at before keeping). Made-up disks and scratch
 //! folders only: never the real home, disk or Trash.
@@ -17,8 +17,9 @@ use std::{
 use sash_files::ops::Roots;
 use sash_settings::{
     app::{MIN_WINDOW, Page, SettingsApp, WINDOW},
-    count::{Count, Disk, Item, Kind},
+    count::{Count, Disk, Item, Kind, all::Refused},
     disk::{Facts, MadeUp, Open, Opened},
+    sources::size,
 };
 use sash_ui::{
     Canvas, Input, Key, Modifiers, NodeId, Pointer, Rect, Text,
@@ -243,7 +244,9 @@ fn whole() -> Count {
     Count {
         used: root.size + 3_000 * MB,
         root,
+        trash: 0,
         unread: 2,
+        all: false,
         done: true,
         now: PathBuf::new(),
         at: Some(Instant::now()),
@@ -253,10 +256,31 @@ fn whole() -> Count {
 struct Seen {
     opened: Arc<Mutex<Vec<Opened>>>,
     flags: Arc<Mutex<Vec<Arc<AtomicBool>>>>,
+    later: Arc<Mutex<Option<Count>>>,
+}
+
+impl Seen {
+    fn counts(&self) -> usize {
+        self.flags.lock().unwrap().len()
+    }
+    fn stopped(&self, i: usize) -> bool {
+        self.flags.lock().unwrap()[i].load(Ordering::Relaxed)
+    }
 }
 
 fn app_with(count: Count, disk: Disk, roots: Option<Roots>) -> (SettingsApp, Seen) {
+    app_that_finds(count, None, disk, roots)
+}
+
+/// `all`: what "Show all files" gives (None: it waits for the password).
+fn app_that_finds(
+    count: Count,
+    all: Option<Result<Count, Refused>>,
+    disk: Disk,
+    roots: Option<Roots>,
+) -> (SettingsApp, Seen) {
     let made = MadeUp {
+        all,
         disk: Some(disk),
         count: Some(count),
         roots,
@@ -271,6 +295,7 @@ fn app_with(count: Count, disk: Disk, roots: Option<Roots>) -> (SettingsApp, See
     let seen = Seen {
         opened: made.opened.clone(),
         flags: made.flags.clone(),
+        later: made.later.clone(),
     };
     let app = defaults()
         .with_disks(Box::new(made))
@@ -388,7 +413,7 @@ fn focused(app: &SettingsApp) -> String {
 fn open(app: &mut SettingsApp) {
     configure(app, WINDOW);
     app.open_for_tests(Page::Storage);
-    click(app, "Folders by size", 0);
+    click(app, "Disk Map", 0);
     app.map_woken();
 }
 
@@ -436,6 +461,17 @@ fn goldens() {
     let (mut app, _) = app_with(part, disk(), None);
     open(&mut app);
     golden("settings-map-counting-x1", &draw(&mut app), w, h);
+    key(&mut app, Key::Escape);
+    golden("settings-storage-counting-x1", &draw(&mut app), w, h);
+
+    // The grey box and its button; then no password.
+    let (mut app, _) = app_that_finds(whole(), Some(Err(Refused::Dismissed)), disk(), None);
+    open(&mut app);
+    click(&mut app, "Could not look inside, 3.0 GB", 0);
+    golden("settings-map-hidden-x1", &draw(&mut app), w, h);
+    click(&mut app, "Show all files", 1000);
+    app.map_woken();
+    golden("settings-map-refused-x1", &draw(&mut app), w, h);
 
     let (mut app, _) = ready();
     click(&mut app, "swap, 8.0 GB", 0);
@@ -714,47 +750,174 @@ fn the_menu_opens_by_key_and_closes_beside_it() {
     ));
 }
 
-/// Leaving the page, in whatever way, stops the count; a finished one is shown again
-/// at once, with no new count.
-#[test]
-fn leaving_stops_the_count_and_a_finished_one_is_kept() {
+fn part() -> Count {
     let mut part = whole();
     part.done = false;
     part.at = None;
-    let stopped = |seen: &Seen, i: usize| seen.flags.lock().unwrap()[i].load(Ordering::Relaxed);
-    let (mut app, seen) = app_with(part, disk(), None);
+    part
+}
+
+/// The Storage page and its Disk Map share one count; leaving Storage, Stop and closing
+/// Settings end it.
+#[test]
+fn leaving_stops_the_count() {
+    let (mut app, seen) = app_with(part(), disk(), None);
     open(&mut app);
     assert!(says(&app, "Counting"));
+    assert_eq!(seen.counts(), 1, "the page's own count goes on");
     // Nothing goes to the Trash while it counts.
     click(&mut app, "Scans, 8.2 GB", 0);
     let id = named(&app, "Show in Files");
     assert!(app.ui.tree().is_focusable(id));
     assert!(!has(&app, "Move to Trash"));
-    assert!(!stopped(&seen, 0));
+    assert!(!has(&app, "Show all files"), "one count at a time");
     click(&mut app, "Stop", 1000);
-    assert!(stopped(&seen, 0));
+    assert!(seen.stopped(0));
     assert_eq!(focused(&app), "Count again");
     key(&mut app, Key::Enter);
-    assert!(!stopped(&seen, 1));
+    assert!(!seen.stopped(1));
     key(&mut app, Key::Escape);
-    assert!(stopped(&seen, 1), "Escape leaves the page");
-    click(&mut app, "Folders by size", 2000);
-    assert!(!stopped(&seen, 2));
+    assert!(says(&app, "Still counting"));
+    click(&mut app, "Disk Map", 2000);
+    assert!(!seen.stopped(1) && seen.counts() == 2, "Storage and back");
     app.open_for_tests(Page::Sound);
-    assert!(stopped(&seen, 2), "another page");
+    assert!(seen.stopped(1), "another page");
     app.open_for_tests(Page::Storage);
-    click(&mut app, "Folders by size", 3000);
+    assert!(!seen.stopped(2));
     drop(app);
-    assert!(stopped(&seen, 3), "Settings closed");
+    assert!(seen.stopped(2), "Settings closed");
+}
 
+/// Opened again the finished count shows at once, and stays until the new one is
+/// finished too.
+#[test]
+fn a_finished_count_shows_while_a_new_one_runs() {
     let (mut app, seen) = ready();
-    assert_eq!(seen.flags.lock().unwrap().len(), 1);
+    assert_eq!(seen.counts(), 1);
     key(&mut app, Key::Escape);
-    click(&mut app, "Folders by size", 1000);
+    click(&mut app, "Disk Map", 1000);
     assert!(says(&app, "44 files in 38 folders"));
-    assert_eq!(seen.flags.lock().unwrap().len(), 1);
-    click(&mut app, "Count again", 2000);
-    assert_eq!(seen.flags.lock().unwrap().len(), 2);
+    assert_eq!(seen.counts(), 1, "once a visit");
+    let mut less = part();
+    less.root = Item::holding("", vec![file("a", 5_000, Kind::Photos)]);
+    *seen.later.lock().unwrap() = Some(less.clone());
+    app.open_for_tests(Page::Sound);
+    app.open_for_tests(Page::Storage);
+    assert_eq!(seen.counts(), 2);
+    let photos = size(whole().root.kinds[Kind::Photos as usize]);
+    assert!(texts(&app).contains(&photos) && !says(&app, "Still counting"));
+    click(&mut app, "Disk Map", 2000);
+    assert!(says(&app, "44 files in 38 folders") && says(&app, "Counting"));
+    // The new one is finished.
+    less.done = true;
+    *seen.later.lock().unwrap() = Some(less);
+    click(&mut app, "Stop", 3000);
+    click(&mut app, "Count again", 4000);
+    app.map_woken();
+    assert!(says(&app, "1 file in 0 folders"));
+    key(&mut app, Key::Escape);
+    assert!(texts(&app).iter().any(|t| t == "5.0 GB"));
+}
+
+/// The drive's figures show before anything is counted; the kinds fill in.
+#[test]
+fn storage_shows_at_once_and_fills_in() {
+    let (mut app, seen) = app_with(part(), disk(), None);
+    configure(&mut app, WINDOW);
+    app.open_for_tests(Page::Storage);
+    let said = texts(&app);
+    for t in ["288 GB", "212 GB free", "212 items", "Still counting"] {
+        assert!(said.iter().any(|x| x == t), "{t}: {said:?}");
+    }
+    let c = part();
+    let system = c.root.kinds[Kind::System as usize];
+    assert!(said.contains(&size(system)), "only what was found of it");
+    assert_eq!(seen.counts(), 1);
+    // Finished, the five are what the disk reports.
+    *seen.later.lock().unwrap() = Some(whole());
+    app.open_for_tests(Page::Sound);
+    app.open_for_tests(Page::Storage);
+    let k = c.root.kinds;
+    let rest = 288_000 * MB - (k[0] + k[1] + k[2] + k[4]);
+    assert!(texts(&app).contains(&size(rest)), "{:?}", texts(&app));
+    assert!(!says(&app, "Still counting"));
+}
+
+fn everything() -> Count {
+    let mut all = whole();
+    all.all = true;
+    all.unread = 0;
+    let root = Item::holding("root", vec![file("secret", 2_000, Kind::System)]);
+    let mut kids = vec![root];
+    kids.extend(all.root.kids.iter().cloned());
+    all.root = Item::holding("", kids);
+    all
+}
+
+/// It only ever asks when it is pressed; what it adds can be looked at, never deleted.
+#[test]
+fn show_all_files_asks_and_adds_what_was_hidden() {
+    let (mut app, seen) = app_that_finds(whole(), Some(Ok(everything())), disk(), None);
+    open(&mut app);
+    assert_eq!(seen.counts(), 1, "opening asks nothing");
+    click(&mut app, "Could not look inside, 3.0 GB", 0);
+    let offered = controls(&app)
+        .into_iter()
+        .filter(|(_, n)| n == "Show all files")
+        .count();
+    assert_eq!(offered, 2, "in the header and in the grey box's row");
+    click(&mut app, "Show all files", 1000);
+    app.map_woken();
+    assert_eq!(seen.counts(), 2);
+    assert!(!has(&app, "Show all files"));
+    assert!(has(&app, "What the disk keeps for itself, 1.0 GB"));
+    click(&mut app, "root, 2.0 GB", 2000);
+    assert!(says(&app, "System, needed by the system"));
+    assert!(!has(&app, "Move to Trash"));
+    key(&mut app, Key::Delete);
+    app.map_woken();
+    assert!(has(&app, "root, 2.0 GB"));
+    // It stands until Count again, also on the Storage page.
+    app.open_for_tests(Page::Sound);
+    app.open_for_tests(Page::Storage);
+    click(&mut app, "Disk Map", 3000);
+    assert_eq!(seen.counts(), 2);
+    assert!(has(&app, "root, 2.0 GB"));
+    click(&mut app, "Count again", 4000);
+    app.map_woken();
+    assert!(has(&app, "Show all files") && !has(&app, "root, 2.0 GB"));
+}
+
+#[test]
+fn a_refused_password_changes_nothing() {
+    for why in [
+        Refused::Dismissed,
+        Refused::NotAllowed,
+        Refused::NoAgent,
+        Refused::Missing,
+        Refused::Failed,
+    ] {
+        let (mut app, _) = app_that_finds(whole(), Some(Err(why)), disk(), None);
+        open(&mut app);
+        click(&mut app, "Show all files", 0);
+        app.map_woken();
+        assert!(says(&app, why.text()), "{:?}", texts(&app));
+        assert!(has(&app, "Could not look inside, 3.0 GB"));
+        assert!(has(&app, "Scans, 8.2 GB"));
+        assert_eq!(focused(&app), "Show all files");
+    }
+    // While it asks: said, and Stop and leaving end it.
+    let (mut app, seen) = app_that_finds(whole(), None, disk(), None);
+    open(&mut app);
+    click(&mut app, "Show all files", 0);
+    assert!(says(&app, "Waiting for the password"));
+    assert_eq!(focused(&app), "Stop");
+    key(&mut app, Key::Enter);
+    assert!(seen.stopped(1));
+    assert!(has(&app, "Could not look inside, 3.0 GB"));
+    click(&mut app, "Show all files", 1000);
+    app.open_for_tests(Page::Sound);
+    assert!(seen.stopped(2));
 }
 
 /// Another drive has its own map; its folders go by what fills them.
@@ -778,7 +941,7 @@ fn another_drive_has_its_own_map() {
     let drive = controls(&app)
         .into_iter()
         .map(|(_, n)| n)
-        .find(|n| n.starts_with("Folders by size on "))
+        .find(|n| n.starts_with("Disk Map of "))
         .expect("the drive's row");
     click(&mut app, &drive, 0);
     app.map_woken();
