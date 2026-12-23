@@ -152,7 +152,8 @@ for Sash's own apps): Files, Software (store), Text Editor and Settings, full co
 with their own rounded background, drawn as given (no plate, no tint) in the dock
 and the launcher. The zip's terminal and calendar icons have no Sash app and are not
 bundled; its photos, system monitor and calculator icons came with Gallery, the System
-monitor and the Calculator (sash-ui/icons/apps).
+monitor and the Calculator (sash-ui/icons/apps). Software's and Settings' were replaced by the
+owner's new store.svg and settings.svg (2026-12-23).
 
 Shared tokens added: tertiary text white 45% (hints, sidebar values and
 group headers, Settings notes); faint text white 38% (week numbers);
@@ -1019,113 +1020,73 @@ as built; logical px at 1x)
     selected. Enter makes it (a failure: its reason in the footer, Files' texts such as
     "That name is already taken"); Escape takes the row away.
 
-SOFTWARE (owner, 2026-12-14, from the mockup 16; logical px at 1x)
+SOFTWARE (owner, 2026-12-22, from the designs 62, 64 and 65; logical px at 1x;
+replaces the mockup 16)
 
-The window: the mockup draws 1500 x 1000 with its own 55-high top row holding the
-window buttons, back, forward, the search and Updates. Sash keeps its server-side bar
-(owner: option A), so the window is 1500 x 1000 with the bar 34 and the content 966;
-the top row stays inside as a toolbar without the window buttons. Window glass as
-Files; at least 720 x 480 (PROPOSAL, as Files).
-- Toolbar 55 high, padding 0 13, gap 8, a hairline below. Back and forward 34 x 34,
-  radius 8, white 8%, glyph 17 (62% with nowhere to go). The search field in the
-  middle, 420 wide, 34 high (the compact field), "Search apps and games". Updates: 34
-  high, radius 8, white 8%, padding 0 10, gap 8, glyph 17, label 13/500, and its
-  count on an accent badge 19 high, radius 10, padding 0 5, text on accent 13/600
-  (the mockup's #0B1F1E is drawn with the text-on-accent token). No account disc
-  (nothing behind it).
-- Sidebar as Files (233 wide, rows 34, radius 8, glyph 17, label 13/500, a trailing
-  count 13/400 at the tertiary token): Discover, Updates (the count), Installed (the
-  count); "Categories" (13/600, padding 16 10 6): Create, Work, Games, Develop,
-  Internet, Audio and video, Utilities; at the bottom "Sources": Flathub (13/400 at
-  62%). "System packages" is not shown (later, its own question).
-- Content: the page colour with a hairline on its left, padding 29 34, at most 1226
-  wide, centred.
-- Discover (built from the catalogue; no featured apps, picks or ranks, which need
-  Flathub's web API; the ratings while `software.online` is on, see "Online" below):
-  - PROPOSAL: the banner (280 high, radius 21, padding 0 118 0 34, gap 34) shows the
-    newest release in the catalogue on the accent at 16% with a hairline ring (the
-    mockup's gradient and rings are not tokens); "Recently updated" 13/600 at 62% in
-    place of "Featured this week"; the name 34/600; the summary 17/400 at 62%;
-    Install 44 high, radius 22, padding 0 29, 17/600, and "See details" (white 12%,
-    17/500); the icon 144 on the right (no drop shadow, no page dots).
-  - "New and updated" (17/600, 29 above, 13 below; PROPOSAL for "Editors' picks",
-    no "See all"): four cards, the raised surface (#22282C), a hairline ring, radius
-    13, padding 16, gap 13: icon 55, the name 17/600, the first category 13/400 at
-    62%, the summary on two lines at 62% (39 high), the rating (a star 13 in the
-    star colour, gap 4, the average 13/400 at 62%; online) or else "Verified" at the
-    tertiary token where the catalogue says so, and the pill
-    button 29 high, radius 15, padding 0 16, 13/600: Install (accent fill, text on
-    accent), Open (white 8%), Update (accent 20%, accent text), or the progress
-    ("40%", "Waiting", white 8%, 62%).
-  - "More new releases" (PROPOSAL for "Popular this week", no ranks, no "Top
-    charts"): two columns 34 apart of rows 55 high, radius 13, padding 0 8, gap 13,
-    5 apart: icon 44, the name 13/600, the summary 13/400 at 62%, the pill button.
-- A category, search results, Installed and Updates: the title 21/600 in a 34-high
-  row, 13 below it the rows of "More new releases" in one column; as many rows as
-  fit, the wheel moves three rows; "1 to 12 of 340" at the tertiary token under a
-  longer list. Updates has "Update all" (a button in the accent style) and, while it
-  runs, "Updating… 40%" and Cancel. Empty: "Everything is up to date.", "No apps
-  installed from Flathub yet.", "Type to search.", "Nothing found." (13/400 at 62%).
-- The app page: icon 89, gap 21; the name 34/600, the developer 17/400 at 62%; chips
-  25 high, radius 13, padding 0 10, gap 8, 8 above: "Verified" (accent 20%, accent
-  text), the category and "Free and open source" (white 8%, 62%). On the right:
-  Remove (a plain button, when installed) and the 44-high pill; under it, 13/400 at
-  the tertiary token, "For you only, from Flathub", "Installed, version 1.2", or the
-  last job's failure ("That did not work. Try again later.", "Stopped."). A row of
-  three facts, 29 above, divided by hairlines, padding 0 21: Licence (its SPDX
-  expression, "open source" when free), Source "Flathub" ("sandboxed"), Works offline
-  Yes or No ("from its permissions": No when the sandbox has network access); label
-  13/400 at 62%, value 21/600, note at the tertiary token. "About" (17/600): the
-  description at 17/400, 62%, wrapped, at most 9 lines (PROPOSAL; markup shown as
-  plain text). "Permissions" (17/600): chips as above, read from the sandbox's
-  metadata before installing ("Reading…" until then). No "Write a review" (no
-  account, no writing).
-- Online (owner, 2026-12-14; only while `software.online` is on, and only after the
-  settings have said so; off, none of this is drawn):
-  - The star colour: dark #E8B04B (the mockup's, the amber swatch); light #9A6700
-    (PROPOSAL: the amber darkened to keep 3:1 on the light page and raised
-    surfaces). Empty stars and the bars' track: the overlay at 12%. The star glyph:
-    Tabler's filled star.
-  - Rows of a list: the rating (as on the cards) before the pill, 13 apart.
-  - The facts row starts with Rating (mockup): the average 21/600 and a star 13, gap
-    6; the note "80 ratings" at the tertiary token ("…" and "from odrs.gnome.org"
-    while waiting, "None yet", "Not known" when it could not be fetched).
-  - Screenshots (mockup): 29 above, 390 x 244, radius 13, the raised surface with a
-    1 px ring of white 8%, 13 apart, as many as fit in one row. A screenshot is
-    fitted inside its plate, not cropped (PROPOSAL: screenshots come in every
-    shape). A press opens it large (PROPOSAL): a row 29 above and 13 below with
-    "Back to details", "2 of 5" at the tertiary token, Previous and Next; the
-    screenshot as wide as the page and as tall as the window allows (at most 10:16
-    of the width). Waiting: the empty plate; failed: "Not available" at the
-    tertiary token.
-  - The ratings card (mockup), 320 wide, 34 right of About and Permissions, 29
-    below the screenshots: the raised surface, a hairline ring, radius 13, padding
-    21; "Ratings" 17/600 and "80 ratings" 13/400 at the tertiary token; 13 below, the
-    average 34/600 over five stars 13 (gap 2, 5 below the average), 21 to the left of
-    five bar rows 19 high (gap 8: the number 13/400 at 62%, 8 wide; the bar 5 high,
-    radius 3, the star colour on the track). 16 below, in the place of "Write a
-    review", a button 34 high, radius 8, white 8%, 13/500: "Read 3 reviews" ("No
-    reviews yet", "Reading reviews…" and "Reviews could not be fetched" disabled).
-  - Reviews (PROPOSAL, not in the mockup): in the page under the facts, like a large
-    screenshot: "Back to details", "1 to 3 of 5", Previous and Next; per review five
-    stars 13 and the summary 13/600, the text 13/400 at 62% on at most 3 lines, the
-    author and the date ("A tester · 6 Dec 2025") at the tertiary token, 21 apart;
-    under them "Reviews from odrs.gnome.org, written by people who use the app." at
-    the tertiary token.
-  - A short window (PROPOSAL): the screenshots shrink to no less than 144 high (the
-    width keeps 390:244) so the card fits; when even that does not fit, the row is
-    left out and the card is compact: "Ratings" with the average 17/600 and the
-    stars on its line, then the buttons side by side, "3 screenshots" (opens the
-    first large) and "Read 3 reviews".
-  - Settings > Privacy: a "Software" group with the switch "Ratings, reviews and
-    screenshots" and its line "Software fetches them from odrs.gnome.org and
-    dl.flathub.org. Off: nothing is fetched and what was kept is deleted."
-- Light theme: not drawn (PROPOSAL: the same layout with the light tokens).
-- Behaviour (all PROPOSAL, W1): installs, updates and removals queue and run one at a
-  time; the window may close while one runs (the process ends after the last); the
-  first start makes sure Flathub is there for the user and reads its catalogue
-  ("Getting the list of apps…"); without /usr/bin/flatpak the page says "Flatpak is
-  not installed"; with no network, "The list of apps could not be fetched".
+The window: 1500 x 1000, under Sash's server-side bar (owner: option A), so the designs'
+window buttons are not drawn. DM Sans. Type: page and app names 34/600, section headings
+21/600, app names in rows 17/600, reading text 17/400, everything small 13/400.
+- Toolbar 55 high, padding 0 13, gap 8, a hairline below: the sidebar's toggle, back and
+  forward (34 x 34, radius 8, white 8%, glyph 17), the search field in the middle, 420 x
+  34, "Search apps and games". Typing opens a list 3 below the field: the popover
+  surface, radius 13, padding 5, apps in rows of 55 (icon 34), words in rows of 34.
+- Sidebar 233, padding 13 10 13 13, rows 34, radius 8, gap 10, glyph 17, label 13/500,
+  counts 13/400 at the tertiary token, the selected row the overlay at 12%: Discover,
+  Installed, Updates; "Categories": Create, Work, Play, Develop, Internet, Listen and
+  watch, Utilities; at the bottom "Apps come from Flathub".
+- Pages: padding 29 34, 17 at the sides when narrow; at most 1198 wide, centred
+  (PROPOSAL). A section heading has 34 above and 8 below, and "See all" in the accent.
+- An app's row: 81 high, icon 55, gap 13, the name, the summary at 62% on at most two
+  lines, the button 81 x 29; a hairline between rows; columns 34 apart: three, two under
+  1300, one under 900 (the window's width). A list shows 60 and "Show more" (PROPOSAL).
+- The button: Install (accent), Waiting, "40%" filling as it downloads (a press
+  cancels), Open (the overlay), Update (accent 20%), Retry.
+- An app's own colour is the catalogue's brand colour for the appearance (data, not a
+  token); with none, the raised surface. On it: white where that reaches 4.5:1, else
+  #15191C (PROPOSAL: black for the few colours where both fall just short); quieter lines
+  82% while they reach 4.5:1, else the same as the text; the button is the text's colour
+  with the other one on it; an installed app's Open is the text's colour at 16%
+  (PROPOSAL: the other colour at 16% where the label would fall under 4.5:1).
+- The big feature: 343 high (300 narrow), radius 21; the text 44 from the left, 411 wide:
+  icon 72, the name, the summary, the button 44 high. Its picture 700 x 438, 44 from the
+  top, running 34 past the right edge, radius 13, a white 10% ring, shadows 0 2 5 black
+  20% and 0 21 34 black 28%; none narrow. Flathub's app of the day when online; offline,
+  or when that app has no colour of its own, the newest release that has one.
+- Tiles: 694 and 484 wide, 343 high (424 on a category page), 21 apart, radius 21; the
+  header 21 from the edges with icon 44; the pictures 600 wide at 47 and 420 wide at 32,
+  89 from the top, running out of the bottom. Without pictures only the header shows.
+- A category: its name and a segmented choice (Create: All, Drawing, Photos, Video, 3D),
+  two tiles, "All apps". New and updated: grouped by when. A maker's page: their apps, the
+  first one as a feature when it has a colour, and similar apps.
+- Search: "24 apps for "photo"", Best match, Most rated, Newest or Name; the best match in a band 280
+  high (icon 89, text 480 wide, pictures 430 wide at 560 and 1011, 34 from the top) when it
+  has pictures, then rows. Nothing found: "Did you mean", and apps that do the same work.
+- The app page: a band 233 high in the app's colour, edge to edge, padding 44, icon 144,
+  gap 29, the name, the summary, the maker and Verified, the buttons 44 high. A row of
+  facts (rating, size, version, files, licence). Screenshots 350 high, radius 13, 21 apart,
+  with a round 44 arrow (#15191C at 88%) that moves them; one the other way when moved
+  (PROPOSAL). About and what is new on the left, "What it can reach" 386 wide, 55 apart;
+  ratings (the average 55/600 in 280) beside four reviews; "More like this".
+- Large screenshots: 1200 x 750 over #080A0C at 86%, thumbnails 97 x 61; the arrow keys
+  move, Escape closes.
+- Ratings and reviews: the bars in a left column of 300; a press on a row shows only those;
+  Newest first, Best first, Worst first.
+- What it can reach: rows at most 820 wide with switches, then what it asks for every time,
+  and "Back to how it came". "Change" on the app page leads there (PROPOSAL).
+- Installed: icon 44 in rows of 60; columns 130, 110, 140, 123; the row's menu 208 wide
+  with rows of 34; "Shared parts that nothing uses any more" with Clean up.
+- Updates: rows with icon 72 and what changed; Stop while they run; "Updated earlier" in
+  rows of 60 with icon 34.
+- Dialogs: 440 wide, padding 26, radius 21: an app that can open every file asks before it
+  is installed; Remove, with "Also delete its data" (its size is not shown); too little
+  space ("Show large apps", PROPOSAL, for the design's "Show large files"); restarting an
+  app after an update asks first (PROPOSAL).
+- The first start: the page's shapes in white 8% while the list is fetched. With no list and
+  no connection: "No connection", "Show installed apps", "Try again".
+- Online (while `software.online` is on; off, nothing is fetched or drawn): ratings, reviews,
+  screenshots and the app of the day. Stars: dark #E8B04B; light #9A6700 (PROPOSAL).
+- Not built (each needs the owner's answer): "Update apps by themselves", "Pin to the dock"
+  in the row's menu, the notice when a download ends after the window was closed.
 
 TEXT EDITOR (owner, 2026-12-14, from the design 17 "Text editor (Markdown and
 config)"; logical px at 1x)

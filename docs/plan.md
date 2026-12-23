@@ -7139,3 +7139,29 @@ Steps N0 to N4 on the branch, one commit each (CLAUDE.md "Notifications redesign
 - The colour emoji font is also looked for at Arch's path, so emoji show in colour in Sash's
   own text there too.
 - Not verified on the real screen: real apps (Firefox, Electron, terminals, X11 apps).
+
+## Software's new look (owner, 2026-12-22, designs 62, 64 and 65), as built
+
+- sash-software drawn again from the three designs; values in docs/design.md ("SOFTWARE").
+  `app.rs` holds the state, the history and the keys; `app/browse.rs` Discover, categories,
+  New and updated, search and makers; `app/details.rs` the app page, screenshots, reviews and
+  what an app can reach; `app/manage.rs` Installed, Updates and the dialogs; `app/parts.rs`
+  the rows, buttons and coloured blocks. Kept: Sash's bar, no account, no writing reviews,
+  the flatpak worker (one job at a time, finished after the window closes).
+- From the catalogue now also: brand colours, developers, verified, release notes and dates,
+  and which apps share a maker or a category. All client text or data; caps as before.
+- One new request while `software.online` is on: Flathub's app of the day
+  (`https://flathub.org/api/v2/app-picks/app-of-the-day/<date>`), once a day, 4 KiB at most,
+  kept with the ratings and deleted with them. It says nothing about the user but the
+  address asking. Settings > Privacy names flathub.org.
+- Free space is read with `/usr/bin/df` on the flatpak worker before a download starts.
+- Icons: eight more Tabler glyphs (96 in all). `sash_theme::on_brand` picks the text and
+  buttons on an app's colour; a test tries 5832 colours against 4.5:1.
+- Keys: Ctrl+F search, Alt+Left and Alt+Right back and forward, Ctrl+R check for updates,
+  Ctrl+B the sidebar, Down from the search into its list, the arrows and Escape in large
+  screenshots.
+- Checked against the real catalogue (a debug build): loading 0.65 s off the UI thread,
+  building a page at most 18 ms, drawing it at most 21 ms.
+- Not built: updating apps by themselves (a new setting), Pin to the dock from Software and
+  the notice for a download that ends after the window closed (both need a way to the shell).
+  Not verified: a real install, update and removal in the new pages.

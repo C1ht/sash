@@ -207,8 +207,8 @@ fn ratings_keep_plain_ids_and_sane_counts() {
 #[test]
 fn reviews_skip_reported_and_empty_ones() {
     let json = r#"[
-        {"rating": 100, "summary": "Great", "description": "Works well.", "user_display": "A", "date_created": 1700000000.0},
-        {"rating": 20, "summary": "", "description": "Crashed.", "reported": 0},
+        {"rating": 100, "summary": "Great", "description": "Works well.", "user_display": "A", "date_created": 1700000000.0, "version": "2.1"},
+        {"rating": 20, "summary": "", "version": "unknown", "description": "Crashed.", "reported": 0},
         {"rating": 60, "summary": "Reported", "description": "Rude.", "reported": 3},
         {"rating": 80, "summary": "No text"},
         {"rating": 0, "description": "Zero stars is one star.", "date_created": -5},
@@ -219,9 +219,10 @@ fn reviews_skip_reported_and_empty_ones() {
         {"rating": 40, "description": "7"}
     ]"#;
     let reviews = parse_reviews(json.as_bytes()).expect("an array");
-    assert_eq!(reviews.len(), MAX_REVIEWS);
+    assert_eq!(reviews.len(), 7);
+    assert!(reviews[0].version == Some(ClientText::from("2.1")) && reviews[1].version.is_none());
     let stars: Vec<u8> = reviews.iter().map(|r| r.stars).collect();
-    assert_eq!(stars, [5, 1, 1, 5, 2]);
+    assert_eq!(stars, [5, 1, 1, 5, 2, 2, 2]);
     assert!(reviews[0].text == ClientText::new(b"Works well."));
     assert!(reviews[0].author.is_some() && reviews[1].author.is_none());
     assert_eq!(reviews[0].date, Some(1_700_000_000));
@@ -231,6 +232,11 @@ fn reviews_skip_reported_and_empty_ones() {
     for bad in [&b"{}"[..], b"", b"[", b"\"x\""] {
         assert!(parse_reviews(bad).is_none());
     }
+    let many = format!(
+        "[{}]",
+        vec![r#"{"rating": 80, "description": "x"}"#; 200].join(",")
+    );
+    assert_eq!(parse_reviews(many.as_bytes()).unwrap().len(), MAX_REVIEWS);
     // Long text is cut by the client text type, never kept whole.
     let long = format!(
         r#"[{{"rating": 80, "description": "{}"}}]"#,
@@ -284,6 +290,28 @@ fn ratings_are_fetched_once_and_kept_private() {
     // No cache and the service is down: none.
     let replies = ask(Config::local(&down.base, None), vec![Request::Ratings]);
     assert!(matches!(replies[0], Reply::Ratings(None)));
+    fs::remove_dir_all(&cache).unwrap();
+}
+
+#[test]
+fn the_days_app_is_fetched_once_a_day() {
+    let server = Server::start(|path| match path {
+        "/pick/2026-12-22" => ok(r#"{"app_id": "org.example.App", "day": "2026-12-22"}"#),
+        "/pick/2026-12-23" => ok(r#"{"app_id": "../../etc", "day": "2026-12-23"}"#),
+        _ => ok(r#"{"app_id": "org.example.App", "day": "1999-01-01"}"#),
+    });
+    let cache = cache_dir("pick");
+    let config = Config::local(&server.base, Some(cache.clone()));
+    let pick = |day: &str| match ask(config.clone(), vec![Request::Pick(day.into())]).remove(0) {
+        Reply::Pick(id) => id,
+        _ => panic!("the day's app"),
+    };
+    assert_eq!(pick("2026-12-22").as_deref(), Some("org.example.App"));
+    assert_eq!(pick("2026-12-22").as_deref(), Some("org.example.App"));
+    assert_eq!(server.count("/pick/2026-12-22"), 1, "kept for the day");
+    assert_eq!(pick("2026-12-23"), None, "not an app's id");
+    assert_eq!(pick("2026-12-24"), None, "another day's");
+    assert_eq!(pick("../fetch"), None, "not a day");
     fs::remove_dir_all(&cache).unwrap();
 }
 

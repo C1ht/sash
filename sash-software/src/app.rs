@@ -1,19 +1,27 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Software's window (owner, 2026-12-14; docs/app-store-investigation.md, mockup 16,
-//! docs/design.md "SOFTWARE"): a toolbar (back, forward, search, Updates), the sidebar
-//! (Discover, Updates, Installed, the categories, the source) and the page: Discover,
-//! a category, search results, Installed, Updates, or one app. Under Sash's own bar
-//! (option A). Started by sash-wm it reads the settings (the theme, the glass) and asks
-//! for blur.
+//! Software's window (owner, 2026-12-22: the store designs 62, 64 and 65;
+//! docs/design.md "SOFTWARE"): a toolbar (the sidebar's toggle, back, forward, search),
+//! the sidebar and the page. Under Sash's own bar (option A). Started by sash-wm it
+//! reads the settings (the theme, the glass) and asks for blur.
+//!
+//! This file holds the state, the jobs, where one is and what a press does; what the
+//! pages look like is in `parts` (buttons, rows, pictures on an app's colour), `browse`
+//! (Discover, a category, New and updated, search, a maker), `details` (an app, its
+//! screenshots, reviews and what it can reach) and `manage` (Installed, Updates, the
+//! dialogs and menus).
 //!
 //! Everything shown about an app comes from the AppStream catalogue, flatpak or the
-//! online services and is client text, never logged. Discover is filled from the
-//! catalogue (the newest releases). While `software.online` is on (owner, 2026-12-14;
-//! online.rs), ratings and reviews come from odrs.gnome.org and screenshots from
+//! online services and is client text, never logged. While `software.online` is on
+//! (online.rs), ratings and reviews come from odrs.gnome.org and screenshots from
 //! dl.flathub.org; off, or before the settings have said, nothing is fetched or shown
 //! and the cache is deleted. Installs go to the user's installation; a job keeps
 //! running when the window closes (the process exits after it).
+
+mod browse;
+mod details;
+mod manage;
+mod parts;
 
 use std::{
     cell::RefCell,
@@ -21,102 +29,54 @@ use std::{
     path::PathBuf,
     rc::Rc,
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant, SystemTime},
 };
 
 use sash_text::ClientText;
 use sash_ui::{
-    Canvas, IconRaster, IconSource, Rect, Symbol, Ui, UiEvent, View,
+    Canvas, Key, Rect, Surface, Text, Ui, UiEvent, View,
     app::{App, Ctl, Event, SoftwarePlace, SurfaceId, WindowSpec},
-    icon::{IconLoader, IconPath, loader::SymbolIcon},
-    input::{Input, Pointer},
+    icon::IconLoader,
+    input::{Input, Modifiers, Pointer},
     sidebar::{Sidebar, SidebarMode},
-    theme::{Overlay, Surface, TextLevel, Theme},
-    tree::{Align, Insets, Node, NodeId, Paint, Size, TextStyle},
+    theme::Theme,
+    tree::{Align, Insets, Node, NodeId, Paint, Size},
 };
 
 use crate::{
     catalog::{Catalog, Category, Listing},
-    flatpak::{self, Flatpak, Outcome, Permissions, Reply, Request},
+    flatpak::{self, Flatpak, Installed, Outcome, Permissions, Reach, Reply, Request, Update},
     online::{self, Online, Ratings, Review, Stars},
 };
+use parts::{Composed, Raw};
 
 /// docs/design.md, "SOFTWARE" (logical px).
 pub const WINDOW: (u32, u32) = (1500, 1000);
-/// The toolbar's buttons (281 with its padding and gaps) and a search field of 144 (the
-/// menus' minimum width), the page scrolling below; every page lays out from there
-/// with the sidebar collapsed (owner, 2026-12-19).
+/// The toolbar's buttons and a search field of 144 (the menus' minimum width), the page
+/// scrolling below; every page lays out from there with the sidebar collapsed.
 pub const MIN_WINDOW: (u32, u32) = (425, 300);
 const WINDOW_RADIUS: u32 = 13;
 const TOOLBAR: i32 = 55;
-const BUTTON: i32 = 34;
-const RADIUS: f32 = 8.0;
-const GLYPH: i32 = 17;
 const SIDEBAR: i32 = 233;
-/// The narrowest page beside the docked sidebar (PROPOSAL: 377, the menus' widest);
-/// narrower, the sidebar collapses by itself (under 233 + 1 + 377 = 611).
-const PAGE_MIN: i32 = 377;
-const ROW: i32 = 34;
-const SEARCH_WIDTH: i32 = 420;
-const PAGE_PADDING: (i32, i32) = (29, 34);
-const PAGE_MAX: i32 = 1226;
-const SECTION_GAP: i32 = 29;
-const BANNER: i32 = 280;
-const BANNER_RADIUS: f32 = 21.0;
-const BANNER_ICON: i32 = 144;
-/// The narrowest page whose banner shows the app's picture: the paddings, the gap and
-/// the picture, and 270 for the text and its two buttons (PROPOSAL).
-const BANNER_PICTURED: i32 = 34 + 270 + 34 + BANNER_ICON + 118;
-const CARD_RADIUS: f32 = 13.0;
-const CARD_PADDING: i32 = 16;
-const CARD_GAP: i32 = 13;
-const CARD_ICON: i32 = 55;
-const CARDS: usize = 4;
-const LIST_ROW: i32 = 55;
-const LIST_ICON: i32 = 44;
-const LIST_GAP: i32 = 5;
-const PILL: i32 = 29;
-const BIG: i32 = 44;
-const CHIP: i32 = 25;
-const APP_ICON: i32 = 89;
-/// A section heading's height (29 above, the 17 px line, 13 below) and a card's
-/// (padding, icon, two summary lines, the pill), for fitting Discover's list.
-const HEADING_HEIGHT: i32 = SECTION_GAP + 23 + 13;
-const CARD_HEIGHT: i32 = 2 * CARD_PADDING + CARD_ICON + CARD_GAP + 39 + CARD_GAP + PILL;
-/// docs/design.md, "SOFTWARE": the online parts (mockup 16).
-const SHOT: (i32, i32) = (390, 244);
-const SHOT_RADIUS: f32 = 13.0;
-const RATINGS_CARD: i32 = 320;
-const RATINGS_PADDING: i32 = 21;
-const STAR: i32 = 13;
-const STAR_GAP: i32 = 2;
-const BAR_ROW: i32 = 19;
-const BAR: i32 = 5;
-const BAR_RADIUS: f32 = 3.0;
-/// The ratings card's left block (five stars and their gaps) and its bars' width.
-const STARS_WIDTH: i32 = 5 * STAR + 4 * STAR_GAP;
-const BAR_WIDTH: i32 = RATINGS_CARD - 2 * RATINGS_PADDING - STARS_WIDTH - 21 - 8 - 8;
-/// The app page's head and facts row as laid out (measured; the window test
-/// `the_app_page_fits_every_window_height` holds it to the truth).
-const DETAILS_TALL: i32 = 206;
-/// The ratings card's height (mockup 16: the head, the stars and bars, the button). On
-/// a short window the card is compact (PROPOSAL: the head with the average and the
-/// stars, then the buttons).
-const CARD_TALL: i32 = 2 * RATINGS_PADDING + 23 + 13 + 5 * BAR_ROW + 16 + BUTTON;
-/// The screenshots' least height on a short window (PROPOSAL; the width keeps 390:244).
-const SHOT_LEAST: i32 = 144;
-/// A review's text lines in the reviews view (PROPOSAL), and the room one takes: the
-/// stars and summary, the lines, who and when, the gap.
-const REVIEW_LINES: usize = 3;
-const REVIEW_TALL: i32 = 21 + REVIEW_LINES as i32 * 18 + 18 + 21;
-/// The worker's wake tag.
+/// Under this window width the sidebar hides behind its button and lists have one
+/// column; under WIDE they have two, from there three.
+const NARROW: i32 = 900;
+const WIDE: i32 = 1300;
+const PAGE_MIN: i32 = NARROW - SIDEBAR - 1;
+/// The page's widest column (the design's window), centred in a wider one (PROPOSAL).
+const PAGE_MAX: i32 = 1198;
+/// The page's scroll container.
+const SCROLL: &str = "software.page";
+/// Rows of a long list shown before "Show more" (PROPOSAL).
+const LIST: usize = 60;
+
+/// Wake tags: the flatpak worker, the catalogue's thread, the online worker.
 pub const FLATPAK_WAKE: u64 = 1;
-/// The online worker's wake tag.
-const ONLINE_WAKE: u64 = 3;
-/// The catalogue thread's wake tag.
 const CATALOG_WAKE: u64 = 2;
-/// Asks for an open's activation token.
+const ONLINE_WAKE: u64 = 3;
+/// Activation tokens asked for: opening an app, opening a maker's website.
 const OPEN_TAG: u64 = 1;
+const WEB_TAG: u64 = 2;
 
 /// A page of the window.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -125,30 +85,98 @@ pub enum Page {
     Updates,
     Installed,
     Category(Category),
+    /// New and updated, by day.
+    New,
     Search,
     App(String),
+    /// An app's ratings and reviews, and what it can reach.
+    Reviews(String),
+    Reach(String),
+    /// The maker of this app.
+    Maker(String),
+}
+
+/// What flatpak is asked to do with an app (or, for no app, with the shared parts).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Job {
+    Install,
+    Update,
+    Remove,
+    RemoveWithData,
+    CleanUp,
 }
 
 /// What a control does.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Target {
+    /// The sidebar's toggle (Ctrl+B).
+    Sidebar,
     Back,
     Forward,
     Go(Page),
+    /// The search field.
     Search,
+    /// A word of the list under the search field.
+    Word(String),
+    /// An app of that list.
+    Suggestion(String),
     Install(String),
-    Remove(String),
     Update(String),
     UpdateAll,
-    Open(String),
+    Retry(String),
+    /// Stops the running job; takes a waiting one out; stops everything.
     Cancel,
-    /// A screenshot shown large (its index), the reviews from one on, or back to the
-    /// app's details.
+    Drop(String),
+    StopAll,
+    Open(String),
+    /// The dialog that asks before removing.
+    AskRemove(String),
+    CleanUp,
+    /// The page's segmented choice, its list's order, its "Show more".
+    Filter(usize),
+    Sort(usize),
+    More,
+    Menu(Menu),
+    /// Reviews with this many stars only (again: all of them).
+    Stars(u8),
+    /// The row of screenshots moves on, or back; one shown large.
+    Shots(bool),
     Shot(usize),
-    Reviews(usize),
-    Details,
-    /// The sidebar's toggle (Ctrl+B).
-    Sidebar,
+    /// A switch of "What it can reach"; back to how the app came; the dialog before
+    /// restarting it.
+    Allow(Reach, bool),
+    AsItCame,
+    AskRestart(String),
+    Website(String),
+    CheckAgain,
+    TryAgain,
+    /// The installed list's own field.
+    Find,
+    /// In what lies over the window: close it, its action, its switch.
+    Close,
+    Confirm,
+    WithData,
+}
+
+/// A menu under a button.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Menu {
+    Sort,
+    /// An installed app's "...".
+    App(String),
+}
+
+/// What lies over the window and takes the input.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Over {
+    Menu(Menu),
+    /// The screenshots of the app shown, large, at this one.
+    Shots(usize),
+    /// "X can open all your files".
+    Install(String),
+    Remove(String, bool),
+    Restart(String),
+    NoSpace(String),
 }
 
 /// Where the app stands with flatpak.
@@ -165,55 +193,42 @@ pub enum Status {
     Failed,
 }
 
-/// An icon from the catalogue's icon folder (checked as inside it).
-struct FileIcon {
-    loader: Rc<RefCell<IconLoader>>,
-    path: Option<IconPath>,
-}
-
-impl IconSource for FileIcon {
-    /// `px` is already in device pixels (the output's scale is in it).
-    fn raster(&self, px: u32, _scale: f32) -> Option<Rc<IconRaster>> {
-        let mut loader = self.loader.borrow_mut();
-        Some(match &self.path {
-            Some(path) => loader.app_file(path, px),
-            None => loader.fallback(px),
-        })
-    }
-}
-
-/// Pixels drawn at a size.
-type Drawn = ((u32, u32), Rc<Vec<u8>>);
-
-/// A screenshot drawn fitted inside its plate; the last size drawn is kept.
-struct ShotPicture {
-    shot: online::Shot,
-    drawn: RefCell<Option<Drawn>>,
-}
-
-impl sash_ui::tree::PictureSource for ShotPicture {
-    fn raster(&self, width: u32, height: u32) -> Option<Rc<Vec<u8>>> {
-        if let Some((size, pixels)) = &*self.drawn.borrow()
-            && *size == (width, height)
-        {
-            return Some(pixels.clone());
-        }
-        let pixels = Rc::new(sash_ui::wallpaper::contain_pixels(
-            &self.shot.pixels,
-            self.shot.size,
-            (width, height),
-        )?);
-        *self.drawn.borrow_mut() = Some(((width, height), pixels.clone()));
-        Some(pixels)
-    }
-}
-
 /// Something fetched: asked and not answered, answered, or failed.
 #[derive(Clone)]
 pub enum Fetched<T> {
     Waiting,
     Got(T),
     Failed,
+}
+
+/// What a page remembers besides which page it is.
+#[derive(Clone, Default)]
+struct Seen {
+    filter: usize,
+    sort: usize,
+    /// How many times "Show more" was pressed.
+    more: usize,
+    stars: Option<u8>,
+    /// The first screenshot of the row.
+    shot: usize,
+    /// The installed list's field.
+    find: String,
+}
+
+/// A page left behind, to come back to as it was.
+struct Visit {
+    page: Page,
+    seen: Seen,
+    scroll: i32,
+    query: String,
+}
+
+/// The running job's progress.
+struct Running {
+    percent: Option<u8>,
+    /// When flatpak first gave a percentage, and which: the time left is judged from
+    /// there.
+    since: Option<(Instant, u8)>,
 }
 
 pub struct SoftwareApp {
@@ -226,36 +241,60 @@ pub struct SoftwareApp {
     blur: bool,
     pub scale: f32,
     size: (i32, i32),
+    /// The time, fixed in tests.
+    clock: Option<u64>,
     pub status: Status,
     pub catalog: Option<Catalog>,
-    /// Installed apps by id (from flatpak), and their version.
-    pub installed: HashMap<String, ClientText>,
-    pub updates: Vec<String>,
-    /// An app's sandbox, or None when flatpak could not read it.
-    permissions: HashMap<String, Option<Permissions>>,
-    asked_permissions: HashSet<String>,
-    /// An app Settings asked to show (sash_software_v1) before the catalogue was read:
-    /// shown once it is.
+    /// How many people rated each app of the catalogue (0 without ratings).
+    rated: Vec<u32>,
+    pub installed: HashMap<String, Installed>,
+    pub updates: Vec<Update>,
+    /// When the updates were last read.
+    checked: Option<u64>,
+    /// Apps updated lately and how many days ago.
+    updated: Vec<(String, u32)>,
+    /// What cleaning up would free.
+    unused: u64,
+    /// When apps were last opened (the shell's list), by app id.
+    opened_at: HashMap<String, u64>,
+    /// An app's sandbox as it is and as it came, or None when flatpak could not read it.
+    permissions: HashMap<String, Option<(Permissions, Permissions)>>,
+    /// Downloads, in bytes.
+    sizes: HashMap<String, u64>,
+    asked: HashSet<String>,
+    running_apps: HashSet<String>,
+    /// An install waiting for the app's permissions (it may have to ask first).
+    checking: Option<String>,
+    /// An app Settings asked to show (sash_software_v1) before the catalogue was read.
     waiting_app: Option<String>,
     pub page: Page,
-    /// The page the page's scroll offset belongs to: another starts at the top.
-    scrolled: Page,
-    back: Vec<Page>,
-    forward: Vec<Page>,
+    seen: Seen,
+    back: Vec<Visit>,
+    forward: Vec<Visit>,
+    /// Where the page's scroll goes once it is built.
+    scroll_to: Option<i32>,
+    /// The field's text, and the search the results show.
     search: String,
+    query: String,
+    /// The list under the search field shows.
+    typing: bool,
     search_field: Option<NodeId>,
-    /// The first row shown on a list page.
-    top: usize,
-    /// The job running (its app, or None for "update all") and its progress; the
-    /// queued ones.
-    pub job: Option<(Option<String>, Option<u8>)>,
-    pub queued: Vec<Option<String>>,
-    /// The last job's outcome, shown on its app's page.
-    pub note: Option<(String, &'static str)>,
+    /// The rows of the open menu or of the list under the search field (Up and Down).
+    rows: Vec<NodeId>,
+    find_field: Option<NodeId>,
+    /// The jobs in order, the first running.
+    jobs: Vec<(Option<String>, Job)>,
+    running: Option<Running>,
+    /// "Update all": how many are done, of how many.
+    batch: Option<(usize, usize)>,
+    /// Jobs that failed, by app.
+    failed: HashMap<String, (Job, Outcome)>,
     targets: Vec<(NodeId, Target)>,
     focus_after: Option<Target>,
-    /// The sidebar: docked, hidden or over the page (docs/plan.md, "Collapsible
-    /// sidebars"); the user's choice lasts for the session.
+    over: Option<Over>,
+    modifiers: Modifiers,
+    /// The sidebar: docked, hidden or over the page; the user's choice lasts for the
+    /// session.
     pub sidebar: Sidebar,
     worker: Option<Flatpak>,
     waker: Option<sash_ui::app::Waker>,
@@ -263,30 +302,35 @@ pub struct SoftwareApp {
     /// The window closed while a job ran: quit when it is done.
     closing: bool,
     opening: Option<String>,
-    /// Opened apps (tests: no launching).
+    /// A stopped app to start again, once a token can be asked for.
+    restarting: Option<String>,
+    website: Option<String>,
+    /// Opened apps and websites (tests: no launching).
     pub opened: Vec<String>,
     launch: bool,
     /// The data home (`$XDG_DATA_HOME`, else ~/.local/share): where the user's
     /// Flatpak installation exports desktop files.
     data_home: Option<PathBuf>,
-    /// Where the online worker asks (system(): the real services); None: it is never
-    /// started (tests give replies by hand).
+    /// Free bytes on the disk the user's apps go to, as flatpak's worker last said.
+    free: Option<u64>,
+    /// The shell's list of opened apps.
+    recents: Option<PathBuf>,
     online_config: Option<online::Config>,
     online: Option<Online>,
-    /// How the online worker wakes the window (set by `start`, or by a test).
     online_wake: Option<Arc<dyn Fn(u64) + Send + Sync>>,
     /// `software.online` as the settings last said; None until they have (then nothing
     /// is fetched: an ordinary client gets no settings).
     online_on: Option<bool>,
     ratings: Fetched<Rc<Ratings>>,
+    /// The app Flathub shows today.
+    pick: Option<String>,
     /// By app id; only the app shown and the few before it.
     reviews: HashMap<String, Fetched<Rc<Vec<Review>>>>,
-    /// By link; only the app shown's.
-    shots: HashMap<String, Fetched<Rc<ShotPicture>>>,
-    /// The screenshot shown large on the app page.
-    viewing: Option<usize>,
-    /// The reviews shown in the app page, from this one on.
-    reading: Option<usize>,
+    /// Screenshots by link, and the links the page shown wants.
+    shots: HashMap<String, Fetched<Rc<Raw>>>,
+    wanted: Vec<String>,
+    /// Pictures put together on an app's colour, kept while the page is built again.
+    composed: HashMap<parts::Look, Rc<Composed>>,
 }
 
 fn insets(top: i32, right: i32, bottom: i32, left: i32) -> Insets {
@@ -298,30 +342,11 @@ fn insets(top: i32, right: i32, bottom: i32, left: i32) -> Insets {
     }
 }
 
-fn hairline() -> Node {
-    Node::row()
-        .height(Size::Fixed(1))
-        .width(Size::Flex(1))
-        .fill(Paint::Hairline)
-}
-
-fn vline() -> Node {
-    Node::row()
-        .width(Size::Fixed(1))
-        .height(Size::Flex(1))
-        .fill(Paint::Hairline)
-}
-
-fn space(height: i32) -> Node {
-    Node::row()
-        .height(Size::Fixed(height))
-        .width(Size::Fixed(1))
-}
-
 impl SoftwareApp {
     pub fn new(data_home: Option<PathBuf>) -> Self {
+        sash_ui::tree::use_dm_sans();
         let theme = Theme::dark();
-        let ui = Ui::new(Node::column().named("Software"), theme, Surface::Chrome);
+        let ui = Ui::new(Node::stack().named("Software"), theme, Surface::Chrome);
         let mut app = Self {
             ui,
             surface: None,
@@ -332,43 +357,64 @@ impl SoftwareApp {
             blur: false,
             scale: 1.0,
             size: (WINDOW.0 as i32, WINDOW.1 as i32),
+            clock: None,
             status: Status::Preparing,
             catalog: None,
+            rated: Vec::new(),
             installed: HashMap::new(),
             updates: Vec::new(),
+            checked: None,
+            updated: Vec::new(),
+            unused: 0,
+            opened_at: HashMap::new(),
             permissions: HashMap::new(),
-            asked_permissions: HashSet::new(),
+            sizes: HashMap::new(),
+            asked: HashSet::new(),
+            running_apps: HashSet::new(),
+            checking: None,
             waiting_app: None,
             page: Page::Discover,
-            scrolled: Page::Discover,
+            seen: Seen::default(),
             back: Vec::new(),
             forward: Vec::new(),
+            scroll_to: None,
             search: String::new(),
+            query: String::new(),
+            typing: false,
             search_field: None,
-            top: 0,
-            job: None,
-            queued: Vec::new(),
-            note: None,
+            rows: Vec::new(),
+            find_field: None,
+            jobs: Vec::new(),
+            running: None,
+            batch: None,
+            failed: HashMap::new(),
             targets: Vec::new(),
             focus_after: None,
+            over: None,
+            modifiers: Modifiers::default(),
             sidebar: Sidebar::new(),
             worker: None,
             waker: None,
             loading: None,
             closing: false,
             opening: None,
+            restarting: None,
+            website: None,
             opened: Vec::new(),
             launch: true,
             data_home,
+            free: None,
+            recents: None,
             online_config: None,
             online: None,
             online_wake: None,
             online_on: None,
             ratings: Fetched::Waiting,
+            pick: None,
             reviews: HashMap::new(),
             shots: HashMap::new(),
-            viewing: None,
-            reading: None,
+            wanted: Vec::new(),
+            composed: HashMap::new(),
         };
         app.rebuild();
         app
@@ -424,6 +470,13 @@ impl SoftwareApp {
         self
     }
 
+    /// A fixed time (tests: "Today", "New" and the feature never change).
+    pub fn with_clock(mut self, secs: u64) -> Self {
+        self.clock = Some(secs);
+        self.rebuild();
+        self
+    }
+
     /// Fetches from `config` while `software.online` is on (system(): the real
     /// services and the session's cache).
     pub fn with_online(mut self, config: online::Config) -> Self {
@@ -431,7 +484,13 @@ impl SoftwareApp {
         self
     }
 
-    /// Opening an app records it instead of starting it (tests).
+    /// Where the shell keeps which apps were opened, and when.
+    pub fn with_recents(mut self, path: Option<PathBuf>) -> Self {
+        self.recents = path;
+        self
+    }
+
+    /// Opening an app or a website records it instead of starting it (tests).
     pub fn without_launching(mut self) -> Self {
         self.launch = false;
         self
@@ -442,17 +501,52 @@ impl SoftwareApp {
         self.surface = Some(surface);
     }
 
+    /// Seconds since 1970.
+    fn now(&self) -> u64 {
+        self.clock.unwrap_or_else(|| {
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs())
+        })
+    }
+
+    fn ask(&self, request: Request) {
+        if let Some(w) = &self.worker {
+            w.send(request);
+        }
+    }
+
     // ---- State ---------------------------------------------------------------------
 
     /// The catalogue was read (from the worker; tests call it directly).
     pub fn set_catalog(&mut self, catalog: Catalog) {
         self.catalog = Some(catalog);
         self.status = Status::Ready;
+        self.count_ratings();
         if let Some(id) = self.waiting_app.take() {
             self.open_place(SoftwarePlace::App(id));
             return;
         }
+        self.ask_online();
         self.rebuild();
+    }
+
+    fn count_ratings(&mut self) {
+        let ratings = match &self.ratings {
+            Fetched::Got(r) => Some(r.clone()),
+            _ => None,
+        };
+        self.rated = self
+            .catalog
+            .iter()
+            .flat_map(|c| c.apps())
+            .map(|a| {
+                ratings
+                    .as_ref()
+                    .and_then(|r| online::rating_of(r, a))
+                    .map_or(0, Stars::total)
+            })
+            .collect();
     }
 
     /// Where Settings asked Software to go (sash_software_v1): its Updates, or an
@@ -480,8 +574,8 @@ impl SoftwareApp {
     }
 
     /// What flatpak says is installed and can be updated (tests call it directly).
-    pub fn set_installed(&mut self, installed: HashMap<String, ClientText>, updates: Vec<String>) {
-        self.installed = installed;
+    pub fn set_installed(&mut self, installed: Vec<Installed>, updates: Vec<Update>) {
+        self.installed = installed.into_iter().map(|a| (a.id.clone(), a)).collect();
         self.updates = updates;
         self.rebuild();
     }
@@ -491,35 +585,50 @@ impl SoftwareApp {
         self.rebuild();
     }
 
-    /// An app's sandbox, None when unknown (tests call it directly).
-    pub fn set_permissions(&mut self, id: &str, permissions: Option<Permissions>) {
-        self.permissions.insert(id.to_owned(), permissions);
-        self.rebuild();
-    }
-
     /// The worker's replies.
     pub fn reply(&mut self, reply: Reply) {
         match reply {
-            Reply::Ready(path) => self.load_catalog(path),
-            Reply::NoFlatpak => self.set_status(Status::NoFlatpak),
-            Reply::Offline => self.set_status(Status::Offline),
-            Reply::Failed => self.set_status(Status::Failed),
+            Reply::Ready(path) => return self.load_catalog(path),
+            Reply::NoFlatpak => self.status = Status::NoFlatpak,
+            Reply::Offline => self.status = Status::Offline,
+            Reply::Failed => self.status = Status::Failed,
             Reply::Installed(list) => {
-                self.installed = list.into_iter().collect();
-                self.rebuild();
+                self.installed = list.into_iter().map(|a| (a.id.clone(), a)).collect();
             }
             Reply::Updates(list) => {
                 self.updates = list;
-                self.rebuild();
+                self.checked = Some(self.now());
             }
-            Reply::Permissions(id, p) => self.set_permissions(&id, Some(p)),
-            Reply::PermissionsUnknown(id) => self.set_permissions(&id, None),
-            Reply::Progress { id, percent } => {
-                self.job = Some((id, percent));
-                self.rebuild();
+            Reply::Permissions(id, now, came) => {
+                self.permissions.insert(id.clone(), Some((now, came)));
+                self.checked_permissions(&id);
+            }
+            Reply::PermissionsUnknown(id) => {
+                self.permissions.insert(id.clone(), None);
+                self.checked_permissions(&id);
+            }
+            Reply::Size(id, bytes) => {
+                self.sizes.insert(id, bytes);
+            }
+            Reply::Free(bytes) => self.free = Some(bytes),
+            Reply::Running(list) => self.running_apps = list.into_iter().collect(),
+            Reply::Stopped(id) => {
+                self.running_apps.remove(&id);
+                self.restarting = Some(id);
+            }
+            Reply::Unused(bytes) => self.unused = bytes,
+            Reply::Updated(list) => self.updated = list,
+            Reply::Progress { percent, .. } => {
+                let since = match (&self.running, percent) {
+                    (Some(r), Some(p)) if r.since.is_none() => Some((Instant::now(), p)),
+                    (Some(r), _) => r.since,
+                    (None, _) => None,
+                };
+                self.running = Some(Running { percent, since });
             }
             Reply::Done { id, outcome } => self.job_done(id, outcome),
         }
+        self.rebuild();
     }
 
     /// Reads the catalogue on a thread of its own (a quarter of a second and some
@@ -551,153 +660,301 @@ impl SoftwareApp {
         let Some(receive) = &self.loading else {
             return;
         };
-        match receive.try_recv() {
+        let failed = match receive.try_recv() {
             Ok(Some(catalog)) => {
                 self.loading = None;
-                self.set_catalog(catalog);
+                return self.set_catalog(catalog);
             }
-            Ok(None) | Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                self.loading = None;
-                self.set_status(Status::Failed);
-            }
-            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            _ => true,
+        };
+        self.loading = None;
+        // A catalogue already shown stays when a newer one could not be read.
+        if failed && self.catalog.is_none() {
+            self.set_status(Status::Failed);
         }
     }
 
-    fn job_done(&mut self, id: Option<String>, outcome: Outcome) {
-        if let Some(first) = self.queued.first()
-            && *first == id
-        {
-            self.queued.remove(0);
-        }
-        self.job = None;
-        let text = match outcome {
-            Outcome::Ok => None,
-            Outcome::Failed => Some("That did not work. Try again later."),
-            Outcome::Cancelled => Some("Stopped."),
-        };
-        self.note = match (id, text) {
-            (Some(id), Some(text)) => Some((id, text)),
-            _ => None,
-        };
-        // The worker reads what is installed and can be updated after each job.
-        self.rebuild();
-    }
+    // ---- Jobs ----------------------------------------------------------------------
 
     /// No job queued or running.
     pub fn idle(&self) -> bool {
-        self.job.is_none() && self.queued.is_empty()
+        self.jobs.is_empty()
     }
 
-    fn queue(&mut self, request: Request, id: Option<String>) {
-        self.note = None;
-        if self.job.is_none() {
-            self.job = Some((id.clone(), None));
+    /// The jobs in order, the first running (tests).
+    pub fn jobs(&self) -> &[(Option<String>, Job)] {
+        &self.jobs
+    }
+
+    fn queue(&mut self, job: Job, id: Option<String>) {
+        if self.jobs.iter().any(|(j, _)| *j == id) {
+            return;
         }
-        self.queued.push(id);
-        if let Some(w) = &self.worker {
-            w.send(request);
+        let request = match (job, &id) {
+            (Job::Update, id) => Request::Update(id.clone()),
+            (Job::CleanUp, _) => Request::CleanUp,
+            (_, None) => return,
+            (Job::Install, Some(id)) => Request::Install(id.clone()),
+            (Job::Remove, Some(id)) => Request::Remove(id.clone()),
+            (Job::RemoveWithData, Some(id)) => Request::RemoveWithData(id.clone()),
+        };
+        if let Some(id) = &id {
+            self.failed.remove(id);
+        }
+        self.jobs.push((id, job));
+        self.ask(request);
+    }
+
+    fn job_done(&mut self, id: Option<String>, outcome: Outcome) {
+        let Some(at) = self.jobs.iter().position(|(j, _)| *j == id) else {
+            return;
+        };
+        let (_, job) = self.jobs.remove(at);
+        if at == 0 {
+            self.running = None;
+        }
+        if job == Job::Update
+            && id.is_some()
+            && let Some((done, _)) = &mut self.batch
+        {
+            *done += 1;
+        }
+        if self.jobs.is_empty() {
+            self.batch = None;
+        }
+        // The lists as they will be: the worker reads them again after each job.
+        if outcome == Outcome::Ok {
+            match (&id, job) {
+                (Some(id), Job::Install) => {
+                    let version = self.listing(id).and_then(|l| l.version.clone());
+                    self.installed
+                        .entry(id.clone())
+                        .or_insert_with(|| Installed {
+                            id: id.clone(),
+                            version: version.unwrap_or_else(|| ClientText::from("")),
+                            size: None,
+                        });
+                    // Read again: an installed app's can be changed.
+                    self.permissions.remove(id);
+                    self.asked.remove(id);
+                }
+                (Some(id), Job::Update) => {
+                    self.updates.retain(|u| u.id != *id);
+                    self.updated.retain(|(u, _)| u != id);
+                    self.updated.insert(0, (id.clone(), 0));
+                }
+                (Some(id), Job::Remove | Job::RemoveWithData) => {
+                    self.installed.remove(id);
+                    self.updates.retain(|u| u.id != *id);
+                    self.permissions.remove(id);
+                    self.asked.remove(id);
+                    self.ask(Request::Unused);
+                }
+                (_, Job::CleanUp) => self.unused = 0,
+                _ => {}
+            }
+            self.ask_page();
+            return;
+        }
+        let Some(id) = id.filter(|_| outcome != Outcome::Cancelled) else {
+            return;
+        };
+        self.failed.insert(id.clone(), (job, outcome));
+        if outcome == Outcome::NoSpace {
+            self.show_over(Over::NoSpace(id));
         }
     }
+
+    /// Install was pressed: an app that asks for every file is asked about first, once
+    /// flatpak has said what it asks for.
+    fn install(&mut self, id: String) {
+        // What it downloads does not fit: said before anything is fetched.
+        if let (Some(size), Some(free)) = (self.sizes.get(&id), self.free)
+            && *size > free
+        {
+            self.checking = None;
+            return self.show_over(Over::NoSpace(id));
+        }
+        match self.permissions.get(&id) {
+            Some(Some((_, came))) if came.every_file() => {
+                self.checking = None;
+                self.show_over(Over::Install(id));
+            }
+            Some(_) => {
+                self.checking = None;
+                self.queue(Job::Install, Some(id));
+            }
+            None => {
+                self.failed.remove(&id);
+                self.checking = Some(id.clone());
+                if self.asked.insert(id.clone()) {
+                    // The size first: whether it fits is known when this is answered.
+                    self.ask(Request::Size(id.clone()));
+                    self.ask(Request::Permissions(id));
+                }
+            }
+        }
+    }
+
+    fn checked_permissions(&mut self, id: &str) {
+        if self.checking.as_deref() == Some(id) {
+            self.install(id.to_owned());
+        }
+    }
+
+    fn update_all(&mut self) {
+        let ids: Vec<String> = self.updates.iter().map(|u| u.id.clone()).collect();
+        let before = self.jobs.len();
+        for id in ids {
+            self.queue(Job::Update, Some(id));
+        }
+        self.batch = Some((0, self.jobs.len() - before));
+        // The shared parts the apps run on.
+        self.queue(Job::Update, None);
+    }
+
+    // ---- Where one is --------------------------------------------------------------
 
     pub fn go(&mut self, page: Page) {
+        self.typing = false;
         if page == self.page {
             return;
         }
-        self.back.push(std::mem::replace(&mut self.page, page));
+        let visit = self.leave(page);
+        self.back.push(visit);
         self.forward.clear();
-        self.entered();
+        self.entered(0);
     }
 
-    fn entered(&mut self) {
-        self.top = 0;
-        if let Page::App(id) = &self.page
-            && !self.permissions.contains_key(id)
-            && self.asked_permissions.insert(id.clone())
-            && let Some(w) = &self.worker
-        {
-            w.send(Request::Permissions(id.clone()));
+    /// The page shown, put away, `page` in its place.
+    fn leave(&mut self, page: Page) -> Visit {
+        Visit {
+            page: std::mem::replace(&mut self.page, page),
+            seen: std::mem::take(&mut self.seen),
+            scroll: self.ui.scroll_offset(SCROLL).map_or(0, |(at, _)| at),
+            query: self.query.clone(),
         }
-        self.viewing = None;
-        self.reading = None;
+    }
+
+    /// Shows the results of `query` (a new page; from results, in their place).
+    pub fn search_for(&mut self, query: &str) {
+        let query = query.trim();
+        if query.is_empty() {
+            return;
+        }
+        self.search = query.to_owned();
+        self.typing = false;
+        if self.page == Page::Search {
+            self.query = query.to_owned();
+            self.seen = Seen::default();
+            self.entered(0);
+            return;
+        }
+        let visit = self.leave(Page::Search);
+        self.back.push(visit);
+        self.forward.clear();
+        self.query = query.to_owned();
+        self.entered(0);
+    }
+
+    fn entered(&mut self, scroll: i32) {
+        self.over = None;
+        self.scroll_to = Some(scroll);
+        self.ask_page();
         self.ask_online();
         self.rebuild();
     }
 
-    pub fn go_back(&mut self) {
-        if let Some(page) = self.back.pop() {
-            self.forward.push(std::mem::replace(&mut self.page, page));
-            self.entered();
+    /// Asks flatpak for what the page shows and is not known yet.
+    fn ask_page(&mut self) {
+        match self.page.clone() {
+            Page::App(id) => {
+                if self.asked.insert(id.clone()) {
+                    self.ask(Request::Permissions(id.clone()));
+                    if !self.installed.contains_key(&id) {
+                        self.ask(Request::Size(id));
+                    }
+                }
+            }
+            Page::Reach(id) => {
+                self.ask(Request::Running);
+                if self.asked.insert(id.clone()) {
+                    self.ask(Request::Permissions(id));
+                }
+            }
+            Page::Installed => {
+                self.read_recents();
+                self.ask(Request::Unused);
+            }
+            Page::Updates => self.ask(Request::History),
+            _ => {}
         }
+    }
+
+    fn step(&mut self, back: bool) {
+        let from = if back {
+            &mut self.back
+        } else {
+            &mut self.forward
+        };
+        let Some(to) = from.pop() else {
+            return;
+        };
+        let visit = self.leave(to.page);
+        if back {
+            self.forward.push(visit);
+        } else {
+            self.back.push(visit);
+        }
+        self.seen = to.seen;
+        self.query = to.query;
+        if self.page == Page::Search {
+            self.search = self.query.clone();
+        }
+        self.typing = false;
+        self.entered(to.scroll);
+    }
+
+    pub fn go_back(&mut self) {
+        self.step(true);
     }
 
     pub fn go_forward(&mut self) {
-        if let Some(page) = self.forward.pop() {
-            self.back.push(std::mem::replace(&mut self.page, page));
-            self.entered();
-        }
-    }
-
-    /// The apps a list page shows, as catalogue indexes or installed ids.
-    fn listed(&self) -> Vec<String> {
-        let Some(catalog) = &self.catalog else {
-            return match self.page {
-                Page::Installed => self.installed_ids(),
-                Page::Updates => self.updates.clone(),
-                _ => Vec::new(),
-            };
-        };
-        let ids = |indexes: Vec<usize>| -> Vec<String> {
-            indexes
-                .into_iter()
-                .filter_map(|i| catalog.apps().get(i).map(|a| a.id.clone()))
-                .collect()
-        };
-        match &self.page {
-            Page::Category(c) => ids(catalog.in_category(*c)),
-            Page::Search => ids(catalog.search(&self.search)),
-            Page::Installed => self.installed_ids(),
-            Page::Updates => self.updates.clone(),
-            _ => Vec::new(),
-        }
-    }
-
-    fn installed_ids(&self) -> Vec<String> {
-        let mut ids: Vec<String> = self.installed.keys().cloned().collect();
-        ids.sort_by(|a, b| {
-            let name = |id: &str| {
-                self.catalog
-                    .as_ref()
-                    .and_then(|c| c.get(id))
-                    .map(|l| l.name.clone())
-            };
-            match (name(a), name(b)) {
-                (Some(x), Some(y)) => x.cmp_caseless(&y),
-                _ => a.cmp(b),
-            }
-        });
-        ids
+        self.step(false);
     }
 
     fn listing(&self, id: &str) -> Option<&Listing> {
         self.catalog.as_ref().and_then(|c| c.get(id))
     }
 
-    /// Rows that fit a list page.
-    fn rows_fitting(&self) -> usize {
-        let h = self.size.1 - TOOLBAR - 1 - 2 * PAGE_PADDING.0 - 21 - 13 - 13 - BUTTON;
-        ((h + LIST_GAP) / (LIST_ROW + LIST_GAP)).max(1) as usize
-    }
-
-    pub fn scroll(&mut self, dy: i32) {
-        let rows = self.listed().len();
-        let fit = self.rows_fitting();
-        let step = if dy > 0 { 1isize } else { -1 };
-        let top = (self.top as isize + step * 3).max(0) as usize;
-        let top = top.min(rows.saturating_sub(fit));
-        if top != self.top {
-            self.top = top;
-            self.rebuild();
+    /// When the shell last opened each Flatpak app ("Last opened"): its own list of the
+    /// last 20, lines of seconds and a desktop file's name.
+    fn read_recents(&mut self) {
+        use std::io::Read;
+        const CAP: u64 = 16 << 10;
+        self.opened_at.clear();
+        let Some(file) = self
+            .recents
+            .as_ref()
+            .and_then(|p| std::fs::File::open(p).ok())
+            .filter(|f| f.metadata().is_ok_and(|m| m.is_file()))
+        else {
+            return;
+        };
+        let mut text = String::new();
+        if file.take(CAP).read_to_string(&mut text).is_err() {
+            return;
+        }
+        for line in text.lines() {
+            if let Some((at, id)) = line.split_once('\t')
+                && let Ok(at) = at.parse::<u64>()
+                && let Some(id) = id.strip_suffix(".desktop")
+                && crate::catalog::valid_app_id(id)
+            {
+                let newest = self.opened_at.entry(id.to_owned()).or_default();
+                *newest = at.max(*newest);
+            }
         }
     }
 
@@ -707,10 +964,15 @@ impl SoftwareApp {
         self.values.get(key).map(String::as_str).unwrap_or("")
     }
 
+    fn light(&self) -> bool {
+        self.value("appearance") == "light"
+    }
+
     fn apply_theme(&mut self) {
-        let mode = match self.value("appearance") {
-            "light" => sash_theme::Mode::Light,
-            _ => sash_theme::Mode::Dark,
+        let mode = if self.light() {
+            sash_theme::Mode::Light
+        } else {
+            sash_theme::Mode::Dark
         };
         let accent = sash_theme::Accent::from_key(self.value("accent")).unwrap_or_default();
         let theme = Theme::with(mode, accent);
@@ -773,10 +1035,14 @@ impl SoftwareApp {
             online::forget_cache(cache);
         }
         self.ratings = Fetched::Waiting;
+        self.count_ratings();
+        self.pick = None;
         self.reviews.clear();
         self.shots.clear();
-        self.viewing = None;
-        self.reading = None;
+        self.composed.clear();
+        if matches!(self.over, Some(Over::Shots(_))) {
+            self.over = None;
+        }
     }
 
     /// Whether the online parts are shown.
@@ -793,53 +1059,70 @@ impl SoftwareApp {
             return;
         };
         let worker = Online::start(config, move || wake(ONLINE_WAKE));
+        if let Some(l) = sash_ui::clock::local(self.now() as i64) {
+            let day = format!("{:04}-{:02}-{:02}", l.year, l.month + 1, l.day);
+            worker.send(online::Request::Pick(day));
+        }
         worker.send(online::Request::Ratings);
         self.online = Some(worker);
     }
 
-    /// Asks for the shown app's reviews and screenshots; forgets other apps'
-    /// screenshots (and all but the last few apps' reviews).
+    /// Asks for the shown app's reviews (forgetting all but the last few apps').
     fn ask_online(&mut self) {
-        if !self.online_shown() {
+        // Nothing is marked asked without a worker to ask (it starts with the window).
+        if !self.online_shown() || self.online.is_none() {
             return;
         }
-        let listing = match &self.page {
-            Page::App(id) => self.listing(id).cloned(),
-            _ => None,
+        let (Page::App(id) | Page::Reviews(id)) = &self.page else {
+            return;
         };
-        let urls: HashSet<&String> = listing.iter().flat_map(|l| &l.screenshots).collect();
-        self.shots.retain(|url, _| urls.contains(url));
+        let Some(l) = self.listing(id) else {
+            return;
+        };
+        let (key, app_id) = (
+            l.id.clone(),
+            l.component_id.clone().unwrap_or_else(|| l.id.clone()),
+        );
+        if self.reviews.contains_key(&key) {
+            return;
+        }
         if self.reviews.len() > 8 {
             self.reviews.clear();
         }
-        let Some(l) = listing else {
+        self.reviews.insert(key.clone(), Fetched::Waiting);
+        if let Some(worker) = &self.online {
+            worker.send(online::Request::Reviews { key, app_id });
+        }
+    }
+
+    /// Asks for the screenshots the page just built wants, and forgets old ones.
+    fn ask_shots(&mut self) {
+        /// Screenshots kept for the pages before this one (1.3 MB each as Flathub
+        /// serves them).
+        const KEPT: usize = 21;
+        if !self.online_shown() {
+            return;
+        }
+        if self.shots.len() > KEPT {
+            let wanted: HashSet<&String> = self.wanted.iter().collect();
+            self.shots.retain(|url, _| wanted.contains(url));
+        }
+        let shots = &self.shots;
+        self.composed
+            .retain(|look, _| look.shots.iter().all(|(url, _)| shots.contains_key(url)));
+        let Some(worker) = &self.online else {
             return;
         };
-        // Nothing is marked asked without a worker to ask (it starts with the window).
-        if self.online.is_none() {
-            return;
-        }
-        if !self.reviews.contains_key(&l.id) {
-            self.reviews.insert(l.id.clone(), Fetched::Waiting);
-            if let Some(worker) = &self.online {
-                worker.send(online::Request::Reviews {
-                    key: l.id.clone(),
-                    app_id: l.component_id.clone().unwrap_or_else(|| l.id.clone()),
-                });
-            }
-        }
-        for url in &l.screenshots {
+        for url in &self.wanted {
             if !self.shots.contains_key(url) {
                 self.shots.insert(url.clone(), Fetched::Waiting);
-                if let Some(worker) = &self.online {
-                    worker.send(online::Request::Shot(url.clone()));
-                }
+                worker.send(online::Request::Shot(url.clone()));
             }
         }
     }
 
     /// An answer from the online worker (tests call it directly). Ignored once
-    /// `software.online` is off, and for apps no longer shown.
+    /// `software.online` is off, and for what is not shown any more.
     pub fn online_reply(&mut self, reply: online::Reply) {
         if !self.online_shown() {
             return;
@@ -847,28 +1130,18 @@ impl SoftwareApp {
         match reply {
             online::Reply::Ratings(r) => {
                 self.ratings = r.map_or(Fetched::Failed, |r| Fetched::Got(Rc::new(r)));
+                self.count_ratings();
             }
-            // Kept only for the app shown (an answer for one left behind is dropped).
+            online::Reply::Pick(id) => self.pick = id,
             online::Reply::Reviews { key, reviews } => {
-                if self.page == Page::App(key.clone()) {
+                if matches!(&self.page, Page::App(id) | Page::Reviews(id) if *id == key) {
                     let got = reviews.map_or(Fetched::Failed, |r| Fetched::Got(Rc::new(r)));
                     self.reviews.insert(key, got);
                 }
             }
             online::Reply::Shot { url, shot } => {
-                let shown = match &self.page {
-                    Page::App(id) => self
-                        .listing(id)
-                        .is_some_and(|l| l.screenshots.contains(&url)),
-                    _ => false,
-                };
-                if shown {
-                    let got = shot.map_or(Fetched::Failed, |shot| {
-                        Fetched::Got(Rc::new(ShotPicture {
-                            shot,
-                            drawn: RefCell::new(None),
-                        }))
-                    });
+                if self.wanted.contains(&url) {
+                    let got = shot.map_or(Fetched::Failed, |s| Fetched::Got(Rc::new(Raw::new(s))));
                     self.shots.insert(url, got);
                 }
             }
@@ -899,16 +1172,6 @@ impl SoftwareApp {
         online::rating_of(ratings, listing?).copied()
     }
 
-    /// The star colour of the appearance shown.
-    fn star_level(&self, filled: bool) -> TextLevel {
-        let tokens = self.theme.tokens;
-        TextLevel::Fixed(if filled {
-            tokens.star
-        } else {
-            tokens.overlay(sash_theme::Overlay::Strong)
-        })
-    }
-
     fn apply_blur(&mut self, ctl: &mut Ctl) {
         let Some(surface) = self.surface else {
             return;
@@ -936,23 +1199,6 @@ impl SoftwareApp {
 
     // ---- Building ------------------------------------------------------------------
 
-    fn symbol(&self, symbol: Symbol) -> Rc<dyn IconSource> {
-        SymbolIcon::new(self.loader.clone(), symbol)
-    }
-
-    fn app_icon(&self, listing: Option<&Listing>) -> Rc<dyn IconSource> {
-        // The catalogue's icon folder (`icons/128x128/<name>`): the file must lie
-        // inside it once links are resolved.
-        let path = listing.and_then(|l| l.icon.as_ref()).and_then(|p| {
-            let root = p.parent()?.parent()?.to_path_buf();
-            IconPath::check(p.as_os_str().as_encoded_bytes(), &[root], false).ok()
-        });
-        Rc::new(FileIcon {
-            loader: self.loader.clone(),
-            path,
-        })
-    }
-
     fn target(&self, node: NodeId) -> Option<Target> {
         self.targets
             .iter()
@@ -960,25 +1206,78 @@ impl SoftwareApp {
             .map(|(_, t)| t.clone())
     }
 
+    /// The control that does `target`: one in what lies over the page before the same
+    /// one on the page under it.
     fn node_of(&self, target: &Target) -> Option<NodeId> {
-        self.targets
-            .iter()
-            .find(|(_, t)| t == target)
-            .map(|(n, _)| *n)
+        let of = |live: bool| {
+            self.targets
+                .iter()
+                .find(|(n, t)| t == target && (!live || self.ui.tree().is_focusable(*n)))
+                .map(|(n, _)| *n)
+        };
+        of(true).or_else(|| of(false))
+    }
+
+    /// Whether the window is too narrow for the sidebar and more than one column.
+    fn narrow(&self) -> bool {
+        self.size.0 < NARROW
+    }
+
+    /// How many columns a list of apps has.
+    fn columns(&self) -> usize {
+        match self.size.0 {
+            ..NARROW => 1,
+            NARROW..WIDE => 2,
+            _ => 3,
+        }
+    }
+
+    /// The page's width beside the sidebar.
+    fn page_width(&self) -> i32 {
+        let side = if self.sidebar.docked() {
+            SIDEBAR + 1
+        } else {
+            0
+        };
+        (self.size.0 - side).max(1)
+    }
+
+    /// The width of a page's column inside paddings of `pad`.
+    fn column_width(&self, pad: i32) -> i32 {
+        (self.page_width() - 2 * pad).clamp(1, PAGE_MAX)
     }
 
     pub fn rebuild(&mut self) {
         self.ui.begin_batch();
         self.rebuild_now();
         self.ui.end_batch();
+        if let Some(to) = self.scroll_to.take() {
+            self.ui.set_scroll_offset(SCROLL, to);
+        }
+        self.ask_shots();
     }
 
     fn rebuild_now(&mut self) {
         let focused = self.ui.focused();
         let focused_target = focused.and_then(|f| self.target(f));
-        let search_focused = focused.is_some() && focused == self.search_field;
+        // The fields' selection and caret outlive the page built again.
+        let edit = |ui: &Ui, field: Option<NodeId>| field.and_then(|f| ui.field_edit(f));
+        let search_edit = edit(&self.ui, self.search_field);
+        let find_edit = edit(&self.ui, self.find_field);
+        // Where a menu's button was (the menu is placed under it before the new page
+        // is laid out).
+        let anchor = match &self.over {
+            Some(Over::Menu(menu)) => self
+                .node_of(&Target::Menu(menu.clone()))
+                .and_then(|n| self.ui.tree().get(n))
+                .map(Node::rect),
+            _ => None,
+        };
         self.targets.clear();
+        self.wanted.clear();
+        self.rows.clear();
         self.search_field = None;
+        self.find_field = None;
         let root = self.ui.root();
         let children = self
             .ui
@@ -991,65 +1290,28 @@ impl SoftwareApp {
         }
         self.sidebar
             .set_fits(Sidebar::fits(self.size.0, SIDEBAR + 1, PAGE_MIN));
-        self.build_toolbar(root);
-        self.ui.add(root, hairline());
+        let fill = |node: Node| node.width(Size::Flex(1)).height(Size::Flex(1));
+        let main = self.ui.add(root, fill(Node::column()));
+        self.build_toolbar(main);
+        self.ui.add(main, parts::hairline());
         // The body, and the sidebar over it when a narrow window shows it there.
-        let area = self.ui.add(
-            root,
-            Node::stack()
-                .width(Size::Flex(1))
-                .height(Size::Flex(1))
-                .align(Align::Start),
-        );
-        let body = self
-            .ui
-            .add(area, Node::row().width(Size::Flex(1)).height(Size::Flex(1)));
+        let area = self.ui.add(main, fill(Node::stack()).align(Align::Start));
+        let body = self.ui.add(area, fill(Node::row()));
         if self.sidebar.docked() {
             self.build_sidebar(body);
-            self.ui.add(body, vline());
+            self.ui.add(body, parts::vline());
         }
         let content = self.ui.add(
             body,
-            Node::column()
-                .width(Size::Flex(1))
-                .height(Size::Flex(1))
+            fill(Node::column())
                 .fill(Paint::Surface(Surface::Page))
                 .radius(0.0)
-                .padding(insets(
-                    PAGE_PADDING.0,
-                    PAGE_PADDING.1,
-                    PAGE_PADDING.0,
-                    PAGE_PADDING.1,
-                ))
                 .align(Align::Center)
-                // A page taller than the window scrolls (lists show what fits and
-                // move by rows themselves).
-                .scrolls("software.page"),
+                .scrolls(SCROLL),
         );
-        if self.scrolled != self.page {
-            self.scrolled = self.page.clone();
-            self.ui.set_scroll_offset("software.page", 0);
-        }
-        let width = (self.size.0 - self.side_width() - 2 * PAGE_PADDING.1).min(PAGE_MAX);
-        let page = self.ui.add(
-            content,
-            Node::column()
-                .width(Size::Fixed(width.max(1)))
-                .height(Size::Flex(1)),
-        );
-        match self.status {
-            Status::Ready => match self.page.clone() {
-                Page::Discover => self.build_discover(page, width),
-                Page::App(id) => self.build_app(page, &id),
-                Page::Category(c) => self.build_list(page, c.title()),
-                Page::Search => self.build_list(page, "Search results"),
-                Page::Installed => self.build_list(page, "Installed"),
-                Page::Updates => self.build_list(page, "Updates"),
-            },
-            status => self.build_status(page, status),
-        }
+        self.build_page(content);
         if self.sidebar.mode() == SidebarMode::Over {
-            // The page waits under it: a press there closes it (`beside_over`).
+            // The page waits under it: a press there closes it (`intercept`).
             self.ui.set_inert(body, true);
             let over = self.ui.add(
                 area,
@@ -1060,218 +1322,372 @@ impl SoftwareApp {
                     .radius(0.0),
             );
             self.build_sidebar(over);
-            self.ui.add(over, vline());
+            self.ui.add(over, parts::vline());
         }
-        let want = self.focus_after.take().or(if search_focused {
-            Some(Target::Search)
-        } else {
-            focused_target
+        if self.typing && self.over.is_none() {
+            let layer = self.ui.add(root, fill(Node::stack()).align(Align::Start));
+            self.build_suggestions(layer);
+        }
+        if let Some(over) = self.over.clone() {
+            self.ui.set_inert(main, true);
+            let layer = self.ui.add(root, fill(Node::stack()).align(Align::Start));
+            self.build_over(layer, over, anchor);
+        }
+        for (field, edit) in [
+            (self.search_field, search_edit),
+            (self.find_field, find_edit),
+        ] {
+            if let (Some(field), Some(edit)) = (field, edit) {
+                self.ui.set_field_edit(field, edit);
+            }
+        }
+        if let Some(t) = self.focus_after.take().or(focused_target) {
+            self.ui.refocus(self.node_of(&t));
+        }
+    }
+
+    fn build_page(&mut self, content: NodeId) {
+        // What is installed shows without the catalogue; the rest needs it.
+        let own = matches!(self.page, Page::Installed | Page::Updates);
+        match self.status {
+            Status::Ready => {}
+            Status::NoFlatpak => return self.build_status(content),
+            _ if own => {}
+            Status::Preparing => return self.build_skeleton(content),
+            _ => return self.build_status(content),
+        }
+        match self.page.clone() {
+            Page::Discover => self.build_discover(content),
+            Page::Category(c) => self.build_category(content, c),
+            Page::New => self.build_new(content),
+            Page::Search => self.build_search(content),
+            Page::Maker(id) => self.build_maker(content, &id),
+            Page::App(id) => self.build_app(content, &id),
+            Page::Reviews(id) => self.build_reviews(content, &id),
+            Page::Reach(id) => self.build_reach(content, &id),
+            Page::Installed => self.build_installed(content),
+            Page::Updates => self.build_updates(content),
+        }
+    }
+
+    // ---- Acting --------------------------------------------------------------------
+
+    fn show_over(&mut self, over: Over) {
+        self.typing = false;
+        self.sidebar.close_over();
+        // A dialog starts on the button that changes nothing.
+        self.focus_after = Some(match &over {
+            Over::Menu(_) => return self.over = Some(over),
+            _ => Target::Close,
         });
-        if let Some(t) = want {
-            let node = match t {
-                Target::Search => self.search_field,
-                t => self.node_of(&t),
-            };
-            self.ui.refocus(node);
-        }
+        self.over = Some(over);
     }
 
-    fn tool_button(
-        &mut self,
-        parent: NodeId,
-        symbol: Symbol,
-        name: &'static str,
-        target: Target,
-        enabled: bool,
-    ) {
-        let id = self.ui.add(
-            parent,
-            Node::stack()
-                .width(Size::Fixed(BUTTON))
-                .height(Size::Fixed(BUTTON))
-                .align(Align::Center)
-                .radius(RADIUS)
-                .fill(Paint::Overlay(Overlay::Pressed))
-                .pressable(name)
-                .disabled(!enabled),
-        );
-        let level = if enabled {
-            TextLevel::Primary
-        } else {
-            TextLevel::Secondary
+    /// Closes what lies over the window; the keyboard goes back to what opened it.
+    fn close_over(&mut self) {
+        self.focus_after = match self.over.take() {
+            Some(Over::Menu(menu)) => Some(Target::Menu(menu)),
+            Some(Over::Shots(i)) => Some(Target::Shot(i)),
+            // From the installed list it was asked for in the app's menu.
+            Some(Over::Remove(id, _)) if self.page == Page::Installed => {
+                Some(Target::Menu(Menu::App(id)))
+            }
+            Some(Over::Remove(id, _)) => Some(Target::AskRemove(id)),
+            Some(Over::Install(id)) => Some(Target::Install(id)),
+            Some(Over::Restart(id)) => Some(Target::AskRestart(id)),
+            Some(Over::NoSpace(id)) if self.failed.contains_key(&id) => Some(Target::Retry(id)),
+            Some(Over::NoSpace(id)) => Some(Target::Install(id)),
+            None => None,
         };
-        self.ui.add(
-            id,
-            Node::icon(self.symbol(symbol))
-                .icon_size(GLYPH)
-                .level(level),
-        );
-        self.targets.push((id, target));
+        self.rebuild();
     }
 
-    fn build_toolbar(&mut self, root: NodeId) {
-        let bar = self.ui.add(
-            root,
-            Node::row()
-                .width(Size::Flex(1))
-                .height(Size::Fixed(TOOLBAR))
-                .padding(insets(0, 13, 0, 13))
-                .spacing(8)
-                .align(Align::Center),
-        );
-        // The sidebar's toggle, first in the row (shown or not, it stays here).
-        let shown = self.sidebar.shown();
-        let toggle = self.ui.add(
-            bar,
-            Node::stack()
-                .width(Size::Fixed(BUTTON))
-                .height(Size::Fixed(BUTTON))
-                .align(Align::Center)
-                .radius(RADIUS)
-                .fill(Paint::Overlay(if shown {
-                    Overlay::Strong
+    /// The dialog's action.
+    fn confirm(&mut self) {
+        match self.over.take() {
+            Some(Over::Install(id)) => self.queue(Job::Install, Some(id)),
+            Some(Over::Remove(id, data)) => {
+                let job = if data {
+                    Job::RemoveWithData
                 } else {
-                    Overlay::Pressed
-                }))
-                .pressable(self.sidebar.button_name())
-                .checked(shown),
-        );
-        self.ui.add(
-            toggle,
-            Node::icon(self.symbol(Symbol::Sidebar))
-                .icon_size(GLYPH)
-                .level(TextLevel::Primary),
-        );
-        self.targets.push((toggle, Target::Sidebar));
-        let back = !self.back.is_empty();
-        let forward = !self.forward.is_empty();
-        self.tool_button(bar, Symbol::Back, "Back", Target::Back, back);
-        self.tool_button(bar, Symbol::Forward, "Forward", Target::Forward, forward);
-        let middle = self
+                    Job::Remove
+                };
+                self.queue(job, Some(id));
+            }
+            Some(Over::Restart(id)) => self.ask(Request::Stop(id)),
+            // The largest apps first: something to remove.
+            Some(Over::NoSpace(_)) => {
+                self.go(Page::Installed);
+                self.seen.sort = manage::BY_SPACE;
+            }
+            _ => {}
+        }
+        self.rebuild();
+    }
+
+    /// The large screenshots, one on or back.
+    fn turn_shot(&mut self, on: bool) {
+        let Page::App(id) = &self.page else { return };
+        let count = self.listing(id).map_or(0, |l| l.screenshots.len());
+        if let Some(Over::Shots(i)) = &mut self.over {
+            let to = if on { *i + 1 } else { i.wrapping_sub(1) };
+            if to < count {
+                *i = to;
+                self.rebuild();
+            }
+        }
+    }
+
+    fn press(&mut self, target: Target, ctl: Option<&mut Ctl>) {
+        self.focus_after = Some(target.clone());
+        // Anything chosen while the sidebar shows over the page closes it.
+        if target != Target::Sidebar {
+            self.sidebar.close_over();
+        }
+        // A choice in a menu closes it.
+        if matches!(self.over, Some(Over::Menu(_))) {
+            self.over = None;
+        }
+        match target {
+            Target::Sidebar => return self.toggle_sidebar(),
+            Target::Back => return self.go_back(),
+            Target::Forward => return self.go_forward(),
+            Target::Go(page) => self.go(page),
+            Target::Search => {
+                let query = self.search.clone();
+                self.search_for(&query);
+            }
+            Target::Word(word) => {
+                self.search_for(&word);
+                self.focus_after = Some(Target::Search);
+            }
+            Target::Suggestion(id) => self.go(Page::App(id)),
+            Target::Install(id) => self.install(id),
+            Target::Update(id) => self.queue(Job::Update, Some(id)),
+            Target::UpdateAll => self.update_all(),
+            Target::Retry(id) => match self.failed.remove(&id) {
+                Some((Job::Install, _)) | None => self.install(id),
+                Some((job, _)) => self.queue(job, Some(id)),
+            },
+            Target::Cancel => self.ask(Request::Cancel),
+            Target::Drop(id) => {
+                if self.checking.as_deref() == Some(id.as_str()) {
+                    self.checking = None;
+                } else {
+                    self.ask(Request::Drop(id));
+                }
+            }
+            Target::StopAll => self.ask(Request::CancelAll),
+            Target::Open(id) => match ctl {
+                Some(ctl) => {
+                    self.opening = Some(id);
+                    ctl.token(OPEN_TAG, self.surface);
+                }
+                None => self.opened.push(id),
+            },
+            Target::AskRemove(id) => self.show_over(Over::Remove(id, false)),
+            Target::CleanUp => self.queue(Job::CleanUp, None),
+            Target::Filter(i) => {
+                self.seen.filter = i;
+                self.seen.more = 0;
+            }
+            Target::Sort(i) => {
+                self.seen.sort = i;
+                self.focus_after = Some(Target::Menu(Menu::Sort));
+            }
+            Target::More => self.seen.more += 1,
+            Target::Menu(menu) => self.show_over(Over::Menu(menu)),
+            Target::Stars(n) => {
+                self.seen.stars = (self.seen.stars != Some(n)).then_some(n);
+            }
+            Target::Shots(on) => {
+                self.seen.shot = if on {
+                    self.seen.shot + 1
+                } else {
+                    self.seen.shot.saturating_sub(1)
+                };
+            }
+            // From the row it opens; from the small pictures under it, it changes.
+            Target::Shot(i) => {
+                if matches!(self.over, Some(Over::Shots(_))) {
+                    self.over = Some(Over::Shots(i));
+                } else {
+                    self.show_over(Over::Shots(i));
+                }
+            }
+            Target::Allow(reach, on) => {
+                if let Page::Reach(id) = &self.page {
+                    self.ask(Request::Allow(id.clone(), reach, on));
+                }
+            }
+            Target::AsItCame => {
+                if let Page::Reach(id) = &self.page {
+                    self.ask(Request::AsItCame(id.clone()));
+                }
+            }
+            Target::AskRestart(id) => self.show_over(Over::Restart(id)),
+            Target::Website(host) => match ctl {
+                Some(ctl) => {
+                    self.website = Some(host);
+                    ctl.token(WEB_TAG, self.surface);
+                }
+                None => self.opened.push(host),
+            },
+            Target::CheckAgain => self.check_again(),
+            Target::TryAgain => {
+                self.status = Status::Preparing;
+                self.ask(Request::Prepare);
+            }
+            Target::Find => {}
+            Target::Close => return self.close_over(),
+            Target::Confirm => return self.confirm(),
+            Target::WithData => {
+                if let Some(Over::Remove(_, data)) = &mut self.over {
+                    *data = !*data;
+                }
+            }
+        }
+        self.rebuild();
+    }
+
+    /// Reads the catalogue and the updates again (Ctrl+R).
+    fn check_again(&mut self) {
+        self.ask(Request::RefreshCatalogue);
+        self.ask(Request::Updates);
+    }
+
+    pub fn react(&mut self, mut ctl: Option<&mut Ctl>) {
+        for event in self.ui.take_events() {
+            match event {
+                UiEvent::Activated(node) => {
+                    if let Some(target) = self.target(node) {
+                        self.press(target, ctl.as_deref_mut());
+                    }
+                }
+                UiEvent::TextChanged(node) => {
+                    let text: String = self
+                        .ui
+                        .field_text(node)
+                        .unwrap_or_default()
+                        .chars()
+                        .take(128)
+                        .collect();
+                    // Rebuilding puts the text back in the field: not a change.
+                    if Some(node) == self.search_field && text != self.search {
+                        self.search = text;
+                        self.typing = !self.search.trim().is_empty();
+                        self.rebuild();
+                    } else if Some(node) == self.find_field && text != self.seen.find {
+                        self.seen.find = text;
+                        self.rebuild();
+                    }
+                }
+                UiEvent::Escape => {
+                    if self.over.is_some() {
+                        self.close_over();
+                    } else if self.typing {
+                        self.typing = false;
+                        self.focus_after = Some(Target::Search);
+                        self.rebuild();
+                    } else if self.sidebar.close_over() {
+                        self.focus_after = Some(Target::Sidebar);
+                        self.rebuild();
+                    }
+                }
+                _ => {}
+            }
+        }
+        let away = self.ui.take_press_away();
+        if away && matches!(self.over, Some(Over::Menu(_) | Over::Shots(_))) {
+            self.close_over();
+        }
+        // The list under the search field goes with the keyboard.
+        if self.typing {
+            let focused = self.ui.focused().and_then(|f| self.target(f));
+            let kept = matches!(
+                focused,
+                Some(Target::Search | Target::Word(_) | Target::Suggestion(_))
+            );
+            if away || !kept {
+                self.typing = false;
+                self.rebuild();
+            }
+        }
+    }
+
+    /// Up and Down in the open menu, or between the search field and the list under it.
+    fn step_row(&mut self, down: bool) {
+        let mut rows: Vec<NodeId> = Vec::new();
+        rows.extend(self.search_field.filter(|_| self.typing));
+        rows.extend(&self.rows);
+        let at = self
             .ui
-            .add(bar, Node::row().width(Size::Flex(1)).align(Align::Center));
-        let field = self.ui.add(
-            middle,
-            Node::text_field("Search apps and games", Some(self.symbol(Symbol::Search)))
-                .small()
-                .width(Size::Fixed(SEARCH_WIDTH)),
-        );
-        self.search_field = Some(field);
-        if !self.search.is_empty() {
-            let text = self.search.clone();
-            self.ui.set_field_text(field, &text);
-        }
-        // Updates, with its count on an accent badge.
-        let updates = self.updates.len();
-        let button = self.ui.add(
-            bar,
-            Node::row()
-                .height(Size::Fixed(BUTTON))
-                .padding(insets(0, 10, 0, 10))
-                .spacing(8)
-                .align(Align::Center)
-                .radius(RADIUS)
-                .fill(Paint::Overlay(Overlay::Pressed))
-                .pressable(if updates == 0 {
-                    "Updates".to_owned()
-                } else {
-                    format!("Updates, {updates}")
-                }),
-        );
-        self.ui.add(
-            button,
-            Node::icon(self.symbol(Symbol::Updates))
-                .icon_size(GLYPH)
-                .level(TextLevel::Primary),
-        );
-        self.ui
-            .add(button, Node::label("Updates").text_style(TextStyle::LABEL));
-        if updates > 0 {
-            let badge = self.ui.add(
-                button,
-                Node::row()
-                    .height(Size::Fixed(19))
-                    .padding(insets(0, 5, 0, 5))
-                    .align(Align::Center)
-                    .radius(10.0)
-                    .fill(Paint::Accent),
-            );
-            self.ui.add(
-                badge,
-                Node::label(updates.to_string())
-                    .text_style(TextStyle::HEADER)
-                    .level(TextLevel::OnAccent),
-            );
-        }
-        self.targets.push((button, Target::Go(Page::Updates)));
-    }
-
-    fn side_row(
-        &mut self,
-        parent: NodeId,
-        symbol: Symbol,
-        label: &'static str,
-        value: Option<usize>,
-        page: Page,
-    ) {
-        let selected = self.page == page;
-        let mut row = Node::row()
-            .width(Size::Flex(1))
-            .height(Size::Fixed(ROW))
-            .padding(insets(0, 10, 0, 10))
-            .spacing(10)
-            .align(Align::Center)
-            .radius(RADIUS)
-            .pressable(label)
-            .checked(selected);
-        if selected {
-            row = row.fill(Paint::Overlay(Overlay::Strong));
-        }
-        let id = self.ui.add(parent, row);
-        let level = if selected {
-            TextLevel::Primary
-        } else {
-            TextLevel::Secondary
+            .focused()
+            .and_then(|f| rows.iter().position(|n| *n == f));
+        let to = match at {
+            Some(at) if down => at + 1,
+            Some(at) => at.saturating_sub(1),
+            None => 0,
         };
-        self.ui.add(
-            id,
-            Node::icon(self.symbol(symbol))
-                .icon_size(GLYPH)
-                .level(level),
-        );
-        self.ui.add(
-            id,
-            Node::label(label)
-                .text_style(TextStyle::LABEL)
-                .level(level)
-                .width(Size::Flex(1)),
-        );
-        if let Some(v) = value.filter(|v| *v > 0) {
-            self.ui
-                .add(id, Node::label(v.to_string()).level(TextLevel::Tertiary));
+        if let Some(n) = rows.get(to) {
+            self.ui.set_focus(Some(*n));
         }
-        self.targets.push((id, Target::Go(page)));
     }
 
-    fn side_header(&mut self, parent: NodeId, text: &'static str) {
-        let h = self
-            .ui
-            .add(parent, Node::row().padding(insets(16, 10, 6, 10)));
-        self.ui.add(
-            h,
-            Node::label(text)
-                .text_style(TextStyle::HEADER)
-                .level(TextLevel::Tertiary),
-        );
-    }
-
-    /// The width the sidebar takes from the page: its own and its edge line while
-    /// docked; none hidden or over the page.
-    fn side_width(&self) -> i32 {
-        if self.sidebar.docked() {
-            SIDEBAR + 1
-        } else {
-            0
+    /// Keys and presses the window answers before its widgets. Whether it was taken.
+    pub fn intercept(&mut self, input: &Input) -> bool {
+        match input {
+            Input::Modifiers(m) => {
+                self.modifiers = *m;
+                false
+            }
+            // What lies over the window has the keyboard: only its own keys.
+            Input::Key(k @ (Key::Left | Key::Right))
+                if matches!(self.over, Some(Over::Shots(_))) =>
+            {
+                self.turn_shot(*k == Key::Right);
+                true
+            }
+            Input::Shortcut(_) if self.over.is_some() => true,
+            Input::Shortcut('b') => {
+                self.toggle_sidebar();
+                true
+            }
+            Input::Shortcut('f') => {
+                self.ui.set_focus(self.search_field);
+                if let Some(f) = self.search_field {
+                    self.ui.select_all_field(f);
+                }
+                true
+            }
+            Input::Shortcut('r') => {
+                self.check_again();
+                true
+            }
+            Input::Key(k @ (Key::Left | Key::Right))
+                if self.modifiers.alt && self.over.is_none() =>
+            {
+                self.step(*k == Key::Left);
+                true
+            }
+            Input::Key(k @ (Key::Up | Key::Down))
+                if self.typing || matches!(self.over, Some(Over::Menu(_))) =>
+            {
+                self.step_row(*k == Key::Down);
+                true
+            }
+            Input::Pointer(Pointer::Press { x, y })
+                if self.sidebar.mode() == SidebarMode::Over
+                    && self.over.is_none()
+                    && *x >= f64::from(SIDEBAR + 1)
+                    && *y >= f64::from(TOOLBAR + 1) =>
+            {
+                self.sidebar.close_over();
+                self.focus_after = Some(Target::Sidebar);
+                self.rebuild();
+                true
+            }
+            _ => false,
         }
     }
 
@@ -1285,6 +1701,7 @@ impl SoftwareApp {
                 Some(Target::Go(_))
             );
         self.sidebar.toggle();
+        self.typing = false;
         self.focus_after = if self.sidebar.mode() == SidebarMode::Over {
             Some(Target::Go(self.side_page()))
         } else if in_sidebar && !self.sidebar.shown() {
@@ -1295,1362 +1712,8 @@ impl SoftwareApp {
         self.rebuild();
     }
 
-    /// The sidebar row of the page shown (an app's page or a search: Discover).
-    fn side_page(&self) -> Page {
-        match &self.page {
-            Page::App(_) | Page::Search => Page::Discover,
-            p => p.clone(),
-        }
-    }
-
-    fn build_sidebar(&mut self, body: NodeId) {
-        let side = self.ui.add(
-            body,
-            Node::column()
-                .width(Size::Fixed(SIDEBAR))
-                .height(Size::Flex(1))
-                .padding(insets(13, 10, 13, 13))
-                // Scrolls when the window is too short.
-                .scrolls("software.sidebar")
-                .named("Sections")
-                .group(),
-        );
-        self.side_row(side, Symbol::Apps, "Discover", None, Page::Discover);
-        let updates = self.updates.len();
-        self.side_row(
-            side,
-            Symbol::Updates,
-            "Updates",
-            Some(updates),
-            Page::Updates,
-        );
-        let installed = self.installed.len();
-        self.side_row(
-            side,
-            Symbol::Download,
-            "Installed",
-            Some(installed),
-            Page::Installed,
-        );
-        self.side_header(side, "Categories");
-        for c in Category::ALL {
-            self.side_row(side, category_symbol(c), c.title(), None, Page::Category(c));
-        }
-        self.ui.add(side, Node::spacer());
-        self.side_header(side, "Sources");
-        let source = self.ui.add(side, Node::row().padding(insets(0, 10, 5, 10)));
-        self.ui
-            .add(source, Node::label("Flathub").level(TextLevel::Secondary));
-    }
-
-    fn build_status(&mut self, page: NodeId, status: Status) {
-        let (title, detail) = match status {
-            Status::Preparing => (
-                "Getting the list of apps\u{2026}",
-                "Software asks Flathub for its catalogue the first time.",
-            ),
-            Status::NoFlatpak => (
-                "Flatpak is not installed",
-                "Software installs apps with Flatpak. Install the flatpak package first.",
-            ),
-            Status::Offline => (
-                "The list of apps could not be fetched",
-                "Check the network connection, then open Software again.",
-            ),
-            Status::Failed => (
-                "Flatpak did not work",
-                "Software could not read the list of apps. Open it again later.",
-            ),
-            Status::Ready => return,
-        };
-        self.ui.add(page, Node::spacer());
-        let column = self.ui.add(
-            page,
-            Node::column()
-                .width(Size::Flex(1))
-                .spacing(8)
-                .align(Align::Center),
-        );
-        self.ui
-            .add(column, Node::label(title).text_style(TextStyle::TITLE));
-        self.ui
-            .add(column, Node::label(detail).level(TextLevel::Secondary));
-        self.ui.add(page, Node::spacer());
-    }
-
-    /// The pill button of a card or a row: Install, Open, Update, or the progress.
-    fn pill(&mut self, parent: NodeId, id: &str, big: bool) {
-        let (label, target, fill, level, name): (String, Option<Target>, Paint, TextLevel, String) =
-            if let Some((job, percent)) = &self.job
-                && job.as_deref() == Some(id)
-            {
-                let text = match percent {
-                    Some(p) => format!("{p}%"),
-                    None => "Working\u{2026}".to_owned(),
-                };
-                (
-                    text,
-                    None,
-                    Paint::Overlay(Overlay::Pressed),
-                    TextLevel::Secondary,
-                    "Working".to_owned(),
-                )
-            } else if self.queued.iter().any(|q| q.as_deref() == Some(id)) {
-                (
-                    "Waiting".to_owned(),
-                    None,
-                    Paint::Overlay(Overlay::Pressed),
-                    TextLevel::Secondary,
-                    "Waiting".to_owned(),
-                )
-            } else if self.updates.iter().any(|u| u == id) {
-                (
-                    "Update".to_owned(),
-                    Some(Target::Update(id.to_owned())),
-                    Paint::AccentAt(20),
-                    TextLevel::Accent,
-                    "Update".to_owned(),
-                )
-            } else if self.installed.contains_key(id) {
-                (
-                    "Open".to_owned(),
-                    Some(Target::Open(id.to_owned())),
-                    Paint::Overlay(Overlay::Pressed),
-                    TextLevel::Primary,
-                    "Open".to_owned(),
-                )
-            } else {
-                (
-                    "Install".to_owned(),
-                    Some(Target::Install(id.to_owned())),
-                    Paint::Accent,
-                    TextLevel::OnAccent,
-                    "Install".to_owned(),
-                )
-            };
-        let (h, pad, style) = if big {
-            (BIG, 29, TextStyle::SUBTITLE)
-        } else {
-            (PILL, 16, TextStyle::HEADER)
-        };
-        let mut node = Node::row()
-            .height(Size::Fixed(h))
-            .padding(insets(0, pad, 0, pad))
-            .align(Align::Center)
-            .radius(h as f32 / 2.0)
-            .fill(fill);
-        // Named with the app ("Install <name>") so the rows are told apart.
-        let app_name = self.listing(id).map(|l| l.name.clone());
-        node = match (&target, app_name) {
-            (Some(_), Some(n)) => node.pressable(Text::Client(n.prefixed(&name))),
-            (Some(_), None) => node.pressable(name),
-            (None, _) => node,
-        };
-        let pill = self.ui.add(parent, node);
-        self.ui
-            .add(pill, Node::label(label).text_style(style).level(level));
-        if let Some(t) = target {
-            self.targets.push((pill, t));
-        }
-    }
-
-    fn heading(&mut self, parent: NodeId, title: &'static str) {
-        let row = self
-            .ui
-            .add(parent, Node::row().padding(insets(SECTION_GAP, 0, 13, 0)));
-        self.ui
-            .add(row, Node::label(title).text_style(TextStyle::SUBTITLE));
-    }
-
-    fn build_discover(&mut self, page: NodeId, width: i32) {
-        let Some(catalog) = &self.catalog else {
-            return;
-        };
-        // As many rows of the list as fit under the cards, in two columns (Discover
-        // does not scroll).
-        let used = TOOLBAR + 1 + 2 * PAGE_PADDING.0 + BANNER + 2 * HEADING_HEIGHT + CARD_HEIGHT;
-        let rows = ((self.size.1 - used + LIST_GAP) / (LIST_ROW + LIST_GAP)).max(0) as usize;
-        let newest: Vec<String> = catalog
-            .recently_updated(1 + CARDS + 2 * rows)
-            .into_iter()
-            .filter_map(|i| catalog.apps().get(i).map(|a| a.id.clone()))
-            .collect();
-        let mut ids = newest.into_iter();
-        if let Some(id) = ids.next() {
-            self.banner(page, &id, width);
-        }
-        let cards: Vec<String> = ids.by_ref().take(CARDS).collect();
-        if !cards.is_empty() {
-            self.heading(page, "New and updated");
-            let row = self.ui.add(
-                page,
-                Node::row()
-                    .width(Size::Flex(1))
-                    .spacing(CARD_GAP)
-                    .named("New and updated")
-                    .group(),
-            );
-            let card_w = (width - (CARDS as i32 - 1) * CARD_GAP) / CARDS as i32;
-            for id in &cards {
-                self.card(row, id, card_w.max(1));
-            }
-        }
-        let rows: Vec<String> = ids.collect();
-        if !rows.is_empty() {
-            self.heading(page, "More new releases");
-            let grid = self.ui.add(
-                page,
-                Node::row()
-                    .width(Size::Flex(1))
-                    .spacing(34)
-                    .named("More new releases")
-                    .group(),
-            );
-            let half = rows.len().div_ceil(2);
-            for column in rows.chunks(half.max(1)) {
-                let col = self
-                    .ui
-                    .add(grid, Node::column().width(Size::Flex(1)).spacing(LIST_GAP));
-                for id in column {
-                    self.list_row(col, id);
-                }
-            }
-        }
-    }
-
-    fn banner(&mut self, page: NodeId, id: &str, width: i32) {
-        let listing = self.listing(id).cloned();
-        // A narrow page leaves the picture out, so the text and its buttons keep their
-        // room (and the right padding is the left's).
-        let pictured = width >= BANNER_PICTURED;
-        let banner = self.ui.add(
-            page,
-            Node::row()
-                .width(Size::Flex(1))
-                .height(Size::Fixed(BANNER))
-                .radius(BANNER_RADIUS)
-                .fill(Paint::AccentAt(16))
-                .ring(Paint::Hairline, 1.0)
-                .padding(insets(0, if pictured { 118 } else { 34 }, 0, 34))
-                .spacing(34)
-                .align(Align::Center),
-        );
-        let text = self
-            .ui
-            .add(banner, Node::column().width(Size::Flex(1)).spacing(8));
-        self.ui.add(
-            text,
-            Node::label("Recently updated")
-                .text_style(TextStyle::HEADER)
-                .level(TextLevel::Secondary),
-        );
-        if let Some(l) = &listing {
-            self.ui.add(
-                text,
-                Node::label(Text::Client(l.name.clone())).text_style(TextStyle::DISPLAY),
-            );
-            self.ui.add(
-                text,
-                Node::label(Text::Client(l.summary.clone()))
-                    .text_style(TextStyle::BODY)
-                    .level(TextLevel::Secondary),
-            );
-        }
-        let buttons = self
-            .ui
-            .add(text, Node::row().spacing(8).padding(insets(13, 0, 0, 0)));
-        self.pill(buttons, id, true);
-        let details = self.ui.add(
-            buttons,
-            Node::row()
-                .height(Size::Fixed(BIG))
-                .padding(insets(0, 21, 0, 21))
-                .align(Align::Center)
-                .radius(BIG as f32 / 2.0)
-                .fill(Paint::Overlay(Overlay::Strong))
-                .pressable(match &listing {
-                    Some(l) => Text::Client(l.name.prefixed("See details of")),
-                    None => Text::from("See details"),
-                }),
-        );
-        self.ui.add(
-            details,
-            Node::label("See details").text_style(TextStyle::CLOCK),
-        );
-        self.targets
-            .push((details, Target::Go(Page::App(id.to_owned()))));
-        if pictured {
-            let icon = self.app_icon(listing.as_ref());
-            self.ui.add(banner, Node::icon(icon).icon_size(BANNER_ICON));
-        }
-    }
-
-    fn card(&mut self, parent: NodeId, id: &str, width: i32) {
-        let listing = self.listing(id).cloned();
-        let name = listing
-            .as_ref()
-            .map(|l| Text::Client(l.name.clone()))
-            .unwrap_or_else(|| Text::from(id.to_owned()));
-        let card = self.ui.add(
-            parent,
-            Node::column()
-                .width(Size::Fixed(width))
-                .padding(Insets::all(CARD_PADDING))
-                .spacing(CARD_GAP)
-                .radius(CARD_RADIUS)
-                .fill(Paint::Surface(Surface::Raised))
-                .ring(Paint::Hairline, 1.0),
-        );
-        let head = self.ui.add(
-            card,
-            Node::row()
-                .width(Size::Flex(1))
-                .spacing(13)
-                .align(Align::Center)
-                .pressable(name.clone()),
-        );
-        self.targets
-            .push((head, Target::Go(Page::App(id.to_owned()))));
-        let icon = self.app_icon(listing.as_ref());
-        self.ui.add(head, Node::icon(icon).icon_size(CARD_ICON));
-        let names = self
-            .ui
-            .add(head, Node::column().width(Size::Flex(1)).spacing(2));
-        self.ui
-            .add(names, Node::label(name).text_style(TextStyle::SUBTITLE));
-        if let Some(c) = listing.as_ref().and_then(|l| l.categories.first()) {
-            self.ui
-                .add(names, Node::label(c.title()).level(TextLevel::Secondary));
-        }
-        if let Some(l) = &listing {
-            let lines = self
-                .ui
-                .wrap(&l.summary, TextStyle::SMALL, width - 2 * CARD_PADDING, 2);
-            let block = self.ui.add(
-                card,
-                Node::column().width(Size::Flex(1)).height(Size::Fixed(39)),
-            );
-            for line in lines {
-                self.ui
-                    .add(block, Node::label(line).level(TextLevel::Secondary));
-            }
-        }
-        let foot = self
-            .ui
-            .add(card, Node::row().width(Size::Flex(1)).align(Align::Center));
-        let verified = listing.as_ref().is_some_and(|l| l.verified);
-        match self.stars_of(listing.as_ref()) {
-            Some(stars) => {
-                let rating = self.ui.add(foot, Node::row().width(Size::Flex(1)));
-                self.rating_badge(rating, &stars);
-            }
-            None => {
-                self.ui.add(
-                    foot,
-                    Node::label(if verified { "Verified" } else { "" })
-                        .level(TextLevel::Tertiary)
-                        .width(Size::Flex(1)),
-                );
-            }
-        }
-        self.pill(foot, id, false);
-    }
-
-    fn list_row(&mut self, parent: NodeId, id: &str) {
-        let listing = self.listing(id).cloned();
-        let name = listing
-            .as_ref()
-            .map(|l| Text::Client(l.name.clone()))
-            .unwrap_or_else(|| Text::from(id.to_owned()));
-        let row = self.ui.add(
-            parent,
-            Node::row()
-                .width(Size::Flex(1))
-                .height(Size::Fixed(LIST_ROW))
-                .padding(insets(0, 8, 0, 8))
-                .spacing(13)
-                .align(Align::Center)
-                .radius(CARD_RADIUS),
-        );
-        let open = self.ui.add(
-            row,
-            Node::row()
-                .width(Size::Flex(1))
-                .height(Size::Flex(1))
-                .spacing(13)
-                .align(Align::Center)
-                .pressable(name.clone()),
-        );
-        self.targets
-            .push((open, Target::Go(Page::App(id.to_owned()))));
-        let icon = self.app_icon(listing.as_ref());
-        self.ui.add(open, Node::icon(icon).icon_size(LIST_ICON));
-        let text = self
-            .ui
-            .add(open, Node::column().width(Size::Flex(1)).spacing(2));
-        self.ui
-            .add(text, Node::label(name).text_style(TextStyle::HEADER));
-        let detail = match &listing {
-            Some(l) => Text::Client(l.summary.clone()),
-            None => match self.installed.get(id) {
-                Some(v) if !v.is_empty() => Text::Client(v.prefixed("Version")),
-                _ => Text::from(""),
-            },
-        };
-        self.ui
-            .add(text, Node::label(detail).level(TextLevel::Secondary));
-        if let Some(stars) = self.stars_of(listing.as_ref()) {
-            self.rating_badge(row, &stars);
-        }
-        self.pill(row, id, false);
-    }
-
-    fn build_list(&mut self, page: NodeId, title: &'static str) {
-        let ids = self.listed();
-        let head = self.ui.add(
-            page,
-            Node::row()
-                .width(Size::Flex(1))
-                .height(Size::Fixed(BUTTON))
-                .spacing(13)
-                .align(Align::Center),
-        );
-        self.ui.add(
-            head,
-            Node::label(title)
-                .text_style(TextStyle::TITLE)
-                .width(Size::Flex(1)),
-        );
-        if self.page == Page::Updates && !self.updates.is_empty() && self.idle() {
-            let all = self.ui.add(head, Node::button("Update all").accent());
-            self.targets.push((all, Target::UpdateAll));
-        }
-        if self.page == Page::Updates
-            && let Some((None, percent)) = &self.job
-        {
-            let text = match percent {
-                Some(p) => format!("Updating\u{2026} {p}%"),
-                None => "Updating\u{2026}".to_owned(),
-            };
-            self.ui
-                .add(head, Node::label(text).level(TextLevel::Secondary));
-            let cancel = self.ui.add(head, Node::button("Cancel"));
-            self.targets.push((cancel, Target::Cancel));
-        }
-        self.ui.add(page, space(13));
-        if ids.is_empty() {
-            let text = match self.page {
-                Page::Updates => "Everything is up to date.",
-                Page::Installed => "No apps installed from Flathub yet.",
-                Page::Search if self.search.trim().is_empty() => "Type to search.",
-                _ => "Nothing found.",
-            };
-            self.ui
-                .add(page, Node::label(text).level(TextLevel::Secondary));
-            return;
-        }
-        let fit = self.rows_fitting();
-        let top = self.top.min(ids.len().saturating_sub(fit));
-        let list = self.ui.add(
-            page,
-            Node::column()
-                .width(Size::Flex(1))
-                .spacing(LIST_GAP)
-                .named(title)
-                .group(),
-        );
-        for id in ids.iter().skip(top).take(fit) {
-            self.list_row(list, id);
-        }
-        if ids.len() > fit {
-            self.ui.add(page, space(8));
-            self.ui.add(
-                page,
-                Node::label(format!(
-                    "{} to {} of {}",
-                    top + 1,
-                    (top + fit).min(ids.len()),
-                    ids.len()
-                ))
-                .level(TextLevel::Tertiary),
-            );
-        }
-    }
-
-    fn chip(&mut self, parent: NodeId, text: impl Into<sash_ui::Text>, accent: bool) {
-        let chip = self.ui.add(
-            parent,
-            Node::row()
-                .height(Size::Fixed(CHIP))
-                .padding(insets(0, 10, 0, 10))
-                .align(Align::Center)
-                .radius(13.0)
-                .fill(if accent {
-                    Paint::AccentAt(20)
-                } else {
-                    Paint::Overlay(Overlay::Pressed)
-                }),
-        );
-        self.ui.add(
-            chip,
-            Node::label(text).level(if accent {
-                TextLevel::Accent
-            } else {
-                TextLevel::Secondary
-            }),
-        );
-    }
-
-    /// The facts row's first cell (online): the average and a star, how many rated.
-    fn rating_fact(&mut self, parent: NodeId, listing: Option<&Listing>) {
-        let cell = self.ui.add(
-            parent,
-            Node::column()
-                .width(Size::Flex(1))
-                .padding(insets(0, 21, 0, 21))
-                .spacing(2),
-        );
-        self.ui
-            .add(cell, Node::label("Rating").level(TextLevel::Secondary));
-        let value = self
-            .ui
-            .add(cell, Node::row().spacing(6).align(Align::Center));
-        let stars = self.stars_of(listing);
-        let (text, note) = match (&self.ratings, stars.and_then(|s| s.average())) {
-            (_, Some(average)) => (
-                format!("{average:.1}"),
-                count_text(stars.map_or(0, |s| s.total())),
-            ),
-            (Fetched::Waiting, _) => ("\u{2026}".into(), "from odrs.gnome.org".into()),
-            (Fetched::Failed, _) => ("Not known".into(), "could not be fetched".into()),
-            (Fetched::Got(_), None) => ("None yet".into(), "no ratings".into()),
-        };
-        self.ui
-            .add(value, Node::label(text).text_style(TextStyle::TITLE));
-        if stars.is_some() {
-            let star = self.symbol(Symbol::Star);
-            self.ui.add(
-                value,
-                Node::icon(star)
-                    .icon_size(STAR)
-                    .level(self.star_level(true)),
-            );
-        }
-        self.ui
-            .add(cell, Node::label(note).level(TextLevel::Tertiary));
-    }
-
-    /// The screenshots that fit in one row, 390 x 244, each opening it large.
-    fn shot_row(&mut self, page: NodeId, shots: &[String], width: i32, height: i32) {
-        let row = self.ui.add(
-            page,
-            Node::row()
-                .spacing(13)
-                .padding(insets(SECTION_GAP, 0, 0, 0))
-                .group(),
-        );
-        let shot_width = height * SHOT.0 / SHOT.1;
-        let fit = ((width + 13) / (shot_width + 13)).max(1) as usize;
-        let count = shots.len();
-        for (i, url) in shots.iter().enumerate().take(fit) {
-            let name = format!("Screenshot {} of {count}", i + 1);
-            let tile = self.shot_plate(row, url, (shot_width, height), Some(name));
-            self.targets.push((tile, Target::Shot(i)));
-        }
-    }
-
-    /// One screenshot on its plate (the raised surface, a white 8% ring); pressable
-    /// when named.
-    fn shot_plate(
-        &mut self,
-        parent: NodeId,
-        url: &str,
-        size: (i32, i32),
-        name: Option<String>,
-    ) -> NodeId {
-        let mut plate = Node::row()
-            .width(Size::Fixed(size.0))
-            .height(Size::Fixed(size.1))
-            .radius(SHOT_RADIUS)
-            .fill(Paint::Surface(Surface::Raised))
-            .ring(Paint::Overlay(Overlay::Pressed), 1.0)
-            .align(Align::Center);
-        if let Some(name) = name {
-            plate = plate.pressable(Text::from(name));
-        }
-        let note = match self.shots.get(url) {
-            Some(Fetched::Got(picture)) => {
-                plate = plate.picture(picture.clone() as Rc<dyn sash_ui::tree::PictureSource>);
-                None
-            }
-            Some(Fetched::Failed) => Some("Not available"),
-            _ => None,
-        };
-        let id = self.ui.add(parent, plate);
-        if let Some(note) = note {
-            let middle = self
-                .ui
-                .add(id, Node::column().width(Size::Flex(1)).align(Align::Center));
-            self.ui
-                .add(middle, Node::label(note).level(TextLevel::Tertiary));
-        }
-        id
-    }
-
-    /// One screenshot as large as the page allows, with Back, Previous and Next
-    /// (PROPOSAL: the mockup has no large view).
-    fn shot_viewer(&mut self, page: NodeId, shots: &[String], i: usize, width: i32) {
-        let bar = self.ui.add(
-            page,
-            Node::row()
-                .width(Size::Flex(1))
-                .spacing(8)
-                .align(Align::Center)
-                .padding(insets(SECTION_GAP, 0, 13, 0)),
-        );
-        let back = self.ui.add(
-            bar,
-            Node::button("Back to details").with_icon(self.symbol(Symbol::ChevronLeft)),
-        );
-        self.targets.push((back, Target::Details));
-        self.ui.add(
-            bar,
-            Node::label(format!("{} of {}", i + 1, shots.len()))
-                .level(TextLevel::Tertiary)
-                .width(Size::Flex(1)),
-        );
-        let previous = self.ui.add(
-            bar,
-            Node::button("Previous")
-                .with_icon(self.symbol(Symbol::Back))
-                .disabled(i == 0)
-                .named("Previous screenshot"),
-        );
-        self.targets
-            .push((previous, Target::Shot(i.saturating_sub(1))));
-        let next = self.ui.add(
-            bar,
-            Node::button("Next")
-                .with_icon(self.symbol(Symbol::Forward))
-                .disabled(i + 1 >= shots.len())
-                .named("Next screenshot"),
-        );
-        self.targets
-            .push((next, Target::Shot((i + 1).min(shots.len() - 1))));
-        let room = self.size.1
-            - TOOLBAR
-            - 1
-            - 2 * PAGE_PADDING.0
-            - DETAILS_TALL
-            - (SECTION_GAP + BUTTON + 13);
-        let height = room.min(width * 10 / 16).max(SHOT_LEAST);
-        let url = shots[i].clone();
-        self.shot_plate(page, &url, (width, height), None);
-    }
-
-    /// The ratings card (mockup 16; no "Write a review"): the average, five stars, a
-    /// bar per star; under them the newest reviews (PROPOSAL) and where they are from.
-    fn ratings_card(
-        &mut self,
-        parent: NodeId,
-        listing: Option<&Listing>,
-        id: &str,
-        compact: bool,
-        shots: usize,
-    ) {
-        let card = self.ui.add(
-            parent,
-            Node::column()
-                .width(Size::Flex(1))
-                .padding(Insets::all(RATINGS_PADDING))
-                .radius(CARD_RADIUS)
-                .fill(Paint::Surface(Surface::Raised))
-                .ring(Paint::Hairline, 1.0),
-        );
-        // The head is 23 high as CARD_TALL counts it (the subtitle's line is 24: the
-        // card was a pixel taller than the page has room for).
-        let head = self.ui.add(
-            card,
-            Node::row()
-                .width(Size::Flex(1))
-                .height(if compact {
-                    Size::Content
-                } else {
-                    Size::Fixed(23)
-                })
-                .align(Align::Center),
-        );
-        self.ui.add(
-            head,
-            Node::label("Ratings")
-                .text_style(TextStyle::SUBTITLE)
-                .width(Size::Flex(1)),
-        );
-        let stars = self.stars_of(listing);
-        if compact {
-            if let Some(s) = stars.filter(|s| s.average().is_some()) {
-                let average = s.average().unwrap_or(0.0);
-                let line = self
-                    .ui
-                    .add(head, Node::row().spacing(8).align(Align::Center));
-                self.ui.add(
-                    line,
-                    Node::label(format!("{average:.1}")).text_style(TextStyle::SUBTITLE),
-                );
-                self.star_row(line, average.round() as u8, rating_name(&s));
-            }
-        } else if let Some(s) = &stars {
-            self.ui.add(
-                head,
-                Node::label(count_text(s.total())).level(TextLevel::Tertiary),
-            );
-        }
-        match (stars, &self.ratings) {
-            _ if compact => {}
-            (Some(s), _) if s.average().is_some() => {
-                let average = s.average().unwrap_or(0.0);
-                let body = self.ui.add(
-                    card,
-                    Node::row()
-                        .width(Size::Flex(1))
-                        .spacing(21)
-                        .align(Align::Center)
-                        .padding(insets(13, 0, 0, 0)),
-                );
-                let left = self.ui.add(
-                    body,
-                    Node::column()
-                        .width(Size::Fixed(STARS_WIDTH))
-                        .spacing(5)
-                        .align(Align::Center),
-                );
-                self.ui.add(
-                    left,
-                    Node::label(format!("{average:.1}")).text_style(TextStyle::DISPLAY),
-                );
-                self.star_row(left, average.round() as u8, rating_name(&s));
-                let bars = self.ui.add(body, Node::column().width(Size::Flex(1)));
-                let shares = s.shares();
-                for n in (1..=5usize).rev() {
-                    let line = self.ui.add(
-                        bars,
-                        Node::row()
-                            .height(Size::Fixed(BAR_ROW))
-                            .spacing(8)
-                            .align(Align::Center),
-                    );
-                    self.ui.add(
-                        line,
-                        Node::label(n.to_string())
-                            .level(TextLevel::Secondary)
-                            .width(Size::Fixed(8)),
-                    );
-                    let track = self.ui.add(
-                        line,
-                        Node::row()
-                            .width(Size::Fixed(BAR_WIDTH))
-                            .height(Size::Fixed(BAR))
-                            .radius(BAR_RADIUS)
-                            .fill(Paint::Overlay(Overlay::Strong)),
-                    );
-                    let filled = (BAR_WIDTH as f32 * shares[n - 1]).round() as i32;
-                    if filled > 0 {
-                        self.ui.add(
-                            track,
-                            Node::row()
-                                .width(Size::Fixed(filled.max(BAR)))
-                                .height(Size::Fixed(BAR))
-                                .radius(BAR_RADIUS)
-                                .fill(Paint::Token(self.theme.tokens.star)),
-                        );
-                    }
-                }
-            }
-            (_, Fetched::Waiting) => self.card_note(card, "Reading ratings\u{2026}"),
-            (_, Fetched::Failed) => self.card_note(card, "Ratings could not be fetched."),
-            _ => self.card_note(card, "No ratings yet."),
-        }
-
-        // In the place of the mockup's "Write a review" (no writing reviews): the
-        // reviews, opened in the page; on a short window the screenshots too.
-        self.ui.add(card, space(16));
-        let buttons = self
-            .ui
-            .add(card, Node::row().width(Size::Flex(1)).spacing(8));
-        if compact && shots > 0 {
-            self.card_button(
-                buttons,
-                format!("{shots} screenshots"),
-                "Show screenshots",
-                Target::Shot(0),
-                true,
-            );
-        }
-        let (label, enabled): (String, bool) = match self.reviews.get(id) {
-            Some(Fetched::Got(r)) if r.len() == 1 => ("Read 1 review".into(), true),
-            Some(Fetched::Got(r)) if !r.is_empty() => (format!("Read {} reviews", r.len()), true),
-            Some(Fetched::Got(_)) => ("No reviews yet".into(), false),
-            Some(Fetched::Failed) => ("Reviews could not be fetched".into(), false),
-            _ => ("Reading reviews\u{2026}".into(), false),
-        };
-        self.card_button(buttons, label, "Read reviews", Target::Reviews(0), enabled);
-    }
-
-    /// The card's button (mockup 16's "Write a review": 34 high, radius 8, white 8%,
-    /// 13/500, centred).
-    fn card_button(
-        &mut self,
-        parent: NodeId,
-        label: String,
-        name: &'static str,
-        target: Target,
-        enabled: bool,
-    ) {
-        let button = self.ui.add(
-            parent,
-            Node::row()
-                .width(Size::Flex(1))
-                .height(Size::Fixed(BUTTON))
-                .radius(RADIUS)
-                .fill(Paint::Overlay(Overlay::Pressed))
-                .align(Align::Center)
-                .pressable(Text::from(name))
-                .disabled(!enabled),
-        );
-        let middle = self.ui.add(
-            button,
-            Node::column().width(Size::Flex(1)).align(Align::Center),
-        );
-        self.ui.add(
-            middle,
-            Node::label(label).text_style(sash_ui::tree::TextStyle::LABEL),
-        );
-        self.targets.push((button, target));
-    }
-
-    /// The app's reviews in the page (PROPOSAL; read only, newest as the service sends
-    /// them), as many as fit, with Back, Previous and Next.
-    fn reviews_view(&mut self, page: NodeId, id: &str, first: usize) {
-        let reviews = match self.reviews.get(id) {
-            Some(Fetched::Got(r)) => r.clone(),
-            _ => Rc::new(Vec::new()),
-        };
-        let room = self.size.1
-            - TOOLBAR
-            - 1
-            - 2 * PAGE_PADDING.0
-            - DETAILS_TALL
-            - (SECTION_GAP + BUTTON + 13)
-            - 31;
-        let fit = ((room / REVIEW_TALL).max(1) as usize).min(reviews.len().max(1));
-        let first = first.min(reviews.len().saturating_sub(1));
-        let bar = self.ui.add(
-            page,
-            Node::row()
-                .width(Size::Flex(1))
-                .spacing(8)
-                .align(Align::Center)
-                .padding(insets(SECTION_GAP, 0, 13, 0)),
-        );
-        let back = self.ui.add(
-            bar,
-            Node::button("Back to details").with_icon(self.symbol(Symbol::ChevronLeft)),
-        );
-        self.targets.push((back, Target::Details));
-        let shown_to = (first + fit).min(reviews.len());
-        self.ui.add(
-            bar,
-            Node::label(if reviews.is_empty() {
-                "No reviews".to_owned()
-            } else {
-                format!("{} to {} of {}", first + 1, shown_to, reviews.len())
-            })
-            .level(TextLevel::Tertiary)
-            .width(Size::Flex(1)),
-        );
-        let previous = self.ui.add(
-            bar,
-            Node::button("Previous")
-                .with_icon(self.symbol(Symbol::Back))
-                .disabled(first == 0)
-                .named("Previous reviews"),
-        );
-        self.targets
-            .push((previous, Target::Reviews(first.saturating_sub(fit))));
-        let next = self.ui.add(
-            bar,
-            Node::button("Next")
-                .with_icon(self.symbol(Symbol::Forward))
-                .disabled(shown_to >= reviews.len())
-                .named("Next reviews"),
-        );
-        self.targets.push((next, Target::Reviews(shown_to)));
-        let width = (self.size.0 - self.side_width() - 2 * PAGE_PADDING.1).min(PAGE_MAX);
-        let list = self.ui.add(page, Node::column().width(Size::Flex(1)));
-        for review in reviews.iter().skip(first).take(fit) {
-            self.review(list, review, width);
-        }
-        self.ui.add(page, space(8));
-        self.ui.add(
-            page,
-            Node::label("Reviews from odrs.gnome.org, written by people who use the app.")
-                .level(TextLevel::Tertiary),
-        );
-    }
-
-    fn card_note(&mut self, card: NodeId, text: &'static str) {
-        self.ui.add(card, space(8));
-        self.ui
-            .add(card, Node::label(text).level(TextLevel::Secondary));
-    }
-
-    /// One review: its stars and summary, the text (at most REVIEW_LINES lines), who
-    /// and when.
-    fn review(&mut self, card: NodeId, review: &Review, width: i32) {
-        let head = self.ui.add(
-            card,
-            Node::row()
-                .width(Size::Flex(1))
-                .spacing(8)
-                .align(Align::Center),
-        );
-        let name = format!("{} out of 5 stars", review.stars);
-        self.star_row(head, review.stars, name);
-        if !review.summary.is_empty() {
-            self.ui.add(
-                head,
-                Node::label(Text::Client(review.summary.clone()))
-                    .text_style(TextStyle::HEADER)
-                    .width(Size::Flex(1)),
-            );
-        }
-        let block = self.ui.add(card, Node::column().width(Size::Flex(1)));
-        for line in self
-            .ui
-            .wrap(&review.text, TextStyle::SMALL, width, REVIEW_LINES)
-        {
-            self.ui
-                .add(block, Node::label(line).level(TextLevel::Secondary));
-        }
-        let when = review.date.and_then(short_date);
-        let by: Text = match (&review.author, when) {
-            (Some(a), Some(w)) => Text::Client(a.suffixed(&format!(" \u{b7} {w}"))),
-            (Some(a), None) => Text::Client(a.clone()),
-            (None, Some(w)) => Text::from(w),
-            (None, None) => Text::from(""),
-        };
-        self.ui
-            .add(card, Node::label(by).level(TextLevel::Tertiary));
-        self.ui.add(card, space(21));
-    }
-
-    /// A star and the average ("★ 4.6", 13 px at the secondary level), named for
-    /// assistive technologies.
-    fn rating_badge(&mut self, parent: NodeId, stars: &Stars) {
-        let Some(average) = stars.average() else {
-            return;
-        };
-        let badge = self.ui.add(
-            parent,
-            Node::row()
-                .spacing(4)
-                .align(Align::Center)
-                .named(rating_name(stars)),
-        );
-        let star = self.symbol(Symbol::Star);
-        self.ui.add(
-            badge,
-            Node::icon(star)
-                .icon_size(STAR)
-                .level(self.star_level(true)),
-        );
-        self.ui.add(
-            badge,
-            Node::label(format!("{average:.1}")).level(TextLevel::Secondary),
-        );
-    }
-
-    /// Five stars, `filled` of them in the star colour.
-    fn star_row(&mut self, parent: NodeId, filled: u8, name: String) {
-        let row = self
-            .ui
-            .add(parent, Node::row().spacing(STAR_GAP).named(name));
-        for n in 0..5u8 {
-            let star = self.symbol(Symbol::Star);
-            self.ui.add(
-                row,
-                Node::icon(star)
-                    .icon_size(STAR)
-                    .level(self.star_level(n < filled)),
-            );
-        }
-    }
-
-    fn fact(&mut self, parent: NodeId, label: &'static str, value: sash_ui::Text, note: &str) {
-        let cell = self.ui.add(
-            parent,
-            Node::column()
-                .width(Size::Flex(1))
-                .padding(insets(0, 21, 0, 21))
-                .spacing(2),
-        );
-        self.ui
-            .add(cell, Node::label(label).level(TextLevel::Secondary));
-        self.ui
-            .add(cell, Node::label(value).text_style(TextStyle::TITLE));
-        self.ui.add(
-            cell,
-            Node::label(note.to_owned()).level(TextLevel::Tertiary),
-        );
-    }
-
-    fn build_app(&mut self, page: NodeId, id: &str) {
-        let listing = self.listing(id).cloned();
-        let head = self.ui.add(
-            page,
-            Node::row()
-                .width(Size::Flex(1))
-                .spacing(21)
-                .align(Align::Center),
-        );
-        let icon = self.app_icon(listing.as_ref());
-        self.ui.add(head, Node::icon(icon).icon_size(APP_ICON));
-        let names = self
-            .ui
-            .add(head, Node::column().width(Size::Flex(1)).spacing(2));
-        let name = listing
-            .as_ref()
-            .map(|l| Text::Client(l.name.clone()))
-            .unwrap_or_else(|| Text::from(id.to_owned()));
-        self.ui
-            .add(names, Node::label(name).text_style(TextStyle::DISPLAY));
-        if let Some(d) = listing.as_ref().and_then(|l| l.developer.clone()) {
-            self.ui.add(
-                names,
-                Node::label(Text::Client(d))
-                    .text_style(TextStyle::BODY)
-                    .level(TextLevel::Secondary),
-            );
-        }
-        let chips = self
-            .ui
-            .add(names, Node::row().spacing(8).padding(insets(8, 0, 0, 0)));
-        if let Some(l) = &listing {
-            if l.verified {
-                self.chip(chips, "Verified", true);
-            }
-            if let Some(c) = l.categories.first() {
-                self.chip(chips, c.title(), false);
-            }
-            if l.free {
-                self.chip(chips, "Free and open source", false);
-            }
-        }
-        let action = self
-            .ui
-            .add(head, Node::column().spacing(8).align(Align::End));
-        let buttons = self.ui.add(action, Node::row().spacing(8));
-        let installed = self.installed.contains_key(id);
-        let busy = self
-            .job
-            .as_ref()
-            .is_some_and(|(j, _)| j.as_deref() == Some(id));
-        if busy {
-            let cancel = self.ui.add(buttons, Node::button("Cancel"));
-            self.targets.push((cancel, Target::Cancel));
-        } else if installed && !self.queued.iter().any(|q| q.as_deref() == Some(id)) {
-            let remove = self.ui.add(buttons, Node::button("Remove"));
-            self.targets.push((remove, Target::Remove(id.to_owned())));
-        }
-        self.pill(buttons, id, true);
-        let under: Text = match &self.note {
-            Some((n, text)) if n == id => Text::from(*text),
-            _ if installed => match self.installed.get(id) {
-                Some(v) if !v.is_empty() => Text::Client(v.prefixed("Installed, version")),
-                _ => Text::from("Installed"),
-            },
-            _ => Text::from("For you only, from Flathub"),
-        };
-        self.ui
-            .add(action, Node::label(under).level(TextLevel::Tertiary));
-
-        // Facts.
-        let facts = self.ui.add(
-            page,
-            Node::row()
-                .width(Size::Flex(1))
-                .padding(insets(SECTION_GAP, 0, 0, 0)),
-        );
-        let online = self.online_shown();
-        if online {
-            self.rating_fact(facts, listing.as_ref());
-            self.ui.add(facts, vline());
-        }
-        let licence = listing
-            .as_ref()
-            .and_then(|l| l.license.clone())
-            .map(Text::Client)
-            .unwrap_or_else(|| Text::from("Unknown"));
-        let free = listing.as_ref().is_some_and(|l| l.free);
-        self.fact(
-            facts,
-            "Licence",
-            licence,
-            if free { "open source" } else { "" },
-        );
-        self.ui.add(facts, vline());
-        self.fact(facts, "Source", Text::from("Flathub"), "sandboxed");
-        self.ui.add(facts, vline());
-        // None: not read yet; Some(None): flatpak could not read it.
-        let permissions = self.permissions.get(id).cloned();
-        let offline = match &permissions {
-            Some(Some(p)) if p.works_offline() => "Yes",
-            Some(Some(_)) => "No",
-            Some(None) => "Not known",
-            None => "\u{2026}",
-        };
-        self.fact(
-            facts,
-            "Works offline",
-            Text::from(offline),
-            "from its permissions",
-        );
-
-        let width = (self.size.0 - self.side_width() - 2 * PAGE_PADDING.1).min(PAGE_MAX);
-        let shots: Vec<String> = listing
-            .as_ref()
-            .filter(|_| online)
-            .map(|l| l.screenshots.clone())
-            .unwrap_or_default();
-        if let Some(i) = self.viewing.filter(|i| *i < shots.len()) {
-            self.shot_viewer(page, &shots, i, width);
-            return;
-        }
-        if online && let Some(first) = self.reading {
-            self.reviews_view(page, id, first);
-            return;
-        }
-        // What is left under the facts: the screenshots take what the card (or About and
-        // Permissions) do not need, between SHOT_LEAST and their full height.
-        let under = self.size.1 - TOOLBAR - 1 - 2 * PAGE_PADDING.0 - DETAILS_TALL;
-        let below = SECTION_GAP
-            + if online {
-                CARD_TALL
-            } else {
-                2 * HEADING_HEIGHT + 2 * 31 + CHIP
-            };
-        // A short window has no room for the screenshots and the full card: the card is
-        // compact and opens the screenshots instead.
-        let compact = online
-            && under
-                < below
-                    + if shots.is_empty() {
-                        0
-                    } else {
-                        SECTION_GAP + SHOT_LEAST
-                    };
-        let row_shown = !shots.is_empty() && !compact;
-        let shot_height = (under - SECTION_GAP - below).clamp(SHOT_LEAST, SHOT.1);
-        if row_shown {
-            self.shot_row(page, &shots, width, shot_height);
-        }
-
-        // About and permissions, and beside them (online) the ratings card.
-        let (left, text_width) = if online {
-            let row = self.ui.add(
-                page,
-                Node::row()
-                    .width(Size::Flex(1))
-                    .spacing(34)
-                    .align(Align::Start),
-            );
-            let left = self.ui.add(row, Node::column().width(Size::Flex(1)));
-            let card = self.ui.add(
-                row,
-                Node::column()
-                    .width(Size::Fixed(RATINGS_CARD))
-                    .padding(insets(SECTION_GAP, 0, 0, 0)),
-            );
-            self.ratings_card(card, listing.as_ref(), id, compact, shots.len());
-            (left, width - RATINGS_CARD - 34)
-        } else {
-            (page, width)
-        };
-        if let Some(l) = &listing {
-            // As many lines as fit above Permissions (at most 9; a 17 px line and its
-            // 8 px gap).
-            let room = under
-                - if row_shown {
-                    SECTION_GAP + shot_height
-                } else {
-                    0
-                }
-                - 2 * HEADING_HEIGHT
-                - CHIP;
-            let most = (room / 31).clamp(2, 9) as usize;
-            self.heading(left, "About");
-            let about = self
-                .ui
-                .add(left, Node::column().width(Size::Flex(1)).spacing(8));
-            let mut lines = 0;
-            'paragraphs: for paragraph in &l.description {
-                let wrapped = self.ui.wrap(paragraph, TextStyle::BODY, text_width, 4);
-                for line in wrapped {
-                    lines += 1;
-                    if lines > most {
-                        break 'paragraphs;
-                    }
-                    self.ui.add(
-                        about,
-                        Node::label(line)
-                            .text_style(TextStyle::BODY)
-                            .level(TextLevel::Secondary),
-                    );
-                }
-            }
-        }
-        self.heading(left, "Permissions");
-        let chips = self.ui.add(left, Node::row().spacing(8));
-        match &permissions {
-            Some(Some(p)) => {
-                for text in p.describe() {
-                    self.chip(chips, text, false);
-                }
-            }
-            Some(None) => self.chip(chips, "Not known", false),
-            None => self.chip(chips, "Reading\u{2026}", false),
-        }
-    }
-
-    // ---- Acting --------------------------------------------------------------------
-
-    pub fn react(&mut self, mut ctl: Option<&mut Ctl>) {
-        for event in self.ui.take_events() {
-            match event {
-                UiEvent::Activated(node) => {
-                    let Some(target) = self.target(node) else {
-                        continue;
-                    };
-                    self.focus_after = Some(target.clone());
-                    // Anything chosen while the sidebar shows over the page closes it
-                    // (a page from it, or a control of the toolbar).
-                    if target != Target::Sidebar && self.sidebar.close_over() {
-                        self.rebuild();
-                    }
-                    match target {
-                        Target::Sidebar => self.toggle_sidebar(),
-                        Target::Back => self.go_back(),
-                        Target::Forward => self.go_forward(),
-                        Target::Go(page) => self.go(page),
-                        Target::Search => {}
-                        Target::Install(id) => {
-                            self.queue(Request::Install(id.clone()), Some(id));
-                            self.rebuild();
-                        }
-                        Target::Remove(id) => {
-                            self.queue(Request::Remove(id.clone()), Some(id));
-                            self.rebuild();
-                        }
-                        Target::Update(id) => {
-                            self.queue(Request::Update(Some(id.clone())), Some(id));
-                            self.rebuild();
-                        }
-                        Target::UpdateAll => {
-                            self.queue(Request::Update(None), None);
-                            self.rebuild();
-                        }
-                        Target::Cancel => {
-                            if let Some(w) = &self.worker {
-                                w.send(Request::Cancel);
-                            }
-                        }
-                        Target::Shot(i) => {
-                            self.viewing = Some(i);
-                            self.rebuild();
-                        }
-                        Target::Reviews(first) => {
-                            self.reading = Some(first);
-                            self.rebuild();
-                        }
-                        Target::Details => {
-                            // Back on the details, the screenshot or the button that
-                            // opened the view keeps the focus.
-                            self.focus_after = match (self.viewing.take(), self.reading.take()) {
-                                (Some(i), _) => Some(Target::Shot(i)),
-                                (_, Some(_)) => Some(Target::Reviews(0)),
-                                _ => None,
-                            };
-                            self.rebuild();
-                        }
-                        Target::Open(id) => match ctl.as_deref_mut() {
-                            Some(ctl) => {
-                                self.opening = Some(id);
-                                ctl.token(OPEN_TAG, self.surface);
-                            }
-                            None => self.opened.push(id),
-                        },
-                    }
-                }
-                UiEvent::TextChanged(node) if Some(node) == self.search_field => {
-                    let text: String = self
-                        .ui
-                        .field_text(node)
-                        .unwrap_or_default()
-                        .chars()
-                        .take(128)
-                        .collect();
-                    // Rebuilding puts the text back in the field: not a change.
-                    if text == self.search {
-                        continue;
-                    }
-                    self.search = text;
-                    if self.page != Page::Search {
-                        self.back
-                            .push(std::mem::replace(&mut self.page, Page::Search));
-                        self.forward.clear();
-                    }
-                    self.top = 0;
-                    self.focus_after = Some(Target::Search);
-                    self.rebuild();
-                }
-                UiEvent::Escape => {
-                    if self.sidebar.close_over() {
-                        self.focus_after = Some(Target::Sidebar);
-                        self.rebuild();
-                    }
-                }
-                UiEvent::Scroll(dy) => self.scroll(dy),
-                _ => {}
-            }
-        }
-    }
-
-    /// Keys and presses the window answers before its widgets: Ctrl+B toggles the
-    /// sidebar wherever the focus is (in the search field it would type nothing); a
-    /// press on the page beside the sidebar shown over it closes it and reaches nothing.
-    /// Whether it was taken.
-    pub fn intercept(&mut self, input: &Input) -> bool {
-        match input {
-            Input::Shortcut('b') => {
-                self.toggle_sidebar();
-                true
-            }
-            Input::Pointer(Pointer::Press { x, y })
-                if self.sidebar.mode() == SidebarMode::Over
-                    && *x >= f64::from(SIDEBAR + 1)
-                    && *y >= f64::from(TOOLBAR + 1) =>
-            {
-                self.sidebar.close_over();
-                self.focus_after = Some(Target::Sidebar);
-                self.rebuild();
-                true
-            }
-            _ => false,
-        }
-    }
-
     /// The token for an open arrived: starts the app from its exported desktop file.
-    fn token(&mut self, token: String) {
+    fn open_app(&mut self, token: &str) {
         let Some(id) = self.opening.take() else {
             return;
         };
@@ -2663,7 +1726,26 @@ impl SoftwareApp {
             .as_deref()
             .and_then(|h| flatpak::desktop_entry(h, &id))
         {
-            sash_ui::apps::launch(&entry, Some(&token));
+            sash_ui::apps::launch(&entry, Some(token));
+        }
+    }
+
+    /// The token for a maker's website arrived: opens it in the default browser.
+    fn open_website(&mut self, token: &str) {
+        let Some(host) = self.website.take() else {
+            return;
+        };
+        if !self.launch {
+            self.opened.push(host);
+            return;
+        }
+        let apps = sash_ui::apps::Apps::scan();
+        let lists = sash_ui::recent_files::mimeapps_lists();
+        if let Some(entry) =
+            sash_ui::recent_files::default_app(&apps, "x-scheme-handler/https", &lists)
+                .and_then(|i| apps.entries.get(i))
+        {
+            sash_ui::apps::launch_with(entry, &[&format!("https://{host}/")], Some(token));
         }
     }
 
@@ -2684,6 +1766,10 @@ impl SoftwareApp {
         for reply in replies {
             self.reply(reply);
         }
+        if let Some(id) = self.restarting.take() {
+            self.opening = Some(id);
+            ctl.token(OPEN_TAG, self.surface);
+        }
         if self.closing && self.idle() {
             ctl.quit();
         }
@@ -2691,62 +1777,21 @@ impl SoftwareApp {
 
     /// A control by its accessible name (tests).
     pub fn control(&self, name: &str) -> Option<NodeId> {
-        self.ui
+        let named: Vec<NodeId> = self
+            .ui
             .semantics()
             .into_iter()
-            .find(|s| {
+            .filter(|s| {
                 s.name.is_some_and(|n| match n {
-                    sash_ui::Text::Own(o) => o == name,
-                    sash_ui::Text::Client(c) => *c == ClientText::new(name.as_bytes()),
+                    Text::Own(o) => o == name,
+                    Text::Client(c) => *c == ClientText::new(name.as_bytes()),
                 })
             })
             .map(|s| s.id)
-    }
-}
-
-use sash_ui::Text;
-
-/// "4.6 out of 5 stars, 276 ratings".
-fn rating_name(stars: &Stars) -> String {
-    format!(
-        "{:.1} out of 5 stars, {}",
-        stars.average().unwrap_or(0.0),
-        count_text(stars.total())
-    )
-}
-
-fn count_text(n: u32) -> String {
-    if n == 1 {
-        "1 rating".into()
-    } else {
-        format!("{n} ratings")
-    }
-}
-
-const MONTHS: [&str; 12] = [
-    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-];
-
-/// "7 Nov 2026", in local time.
-fn short_date(secs: u64) -> Option<String> {
-    let l = sash_ui::clock::local(i64::try_from(secs).ok()?)?;
-    Some(format!(
-        "{} {} {}",
-        l.day,
-        MONTHS.get(l.month as usize)?,
-        l.year
-    ))
-}
-
-fn category_symbol(c: Category) -> Symbol {
-    match c {
-        Category::Create => Symbol::Palette,
-        Category::Work => Symbol::FileText,
-        Category::Games => Symbol::App,
-        Category::Develop => Symbol::Keyboard,
-        Category::Internet => Symbol::Network,
-        Category::AudioVideo => Symbol::Volume,
-        Category::Utilities => Symbol::Sliders,
+            .collect();
+        // A control before a text that says the same.
+        let live = named.iter().find(|n| self.ui.tree().is_focusable(**n));
+        live.or(named.first()).copied()
     }
 }
 
@@ -2799,10 +1844,11 @@ impl App for SoftwareApp {
                 self.react(Some(ctl));
                 self.flush(ctl);
             }
-            Event::Token {
-                tag: OPEN_TAG,
-                token,
-            } => self.token(token),
+            Event::Token { tag, token } => match tag {
+                OPEN_TAG => self.open_app(&token),
+                WEB_TAG => self.open_website(&token),
+                _ => {}
+            },
             Event::Woken { tag } => {
                 if tag == CATALOG_WAKE {
                     self.catalog_loaded();
@@ -2851,10 +1897,18 @@ impl App for SoftwareApp {
 /// The app as main.rs starts it.
 pub fn system() -> SoftwareApp {
     let var = |k: &str| std::env::var(k).ok();
+    let absolute = |k: &str| {
+        std::env::var_os(k)
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+    };
+    let state =
+        absolute("XDG_STATE_HOME").or_else(|| absolute("HOME").map(|h| h.join(".local/state")));
     SoftwareApp::new(sash_ui::desktop::data_home(
         var("XDG_DATA_HOME").as_deref(),
         var("HOME").as_deref(),
     ))
+    .with_recents(state.map(|s| s.join("sash/recents")))
     .with_online(online::Config::real(
         sash_ui::desktop::session_software_cache(),
     ))

@@ -53,6 +53,9 @@ pub const MAX_SHOT_WIDTH: u32 = 1248;
 pub const SHOT_PREFIX: &str = "https://dl.flathub.org/";
 const MAX_URL: usize = 2048;
 const KEYWORD_BYTES: usize = 64;
+/// Paragraphs kept from the newest release's notes, and a screenshot caption's bytes.
+pub const MAX_NOTES: usize = 3;
+const MAX_CAPTION: usize = 160;
 /// Categories read per app.
 const MAX_CATEGORY_TAGS: usize = 32;
 
@@ -150,10 +153,10 @@ impl Category {
         match self {
             Category::Create => "Create",
             Category::Work => "Work",
-            Category::Games => "Games",
+            Category::Games => "Play",
             Category::Develop => "Develop",
             Category::Internet => "Internet",
-            Category::AudioVideo => "Audio and video",
+            Category::AudioVideo => "Listen and watch",
             Category::Utilities => "Utilities",
         }
     }
@@ -185,6 +188,156 @@ impl Category {
     }
 }
 
+impl Category {
+    /// The choices of a category's page besides All: a title and the freedesktop
+    /// categories it takes.
+    pub fn kinds(self) -> &'static [(&'static str, &'static [&'static str])] {
+        match self {
+            Category::Create => &[
+                (
+                    "Drawing",
+                    &["2DGraphics", "VectorGraphics", "RasterGraphics", "Art"],
+                ),
+                ("Photos", &["Photography", "Scanning"]),
+                ("Video", &["Video", "AudioVideoEditing"]),
+                ("3D", &["3DGraphics"]),
+            ],
+            Category::Work => &[
+                (
+                    "Writing",
+                    &["WordProcessor", "Publishing", "Dictionary", "Presentation"],
+                ),
+                (
+                    "Planning",
+                    &["Calendar", "ProjectManagement", "ContactManagement"],
+                ),
+                ("Money", &["Finance", "Spreadsheet"]),
+                ("Learning", &["Education", "Science", "Math"]),
+            ],
+            Category::Games => &[
+                ("Action", &["ActionGame", "ArcadeGame", "Shooter"]),
+                (
+                    "Puzzles",
+                    &["LogicGame", "BlocksGame", "BoardGame", "CardGame"],
+                ),
+                ("Adventure", &["AdventureGame", "RolePlaying"]),
+                ("Strategy", &["StrategyGame", "Simulation"]),
+                ("Emulators", &["Emulator"]),
+            ],
+            Category::Develop => &[
+                ("Editors", &["IDE", "TextEditor", "GUIDesigner"]),
+                ("Databases", &["Database"]),
+                ("Versions", &["RevisionControl"]),
+                ("Debugging", &["Debugger", "Profiling"]),
+            ],
+            Category::Internet => &[
+                ("Chat", CHAT),
+                ("Browsers", &["WebBrowser"]),
+                ("Mail and news", &["Email", "News", "Feed"]),
+                ("Sharing files", &["FileTransfer", "P2P"]),
+            ],
+            Category::AudioVideo => &[
+                ("Music", &["Music", "Player"]),
+                ("Video", &["Video", "TV"]),
+                (
+                    "Recording",
+                    &["Recorder", "AudioVideoEditing", "Mixer", "Midi"],
+                ),
+            ],
+            Category::Utilities => &[
+                (
+                    "Files",
+                    &["FileTools", "FileManager", "Archiving", "Filesystem"],
+                ),
+                ("Text", &["TextEditor", "TextTools"]),
+                ("System", &["System", "Monitor", "Settings"]),
+                ("Accessibility", &["Accessibility"]),
+            ],
+        }
+    }
+}
+
+/// Talking with other people ("Keep in touch").
+pub const CHAT: &[&str] = &[
+    "Chat",
+    "InstantMessaging",
+    "VideoConference",
+    "IRCClient",
+    "Telephony",
+];
+
+/// The freedesktop categories kept per app (the others say nothing Software shows).
+const TAGS: &[&str] = &[
+    "2DGraphics",
+    "3DGraphics",
+    "Accessibility",
+    "ActionGame",
+    "AdventureGame",
+    "ArcadeGame",
+    "Archiving",
+    "Art",
+    "Audio",
+    "AudioVideoEditing",
+    "BlocksGame",
+    "BoardGame",
+    "Calendar",
+    "CardGame",
+    "Chat",
+    "ContactManagement",
+    "Database",
+    "Debugger",
+    "Development",
+    "Dictionary",
+    "Education",
+    "Email",
+    "Emulator",
+    "Feed",
+    "FileManager",
+    "FileTools",
+    "FileTransfer",
+    "Filesystem",
+    "Finance",
+    "GUIDesigner",
+    "IDE",
+    "IRCClient",
+    "InstantMessaging",
+    "LogicGame",
+    "Math",
+    "Midi",
+    "Mixer",
+    "Monitor",
+    "Music",
+    "News",
+    "P2P",
+    "Photography",
+    "Player",
+    "Presentation",
+    "Profiling",
+    "ProjectManagement",
+    "Publishing",
+    "RasterGraphics",
+    "Recorder",
+    "RevisionControl",
+    "RolePlaying",
+    "Scanning",
+    "Science",
+    "Settings",
+    "Shooter",
+    "Simulation",
+    "Spreadsheet",
+    "StrategyGame",
+    "System",
+    "TV",
+    "Telephony",
+    "TextEditor",
+    "TextTools",
+    "VectorGraphics",
+    "Video",
+    "VideoConference",
+    "WebBrowser",
+    "WordProcessor",
+];
+
 /// One desktop application from the catalogue. Every text is client text; the struct
 /// deliberately has no `Debug`.
 #[derive(Clone)]
@@ -210,6 +363,18 @@ pub struct Listing {
     pub icon: Option<PathBuf>,
     /// The newest release's time (seconds since 1970).
     pub updated: Option<u64>,
+    /// The oldest release the catalogue still lists: an app is new while even that one
+    /// is recent (see [`Listing::is_new`]).
+    pub first: Option<u64>,
+    /// The newest release's version and its notes as plain paragraphs.
+    pub version: Option<ClientText>,
+    pub notes: Vec<ClientText>,
+    /// The app's own colour on a light and on a dark desktop (AppStream branding).
+    pub brand: [Option<sash_theme::Color>; 2],
+    /// Its freedesktop categories, of those in TAGS.
+    pub tags: Vec<&'static str>,
+    /// The website Flathub checked the maker by, a plain host name ("krita.org").
+    pub website: Option<String>,
     /// Flathub's `flathub::verification::verified` is `true`.
     pub verified: bool,
     /// The catalogue's `<id>` (what the ratings service knows the app by), if it is a
@@ -219,13 +384,39 @@ pub struct Listing {
     /// SHOT_PREFIX, at most MAX_SCREENSHOTS, the default first. Fetched only while
     /// `software.online` is on.
     pub screenshots: Vec<String>,
+    /// What each screenshot shows, where the maker says.
+    pub captions: Vec<Option<ClientText>>,
     /// Lowercased name, for search ranking (never shown or printed).
     name_key: String,
     /// Lowercased summary, keywords and id, for search.
     text_key: String,
 }
 
+/// How long an app counts as new: every release the catalogue lists is younger.
+pub const NEW_FOR: u64 = 30 * 86_400;
+
 impl Listing {
+    /// Whether the app came to the catalogue lately, judged from its releases (the
+    /// catalogue does not say when an app was added).
+    pub fn is_new(&self, now: u64) -> bool {
+        self.first.is_some_and(|t| t + NEW_FOR > now)
+    }
+
+    pub fn has_tag(&self, any: &[&str]) -> bool {
+        self.tags.iter().any(|t| any.contains(t))
+    }
+
+    /// Its keywords, lowercase.
+    fn keywords(&self) -> impl Iterator<Item = &str> {
+        let last = self.text_key.matches('\n').count();
+        // The summary, the keywords, the id: one line each.
+        self.text_key
+            .split('\n')
+            .enumerate()
+            .filter(move |(i, _)| *i > 0 && *i < last)
+            .map(|(_, w)| w)
+    }
+
     /// The search rank of the lowercase `query` (0 best), None: no match.
     fn matches(&self, query: &str) -> Option<u8> {
         if self.name_key.starts_with(query) {
@@ -342,6 +533,11 @@ impl Catalog {
     /// then names containing it, then summaries, keywords and ids containing it; by
     /// name within each rank. A blank query matches nothing.
     pub fn search(&self, query: &str) -> Vec<usize> {
+        self.ranked(query).into_iter().map(|(_, i)| i).collect()
+    }
+
+    /// [`Catalog::search`] with each match's rank (0 best).
+    pub fn ranked(&self, query: &str) -> Vec<(u8, usize)> {
         let query = query.trim().to_lowercase();
         if query.is_empty() {
             return Vec::new();
@@ -353,7 +549,99 @@ impl Catalog {
             .filter_map(|(i, app)| app.matches(&query).map(|rank| (rank, i)))
             .collect();
         hits.sort();
-        hits.into_iter().map(|(_, i)| i).collect()
+        hits
+    }
+
+    /// Words worth searching for that start with `query`, the most used first: from
+    /// the keywords and the names of the apps, at most `n`, never `query` itself.
+    pub fn words(&self, query: &str, n: usize) -> Vec<String> {
+        let query = query.trim().to_lowercase();
+        if query.chars().count() < 2 {
+            return Vec::new();
+        }
+        let mut count: std::collections::HashMap<&str, usize> = Default::default();
+        for app in &self.apps {
+            for word in app.keywords() {
+                if word.starts_with(&query) && word != query && word.len() <= 34 {
+                    *count.entry(word).or_default() += 1;
+                }
+            }
+        }
+        let mut words: Vec<(&str, usize)> = count.into_iter().collect();
+        words.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+        words
+            .into_iter()
+            .take(n)
+            .map(|(w, _)| w.to_owned())
+            .collect()
+    }
+
+    /// The word nearest to a search that found nothing (a slip of the fingers: two
+    /// letters swapped, one too many, missing or wrong; two in a longer word), and
+    /// whether an app is called that. The most used word wins a tie.
+    pub fn did_you_mean(&self, query: &str) -> Option<(String, bool)> {
+        let query: Vec<char> = query.trim().to_lowercase().chars().take(34).collect();
+        if query.len() < 3 {
+            return None;
+        }
+        let most = if query.len() < 6 { 1 } else { 2 };
+        let mut near: std::collections::HashMap<&str, (usize, bool, usize)> = Default::default();
+        let look = |word: &str| -> Option<usize> {
+            let w: Vec<char> = word.chars().collect();
+            (w.len().abs_diff(query.len()) <= most)
+                .then(|| slips(&query, &w))
+                .filter(|d| *d <= most)
+        };
+        for app in &self.apps {
+            for word in app.name_key.split_whitespace() {
+                if let Some(d) = look(word) {
+                    let e = near.entry(word).or_insert((d, true, 0));
+                    e.1 = true;
+                    e.2 += 1;
+                }
+            }
+            for word in app.keywords() {
+                if let Some(d) = look(word) {
+                    near.entry(word).or_insert((d, false, 0)).2 += 1;
+                }
+            }
+        }
+        near.into_iter()
+            .min_by(|a, b| {
+                (a.1.0, std::cmp::Reverse(a.1.2), a.0).cmp(&(b.1.0, std::cmp::Reverse(b.1.2), b.0))
+            })
+            .map(|(word, (_, name, _))| (word.to_owned(), name))
+    }
+
+    /// Indices of the apps by the same maker as `app`, by name.
+    pub fn by_maker(&self, maker: &ClientText) -> Vec<usize> {
+        (0..self.apps.len())
+            .filter(|&i| self.apps[i].developer.as_ref() == Some(maker))
+            .collect()
+    }
+
+    /// Indices of the apps most like `app` (shared narrow categories, then shared
+    /// broad ones), best first; the app itself and its maker's others are left out.
+    pub fn similar(&self, app: &Listing) -> Vec<usize> {
+        let mut scored: Vec<(usize, usize)> = self
+            .apps
+            .iter()
+            .enumerate()
+            .filter(|(_, a)| a.id != app.id)
+            .filter(|(_, a)| a.developer.is_none() || a.developer != app.developer)
+            .filter_map(|(i, a)| {
+                let tags = a.tags.iter().filter(|t| app.tags.contains(t)).count();
+                let broad = a
+                    .categories
+                    .iter()
+                    .filter(|c| app.categories.contains(c))
+                    .count();
+                let score = tags * 3 + broad;
+                (score > 0).then_some((score, i))
+            })
+            .collect();
+        scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+        scored.into_iter().map(|(_, i)| i).collect()
     }
 
     /// Indices of the apps in `category`, by name.
@@ -375,6 +663,30 @@ impl Catalog {
         dated.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
         dated.into_iter().take(n).map(|(_, i)| i).collect()
     }
+}
+
+/// How many slips turn `a` into `b`: a letter added, dropped or changed, or two next to
+/// each other swapped (optimal string alignment).
+fn slips(a: &[char], b: &[char]) -> usize {
+    let w = b.len() + 1;
+    let mut d = vec![0usize; (a.len() + 1) * w];
+    for i in 0..=a.len() {
+        for j in 0..=b.len() {
+            d[i * w + j] = if i == 0 || j == 0 {
+                i + j
+            } else {
+                let change = usize::from(a[i - 1] != b[j - 1]);
+                let mut best = (d[(i - 1) * w + j] + 1)
+                    .min(d[i * w + j - 1] + 1)
+                    .min(d[(i - 1) * w + j - 1] + change);
+                if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                    best = best.min(d[(i - 2) * w + j - 2] + 1);
+                }
+                best
+            };
+        }
+    }
+    d[a.len() * w + b.len()]
 }
 
 fn gunzip(compressed: &[u8]) -> Result<Vec<u8>, CatalogError> {
@@ -462,6 +774,11 @@ fn cut_at_word(text: &str, max: usize) -> String {
 }
 
 fn description(component: Node) -> Vec<ClientText> {
+    paragraphs(component, MAX_PARAGRAPHS)
+}
+
+/// The English `<description>` of a component or a release, at most `most` paragraphs.
+fn paragraphs(component: Node, most: usize) -> Vec<ClientText> {
     let Some(desc) = english_child(component, "description") else {
         return Vec::new();
     };
@@ -482,7 +799,7 @@ fn description(component: Node) -> Vec<ClientText> {
             if text.is_empty() {
                 continue;
             }
-            if paragraphs.len() == MAX_PARAGRAPHS {
+            if paragraphs.len() == most {
                 return paragraphs;
             }
             paragraphs.push(ClientText::new(
@@ -586,19 +903,116 @@ fn keywords(component: Node) -> Vec<String> {
         .collect()
 }
 
-/// The newest `<release>`'s `timestamp`, or its `date` (YYYY-MM-DD...).
-fn updated(component: Node) -> Option<u64> {
-    let releases = component.children().find(|c| c.has_tag_name("releases"))?;
-    releases
+/// What the catalogue says about an app's releases.
+#[derive(Default)]
+struct Releases {
+    newest: Option<u64>,
+    oldest: Option<u64>,
+    version: Option<ClientText>,
+    notes: Vec<ClientText>,
+}
+
+/// The newest and the oldest `<release>` by `timestamp` (else `date`, YYYY-MM-DD...),
+/// and the newest one's version and notes.
+fn releases(component: Node) -> Releases {
+    let Some(list) = component.children().find(|c| c.has_tag_name("releases")) else {
+        return Releases::default();
+    };
+    let mut out = Releases::default();
+    let mut newest: Option<Node> = None;
+    for release in list
         .children()
         .filter(|c| c.has_tag_name("release"))
         .take(256)
-        .filter_map(|r| {
-            r.attribute("timestamp")
-                .and_then(|t| t.trim().parse::<u64>().ok())
-                .or_else(|| r.attribute("date").and_then(parse_date))
+    {
+        let Some(at) = release
+            .attribute("timestamp")
+            .and_then(|t| t.trim().parse::<u64>().ok())
+            .or_else(|| release.attribute("date").and_then(parse_date))
+        else {
+            continue;
+        };
+        if out.newest.is_none_or(|n| at > n) {
+            out.newest = Some(at);
+            newest = Some(release);
+        }
+        out.oldest = Some(out.oldest.map_or(at, |o| o.min(at)));
+    }
+    if let Some(release) = newest {
+        out.version = release
+            .attribute("version")
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(|v| ClientText::new(cut_at_word(v, 64).as_bytes()));
+        out.notes = paragraphs(release, MAX_NOTES);
+    }
+    out
+}
+
+/// `<branding>`'s primary colours, `#RRGGBB` only: on a light desktop, on a dark one
+/// (one with no preference counts for both).
+fn brand(component: Node) -> [Option<sash_theme::Color>; 2] {
+    let mut out = [None, None];
+    let Some(branding) = component.children().find(|c| c.has_tag_name("branding")) else {
+        return out;
+    };
+    for node in branding
+        .children()
+        .filter(|c| c.has_tag_name("color") && c.attribute("type") == Some("primary"))
+    {
+        let Some(color) = node.text().map(str::trim).and_then(hex) else {
+            continue;
+        };
+        match node.attribute("scheme_preference") {
+            Some("light") => out[0] = Some(color),
+            Some("dark") => out[1] = Some(color),
+            _ => {
+                out[0] = out[0].or(Some(color));
+                out[1] = out[1].or(Some(color));
+            }
+        }
+    }
+    out
+}
+
+fn hex(text: &str) -> Option<sash_theme::Color> {
+    let digits = text.strip_prefix('#')?;
+    if digits.len() != 6 || !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    u32::from_str_radix(digits, 16)
+        .ok()
+        .map(sash_theme::Color::hex)
+}
+
+fn tags(component: Node) -> Vec<&'static str> {
+    let Some(list) = component.children().find(|c| c.has_tag_name("categories")) else {
+        return Vec::new();
+    };
+    let mut out: Vec<&'static str> = list
+        .children()
+        .filter(|c| c.has_tag_name("category"))
+        .take(MAX_CATEGORY_TAGS)
+        .filter_map(|c| {
+            let name = c.text()?.trim();
+            TAGS.iter().find(|t| **t == name).copied()
         })
-        .max()
+        .collect();
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+/// A plain host name: letters, digits, `-` and `.`, at least two parts, at most 253.
+fn valid_host(host: &str) -> bool {
+    host.len() <= 253
+        && host.split('.').count() >= 2
+        && host.split('.').all(|part| {
+            !part.is_empty()
+                && !part.starts_with('-')
+                && !part.ends_with('-')
+                && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
 }
 
 /// `YYYY-MM-DD` (anything after it ignored) as seconds since 1970, UTC midnight.
@@ -622,16 +1036,20 @@ fn parse_date(date: &str) -> Option<u64> {
     u64::try_from(days * 86_400).ok()
 }
 
-fn verified(component: Node) -> bool {
+/// Flathub's own value `flathub::verification::<key>`.
+fn verification<'a>(component: Node<'a, '_>, key: &str) -> Option<&'a str> {
     component
         .children()
         .filter(|c| c.has_tag_name("custom") || c.has_tag_name("metadata"))
         .flat_map(|c| c.children())
-        .any(|v| {
+        .find(|v| {
             v.has_tag_name("value")
-                && v.attribute("key") == Some("flathub::verification::verified")
-                && v.text().map(str::trim) == Some("true")
-        })
+                && v.attribute("key")
+                    .and_then(|k| k.strip_prefix("flathub::verification::"))
+                    == Some(key)
+        })?
+        .text()
+        .map(str::trim)
 }
 
 /// Licence ids taken as free (OSI or FSF approved), exactly; a trailing `+` is
@@ -768,11 +1186,11 @@ pub fn shot_allowed(url: &str) -> bool {
         && url.bytes().all(|b| b.is_ascii_graphic() && b != b'\\')
 }
 
-fn screenshots(component: Node) -> Vec<String> {
+fn screenshots(component: Node) -> Vec<(String, Option<ClientText>)> {
     let Some(list) = component.children().find(|c| c.has_tag_name("screenshots")) else {
         return Vec::new();
     };
-    let mut shots: Vec<(bool, String)> = list
+    let mut shots: Vec<(bool, String, Option<ClientText>)> = list
         .children()
         .filter(|c| c.has_tag_name("screenshot"))
         .take(MAX_GATHER)
@@ -786,13 +1204,19 @@ fn screenshots(component: Node) -> Vec<String> {
                     (width <= MAX_SHOT_WIDTH && shot_allowed(url)).then_some((width, url))
                 })
                 .max_by_key(|(width, _)| *width)?;
-            Some((shot.attribute("type") == Some("default"), best.1.to_owned()))
+            let caption = text_of(shot, "caption")
+                .map(|c| ClientText::new(cut_at_word(&c, MAX_CAPTION).as_bytes()));
+            Some((
+                shot.attribute("type") == Some("default"),
+                best.1.to_owned(),
+                caption,
+            ))
         })
         .take(MAX_SCREENSHOTS)
         .collect();
     // The default first; the rest keep their order.
-    shots.sort_by_key(|(default, _)| !*default);
-    shots.into_iter().map(|(_, url)| url).collect()
+    shots.sort_by_key(|(default, _, _)| !*default);
+    shots.into_iter().map(|(_, url, c)| (url, c)).collect()
 }
 
 fn listing(component: Node, icons: Option<&Path>) -> Option<Listing> {
@@ -821,6 +1245,9 @@ fn listing(component: Node, icons: Option<&Path>) -> Option<Listing> {
     }
     text_key.push('\n');
     text_key.push_str(&id.to_lowercase());
+    let releases = releases(component);
+    let verified = verification(component, "verified") == Some("true");
+    let (screenshots, captions) = screenshots(component).into_iter().unzip();
     Some(Listing {
         branch,
         name: ClientText::new(name.as_bytes()),
@@ -831,10 +1258,19 @@ fn listing(component: Node, icons: Option<&Path>) -> Option<Listing> {
         license: license.map(|l| ClientText::new(l.as_bytes())),
         categories: categories(component),
         icon: icon(component, icons),
-        updated: updated(component),
-        verified: verified(component),
+        updated: releases.newest,
+        first: releases.oldest,
+        version: releases.version,
+        notes: releases.notes,
+        brand: brand(component),
+        tags: tags(component),
+        website: verification(component, "website")
+            .filter(|h| verified && valid_host(h))
+            .map(str::to_owned),
+        verified,
         component_id: text_of(component, "id").filter(|i| plain_id(i)),
-        screenshots: screenshots(component),
+        screenshots,
+        captions,
         name_key: name.to_lowercase(),
         text_key,
         id,

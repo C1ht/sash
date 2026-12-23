@@ -74,6 +74,22 @@ pub enum Symbol {
     SkipForward,
     /// A rating star (filled; tinted with the star token).
     Star,
+    /// Discover, unfilled (Software's sidebar).
+    StarOutline,
+    /// Games (Software).
+    Gamepad,
+    /// Development (Software).
+    Code,
+    /// The internet (Software).
+    World,
+    /// Sound and video (Software).
+    Music,
+    /// Opens in the browser.
+    ExternalLink,
+    /// A maker Flathub checked (Software).
+    Verified,
+    /// No connection (Software).
+    CloudOff,
     /// Three lines: an app's menu (the Text Editor).
     Menu,
     /// A dash: minimize (an app's own top row, the Text Editor).
@@ -106,7 +122,7 @@ pub enum Symbol {
 }
 
 impl Symbol {
-    pub const ALL: [Symbol; 88] = [
+    pub const ALL: [Symbol; 96] = [
         Symbol::Power,
         Symbol::Restart,
         Symbol::Suspend,
@@ -172,6 +188,14 @@ impl Symbol {
         Symbol::Pause,
         Symbol::SkipForward,
         Symbol::Star,
+        Symbol::StarOutline,
+        Symbol::Gamepad,
+        Symbol::Code,
+        Symbol::World,
+        Symbol::Music,
+        Symbol::ExternalLink,
+        Symbol::Verified,
+        Symbol::CloudOff,
         Symbol::Menu,
         Symbol::Minimize,
         Symbol::Sidebar,
@@ -265,6 +289,14 @@ impl Symbol {
             Symbol::Pause => "player-pause-filled",
             Symbol::SkipForward => "player-skip-forward-filled",
             Symbol::Star => "star-filled",
+            Symbol::StarOutline => "star",
+            Symbol::Gamepad => "device-gamepad",
+            Symbol::Code => "code",
+            Symbol::World => "world",
+            Symbol::Music => "music",
+            Symbol::ExternalLink => "external-link",
+            Symbol::Verified => "rosette-discount-check",
+            Symbol::CloudOff => "cloud-off",
             Symbol::Menu => "menu-2",
             Symbol::Minimize => "minus",
             Symbol::Sidebar => "layout-sidebar",
@@ -359,6 +391,14 @@ impl Symbol {
             Symbol::Pause => "Pause",
             Symbol::SkipForward => "Next",
             Symbol::Star => "Star",
+            Symbol::StarOutline => "StarOutline",
+            Symbol::Gamepad => "Gamepad",
+            Symbol::Code => "Code",
+            Symbol::World => "World",
+            Symbol::Music => "Music",
+            Symbol::ExternalLink => "ExternalLink",
+            Symbol::Verified => "Verified",
+            Symbol::CloudOff => "CloudOff",
             Symbol::Menu => "Menu",
             Symbol::Minimize => "Minimize",
             Symbol::Sidebar => "Sidebar",
@@ -454,6 +494,14 @@ impl Symbol {
                 include_bytes!("../../icons/tabler/player-skip-forward-filled.svg")
             }
             Symbol::Star => include_bytes!("../../icons/tabler/star-filled.svg"),
+            Symbol::StarOutline => include_bytes!("../../icons/tabler/star.svg"),
+            Symbol::Gamepad => include_bytes!("../../icons/tabler/device-gamepad.svg"),
+            Symbol::Code => include_bytes!("../../icons/tabler/code.svg"),
+            Symbol::World => include_bytes!("../../icons/tabler/world.svg"),
+            Symbol::Music => include_bytes!("../../icons/tabler/music.svg"),
+            Symbol::ExternalLink => include_bytes!("../../icons/tabler/external-link.svg"),
+            Symbol::Verified => include_bytes!("../../icons/tabler/rosette-discount-check.svg"),
+            Symbol::CloudOff => include_bytes!("../../icons/tabler/cloud-off.svg"),
             Symbol::Menu => include_bytes!("../../icons/tabler/menu-2.svg"),
             Symbol::Minimize => include_bytes!("../../icons/tabler/minus.svg"),
             Symbol::Sidebar => include_bytes!("../../icons/tabler/layout-sidebar.svg"),

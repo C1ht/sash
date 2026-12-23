@@ -167,8 +167,9 @@ fn prepare_adds_flathub_only_when_missing() {
     // Then the lists.
     ui.wait("Installed", |r| matches!(r, Reply::Installed(_)));
     ui.wait("Updates", |r| matches!(r, Reply::Updates(_)));
-    let list = "list --user --app --columns=application,version,origin".to_owned();
-    let updates = "remote-ls --user --updates --app --columns=application,version".to_owned();
+    let list = "list --user --app --columns=application,version,origin,size".to_owned();
+    let updates =
+        "remote-ls --user --updates --app --columns=application,version,download-size".to_owned();
     assert_eq!(
         dir.calls(),
         [
@@ -325,8 +326,8 @@ esac"#,
 fn installed_updates_and_permissions() {
     let dir = Scratch::new("lists");
     let body = r#"case "$1" in
-list) printf 'org.example.Alpha\t1.2\tflathub\norg.example.Beta\t\tflathub\n-bad\t1\tflathub\n\n' ;;
-remote-ls) printf 'org.example.Beta\t2.0\n' ;;
+list) printf 'org.example.Alpha\t1.2\tflathub\t1.5\302\240GB\norg.example.Beta\t\tflathub\t\n-bad\t1\tflathub\t\n\n' ;;
+remote-ls) printf 'org.example.Beta\t2.0\t34.0\302\240MB\n' ;;
 info) printf '[Application]\nname=org.example.Alpha\n\n[Context]\nshared=network;ipc;\nsockets=wayland;\ndevices=dri;\nfilesystems=xdg-download;\n' ;;
 remote-info) printf '[Application]\nname=org.example.Gamma\n\n[Context]\nshared=ipc;\ndevices=all;\nfilesystems=host;\n' ;;
 esac"#;
@@ -337,46 +338,50 @@ esac"#;
     let Reply::Installed(list) = ui.wait("Installed", |r| matches!(r, Reply::Installed(_))) else {
         unreachable!()
     };
-    let ids: Vec<&str> = list.iter().map(|(id, _)| id.as_str()).collect();
+    let ids: Vec<&str> = list.iter().map(|a| a.id.as_str()).collect();
     assert_eq!(ids, ["org.example.Alpha", "org.example.Beta"]);
-    assert!(list[0].1 == ClientText::from("1.2"));
-    assert!(list[1].1.is_empty());
+    assert!(list[0].version == ClientText::from("1.2"));
+    assert_eq!((list[0].size, list[1].size), (Some(1_500_000_000), None));
+    assert!(list[1].version.is_empty());
 
     ui.flatpak.send(Request::Updates);
     let updates = ui.wait("Updates", |r| matches!(r, Reply::Updates(_)));
-    assert!(updates == Reply::Updates(vec!["org.example.Beta".into()]));
+    let beta = Update {
+        id: "org.example.Beta".into(),
+        version: ClientText::from("2.0"),
+        size: Some(34_000_000),
+    };
+    assert!(updates == Reply::Updates(vec![beta]));
 
     // Installed: `info`; not installed: `remote-info` with the full ref.
     ui.flatpak
         .send(Request::Permissions("org.example.Alpha".into()));
     let alpha = ui.wait("Permissions", |r| matches!(r, Reply::Permissions(..)));
-    assert!(
-        alpha
-            == Reply::Permissions(
-                "org.example.Alpha".into(),
-                Permissions {
-                    files: Files::Folders(vec![Folder::Downloads]),
-                    network: true,
-                    devices: Devices::Graphics,
-                }
-            )
-    );
+    let want = Permissions {
+        files: Files::Folders(vec![Folder::Downloads]),
+        network: true,
+        devices: Devices::Graphics,
+        sound: false,
+    };
+    assert!(alpha == Reply::Permissions("org.example.Alpha".into(), want.clone(), want));
     ui.flatpak
         .send(Request::Permissions("org.example.Gamma".into()));
     let gamma = ui.wait("Permissions", |r| matches!(r, Reply::Permissions(..)));
-    let Reply::Permissions(_, gamma) = gamma else {
+    let Reply::Permissions(_, gamma, _) = gamma else {
         unreachable!()
     };
     assert_eq!(gamma.files, Files::Host);
     assert_eq!(gamma.devices, Devices::All);
-    assert!(gamma.works_offline());
+    assert!(!gamma.allows(Reach::Network) && gamma.every_file());
 
     assert_eq!(
         dir.calls(),
         [
-            "list --user --app --columns=application,version,origin".to_owned(),
-            "remote-ls --user --updates --app --columns=application,version".to_owned(),
+            "list --user --app --columns=application,version,origin,size".to_owned(),
+            "remote-ls --user --updates --app --columns=application,version,download-size"
+                .to_owned(),
             "info --user --show-metadata org.example.Alpha".to_owned(),
+            "info --user --show-permissions org.example.Alpha".to_owned(),
             format!(
                 "remote-info --user --show-metadata flathub app/org.example.Gamma/{}/stable",
                 arch()
@@ -394,16 +399,9 @@ fn metadata_is_parsed() {
     let p = parse_metadata(meta);
     // `filesystems=host` outside [Context] and the `!host` negation do not count.
     assert_eq!(p.files, Files::Home);
-    assert!(p.network && !p.works_offline());
+    assert!(p.network && p.allows(Reach::Network));
     assert_eq!(p.devices, Devices::Graphics);
-    assert_eq!(
-        p.describe(),
-        [
-            "Files: your home folder",
-            "Network: yes",
-            "Devices: graphics"
-        ]
-    );
+    assert!(p.sound && p.every_file() && !p.allows(Reach::Devices));
 
     let p = parse_metadata(
         "[Context]\nfilesystems=xdg-download/Made-up:create;xdg-documents;/var/lib/flatpak/app:ro;xdg-download;\ndevices=input;dri;shm;\n",
@@ -413,23 +411,16 @@ fn metadata_is_parsed() {
         Files::Folders(vec![Folder::Documents, Folder::Downloads, Folder::Other])
     );
     assert_eq!(p.devices, Devices::Some);
-    assert_eq!(
-        p.describe()[0],
-        "Files: Documents, Downloads, other folders"
-    );
+    assert!(p.allows(Reach::Files) && !p.every_file() && !p.sound);
 
     let p =
         parse_metadata("[Context]\nshared=ipc;\ndevices=all;dri;\nfilesystems=host-os:ro;home;\n");
     assert_eq!(p.files, Files::Host);
     assert_eq!(p.devices, Devices::All);
-    assert!(p.works_offline());
+    assert!(!p.allows(Reach::Network));
 
     let none = parse_metadata("not a key file\x00");
     assert_eq!(none, Permissions::default());
-    assert_eq!(
-        none.describe(),
-        ["Files: none", "Network: none", "Devices: none"]
-    );
 }
 
 /// Captured from trixie's flatpak 1.16.6 (`install -y` with stdout not a terminal),
@@ -626,7 +617,7 @@ fn invalid_ids_never_reach_the_command_line() {
     ui.wait("Installed", |r| matches!(r, Reply::Installed(_)));
     assert_eq!(
         dir.calls(),
-        ["list --user --app --columns=application,version,origin"]
+        ["list --user --app --columns=application,version,origin,size"]
     );
     assert!(!ui.flatpak.is_busy());
 }
@@ -657,12 +648,25 @@ esac"#;
 #[test]
 fn debug_output_shows_no_ids_or_versions() {
     let replies = [
-        Reply::Installed(vec![(
+        Reply::Installed(vec![Installed {
+            id: "org.example.MarkerApp".into(),
+            version: ClientText::from("marker-version"),
+            size: None,
+        }]),
+        Reply::Updates(vec![Update {
+            id: "org.example.MarkerApp".into(),
+            version: ClientText::from("marker-version"),
+            size: None,
+        }]),
+        Reply::Permissions(
             "org.example.MarkerApp".into(),
-            ClientText::from("marker-version"),
-        )]),
-        Reply::Updates(vec!["org.example.MarkerApp".into()]),
-        Reply::Permissions("org.example.MarkerApp".into(), Permissions::default()),
+            Permissions::default(),
+            Permissions::default(),
+        ),
+        Reply::Size("org.example.MarkerApp".into(), 1),
+        Reply::Running(vec!["org.example.MarkerApp".into()]),
+        Reply::Stopped("org.example.MarkerApp".into()),
+        Reply::Updated(vec![("org.example.MarkerApp".into(), 1)]),
         Reply::Progress {
             id: Some("org.example.MarkerApp".into()),
             percent: Some(5),
@@ -684,14 +688,214 @@ fn debug_output_shows_no_ids_or_versions() {
 
 #[test]
 fn output_parsers() {
-    let installed = parse_installed(b"org.example.A\t1\tflathub\norg.example.A\t2\tother\nx\n");
+    let installed =
+        parse_installed(b"org.example.A\t1\tflathub\t2 MB\norg.example.A\t2\tother\nx\n");
     assert_eq!(installed.len(), 1);
-    assert_eq!(
-        parse_updates(b"org.example.B\t2\n\norg.example.B\t2\n"),
-        ["org.example.B"]
-    );
+    assert_eq!(installed[0].size, Some(2_000_000));
+    let updates = parse_updates(b"org.example.B\t2\n\norg.example.B\t2\n");
+    assert_eq!(updates.len(), 1);
+    assert!(updates[0].id == "org.example.B" && updates[0].size.is_none());
     assert!(looks_offline(b"error: [6] Could not resolve hostname"));
     assert!(!looks_offline(
         b"error: Nothing matches org.example.Nope in remote flathub"
     ));
+}
+
+#[test]
+fn sizes_unused_parts_and_history() {
+    for (text, want) in [
+        ("269.1\u{a0}MB", Some(269_100_000)),
+        ("12 bytes", Some(12)),
+        ("1.2 GB", Some(1_200_000_000)),
+        ("", None),
+        ("MB", None),
+        ("1e99 GB", None),
+        ("-1 MB", None),
+        ("nan MB", None),
+        ("3 parsecs", None),
+    ] {
+        assert_eq!(parse_size(text), want, "{text}");
+    }
+    let table = "\n\n        ID                 Branch     Op\n 1.     org.example.Platform.Locale   24.08   r\n 2.     org.example.Other  i386  1.0  r\n 3.  --bad  1 r\n\nProceed with these changes to the user installation? [Y/n]: n\n";
+    assert_eq!(
+        parse_unused(table.as_bytes()),
+        [
+            ("org.example.Platform.Locale".to_owned(), "24.08".to_owned()),
+            ("org.example.Other".to_owned(), "1.0".to_owned())
+        ]
+    );
+    assert!(parse_unused(b"Nothing unused to uninstall\n").is_empty());
+
+    let now = sash_ui::clock::Local {
+        hour: 12,
+        minute: 0,
+        second: 0,
+        weekday: 5,
+        day: 2,
+        month: 0,
+        year: 2026,
+    };
+    let log = b"Nov  1 10:00:00\tdeploy update\torg.example.Old\n\
+Dec 30 10:00:00\tdeploy update\torg.example.A\n\
+Dec 31 10:00:00\tdeploy install\torg.example.New\n\
+Jan  1 10:00:00\tpull\torg.example.B\n\
+Jan  1 10:00:01\tdeploy update\torg.example.B\n\
+Jan  2 10:00:01\tdeploy update\torg.example.A\n\
+Foo 99 x\tdeploy update\torg.example.C\n";
+    assert_eq!(
+        parse_history(log, now),
+        [
+            ("org.example.A".to_owned(), 0),
+            ("org.example.B".to_owned(), 1)
+        ]
+    );
+    assert_eq!(day_number(2025, 0, 1) - day_number(2024, 11, 31), 1);
+    assert_eq!(day_number(2024, 2, 1) - day_number(2024, 1, 28), 2);
+    assert_eq!(day_number(2025, 2, 1) - day_number(2024, 2, 1), 365);
+}
+
+#[test]
+fn switches_become_override_options() {
+    let came = "[Context]\nshared=network;\nsockets=x11;pulseaudio;\ndevices=all;\nfilesystems=xdg-pictures:ro;~/Games:create;xdg-run/pipewire-0;!host-etc;\n";
+    let nothing = "[Context]\nshared=ipc;\n";
+    let o = |reach, on, came: &str, now: &str| override_options(reach, on, came, now).join(" ");
+    assert_eq!(o(Reach::Network, false, came, came), "--unshare=network");
+    assert_eq!(o(Reach::Network, true, came, came), "--share=network");
+    assert_eq!(o(Reach::Sound, false, came, came), "--nosocket=pulseaudio");
+    assert_eq!(o(Reach::Sound, true, came, came), "--socket=pulseaudio");
+    // Off takes every place away by name, the runtime sockets stay.
+    assert_eq!(
+        o(Reach::Files, false, came, came),
+        "--nofilesystem=xdg-pictures --nofilesystem=~/Games"
+    );
+    // On gives back what the app came with.
+    assert_eq!(
+        o(Reach::Files, true, came, nothing),
+        "--filesystem=xdg-pictures:ro --filesystem=~/Games:create"
+    );
+    assert_eq!(o(Reach::Files, true, nothing, nothing), "--filesystem=home");
+    // A place the user added goes too.
+    assert_eq!(
+        o(
+            Reach::Files,
+            false,
+            nothing,
+            "[Context]\nfilesystems=home;\n"
+        ),
+        "--nofilesystem=home"
+    );
+    assert_eq!(
+        o(Reach::Devices, false, came, came),
+        "--nodevice=all --device=dri"
+    );
+    assert_eq!(o(Reach::Devices, true, came, nothing), "--device=all");
+    assert_eq!(o(Reach::Devices, true, nothing, nothing), "--device=all");
+
+    let p = parse_metadata(came);
+    assert!(p.sound && p.network);
+    assert_eq!(
+        p.files,
+        Files::Folders(vec![Folder::Pictures, Folder::Other])
+    );
+    // Only a socket in the runtime folder: no files.
+    let p = parse_metadata("[Context]\nfilesystems=xdg-run/pipewire-0;\n");
+    assert_eq!(p.files, Files::None);
+}
+
+#[test]
+fn a_switch_changes_the_override_and_reads_it_back() {
+    let dir = Scratch::new("override");
+    let body = r#"case "$1" in
+info) if [ "$3" = "--show-metadata" ] || [ ! -e "$D/off" ]; then printf '[Context]\nshared=network;\n'; else printf '[Context]\nshared=;\n'; fi ;;
+list) printf 'org.example.Alpha\t1\tflathub\t1 MB\n' ;;
+override) case "$3" in --unshare*) touch "$D/off" ;; --reset) rm "$D/off" ;; esac ;;
+ps) printf 'org.example.Alpha\norg.example.Alpha\n' ;;
+esac"#;
+    let program = stand_in(&dir, body);
+    let mut ui = Ui::start(&dir, program);
+    let id = || "org.example.Alpha".to_owned();
+    ui.flatpak.send(Request::Installed);
+    ui.flatpak.send(Request::Allow(id(), Reach::Network, false));
+    let Reply::Permissions(_, now, came) =
+        ui.wait("Permissions", |r| matches!(r, Reply::Permissions(..)))
+    else {
+        unreachable!()
+    };
+    assert!(!now.network && came.network);
+    ui.flatpak.send(Request::AsItCame(id()));
+    let Reply::Permissions(_, now, came) =
+        ui.wait("Permissions", |r| matches!(r, Reply::Permissions(..)))
+    else {
+        unreachable!()
+    };
+    assert!(now == came);
+    ui.flatpak.send(Request::Running);
+    assert!(ui.wait("Running", |r| matches!(r, Reply::Running(_))) == Reply::Running(vec![id()]));
+    let overrides: Vec<String> = dir
+        .calls()
+        .into_iter()
+        .filter(|c| c.starts_with("override"))
+        .collect();
+    assert_eq!(
+        overrides,
+        [
+            "override --user --unshare=network org.example.Alpha",
+            "override --user --reset org.example.Alpha"
+        ]
+    );
+}
+
+#[test]
+fn failures_say_why_and_the_queue_can_be_dropped() {
+    let dir = Scratch::new("why");
+    let body = r#"case "$1$6" in
+installorg.example.Net) echo 'error: [6] Could not resolve hostname' >&2; exit 1 ;;
+installorg.example.Full) echo 'error: Not enough disk space to complete this operation' >&2; exit 1 ;;
+installorg.example.Slow) exec sleep 60 ;;
+uninstall*) : ;;
+esac"#;
+    let program = stand_in(&dir, body);
+    let mut ui = Ui::start(&dir, program);
+    for (id, want) in [
+        ("org.example.Net", Outcome::Offline),
+        ("org.example.Full", Outcome::NoSpace),
+    ] {
+        ui.flatpak.send(Request::Install(id.into()));
+        let done = ui.wait("Done", |r| matches!(r, Reply::Done { .. }));
+        assert!(
+            matches!(done, Reply::Done { outcome, .. } if outcome == want),
+            "{id}"
+        );
+    }
+    ui.flatpak.send(Request::Install("org.example.Slow".into()));
+    ui.wait("Progress", |r| matches!(r, Reply::Progress { .. }));
+    ui.flatpak.send(Request::Install("org.example.One".into()));
+    ui.flatpak.send(Request::Install("org.example.Two".into()));
+    ui.flatpak.send(Request::Drop("org.example.One".into()));
+    let done = ui.wait("Done", |r| matches!(r, Reply::Done { .. }));
+    assert!(
+        matches!(done, Reply::Done { id: Some(id), outcome: Outcome::Cancelled } if id == "org.example.One")
+    );
+    ui.flatpak.send(Request::CancelAll);
+    for _ in 0..2 {
+        let done = ui.wait("Done", |r| matches!(r, Reply::Done { .. }));
+        assert!(matches!(
+            done,
+            Reply::Done {
+                outcome: Outcome::Cancelled,
+                ..
+            }
+        ));
+    }
+    assert!(!ui.flatpak.is_busy());
+    ui.flatpak.send(Request::CleanUp);
+    ui.flatpak
+        .send(Request::RemoveWithData("org.example.One".into()));
+    for _ in 0..2 {
+        ui.wait("Done", |r| matches!(r, Reply::Done { .. }));
+    }
+    let calls = dir.calls();
+    assert!(calls.contains(&"uninstall --user -y --unused".to_owned()));
+    assert!(calls.contains(&"uninstall --user -y --app --delete-data org.example.One".to_owned()));
+    assert!(!calls.iter().any(|c| c.contains("org.example.Two")));
 }

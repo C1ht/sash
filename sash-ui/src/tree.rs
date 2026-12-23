@@ -277,6 +277,14 @@ pub fn font_size() -> u32 {
     FONT_SIZE.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+static DM_SANS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Draws this whole process in DM Sans where a style says Manrope (an app whose design
+/// is in DM Sans: Software), the shared controls, menus and fields too.
+pub fn use_dm_sans() {
+    DM_SANS.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// A step of the type ramp (docs/design.md: 13, 17, 21, 34; weights 400, 500, 600).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TextStyle {
@@ -366,7 +374,11 @@ impl TextStyle {
         sash_text::Style {
             size: self.size * ratio,
             weight: self.weight,
-            family: self.family,
+            family: if DM_SANS.load(std::sync::atomic::Ordering::Relaxed) {
+                sash_text::Family::DmSans
+            } else {
+                self.family
+            },
             tracking: self.tracking * ratio,
             slant: self.italic,
         }

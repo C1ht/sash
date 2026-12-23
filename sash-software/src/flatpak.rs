@@ -43,6 +43,8 @@ use crate::catalog::{REMOTE, catalog_in, flatpak_arch, valid_app_id};
 
 /// The only program this worker runs.
 pub const FLATPAK: &str = "/usr/bin/flatpak";
+/// Says how much is free on a disk (coreutils).
+const DF: &str = "/usr/bin/df";
 /// Flathub's remote description, added for the user when the remote is missing.
 pub const FLATHUB_URL: &str = "https://dl.flathub.org/repo/flathub.flatpakrepo";
 /// Reading lists and metadata gives up after this (remote-ls fetches the summary).
@@ -53,6 +55,13 @@ pub const FETCH_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 pub const MAX_STDOUT: usize = 4 << 20;
 /// stderr kept from a query (only searched for network errors), at most.
 pub const MAX_STDERR: usize = 64 << 10;
+/// The catalogue is fetched again in the background when it is older than this.
+pub const CATALOGUE_FRESH: Duration = Duration::from_secs(24 * 60 * 60);
+/// Places of a sandbox changed by one switch, at most, and a place's bytes.
+const MAX_PLACES: usize = 64;
+const MAX_PLACE: usize = 256;
+/// Updates looked back at ("Updated earlier"), in days and in rows of the history.
+const HISTORY_DAYS: i64 = 30;
 /// A progress line longer than this is skipped.
 const MAX_LINE: usize = 4096;
 /// The job loop's poll interval (progress, exit, new requests).
@@ -74,12 +83,65 @@ pub enum Request {
     Updates,
     /// An app's sandbox; replies `Permissions` or `PermissionsUnknown`.
     Permissions(String),
+    /// How much an app not installed downloads; replies `Size` (nothing when unknown).
+    Size(String),
+    /// Turns one thing an installed app can reach on or off, for the user (`flatpak
+    /// override --user`); replies `Permissions`.
+    Allow(String, Reach, bool),
+    /// Takes every change to an app's sandbox back (`override --reset`); replies
+    /// `Permissions`.
+    AsItCame(String),
+    /// Which Flatpak apps run now; replies `Running`.
+    Running,
+    /// Ends an app so that it can start again; replies `Stopped`.
+    Stop(String),
+    /// What `CleanUp` would remove; replies `Unused`.
+    Unused,
+    /// The apps updated lately; replies `Updated`.
+    History,
     Install(String),
     Remove(String),
+    /// Removes an app and what it saved.
+    RemoveWithData(String),
     /// One app, or everything (None).
     Update(Option<String>),
+    /// Removes the shared parts nothing uses (a job with no app).
+    CleanUp,
     /// Stops the running job (queued jobs stay queued).
     Cancel,
+    /// Takes a queued job of this app out of the queue.
+    Drop(String),
+    /// Stops the running job and drops the queue.
+    CancelAll,
+}
+
+/// One switch of "What it can reach".
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Reach {
+    Files,
+    /// Sound and the microphone (PulseAudio's socket: Flatpak has one for both).
+    Sound,
+    /// The camera, controllers and everything else plugged in.
+    Devices,
+    Network,
+}
+
+/// An installed app.
+#[derive(Clone, PartialEq)]
+pub struct Installed {
+    pub id: String,
+    pub version: ClientText,
+    /// On disk, in bytes.
+    pub size: Option<u64>,
+}
+
+/// An app with an update.
+#[derive(Clone, PartialEq)]
+pub struct Update {
+    pub id: String,
+    pub version: ClientText,
+    /// The download, in bytes.
+    pub size: Option<u64>,
 }
 
 /// How a job ended.
@@ -88,6 +150,10 @@ pub enum Outcome {
     Ok,
     /// flatpak failed, the id was invalid, or flatpak is missing.
     Failed,
+    /// It failed because the network was not there (judged from flatpak's error).
+    Offline,
+    /// It failed because the disk is full (the same).
+    NoSpace,
     Cancelled,
 }
 
@@ -102,11 +168,21 @@ pub enum Reply {
     Offline,
     /// Anything else went wrong (no home directory, flatpak failed).
     Failed,
-    /// Installed apps: id and version.
-    Installed(Vec<(String, ClientText)>),
-    /// Ids of the installed apps with an update.
-    Updates(Vec<String>),
-    Permissions(String, Permissions),
+    Installed(Vec<Installed>),
+    /// The installed apps with an update.
+    Updates(Vec<Update>),
+    /// An app's sandbox as it is now, and as the app came (they differ after a change).
+    Permissions(String, Permissions, Permissions),
+    /// An app's download, in bytes.
+    Size(String, u64),
+    /// Free bytes on the disk the user's apps go to.
+    Free(u64),
+    Running(Vec<String>),
+    Stopped(String),
+    /// What the shared parts nothing uses take, in bytes (0: there are none).
+    Unused(u64),
+    /// Apps updated lately, the latest first, and how many days ago.
+    Updated(Vec<(String, u32)>),
     /// The app's sandbox could not be read (invalid id, offline, no such ref).
     PermissionsUnknown(String),
     /// A job runs: its app (None: update everything) and how far (None: unknown).
@@ -129,7 +205,13 @@ impl std::fmt::Debug for Reply {
             Reply::Failed => f.write_str("Failed"),
             Reply::Installed(list) => write!(f, "Installed({} apps)", list.len()),
             Reply::Updates(list) => write!(f, "Updates({} apps)", list.len()),
-            Reply::Permissions(_, p) => write!(f, "Permissions({p:?})"),
+            Reply::Permissions(_, p, _) => write!(f, "Permissions({p:?})"),
+            Reply::Size(..) => f.write_str("Size"),
+            Reply::Free(_) => f.write_str("Free"),
+            Reply::Running(list) => write!(f, "Running({} apps)", list.len()),
+            Reply::Stopped(_) => f.write_str("Stopped"),
+            Reply::Unused(_) => f.write_str("Unused"),
+            Reply::Updated(list) => write!(f, "Updated({} apps)", list.len()),
             Reply::PermissionsUnknown(_) => f.write_str("PermissionsUnknown"),
             Reply::Progress { id, percent } => write!(
                 f,
@@ -170,7 +252,7 @@ pub enum Folder {
 }
 
 impl Folder {
-    fn title(self) -> &'static str {
+    pub fn title(self) -> &'static str {
         match self {
             Folder::Desktop => "Desktop",
             Folder::Documents => "Documents",
@@ -203,37 +285,131 @@ pub struct Permissions {
     /// `shared=network`.
     pub network: bool,
     pub devices: Devices,
+    /// Sound and the microphone (`sockets=pulseaudio`).
+    pub sound: bool,
 }
 
 impl Permissions {
-    /// No network permission.
-    pub fn works_offline(&self) -> bool {
-        !self.network
+    /// Whether the app may use what this switch is for.
+    pub fn allows(&self, reach: Reach) -> bool {
+        match reach {
+            Reach::Files => self.files != Files::None,
+            Reach::Sound => self.sound,
+            Reach::Devices => matches!(self.devices, Devices::Some | Devices::All),
+            Reach::Network => self.network,
+        }
     }
 
-    /// The chips' texts, in the order files, network, devices.
-    pub fn describe(&self) -> Vec<String> {
-        let files = match &self.files {
-            Files::None => "Files: none".to_owned(),
-            Files::Home => "Files: your home folder".to_owned(),
-            Files::Host => "Files: all files".to_owned(),
-            Files::Folders(folders) => {
-                let names: Vec<&str> = folders.iter().map(|f| f.title()).collect();
-                format!("Files: {}", names.join(", "))
+    /// Whether it can open all of the user's files.
+    pub fn every_file(&self) -> bool {
+        matches!(self.files, Files::Home | Files::Host)
+    }
+}
+
+/// A place in a `filesystems` list that is no file of the user's: sockets in the
+/// runtime folder (PipeWire's, Discord's) say nothing about files and stay as they are.
+fn is_runtime(place: &str) -> bool {
+    place == "xdg-run" || place.starts_with("xdg-run/")
+}
+
+/// The raw entries of `key` in the `[Context]` group (negated ones left out).
+fn context_values(text: &str, key: &str) -> Vec<String> {
+    let mut in_context = false;
+    let mut out: Vec<String> = Vec::new();
+    for line in text.lines().take(10_000) {
+        let line = line.trim();
+        if line.starts_with('[') {
+            in_context = line == "[Context]";
+        } else if in_context
+            && let Some((k, value)) = line.split_once('=')
+            && k.trim() == key
+        {
+            for v in value.split(';').map(str::trim) {
+                if !v.is_empty()
+                    && !v.starts_with('!')
+                    && v.len() <= MAX_PLACE
+                    && out.len() < MAX_PLACES
+                    && !out.iter().any(|seen| seen == v)
+                {
+                    out.push(v.to_owned());
+                }
             }
-        };
-        let network = if self.network {
-            "Network: yes"
-        } else {
-            "Network: none"
-        };
-        let devices = match self.devices {
-            Devices::None => "Devices: none",
-            Devices::Graphics => "Devices: graphics",
-            Devices::Some => "Devices: some",
-            Devices::All => "Devices: all",
-        };
-        vec![files, network.to_owned(), devices.to_owned()]
+        }
+    }
+    out
+}
+
+/// The options of `flatpak override` that turn `reach` on or off, given the sandbox's
+/// metadata as the app came (`came`) and as it is (`now`). On gives back what the app
+/// came with, or for an app that never asked, the home folder (files) or every device.
+fn override_options(reach: Reach, on: bool, came: &str, now: &str) -> Vec<String> {
+    let base = |v: &str| v.rsplit_once(':').map_or(v, |(p, _)| p).to_owned();
+    match (reach, on) {
+        (Reach::Network, true) => vec!["--share=network".into()],
+        (Reach::Network, false) => vec!["--unshare=network".into()],
+        (Reach::Sound, true) => vec!["--socket=pulseaudio".into()],
+        (Reach::Sound, false) => vec!["--nosocket=pulseaudio".into()],
+        (Reach::Files, true) => {
+            let mut places = context_values(came, "filesystems");
+            places.retain(|p| !is_runtime(p));
+            if places.is_empty() {
+                places.push("home".into());
+            }
+            places
+                .into_iter()
+                .map(|p| format!("--filesystem={p}"))
+                .collect()
+        }
+        (Reach::Files, false) => {
+            let mut places: Vec<String> = Vec::new();
+            for p in context_values(came, "filesystems")
+                .into_iter()
+                .chain(context_values(now, "filesystems"))
+                .filter(|p| !is_runtime(p))
+                .map(|p| base(&p))
+            {
+                if !places.contains(&p) {
+                    places.push(p);
+                }
+            }
+            places
+                .into_iter()
+                .map(|p| format!("--nofilesystem={p}"))
+                .collect()
+        }
+        (Reach::Devices, true) => {
+            let mut devices = context_values(came, "devices");
+            devices.retain(|d| d != "dri" && d != "shm");
+            if devices.is_empty() {
+                devices.push("all".into());
+            }
+            devices
+                .into_iter()
+                .map(|d| format!("--device={d}"))
+                .collect()
+        }
+        (Reach::Devices, false) => {
+            let mut devices: Vec<String> = Vec::new();
+            for d in context_values(came, "devices")
+                .into_iter()
+                .chain(context_values(now, "devices"))
+                .filter(|d| d != "dri" && d != "shm")
+            {
+                if !devices.contains(&d) {
+                    devices.push(d);
+                }
+            }
+            let all = devices.iter().any(|d| d == "all");
+            let mut out: Vec<String> = devices
+                .into_iter()
+                .map(|d| format!("--nodevice={d}"))
+                .collect();
+            if all {
+                // Every device had the graphics card in it: drawing stays fast.
+                out.push("--device=dri".into());
+            }
+            out
+        }
     }
 }
 
@@ -262,6 +438,7 @@ pub fn parse_metadata(text: &str) -> Permissions {
             .map(str::trim)
             .filter(|v| !v.is_empty() && !v.starts_with('!'));
         match key.trim() {
+            "sockets" => permissions.sound |= values.clone().any(|v| v == "pulseaudio"),
             "shared" => permissions.network |= values.clone().any(|v| v == "network"),
             "devices" => {
                 for v in values {
@@ -280,6 +457,7 @@ pub fn parse_metadata(text: &str) -> Permissions {
                     match place {
                         "host" | "host-os" | "host-etc" | "/" => host = true,
                         "home" | "~" | "~/" => home = true,
+                        p if is_runtime(p) => {}
                         _ => {
                             let base = place.split('/').next().unwrap_or("");
                             folders.push(match base {
@@ -477,7 +655,11 @@ impl Flatpak {
     pub fn send(&self, request: Request) {
         let job = matches!(
             request,
-            Request::Install(_) | Request::Remove(_) | Request::Update(_)
+            Request::Install(_)
+                | Request::Remove(_)
+                | Request::RemoveWithData(_)
+                | Request::Update(_)
+                | Request::CleanUp
         );
         if job {
             self.busy.fetch_add(1, Ordering::SeqCst);
@@ -502,7 +684,9 @@ impl Flatpak {
 enum Kind {
     Install,
     Remove,
+    RemoveWithData,
     Update,
+    CleanUp,
 }
 
 struct Job {
@@ -514,6 +698,7 @@ struct Running {
     id: Option<String>,
     child: Child,
     progress: Receiver<u8>,
+    errors: Receiver<Vec<u8>>,
     last: Option<u8>,
 }
 
@@ -597,11 +782,53 @@ impl Worker {
                 kind: Kind::Remove,
                 id: Some(id),
             }),
+            Request::RemoveWithData(id) => self.queue.push_back(Job {
+                kind: Kind::RemoveWithData,
+                id: Some(id),
+            }),
             Request::Update(id) => self.queue.push_back(Job {
                 kind: Kind::Update,
                 id,
             }),
+            Request::CleanUp => self.queue.push_back(Job {
+                kind: Kind::CleanUp,
+                id: None,
+            }),
             Request::Cancel => self.cancel(),
+            Request::Drop(id) => {
+                if let Some(i) = self
+                    .queue
+                    .iter()
+                    .position(|j| j.id.as_deref() == Some(id.as_str()))
+                {
+                    self.queue.remove(i);
+                    self.finished(Some(id), Outcome::Cancelled);
+                }
+            }
+            Request::CancelAll => {
+                for job in std::mem::take(&mut self.queue) {
+                    self.finished(job.id, Outcome::Cancelled);
+                }
+                self.cancel();
+            }
+            Request::Size(id) => self.size(id),
+            Request::Allow(id, reach, on) => self.allow(id, reach, on),
+            Request::AsItCame(id) => {
+                if valid_app_id(&id) {
+                    let _ = self.query_ok(&["override", "--user", "--reset", &id], QUERY_TIMEOUT);
+                }
+                self.permissions(id);
+            }
+            Request::Running => self.running_apps(),
+            Request::Stop(id) => {
+                if valid_app_id(&id) {
+                    // Not running any more counts as stopped.
+                    let _ = self.query(&["kill", &id], QUERY_TIMEOUT);
+                    self.reply(Reply::Stopped(id));
+                }
+            }
+            Request::Unused => self.unused(),
+            Request::History => self.history(),
         }
     }
 
@@ -702,6 +929,27 @@ impl Worker {
         // Ready: what is installed and what can be updated.
         self.read_installed();
         self.read_updates();
+        // An old catalogue shows at once and is fetched again behind it.
+        if let Some(path) = self.catalogue_path()
+            && is_old(&path)
+            && self.fetch().is_ok()
+            && path.is_file()
+        {
+            self.reply(Reply::Ready(path));
+        }
+    }
+
+    fn fetch(&self) -> Result<Vec<u8>, Failure> {
+        self.query_ok(
+            &[
+                "update",
+                "--user",
+                "--noninteractive",
+                "--appstream",
+                REMOTE,
+            ],
+            FETCH_TIMEOUT,
+        )
     }
 
     fn catalogue_path(&self) -> Option<PathBuf> {
@@ -714,16 +962,7 @@ impl Worker {
             self.reply(Reply::Failed);
             return false;
         };
-        match self.query_ok(
-            &[
-                "update",
-                "--user",
-                "--noninteractive",
-                "--appstream",
-                REMOTE,
-            ],
-            FETCH_TIMEOUT,
-        ) {
+        match self.fetch() {
             Ok(_) if path.is_file() => {
                 self.reply(Reply::Ready(path));
                 return true;
@@ -740,14 +979,14 @@ impl Worker {
                 "list",
                 "--user",
                 "--app",
-                "--columns=application,version,origin",
+                "--columns=application,version,origin,size",
             ],
             QUERY_TIMEOUT,
         ) else {
             return;
         };
         let list = parse_installed(&out);
-        self.installed = Some(list.iter().map(|(id, _)| id.clone()).collect());
+        self.installed = Some(list.iter().map(|a| a.id.clone()).collect());
         self.reply(Reply::Installed(list));
     }
 
@@ -758,7 +997,7 @@ impl Worker {
                 "--user",
                 "--updates",
                 "--app",
-                "--columns=application,version",
+                "--columns=application,version,download-size",
             ],
             QUERY_TIMEOUT,
         ) {
@@ -787,13 +1026,124 @@ impl Worker {
                 &full_ref,
             ]
         };
-        match self.query_ok(&args, QUERY_TIMEOUT) {
-            Ok(out) => {
-                let permissions = parse_metadata(&String::from_utf8_lossy(&out));
-                self.reply(Reply::Permissions(id, permissions));
-            }
-            Err(_) => self.reply(Reply::PermissionsUnknown(id)),
+        let Ok(came) = self.query_ok(&args, QUERY_TIMEOUT) else {
+            return self.reply(Reply::PermissionsUnknown(id));
+        };
+        let came = parse_metadata(&String::from_utf8_lossy(&came));
+        // The user's own changes, which only an installed app has.
+        let now = installed
+            .then(|| self.effective(&id))
+            .flatten()
+            .map_or_else(|| came.clone(), |text| parse_metadata(&text));
+        self.reply(Reply::Permissions(id, now, came));
+    }
+
+    /// An installed app's sandbox with the overrides in it, as text.
+    fn effective(&self, id: &str) -> Option<String> {
+        self.query_ok(&["info", "--user", "--show-permissions", id], QUERY_TIMEOUT)
+            .ok()
+            .map(|out| String::from_utf8_lossy(&out).into_owned())
+    }
+
+    fn allow(&mut self, id: String, reach: Reach, on: bool) {
+        if !valid_app_id(&id) {
+            return self.reply(Reply::PermissionsUnknown(id));
         }
+        let came = self.query_ok(&["info", "--user", "--show-metadata", &id], QUERY_TIMEOUT);
+        if let (Ok(came), Some(now)) = (came, self.effective(&id)) {
+            let options = override_options(reach, on, &String::from_utf8_lossy(&came), &now);
+            if !options.is_empty() {
+                let mut args = vec!["override", "--user"];
+                args.extend(options.iter().map(String::as_str));
+                args.push(&id);
+                let _ = self.query_ok(&args, QUERY_TIMEOUT);
+            }
+        }
+        // What it is now, whether the change took or not.
+        self.permissions(id);
+    }
+
+    fn size(&mut self, id: String) {
+        if !valid_app_id(&id) {
+            return;
+        }
+        let full_ref = format!("app/{id}/{}/stable", flatpak_arch());
+        if let Ok(out) = self.query_ok(&["remote-info", "--user", REMOTE, &full_ref], QUERY_TIMEOUT)
+            && let Some(size) = String::from_utf8_lossy(&out)
+                .lines()
+                .find_map(|l| l.trim().strip_prefix("Download Size:"))
+                .and_then(parse_size)
+        {
+            self.reply(Reply::Size(id, size));
+            if let Some(free) = self.setup.data_home.as_deref().and_then(free_space) {
+                self.reply(Reply::Free(free));
+            }
+        }
+    }
+
+    fn running_apps(&self) {
+        if let Ok(out) = self.query_ok(&["ps", "--columns=application"], QUERY_TIMEOUT) {
+            let text = String::from_utf8_lossy(&out);
+            let mut ids: Vec<String> = text
+                .lines()
+                .take(10_000)
+                .map(str::trim)
+                .filter(|id| valid_app_id(id))
+                .map(str::to_owned)
+                .collect();
+            ids.sort();
+            ids.dedup();
+            self.reply(Reply::Running(ids));
+        }
+    }
+
+    /// What cleaning up would free. `uninstall --unused` without `-y` lists what it
+    /// would remove and asks; with no terminal it answers no by itself and changes
+    /// nothing (flatpak_yes_no_prompt: stdin or stdout not a terminal). It is never
+    /// given `--noninteractive` or `-y` here, which mean yes.
+    fn unused(&self) {
+        let Ok(asked) = self.query(&["uninstall", "--user", "--unused"], QUERY_TIMEOUT) else {
+            return;
+        };
+        let parts = parse_unused(&asked.stdout);
+        let mut bytes = 0;
+        if !parts.is_empty()
+            && let Ok(out) = self.query_ok(
+                &[
+                    "list",
+                    "--user",
+                    "--runtime",
+                    "--columns=application,branch,size",
+                ],
+                QUERY_TIMEOUT,
+            )
+        {
+            for line in String::from_utf8_lossy(&out).lines().take(10_000) {
+                let mut columns = line.split('\t').map(str::trim);
+                let part = (columns.next().unwrap_or(""), columns.next().unwrap_or(""));
+                if parts
+                    .iter()
+                    .any(|(id, b)| (id.as_str(), b.as_str()) == part)
+                {
+                    bytes += columns.next().and_then(parse_size).unwrap_or(0);
+                }
+            }
+        }
+        self.reply(Reply::Unused(bytes));
+    }
+
+    fn history(&self) {
+        // Read from the journal: a system without one has no history.
+        let list = self
+            .query_ok(
+                &["history", "--user", "--columns=time,change,application"],
+                QUERY_TIMEOUT,
+            )
+            .ok()
+            .zip(sash_ui::clock::now())
+            .map(|(out, now)| parse_history(&out, now))
+            .unwrap_or_default();
+        self.reply(Reply::Updated(list));
     }
 
     // ---- Jobs ----------------------------------------------------------------------
@@ -814,8 +1164,12 @@ impl Worker {
             (Kind::Install, Some(id)) => vec!["install", "--user", "-y", "--app", REMOTE, id],
             (Kind::Remove, Some(id)) => vec!["uninstall", "--user", "-y", "--app", id],
             (Kind::Update, Some(id)) => vec!["update", "--user", "-y", "--app", id],
+            (Kind::RemoveWithData, Some(id)) => {
+                vec!["uninstall", "--user", "-y", "--app", "--delete-data", id]
+            }
             (Kind::Update, None) => vec!["update", "--user", "-y"],
-            (Kind::Install | Kind::Remove, None) => {
+            (Kind::CleanUp, _) => vec!["uninstall", "--user", "-y", "--unused"],
+            (Kind::Install | Kind::Remove | Kind::RemoveWithData, None) => {
                 return self.finished(job.id, Outcome::Failed);
             }
         };
@@ -823,11 +1177,12 @@ impl Worker {
             .setup
             .command(&args)
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .spawn();
         let Ok(mut child) = spawned else {
             return self.finished(job.id, Outcome::Failed);
         };
+        let errors = drain(child.stderr.take(), MAX_STDERR);
         let (tx, progress) = channel();
         if let Some(stdout) = child.stdout.take() {
             let spawned = std::thread::Builder::new()
@@ -845,6 +1200,7 @@ impl Worker {
             id: job.id,
             child,
             progress,
+            errors,
             last: None,
         });
     }
@@ -875,7 +1231,7 @@ impl Worker {
         let Some(run) = self.running.as_mut() else {
             return;
         };
-        let outcome = match run.child.try_wait() {
+        let mut outcome = match run.child.try_wait() {
             Ok(None) => return,
             Ok(Some(status)) if status.success() => Outcome::Ok,
             _ => Outcome::Failed,
@@ -901,6 +1257,14 @@ impl Worker {
             self.reply(reply);
         }
         let run = self.running.take().expect("checked above");
+        if outcome == Outcome::Failed {
+            let errors = run.errors.recv_timeout(LAST_PROGRESS).unwrap_or_default();
+            if looks_full(&errors) {
+                outcome = Outcome::NoSpace;
+            } else if looks_offline(&errors) {
+                outcome = Outcome::Offline;
+            }
+        }
         self.finished(run.id, outcome);
         self.after_job();
     }
@@ -996,34 +1360,181 @@ fn looks_offline(stderr: &[u8]) -> bool {
     SIGNS.iter().any(|sign| text.contains(sign))
 }
 
-/// `list --columns=application,version,origin`: tab-separated, the version may be
+/// Whether flatpak's error says the disk is full.
+fn looks_full(stderr: &[u8]) -> bool {
+    const SIGNS: [&str; 5] = [
+        "No space left on device",
+        "Not enough disk space",
+        "not enough disk space",
+        "min-free-space",
+        "needs more disk space",
+    ];
+    let text = String::from_utf8_lossy(stderr);
+    SIGNS.iter().any(|sign| text.contains(sign))
+}
+
+/// Whether the file was written longer ago than CATALOGUE_FRESH.
+fn is_old(path: &Path) -> bool {
+    // flatpak keeps the time of the catalogue's commit on the file: what tells when it
+    // was last fetched is `.timestamp` beside the checked-out tree.
+    let stamp = path
+        .parent()
+        .and_then(Path::parent)
+        .map(|arch| arch.join(".timestamp"));
+    stamp
+        .and_then(|p| std::fs::metadata(p).ok())
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.elapsed().ok())
+        .is_some_and(|age| age > CATALOGUE_FRESH)
+}
+
+/// A size as GLib writes it in the C locale: "269.1 MB" (a no-break space), "12 bytes",
+/// decimal units. None: anything else.
+pub fn parse_size(text: &str) -> Option<u64> {
+    let text = text.replace(['\u{a0}', '\u{202f}'], " ");
+    let mut parts = text.split_whitespace();
+    let number: f64 = parts.next()?.parse().ok()?;
+    let unit = match parts.next()? {
+        "byte" | "bytes" | "B" => 1.0,
+        "kB" => 1e3,
+        "MB" => 1e6,
+        "GB" => 1e9,
+        "TB" => 1e12,
+        _ => return None,
+    };
+    (number.is_finite() && (0.0..1e6).contains(&number)).then_some((number * unit) as u64)
+}
+
+/// `list --columns=application,version,origin,size`: tab-separated, the version may be
 /// empty. Lines with an invalid id are skipped.
-fn parse_installed(out: &[u8]) -> Vec<(String, ClientText)> {
+fn parse_installed(out: &[u8]) -> Vec<Installed> {
     let text = String::from_utf8_lossy(out);
-    let mut list: Vec<(String, ClientText)> = Vec::new();
+    let mut list: Vec<Installed> = Vec::new();
     for line in text.lines().take(10_000) {
         let mut columns = line.split('\t');
         let id = columns.next().unwrap_or("").trim();
-        if !valid_app_id(id) || list.iter().any(|(seen, _)| seen == id) {
+        if !valid_app_id(id) || list.iter().any(|seen| seen.id == id) {
             continue;
         }
         let version = columns.next().unwrap_or("").trim();
-        list.push((id.to_owned(), ClientText::new(version.as_bytes())));
+        list.push(Installed {
+            id: id.to_owned(),
+            version: ClientText::new(version.as_bytes()),
+            size: columns.nth(1).and_then(parse_size),
+        });
     }
     list
 }
 
-/// `remote-ls --updates --columns=application,version`: the ids.
-fn parse_updates(out: &[u8]) -> Vec<String> {
+/// `remote-ls --updates --columns=application,version,download-size`.
+fn parse_updates(out: &[u8]) -> Vec<Update> {
     let text = String::from_utf8_lossy(out);
-    let mut ids: Vec<String> = Vec::new();
+    let mut list: Vec<Update> = Vec::new();
     for line in text.lines().take(10_000) {
-        let id = line.split('\t').next().unwrap_or("").trim();
-        if valid_app_id(id) && !ids.iter().any(|seen| seen == id) {
-            ids.push(id.to_owned());
+        let mut columns = line.split('\t');
+        let id = columns.next().unwrap_or("").trim();
+        if !valid_app_id(id) || list.iter().any(|seen| seen.id == id) {
+            continue;
+        }
+        let version = columns.next().unwrap_or("").trim();
+        list.push(Update {
+            id: id.to_owned(),
+            version: ClientText::new(version.as_bytes()),
+            size: columns.next().and_then(parse_size),
+        });
+    }
+    list
+}
+
+/// The table `uninstall --unused` asks about: " 1. <id> [<arch>] <branch> r" a row.
+/// The ids and branches.
+fn parse_unused(out: &[u8]) -> Vec<(String, String)> {
+    String::from_utf8_lossy(out)
+        .lines()
+        .take(10_000)
+        .filter_map(|line| {
+            let mut words = line.split_whitespace();
+            let number = words.next()?.strip_suffix('.')?;
+            number.parse::<u32>().ok()?;
+            let id = words.next().filter(|id| valid_app_id(id))?;
+            let rest: Vec<&str> = words.collect();
+            let [.., branch, "r"] = rest.as_slice() else {
+                return None;
+            };
+            Some((id.to_owned(), (*branch).to_owned()))
+        })
+        .collect()
+}
+
+const MONTHS: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+
+/// `history --columns=time,change,application` ("Dec 20 20:43:18", local time, no
+/// year): the apps updated in the last HISTORY_DAYS days, the latest first, and how
+/// many days ago.
+fn parse_history(out: &[u8], now: sash_ui::clock::Local) -> Vec<(String, u32)> {
+    let today = day_number(now.year, now.month, now.day);
+    let mut list: Vec<(String, u32)> = Vec::new();
+    let text = String::from_utf8_lossy(out);
+    // The oldest first: read from the end.
+    for line in text.lines().rev().take(10_000) {
+        let mut columns = line.split('\t').map(str::trim);
+        let (Some(time), Some("deploy update"), Some(id)) =
+            (columns.next(), columns.next(), columns.next())
+        else {
+            continue;
+        };
+        let mut words = time.split_whitespace();
+        let month = words
+            .next()
+            .and_then(|m| MONTHS.iter().position(|n| *n == m));
+        let day = words.next().and_then(|d| d.parse::<u32>().ok());
+        let (Some(month), Some(day)) = (month, day) else {
+            continue;
+        };
+        let mut then = day_number(now.year, month as u32, day);
+        if then > today {
+            then = day_number(now.year - 1, month as u32, day);
+        }
+        let ago = today - then;
+        if (0..=HISTORY_DAYS).contains(&ago)
+            && valid_app_id(id)
+            && !list.iter().any(|(seen, _)| seen == id)
+        {
+            list.push((id.to_owned(), ago as u32));
         }
     }
-    ids
+    list.sort_by_key(|(_, ago)| *ago);
+    list
+}
+
+/// Free bytes for an ordinary user on the disk `path` is on.
+fn free_space(path: &Path) -> Option<u64> {
+    let out = Command::new(DF)
+        .args(["--output=avail", "--block-size=1", "--"])
+        .arg(path)
+        .env_clear()
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    // A heading, then the number.
+    std::str::from_utf8(&out.stdout)
+        .ok()?
+        .lines()
+        .nth(1)?
+        .trim()
+        .parse()
+        .ok()
+}
+
+/// Days since a fixed day, for telling two dates apart (`month`: 0 is January).
+pub(crate) fn day_number(year: i32, month: u32, day: u32) -> i64 {
+    i64::from(year) * 365 + i64::from((year - 1).div_euclid(4))
+        - i64::from((year - 1).div_euclid(100))
+        + i64::from((year - 1).div_euclid(400))
+        + i64::from(sash_ui::clock::ordinal(year, month, day))
 }
 
 #[cfg(test)]

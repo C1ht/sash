@@ -260,10 +260,10 @@ fn categories_have_titles() {
         [
             "Create",
             "Work",
-            "Games",
+            "Play",
             "Develop",
             "Internet",
-            "Audio and video",
+            "Listen and watch",
             "Utilities"
         ]
     );
@@ -482,4 +482,104 @@ fn an_id_on_two_branches_keeps_stable() {
     let two = catalog.get("org.example.Two").unwrap();
     assert_eq!(two.branch, "stable");
     assert!(two.name == text("Two"));
+}
+
+const STORE: &str = r##"<components version="0.8" origin="flathub">
+  <component type="desktop-application">
+    <id>org.example.Brush</id><name>Brush</name><summary>Paint</summary>
+    <developer><name>Brush Makers</name></developer>
+    <description xml:lang="en"><p>Paint things.</p></description>
+    <categories><category>Graphics</category><category>RasterGraphics</category>
+      <category>MadeUpCategory</category></categories>
+    <keywords><keyword>photoshop</keyword><keyword>painting</keyword></keywords>
+    <branding><color type="primary" scheme_preference="light">#A0C4FF</color>
+      <color type="primary" scheme_preference="dark">#7A3B52</color>
+      <color type="primary" scheme_preference="dark">red</color></branding>
+    <screenshots><screenshot><caption>  Many   layers </caption>
+        <image type="thumbnail" width="752" height="423">https://dl.flathub.org/a.png</image></screenshot>
+      <screenshot type="default">
+        <image type="thumbnail" width="752" height="423">https://dl.flathub.org/b.png</image></screenshot></screenshots>
+    <releases><release timestamp="1750000000" version="2.0"><description><p>Faster.</p><p>Better.</p></description></release>
+      <release timestamp="1700000000" version="1.0"><description><p>First.</p></description></release></releases>
+    <custom><value key="flathub::verification::verified">true</value>
+      <value key="flathub::verification::website">brush.example</value></custom>
+  </component>
+  <component type="desktop-application">
+    <id>org.example.Pencil</id><name>Pencil</name><summary>Draw</summary>
+    <developer><name>Brush Makers</name></developer>
+    <categories><category>RasterGraphics</category></categories>
+    <branding><color type="primary">#112233</color></branding>
+    <custom><value key="flathub::verification::website">pencil.example</value></custom>
+  </component>
+  <component type="desktop-application">
+    <id>org.example.Canvas</id><name>Canvas</name><summary>Draw too</summary>
+    <categories><category>RasterGraphics</category></categories>
+    <keywords><keyword>photoshop</keyword></keywords>
+    <releases><release timestamp="1750000000" version="1"/></releases>
+    <custom><value key="flathub::verification::verified">true</value>
+      <value key="flathub::verification::website">bad host/..</value></custom>
+  </component>
+</components>"##;
+
+#[test]
+fn what_the_store_pages_need() {
+    let c = Catalog::parse(STORE.as_bytes(), None).unwrap();
+    let brush = c.get("org.example.Brush").unwrap();
+    assert_eq!(
+        brush.brand.map(|b| b.map(|b| b.hex_string())),
+        [Some("#A0C4FF".into()), Some("#7A3B52".into())]
+    );
+    assert!(brush.version == Some(text("2.0")));
+    assert!(brush.notes == [text("Faster."), text("Better.")]);
+    assert_eq!(
+        (brush.first, brush.updated),
+        (Some(1_700_000_000), Some(1_750_000_000))
+    );
+    assert!(!brush.is_new(1_750_000_100));
+    assert_eq!(brush.tags, ["RasterGraphics"]);
+    assert_eq!(brush.website.as_deref(), Some("brush.example"));
+    // The default screenshot first, its caption with it.
+    assert_eq!(brush.screenshots[1], "https://dl.flathub.org/a.png");
+    assert!(brush.captions == [None, Some(text("Many layers"))]);
+    // A maker nobody checked has no website shown; a strange host neither.
+    let pencil = c.get("org.example.Pencil").unwrap();
+    assert!(pencil.website.is_none() && pencil.brand[0] == pencil.brand[1]);
+    let canvas = c.get("org.example.Canvas").unwrap();
+    assert!(canvas.website.is_none() && canvas.verified);
+    assert!(canvas.is_new(1_750_000_100) && !canvas.is_new(1_750_000_000 + NEW_FOR));
+
+    let ids = |v: Vec<usize>| {
+        v.iter()
+            .map(|i| c.apps()[*i].id.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        ids(c.by_maker(brush.developer.as_ref().unwrap())),
+        ["org.example.Brush", "org.example.Pencil"]
+    );
+    assert_eq!(ids(c.similar(brush)), ["org.example.Canvas"]);
+}
+
+#[test]
+fn words_and_slips() {
+    let c = Catalog::parse(STORE.as_bytes(), None).unwrap();
+    assert_eq!(c.words("p", 3), Vec::<String>::new());
+    assert_eq!(c.words("Pa", 3), ["painting"]);
+    assert_eq!(c.words("photo", 3), ["photoshop"]);
+    assert_eq!(
+        c.did_you_mean("phtoshop"),
+        Some(("photoshop".into(), false))
+    );
+    assert_eq!(c.did_you_mean("pecnil"), Some(("pencil".into(), true)));
+    assert_eq!(c.did_you_mean("xylophone"), None);
+    assert_eq!(c.did_you_mean("pe"), None);
+    let chars = |s: &str| s.chars().collect::<Vec<_>>();
+    for (a, b, d) in [
+        ("", "ab", 2),
+        ("ab", "ba", 1),
+        ("abc", "abc", 0),
+        ("kitten", "sitting", 3),
+    ] {
+        assert_eq!(slips(&chars(a), &chars(b)), d, "{a} {b}");
+    }
 }

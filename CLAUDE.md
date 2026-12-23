@@ -684,6 +684,13 @@ change this file without the owner's approval.
   directories. The existing SVG and PNG caps apply.
 - System installations and PackageKit (system packages) are later, each its own
   question.
+- Redesigned (owner, 2026-12-22; designs 62, 64 and 65, replacing mockup 16; docs/design.md
+  "SOFTWARE"). Kept: Sash's bar, no account, no writing reviews, the flatpak worker. An app's
+  own catalogue colour is data (`sash_theme::on_brand` picks readable text on it). While
+  `software.online` is on, Flathub's app of the day is asked for once a day (flathub.org,
+  kept and deleted with the ratings); else the newest release is shown big. Free space is
+  checked before a download (/usr/bin/df). Details: docs/plan.md ("Software's new look").
+- Software's and Settings' icons are the owner's store.svg and settings.svg (2026-12-23).
 - Steps W1 (the catalogue, Discover, categories, search, the app page, install and
   remove with progress, Installed, Updates), W2 (Flatpak apps in the launcher and
   dock: .desktop files and icons); a report and a STOP after each.

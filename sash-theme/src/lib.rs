@@ -955,6 +955,64 @@ pub enum Overlay {
     Strong = 2,
 }
 
+/// What Software draws on an app's own colour (docs/design.md, "SOFTWARE"): the text,
+/// its quieter lines, the button and the ring and shadows of a picture on it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Brand {
+    pub fill: Color,
+    pub ink: Color,
+    pub soft: Color,
+    pub button: Color,
+    pub button_ink: Color,
+    /// An installed app's Open, and a job's track.
+    pub quiet: Color,
+    pub ring: Color,
+    pub shadow_near: Color,
+    pub shadow_far: Color,
+}
+
+/// White on `fill` where it reaches 4.5:1, else dark (black where #15191C is just short of
+/// it). The quieter lines are at 82% while they stay readable, else the same as the text;
+/// the quiet button is lightened by the text's colour, or by the other one where that
+/// would cost its label the 4.5:1.
+pub fn on_brand(fill: Color) -> Brand {
+    const DARK: Color = Color::hex(0x15191C);
+    let (ink, button_ink) = if contrast(WHITE, fill) >= TEXT_CONTRAST {
+        (WHITE, DARK)
+    } else if contrast(DARK, fill) >= TEXT_CONTRAST {
+        (DARK, WHITE)
+    } else {
+        (BLACK, WHITE)
+    };
+    let soft = ink.at(82);
+    let quiet = ink.at(16);
+    Brand {
+        fill,
+        ink,
+        soft: if contrast(soft, fill) >= TEXT_CONTRAST {
+            soft
+        } else {
+            ink
+        },
+        button: ink,
+        button_ink,
+        quiet: if contrast(ink, over(quiet, fill)) >= TEXT_CONTRAST {
+            quiet
+        } else {
+            button_ink.at(16)
+        },
+        ring: WHITE.at(10),
+        shadow_near: BLACK.at(20),
+        shadow_far: BLACK.at(28),
+    }
+}
+
+/// The round arrow over a row of screenshots.
+pub const SHOT_ARROW: Color = Color::hex(0x15191C).at(88);
+
+/// Behind Software's large screenshots: the window under #080A0C at 86%.
+pub const SHOTS_SCRIM: Color = Color::hex(0x080A0C).at(86);
+
 /// The keyboard focus ring (docs/design.md, the launcher): 2 px of the accent, 3 px
 /// off the widget.
 pub const FOCUS_RING_WIDTH: i32 = 2;
@@ -1674,6 +1732,29 @@ mod tests {
     /// Every pair with its ratio and threshold (printed: the report). A pair under its
     /// threshold fails; a token is never changed to make it pass (owner, M18b): such a
     /// pair goes to the owner.
+    /// Any colour an app gives itself: its text, quieter lines and buttons stay readable.
+    #[test]
+    fn text_on_every_app_colour_reaches_the_text_contrast() {
+        let steps = (0..=255u32).step_by(15);
+        for r in steps.clone() {
+            for g in steps.clone() {
+                for b in steps.clone() {
+                    let fill = Color::hex(r << 16 | g << 8 | b);
+                    let on = on_brand(fill);
+                    for (what, fg, bg) in [
+                        ("text", on.ink, fill),
+                        ("quieter lines", on.soft, fill),
+                        ("button", on.button_ink, on.button),
+                        ("quiet button", on.ink, over(on.quiet, fill)),
+                    ] {
+                        let c = contrast(fg, bg);
+                        assert!(c >= TEXT_CONTRAST, "{what} on {fill:?}: {c:.2}");
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn contrast_of_every_pair_the_spec_uses() {
         let mut failing = Vec::new();

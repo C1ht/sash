@@ -24,7 +24,7 @@ use super::{SettingsApp, Switch, hairline};
 pub(super) const SOFTWARE_ONLINE: Switch = Switch {
     key: "software.online",
     title: "Ratings, reviews and screenshots",
-    detail: "Software fetches them from odrs.gnome.org and dl.flathub.org. Off: nothing is fetched and what was kept is deleted.",
+    detail: "And the app of the day, from odrs.gnome.org and flathub.org. Off: nothing is fetched or kept.",
 };
 
 /// The Calculator's currency rates (owner, 2026-12-15): off, the Calculator fetches

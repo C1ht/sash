@@ -2,16 +2,17 @@
 
 //! Software's online information (owner, 2026-12-14; CLAUDE.md "Software";
 //! docs/software-online-investigation.md): star ratings and written reviews from the
-//! Open Desktop Ratings Service (odrs.gnome.org), and screenshots from Flathub's own
-//! server (dl.flathub.org). All of it is fetched only while `software.online` is on;
+//! Open Desktop Ratings Service (odrs.gnome.org), screenshots from Flathub's own
+//! server (dl.flathub.org) and which app Flathub shows today (flathub.org; owner,
+//! 2026-12-22, the store designs). All of it is fetched only while `software.online` is on;
 //! off, nothing is fetched or shown and the cache is deleted.
 //!
 //! A thread of its own (never the flatpak worker: a slow picture never holds up an
 //! install) takes requests and answers them, then wakes the window. HTTPS through ureq
 //! and rustls (the ring provider) with the system's certificates (rustls-native-certs,
 //! no bundled roots); no redirects; a time limit and a size cap on every answer; a
-//! generic user agent. Only the two services are ever asked: the ratings and reviews
-//! addresses are constants, and a screenshot link must be on dl.flathub.org (checked
+//! generic user agent. Only these services are ever asked: the ratings, reviews and
+//! day's app addresses are constants, and a screenshot link must be on dl.flathub.org (checked
 //! when the catalogue is read and again here).
 //!
 //! The answers are untrusted: the JSON is parsed by serde_json with caps on what is
@@ -47,9 +48,12 @@ use crate::catalog::{Listing, SHOT_PREFIX, plain_id, shot_allowed};
 /// The two services (owner, 2026-12-14).
 pub const RATINGS_URL: &str = "https://odrs.gnome.org/1.0/reviews/api/ratings";
 pub const REVIEWS_URL: &str = "https://odrs.gnome.org/1.0/reviews/api/fetch";
+/// The app Flathub shows today; the day (YYYY-MM-DD) follows.
+pub const PICK_URL: &str = "https://flathub.org/api/v2/app-picks/app-of-the-day/";
+pub const PICK_BYTES: u64 = 4 << 10;
 /// Answers are never read past these sizes (the ratings file was 2 MB, 2026-12-14).
 pub const RATINGS_BYTES: u64 = 8 << 20;
-pub const REVIEWS_BYTES: u64 = 256 << 10;
+pub const REVIEWS_BYTES: u64 = 1 << 20;
 pub const SHOT_BYTES: u64 = 4 << 20;
 /// A screenshot wider or taller than this is not decoded.
 pub const SHOT_SIDE: u32 = 1600;
@@ -61,9 +65,11 @@ pub const RATINGS_FRESH: Duration = Duration::from_secs(24 * 60 * 60);
 pub const CACHE_BYTES: u64 = 64 << 20;
 /// At most this many rated apps are kept, and this many reviews an app.
 pub const MAX_RATED: usize = 100_000;
-pub const MAX_REVIEWS: usize = 5;
+pub const MAX_REVIEWS: usize = 89;
 const USER_AGENT: &str = "sash-software";
 const RATINGS_FILE: &str = "ratings.json";
+/// The last day's app fetched.
+const PICK_FILE: &str = "pick.json";
 const SHOT_FILE: &str = "shot-";
 
 /// One app's ratings: how many people gave 1 to 5 stars.
@@ -122,6 +128,8 @@ pub struct Review {
     pub author: Option<ClientText>,
     /// Seconds since 1970.
     pub date: Option<u64>,
+    /// The app's version it was written about.
+    pub version: Option<ClientText>,
 }
 
 /// A decoded screenshot: premultiplied RGBA at its own size.
@@ -137,6 +145,8 @@ pub enum Request {
     Reviews { key: String, app_id: String },
     /// A screenshot by its link.
     Shot(String),
+    /// The app Flathub shows on this day (YYYY-MM-DD).
+    Pick(String),
 }
 
 pub enum Reply {
@@ -150,6 +160,8 @@ pub enum Reply {
         url: String,
         shot: Option<Shot>,
     },
+    /// The day's app, by its id.
+    Pick(Option<String>),
 }
 
 /// Where the worker asks, and whether plain HTTP is refused.
@@ -158,6 +170,7 @@ pub struct Config {
     ratings: String,
     reviews: String,
     shots: String,
+    pick: String,
     https_only: bool,
     /// None: nothing is kept on disk.
     pub cache: Option<PathBuf>,
@@ -170,6 +183,7 @@ impl Config {
             ratings: RATINGS_URL.into(),
             reviews: REVIEWS_URL.into(),
             shots: SHOT_PREFIX.into(),
+            pick: PICK_URL.into(),
             https_only: true,
             cache,
         }
@@ -182,6 +196,7 @@ impl Config {
             ratings: format!("{base}/ratings"),
             reviews: format!("{base}/fetch"),
             shots: format!("{base}/media/"),
+            pick: format!("{base}/pick/"),
             https_only: false,
             cache,
         }
@@ -273,6 +288,7 @@ impl Worker {
             }
             let reply = match request {
                 Request::Ratings => Reply::Ratings(self.ratings()),
+                Request::Pick(day) => Reply::Pick(self.pick(&day)),
                 Request::Reviews { key, app_id } => Reply::Reviews {
                     reviews: self.reviews(&app_id),
                     key,
@@ -339,6 +355,26 @@ impl Worker {
             // Offline: yesterday's ratings rather than none.
             None => cached.and_then(|(bytes, _)| parse_ratings(&bytes)),
         }
+    }
+
+    fn pick(&mut self, day: &str) -> Option<String> {
+        if day.len() != 10 || !day.bytes().all(|b| b.is_ascii_digit() || b == b'-') {
+            return None;
+        }
+        let kept = self
+            .config
+            .cache
+            .as_ref()
+            .and_then(|c| read_capped(&c.join(PICK_FILE), PICK_BYTES))
+            .and_then(|b| parse_pick(&b, day));
+        if kept.is_some() {
+            return kept;
+        }
+        let url = format!("{}{day}", self.config.pick);
+        let bytes = self.get(&url, PICK_BYTES)?;
+        let id = parse_pick(&bytes, day)?;
+        self.keep(PICK_FILE, &bytes);
+        Some(id)
     }
 
     fn reviews(&mut self, app_id: &str) -> Option<Vec<Review>> {
@@ -524,6 +560,14 @@ fn count(value: &serde_json::Value, key: &str) -> u32 {
         .map_or(0, |c| c.min(u64::from(u32::MAX)) as u32)
 }
 
+/// The app of an answer about `day`.
+fn parse_pick(bytes: &[u8], day: &str) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+    let is = |key: &str| value.get(key).and_then(|v| v.as_str());
+    let id = is("app_id").filter(|id| crate::catalog::valid_app_id(id))?;
+    (is("day") == Some(day)).then(|| id.to_owned())
+}
+
 /// The ratings file: an object of `{"star1": n, ..., "star5": n}` by app id. Ids that
 /// are not plain ids are skipped; at most MAX_RATED are kept. None if it is not such
 /// an object.
@@ -580,6 +624,7 @@ pub fn parse_reviews(bytes: &[u8]) -> Option<Vec<Review>> {
                         .and_then(serde_json::Value::as_f64)
                         .filter(|d| d.is_finite() && *d > 0.0 && *d < 1e11)
                         .map(|d| d as u64),
+                    version: text(r, "version").filter(|v| *v != ClientText::from("unknown")),
                 })
             })
             .take(MAX_REVIEWS)
