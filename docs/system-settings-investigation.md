@@ -48,13 +48,13 @@ once it is verified on trixie". It does not mean "build an agent first".
 - **The host differs.** Arch's NM rule gives the same YES to `wheel`, and polkit's
   admin group there is `wheel`. That is why `nmcli general permissions` on the host shows
   `settings.modify.system yes`. That is not a trixie default.
-- "Local and active" needs a logind session. Sash's session from greetd should have one
+- "Local and active" needs a logind session. Sash's session from sash-dm should have one
   through pam_systemd (libpam-systemd is Recommended by network-manager). This was not
   checked on a trixie install. A nested run is inside the host's session.
 - systemd's policy (manage-units and so on) was read on the host. It is the upstream
   file and assumed the same on trixie (not re-read).
 - **For the .deb notes (packaging is paused):** the Users page needs `accountsservice`
-  and the hotspot needs `dnsmasq-base`. Neither comes with greetd or with
+  and the hotspot needs `dnsmasq-base`. Neither comes with sash-dm or with
   network-manager's Depends (dnsmasq-base is only a Recommends).
 
 ## 1. Firewall ("Blocks connections you did not start")

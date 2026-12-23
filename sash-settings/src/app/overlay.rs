@@ -346,7 +346,7 @@ impl SettingsApp {
         }
         let first = controls::scrolled(
             self.menu.first,
-            by.signum(),
+            by,
             self.menu.choices.len(),
             controls::MENU_ROWS,
         );

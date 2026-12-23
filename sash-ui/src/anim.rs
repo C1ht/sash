@@ -40,13 +40,21 @@ impl Lerp for Rect {
 }
 
 /// The design's one curve (docs/design.md, "Motion"): ease-out,
-/// cubic-bezier(0.2, 0, 0, 1). For linear progress `t` the curve's parameter is found
-/// by bisection on x, and its y returned.
+/// cubic-bezier(0.2, 0, 0, 1).
 pub fn ease(t: f32) -> f32 {
-    const X1: f32 = 0.2;
-    const Y1: f32 = 0.0;
-    const X2: f32 = 0.0;
-    const Y2: f32 = 1.0;
+    bezier(t, (0.2, 0.0), (0.0, 1.0))
+}
+
+/// The lock screen's slide (docs/design.md, "Motion of the lock screen"):
+/// cubic-bezier(0.16, 1, 0.3, 1). sash-wm slides the lock surface with it; the login
+/// screen leaves with it.
+pub fn lock_ease(t: f32) -> f32 {
+    bezier(t, (0.16, 1.0), (0.3, 1.0))
+}
+
+/// The cubic Bézier through (0, 0), `p1`, `p2` and (1, 1) at linear progress `t`: the
+/// curve's parameter is found by bisection on x, and its y returned.
+fn bezier(t: f32, (x1, y1): (f32, f32), (x2, y2): (f32, f32)) -> f32 {
     if t <= 0.0 {
         return 0.0;
     }
@@ -60,13 +68,13 @@ pub fn ease(t: f32) -> f32 {
     let (mut low, mut high) = (0.0f32, 1.0f32);
     for _ in 0..30 {
         let mid = (low + high) / 2.0;
-        if point(mid, X1, X2) < t {
+        if point(mid, x1, x2) < t {
             low = mid;
         } else {
             high = mid;
         }
     }
-    point((low + high) / 2.0, Y1, Y2)
+    point((low + high) / 2.0, y1, y2)
 }
 
 /// A value on its way from `from` to `to`, started at `start`.

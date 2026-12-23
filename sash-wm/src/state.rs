@@ -106,6 +106,9 @@ pub struct Sash {
     pub cursor: Cursor,
     /// Set when sash-wm must exit with an error (renderer recovery gave up).
     pub fatal: Option<String>,
+    /// Leaves the display as it is for the session that starts next (set by the DRM
+    /// backend; called by main.rs after the login screen is done, never otherwise).
+    pub leave_display: Option<Box<dyn FnOnce()>>,
     /// The cursor theme (Adwaita, size 24; shapes loaded on first use).
     pub cursor_theme: crate::cursor_theme::CursorTheme,
     /// Snap preview and fullscreen backdrop.
@@ -286,6 +289,7 @@ impl Sash {
             cursor: Cursor::default(),
             cursor_theme: crate::cursor_theme::CursorTheme::system(),
             fatal: None,
+            leave_display: None,
             overlay: Overlay::new(),
             decorations: crate::decorations::Decorations::new(),
             kde_decorations,

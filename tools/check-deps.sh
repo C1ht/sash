@@ -134,7 +134,7 @@ fi
 # sash-wm's normal and build tree holds neither them nor zbus or its runtime. PipeWire
 # (screen sharing, owner 2026-12-17): only sash-shell; sash-wm never connects. The
 # keyring dialog's cryptography (owner, 2026-12-22): only sash-shell.
-for crate in sash-shell sash-settings sash-files sash-software sash-text-editor sash-gallery sash-system-monitor sash-calculator sash-calendar zbus zbus_names zvariant async-io async-executor pipewire pipewire-sys libspa libspa-sys aes cbc crypto-bigint; do
+for crate in sash-shell sash-settings sash-files sash-software sash-text-editor sash-gallery sash-system-monitor sash-calculator sash-calendar sash-dm zbus zbus_names zvariant async-io async-executor pipewire pipewire-sys libspa libspa-sys aes cbc crypto-bigint; do
     if grep -q "^$crate@" <<< "$wm"; then
         echo "FAIL: sash-wm's normal or build tree contains $crate"
         failed=1
@@ -156,6 +156,13 @@ if ! grep -q '^crypto-bigint@' <<< "$shell_tree"; then
     echo "FAIL: control: sash-shell has no crypto-bigint, the keyring check is stale"
     failed=1
 fi
+# sash-dm runs as root and takes passwords (owner, 2026-12-23): its whole normal and build
+# tree is this list; anything more fails here until the owner approved it.
+dm_only=$(tree sash-dm normal,build | sed 's/@.*//' | LC_ALL=C sort | tr '\n' ' ')
+if [ "$dm_only" != "bitflags cfg-if cfg_aliases libc nix sash-dm " ]; then
+    echo "FAIL: sash-dm's tree changed: $dm_only"
+    failed=1
+fi
 # Control: the dev-dependency is there, so the edge check above is not vacuous.
 wm_dev=$(tree sash-wm normal,build,dev)
 if ! grep -q '^sash-ui@' <<< "$wm_dev"; then
@@ -165,11 +172,11 @@ fi
 # The shipped binaries (the trixie build) are each built with -p and one package (the
 # shell and Settings since the usable desktop step, Files since F1, Software since W1): sash-wm with -p sash-wm, the
 # configuration this check covers; a workspace build would unify features with sash-ui's.
-if grep -E '^cargo build' tools/vm/build-iso.sh | grep -vqE -- '-p (sash-wm|sash-shell|sash-settings|sash-files|sash-software|sash-text-editor|sash-gallery|sash-system-monitor|sash-calculator|sash-calendar)( |$)'; then
+if grep -E '^cargo build' tools/vm/build-iso.sh | grep -vqE -- '-p (sash-wm|sash-shell|sash-settings|sash-files|sash-software|sash-text-editor|sash-gallery|sash-system-monitor|sash-calculator|sash-calendar|sash-dm)( |$)'; then
     echo "FAIL: tools/vm/build-iso.sh has a cargo build that is not -p of one package"
     failed=1
 fi
 if [ "$failed" -ne 0 ]; then
     exit 1
 fi
-echo "ok: sash-wm's normal and build tree holds no sash-ui and none of its ${#CLIENT_ONLY[@]} client-only crates, no sash-shell, no sash-files, no sash-software, no sash-text-editor, no sash-gallery, no sash-system-monitor, no zbus and no pipewire; sash-ui does not depend on sash-wm"
+echo "ok: sash-wm's normal and build tree holds no sash-ui and none of its ${#CLIENT_ONLY[@]} client-only crates, no sash-shell, no sash-files, no sash-software, no sash-text-editor, no sash-gallery, no sash-system-monitor, no sash-dm, no zbus and no pipewire; sash-ui does not depend on sash-wm; sash-dm depends on libc and nix only"

@@ -2407,12 +2407,14 @@ impl EditorApp {
             n.and_then(|n| w.ui.drawn_rect(n))
                 .is_some_and(|r| r.contains(x as i32, y as i32))
         };
-        let rows = (dy / f64::from(ROW)).round() as i64;
-        let rows = if rows == 0 { dy.signum() as i64 } else { rows };
-        let step = |first: usize| (first as i64 + rows).max(0) as usize;
-        if inside(w.tree_area) {
+        let (tree, outline) = (inside(w.tree_area), inside(w.outline_area));
+        let mut step = |first: usize| {
+            let rows = w.ui.wheel_rows(dy) as isize;
+            first.saturating_add_signed(rows)
+        };
+        if tree {
             w.tree_first = step(w.tree_first);
-        } else if inside(w.outline_area) {
+        } else if outline {
             w.outline_first = step(w.outline_first);
         } else {
             let side =
@@ -2698,8 +2700,9 @@ impl EditorApp {
                         && self.windows[i].pointer.1 >= 0.0 =>
                 {
                     // The wheel over the top row moves the tabs (a notch a tab).
-                    if dy != 0.0 {
-                        self.scroll_tabs(i, dy.signum() as i64);
+                    let by = self.windows[i].ui.wheel_rows(dy);
+                    if by != 0 {
+                        self.scroll_tabs(i, i64::from(by));
                     }
                     self.flush(ctl, i);
                     return;

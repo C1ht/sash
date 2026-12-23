@@ -30,6 +30,9 @@ change this file without the owner's approval.
     see "Calculator").
   - `sash-calendar` — the Calendar (approved by the owner, 2026-12-23; see
     "Calendar").
+  - `sash-dm` — the display manager, a root daemon (approved by the owner,
+    2026-12-23; see "Display manager"). Its library is only the wire format
+    sash-shell shares; it depends on libc and nix only (tools/check-deps.sh).
   - `sash-theme` — the theme tokens of docs/design.md (dark and light),
     the appearance choice and the contrast maths, with no dependencies
     (approved by the owner in M18b). sash-wm and sash-ui both take every
@@ -52,8 +55,8 @@ change this file without the owner's approval.
 
 - Use only: sash, sash-wm, sash-ui, sash-text, sash-theme, sash-shell,
   sash-settings, sash-files, sash-software, sash-text-editor, sash-gallery,
-  sash-system-monitor, sash-calculator, sash-calendar, sash-greeter (a binary of sash-shell;
-  owner, 2026-12-16).
+  sash-system-monitor, sash-calculator, sash-calendar, sash-dm (owner, 2026-12-23),
+  sash-greeter (a binary of sash-shell; owner, 2026-12-16).
 - Binary names are sash-<role> (owner, after M16); what the user sees is
   the plain name (the dock, the launcher, Settings).
 - First-party apps get plain, unbranded names: Settings, Files,
@@ -984,6 +987,9 @@ change this file without the owner's approval.
 
 ## Login screen (owner, 2026-12-16)
 
+- Superseded in part (owner, 2026-12-23, "Display manager"): Sash's own sash-dm replaces
+  greetd, the login screen looks and behaves as the chosen user's lock screen, and the
+  greeter may set more of that user's settings.
 - docs/display-manager-investigation.md, part 1. greetd (root) does PAM, the session and
   the user switch; Sash's greeter `sash-greeter` (a second binary of the sash-shell
   crate, no new crate) talks to it over its socket and looks like the lock screen.
@@ -1004,6 +1010,35 @@ change this file without the owner's approval.
   defaults) and may set only `keyboard.layout` and `keyboard.variant`; nothing is saved.
 - Tests use a fake greetd socket; the first real run is the owner's. Claude never
   enables or disables a login service. A `sash.desktop` session file comes with it.
+
+## Display manager (owner, 2026-12-23)
+
+- sash-dm, from scratch, replaces greetd; docs/sash-dm.md has the design, the threat model,
+  the first try by hand, the switch and the rescue. A root daemon that never calls PAM: each
+  login attempt and each login screen is its own `sash-dm --worker` holding one PAM
+  transaction until that session ends. The login screen runs as the user `sash-dm`
+  (`sash-wm --greeter --backend drm`), talks over an inherited socket pair (SASH_DM_FD, given
+  to /usr/bin/sash-greeter only) and names only a session's `.desktop` file. Users are UID
+  1000 to 59999 with a login shell.
+- A session starts only after the login screen's process has exited. What an earlier login
+  screen left (processes, lingering, its runtime folder, its home but the last choices) is
+  cleared before the next one. After 7 failed login screens in a row (one that shows nothing
+  for 20 s counts twice) it gives up and systemd starts a text login.
+- The login screen is the lock screen: the same code, look, words and behaviour, with the
+  chosen user's picture, widgets, clock and settings. Their shell keeps them in
+  /var/lib/sash/greeter/<uid>/ (`look`: at most 8 KiB, no paths or names; the folder is made by
+  tmpfiles.d). Person and session pills only when there is a choice; other displays show the
+  clock; no sound, notifications or player.
+- The greeter may set, in memory only: keyboard.*, cursor.size, pointer.speed,
+  .acceleration, .natural_scrolling and .tap_to_click, effects.animations, night_light*,
+  monitors.primary and each display's scale, transform and position (so "the login screen
+  stays at 1" and "stays upright" no longer hold).
+- The keyring opens with the login password (owner, 2026-12-23): optional pam_oo7 and
+  pam_gnome_keyring lines in data/pam.d/sash-dm. Flatpak's Secret portal, K3 and K4 still need
+  a yes.
+- tools/install-sash.sh installs its files and enables nothing. Claude never runs sash-dm and
+  never enables, disables, starts or stops a login service. Tests use fakes: never the real
+  PAM, logind, a terminal or a display. A new build is taken at the computer's next start.
 
 ## Updating while the session runs (owner, 2026-12-16)
 
@@ -3375,7 +3410,9 @@ change this file without the owner's approval.
     brightness")
   - scroll speed, `pointer.scroll_speed` (50, 75, 100, 150, 200, 300 percent; default
     100; owner, 2026-12-19): sash-wm scales every client's scrolling (wheel and
-    touchpad), Sash's apps, other apps and X11 apps alike; mod+scroll reads it unscaled
+    touchpad), Sash's apps, other apps and X11 apps alike; mod+scroll reads it unscaled. In
+    Sash's apps a wheel notch is 55 px at 100% (PROPOSAL), and lists that move by rows move
+    one row a notch, fractions kept (owner, 2026-12-23)
   - mouse acceleration, `pointer.acceleration` (on, off; default on; owner, 2026-12-22):
     off is libinput's flat profile, for mice only (a touchpad keeps its own curve)
   - the screen reader, `accessibility.screen_reader` (on, off; default off; owner,

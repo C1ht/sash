@@ -187,8 +187,8 @@ pub fn listen(
     // wayland-server's own error here is only "RuntimeDirNotSet"; say what it means.
     if std::env::var_os("XDG_RUNTIME_DIR").is_none_or(|d| d.is_empty()) {
         return Err(
-            "XDG_RUNTIME_DIR is not set: this process has no login session (as a \
-                    login screen, greetd must run as a system service, not from a shell; \
+            "XDG_RUNTIME_DIR is not set: this process has no login session (the login \
+                    screen is started by the sash-dm service, not from a shell; \
                     docs/login-screen.md)"
                 .into(),
         );

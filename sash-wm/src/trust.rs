@@ -76,8 +76,9 @@ pub enum Role {
     /// Files' copies.
     FileChooser,
     /// The login screen, sash-greeter, in `sash-wm --greeter` only (owner, 2026-12-16;
-    /// greeter.rs): layer-shell and nothing else privileged (no sash_shell_v1, no
-    /// window list, no session lock, no settings, no blur).
+    /// greeter.rs): layer-shell and the settings, of which it may set the chosen user's
+    /// few (`greeter::may_set`), and nothing else privileged (no sash_shell_v1, no
+    /// window list, no session lock, no blur).
     Greeter,
 }
 
@@ -266,8 +267,8 @@ pub fn shell_only(client: &Client) -> bool {
 }
 
 /// A global filter for the settings: the first-party programs, and the login screen in
-/// greeter mode, which sees the defaults and may set only the keyboard layout
-/// (settings.rs, `may_set`; owner, 2026-12-22).
+/// greeter mode, which sees the defaults and may set only the chosen user's few
+/// (`greeter::may_set`; owner, 2026-12-22 and 2026-12-23).
 pub fn settings_allowed(client: &Client) -> bool {
     first_party(client) || role_of(client) == Some(Role::Greeter)
 }

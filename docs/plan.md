@@ -3370,6 +3370,9 @@ Known limits and open points:
 
 ## The login screen, as built (owner, 2026-12-16)
 
+Superseded in part (owner, 2026-12-23): greetd is replaced by Sash's own sash-dm, and
+sash-shell/src/greetd.rs by sash-shell/src/dm.rs (the last section of this file).
+
 docs/display-manager-investigation.md, part 1, option A; details in
 docs/login-screen.md, trust in docs/trust.md, design in docs/design.md ("LOGIN
 SCREEN").
@@ -5583,6 +5586,10 @@ in both directions as far as each app's content allows.
   continuous amounts and the wheel's 120ths alike, so every client follows it (Sash's
   apps, other Wayland apps, X11 apps through Xwayland). mod+scroll (workspaces) reads the
   unscaled frame. 100 leaves the frame untouched.
+- Sash's apps (owner, 2026-12-23: the setting did not seem to reach them): they read only
+  the raw amount, 15 px a notch, and their row lists moved one row an event whatever it
+  was. sash-ui now counts a wheel's notches (`input::scroll_travel`: 55 px each at 100%),
+  keeps what is less than a pixel, and gives row lists `Ui::wheel_rows`.
 - Known limit: clients older than wl_pointer version 8 get whole wheel steps
   (axis_discrete), so a slower speed reaches them through the smooth amount only.
 - Tests: tests/scroll_speed.rs (a window gets 10 scaled to 5, 20 and 30; only the stops
@@ -7046,7 +7053,7 @@ Steps N0 to N4 on the branch, one commit each (CLAUDE.md "Notifications redesign
   read on their own thread when the launcher opens. Someone whose session runs can be
   switched to: yours is locked, and only once sash-wm says `locked` does logind's
   ActivateSession run. Someone with no running session is shown disabled, "log out first":
-  neither greetd nor ly shows a login screen beside a running session. No guest row: Sash
+  no display manager shows a login screen beside a running session. No guest row: Sash
   has no guest account.
 - Log out (this menu, the power menu and quick settings) asks every window to close and ends
   the session when none is left. After 3 s with some still open it asks, naming them;
@@ -7374,3 +7381,133 @@ Pin to the dock, "download finished" and automatic updates (owner, 2026-12-23), 
   another; one with a sign-in page works only with the name and password in its address.
 - Not verified: a real link over HTTPS (every test's server is plain HTTP on this
   machine), and the look on the real screen.
+
+## sash-dm, Sash's own display manager (owner, 2026-12-23), as built
+
+Not run for real yet. How it works, the threat model, the owner's steps and what is
+unverified: docs/sash-dm.md.
+
+- The crate `sash-dm`: the program /usr/bin/sash-dm, and a library that holds only the
+  format between it and the login screen. Its dependencies are libc and nix
+  (tools/check-deps.sh holds it to that); libpam is linked by the program alone.
+- Files: `lib.rs` (the format), `main.rs`, `daemon.rs` (the state machine, one thread),
+  `host.rs` (signals, processes), `worker.rs` (one PAM transaction, one session),
+  `system.rs` (the user switch), `cleanup.rs`, `pam.rs` (the FFI), `vt.rs`, `accounts.rs`, `sessions.rs`,
+  `control.rs` (sash-dm and its workers), `tests/`.
+- Messages are packets (SOCK_SEQPACKET), not a length-prefixed stream: a sash-greeter that
+  dies cannot leave half of one behind for the next. A hello with a fresh number starts
+  every sash-greeter over; replies carry the number.
+- Numbers: 3 wrong passwords free, then 2 to 30 s, forgotten after a session starts or 10
+  minutes; 20 attempts in 20 s; PAM may take 70 s for an answer; the login screen has 20 s
+  to say hello (after its first picture) and 5 s to leave; 8 s from SIGTERM to SIGKILL for a
+  session; 7 failures of the login screen in a row (showing nothing counts as 2; one that ran
+  2 minutes starts over), with waits of 0.5, 1, 2, 4, 10 and 30 s; a session that fails
+  within 10 s "didn't start"; systemd starts a crashed sash-dm after 10 s.
+- `cleanup.rs`: before each login screen, no lingering, no process of its user, and a home of
+  root's with only the last choices in it. For the uid of `sash-dm` between 1 and 999 only.
+- An attempt dropped with nothing answered is killed, one with an answer is seen through:
+  pam_faillock counts a missing answer as a wrong password, and picking between users would
+  have locked them out.
+- sash-shell: `dm.rs` in place of `greetd.rs`; sash-greeter sends the session's file name,
+  leaves when sash-dm goes, and is not dumpable. serde_json is no longer a dependency of
+  sash-shell.
+- tools/install-sash.sh installs the service, the user, the folders and the PAM files, all
+  under /usr/lib, and enables nothing.
+- Known limits: docs/sash-dm.md. The keyring opens with the login's password
+  (data/pam.d/sash-dm; owner, 2026-12-23).
+
+### Sash's own login screen: the compositor's side (owner, 2026-12-23), as built
+
+The daemon (sash-dm) replaces greetd; this is what changed in sash-wm. Trust:
+docs/trust.md, "The login screen".
+
+- The contract: `sash-wm --greeter --backend drm` with one end of a socket pair open and
+  `SASH_DM_FD=<n>`. sash-wm hands it to /usr/bin/sash-greeter only, on every start, under
+  the same name and number. On DRM a missing or invalid descriptor is an error before the
+  display is touched; nested, `--greeter` still starts with none, to look at it.
+- sash-wm keeps a copy of its end until it exits (for a restart of sash-greeter), so the
+  daemon sees end of file only once both are gone: it waits for sash-wm's exit, not for
+  the socket. A restarted sash-greeter continues on the same socket, so what the one
+  before left half-read or half-written is the daemon's to deal with.
+- The daemon's end closing is noticed with no interest in the socket's data (a hang-up is
+  always reported). sash-greeter has 2 s (PROPOSAL) to end by itself, then sash-wm stops
+  anyway.
+- The chosen user's settings (`greeter.rs`, the list in docs/trust.md): checked when they
+  arrive, applied together after the event loop pass they came in, each group once (the
+  layout and its variant as one keymap, the pointer keys as one change). Displays go
+  through `apply_kept_displays`: every scale, orientation, place and the primary, then one
+  layout and one configure per surface. No trial: nobody could press Keep, and another
+  user brings the defaults back. An empty `monitor.<connector>.position` or
+  `monitors.primary` means none chosen (the login screen only; Settings cannot send it).
+  A layout that does not compile gives the system's, not the previous user's.
+- Values are broadcast after they are applied, so a round trip right after setting them
+  can end before the new values come.
+- Several displays: a surface with no output is on the primary; the others take a surface
+  each by their wl_output. The login screen has no sash_shell_output_v1: it finds the
+  primary by comparing `monitors.primary` with wl_output's name, and is told of changes
+  through the settings. A surface stays on its display when the primary changes.
+- The end: when sash-greeter exits with 0, the DRM backend sets daylight back on the ramps
+  and pauses the device before everything is dropped. Without that, each CRTC was turned
+  off and then the state from before sash-wm (the text console) set again. Error exits,
+  signals and the daemon going away do not do this.
+- What is still seen: the login screen's last picture stays until sash-wm's process ends;
+  then the kernel removes its buffers, which turns the display off, and it may show the
+  text console for a moment once logind gives the VT back and nothing else holds the
+  display; then the session's own first modeset (black, then its picture). Keeping the
+  picture across the gap needs the daemon to hold the display's descriptor, or the
+  kernel's CLOSEFB (6.8); neither is built.
+- Tests: greeter::tests, tests::greeter, tests::trust. Not verified: anything on DRM (the
+  hand-over, the ramps, how long the gap is, whether the console flashes) and a run under
+  the real sash-dm.
+
+## The login screen like the lock screen (owner, 2026-12-23), as built
+
+The owner: "it should look identical, use the same widgets and stuff and use the keyboard
+layout set in settings like it should be absolutely identical looking and in behavior".
+
+- One screen, not two alike: `LockScreen` draws both, and what the shell did around it is
+  shared now: `Shown::clock` (the time, day, epoch and offset from one read), `take` (what
+  an input does: the wake rule, the media card's clicks, what to draw again), `set_preset`,
+  `layout_label`, `login_look::theme_of`. The login screen's words for the hint and the
+  power questions are gone.
+- Shared by the shell (sash-shell/src/login_look.rs): `look` in the picture's folder, by
+  its rules (docs/trust.md), 8 KiB at most, written on a thread of its own, atomically, the
+  newest wins, 1 s after the settings changed (`LOOK_WAIT`: a tried scale arrives before
+  `monitor.trial`) and not while a display is on trial. Only what is drawn or set: the
+  preset without its picture, folder and notification choice; 16 plain settings and per
+  display scale, transform and position (16 displays at most), and `monitors.primary`.
+- The greeter (sash-shell/src/greeter/look.rs) reads it when it starts and when another
+  person is chosen, makes the screen again when the clock's place, the date, the 24-hour
+  form or the font's size differ (what is chosen, the pictures and the view kept), and asks
+  sash-wm for the settings that differ, all of one person's together. The defaults are what
+  sash-wm first said of each (a display's place and the main display: an empty value);
+  only settings it said are asked for, so a display plugged in later gets its own then.
+  Refusals are ignored.
+- Several displays (greeter/displays.rs): the screen on the main display (`monitors.primary`
+  against wl_output's name: `OutputInfo::connector` now has it for apps that are not the
+  shell), the lock screen's clock view on the others. sash-wm does not tell the greeter
+  which display is active: the pointer over a clock takes the screen there, with its view
+  and what is typed; keys go to it from any surface. Until someone uses it, it follows the
+  main display. Its display gone, another takes it over.
+- Behaviour: it opens on the lock screen's first view; the waking key is not typed and does
+  not repeat; 15 s idle, held off while a password is checked; a refusal shows PAM's first
+  words since the answer, else the lock screen's own message; back from sleep it shows the password view
+  (logind's signal, on the greeter's own watch). Wi-Fi in the status row comes from
+  NetworkManager's state, read at the start, on waking it and each minute (its D-Bus policy
+  lets any user read it: from its documentation, not tried as the greeter's user).
+- The person and session pills show only with a choice (or none at all: they say so).
+- Leaving: 233 ms off the top with the lock screen's curve (`sash_ui::anim::lock_ease`),
+  then exit 0, so the session starts that much later; at once with Animations off.
+- Tests: tests/login_like_lock.rs draws both for 6 presets (every clock place, date on and
+  off, calendar, world clock, an old row, music, 12-hour, large text; no picture, a
+  picture, blurred, a colour) at scales 1 and 2 in the first view, the password view and
+  with a message, the look going through the real file: no pixel may differ. Unit tests for
+  the file (bad values one by one, links, other owners, sizes), the settings asked for and
+  set back, the displays, waking and idle, PAM's words, the pills and leaving.
+- Still different from the lock screen, by nature: no sound glyph, notifications or player;
+  no session behind it, so nothing shows under it as it leaves and it does not drop in when
+  it starts; a second monitor's screen follows the pointer only (the lock screen also the
+  keyboard's display); the picture is decoded when it is first drawn, not in advance; a
+  picture kept as drawn (blurred, a colour) is scaled to cover a display of another size.
+- Not verified: a real login, the real NetworkManager, AccountsService and logind as the
+  greeter's user, and several real displays.

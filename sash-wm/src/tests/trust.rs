@@ -23,7 +23,7 @@ use crate::seat::BTN_LEFT;
 const STAND_IN: &str = "ext_foreign_toplevel_list_v1";
 
 /// What a helper process does (SASH_TRUST_HELPER).
-fn helper(mode: &str, out: &Path, harness: &Harness) -> Command {
+pub(super) fn helper(mode: &str, out: &Path, harness: &Harness) -> Command {
     let mut command = Command::new(std::env::current_exe().expect("the test binary"));
     command
         .args([
@@ -48,17 +48,17 @@ fn helper(mode: &str, out: &Path, harness: &Harness) -> Command {
 /// Calculator cases (a parent and a child, each a start of this test binary) timed out
 /// in most full runs while the real-shell tests beside them took over 60 s; alone they
 /// take under 2 s.
-fn process_harness() -> Harness {
+pub(super) fn process_harness() -> Harness {
     let mut harness = Harness::new();
     harness.timeout = std::time::Duration::from_secs(90);
     harness
 }
 
 /// A fresh directory under the system temp directory, removed when dropped.
-struct Scratch(PathBuf);
+pub(super) struct Scratch(PathBuf);
 
 impl Scratch {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         use std::sync::atomic::{AtomicU32, Ordering};
         static N: AtomicU32 = AtomicU32::new(0);
         let dir = std::env::temp_dir().join(format!(
@@ -70,7 +70,7 @@ impl Scratch {
         Self(dir)
     }
 
-    fn file(&self, name: &str) -> PathBuf {
+    pub(super) fn file(&self, name: &str) -> PathBuf {
         self.0.join(name)
     }
 }
@@ -88,7 +88,7 @@ fn read_list(path: &Path) -> Option<Vec<String>> {
     (lines.last().map(String::as_str) == Some("end")).then(|| lines[..lines.len() - 1].to_vec())
 }
 
-fn wait_for_list(h: &mut Harness, path: &Path) -> Vec<String> {
+pub(super) fn wait_for_list(h: &mut Harness, path: &Path) -> Vec<String> {
     let mut list = None;
     h.run_until("a helper's global list", |_| {
         list = read_list(path);
@@ -187,6 +187,54 @@ fn helper_process() {
             std::fs::write(&out, "end\n").expect("write");
             // Wait until sash-wm ends the connection.
             while client.try_roundtrip().is_ok() {}
+        }
+        // sash-greeter's stand-in: says hello on the daemon's socket, then fails.
+        "greeter" => {
+            use crate::greeter::DAEMON_FD;
+            let fd: i32 = std::env::var(DAEMON_FD).expect("fd").parse().expect("fd");
+            // Safety: sash-wm passed this descriptor and nothing else owns it.
+            let mut stream = unsafe { UnixStream::from_raw_fd(fd) };
+            stream.write_all(b"hello").expect("the daemon's socket");
+            std::process::exit(3);
+        }
+        // The same, but it ends only when the daemon's end closes.
+        "greeter-waits" => {
+            use std::io::Read;
+            let fd: i32 = std::env::var(crate::greeter::DAEMON_FD)
+                .expect("fd")
+                .parse()
+                .expect("fd");
+            // Safety: as above.
+            let mut stream = unsafe { UnixStream::from_raw_fd(fd) };
+            std::fs::write(&out, "end\n").expect("write");
+            let _ = stream.read(&mut [0; 1]);
+            std::process::exit(1);
+        }
+        // Another program: lists the descriptors it got and the variable.
+        "descriptors" => {
+            let mut file = std::fs::File::create(&out).expect("helper output");
+            for entry in std::fs::read_dir("/proc/self/fd").expect("fds").flatten() {
+                if let Ok(target) = std::fs::read_link(entry.path()) {
+                    writeln!(file, "{}", target.display()).expect("write");
+                }
+            }
+            if std::env::var_os(crate::greeter::DAEMON_FD).is_some() {
+                writeln!(file, "variable").expect("write");
+            }
+            writeln!(file, "end").expect("write");
+        }
+        // sash-wm's own start (main.rs), in greeter mode and outside it.
+        "take-greeter" | "take-session" => {
+            use crate::greeter::{DAEMON_FD, take_daemon_socket};
+            let greeter = mode == "take-greeter";
+            let taken = take_daemon_socket(greeter).expect("a valid descriptor");
+            assert_eq!(taken.is_some(), greeter);
+            assert!(
+                std::env::var_os(DAEMON_FD).is_none(),
+                "the variable is gone"
+            );
+            assert!(take_daemon_socket(greeter).expect("unset").is_none());
+            std::fs::write(&out, "end\n").expect("write");
         }
         other => panic!("unknown helper mode {other}"),
     }
@@ -778,7 +826,7 @@ fn the_real_shell_gets_privilege_and_the_apps_it_starts_do_not() {
 /// The login screen as a real process (owner, 2026-12-16): in greeter mode a program
 /// started with the greeter role sees layer-shell, and its exit with 0 comes back
 /// through the real reaper (`Trust::exited`) and ends greeter mode, so sash-wm stops
-/// for greetd's session.
+/// for the session.
 #[test]
 fn a_real_greeter_exiting_with_0_ends_greeter_mode() {
     let dir = Scratch::new();

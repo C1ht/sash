@@ -10,6 +10,9 @@ answers come in. The power settings were approved in part on 2026-12-14
 
 ## Part 1. The login screen
 
+**Superseded in part (owner, 2026-12-23):** the choice of greetd (option A below). Sash has
+its own display manager, sash-dm: docs/sash-dm.md. The rest of this part is kept as history.
+
 ### What there is today
 
 - The owner's machine logs in through `ly` 1.4.1, a text-mode display manager, with

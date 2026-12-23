@@ -46,11 +46,23 @@ pub fn load(path: &Path, size: (u32, u32)) -> Result<Vec<u8>, WallpaperError> {
         .read_to_end(&mut bytes)
         .map_err(|_| WallpaperError::Read)?;
     let name = path.to_string_lossy().to_ascii_lowercase();
+    cover_named(&bytes, &name, size, MAX_SIDE)
+}
+
+/// The picture in `bytes`, of the kind its file `name` (in lower case) says, each side of
+/// a PNG or JPEG at most `max_side`, cover-fitted to `size` as `load` does. The caller
+/// caps and reads the bytes.
+pub fn cover_named(
+    bytes: &[u8],
+    name: &str,
+    size: (u32, u32),
+    max_side: u32,
+) -> Result<Vec<u8>, WallpaperError> {
     let mut out = Pixmap::new(size.0.max(1), size.1.max(1)).ok_or(WallpaperError::BadSize)?;
     let raster = if name.ends_with(".png") {
-        Some(decode_png(&bytes, MAX_SIDE)?)
-    } else if is_jpeg(&name) {
-        Some(decode_jpeg(&bytes, MAX_SIDE)?)
+        Some(decode_png(bytes, max_side)?)
+    } else if is_jpeg(name) {
+        Some(decode_jpeg(bytes, max_side)?)
     } else {
         None
     };
@@ -58,7 +70,7 @@ pub fn load(path: &Path, size: (u32, u32)) -> Result<Vec<u8>, WallpaperError> {
         draw_cover(&image, &mut out, size);
     } else if name.ends_with(".svg") {
         let started = Instant::now();
-        let tree = crate::icon::svg::parse(&bytes, MAX_FILE as usize, GUARD)
+        let tree = crate::icon::svg::parse(bytes, MAX_FILE as usize, GUARD)
             .map_err(|_| WallpaperError::Decode)?;
         let s = tree.size();
         let (w, h) = (s.width(), s.height());
@@ -178,6 +190,18 @@ pub fn decode_bytes(bytes: &[u8], max_side: u32) -> Result<(Vec<u8>, (u32, u32))
     };
     let size = (image.width(), image.height());
     Ok((image.take(), size))
+}
+
+/// The size of the PNG or JPEG in `bytes`, from its header alone; None: neither.
+pub fn raster_size(bytes: &[u8]) -> Option<(u32, u32)> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        let reader = png::Decoder::new(std::io::Cursor::new(bytes)).read_info();
+        reader.ok().map(|r| (r.info().width, r.info().height))
+    } else {
+        let mut decoder = zune_jpeg::JpegDecoder::new(std::io::Cursor::new(bytes));
+        decoder.decode_headers().ok()?;
+        decoder.dimensions().map(|(w, h)| (w as u32, h as u32))
+    }
 }
 
 /// Premultiplied RGBA of `from` pixels fitted inside `size`, centred, transparent

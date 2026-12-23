@@ -2578,17 +2578,15 @@ fn the_desktop() {
 
 /// The login screen (sash-greeter; docs/design.md, "LOGIN SCREEN") as drawn: the
 /// password view over the built-in wallpaper at scales 1 and 2, and the users' choices
-/// open, against a fake greetd that asks for a password (a socket in a temporary
-/// folder; never a real greetd). Made-up people and sessions.
+/// open, against a fake sash-dm that asks for a password (the other end of a socket
+/// pair; never a real one). Made-up people and sessions.
 mod login_screen {
-    use std::{os::unix::net::UnixListener, path::PathBuf, time::Duration};
+    use std::{os::unix::net::UnixStream, time::Duration};
 
-    use sash_shell::{
-        greetd::{read_message, write_message},
-        greeter::{
-            Greeter, Phase,
-            data::{Account, Session},
-        },
+    use sash_dm::{Got, Kind, MAX_FRAME, Reply, Request, receive, send};
+    use sash_shell::greeter::{
+        Greeter, Phase,
+        data::{Account, Session},
     };
     use sash_text::ClientText;
     use sash_ui::{
@@ -2596,28 +2594,27 @@ mod login_screen {
         app::{App, Ctl, Event},
     };
 
-    fn fake_greetd(tag: &str) -> PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("sash-look-greetd-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("greetd.sock");
-        let listener = UnixListener::bind(&path).unwrap();
+    fn fake_dm() -> UnixStream {
+        let (theirs, mut socket) = sash_dm::pair().unwrap();
         std::thread::spawn(move || {
-            let Ok((mut s, _)) = listener.accept() else {
-                return;
-            };
-            while read_message(&mut s).is_some() {
-                let reply = br#"{"type":"auth_message","auth_message_type":"secret","auth_message":"Password: "}"#;
-                if write_message(&mut s, reply).is_err() {
+            let mut number = 0;
+            while let Ok(Got::Frame(f)) = receive(&mut socket, MAX_FRAME) {
+                let reply = match Request::decode(f.bytes()) {
+                    Ok(Request::Hello(n)) => {
+                        number = n;
+                        Reply::Success
+                    }
+                    _ => Reply::Prompt(Kind::Secret, "Password: ".into()),
+                };
+                if send(&mut socket, &reply.encode(number)).is_err() {
                     return;
                 }
             }
         });
-        path
+        theirs
     }
 
-    fn greeter(tag: &str, scale: f32, logical: (u32, u32)) -> (Greeter, Ctl, (u32, u32)) {
+    fn greeter(scale: f32, logical: (u32, u32)) -> (Greeter, Ctl, (u32, u32)) {
         let accounts = vec![
             Account {
                 name: "alice".into(),
@@ -2642,7 +2639,7 @@ mod login_screen {
                 cmd: vec!["/usr/bin/sash-wm".into()],
             },
         ];
-        let mut g = Greeter::new(accounts, sessions, None, Some(fake_greetd(tag)))
+        let mut g = Greeter::new(accounts, sessions, None, Some(fake_dm()))
             .with_animations(false)
             .with_fixed_clock("14:32", "Wednesday 16 December");
         let mut ctl = Ctl::detached();
@@ -2654,13 +2651,37 @@ mod login_screen {
         g.screen.as_mut().unwrap().ui.set_scale(scale);
         let surface = g.surface().unwrap();
         g.event(Event::Configured { surface, size }, &mut ctl);
+        // The talk with sash-dm starts once the first picture was shown.
+        let (w, h) = size;
+        let mut pixels = vec![0u8; (w * h * 4) as usize];
+        let all = Rect::new(0, 0, w as i32, h as i32);
+        g.draw(
+            surface,
+            &mut Canvas::new(&mut pixels, w, h, all).expect("canvas"),
+        );
+        g.frame(surface, ctl.now(), &mut ctl);
+        wake(&mut g, &mut ctl);
         let end = std::time::Instant::now() + Duration::from_secs(10);
         while g.phase() != Phase::Asking {
-            assert!(std::time::Instant::now() < end, "greetd's prompt");
+            assert!(std::time::Instant::now() < end, "sash-dm's prompt");
             std::thread::sleep(Duration::from_millis(2));
-            g.greetd_arrived(&mut ctl);
+            g.dm_arrived(&mut ctl);
         }
         (g, ctl, size)
+    }
+
+    /// A key wakes it (and is not typed).
+    fn wake(g: &mut Greeter, ctl: &mut Ctl) {
+        let (surface, now) = (g.surface().unwrap(), ctl.now());
+        let input = Input::Text("w".into());
+        g.event(
+            Event::Input {
+                surface,
+                input,
+                now,
+            },
+            ctl,
+        );
     }
 
     fn draw(g: &mut Greeter, (w, h): (u32, u32)) -> Vec<u8> {
@@ -2675,7 +2696,7 @@ mod login_screen {
     #[test]
     fn the_login_screen() {
         for (scale, name) in [(1.0, "login-dark-x1"), (2.0, "login-dark-x2")] {
-            let (mut g, _ctl, size) = greeter(name, scale, (1024, 640));
+            let (mut g, _ctl, size) = greeter(scale, (1024, 640));
             let pixels = draw(&mut g, size);
             super::golden(name, &pixels, size.0, size.1);
         }
@@ -2782,11 +2803,7 @@ mod login_screen {
         assert_eq!(blur_picture(&sharp, size, 0.0), sharp, "no blur: as it is");
         sash_shell::login_background::share_pixels(&dir, uid, &blurred, size).unwrap();
         let shared = sash_shell::login_background::find(&dir, uid).expect("shared");
-        assert_eq!(
-            sash_ui::wallpaper::load(&shared, size).unwrap(),
-            blurred,
-            "kept exactly"
-        );
+        assert_eq!(shared.draw(size).unwrap(), blurred, "kept exactly");
         let accounts = vec![Account {
             name: "alice".into(),
             real: "Alice Example".into(),
@@ -2812,13 +2829,13 @@ mod login_screen {
         let teal = colour_picture(sash_theme::LOCK_COLOUR_TEAL, size);
         sash_shell::login_background::share_pixels(&dir, uid, &teal, size).unwrap();
         let shared = sash_shell::login_background::find(&dir, uid).expect("shared");
-        assert_eq!(sash_ui::wallpaper::load(&shared, size).unwrap(), teal);
+        assert_eq!(shared.draw(size).unwrap(), teal);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn the_login_screen_with_the_users_open() {
-        let (mut g, mut ctl, size) = greeter("users", 1.0, (1024, 640));
+        let (mut g, mut ctl, size) = greeter(1.0, (1024, 640));
         let surface = g.surface().unwrap();
         let screen = g.screen.as_mut().unwrap();
         let user = screen

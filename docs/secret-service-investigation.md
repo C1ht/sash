@@ -16,7 +16,7 @@ from the source of oo7-daemon 0.7.3 unless marked.
 | Unlock and "new keyring" dialog | the daemon calls `org.gnome.keyring.SystemPrompter`; nothing provides it (no gcr, no GNOME Shell) | **missing** |
 | Changing the login password | `pam_oo7.so` is in no `password` stack (`ly`, `passwd`) | **the keyring keeps the old password**, so the next login cannot open it, and there is no dialog to ask |
 | Passwordless login (`ly-autologin`) | no `pam_oo7.so` | the keyring would stay locked, with no dialog |
-| Sash's login screen (greetd) | docs/login-screen.md and tools/greetd say nothing of a keyring | **missing** |
+| Sash's login screen (sash-dm) | data/pam.d/sash-dm opens oo7's or GNOME Keyring's keyring (owner, 2026-12-23) | built, not run for real |
 | Flatpak apps (the Secret portal) | `oo7-portal` is installed, but says `UseIn=gnome`, and sash-portals.conf sends every unnamed portal to gtk, which has no Secret portal | **missing** |
 | VPN and Wi-Fi passwords | no NetworkManager secret agent | **missing** (a known limit) |
 | Seeing or removing what is stored | nothing in Settings | **missing** |

@@ -1,0 +1,20 @@
+#%PAM-1.0
+# SPDX-License-Identifier: Apache-2.0
+#
+# Logging in through Sash's login screen (docs/sash-dm.md): the same rules as the text
+# console's login, which Arch and Debian each ship as /etc/pam.d/login. Installed as
+# /usr/lib/pam.d/sash-dm; an /etc/pam.d/sash-dm of your own replaces it.
+#
+# The keyring opens with the password typed here (owner, 2026-12-23), through whichever
+# keyring service is installed: optional, so a keyring that does not open never stops a
+# login, and the leading "-" passes over a module that is not there.
+auth      include   login
+-auth     optional  pam_oo7.so
+-auth     optional  pam_gnome_keyring.so
+account   include   login
+password  include   login
+-password optional  pam_oo7.so
+-password optional  pam_gnome_keyring.so use_authtok
+session   include   login
+-session  optional  pam_oo7.so auto_start
+-session  optional  pam_gnome_keyring.so auto_start

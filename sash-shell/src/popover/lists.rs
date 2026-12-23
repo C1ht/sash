@@ -1163,13 +1163,13 @@ impl Popover {
         self.lists.show = !self.lists.show;
     }
 
-    /// Scrolls the lower list by one row (`by` is -1 or 1); true if it moved.
+    /// Scrolls the lower list by `by` rows (positive down); true if it moved.
     pub(super) fn scroll_list(&mut self, by: i32) -> bool {
         if by > 0 && self.lists.more_below {
-            self.lists.from += 1;
+            self.lists.from += by as usize;
             true
         } else if by < 0 && self.lists.more_above && self.lists.from > 0 {
-            self.lists.from -= 1;
+            self.lists.from = self.lists.from.saturating_add_signed(by as isize);
             true
         } else {
             false

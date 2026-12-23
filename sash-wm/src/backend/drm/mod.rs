@@ -121,6 +121,8 @@ pub use self::mode::physical_size_known;
 /// Start options of the DRM backend.
 #[derive(Debug, Default)]
 pub struct Options {
+    /// Start in the modes kept in the settings file (never read by the login screen).
+    pub kept_modes: bool,
     /// Debug builds: `--mode WxH@R` instead of the selection rule (the primary only).
     #[cfg(debug_assertions)]
     pub mode: Option<ModeRequest>,
@@ -676,7 +678,10 @@ pub fn start(
         unsafe { GlesRenderer::new(context) }.map_err(|err| format!("GLES renderer: {err}"))?;
 
     // The kept modes (Settings, step S3 and M2.4).
-    let kept = crate::settings::state_path()
+    let kept = options
+        .kept_modes
+        .then(crate::settings::state_path)
+        .flatten()
         .map(|p| crate::settings::load(&p))
         .unwrap_or_default();
     let planned = plan_heads(&device, &options, &kept)?;
@@ -911,6 +916,14 @@ pub fn start(
     state.input_settings = Some(Box::new(move |settings| {
         if let Some(drm) = drm_for_settings.upgrade() {
             drm.borrow_mut().devices.set(*settings);
+        }
+    }));
+
+    // The login screen's end (greeter.rs).
+    let drm_for_leaving = Rc::downgrade(&drm);
+    state.leave_display = Some(Box::new(move || {
+        if let Some(drm) = drm_for_leaving.upgrade() {
+            drm.borrow_mut().leave_display();
         }
     }));
 
@@ -2478,6 +2491,22 @@ impl Drm {
             }
         }
         self.heads[h].gamma.applied = None;
+    }
+
+    /// sash-wm exits and a session takes the display next: daylight back (the session may
+    /// be another compositor's), then the device is paused, so that dropping it commits
+    /// nothing. Left alone, each CRTC would be turned off and the state from before
+    /// sash-wm (the text console) set again, for the session to undo a moment later. The
+    /// kernel still turns off what shows this process's buffers once it is gone.
+    fn leave_display(&mut self) {
+        if self.tracker.is_paused() {
+            return;
+        }
+        for h in 0..self.heads.len() {
+            self.restore_gamma(h);
+        }
+        self.device.pause();
+        tracing::info!("the display is left for the session");
     }
 
     /// Head `h`'s mode is gone or another was chosen: the first candidate that passes

@@ -18,13 +18,14 @@ use std::{
 };
 
 use sash_ui::{
-    IconSource, Input, Pointer, View,
+    IconSource, Input,
     app::{Ctl, SurfaceId},
 };
 
 use super::Shell;
 use crate::{
     launcher::Power,
+    lock_presets::{Look, Preset},
     lockscreen::{
         AppNotes, IDLE_AFTER, LockScreen, MAX_CARDS, MediaCard, Message, Mode, Pressed, Redraw,
         Shown, Status, Wallpaper,
@@ -448,19 +449,7 @@ impl Shell {
     /// What another monitor's clock shows: the date and the time only (one read of
     /// the clock), nothing of the session.
     fn clock_shown(&self) -> Shown {
-        let epoch = sash_ui::clock::epoch_now();
-        let now = sash_ui::clock::local(epoch);
-        Shown {
-            date: now.map(|t| t.day_and_month()).unwrap_or_default(),
-            time: now.map(|t| t.time()).unwrap_or_default(),
-            status: Status::default(),
-            notes: Vec::new(),
-            initial: String::new(),
-            message: None,
-            today: now,
-            epoch,
-            here: sash_ui::clock::local_offset(epoch).unwrap_or(0),
-        }
+        Shown::clock()
     }
 
     /// Another monitor's lock surface was configured (or the lock screen left it):
@@ -635,15 +624,18 @@ impl Shell {
         self.lock.message = None;
         self.lock.last_input = Instant::now();
         let shown = self.lock_shown();
-        let mut screen = LockScreen::with_look(self.loader.clone(), shown, self.lock_look);
+        let mut screen = LockScreen::with_look(
+            self.loader.clone(),
+            shown,
+            self.lock_preset
+                .as_ref()
+                .map_or(Look::standard(), Preset::look),
+        );
         screen.set_own_picture(self.lock.picture.clone());
         self.check_account_picture();
         screen.set_animated(self.animations());
-        screen.set_cities(self.lock_cities.clone());
-        if let Some(row) = self.lock_row.clone() {
-            screen.set_widgets(row);
-        } else if let Some(layout) = self.lock_layout.clone() {
-            screen.set_layout(layout);
+        if let Some(preset) = &self.lock_preset {
+            screen.set_preset(preset);
         }
         // The glass made in advance: the first picture does not wait for the blur.
         let source = self.lock_source();
@@ -664,9 +656,6 @@ impl Shell {
 
     /// What the lock screen shows now.
     fn lock_shown(&mut self) -> Shown {
-        // One read of the clock: the time, the epoch and the offset agree.
-        let epoch = sash_ui::clock::epoch_now();
-        let now = sash_ui::clock::local(epoch);
         let name = if self.account.is_empty() {
             pam::login_name()
         } else {
@@ -680,8 +669,6 @@ impl Shell {
             .map(String::from)
             .unwrap_or_default();
         Shown {
-            date: now.map(|t| t.day_and_month()).unwrap_or_default(),
-            time: now.map(|t| t.time()).unwrap_or_default(),
             status: Status {
                 layout: self.keyboard_layout(),
                 wifi: self
@@ -694,9 +681,7 @@ impl Shell {
             notes: self.lock_notes(),
             initial,
             message: self.lock.message.clone(),
-            today: now,
-            epoch,
-            here: sash_ui::clock::local_offset(epoch).unwrap_or(0),
+            ..Shown::clock()
         }
     }
 
@@ -847,43 +832,20 @@ impl Shell {
     }
 
     pub(super) fn lock_input(&mut self, input: Input, now: Duration, ctl: &mut Ctl) {
-        let (Some(surface), Some(screen)) = (self.lock.surface, &mut self.lock.screen) else {
+        let (Some(_), Some(screen)) = (self.lock.surface, &mut self.lock.screen) else {
             return;
         };
-        // A click on the media card works the card, in both views; only a click
-        // elsewhere or a key brings up the password view (owner, 2026-12-14).
-        let wakes = match &input {
-            Input::Key(_) | Input::Text(_) | Input::Shortcut(_) => true,
-            Input::Pointer(Pointer::Press { x, y }) => !screen.on_widget(*x, *y),
-            _ => false,
-        };
-        if wakes {
+        let taken = screen.take(input, now);
+        if taken.present {
             self.lock.last_input = Instant::now();
-            // (Disjoint from `screen`: arm_lock_idle inline.)
-            if !self.lock.idle_armed {
-                self.lock.idle_armed = true;
-                ctl.timer(LOCK_IDLE_TIMER, IDLE_AFTER);
-            }
-            if screen.mode() == Mode::Idle {
-                screen.set_mode(Mode::Active, now);
-                ctl.damage_all(surface);
-                // Held, it does not repeat into the field either.
-                ctl.stop_repeat();
-                // The key or click only wakes it; nothing is typed or pressed (owner,
-                // 2026-12-14, answer 7).
-                return;
-            }
+            self.arm_lock_idle(ctl, IDLE_AFTER);
         }
-        let before = screen.mode();
-        let damage = View::input(&mut screen.ui, input, now);
-        for rect in damage.rects() {
-            ctl.damage(surface, *rect);
+        if taken.woke {
+            // Held, it does not repeat into the field either.
+            ctl.stop_repeat();
         }
-        let pressed = screen.handle(now);
-        if screen.mode() != before {
-            ctl.damage_all(surface);
-        }
-        for p in pressed {
+        self.redraw_lock(taken.redraw, ctl);
+        for p in taken.pressed {
             match p {
                 Pressed::Unlock(text) => self.check_password(text, ctl),
                 Pressed::Power(Power::Suspend) => {
@@ -978,10 +940,15 @@ impl Shell {
 impl Shell {
     /// The layout in use: the setting, else the environment's, as sash-wm picks it.
     fn keyboard_layout(&self) -> Option<String> {
-        match self.settings.get("keyboard.layout") {
-            Some(layout) if !layout.is_empty() => layout_code(layout),
-            _ => layout_code(&std::env::var("XKB_DEFAULT_LAYOUT").ok()?),
-        }
+        layout_label(self.settings.get("keyboard.layout").map(String::as_str))
+    }
+}
+
+/// The status row's layout: the setting's, else the environment's (as sash-wm picks it).
+pub(crate) fn layout_label(setting: Option<&str>) -> Option<String> {
+    match setting {
+        Some(layout) if !layout.is_empty() => layout_code(layout),
+        _ => layout_code(&std::env::var("XKB_DEFAULT_LAYOUT").ok()?),
     }
 }
 

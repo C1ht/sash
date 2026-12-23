@@ -237,9 +237,13 @@ impl Osd {
                         asked.push(Asked::Set(v.min(100) as u8));
                     }
                 }
-                UiEvent::Scroll(dy) if dy != 0 && !self.leaving => {
+                UiEvent::Scroll(dy) if !self.leaving => {
+                    // One step a notch, however fast the wheel is set to scroll.
                     let by = step as i8;
-                    asked.push(Asked::Step(if dy < 0 { by } else { -by }));
+                    match self.ui.wheel_rows(dy) {
+                        0 => {}
+                        n => asked.push(Asked::Step(if n < 0 { by } else { -by })),
+                    }
                 }
                 _ => {}
             }
@@ -412,13 +416,13 @@ mod tests {
         sash_ui::View::input(&mut o.ui, Input::Pointer(Pointer::Motion { x, y }), at(10));
         sash_ui::View::input(
             &mut o.ui,
-            Input::Pointer(Pointer::Scroll { dy: -15.0 }),
+            Input::Pointer(Pointer::Scroll { dy: -55.0 }),
             at(20),
         );
         assert_eq!(o.take_asked(5), [Asked::Step(5)]);
         sash_ui::View::input(
             &mut o.ui,
-            Input::Pointer(Pointer::Scroll { dy: 15.0 }),
+            Input::Pointer(Pointer::Scroll { dy: 55.0 }),
             at(30),
         );
         assert_eq!(o.take_asked(5), [Asked::Step(-5)]);
@@ -446,7 +450,7 @@ mod tests {
         o.leave(at(70), true);
         sash_ui::View::input(
             &mut o.ui,
-            Input::Pointer(Pointer::Scroll { dy: -15.0 }),
+            Input::Pointer(Pointer::Scroll { dy: -55.0 }),
             at(80),
         );
         assert!(o.take_asked(5).is_empty());

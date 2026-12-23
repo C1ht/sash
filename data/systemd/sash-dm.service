@@ -1,0 +1,41 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# sash-dm, Sash's display manager (owner, 2026-12-23; docs/sash-dm.md). Installed as
+# /usr/lib/systemd/system/sash-dm.service by tools/install-sash.sh, which never enables
+# or starts it.
+[Unit]
+Description=Sash's login screen
+Documentation=https://systemd.io/WRITING_DISPLAY_MANAGERS/
+Conflicts=getty@tty1.service
+After=getty@tty1.service systemd-user-sessions.service systemd-logind.service plymouth-quit.service
+# When it gives up, or cannot be kept running: a plain text login on its terminal.
+OnFailure=getty@tty1.service
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+ExecStart=/usr/bin/sash-dm --vt 1
+# The system's keyboard layout, for the login screen (Arch, then Debian).
+EnvironmentFile=-/etc/vconsole.conf
+EnvironmentFile=-/etc/default/keyboard
+# It gives up by itself with 1 when the login screen keeps failing, and that stands.
+# Started again: after a crash (a signal; 101 is a Rust panic), and when it asks for it
+# with 75 because a new version was installed.
+Restart=on-abnormal
+RestartForceExitStatus=75 101
+# Without passing through "failed", which would start the text login in between.
+RestartMode=direct
+# After a crash its workers first end what they had running: a session has 8 seconds to
+# go. Sooner, the new login screen would find the display still taken.
+RestartSec=10
+# Only sash-dm is told to stop; it ends the session and the login screen in order, in
+# about 13 seconds at worst.
+KillMode=mixed
+TimeoutStopSec=30
+# pam_keyinit gives each session a keyring of its own.
+KeyringMode=shared
+# No sandboxing here on purpose: whatever is taken away would be missing in every
+# user's session too (docs/sash-dm.md).
+
+[Install]
+Alias=display-manager.service

@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # Builds the release binaries from this checkout and installs them where a display
-# manager's Sash session runs them (ly, greetd, GDM, SDDM: /usr/share/wayland-sessions/
+# manager's Sash session runs them (Sash's own sash-dm, ly, GDM, SDDM: /usr/share/wayland-sessions/
 # sash.desktop starts /usr/bin/sash-wm). Run it after pulling or building something new.
 #
 # What takes the new build when (owner, 2026-12-16: update apps and the shell without
@@ -12,7 +12,8 @@
 # - The shell (the dock, the launcher, the lock screen): restarts by itself about two
 #   seconds after the install (it watches its program file), or once unlocked.
 # - sash-wm and the login screen: the next login. The compositor holds every window, so
-#   it cannot be swapped while the session runs.
+#   it cannot be swapped while the session runs. sash-dm, when it is the display manager:
+#   the next start of the computer (it holds the session too).
 #
 # - Builds as you (never as root), then asks for sudo once to install.
 # - Release binaries trust only root-owned programs in /usr/bin (docs/trust.md), so the
@@ -40,7 +41,12 @@
 #   (cargo's dependency lists, not programs).
 # - Where ananicy-cpp is used, installs data/ananicy/sash.rules so the session does not
 #   inherit the display manager's low priority.
-# - Never enables, disables or restarts a login service.
+# - Installs what Sash's display manager needs (owner, 2026-12-23; docs/sash-dm.md): its
+#   service file (data/systemd), its user (data/sysusers.d), its folders
+#   (data/tmpfiles.d) and its login rules (data/pam.d), all under /usr/lib, and makes the
+#   user and the folders. It does nothing by itself: docs/sash-dm.md has the steps to try
+#   it and to switch to it.
+# - Never enables, disables, starts, stops or restarts a login service.
 #
 # Usage: tools/install-sash.sh               build and install everything that changed
 #        tools/install-sash.sh gallery shell only those (names with or without sash-;
@@ -52,7 +58,7 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$root"
 
 bins=(sash-wm sash-shell sash-greeter sash-settings sash-files sash-software
-      sash-text-editor sash-gallery sash-system-monitor sash-calculator sash-calendar)
+      sash-text-editor sash-gallery sash-system-monitor sash-calculator sash-calendar sash-dm)
 
 show() {
     for b in "${bins[@]}"; do
@@ -145,6 +151,26 @@ sudo install -o root -g root -m 0644 -D sash-shell/data/sash.portal \
 sudo install -o root -g root -m 0644 sash-shell/data/sash-portals.conf \
     /usr/share/xdg-desktop-portal/sash-portals.conf
 
+# The display manager's files (docs/sash-dm.md). Only made ready: which display manager
+# the computer starts is the owner's to choose.
+units_changed=0
+cmp -s data/systemd/sash-dm.service /usr/lib/systemd/system/sash-dm.service || units_changed=1
+sudo install -o root -g root -m 0644 -D data/systemd/sash-dm.service \
+    /usr/lib/systemd/system/sash-dm.service
+sudo install -o root -g root -m 0644 -D data/sysusers.d/sash-dm.conf \
+    /usr/lib/sysusers.d/sash-dm.conf
+sudo install -o root -g root -m 0644 -D data/tmpfiles.d/sash-dm.conf \
+    /usr/lib/tmpfiles.d/sash-dm.conf
+for service in sash-dm sash-dm-greeter; do
+    sudo install -o root -g root -m 0644 -D "data/pam.d/$service" "/usr/lib/pam.d/$service"
+done
+sudo systemd-sysusers /usr/lib/sysusers.d/sash-dm.conf
+sudo systemd-tmpfiles --create /usr/lib/tmpfiles.d/sash-dm.conf
+if [ "$units_changed" = 1 ]; then
+    # Reads the new file; starts and stops nothing.
+    sudo systemctl daemon-reload
+fi
+
 # GTK themes: the files as generated, root-owned and readable (0644, folders 0755).
 # A folder an earlier install left that is no longer generated is removed; nothing
 # else in /usr/share/themes is touched.
@@ -196,6 +222,7 @@ if [ "${#changed[@]}" -eq 0 ]; then
 fi
 for b in "${changed[@]}"; do
     case "$b" in
+        sash-dm) echo "  $b: takes effect when the computer starts next, if it is your display manager (docs/sash-dm.md)" ;;
         sash-wm|sash-greeter) echo "  $b: takes effect at your next login" ;;
         sash-shell) echo "  $b: the dock restarts by itself in a few seconds (after unlocking, if locked)" ;;
         *) echo "  $b: open a new window to use it (open windows keep the old version until closed)" ;;

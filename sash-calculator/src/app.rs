@@ -1133,7 +1133,8 @@ impl CalcApp {
                     self.activate(control);
                 }
                 UiEvent::Scroll(dy) if self.pane && self.mode != Mode::Convert => {
-                    self.scroll_history(if dy > 0 { 1 } else { -1 });
+                    let by = self.ui.wheel_rows(dy);
+                    self.scroll_history(by as isize);
                 }
                 _ => {}
             }

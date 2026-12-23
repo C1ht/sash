@@ -1410,46 +1410,48 @@ from "Motion" above; with Animations off everything jumps):
   13 px.
 - A question (Restart, Power off) opens with the focus on Cancel.
 
-LOGIN SCREEN (owner, 2026-12-16: "looks like the lock screen"; sash-greeter, the
-greetd greeter; docs/display-manager-investigation.md, part 1). Every value is the
-lock screen's (above) unless marked PROPOSAL.
+LOGIN SCREEN (owner, 2026-12-16: "looks like the lock screen"; 2026-12-23: "it should
+look identical, use the same widgets and stuff"; sash-greeter, for
+Sash's own sash-dm). It is the chosen user's lock screen
+(above): the same code draws both, and with one person and one session every pixel is the
+same in both views (sash-shell/tests/login_like_lock.rs). Only what is listed here is its
+own.
 
-- Background: the chosen user's lock screen picture (owner, 2026-12-16), from the copy
-  their shell keeps in /var/lib/sash/greeter/<uid>/ (sash-shell's login_background):
-  the picture as their lock screen draws it (blurred, or the plain colour, kept as a
-  PNG at the lock screen's size; the file itself when it shows unblurred), so the two
-  screens match (mockup 46). The clock's place and the notification choice are the
-  lock screen's only; the login screen keeps its own layout;
-  without one, the built-in wallpaper, the dark stand-in gradient (the chrome colour to
-  the accent tile, top left to bottom right). The glass samples it blurred, as on the
-  lock screen.
-- The date and the time, the text shadows, the glass, the field (233 wide, then the
-  34 round "Unlock" button), the message line and the power buttons (Sleep, Restart,
-  Power off; 34 round, 13 apart, glyphs 19) as on the lock screen. Restart and power
-  off ask first: "Restart now?" and "Power off now?" (PROPOSAL: nobody is logged in,
-  so there are no windows to close).
-- No status, notification cards, media card or widgets (there is no session yet).
-- The hint: "Press any key to log in" (PROPOSAL); the password view shows first (there
-  is nothing to wake from), and after 15 s with no input only the clock shows, as on
-  the lock screen.
-- The avatar 55 bottom left as on the lock screen: the chosen user's picture from
-  AccountsService cut to the circle when there is one, else the initial.
-- The user picker (PROPOSAL), 13 right of the avatar, on its line: a glass pill 34
-  high (radius 17), padding 13 each side, the name 13/600 white 96% (the real name,
-  else the login name), 8 to a chevron-down 13 white 96%. Pressed, the users replace
-  it on that line as a row of buttons 13 apart (the chosen one filled with the
-  accent), like Settings' picker choices; a choice, Escape or the pill closes them.
-- The session picker (PROPOSAL): the same pill, first in the power row (13 before
-  Sleep), with the session's name ("Sash", "Hyprland"). Pressed, the sessions replace
-  the power row as a row of buttons, like the restart question.
+- What it is drawn from: the user's lock preset (the widgets in their places, the world
+  clock's cities, the clock's place, the date or not), their picture as the lock screen
+  draws it (blurred, a plain colour, or the file), the appearance and accent (the stand-in
+  gradient without a picture), the 24-hour clock and the interface font's size, all as
+  their shell shares them in /var/lib/sash/greeter/<uid>/. Nothing shared: the lock
+  screen with nothing chosen.
+- The first view, its hint ("Press any key to unlock"), the wake rule, the 15 s idle, the
+  fades, the field, the message line and the power questions ("Restart now? Open windows
+  close.") are the lock screen's, word for word. Several displays: the lock screen's clock
+  view on every other display.
+- The status row: the layout and Wi-Fi. No sound glyph (the sound is each session's own:
+  none runs yet), no notification cards, and the music widget shows what it shows with
+  nothing playing: nothing.
+- The avatar: the chosen user's picture from AccountsService, else the initial.
+- The user picker (PROPOSAL), only with more than one person, in the password view, 13
+  right of the avatar, on its line: a glass pill 34 high (radius 17), padding 13 each side,
+  the name 13/600 white 96% (the real name, else the login name), 8 to a chevron-down 13
+  white 96%. Pressed, the users replace it on that line as a row of buttons 13 apart (the
+  chosen one filled with the accent), like Settings' picker choices; a choice, Escape or
+  the pill closes them.
+- The session picker (PROPOSAL), only with more than one session: the same pill, first in
+  the power row (13 before Sleep), with the session's name ("Sash", "Hyprland"). Pressed,
+  the sessions replace the power row as a row of buttons, like the restart question.
+- With no account, or no session, the pill says so ("No accounts", "No sessions").
 - At most 8 users and 8 sessions are offered (PROPOSAL).
 - The field's placeholder is PAM's question without its colon ("Password" for
-  "Password:"); a visible question (a code) shows what is typed. PAM's information and
-  errors and greetd's error text show on the message line (13/400 white 78%); a wrong
-  password shows "That password didn't work. Try again."; no greetd: "The login
-  service can't be reached." (PROPOSAL).
-- Motion: the lock screen's fades (what leaves 144 ms, what arrives 233 ms and rises
-  13); the pickers' choices fade and rise like the restart question.
+  "Password:"); a visible question (a code) shows what is typed. A refusal shows PAM's own
+  first words, else "That password didn't work. Try again.", as on the lock screen; with no
+  login service: "The login service can't be reached." (PROPOSAL). After a session that did
+  not start (or ended with an error within 10 s): "That session didn't start. Try again."
+  (PROPOSAL), in the same line; the password view opens by itself for it, and it stays until
+  the next try.
+- Motion: the lock screen's; the pickers' choices fade and rise like the restart question.
+  Leaving, the screen rises off the top as the lock screen does (233 ms, the same curve; at
+  once with Animations off), over black: there is no session under it yet.
 
 TRAY POPUP (mockup 60) (owner, 2026-12-22; "Tray: the popup for hidden icons, with
 dimensions"; logical px at 1x)
@@ -2377,6 +2379,11 @@ previews", owner, 2026-12-18; logical px at 1x; PROPOSAL where marked)
   focus, Esc closes the menu. A choice, a press outside or Esc closes it.
 
 APPS AT SMALL WINDOW SIZES (owner, 2026-12-19; logical px at 1x; all PROPOSAL)
+- Scrolling (PROPOSAL, 2026-12-23): a wheel notch goes 55 at the normal scroll speed, in
+  every Sash app; a touchpad goes its own distance. A list that moves by whole rows (the
+  launcher, long menus, quick settings' lists, the Calculator's history, the Text
+  Editor's sidebar and tabs) goes one row a notch. Both follow the scroll speed setting;
+  the volume and brightness indicator stays at one step a notch at most.
 - Scroll bar of a scroll container: the long menu's bar (3 wide, the faint text tone,
   radius 1.5), inset 5 from the right, top and bottom (the inset is PROPOSAL); shown
   only while the content overflows.

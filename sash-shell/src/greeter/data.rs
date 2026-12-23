@@ -39,7 +39,7 @@ pub const PICTURE_SIDE: u32 = 256;
 /// A person who can log in.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Account {
-    /// The login name (what greetd gets).
+    /// The login name (what sash-dm gets).
     pub name: String,
     /// The real name (GECOS, up to the first comma); empty if none.
     pub real: String,
@@ -167,7 +167,7 @@ pub struct Memory {
 }
 
 /// The remembered choices' file: in `$XDG_STATE_HOME`, else `$HOME/.local/state`
-/// (greetd's user: /var/lib/greetd on Debian), only absolute paths.
+/// (sash-dm's user: /var/lib/sash/dm), only absolute paths.
 pub fn memory_path(env: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<PathBuf> {
     let state = env("XDG_STATE_HOME")
         .map(PathBuf::from)
@@ -345,7 +345,7 @@ mod tests {
     const PASSWD: &str = "\
 root:x:0:0:root:/root:/bin/bash
 daemon:x:1:1:daemon:/usr/sbin:/usr/sbin/nologin
-_greetd:x:997:997::/var/lib/greetd:/usr/sbin/nologin
+sash-dm:x:997:997::/var/lib/sash/dm:/usr/sbin/nologin
 bob:x:1001:1001:Bob Builder,,,:/home/bob:/bin/zsh
 alice:x:1000:1000:Alice Example,Room 1:/home/alice:/bin/bash
 quiet:x:1002:1002::/home/quiet:/usr/bin/false
@@ -482,11 +482,11 @@ short:x:1004
         std::fs::write(&path, "session=../../etc/x\nuser=\njunk\n").unwrap();
         assert!(read_memory(&path) == Memory::default());
         // Relative or missing state folders: HOME, else nothing.
-        let home = |k: &str| (k == "HOME").then(|| "/var/lib/greetd".into());
+        let home = |k: &str| (k == "HOME").then(|| "/var/lib/sash/dm".into());
         assert_eq!(
             memory_path(home),
             Some(PathBuf::from(
-                "/var/lib/greetd/.local/state/sash-greeter/last"
+                "/var/lib/sash/dm/.local/state/sash-greeter/last"
             ))
         );
         assert_eq!(memory_path(|_| Some("relative".into())), None);

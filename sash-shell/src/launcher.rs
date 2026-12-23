@@ -1232,11 +1232,8 @@ impl Launcher {
                     if let Mode::All { offset } = self.mode {
                         let rows = apps.listed().len().div_ceil(COLUMNS);
                         let last = rows.saturating_sub(self.rows);
-                        let next = if dy > 0 {
-                            (offset + 1).min(last)
-                        } else {
-                            offset.saturating_sub(1)
-                        };
+                        let by = self.ui.wheel_rows(dy) as isize;
+                        let next = offset.saturating_add_signed(by).min(last);
                         if next != offset {
                             self.mode = Mode::All { offset: next };
                             rebuild = true;

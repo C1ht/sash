@@ -796,11 +796,10 @@ impl Popover {
     fn scroll_apps(&mut self, by: i32) -> bool {
         let count = self.streams.as_ref().map_or(0, Vec::len);
         let last = count.saturating_sub(APP_ROWS);
-        let next = if by > 0 {
-            (self.streams_from + 1).min(last)
-        } else {
-            self.streams_from.saturating_sub(1)
-        };
+        let next = self
+            .streams_from
+            .saturating_add_signed(by as isize)
+            .min(last);
         let moved = next != self.streams_from;
         self.streams_from = next;
         moved
@@ -2595,10 +2594,11 @@ impl Popover {
                     None => {}
                 },
                 UiEvent::Scroll(dy) => {
+                    let by = self.ui.wheel_rows(dy);
                     if self.page != Page::Main {
-                        rebuild |= self.scroll_list(dy.signum());
+                        rebuild |= self.scroll_list(by);
                     } else if self.apps_open {
-                        rebuild |= self.scroll_apps(dy.signum());
+                        rebuild |= self.scroll_apps(by);
                     }
                 }
                 UiEvent::TextChanged(node) => {
@@ -3014,13 +3014,13 @@ mod tests {
             "the last row"
         );
         p.ui.pointer(
-            sash_ui::Pointer::Scroll { dy: -1.0 },
+            sash_ui::Pointer::Scroll { dy: -55.0 },
             std::time::Duration::ZERO,
         );
         p.handle();
         assert_eq!(app_sliders(&p), [2, 3, 4, 5, 6, 7]);
         p.ui.pointer(
-            sash_ui::Pointer::Scroll { dy: 5.0 },
+            sash_ui::Pointer::Scroll { dy: 55.0 },
             std::time::Duration::ZERO,
         );
         p.handle();

@@ -93,7 +93,7 @@ Therefore:
   `calendar_reads_the_settings_and_blurs_and_nothing_more` and
   `calendar_started_for_real_reads_settings_and_its_apps_get_nothing`),
   /usr/bin/sash-greeter (the login screen, owner 2026-12-16: in `sash-wm --greeter`
-  only, below; layer-shell and nothing else privileged), a terminal for recovery
+  only, below; layer-shell and the few settings listed there), a terminal for recovery
   (/usr/bin/foot or x-terminal-emulator, unprivileged; never in greeter mode), and the
   screen reader /usr/bin/orca (owner, 2026-12-20, accessibility A2: unprivileged like the
   terminal, the dock's clean environment, its own session; only while
@@ -173,36 +173,95 @@ Therefore:
 
 Cost (recorded by the owner): no third-party bars, launchers or wallpaper tools.
 
-## The login screen: `sash-wm --greeter` (owner, 2026-12-16)
+## The login screen: `sash-wm --greeter` (owner, 2026-12-16; sash-dm, 2026-12-23)
 
-greetd (root) does PAM, the logind session and the switch to the user; it starts
-`sash-wm --greeter` as its own unprivileged user (`greeter` on Arch, `_greetd` on
-Debian). In that mode:
+Sash's own display manager, sash-dm (root), does PAM, the logind session and the switch
+to the user; it starts `sash-wm --greeter --backend drm` as its own unprivileged user. In
+that mode:
 
+- The daemon's socket: sash-dm leaves one end of a socket pair open in sash-wm and names
+  its number in `SASH_DM_FD`. sash-wm takes it before it starts a thread, a program or a
+  backend: a plain number above 2 that is an open socket, close-on-exec at once, the
+  variable removed; anything else (or, on DRM, no variable) and sash-wm ends before it
+  touches the display. sash-wm never reads or writes the socket and never makes a Wayland
+  connection of it. Only sash-greeter gets it, on every start, again as `SASH_DM_FD`:
+  close-on-exec is lifted in that child alone, after the fork, so no other program can
+  inherit it. Outside greeter mode the variable is dropped and the descriptor ignored.
+  Tested by `the_daemons_descriptor_is_checked`,
+  `the_variable_is_taken_in_greeter_mode_and_ignored_outside_it` and
+  `only_the_greeter_gets_the_daemons_socket_on_every_start`.
 - sash-wm starts exactly one program, /usr/bin/sash-greeter, from the fixed list, with
-  the role `Greeter`: it sees layer-shell (its surface) and nothing else privileged (no
-  sash_shell_v1, so it cannot start Settings, Files or a terminal; no window list, no
-  session lock, no settings, no blur). Tested by
-  `the_greeter_sees_layer_shell_and_nothing_else_privileged`. greetd's socket path
-  (`GREETD_SOCK`) is added to its clean environment; no other program gets it.
+  the role `Greeter`: it sees layer-shell (its surfaces) and the settings, and nothing
+  else privileged (no sash_shell_v1, so it cannot start Settings, Files or a terminal; no
+  window list, no session lock, no blur). Tested by
+  `the_greeter_sees_layer_shell_and_nothing_else_privileged`.
 - No sash-shell, no Settings or other app, no recovery terminal (a terminal running as
-  greetd's user before anyone logged in would be a hole), no autostart (SASH_LOGIN is
-  never set).
+  the login screen's user before anyone logged in would be a hole), no autostart
+  (SASH_LOGIN is never set).
 - Every keybind is off except the VT switch (and quit in debug builds); every mouse
   binding is off; the debug recorder records no key. Tested by
   `every_keybind_and_mouse_binding_is_off`.
-- No settings file is read or written (the defaults are used; `settings.path` stays
-  unset).
+- No settings file is read or written, the kept display modes included (the defaults are
+  used; `settings.path` stays unset).
+- What sash-greeter may set, for the user chosen (`greeter::may_set`; owner, 2026-12-22
+  and 2026-12-23): `keyboard.layout`, `keyboard.variant`, `keyboard.repeat_delay`,
+  `keyboard.repeat_rate`, `cursor.size`, `pointer.speed`, `pointer.acceleration`,
+  `pointer.natural_scrolling`, `pointer.tap_to_click`, `effects.animations`,
+  `night_light`, `night_light.from`, `night_light.to`, `night_light.warmth`,
+  `monitors.primary`, and `monitor.<connector>.scale`, `.transform` and `.position` of a
+  connected real display. Checked as from Settings, kept in memory only, and back to the
+  defaults when sash-greeter starts again. No mode, brightness or other key. Tested by
+  `what_the_login_screen_may_set` and
+  `the_greeters_other_keys_and_bad_values_are_refused`.
 - The debug-only synthetic input socket is not opened in greeter mode, even in a debug
   build; release builds have neither it nor `--exit-after` (tools/check-release.sh).
-- sash-greeter exits with 0 only after greetd accepted `start_session`; sash-wm then
-  exits, and greetd starts the session as the user. Any other exit starts sash-greeter
-  again with the shell's backoff; 5 starts in 60 s and sash-wm exits with an error.
+- sash-greeter must exit with 0 only after the daemon accepted the login; sash-wm then
+  exits, leaving the display for the session, and the daemon starts that as the user. Any
+  other exit starts sash-greeter again with the shell's backoff; 5 starts in 60 s and
+  sash-wm exits with an error. When the daemon's end of the socket closes, sash-greeter
+  is not started again and sash-wm ends without an error. Every way out but the first
+  restores the console.
+- What users share with it (`/var/lib/sash/greeter/<uid>/`: the picture, the keyboard
+  layout and, since 2026-12-23, `look`; crate::login_look) is another user's writing to it.
+  Taken only from a folder and a regular file owned by that uid that nobody else may write,
+  never through a link (`O_NOFOLLOW`, checked again on the open file), `look` up to 8 KiB.
+  Each line is checked by itself against the values its key can have; one that does not
+  read costs only that value. A user can therefore change how the login screen looks once
+  they are chosen, within what the lock screen's settings allow, and nothing else: no
+  path, name, command or text of theirs is taken from it. In the other direction the file
+  is readable by everyone on the computer: it holds which widgets, cities and display
+  connectors a user has and how their pointer, keys and night light are set; never a path,
+  a name, a notification or the wallpaper's file. Neither side logs any of it.
+- It may set only the settings a user's look needs (sash-wm's list, greeter.rs), checked
+  and never saved there. A refusal changes nothing on the login screen.
+- On the system bus it reads AccountsService (pictures), NetworkManager (whether Wi-Fi is
+  connected; network names are read with it and dropped) and logind (back from sleep: the
+  password view). It asks none of them to change anything; Sleep, Restart and Power off go
+  through /usr/bin/systemctl.
 - What the greeter handles is client text, never logged or recorded: user names, the
-  password (a `Secret`, wiped when dropped, written to greetd's socket from a buffer
-  that is wiped too), PAM's messages and greetd's error descriptions. The test
+  password (a `Secret`, wiped when dropped, written to the daemon's socket from a buffer
+  that is wiped too), PAM's messages and the daemon's error descriptions. The test
   `nothing_typed_or_named_is_printed` runs a whole conversation with marker strings in
   a child process and reads all of its output.
+
+## The display manager: sash-dm (owner, 2026-12-23)
+
+The only code of Sash's that runs as root (docs/sash-dm.md, with the threat model).
+
+- It trusts nothing the login screen says: a user name is checked against the accounts, a
+  session is the name of a root-owned file it reads itself, and no command, path or
+  environment is ever taken from it. Tested by `who_is_let_in`, `only_listed_sessions` and
+  `what_may_not_come_now`.
+- PAM runs only in worker processes, one per attempt; the process systemd started relays.
+- What it starts gets no descriptor but its standard ones (the login screen: also its
+  socket), no root id, and an environment built from nothing. Tested by
+  `a_started_program_inherits_only_what_it_should` and `never_as_root`.
+- It starts only root-owned programs by absolute path for itself: /usr/bin/sash-wm for the
+  login screen. A session's command comes from its file and runs as the user.
+- Nothing of a login screen outlives it for the next one: `only_that_users_processes_end`,
+  `a_process_is_killed_only_as_that_users`, `only_the_last_choices_stay` (sash-dm,
+  cleanup.rs).
+- Its tree is libc and nix (tools/check-deps.sh).
 
 ## The System monitor's protocol (owner, 2026-12-15)
 

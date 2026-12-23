@@ -32,8 +32,8 @@ use sash_text::{ClientText, TextStack};
 use sash_theme as tokens;
 use sash_theme::Overlay;
 use sash_ui::{
-    Align, Canvas, IconSource, Insets, Node, NodeId, Paint, Rect, Size, Text, TextStyle, Ui,
-    UiEvent, View,
+    Align, Canvas, IconSource, Input, Insets, Node, NodeId, Paint, Pointer, Rect, Size, Text,
+    TextStyle, Ui, UiEvent, View,
     canvas::{self, to_device},
     icon::{IconLoader, Symbol, SymbolIcon},
     theme::{Surface, TextLevel, Theme, color},
@@ -222,8 +222,10 @@ pub enum Message {
     /// PAM's own words (pam_faillock's lockout notice): client text.
     Pam(ClientText),
     Unavailable,
-    /// The login screen: greetd cannot be reached (or failed).
+    /// The login screen: sash-dm cannot be reached (or failed).
     LoginUnavailable,
+    /// The login screen: the session that was started did not start.
+    NoSession,
 }
 
 /// What the lock screen shows.
@@ -242,6 +244,43 @@ pub struct Shown {
     pub epoch: i64,
     /// This computer's offset from UTC then (seconds east), read with `today`.
     pub here: i32,
+}
+
+impl Shown {
+    /// The clock now (one read: the time, the epoch and the offset agree) and nothing
+    /// else: what another monitor shows, and what the lock screen and the login screen
+    /// add to.
+    pub fn clock() -> Self {
+        Self::clock_at(sash_ui::clock::epoch_now())
+    }
+
+    /// As `clock`, at `epoch` (tests).
+    pub fn clock_at(epoch: i64) -> Self {
+        let now = sash_ui::clock::local(epoch);
+        Self {
+            date: now.map(|t| t.day_and_month()).unwrap_or_default(),
+            time: now.map(|t| t.time()).unwrap_or_default(),
+            status: Status::default(),
+            notes: Vec::new(),
+            initial: String::new(),
+            message: None,
+            today: now,
+            epoch,
+            here: sash_ui::clock::local_offset(epoch).unwrap_or(0),
+        }
+    }
+}
+
+/// What an input did (`LockScreen::take`).
+pub struct Taken {
+    /// A key or a press that counts as someone being there (the idle clock starts
+    /// again).
+    pub present: bool,
+    /// It only woke the screen: nothing was typed or pressed, and a held key must not
+    /// repeat into the field either.
+    pub woke: bool,
+    pub redraw: Redraw,
+    pub pressed: Vec<Pressed>,
 }
 
 /// What the media card shows: the player shown now (crate::system::media).
@@ -1210,13 +1249,9 @@ impl LockScreen {
         );
         let hint = self.ui.add(
             line,
-            Node::label(if self.login.is_some() {
-                "Press any key to log in"
-            } else {
-                "Press any key to unlock"
-            })
-            .text_style(HINT)
-            .level(fixed(tokens::LOCK_HINT)),
+            Node::label("Press any key to unlock")
+                .text_style(HINT)
+                .level(fixed(tokens::LOCK_HINT)),
         );
         self.parts.shadowed.push(hint);
         self.parts.hint = Some(hint_view);
@@ -1438,6 +1473,7 @@ impl LockScreen {
             Some(Message::Pam(text)) => Text::Client(text.clone()),
             Some(Message::Unavailable) => "The password can\u{2019}t be checked here.".into(),
             Some(Message::LoginUnavailable) => "The login service can\u{2019}t be reached.".into(),
+            Some(Message::NoSession) => "That session didn\u{2019}t start. Try again.".into(),
         }
     }
 
@@ -2499,12 +2535,10 @@ impl LockScreen {
             return;
         };
         self.clear(row);
-        let question = match (power, self.login.is_some()) {
-            (Power::Restart, false) => "Restart now? Open windows close.",
-            (_, false) => "Power off now? Open windows close.",
-            // Nobody is logged in here: no windows to close.
-            (Power::Restart, true) => "Restart now?",
-            (_, true) => "Power off now?",
+        let question = if power == Power::Restart {
+            "Restart now? Open windows close."
+        } else {
+            "Power off now? Open windows close."
         };
         let label = self.ui.add(
             row,
@@ -2529,6 +2563,50 @@ impl LockScreen {
             .iter()
             .find(|(n, _)| *n == node)
             .map(|(_, t)| *t)
+    }
+
+    /// An input at `now`, as the lock screen and the login screen both take it: a key or
+    /// a click brings up the password view and is otherwise lost (owner, 2026-12-14,
+    /// answer 7); a click on the media card works the card, in both views.
+    pub fn take(&mut self, input: Input, now: Duration) -> Taken {
+        let present = match &input {
+            Input::Key(_) | Input::Text(_) | Input::Shortcut(_) => true,
+            Input::Pointer(Pointer::Press { x, y }) => !self.on_widget(*x, *y),
+            _ => false,
+        };
+        let before = self.mode;
+        if present && before == Mode::Idle {
+            self.set_mode(Mode::Active, now);
+            return Taken {
+                present,
+                woke: true,
+                redraw: Redraw::All,
+                pressed: Vec::new(),
+            };
+        }
+        let damage = View::input(&mut self.ui, input, now);
+        let pressed = self.handle(now);
+        let redraw = if self.mode != before {
+            Redraw::All
+        } else {
+            Redraw::Rects(damage.rects().to_vec())
+        };
+        Taken {
+            present,
+            woke: false,
+            redraw,
+            pressed,
+        }
+    }
+
+    /// The widgets and the cities of the preset in use (its look is given when the
+    /// screen is made; its picture is the caller's).
+    pub fn set_preset(&mut self, preset: &crate::lock_presets::Preset) {
+        self.set_cities(preset.cities.clone());
+        match &preset.placed {
+            None => self.set_widgets(preset.widgets.clone()),
+            Some(_) => self.set_layout(preset.layout()),
+        }
     }
 
     /// What was asked since the last call, at `now`. Enter in the field unlocks; Escape

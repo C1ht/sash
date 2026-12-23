@@ -38,8 +38,8 @@ pub(super) const TRAY_LABEL_TIMER: u64 = 0x5452_4159;
 const LABEL_WAIT: Duration = Duration::from_millis(400);
 /// The label's distance from the dock or the popup, and the popup's from the dock.
 const LABEL_GAP: i32 = 8;
-/// A wheel notch in logical pixels, as the compositor sends it, and as items count it.
-const NOTCH: f64 = 15.0;
+/// A wheel notch in logical pixels, as sash-ui gives it, and as items count it.
+const NOTCH: f64 = sash_ui::WHEEL_NOTCH;
 const NOTCH_UNITS: i32 = 120;
 
 /// The popup, the label and the drag.

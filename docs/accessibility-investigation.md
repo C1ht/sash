@@ -323,7 +323,7 @@ itself started, never from a name or a pid alone. Proposed:
   keybind but the VT switch is off; question 3), so a user whose Orca died can start it
   again. Orca keeps running while locked, and other apps' AT-SPI events still reach it;
   Orca speaks the focused window's events, which while locked is the lock screen.
-- **Login screen:** sash-greeter runs as greetd's user with no session bus, no audio
+- **Login screen:** sash-greeter runs as sash-dm's user with no session bus, no audio
   session and no Orca. Making it speak needs a session bus and at-spi for that user,
   speech-dispatcher and an audio path (PipeWire for the greeter user, as GDM does), and
   Orca's settings for a user with no home: its own investigation (step A5). Until then

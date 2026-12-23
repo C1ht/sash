@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: Apache-2.0
+
+[package]
+name = "sash-dm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Sash's display manager: the login screen's service (runs as root)"
+
+# The library is the wire format between the login screen and the service, nothing else.
+[lib]
+name = "sash_dm"
+path = "src/lib.rs"
+
+[[bin]]
+name = "sash-dm"
+path = "src/main.rs"
+
+# This runs as root: nix and libc only (tools/check-deps.sh holds the whole tree to a
+# list). libpam is linked by the program itself (src/pam.rs).
+[dependencies]
+libc = "0.2"
+nix = { version = "0.31", default-features = false, features = ["fs", "poll", "process", "resource", "signal", "term", "user"] }
+
+[dev-dependencies]
+proptest = "1"

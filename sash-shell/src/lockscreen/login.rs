@@ -3,6 +3,10 @@
 //! The login screen's parts of the lock screen (sash-greeter; owner, 2026-12-16;
 //! docs/design.md, "LOGIN SCREEN"): the same views, with two pickers.
 //!
+//! It is the lock screen in every other way (owner, 2026-12-23: "it should look
+//! identical"): made with the chosen user's look, and with one person and one session
+//! nothing here shows at all.
+//!
 //! - Bottom left, beside the avatar: whose password it asks for, a glass pill with the
 //!   user's name and a chevron. Pressed, the people on the machine replace it as a row
 //!   of buttons (the chosen one filled with the accent); a choice, Escape or the pill
@@ -58,20 +62,28 @@ pub struct Login {
 }
 
 impl LockScreen {
-    /// The login screen, showing the password view (there is nothing to wake from).
+    /// The login screen: the lock screen with `look` (the chosen user's), on its idle
+    /// view.
     pub fn login(
         loader: std::rc::Rc<std::cell::RefCell<sash_ui::icon::IconLoader>>,
         shown: super::Shown,
         mut login: Login,
+        look: Look,
     ) -> Self {
         login.users.truncate(MAX_CHOICES);
         login.sessions.truncate(MAX_CHOICES);
         login.user = login.user.min(login.users.len().saturating_sub(1));
         login.session = login.session.min(login.sessions.len().saturating_sub(1));
-        let mut screen = Self::new_with(loader, shown, Some(login), Look::standard(), false);
+        let mut screen = Self::new_with(loader, shown, Some(login), look, false);
         let user = screen.chosen_user().unwrap_or(0);
         screen.choose_user(user);
         screen
+    }
+
+    /// What the login screen offers and what is chosen now (to make it again in another
+    /// user's look).
+    pub fn login_choices(&self) -> Option<Login> {
+        self.login.clone()
     }
 
     /// The user chosen now (None: nobody to log in).
@@ -123,9 +135,10 @@ impl LockScreen {
         self.ui.set_field_masked(field, secret, placeholder);
     }
 
-    /// The pill with the chosen user's name, bottom left (login screen only).
+    /// The pill with the chosen user's name, bottom left (login screen only, and only
+    /// with several people: owner, 2026-12-23; with none it says so).
     pub(super) fn build_user_picker(&mut self, band: NodeId) {
-        let Some(login) = &self.login else {
+        let Some(login) = self.login.as_ref().filter(|l| l.users.len() != 1) else {
             return;
         };
         let name = login
@@ -158,9 +171,10 @@ impl LockScreen {
         self.fill_users();
     }
 
-    /// The pill with the chosen session's name, first in the power row.
+    /// The pill with the chosen session's name, first in the power row (only with
+    /// several sessions; with none it says so).
     pub(super) fn build_session_picker(&mut self, row: NodeId) {
-        let Some(login) = &self.login else {
+        let Some(login) = self.login.as_ref().filter(|l| l.sessions.len() != 1) else {
             return;
         };
         let name = login
@@ -179,7 +193,7 @@ impl LockScreen {
 
     /// The sessions' choices, in the power buttons' corner.
     pub(super) fn build_choices(&mut self, corner: NodeId) {
-        if self.login.is_none() {
+        if self.login.as_ref().is_none_or(|l| l.sessions.len() < 2) {
             return;
         }
         let sessions = self.ui.add(

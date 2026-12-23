@@ -24,7 +24,7 @@
 //! gives it no focus by itself: only the shell's activation token does (the shell asks
 //! for one only when the asking app's window is focused).
 
-use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 
 use nix::fcntl::{FcntlArg, FdFlag, fcntl};
 use smithay::reexports::wayland_server::Client;
@@ -53,7 +53,7 @@ pub struct Choosers {
 }
 
 /// Whether `fd` is a socket (looked at with fstat only: never read).
-fn is_socket(fd: &OwnedFd) -> bool {
+pub(crate) fn is_socket(fd: impl AsFd) -> bool {
     nix::sys::stat::fstat(fd).is_ok_and(|st| {
         nix::sys::stat::SFlag::from_bits_truncate(st.st_mode) & nix::sys::stat::SFlag::S_IFMT
             == nix::sys::stat::SFlag::S_IFSOCK

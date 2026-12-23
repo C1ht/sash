@@ -1886,6 +1886,7 @@ fn the_login_screen_ignores_your_own_picture() {
             sessions: vec![ClientText::from("Sash")],
             session: 0,
         },
+        crate::lock_presets::Look::standard(),
     );
     s.set_own_picture(Some(quadrant_art()));
     assert!(s.own_picture.is_none());

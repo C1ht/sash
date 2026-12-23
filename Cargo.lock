@@ -2823,6 +2823,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "sash-dm"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "nix",
+ "proptest",
+]
+
+[[package]]
 name = "sash-files"
 version = "0.1.0"
 dependencies = [
@@ -2885,11 +2894,11 @@ dependencies = [
  "ring",
  "rustls",
  "rustls-native-certs",
+ "sash-dm",
  "sash-files",
  "sash-text",
  "sash-theme",
  "sash-ui",
- "serde_json",
  "ureq",
  "zbus",
 ]

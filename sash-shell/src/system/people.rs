@@ -5,7 +5,7 @@
 //! seat, from logind. A person whose session runs can be switched to: logind's
 //! ActivateSession, asked for only once your own session is locked (the shell sees to
 //! that). A person with none cannot: no login screen can be shown beside a running
-//! session (neither greetd nor ly starts a second one).
+//! session (no display manager starts a second one).
 //!
 //! One worker thread reads and switches; the shell asks for a new look when the
 //! launcher opens. Names, pictures and session ids are the users': never logged or

@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # Builds sash-wm (release, debug, and debug with the debug-record feature), sash-shell,
-# sash-settings, sash-files, sash-software, sash-text-editor, sash-gallery, sash-system-monitor, sash-calculator and sash-calendar (release) in a debian:trixie container from the working tree's
+# sash-settings, sash-files, sash-software, sash-text-editor, sash-gallery, sash-system-monitor, sash-calculator, sash-calendar and sash-dm (release) in a debian:trixie container from the working tree's
 # sources, and an ISO with the binaries and the guest scripts for the test VM.
 # Usage: tools/vm/build-iso.sh OUTDIR   (writes OUTDIR/sash.iso)
 set -eu
@@ -13,7 +13,7 @@ ISO_DIR=$(mktemp -d)
 cp -r "$ROOT"/Cargo.toml "$ROOT"/Cargo.lock "$ROOT"/rust-toolchain.toml "$ROOT"/sash-wm \
     "$ROOT"/sash-ui "$ROOT"/sash-text "$ROOT"/sash-theme "$ROOT"/sash-shell \
     "$ROOT"/sash-settings "$ROOT"/sash-files "$ROOT"/sash-software "$ROOT"/sash-text-editor \
-    "$ROOT"/sash-gallery "$ROOT"/sash-system-monitor "$ROOT"/sash-calculator "$ROOT"/sash-calendar \
+    "$ROOT"/sash-gallery "$ROOT"/sash-system-monitor "$ROOT"/sash-calculator "$ROOT"/sash-calendar "$ROOT"/sash-dm \
     "$ROOT"/protocols "$SRC"/
 podman run --rm -v "$SRC":/src:ro,Z -v "$ISO_DIR":/out:Z docker.io/library/debian:trixie bash -c '
 set -eo pipefail
@@ -45,9 +45,11 @@ cargo build --locked --release -p sash-gallery 2>&1 | tail -1
 cargo build --locked --release -p sash-system-monitor 2>&1 | tail -1
 cargo build --locked --release -p sash-calculator 2>&1 | tail -1
 cargo build --locked --release -p sash-calendar 2>&1 | tail -1
+cargo build --locked --release -p sash-dm 2>&1 | tail -1
 cp target/release/sash-shell target/release/sash-settings target/release/sash-files \
     target/release/sash-software target/release/sash-text-editor target/release/sash-gallery \
-    target/release/sash-system-monitor target/release/sash-calculator target/release/sash-calendar /out/
+    target/release/sash-system-monitor target/release/sash-calculator target/release/sash-calendar \
+    target/release/sash-dm /out/
 ' 2>&1 | grep -v '^info:\|^warn:'
 cp "$ROOT"/tools/vm/*.sh "$ROOT"/tools/vm/tray-item.py "$ROOT"/tools/stage-c.sh "$ROOT"/tools/drm-probe.py "$ISO_DIR"/
 xorriso -as mkisofs -quiet -R -J -V SASH -o "$OUT/sash.iso" "$ISO_DIR"

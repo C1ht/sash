@@ -78,6 +78,24 @@ pub enum Pointer {
     },
 }
 
+/// What one notch of a mouse wheel scrolls at the normal scroll speed, in logical pixels
+/// (docs/design.md, "Scrolling").
+pub const WHEEL_NOTCH: f64 = 55.0;
+
+/// How far a scroll event goes, in logical pixels. A wheel counts its notches (120ths,
+/// or whole steps from an older compositor), so a notch goes as far as in other apps; a
+/// touchpad has none and gives its own distance. sash-wm has already scaled all three by
+/// the scroll speed setting.
+pub fn scroll_travel(absolute: f64, value120: i32, steps: i32) -> f64 {
+    if value120 != 0 {
+        f64::from(value120) / 120.0 * WHEEL_NOTCH
+    } else if steps != 0 {
+        f64::from(steps) * WHEEL_NOTCH
+    } else {
+        absolute
+    }
+}
+
 #[derive(Clone, PartialEq)]
 pub enum Input {
     Pointer(Pointer),
@@ -101,5 +119,25 @@ impl std::fmt::Debug for Input {
             Input::Modifiers(m) => write!(f, "Modifiers({m:?})"),
             Input::Shortcut(c) => write!(f, "Shortcut({c:?})"),
         }
+    }
+}
+
+#[cfg(test)]
+mod scroll_tests {
+    use super::{WHEEL_NOTCH, scroll_travel};
+
+    #[test]
+    fn a_notch_goes_as_far_as_the_scroll_speed_says() {
+        // What sash-wm sends for one notch (15 px, 120) at 50, 100 and 300 percent.
+        for (percent, value120) in [(50, 60), (100, 120), (300, 360)] {
+            let f = f64::from(percent) / 100.0;
+            assert_eq!(scroll_travel(15.0 * f, value120, 0), WHEEL_NOTCH * f);
+        }
+        assert_eq!(
+            scroll_travel(15.0, 0, 1),
+            WHEEL_NOTCH,
+            "an older compositor"
+        );
+        assert_eq!(scroll_travel(-7.5, 0, 0), -7.5, "a touchpad");
     }
 }

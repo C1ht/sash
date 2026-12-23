@@ -12,7 +12,7 @@ description = "The dock, the launcher and the wallpaper (one process, started by
 name = "sash-shell"
 path = "src/main.rs"
 
-# The login screen (owner, 2026-12-16): greetd's greeter, a second binary of this crate.
+# The login screen (owner, 2026-12-16): a second binary of this crate.
 [[bin]]
 name = "sash-greeter"
 path = "src/greeter_main.rs"
@@ -21,6 +21,9 @@ path = "src/greeter_main.rs"
 # The desktop's items (owner, 2026-12-15): listing, types, operations and URIs from
 # Files' library (first-party; no new crate).
 sash-files = { path = "../sash-files" }
+# The login screen's talk with sash-dm: its library holds only the format (owner,
+# 2026-12-23).
+sash-dm = { path = "../sash-dm" }
 sash-text = { path = "../sash-text" }
 sash-theme = { path = "../sash-theme" }
 sash-ui = { path = "../sash-ui" }
@@ -34,11 +37,10 @@ rustls-native-certs = "0.8"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 # Watching the desktop folder (owner, 2026-12-15): inotify, on the nix version the
 # workspace already uses; its ioctl macros for i2c-dev (monitor brightness over DDC/CI,
-# owner 2026-12-20; no new crate).
-nix = { version = "0.31", default-features = false, features = ["inotify", "ioctl"] }
-# greetd's socket speaks JSON (the login screen, owner 2026-12-16): serde_json as
-# Software uses it (approved), through its Value type only (no derive).
-serde_json = "1.0"
+# owner 2026-12-20); the login screen's socket, its limits and opening what a user shared
+# with it without following a link (owner, 2026-12-23; no
+# new crate).
+nix = { version = "0.31", default-features = false, features = ["fs", "inotify", "ioctl", "poll", "process", "resource"] }
 # Screenshots are saved as PNG (owner, 2026-12-16): the png sash-ui and sash-wm already
 # use (no new crate).
 png = "0.18"

@@ -53,7 +53,7 @@ mod keyring;
 mod lights;
 mod lock;
 pub use lock::LockPhase;
-pub(crate) use lock::layout_code;
+pub(crate) use lock::layout_label;
 mod notify;
 mod osd;
 mod portal_ui;
@@ -106,6 +106,9 @@ const KEYBOARD_MONITOR_WAKE: u64 = 45;
 pub(super) const EARLY_WINDOWS: usize = 4096;
 /// The wallpaper was decoded on its worker (load_wallpaper).
 const WALLPAPER_WAKE: u64 = 47;
+/// The look is shared with the login screen (LOOK_WAIT after the settings changed).
+const LOOK_TIMER: u64 = 49;
+const LOOK_WAIT: Duration = Duration::from_secs(1);
 /// A level the user just set wins over replies this long (older reads in flight).
 const LEVEL_HOLD: Duration = Duration::from_secs(1);
 /// Do not disturb as sash-wm relays it (never stored; owner, 2026-12-16).
@@ -335,16 +338,15 @@ pub struct Shell {
     login_backgrounds: Option<std::path::PathBuf>,
     /// The keyboard layout last shared with the login screen.
     shared_keyboard: Option<crate::login_background::Keyboard>,
+    /// The look last shared with the login screen (crate::login_look).
+    shared_look: Option<String>,
+    look_armed: bool,
     shared_background: Option<String>,
     /// The preset's widgets in the places (None until the compositor sent the presets:
-    /// the lock screen's own default, the music card in the centre), and its look.
-    pub(super) lock_layout: Option<Vec<crate::lock_presets::Placed>>,
-    pub(super) lock_look: crate::lock_presets::Look,
-    /// The preset's old row, when it is in the old form (the lock screen shows it as
-    /// the old row where the places do not fit).
-    pub(super) lock_row: Option<Vec<crate::lock_presets::Widget>>,
-    /// The preset's world clock cities.
-    pub(super) lock_cities: Vec<String>,
+    /// the lock screen's own default, the music card in the centre).
+    lock_layout: Option<Vec<crate::lock_presets::Placed>>,
+    /// The preset in use (none in use: an empty one), once the compositor sent it.
+    pub(super) lock_preset: Option<crate::lock_presets::Preset>,
     lock_pixels: Option<(String, Vec<u8>)>,
     /// The lock screen's glass made in advance (crate::lockscreen::Glass), by the
     /// picture it was made from ("" for the desktop's), and the job making it: (picture,
@@ -801,11 +803,11 @@ impl Shell {
             folder_turn: 0,
             login_backgrounds: None,
             shared_keyboard: None,
+            shared_look: None,
+            look_armed: false,
             shared_background: None,
             lock_layout: None,
-            lock_row: None,
-            lock_look: crate::lock_presets::Look::standard(),
-            lock_cities: Vec::new(),
+            lock_preset: None,
             lock_pixels: None,
             lock_glass: None,
             glass_job: None,
@@ -1584,13 +1586,7 @@ impl Shell {
             screen.set_animated(animated);
         }
         let get = |k: &str| self.settings.get(k).map(String::as_str).unwrap_or("");
-        // Automatic has no source yet: dark (a known limit, CLAUDE.md M18b).
-        let mode = match get("appearance") {
-            "light" => sash_theme::Mode::Light,
-            _ => sash_theme::Mode::Dark,
-        };
-        let accent = sash_theme::Accent::from_key(get("accent")).unwrap_or_default();
-        let theme = Theme::with(mode, accent);
+        let theme = crate::login_look::theme_of(Some(get("appearance")), Some(get("accent")));
         // Other apps hear it through the portal (the same values).
         if let Some(portal) = &self.portal {
             portal.set(crate::portal::Appearance::from_settings(
@@ -1837,19 +1833,11 @@ impl Shell {
         let preset =
             crate::lock_presets::in_use(|k| self.settings.get(k).cloned()).unwrap_or_default();
         if self.settings.contains_key("lock.preset") {
-            let layout = preset.layout();
-            let row = preset.placed.is_none().then(|| preset.widgets.clone());
             if let Some(screen) = &mut self.lock.screen {
-                screen.set_cities(preset.cities.clone());
-                match &row {
-                    Some(row) => screen.set_widgets(row.clone()),
-                    None => screen.set_layout(layout.clone()),
-                }
+                screen.set_preset(&preset);
             }
-            self.lock_layout = Some(layout);
-            self.lock_row = row;
-            self.lock_look = preset.look();
-            self.lock_cities = preset.cities.clone();
+            self.lock_layout = Some(preset.layout());
+            self.lock_preset = Some(preset.clone());
         }
         let picture = LockPicture::of(&preset);
         if picture != self.lock_picture {
@@ -1864,6 +1852,7 @@ impl Shell {
         }
         self.share_login_background();
         self.share_login_keyboard();
+        self.share_login_look_soon(ctl);
         // The desktop's items: shown or not, in the new look and dock side.
         self.sync_desktop(ctl);
     }
@@ -1917,6 +1906,40 @@ impl Shell {
         self.shared_keyboard = Some(keyboard.clone());
         if let Some(uid) = crate::login_background::own_uid() {
             crate::login_background::share_keyboard_later(dir, uid, keyboard);
+        }
+    }
+
+    /// Shares the look a moment after the settings changed: a display's new scale
+    /// arrives before the word that it is only on trial, and a slider sends several.
+    fn share_login_look_soon(&mut self, ctl: &mut Ctl) {
+        if self.login_backgrounds.is_some() && !self.look_armed {
+            self.look_armed = true;
+            ctl.timer(LOOK_TIMER, LOOK_WAIT);
+        }
+    }
+
+    /// Shares how the lock screen looks and behaves with the login screen, when it
+    /// changed (owner, 2026-12-23; crate::login_look). Not while a display's mode, scale
+    /// or orientation is on trial: only what is kept.
+    fn share_login_look(&mut self) {
+        self.look_armed = false;
+        let (Some(dir), Some(preset)) = (self.login_backgrounds.clone(), &self.lock_preset) else {
+            return;
+        };
+        if self
+            .settings
+            .get("monitor.trial")
+            .is_some_and(|v| v == "on")
+        {
+            return;
+        }
+        let look = crate::login_look::LoginLook::of(&self.settings, preset).text();
+        if self.shared_look.as_ref() == Some(&look) {
+            return;
+        }
+        self.shared_look = Some(look.clone());
+        if let Some(uid) = crate::login_background::own_uid() {
+            crate::login_look::share_later(dir, uid, look);
         }
     }
 
@@ -3586,6 +3609,60 @@ mod media_key_tests {
 }
 
 #[cfg(test)]
+mod login_look_tests {
+    use super::*;
+
+    /// The look reaches the login screen's folder a moment after the settings change, not
+    /// while a display is on trial, and again only when it changed. A scratch folder and
+    /// a shell on no display.
+    #[test]
+    fn the_look_is_shared_when_it_changed() {
+        let dir = std::env::temp_dir().join(format!("sash-look-share-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let uid = crate::login_background::own_uid().unwrap();
+        let mut shell = Shell::new(Apps::from_entries(Vec::new()), None)
+            .with_login_background(Some(dir.clone()));
+        let mut ctl = Ctl::detached();
+        let mut set = |shell: &mut Shell, pairs: &[(&str, &str)]| {
+            for (k, v) in pairs {
+                shell.settings.insert(k.to_string(), v.to_string());
+            }
+            shell.share_login_look_soon(&mut ctl);
+            assert!(shell.look_armed);
+            shell.share_login_look();
+            assert!(!shell.look_armed);
+        };
+        let shared = |scale: &str| {
+            let end = Instant::now() + Duration::from_secs(10);
+            loop {
+                let look = crate::login_look::find(&dir, uid);
+                if look.is_some_and(|l| l.get("monitor.DP-1.scale") == Some(scale)) {
+                    return;
+                }
+                assert!(Instant::now() < end, "not shared");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        set(&mut shell, &[("monitor.DP-1.scale", "1.5")]);
+        assert_eq!(shell.shared_look, None, "not before the presets are known");
+        shell.lock_preset = Some(Default::default());
+        set(&mut shell, &[]);
+        shared("1.5");
+        // Tried: not shared; kept: shared.
+        let before = shell.shared_look.clone();
+        set(
+            &mut shell,
+            &[("monitor.DP-1.scale", "2"), ("monitor.trial", "on")],
+        );
+        assert_eq!(shell.shared_look, before);
+        set(&mut shell, &[("monitor.trial", "off")]);
+        shared("2");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
 mod lock_picture_tests {
     use super::*;
     use crate::lock_presets::{Preset, Source, Swatch};
@@ -4337,6 +4414,9 @@ impl Shell {
             Event::Timer { tag, .. } => {
                 if tag == CLOCK_TIMER {
                     self.tick(ctl);
+                }
+                if tag == LOOK_TIMER {
+                    self.share_login_look();
                 }
                 if tag == account::LOG_OUT_TIMER {
                     self.log_out_timer(ctl);

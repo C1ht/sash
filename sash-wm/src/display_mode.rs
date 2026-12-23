@@ -1288,6 +1288,51 @@ impl Sash {
             .unwrap_or(self.settings.values.default_mode)
     }
 
+    /// The login screen (greeter.rs): every real display's scale, orientation and place
+    /// and the primary, from the settings in memory, as one layout update and one
+    /// configure per layer surface. The result is `apply_kept_monitor`'s, which a
+    /// session applies one by one before any client connects.
+    pub fn apply_kept_displays(&mut self) {
+        for m in 0..self.windows.monitors().len() {
+            let Some(output) = self.windows.monitor(m).output.clone() else {
+                continue;
+            };
+            let name = output.name();
+            if !self.monitor.is_saved(&name) {
+                continue;
+            }
+            crate::output::set_scale(&output, crate::output::chosen_scale(self.kept_scale(&name)));
+            crate::output::set_transform(&output, self.kept_transform(&name));
+            let origin = self
+                .settings
+                .values
+                .monitor_output(&name)
+                .and_then(|saved| crate::monitors::parse_position(&saved.position));
+            self.windows.set_wanted_origin(&name, origin);
+            let size = crate::output::logical_size(&output);
+            let local = crate::layout::Rect::new(0, 0, size.w, size.h);
+            let monitor = self.windows.monitor_mut(m);
+            monitor.arrangement = crate::layout::layers::arrange(local, &monitor.layer_surfaces);
+            monitor
+                .layout
+                .set_geometry(local, monitor.arrangement.usable);
+            monitor.local = local;
+        }
+        let primary = Some(self.settings.values.monitors_primary.clone()).filter(|p| !p.is_empty());
+        self.windows.set_primary_name(primary);
+        self.windows.rearrange_monitors();
+        self.update_layers();
+        // The Space, the pointer, the layout, the protocol's place keys, a redraw.
+        self.arrangement_applied(false);
+        self.reconstrain_popups(true);
+        self.send_preferred_scale_to_all();
+        // The cursor's images at the displays' scale.
+        self.apply_setting("cursor.size");
+        for name in self.output_names() {
+            self.send_output_keys(&name, &["scale", "transform"]);
+        }
+    }
+
     /// A display's kept arrangement values (a real display at startup or plugged in):
     /// its origin, its own default mode and dock side; the primary when it is the one
     /// kept.

@@ -1432,7 +1432,8 @@ impl SettingsApp {
                     }
                 }
                 UiEvent::Scroll(by) => {
-                    self.menu_scroll(by);
+                    let rows = self.ui.wheel_rows(by);
+                    self.menu_scroll(rows);
                 }
                 UiEvent::Menu(node) => rebuild |= self.map_menu(node),
             }

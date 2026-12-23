@@ -137,6 +137,10 @@ pub struct Ui {
     reveal_pending: bool,
     /// Where the pointer was last (logical): the wheel scrolls what is under it.
     pointer_at: Option<(f64, f64)>,
+    /// Scrolling less than a pixel, and less than a row of a list that moves by rows
+    /// (`wheel_rows`), kept for the next event: a slow scroll adds up.
+    wheel_part: f64,
+    wheel_row_part: f64,
     /// Tests: how many times the tree was laid out.
     #[cfg(test)]
     layouts: usize,
@@ -179,6 +183,8 @@ impl Ui {
             ring_pending: false,
             reveal_pending: false,
             pointer_at: None,
+            wheel_part: 0.0,
+            wheel_row_part: 0.0,
             #[cfg(test)]
             layouts: 0,
         };
@@ -1400,8 +1406,13 @@ impl Ui {
             // The scroll container under the pointer that can move that way takes the
             // wheel; else the app acts on it (its own lists).
             Pointer::Scroll { dy } => {
-                let by = dy.round() as i32;
-                if !self.scroll_under_pointer(by) {
+                if self.wheel_part * dy < 0.0 {
+                    self.wheel_part = 0.0;
+                }
+                let whole = (self.wheel_part + dy).trunc();
+                self.wheel_part += dy - whole;
+                let by = whole as i32;
+                if by != 0 && !self.scroll_under_pointer(by) {
                     self.events.push(UiEvent::Scroll(by));
                 }
             }
@@ -1580,6 +1591,20 @@ impl Ui {
             Some(Kind::Container(c)) => c.scroll,
             _ => None,
         }
+    }
+
+    /// The rows a list that moves by whole rows goes for a scroll of `dy` logical
+    /// pixels (positive down): one a wheel notch at the normal scroll speed, and what is
+    /// left over counts towards the next.
+    pub fn wheel_rows(&mut self, dy: impl Into<f64>) -> i32 {
+        let dy = dy.into();
+        if self.wheel_row_part * dy < 0.0 {
+            self.wheel_row_part = 0.0;
+        }
+        let sum = self.wheel_row_part + dy;
+        let rows = (sum / crate::input::WHEEL_NOTCH).trunc();
+        self.wheel_row_part = sum - rows * crate::input::WHEEL_NOTCH;
+        rows as i32
     }
 
     /// The wheel over a scroll container: the innermost one under the pointer that

@@ -464,7 +464,7 @@ fn many_tabs_scroll_like_a_browser() {
     // The wheel over the tabs moves them a tab a notch; the text does not scroll.
     let (x0, _, _, _) = app.tab_rect_for_tests(1, 1).unwrap();
     for _ in 0..3 {
-        app.wheel_for_tests(1, 400.0, 23.0, 29.0);
+        app.wheel_for_tests(1, 400.0, 23.0, 55.0);
     }
     app.render_for_tests(1);
     assert!(app.tab_rect_for_tests(1, 0).is_none());

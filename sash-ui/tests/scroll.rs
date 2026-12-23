@@ -226,3 +226,20 @@ fn the_scroll_bar_golden() {
     let px = |p: &[u8], x: usize, y: usize| p[(y * 300 + x) * 4..][..4].to_vec();
     assert_eq!(px(&short, 300 - 7, 150), px(&short, 150, 230));
 }
+
+#[test]
+fn slow_scrolling_adds_up_and_rows_follow_the_speed() {
+    let (mut ui, _) = window(20, (400, 300));
+    ui.pointer(Pointer::Motion { x: 100.0, y: 200.0 }, T);
+    // A fine wheel's small events are not lost.
+    for _ in 0..8 {
+        ui.pointer(Pointer::Scroll { dy: 0.5 }, T);
+    }
+    assert_eq!(ui.scroll_offset("test.page").unwrap().0, 4);
+    // A notch at 100, 300 and 50 percent.
+    assert_eq!(ui.wheel_rows(55), 1);
+    assert_eq!(ui.wheel_rows(165), 3);
+    assert_eq!((ui.wheel_rows(28), ui.wheel_rows(28)), (0, 1));
+    // Turning round starts again.
+    assert_eq!((ui.wheel_rows(50), ui.wheel_rows(-55)), (0, -1));
+}

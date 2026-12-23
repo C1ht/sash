@@ -1414,6 +1414,13 @@ impl Sash {
         };
         if let Err(err) = keyboard.set_xkb_config(self, config) {
             tracing::warn!(%err, "the keyboard layout setting did not compile; kept the old keymap");
+            // The login screen: the old one is another user's; the system's instead, as
+            // this user's session would start with.
+            if self.greeter_mode()
+                && let Err(err) = keyboard.set_xkb_config(self, Default::default())
+            {
+                tracing::warn!(%err, "the system's keyboard layout did not compile");
+            }
         }
         self.emoji.keymap_changed();
     }
@@ -1601,6 +1608,13 @@ impl Dispatch<SashSettingsV1, ()> for Sash {
                     resource.refused(key, Refusal::ReadOnly);
                     return;
                 }
+                // The login screen's: applied together, never on trial, never saved.
+                if crate::trust::role_of(client) == Some(Role::Greeter) {
+                    if let Err(reason) = state.greeter_set(&key, &value) {
+                        resource.refused(key, reason);
+                    }
+                    return;
+                }
                 // Do not disturb: relayed to every bound client, never stored.
                 if key == DND_KEY {
                     match parse_on_off(&value) {
@@ -1708,8 +1722,8 @@ fn may_set(role: Option<Role>, key: &str) -> bool {
             SHELL_KEYS.contains(&key)
                 || (crate::brightness::is_key(key) && key != crate::brightness::READ_KEY)
         }
-        // The chosen user's keyboard layout; nothing is saved in greeter mode.
-        Some(Role::Greeter) => GREETER_KEYS.contains(&key),
+        // The chosen user's (greeter.rs); nothing is saved in greeter mode.
+        Some(Role::Greeter) => crate::greeter::may_set(key),
         Some(Role::Gallery) => GALLERY_KEYS.contains(&key),
         Some(Role::Software) => key == AUTO_UPDATE_KEY || SOFTWARE_RELAYS.contains(&key),
         _ => false,
@@ -1725,9 +1739,6 @@ const PAGE_KEY: &str = "settings.page";
 const PAGES: [&str; 1] = ["users"];
 /// How long Settings has to start for a page asked for.
 const PAGE_WAIT: std::time::Duration = std::time::Duration::from_secs(13);
-
-/// The settings the login screen may change (owner, 2026-12-22).
-const GREETER_KEYS: [&str; 2] = ["keyboard.layout", "keyboard.variant"];
 
 /// The setting Software may change (the switch on its Updates page).
 const AUTO_UPDATE_KEY: &str = "software.auto_update";

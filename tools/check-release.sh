@@ -101,18 +101,35 @@ fi
 
 # The login screen (owner, 2026-12-16): the release sash-wm refuses --exit-after with
 # --greeter (the watchdog is a debug-build flag), and the release sash-greeter (built
-# with sash-shell above) holds none of its tests' fake greetd or markers.
+# with sash-shell above) holds none of its tests' markers. The
+# release sash-dm holds none of its tests' fakes, and refuses to run as anyone but root
+# (nothing is opened before that check).
 refused=$("$bin" --greeter --exit-after 5 2>&1 || true)
 if ! grep -qF -- "--exit-after exists in debug builds only" <<< "$refused"; then
     echo "FAIL: release binary accepts --exit-after with --greeter"
     exit 1
 fi
-for marker in "leak child done" "sash-greetd-" "MARKER-" SASH_DEBUG_PROGRAM_DIR; do
+for marker in "leak child done" "the greeter sent something odd" "MARKER-" SASH_DEBUG_PROGRAM_DIR; do
     if grep -aqF -- "$marker" target/release/sash-greeter; then
         echo "FAIL: release sash-greeter contains test-only marker: $marker"
         exit 1
     fi
 done
+
+cargo build --release --locked -p sash-dm
+for marker in "sash-dm did not end" "the account is locked" "nobody-here" "SASH_DEBUG_"; do
+    if grep -aqiF -- "$marker" target/release/sash-dm; then
+        echo "FAIL: release sash-dm contains test-only marker: $marker"
+        exit 1
+    fi
+done
+if [ "$(id -u)" != 0 ]; then
+    refused=$(target/release/sash-dm 2>&1 || true)
+    if ! grep -qF "must be started by systemd as root" <<< "$refused"; then
+        echo "FAIL: release sash-dm runs as an ordinary user"
+        exit 1
+    fi
+fi
 
 # Debug recording cannot be built into a release binary: the build must fail.
 if cargo build --release --locked -p sash-wm --features debug-record > /dev/null 2>&1; then

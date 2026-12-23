@@ -268,8 +268,10 @@ impl WlrLayerShellHandler for Sash {
             .iter()
             .filter(|e| e.client == client)
             .count();
-        // The output it names, else the active monitor (plan, section 3.3).
+        // The output it names, else the active monitor (plan, section 3.3); the login
+        // screen's is the primary.
         let monitor = match &output {
+            None if self.greeter_mode() => Some(self.windows.primary().id),
             None => Some(self.windows.active().id),
             Some(o) => self
                 .windows

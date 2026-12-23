@@ -69,7 +69,7 @@ use smithay_client_toolkit::{
     seat::{
         Capability, SeatHandler, SeatState,
         keyboard::{KeyEvent, KeyboardHandler, Keysym, Modifiers, RawModifiers},
-        pointer::{PointerEvent, PointerEventKind, PointerHandler},
+        pointer::{AxisScroll, PointerEvent, PointerEventKind, PointerHandler},
     },
     session_lock::{
         SessionLock, SessionLockHandler, SessionLockState, SessionLockSurface,
@@ -125,7 +125,8 @@ pub struct OutputId(pub u32);
 #[derive(Clone, Debug, PartialEq)]
 pub struct OutputInfo {
     pub id: OutputId,
-    /// The connector's name ("" until sash-wm says it).
+    /// The connector's name ("" until sash-wm says it; for an app that is not the shell,
+    /// wl_output's name).
     pub connector: String,
     /// The display's number in Settings (by connector order; 0 until said).
     pub number: u32,
@@ -3121,9 +3122,19 @@ impl<A: App> Inner<A> {
             .as_ref()
             .filter(|s| s.version() >= 22)
             .map(|s| s.get_output(&output, &self.qh, id.0));
+        // The shell hears the connector with everything else sash-wm says of an output;
+        // another app (the login screen) has wl_output's own name, the same connector.
+        let connector = if object.is_none() {
+            self.outputs
+                .info(&output)
+                .and_then(|i| i.name)
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
         let info = OutputInfo {
             id,
-            connector: String::new(),
+            connector,
             number: 0,
             primary: self.output_list.is_empty(),
             active: self.output_list.is_empty(),
@@ -3806,14 +3817,14 @@ impl<A: App> PointerHandler for Inner<A> {
                     self.serial = Some(serial);
                     Pointer::Middle { x, y }
                 }
-                PointerEventKind::Axis { vertical, .. } if vertical.absolute != 0.0 => {
+                PointerEventKind::Axis { vertical, .. } if travel(&vertical) != 0.0 => {
                     Pointer::Scroll {
-                        dy: vertical.absolute,
+                        dy: travel(&vertical),
                     }
                 }
-                PointerEventKind::Axis { horizontal, .. } if horizontal.absolute != 0.0 => {
+                PointerEventKind::Axis { horizontal, .. } if travel(&horizontal) != 0.0 => {
                     Pointer::ScrollSideways {
-                        dx: horizontal.absolute,
+                        dx: travel(&horizontal),
                     }
                 }
                 _ => continue,
@@ -3822,6 +3833,11 @@ impl<A: App> PointerHandler for Inner<A> {
         }
         self.draw_all();
     }
+}
+
+/// How far one axis of a scroll event goes (input::scroll_travel).
+fn travel(axis: &AxisScroll) -> f64 {
+    crate::input::scroll_travel(axis.absolute, axis.value120, axis.discrete)
 }
 
 impl<A: App> KeyboardHandler for Inner<A> {
