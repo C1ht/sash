@@ -80,6 +80,12 @@ fn the_calculator_reads_the_settings_and_blurs_and_nothing_more() {
     reads_the_settings_and_blurs_and_nothing_more(Role::Calculator, "Calculator");
 }
 
+/// Calendar's role (owner, 2026-12-22): the same small role as Files.
+#[test]
+fn calendar_reads_the_settings_and_blurs_and_nothing_more() {
+    reads_the_settings_and_blurs_and_nothing_more(Role::Calendar, "Calendar");
+}
+
 /// A role that sees the settings and blur and nothing else privileged, and may read
 /// every setting and change none.
 fn reads_the_settings_and_blurs_and_nothing_more(role: Role, app: &'static str) {
@@ -756,6 +762,74 @@ fn do_not_disturb_is_relayed_and_never_kept() {
         server.on_server(|h| assert!(!h.server.state.settings.dnd));
         let kept = std::fs::read_to_string(&path).expect("the state file");
         assert!(!kept.contains("notifications.dnd"), "never stored");
+    });
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Software's words for the shell (owner, 2026-12-23): only Software may send them, only
+/// the shell hears them, only app ids pass, nothing is kept. Its own switch is a setting.
+#[test]
+fn software_names_apps_to_the_shell_only() {
+    const READ_ONLY: u32 = 2;
+    const INVALID: u32 = 1;
+    let dir = std::env::temp_dir().join(format!("sash-pin-test-{}", std::process::id()));
+    let path = dir.join("sash/settings");
+    let mut harness = Harness::new();
+    harness.server.state.settings.path = Some(path.clone());
+    let streams = [Role::Shell, Role::Settings, Role::Software, Role::Files]
+        .map(|r| privileged(&mut harness, r));
+    harness.run_with_remote(move |_server| {
+        let [mut shell, mut settings, mut software, mut files] = streams.map(client);
+        for c in [&mut shell, &mut settings, &mut software, &mut files] {
+            c.roundtrip();
+        }
+        let id = "org.example.Maps";
+        let send = software.events.settings.object.clone().unwrap();
+        for key in ["dock.pin", "software.finished"] {
+            send.set(key.into(), id.into());
+            for bad in ["updates", "", "Maps", "../org.example.Maps", "org.a b.C"] {
+                send.set(key.into(), bad.into());
+            }
+        }
+        software.roundtrip();
+        assert_eq!(software.events.settings.refused.len(), 10);
+        assert!(
+            software
+                .events
+                .settings
+                .refused
+                .iter()
+                .all(|r| r.1 == INVALID)
+        );
+        for c in [&mut shell, &mut settings, &mut files] {
+            c.roundtrip();
+        }
+        for key in ["dock.pin", "software.finished"] {
+            assert_eq!(shell.events.settings.values[key], id);
+            for c in [&settings, &software, &files] {
+                assert!(!c.events.settings.values.contains_key(key));
+            }
+        }
+        for c in [&mut shell, &mut settings, &mut files] {
+            let object = c.events.settings.object.clone().unwrap();
+            object.set("dock.pin".into(), id.into());
+            c.roundtrip();
+            assert_eq!(
+                c.events.settings.refused,
+                [("dock.pin".to_owned(), READ_ONLY)]
+            );
+        }
+        // The switch: Software turns it on, everyone hears it, it is kept; the rest of
+        // the settings stay out of its reach.
+        send.set("software.auto_update".into(), "on".into());
+        send.set("software.online".into(), "off".into());
+        software.roundtrip();
+        shell.roundtrip();
+        assert_eq!(shell.events.settings.values["software.auto_update"], "on");
+        assert_eq!(shell.events.settings.values["software.online"], "on");
+        let kept = std::fs::read_to_string(&path).expect("the state file");
+        assert!(kept.contains("software.auto_update=on"));
+        assert!(!kept.contains("Maps"), "an app named is never kept");
     });
     let _ = std::fs::remove_dir_all(&dir);
 }

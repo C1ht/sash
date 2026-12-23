@@ -28,6 +28,8 @@ change this file without the owner's approval.
     2026-12-15; see "System monitor").
   - `sash-calculator` — the Calculator (approved by the owner, 2026-12-15;
     see "Calculator").
+  - `sash-calendar` — the Calendar (approved by the owner, 2026-12-23; see
+    "Calendar").
   - `sash-theme` — the theme tokens of docs/design.md (dark and light),
     the appearance choice and the contrast maths, with no dependencies
     (approved by the owner in M18b). sash-wm and sash-ui both take every
@@ -50,7 +52,7 @@ change this file without the owner's approval.
 
 - Use only: sash, sash-wm, sash-ui, sash-text, sash-theme, sash-shell,
   sash-settings, sash-files, sash-software, sash-text-editor, sash-gallery,
-  sash-system-monitor, sash-calculator, sash-greeter (a binary of sash-shell;
+  sash-system-monitor, sash-calculator, sash-calendar, sash-greeter (a binary of sash-shell;
   owner, 2026-12-16).
 - Binary names are sash-<role> (owner, after M16); what the user sees is
   the plain name (the dock, the launcher, Settings).
@@ -690,6 +692,14 @@ change this file without the owner's approval.
   `software.online` is on, Flathub's app of the day is asked for once a day (flathub.org,
   kept and deleted with the ratings); else the newest release is shown big. Free space is
   checked before a download (/usr/bin/df). Details: docs/plan.md ("Software's new look").
+- Pin to the dock, download finished, automatic updates (owner, 2026-12-23): Software names
+  an app to the shell through sash-wm (`dock.pin`, `software.finished`: Software only, a
+  checked app id, relayed to the shell only, never stored or logged). An install that ends
+  after the window closed gets a notification with Open. "Update apps by themselves"
+  (`software.auto_update`, off by default): once a day, on Wi-Fi or a cable that is not
+  metered and with no Software window open, the shell starts
+  `/usr/bin/sash-software --update-closed`, which updates only apps that are not running.
+  An update asking for more access is accepted (known limit). Details: docs/plan.md.
 - Software's and Settings' icons are the owner's store.svg and settings.svg (2026-12-23).
 - Steps W1 (the catalogue, Discover, categories, search, the app page, install and
   remove with progress, Installed, Updates), W2 (Flatpak apps in the launcher and
@@ -809,6 +819,38 @@ change this file without the owner's approval.
   network.
 - Expressions, results and the history are the user's data: never logged or
   recorded.
+
+## Calendar (owner, 2026-12-23)
+
+- The crate and binary sash-calendar, shown as "Calendar", to the designs 66 and 67
+  (docs/design.md, "CALENDAR"); its icon is the owner's calendar.svg. Started by sash-wm
+  like the Calculator (fixed list, Files' small role; `start_calendar`, sash_shell_v1
+  version 26), several windows; Sash's server-side bar (option A).
+- Step 1 (built): calendars on this computer, one iCalendar file each in
+  `$XDG_DATA_HOME/sash/calendar` (0600, the folder 0700), written atomically off the main
+  loop, read with caps; what Calendar does not know is written back unchanged; a damaged or
+  too large file is never touched. Dates, repeats and time zones are Sash's own code (no
+  crate).
+- Every change can be undone, removing a calendar too; a change to a repeating event asks
+  "Only this one" or "All of them". The new event's line understands English only.
+- Event names, places, people, notes, searches and calendar names are the user's text:
+  never logged or recorded. Tests use scratch folders and a fixed clock.
+- Later, each its own step: calendar links and Danish holidays, Nextcloud and work accounts
+  (passwords in the keyring), reminders while closed. Details: docs/plan.md ("Calendar, as
+  built").
+
+## Folders by size (owner, 2026-12-23; design 69)
+
+- Settings > Storage has a map of the home disk and of each other drive (docs/design.md,
+  "FOLDERS BY SIZE"). Counting starts when the page opens and stops when it is left; one
+  filesystem, hard links once; the boxes add up to what the disk reports (what could not be
+  read is one grey box). The last count is kept in memory only: names are never written to
+  disk, logged or recorded.
+- sash-settings depends on sash-files for the Trash (Undo; Empty Trash asks first). The
+  system, an app's files, the home folder and `.config`, `.local`, `.local/share`,
+  `.local/state` and `.var` can never be moved to the Trash (checked again by the worker).
+- Kinds go by place, as the Storage page counts them; Flatpak apps' data and Steam are apps.
+  Tests use made-up disks and scratch folders only. Details: docs/plan.md ("Folders by size").
 
 ## The launcher by keyboard and dragging apps to the desktop (owner, 2026-12-17)
 
@@ -3239,7 +3281,7 @@ change this file without the owner's approval.
   toggle shows it over the page on the popover surface, closed by a choice, Escape or a
   press beside it. Minimum sizes: Settings 480 x 300, Software 425 x 300, Files
   506 x 340, file dialog 548 x 340, Gallery 440 x 300, System monitor 564 x 300, Text
-  Editor 420 x 300, Calculator 300 x 300. Details: docs/plan.md ("Collapsible sidebars").
+  Editor 420 x 300, Calculator 300 x 300, Calendar 420 x 300. Details: docs/plan.md ("Collapsible sidebars").
 
 ## Explicit sync (owner, 2026-12-17)
 
@@ -3287,6 +3329,8 @@ change this file without the owner's approval.
     and interface font (owner, 2026-12-12, "Panels from the mockups")
   - Software's online information, `software.online` (ratings, reviews and
     screenshots; default on; owner, 2026-12-14)
+  - automatic app updates, `software.auto_update` (on, off; default off; set by Settings
+    and Software; owner, 2026-12-23)
   - the lock screen presets, `lock.preset` and `lock.preset.1` to `lock.preset.8`
     (owner, 2026-12-15)
   - the Calculator's online currency rates, `calculator.online` (default on; owner,
@@ -3490,6 +3534,7 @@ change this file without the owner's approval.
 
 ## Milestone routine
 
+- GitHub's ci.yml is off (owner, 2026-12-23): untracked and in .gitignore, kept locally.
 - After each milestone: build/clippy/fmt/test output, trixie container
   build, push `main` to the private remote, then STOP for approval.
 - tools/check-all.sh (owner, after M15): fmt, clippy and tests in all

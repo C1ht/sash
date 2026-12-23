@@ -205,12 +205,17 @@ impl SettingsApp {
     /// The page's content width at the window's width, beside the docked sidebar or
     /// with the page taking the width.
     pub(super) fn content_for_width(&self) -> i32 {
+        self.widest_content(CONTENT_MAX)
+    }
+
+    /// The same, at most `most` wide (a map takes more than the other pages).
+    pub(super) fn widest_content(&self, most: i32) -> i32 {
         let left = if self.side.state.docked() {
             SIDEBAR
         } else {
             PAGE_MARGIN
         };
-        (self.side.width - left - 8 - 2 * PAGE_PADDING.1).clamp(1, CONTENT_MAX)
+        (self.side.width - left - 8 - 2 * PAGE_PADDING.1).clamp(1, most)
     }
 
     /// The toggle and Ctrl+B: hides or shows the sidebar (the user's choice), or in a

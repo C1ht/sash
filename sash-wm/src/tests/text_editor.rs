@@ -125,6 +125,7 @@ fn only_the_shell_files_and_the_editor_see_the_protocol() {
         Role::Software,
         Role::Gallery,
         Role::Calculator,
+        Role::Calendar,
     ]
     .into_iter()
     .map(|r| (r, privileged(&mut harness, r)))

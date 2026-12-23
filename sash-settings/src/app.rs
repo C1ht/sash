@@ -53,6 +53,7 @@ mod rows;
 mod sidebar;
 mod sound;
 mod storage;
+mod storage_map;
 mod thumbs;
 mod updates;
 mod users;
@@ -325,6 +326,8 @@ pub struct Reaction {
     pub uninstall: Option<String>,
     /// Read the user's Flatpak apps again (the Apps page opened).
     pub read_installed: bool,
+    /// Open this, with an activation token (the map of folders by size).
+    pub open: Option<crate::disk::Open>,
     /// Open the file dialog to add wallpapers (the Appearance page's Add pictures).
     pub pick_wallpapers: bool,
 }
@@ -353,6 +356,8 @@ pub struct SettingsApp {
     pub account: String,
     /// The page's content width (at most CONTENT_MAX, by the window's width).
     content_width: i32,
+    /// The page column's width last laid out (a map is wider than CONTENT_MAX).
+    map_width: i32,
     glass: bool,
     /// The shortcut list's page, while it is shown in place of the Keyboard page.
     pub shortcuts: Option<usize>,
@@ -589,6 +594,7 @@ impl SettingsApp {
             theme,
             account: String::new(),
             content_width: CONTENT_MAX,
+            map_width: CONTENT_MAX,
             glass: true,
             shortcuts: None,
             gallery_nav: None,
@@ -708,6 +714,8 @@ impl SettingsApp {
         }
         let waker = ctl.waker();
         self.jobs.start(move || waker.wake(jobs::WAKE));
+        let waker = ctl.waker();
+        self.start_maps(std::sync::Arc::new(move || waker.wake(storage_map::WAKE)));
         // Your name and picture for the account card.
         if self.jobs.offered() {
             self.ask(jobs::Ask::People);
@@ -876,7 +884,7 @@ impl SettingsApp {
         let info = page_info(self.page);
         let column = self.ui.add(
             self.card,
-            Node::column().width(Size::Fixed(self.content_width)),
+            Node::column().width(Size::Fixed(self.column_width())),
         );
         // A sub-page (of the frame's, or one the page keeps itself) draws its own
         // header with a back button.
@@ -944,6 +952,10 @@ impl SettingsApp {
                     .map(|m| ((*m).to_owned(), text.clone().into_bytes()))
                     .collect(),
             });
+        }
+        if let Some(what) = reaction.open {
+            self.map_opens(what);
+            ctl.token(storage_map::TOKEN, self.surface);
         }
         if reaction.pick_wallpapers {
             self.start_pick(ctl);
@@ -1071,6 +1083,9 @@ impl SettingsApp {
                             self.enter_sub(sub);
                             if self.page == Page::Network && sub == Some(network::ADD_VPN) {
                                 self.opened_add_vpn();
+                            }
+                            if let (Page::Storage, Some(sub)) = (self.page, sub) {
+                                self.open_map(sub);
                             }
                             rebuild = true;
                         }
@@ -1419,7 +1434,7 @@ impl SettingsApp {
                 UiEvent::Scroll(by) => {
                     self.menu_scroll(by);
                 }
-                UiEvent::Menu(_) => {}
+                UiEvent::Menu(node) => rebuild |= self.map_menu(node),
             }
         }
         if rebuild {
@@ -1564,7 +1579,9 @@ impl SettingsApp {
         self.side.width = width as i32;
         let changed = self.side.state.set_fits(sidebar::fits(width as i32));
         let content = self.content_for_width();
-        if changed || content != self.content_width {
+        let map = self.column_width();
+        if changed || content != self.content_width || map != self.map_width {
+            self.map_width = map;
             self.content_width = content;
             self.rebuild();
         }
@@ -1614,6 +1631,7 @@ impl App for SettingsApp {
         match event {
             Event::Configured { size, .. } => {
                 self.set_width(size.0);
+                self.set_map_window(size);
                 View::configure(&mut self.ui, size);
                 // A menu sits under its dropdown, wherever the new size put it.
                 if self.overlay_shown {
@@ -1639,6 +1657,11 @@ impl App for SettingsApp {
                     self.flush(ctl);
                     return;
                 }
+                // The map of folders by size: its keys, a press beside its menu.
+                if let Some(out) = self.map_input(&input, now) {
+                    self.run_reaction(out, ctl);
+                    return;
+                }
                 if self.sidebar_input(&input) {
                     if let Some(surface) = self.surface {
                         ctl.damage_all(surface);
@@ -1660,6 +1683,18 @@ impl App for SettingsApp {
                     }
                 }
                 self.handle(ctl);
+                self.map_hover();
+                self.flush(ctl);
+            }
+            Event::Token {
+                tag: storage_map::TOKEN,
+                token,
+            } => self.map_token(&token),
+            Event::Woken {
+                tag: storage_map::WAKE,
+            } => {
+                self.map_woken();
+                self.flush(ctl);
             }
             Event::Setting { key, value } => self.setting_arrived(key, value),
             Event::SettingRefused { key, .. }
@@ -1768,13 +1803,15 @@ impl App for SettingsApp {
     }
 
     fn animating(&self, _surface: SurfaceId) -> bool {
-        self.ui.animating()
+        self.ui.animating() || self.map_zooming()
     }
 
     fn frame(&mut self, surface: SurfaceId, now: std::time::Duration, ctl: &mut Ctl) {
         for rect in View::frame(&mut self.ui, now).rects() {
             ctl.damage(surface, *rect);
         }
+        self.map_frame(now);
+        self.flush(ctl);
     }
 
     // Screen readers (owner, 2026-12-20, "Accessibility", A1): the window's widgets,
@@ -1803,6 +1840,7 @@ pub fn system() -> SettingsApp {
         .with_apps(AppsData::session())
         .with_wallpaper_picks(crate::pick::Picks::session_file())
         .with_wallpaper_picker(Some(std::sync::Arc::new(crate::pick::pick_on_session)))
+        .with_disks(Box::new(crate::disk::Session::default()))
         .with_probe(Box::new(crate::probe::SystemProbe::new()));
     app.jobs.worker_only();
     app.account = account_name();

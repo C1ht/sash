@@ -114,6 +114,7 @@ mod tests {
 
     fn state(wired: bool, link: Link, strength: u8) -> WifiState {
         WifiState {
+            metered: false,
             wifi: true,
             address: None,
             wired: Some(Wired {

@@ -34,11 +34,11 @@
     screen reader's keys (screen_reader_process, screen_reader_ended,
     set_screen_reader_keys, screen_reader_key); version 25 adds the emoji picker
     (emoji_picker_show, emoji_picker_hide, emoji_picker_key, emoji_picker_pick,
-    emoji_picker_close, set_text_selection). Versions 14 and 15 are other features'
+    emoji_picker_close, set_text_selection); version 26 adds start_calendar. Versions 14 and 15 are other features'
     numbers.
   </description>
 
-  <interface name="sash_shell_v1" version="25">
+  <interface name="sash_shell_v1" version="26">
     <description summary="window state and actions for the shell">
       Bound once by the shell. Right after the bind, sash-wm sends window_state
       for every listed window. Unknown identifiers in requests are ignored.
@@ -207,6 +207,7 @@
       <entry name="gallery" value="4"/>
       <entry name="system_monitor" value="5"/>
       <entry name="calculator" value="6"/>
+      <entry name="calendar" value="7" since="26"/>
     </enum>
 
     <request name="start_new" since="13">
@@ -789,6 +790,15 @@
         other is ignored.
       </description>
       <arg name="source" type="object" interface="wl_data_source"/>
+    </request>
+
+    <request name="start_calendar" since="26">
+      <description summary="start Calendar">
+        sash-wm starts Calendar itself from its fixed list of programs, with its own
+        privileged connection (it may read the settings and ask for blur, nothing
+        else): a child of the shell gets no privilege. If it is already running, its
+        window is brought forward instead. No argument is passed.
+      </description>
     </request>
   </interface>
 

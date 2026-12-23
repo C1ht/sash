@@ -68,6 +68,8 @@ pub enum Role {
     /// The Calculator (owner, 2026-12-15): Files' small role (reads the settings, never
     /// changes one, asks for blur; nothing else privileged).
     Calculator,
+    /// Calendar (owner, 2026-12-22): Files' small role, like the Calculator's.
+    Calendar,
     /// The file dialog (owner, 2026-12-17; file_chooser.rs): Files started for one
     /// portal request. It reads the settings (never changes one) and asks for blur;
     /// nothing else privileged: not sash_files_v1, no opens in other apps, not one of
@@ -185,6 +187,7 @@ pub enum App {
     Gallery,
     SystemMonitor,
     Calculator,
+    Calendar,
 }
 
 impl App {
@@ -197,6 +200,7 @@ impl App {
             App::Gallery => Role::Gallery,
             App::SystemMonitor => Role::SystemMonitor,
             App::Calculator => Role::Calculator,
+            App::Calendar => Role::Calendar,
         }
     }
 
@@ -209,6 +213,7 @@ impl App {
             Role::Gallery => App::Gallery,
             Role::SystemMonitor => App::SystemMonitor,
             Role::Calculator => App::Calculator,
+            Role::Calendar => App::Calendar,
             Role::Shell | Role::Greeter | Role::FileChooser => return None,
         })
     }
@@ -223,6 +228,7 @@ impl App {
             App::Gallery => Program::Gallery,
             App::SystemMonitor => Program::SystemMonitor,
             App::Calculator => Program::Calculator,
+            App::Calendar => Program::Calendar,
         }
     }
 
@@ -236,6 +242,7 @@ impl App {
             App::Gallery => "Gallery",
             App::SystemMonitor => "the System monitor",
             App::Calculator => "the Calculator",
+            App::Calendar => "Calendar",
         }
     }
 
@@ -285,6 +292,7 @@ pub fn first_party(client: &Client) -> bool {
                 | Role::Gallery
                 | Role::SystemMonitor
                 | Role::Calculator
+                | Role::Calendar
                 | Role::FileChooser
         )
     )
@@ -415,6 +423,12 @@ impl Sash {
         self.start_app(App::Calculator, false);
     }
 
+    /// sash_shell_v1.start_calendar: starts Calendar the same way, or brings its
+    /// window forward when it runs already.
+    pub fn start_calendar(&mut self) {
+        self.start_app(App::Calendar, false);
+    }
+
     /// sash_text_editor_v1 (the shell or Files opened something in it): starts the
     /// Text Editor from the fixed list with its own privileged connection (its role,
     /// the same as Files'), unless it runs already.
@@ -431,7 +445,7 @@ impl Sash {
 
     /// Starts `app` from the fixed list with its own privileged connection of the
     /// app's role. `again` false (the start_* requests): only when no copy runs; a
-    /// running System monitor or Calculator is brought forward instead, the others are
+    /// running System monitor, Calculator or Calendar is brought forward instead, the others are
     /// left as they are. `again` true (sash_shell_v1.start_new, owner 2026-12-16):
     /// another copy, whether or not one runs, at most `MAX_INSTANCES`; Settings has
     /// one window only, so for it the running window is brought forward.
@@ -440,7 +454,7 @@ impl Sash {
         let running = self.trust.instances(role);
         if running > 0 && !(again && app.many()) {
             tracing::debug!(app = app.name(), "running already");
-            if again || matches!(app, App::SystemMonitor | App::Calculator) {
+            if again || matches!(app, App::SystemMonitor | App::Calculator | App::Calendar) {
                 self.bring_forward(role);
             }
             return;
@@ -492,7 +506,7 @@ impl Sash {
             App::TextEditor => self.text_editor_gone(),
             App::Gallery => self.gallery_gone(),
             App::Software => self.software_gone(),
-            App::Settings | App::SystemMonitor | App::Calculator => {}
+            App::Settings | App::SystemMonitor | App::Calculator | App::Calendar => {}
         }
     }
 

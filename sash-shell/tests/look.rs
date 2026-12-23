@@ -3104,6 +3104,7 @@ fn the_quick_settings_lists() {
         active,
     };
     let networks = wifi::WifiState {
+        metered: false,
         wifi: true,
         address: None,
         wired: None,

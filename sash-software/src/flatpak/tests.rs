@@ -899,3 +899,44 @@ esac"#;
     assert!(calls.contains(&"uninstall --user -y --app --delete-data org.example.One".to_owned()));
     assert!(!calls.iter().any(|c| c.contains("org.example.Two")));
 }
+
+/// "Update apps by themselves": the apps with an update that do not run are updated one
+/// at a time; what runs is asked before each (Gamma is opened meanwhile).
+#[test]
+fn closed_apps_are_updated_without_a_window() {
+    let dir = Scratch::new("auto");
+    let body = r#"case "$1" in
+remote-ls) printf 'org.example.Alpha\t2\t1 MB\norg.example.Beta\t2\t1 MB\norg.example.Gamma\t2\t1 MB\n' ;;
+ps) echo org.example.Beta; [ -e "$D/updated" ] && echo org.example.Gamma ;;
+update) touch "$D/updated" ;;
+esac
+exit 0"#;
+    let program = stand_in(&dir, body);
+    let ui = Ui::start(&dir, program);
+    let asked = crate::auto::update_closed(&ui.flatpak, &ui.woken, Duration::from_secs(20));
+    assert_eq!(asked, 1);
+    let calls = dir.calls();
+    let updates: Vec<&String> = calls.iter().filter(|c| c.starts_with("update")).collect();
+    assert_eq!(updates, ["update --user -y --app org.example.Alpha"]);
+    assert_eq!(calls.iter().filter(|c| c.starts_with("ps")).count(), 3);
+}
+
+/// What flatpak cannot say changes nothing and does not hang: no list of updates, or no
+/// word on what runs.
+#[test]
+fn a_query_that_fails_updates_nothing() {
+    for (name, body) in [
+        ("auto-nolist", "exit 1"),
+        (
+            "auto-nops",
+            "case \"$1\" in remote-ls) printf 'org.example.Alpha\\t2\\t1 MB\\n' ;; *) exit 1 ;; esac",
+        ),
+    ] {
+        let dir = Scratch::new(name);
+        let program = stand_in(&dir, body);
+        let ui = Ui::start(&dir, program);
+        let asked = crate::auto::update_closed(&ui.flatpak, &ui.woken, Duration::from_secs(20));
+        assert_eq!(asked, 0, "{name}");
+        assert!(!dir.calls().iter().any(|c| c.starts_with("update")));
+    }
+}

@@ -93,6 +93,8 @@ pub const GLASS_EDGE: Color = WHITE.at(8);
 pub const GLASS_HIGHLIGHT: Color = WHITE.at(10);
 /// A toggle's and a slider's knob (docs/design.md, "PANELS": knob white).
 pub const KNOB: Color = WHITE;
+/// The kind "Other" on the map of folders by size (docs/design.md, "FOLDERS BY SIZE").
+pub const MAP_OTHER: Color = Color::hex(0x9AA3AA);
 /// The minimized badge (docs/design.md, "PANELS": fill #15191C, inset 1 px white 14%;
 /// the mockup's window glyph in white 85%).
 pub const BADGE_FILL: Color = Color::hex(0x15191C);
@@ -889,6 +891,142 @@ impl Theme {
     }
 }
 
+/// A calendar's colour (owner, 2026-12-22; docs/design.md, "CALENDAR", designs 66 and
+/// 67): the accent presets' dark swatches and an orange, the same in both appearances.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum CalendarColor {
+    Teal,
+    Blue,
+    Violet,
+    Rose,
+    Orange,
+    Amber,
+    Green,
+    Grey,
+}
+
+/// An event's colours on the page: its box, its name, its time and place; and its
+/// calendar's colour as a line or text on the page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EventColors {
+    pub line: Color,
+    pub fill: Color,
+    pub name: Color,
+    pub detail: Color,
+}
+
+/// The Calendar's own colours beside the events'.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Calendar {
+    /// Text and ticks on a calendar's full colour, and on the white time chip.
+    pub on_color: Color,
+    /// The now line and its time chip, and the text on it.
+    pub now: Color,
+    pub on_now: Color,
+    /// The time chip while an event is moved.
+    pub chip: Color,
+    pub on_chip: Color,
+    /// The remove button of a calendar.
+    pub remove: Color,
+}
+
+impl CalendarColor {
+    pub const ALL: [CalendarColor; 8] = [
+        CalendarColor::Teal,
+        CalendarColor::Blue,
+        CalendarColor::Violet,
+        CalendarColor::Rose,
+        CalendarColor::Orange,
+        CalendarColor::Amber,
+        CalendarColor::Green,
+        CalendarColor::Grey,
+    ];
+
+    pub const fn color(self) -> Color {
+        match self {
+            CalendarColor::Teal => Accent::Teal.color(Mode::Dark),
+            CalendarColor::Blue => Accent::Blue.color(Mode::Dark),
+            CalendarColor::Violet => Accent::Purple.color(Mode::Dark),
+            CalendarColor::Rose => Accent::Pink.color(Mode::Dark),
+            CalendarColor::Orange => Color::hex(0xF0965A),
+            CalendarColor::Amber => Accent::Amber.color(Mode::Dark),
+            CalendarColor::Green => Accent::Green.color(Mode::Dark),
+            CalendarColor::Grey => Color::hex(0xAEB6BE),
+        }
+    }
+
+    /// The name shown and, in lower case, the one kept in a calendar's file.
+    pub const fn name(self) -> &'static str {
+        match self {
+            CalendarColor::Teal => "Teal",
+            CalendarColor::Blue => "Blue",
+            CalendarColor::Violet => "Violet",
+            CalendarColor::Rose => "Rose",
+            CalendarColor::Orange => "Orange",
+            CalendarColor::Amber => "Amber",
+            CalendarColor::Green => "Green",
+            CalendarColor::Grey => "Grey",
+        }
+    }
+
+    pub fn key(self) -> String {
+        self.name().to_ascii_lowercase()
+    }
+
+    pub fn from_key(key: &str) -> Option<CalendarColor> {
+        Self::ALL
+            .into_iter()
+            .find(|c| c.name().eq_ignore_ascii_case(key))
+    }
+}
+
+impl Theme {
+    /// An event in `color`; one that is over is paler. Dark: the colour at 42% (over:
+    /// 22%) on the page, the name in white tinted 30%, the rest white 80%. Light
+    /// (PROPOSAL): 30% (15%), the name in #12161A tinted 30%, the rest #12161A at 80%,
+    /// lines #12161A tinted 45%.
+    pub const fn event(&self, color: CalendarColor, past: bool) -> EventColors {
+        let c = color.color();
+        let ink = Color::hex(0x12161A);
+        match self.mode {
+            Mode::Dark => EventColors {
+                line: c,
+                fill: over(c.at(if past { 22 } else { 42 }), self.page),
+                name: over(c.at(30), WHITE),
+                detail: WHITE.at(80),
+            },
+            Mode::Light => EventColors {
+                line: over(c.at(45), ink),
+                fill: over(c.at(if past { 15 } else { 30 }), self.page),
+                name: over(c.at(30), ink),
+                detail: ink.at(80),
+            },
+        }
+    }
+
+    pub const fn calendar(&self) -> Calendar {
+        let dark = Color::hex(0x15191C);
+        match self.mode {
+            Mode::Dark => Calendar {
+                on_color: dark,
+                now: Color::hex(0xF2879B),
+                on_now: Color::hex(0x2A0A12),
+                chip: WHITE,
+                on_chip: dark,
+                remove: Color::hex(0xF2879B).at(16),
+            },
+            Mode::Light => Calendar {
+                on_color: dark,
+                now: Color::hex(0xC22A4E),
+                on_now: WHITE,
+                chip: dark,
+                on_chip: WHITE,
+                remove: Color::hex(0xB4233F).at(10),
+            },
+        }
+    }
+}
+
 /// The volume and brightness indicator's own colours; the fill is the accent, the
 /// glyph on it the on-accent text, the number the text token.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1255,6 +1393,41 @@ mod tests {
                     "{:?} text on the pane",
                     theme.mode
                 );
+            }
+        }
+    }
+
+    /// The Calendar's colours are the design's, and every text on them keeps 4.5:1
+    /// (a tick on a swatch 3:1) in both appearances.
+    #[test]
+    fn the_calendar_colours_are_the_design_and_readable() {
+        let hex: Vec<String> = CalendarColor::ALL
+            .iter()
+            .map(|c| format!("{} {}", c.name(), c.color().hex_string()))
+            .collect();
+        let spec = SPEC.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(spec.contains(&hex.join(", ")), "{}", hex.join(", "));
+        for theme in [Theme::DARK, Theme::LIGHT] {
+            let k = theme.calendar();
+            assert!(contrast(k.on_now, k.now) >= 4.5);
+            assert!(contrast(k.now, theme.page) >= 3.0);
+            assert!(contrast(k.on_chip, k.chip) >= 4.5);
+            // The design's own Remove button is just under 4.5 in the dark theme (4.4x):
+            // reported to the owner, not changed.
+            let least = if theme.mode == Mode::Dark { 4.4 } else { 4.5 };
+            let remove = contrast(theme.danger, over(k.remove, theme.popover));
+            assert!(remove >= least, "{:?} remove {remove:.2}", theme.mode);
+            for c in CalendarColor::ALL {
+                assert_eq!(CalendarColor::from_key(&c.key()), Some(c));
+                assert!(contrast(k.on_color, c.color()) >= 4.5, "{c:?} bar");
+                for past in [false, true] {
+                    let e = theme.event(c, past);
+                    assert!(contrast(e.line, theme.page) >= 4.5, "{c:?} line");
+                    for ink in [e.name, e.detail] {
+                        let ratio = contrast(ink, e.fill);
+                        assert!(ratio >= 4.5, "{:?} {c:?} {past} {ratio:.2}", theme.mode);
+                    }
+                }
             }
         }
     }

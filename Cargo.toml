@@ -2,7 +2,7 @@
 
 [workspace]
 resolver = "3"
-members = ["sash-wm", "sash-ui", "sash-text", "sash-theme", "sash-shell", "sash-settings", "sash-files", "sash-software", "sash-text-editor", "sash-gallery", "sash-system-monitor", "sash-calculator"]
+members = ["sash-wm", "sash-ui", "sash-text", "sash-theme", "sash-shell", "sash-settings", "sash-files", "sash-software", "sash-text-editor", "sash-gallery", "sash-system-monitor", "sash-calculator", "sash-calendar"]
 
 [workspace.package]
 version = "0.1.0"

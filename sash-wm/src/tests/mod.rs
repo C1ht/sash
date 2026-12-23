@@ -6,6 +6,7 @@ mod account_menu;
 mod arrangement;
 mod brightness;
 mod calculator;
+mod calendar;
 mod capture;
 mod client;
 mod clipboard;

@@ -44,7 +44,7 @@ fn files_running(harness: &mut Harness) {
 }
 
 /// Who sees sash_files_v1: the shell and Files; not Settings, Software, the Text
-/// Editor, Gallery, the Calculator or an ordinary client.
+/// Editor, Gallery, the Calculator, Calendar or an ordinary client.
 #[test]
 fn only_the_shell_and_files_see_the_protocol() {
     let mut harness = Harness::new();
@@ -58,6 +58,7 @@ fn only_the_shell_and_files_see_the_protocol() {
         Role::Gallery,
         Role::SystemMonitor,
         Role::Calculator,
+        Role::Calendar,
     ]
     .into_iter()
     .map(|r| (r, privileged(&mut harness, r)))

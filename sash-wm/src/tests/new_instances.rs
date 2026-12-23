@@ -68,6 +68,7 @@ fn start_new_starts_another_copy_up_to_the_cap() {
             App::Gallery,
             App::SystemMonitor,
             App::Calculator,
+            App::Calendar,
         ] {
             shell.shell().start_new(app);
             shell.shell().start_new(app);
@@ -80,6 +81,7 @@ fn start_new_starts_another_copy_up_to_the_cap() {
                 Role::Gallery,
                 Role::SystemMonitor,
                 Role::Calculator,
+                Role::Calendar,
             ] {
                 assert_eq!(count(h, role), 2, "{role:?}");
             }

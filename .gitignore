@@ -1,2 +1,4 @@
 /target
 __pycache__/
+# Off for now (owner, 2026-12-23): it failed on every push. Kept locally.
+/.github/workflows/ci.yml

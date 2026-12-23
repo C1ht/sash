@@ -100,6 +100,16 @@ const CALCULATOR_ENTRY: &str = "[Desktop Entry]\nType=Application\nName=Calculat
     Keywords=Calculator;Sum;Maths;Math;Scientific;Convert;Units;Currency;\n\
     Categories=Utility;Calculator;\nExec=sash-calculator\n";
 
+/// Calendar's desktop file id; its window's app id is "sash-calendar".
+pub const CALENDAR_ID: &str = "sash-calendar.desktop";
+
+/// Calendar as an app (owner, 2026-12-22): built in like the Calculator, because sash-wm
+/// starts it (it may read the settings and ask for blur).
+const CALENDAR_ENTRY: &str = "[Desktop Entry]\nType=Application\nName=Calendar\n\
+    Comment=Your days, weeks and events\n\
+    Keywords=Calendar;Events;Appointments;Schedule;Agenda;Date;Week;Month;\n\
+    Categories=Office;Calendar;\nExec=sash-calendar\n";
+
 /// The Text Editor's desktop file id; its window's app id is "sash-text-editor".
 pub const TEXT_EDITOR_ID: &str = "sash-text-editor.desktop";
 
@@ -134,8 +144,8 @@ const GALLERY_ENTRY: &str = "[Desktop Entry]\nType=Application\nName=Gallery\n\
     Categories=Graphics;Photography;Viewer;\nExec=sash-gallery %f\n";
 
 /// Whether a program sash-wm starts (sash-settings, sash-files, sash-software,
-/// sash-text-editor, sash-gallery, sash-system-monitor, sash-calculator) is installed where it starts it
-/// from: its entry is shown only
+/// sash-text-editor, sash-gallery, sash-system-monitor, sash-calculator,
+/// sash-calendar) is installed where it starts it from: its entry is shown only
 /// then (no dead controls).
 pub fn built_in_installed(program: &str) -> bool {
     // Debug builds only: sash-wm looks programs up in SASH_DEBUG_PROGRAM_DIR instead
@@ -291,6 +301,8 @@ pub struct Apps {
     pub system_monitor: Option<usize>,
     /// The Calculator's entry, once added (`add_calculator`).
     pub calculator: Option<usize>,
+    /// Sash's Calendar's entry, once added (`add_calendar`).
+    pub calendar_app: Option<usize>,
     /// A calendar app (the freedesktop "Calendar" category), for the calendar's Open
     /// Calendar.
     pub calendar: Option<usize>,
@@ -378,6 +390,9 @@ impl Apps {
         if self.calculator.is_some() {
             apps.add_calculator();
         }
+        if self.calendar_app.is_some() {
+            apps.add_calendar();
+        }
         apps.set_pinned_ids(&self.pinned_ids());
         Some(apps)
     }
@@ -409,6 +424,7 @@ impl Apps {
             gallery: None,
             system_monitor: None,
             calculator: None,
+            calendar_app: None,
             calendar,
             scanned: None,
         }
@@ -457,6 +473,15 @@ impl Apps {
         }
     }
 
+    /// Adds Calendar (when it is installed), as `add_settings`; the dock's calendar opens
+    /// it before any other calendar app.
+    pub fn add_calendar(&mut self) {
+        if self.calendar_app.is_none() {
+            self.calendar_app = self.add_built_in(CALENDAR_ENTRY, CALENDAR_ID);
+            self.calendar = self.calendar_app.or(self.calendar);
+        }
+    }
+
     /// Adds Gallery (when it is installed), as `add_settings`.
     pub fn add_gallery(&mut self) {
         if self.gallery.is_none() {
@@ -465,7 +490,7 @@ impl Apps {
     }
 
     /// Whether `index` is an app sash-wm starts (Settings, Files, Software, the Text
-    /// Editor, Gallery, the System monitor, the Calculator). Settings has one window;
+    /// Editor, Gallery, the System monitor, the Calculator, Calendar). Settings has one window;
     /// the others may have several copies (owner, 2026-12-16).
     pub fn is_built_in(&self, index: usize) -> bool {
         self.settings == Some(index)
@@ -475,6 +500,7 @@ impl Apps {
             || self.gallery == Some(index)
             || self.system_monitor == Some(index)
             || self.calculator == Some(index)
+            || self.calendar_app == Some(index)
     }
 
     fn add_built_in(&mut self, text: &str, id: &str) -> Option<usize> {
@@ -758,6 +784,22 @@ fn spawn(entry: &DesktopEntry, argv: &[String], token: Option<&str>) -> bool {
         })
         .unwrap_or_else(|| PathBuf::from("/"));
     command.current_dir(dir);
+    start(command)
+}
+
+/// Starts a program of Sash's own as an app is started (a clean environment, a session
+/// of its own, reaped).
+pub fn start_program(program: &str, args: &[&str]) -> bool {
+    let mut command = Command::new(program);
+    command
+        .args(args)
+        .env_clear()
+        .envs(app_environment(std::env::vars_os(), standard_bus()))
+        .current_dir("/");
+    start(command)
+}
+
+fn start(mut command: Command) -> bool {
     command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -947,6 +989,30 @@ mod tests {
         assert!(apps.entries[0].name == ClientText::from("Calculator"));
         assert!(apps.is_built_in(0));
         assert_eq!(apps.for_app_id("sash-calculator"), Some(0));
+    }
+
+    /// Calendar is built in like the Calculator, and is what the dock's calendar opens
+    /// even where another calendar app is installed.
+    #[test]
+    fn calendar_is_a_built_in_entry() {
+        let entry = |id: &str| {
+            desktop::parse(
+                b"[Desktop Entry]\nType=Application\nName=Fake\nExec=/tmp/fake\nCategories=Calendar;\n",
+                id,
+                "",
+                None,
+            )
+            .unwrap()
+        };
+        let mut apps = Apps::from_entries(vec![entry("other.desktop"), entry(CALENDAR_ID)]);
+        assert_eq!(apps.calendar, Some(0));
+        apps.add_calendar();
+        apps.add_calendar();
+        assert_eq!((apps.calendar_app, apps.calendar), (Some(1), Some(1)));
+        assert_eq!(apps.entries.len(), 2);
+        assert!(apps.entries[1].name == ClientText::from("Calendar"));
+        assert!(apps.is_built_in(1));
+        assert_eq!(apps.for_app_id("sash-calendar"), Some(1));
     }
 
     /// The System monitor is built in like Software: a file claiming its id is replaced,

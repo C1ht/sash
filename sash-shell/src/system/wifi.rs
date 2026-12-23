@@ -337,6 +337,8 @@ pub struct WifiState {
     /// The VPN connections this user can see, by name.
     pub vpns: Vec<Vpn>,
     pub hotspot: Hotspot,
+    /// The connection counts its data (NetworkManager's word, or its guess).
+    pub metered: bool,
 }
 
 impl WifiState {
@@ -591,6 +593,7 @@ struct Ap {
 
 /// What one read of NetworkManager gives.
 struct Snapshot {
+    metered: bool,
     enabled: bool,
     hardware: bool,
     /// The Wi-Fi device (None: only a wired one).
@@ -804,6 +807,8 @@ impl NetworkManager {
             }
         }
         Ok(Snapshot {
+            // NMMetered: 1 yes, 3 guessed yes.
+            metered: matches!(prop::<u32>(&manager, "Metered"), Some(1 | 3)),
             enabled: prop(&manager, "WirelessEnabled").unwrap_or(false),
             hardware: prop(&manager, "WirelessHardwareEnabled").unwrap_or(true),
             state: dev.get(DEVICE).and_then(|d| prop(d, "State")).unwrap_or(0),
@@ -980,6 +985,7 @@ impl Wifi for NetworkManager {
         let bitrate =
             (link(state) == Link::Connected && snap.bitrate > 0).then_some(snap.bitrate / 1000);
         Some(WifiState {
+            metered: snap.metered,
             wifi: snap.device.is_some(),
             // The hotspot's own address is not a connection's.
             address: snap.address.filter(|_| !serving),

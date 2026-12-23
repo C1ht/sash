@@ -139,6 +139,21 @@ fn main() {
         // Drives plugged in get a notification (owner, 2026-12-19): UDisks2 on the
         // system bus, read as Files reads it; only here, never in tests.
         .with_drives(Some(Box::new(sash_files::drives::UDisks2::system())))
+        // "Update apps by themselves" (owner, 2026-12-23): Software without a window, once
+        // a day while the setting is on; only here, never in tests, and only when sash-wm
+        // runs the session.
+        .with_auto_update(
+            std::env::var_os("SASH_OWN_SESSION")
+                .is_some_and(|v| v == "1")
+                .then(|| {
+                    Box::new(|| {
+                        sash_ui::apps::start_program(
+                            "/usr/bin/sash-software",
+                            &["--update-closed"],
+                        );
+                    }) as Box<dyn Fn()>
+                }),
+        )
         // Screenshots go to the user's Pictures, Screenshots (only here: tests pass
         // their own folder or none).
         .with_screenshots(sash_shell::screenshot::user_folder())

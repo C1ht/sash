@@ -1029,6 +1029,7 @@ mod tests {
                 wifi::Link::Disconnected
             };
             Some(WifiState {
+                metered: false,
                 wifi: true,
                 address: None,
                 wired: None,

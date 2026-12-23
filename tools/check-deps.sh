@@ -134,7 +134,7 @@ fi
 # sash-wm's normal and build tree holds neither them nor zbus or its runtime. PipeWire
 # (screen sharing, owner 2026-12-17): only sash-shell; sash-wm never connects. The
 # keyring dialog's cryptography (owner, 2026-12-22): only sash-shell.
-for crate in sash-shell sash-settings sash-files sash-software sash-text-editor sash-gallery sash-system-monitor sash-calculator zbus zbus_names zvariant async-io async-executor pipewire pipewire-sys libspa libspa-sys aes cbc crypto-bigint; do
+for crate in sash-shell sash-settings sash-files sash-software sash-text-editor sash-gallery sash-system-monitor sash-calculator sash-calendar zbus zbus_names zvariant async-io async-executor pipewire pipewire-sys libspa libspa-sys aes cbc crypto-bigint; do
     if grep -q "^$crate@" <<< "$wm"; then
         echo "FAIL: sash-wm's normal or build tree contains $crate"
         failed=1
@@ -165,7 +165,7 @@ fi
 # The shipped binaries (the trixie build) are each built with -p and one package (the
 # shell and Settings since the usable desktop step, Files since F1, Software since W1): sash-wm with -p sash-wm, the
 # configuration this check covers; a workspace build would unify features with sash-ui's.
-if grep -E '^cargo build' tools/vm/build-iso.sh | grep -vqE -- '-p (sash-wm|sash-shell|sash-settings|sash-files|sash-software|sash-text-editor|sash-gallery|sash-system-monitor|sash-calculator)( |$)'; then
+if grep -E '^cargo build' tools/vm/build-iso.sh | grep -vqE -- '-p (sash-wm|sash-shell|sash-settings|sash-files|sash-software|sash-text-editor|sash-gallery|sash-system-monitor|sash-calculator|sash-calendar)( |$)'; then
     echo "FAIL: tools/vm/build-iso.sh has a cargo build that is not -p of one package"
     failed=1
 fi

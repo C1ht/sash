@@ -21,6 +21,9 @@ sash-shell = { path = "../sash-shell" }
 # Uninstalling Flatpak apps on the Apps page through Software's flatpak worker (the
 # same code path; no new crate).
 sash-software = { path = "../sash-software" }
+# The Trash with Undo and what opens a file, for the map of folders by size (sash-shell
+# uses the same library; no new crate).
+sash-files = { path = "../sash-files" }
 # Free space for the Storage page (statvfs), as sash-files has it.
 nix = { version = "0.31", default-features = false, features = ["fs", "user"] }
 # The picture handed to AccountsService (a 256 px PNG; sash-ui already uses png).
@@ -30,5 +33,6 @@ png = "0.18"
 zbus = { version = "=5.19.0", default-features = false, features = ["async-io", "blocking-api"] }
 
 [dev-dependencies]
+proptest = "1"
 # The accessibility tests read AT-SPI roles and states (already in the tree, from accesskit).
 atspi-common = { version = "=0.13.0", default-features = false }

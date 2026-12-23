@@ -85,7 +85,7 @@ fn gallery_reads_the_settings_and_may_set_only_the_wallpaper() {
 }
 
 /// The wallpaper stays Settings' (and now Gallery's) alone: Files, Software, the
-/// Text Editor and the Calculator are still refused it.
+/// Text Editor, the Calculator and Calendar are still refused it.
 #[test]
 fn files_software_and_the_editor_may_not_set_the_wallpaper() {
     let mut harness = Harness::new();
@@ -94,6 +94,7 @@ fn files_software_and_the_editor_may_not_set_the_wallpaper() {
         Role::Software,
         Role::TextEditor,
         Role::Calculator,
+        Role::Calendar,
     ]
     .into_iter()
     .map(|r| (r, privileged(&mut harness, r)))
@@ -134,6 +135,7 @@ fn only_the_shell_files_and_gallery_see_the_protocol() {
         Role::Software,
         Role::TextEditor,
         Role::Calculator,
+        Role::Calendar,
     ]
     .into_iter()
     .map(|r| (r, privileged(&mut harness, r)))

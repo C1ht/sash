@@ -87,6 +87,11 @@ Therefore:
   no argument): a second start brings its window forward; tested by
   `the_calculator_reads_the_settings_and_blurs_and_nothing_more` and
   `the_calculator_started_for_real_reads_settings_and_its_apps_get_nothing`),
+  /usr/bin/sash-calendar (Calendar, owner 2026-12-22: the same role as Files; started by
+  the shell's `start_calendar` (sash_shell_v1 version 26, a request with no argument): a
+  second start brings its window forward; tested by
+  `calendar_reads_the_settings_and_blurs_and_nothing_more` and
+  `calendar_started_for_real_reads_settings_and_its_apps_get_nothing`),
   /usr/bin/sash-greeter (the login screen, owner 2026-12-16: in `sash-wm --greeter`
   only, below; layer-shell and nothing else privileged), a terminal for recovery
   (/usr/bin/foot or x-terminal-emulator, unprivileged; never in greeter mode), and the

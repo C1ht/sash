@@ -171,6 +171,10 @@ pub struct Settings {
     /// `software.online`, on or off, default on). Software applies it; sash-wm only
     /// keeps it.
     pub software_online: bool,
+    /// Software's apps updated by themselves (owner, 2026-12-23: key
+    /// `software.auto_update`, on or off, default off). The shell starts it; sash-wm
+    /// only keeps it.
+    pub software_auto_update: bool,
     /// The Calculator's currency rates (owner, 2026-12-15: key `calculator.online`,
     /// on or off, default on). The Calculator applies it; sash-wm only keeps it.
     pub calculator_online: bool,
@@ -263,6 +267,7 @@ impl Default for Settings {
             monitor_outputs: Vec::new(),
             monitors_primary: String::new(),
             software_online: true,
+            software_auto_update: false,
             calculator_online: true,
             media_online: true,
             desktop_icons: true,
@@ -295,7 +300,7 @@ impl Default for Settings {
 }
 
 /// Every key, in the order they are sent.
-pub const KEYS: [&str; 55] = [
+pub const KEYS: [&str; 56] = [
     "appearance",
     "accent",
     "effects.dim",
@@ -325,6 +330,7 @@ pub const KEYS: [&str; 55] = [
     "night_light.to",
     "night_light.warmth",
     "software.online",
+    "software.auto_update",
     "calculator.online",
     "media.online",
     "desktop.icons",
@@ -777,6 +783,7 @@ impl Settings {
             "night_light.to" => crate::night_light::time_text(self.night_light_to),
             "night_light.warmth" => self.night_light_warmth.to_string(),
             "software.online" => on_off(self.software_online),
+            "software.auto_update" => on_off(self.software_auto_update),
             "calculator.online" => on_off(self.calculator_online),
             "media.online" => on_off(self.media_online),
             "desktop.icons" => on_off(self.desktop_icons),
@@ -884,6 +891,9 @@ impl Settings {
             "icon_theme" if theme_name(value) => self.icon_theme = value.into(),
             "clock.24_hour" => self.clock_24_hour = parse_on_off(value).ok_or(invalid)?,
             "software.online" => self.software_online = parse_on_off(value).ok_or(invalid)?,
+            "software.auto_update" => {
+                self.software_auto_update = parse_on_off(value).ok_or(invalid)?
+            }
             "calculator.online" => self.calculator_online = parse_on_off(value).ok_or(invalid)?,
             "media.online" => self.media_online = parse_on_off(value).ok_or(invalid)?,
             "desktop.icons" => self.desktop_icons = parse_on_off(value).ok_or(invalid)?,
@@ -1449,6 +1459,20 @@ impl Sash {
         self.settings.page = (!told).then(|| (page, std::time::Instant::now()));
     }
 
+    /// Software's word for the shell (an app to pin, an app that is ready): passed on to
+    /// the shell only, never kept, logged or recorded.
+    fn tell_shell(&self, key: String, value: String) {
+        for bound in &self.settings.bound {
+            let shell = bound
+                .client()
+                .is_some_and(|c| crate::trust::role_of(&c) == Some(Role::Shell));
+            if shell {
+                bound.setting(key.clone(), value.clone());
+                bound.done();
+            }
+        }
+    }
+
     /// Sends these values to every bound object, then done.
     pub fn broadcast_settings(&self, pairs: &[(String, String)]) {
         if pairs.is_empty() {
@@ -1599,6 +1623,17 @@ impl Dispatch<SashSettingsV1, ()> for Sash {
                     }
                     return;
                 }
+                // An app for the shell, named by Software: relayed, never stored.
+                if SOFTWARE_RELAYS.contains(&key.as_str()) {
+                    if crate::trust::role_of(client) != Some(Role::Software) {
+                        resource.refused(key, Refusal::ReadOnly);
+                    } else if !crate::software::valid_app_id(&value) {
+                        resource.refused(key, Refusal::InvalidValue);
+                    } else {
+                        state.tell_shell(key, value);
+                    }
+                    return;
+                }
                 // Brightness (brightness.rs): relayed for the displays the shell
                 // drives, the software dimming for the rest.
                 if crate::brightness::is_key(&key) {
@@ -1676,6 +1711,7 @@ fn may_set(role: Option<Role>, key: &str) -> bool {
         // The chosen user's keyboard layout; nothing is saved in greeter mode.
         Some(Role::Greeter) => GREETER_KEYS.contains(&key),
         Some(Role::Gallery) => GALLERY_KEYS.contains(&key),
+        Some(Role::Software) => key == AUTO_UPDATE_KEY || SOFTWARE_RELAYS.contains(&key),
         _ => false,
     }
 }
@@ -1692,6 +1728,13 @@ const PAGE_WAIT: std::time::Duration = std::time::Duration::from_secs(13);
 
 /// The settings the login screen may change (owner, 2026-12-22).
 const GREETER_KEYS: [&str; 2] = ["keyboard.layout", "keyboard.variant"];
+
+/// The setting Software may change (the switch on its Updates page).
+const AUTO_UPDATE_KEY: &str = "software.auto_update";
+/// What Software asks of the shell, each with an app id (owner, 2026-12-23): pin it to
+/// the dock; say that it is installed, when Software's window was closed before the
+/// download ended. Requests relayed to the shell, not settings.
+const SOFTWARE_RELAYS: [&str; 2] = ["dock.pin", "software.finished"];
 
 /// The settings Gallery may change.
 const GALLERY_KEYS: [&str; 1] = ["wallpaper"];
@@ -1923,6 +1966,8 @@ mod tests {
             ("night_light.warmth", "2700"),
             ("software.online", "1"),
             ("software.online", ""),
+            ("software.auto_update", "yes"),
+            ("software.auto_update", ""),
             ("calculator.online", "yes"),
             ("calculator.online", ""),
             ("media.online", "yes"),
@@ -2059,6 +2104,22 @@ mod tests {
             assert!(may_set(Some(Role::Settings), key));
             assert!(!may_set(Some(Role::Shell), key));
             assert!(!may_set(None, key));
+        }
+    }
+
+    /// Software may change only its own switch and name an app to the shell; the shell
+    /// changes neither (owner, 2026-12-23).
+    #[test]
+    fn who_may_set_what_software_uses() {
+        assert!(!Settings::default().software_auto_update, "off at first");
+        for key in ["software.auto_update", "dock.pin", "software.finished"] {
+            assert!(may_set(Some(Role::Software), key), "{key}");
+            assert!(!may_set(Some(Role::Shell), key), "{key}");
+            assert!(!may_set(Some(Role::Files), key), "{key}");
+            assert!(!may_set(None, key), "{key}");
+        }
+        for key in ["software.online", "appearance", "notifications.dnd"] {
+            assert!(!may_set(Some(Role::Software), key), "{key}");
         }
     }
 

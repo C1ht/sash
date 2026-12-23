@@ -48,6 +48,7 @@ fn only_the_shell_may_lock() {
         Role::Software,
         Role::Gallery,
         Role::Calculator,
+        Role::Calendar,
     ]
     .into_iter()
     .map(|r| harness.server.state.privileged_connection_for_tests_as(r))

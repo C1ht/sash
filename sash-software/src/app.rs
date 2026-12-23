@@ -77,6 +77,8 @@ const ONLINE_WAKE: u64 = 3;
 /// Activation tokens asked for: opening an app, opening a maker's website.
 const OPEN_TAG: u64 = 1;
 const WEB_TAG: u64 = 2;
+/// The setting behind "Update apps by themselves" (owner, 2026-12-23; off at first).
+const AUTO_UPDATE: &str = "software.auto_update";
 
 /// A page of the window.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -131,6 +133,10 @@ enum Target {
     Open(String),
     /// The dialog that asks before removing.
     AskRemove(String),
+    /// Asks the shell to pin an installed app to the dock.
+    Pin(String),
+    /// The switch "Update apps by themselves".
+    AutoUpdate(bool),
     CleanUp,
     /// The page's segmented choice, its list's order, its "Show more".
     Filter(usize),
@@ -301,6 +307,12 @@ pub struct SoftwareApp {
     loading: Option<std::sync::mpsc::Receiver<Option<Catalog>>>,
     /// The window closed while a job ran: quit when it is done.
     closing: bool,
+    /// Apps whose install ended after the window closed: the shell says so.
+    pub finished: Vec<String>,
+    /// Where the shell keeps what is pinned (read only); what was asked of sash-wm with
+    /// no compositor (tests).
+    pins: Option<PathBuf>,
+    pub sent: Vec<(&'static str, String)>,
     opening: Option<String>,
     /// A stopped app to start again, once a token can be asked for.
     restarting: Option<String>,
@@ -397,6 +409,9 @@ impl SoftwareApp {
             waker: None,
             loading: None,
             closing: false,
+            finished: Vec::new(),
+            pins: None,
+            sent: Vec::new(),
             opening: None,
             restarting: None,
             website: None,
@@ -488,6 +503,23 @@ impl SoftwareApp {
     pub fn with_recents(mut self, path: Option<PathBuf>) -> Self {
         self.recents = path;
         self
+    }
+
+    /// Where the shell keeps the apps pinned to the dock.
+    pub fn with_pins(mut self, path: Option<PathBuf>) -> Self {
+        self.pins = path;
+        self
+    }
+
+    /// Whether the dock has this app pinned already.
+    fn pinned(&self, id: &str) -> bool {
+        const MAX: u64 = 16 * 1024;
+        let Some(path) = &self.pins else { return false };
+        std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() <= MAX)
+            && std::fs::read_to_string(path).is_ok_and(|text| {
+                text.lines()
+                    .any(|l| l.trim().strip_suffix(".desktop") == Some(id))
+            })
     }
 
     /// Opening an app or a website records it instead of starting it (tests).
@@ -727,6 +759,9 @@ impl SoftwareApp {
         if outcome == Outcome::Ok {
             match (&id, job) {
                 (Some(id), Job::Install) => {
+                    if self.closing {
+                        self.finished.push(id.clone());
+                    }
                     let version = self.listing(id).and_then(|l| l.version.clone());
                     self.installed
                         .entry(id.clone())
@@ -1425,6 +1460,14 @@ impl SoftwareApp {
         self.rebuild();
     }
 
+    /// Something for sash-wm: a setting, or a word for the shell.
+    fn send(&mut self, key: &'static str, value: String, ctl: Option<&mut Ctl>) {
+        match ctl {
+            Some(ctl) => ctl.set_setting(key, &value),
+            None => self.sent.push((key, value)),
+        }
+    }
+
     /// The large screenshots, one on or back.
     fn turn_shot(&mut self, on: bool) {
         let Page::App(id) = &self.page else { return };
@@ -1487,6 +1530,16 @@ impl SoftwareApp {
             },
             Target::AskRemove(id) => self.show_over(Over::Remove(id, false)),
             Target::CleanUp => self.queue(Job::CleanUp, None),
+            Target::Pin(id) => {
+                self.focus_after = Some(Target::Menu(Menu::App(id.clone())));
+                self.send("dock.pin", id, ctl);
+            }
+            Target::AutoUpdate(on) => {
+                let value = if on { "on" } else { "off" };
+                self.focus_after = Some(Target::AutoUpdate(!on));
+                self.values.insert(AUTO_UPDATE.into(), value.into());
+                self.send(AUTO_UPDATE, value.into(), ctl);
+            }
             Target::Filter(i) => {
                 self.seen.filter = i;
                 self.seen.more = 0;
@@ -1770,6 +1823,9 @@ impl SoftwareApp {
             self.opening = Some(id);
             ctl.token(OPEN_TAG, self.surface);
         }
+        for id in std::mem::take(&mut self.finished) {
+            ctl.set_setting("software.finished", &id);
+        }
         if self.closing && self.idle() {
             ctl.quit();
         }
@@ -1908,6 +1964,7 @@ pub fn system() -> SoftwareApp {
         var("XDG_DATA_HOME").as_deref(),
         var("HOME").as_deref(),
     ))
+    .with_pins(state.as_ref().map(|s| s.join("sash/pinned")))
     .with_recents(state.map(|s| s.join("sash/recents")))
     .with_online(online::Config::real(
         sash_ui::desktop::session_software_cache(),

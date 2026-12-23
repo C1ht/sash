@@ -436,6 +436,7 @@ pub enum OwnApp {
     Gallery,
     SystemMonitor,
     Calculator,
+    Calendar,
 }
 
 /// One window of the window switcher: its foreign toplevel identifier and its size
@@ -846,6 +847,7 @@ enum Command {
     OpenSoftware(String),
     StartSystemMonitor,
     StartCalculator,
+    StartCalendar,
     StartNew(OwnApp),
     WindowSize(SurfaceId, (u32, u32)),
     StartTextEditor,
@@ -1320,6 +1322,12 @@ impl Ctl {
     /// (sash_shell_v1 version 11; nothing on an older compositor).
     pub fn start_calculator(&mut self) {
         self.commands.push(Command::StartCalculator);
+    }
+
+    /// Asks sash-wm to start Calendar, or to bring its window forward (sash_shell_v1
+    /// version 26; nothing on an older compositor).
+    pub fn start_calendar(&mut self) {
+        self.commands.push(Command::StartCalendar);
     }
 
     /// Asks sash-wm to start another copy of one of Sash's own apps, whether or not one
@@ -1953,8 +1961,8 @@ impl<A: App> Runtime<A> {
         // the window switcher, 11 start_calculator, 12 sleep and keep awake, 13
         // start_new and press_modifiers, 19 start_file_chooser; an older compositor
         // never gets them.
-        // 23 the screen reader's keys, 25 the emoji picker.
-        let shell = globals.bind::<SashShellV1, _, _>(&qh, 1..=25, ()).ok();
+        // 23 the screen reader's keys, 25 the emoji picker, 26 start_calendar.
+        let shell = globals.bind::<SashShellV1, _, _>(&qh, 1..=26, ()).ok();
         let list = bind_optional::<ExtForeignToplevelListV1, A>(&globals, &qh);
         let activation = bind_optional::<XdgActivationV1, A>(&globals, &qh);
         let importer = bind_optional::<ZxdgImporterV2, A>(&globals, &qh);
@@ -2722,9 +2730,16 @@ impl<A: App> Inner<A> {
                     shell.start_calculator();
                 }
             }
+            Command::StartCalendar => {
+                if let Some(shell) = &self.shell
+                    && shell.version() >= 26
+                {
+                    shell.start_calendar();
+                }
+            }
             Command::StartNew(app) => {
                 if let Some(shell) = &self.shell
-                    && shell.version() >= 13
+                    && shell.version() >= if app == OwnApp::Calendar { 26 } else { 13 }
                 {
                     use sash_shell_v1::App as P;
                     shell.start_new(match app {
@@ -2735,6 +2750,7 @@ impl<A: App> Inner<A> {
                         OwnApp::Gallery => P::Gallery,
                         OwnApp::SystemMonitor => P::SystemMonitor,
                         OwnApp::Calculator => P::Calculator,
+                        OwnApp::Calendar => P::Calendar,
                     });
                 }
             }

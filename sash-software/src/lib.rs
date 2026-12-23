@@ -6,6 +6,7 @@
 //! Updates. Everything from a listing is client text, never logged.
 
 pub mod app;
+pub mod auto;
 pub mod catalog;
 pub mod flatpak;
 pub mod online;

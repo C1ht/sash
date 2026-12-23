@@ -52,14 +52,18 @@ fn may_bind(client: &Client) -> bool {
 /// "updates", or an app id by Software's own rule (`valid_app_id`): 3 to 255 bytes of
 /// `[A-Za-z0-9._-]`, a letter first, at least three non-empty parts.
 pub fn valid_place(place: &str) -> bool {
-    place == UPDATES
-        || ((3..=255).contains(&place.len())
-            && place.as_bytes()[0].is_ascii_alphabetic()
-            && place
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
-            && place.split('.').count() >= 3
-            && place.split('.').all(|part| !part.is_empty()))
+    place == UPDATES || valid_app_id(place)
+}
+
+/// An app id by Software's own rule.
+pub fn valid_app_id(id: &str) -> bool {
+    (3..=255).contains(&id.len())
+        && id.as_bytes()[0].is_ascii_alphabetic()
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+        && id.split('.').count() >= 3
+        && id.split('.').all(|part| !part.is_empty())
 }
 
 impl Sash {

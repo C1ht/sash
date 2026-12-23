@@ -58,6 +58,7 @@ mod notify;
 mod osd;
 mod portal_ui;
 mod screenshot;
+pub mod software;
 mod status;
 mod switcher;
 mod tray;
@@ -428,6 +429,8 @@ pub struct Shell {
     keyboard_monitor: Option<crate::keyboard_monitor::KeyboardMonitor>,
     /// The plug-in notification's drives (shell/drives.rs).
     drives: drives::DriveWatch,
+    /// Software's requests and the daily update (shell/software.rs).
+    software: software::SoftwareSide,
     /// The tray items, in registration order.
     tray_items: Vec<crate::tray::Item>,
     /// The menu on your name, the other people, and logging out.
@@ -687,6 +690,9 @@ impl Shell {
         if installed("sash-calculator") {
             apps.add_calculator();
         }
+        if installed("sash-calendar") {
+            apps.add_calendar();
+        }
         if let Some(ids) = state_dir
             .as_deref()
             .and_then(|d| pins::load(&d.join(pins::FILE)))
@@ -713,6 +719,7 @@ impl Shell {
             file_manager: None,
             keyboard_monitor: None,
             drives: drives::DriveWatch::default(),
+            software: software::SoftwareSide::default(),
             tray_items: Vec::new(),
             tray_ui,
             account_ui: account::AccountUi::default(),
@@ -1001,6 +1008,7 @@ impl Shell {
         }
         self.flush_popover(ctl);
         self.refresh_lock(ctl);
+        self.auto_update_tick();
         let wait = now.map_or(Duration::from_secs(60), |t| t.until_next_minute());
         ctl.timer(CLOCK_TIMER, wait);
     }
@@ -1440,23 +1448,31 @@ impl Shell {
             }
         }
         if pins_changed {
-            self.sync_pins(self.menu_dock);
-            if self.launcher_open {
-                self.launcher.rebuild(&self.apps);
-                if let Some(surface) = self.launcher_surface {
-                    for rect in self.launcher.ui.take_damage().rects() {
-                        ctl.damage(surface, *rect);
-                    }
-                }
-            }
+            self.pins_changed(self.menu_dock, ctl);
+        } else {
+            self.refresh_dock(ctl);
         }
-        self.refresh_dock(ctl);
         // A Move glides (the tiles that changed place).
         let animate = self.animations();
         for slot in &mut self.docks {
             slot.dock.settle(now, animate);
         }
         self.flush_dock(ctl);
+    }
+
+    /// An app was pinned, unpinned or moved: saved in dock `k`'s order, and shown in the
+    /// launcher and the docks.
+    fn pins_changed(&mut self, k: usize, ctl: &mut Ctl) {
+        self.sync_pins(k);
+        if self.launcher_open {
+            self.launcher.rebuild(&self.apps);
+            if let Some(surface) = self.launcher_surface {
+                for rect in self.launcher.ui.take_damage().rects() {
+                    ctl.damage(surface, *rect);
+                }
+            }
+        }
+        self.refresh_dock(ctl);
     }
 
     /// The pinned apps take dock `k`'s order (a pin keeps a running app's place, a
@@ -2870,6 +2886,8 @@ impl Shell {
                 self.open_system_monitor(ctl);
             } else if self.apps.calculator == Some(index) {
                 self.open_calculator(ctl);
+            } else if self.apps.calendar_app == Some(index) {
+                self.open_calendar(ctl);
             } else {
                 self.open_files(ctl);
             }
@@ -3029,6 +3047,23 @@ impl Shell {
         }
     }
 
+    /// Brings Calendar's window forward, or asks sash-wm to start it.
+    fn open_calendar(&mut self, ctl: &mut Ctl) {
+        let open = self
+            .windows
+            .values()
+            .filter(|w| {
+                self.apps.calendar_app.is_some()
+                    && self.apps.for_app_id(&w.app_id) == self.apps.calendar_app
+            })
+            .max_by_key(|w| w.focused_at)
+            .map(|w| w.identifier.clone());
+        match open {
+            Some(identifier) => ctl.activate(&identifier),
+            None => ctl.start_calendar(),
+        }
+    }
+
     /// Brings the Text Editor's window forward, or asks sash-wm to start it.
     fn open_text_editor(&mut self, ctl: &mut Ctl) {
         let open = self
@@ -3158,6 +3193,8 @@ impl Shell {
             OwnApp::SystemMonitor
         } else if is(a.calculator) {
             OwnApp::Calculator
+        } else if is(a.calendar_app) {
+            OwnApp::Calendar
         } else {
             return None;
         })
@@ -4373,6 +4410,13 @@ impl Shell {
             // Settings > Displays opened: the monitors are read again (an event too).
             Event::Setting { key, .. } if key == "monitor.brightness_read" => {
                 self.read_lights();
+            }
+            // Software's words for the shell (events, not settings).
+            Event::Setting { key, value } if key == "dock.pin" => {
+                self.pin_from_software(&value, ctl);
+            }
+            Event::Setting { key, value } if key == "software.finished" => {
+                self.software_finished(&value, ctl);
             }
             Event::Setting { key, value } => {
                 self.settings.insert(key, value);

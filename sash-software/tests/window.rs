@@ -875,6 +875,87 @@ fn reach_and_menus() {
     assert_eq!(app.ui.focused(), app.control("Cancel"), "it asks first");
 }
 
+/// The Updates page with nothing to update: the switch on, below the middle.
+#[test]
+fn golden_with_everything_up_to_date() {
+    let s = Scratch::new("uptodate");
+    let mut a = app(&s.0);
+    a.reply(Reply::Updates(Vec::new()));
+    a.reply(Reply::Updated(vec![(LEDGER.to_owned(), 1)]));
+    a.set_value_for_tests("software.auto_update", "on");
+    a.go(Page::Updates);
+    page_golden(&mut a, "software-uptodate-dark");
+}
+
+/// An install that ends after the window was closed is told to the shell; one that ends
+/// while it is open, one that fails and an update are not.
+#[test]
+fn only_an_install_ending_after_the_window_closed_is_told() {
+    use sash_ui::app::{App, Event};
+    let s = Scratch::new("closed");
+    for (closed, outcome, told) in [
+        (true, Outcome::Ok, true),
+        (true, Outcome::Failed, false),
+        (false, Outcome::Ok, false),
+    ] {
+        let mut a = app(&s.0);
+        a.set_surface_for_tests(WINDOW);
+        a.reply(Reply::Permissions(
+            STRIPES.to_owned(),
+            permissions(Files::None),
+            permissions(Files::None),
+        ));
+        a.go(Page::App(STRIPES.to_owned()));
+        click(&mut a, "Install Stripes");
+        assert_eq!(a.jobs(), [(Some(STRIPES.to_owned()), Job::Install)]);
+        if closed {
+            let mut ctl = sash_ui::app::Ctl::detached();
+            a.event(Event::Closed { surface: WINDOW }, &mut ctl);
+        }
+        done(&mut a, STRIPES, outcome);
+        assert_eq!(a.finished == [STRIPES], told, "{closed} {outcome:?}");
+    }
+}
+
+/// "Pin to the dock" is in an installed app's menu until the app is pinned (the shell's
+/// own file says so), and asks the shell; the switch sends the setting (off at first).
+#[test]
+fn pin_to_the_dock_and_the_update_switch() {
+    let s = Scratch::new("pin");
+    let pins = s.0.join("pinned");
+    let mut app = app(&s.0).with_pins(Some(pins.clone()));
+    app.go(Page::Installed);
+    click(&mut app, "More for Ledger");
+    click(&mut app, "Pin to the dock");
+    assert_eq!(app.sent, [("dock.pin", LEDGER.to_owned())]);
+    assert!(app.control("Show details").is_none(), "the menu closed");
+    assert_eq!(app.ui.focused(), app.control("More for Ledger"));
+    std::fs::write(&pins, format!("foot.desktop\n{LEDGER}.desktop\n")).unwrap();
+    click(&mut app, "More for Ledger");
+    assert!(app.control("Pin to the dock").is_none());
+    assert!(app.control("Remove").is_some());
+    send(&mut app, Input::Key(Key::Escape));
+    click(&mut app, "More for Comet");
+    assert!(app.control("Pin to the dock").is_some(), "another app");
+    send(&mut app, Input::Key(Key::Escape));
+
+    app.sent.clear();
+    app.go(Page::Updates);
+    const SWITCH: &str = "Update apps by themselves";
+    for (on, value) in [(true, "on"), (false, "off")] {
+        let node = app.control(SWITCH).expect("the switch");
+        assert_eq!(app.ui.is_on(node), Some(!on));
+        press(&mut app, node);
+        let node = app.control(SWITCH).expect("the switch");
+        assert_eq!(app.ui.is_on(node), Some(on));
+        assert_eq!(app.ui.focused(), Some(node));
+        assert_eq!(
+            app.sent.pop(),
+            Some(("software.auto_update", value.to_owned()))
+        );
+    }
+}
+
 #[test]
 fn permissions_unknown_and_states_without_a_catalogue() {
     let s = Scratch::new("states");

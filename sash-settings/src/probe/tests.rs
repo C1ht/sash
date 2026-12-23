@@ -439,7 +439,10 @@ fn the_home_folder_is_counted_by_kind() {
     assert_eq!(u.trash_items, 1);
     assert!(u.other >= 30_000, "the Trash and the rest: {u:?}");
     assert!(!u.partial);
-    assert!(empty_trash_in(&home.join(".local/share/Trash")));
+    assert_eq!(
+        sash_files::ops::empty_trash(&home.join(".local/share/Trash")),
+        0
+    );
     assert_eq!(
         std::fs::read_dir(home.join(".local/share/Trash/files"))
             .unwrap()

@@ -312,6 +312,12 @@ fn the_calculator_started_for_real_reads_settings_and_its_apps_get_nothing() {
     first_party_app_for_real(crate::trust::Role::Calculator, "calculator");
 }
 
+/// Calendar as a real process (owner, 2026-12-22): Files' small role.
+#[test]
+fn calendar_started_for_real_reads_settings_and_its_apps_get_nothing() {
+    first_party_app_for_real(crate::trust::Role::Calendar, "calendar");
+}
+
 fn first_party_app_for_real(role: crate::trust::Role, name: &str) {
     let dir = Scratch::new();
     let mut harness = process_harness();

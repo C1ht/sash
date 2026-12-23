@@ -239,6 +239,7 @@ fn networks() -> WifiState {
         needs_secret,
     };
     WifiState {
+        metered: false,
         wifi: true,
         address: Some(sash_shell::system::wifi::Ipv4 {
             address: "192.168.0.20".parse().unwrap(),

@@ -52,7 +52,7 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$root"
 
 bins=(sash-wm sash-shell sash-greeter sash-settings sash-files sash-software
-      sash-text-editor sash-gallery sash-system-monitor sash-calculator)
+      sash-text-editor sash-gallery sash-system-monitor sash-calculator sash-calendar)
 
 show() {
     for b in "${bins[@]}"; do

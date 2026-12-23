@@ -99,6 +99,8 @@ impl Default for Devices {
 pub struct Drive {
     /// Its folder's name (client text).
     pub name: String,
+    /// Where it is mounted (for its map of folders by size).
+    pub point: PathBuf,
     pub total: u64,
     pub free: u64,
     pub removable: bool,
@@ -117,7 +119,8 @@ impl std::fmt::Debug for Drive {
 pub struct Usage {
     pub total: u64,
     pub used: u64,
-    /// Flatpak apps and runtimes (the user's and the system's on this drive).
+    /// Flatpak apps and runtimes (the user's and the system's on this drive), what they
+    /// keep, and Steam.
     pub apps: u64,
     /// Pictures and Videos.
     pub photos: u64,
@@ -579,8 +582,13 @@ pub fn usage(home: &Path, system_apps: &Path) -> Usage {
             }
         }
     }
-    let (user_apps, cut) = walk(&home.join(".local/share/flatpak"), dev, &mut budget);
-    usage.partial |= cut;
+    // The same folders as the map of folders by size (crate::count).
+    let mut user_apps = 0;
+    for folder in crate::count::HOME_APPS {
+        let (size, cut) = walk(&home.join(folder), dev, &mut budget);
+        usage.partial |= cut;
+        user_apps += size;
+    }
     let trash = home.join(".local/share/Trash/files");
     let (trash_size, cut) = walk(&trash, dev, &mut budget);
     usage.partial |= cut;
@@ -1076,6 +1084,7 @@ impl Probe for SystemProbe {
                         .unwrap_or_else(|| point.clone());
                     u.drives.push(Drive {
                         name,
+                        point: PathBuf::from(&point),
                         total,
                         free: avail,
                         removable,
@@ -1088,7 +1097,7 @@ impl Probe for SystemProbe {
 
     fn empty_trash(&mut self) -> bool {
         let Some(home) = home() else { return false };
-        empty_trash_in(&home.join(".local/share/Trash"))
+        sash_files::ops::empty_trash(&home.join(".local/share/Trash")) == 0
     }
 
     fn updates(&mut self) -> Updates {
@@ -1101,25 +1110,6 @@ impl Probe for SystemProbe {
     fn hardware(&mut self) -> Hardware {
         hardware(Path::new("/"))
     }
-}
-
-/// Deletes what is in a Trash folder's `files` and `info` (the folders stay); links
-/// are removed, never followed.
-pub fn empty_trash_in(trash: &Path) -> bool {
-    let mut ok = true;
-    for sub in ["files", "info"] {
-        if let Ok(entries) = std::fs::read_dir(trash.join(sub)) {
-            for e in entries.flatten() {
-                let p = e.path();
-                let gone = match e.file_type() {
-                    Ok(t) if t.is_dir() => std::fs::remove_dir_all(&p),
-                    _ => std::fs::remove_file(&p),
-                };
-                ok &= gone.is_ok();
-            }
-        }
-    }
-    ok
 }
 
 // ---- Made-up facts for tests ------------------------------------------------------
@@ -1203,6 +1193,7 @@ impl MadeUp {
                 partial: false,
                 drives: vec![Drive {
                     name: "Archive".into(),
+                    point: "/run/media/alex/Archive".into(),
                     total: 2_000 * GB,
                     free: 1_380 * GB,
                     removable: true,

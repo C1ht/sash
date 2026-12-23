@@ -1509,6 +1509,7 @@ pub fn system() -> MonitorApp {
         ("sash-text-editor", Apps::add_text_editor),
         ("sash-system-monitor", Apps::add_system_monitor),
         ("sash-calculator", Apps::add_calculator),
+        ("sash-calendar", Apps::add_calendar),
     ] {
         if sash_ui::apps::built_in_installed(program) {
             add(&mut apps);

@@ -3409,6 +3409,90 @@ impl sash_files::drives::Udisks for NoticeDrives {
     }
 }
 
+/// Software's requests end to end (owner, 2026-12-23): "Pin to the dock" puts the app in
+/// the dock once and saves it; an install that ended after the window closed gets a
+/// notice whose Open starts the app; an app that is not installed does nothing.
+#[test]
+fn software_pins_an_app_and_says_one_is_ready() {
+    let dir = std::env::temp_dir().join(format!("sash-software-asks-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let started = dir.join("started");
+    let entry = |id: &str, exec: String| {
+        let text = format!("[Desktop Entry]\nType=Application\nName=Other\nExec={exec}\n");
+        desktop::parse(text.as_bytes(), id, "", None).expect("entry")
+    };
+    let apps = Apps::from_entries(vec![
+        entry("foot.desktop", "/bin/true".into()),
+        entry(
+            "org.example.Other.desktop",
+            format!("/usr/bin/touch {}", started.display()),
+        ),
+    ]);
+    let mut harness = Harness::new();
+    harness.server.state.set_layout_area((1600, 1100).into());
+    let stream = harness.server.state.privileged_connection_for_tests();
+    let software = harness
+        .server
+        .state
+        .privileged_connection_for_tests_as(crate::trust::Role::Software);
+    harness.run_with_remote(move |server| {
+        let mut software = TestClient::from_connection(
+            wayland_client::Connection::from_socket(software).expect("connection"),
+        );
+        software.roundtrip();
+        let send = software.events.settings.object.clone().unwrap();
+        let shell = Shell::new(apps, Some(dir.clone()));
+        let mut rt = Runtime::connect(stream, shell, |s, ctl| s.start(ctl)).expect("the shell");
+        pump(&mut rt, "the dock", |rt| rt.size(2).is_some());
+        let before = rt.app().apps.pinned_ids();
+        assert!(!before.iter().any(|p| p == "org.example.Other.desktop"));
+        for id in [
+            "org.example.Missing",
+            "org.example.Other",
+            "org.example.Other",
+        ] {
+            send.set("dock.pin".into(), id.into());
+        }
+        software.roundtrip();
+        let mut want = before.clone();
+        want.push("org.example.Other.desktop".into());
+        pump(&mut rt, "pinned", |rt| rt.app().apps.pinned_ids() == want);
+        let index = rt.app().apps.by_id("org.example.Other.desktop").unwrap();
+        tile(&rt, &Item::App(index), (1600, 1100));
+        let file = dir.join("pinned");
+        pump(&mut rt, "saved", |_| {
+            std::fs::read_to_string(&file).is_ok_and(|t| {
+                t.lines()
+                    .filter(|l| *l == "org.example.Other.desktop")
+                    .count()
+                    == 1
+            })
+        });
+
+        for id in ["org.example.Missing", "org.example.Other"] {
+            send.set("software.finished".into(), id.into());
+        }
+        software.roundtrip();
+        let rect = banners_when(&mut rt, &server, "the notice", |r| r.len() == 1)[0];
+        assert!(!started.exists());
+        // Its one button: Open, across the row, 34 high.
+        server.on_server(move |h| {
+            h.pointer_to(
+                f64::from(rect.x + rect.w / 2),
+                f64::from(rect.y + rect.h - 13 - 17),
+            );
+            h.button(BTN_LEFT, ButtonState::Pressed);
+            h.button(BTN_LEFT, ButtonState::Released);
+        });
+        pump(&mut rt, "the app started", |_| started.exists());
+        pump(&mut rt, "the notice gone", |rt| {
+            rt.app().banner_surfaces().is_empty()
+        });
+        let _ = std::fs::remove_dir_all(&dir);
+    });
+}
+
 /// The plug-in notification (owner, 2026-12-19): drives there when the shell starts
 /// and internal ones get no banner; a USB stick plugged in after gets one ("Files",
 /// its name, Open and Eject); Open mounts it, then Files is asked to show it through

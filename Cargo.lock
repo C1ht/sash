@@ -2809,6 +2809,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "sash-calendar"
+version = "0.1.0"
+dependencies = [
+ "png",
+ "proptest",
+ "sash-text",
+ "sash-theme",
+ "sash-ui",
+]
+
+[[package]]
 name = "sash-files"
 version = "0.1.0"
 dependencies = [
@@ -2845,6 +2856,8 @@ dependencies = [
  "atspi-common",
  "nix",
  "png",
+ "proptest",
+ "sash-files",
  "sash-shell",
  "sash-software",
  "sash-text",

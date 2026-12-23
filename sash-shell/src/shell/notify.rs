@@ -130,6 +130,9 @@ impl Shell {
                     self.summary_note = None;
                     self.show_note_list(ctl);
                 }
+                Signal::Action { id, token, .. } if self.software_note(id) => {
+                    self.open_software_note(id, &token);
+                }
                 Signal::Action { id, token, .. } => self.open_own_note(id, &token, ctl),
                 Signal::Closed(id, _) => {
                     if Some(id) == self.summary_note {
@@ -140,6 +143,7 @@ impl Shell {
                     }
                     self.forget_own_note(id);
                     self.drive_note_closed(id);
+                    self.software_note_closed(id);
                 }
                 // The shell's own notices offer no reply.
                 Signal::Replied { .. } => {}

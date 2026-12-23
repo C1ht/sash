@@ -150,9 +150,9 @@ Medium 55 (default), Strong 89. Low, High, Soft and Strong are a PROPOSAL.
 App icons (owner, 2026-12-15, from sash-app-icons.zip; they replace the stand-ins
 for Sash's own apps): Files, Software (store), Text Editor and Settings, full colour
 with their own rounded background, drawn as given (no plate, no tint) in the dock
-and the launcher. The zip's terminal and calendar icons have no Sash app and are not
-bundled; its photos, system monitor and calculator icons came with Gallery, the System
-monitor and the Calculator (sash-ui/icons/apps). Software's and Settings' were replaced by the
+and the launcher. The zip's terminal icon has no Sash app and is not bundled; its
+photos, system monitor, calculator and calendar icons came with Gallery, the System
+monitor, the Calculator and Calendar (sash-ui/icons/apps). Software's and Settings' were replaced by the
 owner's new store.svg and settings.svg (2026-12-23).
 
 Shared tokens added: tertiary text white 45% (hints, sidebar values and
@@ -1085,8 +1085,13 @@ window buttons are not drawn. DM Sans. Type: page and app names 34/600, section 
   no connection: "No connection", "Show installed apps", "Try again".
 - Online (while `software.online` is on; off, nothing is fetched or drawn): ratings, reviews,
   screenshots and the app of the day. Stars: dark #E8B04B; light #9A6700 (PROPOSAL).
-- Not built (each needs the owner's answer): "Update apps by themselves", "Pin to the dock"
-  in the row's menu, the notice when a download ends after the window was closed.
+- A row's menu: Show details, What it can reach, "Pin to the dock" (left out once the app is
+  pinned: PROPOSAL), Remove.
+- "Update apps by themselves" under "Updated earlier" (and on "Everything is up to date":
+  PROPOSAL): a hairline above, 16 above and below, gap 13; the title 13/600, "When you are on
+  Wi-Fi or a cable and the app is closed." 13 at 62%, the 42 x 25 switch. Off at first.
+- An install that ends after the window was closed: a notification with the app's icon and
+  name, "Installed and ready to open", and Open (PROPOSAL; the design only shows none).
 
 TEXT EDITOR (owner, 2026-12-14, from the design 17 "Text editor (Markdown and
 config)"; logical px at 1x)
@@ -2059,6 +2064,60 @@ history, convert)"; logical px at 1x)
   commas, the minus sign "−"; very large or small numbers as 1.5E20. Money to the cent
   (PROPOSAL).
 
+CALENDAR (owner, 2026-12-22, from the designs 66 "Calendar" and 67 "Calendar, adding and
+changing"; logical px at 1x; step 1: calendars on this computer)
+
+- The window: opens at 1500 x 1000, at least 420 x 300 (PROPOSAL), radius 13, glass as
+  Software. Under Sash's own bar (option A): the design's 55 row without its window
+  buttons is the first row inside the window. Type: DM Sans throughout.
+- Calendar colours, the same in both appearances: Teal #5EC4BE, Blue #6EA8FE, Violet
+  #A78BFA, Rose #F2879B, Orange #F0965A, Amber #E8B04B, Green #7BD389, Grey #AEB6BE. The
+  design has eight swatches; Orange and Grey are a PROPOSAL. Text and ticks on a full
+  colour: #15191C.
+- An event's box: its colour at 42% on the page, once it is over 22%; the name in white
+  tinted 30% with the colour, the time and place white 80%. Light (PROPOSAL): 30% and
+  15%, the name #12161A tinted 30%, the rest #12161A at 80%, a calendar's line or name on
+  the page #12161A tinted 45%. The event chosen: the full colour.
+- The top row: 55 high, padding 0 13: the sidebar's toggle, New event (34 high, the
+  accent, 13/600), the views (Day, Week, Month, Schedule) as segments in the middle, the
+  search 190 x 34. Under 760 wide the search is a button, under 560 New event is its
+  glyph and under 500 the views are a dropdown (PROPOSAL).
+- The sidebar: 233, collapsing as "COLLAPSIBLE SIDEBARS"; the narrowest page beside it 528
+  (PROPOSAL). The small month: cells 29, today on an accent circle, the days shown on a
+  band white 8%. The calendars: a 17 tick box in the calendar's colour and the name;
+  "…" opens Your calendars (PROPOSAL); Add a calendar at the bottom.
+- The heading: 76 high, the month 34/600 and the rest 34/400 at the secondary token;
+  21/600 in a low window; back, Today and on at the right, 34 high.
+- Day and Week: the hours column 72 (60 in a narrow window); the day names 42 high, today
+  on an accent circle; all-day events as bars 25 high, radius 6, in the full colour, at
+  most 3 rows; an hour 62 high, in Day 80. An event is 2 in, 8 narrower than its column
+  and 3 lower than its time, at least 15 high; radius 8, padding 6 10. Under 40 high one
+  line, under 66 the name and the time, from 66 the place too; under 90 wide the name
+  only. Two at once share the column 60 to 40, 4 apart; more share it equally.
+- Now: a line in #F2879B, 1 px at 35% across the week and 2 px over today, the time in a
+  chip 20 high, radius 5, text #2A0A12. Light (PROPOSAL): #C22A4E with white text.
+- A page narrower than the seven days need shows three (PROPOSAL).
+- Moving an event: 15-minute steps; it follows in its full colour, a dashed outline
+  stays where it was, and its time is in a white chip (light: #15191C with white text).
+- Month: weeks of equal height; a cell's padding 6, its number 27, its lines 22 high and
+  2 apart, then "3 more", which opens the day's whole list (280 wide). Year: four columns
+  of months 250 x 233, cells 34 x 25; a dot shade says how full a day is.
+- Schedule (PROPOSAL, in the search's look): days with something on them, a head each,
+  rows of 34. Search: rows 60: the day 140, the time 150, the name, the place 210, the
+  calendar 90; the part of the name found is marked.
+- Your calendars: at most 820 wide, rows 66: a swatch 34, the name and its line, how many
+  events, a menu button. Its editor: the name, eight swatches of 33, "New events go
+  here", and Remove (the danger token on it at 16%; light (PROPOSAL): #B4233F at 10%). In the
+  dark theme that text is about 4.4:1 on its fill, just under 4.5 (for the owner).
+- Popovers: the popover surface, radius 21, padding 21, 8 from what opened them. The
+  details 343 wide; in Day a pane of 400 at the right instead. New event 386: the line
+  21/500, the words understood on the accent at 28%; the day and times as small buttons;
+  the place; the calendar; More options. The whole form 440 (PROPOSAL): labels 89 wide.
+  The repeat editor 440, padding 26, day buttons 42 x 34. The day picker's cells 29. The
+  menu 233, radius 13; lists at most 300 high, rows 34. No shadow (a known difference).
+- Undo: a note at the bottom centre for 8 s (PROPOSAL).
+- First start: the icon at 89, a title, two lines and two buttons.
+
 DESKTOP (owner, 2026-12-15; docs/desktop-investigation.md; logical px at 1x)
 
 The desktop folder's items on the wallpaper's own surface (the background layer), no
@@ -2327,7 +2386,7 @@ at 1x; all PROPOSAL)
   the popover surface, full height under the toolbar, no scrim.
 - Minimum window sizes: Settings 480 x 300, Software 425 x 300, Files 506 x 340, the
   file dialog 548 x 340, Gallery 440 x 300, System monitor 564 x 300, Text Editor
-  420 x 300, Calculator 300 x 300 (opens at 377 x 518). Each is the toolbar's fixed
+  420 x 300, Calculator 300 x 300 (opens at 377 x 518), Calendar 420 x 300. Each is the toolbar's fixed
   controls with a search or path field of 144 (the menus' minimum width), except
   Settings (every row keeps a readable label), Text Editor (the find bar) and
   Calculator (the keypad's four columns).
@@ -2527,3 +2586,47 @@ with dimensions")
   middle when there is nothing to type in; what is picked is then copied and a notification
   says so ("Party popper copied", "Ctrl+V puts it where you want it", the emoji as its
   picture).
+
+FOLDERS BY SIZE (design 69, and the row on Storage from design 42) (owner, 2026-12-22;
+"Settings folders by size, with dimensions")
+
+- The row on Storage: a card of its own between "What is using it" and "Free up space", 13
+  under the card above; 55 high, padding 0 16, gap 13, the four squares 17 secondary,
+  "Folders by size" 13/500, "A map of every folder and file on this disk" secondary, "Open"
+  secondary and a chevron 13. An other drive's row has the chevron and opens its own map.
+- Header: back, "Storage" and "Folders by size"; "Counted 2 minutes ago" secondary and Count
+  again, 34 x 34, radius 8, the overlay at 8%; while counting "Counting" and Stop.
+- The way, 13 under: 34 high, names 13/600 (at most 144 wide, PROPOSAL), chevrons 13; the
+  last one the text token, the others secondary and pressable. Right: the kinds as toggles
+  34 high, radius 8, padding 0 9, gap 8, a square 9 x 9 of radius 3. Pressed: the overlay at
+  12% and the text token; the other kinds' boxes at 28%.
+- Colours: apps teal, photos and video blue, documents purple, system amber (the accents),
+  other #9AA3AA (`sash_theme::MAP_OTHER`). A box is its kind at 46% over the raised surface;
+  a folder that shows what is in it 17%; a folder of no kind the text token at 6%.
+- The map, 8 under: the page's width x 480. Boxes are squarified, the biggest top left; 2
+  between them, 3 inside a folder; radius 8 at the first level, 5 inside, never more than
+  0.236 of the shorter side (PROPOSAL). A folder's row 24 high: the name 13/500, 8 in, the
+  size 400 at 72% when it fits. A box: the name 8 in and 4 down, the size under it at 76%;
+  no text in a box too small for it. Three levels; a folder opens from 55 x 55 (PROPOSAL);
+  what would be under 8 px is joined ("12 smaller files"). A folder holding one folder that
+  is nearly all of it is shown as one ("sash/target"; 95%, PROPOSAL).
+- Under the pointer: a 1 px line of the text token at 70%, and the name, size and place on
+  the popover token, radius 8, padding 8 10, 13 right of and 21 under the pointer
+  (PROPOSAL). Chosen: a 2 px line of the text token.
+- The row under it, 11 below: 60 high, radius 13, the raised surface with the hairline, a
+  glyph 17, the name 13/600, a line secondary, the size 17/600, buttons 34 high.
+- The list, 8 below: rows 39 high, padding 0 8, gap 13, radius 8; the name 210, a bar 5 high
+  of radius 3 in pieces by kind (1 between, at least 2), the share 44, the size 66/500, a
+  chevron 17 for folders. At most 34 rows (PROPOSAL). Chosen: the overlay at 12%.
+- The menu: 233 wide, padding 5, radius 13, rows 34 high of radius 8, padding 0 10, gap 10,
+  glyph 17, the key secondary at the right.
+- "Still counting": 17/600, and how much is left at 76%.
+- Motion: into a folder its box grows to fill the map in 233 ms on the design's curve, back
+  out the other way; at once with Animations off.
+- Any size: the page is up to 1220 wide (PROPOSAL; the design's 912 at its window). In a
+  short window the map gets shorter, to 233, then the list goes when under two rows fit. The
+  kinds move under the way, the buttons under the row and the bar goes where there is no
+  room (all PROPOSAL).
+- Contrast: the size at 76% on a dark box is 4.02:1 on teal, 4.36:1 on blue and 3.94:1 on
+  amber, under 4.5:1 (the design's value; for the owner). Names are 4.9:1 or more. The light
+  values are PROPOSAL.

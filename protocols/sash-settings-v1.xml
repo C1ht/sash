@@ -41,6 +41,14 @@
     and screenshots; Software (which may read the settings, never change them) fetches
     nothing until it has read "on".
 
+    software.auto_update ("on" or "off"; default "off") says whether the shell starts
+    Software's update of closed Flatpak apps once a day; Software may change it too.
+
+    Software may also set dock.pin and software.finished to an app id: nothing is
+    stored, and sash-wm passes them to the shell only, which pins the installed app to
+    the dock, or says that it is ready (its download ended after Software's window was
+    closed).
+
     calculator.online ("on" or "off") says whether the Calculator may fetch the
     European Central Bank's euro reference rates; it fetches nothing until it has
     read "on".

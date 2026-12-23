@@ -349,6 +349,7 @@ impl SoftwareApp {
             self.update_row(page, &u, width);
         }
         self.updated_earlier(page, width);
+        self.auto_update_row(page);
     }
 
     fn update_row(&mut self, page: NodeId, u: &crate::flatpak::Update, width: i32) {
@@ -480,7 +481,30 @@ impl SoftwareApp {
             );
             self.pill(row, &id, Pill::Row);
         }
+    }
+
+    /// "Update apps by themselves" (off at first): the shell does it, once a day.
+    fn auto_update_row(&mut self, page: NodeId) {
+        const TITLE: &str = "Update apps by themselves";
+        const LINE: &str = "When you are on Wi-Fi or a cable and the app is closed.";
+        let on = self.value(super::AUTO_UPDATE) == "on";
         self.ui.add(page, hairline());
+        let row = self.ui.add(
+            page,
+            Node::row()
+                .width(Size::Flex(1))
+                .padding(insets(16, 0, 16, 0))
+                .spacing(13)
+                .align(Align::Center),
+        );
+        let words = self.ui.add(row, Node::column().width(Size::Flex(1)));
+        self.ui
+            .add(words, Node::label(TITLE).text_style(TextStyle::HEADER));
+        self.say(words, LINE, SMALL, TextLevel::Secondary);
+        let toggle = self
+            .ui
+            .add(row, Node::toggle(on).named(TITLE).description(LINE));
+        self.targets.push((toggle, Target::AutoUpdate(!on)));
     }
 
     fn build_up_to_date(&mut self, page: NodeId, width: i32) {
@@ -509,6 +533,7 @@ impl SoftwareApp {
         self.ui.add(middle, space(16));
         self.button(middle, "Check again", None, Target::CheckAgain);
         self.updated_earlier(page, width);
+        self.auto_update_row(page);
     }
 
     // ---- Over the window -----------------------------------------------------------
@@ -617,11 +642,15 @@ impl SoftwareApp {
             }
             Menu::App(id) => {
                 let app = |page: fn(String) -> Page| Target::Go(page(id.clone()));
-                vec![
+                let mut items = vec![
                     ("Show details", app(Page::App), None, false),
                     ("What it can reach", app(Page::Reach), None, false),
-                    ("Remove", Target::AskRemove(id.clone()), None, true),
-                ]
+                ];
+                if !self.pinned(id) {
+                    items.push(("Pin to the dock", Target::Pin(id.clone()), None, false));
+                }
+                items.push(("Remove", Target::AskRemove(id.clone()), None, true));
+                items
             }
         };
         let height = items.len() as i32 * 34 + 10;

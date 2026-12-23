@@ -1502,6 +1502,7 @@ mod tests {
         apps.add_software();
         apps.add_system_monitor();
         apps.add_calculator();
+        apps.add_calendar();
         let open = win("w", "Window", 0, 1);
         let own = [
             apps.files_app,
@@ -1510,6 +1511,7 @@ mod tests {
             apps.software,
             apps.system_monitor,
             apps.calculator,
+            apps.calendar_app,
         ];
         let dark = Theme::dark();
         for index in own {

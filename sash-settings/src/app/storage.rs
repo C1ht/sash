@@ -28,7 +28,7 @@ const MINI_BAR_HIGH: i32 = 5;
 
 /// The pieces of the bar, in order: a title and the accent preset that colours it
 /// (docs/design.md, "Storage", PROPOSAL: the accent presets, so both themes have them).
-const PIECES: [(&str, sash_theme::Accent); 5] = [
+pub(super) const PIECES: [(&str, sash_theme::Accent); 5] = [
     ("Apps", sash_theme::Accent::Teal),
     ("Photos and video", sash_theme::Accent::Blue),
     ("Documents", sash_theme::Accent::Purple),
@@ -92,6 +92,11 @@ impl SettingsApp {
     }
 
     pub(super) fn storage_page(&mut self, column: NodeId) {
+        if self.sub.is_some() {
+            return self.map_page(column);
+        }
+        // Whatever way the map was left, its count stops.
+        self.close_map();
         let usage = self.jobs.facts.usage.clone();
         self.ui.add(column, space(21));
         let group = self.group(column);
@@ -169,6 +174,39 @@ impl SettingsApp {
             );
         }
 
+        // The map of this disk (design 42: a card of its own).
+        if self.maps_offered() {
+            self.ui.add(column, space(13));
+            let group = self.group(column);
+            let row = self.ui.add(
+                group,
+                self.row_node()
+                    .pressable("Folders by size")
+                    .description("A map of every folder and file on this disk"),
+            );
+            self.targets.push((row, Target::Sub(Some(1))));
+            self.outline(row, "Folders by size");
+            self.ui.add(
+                row,
+                Node::icon(self.symbol(Symbol::Apps))
+                    .icon_size(17)
+                    .level(TextLevel::Secondary),
+            );
+            self.text_pair(
+                row,
+                "Folders by size",
+                Some("A map of every folder and file on this disk"),
+            );
+            self.ui
+                .add(row, Node::label("Open").level(TextLevel::Secondary));
+            self.ui.add(
+                row,
+                Node::icon(self.symbol(Symbol::ChevronRight))
+                    .icon_size(13)
+                    .level(TextLevel::Secondary),
+            );
+        }
+
         // Free up space.
         self.section(column, "Free up space", None);
         let group = self.group(column);
@@ -216,7 +254,18 @@ impl SettingsApp {
                 if i > 0 {
                     self.ui.add(group, hairline());
                 }
-                let row = self.ui.add(group, self.row_node());
+                // Each drive has its own map.
+                let maps = self.maps_offered() && d.point.is_absolute();
+                let mut node = self.row_node();
+                if maps {
+                    node = node.pressable(Text::Client(
+                        ClientText::from(d.name.as_str()).prefixed("Folders by size on"),
+                    ));
+                }
+                let row = self.ui.add(group, node);
+                if maps {
+                    self.targets.push((row, Target::Sub(Some(2 + i as u16))));
+                }
                 self.ui.add(
                     row,
                     Node::icon(self.symbol(Symbol::Storage))
@@ -253,12 +302,23 @@ impl SettingsApp {
                     Node::label(format!("{} of {}", size(used), size(d.total)))
                         .level(TextLevel::Secondary),
                 );
+                if maps {
+                    self.ui.add(
+                        row,
+                        Node::icon(self.symbol(Symbol::ChevronRight))
+                            .icon_size(13)
+                            .level(TextLevel::Secondary),
+                    );
+                }
             }
         }
     }
 
     /// "Empty the Trash?" (it cannot be undone).
     fn storage_dialog(&mut self, layer: NodeId) -> bool {
+        if self.sub.is_some() {
+            return self.map_dialog(layer);
+        }
         if !self.own.storage.asking {
             return false;
         }
@@ -293,11 +353,13 @@ pub(super) const PAGE: PageInfo = PageInfo::new(
 )
 .status(status)
 .enter(enter)
+.leave(leave)
 .escape(escape)
 .dialog(SettingsApp::storage_dialog)
-.terms("disk drive space free trash usb")
+.terms("disk drive space free trash usb map folders size")
 .rows(&[
     find("What is using it", "disk space apps photos documents"),
+    find("Folders by size", "map biggest large files folders space"),
     find("Trash", "empty free up space"),
     find("Other drives", "usb external disk"),
 ]);
@@ -309,11 +371,14 @@ pub(super) enum Action {
     Ask(bool),
     /// Empty it.
     Empty,
+    /// The map of folders by size.
+    Map(super::storage_map::Act),
 }
 
 /// Acts on one of the page's own controls; true: the page is built again.
-pub(super) fn act(app: &mut SettingsApp, action: Action, _out: &mut Reaction) -> bool {
+pub(super) fn act(app: &mut SettingsApp, action: Action, out: &mut Reaction) -> bool {
     match action {
+        Action::Map(act) => app.map_act(act, out),
         Action::Ask(on) => {
             app.own.storage.asking = on;
             if !on {
@@ -337,6 +402,8 @@ pub(super) fn act(app: &mut SettingsApp, action: Action, _out: &mut Reaction) ->
 pub(super) struct State {
     /// "Empty the Trash?" shows.
     pub asking: bool,
+    /// The map of folders by size.
+    pub map: super::storage_map::Map,
 }
 
 /// Opening the page counts again (on the worker).
@@ -347,8 +414,15 @@ fn enter(app: &mut SettingsApp, _: Page, _: &mut Reaction) {
     }
 }
 
-/// Escape closes the question.
+fn leave(app: &mut SettingsApp, _: Page, _: &mut Reaction) {
+    app.close_map();
+}
+
+/// Escape closes the question (or the map's menu).
 fn escape(app: &mut SettingsApp) -> bool {
+    if app.sub.is_some() {
+        return app.map_escape();
+    }
     std::mem::take(&mut app.own.storage.asking)
 }
 

@@ -33,7 +33,8 @@ fn software_running(harness: &mut Harness) {
 }
 
 /// Who sees sash_software_v1: Settings and Software; not the shell, Files, the Text
-/// Editor, Gallery, the System monitor, the Calculator or an ordinary client.
+/// Editor, Gallery, the System monitor, the Calculator, Calendar or an
+/// ordinary client.
 #[test]
 fn only_settings_and_software_see_the_protocol() {
     let mut harness = Harness::new();
@@ -47,6 +48,7 @@ fn only_settings_and_software_see_the_protocol() {
         Role::Gallery,
         Role::SystemMonitor,
         Role::Calculator,
+        Role::Calendar,
     ]
     .into_iter()
     .map(|r| (r, privileged(&mut harness, r)))

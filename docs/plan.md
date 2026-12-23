@@ -7162,6 +7162,115 @@ Steps N0 to N4 on the branch, one commit each (CLAUDE.md "Notifications redesign
   screenshots.
 - Checked against the real catalogue (a debug build): loading 0.65 s off the UI thread,
   building a page at most 18 ms, drawing it at most 21 ms.
+- Not verified: a real install, update and removal in the new pages.
+
+Pin to the dock, "download finished" and automatic updates (owner, 2026-12-23), as built:
+- Software tells the shell through sash_settings_v1, as `settings.page` does the other way:
+  `dock.pin` and `software.finished`, each with an app id. Only Software may send them,
+  sash-wm checks the id and passes it to the shell only; nothing is kept or logged. The
+  shell reads the app list again and acts only on an installed app.
+- Pin to the dock is left out of the menu once the app is pinned; Software reads the shell's
+  `pinned` file for that (at most 16 KiB) and never writes it.
+- An install that ends after the window was closed: the shell's own notification (the app's
+  icon, Open). It follows Do not disturb and the lock screen like any app's notification
+  (counted there, kept in the list), unlike a drive's, which is not shown while locked.
+- `software.auto_update` (on, off; default off), changed on the Updates page. While on, the
+  shell starts `/usr/bin/sash-software --update-closed` (no window, a clean environment) when
+  24 h have gone since the last time, NetworkManager says Wi-Fi or a cable is connected and
+  not metered, no Software window is open, and the shell has run for 5 min (PROPOSAL). The
+  time is in `~/.local/state/sash/software-updated`. Only when sash-wm runs the session.
+- That run asks flatpak for updates and, before each app, what runs; it updates the closed
+  apps one at a time and ends. When flatpak cannot say, nothing is updated.
+- Known limits: an update that asks for more access is accepted, as `flatpak update` does;
+  shared parts are updated only with the apps that use them; a run that fails is tried again
+  the next day; without NetworkManager nothing is updated by itself. Not verified: a real
+  automatic update, and the notice after a real download.
+
 - Not built: updating apps by themselves (a new setting), Pin to the dock from Software and
   the notice for a download that ends after the window closed (both need a way to the shell).
   Not verified: a real install, update and removal in the new pages.
+
+## Folders by size (owner, 2026-12-22, design 69), as built
+
+- A sub-page of Settings > Storage, and one for each other drive. Values: docs/design.md
+  ("FOLDERS BY SIZE"). In sash-settings: `treemap.rs` (the squarified layout, pure),
+  `count.rs` (the count, pure but for reading folders), `disk.rs` (whose a path is, the
+  Trash, opening things; `Backend` is the real computer or a made-up one),
+  `app/storage_map.rs` (the page).
+- Counting starts when the page opens, on its own thread, and stops when the page is left,
+  Settings closes or Stop is pressed. It stays on one file system, never follows links,
+  counts a file with several names once, and reads what is used on the disk (blocks), not
+  file lengths. The map fills twice a second. What the disk reports as used and the count
+  did not find is one grey box ("Still counting", then "Could not look inside"), so the
+  boxes add up to what the disk reports. Files that share their space (copies by reference,
+  compression) can add up to more; the row then says so.
+- Memory is bounded: the 89 biggest entries of a folder are kept by name, at most 100 000 in
+  all; the rest only as numbers. A finished count is kept in memory until Settings closes and
+  shown again at once; it is never written to disk (names are the user's), so unlike the
+  design's "last count kept" a new Settings counts again.
+- Kinds go by the place, as the Storage page counts them (Downloads and Music are documents,
+  Projects is other); on another drive by the file's ending. A folder that belongs nowhere
+  in particular takes the kind that fills more than half of it. Storage now counts Flatpak
+  apps' data and Steam as apps, so the two agree.
+- The Trash goes through sash-files (`ops::trash`, `restore`, `empty_trash`;
+  sash-settings depends on that crate, no cycle, nothing new from outside). Only what is the
+  user's own: never the system, an app's files, the home folder or the folders apps need
+  (`.config`, `.local`, `.local/share`, `.local/state`, `.var`; PROPOSAL). No button, no
+  menu row, Delete does nothing, and the worker checks again before it moves anything. Not
+  while counting. Undo puts it back; Empty Trash asks first and empties the whole Trash.
+- Keys: arrows between boxes, Enter goes in or opens, Backspace goes up, Delete, Ctrl+C the
+  path, Alt+Enter Properties, the Menu key. Show in Files and Properties go through
+  org.freedesktop.FileManager1 with an activation token.
+- Names and paths are client text: never logged, no Debug output.
+- Known limits: a folder's line says when it last changed, not when it was opened (counting
+  reads folders); a folder under 64 KiB, or past the cap, has no map of its own and opens in
+  Files; the sizes of three kinds are under 4.5:1 in dark (docs/design.md).
+- Not verified: a count of a real disk (time and memory), a real drive, a real Trash, and
+  the look and the zoom on the real screen.
+
+## Calendar, as built (owner, 2026-12-22, designs 66 and 67): step 1, on this computer
+
+- The crate and binary sash-calendar, shown as "Calendar", with the owner's calendar.svg.
+  Started by sash-wm like the Calculator: /usr/bin/sash-calendar, `Role::Calendar` (Files'
+  small role: reads the settings, asks for blur), `start_calendar` (sash_shell_v1 version
+  26) and the app value `calendar`; several windows. A second start brings it forward. The
+  dock's calendar popover opens it with Open Calendar once it is installed. No new setting,
+  keybind or outside crate.
+- Views: Day (with the details in a pane), Week, Month, Schedule, Year, Search and Your
+  calendars; the small month and the calendars in the sidebar. Values: docs/design.md
+  ("CALENDAR").
+- Modules: `date` (days, ISO weeks, zones both ways), `repeat` (the rules and the days they
+  fall on), `ical` (the text format), `store` (the files, changes, undo), `arrange` (events
+  side by side, bars in lanes), `phrase` (the new event's line), `app` and `app/` (the
+  window).
+- The store: one iCalendar file per calendar, `$XDG_DATA_HOME/sash/calendar/<id>.ics` (0600,
+  the folder 0700). The calendar's name, colour and whether it shows are properties in it.
+  What Calendar does not know (alarms, other programs' properties, rules it cannot read) is
+  written back unchanged. Caps: 8 MiB a file, 34 calendars, depth 8, 50 000 parts, one
+  million properties; a change that would pass them is refused. A damaged or larger file is
+  listed as unreadable and never written or removed. Written on its own thread through a
+  synced temporary file and a rename. A window reads files changed by another window when it
+  gets the keyboard, not while it has something waiting to be written.
+- Times: a new event is kept on the computer's zone by name, so a repeat stays at its time
+  across summer time. A time the clocks skip or repeat follows RFC 5545.
+- A change to a repeating event asks "Only this one" or "All of them". Everything can be
+  undone (34 changes, Ctrl+Z or the note), removing a calendar too, so nothing else asks;
+  reading another window's changes forgets what could be undone.
+- The line understands English only: days, times, lengths and repeats; the words used are
+  tinted, and what is picked by hand stays when more is typed.
+- Keys: Ctrl+N new event, Ctrl+1 to 4 the views, Ctrl+5 the year, Ctrl+T today, Ctrl+F
+  search, Ctrl+B the sidebar, Ctrl+Z undo; arrows between events and days, Page Up and Page
+  Down; on an event Enter, E, Delete, the Menu key, Alt+arrows to move it (a quarter of an
+  hour, a day; in Month a day or a week) and Alt+Shift+Up and Down for its end.
+- Event names, places, notes, searches and calendar names are never logged; no type holding
+  them has a Debug output. The app logs nothing.
+- Tests: dates, repeats and the store with properties and a fixed clock, in scratch folders;
+  the window's behaviour, small sizes and goldens (tests/window.rs); in sash-wm the role, the
+  start and the second start (tests/calendar.rs).
+- Left out, for later steps: calendar links, Danish holidays, Nextcloud and work accounts,
+  sharing and inviting, reminders, Open in Maps, writing to people. An alarm in a file is
+  kept but never rings.
+- Known limits: notes are edited on one line (Enter puts in a "↵"); a search shows at most 60
+  past and 60 coming events; the pointer's shape does not change on an event's lower edge;
+  two windows that change the same calendar at the same moment: the last one written wins.
+- Not verified: the app on the real screen, started from the real dock.

@@ -1226,6 +1226,7 @@ mod tests {
     /// The mockup's Wi-Fi (made-up names): Hjem-5G in use, three known, three other.
     pub fn mockup_wifi() -> WifiState {
         WifiState {
+            metered: false,
             wifi: true,
             address: None,
             wired: None,

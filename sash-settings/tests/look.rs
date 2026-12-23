@@ -127,7 +127,9 @@ fn defaults() -> SettingsApp {
 
 /// The defaults with a made-up computer (people, apps that asked, drives, updates).
 fn sample() -> SettingsApp {
-    defaults().with_probe(Box::new(sash_settings::probe::MadeUp::sample()))
+    defaults()
+        .with_probe(Box::new(sash_settings::probe::MadeUp::sample()))
+        .with_disks(Box::new(sash_settings::disk::MadeUp::default()))
 }
 
 #[test]
@@ -987,6 +989,7 @@ fn networks() -> sash_shell::system::wifi::WifiState {
         active,
     };
     WifiState {
+        metered: false,
         wifi: true,
         address: None,
         wired: Some(sash_shell::system::wifi::Wired {
