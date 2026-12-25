@@ -204,7 +204,7 @@ fn sharing_the_screen_through_the_shell() {
         }
         assert_eq!(
             rt.app().menu.as_ref().unwrap().actions(),
-            [Action::StopSharing(id)]
+            [Action::StopSharing(id), Action::StopAllSharing]
         );
         tap(&server, TAB);
         tap(&server, ENTER);

@@ -10,11 +10,11 @@
     (docs/design.md, "PANELS"): the compositor blurs what is drawn behind a rounded
     rectangle of a surface, and the client draws its translucent tint over it. This
     privileged protocol is offered only to the shell and to the Settings app, which
-    sash-wm starts itself; every other client neither sees nor can bind it. Version 1.
+    sash-wm starts itself; every other client neither sees nor can bind it. Version 2.
     Changes are made by adding a new version.
   </description>
 
-  <interface name="sash_blur_v1" version="1">
+  <interface name="sash_blur_v1" version="2">
     <description summary="say where to blur behind a surface"/>
 
     <request name="destroy" type="destructor">
@@ -38,6 +38,20 @@
       <arg name="width" type="int"/>
       <arg name="height" type="int"/>
       <arg name="radius" type="uint" summary="corner radius, logical pixels"/>
+    </request>
+
+    <request name="set_shadow" since="2">
+      <description summary="draw a glass panel's outer edge and shadows">
+        With 1, the compositor draws what a glass panel has outside its edge around the
+        surface's blur region, under the surface and never inside the region: a hairline
+        and two shadows (docs/design.md, "THE EDGE OF THE GLASS"). With 0, the default, it
+        draws none. It follows the region: none while there is no region or the glass
+        effect is off. It takes no input and changes nothing about the surface, its place
+        or the space it reserves. Only the shell may ask; a request from any other client
+        is ignored. It ends with the surface.
+      </description>
+      <arg name="surface" type="object" interface="wl_surface"/>
+      <arg name="on" type="uint" summary="1 to draw it, 0 not to"/>
     </request>
   </interface>
 </protocol>

@@ -125,6 +125,8 @@ pub struct Greeter {
     touched: bool,
     /// When the screens began to rise off the top.
     leaving: Option<Duration>,
+    /// The picture stays when this program ends (`with_stay`).
+    stays: bool,
     /// The login screen was made again this many times.
     reopened: u32,
     size: Option<(u32, u32)>,
@@ -146,6 +148,8 @@ pub struct Greeter {
     /// PAM's first words since the last answer: the message if it is refused.
     said: Option<ClientText>,
     paper: Option<Paper>,
+    /// Why the chosen user (their id) has the stand-in, as last logged.
+    no_picture: Option<(u32, &'static str)>,
     /// The chosen user's look (look.rs) and what sash-wm was asked for.
     look: LoginLook,
     settings: look::Settings,
@@ -211,6 +215,7 @@ impl Greeter {
             sizes: HashMap::new(),
             touched: false,
             leaving: None,
+            stays: false,
             reopened: 0,
             size: None,
             accounts,
@@ -226,6 +231,7 @@ impl Greeter {
             message: None,
             said: None,
             paper: None,
+            no_picture: None,
             look: LoginLook::default(),
             settings: look::Settings::default(),
             wifi_backend: None,
@@ -241,7 +247,7 @@ impl Greeter {
             idle_armed: false,
             animated: true,
             started: Arc::new(AtomicBool::new(false)),
-            power: Box::new(crate::power::systemctl),
+            power: Box::new(crate::power::nothing),
             fixed: None,
         }
     }
@@ -265,13 +271,20 @@ impl Greeter {
         self
     }
 
+    /// Whether sash-wm keeps the last picture on the display once this program ended, until
+    /// the desktop shows (the variable SASH_DM_STAY): the screen then leaves as it is.
+    pub fn with_stay(mut self, on: bool) -> Self {
+        self.stays = on;
+        self
+    }
+
     /// Each user's lock screen as shared in `dir` (login_background, login_look).
     pub fn with_backgrounds(mut self, dir: Option<PathBuf>) -> Self {
         self.backgrounds = dir;
         self
     }
 
-    /// Power actions through `run` instead of systemctl (tests).
+    /// Power actions through `run`: systemctl in greeter_main.rs only, a stand-in in tests.
     pub fn with_power(mut self, run: PowerAction) -> Self {
         self.power = run;
         self

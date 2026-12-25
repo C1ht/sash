@@ -26,8 +26,11 @@ use crate::{
 
 /// Pictures kept at most (the menu lists four windows; docs/design.md).
 pub const MAX: usize = 4;
-/// The pictures' corner radius (logical px; docs/design.md, "DOCK APP MENU").
+/// The pictures' corner radius (logical px; docs/design.md, "DOCK").
 pub const RADIUS: i32 = 5;
+/// The same in a slot higher than the menu's: the dock's window cards.
+pub const CARD_RADIUS: i32 = 8;
+const MENU_SLOT: i32 = 55;
 
 /// One window's picture on a shell surface.
 struct Entry {
@@ -36,6 +39,7 @@ struct Entry {
     /// Where it is drawn (logical, the surface's coordinates): the slot, fitted to the
     /// window's shape when it was set.
     placed: Rect,
+    radius: i32,
 }
 
 #[derive(Default)]
@@ -114,15 +118,22 @@ impl Sash {
             return None;
         };
         let placed = fit((size.w, size.h), slot);
+        let radius = if slot.h > MENU_SLOT {
+            CARD_RADIUS
+        } else {
+            RADIUS
+        };
         match at {
             Some(at) => {
                 previews.entries[at].surface = surface;
                 previews.entries[at].placed = placed;
+                previews.entries[at].radius = radius;
             }
             None if previews.entries.len() < MAX => previews.entries.push(Entry {
                 surface,
                 window: id,
                 placed,
+                radius,
             }),
             None => {
                 tracing::debug!("set_menu_preview: {MAX} pictures already");
@@ -177,7 +188,7 @@ pub fn preview_elements(
             entry.window,
             target,
             target,
-            RADIUS,
+            entry.radius,
             program.clone(),
             scale,
             &mut ids,

@@ -52,6 +52,7 @@ use smithay::{
 };
 
 use crate::{
+    backend::drm::Picture,
     layout::{
         Edges, Rect,
         layers::{self, LayerId, LayerSurface, Level, Margins},
@@ -65,6 +66,9 @@ pub const PER_CLIENT: usize = 16;
 pub const PER_OUTPUT: usize = 32;
 /// The longest namespace accepted, in bytes.
 pub const NAMESPACE: usize = 128;
+
+/// How long the shell has to answer focus_dock.
+const DOCK_ANSWERS_WITHIN: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// A layer surface hit by the pointer: its id, the surface under the point (the layer
 /// surface, a subsurface or a popup) and that surface's global origin.
@@ -95,6 +99,8 @@ pub struct Layers {
     next_map: u64,
     /// The surface an on_demand click gave the keyboard to.
     pub on_demand: Option<LayerId>,
+    /// mod+T asked for this monitor's dock (`Sash::focus_dock`), and when.
+    dock_wanted: Option<(crate::monitors::MonitorId, std::time::Instant)>,
     /// The mapped surfaces last given to each monitor's layout (to skip unchanged
     /// commits).
     applied: std::collections::BTreeMap<crate::monitors::MonitorId, Vec<LayerSurface>>,
@@ -132,11 +138,16 @@ pub(crate) fn is_shell_dock(entry: &LayerEntry) -> bool {
     entry.namespace == "dock"
         && entry.mapped.is_some()
         && level(cached(&entry.handle).layer) == Level::Top
-        && entry
-            .handle
-            .wl_surface()
-            .client()
-            .is_some_and(|c| crate::trust::role_of(&c) == Some(crate::trust::Role::Shell))
+        && of_shell(entry)
+}
+
+/// Whether the shell's own connection made the surface.
+fn of_shell(entry: &LayerEntry) -> bool {
+    entry
+        .handle
+        .wl_surface()
+        .client()
+        .is_some_and(|c| crate::trust::role_of(&c) == Some(crate::trust::Role::Shell))
 }
 
 /// The committed protocol state of a layer surface.
@@ -434,7 +445,14 @@ impl Sash {
             // A state change (size, anchors, zone, layer, keyboard mode) applies now.
             _ => {
                 self.update_layers();
-                self.sync_keyboard_focus();
+                // It gave the keyboard back.
+                let none = |e: &LayerEntry| interactivity(e) == KeyboardInteractivity::None;
+                if self.layers.on_demand == Some(id) && self.layers.by_id(id).is_some_and(none) {
+                    self.layers.on_demand = None;
+                }
+                if !self.dock_takes_keyboard(id) {
+                    self.sync_keyboard_focus();
+                }
             }
         }
         // Only its own output draws again (M1.1).
@@ -443,6 +461,25 @@ impl Sash {
             None => self.request_redraw(),
         }
         true
+    }
+
+    /// What the shell, or in greeter mode the login screen, has drawn: the start of a
+    /// session on the hardware waits for it (backend/drm/startup.rs).
+    pub fn shell_picture(&self) -> Picture {
+        let greeter = self.greeter.as_ref();
+        let pid = greeter.map_or(self.shell_process.pid, |g| g.pid);
+        if pid.is_none() || self.session_lock.active() {
+            return Picture::NotComing;
+        }
+        let entries = &self.layers.entries;
+        let drawn = entries.iter().any(|e| {
+            e.mapped.is_some()
+                && (greeter.is_some() || cached(&e.handle).layer == Layer::Background)
+        });
+        if !drawn || entries.iter().any(|e| e.mapped.is_none()) {
+            return Picture::Nothing;
+        }
+        Picture::Drawn
     }
 
     /// Places every layer surface again, gives each monitor's usable area to its layout
@@ -590,6 +627,73 @@ impl Sash {
         self.layers.on_demand == Some(id)
     }
 
+    /// Whether nothing but the shell's own launcher, panels and menus holds the keyboard
+    /// exclusively (nothing at all counts too): those the shell put a dismiss grab on, so
+    /// a press outside closes them as well. A question (a password, a consent, logging
+    /// out, the screenshot tool, a reply being typed) has none and never gives way, also
+    /// when a panel is above it.
+    pub fn exclusive_gives_way(&self) -> bool {
+        self.layers
+            .entries
+            .iter()
+            .filter(|e| holds_exclusively(e))
+            .all(|e| of_shell(e) && self.is_launcher(e.handle.wl_surface()))
+    }
+
+    /// mod+T (owner, 2026-12-23): asks the shell to let the dock of the active monitor take
+    /// the keyboard (sash_shell_v1.focus_dock); the shell closes its launcher, panel or
+    /// menu first. A dock never takes it otherwise, so a click on it leaves it with the
+    /// window.
+    pub fn focus_dock(&mut self) {
+        if self.session_lock.active() || self.greeter_mode() || !self.exclusive_gives_way() {
+            return;
+        }
+        let m = self.windows.active_monitor();
+        let Some(shell) = self.window_list.shells_since(27).next().cloned() else {
+            tracing::debug!("no dock for the keyboard: the shell is not running or too old");
+            return;
+        };
+        self.layers.dock_wanted = Some((self.windows.monitor(m).id, std::time::Instant::now()));
+        shell.focus_dock(m as u32 + 1);
+    }
+
+    /// Whether one of the shell's docks has the keyboard (mod+T).
+    pub fn dock_has_keyboard(&self) -> bool {
+        !self.session_lock.active()
+            && self.exclusive_layer().is_none()
+            && self.layers.on_demand.is_some_and(|id| {
+                self.layers.by_id(id).is_some_and(|e| {
+                    is_shell_dock(e) && interactivity(e) != KeyboardInteractivity::None
+                })
+            })
+    }
+
+    /// The shell's dock `id` committed: whether it was asked for the keyboard and has it
+    /// now.
+    fn dock_takes_keyboard(&mut self, id: LayerId) -> bool {
+        let Some((monitor, asked)) = self.layers.dock_wanted else {
+            return false;
+        };
+        let wanted = self.layers.by_id(id).is_some_and(|e| {
+            e.monitor == monitor
+                && is_shell_dock(e)
+                && interactivity(e) == KeyboardInteractivity::OnDemand
+        });
+        if !wanted {
+            return false;
+        }
+        self.layers.dock_wanted = None;
+        // A question that came up meanwhile keeps the keyboard, now and when it closes.
+        if asked.elapsed() > DOCK_ANSWERS_WITHIN
+            || self.session_lock.active()
+            || self.exclusive_layer().is_some()
+        {
+            return false;
+        }
+        self.layer_clicked(id);
+        true
+    }
+
     /// If `surface` is the shell's dock (a mapped top-layer surface named "dock" of the
     /// shell's own connection; another client's surface of that name never counts):
     /// whether the axis across its edge is y (anchored to the top or bottom edge, not
@@ -601,6 +705,21 @@ impl Sash {
         let dock = is_shell_dock(e);
         let side = state.anchor.contains(Anchor::LEFT) != state.anchor.contains(Anchor::RIGHT);
         dock.then_some(!side)
+    }
+
+    /// Whether `surface` is one of the shell's menus (a popup) or a panel that opens from
+    /// its dock: it is drawn opening (render.rs).
+    pub fn opens_from_dock(&self, surface: &WlSurface) -> bool {
+        let shell = surface
+            .client()
+            .is_some_and(|c| crate::trust::role_of(&c) == Some(crate::trust::Role::Shell));
+        shell
+            && self.layers.by_surface(surface).is_none_or(|i| {
+                matches!(
+                    self.layers.entries[i].namespace.as_str(),
+                    "popover" | "tray" | "dock-windows"
+                )
+            })
     }
 
     /// Whether the shell's dock on monitor `m` is lifted over its fullscreen window

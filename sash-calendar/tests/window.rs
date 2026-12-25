@@ -1170,3 +1170,15 @@ fn the_holidays_are_added_once_and_removed() {
     assert!(!a.ui.tree().is_focusable(row) || a.store_mut().calendars.len() == 1);
     assert!(says(&a, "Added already"));
 }
+
+/// The clock panel's day (sash-wm's `calendar.day`): Calendar goes there; anything that
+/// is no day is nothing.
+#[test]
+fn a_day_asked_for_is_shown() {
+    let mut a = calendars();
+    a.set_value_for_tests("calendar.day", "2026-12-24");
+    assert_eq!(a.shown_for_tests(), (View::Day, day(12, 24)));
+    a.set_value_for_tests("calendar.day", "tomorrow");
+    a.set_value_for_tests("calendar.day", "2026-02-30");
+    assert_eq!(a.shown_for_tests(), (View::Day, day(12, 24)));
+}

@@ -643,18 +643,49 @@ impl<'a> Canvas<'a> {
                 }
                 let outside = 1.0 - rounded_coverage(shape, radius, px, py);
                 let a = ((m * ca * outside) * 255.0).round() as u32;
-                if a == 0 {
-                    continue;
+                blend_pixel(data, py as usize * stride + px as usize * 4, color, a);
+            }
+        }
+    }
+
+    /// The two lines inside a glass panel's edge (docs/design.md, "THE EDGE OF THE
+    /// GLASS"), over its tint: a hairline ring just inside `rect` (device pixels, corners
+    /// of `radius`), and over it, in the same top row, the highlight: the shape less
+    /// itself moved one hairline down, so it follows the corners and thins out to nothing
+    /// on the curve. Every glass panel's edge is drawn here.
+    pub fn glass_edge(&mut self, rect: Rect, radius: f32, edge: &sash_theme::GlassEdge) {
+        let line = hairline(self.scale);
+        self.ring(rect, radius, line, crate::theme::color(edge.inner));
+        self.lit_top(rect, radius, line, crate::theme::color(edge.highlight));
+    }
+
+    /// The part of the rounded `rect` that the same shape `down` pixels lower leaves.
+    fn lit_top(&mut self, rect: Rect, radius: f32, down: i32, color: Color) {
+        if rect.is_empty() {
+            return;
+        }
+        let r = radius.clamp(0.0, rect.w.min(rect.h) as f32 / 2.0);
+        let curve = r.ceil() as i32;
+        // Between the corners it is whole rows.
+        self.fill(
+            Rect::new(rect.x + curve, rect.y, rect.w - 2 * curve, down.min(rect.h)),
+            color,
+        );
+        let lower = Rect::new(rect.x, rect.y + down, rect.w, rect.h);
+        let stride = self.pixmap.width() as usize * 4;
+        // The right corner starts where the left one ends on a shape narrower than both.
+        let right = (rect.right() - curve).max(rect.x + curve);
+        for (x, end) in [(rect.x, rect.x + curve), (right, rect.right())] {
+            let corner = Rect::new(x, rect.y, end - x, (curve + down).min(rect.h));
+            let area = corner.intersect(&self.clip);
+            let data = self.pixmap.data_mut();
+            for py in area.y..area.bottom() {
+                for px in area.x..area.right() {
+                    let lit =
+                        rounded_coverage(rect, r, px, py) - rounded_coverage(lower, r, px, py);
+                    let a = (lit.max(0.0) * f32::from(color.a)).round() as u32;
+                    blend_pixel(data, py as usize * stride + px as usize * 4, color, a);
                 }
-                let d = py as usize * stride + px as usize * 4;
-                let keep = 255 - a;
-                for (k, c) in [color.r, color.g, color.b].into_iter().enumerate() {
-                    let src = (u32::from(c) * a + 127) / 255;
-                    let dst = u32::from(data[d + k]);
-                    data[d + k] = (src + (dst * keep + 127) / 255).min(255) as u8;
-                }
-                let dst = u32::from(data[d + 3]);
-                data[d + 3] = (a + (dst * keep + 127) / 255).min(255) as u8;
             }
         }
     }
@@ -841,6 +872,83 @@ fn rounded_coverage(shape: Rect, radius: f32, px: i32, py: i32) -> f32 {
     let outside = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt();
     let d = outside + qx.max(qy).min(0.0) - r;
     (0.5 - d).clamp(0.0, 1.0)
+}
+
+/// One hairline in device pixels: the scale rounded, at least one pixel.
+pub fn hairline(scale: f32) -> i32 {
+    (scale.round() as i32).max(1)
+}
+
+/// `color` at `a` of 255 over the premultiplied pixel at `data[d..]`.
+fn blend_pixel(data: &mut [u8], d: usize, color: Color, a: u32) {
+    if a == 0 {
+        return;
+    }
+    let keep = 255 - a;
+    for (k, c) in [color.r, color.g, color.b].into_iter().enumerate() {
+        let src = (u32::from(c) * a + 127) / 255;
+        let dst = u32::from(data[d + k]);
+        data[d + k] = (src + (dst * keep + 127) / 255).min(255) as u8;
+    }
+    let dst = u32::from(data[d + 3]);
+    data[d + 3] = (a + (dst * keep + 127) / 255).min(255) as u8;
+}
+
+/// What a glass panel has outside its edge, for a surface that draws it itself because it
+/// has the room (a toast, the screenshot tool's bar); under every other panel sash-wm
+/// draws it (sash_blur_v1.set_shadow). The two shadows are kept while the shape stays.
+#[derive(Default)]
+pub struct OuterEdge(std::cell::RefCell<Option<OuterMasks>>);
+
+/// Made for a scale and a shape: the soft shadow and the contact shadow.
+type OuterMasks = ((u32, Rect), ShadowMask, ShadowMask);
+
+impl OuterEdge {
+    /// Draws the soft shadow, the contact shadow and the outer hairline around `shape`
+    /// (device pixels, corners of `radius`), nothing inside it.
+    pub fn draw(
+        &self,
+        canvas: &mut Canvas,
+        shape: Rect,
+        radius: f32,
+        edge: &sash_theme::GlassEdge,
+    ) {
+        let s = canvas.scale();
+        let key = (s.to_bits(), shape);
+        let mut kept = self.0.borrow_mut();
+        if kept.as_ref().is_none_or(|k| k.0 != key) {
+            let mask = |(down, blur): (i32, i32)| {
+                ShadowMask::new(
+                    shape,
+                    radius,
+                    (down as f32 * s).round() as i32,
+                    blur as f32 * s,
+                )
+            };
+            *kept = Some((
+                key,
+                mask(sash_theme::GLASS_SOFT),
+                mask(sash_theme::GLASS_CONTACT),
+            ));
+        }
+        if let Some((_, soft, contact)) = kept.as_ref() {
+            canvas.shadow(soft, shape, radius, crate::theme::color(edge.soft));
+            canvas.shadow(contact, shape, radius, crate::theme::color(edge.contact));
+        }
+        let line = hairline(s);
+        let around = Rect::new(
+            shape.x - line,
+            shape.y - line,
+            shape.w + 2 * line,
+            shape.h + 2 * line,
+        );
+        canvas.ring(
+            around,
+            radius + line as f32,
+            line,
+            crate::theme::color(edge.outer),
+        );
+    }
 }
 
 /// A box shadow's alpha, made once and drawn as often as needed (`Canvas::shadow`):

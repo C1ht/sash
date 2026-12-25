@@ -7,6 +7,7 @@
 //! parse is treated as empty.
 
 use std::{
+    collections::HashSet,
     io::Write,
     os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
@@ -103,13 +104,79 @@ pub fn save(path: &Path, list: &[Recent]) -> std::io::Result<()> {
     write_private(path, &text(list))
 }
 
+/// What a state file has.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Kept {
+    Nothing,
+    Text(String),
+    /// Not text, or more than it can be.
+    Broken,
+    /// It is there and could not be read now.
+    Unread,
+}
+
+/// Reads at most `most` bytes of the state file at `path`.
+pub fn read_kept(path: &Path, most: u64) -> Kept {
+    let meta = match std::fs::metadata(path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Kept::Nothing,
+        Err(_) => return Kept::Unread,
+    };
+    if !meta.is_file() {
+        return Kept::Unread;
+    }
+    if meta.len() > most {
+        return Kept::Broken;
+    }
+    match std::fs::read(path).map(String::from_utf8) {
+        Ok(Ok(text)) => Kept::Text(text),
+        Ok(Err(_)) => Kept::Broken,
+        Err(_) => Kept::Unread,
+    }
+}
+
+/// Moves a broken file to `<name>.old` (0600), in place of the one there.
+fn set_aside(path: &Path) -> std::io::Result<()> {
+    let mut old = path.as_os_str().to_owned();
+    old.push(".old");
+    match std::fs::rename(path, &old) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        done => done?,
+    }
+    if std::fs::symlink_metadata(&old)?.is_file() {
+        std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(())
+}
+
+/// Writes `text`, moving a broken file aside first; `kept`: the ones that could not be
+/// moved, which are not written over.
+fn write_kept(path: &Path, text: &str, broken: bool, kept: &mut HashSet<PathBuf>) {
+    let done = if broken || kept.contains(path) {
+        kept.insert(path.to_owned());
+        set_aside(path).and_then(|()| {
+            kept.remove(path);
+            write_private(path, text)
+        })
+    } else {
+        write_private(path, text)
+    };
+    if let Err(err) = done {
+        eprintln!("sash-shell: a state file was not saved: {err}");
+    }
+}
+
 /// Writes the shell's state files on a thread of its own, one after another, so a slow
 /// disk (each write is synced) never holds the shell's main loop: a launch saves the
 /// recents (stability fixes, owner, 2026-12-17). Writes to one file keep their order;
 /// a write that fails is reported on stderr (never the list itself).
 #[derive(Default)]
 pub struct Saver {
-    to_writer: Option<std::sync::mpsc::Sender<(PathBuf, String)>>,
+    to_writer: Option<std::sync::mpsc::Sender<(PathBuf, String, bool)>>,
+    /// Broken files, moved aside before the first write; and files that could not be
+    /// read, never written.
+    broken: HashSet<PathBuf>,
+    unread: HashSet<PathBuf>,
     /// What waits to be written: per file, how many writes and the newest text.
     waiting: Waiting,
 }
@@ -125,18 +192,38 @@ impl Saver {
         waiting.get(path).map(|(_, text)| text.clone())
     }
 
+    /// The text of the state file at `path` (at most `most` bytes); None when there is
+    /// none to use. A broken one is kept as `<name>.old` before it is first written over;
+    /// one that could not be read is not written over at all.
+    pub fn load(&mut self, path: &Path, most: u64) -> Option<String> {
+        match read_kept(path, most) {
+            Kept::Text(text) => return Some(text),
+            Kept::Nothing => {}
+            Kept::Broken => {
+                self.broken.insert(path.to_owned());
+            }
+            Kept::Unread => {
+                self.unread.insert(path.to_owned());
+            }
+        }
+        None
+    }
+
     /// Queues `text` for `path` (written as `write_private` does).
     pub fn save(&mut self, path: PathBuf, text: String) {
+        if self.unread.contains(&path) {
+            return;
+        }
+        let broken = self.broken.remove(&path);
         if self.to_writer.is_none() {
-            let (tx, rx) = std::sync::mpsc::channel::<(PathBuf, String)>();
+            let (tx, rx) = std::sync::mpsc::channel::<(PathBuf, String, bool)>();
             let waiting = self.waiting.clone();
             let spawned = std::thread::Builder::new()
                 .name("state-writer".into())
                 .spawn(move || {
-                    for (path, text) in rx {
-                        if let Err(err) = write_private(&path, &text) {
-                            eprintln!("sash-shell: a state file was not saved: {err}");
-                        }
+                    let mut kept = HashSet::new();
+                    for (path, text, broken) in rx {
+                        write_kept(&path, &text, broken, &mut kept);
                         let mut waiting = waiting.lock().unwrap_or_else(|e| e.into_inner());
                         if let Some(entry) = waiting.get_mut(&path) {
                             entry.0 -= 1;
@@ -158,20 +245,20 @@ impl Saver {
                     entry.0 += 1;
                     entry.1.clone_from(&text);
                 }
-                let unsent = tx.send((path, text)).err().map(|e| e.0);
-                if let Some((path, _)) = &unsent {
+                let unsent = tx.send((path, text, broken)).err().map(|e| e.0);
+                if let Some((path, ..)) = &unsent {
                     let mut waiting = self.waiting.lock().unwrap_or_else(|e| e.into_inner());
                     waiting.remove(path);
                 }
                 unsent
             }
-            None => Some((path, text)),
+            None => Some((path, text, broken)),
         };
         // No writer thread: written here, as before.
-        if let Some((path, text)) = unsent
-            && let Err(err) = write_private(&path, &text)
-        {
-            eprintln!("sash-shell: a state file was not saved: {err}");
+        if let Some((path, text, broken)) = unsent {
+            let mut kept = HashSet::new();
+            write_kept(&path, &text, broken, &mut kept);
+            self.broken.extend(kept);
         }
     }
 }
@@ -216,6 +303,56 @@ pub fn now() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A broken file is kept aside (one copy, 0600) before the first write; one that
+    /// cannot be read, or cannot be moved, is never written over.
+    #[test]
+    fn a_file_it_cannot_use_is_not_lost() {
+        let dir = std::env::temp_dir().join(format!("sash-kept-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut saver = Saver::default();
+        let written = |saver: &Saver, path: &Path| {
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while saver.waiting(path).is_some() {
+                assert!(std::time::Instant::now() < end, "written");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        };
+        for (name, was) in [("odd", &b"app\xff"[..]), ("long", &[b'x'; 99][..])] {
+            let (path, old) = (dir.join(name), dir.join(format!("{name}.old")));
+            std::fs::write(&path, was).unwrap();
+            std::fs::write(&old, "an older one").unwrap();
+            assert_eq!(saver.load(&path, 34), None);
+            assert_eq!(std::fs::read(&path).unwrap(), was, "not before a change");
+            for text in ["one", "two"] {
+                saver.save(path.clone(), text.to_owned());
+            }
+            written(&saver, &path);
+            assert_eq!(std::fs::read(&path).unwrap(), b"two");
+            assert_eq!(std::fs::read(&old).unwrap(), was);
+            let mode = std::fs::metadata(&old).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        // Not a file that can be read (a folder stands for a read error).
+        let path = dir.join("unread");
+        std::fs::create_dir(&path).unwrap();
+        assert_eq!(saver.load(&path, 34), None);
+        saver.save(path.clone(), "new".to_owned());
+        assert!(saver.waiting(&path).is_none() && path.is_dir());
+        // Broken, and it cannot be moved: a folder with something in it is in the way.
+        let path = dir.join("stuck");
+        std::fs::write(&path, b"\xff").unwrap();
+        std::fs::create_dir_all(dir.join("stuck.old/full")).unwrap();
+        assert_eq!(saver.load(&path, 34), None);
+        for _ in 0..2 {
+            saver.save(path.clone(), "new".to_owned());
+        }
+        written(&saver, &path);
+        assert_eq!(std::fs::read(&path).unwrap(), b"\xff");
+        assert_eq!(saver.load(&dir.join("none"), 34), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// A text on its way to the disk can be read back at once; when written, the file
     /// has it and nothing waits.

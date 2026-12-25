@@ -7,6 +7,7 @@
 
 use std::{rc::Rc, time::Duration};
 
+use sash_text::ClientText;
 use sash_ui::{
     Input, Pointer, View,
     app::{Ctl, SurfaceId},
@@ -14,7 +15,7 @@ use sash_ui::{
 
 use super::Shell;
 use crate::notifications::{
-    Change, Note, Rule, Signal, Slide, Urgency,
+    Change, Note, Reason, Rule, Signal, Slide, Urgency,
     banner::{self, Banner, Pressed},
     server::{Incoming, Notifications},
 };
@@ -28,6 +29,17 @@ pub(super) const NOTIFY_TIMER: u64 = 5;
 pub(super) const NOTIFY_SLIDE: u64 = 30;
 /// The minute changed: the toasts' times ("now", "1 min ago").
 pub(super) const NOTIFY_MINUTE: u64 = 31;
+/// A held note of the playing app is shown after all.
+pub(super) const NOTIFY_SONG: u64 = 32;
+/// How long a note of the playing app waits for the player to tell its new song: the
+/// app's own toast often comes first (the song's cover is read before it is told).
+const SONG_WAIT: Duration = Duration::from_millis(300);
+/// A drawn toast sounds if it still shows after this (PROPOSAL): one its app closes at
+/// once makes none, and those that come together make one.
+pub(super) const NOTIFY_SOUND: u64 = 54;
+const SOUND_WAIT: Duration = Duration::from_millis(100);
+/// More notes than this are never held.
+const SONG_NOTES: usize = 8;
 /// Between two steps of a slide (about a frame).
 const SLIDE_STEP: Duration = Duration::from_millis(16);
 /// How often the times on the toasts are read again.
@@ -67,6 +79,14 @@ impl Shell {
         self.banners.iter().map(|b| b.surface).collect()
     }
 
+    /// What the newest toast shows (for tests: where its controls are).
+    pub fn newest_banner(&self) -> Option<&sash_ui::Ui> {
+        self.banners
+            .iter()
+            .min_by_key(|b| b.top)
+            .map(|b| &b.banner.ui)
+    }
+
     pub(super) fn start_notifications(&mut self, ctl: &mut Ctl) {
         if let Some(n) = &self.notifications {
             let waker = ctl.waker();
@@ -88,21 +108,87 @@ impl Shell {
         for incoming in n.take() {
             match incoming {
                 Incoming::Notify(note) => {
+                    // A newer one with its id takes a held one's place.
+                    self.song_notes.retain(|(_, held)| held.id != note.id);
                     // A player's own song toast for the track the Now playing toast
                     // shows is dropped (answered as expired).
                     if self.is_song_toast(&note) {
-                        n.send(Signal::Closed(
-                            note.id,
-                            crate::notifications::Reason::Expired,
-                        ));
-                        n.forget(&[note.id]);
+                        if self.center.note(note.id).is_some() {
+                            self.center.expire(note.id, now);
+                        } else {
+                            n.send(Signal::Closed(note.id, Reason::Expired));
+                            n.forget(&[note.id]);
+                        }
+                        continue;
+                    }
+                    if note.urgency != Urgency::Critical
+                        && self.song_notes.len() < SONG_NOTES
+                        && self.is_players(&note)
+                    {
+                        self.song_notes.push((now + SONG_WAIT, note));
+                        ctl.timer(NOTIFY_SONG, SONG_WAIT);
                         continue;
                     }
                     let rule = self.note_rule(&note);
                     self.center.add_ruled(*note, rule, now);
                 }
-                Incoming::Close(id) => self.center.close(id, now),
+                Incoming::Close(id) => {
+                    let held = self.song_notes.len();
+                    self.song_notes.retain(|(_, note)| note.id != id);
+                    if self.song_notes.len() < held {
+                        n.send(Signal::Closed(id, Reason::Closed));
+                        n.forget(&[id]);
+                    }
+                    self.center.close(id, now);
+                }
             }
+        }
+        self.apply_center(ctl);
+    }
+
+    /// The player told no song these notes are about in time: they show.
+    pub(super) fn song_notes_due(&mut self, ctl: &mut Ctl) {
+        let now = self.notify_now();
+        let (due, wait): (Vec<_>, Vec<_>) = std::mem::take(&mut self.song_notes)
+            .into_iter()
+            .partition(|(at, _)| *at <= now);
+        self.song_notes = wait;
+        if let Some((at, _)) = self.song_notes.first() {
+            ctl.timer(NOTIFY_SONG, at.saturating_sub(now));
+        }
+        for (_, note) in due {
+            let rule = self.note_rule(&note);
+            self.center.add_ruled(*note, rule, now);
+        }
+        self.apply_center(ctl);
+    }
+
+    /// The player told what it plays: its own toasts for that song go, held or shown.
+    fn drop_song_toasts(&mut self, ctl: &mut Ctl) {
+        let now = self.notify_now();
+        let held = std::mem::take(&mut self.song_notes);
+        let (songs, wait): (Vec<_>, Vec<_>) =
+            held.into_iter().partition(|(_, n)| self.is_song_toast(n));
+        self.song_notes = wait;
+        if let Some(n) = &self.notifications {
+            for (_, note) in songs {
+                // It may have been about to replace one that shows.
+                if self.center.note(note.id).is_some() {
+                    self.center.expire(note.id, now);
+                } else {
+                    n.send(Signal::Closed(note.id, Reason::Expired));
+                    n.forget(&[note.id]);
+                }
+            }
+        }
+        let shown: Vec<u32> = self
+            .center
+            .notes()
+            .filter(|n| !n.media && self.is_song_toast(n))
+            .map(|n| n.id)
+            .collect();
+        for id in shown {
+            self.center.expire(id, now);
         }
         self.apply_center(ctl);
     }
@@ -156,9 +242,10 @@ impl Shell {
             }
             n.forget(&outcome.forget);
         }
-        for id in &outcome.chimes {
-            self.chime(*id);
-        }
+        // Each sounds once its toast is drawn, if it still shows then.
+        self.to_sound.extend(&outcome.chimes);
+        let shown = self.center.shown();
+        self.to_sound.retain(|id| shown.contains(id));
         let summary = outcome.summary;
         for change in outcome.changes {
             match change {
@@ -240,11 +327,7 @@ impl Shell {
     fn dnd_summary(&mut self, summary: crate::notifications::Summary, ctl: &mut Ctl) {
         use sash_text::ClientText;
         let id = self.next_own_note();
-        let title = if summary.count == 1 {
-            "1 notification came in".to_owned()
-        } else {
-            format!("{} notifications came in", summary.count)
-        };
+        let title = format!("{} came in while it was quiet", summary.count);
         let mut note = Note::own(
             id,
             "Do not disturb",
@@ -255,21 +338,20 @@ impl Shell {
         let apps = &summary.apps;
         let body = match apps.len() {
             0 => None,
-            1 => Some(apps[0].prefixed("From").suffixed(".")),
+            1 => Some(apps[0].clone()),
             2 | 3 => {
-                let mut b = apps[0].prefixed("From");
+                let mut b = apps[0].clone();
                 for (k, app) in apps.iter().enumerate().skip(1) {
                     let sep = if k + 1 == apps.len() { " and " } else { ", " };
                     b = b.suffixed(sep).joined(app);
                 }
-                Some(b.suffixed("."))
+                Some(b)
             }
             n => Some(
                 apps[0]
-                    .prefixed("From")
                     .suffixed(", ")
                     .joined(&apps[1])
-                    .suffixed(&format!(" and {} others.", n - 2)),
+                    .suffixed(&format!(" and {} others", n - 2)),
             ),
         };
         if let Some(body) = body {
@@ -320,6 +402,7 @@ impl Shell {
             return;
         }
         self.last_track = Some(track);
+        self.drop_song_toasts(ctl);
         if first
             || self.lock_phase() != super::lock::LockPhase::Unlocked
             || self.center.dnd()
@@ -385,14 +468,44 @@ impl Shell {
         let Some(now) = self.lock.playing.as_ref().filter(|n| n.playing) else {
             return false;
         };
-        let same_app = match (&note.entry, &now.desktop) {
-            (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
-            _ => !note.app.is_empty() && note.app == now.player,
-        };
-        same_app && !note.summary.is_empty() && note.summary == now.title
+        if !self.is_players(note) {
+            return false;
+        }
+        let (title, artist) = (&now.title, &now.artist);
+        // The song in the body counts only under a heading that says nothing else.
+        let same = |a: &ClientText, b: &ClientText| a.cmp_caseless(b).is_eq();
+        let heading = note.summary.is_empty()
+            || same(&note.summary, &"Now playing".into())
+            || same(&note.summary, artist)
+            || same(&note.summary, &note.app)
+            || same(&note.summary, &now.player);
+        note.summary.names_song(title, artist) || heading && note.body.names_song(title, artist)
     }
 
-    /// Opens the calendar popover's list over the main dock's clock.
+    /// Whether `note` comes from the player shown: one of the names either gives is the
+    /// other's, or both find the same installed app (a player "Music" whose notes come
+    /// from "music-bin").
+    fn is_players(&self, note: &Note) -> bool {
+        let Some(now) = &self.lock.playing else {
+            return false;
+        };
+        let same = |a: &ClientText, b: &ClientText| !a.is_empty() && a.cmp_caseless(b).is_eq();
+        let id = |id: &Option<String>| ClientText::from(id.as_deref().unwrap_or_default());
+        let app = |id: &Option<String>, name: &ClientText| {
+            id.as_deref()
+                .and_then(|id| self.apps.for_app_id(id))
+                .or_else(|| self.apps.for_stream(&Default::default(), name))
+        };
+        let (entry, desktop) = (id(&note.entry), id(&now.desktop));
+        same(&note.app, &now.player)
+            || same(&entry, &desktop)
+            || same(&note.app, &desktop)
+            || same(&entry, &now.player)
+            || app(&note.entry, &note.app)
+                .is_some_and(|a| app(&now.desktop, &now.player) == Some(a))
+    }
+
+    /// Opens the clock panel's list over the main dock's clock.
     fn show_note_list(&mut self, ctl: &mut Ctl) {
         if self
             .popover
@@ -408,30 +521,88 @@ impl Shell {
         self.toggle_popover(crate::popover::Kind::Calendar, rect, ctl);
     }
 
-    /// A short sound for a new toast (owner, 2026-12-20): only with
-    /// `notifications.sounds` on, never during Do not disturb, for low urgency or when
-    /// the app asks for none; the app's sound name, else one for its category or
-    /// urgency, from the freedesktop sound theme; played by /usr/bin/pw-play, one at a
-    /// time. Silent when the file or pw-play is missing.
-    fn chime(&mut self, id: u32) {
+    /// The notification sounds (main.rs: pw-play; tests: a stand-in that counts).
+    /// Without it the shell makes no sound.
+    pub fn with_sounds(mut self, sounder: Option<crate::notifications::Sounder>) -> Self {
+        self.sounder = sounder;
+        self
+    }
+
+    /// Whether this shell can make a sound.
+    pub fn has_sounds(&self) -> bool {
+        self.sounder.is_some()
+    }
+
+    /// A toast has its first size, so it is drawn now: if it may sound, it does in
+    /// [`SOUND_WAIT`].
+    pub(super) fn banner_drawn(&mut self, i: usize, ctl: &mut Ctl) {
+        if self.to_sound.contains(&self.banners[i].banner.id) {
+            ctl.timer(NOTIFY_SOUND, SOUND_WAIT);
+        }
+    }
+
+    /// One short sound for the toasts that came on the screen and still show (owner,
+    /// 2026-12-20 and 2026-12-24): a critical one's first, else the newest's. Only with
+    /// `notifications.sounds` on, never while locked or during Do not disturb.
+    pub(super) fn sound_due(&mut self) {
+        let (drawn, wait): (Vec<u32>, Vec<u32>) = std::mem::take(&mut self.to_sound)
+            .into_iter()
+            .partition(|id| {
+                self.banners
+                    .iter()
+                    .any(|b| b.banner.id == *id && b.pixels != (0, 0))
+            });
+        self.to_sound = wait;
         if self
             .settings
             .get("notifications.sounds")
             .is_some_and(|v| v == "off")
             || self.center.dnd()
+            || self.lock_phase() != super::lock::LockPhase::Unlocked
         {
             return;
         }
-        let Some(note) = self.center.note(id) else {
+        let Some(sounder) = &self.sounder else {
             return;
         };
-        if note.urgency == Urgency::Low || note.suppress_sound {
-            return;
+        let note = drawn
+            .iter()
+            .rev()
+            .filter_map(|id| self.center.note(*id))
+            .filter(|note| self.may_sound(note))
+            .min_by_key(|note| note.urgency != Urgency::Critical);
+        if let Some(why) = note.and_then(sounder) {
+            // Fixed words only: a stray sound can be traced, the app and its text not.
+            eprintln!("sash-shell: notification sound ({})", why.words());
         }
-        let Some(file) = crate::notifications::sound_file(note) else {
-            return;
-        };
-        crate::notifications::play(file, self.chiming.clone());
+    }
+
+    /// Never the Now playing toast, low urgency or an app that asks for none; nor a
+    /// player's own toast, which is about its song: unless it is critical, its category
+    /// says it is something else, or the app is a browser or for messages (one that
+    /// played a video is a player too).
+    fn may_sound(&self, note: &Note) -> bool {
+        if note.media || note.urgency == Urgency::Low || note.suppress_sound {
+            return false;
+        }
+        note.urgency == Urgency::Critical
+            || self.own_note(note.id)
+            || crate::notifications::known_category(note)
+            || !self.is_players(note)
+            || self.talks(note)
+    }
+
+    /// Whether the note's app is a web browser or for messages, by its desktop entry.
+    fn talks(&self, note: &Note) -> bool {
+        const TALK: [&str; 4] = ["WebBrowser", "InstantMessaging", "Chat", "Email"];
+        note.entry
+            .as_deref()
+            .and_then(|id| self.apps.for_app_id(id))
+            .or_else(|| self.apps.for_stream(&Default::default(), &note.app))
+            .is_some_and(|i| {
+                let categories = &self.apps.entries[i].categories;
+                categories.iter().any(|c| TALK.contains(&c.as_str()))
+            })
     }
 
     /// The calendar's list, when it is open and the list changed.
@@ -466,7 +637,7 @@ impl Shell {
                 plate: n.plate,
                 critical: n.urgency == Urgency::Critical,
                 entry: n.entry.clone(),
-                fresh: n.arrived > self.notes_seen,
+                value: n.value,
             })
             .collect()
     }
@@ -478,7 +649,7 @@ impl Shell {
         self.apply_center(ctl);
     }
 
-    /// The list's Clear all.
+    /// Clear in the clock panel.
     pub(super) fn clear_notes(&mut self, ctl: &mut Ctl) {
         let now = self.notify_now();
         self.center.clear(now);
@@ -688,19 +859,29 @@ impl Shell {
                         Pressed::Action(key) => key,
                         _ => "default".to_owned(),
                     };
-                    // The token first (while the banner's surface still exists), then
-                    // the banner goes; the action is sent when the token arrives.
-                    self.next_tag += 1;
-                    self.notify_actions.insert(self.next_tag, (id, key));
-                    ctl.token(self.next_tag, Some(surface));
-                    // The same tag as a timer (token tags start at 100, above the
-                    // timers' own tags).
-                    ctl.timer(self.next_tag, TOKEN_WAIT);
-                    self.center.press(id, clock);
+                    self.press_note(id, key, Some(surface), ctl);
                 }
             }
         }
         self.apply_center(ctl);
+    }
+
+    /// Action `key` of a note, pressed on `surface`: the token first (while the surface
+    /// still exists), then the banner goes; the action is sent when the token arrives.
+    pub(super) fn press_note(
+        &mut self,
+        id: u32,
+        key: String,
+        surface: Option<SurfaceId>,
+        ctl: &mut Ctl,
+    ) {
+        self.next_tag += 1;
+        self.notify_actions.insert(self.next_tag, (id, key));
+        ctl.token(self.next_tag, surface);
+        // The same tag as a timer (token tags start at 100, above the timers' own tags).
+        ctl.timer(self.next_tag, TOKEN_WAIT);
+        let clock = self.notify_now();
+        self.center.press(id, clock);
     }
 
     /// An activation token for a pressed action: true if it was one.

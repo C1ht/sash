@@ -55,6 +55,8 @@ pub struct ShellEvents {
     pub states: HashMap<String, u32>,
     pub launcher_toggles: Vec<u32>,
     /// sash_shell_v1.lock events received.
+    /// The displays whose dock was to take the keyboard (mod+T).
+    pub dock_asked: Vec<u32>,
     pub lock_asked: u32,
     /// sash_shell_v1.sleep events received (version 12).
     pub sleep_asked: u32,
@@ -273,6 +275,7 @@ impl Dispatch<SashShellV1, ()> for Events {
             sash_shell_v1::Event::ToggleLauncher { serial } => {
                 events.shell.launcher_toggles.push(serial);
             }
+            sash_shell_v1::Event::FocusDock { display } => events.shell.dock_asked.push(display),
             sash_shell_v1::Event::Lock => events.shell.lock_asked += 1,
             sash_shell_v1::Event::CaptureSessions { count } => {
                 events.shell.capture_counts.push(count)

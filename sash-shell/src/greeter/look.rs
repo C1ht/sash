@@ -215,6 +215,19 @@ impl Greeter {
             .zip(uid)
             .and_then(|(dir, uid)| crate::login_background::find(dir, uid))
             .and_then(|shared| shared.draw(size));
+        if let Some((dir, uid)) = self.backgrounds.as_deref().zip(uid) {
+            self.no_picture = match pixels {
+                Some(_) => None,
+                None => {
+                    let why = (uid, crate::login_background::why_none(dir, uid));
+                    if self.no_picture != Some(why) {
+                        // Fixed words: never a name or a path.
+                        eprintln!("sash-greeter: the picture is the stand-in: {}", why.1);
+                    }
+                    Some(why)
+                }
+            };
+        }
         self.paper = Some(Paper { pixels, size, uid });
         // The glass is the old picture's.
         if let Some(screen) = &mut self.screen {

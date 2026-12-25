@@ -273,6 +273,39 @@ fn valid_mime(m: &str) -> bool {
 /// claims opens in Gallery when it is installed (owner, 2026-12-20: Gallery is the
 /// default video player; a list's choice of another player still wins).
 pub fn default_app(apps: &Apps, mime: &str, lists: &[PathBuf]) -> Option<usize> {
+    default_app_in(apps, mime, &Defaults::read(lists))
+}
+
+/// What mimeapps.list files say, read once (away from a main loop) and asked often.
+#[derive(Clone, Default)]
+pub struct Defaults {
+    /// Per file, most important first: the types under [Default Applications] and the
+    /// desktop ids each has; a type's first line counts.
+    lists: Vec<Vec<(String, Vec<String>)>>,
+}
+
+impl Defaults {
+    pub fn read(lists: &[PathBuf]) -> Self {
+        Self {
+            lists: lists.iter().map(|l| defaults_of(l)).collect(),
+        }
+    }
+
+    /// The desktop ids for `mime`, the most wanted first.
+    pub fn ids(&self, mime: &str) -> Vec<String> {
+        let lists = self.lists.iter();
+        lists.flat_map(|l| ids_in(l, mime)).cloned().collect()
+    }
+}
+
+fn ids_in<'a>(list: &'a [(String, Vec<String>)], mime: &str) -> &'a [String] {
+    list.iter()
+        .find(|(m, _)| m == mime)
+        .map_or(&[], |(_, ids)| ids)
+}
+
+/// `default_app` by lists already read.
+pub fn default_app_in(apps: &Apps, mime: &str, defaults: &Defaults) -> Option<usize> {
     if mime.is_empty() {
         return None;
     }
@@ -281,10 +314,10 @@ pub fn default_app(apps: &Apps, mime: &str, lists: &[PathBuf]) -> Option<usize> 
         wanted.push(vec!["text/plain".to_owned()]);
     }
     for names in &wanted {
-        for list in lists {
+        for list in &defaults.lists {
             for m in names {
-                for id in defaults_in(list, m) {
-                    if let Some(i) = apps.entries.iter().position(|e| e.id == id) {
+                for id in ids_in(list, m) {
+                    if let Some(i) = apps.entries.iter().position(|e| &e.id == id) {
                         return Some(i);
                     }
                 }
@@ -378,7 +411,12 @@ pub fn mime_names(mime: &str) -> Vec<String> {
 }
 
 /// The desktop ids a mimeapps.list gives `mime` under [Default Applications].
-fn defaults_in(list: &Path, mime: &str) -> Vec<String> {
+pub fn defaults_in(list: &Path, mime: &str) -> Vec<String> {
+    ids_in(&defaults_of(list), mime).to_vec()
+}
+
+/// The types a mimeapps.list has under [Default Applications], in its order.
+fn defaults_of(list: &Path) -> Vec<(String, Vec<String>)> {
     let Ok(meta) = std::fs::metadata(list) else {
         return Vec::new();
     };
@@ -388,6 +426,7 @@ fn defaults_in(list: &Path, mime: &str) -> Vec<String> {
     let Ok(text) = std::fs::read_to_string(list) else {
         return Vec::new();
     };
+    let mut out = Vec::new();
     let mut inside = false;
     for line in text.lines() {
         let line = line.trim();
@@ -398,18 +437,17 @@ fn defaults_in(list: &Path, mime: &str) -> Vec<String> {
         if !inside {
             continue;
         }
-        if let Some((key, value)) = line.split_once('=')
-            && key.trim() == mime
-        {
-            return value
+        if let Some((key, value)) = line.split_once('=') {
+            let ids = value
                 .split(';')
                 .map(str::trim)
                 .filter(|v| v.ends_with(".desktop") && !v.contains('/'))
                 .map(str::to_owned)
                 .collect();
+            out.push((key.trim().to_owned(), ids));
         }
     }
-    Vec::new()
+    out
 }
 
 /// The mimeapps.list files, most important first: $XDG_CONFIG_HOME, $XDG_CONFIG_DIRS,

@@ -117,7 +117,7 @@ fn a_dock_on_every_monitor_with_its_own_chips_and_minimize_targets() {
         // The same pins and size; the tray only on the primary's.
         assert!(rt.app().dock().tray_shown());
         assert!(!rt.app().dock_on(1).unwrap().tray_shown());
-        assert_eq!(rt.app().dock_on(1).unwrap().icon(), rt.app().dock().icon());
+        assert_eq!(rt.app().dock_on(1).unwrap().icon_shown(), rt.app().dock().icon_shown());
         let second = rt.app().docks_for_tests()[1].1.unwrap();
         // Monitor 1's dock is drawn at its scale.
         pump(&mut rt, "monitor 1's dock at 1.5", |rt| {
@@ -144,6 +144,16 @@ fn a_dock_on_every_monitor_with_its_own_chips_and_minimize_targets() {
             };
             window(rt.app().dock()) && rt.app().dock_on(1).is_some_and(window)
         });
+        // A second one on monitor 1's workspace 2: its numbers show from two in use.
+        assert!(rt.app().dock_on(1).unwrap().workspace_chips().is_empty());
+        let _w2 = app.map_window();
+        ask(&server, |h| {
+            let m = 1;
+            let id = WindowId(2);
+            h.server.state.focus_window(id);
+            assert_eq!(h.server.state.windows.monitor_of(id), Some(m));
+        });
+        server.on_server(|h| h.chord(&[super::harness::keys::ALT, super::harness::keys::SHIFT, super::harness::keys::TWO]));
         pump(&mut rt, "monitor 1's chips", |rt| {
             rt.app()
                 .dock_on(1)
@@ -494,35 +504,19 @@ fn the_dock_menu_moves_a_window_to_the_other_display() {
         for _ in 0..20 {
             rt.dispatch(Some(Duration::from_millis(5))).expect("shell");
         }
-        let actions = rt.app().menu.as_ref().unwrap().actions();
-        let moves: Vec<&Action> = actions
+        let wanted = Action::MoveToDisplay(vec![identifier.clone()], second);
+        let rows = super::shell_app::open_submenu(&mut rt, &server);
+        let moves: Vec<&Action> = rows
             .iter()
             .filter(|a| matches!(a, Action::MoveToDisplay(..)))
             .collect();
-        assert_eq!(
-            moves,
-            vec![&Action::MoveToDisplay(identifier.clone(), second)],
-            "{actions:?}"
-        );
-        // Chosen by keyboard (Down to its row, Enter).
-        let wanted = Action::MoveToDisplay(identifier.clone(), second);
-        let target = rt.app().menu.as_ref().and_then(|m| m.node_of(&wanted));
-        for _ in 0..34 {
-            if rt.app().menu.as_ref().and_then(|m| m.ui.focused()) == target {
-                break;
-            }
-            let before = rt.app().menu.as_ref().and_then(|m| m.ui.focused());
-            tap(&server, super::harness::keys::DOWN);
-            pump(&mut rt, "the focus moved", |rt| {
-                rt.app().menu.as_ref().and_then(|m| m.ui.focused()) != before
-            });
-        }
-        assert_eq!(
-            rt.app().menu.as_ref().and_then(|m| m.ui.focused()),
-            target,
-            "the row has the focus"
-        );
-        tap(&server, super::harness::keys::ENTER);
+        assert_eq!(moves, vec![&wanted], "{rows:?}");
+        // Chosen by keyboard.
+        tap(&server, super::harness::keys::ESC);
+        pump(&mut rt, "the submenu closed", |rt| {
+            rt.app_mut().submenu_for_tests().is_none()
+        });
+        super::shell_app::choose_in_submenu(&mut rt, &server, wanted);
         let deadline = Instant::now() + Duration::from_secs(10);
         while ask(&server, |h| h.server.state.windows.monitor_of(WindowId(1))) != Some(1) {
             assert!(Instant::now() < deadline, "the window on monitor 1");

@@ -26,6 +26,17 @@ pub struct Session {
     pub desktops: String,
 }
 
+/// Sash's own desktop, exactly as data/sash.desktop starts it.
+const SASH: [&str; 3] = [SASH_WM, "--backend", "drm"];
+pub const SASH_WM: &str = "/usr/bin/sash-wm";
+
+/// Whether `session` (read from its root-owned file) starts Sash's own desktop and
+/// nothing else: only that one knows how to take the display over from the login screen.
+/// A wrapper or any other argument is another program.
+pub fn is_sash(session: &Session) -> bool {
+    session.argv == SASH
+}
+
 /// The session `id` names in `dir`, if it is a plain file of `owner` (root) that nobody
 /// else may write, and a valid entry.
 pub fn find(dir: &Path, id: &str, owner: u32) -> Option<Session> {
@@ -159,6 +170,22 @@ mod tests {
         let sash = parse(include_str!("../../data/sash.desktop")).unwrap();
         assert_eq!(sash.argv, ["/usr/bin/sash-wm", "--backend", "drm"]);
         assert_eq!(sash.desktops, "Sash");
+        assert!(is_sash(&sash));
+        for other in [
+            "/usr/bin/sash-wm",
+            "/usr/bin/sash-wm --greeter --backend drm",
+            "/usr/bin/sash-wm --backend drm x",
+            "sash-wm --backend drm",
+            "/usr/local/bin/sash-wm --backend drm",
+            "/usr/bin/env /usr/bin/sash-wm --backend drm",
+            "/usr/bin/../bin/sash-wm --backend drm",
+            "/usr/bin/start-hyprland",
+        ] {
+            let session = parse(&format!(
+                "[Desktop Entry]\nExec={other}\nDesktopNames=Sash\n"
+            ));
+            assert!(!is_sash(&session.unwrap()), "{other}");
+        }
         assert_eq!(argv("a \"b c\" d%%e %U").unwrap(), ["a", "b c", "d%e"]);
         assert_eq!(argv(r#"a "x\\"y""#).unwrap(), ["a", "x\"y"]);
         assert_eq!(argv("a \"b c"), None, "an open quote");

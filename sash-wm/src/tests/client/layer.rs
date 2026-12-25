@@ -229,7 +229,6 @@ impl TestClient {
 
     /// Commits a fully transparent buffer of the layer surface's size (what is under
     /// it shows through: the dock menu's window pictures).
-    #[cfg(debug_assertions)] // used only by a debug-only GPU test
     pub fn commit_layer_clear(&mut self, layer: &TestLayer) {
         let (_, w, h) = *self
             .layer_info(layer)

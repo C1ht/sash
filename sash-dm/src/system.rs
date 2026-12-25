@@ -29,7 +29,6 @@ use nix::{
     },
     unistd::{self, Gid, Pid, Uid},
 };
-use sash_dm::FD_VARIABLE;
 
 use crate::{
     accounts::Account,
@@ -151,6 +150,10 @@ impl System for Machine {
         self.pam.as_ref()?.user()
     }
 
+    fn set_tty(&mut self, tty: &str) -> i32 {
+        self.pam(|p| p.set_tty(tty))
+    }
+
     fn put_env(&mut self, name: &str, value: &str) -> i32 {
         self.pam(|p| p.put_env(name, value))
     }
@@ -197,8 +200,7 @@ impl System for Machine {
     }
 
     fn trusted(&self, program: &str) -> bool {
-        fs::symlink_metadata(program)
-            .is_ok_and(|m| m.is_file() && m.uid() == 0 && m.mode() & 0o022 == 0)
+        trusted(program)
     }
 
     fn spawn(&mut self, launch: Launch) -> io::Result<()> {
@@ -281,6 +283,65 @@ impl System for Machine {
     }
 }
 
+/// Whether `program` is there, and root's alone to write.
+pub fn trusted(program: &str) -> bool {
+    fs::symlink_metadata(program)
+        .is_ok_and(|m| m.is_file() && m.uid() == 0 && m.mode() & 0o022 == 0)
+}
+
+fn scope_of(pid: u32) -> Option<String> {
+    session_scope(&fs::read_to_string(format!("/proc/{pid}/cgroup")).ok()?)
+}
+
+/// The one program `worker` (a child of this process, not waited for yet) started, if its
+/// login session holds nothing but those two: for the login screen, that sash-greeter is
+/// gone and only sash-wm is left. Whatever else there is gets killed, and the next look
+/// tells. Asked of the kernel, never of the login screen. None when it cannot be told.
+pub fn stays(worker: u32) -> Option<u32> {
+    let scope = scope_of(worker)?;
+    let list = Path::new("/sys/fs/cgroup")
+        .join(&scope)
+        .join("cgroup.procs");
+    let list = fs::read_to_string(list).unwrap_or_default();
+    let parent = |pid| parent(&fs::read_to_string(format!("/proc/{pid}/stat")).ok()?);
+    let (child, others) = others(&list, worker, parent)?;
+    for pid in &others {
+        cleanup::kill_if(*pid as i32, || scope_of(*pid).as_ref() == Some(&scope));
+    }
+    others.is_empty().then_some(child)
+}
+
+/// `worker`'s one child in `list` and what `list` (a cgroup.procs) holds besides `worker` and its one child. None when it
+/// does not hold exactly those two.
+fn others(list: &str, worker: u32, parent: impl Fn(u32) -> Option<u32>) -> Option<(u32, Vec<u32>)> {
+    // 0 would be a process this one cannot name.
+    let pids: Option<Vec<u32>> = list
+        .lines()
+        .map(|l| l.parse().ok().filter(|p| *p > 0))
+        .collect();
+    let mut pids = pids?;
+    // The kernel may list one twice.
+    pids.sort_unstable();
+    pids.dedup();
+    let before = pids.len();
+    pids.retain(|p| *p != worker);
+    if pids.len() == before {
+        return None;
+    }
+    let (children, others): (Vec<u32>, Vec<u32>) =
+        pids.into_iter().partition(|p| parent(*p) == Some(worker));
+    match children[..] {
+        [child] => Some((child, others)),
+        _ => None,
+    }
+}
+
+/// The parent in /proc/<pid>/stat's text. The name before it may hold anything, a ')' too.
+fn parent(stat: &str) -> Option<u32> {
+    let (_, rest) = stat.rsplit_once(')')?;
+    rest.split_whitespace().nth(1)?.parse().ok()
+}
+
 /// The next held signal, waiting at most `left` (None: for ever). None: time ran out.
 fn next_signal(left: Option<Duration>) -> Option<i32> {
     let set = held();
@@ -335,8 +396,8 @@ fn spawn(launch: Launch, journal: &Path) -> io::Result<Child> {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    if let Some(fd) = &keep {
-        command.env(FD_VARIABLE, fd.as_raw_fd().to_string());
+    if let Some((name, fd)) = &keep {
+        command.env(name, fd.as_raw_fd().to_string());
     }
     let me = unistd::getpid();
     let (uid, gid) = (Uid::from_raw(account.uid), Gid::from_raw(account.gid));
@@ -362,7 +423,7 @@ fn spawn(launch: Launch, journal: &Path) -> io::Result<Child> {
         // one std reports errors on is among them).
         let r = unsafe { libc::close_range(3, u32::MAX, libc::CLOSE_RANGE_CLOEXEC as i32) };
         Errno::result(r)?;
-        if let Some(fd) = &keep {
+        if let Some((_, fd)) = &keep {
             fcntl(fd, FcntlArg::F_SETFD(FdFlag::empty()))?;
         }
         // The program ends with its worker (set after the change of user, which clears it).
@@ -418,6 +479,7 @@ pub fn passes(name: &OsStr) -> bool {
 mod tests {
     use super::*;
     use crate::accounts::person;
+    use sash_dm::FD_VARIABLE;
     use std::{
         io::Read,
         os::{fd::OwnedFd, unix::net::UnixListener},
@@ -440,6 +502,37 @@ mod tests {
         ] {
             assert_eq!(session_scope(no), None, "{no}");
         }
+    }
+
+    /// sash-greeter is a child of sash-wm, so while it runs (or anything else does) the
+    /// worker is not alone with its program.
+    #[test]
+    fn alone_with_its_program() {
+        let parents = |pid| match pid {
+            20 | 21 => Some(10),
+            30 => Some(20),
+            // Its parent died: it was given to another process.
+            40 => Some(1),
+            _ => None,
+        };
+        let others = |list| others(list, 10, parents);
+        assert_eq!(others("10\n20\n"), Some((20, vec![])));
+        assert_eq!(others("20\n10\n20\n"), Some((20, vec![])), "listed twice");
+        assert_eq!(others("10\n20\n30\n40\n50\n"), Some((20, vec![30, 40, 50])));
+        for no in [
+            "",
+            "10\n",
+            "20\n",
+            "10\n20\n21\n",
+            "10\n30\n",
+            "10\n20\n0\n",
+            "10\n20\nx\n",
+        ] {
+            assert_eq!(others(no), None, "{no:?}");
+        }
+        assert_eq!(parent("5 (a) 1 2) S 10 5 5 0"), Some(10));
+        assert_eq!(parent("5 (a"), None);
+        assert_eq!(stays(u32::MAX), None, "nobody");
     }
 
     /// The real start, as the tests' own user (no rights are needed or used; the journal is a socket of the test's): the program sees exactly
@@ -473,7 +566,7 @@ mod tests {
             argv: vec!["/bin/sh".into(), "-c".into(), script],
             env: vec![("PATH".into(), "/usr/bin:/bin".into())],
             account,
-            keep: Some(OwnedFd::from(keep)),
+            keep: Some((FD_VARIABLE, OwnedFd::from(keep))),
         };
         let mut child = spawn(launch, &journal).unwrap();
         let mut text = String::new();

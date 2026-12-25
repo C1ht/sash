@@ -111,8 +111,8 @@ fn a_panel_on_each_edge_keeps_windows_13_px_away() {
     for (edge, usable) in [
         ("top", Rect::new(0, 50, 2000, 850)),
         ("bottom", Rect::new(0, 0, 2000, 790)),
-        ("left", Rect::new(110, 0, 1890, 900)),
-        ("right", Rect::new(0, 0, 1890, 900)),
+        ("left", Rect::new(94, 0, 1906, 900)),
+        ("right", Rect::new(0, 0, 1906, 900)),
     ] {
         let mut layout = gapped(OUTPUT);
         open(&mut layout, 1, None);
@@ -134,10 +134,10 @@ fn a_panel_on_each_edge_keeps_windows_13_px_away() {
             };
             assert_eq!(near, 13, "{edge} panel: window {n} to the panel");
         }
-        // The dock zone rule (docs/design.md): a 110 px zone puts windows 123 px from
+        // The dock zone rule (docs/design.md): a 94 px zone puts windows 107 px from
         // that screen edge.
         if edge == "left" {
-            assert_eq!(shown(&layout, 1).x, 123);
+            assert_eq!(shown(&layout, 1).x, 107);
         }
         assert_apart(&layout);
         layout.check_invariants();

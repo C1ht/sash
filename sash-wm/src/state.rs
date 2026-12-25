@@ -107,8 +107,11 @@ pub struct Sash {
     /// Set when sash-wm must exit with an error (renderer recovery gave up).
     pub fatal: Option<String>,
     /// Leaves the display as it is for the session that starts next (set by the DRM
-    /// backend; called by main.rs after the login screen is done, never otherwise).
-    pub leave_display: Option<Box<dyn FnOnce()>>,
+    /// backend; called by main.rs after the login screen is done, never otherwise). True
+    /// if it was given up.
+    pub leave_display: Option<Box<dyn FnOnce() -> bool>>,
+    /// The handover from the login screen (handover.rs): told by the DRM backend.
+    pub handover: Option<crate::handover::Handover>,
     /// The cursor theme (Adwaita, size 24; shapes loaded on first use).
     pub cursor_theme: crate::cursor_theme::CursorTheme,
     /// Snap preview and fullscreen backdrop.
@@ -132,6 +135,8 @@ pub struct Sash {
     pub ghosts: std::cell::RefCell<crate::ghosts::Ghosts>,
     /// The background blur kept between frames (blur.rs).
     pub blur: std::cell::RefCell<crate::blur::Cache>,
+    /// The outer edge and shadows under the shell's glass (glass_shadow.rs).
+    pub glass_shadows: std::cell::RefCell<crate::glass_shadow::Cache>,
     /// The accent setting (teal by default; blue is the preset).
     pub accent: sash_theme::Accent,
     /// The settings and sash_settings_v1 (settings.rs).
@@ -290,6 +295,7 @@ impl Sash {
             cursor_theme: crate::cursor_theme::CursorTheme::system(),
             fatal: None,
             leave_display: None,
+            handover: None,
             overlay: Overlay::new(),
             decorations: crate::decorations::Decorations::new(),
             kde_decorations,
@@ -299,6 +305,7 @@ impl Sash {
             motion: Default::default(),
             ghosts: Default::default(),
             blur: Default::default(),
+            glass_shadows: Default::default(),
             accent: sash_theme::Accent::default(),
             settings: Default::default(),
             put_away: Vec::new(),

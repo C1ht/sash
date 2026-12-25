@@ -517,11 +517,22 @@ impl Apps {
         })
     }
 
+    /// App `index`'s name; empty when there is none (an index from another list).
+    pub fn name(&self, index: usize) -> ClientText {
+        let entry = self.entries.get(index);
+        entry.map(|e| e.name.clone()).unwrap_or_default()
+    }
+
+    /// Where app `index` of `old`, the list before it was read again, is in this one.
+    pub fn moved(&self, old: &Self, index: usize) -> Option<usize> {
+        self.by_id(&old.entries.get(index)?.id)
+    }
+
     /// The pinned apps' desktop file ids, in dock order.
     pub fn pinned_ids(&self) -> Vec<String> {
         self.pinned
             .iter()
-            .map(|&i| self.entries[i].id.clone())
+            .filter_map(|&i| Some(self.entries.get(i)?.id.clone()))
             .collect()
     }
 

@@ -10,7 +10,8 @@
 //!   focusable widget outside any group is a stop; a group (a row or column marked
 //!   as one) is one stop, entered at the item focused in it last, else its first.
 //! - Arrows move inside the nearest group along its axis, Home and End go to its first
-//!   and last item; no wrap.
+//!   and last item; no wrap. A group inside a group is one item of the outer one: the
+//!   arrows across its own axis leave it.
 //! - Focus is never lost: when the focused widget goes away or is disabled, the next
 //!   focusable widget in reading order takes it, else the previous one.
 
@@ -89,12 +90,50 @@ pub(crate) fn arrow(tree: &Tree, current: NodeId, key: Key) -> Option<NodeId> {
     let Kind::Container(c) = &tree.get(group)?.kind else {
         return None;
     };
-    let items: Vec<NodeId> = focusables(tree)
-        .into_iter()
-        .filter(|&id| tree.group_of(id) == Some(group))
-        .collect();
-    let i = items.iter().position(|&id| id == current)?;
-    let (back, forward) = match c.axis {
+    arrow_in(tree, group, c.axis, current, key).or_else(|| {
+        // Not along this group: along the one it is in, if that lies the other way.
+        let outer = tree.group_of(group)?;
+        let Kind::Container(o) = &tree.get(outer)?.kind else {
+            return None;
+        };
+        if o.axis == c.axis || matches!(key, Key::Home | Key::End) {
+            return None;
+        }
+        arrow_in(tree, outer, o.axis, current, key)
+    })
+}
+
+/// Where `key` goes from `current` among the items of `group`: its widgets, and the
+/// groups in it (each by its first widget).
+fn arrow_in(
+    tree: &Tree,
+    group: NodeId,
+    axis: Option<Axis>,
+    current: NodeId,
+    key: Key,
+) -> Option<NodeId> {
+    // The widget itself, or the group right inside `group` that holds it.
+    let item_of = |id: NodeId| {
+        let mut item = id;
+        while let Some(g) = tree.group_of(item) {
+            if g == group {
+                return Some(item);
+            }
+            item = g;
+        }
+        None
+    };
+    let mut items: Vec<(NodeId, NodeId)> = Vec::new();
+    for id in focusables(tree) {
+        if let Some(item) = item_of(id)
+            && items.iter().all(|&(i, _)| i != item)
+        {
+            items.push((item, id));
+        }
+    }
+    let here = item_of(current)?;
+    let i = items.iter().position(|&(item, _)| item == here)?;
+    let (back, forward) = match axis {
         Some(Axis::Horizontal) => (Key::Left, Key::Right),
         Some(Axis::Vertical) => (Key::Up, Key::Down),
         None => return None,
@@ -106,7 +145,7 @@ pub(crate) fn arrow(tree: &Tree, current: NodeId, key: Key) -> Option<NodeId> {
         k if k == forward => i + 1,
         _ => return None,
     };
-    items.get(to).copied().filter(|&id| id != current)
+    items.get(to).map(|&(_, id)| id).filter(|&id| id != current)
 }
 
 /// Who gets focus when `lost` stops being focusable; `before` is the focusable list

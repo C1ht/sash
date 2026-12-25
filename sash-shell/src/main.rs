@@ -23,6 +23,33 @@ fn desktop_dirs() -> Option<(
     Some((folder, positions, Some(places::data_home(&home))))
 }
 
+/// The folders in the Files menu on the dock, read on a worker when it is asked for.
+fn read_places() -> sash_shell::shell::Places {
+    use sash_files::places;
+    use sash_shell::menu::dock::Folder;
+    let Some(home) = places::home() else {
+        return Default::default();
+    };
+    let text = places::user_dirs_text(&home);
+    let dir = |key, name| places::user_dir(text.as_deref(), &home, key, name);
+    let trash = places::trash(&places::data_home(&home)).join("files");
+    let trashed = std::fs::read_dir(&trash).map_or(0, |d| d.take(9999).count());
+    let folders = [
+        (Folder::Home, Some(home.clone())),
+        (Folder::Documents, dir("XDG_DOCUMENTS_DIR", "Documents")),
+        (Folder::Downloads, dir("XDG_DOWNLOAD_DIR", "Downloads")),
+        (Folder::Pictures, dir("XDG_PICTURES_DIR", "Pictures")),
+        (Folder::Trash, Some(trash)),
+    ];
+    sash_shell::shell::Places {
+        folders: folders
+            .into_iter()
+            .filter_map(|(f, path)| Some((f, path.filter(|p| p.is_dir())?)))
+            .collect(),
+        trashed,
+    }
+}
+
 fn main() {
     // A panic is written by its place only: a formatted message can quote client text
     // (a title, a file name), and stderr goes to the session's log.
@@ -70,6 +97,8 @@ fn main() {
         .with_notifications(Some(
             sash_shell::notifications::server::Notifications::session(),
         ))
+        // The notification sounds; only here, so no test ever makes one.
+        .with_sounds(Some(sash_shell::notifications::pw_play()))
         // The tray's watcher on the session bus (CLAUDE.md, "The tray"); only here.
         .with_tray(Some(sash_shell::tray::watcher::Tray::session()))
         // Other apps' light or dark through xdg-desktop-portal (owner, 2026-12-13);
@@ -83,6 +112,10 @@ fn main() {
                 .is_some_and(|v| v == "1")
                 .then(sash_shell::file_manager::FileManager::session),
         )
+        // What the launcher's search looks through (design 78), and removing the user's
+        // Flatpak apps; only here, never in tests.
+        .with_places(sash_shell::launcher::find::Places::session())
+        .with_flatpak(sash_software::flatpak::Flatpak::system)
         // The screen reader's keys (org.freedesktop.a11y.KeyboardMonitor, owner
         // 2026-12-20): only here, and only when sash-wm runs the session (nested, the bus
         // is another desktop's and no screen reader is started).
@@ -119,8 +152,13 @@ fn main() {
         // the session itself: nested, they are the host desktop's.
         .with_lock_pam(Some(sash_shell::pam::Service::system()))
         .with_power(sash_shell::power::systemctl)
-        // The lock screen's picture, shared with the login screen (only here).
-        .with_login_background(Some(sash_shell::login_background::DIR.into()))
+        .with_keep_awake(Some(sash_shell::power::KeepAwake::start))
+        // The lock screen's look and picture, shared with the login screen: only here, and
+        // only when sash-wm runs the session (nested, and in the tests that start this
+        // program, the settings are others).
+        .with_login_background(sash_shell::login_background::dir_for(
+            std::env::var_os("SASH_OWN_SESSION").as_deref(),
+        ))
         .with_logind(std::env::var_os("SASH_OWN_SESSION").is_some_and(|v| v == "1"))
         // What plays, for the lock screen's media card (MPRIS on the session bus,
         // CLAUDE.md, "The media card"); only here, never in tests.
@@ -167,6 +205,8 @@ fn main() {
         // The battery for the dock's status button, read from the kernel (only here:
         // tests read no power supplies).
         .with_status_watch(Some(sash_shell::system::battery::SYSFS.into()))
+        .with_dock_places(std::sync::Arc::new(read_places))
+        .with_calendars(calendars())
         .with_brightness(
             sash_shell::system::brightness::Logind::system()
                 .map(|l| Box::new(l) as Box<dyn sash_shell::system::brightness::Brightness>),
@@ -181,11 +221,23 @@ fn main() {
     if let Some((folder, positions, data_home)) = desktop_dirs() {
         shell = shell.with_desktop(folder, positions, data_home);
     }
-    // The startup apps, at the session's login start only (sash_shell::login).
-    sash_shell::login::start_autostart(sash_shell::login::is_login());
+    // At the session's login start only (sash_shell::login): the first wallpaper waits for
+    // its picture, and the startup apps start once the shell runs.
+    if sash_shell::login::is_login() {
+        shell = shell.with_login(Box::new(|| {
+            sash_shell::login::start_autostart(true);
+        }));
+    }
     let result = Runtime::connect_env(shell, |shell, ctl| shell.start(ctl)).and_then(Runtime::run);
     if let Err(err) = result {
         eprintln!("sash-shell: {err}");
         std::process::exit(1);
     }
+}
+
+/// Where Calendar keeps the user's calendars, for the clock panel (read only).
+fn calendars() -> Option<std::path::PathBuf> {
+    let var = |k: &str| std::env::var(k).ok();
+    sash_ui::desktop::data_home(var("XDG_DATA_HOME").as_deref(), var("HOME").as_deref())
+        .map(|h| h.join("sash/calendar"))
 }

@@ -24,10 +24,6 @@ fn client(stream: std::os::unix::net::UnixStream) -> TestClient {
 /// (a warning, no connection, no process) and the shell stays connected.
 #[test]
 fn start_calculator_starts_nothing_when_missing() {
-    if crate::programs::find(crate::programs::Program::Calculator).is_some() {
-        eprintln!("skipped: the Calculator is installed on this machine");
-        return;
-    }
     let mut harness = Harness::new();
     let shell = privileged(&mut harness, Role::Shell);
     harness.run_with_remote(move |server| {

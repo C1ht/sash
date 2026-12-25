@@ -61,6 +61,7 @@ impl DeviceId {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Audio,
+    Speaker,
     Keyboard,
     Mouse,
     Phone,
@@ -72,6 +73,8 @@ pub enum Kind {
 impl Kind {
     pub fn from_icon(icon: &str) -> Self {
         match icon {
+            // BlueZ's icon for a loudspeaker.
+            "audio-card" | "audio-speakers" => Kind::Speaker,
             i if i.starts_with("audio-") => Kind::Audio,
             "input-keyboard" => Kind::Keyboard,
             "input-mouse" | "input-tablet" => Kind::Mouse,
@@ -84,7 +87,7 @@ impl Kind {
 
     pub fn word(self) -> &'static str {
         match self {
-            Kind::Audio => "Audio",
+            Kind::Audio | Kind::Speaker => "Audio",
             Kind::Keyboard => "Keyboard",
             Kind::Mouse => "Mouse",
             Kind::Phone => "Phone",
@@ -105,6 +108,8 @@ pub struct Device {
     pub connected: bool,
     /// Its battery in percent, when it reports it (BlueZ's Battery1).
     pub battery: Option<u8>,
+    /// Heard in the search that runs (BlueZ gives its signal only then).
+    pub heard: bool,
 }
 
 impl std::fmt::Debug for Device {
@@ -245,6 +250,7 @@ fn devices_of(objects: &Objects, adapter: &OwnedObjectPath, paired: bool) -> Vec
                         .get(BATTERY)
                         .and_then(|b| prop::<u8>(b, "Percentage"))
                         .filter(|&p| p <= 100),
+                    heard: d.contains_key("RSSI"),
                 },
             ))
         })

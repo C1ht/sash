@@ -115,7 +115,7 @@ fn dock_until(rt: &mut Runtime<Shell>, server: &Remote, what: &str, check: impl 
 }
 
 /// `dock.icon_size`: the dock's thickness and the zone it reserves follow the icons;
-/// the zone at the default size is 13 + 97 = 110.
+/// the zone at the default size is 13 + 81 = 94.
 #[test]
 fn the_icon_size_changes_the_dock_and_its_zone() {
     let mut harness = Harness::new();
@@ -129,7 +129,7 @@ fn the_icon_size_changes_the_dock_and_its_zone() {
         let mut rt = Runtime::connect(stream, Shell::new(apps(), None), |s, ctl| s.start(ctl))
             .expect("the shell");
         pump(&mut rt, "the dock", |rt| rt.size(2).is_some());
-        area_until(&mut rt, &server, "the default zone", |a| a.h == 600 - 110);
+        area_until(&mut rt, &server, "the default zone", |a| a.h == 600 - 94);
         // A window of the pinned app: the minimize animation's tile is reported.
         let mut c = TestClient::connect(&socket);
         let _w = c.create_window_titled("a terminal", "foot");
@@ -142,25 +142,27 @@ fn the_icon_size_changes_the_dock_and_its_zone() {
             .object
             .clone()
             .expect("sash_settings_v1");
-        for (icon, zone) in [(89, 13 + 89 + 42), (34, 13 + 34 + 42), (55, 110)] {
+        for (icon, zone) in [(89, 13 + 89 + 26), (34, 13 + 34 + 26), (55, 94)] {
             object.set("dock.icon_size".into(), icon.to_string());
             app.roundtrip();
-            pump(&mut rt, "the new size", |rt| rt.app().dock().icon() == icon);
+            pump(&mut rt, "the new size", |rt| {
+                rt.app().dock().icon_shown() == icon
+            });
             assert_eq!(rt.app().dock().zone(), zone);
             let thickness = dock::height(icon);
             pump(&mut rt, "the dock's new thickness", |rt| {
                 rt.size(2).is_some_and(|s| s.1 == thickness as u32)
             });
             match zone {
-                144 => area_until(&mut rt, &server, "zone 144", |a| a.h == 600 - 144),
-                89 => area_until(&mut rt, &server, "zone 89", |a| a.h == 600 - 89),
-                _ => area_until(&mut rt, &server, "zone 110", |a| a.h == 600 - 110),
+                128 => area_until(&mut rt, &server, "zone 128", |a| a.h == 600 - 128),
+                73 => area_until(&mut rt, &server, "zone 73", |a| a.h == 600 - 73),
+                _ => area_until(&mut rt, &server, "zone 94", |a| a.h == 600 - 94),
             }
             dock_until(&mut rt, &server, "13 above the edge", |r| {
                 r.h == thickness && r.y + r.h == 600 - dock::MARGIN
             });
             // The window's tile, where the minimize animation goes: icon x icon, inside
-            // the dock, 21 from its edges.
+            // the dock, 13 from its edges.
             let deadline = Instant::now() + Duration::from_secs(5);
             loop {
                 let (tx, rx) = std::sync::mpsc::channel();
@@ -196,7 +198,7 @@ fn the_icon_size_changes_the_dock_and_its_zone() {
         object.set("dock.icon_size".into(), "60".into());
         app.roundtrip();
         idle(&mut rt, Duration::from_millis(50));
-        assert_eq!(rt.app().dock().icon(), dock::ICON);
+        assert_eq!(rt.app().dock().icon_shown(), dock::ICON);
     });
 }
 
@@ -215,7 +217,7 @@ fn the_dock_hides_and_the_edge_brings_it_back() {
         let mut rt = Runtime::connect(stream, Shell::new(apps(), None), |s, ctl| s.start(ctl))
             .expect("the shell");
         pump(&mut rt, "the dock", |rt| rt.size(2).is_some());
-        area_until(&mut rt, &server, "the zone", |a| a.h == 600 - 110);
+        area_until(&mut rt, &server, "the zone", |a| a.h == 600 - 94);
         // The pointer well away from the dock.
         server.on_server(|h| h.pointer_to(400.0, 200.0));
         let mut app = TestClient::from_connection(
@@ -281,7 +283,7 @@ fn the_dock_hides_and_the_edge_brings_it_back() {
         object.set("dock.autohide".into(), "off".into());
         app.roundtrip();
         pump(&mut rt, "shown", |rt| !rt.app().dock_hidden());
-        area_until(&mut rt, &server, "the zone again", |a| a.h == 600 - 110);
+        area_until(&mut rt, &server, "the zone again", |a| a.h == 600 - 94);
         pump(&mut rt, "no strip", |rt| {
             rt.app().dock_edge_surface().is_none()
         });

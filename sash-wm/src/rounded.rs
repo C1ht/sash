@@ -34,7 +34,7 @@ use crate::layout::{Edges, Rect, shape::Shape};
 
 /// The signed distance, shared by both programs (GLSL ES 1.00). `shape` is x, y, w, h;
 /// `radii` top-left, top-right, bottom-right, bottom-left.
-const SDF: &str = r#"
+pub(crate) const SDF: &str = r#"
 uniform vec4 shape;
 uniform vec4 radii;
 
@@ -48,7 +48,7 @@ float sdf(vec2 p) {
 "#;
 
 /// Precision: absolute pixel positions reach 5120 and more; mediump is not enough.
-const PRECISION: &str = r#"
+pub(crate) const PRECISION: &str = r#"
 #ifdef GL_FRAGMENT_PRECISION_HIGH
 precision highp float;
 #else

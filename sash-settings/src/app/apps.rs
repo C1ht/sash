@@ -987,11 +987,17 @@ pub(super) const PAGE: PageInfo = PageInfo::new(
     find("Apps that start by themselves", "startup autostart login"),
 ])
 .enter(enter)
+.leave(leave)
 .escape(escape)
 .dialog(dialog);
 
 fn enter(_: &mut SettingsApp, _: Page, out: &mut Reaction) {
     out.read_installed = true;
+}
+
+/// Another page opened: the uninstall question is not asked again on coming back.
+fn leave(app: &mut SettingsApp, _: Page, _: &mut Reaction) {
+    app.apps_state.ask = None;
 }
 
 /// Escape closes the uninstall question first.

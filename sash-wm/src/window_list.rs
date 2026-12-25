@@ -56,7 +56,7 @@ const GRABS: usize = 4;
 pub(crate) const STRINGS_PER_SECOND: u32 = 20;
 const STRINGS_INTERVAL: Duration = Duration::from_millis(1000 / STRINGS_PER_SECOND as u64);
 /// The version of sash_shell_v1 sash-wm offers.
-const VERSION: u32 = 26;
+const VERSION: u32 = 27;
 /// The first version with workspaces (events, requests and the workspace switcher).
 pub(crate) const WORKSPACES_SINCE: u32 = 16;
 
@@ -315,7 +315,14 @@ impl Sash {
             return State::empty();
         };
         let mut state = State::empty();
-        if self.activated_window() == Some(id) {
+        // While the dock has the keyboard (mod+T) the window that gets it back is still the
+        // one in front.
+        let front = if self.dock_has_keyboard() {
+            self.windows.focused()
+        } else {
+            self.activated_window()
+        };
+        if front == Some(id) {
             state |= State::Focused;
         }
         if layout.is_minimized(id) {
@@ -891,6 +898,11 @@ impl Dispatch<SashShellV1, ()> for Sash {
                 }
             }
             Request::ClearMenuPreviews => state.clear_menu_previews(),
+            Request::ShowDesktop => {
+                if !state.session_lock.active() && state.dragged_tile().is_none() {
+                    state.toggle_show_desktop();
+                }
+            }
             Request::SetScreenReaderKeys {
                 watch,
                 grab_all,

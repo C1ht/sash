@@ -98,6 +98,7 @@ impl Shell {
     /// Shows the current state on the dock's button (drawn only if it changed).
     pub(super) fn sync_status(&mut self, ctl: &mut Ctl) {
         let status = self.status_now();
+        self.check_battery(status.power, ctl);
         if status != self.dock().status() {
             for slot in &mut self.docks {
                 slot.dock.set_status(status);

@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 
 use sash_text::ClientText;
 
-pub use exec::Exec;
+pub use exec::{Exec, Takes};
 pub use ini::Locale;
 pub use scan::{
     FLATPAK_SYSTEM, cache_home, calculator_cache, data_dirs, data_home, flatpak_user, scan,

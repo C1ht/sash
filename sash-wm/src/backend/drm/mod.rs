@@ -20,6 +20,13 @@
 //! - Pacing (pacing.rs), per head: render only after the head's previous page flip
 //!   completed; frame callbacks and presentation-time feedback when a flip completes;
 //!   capped at the refresh rate when flips are not paced by vblank.
+//! - Start: the first frame goes straight onto the display as it was found when that is
+//!   safe, else every output is turned off first (takeover.rs). It waits a moment for the
+//!   shell, and the input devices are opened after it (startup.rs); the login screen's
+//!   before it.
+//! - A start behind the login screen (waiting.rs, handover.rs): everything that needs no
+//!   display is done while its last picture is still up; the heads are made once our
+//!   session is in front. The login screen's own end: `greeter.rs`, `login_is_over`.
 //! - Session pause and resume (session.rs): stop rendering, give up input and the
 //!   device; take them back, reset the device state, redraw every head.
 //! - Input (input.rs): libinput with fixed defaults; the keymap follows XKB_DEFAULT_*.
@@ -41,15 +48,21 @@
 //! modeset, as a reconnect does. Coming back to the session from another VT counts as
 //! input.
 
+mod guard;
 mod heads;
 mod input;
 mod mode;
 mod pacing;
 mod recheck;
 mod session;
+mod startup;
+mod takeover;
+mod taking;
+mod waiting;
 
 use std::{
-    cell::{Cell, RefCell},
+    cell::{Cell, RefCell, RefMut},
+    collections::BTreeMap,
     error::Error,
     path::{Path, PathBuf},
     rc::{Rc, Weak},
@@ -98,9 +111,14 @@ use smithay::{
 };
 
 use self::{
+    guard::Guard,
     mode::{ConnectorInfo, ModeInfo},
     pacing::{Next, Pacer},
     session::{SessionTracker, Step},
+    startup::Startup,
+    takeover::{Found, Ours, Plane, Start},
+    taking::{FirstFlip, Taken},
+    waiting::Turn,
 };
 use super::recovery::{self, Failure, Recovery, Watchdog};
 #[cfg(debug_assertions)]
@@ -116,7 +134,9 @@ use crate::{
 
 #[cfg(debug_assertions)]
 pub use self::mode::ModeRequest;
-pub use self::mode::physical_size_known;
+pub use self::{mode::physical_size_known, startup::Picture};
+#[cfg(test)]
+pub use taking::tell;
 
 /// Start options of the DRM backend.
 #[derive(Debug, Default)]
@@ -140,18 +160,29 @@ type Compositor = DrmCompositor<
 
 /// The device: what every head shares.
 struct Drm {
-    #[expect(
-        dead_code,
-        reason = "keeps the seat session open while the backend runs"
-    )]
+    /// Open while the backend runs; the input devices are opened through it.
     session: LibSeatSession,
+    seat: String,
     device: DrmDevice,
     /// For the compositors of heads added later (hotplug).
     gbm: GbmDevice<DrmDeviceFd>,
     /// The displays driven, by connector id (the first one at startup is the primary).
     heads: Vec<Head>,
     renderer: GlesRenderer,
-    libinput: Libinput,
+    /// None until the input devices are opened, after the first frame (startup.rs).
+    libinput: Option<Libinput>,
+    startup: Startup,
+    /// The first frame on a display taken over without a reset (takeover.rs, taking.rs).
+    first: FirstFlip,
+    /// Ends sash-wm if it hangs before its keyboard works (guard.rs).
+    guard: Option<Guard>,
+    /// The start's timer is over (`arm_hold`): the event loop has drawn, or tried to.
+    hold_over: bool,
+    options: Options,
+    /// Our session is not in front yet, and there are no heads (waiting.rs).
+    waiting: Option<Waiting>,
+    /// The displays found at the start, for the heads made after waiting.
+    planned: Vec<Planned>,
     tracker: SessionTracker,
     devices: input::Devices<smithay::reexports::input::Device>,
     arrow: MemoryRenderBuffer,
@@ -179,6 +210,26 @@ struct Drm {
     #[cfg(debug_assertions)]
     faults: mode::ModeFaults,
 }
+
+/// What the start goes on with once the display is ours.
+struct Waiting {
+    /// One per planned head, in the same order; then those of displays that went.
+    outputs: Vec<Output>,
+    /// The display under the login screen's last picture (takeover.rs, `handed_over`).
+    before: Option<Found>,
+    turn: Turn,
+    /// The timer that asks for DRM master again is armed.
+    asking: bool,
+    /// The device changed meanwhile: the connectors are checked once it is ours. (logind
+    /// causes such an event on every VT switch, so it says nothing by itself.)
+    recheck: bool,
+    /// It could not be taken as planned: everything is turned off first (taking.rs).
+    reset: bool,
+}
+
+/// How long the first page flip onto the login screen's picture may take before the
+/// display is turned off and on after all (PROPOSAL; sash-dm waits 2 s for the desktop).
+const FIRST_FLIP: Duration = Duration::from_millis(500);
 
 /// One display: a connector, its CRTC (in the compositor) and its output.
 struct Head {
@@ -644,6 +695,233 @@ fn prop<H: smithay::reexports::drm::control::ResourceHandle>(
     Err(format!("no {name} property"))
 }
 
+/// Every property of a DRM object with its raw value.
+fn values<H: smithay::reexports::drm::control::ResourceHandle>(
+    device: &DrmDevice,
+    handle: H,
+) -> Result<BTreeMap<String, u64>, String> {
+    let props = device
+        .get_properties(handle)
+        .map_err(|e| format!("properties: {e}"))?;
+    let (ids, raw) = props.as_props_and_values();
+    ids.iter()
+        .zip(raw)
+        .map(|(&id, &value)| {
+            let info = device
+                .get_property(id)
+                .map_err(|e| format!("a property: {e}"))?;
+            Ok((info.name().to_string_lossy().into_owned(), value))
+        })
+        .collect()
+}
+
+/// The value of the property `name`, which every atomic driver has.
+fn value(of: &BTreeMap<String, u64>, name: &str) -> Result<u64, String> {
+    of.get(name)
+        .copied()
+        .ok_or_else(|| format!("no {name} property"))
+}
+
+/// The display as it is now, for takeover.rs. Only read.
+fn look_at_display(
+    device: &DrmDevice,
+    (connector, crtc): (connector::Handle, crtc::Handle),
+    mode: &Mode,
+) -> Result<Found, String> {
+    let mut found = Found::default();
+    let resources = device
+        .resource_handles()
+        .map_err(|e| format!("resources: {e}"))?;
+    let mut crtc_values = BTreeMap::new();
+    for &c in resources.crtcs() {
+        let of = values(device, c)?;
+        if value(&of, "ACTIVE")? != 0 {
+            found.lit.push(u32::from(c));
+        }
+        if c == crtc {
+            crtc_values = of;
+        }
+    }
+    let mut connector_values = BTreeMap::new();
+    for &c in resources.connectors() {
+        let of = values(device, c)?;
+        let on = value(&of, "CRTC_ID")?;
+        if on != 0 {
+            found.routed.push((u32::from(c), on as u32));
+        }
+        if c == connector {
+            connector_values = of;
+        }
+    }
+    for plane in device.plane_handles().map_err(|e| format!("planes: {e}"))? {
+        let of = values(device, plane)?;
+        let on = value(&of, "CRTC_ID")?;
+        let picture = value(&of, "FB_ID")? as u32;
+        if on != 0 || picture != 0 {
+            found.planes.push(Plane {
+                id: u32::from(plane),
+                crtc: on as u32,
+                // The kernel's DRM_PLANE_TYPE_PRIMARY.
+                primary: value(&of, "type")? == 1,
+                picture,
+            });
+        }
+    }
+    let running = device
+        .get_crtc(crtc)
+        .map_err(|e| format!("the CRTC: {e}"))?
+        .mode();
+    found.same_mode = running
+        .as_ref()
+        .is_some_and(|m| same_timings(m, mode) && m.flags() == mode.flags());
+    found.leftover = takeover::leftover(&crtc_values, &connector_values);
+    tracing::info!(
+        found = running.as_ref().map(mode_name),
+        wanted = mode_name(mode),
+        same = found.same_mode,
+        "the display's mode at start"
+    );
+    Ok(found)
+}
+
+/// One TEST_ONLY commit of our mode on our CRTC without leave to do a modeset: whether
+/// the driver, too, sees nothing to change. Nothing is committed.
+fn flip_test(
+    device: &DrmDevice,
+    (connector, crtc): (connector::Handle, crtc::Handle),
+    mode: &Mode,
+) -> Result<(), String> {
+    use smithay::reexports::drm::control::{
+        AtomicCommitFlags, atomic::AtomicModeReq, property::Value,
+    };
+    let blob = device
+        .create_property_blob(mode)
+        .map_err(|e| format!("mode blob: {e}"))?;
+    let result = (|| {
+        let mut req = AtomicModeReq::new();
+        let on = Value::CRTC(Some(crtc));
+        req.add_property(connector, prop(device, connector, "CRTC_ID")?, on);
+        req.add_property(crtc, prop(device, crtc, "MODE_ID")?, blob);
+        let active = Value::Boolean(true);
+        req.add_property(crtc, prop(device, crtc, "ACTIVE")?, active);
+        device
+            .atomic_commit(AtomicCommitFlags::TEST_ONLY, req)
+            .map_err(|e| format!("test commit without a modeset refused: {e}"))
+    })();
+    if let Value::Blob(id) = blob {
+        let _ = device.destroy_property_blob(id);
+    }
+    result
+}
+
+/// How the one head's first frame takes the display over (takeover.rs). Whatever cannot
+/// be read or is refused means the reset.
+fn take_over(
+    device: &DrmDevice,
+    head: &Planned,
+    surface: &DrmSurface,
+    mode: &Mode,
+    before: Option<&Found>,
+) -> Start {
+    if !device.is_atomic() {
+        return Start::Reset("the driver has no atomic modesetting");
+    }
+    let path = (head.probed.handle, head.crtc);
+    let ours = Ours {
+        connector: u32::from(path.0),
+        crtc: u32::from(path.1),
+        plane: u32::from(surface.plane()),
+    };
+    let interface = head.probed.info.interface();
+    let found = match look_at_display(device, path, mode) {
+        // The kernel sets link-status on DisplayPort only (a laptop's panel included).
+        Ok(found) => Found {
+            link_told: matches!(
+                interface,
+                connector::Interface::DisplayPort | connector::Interface::EmbeddedDisplayPort
+            ),
+            ..found
+        },
+        Err(err) => {
+            tracing::warn!(err, "the display's state could not be read");
+            return Start::Reset("the display's state could not be read");
+        }
+    };
+    let found = Found {
+        handed_over: before.is_some_and(|before| takeover::handed_over(before, &found, ours)),
+        ..found
+    };
+    tracing::debug!(?before, ?found, ?ours, "the display as it was found");
+    let start = takeover::choose(&found, ours);
+    if start == Start::Flip
+        && let Err(err) = flip_test(device, path, mode)
+    {
+        tracing::warn!(err, "the display's mode cannot be kept");
+        return Start::Reset("the driver wants a modeset for the mode that runs");
+    }
+    start
+}
+
+/// The display while the login screen is in front, for `takeover::handed_over`. Reading
+/// needs no DRM master.
+fn look_before(device: &DrmDevice, head: &Planned) -> Option<Found> {
+    look_at_display(device, (head.probed.handle, head.crtc), &head.candidates[0])
+        .inspect_err(|err| tracing::warn!(err, "the display's state could not be read"))
+        .ok()
+}
+
+/// Whether this process is DRM master. An ioctl only the master may use, with nothing to
+/// find: it authenticates our own descriptor, which logind opened as root, so it already
+/// is.
+#[expect(deprecated, reason = "asked for its answer, not to render")]
+fn is_master(device: &DrmDevice) -> bool {
+    use smithay::reexports::drm::Device;
+    let asked = device
+        .generate_auth_token()
+        .and_then(|token| device.authenticate_auth_token(token));
+    !asked.is_err_and(|err| master_gone(&err))
+}
+
+/// A step of the start, for measuring it: the time since sash-wm's main, and how long the
+/// step took if it is known.
+fn log_step(state: &Sash, step: &'static str, took: Option<Duration>) {
+    tracing::info!(
+        at_ms = state.started.elapsed().as_millis() as u64,
+        took_ms = took.map(|t| t.as_millis() as u64),
+        step,
+        "start-up"
+    );
+}
+
+/// What everything is drawn with, on the device's descriptor.
+fn rendering(
+    fd: &DrmDeviceFd,
+) -> Result<(GbmDevice<DrmDeviceFd>, EGLDisplay, GlesRenderer), String> {
+    let gbm = GbmDevice::new(fd.clone()).map_err(|err| format!("GBM device: {err}"))?;
+    // Safety: the display and context live as long as the renderer that owns them.
+    let display = unsafe { EGLDisplay::new(gbm.clone()) }.map_err(|err| format!("EGL: {err}"))?;
+    let context = EGLContext::new(&display).map_err(|err| format!("EGL context: {err}"))?;
+    let renderer =
+        unsafe { GlesRenderer::new(context) }.map_err(|err| format!("GLES renderer: {err}"))?;
+    Ok((gbm, display, renderer))
+}
+
+/// Our session was just brought to the front; DRM master may come a moment later
+/// (waiting.rs has the rule).
+fn wait_for_master(device: &DrmDevice) -> Result<(), String> {
+    let mut turn = Turn::default();
+    turn.activated(now());
+    loop {
+        match turn.next(now(), || is_master(device)) {
+            waiting::Next::Take => return Ok(()),
+            waiting::Next::Wait | waiting::Next::AskAgain => std::thread::sleep(waiting::ASK),
+            waiting::Next::GiveUp => {
+                return Err("the display was not given to this session".into());
+            }
+        }
+    }
+}
+
 /// Starts the DRM backend. Any error before the event loop runs drops what was opened
 /// (the device and session are released) and is returned with a message.
 pub fn start(
@@ -652,9 +930,24 @@ pub fn start(
     redraw_requests: PingSource,
     options: Options,
 ) -> Result<(), Box<dyn Error>> {
+    let guard = state.handover.as_ref().and_then(|_| {
+        let guard = Guard::start();
+        if guard.is_none() {
+            tracing::warn!("nothing ends a start that hangs: the terminal is not known");
+        }
+        guard
+    });
     let (mut session, session_events) = LibSeatSession::new()
         .map_err(|err| format!("could not open a seat session (libseat): {err}"))?;
-    let session_events = wait_until_active(&session, session_events)?;
+    // The login screen is still in front (handover.rs): what needs no display is done
+    // meanwhile (waiting.rs).
+    let mut waits = state.handover.is_some() && !session.is_active();
+    let mut session_events = Some(if waits {
+        tracing::info!("starting while the login screen is in front");
+        session_events
+    } else {
+        wait_until_active(&session, session_events, Some(SESSION_WAIT))?
+    });
     let seat = session.seat();
     let path = choose_gpu(&seat)?;
     tracing::info!(seat, gpu = %path.display(), "DRM backend");
@@ -670,12 +963,27 @@ pub fn start(
     // its test commit.
     let (mut device, device_events) =
         DrmDevice::new(fd.clone(), false).map_err(|err| format!("DRM device: {err}"))?;
-    let gbm = GbmDevice::new(fd.clone()).map_err(|err| format!("GBM device: {err}"))?;
-    // Safety: the display and context live as long as the renderer that owns them.
-    let display = unsafe { EGLDisplay::new(gbm.clone()) }.map_err(|err| format!("EGL: {err}"))?;
-    let context = EGLContext::new(&display).map_err(|err| format!("EGL context: {err}"))?;
-    let mut renderer =
-        unsafe { GlesRenderer::new(context) }.map_err(|err| format!("GLES renderer: {err}"))?;
+    if waits {
+        // Not ours yet: nothing of Smithay's may commit, also when it is dropped.
+        device.pause();
+    }
+    // Refused behind the login screen: perhaps only because we are not in front (a driver
+    // that wants more than the descriptor logind gave us). The start of before the
+    // handover, then, however long that takes.
+    let in_front = || {
+        let events = session_events.take().ok_or("no session events")?;
+        let events = wait_until_active(&session, events, None).map_err(|err| err.to_string())?;
+        session_events = Some(events);
+        wait_for_master(&device)?;
+        device
+            .activate(false)
+            .map_err(|err| format!("the DRM device could not be taken: {err}"))
+    };
+    let (gbm, display, mut renderer) =
+        taking::prepare(&mut waits, || rendering(&fd), in_front).inspect_err(|_| device.pause())?;
+    let session_events = session_events.ok_or("no session events")?;
+
+    log_step(state, "GPU ready", None);
 
     // The kept modes (Settings, step S3 and M2.4).
     let kept = options
@@ -685,104 +993,27 @@ pub fn start(
         .map(|p| crate::settings::load(&p))
         .unwrap_or_default();
     let planned = plan_heads(&device, &options, &kept)?;
-    let mut surfaces = Vec::new();
     for p in &planned {
-        let name = connector_name(&p.probed.info);
-        let size_mm = p.probed.info.size().unwrap_or((0, 0));
         tracing::info!(
-            connector = name,
-            size_mm = ?size_mm,
+            connector = connector_name(&p.probed.info),
+            size_mm = ?p.probed.info.size().unwrap_or((0, 0)),
             candidates = ?p.candidates.iter().map(mode_name).collect::<Vec<_>>(),
             "mode candidates"
         );
-        let surface = device
-            .create_surface(p.crtc, p.candidates[0], &[p.probed.handle])
-            .map_err(|err| format!("DRM surface on {name}: {err}"))?;
-        surfaces.push(surface);
     }
     #[cfg(debug_assertions)]
     let faults = mode_faults_from_env()?;
-    let several = planned.len() > 1;
-    let mut combined_tests = true;
-    let candidates: Vec<Vec<Mode>> = planned.iter().map(|p| p.candidates.clone()).collect();
-    #[cfg(debug_assertions)]
-    let names: Vec<String> = planned
-        .iter()
-        .map(|p| connector_name(&p.probed.info))
-        .collect();
-    let chosen = heads::choose_together(&candidates, mode_name, |i, chosen| {
-        let mode = chosen[i].expect("the candidate under test");
+    let (mut lit, mut combined_tests, mut first) = (Vec::new(), true, FirstFlip::default());
+    if !waits {
         #[cfg(debug_assertions)]
-        injected_fault(&faults, &names[i], &mode)?;
-        surfaces[i].use_mode(mode).map_err(|err| err.to_string())?;
-        if !several {
-            return Ok::<(), String>(());
-        }
-        let lit: Vec<TestHead> = chosen
-            .iter()
-            .enumerate()
-            .filter_map(|(j, m)| {
-                m.map(|mode| TestHead {
-                    connector: planned[j].probed.handle,
-                    crtc: planned[j].crtc,
-                    mode,
-                })
-            })
-            .collect();
-        if lit.len() == 1 && combined_tests {
-            // Whether the driver takes the combined commit at all: with one head that
-            // passed on its own it must pass.
-            if let Err(err) = combined_test(&device, &lit) {
-                tracing::warn!(
-                    reason = err,
-                    "combined test commits do not work on this driver; each display is tested on its own"
-                );
-                combined_tests = false;
-            }
-            return Ok(());
-        }
-        if combined_tests {
-            combined_test(&device, &lit)?;
-        }
-        Ok(())
-    });
-    if chosen.iter().all(Option::is_none) {
-        // Nothing was committed. Pausing the device first makes dropping the surfaces
-        // and the device commit nothing either: the display stays as it was.
-        device.pause();
-        drop(surfaces);
-        let name = connector_name(&planned[0].probed.info);
-        return Err(if several {
-            format!(
-                "no mode of any display passed its test commit ({} displays, see the log); \
-                 the displays were left untouched",
-                planned.len()
-            )
-        } else {
-            format!(
-                "no mode of {name} passed its test commit ({} tried, see the log); the \
-                 display was left untouched",
-                planned[0].candidates.len()
-            )
-        }
-        .into());
+        let fault = |name: &str, mode: &Mode| injected_fault(&faults, name, mode);
+        #[cfg(not(debug_assertions))]
+        let fault = |_: &str, _: &Mode| Ok(());
+        (lit, combined_tests) = choose_heads(&mut device, &planned, &fault)?;
+        let how = take_display(&mut device, &planned, &lit, None)?;
+        first = FirstFlip::new(how, false);
     }
-    // The heads left dark go before the reset (whatever their surfaces commit when
-    // dropped, the reset turns off anyway).
-    let mut lit: Vec<(Planned, DrmSurface, Mode)> = Vec::new();
-    for ((p, surface), mode) in planned.into_iter().zip(surfaces).zip(chosen) {
-        match mode {
-            Some(mode) => lit.push((p, surface, mode)),
-            None => tracing::warn!(
-                connector = connector_name(&p.probed.info),
-                "no mode passed beside the other displays; this one stays dark"
-            ),
-        }
-    }
-    // A mode passed: now every output is turned off, and only ours come back.
-    device
-        .reset_state()
-        .map_err(|err| format!("DRM state reset: {err}"))?;
+    log_step(state, "display checked", None);
     // sash-wm draws the arrow here (cursor plane or composited).
     state.draws_named_cursor = true;
     // The theme's default shape is loaded at startup; every other one on first use.
@@ -795,62 +1026,48 @@ pub fn start(
     }
     let renderer_formats = renderer.egl_context().dmabuf_render_formats().clone();
     let mut heads = Vec::new();
-    let mut infos = Vec::new();
-    for (p, surface, drm_mode) in lit {
-        let name = connector_name(&p.probed.info);
-        if let Err(err) = surface.use_vrr(false) {
-            tracing::debug!(%err, "VRR could not be turned off (no VRR property?)");
-        }
-        tracing::info!(
-            connector = name,
-            mode = mode_name(&drm_mode),
-            timings = ?drm_mode,
-            "output"
-        );
-        let size_mm = p.probed.info.size().unwrap_or((0, 0));
-        state.monitor.set_saved(&name);
-        let output = output::create_physical(
-            state,
-            &name,
-            (size_mm.0 as i32, size_mm.1 as i32),
-            drm_mode.into(),
-            u32::from(p.probed.handle),
-        );
-        // Its scale (debug builds: SASH_DEBUG_SCALE) and the layout on its logical
-        // size; the kept scale is applied with the settings, before any client connects.
-        if let Some(m) = state.windows.monitor_of_output(&output) {
-            state.set_monitor_scale(m, output::chosen_scale(1.0));
-        }
-        let compositor = new_compositor(&output, surface, &gbm, renderer_formats.clone(), &device)
-            .map_err(|err| format!("DRM compositor on {name}: {err}"))?;
-        heads.push(Head::new(
-            p.probed.handle,
-            name,
-            drm_mode,
-            compositor,
-            output,
-            size_mm,
-        ));
-        infos.push(p.probed.info);
+    for (i, surface, mode) in lit {
+        let output = make_output(state, &planned[i], mode);
+        let formats = renderer_formats.clone();
+        let head = make_head(&planned[i], surface, mode, output, &gbm, formats, &device)?;
+        heads.push(head);
     }
+    let waiting = waits.then(|| {
+        // Every display gets its output with the mode tried first, so the shell can draw.
+        let outputs = planned
+            .iter()
+            .map(|p| make_output(state, p, p.candidates[0]))
+            .collect();
+        let before = planned.first().and_then(|p| look_before(&device, p));
+        Waiting {
+            outputs,
+            before,
+            turn: Turn::default(),
+            asking: false,
+            recheck: false,
+            reset: false,
+        }
+    });
 
     let dmabuf_offer = dmabuf::offer(&mut renderer);
     state.enable_presentation();
 
-    let mut libinput = Libinput::new_with_udev(LibinputSessionInterface::from(session.clone()));
-    libinput
-        .udev_assign_seat(&seat)
-        .map_err(|()| format!("libinput could not use seat {seat}"))?;
-    let input_backend = LibinputInputBackend::new(libinput.clone());
-
     let drm = Rc::new_cyclic(|this| {
         RefCell::new(Drm {
             session: session.clone(),
+            seat: seat.clone(),
             device,
             gbm,
             heads,
             renderer,
-            libinput,
+            libinput: None,
+            startup: Startup::new(now(), first.taken_over()),
+            first,
+            guard,
+            hold_over: false,
+            options,
+            waiting,
+            planned,
             tracker: SessionTracker::default(),
             devices: input::Devices::default(),
             arrow: render::arrow_buffer(),
@@ -870,13 +1087,11 @@ pub fn start(
     });
     // Each monitor's modes (display_mode.rs): offered to Settings; a chosen one is
     // applied here.
-    for (h, info) in infos.iter().enumerate() {
-        drm.borrow_mut().settings_learn(h, info, state);
-    }
+    drm.borrow_mut().settings_learn_all(state);
     let drm_for_modes = Rc::downgrade(&drm);
     state.monitor.set_mode = Some(Box::new(move |state, name, change| {
         let drm = drm_for_modes.upgrade()?;
-        let mut drm = drm.borrow_mut();
+        let mut drm = free(&drm, "a mode")?;
         drm.change_mode(name, change, state)
     }));
     // Night light (night_light.rs): the warmth goes on every CRTC's ramp.
@@ -885,7 +1100,9 @@ pub fn start(
         let Some(drm) = drm_for_gamma.upgrade() else {
             return false;
         };
-        let mut drm = drm.borrow_mut();
+        let Some(mut drm) = free(&drm, "the night light") else {
+            return true;
+        };
         let mut any = false;
         for h in 0..drm.heads.len() {
             drm.heads[h].gamma.wanted = wanted;
@@ -899,6 +1116,9 @@ pub fn start(
     state.brightness.set = Some(Box::new(move |name, percent| {
         let drm = drm_for_dim.upgrade()?;
         let mut drm = drm.try_borrow_mut().ok()?;
+        if drm.waiting.is_some() {
+            return None;
+        }
         let Some(h) = drm.heads.iter().position(|head| head.name == name) else {
             return Some(false);
         };
@@ -907,24 +1127,27 @@ pub fn start(
     }));
     // The screen's power (idle.rs): off for idleness, on at the next input.
     let drm_for_screen = Rc::downgrade(&drm);
-    state.idle.set_screen = Some(Box::new(move |state, off| match drm_for_screen.upgrade() {
-        Some(drm) => drm.borrow_mut().set_screen_off(off, state),
-        None => false,
+    state.idle.set_screen = Some(Box::new(move |state, off| {
+        drm_for_screen.upgrade().is_some_and(|drm| {
+            free(&drm, "the screen's power").is_some_and(|mut drm| drm.set_screen_off(off, state))
+        })
     }));
     // The pointer settings (settings.rs) reach every libinput device.
     let drm_for_settings = Rc::downgrade(&drm);
     state.input_settings = Some(Box::new(move |settings| {
-        if let Some(drm) = drm_for_settings.upgrade() {
-            drm.borrow_mut().devices.set(*settings);
+        if let Some(drm) = drm_for_settings.upgrade()
+            && let Some(mut drm) = free(&drm, "the input settings")
+        {
+            drm.devices.set(*settings);
         }
     }));
 
     // The login screen's end (greeter.rs).
     let drm_for_leaving = Rc::downgrade(&drm);
     state.leave_display = Some(Box::new(move || {
-        if let Some(drm) = drm_for_leaving.upgrade() {
-            drm.borrow_mut().leave_display();
-        }
+        drm_for_leaving
+            .upgrade()
+            .is_some_and(|drm| drm.borrow_mut().leave_display())
     }));
 
     // Explicit sync on the device the clients' buffers are imported on (syncobj.rs).
@@ -936,8 +1159,8 @@ pub fn start(
             main_device,
             formats,
             Box::new(move |buffer| {
-                let mut drm = for_imports.borrow_mut();
-                drm.renderer.import_dmabuf(buffer, None).is_ok()
+                free(&for_imports, "a buffer")
+                    .is_some_and(|mut drm| drm.renderer.import_dmabuf(buffer, None).is_ok())
             }),
         );
     }
@@ -955,7 +1178,6 @@ pub fn start(
         redraw_requests,
         session_events,
         device_events,
-        input_backend,
     )?;
     match UdevBackend::new(&seat) {
         Ok(udev) => {
@@ -967,9 +1189,8 @@ pub fn start(
                     let mut drm = for_udev.borrow_mut();
                     if let UdevEvent::Changed { device_id } = event
                         && device_id == drm.device.device_id()
-                        && let Some(at) = drm.recheck.changed(now())
                     {
-                        drm.arm_recheck(at, &mut server.state);
+                        drm.device_changed(&mut server.state);
                     }
                 })
                 .map_err(|err| err.error)?;
@@ -977,15 +1198,254 @@ pub fn start(
         Err(err) => tracing::warn!(%err, "no udev monitor; a disconnect is not noticed"),
     }
 
-    // The first frames; the ramps follow their page flips.
-    {
-        let mut drm = drm.borrow_mut();
-        for h in 0..drm.heads.len() {
-            drm.render(h, state);
+    if waits {
+        start_waiting(&drm, state)?;
+    } else {
+        // The first frames; the ramps follow their page flips. A frame that waits for the
+        // shell is drawn when it is there; the timer ends the wait, and the input devices'.
+        {
+            let mut drm = drm.borrow_mut();
+            drm.startup = Startup::new(now(), first.taken_over());
+            for h in 0..drm.heads.len() {
+                drm.render(h, state);
+            }
+        }
+        if state.greeter.is_some() || state.handover.is_some() {
+            // The login screen loads meanwhile, and is served only after this. After one
+            // the terminal's own keyboard is off: no key works before this either.
+            drm.borrow_mut().startup.input_first();
+            open_input(&drm, state);
+            drm.borrow_mut().startup.wait_from(now());
+        }
+        arm_hold(&drm, state)?;
+        if let Some(handover) = &mut state.handover {
+            // Our session is in front already: nothing was waited for.
+            handover.ready();
         }
     }
     state.update_night_light();
+    log_step(state, "backend ready", None);
     Ok(())
+}
+
+/// The backend, for a call from the compositor's state. None (and an error in the log) if
+/// the backend is what called the state: a bug, but not one to end the session for.
+fn free<'a>(drm: &'a RefCell<Drm>, what: &'static str) -> Option<RefMut<'a, Drm>> {
+    let free = drm.try_borrow_mut();
+    if free.is_err() {
+        tracing::error!(what, "asked of the backend while it was busy; left out");
+    }
+    free.ok()
+}
+
+/// Ends the first frame's wait for the shell, and the input devices' for the desktop
+/// (startup.rs).
+fn arm_hold(drm: &Rc<RefCell<Drm>>, state: &mut Sash) -> Result<(), Box<dyn Error>> {
+    let for_start = Rc::downgrade(drm);
+    state
+        .loop_handle
+        .insert_source(Timer::from_duration(startup::HOLD), move |_, _, server| {
+            if let Some(drm) = for_start.upgrade() {
+                let mut drm = drm.borrow_mut();
+                if drm.startup.is_holding() {
+                    for h in 0..drm.heads.len() {
+                        drm.render(h, &mut server.state);
+                    }
+                }
+                drm.want_input(&mut server.state);
+                drm.hold_over = true;
+                drm.keyboard_works();
+            }
+            TimeoutAction::Drop
+        })
+        .map_err(|err| err.error)?;
+    Ok(())
+}
+
+/// The heads that can be lit: for each, its place in `planned`, its surface and the mode
+/// that passed.
+type Lit = Vec<(usize, DrmSurface, Mode)>;
+
+/// The mode of every planned head, by test commits (heads.rs), and whether the driver
+/// takes combined ones. `fault` is the fault injection of debug builds. Nothing is
+/// committed; if no mode of any head passes, the display stays as it was.
+fn choose_heads(
+    device: &mut DrmDevice,
+    planned: &[Planned],
+    fault: &dyn Fn(&str, &Mode) -> Result<(), String>,
+) -> Result<(Lit, bool), String> {
+    let mut surfaces = Vec::new();
+    for p in planned {
+        match device.create_surface(p.crtc, p.candidates[0], &[p.probed.handle]) {
+            Ok(surface) => surfaces.push(surface),
+            Err(err) => {
+                // Nothing was committed, and nothing is when the others are dropped.
+                device.pause();
+                let name = connector_name(&p.probed.info);
+                return Err(format!("DRM surface on {name}: {err}"));
+            }
+        }
+    }
+    let several = planned.len() > 1;
+    let mut combined_tests = true;
+    let candidates: Vec<Vec<Mode>> = planned.iter().map(|p| p.candidates.clone()).collect();
+    let names: Vec<String> = planned
+        .iter()
+        .map(|p| connector_name(&p.probed.info))
+        .collect();
+    let chosen = heads::choose_together(&candidates, mode_name, |i, chosen| {
+        let mode = chosen[i].expect("the candidate under test");
+        fault(&names[i], &mode)?;
+        surfaces[i].use_mode(mode).map_err(|err| err.to_string())?;
+        if !several {
+            return Ok::<(), String>(());
+        }
+        let lit: Vec<TestHead> = chosen
+            .iter()
+            .enumerate()
+            .filter_map(|(j, m)| {
+                m.map(|mode| TestHead {
+                    connector: planned[j].probed.handle,
+                    crtc: planned[j].crtc,
+                    mode,
+                })
+            })
+            .collect();
+        if lit.len() == 1 && combined_tests {
+            // Whether the driver takes the combined commit at all: with one head that
+            // passed on its own it must pass.
+            if let Err(err) = combined_test(device, &lit) {
+                tracing::warn!(
+                    reason = err,
+                    "combined test commits do not work on this driver; each display is tested on its own"
+                );
+                combined_tests = false;
+            }
+            return Ok(());
+        }
+        if combined_tests {
+            combined_test(device, &lit)?;
+        }
+        Ok(())
+    });
+    if chosen.iter().all(Option::is_none) {
+        // Nothing was committed. Pausing the device first makes dropping the surfaces
+        // and the device commit nothing either: the display stays as it was.
+        device.pause();
+        drop(surfaces);
+        let name = &names[0];
+        return Err(if several {
+            format!(
+                "no mode of any display passed its test commit ({} displays, see the log); \
+                 the displays were left untouched",
+                planned.len()
+            )
+        } else {
+            format!(
+                "no mode of {name} passed its test commit ({} tried, see the log); the \
+                 display was left untouched",
+                planned[0].candidates.len()
+            )
+        });
+    }
+    // The heads left dark go before the reset (whatever their surfaces commit when
+    // dropped, the reset turns off anyway).
+    let mut lit = Lit::new();
+    for (i, (surface, mode)) in surfaces.into_iter().zip(chosen).enumerate() {
+        match mode {
+            Some(mode) => lit.push((i, surface, mode)),
+            None => tracing::warn!(
+                connector = names[i],
+                "no mode passed beside the other displays; this one stays dark"
+            ),
+        }
+    }
+    Ok((lit, combined_tests))
+}
+
+/// Takes the display over, once a mode passed. Unless the first frame can go straight
+/// onto what the display shows (one display only), every output is turned off now, and
+/// only ours come back. `before`: the display as it was while the login screen was in
+/// front.
+fn take_display(
+    device: &mut DrmDevice,
+    planned: &[Planned],
+    lit: &Lit,
+    before: Option<&Found>,
+) -> Result<Start, String> {
+    let how = match lit.as_slice() {
+        [(i, surface, mode)] if planned.len() == 1 => {
+            take_over(device, &planned[*i], surface, mode, before)
+        }
+        _ => Start::Reset("several displays"),
+    };
+    if let Start::Reset(why) = how {
+        return reset_display(device, why);
+    }
+    tracing::info!(?how, why = how.why(), "taking the display over");
+    Ok(how)
+}
+
+/// Every output is turned off, and only ours come back.
+fn reset_display(device: &mut DrmDevice, why: &'static str) -> Result<Start, String> {
+    tracing::info!(why, "taking the display over: everything off first");
+    device
+        .reset_state()
+        .map_err(|err| format!("DRM state reset: {err}"))?;
+    Ok(Start::Reset(why))
+}
+
+/// The output clients see for a planned head, at `mode`.
+fn make_output(state: &mut Sash, p: &Planned, mode: Mode) -> Output {
+    let name = connector_name(&p.probed.info);
+    let size_mm = p.probed.info.size().unwrap_or((0, 0));
+    state.monitor.set_saved(&name);
+    let output = output::create_physical(
+        state,
+        &name,
+        (size_mm.0 as i32, size_mm.1 as i32),
+        mode.into(),
+        u32::from(p.probed.handle),
+    );
+    // Its scale (debug builds: SASH_DEBUG_SCALE) and the layout on its logical
+    // size; the kept scale is applied with the settings, before any client connects.
+    if let Some(m) = state.windows.monitor_of_output(&output) {
+        state.set_monitor_scale(m, output::chosen_scale(1.0));
+    }
+    output
+}
+
+/// A planned head at the mode that passed, drawing on `surface`.
+fn make_head(
+    p: &Planned,
+    surface: DrmSurface,
+    mode: Mode,
+    output: Output,
+    gbm: &GbmDevice<DrmDeviceFd>,
+    formats: smithay::backend::allocator::format::FormatSet,
+    device: &DrmDevice,
+) -> Result<Head, String> {
+    let name = connector_name(&p.probed.info);
+    if let Err(err) = surface.use_vrr(false) {
+        tracing::debug!(%err, "VRR could not be turned off (no VRR property?)");
+    }
+    tracing::info!(
+        connector = name,
+        mode = mode_name(&mode),
+        timings = ?mode,
+        "output"
+    );
+    let compositor = new_compositor(&output, surface, gbm, formats, device)
+        .map_err(|err| format!("DRM compositor on {name}: {err}"))?;
+    let size_mm = p.probed.info.size().unwrap_or((0, 0));
+    Ok(Head::new(
+        p.probed.handle,
+        name,
+        mode,
+        compositor,
+        output,
+        size_mm,
+    ))
 }
 
 /// A head's compositor on its surface.
@@ -1094,12 +1554,28 @@ fn same_timings(a: &Mode, b: &Mode) -> bool {
 /// How long sash-wm waits for its session to become the active one.
 const SESSION_WAIT: Duration = Duration::from_secs(10);
 
+/// Whether one of the signals that end sash-wm came. They are blocked and only read by
+/// the event loop (main.rs), which does not run yet.
+fn told_to_end() -> bool {
+    use nix::libc;
+    // SAFETY: `sigpending` fills the set in; an all-zero one is valid to start with.
+    unsafe {
+        let mut set: libc::sigset_t = std::mem::zeroed();
+        libc::sigpending(&mut set) == 0
+            && [libc::SIGTERM, libc::SIGINT, libc::SIGHUP]
+                .iter()
+                .any(|signal| libc::sigismember(&set, *signal) == 1)
+    }
+}
+
 /// Waits until the session is the active one on its seat (its VT is in front). Started
 /// on a VT that is not in front yet, sash-wm must not touch the GPU before: it would not
-/// be DRM master. Returns the notifier for the main event loop.
+/// be DRM master. Returns the notifier for the main event loop. `limit`: None waits for as
+/// long as it takes, or until sash-wm is told to end.
 fn wait_until_active(
     session: &LibSeatSession,
     notifier: LibSeatSessionNotifier,
+    limit: Option<Duration>,
 ) -> Result<LibSeatSessionNotifier, Box<dyn Error>> {
     if session.is_active() {
         return Ok(notifier);
@@ -1107,17 +1583,18 @@ fn wait_until_active(
     tracing::info!("waiting for the session to become active (its VT in front)");
     let mut event_loop: EventLoop<bool> = EventLoop::try_new()?;
     let dispatcher = Dispatcher::new(notifier, |event, _, active: &mut bool| {
-        if matches!(event, SessionEvent::ActivateSession) {
-            *active = true;
-        }
+        *active = matches!(event, SessionEvent::ActivateSession);
     });
     let token = event_loop
         .handle()
         .register_dispatcher(dispatcher.clone())
         .map_err(|err| format!("session events: {err}"))?;
-    let deadline = Instant::now() + SESSION_WAIT;
+    let start = Instant::now();
     let mut active = false;
-    while !active && Instant::now() < deadline {
+    while !active && limit.is_none_or(|limit| start.elapsed() < limit) {
+        if told_to_end() {
+            return Err("told to end before the session became active".into());
+        }
         event_loop.dispatch(Some(Duration::from_millis(100)), &mut active)?;
     }
     event_loop.handle().remove(token);
@@ -1125,7 +1602,7 @@ fn wait_until_active(
     if !active {
         return Err(format!(
             "the session did not become active within {} s",
-            SESSION_WAIT.as_secs()
+            limit.unwrap_or_default().as_secs()
         )
         .into());
     }
@@ -1211,6 +1688,22 @@ fn offered_modes(info: &connector::Info) -> Vec<(ModeName, Mode)> {
         .into_iter()
         .map(|(name, i)| (name, info.modes()[i]))
         .collect()
+}
+
+/// Tells Settings about the display on `info` at `mode` (display_mode.rs); the modes
+/// offered, with their timings.
+fn learn_display(state: &mut Sash, info: &connector::Info, mode: &Mode) -> Vec<(ModeName, Mode)> {
+    let offered = offered_modes(info);
+    let names = offered.iter().map(|(n, _)| *n).collect();
+    let recommended = choose_output_recommended(info);
+    let name = connector_name(info);
+    state.set_monitor_for(&name, names, Some(mode_name_of(mode)), recommended);
+    state.set_panel_for(
+        &name,
+        info.interface().as_str(),
+        info.size().unwrap_or((0, 0)),
+    );
+    offered
 }
 
 /// The M9 rule's first choice (not yet validated), shown as recommended.
@@ -1330,7 +1823,6 @@ fn insert_sources(
     redraw_requests: PingSource,
     session_events: LibSeatSessionNotifier,
     device_events: smithay::backend::drm::DrmDeviceNotifier,
-    input_backend: LibinputInputBackend,
 ) -> Result<(), Box<dyn Error>> {
     let for_redraws = drm.clone();
     handle
@@ -1354,7 +1846,14 @@ fn insert_sources(
     let for_session = drm.clone();
     handle
         .insert_source(session_events, move |event, _, server| {
+            if for_session.borrow().waiting.is_some() {
+                session_while_waiting(&for_session, event, &mut server.state);
+                return;
+            }
             let mut drm = for_session.borrow_mut();
+            if server.state.login_is_over() {
+                drm.tracker.login_over();
+            }
             let steps = match event {
                 SessionEvent::PauseSession => {
                     drm.resume = None;
@@ -1391,7 +1890,238 @@ fn insert_sources(
             }
         })
         .map_err(|err| err.error)?;
+    Ok(())
+}
 
+/// The display being taken after waiting (taking.rs).
+struct Taking<'a> {
+    drm: &'a mut Drm,
+    waiting: &'a mut Waiting,
+    state: &'a mut Sash,
+}
+
+impl taking::Device for Taking<'_> {
+    type Heads = (Vec<Head>, Start);
+
+    fn is_master(&self) -> bool {
+        is_master(&self.drm.device)
+    }
+
+    fn try_heads(&mut self) -> Result<Self::Heads, String> {
+        self.drm.take_heads(self.waiting, self.state)
+    }
+
+    fn plan_again(&mut self) -> Result<(), String> {
+        let kept = &self.state.settings.values;
+        let planned =
+            plan_heads(&self.drm.device, &self.drm.options, kept).map_err(|err| err.to_string())?;
+        // The displays the shell has drawn for keep their outputs; the others' go once
+        // the new ones are there (`tell`).
+        let mut old = std::mem::take(&mut self.waiting.outputs);
+        for p in &planned {
+            let name = connector_name(&p.probed.info);
+            let output = match old.iter().position(|output| output.name() == name) {
+                Some(at) => old.remove(at),
+                None => make_output(self.state, p, p.candidates[0]),
+            };
+            self.waiting.outputs.push(output);
+        }
+        self.waiting.outputs.append(&mut old);
+        self.drm.planned = planned;
+        self.waiting.reset = true;
+        Ok(())
+    }
+}
+
+/// The heads a frame failed on (taking.rs).
+struct OnScreen<'a> {
+    drm: &'a mut Drm,
+    state: &'a mut Sash,
+}
+
+impl taking::Screen for OnScreen<'_> {
+    fn first(&mut self) -> &mut FirstFlip {
+        &mut self.drm.first
+    }
+
+    fn reset(&mut self) {
+        self.drm.reset_display();
+    }
+
+    fn draw(&mut self) {
+        for h in 0..self.drm.heads.len() {
+            self.drm.render(h, self.state);
+        }
+    }
+
+    fn recover(&mut self, failure: Failure) {
+        self.drm.recover(failure, self.state);
+    }
+}
+
+/// The start goes on without a display: the event loop serves the shell, nothing is
+/// presented, and READY is said when that is done (waiting.rs).
+fn start_waiting(drm: &Rc<RefCell<Drm>>, state: &mut Sash) -> Result<(), Box<dyn Error>> {
+    // As after a pause: no steps are needed, nothing runs yet.
+    let _ = drm.borrow_mut().tracker.pause();
+    state.idle_session_active(false);
+    state.set_output_dark(true);
+    let this = Rc::downgrade(drm);
+    let timer = Timer::from_duration(waiting::READY_WAIT);
+    state
+        .loop_handle
+        .insert_source(timer, move |_, _, server| {
+            if let Some(drm) = this.upgrade() {
+                drm.borrow_mut().say_ready(true, &mut server.state);
+            }
+            TimeoutAction::Drop
+        })
+        .map_err(|err| err.error)?;
+    Ok(())
+}
+
+fn session_while_waiting(drm: &Rc<RefCell<Drm>>, event: SessionEvent, state: &mut Sash) {
+    tracing::info!(?event, "session, before the first frame");
+    if let Some(waiting) = &mut drm.borrow_mut().waiting {
+        match event {
+            SessionEvent::PauseSession => waiting.turn.paused(),
+            SessionEvent::ActivateSession => {
+                waiting.turn.activated(now());
+            }
+        }
+    }
+    follow_input(drm, state);
+    if state.fatal.is_none() {
+        take_turn(drm, state);
+    }
+}
+
+/// The input devices while waiting (waiting.rs): with the session, from its activation.
+fn follow_input(drm: &Rc<RefCell<Drm>>, state: &mut Sash) {
+    let (step, libinput) = {
+        let mut drm = drm.borrow_mut();
+        let Some(waiting) = &mut drm.waiting else {
+            return;
+        };
+        (waiting.turn.input(), drm.libinput.clone())
+    };
+    match (step, libinput) {
+        (waiting::Input::Open, _) => open_input(drm, state),
+        (waiting::Input::Suspend, Some(libinput)) => libinput.suspend(),
+        (waiting::Input::Resume, Some(mut libinput)) => {
+            if libinput.resume().is_err() {
+                no_input(state, "libinput could not resume".into());
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Takes the display if it is our turn, or asks again a little later (waiting.rs).
+fn take_turn(drm: &Rc<RefCell<Drm>>, state: &mut Sash) {
+    let next = {
+        let drm = drm.borrow();
+        let Some(waiting) = &drm.waiting else {
+            return;
+        };
+        waiting.turn.next(now(), || is_master(&drm.device))
+    };
+    let failed = match next {
+        waiting::Next::Wait => return,
+        waiting::Next::AskAgain => None,
+        waiting::Next::Take => {
+            let taken = drm.borrow_mut().take_display_now(state);
+            match taken {
+                Ok(true) => {
+                    // (These call back into the backend.)
+                    state.update_night_light();
+                    arm_hold(drm, state).err().map(|err| err.to_string())
+                }
+                // Lost again before a mode was chosen.
+                Ok(false) => None,
+                Err(err) => Some(err),
+            }
+        }
+        waiting::Next::GiveUp => Some("the display was not given to this session".into()),
+    };
+    if let Some(err) = failed {
+        tracing::error!(err, "the display could not be taken; exiting");
+        state.fatal = Some(err);
+        state.loop_signal.stop();
+        return;
+    }
+    let mut borrowed = drm.borrow_mut();
+    let Some(waiting) = &mut borrowed.waiting else {
+        return;
+    };
+    if std::mem::replace(&mut waiting.asking, true) {
+        return;
+    }
+    let this = Rc::downgrade(drm);
+    let timer = Timer::from_duration(waiting::ASK);
+    let armed = state.loop_handle.insert_source(timer, move |_, _, server| {
+        if let Some(drm) = this.upgrade() {
+            if let Some(waiting) = &mut drm.borrow_mut().waiting {
+                waiting.asking = false;
+            }
+            take_turn(&drm, &mut server.state);
+        }
+        TimeoutAction::Drop
+    });
+    if let Err(err) = armed {
+        state.fatal = Some(format!("no timer to take the display: {err}"));
+        state.loop_signal.stop();
+    }
+}
+
+/// Opens every input device of the seat (about a third of a second through logind, on the
+/// main loop: neither libinput nor libseat may be used from another thread meanwhile).
+/// Without them nobody could even switch the VT, so a failure ends sash-wm cleanly, the
+/// console restored. While the session is paused the devices cannot be opened: the resume
+/// asks again.
+fn open_input(drm: &Rc<RefCell<Drm>>, state: &mut Sash) {
+    let start = Instant::now();
+    let opened = {
+        let mut drm = drm.borrow_mut();
+        // (While waiting for the display it is asked for at the activation only.)
+        if drm.tracker.is_paused() && drm.waiting.is_none() {
+            drm.startup.input_later();
+            return;
+        }
+        let session = LibinputSessionInterface::from(drm.session.clone());
+        let mut libinput = Libinput::new_with_udev(session);
+        match libinput.udev_assign_seat(&drm.seat) {
+            Ok(()) => {
+                drm.libinput = Some(libinput.clone());
+                Ok(LibinputInputBackend::new(libinput))
+            }
+            Err(()) => Err(format!("libinput could not use seat {}", drm.seat)),
+        }
+    };
+    let handle = state.loop_handle.clone();
+    let result =
+        opened.and_then(|input| insert_input(&handle, drm, input).map_err(|err| err.to_string()));
+    match result {
+        Ok(()) => {
+            log_step(state, "input devices open", Some(start.elapsed()));
+            drm.borrow_mut().keyboard_works();
+        }
+        Err(err) => no_input(state, err),
+    }
+}
+
+/// The input devices could not be opened: sash-wm exits with `err`.
+fn no_input(state: &mut Sash, err: String) {
+    tracing::error!(err, "no input devices; exiting");
+    state.fatal = Some(err);
+    state.loop_signal.stop();
+}
+
+fn insert_input(
+    handle: &LoopHandle<'static, Server>,
+    drm: &Rc<RefCell<Drm>>,
+    input_backend: LibinputInputBackend,
+) -> Result<(), Box<dyn Error>> {
     let for_input = drm.clone();
     handle
         .insert_source(input_backend, move |event, _, server| {
@@ -1462,9 +2192,185 @@ impl Drm {
         }
     }
 
+    /// READY to sash-dm, if it is time: the shell has drawn, or took too long (`late`).
+    /// The login screen's last picture is looked at now, right before sash-dm may switch.
+    fn say_ready(&mut self, late: bool, state: &mut Sash) {
+        let Some(waiting) = &mut self.waiting else {
+            return;
+        };
+        if !waiting.turn.say_ready(state.shell_picture(), late) {
+            return;
+        }
+        if let Some(planned) = self.planned.first() {
+            waiting.before = look_before(&self.device, planned);
+        }
+        log_step(state, "ready for the display", None);
+        if let Some(handover) = &mut state.handover {
+            handover.ready();
+        }
+    }
+
+    /// The display is ours after waiting: the modes are tested, the heads made on the
+    /// outputs the shell has drawn for, and the first frame drawn. False if it was lost
+    /// again before that.
+    fn take_display_now(&mut self, state: &mut Sash) -> Result<bool, String> {
+        let Some(mut waiting) = self.waiting.take() else {
+            return Ok(true);
+        };
+        let mut taking = Taking {
+            drm: self,
+            waiting: &mut waiting,
+            state,
+        };
+        let (heads, how) = match taking::take(&mut taking)? {
+            Taken::Ours(taken) => taken,
+            Taken::Lost => {
+                self.waiting = Some(waiting);
+                return Ok(false);
+            }
+        };
+        self.heads = heads;
+        self.first = FirstFlip::new(how, true);
+        self.startup = Startup::new(now(), self.first.taken_over());
+        if self.libinput.is_some() {
+            self.startup.input_first();
+        }
+        let _ = self.tracker.resume();
+        // (A display no mode of which passed beside the others stays dark.)
+        let lit: Vec<Output> = self.heads.iter().map(|head| head.output.clone()).collect();
+        taking::tell(state, &waiting.outputs, &lit);
+        self.settings_learn_all(state);
+        for h in 0..self.heads.len() {
+            let dim = state.ramp_brightness(&self.heads[h].name);
+            self.heads[h].gamma.dim = Some(dim).filter(|&p| p < 100);
+        }
+        log_step(state, "display taken", None);
+        for h in 0..self.heads.len() {
+            self.render(h, state);
+        }
+        if waiting.recheck {
+            self.recheck.resumed(now());
+            self.device_changed(state);
+        }
+        Ok(true)
+    }
+
+    /// On an error the device is paused before anything made is dropped, so the display
+    /// stays as it is.
+    fn take_heads(
+        &mut self,
+        waiting: &Waiting,
+        state: &mut Sash,
+    ) -> Result<(Vec<Head>, Start), String> {
+        if let Err(err) = self.device.activate(false) {
+            self.device.pause();
+            return Err(format!("the DRM device could not be taken: {err}"));
+        }
+        #[cfg(debug_assertions)]
+        let faults = &self.faults;
+        #[cfg(debug_assertions)]
+        let fault = |name: &str, mode: &Mode| injected_fault(faults, name, mode);
+        #[cfg(not(debug_assertions))]
+        let fault = |_: &str, _: &Mode| Ok(());
+        let (lit, combined_tests) = choose_heads(&mut self.device, &self.planned, &fault)?;
+        self.combined_tests = combined_tests;
+        let how = if waiting.reset {
+            reset_display(
+                &mut self.device,
+                "the display could not be taken as planned",
+            )
+        } else {
+            let before = waiting.before.as_ref();
+            take_display(&mut self.device, &self.planned, &lit, before)
+        };
+        let how = match how {
+            Ok(how) => how,
+            Err(err) => {
+                self.device.pause();
+                return Err(err);
+            }
+        };
+        let formats = self.renderer.egl_context().dmabuf_render_formats().clone();
+        let mut heads = Vec::new();
+        for (i, surface, mode) in lit {
+            let output = waiting.outputs[i].clone();
+            let wanted: smithay::output::Mode = mode.into();
+            if output.current_mode() != Some(wanted) {
+                // Not the mode tried first.
+                output::set_mode(&output, wanted);
+                if let Some(m) = state.windows.monitor_of_output(&output) {
+                    state.set_monitor_area(m, output::logical_size(&output));
+                }
+            }
+            let (p, formats) = (&self.planned[i], formats.clone());
+            match make_head(p, surface, mode, output, &self.gbm, formats, &self.device) {
+                Ok(head) => heads.push(head),
+                Err(err) => {
+                    self.device.pause();
+                    return Err(err);
+                }
+            }
+        }
+        Ok((heads, how))
+    }
+
+    /// The first page flip onto the login screen's picture has to come within FIRST_FLIP;
+    /// else the display is turned off and on, once.
+    fn arm_first_flip(&mut self, state: &mut Sash) {
+        let this = self.this.clone();
+        let timer = Timer::from_duration(FIRST_FLIP);
+        let armed = state.loop_handle.insert_source(timer, move |_, _, server| {
+            if let Some(drm) = this.upgrade() {
+                let mut drm = drm.borrow_mut();
+                let paused = drm.tracker.is_paused();
+                let state = &mut server.state;
+                taking::late(
+                    &mut OnScreen {
+                        drm: &mut drm,
+                        state,
+                    },
+                    paused,
+                );
+            }
+            TimeoutAction::Drop
+        });
+        if let Err(err) = armed {
+            // The flip watchdog still does it, later.
+            tracing::warn!(%err, "no timer for the first page flip");
+        }
+    }
+
+    /// A udev change event of the DRM device: the connectors are checked a little later,
+    /// after waiting if the display is not ours yet.
+    fn device_changed(&mut self, state: &mut Sash) {
+        if let Some(waiting) = &mut self.waiting {
+            waiting.recheck = true;
+        } else if let Some(at) = self.recheck.changed(now()) {
+            self.arm_recheck(at, state);
+        }
+    }
+
+    /// The login is over and its last picture stays (greeter.rs): a display plugged or
+    /// unplugged under it ends the login screen, so that the desktop starts afresh.
+    fn recheck_after_login(&mut self, probed: &[ConnectorInfo], state: &mut Sash) {
+        let driven = self.driven();
+        let changed = heads::arrivals(&driven, probed)
+            .into_iter()
+            .chain(heads::departures(&driven, probed))
+            .any(|action| !matches!(action, heads::Action::Changed(_)));
+        if changed && !self.tracker.is_paused() {
+            tracing::info!("the displays changed; the login screen stops");
+            state.stop_greeter_mode();
+        }
+    }
+
     /// Frames asked for (the redraw ping): one head draws whenever anything asks, as
     /// before M2; with several, each head whose monitor was asked for.
     fn redraws_wanted(&mut self, state: &mut Sash) {
+        if self.waiting.is_some() {
+            self.say_ready(false, state);
+            return;
+        }
         let single = self.heads.len() == 1;
         for h in 0..self.heads.len() {
             let wanted = match self.monitor_of(h, state) {
@@ -1478,33 +2384,43 @@ impl Drm {
         }
     }
 
+    /// What Settings is told about every display at the start: the heads', or, while
+    /// waiting for the display, the planned ones'.
+    fn settings_learn_all(&mut self, state: &mut Sash) {
+        if self.waiting.is_some() {
+            for p in &self.planned {
+                learn_display(state, &p.probed.info, &p.candidates[0]);
+            }
+            return;
+        }
+        for h in 0..self.heads.len() {
+            let on = self.heads[h].connector;
+            if let Some(i) = self.planned.iter().position(|p| p.probed.handle == on) {
+                let info = &self.planned[i].probed.info;
+                self.heads[h].offered = learn_display(state, info, &self.heads[h].mode);
+            }
+        }
+    }
+
     /// What Settings is told about head `h`'s display (display_mode.rs): its modes, the
     /// one in use, the recommended one, the connector's kind and the panel's size.
     fn settings_learn(&mut self, h: usize, info: &connector::Info, state: &mut Sash) {
-        let head = &mut self.heads[h];
-        head.offered = offered_modes(info);
-        let names = head.offered.iter().map(|(n, _)| *n).collect();
-        let current = mode_name_of(&head.mode);
-        let recommended = choose_output_recommended(info);
-        let name = head.name.clone();
-        state.set_monitor_for(&name, names, Some(current), recommended);
-        state.set_panel_for(
-            &name,
-            info.interface().as_str(),
-            info.size().unwrap_or((0, 0)),
-        );
+        self.heads[h].offered = learn_display(state, info, &self.heads[h].mode);
     }
 
     /// Renders a frame of head `h` if anything changed and queues it for its next page
     /// flip.
     fn render(&mut self, h: usize, state: &mut Sash) {
-        if !self.heads[h].pacer.is_active() {
+        if !self.heads[h].pacer.is_active() || state.keeps_picture() {
             return;
         }
         // After a failed frame the retry timer draws the next one, in full (M11a: the
         // backoff holds whatever asks for frames meanwhile; found in the VM when the
         // shell's first commits ran frames into the rebuild and give-up early).
         if self.retry_armed {
+            return;
+        }
+        if self.startup.is_running() && !self.first_frame_may_go(state) {
             return;
         }
         let Some(m) = self.monitor_of(h, state) else {
@@ -1607,6 +2523,12 @@ impl Drm {
         };
         let queued = outcome == Ok(true);
         if queued {
+            if self.startup.drew() {
+                log_step(state, "first frame committed", Some(start.elapsed()));
+                if self.first.timed() {
+                    self.arm_first_flip(state);
+                }
+            }
             self.heads[h].watchdog.queued(now());
             self.arm_watchdog(h, state);
         }
@@ -1642,14 +2564,95 @@ impl Drm {
                 input_since: state.windows.input_pending_since.take(),
                 locked: locked_drawn,
             });
-        } else {
+        } else if outcome.is_ok() {
             if unchanged && locked_drawn {
                 state.lock_frame_presented_on(m, true);
             }
             self.idle_frame_callbacks(h, state);
         }
+        // (A failed frame showed nothing: the callbacks come with the one that is.)
         if let Err(failure) = outcome {
             self.renderer_failed(failure, state);
+        }
+    }
+
+    /// The keys that switch the VT work: the input devices are open and the event loop has
+    /// gone round since. From here on nothing ends sash-wm for being slow.
+    fn keyboard_works(&mut self) {
+        if self.hold_over
+            && self.libinput.is_some()
+            && let Some(guard) = self.guard.take()
+        {
+            guard.done();
+        }
+    }
+
+    /// Whether the first frame may be drawn, or waits for the shell (startup.rs).
+    fn first_frame_may_go(&mut self, state: &Sash) -> bool {
+        let picture = state.shell_picture();
+        if self.startup.shell_drew(picture) {
+            log_step(state, "the shell has drawn", None);
+        }
+        let held = self.startup.is_holding();
+        let go = self.startup.may_draw(picture, now());
+        if held && go {
+            tracing::info!(?picture, "the first frame waits no longer");
+        }
+        go
+    }
+
+    /// Has the input devices opened if it is time (startup.rs), by a timer: what this
+    /// turn of the event loop has for the clients goes out first.
+    fn want_input(&mut self, state: &mut Sash) {
+        if !self.startup.is_running() {
+            return;
+        }
+        let paused = self.tracker.is_paused();
+        if !self
+            .startup
+            .open_input(state.shell_picture(), paused, now())
+        {
+            return;
+        }
+        let this = self.this.clone();
+        let inserted = state
+            .loop_handle
+            .insert_source(Timer::immediate(), move |_, _, server| {
+                if let Some(drm) = this.upgrade() {
+                    open_input(&drm, &mut server.state);
+                }
+                TimeoutAction::Drop
+            });
+        if let Err(err) = inserted {
+            no_input(state, format!("no timer for the input devices: {err}"));
+        }
+    }
+
+    /// The first frame did not get onto the display as it was found: every output off
+    /// and everything from the start, as without a takeover.
+    fn reset_display(&mut self) {
+        // Clearing also forgets a frame whose flip never came. A driver may refuse it
+        // while something Smithay does not know of is on the CRTC (the console's picture):
+        // it is done again after the reset has turned that off.
+        let mut refused = Vec::new();
+        for head in &mut self.heads {
+            refused.push(head.compositor.clear().is_err());
+            head.queued = None;
+        }
+        if let Err(err) = self.device.reset_state() {
+            tracing::warn!(%err, "DRM state reset failed");
+        }
+        for (head, refused) in self.heads.iter_mut().zip(refused) {
+            if refused && let Err(err) = head.compositor.clear() {
+                tracing::warn!(%err, "clearing the CRTC failed");
+            }
+            if let Err(err) = head.compositor.reset_state() {
+                tracing::warn!(%err, "DRM state reset failed");
+            }
+            head.compositor.reset_buffers();
+            head.gamma.reset();
+            // (A flip it waited for does not come any more.)
+            head.watchdog.reset();
         }
     }
 
@@ -1666,6 +2669,15 @@ impl Drm {
 
     /// A frame failed: retry later, rebuild the renderer, or give up (recovery.rs).
     fn renderer_failed(&mut self, failure: Failure, state: &mut Sash) {
+        if state.login_is_over() {
+            // Nothing is drawn any more; what is on the display stays.
+            return;
+        }
+        taking::failed(&mut OnScreen { drm: self, state }, failure);
+    }
+
+    /// Later, with a new renderer, or never (recovery.rs).
+    fn recover(&mut self, failure: Failure, state: &mut Sash) {
         let next = self.recovery.failed(failure, now());
         tracing::warn!(?failure, ?next, "renderer failure");
         record!(
@@ -1894,6 +2906,13 @@ impl Drm {
             return;
         }
         self.heads[h].watchdog.flipped();
+        self.first.flipped();
+        if self.startup.flipped() {
+            log_step(state, "first frame on the display", None);
+            if let Some(handover) = &mut state.handover {
+                handover.shown();
+            }
+        }
         if self.recovery.active() {
             tracing::info!("renderer recovered");
             record!(state, "renderer_recovered");
@@ -1983,6 +3002,7 @@ impl Drm {
             None => {}
         }
         self.follow(h, next, state);
+        self.want_input(state);
     }
 
     /// Does what head `h`'s pacer says: render now, at a later time (a timer), or
@@ -2080,6 +3100,10 @@ impl Drm {
             }
         };
         let seen: Vec<ConnectorInfo> = probed.iter().map(|p| p.seen.clone()).collect();
+        if state.login_is_over() {
+            self.recheck_after_login(&seen, state);
+            return;
+        }
         for head in &self.heads {
             let found = probed.iter().find(|p| p.handle == head.connector);
             let offers_mode =
@@ -2428,7 +3452,9 @@ impl Drm {
         let busy = head.queued.is_some()
             || self.tracker.is_paused()
             || !head.pacer.is_connected()
-            || head.pacer.is_blanked();
+            || head.pacer.is_blanked()
+            // The picture before ours is still up: our ramp comes with our first frame.
+            || self.startup.is_holding();
         match gamma_step(&head.gamma, busy) {
             GammaStep::Nothing => return head.gamma.refused.is_none(),
             GammaStep::Wait => {
@@ -2497,16 +3523,19 @@ impl Drm {
     /// be another compositor's), then the device is paused, so that dropping it commits
     /// nothing. Left alone, each CRTC would be turned off and the state from before
     /// sash-wm (the text console) set again, for the session to undo a moment later. The
-    /// kernel still turns off what shows this process's buffers once it is gone.
-    fn leave_display(&mut self) {
+    /// kernel still turns off what shows this process's buffers once it is gone. After the
+    /// login, with the desktop's session in front, nothing is left to do. False if
+    /// the display was not ours to leave (the session is paused otherwise).
+    fn leave_display(&mut self) -> bool {
         if self.tracker.is_paused() {
-            return;
+            return self.tracker.is_left();
         }
         for h in 0..self.heads.len() {
             self.restore_gamma(h);
         }
         self.device.pause();
         tracing::info!("the display is left for the session");
+        true
     }
 
     /// Head `h`'s mode is gone or another was chosen: the first candidate that passes
@@ -2610,6 +3639,9 @@ impl Drm {
     /// pending flip). On: the next frames are full modesets, as after a reconnect, and
     /// everything is redrawn. Returns whether the screens are off now.
     fn set_screen_off(&mut self, off: bool, state: &mut Sash) -> bool {
+        if state.login_is_over() {
+            return false;
+        }
         let mut all_off = true;
         for h in 0..self.heads.len() {
             all_off &= self.set_head_off(h, off, state);
@@ -2669,6 +3701,12 @@ impl Drm {
     /// Clears head `h`'s CRTC, so that its next frame commits a full modeset (a plain
     /// page flip would leave a reconnected display dark, e.g. with a bad link status).
     fn force_modeset(&mut self, h: usize) {
+        // Nothing of ours is on the display yet: what was found there is unknown to
+        // Smithay, and only the full reset turns it off.
+        if self.first.use_up() {
+            self.reset_display();
+            return;
+        }
         let compositor = &mut self.heads[h].compositor;
         if let Err(err) = compositor.surface().clear() {
             tracing::warn!(%err, "clearing the CRTC before the modeset failed");
@@ -2682,6 +3720,8 @@ impl Drm {
     fn run(&mut self, step: Step, state: &mut Sash) {
         match step {
             Step::StopRendering => {
+                self.startup.stop_holding();
+                self.first.paused();
                 for head in &mut self.heads {
                     head.pacer.pause();
                     head.watchdog.reset();
@@ -2692,7 +3732,11 @@ impl Drm {
                 // confirmed at once, and the first frame after the resume is locked.
                 state.set_output_dark(true);
             }
-            Step::SuspendInput => self.libinput.suspend(),
+            Step::SuspendInput => {
+                if let Some(libinput) = &self.libinput {
+                    libinput.suspend();
+                }
+            }
             Step::PauseDrm => {
                 // The console (or another session) gets daylight back.
                 for h in 0..self.heads.len() {
@@ -2700,12 +3744,15 @@ impl Drm {
                 }
                 self.device.pause();
             }
+            Step::LeaveDrm => self.device.pause(),
             Step::ActivateDrm => {
                 if let Err(err) = self.device.activate(true) {
                     tracing::error!(%err, "could not take the DRM device back");
                 }
             }
             Step::ResetDrmState => {
+                // Taking the device back turned every output off.
+                self.first.flipped();
                 for head in &mut self.heads {
                     if let Err(err) = head.compositor.reset_state() {
                         tracing::warn!(%err, "DRM state reset failed");
@@ -2715,7 +3762,8 @@ impl Drm {
                 }
             }
             Step::ResumeInput => {
-                if self.libinput.resume().is_err() {
+                // Not opened yet: once everything is drawn again (RedrawAll).
+                if self.libinput.as_mut().is_some_and(|l| l.resume().is_err()) {
                     tracing::error!("libinput could not resume");
                 }
             }
@@ -2733,6 +3781,7 @@ impl Drm {
                         self.render(h, state);
                     }
                 }
+                self.want_input(state);
             }
         }
     }

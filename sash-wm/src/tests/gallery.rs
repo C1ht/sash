@@ -243,10 +243,6 @@ fn at_most_sixteen_pictures_wait() {
 /// second start starts nothing.
 #[test]
 fn start_gallery_starts_nothing_when_gallery_is_missing_or_running() {
-    if crate::programs::find(crate::programs::Program::Gallery).is_some() {
-        eprintln!("skipped: Gallery is installed on this machine");
-        return;
-    }
     let mut harness = Harness::new();
     let shell = privileged(&mut harness, Role::Shell);
     harness.run_with_remote(move |server| {

@@ -7,7 +7,7 @@
 # check (with the glibc floor of the trixie build); check-clients; similarity against the
 # pinned references. Ends with a summary: passed, skipped and failed per step. Exit 1 if
 # any step failed. Not included (they need the VM or the trixie container):
-# tools/vm/build-iso.sh, tools/vm/scenario.py, tools/text-goldens.sh.
+# tools/vm/build-iso.sh, tools/vm/scenario.py, tools/vm/login.py, tools/text-goldens.sh.
 #
 # Similarity needs the pinned reference and copydetect (tools/similarity/requirements.txt):
 #   python3 -m venv ~/.cache/sash/similarity/venv

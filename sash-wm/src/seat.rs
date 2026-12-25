@@ -512,9 +512,13 @@ impl Sash {
                         }
                         match found {
                             // While an exclusive layer surface holds the keyboard,
-                            // window keybinds do nothing (the key is still kept).
+                            // window keybinds do nothing (the key is still kept). mod+T
+                            // closes the shell's launcher and panels, never a question.
                             Some(action)
-                                if !action.is_global() && state.exclusive_layer().is_some() =>
+                                if !action.is_global()
+                                    && state.exclusive_layer().is_some()
+                                    && !(action == Action::FocusDock
+                                        && state.exclusive_gives_way()) =>
                             {
                                 state.keybinds.swallowed.push(code);
                                 tracing::debug!(?action, "keybind blocked: exclusive layer surface");
@@ -852,6 +856,10 @@ impl Sash {
 
     /// Forwards one input event from the backend to the focused clients.
     pub fn handle_input<B: InputBackend>(&mut self, event: InputEvent<B>) {
+        // The login is over (greeter.rs): only the VT switch keys still do something.
+        if self.login_is_over() && !matches!(event, InputEvent::Keyboard { .. }) {
+            return;
+        }
         match event {
             InputEvent::Keyboard { event } => {
                 self.key(event.key_code(), event.state(), event.time_msec());

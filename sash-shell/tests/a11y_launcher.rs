@@ -17,7 +17,7 @@ use atspi_common::{Role, State};
 use sash_shell::{
     apps::Apps,
     desktop,
-    launcher::{HEIGHT, Launcher, Request, WIDTH},
+    launcher::{Launcher, Request},
     recent_files,
 };
 use sash_ui::{
@@ -98,7 +98,8 @@ fn a_screen_reader_reads_and_operates_the_launcher() {
         .map(|f| (f, Some(0)))
         .collect();
     launcher.reset(&apps, files);
-    View::configure(&mut launcher.ui, (WIDTH as u32, HEIGHT as u32));
+    let size = launcher.size();
+    View::configure(&mut launcher.ui, size);
 
     let (tx, rx) = mpsc::channel();
     let mut bridge = Bridge::new(1, move |m| {
@@ -125,7 +126,6 @@ fn a_screen_reader_reads_and_operates_the_launcher() {
     find(&tree, Role::Frame, "Launcher");
     let field = find(&tree, Role::Entry, "Search apps and files");
     assert!(field.states.contains(State::Editable));
-    find(&tree, Role::Heading, "Pinned");
     find(&tree, Role::Heading, "Recent files");
     assert_eq!(
         items(&bus, &tree, "Apps"),
@@ -141,7 +141,7 @@ fn a_screen_reader_reads_and_operates_the_launcher() {
         plan.description
     );
 
-    // Typing searches: the field's text, the results heading and the grid follow.
+    // Typing searches: the field's text, the results follow.
     let _ = bus.heard(Duration::from_millis(300));
     launcher.input(Input::Text("bro".into()), Duration::ZERO, &apps);
     let _ = launcher.handle(&apps);
@@ -150,8 +150,7 @@ fn a_screen_reader_reads_and_operates_the_launcher() {
     let field = find(&tree, Role::Entry, "Search apps and files");
     assert_eq!(bus.text(&field.object), "bro");
     assert_eq!(bus.caret(&field.object), 3);
-    find(&tree, Role::Heading, "Results");
-    assert_eq!(items(&bus, &tree, "Apps"), ["Browser"]);
+    assert_eq!(items(&bus, &tree, "Results"), ["Browser"]);
 
     // Down enters the grid: focus is heard on the tile.
     launcher.input(Input::Key(Key::Down), Duration::ZERO, &apps);

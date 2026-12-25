@@ -353,7 +353,7 @@ fn an_item_dragged_on_the_desktop_moves_on_the_grid_and_into_a_folder() {
 /// clipboard (only the client with the keyboard may set it).
 #[test]
 fn rename_and_copy_from_the_desktop_menu_work() {
-    use super::harness::keys::{BACKSPACE, ENTER, Q, TAB};
+    use super::harness::keys::{BACKSPACE, DOWN, ENTER, Q};
     use crate::seat::BTN_RIGHT;
     use sash_shell::desktop_items::MenuAction;
     use sash_shell::menu::Action;
@@ -376,7 +376,7 @@ fn rename_and_copy_from_the_desktop_menu_work() {
                 h.key(key, KeyState::Released);
             });
         };
-        // Right-click on a.txt, then the menu's row by keyboard (Tab moves, Enter uses).
+        // Right-click on a.txt, then the menu's row by keyboard (the first has the focus; Down moves, Enter uses).
         let pick = |rt: &mut Runtime<Shell>, action: Action| {
             let at = centre_of(rt, "a.txt");
             server.on_server(move |h| {
@@ -388,11 +388,12 @@ fn rename_and_copy_from_the_desktop_menu_work() {
             settle(rt);
             let rows = rt.app().menu.as_ref().unwrap().actions();
             let index = rows.iter().position(|a| *a == action).expect("the row");
-            for _ in 0..=index {
-                tap(TAB);
+            for _ in 0..index {
+                tap(DOWN);
             }
             tap(ENTER);
             pump(rt, "the menu closed", |rt| rt.app().menu.is_none());
+            super::shell_app::popups_left(rt, &server, 0);
             settle(rt);
         };
 
@@ -648,11 +649,19 @@ fn an_app_dragged_from_the_launcher_lands_on_the_desktop() {
                 h.button(BTN_LEFT, ButtonState::Pressed);
             });
             settle(rt);
-            for k in 1..=8 {
-                let t = f64::from(k) / 8.0;
-                let at = (from.0 + (to.0 - from.0) * t, from.1 + (to.1 - from.1) * t);
-                server.on_server(move |h| h.pointer_to(at.0, at.1));
-                settle(rt);
+            // Out past the panel's left edge first: inside it the app is only moved.
+            let mut start = from;
+            for stop in [(5.0, from.1), to] {
+                for k in 1..=8 {
+                    let t = f64::from(k) / 8.0;
+                    let at = (
+                        start.0 + (stop.0 - start.0) * t,
+                        start.1 + (stop.1 - start.1) * t,
+                    );
+                    server.on_server(move |h| h.pointer_to(at.0, at.1));
+                    settle(rt);
+                }
+                start = stop;
             }
         };
         open(&mut rt);

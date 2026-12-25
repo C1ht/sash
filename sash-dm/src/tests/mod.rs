@@ -6,6 +6,7 @@
 //! here touches PAM, root, a terminal, logind, a bus or anyone's home.
 
 mod fake;
+mod overlap;
 
 use std::time::{Duration, Instant};
 
@@ -76,7 +77,7 @@ fn the_right_password_runs_the_session() {
     assert_eq!(env("XDG_SESSION_CLASS"), Some("user"));
     assert_eq!(env("XDG_CURRENT_DESKTOP"), Some("Sash:Other"));
     assert_eq!(env("XDG_SESSION_DESKTOP"), Some("Sash"));
-    assert_eq!(env("XDG_VTNR"), Some("8"));
+    assert_eq!(env("XDG_VTNR"), Some("9"), "not the login screen's");
     assert_eq!(env("XDG_SESSION_TYPE"), Some("wayland"));
     assert_eq!(env("USER"), Some("alice"));
     let steps = world.steps();
@@ -91,7 +92,11 @@ fn the_right_password_runs_the_session() {
         "sash-dm close",
         "sash-dm delete",
         "sash-dm end",
-        "vt blank",
+        "screen finish",
+        "vt hang up",
+        "second taken",
+        "second bring",
+        "alice tty9",
         "alice prepare",
         "alice groups",
         "alice establish",
@@ -115,10 +120,18 @@ fn the_right_password_runs_the_session() {
         .skip_while(|s| *s != "alice close")
         .collect();
     assert!(
-        tail.starts_with(&["alice close", "alice delete", "alice end", "vt release"]),
+        tail.starts_with(&[
+            "alice close",
+            "alice delete",
+            "alice end",
+            "vt blank",
+            "vt show",
+            "second release",
+        ]),
         "{tail:?}"
     );
-    assert!(!tail.contains(&"vt show"), "nobody is pulled here");
+    // A text console meanwhile, that says where the session is.
+    assert_eq!(steps.iter().filter(|s| *s == "vt park").count(), 1);
     screen.hello(2);
     assert_eq!(word(screen.ask(begin("alice"))), "secret: Password: ");
     world.terminate();

@@ -458,10 +458,6 @@ fn the_caps_hold() {
 /// starts, nothing crashes, and Settings is told it is not available.
 #[test]
 fn a_missing_screen_reader_is_said_calmly() {
-    if crate::programs::find(crate::programs::Program::ScreenReader).is_some() {
-        eprintln!("skipped: /usr/bin/orca is installed here (it is never started by a test)");
-        return;
-    }
     let mut harness = Harness::new();
     harness.server.state.screen_reader.allowed = true;
     let shell = harness.server.state.privileged_connection_for_tests();

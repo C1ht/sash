@@ -154,6 +154,12 @@ impl Shell {
         self
     }
 
+    /// Keep awake through logind (main.rs only: a test would keep the computer awake).
+    pub fn with_keep_awake(mut self, awake: Option<crate::power::Awake>) -> Self {
+        self.awake = awake;
+        self
+    }
+
     /// Runs a power action (`suspend`, `reboot`, `poweroff`).
     pub(super) fn run_power(&self, verb: &str) -> bool {
         (self.lock.power)(verb)
@@ -253,12 +259,13 @@ impl Shell {
         self.lock.playing = now;
         self.show_media(ctl);
         self.playing_toast(ctl);
-        // Quick settings' Now playing card (mockup 11c).
+        // Quick settings' Now playing card (design 80).
         let media = self.quick_media();
         if let Some(p) = &mut self.popover {
             p.set_media(media);
         }
         self.flush_popover(ctl);
+        self.menu_media(ctl);
     }
 
     /// What quick settings' Now playing card shows: the player shown, if any.

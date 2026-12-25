@@ -459,6 +459,11 @@ fn the_chosen_users_keyboard_layout_is_used() {
     assert_eq!(g.keyboard, ("dk".to_owned(), "nodeadkeys".to_owned()));
     assert_eq!(g.shown().status.layout.as_deref(), Some("DK"));
     lay_out(&mut g, &mut ctl, (1024, 640));
+    // The stand-in, and the log says why (once for each person).
+    let mut pixels = vec![0; 1024 * 640 * 4];
+    let all = Rect::new(0, 0, 1024, 640);
+    g.draw_screen(&mut Canvas::new(&mut pixels, 1024, 640, all).unwrap());
+    assert_eq!(g.no_picture, Some((uid, "the user shares no picture")));
     let surface = g.surface().expect("a surface");
     press(&mut g, &mut ctl, "User");
     let bob = choice(&g, "bob");
@@ -473,6 +478,8 @@ fn the_chosen_users_keyboard_layout_is_used() {
     );
     assert_eq!(g.keyboard, Default::default(), "none shared");
     assert_eq!(g.shown().status.layout, None);
+    g.draw_screen(&mut Canvas::new(&mut pixels, 1024, 640, all).unwrap());
+    assert_eq!(g.no_picture, Some((uid + 1, "the user shares nothing")));
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -1018,6 +1025,12 @@ fn it_leaves_off_the_top() {
     g.look = LoginLook::parse("effects.animations=off\n");
     g.finish(&mut ctl);
     assert!(g.leaving.is_none());
+    // Its last picture stays up until the desktop's (SASH_DM_STAY): it does not rise.
+    let (mut g, mut ctl) = greeter(None, None);
+    g.animated = true;
+    let mut g = g.with_stay(true);
+    g.finish(&mut ctl);
+    assert!(g.started().load(Ordering::SeqCst) && g.leaving.is_none());
 }
 
 /// A connected Wi-Fi that must only be read.

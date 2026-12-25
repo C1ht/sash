@@ -180,7 +180,7 @@ pub enum Request {
     Paste,
     /// Show the desktop folder in Files (Show in Files).
     ShowInFiles,
-    /// Open Settings (Wallpaper…).
+    /// Open Settings where the wallpaper is chosen (Wallpaper…).
     Wallpaper,
 }
 

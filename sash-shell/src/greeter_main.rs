@@ -33,6 +33,10 @@ fn main() {
             .map(|n| Box::new(n) as Box<dyn sash_shell::system::wifi::Wifi>),
     )
     .with_logind(true)
+    // Sleep, restart and shut down; only here, never in tests.
+    .with_power(Box::new(sash_shell::power::systemctl))
+    // sash-wm keeps our last picture up until the desktop's first one.
+    .with_stay(std::env::var_os("SASH_DM_STAY").is_some_and(|v| v == "1"))
     // Each user's lock screen, as their shell shares it.
     .with_backgrounds(Some(sash_shell::login_background::DIR.into()));
     let started = greeter.started();

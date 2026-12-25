@@ -36,7 +36,7 @@ pub(super) const WINDOW_SWITCHES: [Switch; 3] = [
 ];
 
 /// The dock's switches (owner, 2026-12-16; the shell applies them).
-pub(super) const DOCK_SWITCHES: [Switch; 2] = [
+pub(super) const DOCK_SWITCHES: [Switch; 3] = [
     Switch {
         key: "dock.autohide",
         title: "Hide the dock until the pointer reaches the edge",
@@ -46,6 +46,11 @@ pub(super) const DOCK_SWITCHES: [Switch; 2] = [
         key: "dock.tray",
         title: "Show the tray",
         detail: "Small icons from apps running in the background",
+    },
+    Switch {
+        key: "dock.workspaces",
+        title: "Show workspaces",
+        detail: "Their numbers, once you use more than one",
     },
 ];
 

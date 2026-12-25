@@ -32,6 +32,14 @@ use nix::fcntl::OFlag;
 /// The shared folder.
 pub const DIR: &str = "/var/lib/sash/greeter";
 
+/// Where this shell shares: DIR, only when sash-wm runs the session (`own_session`, its
+/// SASH_OWN_SESSION). A shell in a window, or the real one started by a test, has settings
+/// of its own: it would replace the user's look and picture, or take them away (as seen on
+/// 2026-12-24: the test suite had run since the last login).
+pub fn dir_for(own_session: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
+    own_session.is_some_and(|v| v == "1").then(|| DIR.into())
+}
+
 /// The largest picture the login screen reads, in bytes and by its longer side: enough
 /// for a camera's, or an 8K screen's. It decodes the picture before anyone can log in, and
 /// any local user can put one there. The shell shares a smaller copy of a larger one.
@@ -182,6 +190,40 @@ pub fn find(dir: &Path, uid: u32) -> Option<Shared> {
     })
 }
 
+/// Why `find` gave nothing, or `Shared::draw` made nothing of it: for the login screen's
+/// log, so fixed words. Looked at again, so it may differ if the file changed just now.
+pub fn why_none(dir: &Path, uid: u32) -> &'static str {
+    let gone = |e: &io::Error| e.kind() == io::ErrorKind::NotFound;
+    match fs::symlink_metadata(dir.join(uid.to_string())) {
+        Err(e) if gone(&e) => return "the user shares nothing",
+        Err(_) => return "the user's folder cannot be looked at",
+        Ok(m) if !own_folder_only(&m, uid) => return "the user's folder is not only theirs",
+        Ok(_) => {}
+    }
+    let mut why = "the user shares no picture";
+    for kind in KINDS {
+        let name = format!("background.{kind}");
+        match fs::symlink_metadata(dir.join(uid.to_string()).join(&name)) {
+            Err(e) if gone(&e) => {}
+            Err(_) => why = "the shared picture cannot be looked at",
+            Ok(m) if m.is_file() && m.len() > MAX_BYTES => why = "the shared picture is too large",
+            Ok(m) if !own_file(&m, uid, MAX_BYTES) => {
+                why = "the shared picture is not a file only the user can write";
+            }
+            Ok(_) if read(dir, uid, &name, MAX_BYTES).is_none() => {
+                why = "the shared picture cannot be read";
+            }
+            // What `find` takes.
+            Ok(_) => return "the shared picture does not decode",
+        }
+    }
+    why
+}
+
+fn own_folder_only(m: &fs::Metadata, uid: u32) -> bool {
+    m.is_dir() && m.uid() == uid && m.mode() & 0o022 == 0
+}
+
 /// The file `name` in `uid`'s folder: a regular one of at most `max` bytes, the user's
 /// own, writable by nobody else, in a folder of which the same is true. What counts is
 /// what was opened: a link is not followed, and a pipe put there a moment before is not
@@ -211,7 +253,7 @@ fn own_file(m: &fs::Metadata, uid: u32, max: u64) -> bool {
 fn trusted(dir: &Path, uid: u32, name: &str, max: u64) -> Option<PathBuf> {
     let mine = dir.join(uid.to_string());
     let m = fs::symlink_metadata(&mine).ok()?;
-    if !m.is_dir() || m.uid() != uid || m.mode() & 0o022 != 0 {
+    if !own_folder_only(&m, uid) {
         return None;
     }
     let path = mine.join(name);
@@ -322,6 +364,61 @@ mod tests {
         // None: the picture goes.
         share(&shared, uid, Path::new("")).unwrap();
         assert!(find(&shared, uid).is_none());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Only the session's own shell shares: the tests start the real program too, and a
+    /// shell in a window is not the one that locks this screen.
+    #[test]
+    fn only_the_sessions_shell_shares() {
+        assert_eq!(dir_for(Some("1".as_ref())), Some(DIR.into()));
+        for no in [None, Some(""), Some("0"), Some("yes")] {
+            assert_eq!(dir_for(no.map(AsRef::as_ref)), None, "{no:?}");
+        }
+        // And main asks: DIR itself is not named there.
+        let main = include_str!("main.rs");
+        assert_eq!(main.matches("with_login_background(").count(), 1);
+        assert_eq!(main.matches("login_background::dir_for(").count(), 1);
+        assert!(!main.contains("login_background::DIR"));
+    }
+
+    /// Each way to have no picture has its words.
+    #[test]
+    fn why_there_is_no_picture() {
+        let root = temp("why");
+        let uid = own_uid().unwrap();
+        let mine = root.join(uid.to_string());
+        let why = |uid| {
+            assert!(find(&root, uid).is_none());
+            why_none(&root, uid)
+        };
+        let mode = |p: &Path, m| fs::set_permissions(p, fs::Permissions::from_mode(m)).unwrap();
+        assert_eq!(why(uid), "the user shares nothing");
+        fs::create_dir(&mine).unwrap();
+        mode(&mine, 0o775);
+        assert_eq!(why(uid), "the user's folder is not only theirs");
+        mode(&mine, 0o755);
+        assert_eq!(why(uid), "the user shares no picture");
+        let picture = mine.join("background.jpg");
+        fs::write(&picture, b"no picture").unwrap();
+        mode(&picture, 0o664);
+        assert_eq!(
+            why(uid),
+            "the shared picture is not a file only the user can write"
+        );
+        mode(&picture, 0o200);
+        assert_eq!(why(uid), "the shared picture cannot be read");
+        mode(&picture, 0o644);
+        let shared = find(&root, uid).unwrap();
+        assert!(shared.draw((8, 8)).is_none());
+        assert_eq!(why_none(&root, uid), "the shared picture does not decode");
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&picture)
+            .unwrap()
+            .set_len(MAX_BYTES + 1)
+            .unwrap();
+        assert_eq!(why(uid), "the shared picture is too large");
         let _ = fs::remove_dir_all(&root);
     }
 

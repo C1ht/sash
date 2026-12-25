@@ -3,6 +3,8 @@
 //! What sash-dm and its worker processes tell each other, over a socket pair only they
 //! hold, in the login screen's frame format (the library).
 
+use std::os::fd::OwnedFd;
+
 use sash_dm::{
     Bad, Fields, Frame, Kind, Secret, answer_frame, name_ok, prompt_frame, read_answer, read_prompt,
 };
@@ -20,6 +22,27 @@ pub struct Place {
     pub core: u64,
 }
 
+/// The descriptor a worker is started with besides its control socket.
+pub enum Handed {
+    /// The login screen's end of its socket.
+    Screen(OwnedFd),
+    /// A login's: the end of a pipe that a session's program may write two bytes to
+    /// (daemon.rs, `Overlap`). Only an overlapping one gets it.
+    News(OwnedFd),
+}
+
+/// What to open. No Debug.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Opening {
+    pub session: Session,
+    /// The terminal it is on: never the login screen's.
+    pub vt: u8,
+    /// The login screen still shows: the program gets the pipe, and a
+    /// failure before it starts is reported (`Report::Unopened`) instead of ending the
+    /// worker, so the session can be opened the plain way.
+    pub overlap: bool,
+}
+
 /// From sash-dm to a worker. No Debug: names and passwords.
 pub enum Order {
     /// Run the login screen.
@@ -27,8 +50,8 @@ pub enum Order {
     /// Check this user.
     Login(Place, String),
     Answer(Option<Secret>),
-    /// The user was let in and the terminal is free: start this session.
-    Open(Session),
+    /// The user was let in and sash-greeter is gone: start this session.
+    Open(Opening),
 }
 
 /// From a worker to sash-dm. No Debug: PAM's words.
@@ -40,6 +63,9 @@ pub enum Report {
     Denied(Option<String>),
     /// The session's program runs.
     Started,
+    /// An overlapping session could not be opened, and nothing of the user's ran; another
+    /// Open may come.
+    Unopened,
 }
 
 fn place(kind: u8, p: &Place, name: &str) -> Secret {
@@ -62,14 +88,21 @@ impl Order {
             Order::Greet(p) => place(1, p, ""),
             Order::Login(p, name) => place(2, p, name),
             Order::Answer(a) => answer_frame(3, a.as_ref()),
-            Order::Open(s) => {
+            Order::Open(Opening {
+                session: s,
+                vt,
+                overlap,
+            }) => {
                 // Each string ends with a NUL (none holds one: `sessions` and `Fields`).
                 let mut all = s.desktops.clone() + "\0";
                 for word in &s.argv {
                     all.push_str(word);
                     all.push('\0');
                 }
-                Frame::new(4, all.len()).put(all.as_bytes()).done()
+                Frame::new(4, 2 + all.len())
+                    .put(&[*vt, u8::from(*overlap)])
+                    .put(all.as_bytes())
+                    .done()
             }
         }
     }
@@ -88,6 +121,12 @@ impl Order {
             }
             3 => Order::Answer(read_answer(&mut f)?),
             4 => {
+                let vt = f.byte()?;
+                let overlap = match f.byte()? {
+                    0 => false,
+                    1 => true,
+                    _ => return Err(Bad::Malformed),
+                };
                 let text = f.text()?.strip_suffix('\0').ok_or(Bad::Malformed)?;
                 let mut parts = text.split('\0').map(String::from);
                 let desktops = parts.next().ok_or(Bad::Malformed)?;
@@ -95,7 +134,11 @@ impl Order {
                 if argv.is_empty() {
                     return Err(Bad::Malformed);
                 }
-                Order::Open(Session { argv, desktops })
+                Order::Open(Opening {
+                    session: Session { argv, desktops },
+                    vt,
+                    overlap,
+                })
             }
             _ => return Err(Bad::Malformed),
         };
@@ -112,6 +155,7 @@ impl Report {
             Report::Denied(None) => Frame::new(3, 0).done(),
             Report::Denied(Some(why)) => prompt_frame(4, &[], Kind::Error, why),
             Report::Started => Frame::new(5, 0).done(),
+            Report::Unopened => Frame::new(6, 0).done(),
         }
     }
 
@@ -126,6 +170,7 @@ impl Report {
             3 => Report::Denied(None),
             4 => Report::Denied(Some(read_prompt(&mut f)?.1)),
             5 => Report::Started,
+            6 => Report::Unopened,
             _ => return Err(Bad::Malformed),
         };
         f.end()?;
@@ -154,9 +199,13 @@ mod tests {
             vec!["x".into(), String::new(), "b c".into()],
         ] {
             for desktops in ["", "Sash:X"] {
-                let s = Session {
-                    argv: argv.clone(),
-                    desktops: desktops.into(),
+                let s = Opening {
+                    session: Session {
+                        argv: argv.clone(),
+                        desktops: desktops.into(),
+                    },
+                    vt: 7,
+                    overlap: desktops.is_empty(),
                 };
                 assert!(matches!(back(Order::Open(s.clone())), Order::Open(t) if t == s));
             }
@@ -167,6 +216,7 @@ mod tests {
         );
         assert!(matches!(back(Report::Denied(None)), Report::Denied(None)));
         assert!(matches!(back(Report::Started), Report::Started));
+        assert!(matches!(back(Report::Unopened), Report::Unopened));
     }
 
     proptest! {

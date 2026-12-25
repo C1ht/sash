@@ -10,6 +10,9 @@ use std::process::{Command, Stdio};
 /// it started.
 pub type Runner = fn(&str) -> bool;
 
+/// How Keep awake starts: `KeepAwake::start` (main.rs only).
+pub type Awake = fn() -> Option<KeepAwake>;
+
 /// A shell's runner until main.rs gives it `systemctl`: nothing runs.
 pub fn nothing(_verb: &str) -> bool {
     false
@@ -107,6 +110,38 @@ impl Drop for KeepAwake {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The programs that act on the computer or are heard are named by the two main files
+    /// only: a shell or login screen made any other way (every test's) cannot restart or
+    /// suspend the computer, keep it awake, or make a sound.
+    #[test]
+    fn only_the_programs_act_on_the_computer() {
+        const REAL: [&str; 3] = ["power::systemctl", "KeepAwake::start)", "pw_play()"];
+        let count = |text: &str| REAL.map(|real| text.matches(real).count());
+        assert_eq!(count(include_str!("main.rs")), [1, 1, 1]);
+        assert_eq!(count(include_str!("greeter_main.rs")), [1, 0, 0]);
+        let mut folders = vec![std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src")];
+        let mut seen = 0;
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(folder).expect("src").flatten() {
+                let path = entry.path();
+                let name = entry.file_name();
+                if path.is_dir() {
+                    folders.push(path);
+                } else if !["main.rs", "greeter_main.rs", "power.rs"]
+                    .iter()
+                    .any(|n| name == *n)
+                {
+                    let text = std::fs::read_to_string(&path).expect("source");
+                    // Its own definition is not a use.
+                    let text = text.replace("pub fn pw_play()", "");
+                    assert_eq!(count(&text), [0, 0, 0], "{}", path.display());
+                    seen += 1;
+                }
+            }
+        }
+        assert!(seen > 50, "the sources were looked at: {seen}");
+    }
 
     /// Keep awake ends when dropped, with nothing killed. A script stands in for
     /// systemd-inhibit: it runs its last argument (cat) as systemd-inhibit does.

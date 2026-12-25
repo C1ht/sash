@@ -68,7 +68,7 @@ fn names(d: &Device, label: &str) -> (Text, Text) {
 /// Sash's set: the nearest ones, docs/design.md).
 fn kind_symbol(kind: Kind) -> Symbol {
     match kind {
-        Kind::Audio => Symbol::Volume,
+        Kind::Audio | Kind::Speaker => Symbol::Volume,
         Kind::Keyboard | Kind::Mouse => Symbol::Keyboard,
         Kind::Computer | Kind::Display => Symbol::Desktop,
         Kind::Phone | Kind::Other => Symbol::Bluetooth,
@@ -211,7 +211,7 @@ impl SettingsApp {
         let (title, _) = names(d, "");
         let status = if busy {
             "Working\u{2026}".to_owned()
-        } else if d.connected && d.kind == Kind::Audio {
+        } else if d.connected && matches!(d.kind, Kind::Audio | Kind::Speaker) {
             "Connected, used for sound".to_owned()
         } else if d.connected {
             "Connected".to_owned()

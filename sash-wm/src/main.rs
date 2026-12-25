@@ -50,9 +50,11 @@ mod focus;
 mod force_quit;
 mod gallery;
 mod ghosts;
+mod glass_shadow;
 mod glyphs;
 mod grab;
 mod greeter;
+mod handover;
 mod idle;
 mod image_capture;
 mod kde_decoration;
@@ -84,6 +86,7 @@ mod shell;
 mod shell_output;
 mod shell_process;
 mod show_desktop;
+mod signals;
 mod software;
 mod state;
 mod surface;
@@ -208,10 +211,14 @@ fn choose_backend(
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // Before anything starts a thread: that would be ended by them at once.
+    signals::block()?;
     let start_time = Instant::now();
     let args = parse_args(std::env::args().skip(1))?;
     // The display manager's socket, before anything starts a thread or a program.
     let daemon = greeter::take_daemon_socket(args.greeter)?;
+    let stay = greeter::take_stay(args.greeter);
+    let handover = handover::take();
 
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
     // Smithay's X11 window manager names MIME types and windows in its log lines below
@@ -261,7 +268,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "backend"
     );
 
-    let result = run(args, backend, start_time, log, daemon);
+    // Only a session on the console is handed the display; dropping the pipe closes it.
+    let handover = match handover {
+        Ok(handover) => handover.filter(|_| backend == Backend::Drm && !args.greeter),
+        Err(why) => {
+            tracing::warn!(why, "{} is ignored", handover::HANDOVER_FD);
+            None
+        }
+    };
+    let inherited = Inherited {
+        daemon,
+        stay: stay && backend == Backend::Drm,
+        handover,
+    };
+
+    let result = run(args, backend, start_time, log, inherited);
     if let Err(err) = &result {
         // Also returned (stderr), which a login manager may show or lose.
         tracing::error!(%err, "sash-wm ended with an error");
@@ -271,18 +292,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     result
 }
 
+/// What the display manager handed sash-wm.
+struct Inherited {
+    /// The login screen: the socket sash-greeter talks to it on.
+    daemon: Option<std::os::fd::OwnedFd>,
+    /// The login screen: it stays when the login is over.
+    stay: bool,
+    /// The desktop: the login screen is still in front (handover.rs).
+    handover: Option<handover::Handover>,
+}
+
 fn run(
     args: Args,
     backend: Backend,
     start_time: Instant,
     log: Option<session_log::Handle>,
-    daemon: Option<std::os::fd::OwnedFd>,
+    inherited: Inherited,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut event_loop: EventLoop<Server> = EventLoop::try_new()?;
+    // Dropped before the event loop, after everything else.
+    let _ending = signals::Ending;
     // SIGTERM, SIGINT and SIGHUP (the terminal went away) end the event loop, so
     // everything is dropped in order and the session gives the display and input back.
-    // Installed before the backend opens anything: a signal during startup is then a
-    // clean, logged exit too.
+    // They were blocked from the start (signals.rs), so one during startup is a clean,
+    // logged exit too.
     event_loop
         .handle()
         .insert_source(
@@ -304,16 +337,50 @@ fn run(
     #[cfg(feature = "debug-record")]
     record::install(&mut server.state)?;
 
+    let greeter = args.greeter;
+    let Inherited {
+        daemon,
+        stay,
+        handover,
+    } = inherited;
+    server.state.handover = handover;
     match backend {
-        Backend::Winit => backend::winit::start(&event_loop, &mut server.state, redraw_requests)?,
+        Backend::Winit => {
+            backend::winit::start(&event_loop, &mut server.state, redraw_requests)?;
+            start_programs(&mut server.state, greeter, backend, log, (daemon, stay));
+        }
         Backend::Drm => {
+            // The shell (or the login screen) loads while the GPU is set up. It is not
+            // served before the event loop runs, and by then every global exists.
+            server.state.backend_starting();
+            start_programs(&mut server.state, greeter, backend, log, (daemon, stay));
             let options = backend::drm::Options {
                 kept_modes: !args.greeter,
                 #[cfg(debug_assertions)]
                 mode: args.mode,
             };
-            backend::drm::start(&event_loop, &mut server.state, redraw_requests, options)?
+            let started = match server.state.fatal.take() {
+                // No login screen to show: the display is not touched.
+                Some(reason) => Err(reason.into()),
+                None => {
+                    backend::drm::start(&event_loop, &mut server.state, redraw_requests, options)
+                }
+            };
+            if let Err(err) = started {
+                server.state.backend_failed();
+                server.state.stop_xwayland();
+                return Err(err);
+            }
+            server.state.backend_started();
         }
+    }
+    // The settings (settings.rs), now that the outputs and the input settings' way to
+    // the devices exist; no client has been served yet.
+    if greeter {
+        server.state.apply_every_setting();
+    } else {
+        server.state.load_settings();
+        server.state.sync_screen_reader();
     }
 
     if let Some(after) = args.exit_after {
@@ -349,33 +416,19 @@ fn run(
         unsafe { signal(Signal::SIGUSR1, SigHandler::SigIgn) }?;
     }
 
-    // The kept settings (settings.rs), then the dock, the launcher and the wallpaper
-    // (programs.rs: the fixed list).
-    if args.greeter {
-        // The login screen only: no settings read or written, no shell (greeter.rs).
-        server.state.enter_greeter_mode(daemon);
-        server.state.start_greeter();
-    } else {
-        server.state.load_settings();
-        server.state.shell_process.log = log;
-        // Only a session on the console is a login (autostart entries start once).
-        server.state.shell_process.login = matches!(backend, Backend::Drm);
-        server.state.shell_process.own_session = matches!(backend, Backend::Drm);
-        // The screen reader only in a session sash-wm runs (screen_reader.rs).
-        server.state.screen_reader.allowed = matches!(backend, Backend::Drm);
-        // X11 apps (xwayland.rs): started before the shell, so DISPLAY is known to
-        // everything sash-wm and the shell start.
-        server.state.start_xwayland();
-        server.state.start_shell();
-        server.state.sync_screen_reader();
+    if server.state.fatal.is_none() {
+        // (Something fatal before the loop runs would be lost: `run` forgets a stop.)
+        event_loop.run(None, &mut server, Server::flush)?;
     }
-    event_loop.run(None, &mut server, Server::flush)?;
     // The login screen is done: the session that starts next takes the display as it is.
     // Every other way out restores the console.
     if server.state.hands_over()
         && let Some(leave) = server.state.leave_display.take()
+        && leave()
     {
-        leave();
+        server.state.stop_xwayland();
+        tracing::info!("sash-wm stopped");
+        exit_now();
     }
     // Xwayland's display files go with it (the event loop's sources are not dropped).
     server.state.stop_xwayland();
@@ -386,6 +439,49 @@ fn run(
     }
     tracing::info!("sash-wm stopped");
     Ok(())
+}
+
+/// Starts what sash-wm shows: the dock, the launcher and the wallpaper, or the login
+/// screen (programs.rs: the fixed list).
+fn start_programs(
+    state: &mut state::Sash,
+    greeter: bool,
+    backend: Backend,
+    log: Option<session_log::Handle>,
+    (daemon, stay): (Option<std::os::fd::OwnedFd>, bool),
+) {
+    if greeter {
+        // The login screen only: no settings read or written, no shell (greeter.rs).
+        state.enter_greeter_mode(daemon);
+        if stay {
+            state.login_screen_stays();
+        }
+        state.start_greeter();
+        return;
+    }
+    state.shell_process.log = log;
+    // Only a session on the console is a login (autostart entries start once).
+    let session = matches!(backend, Backend::Drm);
+    state.shell_process.login = session;
+    state.shell_process.own_session = session;
+    // The screen reader only in a session sash-wm runs (screen_reader.rs).
+    state.screen_reader.allowed = session;
+    // X11 apps (xwayland.rs): started before the shell, so DISPLAY is known to
+    // everything sash-wm and the shell start.
+    state.start_xwayland();
+    state.start_shell();
+}
+
+/// The login screen is done and the display given up: the process ends here, without
+/// taking the renderer apart first (about 110 ms on the owner's machine). The kernel
+/// frees the GPU, input and session descriptors as for any process that ends; the only
+/// child, sash-greeter, has been reaped, and nothing is waiting to be written.
+fn exit_now() -> ! {
+    use std::io::Write;
+    let _ = std::io::stdout().flush();
+    // SAFETY: ends the process. Not `exit`: that would run the GPU libraries' exit
+    // handlers while their threads may still run.
+    unsafe { nix::libc::_exit(0) }
 }
 
 #[cfg(test)]

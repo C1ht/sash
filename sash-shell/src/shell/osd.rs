@@ -91,8 +91,12 @@ impl Shell {
         };
         s.osd.show(kind, percent, muted, coming, now, animate);
         s.leave_at = now + osd::STAY;
-        s.gone_at = None;
+        let left = s.gone_at.take().is_some();
         let surface = s.surface;
+        if left {
+            // It was fading out, its shadow gone already.
+            ctl.set_glass_shadow(surface, true);
+        }
         // One timer: armed already, it finds the later `leave_at` and waits again (one
         // per key press before; optimisation pass, 2026-12-20).
         self.arm_osd_timer(osd::STAY, ctl);
@@ -132,6 +136,8 @@ impl Shell {
         let out = if animate { osd::OUT } else { Duration::ZERO };
         s.gone_at = Some(now + out);
         let surface = s.surface;
+        // The card fades within its surface; its shadow, drawn by sash-wm, goes first.
+        ctl.set_glass_shadow(surface, false);
         self.arm_osd_timer(out, ctl);
         self.flush_osd(surface, ctl);
     }

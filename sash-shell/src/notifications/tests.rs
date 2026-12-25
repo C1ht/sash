@@ -720,11 +720,238 @@ fn sounds_are_theme_names_only() {
         .insert("sound-file".into(), value(Value::from("/tmp/x.oga")));
     let n = Note::new(1, r, 0);
     assert!(n.sound.is_none());
-    if let Some(file) = sound_file(&n) {
+    if let Some((file, why)) = sound_file(&n) {
+        assert_eq!(why, Why::NewToast);
         assert!(file.starts_with(SOUND_THEME));
     }
     let mut r = request("Hi");
     r.hints
         .insert("suppress-sound".into(), value(Value::from(true)));
     assert!(Note::new(2, r, 0).suppress_sound);
+}
+
+/// Clear leaves what is important (design 81), in the list and on the screen.
+#[test]
+fn clear_leaves_important_ones() {
+    let mut c = Center::default();
+    c.add(note(1), secs(0));
+    let mut r = request("Battery");
+    r.app_name = "Power".into();
+    r.hints.insert("urgency".into(), value(Value::from(2u8)));
+    c.add(Note::new(2, r, 0), secs(0));
+    c.add(note(3), secs(0));
+    c.clear(secs(1));
+    assert_eq!(c.list().map(|n| n.id).collect::<Vec<_>>(), [2]);
+    assert_eq!(c.shown(), [2]);
+}
+
+/// Design 81: the time gives way to Close while the pointer is on the card (always for an
+/// important one); the app's name is not drawn but a screen reader hears it.
+#[test]
+fn close_comes_with_the_pointer() {
+    use std::{cell::RefCell, rc::Rc};
+
+    use sash_ui::{Input, Pointer, Text, icon::IconLoader, theme::Theme};
+
+    use super::banner::{Banner, Pressed};
+    let make = |r: Request| {
+        let loader = Rc::new(RefCell::new(IconLoader::system()));
+        let time = Some("now".to_owned());
+        let mut b = Banner::with_time(Theme::dark(), true, loader, &Note::new(1, r, 0), time);
+        let size = b.size();
+        sash_ui::View::configure(&mut b.ui, size);
+        b
+    };
+    let close = |b: &Banner| {
+        b.ui.semantics()
+            .iter()
+            .find(|s| matches!(s.name, Some(Text::Own(n)) if n == "Close notification"))
+            .map(|s| b.ui.tree().get(s.id).unwrap().rect())
+    };
+    let at = |b: &mut Banner, x: i32, y: i32, press: bool| {
+        let (x, y) = (f64::from(x), f64::from(y));
+        let t = Duration::ZERO;
+        b.input(Input::Pointer(Pointer::Motion { x, y }), t);
+        if press {
+            b.input(Input::Pointer(Pointer::Press { x, y }), t);
+            b.input(Input::Pointer(Pointer::Release { x, y }), t);
+        }
+        b.handle()
+    };
+    let mut b = make(request("Hi"));
+    let card = b.input_region()[0];
+    assert!(close(&b).is_none(), "the time shows");
+    at(&mut b, card.x + 100, card.y + 20, false);
+    let r = close(&b).expect("Close, pointed at");
+    assert_eq!((r.w, r.h, card.right() - r.right()), (21, 21, 13));
+    assert_eq!(at(&mut b, r.x + 10, r.y + 10, true), vec![Pressed::Close]);
+    b.input(Input::Pointer(Pointer::Leave), Duration::ZERO);
+    assert!(close(&b).is_none());
+    let mail = ClientText::from("Mail").prefixed("Notification from");
+    assert!(
+        b.ui.semantics()
+            .iter()
+            .any(|s| matches!(s.name, Some(Text::Client(n)) if *n == mail))
+    );
+    let mut r = request("Battery");
+    r.hints.insert("urgency".into(), value(Value::from(2u8)));
+    assert!(
+        close(&make(r)).is_some(),
+        "an important one's is always there"
+    );
+}
+
+/// Something under way: the body's second line is how far it is; without a bar the body
+/// stays whole.
+#[test]
+fn a_bars_second_line_is_how_far_it_is() {
+    let mut r = request("Copying");
+    r.body = "To Archive\n1.2 of 3.4 GB".into();
+    let n = Note::new(1, r, 0);
+    assert!(n.detail.is_empty());
+    let mut r = request("Copying");
+    r.body = "To Archive\n1.2 of 3.4 GB".into();
+    r.hints.insert("value".into(), value(Value::from(36i32)));
+    let n = Note::new(1, r, 0);
+    assert!(n.body == ClientText::from("To Archive"));
+    assert!(n.detail == ClientText::from("1.2 of 3.4 GB"));
+}
+
+fn urgent(id: u32) -> Note {
+    let mut n = note(id);
+    n.urgency = Urgency::Critical;
+    n
+}
+
+/// A sound belongs to a toast that comes on the screen (owner, 2026-12-24: pops with
+/// nothing to see): none when a note arrives behind a full-screen window, or waits for
+/// room; once when it shows; never again when it comes back.
+#[test]
+fn a_toast_may_sound_only_when_it_shows() {
+    let mut c = Center::default();
+    c.add(note(1), secs(0));
+    assert_eq!(c.take().chimes, vec![1]);
+    c.set_hold(true, secs(1));
+    c.add(note(2), secs(1));
+    c.add(note(3), secs(1));
+    assert!(c.take().chimes.is_empty(), "held: nothing to see");
+    c.add(urgent(9), secs(2));
+    assert_eq!(c.take().chimes, vec![9], "a critical one shows over it");
+    c.set_hold(false, secs(3));
+    let out = c.take();
+    assert!(
+        out.changes.contains(&Change::Shown(9)),
+        "on the other layer"
+    );
+    assert_eq!(
+        out.chimes,
+        vec![2, 3],
+        "new on the screen now; 9 did already"
+    );
+    c.set_hold(true, secs(4));
+    c.set_hold(false, secs(5));
+    let out = c.take();
+    assert!(out.changes.contains(&Change::Shown(3)));
+    assert!(out.chimes.is_empty(), "back again: heard already");
+    // Waiting for room behind three critical ones.
+    let mut c = Center::default();
+    for id in 1..=3 {
+        c.add(urgent(id), secs(0));
+    }
+    c.take();
+    c.add(note(4), secs(1));
+    assert!(c.take().chimes.is_empty(), "no room yet");
+    c.dismiss(1, secs(2));
+    assert_eq!(c.take().chimes, vec![4]);
+}
+
+/// Changes in place are silent: a shown toast, progress, and one from the list that
+/// shows again.
+#[test]
+fn an_update_never_sounds() {
+    let mut c = Center::default();
+    c.add(note(1), secs(0));
+    c.take();
+    for step in 0..3 {
+        let mut n = note(1);
+        n.value = Some(step * 30);
+        c.add(n, secs(1));
+        assert!(c.take().chimes.is_empty(), "progress");
+    }
+    c.add(note(1), secs(2));
+    c.tick(secs(100));
+    c.take();
+    c.add(note(1), secs(100));
+    let out = c.take();
+    assert_eq!(out.changes, vec![Change::Shown(1)]);
+    assert!(out.chimes.is_empty(), "from the list again");
+}
+
+/// Nothing to see, nothing to hear: closed at once by its app, quiet, held and then
+/// sent to the list, and the Now playing toast always.
+#[test]
+fn what_never_shows_never_sounds() {
+    let mut c = Center::default();
+    c.add(note(1), secs(0));
+    c.close(1, secs(0));
+    assert!(c.take().chimes.is_empty(), "closed at once");
+    c.add_ruled(note(2), Rule::Panel, secs(0));
+    c.add_ruled(note(3), Rule::Off, secs(0));
+    assert!(c.take().chimes.is_empty(), "Panel only and Off");
+    c.set_hold(true, secs(1));
+    c.add(note(4), secs(1));
+    c.add_ruled(note(4), Rule::Panel, secs(1));
+    c.add(note(5), secs(1));
+    c.set_dnd(true, secs(1));
+    c.add(note(6), secs(1));
+    c.set_dnd(false, secs(2));
+    c.set_hold(false, secs(2));
+    // Shown again by an update: they were quiet news once.
+    for id in [4, 5, 6] {
+        c.add(note(id), secs(3));
+    }
+    assert!(c.take().chimes.is_empty(), "went to the list unheard");
+    let mut c = Center::default();
+    let mut song = note(7);
+    song.media = true;
+    c.add(song, secs(0));
+    let out = c.take();
+    assert_eq!(out.changes, vec![Change::Shown(7)]);
+    assert!(out.chimes.is_empty(), "Now playing");
+}
+
+/// A sound stuck on the sound server is stopped, by the process we started.
+#[test]
+fn a_stuck_sound_is_stopped() {
+    let mut child = std::process::Command::new("/bin/sleep")
+        .arg("30")
+        .spawn()
+        .expect("sleep");
+    let began = std::time::Instant::now();
+    wait_or_stop(&mut child, Duration::from_millis(100));
+    assert!(began.elapsed() < Duration::from_secs(10));
+    assert!(child.try_wait().expect("its end").is_some(), "gone");
+}
+
+/// The log's words are fixed, one for each cause.
+#[test]
+fn a_sounds_reason_is_fixed_words() {
+    let mut n = note(1);
+    n.category = Some("x-player.song".into());
+    assert!(!known_category(&n), "a player's own category is no message");
+    n.category = Some("im.received".into());
+    assert!(known_category(&n));
+    n.category = None;
+    let why = |n: &Note| sound_file(n).map(|(_, why)| why.words());
+    if why(&n).is_none() {
+        eprintln!("skipped: the sound theme is not installed");
+        return;
+    }
+    assert_eq!(why(&n), Some("new toast"));
+    n.urgency = Urgency::Critical;
+    assert_eq!(why(&n), Some("critical"));
+    n.category = Some("email.arrived".into());
+    assert_eq!(why(&n), Some("category"));
+    n.sound = Some("bell".into());
+    assert_eq!(why(&n), Some("named by the app"));
 }

@@ -53,7 +53,12 @@ Therefore:
   M16 with the first program, the dock and the launcher.) The list today, with the
   role each gets: /usr/bin/sash-shell (the shell: layer-shell, the window list,
   sash_shell_v1, reading the settings, changing the appearance only (quick settings'
-  Dark mode, owner 2026-12-13), blur), /usr/bin/sash-settings (Settings: the settings
+  Dark mode, owner 2026-12-13), blur; it sends sash_software_v1's `open`, below, and
+  asks Settings for a page with `settings.page` (owner, 2026-12-22 and 2026-12-23): one
+  name of a fixed list of Settings' pages, or `wallpaper` (2026-12-25: the part of the
+  Appearance page where it is chosen), anything else refused, from the shell only,
+  refused while locked, passed to Settings only, kept at most 13 s while that starts,
+  never stored or logged; tested by tests::settings_page), /usr/bin/sash-settings (Settings: the settings
   protocol, the only one that may change any setting, blur; owner 2026-12-16: it
   sends sash_software_v1's `open`, below),
   /usr/bin/sash-files (Files, owner 2026-12-13: reading the settings and blur; owner
@@ -62,11 +67,13 @@ Therefore:
   most 16 waiting while Files starts, sent by the shell only (Files' own requests are
   ignored); sash-wm never opens, logs or records them; tested by tests::files_open and
   `files_paths_never_reach_a_bundle`), /usr/bin/sash-software (Software, owner 2026-12-14: the same role as Files; owner
-  2026-12-16: it also gets sash_software_v1's events, the places Settings opens it at:
+  2026-12-16: it also gets sash_software_v1's events, the places Settings and the shell open it at:
   exactly "updates" or a Flatpak app id by Software's own rule (3 to 255 bytes of
   `[A-Za-z0-9._-]`, a letter first, at least three non-empty parts), anything else
-  ignored; at most 16 waiting while Software starts; sent by Settings only (Software's
-  own requests are ignored); the protocol is seen by Settings and Software only;
+  ignored; at most 16 waiting while Software starts; sent by Settings and
+  (owner, 2026-12-23: the launcher's row for an app of the store) the shell only, never
+  while locked (Software's own requests are ignored); the protocol is seen by Settings,
+  the shell and Software only;
   sash-wm never logs or records a place; tested by tests::software_open),
   /usr/bin/sash-text-editor (Text Editor, owner 2026-12-14: the same role as Files; it
   also gets sash_text_editor_v1's events, the paths the shell and Files send),

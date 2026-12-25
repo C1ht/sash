@@ -168,16 +168,6 @@ pub(super) fn name(item: &Item) -> Text {
     }
 }
 
-/// A tray control's rectangle widened across the dock to the tiles' extent, so its
-/// menu opens where the tiles' menus do (not over the dock).
-pub(super) fn as_tile(side: dock::Side, icon: i32, r: Rect) -> Rect {
-    if side.vertical() {
-        Rect::new(dock::PADDING, r.y, icon, r.h)
-    } else {
-        Rect::new(r.x, dock::PADDING, r.w, icon)
-    }
-}
-
 impl Shell {
     /// The tray's watcher (main.rs: the session bus; tests: a private bus).
     pub fn with_tray(mut self, tray: Option<Tray>) -> Self {
@@ -199,7 +189,6 @@ impl Shell {
         if let Some(t) = &self.tray {
             let waker = ctl.waker();
             t.set_wake(move || waker.wake(TRAY_WAKE));
-            ctl.accept_drops(super::desktop::DROPS);
         }
         self.tray_arrived(ctl);
     }
@@ -393,7 +382,7 @@ impl Shell {
             slot.size,
             control,
             self.tray_ui.popup_size,
-            self.dock_unreserved(),
+            self.dock_unreserved(0),
         );
         spec.namespace = "tray".into();
         spec.output = slot.output;
@@ -684,7 +673,7 @@ impl Shell {
         if !in_popup {
             let (icons, _) = slot.dock.tray_rects();
             let icon = icons.iter().find(|(k, _)| *k == key)?.1;
-            let unreserved = self.dock_unreserved();
+            let unreserved = self.dock_unreserved(0);
             let (dock, output) = (slot.size, self.wallpaper_size);
             return Some(popover::spec(
                 slot.dock.side,
@@ -877,8 +866,12 @@ impl Shell {
         }
         let (items, arrow) = self.dock().tray_rects();
         let icon = items.iter().find(|(k, _)| *k == key).map(|(_, r)| *r);
-        let rect = as_tile(self.dock().side, self.dock().icon(), icon.or(arrow)?);
-        Some((rect, false))
+        Some((icon.or(arrow)?, false))
+    }
+
+    /// A tray icon's menu is open or on its way.
+    pub(super) fn tray_menu_asked_for(&self) -> bool {
+        self.tray_menu.is_some()
     }
 
     /// Whether `key`'s menu is the open menu.
@@ -967,14 +960,6 @@ impl Shell {
         let Some(m) = &self.tray_menu else {
             return;
         };
-        let parent = if m.in_popup {
-            self.tray_popup_surface()
-        } else {
-            self.docks[0].surface
-        };
-        let Some(parent) = parent else {
-            return;
-        };
         let mut level = &m.entries;
         for &place in &m.path {
             if let Some(e) = level.get(place) {
@@ -985,13 +970,18 @@ impl Shell {
         let in_dock = self.tray_ui.shown.dock.contains(&m.key);
         let menu = Menu::for_tray_menu(self.theme, &self.loader, m.key, level, nested, in_dock);
         let anchor = m.anchor;
-        let side = match self.dock().side {
-            _ if m.in_popup => PopupSide::Above,
-            dock::Side::Bottom => PopupSide::Above,
-            dock::Side::Left => PopupSide::Right,
-            dock::Side::Right => PopupSide::Left,
-        };
-        self.open_menu(menu, parent, anchor, side, ctl);
+        if m.in_popup {
+            if let Some(parent) = self.tray_popup_surface() {
+                self.open_menu(menu, parent, anchor, PopupSide::Above, ctl);
+            }
+        } else {
+            let spot = if in_dock {
+                dock::Spot::Tray(m.key)
+            } else {
+                dock::Spot::Arrow
+            };
+            self.open_dock_menu(0, Some(spot), anchor, menu, ctl);
+        }
     }
 
     /// A tray menu's row: an entry (the token first), a submenu, or Back.

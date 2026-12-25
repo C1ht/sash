@@ -69,6 +69,20 @@ def fetch_image():
     return path
 
 
+def qemu():
+    """QEMU, its first arguments, its environment and the folder with OVMF: the system's,
+    else one unpacked into CACHE/qemu (README.md)."""
+    own = os.path.join(CACHE, "qemu", "usr")
+    program = shutil.which("qemu-system-x86_64")
+    if program or not os.path.exists(os.path.join(own, "bin", "qemu-system-x86_64")):
+        return [program or "qemu-system-x86_64"], None, "/usr/share/edk2/x64"
+    return ([os.path.join(own, "bin", "qemu-system-x86_64"),
+             "-L", os.path.join(own, "share", "qemu"), "-L", "/usr/share/qemu"],
+            dict(os.environ, LD_LIBRARY_PATH=os.path.join(own, "lib"),
+                 QEMU_MODULE_DIR="/usr/lib/qemu"),
+            os.path.join(own, "share", "edk2", "x64"))
+
+
 class VM:
     # The root password of the throwaway test guest (set at its first boot through a
     # systemd credential; the guest never leaves this machine and has no account of
@@ -87,8 +101,9 @@ class VM:
         if not os.path.exists(overlay):
             subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", "-b", os.path.abspath(image),
                             "-F", "qcow2", overlay, "8G"], check=True)
+        program, self.environment, ovmf = qemu()
         self.args = [
-            "qemu-system-x86_64", "-enable-kvm", "-cpu", cpu, "-m", memory,
+            *program, "-enable-kvm", "-cpu", cpu, "-m", memory,
             "-smp", str(cpus), "-nodefaults", "-display", "none", "-vga", "none",
             "-device", gpu,
             "-device", "virtio-keyboard-pci", "-device", "virtio-tablet-pci",
@@ -115,9 +130,9 @@ class VM:
             # OVMF from edk2-ovmf; the variable store is a per-guest copy.
             vars_copy = os.path.join(workdir, "OVMF_VARS.4m.fd")
             if not os.path.exists(vars_copy):
-                shutil.copyfile("/usr/share/edk2/x64/OVMF_VARS.4m.fd", vars_copy)
+                shutil.copyfile(f"{ovmf}/OVMF_VARS.4m.fd", vars_copy)
             self.args += [
-                "-drive", "if=pflash,format=raw,readonly=on,file=/usr/share/edk2/x64/OVMF_CODE.4m.fd",
+                "-drive", f"if=pflash,format=raw,readonly=on,file={ovmf}/OVMF_CODE.4m.fd",
                 "-drive", f"if=pflash,format=raw,file={vars_copy}",
             ]
         self.process = None
@@ -133,7 +148,7 @@ class VM:
         for path in (self.serial_path, self.qmp_path):
             if os.path.exists(path):
                 os.remove(path)
-        self.process = subprocess.Popen(self.args, stdout=subprocess.DEVNULL,
+        self.process = subprocess.Popen(self.args, env=self.environment, stdout=subprocess.DEVNULL,
                                         stderr=open(os.path.join(self.workdir, "qemu.log"), "w"),
                                         start_new_session=True)
         with open(os.path.join(self.workdir, "qemu.pid"), "w") as f:

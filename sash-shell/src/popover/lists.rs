@@ -1,20 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Quick settings' Wi-Fi and Bluetooth lists (mockup 50; docs/design.md, "QUICK
-//! SETTINGS LISTS"): the arrow on a tile swaps the panel for a page of networks or
-//! devices, so joining a network or connecting headphones never needs Settings.
+//! Quick settings' Wi-Fi and Bluetooth lists (docs/design.md, "QUICK SETTINGS (80)"):
+//! the arrow swaps the panel for a page of networks or devices, so joining a network or
+//! connecting headphones never needs Settings.
 //!
-//! The page is 377 x 490 like the main panel (its content at least 448), and grows
-//! upward for a row opened for a password or a pairing code; it stops 21 below the top
-//! of the screen, and then the lower list shows what fits and scrolls inside (the wheel,
-//! or the arrow keys past its first or last row). Rows keep their places while the page
-//! is open (a stronger signal never moves a row under the pointer); what is typed
-//! survives the state read every few seconds.
+//! The page is 377 x 528 whatever it lists, so it does not jump while networks come and
+//! go (less on a small screen: it stops 13 below the top); what is between the header
+//! and the footer scrolls when it is longer. Rows keep their places while the page is
+//! open (a stronger signal never moves a row under the pointer); what is typed survives
+//! the state read every few seconds.
 //!
-//! Wi-Fi: what is connected in an accent tile with Disconnect, a Wired row while a
-//! cable is in, "Known networks" (one click joins), "Other networks" (one click opens
+//! Wi-Fi: what is connected with Disconnect, a Wired row while a cable is in, "Known"
+//! (one click joins), "Other networks" (one click opens
 //! the row for its password; an open network joins at once). Bluetooth: each connected
-//! device in an accent tile, "Your devices" (one click connects), "Nearby" (Pair pairs
+//! device with Disconnect, "Your devices" (one click connects), "Nearby" (Pair pairs
 //! and connects; a code to confirm or type shows in the row). Network names, device
 //! names and typed passwords are never printed.
 
@@ -27,8 +26,10 @@ use sash_ui::{
 };
 
 use super::{
-    FOOTER_GLYPH, GLYPH, Popover, SMALL_BUTTON, SMALL_RADIUS, TILE_HEIGHT, TILE_RADIUS, Target,
-    glyphs, space, symmetric,
+    Popover, SMALL_BUTTON, SMALL_RADIUS, TILE_HEIGHT, TILE_RADIUS, Target,
+    glyphs::{self, Shape},
+    quick::{CIRCLE, CIRCLE_GAP, CIRCLE_GLYPH, CIRCLE_LEFT, FOOTER_GLYPH, SMALL, SMALL_CORNER},
+    space, symmetric,
 };
 use crate::system::{
     Joined, Reply,
@@ -37,35 +38,27 @@ use crate::system::{
     wifi::{self, Link, Secret, Security, WifiState},
 };
 
-/// The page's content is at least this high (490 with the panel's padding).
-pub const CONTENT: i32 = 448;
-/// The panel stops this far below the top of the screen.
-pub const TOP: i32 = 21;
-/// The header: 34 high, the back button 34 square with radius 13, the title 17/600,
-/// the switch 44 x 25, 10 apart.
+/// The page is this high.
+pub const PAGE: i32 = 528;
+/// The header: 34 high, the title 17 / 600, 8 apart, 8 from the right.
 const HEADER: i32 = 34;
-const HEADER_GAP: i32 = 10;
-/// Between the header and what follows, between groups, above a section's name.
-const SECTION_GAP: i32 = 13;
-/// A section's name: 13/500 at the secondary level, 21 high, padding 0 5.
-const SECTION_NAME: i32 = 21;
-const SECTION_PAD: i32 = 5;
-/// A list: white 8%, radius 13, padding 5; rows 34 high, radius 8, padding 0 8, gap 10.
-const LIST_PAD: i32 = 5;
-const ROW: i32 = 34;
-const ROW_PAD: i32 = 8;
-const ROW_GAP: i32 = 10;
+const HEADER_GAP: i32 = 8;
+/// A row: 39 high, radius 8, 8 in and 13 from the right, the glyph 19 in a 34 box.
+const ROW: i32 = 39;
+const ROW_LEFT: i32 = 8;
+const ROW_RIGHT: i32 = 13;
+const SECTION_PAD: i32 = 10;
 const LOCK: i32 = 15;
-/// The open row's field and buttons, 34 high, 8 apart, 8 below.
-const OPEN_GAP: i32 = 8;
-/// Disconnect in the accent tile: 28 high, radius 7, padding 0 10, on-accent 12%.
-const DISCONNECT: i32 = 28;
-const DISCONNECT_RADIUS: f32 = 7.0;
-const DISCONNECT_FILL: u8 = 12;
-/// Connected tiles one above the other: 8 apart.
-const TILES_GAP: i32 = 8;
-/// The eye that shows the password: 17.
+const BUSY: i32 = 17;
+const BUSY_GAP: i32 = 8;
+/// The open row: radius 13, 8 in, its field and buttons 34 high, 8 apart, the eye 28.
+const OPEN_PAD: i32 = 8;
+const FIELD: i32 = 34;
+const FIELD_RING: f32 = 2.0;
+const EYE_BOX: i32 = 28;
 const EYE: i32 = 17;
+/// A list's page switched off: 3 between its two lines.
+const OFF_GAP: i32 = 3;
 
 /// What the panel shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -122,16 +115,6 @@ enum Trailing {
     Busy(&'static str),
 }
 
-impl RowSpec {
-    fn height(&self) -> i32 {
-        if self.open.is_some() {
-            ROW + ROW + OPEN_GAP + ROW + OPEN_GAP
-        } else {
-            ROW
-        }
-    }
-}
-
 /// The lists' state, kept across rebuilds.
 #[derive(Default)]
 pub struct Lists {
@@ -154,16 +137,17 @@ pub struct Lists {
     /// The device being paired, and the agent's question about it.
     pairing: Option<DeviceId>,
     ask: Option<Ask>,
-    /// The lower list's first row shown, and whether rows are hidden after or before.
-    from: usize,
-    pub(super) more_below: bool,
-    pub(super) more_above: bool,
-    /// The lower list's first and last rows shown.
-    pub(super) lower_first: Option<NodeId>,
-    pub(super) lower_last: Option<NodeId>,
     pub(super) rows: Vec<Row>,
     pub(super) field: Option<NodeId>,
     connect: Option<NodeId>,
+}
+
+/// However the panel goes (a press beside it, the lock), a half-typed password goes
+/// with it.
+impl Drop for Lists {
+    fn drop(&mut self) {
+        wipe(&mut self.typed);
+    }
 }
 
 impl Lists {
@@ -171,10 +155,9 @@ impl Lists {
     pub fn reset(&mut self) {
         self.order.clear();
         self.open = None;
-        self.typed.clear();
+        wipe(&mut self.typed);
         self.show = false;
         self.wrong = false;
-        self.from = 0;
         self.joining.clear();
         self.device_states.clear();
     }
@@ -201,6 +184,23 @@ impl Lists {
             Some(Ask::None) | None => None,
         }
     }
+}
+
+/// Overwrites what was typed (a password, a code) before it is let go.
+pub(super) fn wipe(typed: &mut String) {
+    let mut bytes = std::mem::take(typed).into_bytes();
+    #[cfg(test)]
+    WIPED.with(|w| w.set(w.get() + bytes.len()));
+    // The whole buffer: a shortened text leaves some past its end.
+    bytes.resize(bytes.capacity(), 0);
+    bytes.fill(0);
+    std::hint::black_box(&bytes);
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Bytes overwritten so far (tests).
+    static WIPED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 impl Popover {
@@ -245,7 +245,7 @@ impl Popover {
                     Joined::NeedsPassword => {
                         // Asked again, saying the last one did not work.
                         l.open = Some(ssid.0.clone());
-                        l.typed.clear();
+                        wipe(&mut l.typed);
                         l.wrong = true;
                         l.focus_field = true;
                     }
@@ -268,7 +268,7 @@ impl Popover {
                 if l.pairing.as_ref() == Some(id) {
                     l.pairing = None;
                     l.ask = None;
-                    l.typed.clear();
+                    wipe(&mut l.typed);
                 }
                 if !ok {
                     l.device_states.insert(id.clone(), RowState::Failed);
@@ -276,7 +276,7 @@ impl Popover {
             }
             Reply::PairAsk(ask) if l.pairing.is_some() => {
                 l.ask = (*ask != Ask::None).then(|| ask.clone());
-                l.typed.clear();
+                wipe(&mut l.typed);
                 l.focus_field = true;
             }
             _ => return,
@@ -286,14 +286,34 @@ impl Popover {
         }
     }
 
-    /// The tallest the panel may be (the screen's room above the dock, less 21).
-    pub fn set_max_height(&mut self, height: i32) {
-        if self.max_height != Some(height) {
-            self.max_height = Some(height);
-            if self.page != Page::Main {
-                self.rebuild();
-            }
-        }
+    /// The page's frame: the header, the part that scrolls (returned), and the footer.
+    fn list_page(
+        &mut self,
+        root: NodeId,
+        title: &'static str,
+        on: bool,
+        can: bool,
+        settings: &'static str,
+    ) -> NodeId {
+        let height = self.max_height.map_or(PAGE, |h| h.min(PAGE)) - 2 * super::PADDING;
+        let page = self.ui.add(
+            root,
+            Node::column()
+                .width(Size::Flex(1))
+                .height(Size::Fixed(height)),
+        );
+        self.list_header(page, title, on, can);
+        self.line(page, 8, 8);
+        let area = self.ui.add(
+            page,
+            Node::column()
+                .width(Size::Flex(1))
+                .height(Size::Flex(1))
+                .scrolls("list"),
+        );
+        self.line(page, 8, 8);
+        self.settings_footer(page, settings, false);
+        area
     }
 
     /// The header: back, the title, the switch.
@@ -303,6 +323,12 @@ impl Popover {
             Node::row()
                 .height(Size::Fixed(HEADER))
                 .width(Size::Flex(1))
+                .padding(Insets {
+                    top: 0,
+                    right: HEADER_GAP,
+                    bottom: 0,
+                    left: 0,
+                })
                 .spacing(HEADER_GAP)
                 .align(Align::Center),
         );
@@ -312,14 +338,11 @@ impl Popover {
                 .width(Size::Fixed(SMALL_BUTTON))
                 .height(Size::Fixed(SMALL_BUTTON))
                 .align(Align::Center)
-                .fill(Paint::Overlay(Overlay::Pressed))
-                .radius(TILE_RADIUS)
+                .radius(SMALL_RADIUS)
                 .pressable("Back"),
         );
-        self.ui.add(
-            back,
-            Node::icon(self.symbol(Symbol::ChevronLeft)).icon_size(FOOTER_GLYPH),
-        );
+        let glyph = self.glyph(Shape::Left, 2.0);
+        self.ui.add(back, Node::icon(glyph).icon_size(FOOTER_GLYPH));
         self.targets.push((back, Target::Back));
         self.ui.add(
             row,
@@ -337,11 +360,37 @@ impl Popover {
         }
     }
 
-    /// One line in the list's place (switched off, nothing found).
-    fn list_line(&mut self, root: NodeId, text: &'static str) -> i32 {
-        self.ui.add(root, space(SECTION_GAP));
+    /// The page with nothing to list: what is so, and what to do about it, in the
+    /// middle.
+    fn list_off(&mut self, area: NodeId, title: &'static str, line: &'static str) {
+        let middle = self.ui.add(
+            area,
+            Node::column()
+                .width(Size::Flex(1))
+                .height(Size::Flex(1))
+                .align(Align::Center),
+        );
+        self.ui.add(
+            middle,
+            Node::row().width(Size::Fixed(1)).height(Size::Flex(1)),
+        );
+        self.ui
+            .add(middle, Node::label(title).text_style(TextStyle::SUBTITLE));
+        if !line.is_empty() {
+            self.ui.add(middle, space(OFF_GAP));
+            self.ui
+                .add(middle, Node::label(line).level(TextLevel::Secondary));
+        }
+        self.ui.add(
+            middle,
+            Node::row().width(Size::Fixed(1)).height(Size::Flex(1)),
+        );
+    }
+
+    /// One line in the list's place (still looking).
+    fn list_line(&mut self, area: NodeId, text: &'static str) {
         let row = self.ui.add(
-            root,
+            area,
             Node::row()
                 .height(Size::Fixed(ROW))
                 .width(Size::Flex(1))
@@ -350,12 +399,10 @@ impl Popover {
         );
         self.ui
             .add(row, Node::label(text).level(TextLevel::Secondary));
-        SECTION_GAP + ROW
     }
 
-    /// An accent tile for what is connected: the glyph, the name over the state, and
-    /// Disconnect.
-    fn connected_tile(
+    /// What is connected: an accent circle, the name over its state, and Disconnect.
+    fn connected_row(
         &mut self,
         parent: NodeId,
         glyph: std::rc::Rc<dyn sash_ui::IconSource>,
@@ -363,207 +410,124 @@ impl Popover {
         state: String,
         disconnect: Option<(Text, Target)>,
     ) {
-        let tile = self.ui.add(
+        let row = self.ui.add(
             parent,
             Node::row()
                 .height(Size::Fixed(TILE_HEIGHT))
                 .width(Size::Flex(1))
-                .padding(symmetric(0, 13))
-                .spacing(ROW_GAP)
-                .align(Align::Center)
-                .fill(Paint::Accent)
-                .radius(TILE_RADIUS),
+                .padding(symmetric(0, CIRCLE_LEFT))
+                .spacing(CIRCLE_GAP)
+                .align(Align::Center),
         );
-        self.ui.add(
-            tile,
-            Node::icon(glyph)
-                .icon_size(GLYPH)
-                .level(TextLevel::OnAccent),
-        );
-        let text = self.ui.add(tile, Node::column().width(Size::Flex(1)));
+        self.circle(row, CIRCLE, glyph, CIRCLE_GLYPH, true);
+        let text = self.ui.add(row, Node::column().width(Size::Flex(1)));
         self.ui.add(
             text,
             Node::label(name)
                 .text_style(TextStyle::HEADER)
-                .level(TextLevel::OnAccent)
                 .width(Size::Flex(1)),
         );
         self.ui.add(
             text,
             Node::label(state)
-                .level(TextLevel::OnAccentSecondary)
+                .level(TextLevel::Secondary)
                 .width(Size::Flex(1)),
         );
         if let Some((label, target)) = disconnect {
-            let fill = self.ui.theme().tokens.on_accent.at(DISCONNECT_FILL);
             let button = self.ui.add(
-                tile,
+                row,
                 Node::row()
-                    .height(Size::Fixed(DISCONNECT))
-                    .padding(symmetric(0, ROW_GAP))
+                    .height(Size::Fixed(SMALL))
+                    .padding(symmetric(0, SECTION_PAD))
                     .align(Align::Center)
-                    .fill(Paint::Token(fill))
-                    .radius(DISCONNECT_RADIUS)
+                    .fill(Paint::Overlay(Overlay::Hover))
+                    .radius(SMALL_CORNER)
                     .pressable(label),
             );
             self.ui.add(
                 button,
-                Node::label("Disconnect")
-                    .text_style(TextStyle::HEADER)
-                    .level(TextLevel::OnAccent),
+                Node::label("Disconnect").text_style(TextStyle::LABEL),
             );
             self.targets.push((button, target));
         }
     }
 
-    /// The footer: the Settings pill at the bottom of the page.
-    fn list_footer(&mut self, root: NodeId, used: i32, label: &'static str) {
-        // The pill sits at the bottom of 448, at least 13 below the lists.
-        let gap = (CONTENT - used - SMALL_BUTTON).max(SECTION_GAP);
-        self.ui.add(root, space(gap));
-        let footer = self.ui.add(
-            root,
-            Node::row()
-                .width(Size::Flex(1))
-                .spacing(super::GAP)
-                .align(Align::Center),
-        );
-        let settings = self.quick.settings.then_some(Target::Settings);
-        self.text_button(
-            footer,
-            Some(Symbol::Sliders),
-            label,
-            settings,
-            Size::Content,
-        );
-    }
-
-    /// Room for the lists, below what is built already (`used`) and above the footer;
-    /// None: no limit known.
-    fn room(&self, used: i32) -> Option<i32> {
-        self.max_height
-            .map(|h| h - 2 * super::PADDING - used - SECTION_GAP - SMALL_BUTTON)
-    }
-
-    /// Sections of rows: each its name and a card. The last one is the lower list,
-    /// which shows what fits in the room (scrolled from `from`). Returns the height.
-    fn sections(
-        &mut self,
-        root: NodeId,
-        used: i32,
-        sections: Vec<(&'static str, Vec<RowSpec>)>,
-    ) -> i32 {
-        let sections: Vec<_> = sections
-            .into_iter()
-            .filter(|(_, r)| !r.is_empty())
-            .collect();
-        let count = sections.len();
-        let mut height = 0;
-        self.lists.more_below = false;
-        self.lists.more_above = false;
-        self.lists.lower_first = None;
-        self.lists.lower_last = None;
-        for (i, (title, rows)) in sections.into_iter().enumerate() {
-            let lower = i + 1 == count;
-            let head = SECTION_GAP + SECTION_NAME + 2 * LIST_PAD;
-            let (from, shown) = if lower {
-                // What fits; at least one row.
-                let room = self.room(used + height + head).unwrap_or(i32::MAX);
-                let total = rows.len();
-                let mut from = self.lists.from.min(total.saturating_sub(1));
-                // Never more hidden above than needed to fill the room.
-                loop {
-                    let mut fill = 0;
-                    let mut n = 0;
-                    for r in &rows[from..] {
-                        if n > 0 && fill + r.height() > room {
-                            break;
-                        }
-                        fill += r.height();
-                        n += 1;
-                    }
-                    let fits_one_more = from > 0 && fill + rows[from - 1].height() <= room;
-                    if from + n == total && fits_one_more {
-                        from -= 1;
-                    } else {
-                        break (from, n);
-                    }
-                }
-            } else {
-                (0, rows.len())
-            };
-            if lower {
-                self.lists.from = from;
-                self.lists.more_above = from > 0;
-                self.lists.more_below = from + shown < rows.len();
+    /// Sections of rows: each its name and its rows, one tab stop with the arrows
+    /// inside unless a row is open (Tab then walks its field and buttons).
+    fn sections(&mut self, area: NodeId, sections: Vec<(&'static str, Vec<RowSpec>)>) {
+        for (title, rows) in sections {
+            if rows.is_empty() {
+                continue;
             }
-            self.ui.add(root, space(SECTION_GAP));
-            let name = self.ui.add(
-                root,
-                Node::row()
-                    .height(Size::Fixed(SECTION_NAME))
-                    .width(Size::Flex(1))
-                    .padding(symmetric(0, SECTION_PAD))
-                    .align(Align::Start),
-            );
-            self.ui.add(
-                name,
-                Node::label(title)
-                    .text_style(TextStyle::LABEL)
-                    .level(TextLevel::Secondary),
-            );
-            let open = rows.iter().any(|r| r.open.is_some());
-            let mut card = Node::column()
-                .width(Size::Flex(1))
-                .padding(Insets::all(LIST_PAD))
-                .fill(Paint::Overlay(Overlay::Pressed))
-                .radius(TILE_RADIUS)
-                .named(title);
-            // A list is one tab stop with the arrows inside, unless a row is open (Tab
-            // then walks its field and buttons).
-            if !open {
-                card = card.group();
+            self.heading(area, title, SECTION_PAD);
+            let mut list = Node::column().width(Size::Flex(1)).named(title);
+            if !rows.iter().any(|r| r.open.is_some()) {
+                list = list.group();
             }
-            let card = self.ui.add(root, card);
-            height += head;
-            let mut first = None;
-            let mut last = None;
-            for spec in rows.into_iter().skip(from).take(shown) {
-                height += spec.height();
-                let node = self.list_row(card, spec);
-                first = first.or(node);
-                last = node.or(last);
-            }
-            if lower {
-                self.lists.lower_first = first;
-                self.lists.lower_last = last;
+            let list = self.ui.add(area, list);
+            for spec in rows {
+                self.list_row(list, spec);
             }
         }
-        height
+    }
+
+    /// The glyph 19 in its 34 box.
+    fn row_glyph(&mut self, row: NodeId, glyph: std::rc::Rc<dyn sash_ui::IconSource>) {
+        let slot = self.ui.add(
+            row,
+            Node::stack()
+                .width(Size::Fixed(CIRCLE))
+                .height(Size::Fixed(CIRCLE))
+                .align(Align::Center),
+        );
+        self.ui.add(slot, Node::icon(glyph).icon_size(CIRCLE_GLYPH));
+    }
+
+    fn row_node() -> Node {
+        Node::row()
+            .height(Size::Fixed(ROW))
+            .width(Size::Flex(1))
+            .padding(Insets {
+                top: 0,
+                right: ROW_RIGHT,
+                bottom: 0,
+                left: ROW_LEFT,
+            })
+            .spacing(CIRCLE_GAP)
+            .align(Align::Center)
+            .radius(SMALL_RADIUS)
     }
 
     /// One row: the glyph, the name, what it shows at the end; or the row opened for
-    /// a password or a code. Returns the row's control.
-    fn list_row(&mut self, card: NodeId, spec: RowSpec) -> Option<NodeId> {
+    /// a password or a code.
+    fn list_row(&mut self, list: NodeId, spec: RowSpec) {
         let index = self.lists.rows.len();
         self.lists.rows.push(spec.row.clone());
         if let Some(open) = spec.open {
-            return self.open_row(card, spec, open);
+            self.open_row(list, spec, open);
+            return;
         }
-        let mut node = Node::row()
-            .height(Size::Fixed(ROW))
-            .width(Size::Flex(1))
-            .padding(symmetric(0, ROW_PAD))
-            .spacing(ROW_GAP)
-            .align(Align::Center)
-            .radius(SMALL_RADIUS);
+        let mut node = Self::row_node();
         node = if spec.enabled {
             node.pressable(spec.name.clone())
+        } else if matches!(spec.trailing, Trailing::Busy(_)) {
+            // Under way: no control, but not greyed.
+            node.group().named(spec.name.clone())
         } else {
             node.disabled(true).named(spec.name.clone())
         };
-        let row = self.ui.add(card, node);
-        self.ui.add(row, Node::icon(spec.glyph).icon_size(GLYPH));
+        node = match spec.trailing {
+            Trailing::Lock => node.description("Secured"),
+            Trailing::Word(w) | Trailing::Busy(w) => {
+                if matches!(spec.trailing, Trailing::Busy(_)) {
+                    node = node.fill(Paint::Overlay(Overlay::Hover));
+                }
+                node.description(w)
+            }
+            Trailing::None => node,
+        };
+        let row = self.ui.add(list, node);
+        self.row_glyph(row, spec.glyph);
         self.ui.add(
             row,
             Node::label(spec.name)
@@ -573,9 +537,6 @@ impl Popover {
         self.trailing(row, spec.trailing);
         if spec.enabled {
             self.targets.push((row, Target::Row(index)));
-            Some(row)
-        } else {
-            None
         }
     }
 
@@ -583,11 +544,10 @@ impl Popover {
         match trailing {
             Trailing::None => {}
             Trailing::Lock => {
+                let lock = self.glyph(Shape::Lock, 1.8);
                 self.ui.add(
                     row,
-                    Node::icon(glyphs::lock())
-                        .icon_size(LOCK)
-                        .level(TextLevel::Tertiary),
+                    Node::icon(lock).icon_size(LOCK).level(TextLevel::Tertiary),
                 );
             }
             Trailing::Word(word) => {
@@ -595,59 +555,69 @@ impl Popover {
                     .add(row, Node::label(word).level(TextLevel::Secondary));
             }
             Trailing::Busy(word) => {
-                self.ui.add(
-                    row,
-                    Node::icon(glyphs::busy())
-                        .icon_size(LOCK)
-                        .level(TextLevel::Secondary),
-                );
+                let words = self
+                    .ui
+                    .add(row, Node::row().spacing(BUSY_GAP).align(Align::Center));
                 self.ui
-                    .add(row, Node::label(word).level(TextLevel::Secondary));
+                    .add(words, Node::label(word).level(TextLevel::Secondary));
+                self.ui.add(
+                    words,
+                    Node::icon(glyphs::busy())
+                        .icon_size(BUSY)
+                        .level(TextLevel::Accent),
+                );
             }
         }
     }
 
-    /// The row opened in place: white 8%, radius 8, padding 0 8 8; its name line, then
-    /// the field (or the code), then Cancel and the action sharing the width, 8 apart.
-    fn open_row(&mut self, card: NodeId, spec: RowSpec, open: Open) -> Option<NodeId> {
+    /// The row opened in place: 8%, radius 13; its name line, then the field (or the
+    /// code), then Cancel and the action sharing the width.
+    fn open_row(&mut self, list: NodeId, spec: RowSpec, open: Open) {
         let body = self.ui.add(
-            card,
+            list,
             Node::column()
                 .width(Size::Flex(1))
-                .padding(Insets {
-                    top: 0,
-                    right: ROW_PAD,
-                    bottom: OPEN_GAP,
-                    left: ROW_PAD,
-                })
-                .fill(Paint::Overlay(Overlay::Pressed))
-                .radius(SMALL_RADIUS)
+                .fill(Paint::Overlay(Overlay::Hover))
+                .radius(TILE_RADIUS)
                 .named(spec.name.clone()),
         );
-        let line = self.ui.add(
-            body,
-            Node::row()
-                .height(Size::Fixed(ROW))
-                .width(Size::Flex(1))
-                .spacing(ROW_GAP)
-                .align(Align::Center),
-        );
-        self.ui.add(line, Node::icon(spec.glyph).icon_size(GLYPH));
+        let line = self.ui.add(body, Self::row_node());
+        self.row_glyph(line, spec.glyph);
         self.ui.add(
             line,
             Node::label(spec.name.clone())
-                .text_style(TextStyle::HEADER)
+                .text_style(TextStyle::LABEL)
                 .width(Size::Flex(1)),
         );
         self.trailing(line, spec.trailing);
-        let second = self.ui.add(
+        let inner = self.ui.add(
             body,
-            Node::row()
-                .height(Size::Fixed(ROW))
-                .width(Size::Flex(1))
-                .spacing(super::GAP)
-                .align(Align::Center),
+            Node::column().width(Size::Flex(1)).padding(Insets {
+                top: 0,
+                right: OPEN_PAD,
+                bottom: OPEN_PAD,
+                left: OPEN_PAD,
+            }),
         );
+        let asks = matches!(open, Open::Password | Open::Pin | Open::Passkey);
+        let mut second = Node::row()
+            .height(Size::Fixed(FIELD))
+            .width(Size::Flex(1))
+            .align(Align::Center);
+        if asks {
+            second = second
+                .radius(SMALL_RADIUS)
+                .ring(Paint::Accent, FIELD_RING)
+                .padding(Insets {
+                    top: 0,
+                    right: if open == Open::Password { 5 } else { 0 },
+                    bottom: 0,
+                    left: 0,
+                });
+        } else {
+            second = second.padding(symmetric(0, OPEN_PAD));
+        }
+        let second = self.ui.add(inner, second);
         let mut focus: Option<NodeId> = None;
         match open {
             Open::Password | Open::Pin | Open::Passkey => {
@@ -659,6 +629,8 @@ impl Popover {
                 };
                 let mut field = Node::text_field(placeholder, None)
                     .small()
+                    .bare()
+                    .own_focus()
                     .width(Size::Flex(1));
                 field = field.named(match open {
                     Open::Password => match &spec.name {
@@ -670,11 +642,14 @@ impl Popover {
                 });
                 if open == Open::Password && !self.lists.show {
                     field = field.masked();
+                } else if open == Open::Password {
+                    field = field.secret();
                 }
                 let field = self.ui.add(second, field);
                 if !self.lists.typed.is_empty() {
-                    let typed = self.lists.typed.clone();
+                    let mut typed = self.lists.typed.clone();
                     self.ui.set_field_text(field, &typed);
+                    wipe(&mut typed);
                 }
                 self.lists.field = Some(field);
                 self.targets.push((field, Target::Field));
@@ -683,10 +658,10 @@ impl Popover {
                     let eye = self.ui.add(
                         second,
                         Node::stack()
-                            .width(Size::Fixed(SMALL_BUTTON))
-                            .height(Size::Fixed(SMALL_BUTTON))
+                            .width(Size::Fixed(EYE_BOX))
+                            .height(Size::Fixed(EYE_BOX))
                             .align(Align::Center)
-                            .radius(SMALL_RADIUS)
+                            .radius(SMALL_CORNER)
                             .pressable(if self.lists.show {
                                 "Hide the password"
                             } else {
@@ -694,11 +669,10 @@ impl Popover {
                             })
                             .checked(self.lists.show),
                     );
+                    let glyph = self.glyph(Shape::Eye, 1.75);
                     self.ui.add(
                         eye,
-                        Node::icon(self.symbol(Symbol::Eye))
-                            .icon_size(EYE)
-                            .level(TextLevel::Secondary),
+                        Node::icon(glyph).icon_size(EYE).level(TextLevel::Secondary),
                     );
                     self.targets.push((eye, Target::ShowPassword));
                 }
@@ -718,15 +692,15 @@ impl Popover {
                 self.ui.add(second, Node::label(text).width(Size::Flex(1)));
             }
         }
-        self.ui.add(body, space(OPEN_GAP));
+        self.ui.add(inner, space(OPEN_PAD));
         let buttons = self.ui.add(
-            body,
+            inner,
             Node::row()
-                .height(Size::Fixed(ROW))
+                .height(Size::Fixed(FIELD))
                 .width(Size::Flex(1))
-                .spacing(super::GAP),
+                .spacing(OPEN_PAD),
         );
-        let cancel = self.half_button(buttons, "Cancel", false, Target::CancelRow, true);
+        self.half_button(buttons, "Cancel", false, Target::CancelRow, true);
         let action = match open {
             Open::Password => Some("Connect"),
             Open::Pin | Open::Passkey => Some("Pair"),
@@ -745,7 +719,6 @@ impl Popover {
                 Target::CancelRow
             });
         }
-        Some(focus.unwrap_or(cancel))
     }
 
     /// A button of the open row: 34 high, radius 8, half the width; Cancel white 8%,
@@ -759,14 +732,14 @@ impl Popover {
         enabled: bool,
     ) -> NodeId {
         let mut node = Node::row()
-            .height(Size::Fixed(ROW))
+            .height(Size::Fixed(FIELD))
             .width(Size::Flex(1))
             .align(Align::Center)
             .radius(SMALL_RADIUS)
             .fill(if accent {
                 Paint::Accent
             } else {
-                Paint::Overlay(Overlay::Pressed)
+                Paint::Overlay(Overlay::Hover)
             });
         node = if enabled {
             node.pressable(label)
@@ -805,11 +778,9 @@ impl Popover {
         let (on, can) = state
             .as_ref()
             .map_or((false, false), |s| (s.enabled, s.wifi && s.hardware));
-        self.list_header(root, "Wi-Fi", on, can);
-        let mut used = HEADER;
+        let area = self.list_page(root, "Wi-Fi", on, can, "Network settings");
         let Some(state) = state else {
-            used += self.list_line(root, "Wi-Fi is unavailable.");
-            self.list_footer(root, used, "Network settings");
+            self.list_off(area, "Wi-Fi is unavailable", "");
             return;
         };
         let active = state
@@ -817,16 +788,13 @@ impl Popover {
             .filter(|_| matches!(state.link, Link::Connected | Link::Connecting))
             .cloned();
         if let Some(n) = active.as_ref().filter(|_| state.enabled) {
-            self.ui.add(root, space(SECTION_GAP));
-            let secured = n.security != Security::Open;
-            let words = match (state.link, secured) {
-                (Link::Connecting, _) => "Connecting\u{2026}",
-                (_, true) => "Connected, secured",
-                (_, false) => "Connected",
+            let words = match state.link {
+                Link::Connecting => "Connecting\u{2026}",
+                _ => "Connected",
             };
-            self.connected_tile(
-                root,
-                glyphs::signal(3),
+            self.connected_row(
+                area,
+                self.glyph(Shape::Wifi, 1.8),
                 Text::Client(n.name.clone()),
                 words.to_owned(),
                 Some((
@@ -834,30 +802,12 @@ impl Popover {
                     Target::DisconnectWifi,
                 )),
             );
-            used += SECTION_GAP + TILE_HEIGHT;
         }
         // A cable: a Wired row above the networks.
         if let Some(w) = state.wired.as_ref().filter(|w| w.plugged) {
-            self.ui.add(root, space(SECTION_GAP));
-            let card = self.ui.add(
-                root,
-                Node::column()
-                    .width(Size::Flex(1))
-                    .padding(Insets::all(LIST_PAD))
-                    .fill(Paint::Overlay(Overlay::Pressed))
-                    .radius(TILE_RADIUS),
-            );
-            let row = self.ui.add(
-                card,
-                Node::row()
-                    .height(Size::Fixed(ROW))
-                    .width(Size::Flex(1))
-                    .padding(symmetric(0, ROW_PAD))
-                    .spacing(ROW_GAP)
-                    .align(Align::Center),
-            );
-            self.ui
-                .add(row, Node::icon(glyphs::wired()).icon_size(GLYPH));
+            let row = self.ui.add(area, Self::row_node());
+            let glyph = self.glyph(Shape::Wired, 1.75);
+            self.row_glyph(row, glyph);
             self.ui.add(
                 row,
                 Node::label("Wired")
@@ -871,14 +821,17 @@ impl Popover {
             };
             self.ui
                 .add(row, Node::label(word).level(TextLevel::Secondary));
-            used += SECTION_GAP + ROW + 2 * LIST_PAD;
         }
         if !state.wifi {
-            used += self.list_line(root, "No Wi-Fi device.");
+            self.list_off(area, "No Wi-Fi in this computer", "");
         } else if !state.hardware {
-            used += self.list_line(root, "Wi-Fi is off by a switch on the computer.");
+            self.list_off(
+                area,
+                "Wi-Fi is off",
+                "A switch on the computer turned it off",
+            );
         } else if !state.enabled {
-            used += self.list_line(root, "Wi-Fi is off.");
+            self.list_off(area, "Wi-Fi is off", "Turn it on to see networks");
         } else {
             // Rows keep the order they were first seen in.
             for n in &state.networks {
@@ -918,16 +871,11 @@ impl Popover {
                 }
             }
             if known.is_empty() && other.is_empty() {
-                used += self.list_line(root, "Looking for networks\u{2026}");
+                self.list_line(area, "Looking for networks\u{2026}");
             } else {
-                used += self.sections(
-                    root,
-                    used,
-                    vec![("Known networks", known), ("Other networks", other)],
-                );
+                self.sections(area, vec![("Known", known), ("Other networks", other)]);
             }
         }
-        self.list_footer(root, used, "Network settings");
     }
 
     /// The Bluetooth page.
@@ -936,58 +884,53 @@ impl Popover {
         let (on, can) = state
             .as_ref()
             .map_or((false, false), |s| (s.powered, !s.blocked));
-        self.list_header(root, "Bluetooth", on, can);
-        let mut used = HEADER;
+        let area = self.list_page(root, "Bluetooth", on, can, "Bluetooth settings");
         let Some(state) = state else {
-            used += self.list_line(root, "Bluetooth is unavailable.");
-            self.list_footer(root, used, "Bluetooth settings");
+            self.list_off(area, "Bluetooth is unavailable", "");
             return;
         };
         if state.blocked {
-            used += self.list_line(root, "Bluetooth is off by a switch on the computer.");
+            self.list_off(
+                area,
+                "Bluetooth is off",
+                "A switch on the computer turned it off",
+            );
         } else if !state.powered {
-            used += self.list_line(root, "Bluetooth is off.");
+            self.list_off(area, "Bluetooth is off", "Turn it on to see devices");
         } else {
             let connected: Vec<Device> = state.connected().cloned().collect();
-            if !connected.is_empty() {
-                self.ui.add(root, space(SECTION_GAP));
-                let tiles = self
-                    .ui
-                    .add(root, Node::column().width(Size::Flex(1)).spacing(TILES_GAP));
-                used += SECTION_GAP;
-                for (i, d) in connected.iter().enumerate() {
-                    let name = device_name(d);
-                    let words = match d.battery {
-                        Some(b) => format!("Connected, battery {b}%"),
-                        None => "Connected".to_owned(),
-                    };
-                    let index = self.lists.rows.len();
-                    self.lists.rows.push(Row::DisconnectDevice(d.id.clone()));
-                    let label = match &d.name {
-                        Some(n) => Text::Client(n.prefixed("Disconnect")),
-                        None => Text::from("Disconnect the unnamed device"),
-                    };
-                    let glyph = self.device_glyph(d, true);
-                    self.connected_tile(
-                        tiles,
-                        glyph,
-                        name,
-                        words,
-                        Some((label, Target::Row(index))),
-                    );
-                    used += TILE_HEIGHT + if i > 0 { TILES_GAP } else { 0 };
-                }
+            for d in &connected {
+                let words = match d.battery {
+                    Some(b) => format!("Battery {b}%"),
+                    None => "Connected".to_owned(),
+                };
+                let index = self.lists.rows.len();
+                self.lists.rows.push(Row::DisconnectDevice(d.id.clone()));
+                let label = match &d.name {
+                    Some(n) => Text::Client(n.prefixed("Disconnect")),
+                    None => Text::from("Disconnect the unnamed device"),
+                };
+                let glyph = self.device_glyph(d);
+                self.connected_row(
+                    area,
+                    glyph,
+                    device_name(d),
+                    words,
+                    Some((label, Target::Row(index))),
+                );
             }
             let mut yours = Vec::new();
             for d in state.devices.iter().filter(|d| !d.connected) {
                 let trailing = match self.lists.device_states.get(&d.id) {
                     Some(RowState::Connecting) => Trailing::Busy("Connecting"),
+                    // It did not answer, and the search has not heard it either.
+                    Some(RowState::Failed) if !d.heard => Trailing::Word("Not nearby"),
                     Some(RowState::Failed) => Trailing::Word("Could not connect"),
                     _ => Trailing::None,
                 };
                 yours.push(RowSpec {
                     row: Row::Device(d.id.clone()),
-                    glyph: self.device_glyph(d, false),
+                    glyph: self.device_glyph(d),
                     name: device_name(d),
                     trailing,
                     enabled: true,
@@ -1009,7 +952,7 @@ impl Popover {
                 };
                 nearby.push(RowSpec {
                     row: Row::Nearby(d.id.clone()),
-                    glyph: self.device_glyph(d, false),
+                    glyph: self.device_glyph(d),
                     name: device_name(d),
                     trailing,
                     enabled: !pairing || open.is_some(),
@@ -1017,25 +960,20 @@ impl Popover {
                 });
             }
             if yours.is_empty() && nearby.is_empty() && connected.is_empty() {
-                used += self.list_line(root, "Looking for devices\u{2026}");
+                self.list_line(area, "Looking for devices\u{2026}");
             } else {
-                used += self.sections(
-                    root,
-                    used,
-                    vec![("Your devices", yours), ("Nearby", nearby)],
-                );
+                self.sections(area, vec![("Your devices", yours), ("Nearby", nearby)]);
             }
         }
-        self.list_footer(root, used, "Bluetooth settings");
     }
 
-    fn device_glyph(&self, d: &Device, connected: bool) -> std::rc::Rc<dyn sash_ui::IconSource> {
-        match glyphs::device(d.kind, connected) {
+    fn device_glyph(&self, d: &Device) -> std::rc::Rc<dyn sash_ui::IconSource> {
+        match glyphs::device(d.kind) {
             Some(g) => g,
             None if d.kind == crate::system::bluetooth::Kind::Computer => {
                 self.symbol(Symbol::Desktop)
             }
-            None => self.symbol(Symbol::Bluetooth),
+            None => self.glyph(Shape::Bluetooth, 1.75),
         }
     }
 
@@ -1064,7 +1002,7 @@ impl Popover {
                     out.push(Request::Join(wifi::Ssid(ssid), None));
                 } else if n.security == Security::Personal {
                     self.lists.open = Some(ssid);
-                    self.lists.typed.clear();
+                    wipe(&mut self.lists.typed);
                     self.lists.show = false;
                     self.lists.wrong = false;
                     self.lists.focus_field = true;
@@ -1124,7 +1062,7 @@ impl Popover {
     /// Cancel in the open row, or Escape there: the row closes (a pairing is
     /// refused). False: no row was open.
     pub(super) fn cancel_row(&mut self, out: &mut Vec<super::Request>) -> bool {
-        self.lists.typed.clear();
+        wipe(&mut self.lists.typed);
         if self.lists.open.take().is_some() {
             self.lists.wrong = false;
             self.lists.show = false;
@@ -1145,6 +1083,7 @@ impl Popover {
         let Some(text) = self.ui.field_text(field).map(str::to_owned) else {
             return;
         };
+        wipe(&mut self.lists.typed);
         self.lists.typed = text;
         if let (Some(open), Some(button)) = (self.lists.open_kind(), self.lists.connect) {
             let valid = self.lists.valid(open);
@@ -1161,19 +1100,6 @@ impl Popover {
     /// The eye: the password shown as typed, or as dots again.
     pub(super) fn toggle_shown(&mut self) {
         self.lists.show = !self.lists.show;
-    }
-
-    /// Scrolls the lower list by `by` rows (positive down); true if it moved.
-    pub(super) fn scroll_list(&mut self, by: i32) -> bool {
-        if by > 0 && self.lists.more_below {
-            self.lists.from += by as usize;
-            true
-        } else if by < 0 && self.lists.more_above && self.lists.from > 0 {
-            self.lists.from = self.lists.from.saturating_add_signed(by as isize);
-            true
-        } else {
-            false
-        }
     }
 }
 
@@ -1255,6 +1181,7 @@ mod tests {
             kind,
             connected,
             battery,
+            heard: true,
         }
     }
 
@@ -1355,10 +1282,10 @@ mod tests {
         fit(p);
     }
 
-    /// The tiles' arrows open the lists (mockup 50): a scan starts with the Wi-Fi
+    /// The tiles' arrows open the lists (design 80): a scan starts with the Wi-Fi
     /// list, a search with the Bluetooth list; Back and Escape return to the panel
-    /// with the focus on the arrow, a second Escape closes it. The page is 377 x 490,
-    /// the panel's size.
+    /// with the focus on the arrow, a second Escape closes it. A list page is 377 x 528,
+    /// whatever it holds.
     #[test]
     fn the_arrows_open_the_lists_and_escape_returns() {
         let mut p = quick_settings(Some(mockup_wifi()), Some(mockup_bluetooth()));
@@ -1368,7 +1295,7 @@ mod tests {
         assert!(all.contains(&"Bluetooth devices".to_owned()));
         assert_eq!(press(&mut p, "Wi-Fi networks"), [Request::WifiScan]);
         assert_eq!(p.page(), Page::Wifi);
-        assert_eq!(p.size(), (377, 490));
+        assert_eq!(p.size(), (377, 528));
         assert_eq!(p.ui.issues(), vec![]);
         assert_eq!(key(&mut p, Key::Escape), []);
         assert_eq!(p.page(), Page::Main);
@@ -1380,7 +1307,7 @@ mod tests {
             press(&mut p, "Bluetooth devices"),
             [Request::Discover(true)]
         );
-        assert_eq!(p.size(), (377, 490));
+        assert_eq!(p.size(), (377, 528));
         assert_eq!(p.ui.issues(), vec![]);
         assert_eq!(press(&mut p, "Back"), [Request::Discover(false)]);
         assert_eq!(p.page(), Page::Main);
@@ -1396,7 +1323,7 @@ mod tests {
     }
 
     /// The Wi-Fi page: the switch, Disconnect, a known network joins with one click,
-    /// a secured new one opens its row for the password (the panel grows to 567),
+    /// a secured new one opens its row for the password (the panel keeps its size),
     /// Connect is allowed once the password is valid, Enter connects, an open network
     /// joins at once.
     #[test]
@@ -1433,7 +1360,7 @@ mod tests {
             [Request::Join(wifi::Ssid(b"V\xc3\xa6rksted".to_vec()), None)]
         );
         assert_eq!(click_row(&mut p, net("Nabo-Fiber")), []);
-        assert_eq!(p.size(), (377, 567), "the row opened for its password");
+        assert_eq!(p.size(), (377, 528), "a list page keeps its height");
         assert_eq!(p.ui.issues(), vec![]);
         assert!(names(&p).contains(&"Cancel".to_owned()));
         assert!(
@@ -1454,7 +1381,7 @@ mod tests {
                 Some(Secret::new("correct horse".into()))
             )]
         );
-        assert_eq!(p.size(), (377, 490), "the row closed");
+        assert_eq!(p.size(), (377, 528), "the row closed");
         assert!(p.lists.typed.is_empty(), "the password is not kept");
         // An open network joins at once.
         assert_eq!(
@@ -1466,6 +1393,18 @@ mod tests {
         );
     }
 
+    /// The panel goes with a half-typed password: overwritten first.
+    #[test]
+    fn a_half_typed_password_goes_with_the_panel() {
+        let mut p = quick_settings(Some(mockup_wifi()), None);
+        press(&mut p, "Wi-Fi networks");
+        click_row(&mut p, net("Router-4F2A"));
+        typed(&mut p, "secret12");
+        let before = WIPED.get();
+        drop(p);
+        assert_eq!(WIPED.get(), before + "secret12".len());
+    }
+
     /// Escape closes the open row first, then the page, then the panel.
     #[test]
     fn escape_closes_the_row_then_the_page() {
@@ -1475,7 +1414,7 @@ mod tests {
         typed(&mut p, "secret12");
         assert_eq!(key(&mut p, Key::Escape), []);
         assert_eq!(p.page(), Page::Wifi);
-        assert_eq!(p.size(), (377, 490));
+        assert_eq!(p.size(), (377, 528));
         assert!(p.lists.typed.is_empty());
         assert_eq!(key(&mut p, Key::Escape), []);
         assert_eq!(p.page(), Page::Main);
@@ -1634,69 +1573,46 @@ mod tests {
         press(&mut p, "Wi-Fi networks");
         assert_eq!(names(&p), ["Back", "Wi-Fi", "Network settings"]);
         assert_eq!(press(&mut p, "Wi-Fi"), [Request::Wifi(true)]);
-        assert_eq!(p.size(), (377, 490));
+        assert_eq!(p.size(), (377, 528));
     }
 
-    /// The keyboard: Tab goes from list to list, the arrows walk a list's rows, and
-    /// past the last row shown of a list cut short by the screen they scroll it.
+    /// The keyboard: Tab goes from list to list, the arrows walk a list's rows, and the
+    /// page scrolls to keep the one with the focus in view, on a short screen too.
     #[test]
     fn the_keyboard_walks_and_scrolls_the_lists() {
         let mut state = mockup_wifi();
         for i in 0..12 {
-            state.networks.push(network(
-                &format!("Net {i:02}"),
-                20,
-                Security::Personal,
-                false,
-                false,
-            ));
+            let name = format!("Net {i:02}");
+            state
+                .networks
+                .push(network(&name, 20, Security::Personal, false, false));
         }
-        let mut p = quick_settings(Some(state), None);
-        // A short screen: the panel may be 600 high.
-        p.set_max_height(600);
-        press(&mut p, "Wi-Fi networks");
-        assert!(p.size().1 <= 600, "{:?}", p.size());
-        assert!(p.lists.more_below);
-        // Tab: Back, the switch, Disconnect, the known networks.
-        for _ in 0..3 {
-            key(&mut p, Key::Tab);
-        }
-        assert_eq!(p.ui.focused(), Some(row_node(&p, &net("Hjem-2.4G"))));
-        key(&mut p, Key::Down);
-        assert_eq!(p.ui.focused(), Some(row_node(&p, &net("Gæstenet"))));
-        key(&mut p, Key::Tab);
-        let first = p.lists.lower_first;
-        assert_eq!(p.ui.focused(), first, "Tab: the other networks");
-        // Down to the last row shown, then once more: the list scrolls.
-        let mut steps = 0;
-        while p.ui.focused() != p.lists.lower_last {
-            key(&mut p, Key::Down);
-            steps += 1;
-            assert!(steps < 30);
-        }
-        let last_row = {
-            let f = p.ui.focused().unwrap();
-            match p.target(f) {
-                Some(Target::Row(i)) => p.lists.rows[i].clone(),
-                _ => panic!("a row"),
+        for height in [400, 600] {
+            let mut p = quick_settings(Some(state.clone()), None);
+            p.set_max_height(height);
+            press(&mut p, "Wi-Fi networks");
+            assert_eq!(p.size().1, height.min(528) as u32);
+            // Tab: Back, the switch, Disconnect, the known networks.
+            for _ in 0..3 {
+                key(&mut p, Key::Tab);
             }
-        };
-        key(&mut p, Key::Down);
-        assert!(p.lists.more_above, "scrolled");
-        let now = match p.ui.focused().and_then(|f| p.target(f)) {
-            Some(Target::Row(i)) => p.lists.rows[i].clone(),
-            _ => panic!("a row"),
-        };
-        assert!(now != last_row, "the focus went on to the next network");
-        assert_eq!(p.ui.focused(), p.lists.lower_last);
-        assert!(p.size().1 <= 600);
-        // The wheel scrolls back.
-        while p.lists.more_above {
-            assert!(p.scroll_list(-1));
-            p.rebuild();
+            assert_eq!(p.ui.focused(), Some(row_node(&p, &net("Hjem-2.4G"))));
+            key(&mut p, Key::Down);
+            assert_eq!(p.ui.focused(), Some(row_node(&p, &net("Gæstenet"))));
+            key(&mut p, Key::Tab);
+            let top = p.ui.tree().get(p.ui.focused().unwrap()).unwrap().rect().y;
+            for _ in 0..20 {
+                key(&mut p, Key::Down);
+                let r = p.ui.tree().get(p.ui.focused().unwrap()).unwrap().rect();
+                assert!(r.y >= 0 && r.y + r.h <= p.size().1 as i32, "{r:?}");
+            }
+            assert_eq!(p.ui.focused(), Some(row_node(&p, &net("Net 11"))));
+            for _ in 0..20 {
+                key(&mut p, Key::Up);
+            }
+            let back = p.ui.tree().get(p.ui.focused().unwrap()).unwrap().rect().y;
+            assert!(back <= top);
         }
-        assert!(!p.scroll_list(-1));
-        assert!(p.lists.more_below);
     }
 
     /// End to end with stand-in backends on the system thread (never the real

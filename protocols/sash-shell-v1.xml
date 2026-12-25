@@ -34,11 +34,13 @@
     screen reader's keys (screen_reader_process, screen_reader_ended,
     set_screen_reader_keys, screen_reader_key); version 25 adds the emoji picker
     (emoji_picker_show, emoji_picker_hide, emoji_picker_key, emoji_picker_pick,
-    emoji_picker_close, set_text_selection); version 26 adds start_calendar. Versions 14 and 15 are other features'
+    emoji_picker_close, set_text_selection); version 26 adds start_calendar; version
+    27 adds the dock's keyboard (focus_dock) and show_desktop, and rounds a bigger
+    set_menu_preview picture more. Versions 14 and 15 are other features'
     numbers.
   </description>
 
-  <interface name="sash_shell_v1" version="26">
+  <interface name="sash_shell_v1" version="27">
     <description summary="window state and actions for the shell">
       Bound once by the shell. Right after the bind, sash-wm sends window_state
       for every listed window. Unknown identifiers in requests are ignored.
@@ -555,7 +557,8 @@
         picture (its surfaces, no popups) under `surface`, a mapped layer surface of
         the shell or one of its popups, fitted into the rectangle (x, y, width,
         height; logical, the surface's coordinates) keeping the window's shape,
-        centred, with rounded corners. The shell leaves that part of its surface
+        centred, with rounded corners (5; from version 27, 8 in a rectangle more than
+        55 high: the dock's window cards). The shell leaves that part of its surface
         clear; no window's pixels reach the shell. sash-wm answers with
         menu_preview_placed. Setting a window again moves its picture; a width or
         height of 0 removes it. At most 4 pictures are kept: a fifth window is
@@ -800,6 +803,30 @@
         window is brought forward instead. No argument is passed.
       </description>
     </request>
+
+    <request name="show_desktop" since="27">
+      <description summary="show the desktop, or bring its windows back">
+        The dock's apps button menu: what mod+D does (every window on the shown
+        workspaces is minimized; again, the same windows come back). Ignored while
+        the session is locked and while a tile is dragged.
+      </description>
+    </request>
+
+    <event name="focus_dock" since="27">
+      <description summary="mod+T: give a dock the keyboard, or take it back">
+        The dock of the display with this number (as emoji_picker_show counts them) is
+        wanted by the keyboard: the shell sets that dock's surface (its top-layer
+        surface named "dock") to on_demand keyboard interactivity, and sash-wm gives it
+        the keyboard at that commit, if it comes within a second. A dock is otherwise
+        set to none, so a click on it never takes the keyboard. The shell sets none
+        again when it is done (Escape, a tile used, the keyboard gone elsewhere, or
+        this event while the dock has the keyboard); the window that had the keyboard
+        gets it back. The shell closes its launcher, panel or menu first. Never sent
+        while the session is locked, on the login screen, or while a surface without
+        a dismiss grab (a question) holds the keyboard exclusively.
+      </description>
+      <arg name="display" type="uint"/>
+    </event>
   </interface>
 
   <interface name="sash_shell_output_v1" version="1">

@@ -76,15 +76,16 @@ impl Shell {
         self.secure_input(ctl);
     }
 
-    /// Typed characters stay from the screen reader while a password is typed here or
-    /// in the polkit prompt.
+    /// Typed characters stay from the screen reader while a password is typed here, in
+    /// the polkit prompt or in quick settings' Wi-Fi page.
     pub(super) fn secure_input(&self, ctl: &mut Ctl) {
         let keyring = self
             .keyring
             .surface
             .as_ref()
             .is_some_and(|(_, d)| d.has_fields());
-        ctl.set_secure_input(keyring || !self.auth.requests.is_empty());
+        let wifi = self.popover.as_ref().is_some_and(|p| p.types_password());
+        ctl.set_secure_input(keyring || wifi || !self.auth.requests.is_empty());
     }
 
     pub(super) fn keyring_configured(&mut self, size: (u32, u32)) {

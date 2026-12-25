@@ -120,6 +120,7 @@ fn it_closes_alone_and_opens_settings_on_users() {
         );
         tap(&server, ESCAPE);
         pump(&mut rt, "the menu closed", |rt| rt.app().menu.is_none());
+        super::shell_app::popups_left(&mut rt, &server, 0);
         settle(&mut rt);
         assert!(rt.app().launcher_open, "the launcher stays");
         tap(&server, ENTER);

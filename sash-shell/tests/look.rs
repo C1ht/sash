@@ -263,10 +263,10 @@ fn the_status_button() {
     }
 }
 
-/// The dock with workspaces (owner, 2026-12-16; step W2, PROPOSAL values): three in
-/// use with the second shown, and the empty one at the end as +; the terminal focused
-/// here, the browser only on workspace 3 (the hollow dot), a minimized Files window.
-/// Dark and light; a side dock stacks the chips.
+/// The dock with workspaces (design 76): three in use with the second shown, the empty
+/// one at the end left out; the terminal focused here, the browser only on workspace 3
+/// and a minimized Files window (dim marks). Dark and light; a side dock stacks the
+/// numbers.
 #[test]
 fn the_dock_with_workspaces() {
     let apps = apps();
@@ -303,10 +303,7 @@ fn the_dock_with_workspaces() {
         let mut dock = Dock::new(theme, loader, dock::Side::Bottom);
         dock.set_workspaces(4, 1);
         dock.update(&apps, &windows, false, Some(clock));
-        assert_eq!(
-            dock.workspace_chips(),
-            [(0, false), (1, true), (2, false), (3, false)]
-        );
+        assert_eq!(dock.workspace_chips(), [(0, false), (1, true), (2, false)]);
         assert!(dock.ui.issues().is_empty(), "every chip is named");
         let w = dock.width();
         let h = dock::HEIGHT as u32;
@@ -328,7 +325,7 @@ fn the_dock_with_workspaces() {
         }
         assert_eq!(dock.take_events(), [dock::DockEvent::Workspace(2)]);
     }
-    // The empty one at the end shown: its number, no +.
+    // The empty one at the end shown: its number too.
     let loader = Rc::new(RefCell::new(fixture_icons()));
     let mut dock = Dock::new(Theme::dark(), loader, dock::Side::Left);
     dock.set_workspaces(3, 2);
@@ -345,9 +342,9 @@ fn the_dock_with_workspaces() {
 
 /// A second monitor's dock (multi-monitor M1.8b): made from the primary's (the same
 /// pins), no tray, its own monitor's workspaces (two, the first shown), and every
-/// monitor's windows: the terminal focused on the primary (the pill), the browser
-/// shown on its own monitor (the dot, though its workspace number is not this dock's
-/// shown one), a Files window on a hidden workspace (the hollow dot). At scale 1.5, as
+/// monitor's windows: the terminal focused on the primary (the long mark), the browser
+/// shown on its own monitor (a mark, though its workspace number is not this dock's
+/// shown one), a Files window on a hidden workspace (a dim mark). At scale 1.5, as
 /// on the harness' second output.
 #[test]
 fn a_second_monitors_dock() {
@@ -379,11 +376,11 @@ fn a_second_monitors_dock() {
     };
     let loader = Rc::new(RefCell::new(fixture_icons()));
     let primary = Dock::new(Theme::dark(), loader, dock::Side::Bottom);
-    let mut dock = primary.remade(dock::Side::Bottom, primary.icon());
+    let mut dock = primary.remade(dock::Side::Bottom, primary.icon_shown());
     dock.set_tray_shown(false);
-    dock.set_workspaces(2, 0);
+    dock.set_workspaces(3, 0);
     // Shown on their own monitors' shown workspaces: the terminal and the browser;
-    // Files is not (the hollow dot).
+    // Files is not (a dim mark).
     dock.set_shown_windows(Some(["t".to_owned(), "b".to_owned()].into_iter().collect()));
     dock.update(&apps, &windows, false, Some(clock));
     assert_eq!(dock.workspace_chips(), [(0, true), (1, false)]);
@@ -453,7 +450,7 @@ fn the_workspace_switcher() {
 }
 
 /// The dock at the smallest and the largest icon size (`dock.icon_size`; owner,
-/// 2026-12-16): the tiles, the thickness and the indicators follow the icons; the right
+/// 2026-12-16): the tiles, the thickness and the marks follow the icons; the right
 /// zone (tray, glyphs, clock) keeps its size.
 #[test]
 fn the_dock_at_other_icon_sizes() {
@@ -486,117 +483,6 @@ fn the_dock_at_other_icon_sizes() {
     }
 }
 
-#[test]
-fn the_launcher() {
-    use sash_shell::{launcher::Launcher, recent_files};
-    let apps = apps();
-    // The made-up icon theme and types of the desktop's goldens: the recent files'
-    // type icons never depend on the host's.
-    let fixtures = std::env::temp_dir().join(format!("sash-launcher-look-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&fixtures);
-    let (loader, mime) = desktop_fixtures(&fixtures);
-    let loader = Rc::new(RefCell::new(loader));
-    let mut launcher = Launcher::new(Theme::dark(), loader);
-    launcher.set_mime(mime);
-    // A made-up account and made-up files (never the machine's own): used on 1 Nov
-    // and 20 Oct 2026 at noon UTC, so their dates hold in any zone.
-    launcher.set_account("Alex Doe");
-    let xbel = r#"<xbel>
-<bookmark href="file:///home/alex/Documents/Plan.txt" visited="2026-11-01T12:00:00Z"><mime:mime-type type="text/plain"/></bookmark>
-<bookmark href="file:///home/alex/Pictures/Harbour.png" visited="2026-10-20T12:00:00Z"><mime:mime-type type="image/png"/></bookmark>
-<bookmark href="file:///home/alex/Downloads/report.pdf" visited="2026-10-19T12:00:00Z"><mime:mime-type type="application/pdf"/></bookmark>
-</xbel>"#;
-    let files = recent_files::parse(xbel)
-        .into_iter()
-        .enumerate()
-        // The last one has no app that opens it (drawn as unavailable).
-        .map(|(i, f)| (f, (i < 2).then_some(0)))
-        .collect();
-    launcher.reset(&apps, files);
-    let (w, h) = (
-        sash_shell::launcher::WIDTH as u32,
-        sash_shell::launcher::HEIGHT as u32,
-    );
-    View::configure(&mut launcher.ui, (w, h));
-    let mut pixels = vec![0u8; (w * h * 4) as usize];
-    let mut canvas =
-        Canvas::new(&mut pixels, w, h, Rect::new(0, 0, w as i32, h as i32)).expect("canvas");
-    launcher.ui.draw(&mut canvas);
-    golden("launcher-dark-x1", &pixels, w, h);
-    launcher.ui.set_theme(Theme::light());
-    let mut pixels = vec![0u8; (w * h * 4) as usize];
-    let mut canvas =
-        Canvas::new(&mut pixels, w, h, Rect::new(0, 0, w as i32, h as i32)).expect("canvas");
-    launcher.ui.draw(&mut canvas);
-    golden("launcher-light-x1", &pixels, w, h);
-    // Down from the search field: the first pinned app selected (the focus ring, once
-    // its glide has ended).
-    launcher.ui.set_theme(Theme::dark());
-    launcher.input(
-        sash_ui::Input::Key(sash_ui::Key::Down),
-        std::time::Duration::ZERO,
-        &apps,
-    );
-    assert_eq!(launcher.handle(&apps), vec![]);
-    launcher.ui.advance(std::time::Duration::from_secs(1));
-    assert!(launcher_selected(&launcher, "Terminal"));
-    let mut pixels = vec![0u8; (w * h * 4) as usize];
-    let mut canvas =
-        Canvas::new(&mut pixels, w, h, Rect::new(0, 0, w as i32, h as i32)).expect("canvas");
-    launcher.ui.draw(&mut canvas);
-    golden("launcher-selected-dark-x1", &pixels, w, h);
-    let _ = std::fs::remove_dir_all(&fixtures);
-}
-
-/// Your picture in the launcher's footer (owner, 2026-12-19): set, it fills the avatar
-/// (no initials); reset, the footer is drawn as it is with no picture. A golden of the
-/// footer with the picture (the default is in launcher-dark-x1).
-#[test]
-fn the_launcher_with_your_picture() {
-    use sash_shell::launcher::Launcher;
-    let apps = apps();
-    let fixtures = std::env::temp_dir().join(format!("sash-launcher-face-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&fixtures);
-    // No recent files: the MIME database is never read.
-    let (loader, _) = desktop_fixtures(&fixtures);
-    let loader = Rc::new(RefCell::new(loader));
-    let (w, h) = (
-        sash_shell::launcher::WIDTH as u32,
-        sash_shell::launcher::HEIGHT as u32,
-    );
-    // The footer: the bottom 89 rows.
-    let footer = |launcher: &mut Launcher| {
-        let mut pixels = vec![0u8; (w * h * 4) as usize];
-        let mut canvas =
-            Canvas::new(&mut pixels, w, h, Rect::new(0, 0, w as i32, h as i32)).expect("canvas");
-        launcher.ui.draw(&mut canvas);
-        pixels[((h - 89) * w * 4) as usize..].to_vec()
-    };
-    let made = |picture: bool| {
-        let mut launcher = Launcher::new(Theme::dark(), loader.clone());
-        launcher.set_account("Alex Doe");
-        if picture {
-            launcher.set_account_picture(Some(quadrant_art()));
-        }
-        launcher.reset(&apps, Vec::new());
-        View::configure(&mut launcher.ui, (w, h));
-        launcher
-    };
-    let mut launcher = made(true);
-    assert!(launcher.shows_account_picture());
-    let with = footer(&mut launcher);
-    golden("launcher-picture-dark-x1", &with, w, 89);
-    // Reset in Settings: the initials again, as a launcher that never had a picture.
-    launcher.set_account_picture(None);
-    launcher.rebuild(&apps);
-    assert!(!launcher.shows_account_picture());
-    let reset = footer(&mut launcher);
-    let plain = footer(&mut made(false));
-    assert!(reset == plain, "back to the default");
-    assert!(with != plain);
-    let _ = std::fs::remove_dir_all(&fixtures);
-}
-
 /// A made-up picture in four colours, 256 px square (as AccountsService's are drawn).
 fn quadrant_art() -> std::sync::Arc<sash_shell::system::media::Art> {
     let side = 256u32;
@@ -615,33 +501,40 @@ fn quadrant_art() -> std::sync::Arc<sash_shell::system::media::Art> {
     std::sync::Arc::new(sash_shell::system::media::Art { rgba, side })
 }
 
-/// The dock's menu on an app (owner, 2026-12-18; mockup 52), dark and light: an app
-/// with one window (no Windows section), with three (window rows: the pictures sash-wm
-/// draws are left clear here, a 16:9 one fitted into each slot; the pointer on the
-/// second row shows its close chip; the third is minimized) and with none (Open).
+/// Every menu of the dock (design 76), dark and light: the pictures sash-wm draws are left
+/// clear here; the pointer is on the second window, whose close chip shows.
 #[test]
-fn the_dock_menu() {
-    use sash_shell::menu::Menu;
-    use sash_ui::Pointer;
-    let apps = apps();
+fn the_dock_menus() {
+    use sash_shell::{
+        dock::Side,
+        launcher::Power,
+        menu::{
+            Action, Menu,
+            dock::{AppMenu, Cast, DockControls, Folder, Look, Output, Submenu},
+        },
+        popover::QuickMedia,
+    };
+    use sash_ui::{Pointer, icon::Symbol};
+    let mut apps = apps();
+    apps.add_files();
+    let files = apps.files_app.unwrap();
     let foot = apps.pinned[0];
-    let browser = apps.pinned[1];
-    let a = Win {
-        focused_at: 3,
-        ..win("Build log", "foot", dock::FOCUSED)
+    let shown = |id: &str, at, workspace, state| Win {
+        focused_at: at,
+        workspace,
+        ..win(id, "foot", state)
     };
-    let b = Win {
-        focused_at: 2,
-        workspace: 1,
-        ..win(
-            "Release notes for the dock menu, the second draft",
-            "foot",
-            0,
-        )
-    };
-    let c = Win {
-        focused_at: 1,
-        ..win("Notes", "foot", dock::MINIMIZED)
+    let a = shown("Build log", 3, 0, dock::FOCUSED);
+    let b = shown("Release notes for the dock, the second draft", 2, 1, 0);
+    let c = shown("Notes", 1, 0, dock::MINIMIZED);
+    let text = sash_text::ClientText::from;
+    let to = || -> Submenu {
+        let row = |name: &str| (None, name.to_owned(), Action::Move(0, 1));
+        vec![
+            vec![row("Workspace 2"), row("New workspace")],
+            vec![row("Display 2")],
+            vec![row("Left in the dock"), row("Right in the dock")],
+        ]
     };
     let loader = Rc::new(RefCell::new(IconLoader::system()));
     for (mode, theme) in [
@@ -651,81 +544,136 @@ fn the_dock_menu() {
             Theme::with(sash_theme::Mode::Light, sash_theme::Accent::Teal),
         ),
     ] {
+        let look = Look {
+            theme,
+            loader: &loader,
+            apps: &apps,
+        };
+        let app = |app, windows: Vec<_>| AppMenu {
+            app: Some(app),
+            windows,
+            desktop: true,
+            move_to: to(),
+            ..Default::default()
+        };
+        let mut one = Menu::for_app(&look, app(foot, vec![&a]));
+        let size = one.size();
+        View::configure(&mut one.ui, size);
+        let row = one.node_of(&Action::Submenu).unwrap();
+        let (move_to, _) = one.submenu(row).unwrap();
+        one.set_open_row(Some(row));
         let menus = [
+            ("one", one),
+            ("move", move_to),
+            ("several", Menu::for_app(&look, app(foot, vec![&a, &b, &c]))),
+            ("none", Menu::for_app(&look, app(apps.pinned[1], vec![]))),
             (
-                "one",
+                "files",
                 Menu::for_app(
-                    theme,
-                    &loader,
-                    &apps,
-                    foot,
-                    &[&a],
-                    Some((0, 2)),
-                    false,
-                    true,
+                    &look,
+                    AppMenu {
+                        folders: Folder::ALL.to_vec(),
+                        trashed: Some(12),
+                        ..app(files, vec![])
+                    },
                 ),
             ),
             (
-                "several",
+                "playing",
                 Menu::for_app(
-                    theme,
-                    &loader,
-                    &apps,
-                    foot,
-                    &[&a, &b, &c],
-                    Some((0, 2)),
-                    false,
-                    true,
+                    &look,
+                    AppMenu {
+                        playing: Some(QuickMedia {
+                            key: 1,
+                            title: text("A song"),
+                            artist: text("A band"),
+                            player: text("Player"),
+                            icon: None,
+                            art: None,
+                            playing: true,
+                            can_previous: true,
+                            can_next: true,
+                            can_play_pause: true,
+                        }),
+                        ..app(foot, vec![&a])
+                    },
                 ),
             ),
             (
-                // Several monitors (owner, 2026-12-20): a single window's menu moves it to
-                // a new workspace or to display 2 or 3 (its own, display 1, left out).
-                "displays",
-                Menu::for_app_in(
-                    theme,
-                    &loader,
-                    &apps,
-                    foot,
-                    &[&a],
-                    Some((0, 2)),
-                    false,
-                    true,
-                    Some(sash_shell::menu::Workspaces {
-                        count: 2,
-                        current: Some(0),
-                    }),
+                "apps",
+                Menu::for_apps_button(
+                    &look,
                     &[
-                        (2, sash_ui::app::OutputId(7)),
-                        (3, sash_ui::app::OutputId(9)),
+                        (Symbol::Folder, "Files", files),
+                        (Symbol::Code, "Terminal", foot),
+                        (Symbol::Drive, "System monitor", 0),
+                        (Symbol::Settings, "Settings", 0),
                     ],
                 ),
             ),
             (
-                "none",
-                Menu::for_app(
-                    theme,
-                    &loader,
-                    &apps,
-                    browser,
-                    &[],
-                    Some((1, 2)),
-                    false,
-                    false,
+                "own",
+                Menu::for_dock(
+                    &look,
+                    &DockControls {
+                        side: Side::Bottom,
+                        blocked: vec![],
+                        icon: 55,
+                        autohide: false,
+                        workspaces: true,
+                    },
                 ),
+            ),
+            (
+                "workspace",
+                Menu::for_workspace(&look, 1, &[&a, &b], Some(Action::PowerNow(Power::Lock))),
+            ),
+            (
+                "status",
+                Menu::for_status(
+                    &look,
+                    &[
+                        Output {
+                            id: 1,
+                            name: text("Speakers"),
+                            chosen: true,
+                        },
+                        Output {
+                            id: 2,
+                            name: text("Headphones"),
+                            chosen: false,
+                        },
+                    ],
+                    Some(false),
+                ),
+            ),
+            ("clock", Menu::for_clock(&look, false, true)),
+            (
+                "sharing",
+                Menu::for_sharing(
+                    &look,
+                    vec![Cast {
+                        id: 1,
+                        name: text("Browser"),
+                        icon: None,
+                    }],
+                ),
+            ),
+            (
+                "windows",
+                Menu::for_windows(&look, foot, &[&a, &b, &c], false),
             ),
         ];
         for (what, mut menu) in menus {
             let (w, h) = menu.size();
             View::configure(&mut menu.ui, (w, h));
             for (identifier, slot) in menu.previews() {
-                // A 16:9 window fitted into the 89 x 55 slot: 89 x 50, centred.
-                let ph = (slot.w * 9 + 8) / 16;
+                // A 16:9 window fitted into its slot, centred.
+                let ph = ((slot.w * 9 + 8) / 16).min(slot.h);
                 let picture = Rect::new(slot.x, slot.y + (slot.h - ph) / 2, slot.w, ph);
                 assert!(menu.placed(&identifier, picture));
             }
-            if what == "several" {
-                let row = menu.window_row_node(&b.identifier).expect("the second row");
+            if let Some(row) = menu.window_row_node(&b.identifier) {
                 let r = menu.ui.drawn_rect(row).expect("laid out");
                 let (x, y) = (f64::from(r.x + r.w - 20), f64::from(r.y + r.h / 2));
                 View::input(
@@ -740,14 +688,14 @@ fn the_dock_menu() {
                 .expect("canvas");
             canvas.clear();
             menu.ui.draw(&mut canvas);
-            assert_eq!(menu.ui.issues(), vec![], "every row has a name");
+            assert_eq!(menu.ui.issues(), vec![], "{what}: every row has a name");
             golden(&format!("dock-menu-{what}-{mode}-x1"), &pixels, w, h);
         }
     }
 }
 
-/// The launcher's power menu (owner, 2026-12-16; the launcher close-up 09): 208 x 191,
-/// Lock and Log out, a line, Sleep, Restart and Shut down; the keyboard starts on Lock.
+/// The launcher's power menu (design 78): Sleep, Restart and Shut down; the keyboard starts
+/// on Sleep. Lock and Log out are in the menu on your name.
 #[test]
 fn the_power_menu() {
     use sash_shell::{
@@ -765,17 +713,10 @@ fn the_power_menu() {
         let mut menu = Menu::for_power(theme, &loader);
         assert_eq!(
             menu.actions(),
-            [
-                Power::Lock,
-                Power::LogOut,
-                Power::Suspend,
-                Power::Restart,
-                Power::PowerOff
-            ]
-            .map(Action::Power)
+            [Power::Suspend, Power::Restart, Power::PowerOff].map(Action::Power)
         );
         let (w, h) = menu.size();
-        assert_eq!((w, h), (208, 191), "the mockup's size");
+        assert_eq!(w, 165, "the design's width");
         View::configure(&mut menu.ui, (w, h));
         assert!(menu.ui.issues().is_empty(), "{:?}", menu.ui.issues());
         let mut pixels = vec![0u8; (w * h * 4) as usize];
@@ -785,103 +726,18 @@ fn the_power_menu() {
         golden(name, &pixels, w, h);
         // Outside the rounded corner the surface is clear.
         assert_eq!(pixels[3], 0, "a clear corner");
-        // Down moves from Lock to Log out; Enter picks it and closes the menu.
+        // Down moves from Sleep to Restart; Enter picks it and closes the menu.
         let now = std::time::Duration::ZERO;
         menu.ui.key(sash_ui::Key::Down, now);
         menu.ui.key(sash_ui::Key::Enter, now);
         let outcome = menu.take();
-        assert_eq!(outcome.actions, vec![Action::Power(Power::LogOut)]);
+        assert_eq!(outcome.actions, vec![Action::Power(Power::Restart)]);
         assert!(outcome.close);
         // Escape closes it, doing nothing.
         menu.ui.key(sash_ui::Key::Escape, now);
         let outcome = menu.take();
         assert!(outcome.actions.is_empty() && outcome.close);
     }
-}
-
-/// The launcher's footer (the launcher close-up 09): the account and one power button,
-/// which asks the shell for its menu above it; Restart and Shut down from the menu ask
-/// first in the footer, with the focus on Cancel; Escape goes back.
-#[test]
-fn the_power_button_opens_its_menu() {
-    use sash_shell::launcher::{Launcher, Power, Request};
-    let apps = apps();
-    let loader = Rc::new(RefCell::new(IconLoader::system()));
-    let mut launcher = Launcher::new(Theme::dark(), loader);
-    launcher.set_account("Alex Doe");
-    launcher.reset(&apps, Vec::new());
-    let (w, h) = (
-        sash_shell::launcher::WIDTH as u32,
-        sash_shell::launcher::HEIGHT as u32,
-    );
-    View::configure(&mut launcher.ui, (w, h));
-    fn named(
-        launcher: &Launcher,
-        name: &'static str,
-    ) -> Option<(sash_ui::NodeId, Rect, Option<bool>)> {
-        let want = sash_ui::Text::from(name);
-        launcher
-            .ui
-            .semantics()
-            .into_iter()
-            .find(|s| s.name == Some(&want) && s.focusable)
-            .map(|s| (s.id, s.rect, s.checked))
-    }
-    fn texts(launcher: &Launcher) -> String {
-        launcher
-            .ui
-            .semantics()
-            .into_iter()
-            .filter_map(|s| s.name.map(|n| format!("{n:?}")))
-            .collect::<Vec<_>>()
-            .join("|")
-    }
-    for gone in ["Lock", "Sleep"] {
-        assert!(
-            named(&launcher, gone).is_none(),
-            "{gone} is in the menu now"
-        );
-    }
-    let (power, rect, _) = named(&launcher, "Power").expect("the power button");
-    assert_eq!((rect.w, rect.h), (34, 34));
-    assert_eq!(rect.right(), w as i32 - 21, "at the right of the footer");
-    let now = std::time::Duration::ZERO;
-    launcher.ui.set_focus(Some(power));
-    launcher.ui.key(sash_ui::Key::Enter, now);
-    assert_eq!(launcher.handle(&apps), vec![Request::PowerMenu(rect)]);
-    // While the menu is open the button says so (and is filled 12%).
-    launcher.set_power_open(true, &apps);
-    View::configure(&mut launcher.ui, (w, h));
-    assert_eq!(named(&launcher, "Power").map(|p| p.2), Some(Some(true)));
-    // Restart from the menu: the question, Cancel focused.
-    launcher.ask(Power::Restart, &apps);
-    View::configure(&mut launcher.ui, (w, h));
-    assert!(named(&launcher, "Power").is_none(), "{}", texts(&launcher));
-    let (cancel, _, _) = named(&launcher, "Cancel").expect("Cancel");
-    assert!(
-        launcher
-            .ui
-            .semantics()
-            .into_iter()
-            .any(|s| s.id == cancel && s.focused),
-        "the focus on Cancel"
-    );
-    let (restart, _, _) = named(&launcher, "Restart").expect("Restart");
-    launcher.ui.set_focus(Some(restart));
-    launcher.ui.key(sash_ui::Key::Enter, now);
-    assert_eq!(launcher.handle(&apps), vec![Request::Power(Power::Restart)]);
-    // Shut down asks too; Escape goes back to the account and the power button.
-    launcher.ask(Power::PowerOff, &apps);
-    View::configure(&mut launcher.ui, (w, h));
-    assert!(
-        named(&launcher, "Shut down").is_some(),
-        "{}",
-        texts(&launcher)
-    );
-    launcher.ui.key(sash_ui::Key::Escape, now);
-    assert_eq!(launcher.handle(&apps), vec![]);
-    View::configure(&mut launcher.ui, (w, h));
-    assert_eq!(named(&launcher, "Power").map(|p| p.2), Some(Some(false)));
 }
 
 /// The stand-in wallpaper has no visible steps: neighbours differ by at most one level
@@ -919,694 +775,6 @@ fn draw_over_ink(ui: &mut sash_ui::Ui, w: u32, h: u32) -> Vec<u8> {
         Canvas::new(&mut pixels, w, h, Rect::new(0, 0, w as i32, h as i32)).expect("canvas");
     ui.draw(&mut canvas);
     pixels
-}
-
-#[test]
-fn the_popovers() {
-    use sash_shell::popover::{Popover, Quick};
-    let loader = Rc::new(RefCell::new(IconLoader::system()));
-    let mut quick = Popover::quick_settings(
-        Theme::dark(),
-        true,
-        loader.clone(),
-        Quick {
-            dark: true,
-            keep_awake: false,
-            do_not_disturb: false,
-            settings: true,
-            output: None,
-            input: None,
-            brightness: None,
-            displays: Vec::new(),
-            wifi: None,
-            bluetooth: None,
-            floating: false,
-        },
-    );
-    let (w, h) = quick.size();
-    let pixels = draw_over_ink(&mut quick.ui, w, h);
-    golden("quick-settings-dark-x1", &pixels, w, h);
-    // With sound: the volume at 60% and the microphone on.
-    let mut sound = Popover::quick_settings(
-        Theme::dark(),
-        true,
-        loader.clone(),
-        Quick {
-            dark: true,
-            keep_awake: false,
-            do_not_disturb: false,
-            settings: true,
-            output: Some(sash_shell::system::audio::Level {
-                percent: 60,
-                muted: false,
-            }),
-            input: Some(sash_shell::system::audio::Level {
-                percent: 80,
-                muted: false,
-            }),
-            brightness: Some(75),
-            displays: Vec::new(),
-            // A made-up network name.
-            wifi: Some(sash_shell::popover::QuickWifi {
-                enabled: true,
-                detail: sash_shell::popover::WifiDetail::Connected(sash_text::ClientText::from(
-                    "Alex Home",
-                )),
-            }),
-            bluetooth: Some(sash_shell::popover::QuickBluetooth {
-                powered: true,
-                detail: sash_shell::popover::BluetoothDetail::Device(Some(
-                    sash_text::ClientText::from("Alex Headphones"),
-                )),
-            }),
-            floating: false,
-        },
-    );
-    // Something playing (made-up names): the Now playing card (mockup 11c).
-    sound.set_media(Some(sash_shell::popover::QuickMedia {
-        key: 1,
-        title: sash_text::ClientText::from("Night Drive"),
-        artist: sash_text::ClientText::from("Low Tide"),
-        player: sash_text::ClientText::from("Music"),
-        icon: None,
-        art: None,
-        playing: true,
-        can_previous: true,
-        can_next: true,
-        can_play_pause: true,
-    }));
-    let (w, h) = sound.size();
-    // The mockup: 377 x 490 shut.
-    assert_eq!((w, h), (377, 490));
-    let pixels = draw_over_ink(&mut sound.ui, w, h);
-    golden("quick-settings-sound-dark-x1", &pixels, w, h);
-    sound.ui.set_theme(Theme::light());
-    let pixels = draw_over_ink(&mut sound.ui, w, h);
-    golden("quick-settings-sound-light-x1", &pixels, w, h);
-    // The apps' volumes open (owner, 2026-12-15): five made-up apps, three shown.
-    sound.ui.set_theme(Theme::dark());
-    View::configure(&mut sound.ui, (w, h));
-    let chevron = sound
-        .ui
-        .semantics()
-        .iter()
-        .find(|s| matches!(s.name, Some(sash_ui::Text::Own(n)) if n == "Apps' volume"))
-        .map(|s| s.id)
-        .expect("the chevron");
-    sound.ui.set_focus(Some(chevron));
-    sound.ui.key(sash_ui::Key::Enter, std::time::Duration::ZERO);
-    sound.handle();
-    sound.ui.set_focus(None);
-    let names = ["Music", "Browser", "Video call", "Game", "Podcasts"];
-    sound.set_streams(
-        (0..5)
-            .map(|i| sash_shell::system::audio::Stream {
-                id: i + 1,
-                name: sash_text::ClientText::from(names[i as usize]),
-                identity: Default::default(),
-                level: Some(sash_shell::system::audio::Level {
-                    percent: [70, 40, 100, 25, 55][i as usize],
-                    muted: false,
-                }),
-            })
-            .collect(),
-        HashMap::new(),
-    );
-    let (aw, ah) = sound.size();
-    // The mockup: 377 x 678 with five apps and the Now playing card.
-    assert_eq!((aw, ah), (377, 678));
-    let pixels = draw_over_ink(&mut sound.ui, aw, ah);
-    golden("quick-settings-apps-dark-x1", &pixels, aw, ah);
-    quick.ui.set_theme(Theme::light());
-    let pixels = draw_over_ink(&mut quick.ui, w, h);
-    golden("quick-settings-light-x1", &pixels, w, h);
-
-    // Three displays (owner, 2026-12-20): the bar is the dock's display, the arrow
-    // lists the others (one not read yet).
-    let mut lights = Popover::quick_settings(
-        Theme::dark(),
-        true,
-        loader.clone(),
-        Quick {
-            dark: true,
-            keep_awake: false,
-            do_not_disturb: false,
-            settings: true,
-            output: Some(sash_shell::system::audio::Level {
-                percent: 60,
-                muted: false,
-            }),
-            input: None,
-            brightness: Some(70),
-            displays: vec![
-                sash_shell::popover::QuickDisplay {
-                    connector: "DP-2".into(),
-                    label: "Display 2, 27 inch".into(),
-                    percent: Some(40),
-                },
-                sash_shell::popover::QuickDisplay {
-                    connector: "HDMI-A-1".into(),
-                    label: "Display 3".into(),
-                    percent: None,
-                },
-            ],
-            wifi: None,
-            bluetooth: None,
-            floating: false,
-        },
-    );
-    let (lw, lh) = lights.size();
-    let pixels = draw_over_ink(&mut lights.ui, lw, lh);
-    golden("quick-settings-displays-shut-dark-x1", &pixels, lw, lh);
-    View::configure(&mut lights.ui, (lw, lh));
-    let arrow = lights
-        .ui
-        .semantics()
-        .iter()
-        .find(
-            |s| matches!(s.name, Some(sash_ui::Text::Own(n)) if n == "Other displays' brightness"),
-        )
-        .map(|s| s.id)
-        .expect("the displays' arrow");
-    lights.ui.set_focus(Some(arrow));
-    lights
-        .ui
-        .key(sash_ui::Key::Enter, std::time::Duration::ZERO);
-    lights.handle();
-    lights.ui.set_focus(None);
-    let (ow, oh) = lights.size();
-    assert!(oh > lh, "the list opened under the bar");
-    let pixels = draw_over_ink(&mut lights.ui, ow, oh);
-    golden("quick-settings-displays-dark-x1", &pixels, ow, oh);
-    lights.ui.set_theme(Theme::light());
-    let pixels = draw_over_ink(&mut lights.ui, ow, oh);
-    golden("quick-settings-displays-light-x1", &pixels, ow, oh);
-
-    let today = Local {
-        hour: 14,
-        minute: 32,
-        second: 0,
-        weekday: 6,
-        day: 7,
-        month: 10,
-        year: 2026,
-    };
-    let mut calendar = Popover::calendar(
-        Theme::dark(),
-        true,
-        loader,
-        Some(today),
-        Some("Copenhagen".into()),
-        true,
-    );
-    let (w, h) = calendar.size();
-    let pixels = draw_over_ink(&mut calendar.ui, w, h);
-    golden("calendar-dark-x1", &pixels, w, h);
-
-    // The notification list (mockup 58; made-up content): a critical system notice
-    // first, a pile of two from Mail, a picture, a plain one; then Mail's group opened.
-    let note =
-        |id: u32, app: &str, summary: &str, body: &str, time: &str| sash_shell::popover::ListItem {
-            id,
-            app: sash_text::ClientText::from(app),
-            summary: sash_text::ClientText::from(summary),
-            body: sash_text::ClientText::from(body),
-            time: Some(time.to_owned()),
-            icon: sash_shell::notifications::NoteIcon::None,
-            app_icon: Some(Rc::new(TestAppIcon)),
-            plate: None,
-            critical: false,
-            entry: None,
-            fresh: id >= 4,
-        };
-    let mut pixels = Vec::new();
-    for y in 0..48u8 {
-        for x in 0..48u8 {
-            pixels.extend_from_slice(&[200 - x * 2, 120 + y, 90 + x, 255]);
-        }
-    }
-    let mut picture = note(3, "Messages", "Sam Lee", "Look at this view!", "13:40");
-    picture.icon = sash_shell::notifications::NoteIcon::Image {
-        width: 48,
-        height: 48,
-        rgba: std::sync::Arc::from(pixels),
-    };
-    let mut critical = note(
-        1,
-        "Devices",
-        "Backup disk was removed",
-        "Files that were being copied may be incomplete.",
-        "08:55",
-    );
-    critical.critical = true;
-    critical.plate = Some(sash_ui::Symbol::Removable);
-    critical.app_icon = None;
-    let list = vec![
-        note(
-            5,
-            "Mail",
-            "Alex Doe",
-            "Lunch at noon by the harbour? I booked a table for four, bring whoever wants \
-             to come along.",
-            "14:30",
-        ),
-        note(4, "Calendar", "Stand-up in 10 minutes", "", "14:20"),
-        picture,
-        note(2, "Mail", "Kim Park", "The plan, attached", "09:12"),
-        critical,
-    ];
-    calendar.set_notes(list);
-    assert!(calendar.ui.issues().is_empty(), "every control is named");
-    let shots = |calendar: &mut Popover, name: &str| {
-        for (theme, mode) in [(Theme::dark(), "dark"), (Theme::light(), "light")] {
-            calendar.ui.set_theme(theme);
-            for (scale, tag) in [(1.0f32, "x1"), (1.5, "x1.5"), (2.0, "x2")] {
-                calendar.ui.set_scale(scale);
-                let (w, h) = calendar.size();
-                let (dw, dh) = (
-                    (w as f32 * scale).round() as u32,
-                    (h as f32 * scale).round() as u32,
-                );
-                View::configure(&mut calendar.ui, (dw, dh));
-                let mut pixels = vec![0u8; (dw * dh * 4) as usize];
-                let mut canvas =
-                    Canvas::new(&mut pixels, dw, dh, Rect::new(0, 0, dw as i32, dh as i32))
-                        .expect("canvas")
-                        .with_scale(scale);
-                calendar.ui.draw(&mut canvas);
-                assert!(
-                    calendar.ui.layout_issues().is_empty(),
-                    "{name}: {:?}",
-                    calendar.ui.layout_issues()
-                );
-                let mut out = backdrop(dw, dh);
-                over(&pixels, &mut out);
-                golden(&format!("{name}-{mode}-{tag}"), &out, dw, dh);
-            }
-        }
-        calendar.ui.set_scale(1.0);
-        calendar.ui.set_theme(Theme::dark());
-    };
-    shots(&mut calendar, "calendar-notifications");
-    // Mail's group opened (its "1 more").
-    let id = calendar
-        .ui
-        .semantics()
-        .iter()
-        .find(|s| matches!(&s.name, Some(sash_ui::Text::Own(n)) if n == "1 more"))
-        .map(|s| s.id)
-        .expect("1 more");
-    calendar.ui.set_focus(Some(id));
-    calendar
-        .ui
-        .key(sash_ui::Key::Enter, std::time::Duration::ZERO);
-    calendar.handle();
-    calendar.ui.focus_quietly(None);
-    assert!(calendar.ui.issues().is_empty(), "every control is named");
-    shots(&mut calendar, "calendar-notifications-group");
-}
-
-/// A recent file opens with its default app; one with no app is not a control; every
-/// control of the launcher has a name.
-#[test]
-fn a_recent_file_opens_with_its_app() {
-    use sash_shell::{
-        launcher::{Launcher, Request},
-        recent_files,
-    };
-    let apps = apps();
-    let loader = Rc::new(RefCell::new(IconLoader::system()));
-    let mut launcher = Launcher::new(Theme::dark(), loader);
-    launcher.set_account("Alex Doe");
-    let xbel = r#"<bookmark href="file:///home/alex/Documents/Plan.txt" visited="2026-11-01T12:00:00Z"><mime:mime-type type="text/plain"/></bookmark>
-<bookmark href="file:///home/alex/report.pdf" visited="2026-10-19T12:00:00Z"><mime:mime-type type="application/pdf"/></bookmark>"#;
-    let files = recent_files::parse(xbel)
-        .into_iter()
-        .enumerate()
-        .map(|(i, f)| (f, (i == 0).then_some(2)))
-        .collect();
-    launcher.reset(&apps, files);
-    View::configure(
-        &mut launcher.ui,
-        (
-            sash_shell::launcher::WIDTH as u32,
-            sash_shell::launcher::HEIGHT as u32,
-        ),
-    );
-    assert!(
-        launcher.ui.issues().is_empty(),
-        "{:?}",
-        launcher.ui.issues()
-    );
-    // (id, focusable, disabled) of the control named `name`.
-    fn find(launcher: &Launcher, name: &str) -> Option<(sash_ui::NodeId, bool, bool)> {
-        let want = sash_ui::Text::from(sash_text::ClientText::from(name));
-        launcher
-            .ui
-            .semantics()
-            .into_iter()
-            .find(|s| s.name == Some(&want))
-            .map(|s| (s.id, s.focusable, s.disabled))
-    }
-    let (id, focusable, disabled) = find(&launcher, "Plan.txt").expect("the Plan.txt row");
-    assert!(focusable && !disabled);
-    let (_, _, disabled) = find(&launcher, "report.pdf").expect("the report.pdf row");
-    assert!(disabled, "no app opens it");
-    launcher.ui.set_focus(Some(id));
-    launcher
-        .ui
-        .key(sash_ui::Key::Enter, std::time::Duration::ZERO);
-    assert_eq!(
-        launcher.handle(&apps),
-        vec![Request::OpenFile(
-            std::path::PathBuf::from("/home/alex/Documents/Plan.txt"),
-            2
-        )]
-    );
-}
-
-/// `privacy.recent_files` off (owner, 2026-12-16): the launcher shows no Recent files
-/// section (no header, no rows, no "No recent files"); on again, it is back.
-#[test]
-fn the_recent_files_section_follows_the_privacy_setting() {
-    use sash_shell::{launcher::Launcher, recent_files};
-    let apps = apps();
-    let loader = Rc::new(RefCell::new(IconLoader::system()));
-    let mut launcher = Launcher::new(Theme::dark(), loader);
-    launcher.set_account("Alex Doe");
-    let xbel = r#"<bookmark href="file:///home/alex/Documents/Plan.txt" visited="2026-11-01T12:00:00Z"><mime:mime-type type="text/plain"/></bookmark>"#;
-    let files = || -> Vec<_> {
-        recent_files::parse(xbel)
-            .into_iter()
-            .map(|f| (f, Some(2)))
-            .collect()
-    };
-    View::configure(
-        &mut launcher.ui,
-        (
-            sash_shell::launcher::WIDTH as u32,
-            sash_shell::launcher::HEIGHT as u32,
-        ),
-    );
-    let texts = |launcher: &Launcher| -> String {
-        launcher
-            .ui
-            .semantics()
-            .into_iter()
-            .filter_map(|s| s.name.map(|n| format!("{n:?}")))
-            .collect::<Vec<_>>()
-            .join("|")
-    };
-    let row = sash_ui::Text::from(sash_text::ClientText::from("Plan.txt"));
-    let has_row = |launcher: &Launcher| {
-        launcher
-            .ui
-            .semantics()
-            .into_iter()
-            .any(|s| s.name == Some(&row))
-    };
-    launcher.reset(&apps, files());
-    assert!(launcher.recent_shown());
-    assert!(has_row(&launcher), "shown: {}", texts(&launcher));
-    launcher.set_recent_shown(false);
-    launcher.reset(&apps, files());
-    assert!(!launcher.recent_shown());
-    assert!(!has_row(&launcher), "hidden");
-    assert!(
-        !texts(&launcher).contains("Recent files"),
-        "no section: {}",
-        texts(&launcher)
-    );
-    assert!(
-        launcher.ui.issues().is_empty(),
-        "{:?}",
-        launcher.ui.issues()
-    );
-    launcher.set_recent_shown(true);
-    launcher.reset(&apps, files());
-    assert!(has_row(&launcher), "back");
-}
-
-/// Many made-up apps ("App 01" to "App 26"), none pinned: All apps has five rows.
-fn many_apps() -> Apps {
-    let entries = (1..=26)
-        .map(|i| {
-            let text =
-                format!("[Desktop Entry]\nType=Application\nName=App {i:02}\nExec=/bin/true\n");
-            desktop::parse(text.as_bytes(), &format!("app{i:02}.desktop"), "", None).expect("entry")
-        })
-        .collect();
-    Apps::from_entries(entries)
-}
-
-/// The focusable control named `name` (an app's name, or one of the launcher's own).
-fn launcher_node(launcher: &sash_shell::launcher::Launcher, name: &str) -> sash_ui::NodeId {
-    let client = sash_ui::Text::from(sash_text::ClientText::from(name));
-    launcher
-        .ui
-        .semantics()
-        .into_iter()
-        .find(|s| {
-            s.focusable
-                && (s.name == Some(&client)
-                    || matches!(s.name, Some(sash_ui::Text::Own(n)) if n == name))
-        })
-        .map(|s| s.id)
-        .unwrap_or_else(|| panic!("no control named {name}"))
-}
-
-/// Whether the control named `name` has the keyboard (as assistive technologies see
-/// it, with the focus ring shown).
-fn launcher_selected(launcher: &sash_shell::launcher::Launcher, name: &str) -> bool {
-    let id = launcher_node(launcher, name);
-    launcher.ui.focus_visible()
-        && launcher
-            .ui
-            .semantics()
-            .into_iter()
-            .any(|s| s.id == id && s.focused)
-}
-
-/// The launcher by keyboard (owner, 2026-12-17): Down from the search field enters the
-/// grid, the arrows move by position (rows of six), All apps scrolls to keep the
-/// selected app shown, Up from the top row goes back to the field, Down past the grid
-/// goes on to the footer; typing with an app selected narrows the search and selects
-/// the first result; Space types; Enter opens, the Menu key opens the app's menu.
-#[test]
-fn the_launcher_moves_by_keyboard() {
-    use sash_shell::launcher::{Launcher, Request};
-    use sash_ui::{Input, Key};
-    let apps = many_apps();
-    let loader = Rc::new(RefCell::new(IconLoader::system()));
-    let mut launcher = Launcher::new(Theme::dark(), loader);
-    launcher.set_account("Alex Doe");
-    launcher.reset(&apps, Vec::new());
-    let size = (
-        sash_shell::launcher::WIDTH as u32,
-        sash_shell::launcher::HEIGHT as u32,
-    );
-    View::configure(&mut launcher.ui, size);
-    let now = std::time::Duration::ZERO;
-    let press = |launcher: &mut Launcher, key: Key| {
-        launcher.input(Input::Key(key), now, &apps);
-        let out = launcher.handle(&apps);
-        View::configure(&mut launcher.ui, size);
-        out
-    };
-    let search = "Search apps and files";
-    // Nothing pinned: Down from the field goes past the empty grid to the footer.
-    assert!(launcher_selected(&launcher, search));
-    press(&mut launcher, Key::Down);
-    assert!(launcher_selected(&launcher, "Your account"));
-    press(&mut launcher, Key::Right);
-    assert!(launcher_selected(&launcher, "Power"));
-    // All apps (Enter on its button); Down enters the grid at the first app.
-    let all = launcher_node(&launcher, "All apps");
-    launcher.ui.set_focus(Some(all));
-    assert_eq!(press(&mut launcher, Key::Enter), vec![]);
-    assert!(launcher_selected(&launcher, "Pinned"), "the button again");
-    press(&mut launcher, Key::Down);
-    assert!(launcher_selected(&launcher, "App 01"));
-    for (key, then) in [
-        (Key::Right, "App 02"),
-        (Key::Down, "App 08"),
-        (Key::Left, "App 07"),
-        // Left and Right stay in the row.
-        (Key::Left, "App 07"),
-        (Key::Up, "App 01"),
-        (Key::End, "App 26"),
-        (Key::Right, "App 26"),
-        (Key::Home, "App 01"),
-        (Key::Right, "App 02"),
-        (Key::Right, "App 03"),
-        (Key::Right, "App 04"),
-        (Key::Right, "App 05"),
-        (Key::Right, "App 06"),
-        (Key::Right, "App 06"),
-        (Key::Left, "App 05"),
-        (Key::Home, "App 01"),
-        (Key::Up, search),
-        (Key::Down, "App 01"),
-        // The last app is on row five: the grid scrolls to show it.
-        (Key::End, "App 26"),
-        (Key::Up, "App 20"),
-        (Key::Right, "App 21"),
-        (Key::Right, "App 22"),
-        (Key::Right, "App 23"),
-        // The row below is shorter: its last app.
-        (Key::Down, "App 26"),
-        // Below the grid: no recent files, so the footer; Up comes back to the last row.
-        (Key::Down, "Your account"),
-        (Key::Up, "App 25"),
-        (Key::Home, "App 01"),
-        (Key::PageDown, "App 19"),
-        (Key::PageUp, "App 01"),
-    ] {
-        press(&mut launcher, key);
-        assert!(launcher_selected(&launcher, then), "{key:?} to {then}");
-    }
-    // Enter opens the selected app; the Menu key (and Shift+F10) opens its menu.
-    let first = apps.listed()[0];
-    assert_eq!(
-        press(&mut launcher, Key::Enter),
-        vec![Request::Launch(first)]
-    );
-    let rect = launcher
-        .ui
-        .tree()
-        .get(launcher_node(&launcher, "App 01"))
-        .map(|n| n.rect())
-        .expect("the tile");
-    assert_eq!(
-        press(&mut launcher, Key::Menu),
-        vec![Request::Menu(first, rect)]
-    );
-    // Typing with an app selected: into the search, the first result selected.
-    press(&mut launcher, Key::Right);
-    launcher.input(Input::Text("2".into()), now, &apps);
-    assert_eq!(launcher.handle(&apps), vec![]);
-    View::configure(&mut launcher.ui, size);
-    assert_eq!(launcher.search_text(), "2");
-    // A word starting with the query ranks above one only containing it.
-    assert!(launcher_selected(&launcher, "App 20"), "the first result");
-    // Space types (it would open the app otherwise), Backspace edits the search.
-    assert_eq!(press(&mut launcher, Key::Space), vec![]);
-    assert_eq!(launcher.search_text(), "2 ");
-    assert_eq!(press(&mut launcher, Key::Backspace), vec![]);
-    assert_eq!(launcher.search_text(), "2");
-    assert!(launcher_selected(&launcher, "App 20"));
-    press(&mut launcher, Key::Right);
-    assert!(launcher_selected(&launcher, "App 21"));
-    let twenty_one = apps.listed()[20];
-    assert_eq!(
-        press(&mut launcher, Key::Enter),
-        vec![Request::Launch(twenty_one)]
-    );
-    // In the search field Space is typed and opens nothing.
-    press(&mut launcher, Key::Up);
-    assert!(launcher_selected(&launcher, search));
-    assert_eq!(press(&mut launcher, Key::Space), vec![]);
-    assert_eq!(launcher.search_text(), "2 ");
-    // Escape closes.
-    assert_eq!(press(&mut launcher, Key::Escape), vec![Request::Close]);
-    assert!(
-        launcher.ui.issues().is_empty(),
-        "{:?}",
-        launcher.ui.issues()
-    );
-}
-
-/// An app tile pressed and moved past 8 px asks the shell to drag it out (only while
-/// the desktop shows its items); the release then opens nothing. A smaller wobble is
-/// still a click.
-#[test]
-fn an_app_dragged_out_of_the_launcher() {
-    use sash_shell::launcher::{Launcher, Request};
-    use sash_ui::{Input, Pointer};
-    let apps = many_apps();
-    let loader = Rc::new(RefCell::new(IconLoader::system()));
-    let mut launcher = Launcher::new(Theme::dark(), loader);
-    launcher.reset(&apps, Vec::new());
-    let size = (
-        sash_shell::launcher::WIDTH as u32,
-        sash_shell::launcher::HEIGHT as u32,
-    );
-    View::configure(&mut launcher.ui, size);
-    let all = launcher_node(&launcher, "All apps");
-    let now = std::time::Duration::ZERO;
-    launcher.ui.set_focus(Some(all));
-    launcher.input(Input::Key(sash_ui::Key::Enter), now, &apps);
-    launcher.handle(&apps);
-    View::configure(&mut launcher.ui, size);
-    let tile = launcher
-        .ui
-        .tree()
-        .get(launcher_node(&launcher, "App 03"))
-        .map(|n| n.rect())
-        .expect("the tile");
-    let (x, y) = (
-        f64::from(tile.x + tile.w / 2),
-        f64::from(tile.y + tile.h / 2),
-    );
-    let index = apps.listed()[2];
-    let gesture = |launcher: &mut Launcher, by: f64| {
-        let mut out = Vec::new();
-        for p in [
-            Pointer::Motion { x, y },
-            Pointer::Press { x, y },
-            Pointer::Motion { x: x + by, y },
-        ] {
-            launcher.input(Input::Pointer(p), now, &apps);
-            out.extend(launcher.handle(&apps));
-        }
-        let released = Pointer::Release { x: x + by, y };
-        launcher.input(Input::Pointer(released), now, &apps);
-        (out, launcher.handle(&apps))
-    };
-    // The desktop's items off: no drag, the release on the tile opens it.
-    assert_eq!(
-        gesture(&mut launcher, 13.0),
-        (vec![], vec![Request::Launch(index)])
-    );
-    launcher.set_drag_out(true);
-    assert_eq!(
-        gesture(&mut launcher, 13.0),
-        (vec![Request::Drag(index)], vec![])
-    );
-    assert_eq!(
-        gesture(&mut launcher, 5.0),
-        (vec![], vec![Request::Launch(index)])
-    );
-}
-
-/// A short output keeps the search, the recent files and the footer whole with fewer
-/// grid rows; the full height (712) has three, 607 two, and one row needs 502 (the
-/// floor: a shorter launcher is cut, a known limit). The VM's 1280 x 800 leaves 669,
-/// which holds two.
-#[test]
-fn the_launcher_fits_a_short_output() {
-    use sash_shell::launcher::{HEIGHT, Launcher, WIDTH};
-    let apps = apps();
-    let loader = Rc::new(RefCell::new(IconLoader::system()));
-    let mut launcher = Launcher::new(Theme::dark(), loader);
-    launcher.set_account("Alex Doe");
-    launcher.reset(&apps, Vec::new());
-    for height in [HEIGHT, 669, 607, 502] {
-        launcher.fit(height, &apps);
-        View::configure(&mut launcher.ui, (WIDTH as u32, height as u32));
-        let power = launcher
-            .ui
-            .semantics()
-            .into_iter()
-            .find(|s| matches!(s.name, Some(sash_ui::Text::Own(n)) if n == "Power"))
-            .map(|s| s.rect)
-            .expect("Power");
-        assert_eq!((power.w, power.h), (34, 34), "{height}: Power whole");
-        assert!(
-            power.bottom() <= height - 21,
-            "{height}: Power at {power:?}, above the padding"
-        );
-    }
 }
 
 /// A made-up app icon: a teal rounded square (goldens read no icon theme).
@@ -1687,7 +855,7 @@ fn toast_request(
     }
 }
 
-/// Every kind of toast of mockup 58 built so far (owner, 2026-12-20), dark and light,
+/// Every kind of toast of design 81 built so far (owner, 2026-12-20), dark and light,
 /// at scales 1, 1.5 and 2, drawn over a made-up wallpaper.
 #[test]
 fn every_kind_of_toast() {
@@ -1724,14 +892,14 @@ fn every_kind_of_toast() {
     let mut critical = Note::new(
         7,
         toast_request(
-            "Devices",
-            "Backup disk was removed",
-            "Files that were being copied may be incomplete.",
+            "Power",
+            "Battery at 5%",
+            "Plug in soon. The computer sleeps at 2%.",
             &[],
         ),
         0,
     );
-    critical.plate = Some(sash_ui::Symbol::Removable);
+    critical.plate = Some(sash_ui::Symbol::Power);
     critical.urgency = Urgency::Critical;
     let long = "Lunch at noon by the harbour? I booked a table for four, so bring whoever \
                 wants to come along and we can talk about the plan there. The forecast says \
@@ -1750,18 +918,18 @@ fn every_kind_of_toast() {
     let reply = Note::new(11, reply, 0);
     let mut progress = toast_request(
         "Files",
-        "Copying 3 files to Backup",
-        "1.2 GB of 2.0 GB, about a minute left",
+        "Copying 214 items",
+        "To Archive, about 2 minutes left\n1.2 of 3.4 GB",
         &["cancel", "Cancel"],
     );
     progress
         .hints
-        .insert("value".to_owned(), OwnedValue::from(62i32));
+        .insert("value".to_owned(), OwnedValue::from(36i32));
     let mut summary = Note::own(
         10,
         "Do not disturb",
-        "7 notifications came in".into(),
-        "From Mail, Chat and 2 others.",
+        "6 came in while it was quiet".into(),
+        "Telegram, Discord and Thunderbird",
         sash_ui::Symbol::Suspend,
     );
     summary.actions = vec![sash_shell::notifications::Action {
@@ -1854,7 +1022,10 @@ fn every_kind_of_toast() {
                 0,
             ),
             true,
-            |b| b.set_opened(true),
+            |b| {
+                b.set_opened(true);
+                b.set_pointed(true);
+            },
         ),
         (
             "markup",
@@ -1866,6 +1037,36 @@ fn every_kind_of_toast() {
                     "<b>sash-shell</b> built in <i>3 min 12 s</i>, see the <u>log</u> &amp; \
                      <a href=\"https://example.invalid\">report</a>",
                     &[],
+                ),
+                0,
+            ),
+            true,
+            |_| {},
+        ),
+        (
+            "pointed",
+            Note::new(
+                15,
+                toast_request(
+                    "Calendar",
+                    "Sprint planning",
+                    "In 10 minutes, Room 2",
+                    &["default", "Open", "snooze", "Snooze"],
+                ),
+                0,
+            ),
+            true,
+            |b| b.set_pointed(true),
+        ),
+        (
+            "done",
+            Note::new(
+                16,
+                toast_request(
+                    "Files",
+                    "214 items copied",
+                    "To Archive",
+                    &["show", "Show in Files"],
                 ),
                 0,
             ),
@@ -1979,7 +1180,7 @@ fn tray_pictures() -> [sash_shell::notifications::NoteIcon; 3] {
     ]
 }
 
-/// The tray capsule (mockup 60; CLAUDE.md, "The tray"): three icons with the arrow, dark
+/// The tray (mockups 60 and 76; CLAUDE.md, "The tray"): three icons with the arrow, dark
 /// and light; the arrow while the popup is open; the gap a dragged icon opens.
 #[test]
 fn the_dock_with_the_tray() {
@@ -2026,15 +1227,15 @@ fn the_dock_with_the_tray() {
         let mut canvas =
             Canvas::new(&mut pixels, w, h, Rect::new(0, 0, w as i32, h as i32)).expect("canvas");
         dock.ui.draw(&mut canvas);
-        // The capsule: 116 wide; the arrow's square 4 in, 4 before the first icon.
+        // The arrow 8 before the first icon, the icons 13 apart.
         let (items, arrow) = dock.tray_rects();
         let arrow = arrow.expect("the arrow");
         assert_eq!((arrow.w, arrow.h), (21, 21));
         if gap.is_none() {
-            assert_eq!(arrow.x - 4, items[2].1.x + 21 + 8 - 116);
-            assert_eq!(items[0].1.x - arrow.right(), 4);
+            assert_eq!(items[0].1.x - arrow.right(), 8);
+            assert_eq!(items[1].1.x - items[0].1.right(), 13);
         } else {
-            assert_eq!(items[1].1.x - items[0].1.right(), 8 + 21 + 8, "the gap");
+            assert_eq!(items[1].1.x - items[0].1.right(), 13 + 21 + 13, "the gap");
         }
         golden(name, &pixels, w, h);
     }
@@ -2111,8 +1312,8 @@ fn the_tray_popup_and_its_label() {
     }
 }
 
-/// On a left or right dock the capsule is a column: the chevron first, then the items
-/// 8 apart along the dock, centred across it (CLAUDE.md, "The tray").
+/// On a left or right dock the tray is a column: the arrow first, then the items
+/// 13 apart along the dock, centred across it (CLAUDE.md, "The tray").
 #[test]
 fn the_tray_on_a_side_dock_is_a_column() {
     use sash_shell::dock::TrayTile;
@@ -2142,7 +1343,7 @@ fn the_tray_on_a_side_dock_is_a_column() {
             "{side:?}: the chevron first"
         );
         for pair in items.windows(2) {
-            assert_eq!(pair[1].1.y - (pair[0].1.y + 21), 8, "{side:?}: 8 apart");
+            assert_eq!(pair[1].1.y - (pair[0].1.y + 21), 13, "{side:?}: 13 apart");
             assert_eq!(pair[1].1.x, pair[0].1.x, "{side:?}: one column");
         }
         assert_eq!(
@@ -3052,8 +2253,8 @@ fn the_cast_picker() {
     golden("cast-picker-light-x1", &pixels, pw, ph);
 }
 
-/// The dock while the screen is shared: the indicator before the status button (the
-/// danger tone, the desktop glyph), named; a click asks for its menu over it.
+/// The dock while the screen is shared: the sharing button (the danger tone, the
+/// desktop glyph), named; a click asks for its menu over it.
 #[test]
 fn the_dock_while_sharing() {
     let apps = apps();
@@ -3101,197 +2302,6 @@ fn the_dock_while_sharing() {
         dock.update(&apps, &windows, false, Some(clock));
         assert!(dock.sharing_button().is_none());
     }
-}
-
-/// Quick settings' Wi-Fi and Bluetooth lists (mockup 50; made-up names), dark and
-/// light, and the Now playing card's rounded cover.
-#[test]
-fn the_quick_settings_lists() {
-    use sash_shell::{
-        popover::{Popover, Quick, QuickBluetooth, QuickWifi},
-        system::{bluetooth, wifi},
-    };
-    use sash_text::ClientText;
-    let network = |name: &str, strength, security, saved, active| wifi::Network {
-        ssid: name.as_bytes().to_vec(),
-        name: ClientText::from(name),
-        strength,
-        security,
-        saved,
-        active,
-    };
-    let networks = wifi::WifiState {
-        metered: false,
-        wifi: true,
-        address: None,
-        wired: None,
-        enabled: true,
-        hardware: true,
-        link: wifi::Link::Connected,
-        networks: vec![
-            network("Hjem-5G", 90, wifi::Security::Personal, true, true),
-            network("Hjem-2.4G", 80, wifi::Security::Personal, true, false),
-            network("Gæstenet", 75, wifi::Security::Personal, true, false),
-            network("Værksted", 50, wifi::Security::Personal, true, false),
-            network("Nabo-Fiber", 60, wifi::Security::Personal, false, false),
-            network("Cafe Linden guests", 55, wifi::Security::Open, false, false),
-            network("Router-4F2A", 30, wifi::Security::Personal, false, false),
-        ],
-        bitrate: None,
-        vpns: Vec::new(),
-        hotspot: wifi::Hotspot::default(),
-    };
-    let device = |path: &str, name: &str, kind, connected, battery| bluetooth::Device {
-        id: bluetooth::DeviceId::for_tests(path),
-        name: Some(ClientText::from(name)),
-        kind,
-        connected,
-        battery,
-    };
-    let devices = bluetooth::BluetoothState {
-        powered: true,
-        blocked: false,
-        devices: vec![
-            device(
-                "/h",
-                "Studio headphones",
-                bluetooth::Kind::Audio,
-                true,
-                Some(80),
-            ),
-            device("/e", "Travel earbuds", bluetooth::Kind::Audio, false, None),
-            device(
-                "/k",
-                "Desk keyboard",
-                bluetooth::Kind::Keyboard,
-                false,
-                None,
-            ),
-            device("/m", "Desk mouse", bluetooth::Kind::Mouse, false, None),
-            device("/p", "Alex's phone", bluetooth::Kind::Phone, false, None),
-        ],
-        discovering: true,
-        nearby: vec![
-            device(
-                "/s",
-                "Living room speaker",
-                bluetooth::Kind::Audio,
-                false,
-                None,
-            ),
-            device("/t", "Bedroom TV", bluetooth::Kind::Display, false, None),
-        ],
-        alias: None,
-    };
-    let loader = Rc::new(RefCell::new(IconLoader::system()));
-    let open = |name: &str| {
-        let mut p = Popover::quick_settings(
-            Theme::dark(),
-            true,
-            loader.clone(),
-            Quick {
-                dark: true,
-                settings: true,
-                wifi: Some(QuickWifi::from_state(&networks)),
-                bluetooth: Some(QuickBluetooth::from_state(&devices)),
-                ..Quick::default()
-            },
-        );
-        p.set_lists(Some(&networks), Some(&devices));
-        let (w, h) = p.size();
-        View::configure(&mut p.ui, (w, h));
-        let arrow =
-            p.ui.semantics()
-                .iter()
-                .find(|s| matches!(s.name, Some(sash_ui::Text::Own(n)) if n == name))
-                .map(|s| s.id)
-                .expect("the arrow");
-        p.ui.set_focus(Some(arrow));
-        p.ui.key(sash_ui::Key::Enter, std::time::Duration::ZERO);
-        p.handle();
-        // No focus ring in the pictures.
-        p.ui.set_focus(None);
-        p
-    };
-    for (name, file) in [
-        ("Wi-Fi networks", "quick-settings-wifi"),
-        ("Bluetooth devices", "quick-settings-bluetooth"),
-    ] {
-        let mut p = open(name);
-        let (w, h) = p.size();
-        // The mockup: 377 x 490, the main panel's size.
-        assert_eq!((w, h), (377, 490), "{file}");
-        assert!(p.ui.issues().is_empty(), "{file}: every control is named");
-        let pixels = draw_over_ink(&mut p.ui, w, h);
-        golden(&format!("{file}-dark-x1"), &pixels, w, h);
-        p.set_theme(Theme::light());
-        let pixels = draw_over_ink(&mut p.ui, w, h);
-        golden(&format!("{file}-light-x1"), &pixels, w, h);
-    }
-
-    // A new network's row opened for its password (the mockup: the panel grows to
-    // 567), a made-up password typed.
-    let mut p = open("Wi-Fi networks");
-    let row = sash_ui::Text::from(ClientText::from("Nabo-Fiber"));
-    let id =
-        p.ui.semantics()
-            .iter()
-            .find(|s| s.focusable && s.name == Some(&row))
-            .map(|s| s.id)
-            .expect("the row");
-    p.ui.set_focus(Some(id));
-    p.ui.key(sash_ui::Key::Enter, std::time::Duration::ZERO);
-    p.handle();
-    p.input(
-        sash_ui::Input::Text("correcthorse".into()),
-        std::time::Duration::ZERO,
-    );
-    p.handle();
-    // The focus ring has moved onto the field (it glides from the row).
-    p.ui.advance(std::time::Duration::from_secs(1));
-    let (w, h) = p.size();
-    assert_eq!((w, h), (377, 567));
-    assert!(p.ui.issues().is_empty());
-    let pixels = draw_over_ink(&mut p.ui, w, h);
-    golden("quick-settings-wifi-password-dark-x1", &pixels, w, h);
-
-    // The Now playing card with a cover (a made-up picture: a diagonal ramp), its
-    // corners rounded (8, PROPOSAL).
-    let side = 64u32;
-    let mut rgba = Vec::with_capacity((side * side * 4) as usize);
-    for y in 0..side {
-        for x in 0..side {
-            rgba.extend_from_slice(&[(x * 4) as u8, (y * 4) as u8, 200, 255]);
-        }
-    }
-    let mut p = Popover::quick_settings(
-        Theme::dark(),
-        true,
-        loader.clone(),
-        Quick {
-            dark: true,
-            settings: true,
-            ..Quick::default()
-        },
-    );
-    p.set_media(Some(sash_shell::popover::QuickMedia {
-        key: 1,
-        title: ClientText::from("Night Drive"),
-        artist: ClientText::from("Low Tide"),
-        player: ClientText::from("Music"),
-        icon: None,
-        art: Some(std::sync::Arc::new(sash_shell::system::media::Art {
-            rgba,
-            side,
-        })),
-        playing: true,
-        can_previous: true,
-        can_next: true,
-        can_play_pause: true,
-    }));
-    let (w, h) = p.size();
-    let pixels = draw_over_ink(&mut p.ui, w, h);
-    golden("quick-settings-cover-dark-x1", &pixels, w, h);
 }
 
 /// The screenshot tool (owner, 2026-12-19, mockup 56): over a made-up picture with two
@@ -3469,7 +2479,7 @@ fn the_account_menu() {
             1.0,
             "Alex Doe",
             &others[..],
-            (208, 244),
+            (233, 248),
         ),
         (
             "account-menu-dark-x2",
@@ -3477,7 +2487,7 @@ fn the_account_menu() {
             2.0,
             "Alex Doe",
             &others[..],
-            (208, 244),
+            (233, 248),
         ),
         (
             "account-menu-light",
@@ -3485,7 +2495,7 @@ fn the_account_menu() {
             1.0,
             "Alex Doe",
             &others[..],
-            (208, 244),
+            (233, 248),
         ),
         (
             "account-menu-alone-long-dark",
@@ -3493,7 +2503,7 @@ fn the_account_menu() {
             1.0,
             "Alexandria Featherstonehaugh",
             &others[..0],
-            (208, 144),
+            (233, 144),
         ),
     ];
     for (file, theme, scale, name, others, size) in cases {

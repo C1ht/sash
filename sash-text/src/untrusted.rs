@@ -102,11 +102,56 @@ impl ClientText {
         ClientText::new(format!("{}{}", self.text, other.text).as_bytes())
     }
 
+    /// What is left of the text after `typed`, when it starts with that (ignoring case):
+    /// a search field's completion.
+    pub fn rest_after(&self, typed: &str) -> Option<ClientText> {
+        let mut rest = self.as_str().chars();
+        for t in typed.chars() {
+            let c = rest.next()?;
+            if !c.to_lowercase().eq(t.to_lowercase()) {
+                return None;
+            }
+        }
+        Some(ClientText::from(rest.as_str()))
+    }
+
     /// Whether `query` occurs in the text, ignoring case (the launcher's search);
     /// gives no content back. An empty query matches everything.
     pub fn contains_caseless(&self, query: &str) -> bool {
         let query = query.to_lowercase();
         query.is_empty() || self.text.to_lowercase().contains(&query)
+    }
+
+    /// Whether this line of a notification only names the song `title` by `artist`
+    /// (several artists: all or the first): the title, or both in either order with
+    /// nothing but separators or "by" between, after "Now playing" or not. Ignores case;
+    /// gives no content back.
+    pub fn names_song(&self, title: &ClientText, artist: &ClientText) -> bool {
+        const BETWEEN: &[char] = &[' ', '-', '–', '—', '·', '•', '|', ':', '~', '♪', '♫'];
+        let plain = |t: &ClientText| {
+            let words: Vec<String> = t.text.split_whitespace().map(str::to_lowercase).collect();
+            words.join(" ")
+        };
+        let (line, title, artist) = (plain(self), plain(title), plain(artist));
+        if title.is_empty() {
+            return false;
+        }
+        let first = artist.split([',', ';', '&']).next().unwrap_or("").trim();
+        let song = |line: &str| {
+            line == title
+                || [artist.as_str(), first].iter().any(|artist| {
+                    let joined = |a: &str, b: &str| {
+                        let between = line.strip_prefix(a).and_then(|r| r.strip_suffix(b));
+                        between.is_some_and(|m| {
+                            let m = m.trim_matches(BETWEEN);
+                            m.is_empty() || m == "by"
+                        })
+                    };
+                    !artist.is_empty() && (joined(&title, artist) || joined(artist, &title))
+                })
+        };
+        let rest = line.strip_prefix("now playing");
+        song(&line) || rest.is_some_and(|r| song(r.trim_start_matches(BETWEEN)))
     }
 
     /// How well `query` matches the text, ignoring case (the launcher's ranking);
@@ -186,6 +231,19 @@ mod caseless_tests {
     use super::ClientText;
 
     #[test]
+    fn what_is_left_after_the_typed_text() {
+        let rest = |t: &str, q: &str| {
+            let rest = ClientText::from(t).rest_after(q);
+            rest.map(|r| r.as_str().to_owned())
+        };
+        assert_eq!(rest("Calendar", "cAl").as_deref(), Some("endar"));
+        assert_eq!(rest("Ærø", "ær").as_deref(), Some("ø"));
+        assert_eq!(rest("Files", "files").as_deref(), Some(""));
+        assert_eq!(rest("Files", "files "), None);
+        assert_eq!(rest("Files", "les"), None);
+    }
+
+    #[test]
     fn match_ranks() {
         let r = |t: &str, q: &str| ClientText::from(t).match_rank(q);
         assert_eq!(r("Files", "files"), Some(0));
@@ -201,6 +259,36 @@ mod caseless_tests {
         // Hostile sizes never blow up.
         let long = "a ".repeat(500);
         assert_eq!(r(&long, &"b".repeat(200)), None);
+    }
+
+    #[test]
+    fn lines_naming_a_song() {
+        let is = |line: &str| {
+            ClientText::from(line).names_song(&"Blue Road".into(), &"Ann, The Band".into())
+        };
+        for line in [
+            "Blue Road",
+            " blue  road ",
+            "Ann, The Band - Blue Road",
+            "Blue Road – Ann",
+            "Blue Road by Ann, The Band",
+            "Blue Road\nAnn, The Band",
+            "Now playing: Blue Road",
+        ] {
+            assert!(is(line), "{line}");
+        }
+        for line in [
+            "",
+            "Now playing",
+            "Blue Road was added to Favourites",
+            "Blue Roads",
+            "Ann, The Band",
+            "Another song - Ann",
+        ] {
+            assert!(!is(line), "{line}");
+        }
+        let none = ClientText::from("");
+        assert!(!none.names_song(&none, &none));
     }
 
     #[test]

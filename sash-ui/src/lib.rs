@@ -47,7 +47,7 @@ pub use input::{Input, Key, Modifiers, Pointer, WHEEL_NOTCH};
 pub use panel::{Edges, Keyboard, Layer, Panel, PanelSpec, Stats, View};
 pub use theme::{Surface, TextLevel, Theme};
 pub use tree::{
-    Access, AccessRole, Align, Axis, Decor, Indicator, IndicatorSide, Insets, Node, NodeId, Paint,
+    Access, AccessRole, Align, Axis, Decor, Insets, Mark, MarkSide, Marks, Node, NodeId, Paint,
     Painted, Painter, Picture, PictureSource, Role, Semantics, Size, TOGGLE, Text, TextStyle,
 };
 pub use ui::{Ui, UiEvent};

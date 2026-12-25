@@ -7,10 +7,18 @@
 //!
 //! The login screen is not trusted: it runs as an unprivileged user and draws other
 //! people's pictures. Anything it sends that is not exactly what may come next ends it.
+//!
+//! Every session is on a terminal of its own, never the login screen's: what someone leaves
+//! running after they logged out can get their terminal back from logind (vt.rs).
+//!
+//! Sash's own desktop starts while the login screen's last picture still shows
+//! ([`Overlap`]), and is brought to the front once. Neither side is
+//! trusted with that either: what they say only brings forward what a deadline does.
 
 use std::{
     collections::VecDeque,
-    io,
+    fs::File,
+    io::{self, Read},
     os::{
         fd::{AsFd, BorrowedFd, OwnedFd},
         unix::net::UnixStream,
@@ -18,11 +26,15 @@ use std::{
     time::{Duration, Instant},
 };
 
-use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
+use nix::{
+    fcntl::OFlag,
+    poll::{PollFd, PollFlags, PollTimeout, poll},
+    unistd,
+};
 use sash_dm::{Bad, Got, Kind, MAX_FRAME, Reply, Request, receive, send};
 
 use crate::{
-    control::{MAX_CONTROL, Order, Place, Report},
+    control::{Handed, MAX_CONTROL, Opening, Order, Place, Report},
     sessions::Session,
     worker::{End, GRACE},
 };
@@ -44,13 +56,40 @@ pub trait Host {
     /// Readable while there are events.
     fn wakes(&self) -> BorrowedFd<'_>;
     fn events(&mut self) -> Vec<Event>;
-    /// Starts a worker: its number and its control socket. `greeter` is the login
-    /// screen's end of its socket.
-    fn spawn(&mut self, greeter: Option<OwnedFd>) -> io::Result<(u32, UnixStream)>;
+    /// Starts a worker: its number and its control socket. `handed` says which kind.
+    fn spawn(&mut self, handed: Handed) -> io::Result<(u32, UnixStream)>;
     fn signal(&mut self, worker: u32, kill: bool);
     fn place(&self) -> Place;
     /// The session file named `id`.
     fn session(&self, id: &str) -> Option<Session>;
+    /// Whether `session` is Sash's own desktop, by the system's own (root's) files only.
+    fn overlaps(&self, session: &Session) -> bool;
+    /// Whether the login screen's session (that of `worker`) holds nothing any more but
+    /// its worker and sash-wm. Kills whatever else there is; the next look tells.
+    fn clear(&mut self, worker: u32) -> bool;
+    /// `clear`, and nothing else runs as the login screen's user at all: what its
+    /// `systemd --user` started is outside its session. Slower.
+    fn alone(&mut self, worker: u32) -> bool;
+    /// Kills whatever still runs as the login screen's user, once its worker is gone.
+    fn finish_screen(&mut self);
+    /// Takes the login screen's terminal away from everything that has it open. False: it
+    /// must not be used. Between any two users of it.
+    fn hang_up_vt(&mut self) -> bool;
+    /// Takes a free terminal for the session, and keeps it until `release_second`: never
+    /// the login screen's, nor one that any session still has, a closing one too. None:
+    /// there is none. Only this side ever knows or chooses which one.
+    fn second_vt(&mut self) -> Option<u8>;
+    /// Asks once for the session's terminal to come to the front; does not wait.
+    fn show_second(&mut self);
+    /// Brings it to the front and waits for that, for a moment.
+    fn bring_second(&mut self);
+    /// Whether it is; false when that cannot be told.
+    fn second_in_front(&self) -> bool;
+    /// Takes it away from everything that has it open, and gives it back as a text console
+    /// that says where the login screen is. Whether it is in front even then.
+    fn release_second(&mut self) -> bool;
+    /// The login screen's terminal as a text console that says where the session is.
+    fn park_vt(&mut self);
     /// Brings the terminal to the front.
     fn show_vt(&mut self);
     fn vt_in_front(&self) -> bool;
@@ -78,7 +117,10 @@ pub struct Limits {
     pub silent: u32,
     /// One that ran this long worked: what failed before it is forgotten.
     pub steady: Duration,
-    /// A session that ends with an error sooner than this did not start.
+    /// A session that ends with an error sooner than this did not start: counted from its
+    /// program's start, and from when it was brought to the front. More than the 8.2 s after
+    /// which Sash's desktop ends itself (exit code 1) if no key would work (sash-wm's
+    /// drm/guard.rs), with room for a slow profile before it.
     pub early: Duration,
     /// How long the login screen may take to go once a login is accepted or its socket
     /// closed, before it is told to.
@@ -86,6 +128,9 @@ pub struct Limits {
     /// How long a worker told to end may take before it is killed (more than the
     /// worker's own grace for its program).
     pub end: Duration,
+    /// The same for every worker once sash-dm ends. With the terminals' own limits (vt.rs)
+    /// less than the 30 s systemd gives it all (data/systemd/sash-dm.service).
+    pub last: Duration,
     /// How long PAM may think about an answer.
     pub think: Duration,
     /// Wrong passwords in a row before the next attempt waits; the wait doubles from
@@ -99,6 +144,20 @@ pub struct Limits {
     pub begin_window: Duration,
     /// How often to look whether the terminal is in front again.
     pub look: Duration,
+    /// The overlap (`Overlap`): how long opening the session may take before the login
+    /// screen goes anyway,
+    pub open: Duration,
+    /// the desktop to be ready, from its program's start, before it is brought to the
+    /// front anyway,
+    pub ready: Duration,
+    /// and to show, from then, before the login screen goes anyway. With `open` and
+    /// `ready` no more than the 13 s its sash-wm stays by itself.
+    pub shown: Duration,
+    /// How long the login screen may take to end once told to, before it is killed; and
+    /// for all but its sash-wm to be gone, once sash-greeter hung up.
+    pub quit: Duration,
+    /// How often to look at the terminals and the login screen's processes meanwhile.
+    pub glance: Duration,
 }
 
 impl Limits {
@@ -116,9 +175,10 @@ impl Limits {
         hello: Duration::from_secs(20),
         silent: 2,
         steady: Duration::from_secs(120),
-        early: Duration::from_secs(10),
+        early: Duration::from_secs(15),
         leave: Duration::from_secs(5),
         end: Duration::from_secs(GRACE.as_secs() + 4),
+        last: Duration::from_secs(GRACE.as_secs() + 2),
         // With `longest_wait` and `end` on top, less than the greeter waits (120 s).
         think: Duration::from_secs(70),
         free_failures: 3,
@@ -128,6 +188,11 @@ impl Limits {
         begins: 20,
         begin_window: Duration::from_secs(20),
         look: Duration::from_secs(1),
+        open: Duration::from_secs(7),
+        ready: Duration::from_secs(3),
+        shown: Duration::from_secs(3),
+        quit: Duration::from_secs(1),
+        glance: Duration::from_millis(10),
     };
 }
 
@@ -166,6 +231,13 @@ struct Greeter {
     /// A request has not been answered yet.
     owed: bool,
     push: Option<Push>,
+    /// A login was accepted and sash-greeter hung up; only sash-wm should be left, and
+    /// everything else is being cleared away.
+    clearing: bool,
+    /// Its work is done: a session starts or started. Its end is no failure.
+    done: bool,
+    /// `end_greeter` was here.
+    ending: bool,
 }
 
 enum Phase {
@@ -177,9 +249,39 @@ enum Phase {
     Ready,
     /// The login screen is on its way out; then this starts.
     Leaving(Session),
-    /// Since when.
+    /// Since when, for `Limits::early`.
     Session(Instant),
 }
+
+/// Sash's desktop starts while the login screen still shows (docs/sash-dm.md, "The
+/// overlap"). It goes by three steps, each with a deadline of its own, and is over (None)
+/// once the login screen is gone and the session's terminal had its turn.
+struct Overlap {
+    step: Step,
+    /// The session's terminal was in front, or someone chose to be elsewhere: from here
+    /// on nobody is moved.
+    settled: bool,
+    /// The one switch was asked for again, because the login screen had refused it.
+    again: bool,
+    /// The bytes taken from the pipe so far.
+    heard: usize,
+    /// Since when the switch waits for the rest of the login screen to be gone.
+    waits: Option<Instant>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Step {
+    /// The PAM session is being opened, since then.
+    Opening(Instant),
+    /// The desktop starts behind the login screen, since then.
+    Preparing(Instant),
+    /// The switch was made, then.
+    Switched(Instant),
+}
+
+/// What the desktop may write into its pipe, in this order, and nothing else: it is
+/// ready to be shown; its first picture is on the screen.
+const NEWS: [u8; 2] = *b"RS";
 
 struct Attempt {
     worker: u32,
@@ -188,6 +290,14 @@ struct Attempt {
     /// Something was answered, so its end without Ready was a wrong answer.
     answered: bool,
     push: Option<Push>,
+    /// The other end of the pipe its session's program may get; read only while there is
+    /// an overlap, and dropped at the first thing that does not belong there.
+    news: Option<File>,
+    /// The session being opened by an overlap, until its program runs: if it cannot be,
+    /// it is opened again the plain way.
+    opening: Option<Session>,
+    /// Its program runs, or never will: its worker has nothing more to say.
+    silent: bool,
 }
 
 pub struct Daemon<H> {
@@ -195,6 +305,9 @@ pub struct Daemon<H> {
     limits: Limits,
     greeter: Option<Greeter>,
     attempt: Option<Attempt>,
+    overlap: Option<Overlap>,
+    /// There is a terminal for the session (`Host::second_vt`).
+    second: bool,
     /// Workers of dropped attempts: the next one waits until they are gone.
     ending: Vec<(u32, Push)>,
     /// Asked for, not started yet.
@@ -211,6 +324,8 @@ pub struct Daemon<H> {
     failures: u32,
     last_failure: Option<Instant>,
     closing: Option<Exit>,
+    /// When every worker still there is killed, once it is closing.
+    last: Option<Instant>,
 }
 
 impl<H: Host> Daemon<H> {
@@ -221,6 +336,8 @@ impl<H: Host> Daemon<H> {
             limits,
             greeter: None,
             attempt: None,
+            overlap: None,
+            second: false,
             ending: Vec::new(),
             begin: None,
             start: Some(now),
@@ -231,6 +348,7 @@ impl<H: Host> Daemon<H> {
             failures: 0,
             last_failure: None,
             closing: None,
+            last: None,
         }
     }
 
@@ -255,20 +373,24 @@ impl<H: Host> Daemon<H> {
             PollTimeout::try_from(d).unwrap_or(PollTimeout::MAX)
         });
         let socket = self.greeter.as_ref().and_then(|g| g.socket.as_ref());
-        // A session's worker has nothing more to say; its exit is an event.
+        // Once its program runs a session's worker has nothing more to say; its exit is
+        // an event.
         let control = self
             .attempt
             .as_ref()
-            .filter(|a| !matches!(a.phase, Phase::Session(_)))
+            .filter(|a| a.speaks())
             .map(|a| &a.control);
+        let news = self.attempt.as_ref().and_then(|a| a.news.as_ref());
+        let news = news.filter(|_| self.overlap.as_ref().is_some_and(Overlap::listens));
         let mut fds = vec![PollFd::new(self.host.wakes(), PollFlags::POLLIN)];
         fds.extend(socket.map(|s| PollFd::new(s.as_fd(), PollFlags::POLLIN)));
         fds.extend(control.map(|s| PollFd::new(s.as_fd(), PollFlags::POLLIN)));
+        fds.extend(news.map(|s| PollFd::new(s.as_fd(), PollFlags::POLLIN)));
         if poll(&mut fds, timeout).is_err() {
             // Interrupted: everything is looked at again.
             return;
         }
-        // Both sockets are non-blocking, so each is simply tried. Reports first: a
+        // All of them are non-blocking, so each is simply tried. Reports first: a
         // worker's last words are read before its exit is acted on; requests last, so
         // none is granted on behalf of a worker already gone.
         self.reports();
@@ -278,6 +400,7 @@ impl<H: Host> Daemon<H> {
                 Event::Exited(worker, code) => self.exited(worker, code),
             }
         }
+        self.news();
         self.requests();
     }
 
@@ -310,7 +433,10 @@ impl<H: Host> Daemon<H> {
             .start
             .filter(|_| free)
             .map(|at| if at > now { at } else { now + self.limits.look });
+        let clearing = self.greeter.as_ref().is_some_and(|g| g.clearing);
+        let glance = (clearing || self.overlap.is_some()).then(|| now + self.limits.glance);
         pushes
+            .chain(glance)
             .chain(greeter)
             .chain(attempt)
             .chain(begin)
@@ -335,8 +461,11 @@ impl<H: Host> Daemon<H> {
                 g.started = now;
             }
         }
+        self.clear(now);
+        self.follow(now);
+        let end = now + self.limits.end;
         let next = Push {
-            at: now + self.limits.end,
+            at: self.last.filter(|last| *last > now).unwrap_or(end).min(end),
             kill: true,
         };
         let host = &mut self.host;
@@ -366,6 +495,9 @@ impl<H: Host> Daemon<H> {
             }
         }
         if self.attempt.is_none() && self.ending.is_empty() {
+            if self.greeter.is_none() {
+                self.leave_second();
+            }
             if self.begin.is_some() && self.earliest(now) <= now {
                 self.start_attempt(now);
             }
@@ -396,18 +528,24 @@ impl<H: Host> Daemon<H> {
         self.closing = Some(exit);
         self.start = None;
         self.begin = None;
+        let last = self.host.now() + self.limits.last;
+        self.last = Some(last);
         match &mut self.attempt {
             Some(a) if matches!(a.phase, Phase::Session(_)) => {
                 self.host.log("ending the session");
                 self.host.signal(a.worker, false);
                 a.push = Some(Push {
-                    at: self.host.now() + self.limits.end,
+                    at: last,
                     kill: true,
                 });
             }
             _ => self.drop_attempt(),
         }
-        self.drop_greeter();
+        for (_, push) in &mut self.ending {
+            push.at = push.at.min(last);
+        }
+        self.overlap = None;
+        self.end_greeter();
     }
 
     // The login screen.
@@ -417,10 +555,15 @@ impl<H: Host> Daemon<H> {
         if std::mem::take(&mut self.fresh) {
             self.host.show_vt();
         }
+        if !self.host.hang_up_vt() {
+            // Its last user could read what is typed at the login screen.
+            self.crashed(1, now);
+            return;
+        }
         self.host.blank_vt();
         let started = sash_dm::pair().and_then(|(ours, theirs)| {
             ours.set_nonblocking(true)?;
-            let (worker, mut control) = self.host.spawn(Some(theirs.into()))?;
+            let (worker, mut control) = self.host.spawn(Handed::Screen(theirs.into()))?;
             // A failure here shows as the worker's exit.
             let _ = send(&mut control, &Order::Greet(self.host.place()).encode());
             Ok(Greeter {
@@ -432,6 +575,9 @@ impl<H: Host> Daemon<H> {
                 silent: false,
                 owed: false,
                 push: None,
+                clearing: false,
+                done: false,
+                ending: false,
             })
         });
         match started {
@@ -497,11 +643,14 @@ impl<H: Host> Daemon<H> {
         match receive(socket, MAX_FRAME) {
             Ok(Got::Pending) => {}
             Ok(Got::Closed) => {
-                // sash-wm holds the other end until it is gone; its exit follows.
-                if !matches!(&self.attempt, Some(a) if matches!(a.phase, Phase::Leaving(_))) {
+                // sash-wm holds the other end until sash-greeter ended well, or until it
+                // is gone itself.
+                if matches!(&self.attempt, Some(a) if matches!(a.phase, Phase::Leaving(_))) {
+                    self.hung_up();
+                } else {
                     self.drop_attempt();
+                    self.drop_greeter();
                 }
-                self.drop_greeter();
             }
             Ok(Got::Frame(frame)) => match Request::decode(frame.bytes()) {
                 Ok(request) => {
@@ -635,23 +784,27 @@ impl<H: Host> Daemon<H> {
         while self.begins.len() > self.limits.begins {
             self.begins.pop_front();
         }
-        let started = self.host.spawn(None).and_then(|(worker, mut control)| {
+        let started = pipe().and_then(|(news, theirs)| {
+            let (worker, mut control) = self.host.spawn(Handed::News(theirs))?;
             // A failure here shows as the worker's exit.
             let _ = send(
                 &mut control,
                 &Order::Login(self.host.place(), user).encode(),
             );
             control.set_nonblocking(true)?;
-            Ok((worker, control))
+            Ok((worker, control, news))
         });
         match started {
-            Ok((worker, control)) => {
+            Ok((worker, control, news)) => {
                 self.attempt = Some(Attempt {
                     worker,
                     control,
                     phase: Phase::Working(now),
                     answered: false,
                     push: None,
+                    news: Some(news),
+                    opening: None,
+                    silent: false,
                 });
             }
             Err(_) => {
@@ -699,7 +852,7 @@ impl<H: Host> Daemon<H> {
             let Some(a) = &mut self.attempt else {
                 return;
             };
-            if matches!(a.phase, Phase::Session(_)) {
+            if !a.speaks() {
                 return;
             }
             let report = match receive(&mut a.control, MAX_CONTROL) {
@@ -721,6 +874,22 @@ impl<H: Host> Daemon<H> {
                     self.host.log("a login was refused");
                     self.drop_attempt();
                     self.reply(why.map_or(Reply::Denied, Reply::Failed));
+                }
+                (Some(Report::Started), Phase::Session(_)) => {
+                    a.phase = Phase::Session(self.host.now());
+                    a.opening = None;
+                    a.silent = true;
+                    if let Some(o) = &mut self.overlap
+                        && let Step::Opening(_) = o.step
+                    {
+                        o.step = Step::Preparing(self.host.now());
+                    }
+                }
+                (Some(Report::Unopened), Phase::Session(_)) => self.unopened(),
+                // Its exit follows, and says how it went.
+                (_, Phase::Session(_)) => {
+                    a.opening = None;
+                    a.silent = true;
                 }
                 // It closed its end, or made no sense: it is on its way out.
                 _ => {
@@ -746,8 +915,23 @@ impl<H: Host> Daemon<H> {
         self.ending.retain(|(w, _)| *w != worker);
         if let Some(g) = self.greeter.take_if(|g| g.worker == worker) {
             self.begin = None;
+            // Before anyone else has its terminal, and before the session has the display.
+            self.host.finish_screen();
+            self.host.hang_up_vt();
             match &mut self.attempt {
                 Some(a) if matches!(a.phase, Phase::Leaving(_)) => self.start_session(now),
+                // The desktop takes over; `follow` brings it to the front if that is still
+                // to be done. Black, with no text, until then.
+                Some(_) if g.done && self.closing.is_none() => {
+                    if self.host.vt_in_front() {
+                        self.host.release_vt("");
+                        self.host.blank_vt();
+                    }
+                }
+                _ if g.done => {
+                    self.host.release_vt("");
+                    self.start = self.start.or(Some(now)).filter(|_| self.closing.is_none());
+                }
                 _ => {
                     self.drop_attempt();
                     self.host.release_vt("");
@@ -771,7 +955,11 @@ impl<H: Host> Daemon<H> {
                 } else {
                     "the session ended"
                 });
-                self.host.release_vt("");
+                self.overlap = None;
+                if self.greeter.is_some() {
+                    // It died before it showed. The next login screen waits for this one.
+                    self.end_greeter();
+                }
                 self.again(now);
             } else {
                 self.count(&a);
@@ -781,20 +969,42 @@ impl<H: Host> Daemon<H> {
         }
     }
 
-    /// The login screen's session is closed: the user's starts on the same terminal.
+    /// The login screen's session is closed: the user's starts, on a terminal of its own.
+    /// With none free there is no session: the login screen's is no substitute.
     fn start_session(&mut self, now: Instant) {
+        // After an overlap that did not work out.
+        self.leave_second();
         let Some(a) = &mut self.attempt else {
             return;
         };
         let Phase::Leaving(session) = std::mem::replace(&mut a.phase, Phase::Session(now)) else {
             return;
         };
-        self.host.blank_vt();
-        self.host.show_vt();
+        a.news = None;
+        let Some(vt) = self.host.second_vt() else {
+            self.host.log("no terminal is free for the session");
+            self.no_session = true;
+            self.drop_attempt();
+            self.host.release_vt("");
+            self.again(now);
+            return;
+        };
+        self.second = true;
+        // First: logind gives the display only to a session whose terminal is in front.
+        self.host.bring_second();
         // PAM may take its time, and a full queue is no reason to fail.
         let _ = a.control.set_nonblocking(false);
-        if send(&mut a.control, &Order::Open(session).encode()).is_ok() {
+        let opening = Opening {
+            session,
+            vt,
+            overlap: false,
+        };
+        let sent = send(&mut a.control, &Order::Open(opening).encode());
+        // Its report is read like any other: never waited for.
+        if sent.is_ok() && a.control.set_nonblocking(true).is_ok() {
             self.host.log("the session starts");
+            // While PAM works, not before it. This drops what was typed there, too.
+            self.host.park_vt();
             self.crashes = 0;
             // Only here: an accepted password alone would let someone with an account
             // of their own clear the count between guesses at another's.
@@ -808,6 +1018,272 @@ impl<H: Host> Daemon<H> {
         }
     }
 
+    // The overlap.
+
+    /// sash-greeter closed its socket after an accepted login: it is gone, or was taken
+    /// over and pretends to be. If Sash's desktop comes next, sash-wm may stay for its
+    /// picture, once nothing else is left there; for any other session it goes now.
+    fn hung_up(&mut self) {
+        let now = self.host.now();
+        let overlaps = match &self.attempt {
+            Some(Attempt {
+                phase: Phase::Leaving(session),
+                ..
+            }) => self.host.overlaps(session) && self.host.vt_in_front(),
+            _ => false,
+        };
+        let Some(g) = &mut self.greeter else {
+            return;
+        };
+        if !overlaps {
+            self.end_greeter();
+            return;
+        }
+        g.socket = None;
+        g.clearing = true;
+        g.push = Some(Push {
+            at: now + self.limits.quit,
+            kill: false,
+        });
+    }
+
+    /// Waits until sash-wm is all that is left of the login screen, then starts the
+    /// session. If that takes too long the login screen ends, and the session starts the
+    /// plain way after it.
+    fn clear(&mut self, now: Instant) {
+        let Some(g) = &mut self.greeter else {
+            return;
+        };
+        if !g.clearing {
+            return;
+        }
+        if g.push.is_none_or(|p| p.kill || p.at <= now)
+            || !matches!(&self.attempt, Some(a) if matches!(a.phase, Phase::Leaving(_)))
+        {
+            self.end_greeter();
+        } else if self.host.alone(g.worker) {
+            g.clearing = false;
+            match self.host.second_vt() {
+                Some(vt) => self.start_overlap(vt, now),
+                None => {
+                    self.host
+                        .log("no terminal is free for the session beside the login screen");
+                    self.end_greeter();
+                }
+            }
+        }
+    }
+
+    /// The user's session is opened on `vt` while the login screen's picture stays.
+    fn start_overlap(&mut self, vt: u8, now: Instant) {
+        self.second = true;
+        let (Some(g), Some(a)) = (&mut self.greeter, &mut self.attempt) else {
+            return;
+        };
+        let Phase::Leaving(session) = std::mem::replace(&mut a.phase, Phase::Session(now)) else {
+            return;
+        };
+        g.done = true;
+        // Its time is the overlap's from here on.
+        g.push = None;
+        a.opening = Some(session.clone());
+        let opening = Opening {
+            session,
+            vt,
+            overlap: true,
+        };
+        if send(&mut a.control, &Order::Open(opening).encode()).is_ok() {
+            self.host.log("the session starts behind the login screen");
+            self.overlap = Some(Overlap {
+                step: Step::Opening(now),
+                settled: false,
+                again: false,
+                heard: 0,
+                waits: None,
+            });
+            self.crashes = 0;
+            // As in `start_session`.
+            self.failures = 0;
+        } else {
+            self.host.log("the session's process was gone");
+            self.no_session = true;
+            self.drop_attempt();
+            self.end_greeter();
+            self.again(now);
+        }
+    }
+
+    /// Moves the overlap on: whatever is due, or was made possible by news.
+    fn follow(&mut self, now: Instant) {
+        let l = self.limits;
+        let Some(o) = &mut self.overlap else {
+            return;
+        };
+        // sash-wm starts nothing by itself: anything new there, or its end, ends it.
+        let mut screen = false;
+        if let Some(g) = &self.greeter
+            && !g.ending
+        {
+            screen = self.host.clear(g.worker);
+        }
+        let mut end = !screen;
+        match o.step {
+            Step::Opening(since) => end |= since + l.open <= now,
+            Step::Preparing(since) => {
+                if screen && o.heard == 0 && now < since + l.ready {
+                    return;
+                }
+            }
+            Step::Switched(since) => {
+                o.settled |= self.host.second_in_front();
+                // Seen, too late, or someone went back to it: it must see nothing typed.
+                end |= o.heard == NEWS.len()
+                    || since + l.shown <= now
+                    || (o.settled && self.host.vt_in_front());
+                if self.greeter.is_none() {
+                    if !o.settled && !o.again && self.host.vt_in_front() {
+                        // The login screen had refused to let go of the display.
+                        o.again = true;
+                        o.step = Step::Switched(now);
+                        self.host.show_second();
+                    } else if o.settled || since + l.shown <= now {
+                        self.host.park_vt();
+                        self.overlap = None;
+                    }
+                    return;
+                }
+            }
+        }
+        if !end && matches!(o.step, Step::Opening(_)) {
+            return;
+        }
+        if !matches!(o.step, Step::Switched(_)) {
+            // At the switch the display is nobody's for a moment. So first nothing but
+            // sash-wm runs as the login screen's user, or it is gone altogether.
+            if let Some(g) = &self.greeter
+                && self.host.vt_in_front()
+                && (end || g.ending || !self.host.alone(g.worker))
+                && now < *o.waits.get_or_insert(now) + 3 * l.quit
+            {
+                self.end_greeter();
+                return;
+            }
+            o.step = Step::Switched(now);
+            // Asked for with nobody there to refuse it, once is enough.
+            o.again = self.greeter.is_none();
+            if self.host.vt_in_front() {
+                self.host.log("the session comes to the front");
+                if let Some(a) = &mut self.attempt
+                    && let Phase::Session(since) = &mut a.phase
+                {
+                    *since = now;
+                }
+                self.host.show_second();
+            } else {
+                // Someone went to another console meanwhile, and stays there.
+                o.settled = true;
+                end = true;
+            }
+        }
+        if end {
+            self.end_greeter();
+        }
+    }
+
+    /// Reads what the desktop says about itself. It is the user's, so it is believed only
+    /// as far as it could hurt nobody: each byte brings forward what its deadline does.
+    /// Anything else, or the end, and nothing more is read.
+    fn news(&mut self) {
+        let (Some(o), Some(a)) = (&mut self.overlap, &mut self.attempt) else {
+            return;
+        };
+        let Some(pipe) = a.news.as_mut().filter(|_| o.listens()) else {
+            return;
+        };
+        let mut bytes = [0; 4];
+        let n = match pipe.read(&mut bytes) {
+            Err(e)
+                if [io::ErrorKind::WouldBlock, io::ErrorKind::Interrupted].contains(&e.kind()) =>
+            {
+                return;
+            }
+            read => read.unwrap_or(0),
+        };
+        let switched = matches!(o.step, Step::Switched(_));
+        let mut good = n > 0;
+        for byte in &bytes[..n] {
+            // It cannot show before it was brought to the front.
+            good = NEWS.get(o.heard) == Some(byte) && (o.heard == 0 || switched);
+            if !good {
+                self.host
+                    .log("the session said something odd about its start; not listening");
+                break;
+            }
+            o.heard += 1;
+        }
+        if !good || o.heard == NEWS.len() {
+            a.news = None;
+        }
+    }
+
+    /// The overlapping session could not be opened, and nothing of the user's ran: the
+    /// plain way then, once the login screen is gone.
+    fn unopened(&mut self) {
+        self.overlap = None;
+        let Some(a) = &mut self.attempt else {
+            return;
+        };
+        let Some(session) = a.opening.take().filter(|_| self.closing.is_none()) else {
+            // sash-dm is ending: the worker sees its socket close, and ends too.
+            self.drop_attempt();
+            return;
+        };
+        self.host
+            .log("the session did not open beside the login screen; trying after it");
+        a.phase = Phase::Leaving(session);
+        if self.greeter.is_some() {
+            self.end_greeter();
+        } else {
+            self.start_session(self.host.now());
+        }
+    }
+
+    /// Ends a login screen whose work is done: told now, and killed soon after (its worker
+    /// kills it when told a second time). Everything in its login session goes with it
+    /// (worker.rs, `session`).
+    fn end_greeter(&mut self) {
+        let at = self.host.now() + self.limits.quit;
+        if let Some(g) = &mut self.greeter
+            && !g.ending
+        {
+            g.ending = true;
+            g.done = true;
+            g.clearing = false;
+            g.socket = None;
+            g.push = Some(Push { at, kill: false });
+            self.host.signal(g.worker, false);
+        }
+    }
+
+    /// The session's terminal is given back. If it is in front, the login screen's
+    /// comes there instead; nobody is moved from anywhere else. Only once the session is
+    /// over, and the login screen gone: it must not come to the front again.
+    fn leave_second(&mut self) {
+        if !std::mem::take(&mut self.second) {
+            return;
+        }
+        let front = self.host.second_in_front();
+        if front {
+            self.host.blank_vt();
+            self.host.show_vt();
+        }
+        // What had it could refuse the switch until now. Who went to yet another console
+        // meanwhile stays there.
+        if self.host.release_second() && front {
+            self.host.show_vt();
+        }
+    }
+
     /// The login screen again, at once.
     fn again(&mut self, now: Instant) {
         if self.closing.is_none() {
@@ -816,8 +1292,45 @@ impl<H: Host> Daemon<H> {
     }
 }
 
+impl Attempt {
+    /// Whether its worker may still have something to say.
+    fn speaks(&self) -> bool {
+        !matches!(self.phase, Phase::Session(_)) || !self.silent
+    }
+}
+
+impl Overlap {
+    /// Whether what the desktop says means anything now.
+    fn listens(&self) -> bool {
+        !matches!(self.step, Step::Opening(_)) && self.heard < NEWS.len()
+    }
+}
+
+/// A pipe: the end to read, which never waits, and the end to write.
+fn pipe() -> io::Result<(File, OwnedFd)> {
+    let (ours, theirs) = unistd::pipe2(OFlag::O_CLOEXEC)?;
+    nix::fcntl::fcntl(&ours, nix::fcntl::FcntlArg::F_SETFL(OFlag::O_NONBLOCK))?;
+    Ok((ours.into(), theirs))
+}
+
 #[cfg(test)]
 mod tests {
+    /// No other program sash-dm starts gets either end by accident, and reading never
+    /// waits.
+    #[test]
+    fn the_pipe_goes_nowhere_by_itself() {
+        use nix::fcntl::{FcntlArg, FdFlag, fcntl};
+        let (mut ours, theirs) = super::pipe().unwrap();
+        for flags in [
+            fcntl(&ours, FcntlArg::F_GETFD),
+            fcntl(&theirs, FcntlArg::F_GETFD),
+        ] {
+            assert_eq!(flags.unwrap(), FdFlag::FD_CLOEXEC.bits());
+        }
+        let read = std::io::Read::read(&mut ours, &mut [0]);
+        assert_eq!(read.unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+    }
+
     use super::*;
     use std::cell::Cell;
 
@@ -845,11 +1358,14 @@ mod tests {
         fn events(&mut self) -> Vec<Event> {
             Vec::new()
         }
-        fn spawn(&mut self, greeter: Option<OwnedFd>) -> io::Result<(u32, UnixStream)> {
+        fn spawn(&mut self, handed: Handed) -> io::Result<(u32, UnixStream)> {
             self.starts.push(self.now());
             let id = self.starts.len() as u32;
             self.running = Some((id, self.ends.map(|d| self.now() + d)));
-            self.theirs = greeter.map(UnixStream::from);
+            let Handed::Screen(theirs) = handed else {
+                return Err(io::ErrorKind::Other.into());
+            };
+            self.theirs = Some(theirs.into());
             // Its other end closes at once: orders to it are lost, as to a hung one.
             Ok((id, UnixStream::pair()?.0))
         }
@@ -867,6 +1383,31 @@ mod tests {
         fn session(&self, _: &str) -> Option<Session> {
             None
         }
+        fn overlaps(&self, _: &Session) -> bool {
+            false
+        }
+        fn clear(&mut self, _: u32) -> bool {
+            false
+        }
+        fn alone(&mut self, _: u32) -> bool {
+            false
+        }
+        fn finish_screen(&mut self) {}
+        fn hang_up_vt(&mut self) -> bool {
+            true
+        }
+        fn second_vt(&mut self) -> Option<u8> {
+            None
+        }
+        fn show_second(&mut self) {}
+        fn bring_second(&mut self) {}
+        fn second_in_front(&self) -> bool {
+            false
+        }
+        fn release_second(&mut self) -> bool {
+            false
+        }
+        fn park_vt(&mut self) {}
         fn show_vt(&mut self) {}
         fn vt_in_front(&self) -> bool {
             true

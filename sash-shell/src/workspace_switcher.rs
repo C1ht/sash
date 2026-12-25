@@ -8,13 +8,10 @@
 //! the cards, the selection and the labels, and never sees a window's pixels. It never
 //! takes the keyboard: while held, pointing selects and a click switches.
 
-use std::rc::Rc;
-
 use sash_text::{ClientText, TextStack};
 use sash_ui::{
-    Align, Canvas, Insets, Node, Paint, Rect, Size, Text, TextStyle, Ui,
+    Align, Insets, Node, Paint, Rect, Size, Text, TextStyle, Ui,
     theme::{Surface, TextLevel, Theme},
-    tree::Painter,
 };
 
 use crate::switcher::{GAP, ITEM_PADDING, PADDING, RADIUS, SCREEN_MARGIN};
@@ -114,22 +111,6 @@ pub fn plan(n: usize, screen: (i32, i32), selected: usize, first: usize, max_wid
         count,
         width: row_width(count, card.0),
         height,
-    }
-}
-
-/// The top highlight inside the panel's edge (1 px, between the corners), as the
-/// dock's glass.
-struct Highlight(sash_theme::Color);
-
-impl Painter for Highlight {
-    fn paint(&self, canvas: &mut Canvas, rect: Rect) {
-        let s = canvas.scale();
-        let line = (s.round() as i32).max(1);
-        let r = (RADIUS * s).ceil() as i32;
-        canvas.fill(
-            Rect::new(rect.x + r, rect.y + line, (rect.w - 2 * r).max(0), line),
-            sash_ui::theme::color(self.0),
-        );
     }
 }
 
@@ -250,8 +231,7 @@ impl Panel {
             root.fill(Paint::Token(
                 sash_ui::theme::transparency().tint(colours.tint),
             ))
-            .ring(Paint::Token(colours.edge), 1.0)
-            .painter(Rc::new(Highlight(colours.highlight)))
+            .painter(crate::look::GlassEdge::of(&self.theme, RADIUS))
         } else {
             root.fill(Paint::Surface(Surface::Chrome))
                 .ring(Paint::Hairline, 1.0)

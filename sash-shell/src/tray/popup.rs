@@ -6,6 +6,7 @@
 
 use std::rc::Rc;
 
+use crate::look;
 use sash_text::ClientText;
 use sash_ui::{
     Align, IconRaster, Input, Insets, Key, Node, NodeId, Paint, Pointer, Rect, Size, Text,
@@ -107,8 +108,8 @@ impl Popup {
             .group()
             .named("Hidden tray icons");
         let mut ui = Ui::new(root, theme, Surface::Chrome);
+        look::panel(&mut ui, sash_theme::Glass::Dock, glass);
         ui.set_panel(RADIUS);
-        ui.set_glass(glass);
         Self {
             ui,
             cells: Vec::new(),
@@ -310,6 +311,7 @@ pub fn label(theme: Theme, name: Text, status: &ClientText) -> (Ui, (u32, u32)) 
         .named("Tray icon");
     let mut ui = Ui::new(root, theme, Surface::Raised);
     ui.set_transparent();
+    ui.set_dm_sans(true);
     let root = ui.root();
     let mut line = |text: Text, style: TextStyle, level: TextLevel| {
         let node = ui.add(root, Node::label(text).text_style(style).level(level));

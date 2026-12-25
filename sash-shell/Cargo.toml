@@ -21,9 +21,15 @@ path = "src/greeter_main.rs"
 # The desktop's items (owner, 2026-12-15): listing, types, operations and URIs from
 # Files' library (first-party; no new crate).
 sash-files = { path = "../sash-files" }
+# The clock panel shows the calendars' events: its store is read, never written.
+sash-calendar = { path = "../sash-calendar" }
 # The login screen's talk with sash-dm: its library holds only the format (owner,
 # 2026-12-23).
 sash-dm = { path = "../sash-dm" }
+# The launcher's sums, and its look in the app catalogue already on the computer and
+# removing a Flatpak app (design 78, owner 2026-12-23): their libraries, no new crate.
+sash-calculator = { path = "../sash-calculator" }
+sash-software = { path = "../sash-software" }
 sash-text = { path = "../sash-text" }
 sash-theme = { path = "../sash-theme" }
 sash-ui = { path = "../sash-ui" }

@@ -274,3 +274,25 @@ pub(super) fn act(app: &mut SettingsApp, action: PageAction, out: &mut Reaction)
         PageAction::Users(a) => users::act(app, a, out),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The launcher's search keeps its own list of the pages (it runs in the shell): every
+    /// page is in it, by its own name, title and glyph, and nothing else is.
+    #[test]
+    fn the_launcher_finds_every_page() {
+        let theirs = sash_shell::launcher::settings_list::PAGES;
+        let mut ours: Vec<_> = GROUPS.iter().flat_map(|(_, pages)| pages.iter()).collect();
+        for page in theirs {
+            let at = ours.iter().position(|p| p.title == page.title);
+            let at = at.unwrap_or_else(|| panic!("no page {}", page.title));
+            let page_here = ours.remove(at);
+            assert!(page_here.symbol == page.glyph, "{}", page.title);
+            assert_eq!(page_here.page.key(), page.key);
+        }
+        let left: Vec<_> = ours.iter().map(|p| p.title).collect();
+        assert!(left.is_empty(), "not in the launcher's list: {left:?}");
+    }
+}

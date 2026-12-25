@@ -73,6 +73,11 @@ pub(super) struct Places {
 }
 
 impl Places {
+    /// The sidebar shown over the page goes with the next build.
+    pub(super) fn close_over(&mut self) {
+        self.state.close_over();
+    }
+
     /// The layer the toggle and the sidebar over the page lie on.
     pub(super) fn over_host(&self) -> NodeId {
         self.over
@@ -241,7 +246,7 @@ impl SettingsApp {
     }
 
     /// Scrolls the page list so the page shown is in view.
-    fn reveal_page_row(&mut self) {
+    pub(super) fn reveal_page_row(&mut self) {
         let tree = self.ui.tree();
         let row = self
             .targets

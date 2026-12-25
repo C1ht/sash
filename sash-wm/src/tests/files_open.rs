@@ -150,10 +150,6 @@ fn at_most_sixteen_folders_wait() {
 /// waits; the shell stays connected.
 #[test]
 fn nothing_waits_when_files_is_missing() {
-    if crate::programs::find(crate::programs::Program::Files).is_some() {
-        eprintln!("skipped: Files is installed on this machine");
-        return;
-    }
     let mut harness = Harness::new();
     let shell = privileged(&mut harness, Role::Shell);
     harness.run_with_remote(move |server| {

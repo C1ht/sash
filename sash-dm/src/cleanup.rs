@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Before each login screen: nothing of an earlier one stays (docs/sash-dm.md, "Threat
+//! After each login screen, and before the next: nothing of an earlier one stays (docs/sash-dm.md, "Threat
 //! model"). A login screen that was taken over could otherwise come back by itself:
 //! logind lets a user ask for lingering (its own `systemd --user` then runs with nobody
 //! logged in, also after a restart of the computer), and that reads units from its home.
@@ -8,9 +8,14 @@
 //! So: no lingering, no process of that user, and a home of root's in which only the
 //! folder with the last choices is the user's. Runs as root, for the login screen's own
 //! system account only; everything takes its paths from the caller, for the tests.
+//!
+//! `finish` is the part that ends its processes, right after it (in sash-dm itself): on
+//! the same terminal the next password or the user's session comes. `alone` is the same
+//! while its sash-wm stays for the overlap. `run` is all of it, before the next one.
 
 use std::{
-    fs, io,
+    fs,
+    io::{self, Write},
     os::{
         fd::{AsRawFd, FromRawFd, OwnedFd},
         unix::fs::{MetadataExt, PermissionsExt, lchown},
@@ -41,12 +46,7 @@ pub fn run(account: &Account) {
     if !account.may_greet() {
         return;
     }
-    match fs::remove_file(Path::new(LINGER).join(GREETER)) {
-        Err(e) if e.kind() != io::ErrorKind::NotFound => {
-            crate::log("the login screen's lingering could not be taken away");
-        }
-        _ => {}
-    }
+    no_lingering();
     let stop = || stop_manager(account.uid);
     if !end_all(Path::new("/proc"), account.uid, stop, kill) {
         crate::log("something of an earlier login screen still runs");
@@ -63,6 +63,84 @@ pub fn run(account: &Account) {
     if clean_home(Path::new(HOME), &ids).is_err() {
         crate::log("the login screen's folder could not be cleaned");
     }
+}
+
+fn no_lingering() {
+    match fs::remove_file(Path::new(LINGER).join(GREETER)) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => {
+            crate::log("the login screen's lingering could not be taken away");
+        }
+        _ => {}
+    }
+}
+
+const CGROUPS: &str = "/sys/fs/cgroup";
+
+/// How long `finish` waits.
+pub const FINISH: Duration = Duration::from_secs(1);
+const LOOKS: u32 = 50;
+
+/// Kills whatever runs as the login screen's user, once its worker is gone. At once: its
+/// `systemd --user` is not asked first. Waits at most FINISH.
+pub fn finish(account: &Account) {
+    if !account.may_greet() {
+        return;
+    }
+    no_lingering();
+    let slice = format!("user.slice/user-{}.slice", account.uid);
+    for _ in 0..LOOKS {
+        // All its sessions and services in one step, which no fork can outrun.
+        kill_group(&Path::new(CGROUPS).join(&slice));
+        if none_but(Path::new("/proc"), account.uid, None, kill) {
+            return;
+        }
+        std::thread::sleep(FINISH / LOOKS);
+    }
+    crate::log("something of the login screen still runs");
+}
+
+/// Whether `stays` (its sash-wm) is all that runs as the login screen's user. Kills
+/// whatever else does; the next look tells.
+pub fn alone(account: &Account, stays: u32) -> bool {
+    if !account.may_greet() {
+        return false;
+    }
+    no_lingering();
+    let manager = format!("user.slice/user-{0}.slice/user@{0}.service", account.uid);
+    kill_group(&Path::new(CGROUPS).join(manager));
+    none_but(Path::new("/proc"), account.uid, Some(stays as i32), kill)
+}
+
+/// Kills everything in a control group and below it (cgroup.kill, Linux 5.14). Without
+/// it, or without the group, killing one by one has to do.
+fn kill_group(group: &Path) {
+    let file = fs::OpenOptions::new()
+        .write(true)
+        .open(group.join("cgroup.kill"));
+    if let Ok(mut file) = file {
+        let _ = file.write_all(b"1");
+    }
+}
+
+/// Kills each process of `uid` but `stays`; true: there was none.
+fn none_but(
+    proc: &Path,
+    uid: u32,
+    stays: Option<i32>,
+    mut kill: impl FnMut(&Path, i32, u32),
+) -> bool {
+    // Never root's, never a person's.
+    if !(1..crate::accounts::FIRST_UID).contains(&uid) {
+        return false;
+    }
+    let mut none = true;
+    for pid in of_user(proc, uid) {
+        if Some(pid) != stays {
+            none = false;
+            kill(proc, pid, uid);
+        }
+    }
+    none
 }
 
 /// Asks systemd to stop the user's own manager, waiting at most STOP.
@@ -141,9 +219,14 @@ fn is_users(proc: &Path, pid: i32, uid: u32) -> bool {
         == Some(uid)
 }
 
-/// Kills `pid` if it is still `uid`'s: it is held by a pidfd before the last look, so the
-/// number cannot have gone to another process.
+/// Kills `pid` if it is still `uid`'s.
 fn kill(proc: &Path, pid: i32, uid: u32) {
+    kill_if(pid, || is_users(proc, pid, uid));
+}
+
+/// Kills `pid` if it is still the one meant: it is held by a pidfd before `still` looks,
+/// so the number cannot have gone to another process.
+pub fn kill_if(pid: i32, still: impl FnOnce() -> bool) {
     // SAFETY: takes two numbers, gives a new descriptor or -1.
     let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
     if fd < 0 {
@@ -151,7 +234,7 @@ fn kill(proc: &Path, pid: i32, uid: u32) {
     }
     // SAFETY: just opened, and owned by nothing else.
     let fd = unsafe { OwnedFd::from_raw_fd(fd as i32) };
-    if is_users(proc, pid, uid) {
+    if still() {
         let none = std::ptr::null::<libc::siginfo_t>();
         // SAFETY: an open pidfd; a null siginfo is allowed (as kill(2) then).
         unsafe {
@@ -307,11 +390,48 @@ mod tests {
         done.borrow_mut()[1..].sort();
         assert_eq!(*done.borrow(), [-1, 60, 61], "asked first");
         assert!(end(970) && done.borrow().len() == 3, "nothing to do");
+        // While its sash-wm stays, and only then.
+        add("62", "970\t970\t970\t970");
+        add("63", "970\t970\t970\t970");
+        let killed = RefCell::new(Vec::new());
+        let look = |uid, stays| {
+            none_but(&proc, uid, stays, |p, pid, _| {
+                killed.borrow_mut().push(pid);
+                fs::remove_dir_all(p.join(pid.to_string())).unwrap();
+            })
+        };
+        assert!(!look(1000, None) && !look(0, None), "refused");
+        assert!(killed.borrow().is_empty());
+        assert!(!look(970, Some(62)));
+        assert_eq!(*killed.borrow(), [63]);
+        assert!(look(970, Some(62)));
+        assert!(!look(970, None));
+        assert_eq!(*killed.borrow(), [63, 62]);
+        assert!(look(970, None));
         fs::remove_dir_all(&proc).unwrap();
         // And the real thing goes nowhere for an account that is not the login screen's.
         run(&person("alice", 1000, "/bin/sh"));
         run(&person(GREETER, 0, "/bin/sh"));
         run(&person(GREETER, 1000, "/bin/sh"));
+        for who in [
+            person("alice", 1000, "/bin/sh"),
+            person(GREETER, 1000, "/bin/sh"),
+        ] {
+            finish(&who);
+            assert!(!alone(&who, 1));
+        }
+    }
+
+    /// The kernel's own way where there is one; nothing is made where there is none.
+    #[test]
+    fn a_whole_group_at_once() {
+        let group = temp("group");
+        kill_group(&group);
+        assert!(!group.join("cgroup.kill").exists());
+        fs::write(group.join("cgroup.kill"), "").unwrap();
+        kill_group(&group);
+        assert_eq!(fs::read(group.join("cgroup.kill")).unwrap(), b"1");
+        fs::remove_dir_all(&group).unwrap();
     }
 
     /// The real pidfd kill, on a child of the test's own.

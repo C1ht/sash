@@ -57,7 +57,8 @@ render_elements! {
     Window=WaylandSurfaceRenderElement<GlesRenderer>,
     Solid=SolidColorRenderElement,
     Memory=MemoryRenderBufferRenderElement<GlesRenderer>,
-    /// Shape-clipped fills and the border ring (rounded.rs).
+    /// Shape-clipped fills and the border ring (rounded.rs), and what is outside the
+    /// edge of the shell's glass (glass_shadow.rs).
     Shader=PixelShaderElement,
     /// Glyphs and titles, pixel for pixel.
     Exact=Exact,
@@ -890,7 +891,18 @@ fn layer_elements_where(
             Some(across_y) => dock_origin(state, &surface, across_y, origin),
             None => origin.to_f64(),
         };
-        let blur = crate::blur::Slot::for_surface(state, &surface, drawn, scale, 1.0);
+        // A menu or a panel of the shell fades in, moving away from the dock.
+        let (drawn, alpha) = match opened(state, &surface) {
+            Some(t) if t < 1.0 => {
+                let (dx, dy) = towards_dock(state);
+                let still = OPENING_MOVE * (1.0 - t);
+                let at = Point::from((drawn.x + dx * still, drawn.y + dy * still));
+                (at, t as f32)
+            }
+            _ => (drawn, 1.0),
+        };
+        let blur = crate::blur::Slot::for_surface(state, &surface, drawn, scale, alpha);
+        let edge = crate::glass_shadow::element(state, renderer, &surface, drawn, scale, alpha);
         // The window switcher's previews go above the shell's panel.
         if level == Level::Overlay {
             out.extend(
@@ -907,7 +919,7 @@ fn layer_elements_where(
             );
         }
         // At rest on the output's pinned edges (a dock's far edge lands on the screen's).
-        let at = if dock.is_none() || drawn == origin.to_f64() {
+        let at = if drawn == origin.to_f64() {
             state.px(scale.x).point(origin)
         } else {
             drawn.to_physical_precise_round(scale)
@@ -918,22 +930,53 @@ fn layer_elements_where(
                 &surface,
                 at,
                 scale,
-                1.0,
+                alpha,
                 Kind::Unspecified,
             );
         out.extend(surfaces.into_iter().map(OutputElement::Window));
         // The dock menu's window previews go under its surface (it leaves them clear).
         out.extend(
-            crate::menu_previews::preview_elements(state, renderer, &surface, origin, scale)
-                .into_iter()
-                .map(OutputElement::Preview),
+            crate::menu_previews::preview_elements(
+                state,
+                renderer,
+                &surface,
+                drawn.to_i32_round(),
+                scale,
+            )
+            .into_iter()
+            .map(OutputElement::Preview),
         );
+        // Above the blur, so no panel blurs its own shadow.
+        out.extend(edge.map(OutputElement::Shader));
         out.extend(blur.map(OutputElement::Blur));
     }
     if level == Level::Overlay && state.motion.enabled() {
         out.extend(closing_launcher_elements(state, renderer, scale));
     }
     out
+}
+
+/// How far a menu or a panel moves while it opens (docs/design.md, "DOCK").
+const OPENING_MOVE: f64 = 8.0;
+
+/// How far `surface` has opened, if it is one of the shell's menus or panels (0 to 1);
+/// None for anything else, and with Animations off.
+fn opened(
+    state: &Sash,
+    surface: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
+) -> Option<f64> {
+    if !state.motion.enabled() || !state.opens_from_dock(surface) {
+        return None;
+    }
+    let (t, started) = state
+        .ghosts
+        .borrow_mut()
+        .opening
+        .drawn(surface, state.motion.frame_time());
+    if started {
+        state.request_redraw();
+    }
+    Some(t)
 }
 
 /// Where the shell's dock is drawn (logical): its place `origin`, reached by a glide
@@ -1019,6 +1062,9 @@ fn launcher_elements(
             t as f32,
             Kind::Unspecified,
         );
+    let edge =
+        crate::glass_shadow::element(state, renderer, surface, origin.to_f64(), scale, t as f32)
+            .map(OutputElement::Shader);
     // The glass under it fades in with it (it does not grow: 95% is close enough).
     let blur = crate::blur::Slot::for_surface(state, surface, origin.to_f64(), scale, t as f32)
         .map(OutputElement::Blur);
@@ -1028,10 +1074,12 @@ fn launcher_elements(
             surfaces: crate::ghosts::Ghost::surfaces_of(&surfaces, scale),
             scale: scale.x,
             context: smithay::backend::renderer::Renderer::context_id(renderer),
+            edge: crate::glass_shadow::shape_of(state, surface, origin.to_f64(), scale),
         });
         return surfaces
             .into_iter()
             .map(OutputElement::Window)
+            .chain(edge)
             .chain(blur)
             .collect();
     }
@@ -1047,6 +1095,7 @@ fn launcher_elements(
     surfaces
         .into_iter()
         .map(|s| OutputElement::Masked(MaskedSurface::scaled(s, centre, Scale::from(k), None)))
+        .chain(edge)
         .chain(blur)
         .collect()
 }
@@ -1074,7 +1123,15 @@ fn closing_launcher_elements(
     let sink = LAUNCHER_RISE * ease(t) * scale.x;
     let offset =
         Point::<i32, Physical>::from(((dx * sink).round() as i32, (dy * sink).round() as i32));
-    snap_elements(snap, &context, offset, alpha)
+    let mut out = snap_elements(snap, &context, offset, alpha);
+    // The shadow under it goes with it.
+    if let Some(mut shape) = snap.edge {
+        shape.x += offset.x as f32;
+        shape.y += offset.y as f32;
+        let edge = crate::glass_shadow::for_shape(state, renderer, None, shape, scale, alpha);
+        out.extend(edge.map(OutputElement::Shader));
+    }
+    out
 }
 
 /// The locked scene: the lock surface, if it has a buffer, and nothing else.
@@ -1102,6 +1159,7 @@ fn locked_elements(
             surfaces: crate::ghosts::Ghost::surfaces_of(&surfaces, scale),
             scale: scale.x,
             context: smithay::backend::renderer::Renderer::context_id(renderer),
+            edge: None,
         });
     }
     surfaces.into_iter().map(OutputElement::Window).collect()

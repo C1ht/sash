@@ -4,6 +4,7 @@
 
 use std::{
     ffi::OsString,
+    fs::File,
     io,
     os::{
         fd::{AsFd, BorrowedFd, OwnedFd},
@@ -23,7 +24,9 @@ use nix::{
 };
 
 use crate::{
-    control::Place,
+    accounts::{Account, GREETER},
+    cleanup,
+    control::{Handed, Place},
     daemon::{Event, Host},
     sessions::{self, Session},
     system, vt,
@@ -74,6 +77,16 @@ pub struct Real {
     signals: SignalFd,
     children: Vec<Child>,
     place: Place,
+    /// The login screen's terminal, open as long as sash-dm runs. With nobody on it (the
+    /// desktop is on another one), logind would start a text login there as soon as it
+    /// came to the front, and on tty1 that ends sash-dm (`Conflicts=getty@tty1.service`).
+    own: Option<File>,
+    /// The session's terminal while there is one.
+    second: Option<(u8, File)>,
+    switch: vt::Switch,
+    /// The login screen's user. Looked up once, at the start: a lookup can wait for a
+    /// server on the network.
+    screen: Option<Account>,
 }
 
 impl Real {
@@ -83,10 +96,20 @@ impl Real {
             .into_iter()
             .collect();
         signal::sigprocmask(SigmaskHow::SIG_BLOCK, Some(&set), None)?;
+        if vt::has_login(vt) {
+            crate::log(
+                "logind already has a session on the login screen's terminal: its user can \
+                 get that terminal back. End it, then start sash-dm again",
+            );
+        }
         Ok(Self {
             signals: SignalFd::with_flags(&set, SfdFlags::SFD_NONBLOCK | SfdFlags::SFD_CLOEXEC)?,
             children: Vec::new(),
             place: Place { vt, core },
+            own: None,
+            second: None,
+            switch: vt::Switch::new()?,
+            screen: Account::find(GREETER),
         })
     }
 }
@@ -116,9 +139,10 @@ impl Host for Real {
     }
 
     /// This same program again (also when the file was replaced by an update), told by
-    /// its argument to be a worker: control on 0, the login screen's socket on 1.
-    fn spawn(&mut self, greeter: Option<OwnedFd>) -> io::Result<(u32, UnixStream)> {
+    /// its argument to be a worker: control on 0, what it is handed on 1.
+    fn spawn(&mut self, handed: Handed) -> io::Result<(u32, UnixStream)> {
         let (ours, theirs) = sash_dm::pair()?;
+        let (Handed::Screen(handed) | Handed::News(handed)) = handed;
         let me = unistd::getpid();
         let mut command = Command::new("/proc/self/exe");
         command
@@ -127,7 +151,7 @@ impl Host for Real {
             .env_clear()
             .envs(worker_env(std::env::vars_os(), Path::new(XKB_SYMBOLS)))
             .stdin(OwnedFd::from(theirs))
-            .stdout(greeter.map_or_else(Stdio::null, Stdio::from));
+            .stdout(Stdio::from(handed));
         let setup = move || -> io::Result<()> {
             signal::sigprocmask(SigmaskHow::SIG_SETMASK, Some(&SigSet::empty()), None)?;
             // A worker never outlives sash-dm: it closes its session and ends.
@@ -165,8 +189,102 @@ impl Host for Real {
         sessions::find(Path::new(sessions::DIR), id, 0)
     }
 
+    fn overlaps(&self, session: &Session) -> bool {
+        sessions::is_sash(session) && system::trusted(sessions::SASH_WM)
+    }
+
+    fn clear(&mut self, worker: u32) -> bool {
+        // Only a child not waited for yet: its number is still its own.
+        self.children.iter().any(|c| c.id() == worker) && system::stays(worker).is_some()
+    }
+
+    fn alone(&mut self, worker: u32) -> bool {
+        let known = self.children.iter().any(|c| c.id() == worker);
+        let stays = known.then(|| system::stays(worker)).flatten();
+        match (&self.screen, stays) {
+            (Some(screen), Some(pid)) => cleanup::alone(screen, pid),
+            _ => false,
+        }
+    }
+
+    fn finish_screen(&mut self) {
+        self.screen = self.screen.take().or_else(|| Account::find(GREETER));
+        if let Some(screen) = &self.screen {
+            cleanup::finish(screen);
+        }
+    }
+
+    fn hang_up_vt(&mut self) -> bool {
+        let done = vt::hang_up(self.place.vt)
+            .map_err(io::Error::from)
+            .and_then(|()| vt::open(self.place.vt));
+        match done {
+            // The old descriptor is closed only now: the terminal is never free.
+            Ok(file) => self.own = Some(file),
+            Err(_) => {
+                self.log("the terminal could not be taken from its last user");
+                return false;
+            }
+        }
+        true
+    }
+
+    fn second_vt(&mut self) -> Option<u8> {
+        self.second = vt::reserve(&self.switch, self.place.vt)
+            .inspect_err(crate::log_no_terminal)
+            .ok();
+        self.second.as_ref().map(|(vt, _)| *vt)
+    }
+
+    fn show_second(&mut self) {
+        let asked = self.second.as_ref().map(|(vt, _)| self.switch.ask(*vt));
+        if !matches!(asked, Some(Ok(()))) {
+            self.log("the session's terminal could not be brought to the front");
+        }
+    }
+
+    fn bring_second(&mut self) {
+        let done = self
+            .second
+            .as_ref()
+            .map(|(vt, _)| self.switch.activate(*vt));
+        if !matches!(done, Some(Ok(()))) {
+            self.log("the session's terminal could not be brought to the front");
+        }
+    }
+
+    fn second_in_front(&self) -> bool {
+        self.second
+            .as_ref()
+            .is_some_and(|(vt, _)| vt::is_surely_front(*vt))
+    }
+
+    fn release_second(&mut self) -> bool {
+        let Some((vt, _open)) = self.second.take() else {
+            return false;
+        };
+        let note = format!(
+            "The session here has ended. The login screen: {}.\r\n",
+            vt::way_to(self.place.vt)
+        );
+        if vt::take_back(vt, &note).is_err() {
+            self.log("the session's terminal could not be taken from its user");
+        }
+        vt::is_surely_front(vt)
+    }
+
+    fn park_vt(&mut self) {
+        let note = self.second.as_ref().map(|(vt, _)| {
+            let way = vt::way_to(*vt);
+            format!("Someone is logged in on another console: {way}.\r\n")
+        });
+        if vt::release(self.place.vt, note.as_deref().unwrap_or_default()).is_err() {
+            self.log("the terminal could not be put back to text");
+        }
+    }
+
     fn show_vt(&mut self) {
-        if vt::activate(self.place.vt).is_err() {
+        if self.switch.activate(self.place.vt).is_err() {
             self.log("the terminal could not be brought to the front");
         }
     }

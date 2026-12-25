@@ -17,6 +17,8 @@
 //! (`DockMotion`): the shell moves it at once by its margin, sash-wm draws it gliding
 //! across its edge over 233 ms; its place along the edge never glides.
 //!
+//! The shell's menus and panels fading in are here too (`Opening`).
+//!
 //! Limits: at most `MAX_CLOSING` ghosts at once (the oldest goes first); a ghost made
 //! with another GL context (a rebuilt renderer, an offscreen capture) is not drawn by
 //! this one and simply runs out.
@@ -29,6 +31,7 @@ use smithay::{
         element::{Element, Id, surface::WaylandSurfaceRenderElement},
         gles::{GlesRenderer, GlesTexture},
     },
+    reexports::wayland_server::{Resource, protocol::wl_surface::WlSurface},
     utils::{Buffer, Physical, Point, Rectangle, Scale, Transform},
 };
 
@@ -102,6 +105,8 @@ pub struct LauncherSnap {
     pub surfaces: Vec<GhostSurface>,
     pub scale: f64,
     pub context: ContextId<GlesTexture>,
+    /// The shape its glass's outer edge goes around (the launcher).
+    pub edge: Option<crate::layout::shape::Shape>,
 }
 
 /// The launcher opening and closing (owner, 2026-12-10; docs/design.md, "Motion"): it
@@ -307,8 +312,38 @@ impl DockMotions {
     }
 }
 
+/// The shell's menus and panels opening (docs/design.md, "DOCK"): they fade in and move
+/// away from the dock over OPENING.
+#[derive(Default)]
+pub struct Opening {
+    seen: Vec<(WlSurface, Instant)>,
+}
+
+/// How long a menu or a panel takes to open.
+const OPENING: std::time::Duration = std::time::Duration::from_millis(120);
+
+impl Opening {
+    /// How far `surface` has opened at `now` (0 to 1, eased), and whether it starts now
+    /// (more frames are wanted).
+    pub fn drawn(&mut self, surface: &WlSurface, now: Instant) -> (f64, bool) {
+        self.seen.retain(|(s, _)| s.is_alive());
+        if let Some((_, start)) = self.seen.iter().find(|(s, _)| s == surface) {
+            return (ease(progress(*start, now, OPENING)), false);
+        }
+        self.seen.push((surface.clone(), now));
+        (0.0, true)
+    }
+
+    fn active(&self, now: Instant) -> bool {
+        self.seen
+            .iter()
+            .any(|(s, start)| s.is_alive() && progress(*start, now, OPENING) < 1.0)
+    }
+}
+
 #[derive(Default)]
 pub struct Ghosts {
+    pub opening: Opening,
     pub launcher: LauncherMotion,
     pub dock: DockMotions,
     pub lock: LockMotion,
@@ -430,6 +465,7 @@ impl Ghosts {
                     .is_some_and(|asked| now.saturating_duration_since(asked) < LOCK_WAIT))
             || self.closing.iter().any(|l| l.progress(now) < 1.0)
             || self.dock.active(now)
+            || self.opening.active(now)
             || launcher
                 .opened
                 .is_some_and(|start| launcher.drawn_last && progress(start, now, FADE) < 1.0)
@@ -446,6 +482,7 @@ impl Ghosts {
         self.titles.clear();
         self.launcher = LauncherMotion::default();
         self.dock = DockMotions::default();
+        self.opening = Opening::default();
         self.lock = LockMotion::default();
     }
 

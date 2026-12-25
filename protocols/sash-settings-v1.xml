@@ -67,7 +67,10 @@
     The dock (the shell applies them): dock.icon_size ("34", "44", "55", "72" or "89";
     default "55"), dock.autohide ("on" or "off"; default "off": the dock hides until
     the pointer reaches its screen edge and reserves no space) and dock.tray ("on" or
-    "off"; default "on": the tray capsule). launcher.key ("super_space", "super" or
+    "off"; default "on": the tray's icons) and dock.workspaces ("on" or "off"; default "on":
+    the workspaces' numbers, from two in use). The shell may change dock_position, a
+    display's own dock_position, dock.icon_size, dock.autohide and dock.workspaces too
+    (the dock's own menu). launcher.key ("super_space", "super" or
     "alt_f1"; default "super_space") says what opens the launcher: mod+Space, mod
     tapped alone, or Alt+F1 (sash-wm applies it).
 

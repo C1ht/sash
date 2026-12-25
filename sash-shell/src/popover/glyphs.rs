@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! The quick settings lists' own glyphs (mockup 50, docs/design.md, "QUICK SETTINGS
-//! LISTS"): the mockup's shapes on its 24 grid, drawn as masks, so they take the
-//! colour of the text level they are given (no colour of their own). The Wi-Fi arcs
-//! a network lacks are drawn at 35% of the glyph's own opacity (the mockup's white 30%
-//! next to its 85%).
+//! The dock panels' own glyphs (docs/design.md, "QUICK SETTINGS (80)" and "CLOCK PANEL
+//! (81)"): the designs' shapes on their 24 grid (Tabler's, MIT: NOTICE), drawn as masks,
+//! so they take the colour of the text level they are given (no colour of their own).
+//! The Wi-Fi arcs a network lacks are drawn at 35% of the glyph's own opacity.
 
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
@@ -12,15 +11,160 @@ use sash_ui::icon::{IconRaster, IconSource, svg};
 
 use crate::system::bluetooth::Kind;
 
-/// A missing arc's opacity, relative to the lit ones (the mockup: 30% against 85%).
+/// A missing arc's opacity, relative to the lit ones.
 const DIM: f32 = 0.35;
 
-/// The arcs of the signal glyph, smallest first (as the status button's).
+/// The arcs of the signal glyph, smallest first.
 const ARCS: [&str; 3] = [
-    "M8.8 16a4.7 4.7 0 016.4 0",
-    "M5.6 12.6a9.2 9.2 0 0112.8 0",
-    "M2.5 9.2a13.5 13.5 0 0119 0",
+    "M9.172 15.172a4 4 0 0 1 5.656 0",
+    "M6.343 12.343a8 8 0 0 1 11.314 0",
+    "M3.515 9.515c4.686 -4.687 12.284 -4.687 17 0",
 ];
+
+/// The panels' glyphs, by name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shape {
+    Wifi,
+    WifiOff,
+    Wired,
+    Bluetooth,
+    Moon,
+    HalfCircle,
+    Microphone,
+    MicrophoneOff,
+    Cup,
+    Speaker,
+    SpeakerOff,
+    Sun,
+    Split,
+    Gear,
+    Tick,
+    Right,
+    Left,
+    Down,
+    Lock,
+    Eye,
+    Calendar,
+    Close,
+    Send,
+    Bolt,
+}
+
+impl Shape {
+    /// The paths, one after the other.
+    fn paths(self) -> &'static [&'static str] {
+        match self {
+            Shape::Wifi => &["M12 18l.01 0", ARCS[0], ARCS[1], ARCS[2]],
+            Shape::WifiOff => &[
+                "M12 18l.01 0",
+                ARCS[0],
+                "M6.343 12.343a7.963 7.963 0 0 1 3.864 -2.14m4.163 .155a7.965 7.965 0 0 1 3.287 2",
+                "M3.515 9.515a12 12 0 0 1 3.544 -2.455m3.101 -.92a12 12 0 0 1 10.325 3.374",
+                "M3 3l18 18",
+            ],
+            Shape::Wired => &[
+                "M6 9a6 6 0 1 0 12 0a6 6 0 0 0 -12 0",
+                "M12 3c1.333 .333 2 2.333 2 6s-.667 5.667 -2 6",
+                "M12 3c-1.333 .333 -2 2.333 -2 6s.667 5.667 2 6",
+                "M6 9h12",
+                "M3 20h7",
+                "M14 20h7",
+                "M10 20a2 2 0 1 0 4 0a2 2 0 0 0 -4 0",
+                "M12 15v3",
+            ],
+            Shape::Bluetooth => &["M7 8l10 8l-5 4l0 -16l5 4l-10 8"],
+            Shape::Moon => &[
+                "M12 3c.132 0 .263 0 .393 0a7.5 7.5 0 0 0 7.92 12.446a9 9 0 1 1 -8.313 -12.454l0 .008",
+            ],
+            Shape::HalfCircle => &[
+                "M3 12a9 9 0 1 0 18 0a9 9 0 1 0 -18 0",
+                "M12 3v18",
+                "M12 14l7 -7",
+                "M12 19l8.5 -8.5",
+                "M12 9l4.5 -4.5",
+            ],
+            Shape::Microphone => &[
+                "M9 5a3 3 0 0 1 3 -3a3 3 0 0 1 3 3v5a3 3 0 0 1 -3 3a3 3 0 0 1 -3 -3l0 -5",
+                "M5 10a7 7 0 0 0 14 0",
+                "M8 21l8 0",
+                "M12 17l0 4",
+            ],
+            Shape::MicrophoneOff => &[
+                "M3 3l18 18",
+                "M9 5a3 3 0 0 1 6 0v5a3 3 0 0 1 -.13 .874m-2 2a3 3 0 0 1 -3.87 -2.872v-1",
+                "M5 10a7 7 0 0 0 10.846 5.85m2 -2a6.967 6.967 0 0 0 1.152 -3.85",
+                "M8 21l8 0",
+                "M12 17l0 4",
+            ],
+            Shape::Cup => &[
+                "M3 14c.83 .642 2.077 1.017 3.5 1c1.423 .017 2.67 -.358 3.5 -1c.83 -.642 2.077 -1.017 3.5 -1c1.423 -.017 2.67 .358 3.5 1",
+                "M8 3a2.4 2.4 0 0 0 -1 2a2.4 2.4 0 0 0 1 2",
+                "M12 3a2.4 2.4 0 0 0 -1 2a2.4 2.4 0 0 0 1 2",
+                "M3 10h14v5a6 6 0 0 1 -6 6h-2a6 6 0 0 1 -6 -6v-5",
+                "M16.746 16.726a3 3 0 1 0 .252 -5.555",
+            ],
+            Shape::Speaker => &[
+                "M15 8a5 5 0 0 1 0 8",
+                "M17.7 5a9 9 0 0 1 0 14",
+                "M6 15h-2a1 1 0 0 1 -1 -1v-4a1 1 0 0 1 1 -1h2l3.5 -4.5a.8 .8 0 0 1 1.5 .5v14a.8 .8 0 0 1 -1.5 .5l-3.5 -4.5",
+            ],
+            Shape::SpeakerOff => &[
+                "M6 15h-2a1 1 0 0 1 -1 -1v-4a1 1 0 0 1 1 -1h2l3.5 -4.5a.8 .8 0 0 1 1.5 .5v14a.8 .8 0 0 1 -1.5 .5l-3.5 -4.5",
+                "M16 10l4 4m0 -4l-4 4",
+            ],
+            Shape::Sun => &[
+                "M8 12a4 4 0 1 0 8 0a4 4 0 1 0 -8 0",
+                "M3 12h1m8 -9v1m8 8h1m-9 8v1m-6.4 -15.4l.7 .7m12.1 -.7l-.7 .7m0 11.4l.7 .7m-12.1 -.7l-.7 .7",
+            ],
+            Shape::Split => &[
+                "M4 6a2 2 0 0 1 2 -2h12a2 2 0 0 1 2 2v12a2 2 0 0 1 -2 2h-12a2 2 0 0 1 -2 -2l0 -12",
+                "M12 4l0 16",
+            ],
+            Shape::Gear => &[
+                "M10.325 4.317c.426 -1.756 2.924 -1.756 3.35 0a1.724 1.724 0 0 0 2.573 1.066c1.543 -.94 3.31 .826 2.37 2.37a1.724 1.724 0 0 0 1.065 2.572c1.756 .426 1.756 2.924 0 3.35a1.724 1.724 0 0 0 -1.066 2.573c.94 1.543 -.826 3.31 -2.37 2.37a1.724 1.724 0 0 0 -2.572 1.065c-.426 1.756 -2.924 1.756 -3.35 0a1.724 1.724 0 0 0 -2.573 -1.066c-1.543 .94 -3.31 -.826 -2.37 -2.37a1.724 1.724 0 0 0 -1.065 -2.572c-1.756 -.426 -1.756 -2.924 0 -3.35a1.724 1.724 0 0 0 1.066 -2.573c-.94 -1.543 .826 -3.31 2.37 -2.37c1 .608 2.296 .07 2.572 -1.065",
+                "M9 12a3 3 0 1 0 6 0a3 3 0 0 0 -6 0",
+            ],
+            Shape::Tick => &["M5 12l5 5l10 -10"],
+            Shape::Right => &["M9 6l6 6l-6 6"],
+            Shape::Left => &["M15 6l-6 6l6 6"],
+            Shape::Down => &["M6 9l6 6l6 -6"],
+            Shape::Lock => &[
+                "M5 13a2 2 0 0 1 2 -2h10a2 2 0 0 1 2 2v6a2 2 0 0 1 -2 2h-10a2 2 0 0 1 -2 -2v-6",
+                "M11 16a1 1 0 1 0 2 0a1 1 0 0 0 -2 0",
+                "M8 11v-4a4 4 0 1 1 8 0v4",
+            ],
+            Shape::Eye => &[
+                "M10 12a2 2 0 1 0 4 0a2 2 0 0 0 -4 0",
+                "M21 12c-2.4 4 -5.4 6 -9 6c-3.6 0 -6.6 -2 -9 -6c2.4 -4 5.4 -6 9 -6c3.6 0 6.6 2 9 6",
+            ],
+            Shape::Calendar => &[
+                "M4 7a2 2 0 0 1 2 -2h12a2 2 0 0 1 2 2v12a2 2 0 0 1 -2 2h-12a2 2 0 0 1 -2 -2v-12",
+                "M16 3v4",
+                "M8 3v4",
+                "M4 11h16",
+                "M11 15h1",
+                "M12 15v3",
+            ],
+            Shape::Close => &["M18 6l-12 12", "M6 6l12 12"],
+            Shape::Send => &["M12 5l0 14", "M18 11l-6 -6", "M6 11l6 -6"],
+            Shape::Bolt => &[
+                "M16 7h1a2 2 0 0 1 2 2v.5a.5 .5 0 0 0 .5 .5a.5 .5 0 0 1 .5 .5v3a.5 .5 0 0 1 -.5 .5a.5 .5 0 0 0 -.5 .5v.5a2 2 0 0 1 -2 2h-2",
+                "M8 7h-2a2 2 0 0 0 -2 2v6a2 2 0 0 0 2 2h1",
+                "M12 8l-2 4h3l-2 4",
+            ],
+        }
+    }
+}
+
+/// A panel glyph at `stroke` (on the 24 grid).
+pub fn shape(shape: Shape, stroke: f32) -> Rc<Glyph> {
+    drawn(stroke, shape.paths())
+}
+
+fn drawn(stroke: f32, paths: &[&str]) -> Rc<Glyph> {
+    let body: String = paths.iter().map(|d| format!("<path d=\"{d}\"/>")).collect();
+    Glyph::new(stroke, &body)
+}
 
 /// A glyph from an SVG body on the 24 grid, drawn once per size as a mask.
 pub struct Glyph {
@@ -70,70 +214,61 @@ pub fn signal(lit: usize) -> Rc<Glyph> {
             body.push_str(&format!("<path d=\"{d}\" stroke-opacity=\"{DIM}\"/>"));
         }
     }
-    body.push_str(
-        "<circle cx=\"12\" cy=\"19.4\" r=\"1.2\" fill=\"currentColor\" stroke=\"none\"/>",
-    );
-    Glyph::new(1.7, &body)
+    body.push_str("<path d=\"M12 18l.01 0\"/>");
+    Glyph::new(1.75, &body)
 }
 
-/// The lock on a secured network (15, stroke 1.8).
-pub fn lock() -> Rc<Glyph> {
-    Glyph::new(
-        1.8,
-        "<rect x=\"5\" y=\"10.5\" width=\"14\" height=\"9.5\" rx=\"2.5\"/>\
-         <path d=\"M8 10.5V8a4 4 0 018 0v2.5\"/>",
-    )
-}
-
-/// A connection being made (15, stroke 2): three quarters of a circle.
+/// Something being done (17, stroke 2.6): a quarter of a circle over a faint one.
 pub fn busy() -> Rc<Glyph> {
-    Glyph::new(2.0, "<path d=\"M12 4a8 8 0 108 8\"/>")
-}
-
-/// A cable (the status button's wired glyph).
-pub fn wired() -> Rc<Glyph> {
     Glyph::new(
-        1.7,
-        "<rect x=\"9\" y=\"3.6\" width=\"6\" height=\"5\" rx=\"1.4\"/>\
-         <rect x=\"3.2\" y=\"15.4\" width=\"6\" height=\"5\" rx=\"1.4\"/>\
-         <rect x=\"14.8\" y=\"15.4\" width=\"6\" height=\"5\" rx=\"1.4\"/>\
-         <path d=\"M12 8.6V12M6.2 15.4V12h11.6v3.4\"/>",
+        2.6,
+        "<circle cx=\"12\" cy=\"12\" r=\"9\" stroke-opacity=\".25\"/>\
+         <path d=\"M12 3a9 9 0 019 9\"/>",
     )
 }
 
-/// A Bluetooth device's glyph by its kind (None: the theme's Bluetooth or computer
-/// symbol is used instead).
-pub fn device(kind: Kind, connected: bool) -> Option<Rc<Glyph>> {
-    let body = match kind {
-        // Connected audio is the mockup's headphones; one in the list its earbuds.
-        Kind::Audio if connected => {
-            "<path d=\"M4.5 14.5V12a7.5 7.5 0 0115 0v2.5\"/>\
-             <rect x=\"3.5\" y=\"13.5\" width=\"4\" height=\"6.5\" rx=\"1.8\"/>\
-             <rect x=\"16.5\" y=\"13.5\" width=\"4\" height=\"6.5\" rx=\"1.8\"/>"
-        }
-        Kind::Audio => {
-            "<path d=\"M8.2 4.5a3.7 3.7 0 00-3.7 3.7v2.3a2.6 2.6 0 002.6 2.6h1.1V19.5\"/>\
-             <path d=\"M15.8 4.5a3.7 3.7 0 013.7 3.7v2.3a2.6 2.6 0 01-2.6 2.6h-1.1V19.5\"/>"
-        }
-        Kind::Keyboard => {
-            "<rect x=\"2.5\" y=\"6.5\" width=\"19\" height=\"11\" rx=\"2.6\"/>\
-             <path d=\"M6.5 10.4h.01M10.2 10.4h.01M13.8 10.4h.01M17.5 10.4h.01M8.5 13.8h7\"/>"
-        }
-        Kind::Mouse => {
-            "<rect x=\"7\" y=\"3.5\" width=\"10\" height=\"17\" rx=\"5\"/>\
-             <path d=\"M12 7.2v3\"/>"
-        }
-        Kind::Phone => {
-            "<rect x=\"7\" y=\"3\" width=\"10\" height=\"18\" rx=\"2.6\"/>\
-             <path d=\"M11 17.6h2\"/>"
-        }
-        Kind::Display => {
-            "<rect x=\"3\" y=\"5\" width=\"18\" height=\"11.5\" rx=\"2.4\"/>\
-             <path d=\"M8.5 20h7\"/>"
-        }
+/// A Bluetooth device's glyph by its kind (None: the Bluetooth shape or the theme's
+/// computer is used instead).
+pub fn device(kind: Kind) -> Option<Rc<Glyph>> {
+    let paths: &[&str] = match kind {
+        Kind::Audio => &[
+            "M4 15a2 2 0 0 1 2 -2h1a2 2 0 0 1 2 2v3a2 2 0 0 1 -2 2h-1a2 2 0 0 1 -2 -2l0 -3",
+            "M15 15a2 2 0 0 1 2 -2h1a2 2 0 0 1 2 2v3a2 2 0 0 1 -2 2h-1a2 2 0 0 1 -2 -2l0 -3",
+            "M4 15v-3a8 8 0 0 1 16 0v3",
+        ],
+        Kind::Speaker => &[
+            "M5 5a2 2 0 0 1 2 -2h10a2 2 0 0 1 2 2v14a2 2 0 0 1 -2 2h-10a2 2 0 0 1 -2 -2l0 -14",
+            "M9 14a3 3 0 1 0 6 0a3 3 0 1 0 -6 0",
+            "M12 7l0 .01",
+        ],
+        Kind::Keyboard => &[
+            "M2 8a2 2 0 0 1 2 -2h16a2 2 0 0 1 2 2v8a2 2 0 0 1 -2 2h-16a2 2 0 0 1 -2 -2l0 -8",
+            "M6 10l0 .01",
+            "M10 10l0 .01",
+            "M14 10l0 .01",
+            "M18 10l0 .01",
+            "M6 14l0 .01",
+            "M18 14l0 .01",
+            "M10 14l4 .01",
+        ],
+        Kind::Mouse => &[
+            "M6 7a4 4 0 0 1 4 -4h4a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-4a4 4 0 0 1 -4 -4l0 -10",
+            "M12 7l0 4",
+        ],
+        Kind::Phone => &[
+            "M6 5a2 2 0 0 1 2 -2h8a2 2 0 0 1 2 2v14a2 2 0 0 1 -2 2h-8a2 2 0 0 1 -2 -2v-14",
+            "M11 4h2",
+            "M12 17v.01",
+        ],
+        Kind::Display => &[
+            "M3 5a1 1 0 0 1 1 -1h16a1 1 0 0 1 1 1v10a1 1 0 0 1 -1 1h-16a1 1 0 0 1 -1 -1v-10",
+            "M7 20h10",
+            "M9 16v4",
+            "M15 16v4",
+        ],
         Kind::Computer | Kind::Other => return None,
     };
-    Some(Glyph::new(1.7, body))
+    Some(drawn(1.75, paths))
 }
 
 #[cfg(test)]
@@ -151,18 +286,46 @@ mod tests {
     /// draws less ink.
     #[test]
     fn every_glyph_draws() {
-        let mut all: Vec<Rc<Glyph>> =
-            vec![signal(1), signal(2), signal(3), lock(), busy(), wired()];
+        let mut all: Vec<Rc<Glyph>> = vec![signal(1), signal(2), signal(3), busy()];
         for kind in [
             Kind::Audio,
+            Kind::Speaker,
             Kind::Keyboard,
             Kind::Mouse,
             Kind::Phone,
             Kind::Display,
         ] {
-            all.push(device(kind, false).expect("a glyph"));
+            all.push(device(kind).expect("a glyph"));
         }
-        all.push(device(Kind::Audio, true).expect("headphones"));
+        use Shape::*;
+        for s in [
+            Wifi,
+            WifiOff,
+            Wired,
+            Bluetooth,
+            Moon,
+            HalfCircle,
+            Microphone,
+            MicrophoneOff,
+            Cup,
+            Speaker,
+            SpeakerOff,
+            Sun,
+            Split,
+            Gear,
+            Tick,
+            Right,
+            Left,
+            Down,
+            Lock,
+            Eye,
+            Calendar,
+            Close,
+            Send,
+            Bolt,
+        ] {
+            all.push(shape(s, 1.75));
+        }
         for g in &all {
             let m = mask(g, 21);
             assert_eq!(m.len(), 21 * 21);
@@ -175,6 +338,6 @@ mod tests {
                 .sum::<u32>()
         };
         assert!(ink(1) < ink(2) && ink(2) < ink(3));
-        assert!(device(Kind::Other, false).is_none());
+        assert!(device(Kind::Other).is_none());
     }
 }

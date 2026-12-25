@@ -188,16 +188,50 @@ impl Shell {
             .filter(|c| matches!(self.light_via(c), "ddc" | "backlight" | "software"))
             .map(|c| crate::popover::QuickDisplay {
                 connector: c.clone(),
-                label: self.display_label(c),
+                label: self.display_label(c, main.as_deref()),
                 percent: self.light_value(c),
             })
             .collect();
         (value, others)
     }
 
-    /// "Display 2" or "Display 2, 27 inch" (sash-wm's number and the panel's size;
-    /// never the monitor's own name).
-    fn display_label(&self, connector: &str) -> String {
+    /// A display's place and size in the arrangement ("x,y" and "WxH", sash-wm's).
+    fn display_place(&self, connector: &str) -> Option<[i32; 4]> {
+        let pair = |field: &str, by: char| {
+            let (a, b) = self
+                .settings
+                .get(&Self::light_key(connector, field))?
+                .split_once(by)?;
+            Some((a.parse::<i32>().ok()?, b.parse::<i32>().ok()?))
+        };
+        let ((x, y), (w, h)) = (pair("position", ',')?, pair("logical", 'x')?);
+        Some([x, y, w, h])
+    }
+
+    /// Where a display is beside `from`.
+    fn display_side(&self, connector: &str, from: &str) -> Option<&'static str> {
+        let [x, y, w, h] = self.display_place(connector)?;
+        let [fx, fy, fw, fh] = self.display_place(from)?;
+        if x + w <= fx {
+            Some("Left")
+        } else if x >= fx + fw {
+            Some("Right")
+        } else if y + h <= fy {
+            Some("Above")
+        } else if y >= fy + fh {
+            Some("Below")
+        } else {
+            None
+        }
+    }
+
+    /// "Laptop screen", "Left, 27 inch" (where it is beside `from`, the panel's own, when
+    /// no other display is on that side) or "Display 2, 27 inch"; never the monitor's own
+    /// name.
+    fn display_label(&self, connector: &str, from: Option<&str>) -> String {
+        if internal(connector) {
+            return "Laptop screen".to_owned();
+        }
         let get = |field: &str| {
             self.settings
                 .get(&Self::light_key(connector, field))
@@ -205,7 +239,19 @@ impl Shell {
                 .unwrap_or_default()
         };
         let number = get("number");
-        let mut label = if number.is_empty() {
+        let side = from.and_then(|from| {
+            let side = self.display_side(connector, from)?;
+            let alone = self
+                .lights
+                .monitors
+                .iter()
+                .filter(|c| *c != connector && *c != from)
+                .all(|c| self.display_side(c, from) != Some(side));
+            alone.then_some(side)
+        });
+        let mut label = if let Some(side) = side {
+            side.to_owned()
+        } else if number.is_empty() {
             "Display".to_owned()
         } else {
             format!("Display {number}")

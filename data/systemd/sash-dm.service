@@ -28,8 +28,8 @@ RestartMode=direct
 # After a crash its workers first end what they had running: a session has 8 seconds to
 # go. Sooner, the new login screen would find the display still taken.
 RestartSec=10
-# Only sash-dm is told to stop; it ends the session and the login screen in order, in
-# about 13 seconds at worst.
+# Only sash-dm is told to stop; it ends the session and the login screen in order. All its
+# limits together are 29 seconds (docs/sash-dm.md, "States").
 KillMode=mixed
 TimeoutStopSec=30
 # pam_keyinit gives each session a keyring of its own.

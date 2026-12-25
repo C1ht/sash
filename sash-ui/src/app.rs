@@ -298,6 +298,11 @@ pub enum ShellEvent {
     EmojiHide,
     /// A key pressed while it is open, and the modifiers held. Never logged.
     EmojiKey(Input, crate::input::Modifiers),
+    /// mod+T (version 27): the dock on the display with this number is wanted by the
+    /// keyboard (`Ctl::set_keyboard`), or gives it back.
+    FocusDock {
+        display: u32,
+    },
 }
 
 /// How a picked emoji reaches the user's text (sash_shell_v1 version 25).
@@ -528,6 +533,7 @@ impl std::fmt::Debug for ShellEvent {
                 write!(f, "EmojiShow({display}, {way:?}, {at:?})")
             }
             ShellEvent::EmojiHide => write!(f, "EmojiHide"),
+            ShellEvent::FocusDock { display } => write!(f, "FocusDock({display})"),
             ShellEvent::EmojiKey(..) => write!(f, "EmojiKey"),
         }
     }
@@ -807,6 +813,7 @@ enum Command {
     CreatePopup(SurfaceId, PopupSpec),
     SetIconRect(String, SurfaceId, Rect),
     SetBlur(SurfaceId, Option<(Rect, u32)>),
+    SetGlassShadow(SurfaceId, bool),
     InputRegion(SurfaceId, Option<Vec<Rect>>),
     Destroy(SurfaceId),
     Damage(SurfaceId, Option<Rect>),
@@ -849,6 +856,7 @@ enum Command {
     StartSystemMonitor,
     StartCalculator,
     StartCalendar,
+    ShowDesktop,
     StartNew(OwnApp),
     WindowSize(SurfaceId, (u32, u32)),
     StartTextEditor,
@@ -979,6 +987,14 @@ impl Ctl {
     /// None removes it. Only the shell and Settings can; elsewhere nothing happens.
     pub fn set_blur(&mut self, surface: SurfaceId, region: Option<(Rect, u32)>) {
         self.commands.push(Command::SetBlur(surface, region));
+    }
+
+    /// Asks the compositor to draw the outer edge and the shadows of a glass panel
+    /// (docs/design.md, "THE EDGE OF THE GLASS") around `surface`'s blur region, outside
+    /// the surface; none while it has no region. Only the shell can; elsewhere, and with
+    /// an older sash-wm, nothing happens.
+    pub fn set_glass_shadow(&mut self, surface: SurfaceId, on: bool) {
+        self.commands.push(Command::SetGlassShadow(surface, on));
     }
 
     /// The part of `surface` that takes pointer input (wl_surface.set_input_region,
@@ -1175,6 +1191,15 @@ impl Ctl {
         self.commands.push(Command::SecureInput(on));
     }
 
+    /// What was last asked with `set_secure_input` and not yet passed on (tests).
+    #[doc(hidden)]
+    pub fn secure_input_asked(&self) -> Option<bool> {
+        self.commands.iter().rev().find_map(|c| match c {
+            Command::SecureInput(on) => Some(*on),
+            _ => None,
+        })
+    }
+
     /// Where sash-wm draws the window switcher's previews on `surface` (logical, the
     /// surface's coordinates; one per window of the list, in order; sash_shell_v1
     /// version 10).
@@ -1329,6 +1354,12 @@ impl Ctl {
     /// version 26; nothing on an older compositor).
     pub fn start_calendar(&mut self) {
         self.commands.push(Command::StartCalendar);
+    }
+
+    /// Shows the desktop, or brings its windows back, as mod+D (sash_shell_v1 version
+    /// 27; nothing on an older compositor).
+    pub fn show_desktop(&mut self) {
+        self.commands.push(Command::ShowDesktop);
     }
 
     /// Asks sash-wm to start another copy of one of Sash's own apps, whether or not one
@@ -1962,15 +1993,18 @@ impl<A: App> Runtime<A> {
         // the window switcher, 11 start_calculator, 12 sleep and keep awake, 13
         // start_new and press_modifiers, 19 start_file_chooser; an older compositor
         // never gets them.
-        // 23 the screen reader's keys, 25 the emoji picker, 26 start_calendar.
-        let shell = globals.bind::<SashShellV1, _, _>(&qh, 1..=26, ()).ok();
+        // 23 the screen reader's keys, 25 the emoji picker, 26 start_calendar,
+        // 27 the dock's keyboard and show_desktop.
+        let shell = globals.bind::<SashShellV1, _, _>(&qh, 1..=27, ()).ok();
         let list = bind_optional::<ExtForeignToplevelListV1, A>(&globals, &qh);
         let activation = bind_optional::<XdgActivationV1, A>(&globals, &qh);
         let importer = bind_optional::<ZxdgImporterV2, A>(&globals, &qh);
         let wm_dialog = bind_optional::<XdgWmDialogV1, A>(&globals, &qh);
         // Version 2 adds set_secure_input.
         let settings = globals.bind::<SashSettingsV1, _, _>(&qh, 1..=2, ()).ok();
-        let blur = bind_optional::<SashBlurV1, A>(&globals, &qh);
+        let blur = globals
+            .bind::<SashBlurV1, _, _>(&qh, 1..=SHADOW_SINCE, ())
+            .ok();
         let text_editor = bind_optional::<SashTextEditorV1, A>(&globals, &qh);
         let gallery = bind_optional::<SashGalleryV1, A>(&globals, &qh);
         let files = bind_optional::<SashFilesV1, A>(&globals, &qh);
@@ -2247,6 +2281,9 @@ impl<A: App> Runtime<A> {
     }
 }
 
+/// The sash_blur_v1 version with `set_shadow`.
+const SHADOW_SINCE: u32 = 2;
+
 fn bind_optional<I, A>(globals: &GlobalList, qh: &QueueHandle<Inner<A>>) -> Option<I>
 where
     I: Proxy + 'static,
@@ -2369,6 +2406,13 @@ impl<A: App> Inner<A> {
                 if let (Some(blur), Some(s)) = (&self.blur, self.surfaces.get(&id)) {
                     let (rect, radius) = region.unwrap_or((Rect::new(0, 0, 0, 0), 0));
                     blur.set_region(s.layer.wl_surface(), rect.x, rect.y, rect.w, rect.h, radius);
+                }
+            }
+            Command::SetGlassShadow(id, on) => {
+                if let (Some(blur), Some(s)) = (&self.blur, self.surfaces.get(&id))
+                    && blur.version() >= SHADOW_SINCE
+                {
+                    blur.set_shadow(s.layer.wl_surface(), u32::from(on));
                 }
             }
             Command::InputRegion(id, rects) => {
@@ -2738,6 +2782,13 @@ impl<A: App> Inner<A> {
                     shell.start_calendar();
                 }
             }
+            Command::ShowDesktop => {
+                if let Some(shell) = &self.shell
+                    && shell.version() >= 27
+                {
+                    shell.show_desktop();
+                }
+            }
             Command::StartNew(app) => {
                 if let Some(shell) = &self.shell
                     && shell.version() >= if app == OwnApp::Calendar { 26 } else { 13 }
@@ -2976,15 +3027,13 @@ impl<A: App> Inner<A> {
     }
 
     fn create_popup(&mut self, id: SurfaceId, spec: &PopupSpec) {
-        // A layer surface (the shell's menus) or a window (Files' menu).
+        // A layer surface (the shell's menus), a window (Files' menu) or a menu (its
+        // submenu).
         let (Some(xdg), Some(Surf { layer: parent, .. })) =
             (&self.xdg, self.surfaces.get(&spec.parent))
         else {
             return;
         };
-        if matches!(parent, Role::Popup(_)) {
-            return;
-        }
         let Ok(positioner) = XdgPositioner::new(xdg) else {
             return;
         };
@@ -3037,6 +3086,7 @@ impl<A: App> Inner<A> {
         let scaling = scaling::Scaling::new(self.scaling.as_ref(), &surface, id, &self.qh);
         let window_parent = match parent {
             Role::Window(w) => Some(w.xdg_surface()),
+            Role::Popup(p) => Some(p.xdg_surface()),
             _ => None,
         };
         let Ok(popup) = Popup::from_surface(window_parent, &positioner, &self.qh, surface, xdg)
@@ -4359,6 +4409,7 @@ impl<A: App> Dispatch<SashShellV1, ()> for Inner<A> {
                 ShellEvent::EmojiShow { display, way, at }
             }
             sash_shell_v1::Event::EmojiPickerHide => ShellEvent::EmojiHide,
+            sash_shell_v1::Event::FocusDock { display } => ShellEvent::FocusDock { display },
             sash_shell_v1::Event::EmojiPickerKey {
                 keysym,
                 text,

@@ -31,7 +31,7 @@ use crate::{render, seat::BTN_LEFT};
 
 const COLORS: [u32; 3] = [0xff_c0_39_2b, 0xff_27_ae_60, 0xff_8e_44_ad];
 
-fn renderer() -> GlesRenderer {
+pub(super) fn renderer() -> GlesRenderer {
     let device = EGLDevice::enumerate()
         .expect("EGL device enumeration")
         .find(|d| d.render_device_path().is_ok())
@@ -475,7 +475,7 @@ fn ten_tiled_behind(harness: &mut Harness, (ow, oh): (i32, i32), behind: bool) {
     }
 }
 
-fn ten_floating_on(harness: &mut Harness, server_side: bool, (ow, oh): (i32, i32)) {
+pub(super) fn ten_floating_on(harness: &mut Harness, server_side: bool, (ow, oh): (i32, i32)) {
     harness.server.state.set_layout_area((ow, oh).into());
     let socket = harness.socket_path();
     harness.run_with_remote(move |server| {
@@ -522,7 +522,7 @@ fn ten_floating_on(harness: &mut Harness, server_side: bool, (ow, oh): (i32, i32
     }
 }
 
-fn percentiles(name: &str, mut t: Vec<Duration>) {
+pub(super) fn percentiles(name: &str, mut t: Vec<Duration>) {
     t.sort();
     let q = |p: f64| t[((t.len() - 1) as f64 * p) as usize].as_micros();
     println!(
@@ -702,7 +702,7 @@ fn rounded_scene(renderer: &mut GlesRenderer, abgr: bool) -> Harness {
 
 /// Renders the output at `scale` into an offscreen buffer: RGBA rows.
 #[cfg(debug_assertions)]
-fn frame_at_scale(
+pub(super) fn frame_at_scale(
     renderer: &mut GlesRenderer,
     state: &crate::state::Sash,
     scale: f64,
@@ -1691,7 +1691,7 @@ fn gpu_motion_draws_at_the_drawn_rectangle() {
 
 /// Writes `pixels` (RGBA, 800x600 at `scale`) as `name` into SASH_CAPTURE_DIR, if set.
 #[cfg(debug_assertions)]
-fn save_frame(name: &str, scale: f64, pixels: &[u8]) {
+pub(super) fn save_frame(name: &str, scale: f64, pixels: &[u8]) {
     let Some(dir) = std::env::var_os(crate::capture::CAPTURE_DIR_VAR) else {
         return;
     };
@@ -1955,6 +1955,8 @@ fn gpu_launcher_opens_and_closes() {
         .server
         .state
         .privileged_connection_for_tests_as(crate::trust::Role::Shell);
+    // The light page: a shadow on it is many steps of its 255, on the dark one three.
+    harness.server.state.appearance = sash_theme::Appearance::Light;
     harness.server.state.motion.set_enabled(true);
     harness.server.state.motion.freeze_clock();
     let (shell, launcher, grab) = harness.run_with_remote(move |_server| {
@@ -2000,6 +2002,12 @@ fn gpu_launcher_opens_and_closes() {
     );
     assert!(near(c[1], page), "risen from below: {:?}", c[1]);
     save_frame("launcher-opening-quarter.png", 1.0, &pixels);
+    // Its glass and shadow from here on (this scene's bare page has nothing to blur).
+    let (shell, launcher, grab) = harness.run_with_remote(move |_server| {
+        let mut shell = shell;
+        shell.glass_panel(&launcher.surface, (200, 100), true);
+        (shell, launcher, grab)
+    });
     // Open: exactly where the shell put it.
     harness.server.state.motion.advance(FADE);
     harness.step();
@@ -2011,6 +2019,10 @@ fn gpu_launcher_opens_and_closes() {
     for colour in c {
         assert_eq!(colour, LAUNCHER, "at rest");
     }
+    // Its glass's shadow under it, a little below its bottom edge (glass_shadow.rs).
+    let (c, _) = sample(&mut renderer, &harness, &[(400, 380)]);
+    let shadow = c[0];
+    assert!(shadow[0] < page[0] - page[0] / 20, "{shadow:?} on {page:?}");
     // The shell destroys it: its last frame sinks and fades out.
     harness.run_with_remote(move |_server| {
         let mut shell = shell;
@@ -2028,10 +2040,19 @@ fn gpu_launcher_opens_and_closes() {
     assert!(!near(c[0], page), "still fading out: {:?}", c[0]);
     assert!(!near(c[1], page), "sunk towards the dock: {:?}", c[1]);
     save_frame("launcher-closing-half.png", 1.0, &pixels);
+    // Its shadow goes with it: at four fifths it has sunk its 13 px and faded in part, so
+    // the same place under it is between what it was at rest and the page.
+    harness.server.state.motion.advance(STEP * 3 / 10);
+    harness.step();
+    let (c, _) = sample(&mut renderer, &harness, &[(400, 393)]);
+    println!("under it: {shadow:?} at rest, {:?} closing", c[0]);
+    let (dark, now) = (page[0] - shadow[0], page[0] - c[0][0]);
+    assert!(now > dark / 5 && now < dark * 4 / 5, "{now} of {dark}");
     harness.server.state.motion.advance(STEP);
     harness.step();
-    let (c, _) = sample(&mut renderer, &harness, &[(400, 300)]);
+    let (c, _) = sample(&mut renderer, &harness, &[(400, 300), (400, 380)]);
     assert!(near(c[0], page), "gone: {:?}", c[0]);
+    assert_eq!(c[1], page, "its shadow too");
     // Its last picture's textures are let go once it has faded (optimisation pass,
     // 2026-12-20: they were kept until the launcher opened again).
     assert!(

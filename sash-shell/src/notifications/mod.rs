@@ -170,6 +170,8 @@ pub struct Note {
     pub summary: ClientText,
     /// The body as plain text (its markup read: the list and the lock screen).
     pub body: ClientText,
+    /// Something under way: how far it is (the body's second line), under the bar.
+    pub detail: ClientText,
     /// The body with its bold, slanted and underlined spans (owner, 2026-12-20).
     pub styled: StyledText,
     /// The shell's own notices: the plate's glyph instead of an app icon.
@@ -246,75 +248,136 @@ pub const SOUND_THEME: &str = "/usr/share/sounds/freedesktop/stereo";
 /// The player, by absolute path (PipeWire's pw-play).
 pub const PLAYER: &str = "/usr/bin/pw-play";
 
-/// The sound file for `note`: the app's sound name, else one for its category, else
-/// for its urgency; only a regular file in the sound theme.
-pub fn sound_file(note: &Note) -> Option<std::path::PathBuf> {
-    let by_category = note.category.as_deref().and_then(|c| {
-        Some(match c {
-            "im" | "im.received" => "message-new-instant",
-            "email" | "email.arrived" => "message",
-            "device.added" => "device-added",
-            "device.removed" => "device-removed",
-            "device.error" | "network.error" | "transfer.error" => "dialog-error",
-            "transfer.complete" => "complete",
-            "network.connected" => "network-connectivity-established",
-            "network.disconnected" => "network-connectivity-lost",
-            "call.incoming" => "phone-incoming-call",
-            _ => return None,
-        })
-    });
+/// Why a sound was played: fixed words for the log, never the app or its text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Why {
+    NewToast,
+    Critical,
+    Category,
+    /// The app named a sound (`sound-name`; the name itself is not said).
+    Named,
+}
+
+impl Why {
+    pub fn words(self) -> &'static str {
+        match self {
+            Why::NewToast => "new toast",
+            Why::Critical => "critical",
+            Why::Category => "category",
+            Why::Named => "named by the app",
+        }
+    }
+}
+
+/// The sound of a note's category, if it has one.
+fn category_sound(note: &Note) -> Option<&'static str> {
+    Some(match note.category.as_deref()? {
+        "im" | "im.received" => "message-new-instant",
+        "email" | "email.arrived" => "message",
+        "device.added" => "device-added",
+        "device.removed" => "device-removed",
+        "device.error" | "network.error" | "transfer.error" => "dialog-error",
+        "transfer.complete" => "complete",
+        "network.connected" => "network-connectivity-established",
+        "network.disconnected" => "network-connectivity-lost",
+        "call.incoming" => "phone-incoming-call",
+        _ => return None,
+    })
+}
+
+/// Whether the note's category says what it is (a message, a call, a device): a
+/// player's note with one is not about a song.
+pub fn known_category(note: &Note) -> bool {
+    category_sound(note).is_some()
+}
+
+/// The sound file for `note` and why that one: the app's sound name, else one for its
+/// category, else for its urgency; only a regular file in the sound theme.
+pub fn sound_file(note: &Note) -> Option<(std::path::PathBuf, Why)> {
     let fallback = if note.urgency == Urgency::Critical {
-        "dialog-warning"
+        ("dialog-warning", Why::Critical)
     } else {
-        "message"
+        ("message", Why::NewToast)
     };
     let names = note
         .sound
         .as_deref()
+        .map(|name| (name, Why::Named))
         .into_iter()
-        .chain(by_category)
+        .chain(category_sound(note).map(|name| (name, Why::Category)))
         .chain(std::iter::once(fallback));
-    for name in names {
+    for (name, why) in names {
         for ext in ["oga", "ogg", "wav"] {
             let path = std::path::Path::new(SOUND_THEME).join(format!("{name}.{ext}"));
             if std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_file()) {
-                return Some(path);
+                return Some((path, why));
             }
         }
     }
     None
 }
 
+/// Plays a note's sound, and says why it was that one, or None when nothing was
+/// played. The real one is given to the shell by main.rs only: a shell without one (every
+/// test's) never makes a sound.
+pub type Sounder = Box<dyn Fn(&Note) -> Option<Why>>;
+
+/// A sound that has not ended by then is stopped (the theme's longest is 6.1 s): one
+/// stuck on the sound server neither comes much later nor keeps the next ones away.
+const SOUND_ENDS: Duration = Duration::from_secs(8);
+
+/// The real sounds: pw-play, one at a time.
+pub fn pw_play() -> Sounder {
+    let playing = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    Box::new(move |note| {
+        let (file, why) = sound_file(note)?;
+        play(&file, playing.clone()).then_some(why)
+    })
+}
+
 /// Plays `file` with pw-play unless a sound is playing; the child is waited for on its
-/// own thread. Nothing happens when pw-play is missing.
-pub fn play(file: std::path::PathBuf, playing: std::sync::Arc<std::sync::atomic::AtomicBool>) {
+/// own thread. Nothing happens when pw-play is missing. True when it was started.
+fn play(file: &std::path::Path, playing: std::sync::Arc<std::sync::atomic::AtomicBool>) -> bool {
     use std::sync::atomic::Ordering;
     if !std::path::Path::new(PLAYER).is_file() || playing.swap(true, Ordering::AcqRel) {
-        return;
+        return false;
     }
     let child = std::process::Command::new(PLAYER)
         .arg("--")
-        .arg(&file)
+        .arg(file)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn();
-    match child {
-        Ok(mut child) => {
-            let spawned = std::thread::Builder::new()
-                .name("sash-chime".into())
-                .spawn({
-                    let playing = playing.clone();
-                    move || {
-                        let _ = child.wait();
-                        playing.store(false, Ordering::Release);
-                    }
-                });
-            if spawned.is_err() {
+    let Ok(mut child) = child else {
+        playing.store(false, Ordering::Release);
+        return false;
+    };
+    let spawned = std::thread::Builder::new()
+        .name("sash-chime".into())
+        .spawn({
+            let playing = playing.clone();
+            move || {
+                wait_or_stop(&mut child, SOUND_ENDS);
                 playing.store(false, Ordering::Release);
             }
+        });
+    if spawned.is_err() {
+        playing.store(false, Ordering::Release);
+    }
+    true
+}
+
+/// Waits for `child` to end, and stops it after `limit`.
+fn wait_or_stop(child: &mut std::process::Child, limit: Duration) {
+    let end = std::time::Instant::now() + limit;
+    while matches!(child.try_wait(), Ok(None)) {
+        if std::time::Instant::now() >= end {
+            let _ = child.kill();
+            let _ = child.wait();
+            return;
         }
-        Err(_) => playing.store(false, Ordering::Release),
+        std::thread::sleep(Duration::from_millis(50));
     }
 }
 
@@ -449,6 +512,7 @@ impl Note {
             summary,
             body: body.into(),
             styled: StyledText::plain(body.into()),
+            detail: ClientText::default(),
             plate: Some(plate),
             reply: None,
             value: None,
@@ -541,13 +605,20 @@ impl Note {
             (_, ms) if ms < 0 => Some(TIMEOUT),
             (_, ms) => Some(Duration::from_millis(ms as u64).clamp(TIMEOUT_MIN, TIMEOUT_MAX)),
         };
-        let styled = StyledText::from_markup(&request.body);
+        // With a bar, the body's second line is how far it is, shown under the bar.
+        let (body, detail) = match request.body.split_once('\n') {
+            Some((body, detail)) if value.is_some() => (body, detail.trim()),
+            _ => (request.body.as_str(), ""),
+        };
+        let styled = StyledText::from_markup(body);
+        let detail = StyledText::from_markup(detail).text().clone();
         Self {
             id,
             app: ClientText::from(request.app_name.as_str()),
             summary: ClientText::from(request.summary.as_str()),
             body: styled.text().clone(),
             styled,
+            detail,
             plate: None,
             reply,
             value,
@@ -578,7 +649,8 @@ impl Note {
     }
 }
 
-/// The toasts' slide (docs/design.md, "NOTIFICATIONS"): 233 ms on the design's curve.
+/// The toasts' slide (docs/design.md, "CLOCK PANEL AND NOTIFICATIONS (81)"):
+/// 233 ms on the design's curve.
 pub const SLIDE: Duration = Duration::from_millis(233);
 
 /// A toast's card on its way from one place to another (logical, from the top of the
@@ -675,6 +747,9 @@ struct Entry {
     state: State,
     /// Piled under this toast (several from one app on the screen).
     under: Option<u32>,
+    /// New and not on the screen yet: it may sound once, when its toast shows. Never
+    /// again after that, nor once it went to the list.
+    unheard: bool,
 }
 
 /// The notifications and their banners, on the UI thread; time comes from outside
@@ -722,12 +797,15 @@ pub struct Outcome {
     pub forget: Vec<u32>,
     /// Do not disturb ended with notes that came in meanwhile.
     pub summary: Option<Summary>,
-    /// New toasts that may sound (the shell checks the setting, urgency and hints).
+    /// Toasts that came on the screen for the first time and still show: they may sound
+    /// (the shell checks the setting, urgency and hints, and makes one sound of them).
     pub chimes: Vec<u32>,
 }
 
 impl Center {
     pub fn take(&mut self) -> Outcome {
+        let shown = self.shown();
+        self.chimes.retain(|id| shown.contains(id));
         Outcome {
             changes: std::mem::take(&mut self.changes),
             signals: std::mem::take(&mut self.signals),
@@ -793,10 +871,15 @@ impl Center {
         self.revision
     }
 
-    /// Clear all: every notification is dismissed (reason 2), banners included.
+    /// Clear: every notification is dismissed (reason 2), banners included; the
+    /// important ones stay until they are closed (design 81).
     pub fn clear(&mut self, now: Duration) {
-        while !self.entries.is_empty() {
-            self.remove(0, Reason::Dismissed);
+        while let Some(i) = self
+            .entries
+            .iter()
+            .position(|e| e.note.urgency != Urgency::Critical)
+        {
+            self.remove(i, Reason::Dismissed);
         }
         self.fill(now);
     }
@@ -840,7 +923,10 @@ impl Center {
                     self.changes.push(Change::Hidden(id));
                     entry.state = State::Kept;
                 }
-                State::Waiting if rule == Rule::Panel => entry.state = State::Kept,
+                State::Waiting if rule == Rule::Panel => {
+                    entry.state = State::Kept;
+                    entry.unheard = false;
+                }
                 State::Shown { deadline, hovered } => {
                     if !*hovered {
                         *deadline = timeout.map(|t| now + t);
@@ -868,9 +954,7 @@ impl Center {
                 }
             }
             let id = note.id;
-            if !quiet {
-                self.chimes.push(id);
-            }
+            let unheard = !quiet && !note.media;
             // A toast from an app that already shows one piles on it.
             let pile = (!quiet && (critical || !self.held))
                 .then(|| {
@@ -889,6 +973,7 @@ impl Center {
                     note,
                     state,
                     under: None,
+                    unheard,
                 },
             );
             if let Some(old) = pile {
@@ -945,6 +1030,9 @@ impl Center {
                 hovered: false,
             };
             self.changes.push(Change::Shown(entry.note.id));
+            if std::mem::take(&mut entry.unheard) {
+                self.chimes.push(entry.note.id);
+            }
         }
     }
 
@@ -954,6 +1042,7 @@ impl Center {
             self.changes.push(Change::Hidden(entry.note.id));
         }
         entry.state = State::Kept;
+        entry.unheard = false;
     }
 
     fn remove(&mut self, i: usize, reason: Reason) {
@@ -1025,6 +1114,19 @@ impl Center {
             self.remove(i, Reason::Dismissed);
             self.fill(now);
         }
+    }
+
+    /// It says what is already shown (a player's own song toast).
+    pub fn expire(&mut self, id: u32, now: Duration) {
+        if let Some(i) = self.index(id) {
+            self.remove(i, Reason::Expired);
+            self.fill(now);
+        }
+    }
+
+    /// Every note held, shown or not.
+    pub fn notes(&self) -> impl Iterator<Item = &Note> {
+        self.entries.iter().map(|e| &e.note)
     }
 
     /// The app closed it (CloseNotification).
@@ -1107,6 +1209,7 @@ impl Center {
                     seen += 1;
                     if seen > SHOWN {
                         entry.state = State::Kept;
+                        entry.unheard = false;
                     }
                 }
             }

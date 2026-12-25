@@ -239,10 +239,6 @@ fn at_most_sixteen_wait() {
 /// With no editor installed, a path is not kept (the start failed).
 #[test]
 fn nothing_waits_when_the_editor_is_missing() {
-    if crate::programs::find(crate::programs::Program::TextEditor).is_some() {
-        eprintln!("skipped: the Text Editor is installed on this machine");
-        return;
-    }
     let mut harness = Harness::new();
     let shell = privileged(&mut harness, Role::Shell);
     harness.run_with_remote(move |server| {

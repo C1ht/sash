@@ -25,6 +25,7 @@
 | mod+XK_space | mod | Open or close the launcher | all |
 | mod+. | mod | Emoji and characters: open the picker beside the text cursor, or close it | all |
 | mod+D | mod | Show the desktop, minimizing every window, and give its items the keyboard; again, bring the windows back | all |
+| mod+T | mod | Give the dock the keyboard (arrows move, Enter opens, Menu opens the menu, Escape or this again gives it back) | all |
 | mod+Shift+F | mod+Shift | Float all windows on the workspace | all |
 | mod+Shift+T | mod+Shift | Tile all windows on the workspace | all |
 | mod+Ctrl+H | mod+Ctrl | Move the window 34 px left (floats a tiled window) | all |

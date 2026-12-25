@@ -256,10 +256,6 @@ fn nothing_is_pinged_without_a_monitor() {
 /// window forward).
 #[test]
 fn start_system_monitor_starts_nothing_when_missing_or_running() {
-    if crate::programs::find(crate::programs::Program::SystemMonitor).is_some() {
-        eprintln!("skipped: the System monitor is installed on this machine");
-        return;
-    }
     let mut harness = Harness::new();
     let shell = privileged(&mut harness, Role::Shell);
     harness.run_with_remote(move |server| {

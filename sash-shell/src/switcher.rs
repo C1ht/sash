@@ -11,11 +11,9 @@ use std::rc::Rc;
 
 use sash_text::{ClientText, TextStack};
 use sash_ui::{
-    Align, Canvas, Edges, Insets, Keyboard, Layer, Node, Paint, PanelSpec, Rect, Size, TextStyle,
-    Ui,
+    Align, Edges, Insets, Keyboard, Layer, Node, Paint, PanelSpec, Rect, Size, TextStyle, Ui,
     icon::IconSource,
     theme::{Surface, TextLevel, Theme},
-    tree::Painter,
 };
 
 /// The panel's padding, the gap between windows and each window's padding.
@@ -135,22 +133,6 @@ pub fn plan(windows: &[(i32, i32)], selected: usize, first: usize, max_width: i3
     unreachable!("the small box always returns")
 }
 
-/// The top highlight inside the panel's edge (1 px, between the corners), as the
-/// dock's glass.
-struct Highlight(sash_theme::Color);
-
-impl Painter for Highlight {
-    fn paint(&self, canvas: &mut Canvas, rect: Rect) {
-        let s = canvas.scale();
-        let line = (s.round() as i32).max(1);
-        let r = (RADIUS * s).ceil() as i32;
-        canvas.fill(
-            Rect::new(rect.x + r, rect.y + line, (rect.w - 2 * r).max(0), line),
-            sash_ui::theme::color(self.0),
-        );
-    }
-}
-
 pub struct Panel {
     pub ui: Ui,
     theme: Theme,
@@ -257,8 +239,7 @@ impl Panel {
             root.fill(Paint::Token(
                 sash_ui::theme::transparency().tint(colours.tint),
             ))
-            .ring(Paint::Token(colours.edge), 1.0)
-            .painter(Rc::new(Highlight(colours.highlight)))
+            .painter(crate::look::GlassEdge::of(&self.theme, RADIUS))
         } else {
             // Glass off: the opaque chrome colour, as the dock.
             root.fill(Paint::Surface(Surface::Chrome))

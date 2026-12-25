@@ -108,6 +108,10 @@ pub enum Action {
     /// 2026-12-22, show_desktop.rs). Not global: it does nothing while the launcher or
     /// another exclusive surface holds the keyboard.
     ShowDesktop,
+    /// The dock of the active monitor takes the keyboard (arrows, Enter, the Menu key), or
+    /// gives it back (owner, 2026-12-23; `Sash::focus_dock`). Not global, but the shell's
+    /// launcher, panels and menus give way to it (`Sash::exclusive_gives_way`).
+    FocusDock,
     /// Starts the System monitor, or brings its window forward (owner, 2026-12-15).
     /// Global: it works whatever holds the keyboard (an app that froze) and touches no
     /// window.
@@ -187,6 +191,7 @@ impl Action {
                 | Action::MoveTile(_)
                 | Action::Quit
                 | Action::ShowDesktop
+                | Action::FocusDock
                 | Action::Workspace(_)
                 | Action::MoveToWorkspace(_)
         )
@@ -466,6 +471,12 @@ pub const TABLE: &[Binding] = &[
         Keysym::d,
         Action::ShowDesktop,
         "Show the desktop, minimizing every window, and give its items the keyboard; again, bring the windows back",
+    ),
+    key(
+        Mod,
+        Keysym::t,
+        Action::FocusDock,
+        "Give the dock the keyboard (arrows move, Enter opens, Menu opens the menu, Escape or this again gives it back)",
     ),
     key(
         ModShift,

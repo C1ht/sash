@@ -289,26 +289,19 @@ impl Ink {
     }
 }
 
-/// The shell's glass under a container: the tint, an inner edge, a top highlight.
+/// The shell's glass under a container: the tint and the lines inside its edge.
 struct Glass {
     tint: sash_theme::Color,
     radius: f32,
+    edge: sash_theme::GlassEdge,
 }
 
 impl Painter for Glass {
     fn paint(&self, canvas: &mut Canvas, rect: Rect) {
         let s = canvas.scale();
         let r = self.radius * s;
-        let line = (s.round() as i32).max(1);
         canvas.fill_rounded(rect, r, sash_ui::theme::glass_tint(self.tint));
-        canvas.ring(rect, r, line, color(sash_theme::GLASS_EDGE));
-        let top = Rect::new(
-            rect.x + r.ceil() as i32,
-            rect.y + line,
-            (rect.w - 2 * r.ceil() as i32).max(0),
-            line,
-        );
-        canvas.fill(top, color(sash_theme::GLASS_HIGHLIGHT));
+        canvas.glass_edge(rect, r, &self.edge);
     }
 }
 
@@ -317,6 +310,7 @@ fn glass(node: Node, theme: &Theme, radius: f32) -> Node {
     node.radius(radius).painter(Rc::new(Glass {
         tint: theme.tokens.glass,
         radius,
+        edge: theme.tokens.glass_edge(),
     }))
 }
 
@@ -332,6 +326,10 @@ struct Scene {
     /// behind it, so its glass shows the blurred screen.
     hole: Option<Rect>,
     accent: Color,
+    /// The bar's glass edge; what is outside it is drawn here too (`outer`): the picture is
+    /// this surface's own, so sash-wm cannot draw it under it as for the other panels.
+    edge: sash_theme::GlassEdge,
+    outer: sash_ui::canvas::OuterEdge,
     /// With several monitors (multi-monitor M1.8b): whether this monitor's tool is the
     /// one in use (the pointer's). Another monitor's shows its frozen picture dark,
     /// with no bar, until the pointer comes to it.
@@ -429,6 +427,11 @@ impl Painter for Frozen {
                     }
                 }
             }
+        }
+        if let Some(hole) = scene.hole {
+            let bar = sash_ui::canvas::to_device(hole, s);
+            let bar = Rect::new(rect.x + bar.x, rect.y + bar.y, bar.w, bar.h);
+            scene.outer.draw(canvas, bar, BAR_RADIUS * s, &scene.edge);
         }
     }
 }
@@ -598,6 +601,8 @@ impl Tool {
             window,
             hole: None,
             accent: color(theme.tokens.accent),
+            edge: theme.tokens.glass_edge(),
+            outer: Default::default(),
             lead: true,
         }));
         let mut tool = Self {
@@ -2163,7 +2168,7 @@ mod tests {
     fn dock() -> DockPlace {
         DockPlace {
             side: crate::dock::Side::Bottom,
-            zone: 110,
+            zone: 94,
         }
     }
 
@@ -2184,6 +2189,41 @@ mod tests {
 
     fn centre(r: Rect) -> (f64, f64) {
         (f64::from(r.x + r.w / 2), f64::from(r.y + r.h / 2))
+    }
+
+    /// The bar's outer edge and shadows are on the frozen picture while the bar is glass
+    /// (sash-wm cannot draw them under this surface): the row above it at least the outer
+    /// edge's 10% darker, the one below darker still (both shadows hang down). Without
+    /// blur the bar is solid and the picture untouched.
+    #[test]
+    fn a_glass_bar_has_its_shadow_on_the_picture() {
+        let mut t = tool(Remembered::default());
+        let draw = |t: &mut Tool| {
+            let mut pixels = vec![0; (W * H * 4) as usize];
+            let full = Rect::sized(W as i32, H as i32);
+            let mut canvas = Canvas::new(&mut pixels, W, H, full).expect("canvas");
+            t.ui.draw(&mut canvas);
+            pixels
+        };
+        let plain = draw(&mut t);
+        t.set_blur(true);
+        let hole = t.scene.borrow().hole.expect("glass");
+        let glass = draw(&mut t);
+        // How much darker a row is around the bar's middle, all channels but alpha.
+        let darker = |y: i32| {
+            let sum = |p: &[u8]| -> f32 {
+                let x = hole.x + hole.w / 2;
+                (x - 20..x + 20)
+                    .flat_map(|x| (0..3).map(move |c| ((y * W as i32 + x) * 4 + c) as usize))
+                    .map(|i| f32::from(p[i]))
+                    .sum()
+            };
+            1.0 - sum(&glass) / sum(&plain)
+        };
+        let (above, below) = (darker(hole.y - 1), darker(hole.y + hole.h));
+        assert!((0.10..0.25).contains(&above), "{above}");
+        assert!(below > above + 0.10 && below < 0.45, "{below}");
+        assert_eq!(darker(hole.y - 120), 0.0, "far above it");
     }
 
     #[test]

@@ -2447,7 +2447,7 @@ impl Sash {
     /// The tile being dragged, if any (owner, 2026-12-19): it floats only for the
     /// drag, so nothing may snap, maximize, minimize or move it meanwhile; it is tiled
     /// again when the drag ends.
-    fn dragged_tile(&self) -> Option<WindowId> {
+    pub(crate) fn dragged_tile(&self) -> Option<WindowId> {
         self.windows
             .drag
             .as_ref()
@@ -2583,6 +2583,7 @@ impl Sash {
                     | Action::SnapQuarter(_)
                     | Action::Minimize
                     | Action::ShowDesktop
+                    | Action::FocusDock
                     | Action::MoveTile(_)
                     | Action::ToggleSplit
                     | Action::FloatAll
@@ -2640,6 +2641,7 @@ impl Sash {
             // Its menus stay open: they are part of the picture.
             Action::Screenshot(kind) => self.want_screenshot(0, kind),
             Action::ShowDesktop => self.toggle_show_desktop(),
+            Action::FocusDock => self.focus_dock(),
             Action::Minimize => {
                 if let Some(id) = focused {
                     self.minimize_window(id);

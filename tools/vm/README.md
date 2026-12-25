@@ -50,3 +50,19 @@ python3 -I tools/vm/scenario.py             # results in ~/.cache/sash/vm/out
 The guest setup installs about 150 MB of Debian packages inside the guest. The SSH port
 is forwarded on 127.0.0.1:22422 while the guest runs; the QMP and serial sockets are in
 `$XDG_RUNTIME_DIR/sash-vm/`. VM numbers do not predict the NVIDIA hardware.
+
+## Logging in (sash-dm)
+
+```sh
+tools/vm/login-build.sh ~/.cache/sash/vm new      # HEAD, or a commit as the third word
+python3 -I tools/vm/login.py ~/.cache/sash/vm/new.iso    # results in ~/.cache/sash/vm/login-out
+```
+
+The real `/usr/bin/sash-dm` as root in the guest, with two made-up people (docs/sash-dm.md,
+"Tests"). Needs `prepare.py` once. The guest's disk is not changed: `login.py` works on an
+overlay (`login/`) that the next run throws away. `login-guest.sh` is its part in the guest.
+
+QEMU: the system's `qemu-system-x86_64` and `edk2-ovmf`, else a copy unpacked into
+`~/.cache/sash/vm/qemu` (`usr/bin`, `usr/lib` for the libraries that are missing, `usr/share`),
+from the distribution's own signed packages. It must be the version of the installed
+`qemu-hw-display-virtio-gpu*`, whose modules it loads.

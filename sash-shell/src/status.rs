@@ -3,7 +3,7 @@
 //! The dock's status button (docs/design.md, "Dock", the bottom dock close-up 10): one
 //! 55 x 55 button that opens quick settings, showing the network in use, the volume
 //! and the power source. Network and volume sit side by side (21 each, 3 apart, at
-//! 5,8 and 29,8), power centred beneath them (21 x 11 at 17,31).
+//! 6,7 and 28,7), power centred beneath them (21 x 11 at 17,33).
 //!
 //! The glyphs are the mockup's own shapes, drawn from the live state:
 //! - network: the wired glyph whenever a cable is in (even with Wi-Fi on); else Wi-Fi,
@@ -126,7 +126,7 @@ impl Status {
              stroke-linejoin=\"round\">",
         );
         // Network: a 24 grid drawn 21 wide at 5,8.
-        out.push_str("<g transform=\"translate(5 8) scale(0.875)\" stroke-width=\"1.7\">");
+        out.push_str("<g transform=\"translate(6 7) scale(0.875)\" stroke-width=\"1.7\">");
         const ARCS: [&str; 3] = [
             "M8.8 16a4.7 4.7 0 016.4 0",
             "M5.6 12.6a9.2 9.2 0 0112.8 0",
@@ -166,8 +166,8 @@ impl Status {
             }
         }
         out.push_str("</g>");
-        // Volume: at 29,8.
-        out.push_str("<g transform=\"translate(29 8) scale(0.875)\" stroke-width=\"1.7\">");
+        // Volume: at 28,7.
+        out.push_str("<g transform=\"translate(28 7) scale(0.875)\" stroke-width=\"1.7\">");
         out.push_str(&format!(
             "<path d=\"M4 9.6h3.4L12 6v12l-4.6-3.6H4z\" {lit}/>"
         ));
@@ -187,8 +187,8 @@ impl Status {
             }
         }
         out.push_str("</g>");
-        // Power: a 23 x 12 grid drawn 21 x 11 at 17,31.
-        out.push_str("<g transform=\"translate(17 31) scale(0.913 0.917)\" stroke-width=\"1.63\">");
+        // Power: a 23 x 12 grid drawn 21 x 11 at 17,33.
+        out.push_str("<g transform=\"translate(17 33) scale(0.913 0.917)\" stroke-width=\"1.63\">");
         match self.power {
             Power::Mains => {
                 out.push_str(&format!("<path d=\"M1 6h4.6\" {lit}/>"));

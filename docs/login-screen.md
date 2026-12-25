@@ -49,10 +49,16 @@ docs/trust.md, "The login screen".
 
 - The folder where each user's shell shares their lock screen's look is
   /var/lib/sash/greeter (1777: like /tmp, everyone writes only their own folder in it).
-  Log in to Sash once, and the login screen has it from then on.
+  Log in to Sash once, and the login screen has it from then on. Only the shell of a session
+  that sash-wm runs shares (SASH_OWN_SESSION=1). Before 2026-12-24 every sash-shell did, also
+  one in a window and the real one that sash-wm's tests start: with their empty settings they
+  took the owner's picture and keyboard layout away, and the login screen showed the stand-in.
+- When the chosen user has no picture there, the log says why, in fixed words ("the picture is
+  the stand-in: ..."): nothing shared, no picture shared, or a folder or file that is refused,
+  too large, unreadable or no picture.
 - sash-greeter makes no core files and is not dumpable, as sash-dm.
 
 ## Seen working, and not
 
-The tests play sash-dm over a socket pair, with made-up users. Nothing was run against the
-real one: docs/sash-dm.md, "What has not been seen working" and "Trying it by hand".
+The tests play sash-dm over a socket pair, with made-up users. Against the real one it runs in
+a virtual machine: docs/sash-dm.md, "Tests" and "What has not been seen working".

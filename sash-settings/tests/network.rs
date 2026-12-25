@@ -820,6 +820,7 @@ fn device(id: &str, name: Option<&str>, kind: Kind, connected: bool) -> Device {
         kind,
         connected,
         battery: None,
+        heard: false,
     }
 }
 
@@ -1058,4 +1059,23 @@ fn bluetooth_is_watched_only_on_its_page() {
             .audio
             .contains(&Request::Bluetooth(BluetoothRequest::Watch(false)))
     );
+}
+
+/// The shell asks for a page (2026-12-25). The one with a password half typed: the
+/// dialog and the text stay, over that page. Another one: it opens, the dialog closed.
+#[test]
+fn a_page_asked_for_keeps_the_password_being_typed_on_it() {
+    let mut app = network_app();
+    let _ = press_named(&mut app, "Connect to Neighbour 5G");
+    app.ui.type_text("half", Duration::ZERO);
+    assert!(app.settings_arrived_for_tests(&[("settings.page", "network")]));
+    let _ = draw(&mut app);
+    assert_eq!(app.page, Page::Network);
+    let field = named(&app, "Password").expect("the dialog stays");
+    assert_eq!(app.ui.field_text(field), Some("half"));
+    assert_eq!(app.ui.focused(), Some(field));
+    assert!(app.settings_arrived_for_tests(&[("settings.page", "bluetooth")]));
+    let _ = draw(&mut app);
+    assert_eq!(app.page, Page::Bluetooth);
+    assert_eq!(named(&app, "Password"), None);
 }

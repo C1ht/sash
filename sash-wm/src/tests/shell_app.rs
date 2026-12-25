@@ -14,8 +14,10 @@ use sash_shell::{
     dock::{self, Item},
     shell::Shell,
 };
-use sash_ui::{Indicator, app::Runtime};
+use sash_ui::{Mark, app::Runtime};
 use smithay::backend::input::ButtonState;
+
+use smithay::desktop::PopupManager;
 
 use super::{client::TestClient, harness::Harness};
 use crate::{layout::WindowId, seat::BTN_LEFT};
@@ -32,7 +34,11 @@ fn apps() -> Apps {
     ])
 }
 
-fn pump(rt: &mut Runtime<Shell>, what: &str, done: impl Fn(&mut Runtime<Shell>) -> bool) {
+pub(super) fn pump(
+    rt: &mut Runtime<Shell>,
+    what: &str,
+    done: impl Fn(&mut Runtime<Shell>) -> bool,
+) {
     let deadline = Instant::now() + super::harness::WAIT;
     while !done(rt) {
         assert!(Instant::now() < deadline, "timed out waiting for {what}");
@@ -42,7 +48,11 @@ fn pump(rt: &mut Runtime<Shell>, what: &str, done: impl Fn(&mut Runtime<Shell>) 
 
 /// The node of a dock item and its centre on the output (the dock is centred on the
 /// bottom edge).
-fn tile(rt: &Runtime<Shell>, item: &Item, output: (i32, i32)) -> (sash_ui::NodeId, f64, f64) {
+pub(super) fn tile(
+    rt: &Runtime<Shell>,
+    item: &Item,
+    output: (i32, i32),
+) -> (sash_ui::NodeId, f64, f64) {
     let shell = rt.app();
     let ui = &shell.dock().ui;
     let node = ui
@@ -64,7 +74,7 @@ fn tile(rt: &Runtime<Shell>, item: &Item, output: (i32, i32)) -> (sash_ui::NodeI
 
 /// Where the dock is once its surface has the dock's size, on the shell's side and on
 /// the server's (a workspace chip arriving widens it): its top left on the output.
-fn dock_settled(rt: &mut Runtime<Shell>, server: &super::harness::Remote) -> (i32, i32) {
+pub(super) fn dock_settled(rt: &mut Runtime<Shell>, server: &super::harness::Remote) -> (i32, i32) {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         let size = rt.app_mut().dock_mut().size();
@@ -95,10 +105,19 @@ fn dock_settled(rt: &mut Runtime<Shell>, server: &super::harness::Remote) -> (i3
     }
 }
 
-fn indicator(rt: &Runtime<Shell>, node: sash_ui::NodeId) -> Indicator {
+/// Whether a tile's square is lit (its menu, or the launcher, is open).
+fn lit(rt: &Runtime<Shell>, node: sash_ui::NodeId) -> bool {
     match &rt.app().dock().ui.tree().get(node).unwrap().kind {
-        sash_ui::tree::Kind::Button(b) => b.indicator,
-        _ => Indicator::None,
+        sash_ui::tree::Kind::Button(b) => b.lit,
+        _ => false,
+    }
+}
+
+/// A tile's first mark (the window in front first).
+fn mark(rt: &Runtime<Shell>, node: sash_ui::NodeId) -> Option<Mark> {
+    match &rt.app().dock().ui.tree().get(node).unwrap().kind {
+        sash_ui::tree::Kind::Button(b) => b.marks[0],
+        _ => None,
     }
 }
 
@@ -113,7 +132,7 @@ fn the_wallpaper_the_dock_and_its_tiles() {
         pump(&mut rt, "the wallpaper and the dock", |rt| {
             rt.size(1).is_some() && rt.size(2).is_some()
         });
-        // The wallpaper covers the 800 x 600 output; the dock is 97 high.
+        // The wallpaper covers the 800 x 600 output; the dock is 81 high.
         assert_eq!(rt.size(1), Some((800, 600)));
         assert_eq!(rt.size(2).map(|s| s.1), Some(dock::HEIGHT as u32));
         server.on_server(|h| {
@@ -139,40 +158,27 @@ fn the_wallpaper_the_dock_and_its_tiles() {
         let mut c = TestClient::connect(&socket);
         let _w = c.create_window_titled("a terminal", "foot");
         let term = Item::App(rt.app().apps.pinned[0]);
-        pump(&mut rt, "the pill", |rt| {
+        pump(&mut rt, "the long mark", |rt| {
             let (node, _, _) = tile(rt, &term, (800, 600));
-            indicator(rt, node) == Indicator::Pill
+            mark(rt, node) == Some(Mark::Front)
         });
 
-        // A click on the focused app's tile minimizes its window, which then shows as
-        // its own tile after the separator; a click there restores it.
+        // A click on the focused app's tile minimizes its window, whose mark dims; a
+        // click on the tile again restores it.
         let (_, x, y) = tile(&rt, &term, (800, 600));
         server.on_server(move |h| {
             h.pointer_to(x, y);
             h.button(BTN_LEFT, ButtonState::Pressed);
             h.button(BTN_LEFT, ButtonState::Released);
         });
-        pump(&mut rt, "the minimized window's tile", |rt| {
-            rt.app()
-                .dock()
-                .ui
-                .tree()
-                .order()
-                .into_iter()
-                .any(|n| matches!(rt.app().dock().item(n), Some(Item::Window(_))))
+        pump(&mut rt, "the dim mark", |rt| {
+            let (node, _, _) = tile(rt, &term, (800, 600));
+            mark(rt, node) == Some(Mark::Hidden)
         });
         server.on_server(|h| {
             assert!(h.server.state.windows.layout.is_minimized(WindowId(1)));
         });
-        let identifier = rt
-            .app()
-            .windows
-            .values()
-            .next()
-            .expect("the window")
-            .identifier
-            .clone();
-        let (_, x, y) = tile(&rt, &Item::Window(identifier), (800, 600));
+        let (_, x, y) = tile(&rt, &term, (800, 600));
         server.on_server(move |h| {
             h.pointer_to(x, y);
             h.button(BTN_LEFT, ButtonState::Pressed);
@@ -199,7 +205,7 @@ fn the_wallpaper_the_dock_and_its_tiles() {
 fn the_launcher_opens_searches_starts_and_closes() {
     use super::harness::keys::{ALT, ENTER, SPACE};
     let mut harness = Harness::new();
-    // An output larger than the launcher (843 x 712).
+    // An output larger than the launcher (843 x 672 at most).
     harness.server.state.set_layout_area((1600, 1100).into());
     let stream = harness.server.state.privileged_connection_for_tests();
     let socket = harness.socket_path();
@@ -214,7 +220,8 @@ fn the_launcher_opens_searches_starts_and_closes() {
         pump(&mut rt, "the launcher open", |rt| {
             rt.app().launcher_open && rt.size(3).is_some()
         });
-        assert_eq!(rt.size(3), Some((843, 712)));
+        assert_eq!(rt.size(3), Some(rt.app().launcher.size()));
+        assert_eq!(rt.size(3).map(|s| s.0), Some(843));
         server.on_server(|h| {
             let layout = &h.server.state;
             let launcher = layout
@@ -224,13 +231,14 @@ fn the_launcher_opens_searches_starts_and_closes() {
                 .find(|e| e.namespace == "launcher")
                 .expect("the launcher")
                 .rect;
-            // Centred, 21 above the dock (13 + 97 + 21 from the bottom).
-            assert_eq!(launcher.bottom(), 1100 - 131);
+            // Centred, 8 above the dock.
+            let up = sash_shell::dock::ZONE + sash_shell::launcher::MARGIN;
+            assert_eq!(launcher.bottom(), 1100 - up);
             assert_eq!(launcher.x, (1600 - 843) / 2, "centred");
         });
-        // The dock's launcher tile shows the pill while the launcher is open.
+        // The dock's launcher tile is lit while the launcher is open.
         let (launcher_tile, _, _) = tile(&rt, &Item::Launcher, (1600, 1100));
-        assert_eq!(indicator(&rt, launcher_tile), Indicator::Pill);
+        assert!(lit(&rt, launcher_tile));
         // Typing "oth" leaves the Other app; Enter starts it and closes the launcher.
         for key in [24u32, 20, 35] {
             // o, t, h
@@ -547,7 +555,7 @@ fn the_shell_follows_the_settings() {
         assert_eq!(
             rt.size(3).map(|s| s.0),
             Some(dock::HEIGHT as u32),
-            "97 wide"
+            "81 wide"
         );
         for _ in 0..10 {
             rt.dispatch(Some(Duration::from_millis(5))).expect("shell");
@@ -610,7 +618,7 @@ fn the_shell_follows_the_settings() {
 }
 
 /// Presses and releases `key` on the server.
-fn tap(server: &super::harness::Remote, key: u32) {
+pub(super) fn tap(server: &super::harness::Remote, key: u32) {
     use smithay::backend::input::KeyState;
     server.on_server(move |h| {
         h.key(key, KeyState::Pressed);
@@ -618,10 +626,29 @@ fn tap(server: &super::harness::Remote, key: u32) {
     });
 }
 
-/// The menu's rows, once its popup is configured (the menu is surface `surface`).
-fn menu_rows(rt: &mut Runtime<Shell>, surface: u32) -> Vec<sash_shell::menu::Action> {
-    pump(rt, &format!("the menu's popup (surface {surface})"), |rt| {
-        rt.app().menu.is_some() && rt.size(surface).is_some()
+/// Waits until sash-wm has `left` popups in the grabbed chain (0: no grab). The shell
+/// forgets a menu it closes at once; until sash-wm has seen that, a key or a press still
+/// goes to the menu that is going.
+pub(super) fn popups_left(rt: &mut Runtime<Shell>, server: &super::harness::Remote, left: usize) {
+    pump(rt, "the closed menus gone", |_| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        server.on_server(move |h| {
+            let root = h.server.state.popups.grab_root();
+            let popups = |root| PopupManager::popups_for_surface(&root).count();
+            let _ = tx.send(root.map_or(0, popups));
+        });
+        rx.recv().expect("server answer") == left
+    });
+}
+
+/// The menu's rows, once its popup is configured.
+pub(super) fn menu_rows(rt: &mut Runtime<Shell>) -> Vec<sash_shell::menu::Action> {
+    pump(rt, "the menu's popup", |rt| {
+        rt.app().menu.is_some()
+            && rt
+                .app()
+                .menu_surface()
+                .is_some_and(|s| rt.size(s).is_some())
     });
     for _ in 0..5 {
         rt.dispatch(Some(Duration::from_millis(5))).expect("shell");
@@ -629,20 +656,10 @@ fn menu_rows(rt: &mut Runtime<Shell>, surface: u32) -> Vec<sash_shell::menu::Act
     rt.app().menu.as_ref().unwrap().actions()
 }
 
-/// Activates row `index` of the open menu with the keyboard (it has the keyboard:
-/// Tab moves through the rows, Enter uses one).
-fn pick(server: &super::harness::Remote, index: usize) {
-    use super::harness::keys::{ENTER, TAB};
-    for _ in 0..=index {
-        tap(server, TAB);
-    }
-    tap(server, ENTER);
-}
-
 /// Chooses the open dock menu's row doing `action` with the keyboard: Down until it has
 /// the focus (the dock menus start on their first row and are one group: Up and Down
 /// move in it; a window row's close chip joins once its row has the focus), then Enter.
-fn choose(
+pub(super) fn choose(
     rt: &mut Runtime<Shell>,
     server: &super::harness::Remote,
     action: sash_shell::menu::Action,
@@ -651,8 +668,50 @@ fn choose(
     tap(server, super::harness::keys::ENTER);
 }
 
-/// Moves the open dock menu's keyboard focus to the row doing `action` (Down).
-fn focus_row(
+/// Opens Move to (or Power) from the open menu by keyboard: its rows.
+pub(super) fn open_submenu(
+    rt: &mut Runtime<Shell>,
+    server: &super::harness::Remote,
+) -> Vec<sash_shell::menu::Action> {
+    focus_row(rt, server, sash_shell::menu::Action::Submenu);
+    tap(server, super::harness::keys::RIGHT);
+    pump(rt, "the submenu", |rt| {
+        let surface = rt.app_mut().submenu_for_tests().map(|(s, _)| s);
+        surface.is_some_and(|s| rt.size(s).is_some())
+    });
+    for _ in 0..5 {
+        rt.dispatch(Some(Duration::from_millis(5))).expect("shell");
+    }
+    rt.app_mut().submenu_for_tests().expect("open").1.actions()
+}
+
+/// Chooses `action` in Move to (or Power) by keyboard.
+pub(super) fn choose_in_submenu(
+    rt: &mut Runtime<Shell>,
+    server: &super::harness::Remote,
+    action: sash_shell::menu::Action,
+) {
+    open_submenu(rt, server);
+    let at = |rt: &mut Runtime<Shell>| {
+        let sub = rt.app_mut().submenu_for_tests().expect("the submenu").1;
+        (sub.ui.focused(), sub.node_of(&action))
+    };
+    for _ in 0..34 {
+        let (focused, target) = at(rt);
+        assert!(target.is_some(), "the row is in the submenu");
+        if focused == target {
+            tap(server, super::harness::keys::ENTER);
+            return;
+        }
+        tap(server, super::harness::keys::DOWN);
+        pump(rt, "the focus moved", |rt| at(rt).0 != focused);
+    }
+    panic!("the row never had the focus");
+}
+
+/// Moves the open dock menu's keyboard focus to the row doing `action` (Down), once the
+/// menu is the only popup.
+pub(super) fn focus_row(
     rt: &mut Runtime<Shell>,
     server: &super::harness::Remote,
     action: sash_shell::menu::Action,
@@ -660,6 +719,7 @@ fn focus_row(
     use super::harness::keys::DOWN;
     let target = rt.app().menu.as_ref().and_then(|m| m.node_of(&action));
     assert!(target.is_some(), "the row is in the menu");
+    popups_left(rt, server, 1);
     for _ in 0..34 {
         if rt.app().menu.as_ref().and_then(|m| m.ui.focused()) == target {
             return;
@@ -674,8 +734,8 @@ fn focus_row(
 }
 
 /// The dock's menus (owner, 2026-12-12): a right-click on an app's tile opens a popup
-/// next to it with the app's windows (a row brings that one forward), New window, Pin
-/// or Unpin, Move left or right for a pinned app, and Close all; the keyboard works in
+/// next to it with the app's windows (a row brings that one forward), New window, Keep
+/// in dock, Move to with its submenu, and Close all; the keyboard works in
 /// it; a press outside closes it and reaches nothing. Pins are kept in the state
 /// directory (mode 0600) and read back. A pinned tile dragged along the dock moves
 /// among the pinned tiles, and the release activates nothing. Each window's tile is
@@ -753,8 +813,8 @@ fn the_dock_menu_pins_moves_and_handles_several_windows() {
         });
 
         // A right-click on the terminal (mockup 52): New window, its two windows (the
-        // focused, newest first, each with its close chip), Show all windows, Unpin,
-        // Move right (the other app's tile follows), Close all windows.
+        // focused, newest first, each with its close chip), Keep in dock, Move to, Close
+        // all windows, Force quit.
         // After the shell closed a menu, the compositor may not have seen the popup
         // go yet: a press then only ends the old grab (as it should). Wait for it.
         let right_click = |server: &super::harness::Remote, (x, y): (f64, f64)| {
@@ -768,7 +828,7 @@ fn the_dock_menu_pins_moves_and_handles_several_windows() {
             });
         };
         right_click(&server, (fx, fy));
-        let rows = menu_rows(&mut rt, 3);
+        let rows = menu_rows(&mut rt);
         assert_eq!(
             rows,
             vec![
@@ -777,9 +837,8 @@ fn the_dock_menu_pins_moves_and_handles_several_windows() {
                 Action::Close(vec![two.clone()]),
                 Action::Activate(one.clone()),
                 Action::Close(vec![one.clone()]),
-                Action::ShowAll(two.clone()),
                 Action::Unpin(foot),
-                Action::Move(foot, 1),
+                Action::Submenu,
                 Action::Close(vec![two.clone(), one.clone()]),
                 Action::ForceQuit(vec![two.clone(), one.clone()]),
             ],
@@ -826,39 +885,49 @@ fn the_dock_menu_pins_moves_and_handles_several_windows() {
         });
         assert!(!saved.exists(), "an unpinned move saves nothing");
         assert_eq!(rt.app().apps.pinned, vec![foot]);
-        // Its menu's Move right puts it back (fourth surface).
+        // Its menu's Move right puts it back.
         let (_, ox, oy) = tile(&rt, &Item::App(other), (800, 600));
         right_click(&server, (ox, oy));
-        let rows = menu_rows(&mut rt, 4);
+        let rows = menu_rows(&mut rt);
         assert_eq!(
             rows,
             vec![
                 Action::NewWindow(other),
                 Action::Pin(other),
-                Action::Move(other, 1),
-                // A single window: to the empty workspace after it (W2).
-                Action::MoveToWorkspace(three.clone(), 1),
+                Action::Submenu,
                 Action::Close(vec![three.clone()]),
                 Action::ForceQuit(vec![three.clone()]),
             ]
         );
-        choose(&mut rt, &server, Action::Move(other, 1));
+        assert_eq!(
+            open_submenu(&mut rt, &server),
+            vec![
+                // To the empty workspace after its own, or along the dock.
+                Action::MoveToWorkspace(vec![three.clone()], 1),
+                Action::Move(other, 1),
+            ]
+        );
+        // Escape closes the submenu only.
+        tap(&server, super::harness::keys::ESC);
+        pump(&mut rt, "the submenu closed", |rt| {
+            rt.app_mut().submenu_for_tests().is_none()
+        });
+        assert!(rt.app().menu.is_some());
+        choose_in_submenu(&mut rt, &server, Action::Move(other, 1));
         pump(&mut rt, "moved back", |rt| {
             rt.app().dock().app_tiles() == vec![Item::App(foot), Item::App(other)]
         });
 
-        // Pin it from its menu (fifth surface); it keeps its place.
+        // Pin it from its menu; it keeps its place.
         let (_, ox, oy) = tile(&rt, &Item::App(other), (800, 600));
         right_click(&server, (ox, oy));
-        let rows = menu_rows(&mut rt, 5);
+        let rows = menu_rows(&mut rt);
         assert_eq!(
             rows,
             vec![
                 Action::NewWindow(other),
                 Action::Pin(other),
-                Action::Move(other, -1),
-                // A single window: to the empty workspace after it (W2).
-                Action::MoveToWorkspace(three.clone(), 1),
+                Action::Submenu,
                 Action::Close(vec![three.clone()]),
                 Action::ForceQuit(vec![three.clone()]),
             ]
@@ -915,21 +984,20 @@ fn the_dock_menu_pins_moves_and_handles_several_windows() {
             "org.example.Other.desktop\nfoot.desktop\n"
         );
 
-        // Move left from the terminal's menu puts it back first (sixth surface).
+        // Move left from the terminal's menu puts it back first.
         let (_, fx, fy) = tile(&rt, &Item::App(foot), (800, 600));
         right_click(&server, (fx, fy));
-        let rows = menu_rows(&mut rt, 6);
-        assert!(rows.contains(&Action::Move(foot, -1)), "Move left");
-        assert!(!rows.contains(&Action::Move(foot, 1)), "already last");
-        choose(&mut rt, &server, Action::Move(foot, -1));
+        let rows = menu_rows(&mut rt);
+        assert!(rows.contains(&Action::Submenu));
+        choose_in_submenu(&mut rt, &server, Action::Move(foot, -1));
         pump(&mut rt, "moved left", |rt| {
             rt.app().apps.pinned == vec![foot, other]
         });
 
-        // A press outside the menu closes it and reaches nothing (seventh surface).
+        // A press outside the menu closes it and reaches nothing.
         let (_, fx, fy) = tile(&rt, &Item::App(foot), (800, 600));
         right_click(&server, (fx, fy));
-        menu_rows(&mut rt, 7);
+        menu_rows(&mut rt);
         server.on_server(|h| {
             h.pointer_to(20.0, 20.0);
             h.button(BTN_LEFT, ButtonState::Pressed);
@@ -946,13 +1014,13 @@ fn the_dock_menu_pins_moves_and_handles_several_windows() {
             );
         }
 
-        // Escape closes it (eighth); Close all windows asks both terminals (ninth).
+        // Escape closes it; Close all windows asks both terminals.
         right_click(&server, (fx, fy));
-        menu_rows(&mut rt, 8);
+        menu_rows(&mut rt);
         tap(&server, 1);
         pump(&mut rt, "closed by Escape", |rt| rt.app().menu.is_none());
         right_click(&server, (fx, fy));
-        let rows = menu_rows(&mut rt, 9);
+        let rows = menu_rows(&mut rt);
         // The row before the last: Force quit.
         let all = rows[rows.len() - 2].clone();
         assert!(matches!(&all, Action::Close(ids) if ids.len() == 2));
@@ -968,32 +1036,12 @@ fn the_dock_menu_pins_moves_and_handles_several_windows() {
         c3.roundtrip();
         assert!(!c3.events.close_requested, "not the other app's window");
 
-        // Show all windows (tenth): the menu closes and sash-wm's switcher shows the
-        // terminal's two windows and stays; Esc ends it.
-        right_click(&server, (fx, fy));
-        let rows = menu_rows(&mut rt, 10);
-        let show_all = rows
-            .iter()
-            .find(|a| matches!(a, Action::ShowAll(_)))
-            .cloned()
-            .expect("Show all windows");
-        choose(&mut rt, &server, show_all);
-        pump(&mut rt, "the menu closed by Show all", |rt| {
-            rt.app().menu.is_none()
-        });
-        server.on_server(|h| {
-            h.run_until("the switcher", |h| h.server.state.switcher.is_open());
-            assert!(h.server.state.switcher.sticky(), "it stays without Alt");
-            h.chord(&[super::harness::keys::ESC]);
-            assert!(!h.server.state.switcher.is_open());
-        });
         // Delete (evdev KEY_DELETE) on window one's row asks only that window to close.
         const DELETE: u32 = 111;
         c1.events.close_requested = false;
         c2.events.close_requested = false;
-        // (The switcher's panel was surface 11.)
         right_click(&server, (fx, fy));
-        menu_rows(&mut rt, 12);
+        menu_rows(&mut rt);
         focus_row(&mut rt, &server, Action::Activate(one.clone()));
         tap(&server, DELETE);
         pump(&mut rt, "the menu closed by Delete", |rt| {
@@ -1019,7 +1067,7 @@ fn the_dock_menu_pins_moves_and_handles_several_windows() {
 #[test]
 fn the_launcher_menu_unpins_an_app() {
     use super::harness::keys::{ALT, SPACE, TAB};
-    use sash_shell::menu::Action;
+    use sash_shell::menu::{Action, Here};
     const MENU_KEY: u32 = 127;
     let mut harness = Harness::new();
     harness.server.state.set_layout_area((1600, 1000).into());
@@ -1040,9 +1088,17 @@ fn the_launcher_menu_unpins_an_app() {
         tap(&server, TAB);
         tap(&server, TAB);
         tap(&server, MENU_KEY);
-        let rows = menu_rows(&mut rt, 4);
-        assert_eq!(rows, vec![Action::Launch(foot), Action::Unpin(foot)]);
-        pick(&server, 1);
+        let rows = menu_rows(&mut rt);
+        assert_eq!(
+            rows,
+            vec![
+                Action::Launch(foot),
+                Action::Here(foot, Here::Unpin),
+                Action::Unpin(foot),
+                Action::Here(foot, Here::About)
+            ]
+        );
+        choose(&mut rt, &server, Action::Unpin(foot));
         pump(&mut rt, "unpinned", |rt| rt.app().apps.pinned.is_empty());
         assert!(rt.app().launcher_open, "the launcher stays open");
         assert!(
@@ -1161,6 +1217,31 @@ fn banners(h: &mut Harness) -> Vec<crate::layout::Rect> {
     rects
 }
 
+/// The centre of the newest toast's control called `name`, on the output (its card at
+/// `card`).
+fn toast_control(rt: &Runtime<Shell>, card: crate::layout::Rect, name: &str) -> (f64, f64) {
+    use sash_shell::notifications::banner::SHADOW;
+    let ui = rt.app().newest_banner().expect("a toast");
+    let id = ui
+        .semantics()
+        .iter()
+        .find(|s| {
+            s.focusable
+                && match &s.name {
+                    Some(sash_ui::Text::Own(n)) => n == name,
+                    Some(sash_ui::Text::Client(n)) => *n == sash_text::ClientText::from(name),
+                    None => false,
+                }
+        })
+        .map(|s| s.id)
+        .unwrap_or_else(|| panic!("no {name}"));
+    let r = ui.tree().get(id).unwrap().rect();
+    (
+        f64::from(card.x - SHADOW.left + r.x) + f64::from(r.w) / 2.0,
+        f64::from(card.y - SHADOW.top + r.y) + f64::from(r.h) / 2.0,
+    )
+}
+
 /// The banners once `done` holds for them: the shell and the compositor take turns
 /// (the shell draws and commits, the compositor maps and places).
 fn banners_when(
@@ -1193,7 +1274,7 @@ fn banners_when(
     }
 }
 
-/// Notifications (B4a, CLAUDE.md "Notifications"; mockup 58, owner 2026-12-20): a toast
+/// Notifications (B4a, CLAUDE.md "Notifications"; design 81, owner 2026-12-20): a toast
 /// per notification on the top layer, its card 21 from the top and right, 377 wide,
 /// newest at the top and the others moved down 13 apart; the close button dismisses
 /// (reason 2); an action sends an
@@ -1247,12 +1328,18 @@ fn notifications_show_as_banners_stack_and_close() {
         });
         let top = rects[0];
 
-        // The close button of the top card (21 x 21, 10 from its top right corner).
+        // Pointed at, the time of the top card is its close button (21 x 21, 13 in).
         server.on_server(move |h| {
             h.pointer_to(
-                f64::from(top.x + top.w - 10 - 10),
-                f64::from(top.y + 10 + 10),
+                f64::from(top.x + top.w - 13 - 10),
+                f64::from(top.y + 13 + 9),
             );
+        });
+        let t = Instant::now();
+        while t.elapsed() < Duration::from_millis(100) {
+            rt.dispatch(Some(Duration::from_millis(5))).expect("shell");
+        }
+        server.on_server(move |h| {
             h.button(BTN_LEFT, ButtonState::Pressed);
             h.button(BTN_LEFT, ButtonState::Released);
         });
@@ -1267,16 +1354,13 @@ fn notifications_show_as_banners_stack_and_close() {
         }
         assert_eq!(signals, vec![Signal::Closed(second, Reason::Dismissed)]);
 
-        // Reply: the second of two buttons sharing the row (Open, Reply), 34 high.
+        // Its Reply button.
         let rect = banners_when(&mut rt, &server, "one banner, back at the top", |r| {
             r.len() == 1 && r[0].y == 21
         })[0];
+        let (x, y) = toast_control(&rt, rect, "Reply");
         server.on_server(move |h| {
-            let half = (377 - 2 * 13 - 8) / 2;
-            h.pointer_to(
-                f64::from(rect.x + 13 + half + 8 + half / 2),
-                f64::from(rect.y + rect.h - 13 - 17),
-            );
+            h.pointer_to(x, y);
             h.button(BTN_LEFT, ButtonState::Pressed);
             h.button(BTN_LEFT, ButtonState::Released);
         });
@@ -1353,7 +1437,7 @@ fn notifications_show_as_banners_stack_and_close() {
     });
 }
 
-/// An inline reply (KDE's, mockup 58; owner 2026-12-20): Reply puts a field in the
+/// An inline reply (KDE's, design 81; owner 2026-12-20): Reply puts a field in the
 /// buttons' place and the toast takes the keyboard (exclusively) only then; typed text
 /// goes to the field, Enter sends NotificationReplied to the app and closes the toast,
 /// and the keyboard returns. A press on the toast's shadow reaches nothing of it (the
@@ -1403,12 +1487,10 @@ fn an_inline_reply_takes_the_keyboard_only_while_writing() {
         holds(&mut rt, false);
         assert_eq!(rt.app().banner_surfaces().len(), 1);
         assert!(feed.signals().is_empty());
-        // Reply, the only button (the whole width, 13 from the card's bottom).
+        // Reply, the only button.
+        let (x, y) = toast_control(&rt, rect, "Reply");
         server.on_server(move |h| {
-            h.pointer_to(
-                f64::from(rect.x + rect.w / 2),
-                f64::from(rect.y + rect.h - 13 - 17),
-            );
+            h.pointer_to(x, y);
             h.button(BTN_LEFT, ButtonState::Pressed);
             h.button(BTN_LEFT, ButtonState::Released);
         });
@@ -1446,7 +1528,7 @@ fn an_inline_reply_takes_the_keyboard_only_while_writing() {
     });
 }
 
-/// Now playing (mockup 58; owner 2026-12-20): a new track while a player plays shows
+/// Now playing (design 81; owner 2026-12-20): a new track while a player plays shows
 /// one toast (none for what played when the shell started), a quick skip changes it in
 /// place, it is never listed, the player's own toast for that track is dropped, and its
 /// Pause calls the player.
@@ -1497,7 +1579,7 @@ fn a_new_track_shows_one_now_playing_toast() {
         );
         player.set(Some(track("Two")));
         let rect = banners_when(&mut rt, &server, "the toast", |r| r.len() == 1)[0];
-        assert_eq!(rect.h, 81, "one row: 13 + 55 + 13");
+        assert_eq!(rect.h, 73, "one row: 13 + 47 + 13");
         player.set(Some(track("Three")));
         settle(&mut rt);
         assert_eq!(rt.app().banner_surfaces().len(), 1, "changed in place");
@@ -1514,10 +1596,62 @@ fn a_new_track_shows_one_now_playing_toast() {
         }
         assert_eq!(signals, vec![Signal::Closed(id, Reason::Expired)]);
         assert_eq!(rt.app().banner_surfaces().len(), 1);
-        // Pause: the second control (the cover 55, the names 168, then three of 34).
+        // The app's own toast first, under its program's name, then the player's news
+        // (owner, 2026-12-23: two toasts at every song): it never shows.
+        let mut four = track("Four");
+        four.desktop = Some("music-bin".into());
+        let mut five = four.clone();
+        five.title = "Five".into();
+        player.set(Some(four));
+        settle(&mut rt);
+        let mut own = notification("Now playing", &[], 0);
+        own.app_name = "music-bin".into();
+        own.body = "The Band - Five".into();
+        let id = feed.notify(0, own);
+        let t = Instant::now();
+        while t.elapsed() < Duration::from_millis(100) {
+            rt.dispatch(Some(Duration::from_millis(5))).expect("shell");
+        }
+        assert!(rt.app().center.note(id).is_none(), "held");
+        player.set(Some(five.clone()));
+        settle(&mut rt);
+        settle(&mut rt);
+        assert!(rt.app().center.note(id).is_none(), "never shown");
+        assert_eq!(
+            feed.signals(),
+            vec![Signal::Closed(id, Reason::Expired)],
+            "answered"
+        );
+        assert_eq!(rt.app().banner_surfaces().len(), 1);
+        // The player's news much later: what shows goes then.
+        let mut own = notification("Six", &[], 0);
+        own.app_name = "music-bin".into();
+        let id = feed.notify(0, own);
+        pump(&mut rt, "shown after the wait", |rt| {
+            rt.app().banner_surfaces().len() == 2
+        });
+        five.title = "Six".into();
+        player.set(Some(five));
+        pump(&mut rt, "one toast again", |rt| {
+            rt.app().banner_surfaces().len() == 1
+        });
+        assert_eq!(feed.signals(), vec![Signal::Closed(id, Reason::Expired)]);
+        // Something else from the same app still shows; it goes before the click below.
+        let mut other = notification("Six was added to Favourites", &[], 0);
+        other.app_name = "music-bin".into();
+        let id = feed.notify(0, other);
+        pump(&mut rt, "another note", |rt| {
+            rt.app().banner_surfaces().len() == 2
+        });
+        feed.close(id);
+        pump(&mut rt, "the other note gone", |rt| {
+            rt.app().banner_surfaces().len() == 1
+        });
+        feed.signals();
+        // Pause: the second control.
+        let (x, y) = toast_control(&rt, rect, "Pause");
         server.on_server(move |h| {
-            let x = rect.x + 13 + 55 + 13 + 168 + 13 + 34 + 17;
-            h.pointer_to(f64::from(x), f64::from(rect.y + 81 / 2));
+            h.pointer_to(x, y);
             h.button(BTN_LEFT, ButtonState::Pressed);
             h.button(BTN_LEFT, ButtonState::Released);
         });
@@ -1534,6 +1668,151 @@ fn a_new_track_shows_one_now_playing_toast() {
             rt.app().banner_surfaces().len()
         );
         assert_eq!(rt.app().banner_surfaces().len(), 1, "the toast stays");
+    });
+}
+
+/// Sounds (owner, 2026-12-24: pops at random): one for a toast that is really on the
+/// screen, one for several that come together; none for Now playing, a player's own
+/// toast (a browser's messages keep theirs), one its app closes at once, or anything
+/// while the screen is locked. A stand-in counts; a shell not given sounds has none.
+#[test]
+fn only_toasts_on_the_screen_sound_and_songs_never() {
+    use sash_shell::{
+        notifications::{Why, server::Notifications},
+        shell::LockPhase,
+        system::media::{Media, NowPlaying},
+    };
+    let mut harness = Harness::new();
+    harness.server.state.set_layout_area((1600, 1100).into());
+    let stream = harness.server.state.privileged_connection_for_tests();
+    harness.run_with_remote(move |server| {
+        let (n, feed) = Notifications::for_tests();
+        let (media, player) = Media::for_tests();
+        let heard = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let kept = heard.clone();
+        let entry = |id: &str, name: &str, categories: &str| {
+            let text = format!(
+                "[Desktop Entry]\nType=Application\nName={name}\nExec=/bin/true\n\
+                 Categories={categories}\n"
+            );
+            desktop::parse(text.as_bytes(), id, "", None).expect("entry")
+        };
+        let apps = Apps::from_entries(vec![
+            entry("music-bin.desktop", "Music", "AudioVideo;Audio;"),
+            entry("browser.desktop", "Browser", "Network;WebBrowser;"),
+        ]);
+        let shell = Shell::new(apps, None);
+        assert!(!shell.has_sounds(), "main.rs only gives it the real ones");
+        let shell = shell
+            .with_notifications(Some(n))
+            .with_media(Some(media))
+            .with_sounds(Some(Box::new(move |note| {
+                kept.borrow_mut().push(note.id);
+                Some(Why::NewToast)
+            })));
+        let mut rt = Runtime::connect(stream, shell, |s, ctl| s.start(ctl)).expect("the shell");
+        pump(&mut rt, "the dock", |rt| rt.size(2).is_some());
+        let run = |rt: &mut Runtime<Shell>, ms: u64| {
+            let t = Instant::now();
+            while t.elapsed() < Duration::from_millis(ms) {
+                rt.dispatch(Some(Duration::from_millis(5))).expect("shell");
+            }
+        };
+        let named = |app: &str, summary: &str| {
+            let mut r = notification(summary, &[], 0);
+            r.app_name = app.into();
+            r
+        };
+        let heard = || std::mem::take(&mut *heard.borrow_mut());
+
+        // A plain one: once, and not again for an update in place.
+        let a = feed.notify(0, notification("A", &[], 0));
+        run(&mut rt, 500);
+        assert_eq!(heard(), vec![a]);
+        feed.notify(a, notification("A", &[], 0));
+        run(&mut rt, 300);
+        assert_eq!(heard(), Vec::<u32>::new(), "an update");
+        // Two together: one sound.
+        let b = feed.notify(0, notification("B", &[], 0));
+        let c = feed.notify(0, notification("C", &[], 0));
+        run(&mut rt, 500);
+        assert_eq!(heard().len(), 1, "one sound for a group");
+        for id in [a, b, c] {
+            feed.close(id);
+        }
+        pump(&mut rt, "all closed", |rt| {
+            rt.app().banner_surfaces().is_empty()
+        });
+        // Closed by its app as soon as it is drawn.
+        let d = feed.notify(0, notification("D", &[], 0));
+        pump(&mut rt, "it is drawn", |rt| {
+            let shown = rt.app().banner_surfaces();
+            shown.first().is_some_and(|s| rt.size(*s).is_some())
+        });
+        // A turn or two more, well inside the 100 ms.
+        run(&mut rt, 15);
+        feed.close(d);
+        run(&mut rt, 300);
+        assert_eq!(heard(), Vec::<u32>::new(), "closed at once");
+
+        // Songs: the Now playing toast, and the player's own that names no known song.
+        let track = |app: &str, title: &str| NowPlaying {
+            key: 1,
+            player: app.into(),
+            desktop: Some(app.into()),
+            title: title.into(),
+            artist: "The Band".into(),
+            length: None,
+            position: Duration::ZERO,
+            read_at: Instant::now(),
+            rate: 1.0,
+            playing: true,
+            can_previous: true,
+            can_next: true,
+            can_play_pause: true,
+            art: None,
+        };
+        player.set(Some(track("music-bin", "One")));
+        run(&mut rt, 200);
+        player.set(Some(track("music-bin", "Two")));
+        pump(&mut rt, "Now playing", |rt| {
+            rt.app().banner_surfaces().len() == 1
+        });
+        run(&mut rt, 300);
+        assert_eq!(heard(), Vec::<u32>::new(), "a new song");
+        let own = feed.notify(0, named("music-bin", "Up next: Three"));
+        pump(&mut rt, "the player's own", |rt| {
+            rt.app().banner_surfaces().len() == 2
+        });
+        run(&mut rt, 300);
+        assert_eq!(heard(), Vec::<u32>::new(), "the player's own toast");
+        // A critical one from it does.
+        let mut fault = named("music-bin", "No sound card");
+        fault.hints.insert("urgency".into(), 2u8.into());
+        let fault = feed.notify(0, fault);
+        run(&mut rt, 500);
+        assert_eq!(heard(), vec![fault], "critical");
+        // A browser that plays is a player too; its messages still sound.
+        player.set(Some(track("browser", "A video")));
+        run(&mut rt, 200);
+        let message = feed.notify(0, named("browser", "New message"));
+        run(&mut rt, 800);
+        assert_eq!(heard(), vec![message], "a browser's message");
+        for id in [own, fault, message] {
+            feed.close(id);
+        }
+        run(&mut rt, 200);
+
+        // Locked: the lock screen shows a count, no toast.
+        server.on_server(|h| {
+            h.chord(&[super::harness::keys::ALT, super::harness::keys::L]);
+        });
+        pump(&mut rt, "locked", |rt| {
+            rt.app().lock_phase() == LockPhase::Locked
+        });
+        feed.notify(0, notification("E", &[], 0));
+        run(&mut rt, 500);
+        assert_eq!(heard(), Vec::<u32>::new(), "locked");
     });
 }
 
@@ -1631,7 +1910,12 @@ fn popover_focus(rt: &Runtime<Shell>) -> Option<String> {
 
 /// Presses `key` until the popover's focus is `name` (a key sent before the popover
 /// holds the keyboard is sent again), at most 12 times.
-fn popover_reach(rt: &mut Runtime<Shell>, server: &super::harness::Remote, key: u32, name: &str) {
+pub(super) fn popover_reach(
+    rt: &mut Runtime<Shell>,
+    server: &super::harness::Remote,
+    key: u32,
+    name: &str,
+) {
     for _ in 0..12 {
         if popover_focus(rt).as_deref() == Some(name) {
             return;
@@ -1646,9 +1930,9 @@ fn popover_reach(rt: &mut Runtime<Shell>, server: &super::harness::Remote, key: 
     panic!("{name} not reached: {:?}", popover_focus(rt));
 }
 
-/// The calendar's list end to end (B4b; mockup 58): two notifications with banners; the
+/// The clock panel's list end to end (B4b; design 81): two notifications with banners; the
 /// clock opens the calendar, which lists both; a card's Clear (reached by Tab) closes one
-/// (the app hears reason 2) and takes its banner away; Clear all closes the rest.
+/// (the app hears reason 2) and takes its banner away; Clear closes the rest.
 #[test]
 fn the_calendar_lists_notifications_and_closes_them() {
     use sash_shell::notifications::{Reason, Signal, server::Notifications};
@@ -1662,7 +1946,9 @@ fn the_calendar_lists_notifications_and_closes_them() {
         pump(&mut rt, "the dock", |rt| rt.size(2).is_some());
         let first = feed.notify(0, notification("Lunch", &[], 0));
         let second = feed.notify(0, notification("Build done", &[], 0));
-        pump(&mut rt, "two banners", |rt| rt.app().banner_surfaces().len() == 2);
+        pump(&mut rt, "two banners", |rt| {
+            rt.app().banner_surfaces().len() == 2
+        });
 
         // The clock (found by its name) opens the calendar.
         let (x, y) = {
@@ -1670,27 +1956,31 @@ fn the_calendar_lists_notifications_and_closes_them() {
             let clock = dock
                 .semantics()
                 .iter()
-                .find(|s| matches!(&s.name, Some(sash_ui::Text::Own(n)) if n == "Clock: calendar"))
+                .find(
+                    |s| matches!(&s.name, Some(sash_ui::Text::Own(n)) if n.starts_with("Clock: ")),
+                )
                 .map(|s| s.id)
                 .expect("the clock");
             let r = dock.tree().get(clock).unwrap().rect();
             let width = dock.tree().get(dock.root()).unwrap().rect().w;
             let left = (1600 - width) / 2;
             let top = 1100 - dock::MARGIN - dock::HEIGHT;
-            (f64::from(left + r.x + r.w / 2), f64::from(top + r.y + r.h / 2))
+            (
+                f64::from(left + r.x + r.w / 2),
+                f64::from(top + r.y + r.h / 2),
+            )
         };
         server.on_server(move |h| {
             h.pointer_to(x, y);
             h.button(BTN_LEFT, ButtonState::Pressed);
             h.button(BTN_LEFT, ButtonState::Released);
         });
+        // What the panel lists, while it is open.
         let closes = |rt: &Runtime<Shell>| {
-            rt.app().popover.as_ref().map_or(0, |p| {
-                p.ui.semantics()
-                    .iter()
-                    .filter(|s| matches!(&s.name, Some(sash_ui::Text::Own(n)) if n == "Clear notification"))
-                    .count()
-            })
+            rt.app()
+                .popover
+                .as_ref()
+                .map_or(0, |_| rt.app().center.list().count())
         };
         pump(&mut rt, "the calendar with two notifications", |rt| {
             rt.app()
@@ -1700,22 +1990,28 @@ fn the_calendar_lists_notifications_and_closes_them() {
                 && closes(rt) == 2
         });
 
-        // Tab reaches Clear all, then the first card's Clear (the newest's), Enter.
+        // Tab reaches Clear, then the first row's Clear notification (the newest's), Enter.
         use super::harness::keys::{ENTER, TAB};
-        popover_reach(&mut rt, &server, TAB, "Clear all");
+        popover_reach(&mut rt, &server, TAB, "Clear");
         popover_reach(&mut rt, &server, TAB, "Clear notification");
         tap(&server, ENTER);
         pump(&mut rt, "one left", |rt| {
             closes(rt) == 1 && rt.app().banner_surfaces().len() == 1
         });
-        assert_eq!(feed.signals(), vec![Signal::Closed(second, Reason::Dismissed)]);
+        assert_eq!(
+            feed.signals(),
+            vec![Signal::Closed(second, Reason::Dismissed)]
+        );
 
-        popover_reach(&mut rt, &server, TAB, "Clear all");
+        popover_reach(&mut rt, &server, TAB, "Clear");
         tap(&server, ENTER);
         pump(&mut rt, "none left", |rt| {
             closes(rt) == 0 && rt.app().banner_surfaces().is_empty()
         });
-        assert_eq!(feed.signals(), vec![Signal::Closed(first, Reason::Dismissed)]);
+        assert_eq!(
+            feed.signals(),
+            vec![Signal::Closed(first, Reason::Dismissed)]
+        );
         assert!(rt.app().popover.is_some(), "the calendar stays open");
     });
 }
@@ -1755,8 +2051,8 @@ fn in_popup(rt: &Runtime<Shell>, key: u64, output: (i32, i32)) -> (f64, f64) {
     let popup = rt.app().tray_popup().expect("the popup");
     let r = popup.rect(key).expect("the cell");
     let [_, _, bottom, left] = rt.app().tray_popup_margins();
-    // Above the dock's zone (110).
-    let top = output.1 - 110 - bottom - popup.size().1 as i32;
+    // Above the dock's zone (94).
+    let top = output.1 - 94 - bottom - popup.size().1 as i32;
     (
         f64::from(left + r.x + r.w / 2),
         f64::from(top + r.y + r.h / 2),
@@ -2078,7 +2374,7 @@ fn tray_icons_are_dragged_between_the_popup_and_the_dock() {
         hold(&mut rt, from, to);
         assert_eq!(tray_keys(&rt), [1, 2, 3], "only a gap while it is held");
         let icons = rt.app().dock().tray_rects().0;
-        assert_eq!(icons[1].1.x - icons[0].1.right(), 37, "a gap of 21");
+        assert_eq!(icons[1].1.x - icons[0].1.right(), 47, "a gap of 21");
         assert_eq!(
             rt.app().tray_popup().unwrap().keys(),
             [Some(4), None, Some(6)],
@@ -2175,7 +2471,7 @@ fn entry(
 /// Tray menus (T2; CLAUDE.md, "The tray"): a right click asks for the item's menu and
 /// shows it in the dock's menu style; a submenu replaces the rows, with Back first; a
 /// chosen entry gets sash-wm's token, then "clicked"; an item with no Activate (an
-/// AppIndicator) opens its menu on a left click; an item that is a menu too.
+/// AppMark) opens its menu on a left click; an item that is a menu too.
 #[test]
 fn tray_menus_open_go_into_submenus_and_click_with_a_token() {
     use crate::seat::BTN_RIGHT;
@@ -2303,6 +2599,7 @@ fn tray_menus_open_go_into_submenus_and_click_with_a_token() {
             other => panic!("{other:?}"),
         }
         pump(&mut rt, "the menu closed", |rt| rt.app().menu.is_none());
+        popups_left(&mut rt, &server, 0);
 
         // A left click on an item with no Activate: Activate, then its menu.
         let (x, y) = at(&rt, 0);
@@ -2370,9 +2667,9 @@ fn dark_mode_in_quick_settings_is_the_appearance_everywhere() {
         }
 
         // The dock's volume button opens quick settings (once Settings' window is in
-        // the dock's workspaces: its + chip widens the dock).
+        // the dock's workspaces: its tile widens the dock).
         let deadline = Instant::now() + super::harness::WAIT;
-        while rt.app().dock().workspace_chips().len() != 2 {
+        while rt.app().windows.len() != 1 {
             assert!(Instant::now() < deadline, "Settings' window");
             both(&mut rt, &mut settings);
         }
@@ -2420,9 +2717,9 @@ fn dark_mode_in_quick_settings_is_the_appearance_everywhere() {
         assert!(opened, "quick settings opens from the status button");
 
         // Automatic means dark: the switch is on; Enter turns it off (light).
-        use super::harness::keys::{DOWN, ENTER, TAB};
+        use super::harness::keys::{ENTER, RIGHT, TAB};
         popover_reach(&mut rt, &server, TAB, "Do not disturb");
-        popover_reach(&mut rt, &server, DOWN, "Dark mode");
+        popover_reach(&mut rt, &server, RIGHT, "Dark mode");
         for (want, theme) in [
             ("light", sash_theme::Appearance::Light),
             ("dark", sash_theme::Appearance::Dark),
@@ -3030,28 +3327,24 @@ fn workspaces_in_the_dock_and_the_switcher() {
         let mut d = TestClient::connect(&socket);
         let _v = d.create_window_titled("another", "org.example.Other");
         server.pointer_over_focused();
-        pump(&mut rt, "the capsule", |rt| {
-            rt.app().dock().workspace_chips() == [(0, true), (1, false)]
-        });
+        // One workspace in use: no numbers yet.
+        assert_eq!(rt.app().dock().workspace_chips(), []);
         let wide = rt.app_mut().dock_mut().size();
         pump(&mut rt, "the dock's surface at the dock's width", |rt| {
             rt.size(2) == Some(wide)
         });
-        // The terminal to workspace 2: its tile's dot goes hollow.
+        // The terminal to workspace 2: its tile's mark dims.
         server.on_server(|h| {
             h.server.state.focus_window(WindowId(1));
             h.chord(&[ALT, SHIFT, TWO]);
         });
         let term = Item::App(rt.app().apps.pinned[0]);
-        pump(&mut rt, "the hollow dot", |rt| {
+        pump(&mut rt, "the dim mark", |rt| {
             let (node, _, _) = tile(rt, &term, (800, 600));
-            indicator(rt, node) == Indicator::Elsewhere
+            mark(rt, node) == Some(Mark::Hidden)
         });
-        assert_eq!(
-            rt.app().dock().workspace_chips(),
-            [(0, true), (1, false), (2, false)]
-        );
-        // A click on chip 2 shows workspace 2; the terminal is focused there (the pill).
+        assert_eq!(rt.app().dock().workspace_chips(), [(0, true), (1, false)]);
+        // A click on chip 2 shows workspace 2; the terminal is focused there.
         // (Once the dock's surface has its new size: a chip more, a wider dock.)
         // Under a loaded machine the surface's new buffer can trail its configure, so
         // the click is tried again (each time where the chip is then); the chip's own
@@ -3080,9 +3373,9 @@ fn workspaces_in_the_dock_and_the_switcher() {
         }
         assert!(shown, "workspace 2 shown");
         server.on_server(|h| assert_eq!(h.server.state.windows.layout.active(), 1));
-        pump(&mut rt, "the pill", |rt| {
+        pump(&mut rt, "the long mark", |rt| {
             let (node, _, _) = tile(rt, &term, (800, 600));
-            indicator(rt, node) == Indicator::Pill
+            mark(rt, node) == Some(Mark::Front)
         });
 
         // Super+Tab held: the real panel reports a card for each of the 3 workspaces.

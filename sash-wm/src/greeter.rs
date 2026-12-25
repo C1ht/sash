@@ -24,6 +24,12 @@
 //!   shell's backoff; MAX_STARTS starts within WINDOW (shell_process.rs) and sash-wm
 //!   exits with an error, so the console takes over instead of a blank screen with
 //!   every key off;
+//! - with SASH_DM_STAY=1 (sash-dm can start a session while the login screen is still in
+//!   front) stays after that exit instead: its last picture is kept, never drawn again,
+//!   and it holds nothing of the daemon's socket, starts nothing, serves no client and
+//!   gives input to nobody (only the VT switch keys work). It ends on sash-dm's SIGTERM,
+//!   or after STAY by itself. sash-dm decides alone what happens meanwhile: sash-wm is
+//!   told nothing and says nothing;
 //! - exits, without an error and with the console restored, when the daemon's end
 //!   closes: nobody could log in any more.
 
@@ -36,11 +42,12 @@ use std::{
 
 use nix::fcntl::{FcntlArg, FdFlag, fcntl};
 use smithay::reexports::calloop::{
-    Interest, Mode, PostAction,
+    Interest, Mode, PostAction, RegistrationToken,
     channel::{self, Channel, Event, Sender},
     generic::Generic,
     timer::{TimeoutAction, Timer},
 };
+use smithay::reexports::wayland_server::backend::DisconnectReason;
 
 use crate::{
     display_mode::{PRIMARY_KEY, per_output_key},
@@ -60,6 +67,14 @@ pub const DAEMON_FD: &str = "SASH_DM_FD";
 
 /// How long sash-greeter has to end by itself once the daemon's end closed.
 const DAEMON_GONE_WAIT: Duration = Duration::from_secs(2);
+
+/// Set to 1 by sash-dm: the login screen stays after sash-greeter's exit with 0. Passed
+/// on to sash-greeter, which then leaves its picture as it is.
+pub const STAY_ENV: &str = "SASH_DM_STAY";
+
+/// The longest the login screen stays once sash-greeter ended (PROPOSAL): more than
+/// sash-dm's own deadlines together, so it only counts when sash-dm does not end it.
+pub const STAY: Duration = Duration::from_secs(13);
 
 /// The plain settings sash-greeter may set, the chosen user's (owner, 2026-12-22 and
 /// 2026-12-23), each with the key it is applied through (`Sash::apply_setting` treats
@@ -104,6 +119,15 @@ pub fn take_daemon_socket(greeter: bool) -> Result<Option<OwnedFd>, String> {
         return Ok(None);
     }
     open_daemon_socket(&value).map(Some)
+}
+
+/// Whether SASH_DM_STAY asks the login screen to stay (main, before any thread). The
+/// variable is removed in every mode, and counts in greeter mode only.
+pub fn take_stay(greeter: bool) -> bool {
+    let set = std::env::var_os(STAY_ENV).is_some_and(|v| v == "1");
+    // SAFETY: main calls this before it starts any thread.
+    unsafe { std::env::remove_var(STAY_ENV) };
+    greeter && set
 }
 
 /// The descriptor `value` names: a plain number above 2 that is an open socket. It is
@@ -153,11 +177,17 @@ pub struct Greeter {
     backoff: ShellProcess,
     /// A restart is scheduled.
     pending: bool,
-    /// sash-greeter exited with 0: a session starts; sash-wm is stopping.
+    /// sash-greeter exited with 0: a session starts; sash-wm is stopping, or stays.
     pub done: bool,
+    /// sash-wm stays after that (SASH_DM_STAY).
+    stays: bool,
+    /// The login screen has been drawn (`keeps_picture`).
+    shown: bool,
     /// The socket to the daemon, for every start of sash-greeter (None: a nested look at
     /// the login screen).
     socket: Option<OwnedFd>,
+    /// The watch on its other end (`watch_daemon`), which holds a copy of it.
+    watch: Option<RegistrationToken>,
     /// The daemon's end closed: sash-wm is stopping, sash-greeter is not started again.
     daemon_gone: bool,
     /// Settings asked for since the last event loop pass, applied together after it: at
@@ -184,9 +214,7 @@ impl Sash {
         // No settings file: nothing is read, and `save_settings` has no path.
         self.settings.path = None;
         self.settings.values = Default::default();
-        for key in crate::settings::KEYS {
-            self.apply_setting(key);
-        }
+        self.apply_every_setting();
         let (exited, events): (Sender<Exit>, Channel<Exit>) = channel::channel();
         let inserted = self.loop_handle.insert_source(events, |event, _, server| {
             if let Event::Msg((pid, success)) = event {
@@ -197,19 +225,45 @@ impl Sash {
             tracing::warn!(%err, "cannot watch the greeter's exit");
         }
         self.trust.exited = Some(exited);
-        if let Some(socket) = &socket {
-            self.watch_daemon(socket);
-        }
+        let watch = socket.as_ref().and_then(|s| self.watch_daemon(s));
         self.greeter = Some(Greeter {
             socket,
+            watch,
             ..Greeter::default()
         });
         tracing::info!("greeter mode: only sash-greeter starts");
     }
 
+    /// The login screen stays after sash-greeter's exit with 0 (main.rs, SASH_DM_STAY).
+    pub fn login_screen_stays(&mut self) {
+        if let Some(greeter) = &mut self.greeter {
+            greeter.stays = true;
+        }
+    }
+
+    /// The login is over and sash-wm only stays: nothing is drawn, started or served any
+    /// more, and no input reaches anything.
+    pub fn login_is_over(&self) -> bool {
+        self.greeter.as_ref().is_some_and(|g| g.done && g.stays)
+    }
+
+    /// Asked before every frame on the hardware: whether what is on the display is to be
+    /// kept as it is instead. So it is once the login is over, and, in a login screen that
+    /// will stay, while the surfaces it has shown are gone (sash-greeter is ending, or
+    /// being started again).
+    pub fn keeps_picture(&mut self) -> bool {
+        let over = self.login_is_over();
+        let there = self.layers.entries.iter().any(|e| e.mapped.is_some());
+        let Some(greeter) = &mut self.greeter else {
+            return false;
+        };
+        greeter.shown |= there;
+        over || (greeter.stays && greeter.shown && !there)
+    }
+
     /// Watches for the daemon's end closing, and for nothing else: what crosses the
     /// socket is sash-greeter's.
-    fn watch_daemon(&mut self, socket: &OwnedFd) {
+    fn watch_daemon(&mut self, socket: &OwnedFd) -> Option<RegistrationToken> {
         let watched = socket.try_clone().map_err(|err| err.to_string());
         let inserted = watched.and_then(|copy| {
             // With no interest epoll still reports a hang-up.
@@ -221,9 +275,9 @@ impl Sash {
                 })
                 .map_err(|err| err.to_string())
         });
-        if let Err(err) = inserted {
-            tracing::warn!(err, "cannot watch the display manager's socket");
-        }
+        inserted
+            .inspect_err(|err| tracing::warn!(err, "cannot watch the display manager's socket"))
+            .ok()
     }
 
     /// The daemon's end closed: sash-greeter sees it too and ends; sash-wm stops with it,
@@ -251,7 +305,7 @@ impl Sash {
     }
 
     /// Ends the event loop.
-    fn stop_greeter_mode(&mut self) {
+    pub fn stop_greeter_mode(&mut self) {
         #[cfg(test)]
         if let Some(greeter) = &mut self.greeter {
             greeter.stopped = true;
@@ -298,6 +352,9 @@ impl Sash {
         if let Some(socket) = self.greeter.as_ref().and_then(|g| g.socket.as_ref()) {
             pass_socket(&mut command, socket);
         }
+        if self.greeter.as_ref().is_some_and(|g| g.stays) {
+            command.env(STAY_ENV, "1");
+        }
         let started = self.spawn_privileged(command, Role::Greeter);
         self.greeter_started(started);
     }
@@ -328,8 +385,12 @@ impl Sash {
         }
         greeter.pid = None;
         if success {
-            // The daemon accepted the login: it starts the session once sash-wm is gone.
+            // The daemon accepted the login and starts the session.
             greeter.done = true;
+            if greeter.stays {
+                self.stay();
+                return;
+            }
             tracing::info!("sash-greeter finished; stopping for the session");
             self.stop_greeter_mode();
             return;
@@ -364,6 +425,51 @@ impl Sash {
             && let Some(g) = &mut self.greeter
         {
             g.pending = false;
+        }
+    }
+}
+
+/// The login screen stays until sash-dm ends it (owner, 2026-12-23).
+impl Sash {
+    /// sash-greeter exited with 0: every copy of the daemon's socket is closed (its end
+    /// hangs up: how sash-dm sees that nobody here can talk to it any more), every client
+    /// goes and none is taken again, and STAY starts.
+    fn stay(&mut self) {
+        tracing::info!("sash-greeter finished; the login screen stays until it is ended");
+        if let Some(greeter) = &mut self.greeter {
+            greeter.socket = None;
+            greeter.asked.clear();
+            if let Some(watch) = greeter.watch.take() {
+                self.loop_handle.remove(watch);
+            }
+        }
+        // After this pass of the event loop, so a connection accepted in it goes too.
+        self.loop_handle.insert_idle(|server| {
+            server.connections.limit = 0;
+            let backend = server.display.handle().backend_handle();
+            let mut clients = Vec::new();
+            backend.with_all_clients(|id| clients.push(id));
+            for id in clients {
+                backend.kill_client(id.clone(), DisconnectReason::ConnectionClosed);
+                // Its connection is closed now, not at some later client's request (there
+                // is none any more).
+                let _ = server
+                    .display
+                    .backend()
+                    .dispatch_single_client(&mut server.state, id);
+            }
+        });
+        let ends = self
+            .loop_handle
+            .insert_source(Timer::from_duration(STAY), |_, _, server| {
+                tracing::warn!("nobody ended the login screen; stopping");
+                server.state.stop_greeter_mode();
+                TimeoutAction::Drop
+            });
+        if let Err(err) = ends {
+            // Never without an end.
+            tracing::warn!(%err, "no timer for the login screen's end; stopping now");
+            self.stop_greeter_mode();
         }
     }
 }
@@ -587,6 +693,7 @@ mod tests {
             "monitor.D.P.scale",
             "notifications.dnd",
             "settings.page",
+            "calendar.day",
             "dock.pin",
             "",
         ] {

@@ -18,6 +18,7 @@ use std::{
     },
     process::Command,
     sync::{Arc, atomic::AtomicUsize},
+    time::{Duration, Instant},
 };
 
 use nix::fcntl::{FcntlArg, FdFlag, fcntl};
@@ -31,9 +32,13 @@ use smithay::reexports::{
 
 use crate::{
     clients::{ClientState, Watch},
+    force_quit::{SIGKILL, SIGTERM, pidfd_open, pidfd_signal},
     server::Server,
     state::Sash,
 };
+
+/// How long a program has to end after each signal when the backend did not start.
+const END_WAIT: Duration = Duration::from_millis(500);
 
 /// A closed privileged connection: the program's file name and its pid.
 type Closed = (String, u32);
@@ -114,6 +119,9 @@ pub struct Trust {
     pub open: usize,
     /// The pid and role of each privileged program running now.
     pub running: Vec<(u32, Role)>,
+    /// While the backend starts (main.rs): a pidfd of each program started, to end it if
+    /// the backend cannot start.
+    starting: Option<Vec<OwnedFd>>,
     /// Privileged clients cut off for not reading their events (limits.rs).
     pub cut_off: Arc<AtomicUsize>,
     /// Tests: starts are recorded in `running` (with made-up pids) and never spawned.
@@ -151,6 +159,7 @@ impl Trust {
             exited: None,
             open: 0,
             running: Vec::new(),
+            starting: None,
             cut_off: Arc::default(),
             #[cfg(test)]
             fake_starts: false,
@@ -364,6 +373,13 @@ impl Sash {
                 return Err(err);
             }
         }
+        if let Some(starting) = &mut self.trust.starting {
+            // Not reaped yet (below), so the pid is still its own.
+            match pidfd_open(pid) {
+                Ok(fd) => starting.push(fd),
+                Err(err) => tracing::warn!(%err, pid, "no pidfd for a program just started"),
+            }
+        }
         self.trust.open += 1;
         self.trust.running.push((pid, role));
         tracing::info!(program, pid, ?role, "started a privileged client");
@@ -388,6 +404,36 @@ impl Sash {
             }
         });
         Ok(pid)
+    }
+
+    /// The backend is about to start; the programs started meanwhile depend on it.
+    pub fn backend_starting(&mut self) {
+        self.trust.starting = Some(Vec::new());
+    }
+
+    /// The backend started: from here on programs end by themselves (their connection
+    /// closes) or are started again, as always.
+    pub fn backend_started(&mut self) {
+        self.trust.starting = None;
+    }
+
+    /// The backend did not start: the programs started for it are ended and reaped (by
+    /// their threads) before sash-wm exits. SIGTERM first, SIGKILL after END_WAIT.
+    pub fn backend_failed(&mut self) {
+        for fd in self.trust.starting.take().unwrap_or_default() {
+            for signal in [SIGTERM, SIGKILL] {
+                let deadline = Instant::now() + END_WAIT;
+                let mut there = pidfd_signal(&fd, signal);
+                while there && Instant::now() < deadline {
+                    std::thread::sleep(Duration::from_millis(5));
+                    // Signal 0 sends nothing; it fails once the process is reaped.
+                    there = pidfd_signal(&fd, 0);
+                }
+                if !there {
+                    break;
+                }
+            }
+        }
     }
 
     /// sash_shell_v1.start_settings: starts the Settings app from the fixed list with

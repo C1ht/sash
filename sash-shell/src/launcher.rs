@@ -1,97 +1,113 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! The launcher (docs/design.md, "PANELS"; the mockup 08, made smaller by the owner,
-//! 2026-12-12, then a little larger again on 2026-12-13): 843 x 712, radius 34,
-//! padding 21, glass, on the overlay
-//! layer with the keyboard, centred 21 above the dock. A search field (55 high, 21 px
-//! text, the "Type to search" hint); "Pinned" with All apps; the grid (6 x 3 cells
-//! 97 high, icons 55), All apps a row at
-//! a time on the wheel, search results; "Recent files" (2 x 2 rows of 55: the last
-//! files of the standard recent-files list, opened with their default app); a divider
-//! and the footer: the account (avatar, name) and the power button, whose menu (a
-//! popup, menu.rs; the launcher close-up 09) has Lock, Log out, Sleep, Restart and
-//! Shut down. Restart and Shut down ask first, in the footer's place (and only they).
-//! A recent file shows its type's own icon, as Files shows it.
+//! The launcher (design 78; docs/design.md, "LAUNCHER"): a panel 843 wide and up to 672
+//! high, 8 from the dock, on the overlay layer with the keyboard. A search line with
+//! Pinned and All apps at its end; the pinned apps and folders (72 px icons in cells of
+//! 136 x 123); the recent files; and the footer with your name and the power button.
 //!
-//! A right-click (or the Menu key, or Shift+F10) on an app opens its menu: Open, Pin
-//! to dock or Unpin from dock, Add to desktop (menu.rs).
+//! Its height is set by the pinned apps when it opens (one to three rows, two on a
+//! screen under 800 high) and stays while it is open; more apps scroll. Under 900 wide
+//! it is 5 or 4 apps across.
 //!
-//! The keyboard (owner, 2026-12-17): the selection is sash-ui's keyboard focus (the
-//! focus ring, and the focused state for assistive technologies). From the search
-//! field Down enters the grid at its first app; in the grid the arrows move by
-//! position (Left and Right within the row, Up and Down a row; Up from the top row
-//! back to the search field), Home and End go to the first and last app, Page Up and
-//! Page Down a page of rows; in All apps the grid scrolls to keep the app shown. Down
-//! from the grid's last row goes to the recent files, then to the footer. Enter opens
-//! the selected item, Escape closes, Tab and Shift+Tab go through the sections. Typed
-//! text always goes to the search field: typed with an app selected, it narrows the
-//! search and the selection goes to the first result.
+//! Typing always goes to the search, wherever the keyboard is, and Enter opens the best
+//! match (search.rs); Escape clears the search first, then closes. The arrows move
+//! through the apps, the files and the footer, Tab from part to part, Ctrl+1 to 9 open
+//! that pinned app. A folder opens over the panel; its name is changed by a click on it
+//! or F2.
 //!
-//! Dragging an app (past `DRAG_START`) while the desktop shows its items asks the shell
-//! to drag it onto the desktop (`Request::Drag`): the launcher gets out of the way
-//! (closing when the drag ends), the app's icon follows the pointer and a drop on the
-//! desktop adds a shortcut at that cell.
+//! An app is dragged to another place, onto an app (a folder is made) or a folder, or
+//! out of the panel to the desktop (`Request::Drag`; the launcher then gets out of the
+//! way until the drag ends). By keyboard: Ctrl and an arrow moves it, Ctrl+Shift and
+//! Left or Right puts it in a folder with that neighbour; inside a folder Ctrl+Up takes
+//! it out; the app's menu adds it to the desktop.
 //!
-//! It closes on Escape, on a press outside it (sash_shell_v1's dismiss grab), on the
-//! launcher keybind, and after it starts something. Every interactive widget has a
-//! name; the keyboard reaches everything. File names are client text: shown, never
-//! logged.
+//! The launcher only shows: what needs the shell (starting, looking for files, the
+//! menus, saving the arrangement) is a `Request`. What is typed, file names and folder
+//! names are the user's: shown, never logged.
+
+pub mod arrangement;
+mod drag;
+pub mod find;
+pub mod forget;
+mod held;
+mod keys;
+pub mod search;
+pub mod settings_list;
+pub mod sums;
+pub mod usage;
+mod view;
 
 use std::{cell::RefCell, path::PathBuf, rc::Rc, time::Duration};
 
+use sash_calculator::rates::Rates;
 use sash_text::ClientText;
 use sash_ui::{
-    AccessRole, Align, Damage, Input, Insets, Key, Node, NodeId, Paint, Pointer, Size, TextStyle,
-    Ui, UiEvent, View,
+    AccessRole, Align, Damage, Input, Insets, Modifiers, Node, NodeId, Pointer, Rect, Size, Ui,
+    UiEvent, View,
     icon::{IconLoader, IconSource, Symbol, SymbolIcon},
-    theme::{Overlay, Surface, TextLevel, Theme},
+    theme::{Surface, Theme},
 };
 
-use crate::{apps::Apps, clock, recent_files::RecentFile};
+use crate::{apps::Apps, clock, look, recent_files::RecentFile};
+use arrangement::{Arrangement, Item};
+use find::{Found, StoreApp};
+use search::{Hit, Looked, Results};
+use usage::Usage;
 
-/// About 85% of the mockup's 987 (owner, 2026-12-13: wider than a dock with a few
-/// apps, 567 with three, 63 more per app).
+/// The panel with six apps across, and with three rows of them.
 pub const WIDTH: i32 = 843;
-/// The sum of the parts (docs/design.md, "PANELS"): 21 + 55 + 21 + 34 + 8 + 307 +
-/// 21 + 21 + 8 + 118 + 21 + 1 + 21 + 34 + 21.
-pub const HEIGHT: i32 = 712;
-pub const RADIUS: f32 = 34.0;
-const PADDING: i32 = 21;
+pub const HEIGHT: i32 = 672;
+pub const RADIUS: f32 = look::PANEL_RADIUS;
+/// From the dock, on whichever side it is.
+pub const MARGIN: i32 = look::OPEN_GAP;
+const PADDING: i32 = look::PANEL_PADDING;
 const COLUMNS: usize = 6;
-/// Grid rows at the full height; fewer when the output is too short (`fit`).
 const ROWS: usize = 3;
-const CELL_HEIGHT: i32 = 97;
-const TILE_ICON: i32 = 55;
-const GAP: i32 = 8;
-const SECTION: i32 = 21;
-/// The space between the launcher's sections (the mockup's 21).
-const BREAK: i32 = 21;
-const BUTTON: i32 = 34;
-/// Your name on its button is cut past this (PROPOSAL).
-const ACCOUNT_NAME: i32 = 233;
-const BUTTON_RADIUS: f32 = 8.0;
-const ROW: i32 = 55;
-const ROW_RADIUS: f32 = 13.0;
-/// A recent file's type icon (the launcher close-up 09: 34, no box behind it).
-const FILE_ICON: i32 = 34;
-const FOOTER_GLYPH: i32 = 15;
-const HEADER_INSET: i32 = 8;
-/// 21 above the dock (docs/design.md). With exclusive zone 0 the compositor places it
-/// inside the usable area, which already leaves out the dock's 13 + 97.
-pub const MARGIN: i32 = 21;
+const CELL: (i32, i32) = (136, 123);
+pub(crate) const ICON: i32 = 72;
+/// A folder's plate, and the icons on it.
+pub(crate) const PLATE_RADIUS: f32 = 17.0;
+pub(crate) const FOLDER_ICON: i32 = 24;
+pub(crate) const FOLDER_GAP: i32 = 6;
+const SEARCH: i32 = 68;
+const FOOTER: i32 = 60;
+/// The recent files with their line: 1 + 5 + 34 + 2 x 47 + 13.
+const RECENT: i32 = 147;
+const ROW: i32 = 47;
+/// Apps across in an open folder.
+const FOLDER_COLUMNS: usize = 3;
+/// Under this width fewer apps across, under this height two rows.
+const NARROW: i32 = 900;
+const LOW: i32 = 800;
+/// Moving a pinned app: the others glide to their places (docs/design.md, "Motion").
+const GLIDE: Duration = Duration::from_millis(233);
 
-/// What the launcher shows in its grid.
+const FIELD: &str = "Search apps and files";
+const SCROLL_PINNED: &str = "launcher-pinned";
+const SCROLL_ALL: &str = "launcher-all";
+const SCROLL_FOUND: &str = "launcher-found";
+const SCROLL_FOLDER: &str = "launcher-folder";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Mode {
+pub enum Screen {
     Pinned,
-    All { offset: usize },
+    All,
 }
 
-/// The footer's state.
+/// What is asked first, in the footer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Question {
+    Power(Power),
+    /// Remove this app from the computer.
+    Remove(usize),
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Footer {
     Normal,
-    Confirm(Power),
+    Ask(Question),
+    /// Something to say, with Undo when it can be taken back.
+    Note(&'static str, bool),
 }
 
 /// A power action (/usr/bin/systemctl, by absolute path, never a shell).
@@ -104,35 +120,113 @@ pub enum Power {
     Lock,
 }
 
+/// A file whose menu is asked for.
+#[derive(Clone, PartialEq, Eq)]
+pub struct FileRef {
+    pub path: PathBuf,
+    pub mime: String,
+    /// It is in the list of recent files.
+    pub recent: bool,
+}
+
+impl std::fmt::Debug for FileRef {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "FileRef(recent: {})", self.recent)
+    }
+}
+
 /// What the launcher asks the shell to do.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum Request {
     Launch(usize),
     /// Open a file with app `usize` (its default app).
     OpenFile(PathBuf, usize),
+    /// Open a file found by searching (the shell knows its default app).
+    OpenFound(PathBuf, String),
     Power(Power),
     /// The power menu, above the power button (the launcher surface's coordinates).
-    PowerMenu(sash_ui::Rect),
+    PowerMenu(Rect),
     /// Your name was pressed: the menu over it.
-    AccountMenu(sash_ui::Rect),
+    AccountMenu(Rect),
     Close,
-    /// An app's menu (a right-click or the Menu key), next to its tile (the launcher
-    /// surface's coordinates).
-    Menu(usize, sash_ui::Rect),
+    /// An app's menu (a right-click or the Menu key), next to its cell.
+    Menu(usize, Rect),
+    FileMenu(FileRef, Rect),
     /// App `usize` is being dragged out (the pointer still held): the shell starts the
     /// compositor's drag towards the desktop.
     Drag(usize),
+    /// Look for files by name, in every folder or not; what was looked for before is
+    /// no longer wanted.
+    FindFiles(String, bool),
+    StopFinding,
+    /// Look for an app of this name in the catalogue on the computer.
+    FindStore(String),
+    /// Open Settings at this page.
+    Settings(&'static str),
+    /// Open the store at this app.
+    Store(String),
+    /// Search the web in the default browser (pressed, never while typing).
+    Web(String),
+    Copy(String),
+    Calculator,
+    /// The pinned apps changed: save them.
+    Arranged,
+    /// Remove an app from the computer (asked already).
+    Remove(usize),
+    /// Undo was pressed on the footer's note.
+    Undo,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+/// Names the request only: some hold what the user typed.
+impl std::fmt::Debug for Request {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let name = match self {
+            Request::Launch(i) => return write!(f, "Launch({i})"),
+            Request::Power(p) => return write!(f, "Power({p:?})"),
+            Request::Menu(i, _) => return write!(f, "Menu({i})"),
+            Request::Drag(i) => return write!(f, "Drag({i})"),
+            Request::Remove(i) => return write!(f, "Remove({i})"),
+            Request::Settings(page) => return write!(f, "Settings({page})"),
+            Request::OpenFile(..) => "OpenFile",
+            Request::OpenFound(..) => "OpenFound",
+            Request::PowerMenu(_) => "PowerMenu",
+            Request::AccountMenu(_) => "AccountMenu",
+            Request::Close => "Close",
+            Request::FileMenu(..) => "FileMenu",
+            Request::FindFiles(..) => "FindFiles",
+            Request::StopFinding => "StopFinding",
+            Request::FindStore(_) => "FindStore",
+            Request::Store(_) => "Store",
+            Request::Web(_) => "Web",
+            Request::Copy(_) => "Copy",
+            Request::Calculator => "Calculator",
+            Request::Arranged => "Arranged",
+            Request::Undo => "Undo",
+        };
+        f.write_str(name)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Target {
+    /// An app under All apps.
     App(usize),
-    AllApps,
+    /// A pinned app or folder, by its place in the arrangement.
+    Item(usize),
+    /// An app of the open folder.
+    Inside(usize),
+    FolderName,
+    Show(Screen),
+    Clear,
     File(usize),
+    /// A search result, by its place among them.
+    Hit(usize),
     Power,
     Account,
-    Confirm(Power),
+    Yes(Question),
     Cancel,
+    Undo,
+    CloseAbout,
 }
 
 /// A recent file and the app that opens it.
@@ -141,217 +235,179 @@ struct Shown {
     app: Option<usize>,
 }
 
+/// A pinned app, or a folder with its installed apps.
+enum Cell {
+    App(usize),
+    Folder(String, Vec<usize>),
+}
+
 pub struct Launcher {
     pub ui: Ui,
     loader: Rc<RefCell<IconLoader>>,
     field: NodeId,
-    hint: NodeId,
-    header: NodeId,
-    all_slot: NodeId,
-    grid: NodeId,
+    /// The end of the search line, the part between the lines, the recent files, the
+    /// footer, and what lies over them all (rebuilt from the state).
+    ends: NodeId,
+    content: NodeId,
     files: NodeId,
-    /// The "Recent files" header (empty while the section is hidden).
-    files_head: NodeId,
-    /// Whether the recent files show (`privacy.recent_files` on; owner, 2026-12-16).
-    recent_shown: bool,
     footer: NodeId,
+    over: NodeId,
     targets: Vec<(NodeId, Target)>,
-    mode: Mode,
+    /// The content's cells or rows in order, and how many are side by side.
+    cells: Vec<NodeId>,
+    across: usize,
+    /// The open folder's card.
+    card: Option<NodeId>,
+    screen: Screen,
     footer_state: Footer,
-    /// Grid rows shown (ROWS, or fewer on a short output).
+    /// Apps across, and rows of them, set when it opens.
+    columns: usize,
     rows: usize,
+    /// The output's size (0: not known), and the height there is beside the dock.
+    output: (i32, i32),
+    room: i32,
     recent: Vec<Shown>,
+    recent_shown: bool,
+    /// The default browser, for "Search the web".
+    browser: Option<usize>,
+    /// The launcher's own list (None: the dock's pins, until the first change).
+    arrangement: Option<Arrangement>,
+    /// The open folder, by its place, and its name while it is being changed (true: all
+    /// of it is selected, so typing replaces it).
+    folder: Option<usize>,
+    renaming: Option<(String, bool)>,
+    /// The app whose card is open ("About this app"), and whether the store has it.
+    about: Option<(usize, bool)>,
+    usage: Usage,
+    launched: Vec<String>,
+    /// The Calculator's saved rates (none while its online rates are off).
+    rates: Option<Rates>,
+    results: Results,
+    looked: Looked,
     /// The account's display name and initials (set by the shell).
     account: (ClientText, String),
-    /// Your picture (AccountsService, as Settings sets it; owner, 2026-12-19); None:
-    /// the initials.
     account_picture: Option<Rc<crate::system::account_picture::AvatarPicture>>,
-    /// The power menu is open (the button's fill is 12%).
+    login_name: String,
     power_open: bool,
     account_open: bool,
-    /// Your login name, on the button (else the display name).
-    login_name: ClientText,
-    /// The MIME database for the recent files' icons, read when first needed.
+    /// The MIME database for the files' icons, read when first needed.
     mime: Option<sash_files::mime::Mime>,
-    /// An app tile pressed (where, and the app) while it may still become a drag.
-    press: Option<((f64, f64), usize)>,
-    /// The apps launched lately, newest first (desktop ids from the shell's recents):
-    /// among equally good search matches the one used last comes first.
-    launched: Vec<String>,
-    /// Apps may be dragged out (the desktop shows its items; set by the shell).
+    modifiers: Modifiers,
+    /// An app pressed (where, and what) while it may still become a drag, and the drag.
+    press: Option<((f64, f64), Target)>,
+    drag: Option<drag::Drag>,
     drag_out: bool,
-    /// What the launcher asks for that did not come from a widget's event.
+    animate: bool,
+    now: Duration,
+    /// Tests: the time of day (seconds since the epoch).
+    clock: Option<i64>,
     pending: Vec<Request>,
-    /// After the next rebuild the selection goes to the first result (text typed with
-    /// an app selected).
-    select_first: bool,
 }
 
-/// Where the keyboard is in the launcher, for the arrows.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Spot {
-    Field,
-    /// The header's All apps (or Pinned) button.
-    Header,
-    /// The app at this position of the grid's whole list (All apps: past the rows
-    /// scrolled away).
-    App(usize),
-    /// The recent file at this index.
-    File(usize),
-    /// The footer's control at this index among its targets.
-    Footer(usize),
-}
-
-/// A run of `height` logical pixels (the spec's vertical rhythm).
-fn space(height: i32) -> Node {
-    Node::row()
-        .height(Size::Fixed(height))
-        .width(Size::Fixed(1))
-}
-
-fn inset_left(left: i32) -> Insets {
+fn insets(top: i32, right: i32, bottom: i32, left: i32) -> Insets {
     Insets {
-        top: 0,
-        right: 0,
-        bottom: 0,
+        top,
+        right,
+        bottom,
         left,
-    }
-}
-
-fn padding_x(x: i32) -> Insets {
-    Insets {
-        top: 0,
-        right: x,
-        bottom: 0,
-        left: x,
     }
 }
 
 impl Launcher {
     pub fn new(theme: Theme, loader: Rc<RefCell<IconLoader>>) -> Self {
-        let root = Node::column()
-            .padding(Insets::all(PADDING))
-            .spacing(0)
-            .named("Launcher");
-        let mut ui = Ui::new(root, theme, Surface::Chrome);
-        ui.set_panel(RADIUS);
+        let mut ui = Ui::new(Node::stack().named("Launcher"), theme, Surface::Chrome);
+        look::panel(&mut ui, sash_theme::Glass::Panel, false);
+        ui.set_flush();
         let root = ui.root();
-        // The search field with its hint on the right (decoration, not a control).
-        let search_row = ui.add(
+        let flex = Size::Flex(1);
+        let parts = ui.add(
             root,
-            Node::stack()
-                .width(Size::Flex(1))
-                .height(Size::Fixed(sash_ui::tree::FIELD_HEIGHT)),
+            Node::column()
+                .width(flex)
+                .height(flex)
+                .align(Align::Stretch),
+        );
+        let line = ui.add(
+            parts,
+            Node::row()
+                .width(flex)
+                .height(Size::Fixed(SEARCH))
+                // The field has 21 of its own before the glyph.
+                .padding(insets(0, 17, 0, 5))
+                .align(Align::Center),
         );
         let search = SymbolIcon::new(loader.clone(), Symbol::Search);
         let field = ui.add(
-            search_row,
-            Node::text_field("Search apps and files", Some(search))
+            line,
+            Node::text_field(FIELD, Some(search))
+                .bare()
+                .height(Size::Fixed(FOOTER))
                 .access_role(AccessRole::SearchField),
         );
-        let hint_row = ui.add(
-            search_row,
-            Node::row()
-                .width(Size::Flex(1))
-                .height(Size::Flex(1))
-                .padding(padding_x(13))
-                .align(Align::Center),
-        );
-        ui.add(hint_row, Node::spacer().height(Size::Fixed(1)));
-        let hint = ui.add(hint_row, Node::row().align(Align::Center));
-        ui.add(root, space(BREAK));
-        // "Pinned" and All apps.
-        let head = ui.add(
-            root,
-            Node::row()
-                .align(Align::Center)
-                .width(Size::Flex(1))
-                .height(Size::Fixed(BUTTON)),
-        );
-        let header_box = ui.add(head, Node::row().padding(inset_left(HEADER_INSET)));
-        let header = ui.add(
-            header_box,
-            Node::label("Pinned")
-                .text_style(TextStyle::HEADER)
-                .access_role(AccessRole::Heading(2)),
-        );
-        ui.add(head, Node::spacer().height(Size::Fixed(1)));
-        let all_slot = ui.add(head, Node::row().align(Align::Center));
-        ui.add(root, space(GAP));
-        let grid = ui.add(
-            root,
-            Node::column()
-                .spacing(GAP)
-                .width(Size::Flex(1))
-                .group()
-                .named("Apps")
-                .access_role(AccessRole::List),
-        );
-        ui.add(root, space(BREAK));
-        let files_head = ui.add(
-            root,
-            Node::row()
-                .height(Size::Fixed(SECTION))
-                .padding(inset_left(HEADER_INSET))
-                .align(Align::Center),
-        );
-        ui.add(root, space(GAP));
+        let ends = ui.add(line, Node::row().spacing(2).align(Align::Center).group());
+        look::line(&mut ui, parts, 0, 0, PADDING);
+        let content = ui.add(parts, Node::column().width(flex).height(flex));
         let files = ui.add(
-            root,
+            parts,
             Node::column()
-                .spacing(GAP)
-                .width(Size::Flex(1))
-                .height(Size::Fixed(2 * ROW + GAP))
-                .group()
-                .named("Recent files")
-                .access_role(AccessRole::List),
+                .width(flex)
+                .height(Size::Fixed(0))
+                .align(Align::Stretch),
         );
-        ui.add(root, space(BREAK));
-        ui.add(
-            root,
-            Node::row()
-                .height(Size::Fixed(1))
-                .width(Size::Flex(1))
-                .fill(Paint::Overlay(Overlay::Strong))
-                .radius(0.0),
-        );
-        ui.add(root, space(BREAK));
+        look::line(&mut ui, parts, 0, 0, PADDING);
         let footer = ui.add(
-            root,
+            parts,
             Node::row()
-                .spacing(GAP)
-                .width(Size::Flex(1))
-                .height(Size::Fixed(BUTTON))
+                .width(flex)
+                .height(Size::Fixed(FOOTER))
                 .align(Align::Center),
         );
+        let over = ui.add(root, Node::stack().width(flex).height(flex));
         let mut launcher = Self {
             ui,
             loader,
             field,
-            hint,
-            header,
-            all_slot,
-            grid,
+            ends,
+            content,
             files,
-            files_head,
-            recent_shown: true,
             footer,
+            over,
             targets: Vec::new(),
-            mode: Mode::Pinned,
+            cells: Vec::new(),
+            across: COLUMNS,
+            card: None,
+            screen: Screen::Pinned,
             footer_state: Footer::Normal,
+            columns: COLUMNS,
             rows: ROWS,
+            output: (0, 0),
+            room: 0,
             recent: Vec::new(),
+            recent_shown: true,
+            browser: None,
+            arrangement: None,
+            folder: None,
+            renaming: None,
+            about: None,
+            usage: Usage::default(),
+            launched: Vec::new(),
+            rates: None,
+            results: Results::default(),
+            looked: Looked::default(),
             account: (ClientText::from(""), String::new()),
             account_picture: None,
+            login_name: String::new(),
             power_open: false,
             account_open: false,
-            login_name: ClientText::default(),
             mime: None,
+            modifiers: Modifiers::default(),
             press: None,
-            launched: Vec::new(),
+            drag: None,
             drag_out: false,
+            animate: false,
+            now: Duration::ZERO,
+            clock: None,
             pending: Vec::new(),
-            select_first: false,
         };
         launcher.ui.set_focus(Some(field));
         launcher
@@ -361,6 +417,11 @@ impl Launcher {
     /// else the login name).
     pub fn set_account(&mut self, name: &str) {
         self.account = (ClientText::from(name), initials(name));
+    }
+
+    /// Your login name, on the button (else the display name).
+    pub fn set_login_name(&mut self, name: &str) {
+        self.login_name = name.to_owned();
     }
 
     /// Your picture in the footer's avatar (None: the initials). Takes effect at the
@@ -378,6 +439,64 @@ impl Launcher {
         self.account_picture.is_some()
     }
 
+    /// The output it opens on (0 x 0: not known), and the height left for it beside the
+    /// dock; before `reset`.
+    pub fn set_output(&mut self, size: (i32, i32), room: i32) {
+        (self.output, self.room) = (size, room);
+    }
+
+    /// The launcher's own pinned apps (None: it shows the dock's).
+    pub fn set_arrangement(&mut self, arrangement: Option<Arrangement>) {
+        self.arrangement = arrangement;
+    }
+
+    pub fn arrangement(&self) -> Option<&Arrangement> {
+        self.arrangement.as_ref()
+    }
+
+    /// The apps launched lately, newest first, and how often each was started.
+    pub fn set_usage(&mut self, launched: Vec<String>, usage: Usage) {
+        (self.launched, self.usage) = (launched, usage);
+    }
+
+    pub fn set_rates(&mut self, rates: Option<Rates>, apps: &Apps) {
+        self.rates = rates;
+        if !self.query().is_empty() {
+            self.look(apps);
+            self.rebuild(apps);
+        }
+    }
+
+    /// The app that opens web pages.
+    pub fn set_browser(&mut self, browser: Option<usize>, apps: &Apps) {
+        if self.browser != browser {
+            self.browser = browser;
+            self.rebuild(apps);
+        }
+    }
+
+    /// What the search shows.
+    pub fn results(&self) -> &Results {
+        &self.results
+    }
+
+    pub fn browser(&self) -> Option<usize> {
+        self.browser
+    }
+
+    pub fn set_animations(&mut self, on: bool) {
+        self.animate = on;
+    }
+
+    /// The time of day for the files' "yesterday" and new apps (tests).
+    pub fn set_clock(&mut self, now: i64) {
+        self.clock = Some(now);
+    }
+
+    fn clock_now(&self) -> i64 {
+        self.clock.unwrap_or_else(crate::recents::now)
+    }
+
     fn icon(&self, apps: &Apps, index: usize) -> Rc<dyn IconSource> {
         // The shared resolver (owner, 2026-12-15 and 2026-12-20).
         sash_ui::icon::app_icon(&self.loader, apps, index)
@@ -387,19 +506,7 @@ impl Launcher {
         SymbolIcon::new(self.loader.clone(), symbol)
     }
 
-    /// Fits the grid to a configured `height`: as many rows (up to ROWS, at least one)
-    /// as leave the search, the recent files and the footer whole.
-    pub fn fit(&mut self, height: i32, apps: &Apps) {
-        let grid = CELL_HEIGHT * ROWS as i32 + GAP * (ROWS as i32 - 1);
-        let rest = HEIGHT - grid;
-        let rows = ((height - rest + GAP) / (CELL_HEIGHT + GAP)).clamp(1, ROWS as i32) as usize;
-        if rows != self.rows {
-            self.rows = rows;
-            self.rebuild(apps);
-        }
-    }
-
-    /// What is in the search field (tests).
+    /// What is in the search field.
     pub fn search_text(&self) -> String {
         self.ui
             .field_text(self.field)
@@ -407,416 +514,318 @@ impl Launcher {
             .to_owned()
     }
 
-    /// The query typed so far.
     fn query(&self) -> String {
-        self.ui
-            .field_text(self.field)
-            .unwrap_or_default()
-            .trim()
-            .to_owned()
+        self.search_text().trim().to_owned()
     }
 
-    /// The apps launched lately, newest first (the shell's recents), for ranking.
-    pub fn set_launched(&mut self, ids: Vec<String>) {
-        self.launched = ids;
+    /// The pinned list to change: the dock's pins become the launcher's own.
+    fn arranged(&mut self, apps: &Apps) -> &mut Arrangement {
+        self.arrangement
+            .get_or_insert_with(|| Arrangement::of_pins(&apps.pinned_ids()))
     }
 
-    /// The apps the grid shows now.
-    fn shown(&self, apps: &Apps) -> Vec<usize> {
-        let query = self.query();
-        if !query.is_empty() {
-            return apps
-                .listed()
-                .into_iter()
-                .filter_map(|i| search_rank(apps, i, &query, &self.launched).map(|r| (r, i)))
-                .collect::<std::collections::BTreeSet<_>>()
-                .into_iter()
-                .map(|(_, i)| i)
-                .take(COLUMNS * self.rows)
-                .collect();
+    /// The pinned apps and folders to show, each with its place in the arrangement
+    /// (what is not installed is kept there and not shown).
+    fn items(&self, apps: &Apps) -> Vec<(usize, Cell)> {
+        let pins;
+        let arrangement = match &self.arrangement {
+            Some(a) => a,
+            None => {
+                pins = Arrangement::of_pins(&apps.pinned_ids());
+                &pins
+            }
+        };
+        arrangement
+            .items
+            .iter()
+            .enumerate()
+            .filter_map(|(at, item)| {
+                let cell = match item {
+                    Item::App(id) => Cell::App(apps.by_id(id)?),
+                    Item::Folder { name, apps: ids } => {
+                        let inside: Vec<usize> = ids.iter().filter_map(|i| apps.by_id(i)).collect();
+                        if inside.is_empty() {
+                            return None;
+                        }
+                        Cell::Folder(name.clone(), inside)
+                    }
+                };
+                Some((at, cell))
+            })
+            .collect()
+    }
+
+    /// Whether the launcher shows this app as pinned (its menu's Unpin).
+    pub fn is_pinned(&self, index: usize, apps: &Apps) -> bool {
+        let Some(id) = apps.entries.get(index).map(|e| &e.id) else {
+            return false;
+        };
+        match &self.arrangement {
+            Some(a) => a.contains(id),
+            None => apps.pinned_ids().contains(id),
         }
-        match self.mode {
-            Mode::Pinned => apps
-                .pinned
-                .iter()
-                .copied()
-                .take(COLUMNS * self.rows)
-                .collect(),
-            Mode::All { offset } => apps
-                .listed()
-                .into_iter()
-                .skip(offset * COLUMNS)
-                .take(COLUMNS * self.rows)
-                .collect(),
-        }
     }
 
-    /// Resets for opening: an empty search, the pinned grid, the normal footer, focus
-    /// in the search field; `files` are the recent files to show, each with the app
-    /// that opens it.
+    /// Pins an app here, or takes it off.
+    pub fn set_pinned(&mut self, index: usize, on: bool, apps: &Apps) {
+        let Some(id) = apps.entries.get(index).map(|e| e.id.clone()) else {
+            return;
+        };
+        let list = self.arranged(apps);
+        if on {
+            list.add(&id);
+        } else {
+            list.remove(&id);
+        }
+        self.changed(apps);
+    }
+
+    /// The pinned apps changed: saved, and a folder that is gone is closed.
+    fn changed(&mut self, apps: &Apps) {
+        self.pending.push(Request::Arranged);
+        if let Some(at) = self.folder
+            && !matches!(self.arranged(apps).items.get(at), Some(Item::Folder { .. }))
+        {
+            self.folder = None;
+            self.renaming = None;
+        }
+        self.rebuild(apps);
+    }
+
+    /// Resets for opening: an empty search, the pinned apps, the normal footer, the
+    /// keyboard in the search field, and the size for what is pinned now. `files` are
+    /// the recent files to show, each with the app that opens it.
     pub fn reset(&mut self, apps: &Apps, files: Vec<(RecentFile, Option<usize>)>) {
         self.ui.clear_field(self.field);
-        self.mode = Mode::Pinned;
+        self.screen = Screen::Pinned;
         self.footer_state = Footer::Normal;
         self.power_open = false;
         self.account_open = false;
+        self.folder = None;
+        self.renaming = None;
+        self.about = None;
+        self.results = Results::default();
+        self.looked = Looked::default();
         self.recent = files
             .into_iter()
             .filter(|_| self.recent_shown)
             .take(crate::recent_files::SHOWN)
             .map(|(file, app)| Shown { file, app })
             .collect();
-        if !self.recent.is_empty() && self.mime.is_none() {
-            self.mime = Some(sash_files::mime::Mime::system());
-        }
+        self.modifiers = Modifiers::default();
         self.press = None;
+        self.drag = None;
+        self.ui.lift(None);
         self.pending.clear();
-        self.select_first = false;
+        self.measure(apps);
+        self.scroll_to_top();
         self.rebuild(apps);
         self.ui.set_focus(Some(self.field));
         let _ = self.ui.take_events();
     }
 
-    /// Whether an app may be dragged out onto the desktop (it shows its items).
-    pub fn set_drag_out(&mut self, on: bool) {
-        self.drag_out = on;
-        if !on {
-            self.press = None;
+    /// How many apps across and how many rows, for the output and what is pinned.
+    fn measure(&mut self, apps: &Apps) {
+        let (w, h) = self.output;
+        self.columns = COLUMNS;
+        if w > 0 && w < NARROW {
+            let fit = (w - 2 * look::EDGE_GAP - 2 * PADDING) / CELL.0;
+            self.columns = fit.clamp(1, COLUMNS as i32 - 1) as usize;
+        }
+        let mut most = if h > 0 && h < LOW { ROWS - 1 } else { ROWS };
+        while most > 1 && self.room > 0 && self.height_with(most) > self.room {
+            most -= 1;
+        }
+        self.rows = self.items(apps).len().div_ceil(self.columns).clamp(1, most);
+    }
+
+    fn height_with(&self, rows: usize) -> i32 {
+        let recent = if self.recent.is_empty() { 0 } else { RECENT };
+        SEARCH + 1 + 2 * PADDING + rows as i32 * CELL.1 + recent + 1 + FOOTER
+    }
+
+    /// The panel's size, set when it opens.
+    pub fn size(&self) -> (u32, u32) {
+        let w = 2 * PADDING + 1 + self.columns as i32 * CELL.0;
+        (w as u32, self.height_with(self.rows) as u32)
+    }
+
+    fn scroll_to_top(&mut self) {
+        for key in [SCROLL_PINNED, SCROLL_ALL, SCROLL_FOUND, SCROLL_FOLDER] {
+            self.ui.set_scroll_offset(key, 0);
         }
     }
 
-    /// Input for the launcher's surface: the keyboard's moves through the sections and
-    /// typed text to the search field (see the module's notes), a drag out of an app
-    /// tile, the rest to the widgets. Returns what changed (then `handle`).
+    /// Whether an app may be dragged out onto the desktop (it shows its items).
+    pub fn set_drag_out(&mut self, on: bool) {
+        self.drag_out = on;
+    }
+
+    /// Input for the launcher's surface; returns what changed (then `handle`).
     pub fn input(&mut self, input: Input, now: Duration, apps: &Apps) -> Damage {
-        let input = match input {
-            Input::Key(key) => {
-                if self.key(key, now, apps) {
-                    None
-                } else {
-                    Some(Input::Key(key))
-                }
+        self.now = self.now.max(now);
+        let left = match input {
+            Input::Modifiers(m) => {
+                self.modifiers = m;
+                Some(Input::Modifiers(m))
             }
-            Input::Text(text) if self.ui.focused() != Some(self.field) => {
-                let mut query = self.search_text();
-                query.push_str(&text);
-                self.type_query(&query);
+            Input::Shortcut(c) => {
+                self.shortcut(c, apps);
                 None
             }
-            Input::Pointer(pointer) => Some(Input::Pointer(self.pointer(pointer))),
-            other => Some(other),
+            Input::Key(key) => (!self.key(key, apps)).then_some(Input::Key(key)),
+            Input::Text(text) => self.typed(text, apps).map(Input::Text),
+            Input::Pointer(pointer) => self.pointer(pointer, apps).map(Input::Pointer),
         };
-        match input {
+        match left {
             Some(input) => View::input(&mut self.ui, input, now),
             None => self.ui.take_damage(),
         }
     }
 
-    /// A drag out of an app tile: past `DRAG_START` from its press, the shell is asked
-    /// to drag it and the widgets see the pointer leave (no activation at release).
-    fn pointer(&mut self, pointer: Pointer) -> Pointer {
-        match pointer {
-            Pointer::Press { x, y } => {
-                self.press =
-                    self.ui
-                        .hit(x, y)
-                        .filter(|_| self.drag_out)
-                        .and_then(|node| match self.target(node) {
-                            Some(Target::App(index)) => Some(((x, y), index)),
-                            _ => None,
-                        });
-            }
-            Pointer::Motion { x, y } => {
-                if let Some(((px, py), index)) = self.press
-                    && (x - px).hypot(y - py) >= crate::desktop_items::DRAG_START
-                {
-                    self.press = None;
-                    self.pending.push(Request::Drag(index));
-                    return Pointer::Leave;
-                }
-            }
-            Pointer::Release { .. } | Pointer::Leave | Pointer::Menu { .. } => {
-                self.press = None;
-            }
-            Pointer::Middle { .. } | Pointer::Scroll { .. } | Pointer::ScrollSideways { .. } => {}
-        }
-        pointer
-    }
-
-    /// Puts `query` in the search field (typed with something else selected); the
-    /// selection goes to the first result.
-    fn type_query(&mut self, query: &str) {
-        self.ui.set_field_text(self.field, query);
-        self.select_first = true;
-    }
-
-    /// The apps the grid's keyboard moves through, and the position of the first one
-    /// shown (All apps: the rows scrolled away).
-    fn nav_list(&self, apps: &Apps) -> (Vec<usize>, usize) {
-        match (self.query().is_empty(), self.mode) {
-            (true, Mode::All { offset }) => (apps.listed(), offset * COLUMNS),
-            _ => (self.shown(apps), 0),
-        }
-    }
-
-    /// The footer's controls in order.
-    fn footer_targets(&self) -> Vec<NodeId> {
-        self.targets
-            .iter()
-            .filter(|(_, t)| {
-                matches!(
-                    t,
-                    Target::Account | Target::Power | Target::Confirm(_) | Target::Cancel
-                )
-            })
-            .map(|(n, _)| *n)
-            .collect()
-    }
-
-    /// Where the keyboard is.
-    fn spot(&self, apps: &Apps) -> Option<Spot> {
-        let focused = self.ui.focused()?;
-        if focused == self.field {
-            return Some(Spot::Field);
-        }
-        match self.target(focused)? {
-            Target::App(index) => {
-                let (list, first) = self.nav_list(apps);
-                let shown = list.get(first..).unwrap_or_default();
-                shown
-                    .iter()
-                    .take(COLUMNS * self.rows)
-                    .position(|&i| i == index)
-                    .map(|k| Spot::App(first + k))
-            }
-            Target::AllApps => Some(Spot::Header),
-            Target::File(i) => Some(Spot::File(i)),
-            Target::Account | Target::Power | Target::Confirm(_) | Target::Cancel => self
-                .footer_targets()
-                .iter()
-                .position(|&n| n == focused)
-                .map(Spot::Footer),
-        }
-    }
-
-    /// The node of a target, if it is shown.
-    fn node_of(&self, target: &Target) -> Option<NodeId> {
-        self.targets
-            .iter()
-            .find(|(_, t)| t == target)
-            .map(|(n, _)| *n)
-    }
-
-    /// Selects the app at position `at` of the grid's list, scrolling All apps to show
-    /// its row.
-    fn select_app(&mut self, at: usize, apps: &Apps) {
-        let (list, _) = self.nav_list(apps);
-        let Some(&index) = list.get(at) else {
+    /// Ctrl+1 to 9: that pinned app (or folder).
+    fn shortcut(&mut self, c: char, apps: &Apps) {
+        let Some(n) = c.to_digit(10).filter(|n| (1..=9).contains(n)) else {
             return;
         };
-        if let (true, Mode::All { offset }) = (self.query().is_empty(), self.mode) {
-            let row = at / COLUMNS;
-            let next = if row < offset {
-                row
-            } else if row >= offset + self.rows {
-                row + 1 - self.rows
-            } else {
-                offset
-            };
-            if next != offset {
-                self.mode = Mode::All { offset: next };
-                self.rebuild(apps);
-            }
-        }
-        let node = self.node_of(&Target::App(index));
-        self.ui.set_focus(node);
-    }
-
-    /// The last row of the grid as shown: its first position and its length.
-    fn last_shown_row(&self, apps: &Apps) -> Option<(usize, usize)> {
-        let (list, first) = self.nav_list(apps);
-        let end = list.len().min(first + COLUMNS * self.rows);
-        (end > first).then(|| {
-            let start = first + (end - 1 - first) / COLUMNS * COLUMNS;
-            (start, end - start)
-        })
-    }
-
-    /// The recent file in the `right` column of the first row with one, else any.
-    fn first_file(&self, right: bool) -> Option<NodeId> {
-        self.node_of(&Target::File(usize::from(right)))
-            .or_else(|| self.node_of(&Target::File(usize::from(!right))))
-            .or_else(|| {
-                self.targets
-                    .iter()
-                    .find(|(_, t)| matches!(t, Target::File(_)))
-                    .map(|(n, _)| *n)
-            })
-    }
-
-    /// Below the grid: the recent files, else the footer.
-    fn below_grid(&self, right: bool) -> Option<NodeId> {
-        self.first_file(right)
-            .or_else(|| self.footer_targets().first().copied())
-    }
-
-    /// The keyboard's own moves; true when the key was used here (the widgets never
-    /// see it).
-    fn key(&mut self, key: Key, now: Duration, apps: &Apps) -> bool {
-        let Some(spot) = self.spot(apps) else {
-            return false;
-        };
-        let searching = !self.query().is_empty();
-        let (list, first) = self.nav_list(apps);
-        let page = COLUMNS * self.rows;
-        let to_field = |l: &mut Self| {
-            let field = l.field;
-            l.ui.set_focus(Some(field));
-        };
-        match (spot, key) {
-            // A space is typed (sash-ui would activate the field).
-            (Spot::Field, Key::Space) => {
-                self.ui.type_text(" ", now);
-                true
-            }
-            (Spot::App(_), Key::Space) if searching => {
-                let query = format!("{} ", self.search_text());
-                self.type_query(&query);
-                true
-            }
-            // Editing keys always edit the search.
-            (Spot::Field, _) if !matches!(key, Key::Down | Key::Up) => false,
-            (_, Key::Backspace) => {
-                let mut query = self.search_text();
-                if query.pop().is_some() {
-                    self.type_query(&query);
+        if let Some((at, cell)) = self.items(apps).into_iter().nth(n as usize - 1) {
+            match cell {
+                Cell::App(i) => self.pending.push(Request::Launch(i)),
+                Cell::Folder(..) => {
+                    self.ui.clear_field(self.field);
+                    self.screen = Screen::Pinned;
+                    self.open_folder(at, apps);
                 }
-                true
             }
-            (Spot::Field, Key::Down) | (Spot::Header, Key::Down) => {
-                if list.len() > first {
-                    self.select_app(first, apps);
-                } else if let Some(node) = self.below_grid(false) {
-                    self.ui.set_focus(Some(node));
-                }
-                true
-            }
-            (Spot::Field, Key::Up) => true,
-            (Spot::Header, Key::Up) => {
-                to_field(self);
-                true
-            }
-            (Spot::App(a), _) => {
-                let last = list.len().saturating_sub(1);
-                let column = a % COLUMNS;
-                let to = match key {
-                    // Within the row.
-                    Key::Left => (column > 0).then(|| a - 1),
-                    Key::Right => (column + 1 < COLUMNS && a < last).then_some(a + 1),
-                    Key::Home => Some(0),
-                    Key::End => Some(last),
-                    Key::PageUp => Some(if a >= page { a - page } else { column }),
-                    Key::PageDown => Some((a + page).min(last)),
-                    Key::Up => {
-                        if a >= COLUMNS {
-                            Some(a - COLUMNS)
-                        } else {
-                            to_field(self);
-                            return true;
-                        }
-                    }
-                    Key::Down => {
-                        if a + COLUMNS <= last {
-                            Some(a + COLUMNS)
-                        } else if a / COLUMNS < last / COLUMNS {
-                            // The next row is shorter: its last app.
-                            Some(last)
-                        } else {
-                            if let Some(node) = self.below_grid(column >= COLUMNS / 2) {
-                                self.ui.set_focus(Some(node));
-                            }
-                            return true;
-                        }
-                    }
-                    _ => return false,
-                };
-                if let Some(to) = to {
-                    self.select_app(to, apps);
-                }
-                true
-            }
-            (Spot::File(i), Key::Left | Key::Right | Key::Up | Key::Down) => {
-                let to = match key {
-                    Key::Left if i % 2 == 1 => self.node_of(&Target::File(i - 1)),
-                    Key::Right if i % 2 == 0 => self.node_of(&Target::File(i + 1)),
-                    Key::Down => self
-                        .node_of(&Target::File(i + 2))
-                        .or_else(|| self.footer_targets().first().copied()),
-                    Key::Up if i >= 2 => self.node_of(&Target::File(i - 2)),
-                    Key::Up => {
-                        // Into the grid's last row, on the same side.
-                        if let Some((start, len)) = self.last_shown_row(apps) {
-                            let column = if i % 2 == 1 { COLUMNS / 2 } else { 0 };
-                            self.select_app(start + column.min(len - 1), apps);
-                        } else {
-                            to_field(self);
-                        }
-                        return true;
-                    }
-                    _ => None,
-                };
-                if to.is_some() {
-                    self.ui.set_focus(to);
-                }
-                true
-            }
-            (Spot::Footer(k), Key::Left | Key::Right | Key::Up) => {
-                let footer = self.footer_targets();
-                match key {
-                    Key::Left if k > 0 => self.ui.set_focus(Some(footer[k - 1])),
-                    Key::Right if k + 1 < footer.len() => self.ui.set_focus(Some(footer[k + 1])),
-                    Key::Up => {
-                        let file = self
-                            .targets
-                            .iter()
-                            .rev()
-                            .find(|(_, t)| matches!(t, Target::File(_)))
-                            .map(|(n, _)| *n);
-                        if file.is_some() {
-                            self.ui.set_focus(file);
-                        } else if let Some((start, _)) = self.last_shown_row(apps) {
-                            self.select_app(start, apps);
-                        } else {
-                            to_field(self);
-                        }
-                    }
-                    _ => {}
-                }
-                true
-            }
-            _ => false,
         }
     }
 
-    /// Shows the recent files section, or hides it (`privacy.recent_files` off: no
-    /// header, no list, nothing read). Takes effect at the next `reset` or `rebuild`.
+    /// Typed text goes to a folder's name while that is changed, else to the search,
+    /// wherever the keyboard is.
+    fn typed(&mut self, text: String, apps: &Apps) -> Option<String> {
+        if let Some((name, all)) = &mut self.renaming {
+            if std::mem::take(all) {
+                name.clear();
+            }
+            let room = arrangement::MAX_NAME.saturating_sub(name.chars().count());
+            name.extend(text.chars().filter(|c| !c.is_control()).take(room));
+            self.rebuild(apps);
+            return None;
+        }
+        if self.ui.focused() == Some(self.field) && self.folder.is_none() {
+            return Some(text);
+        }
+        let query = self.search_text() + &text;
+        self.close_folder(apps);
+        self.about = None;
+        self.ui.set_focus(Some(self.field));
+        self.ui.set_field_text(self.field, &query);
+        None
+    }
+
+    fn open_folder(&mut self, at: usize, apps: &Apps) {
+        // (Its place is the arrangement's; the list may still be the dock's.)
+        self.arranged(apps);
+        self.folder = Some(at);
+        self.renaming = None;
+        self.ui.set_scroll_offset(SCROLL_FOLDER, 0);
+        self.rebuild(apps);
+        let first = self
+            .targets
+            .iter()
+            .find(|(_, t)| matches!(t, Target::Inside(_)))
+            .map(|(n, _)| *n);
+        self.ui.refocus(first);
+    }
+
+    /// Closes the open folder (keeping a name typed); the keyboard goes to its cell.
+    fn close_folder(&mut self, apps: &Apps) {
+        let Some(at) = self.folder else {
+            return;
+        };
+        self.keep_name(apps);
+        self.folder = None;
+        self.rebuild(apps);
+        let cell = self.node_of(Target::Item(at)).unwrap_or(self.field);
+        self.ui.refocus(Some(cell));
+    }
+
+    fn start_renaming(&mut self, apps: &Apps) {
+        let Some(Item::Folder { name, .. }) = self
+            .folder
+            .and_then(|at| self.arranged(apps).items.get(at).cloned())
+        else {
+            return;
+        };
+        self.renaming = Some((name, true));
+        self.rebuild(apps);
+        let node = self.node_of(Target::FolderName);
+        self.ui.refocus(node);
+    }
+
+    /// Takes the name being typed as the folder's.
+    fn keep_name(&mut self, apps: &Apps) {
+        if let (Some((name, _)), Some(at)) = (self.renaming.take(), self.folder) {
+            if self.arranged(apps).rename(at, &name) {
+                self.pending.push(Request::Arranged);
+            }
+            self.rebuild(apps);
+        }
+    }
+
+    fn node_of(&self, target: Target) -> Option<NodeId> {
+        self.targets
+            .iter()
+            .find(|(_, t)| *t == target)
+            .map(|(n, _)| *n)
+    }
+
+    fn target(&self, node: NodeId) -> Option<Target> {
+        self.targets
+            .iter()
+            .find(|(n, _)| *n == node)
+            .map(|(_, t)| *t)
+    }
+
+    /// Shows the recent files section, or hides it (`privacy.recent_files` off: nothing
+    /// read). Takes effect at the next `reset`.
     pub fn set_recent_shown(&mut self, shown: bool) {
         self.recent_shown = shown;
-        let (head, list) = if shown {
-            (Size::Fixed(SECTION), Size::Fixed(2 * ROW + GAP))
-        } else {
-            (Size::Fixed(0), Size::Fixed(0))
-        };
-        self.ui.set_height(self.files_head, head);
-        self.ui.set_height(self.files, list);
         if !shown {
             self.recent.clear();
         }
     }
 
-    /// The MIME database for the recent files' icons (tests use a made-up one).
+    /// Whether the recent files may show (tests).
+    pub fn recent_shown(&self) -> bool {
+        self.recent_shown
+    }
+
+    /// The recent files changed while it is open (Undo): the size stays.
+    pub fn set_recent(&mut self, files: Vec<(RecentFile, Option<usize>)>, apps: &Apps) {
+        self.recent = files
+            .into_iter()
+            .filter(|_| self.recent_shown)
+            .take(crate::recent_files::SHOWN)
+            .map(|(file, app)| Shown { file, app })
+            .collect();
+        self.rebuild(apps);
+    }
+
+    /// A file was taken off the list of recent files.
+    pub fn drop_recent(&mut self, path: &std::path::Path, apps: &Apps) {
+        self.recent.retain(|s| s.file.path != path);
+        self.rebuild(apps);
+    }
+
+    /// The MIME database for the files' icons (read on the finder's thread; tests use a
+    /// made-up one).
     pub fn set_mime(&mut self, mime: sash_files::mime::Mime) {
         self.mime = Some(mime);
+    }
+
+    pub fn has_mime(&self) -> bool {
+        self.mime.is_some()
     }
 
     /// The power menu opened or closed (the shell owns it): the button shows it.
@@ -835,475 +844,393 @@ impl Launcher {
         }
     }
 
-    pub fn set_login_name(&mut self, name: &str) {
-        self.login_name = ClientText::from(name);
-    }
-
     /// Restart or Shut down was chosen in the power menu: the footer asks first.
     /// Every other action needs no question (the shell runs it).
     pub fn ask(&mut self, action: Power, apps: &Apps) {
-        self.footer_state = Footer::Confirm(action);
+        self.question(Question::Power(action), apps);
+    }
+
+    /// Remove was chosen in an app's menu: the footer asks first.
+    pub fn ask_remove(&mut self, index: usize, apps: &Apps) {
+        self.question(Question::Remove(index), apps);
+    }
+
+    fn question(&mut self, question: Question, apps: &Apps) {
+        self.footer_state = Footer::Ask(question);
         self.power_open = false;
         self.rebuild(apps);
         // The question opens with the focus on Cancel.
-        let cancel = self
-            .targets
-            .iter()
-            .find(|(_, t)| *t == Target::Cancel)
-            .map(|(n, _)| *n);
+        let cancel = self.node_of(Target::Cancel);
         self.ui.set_focus(cancel);
     }
 
-    /// Whether the recent files section shows (tests).
-    pub fn recent_shown(&self) -> bool {
-        self.recent_shown
+    /// What an app is, on a card over the content.
+    pub fn about(&mut self, index: usize, store: bool, apps: &Apps) {
+        self.close_folder(apps);
+        self.about = Some((index, store));
+        self.rebuild(apps);
+        let close = self.node_of(Target::CloseAbout);
+        self.ui.set_focus(close);
     }
 
-    /// Rebuilds the grid, the recent files and the footer from the state.
-    pub fn rebuild(&mut self, apps: &Apps) {
-        // One layout for the whole page (sash-ui's batch), not one per widget.
-        self.ui.begin_batch();
-        self.rebuild_now(apps);
-        self.ui.end_batch();
+    /// Says `text` in the footer, with Undo when what it says can be taken back.
+    pub fn note(&mut self, text: &'static str, undo: bool, apps: &Apps) {
+        self.footer_state = Footer::Note(text, undo);
+        self.rebuild(apps);
     }
 
-    fn rebuild_now(&mut self, apps: &Apps) {
-        let focused = self.ui.focused();
-        let focused_target = focused.and_then(|f| self.target(f));
-        self.targets.clear();
-        for parent in [
-            self.hint,
-            self.all_slot,
-            self.grid,
-            self.files_head,
-            self.files,
-            self.footer,
-        ] {
-            let children = self
-                .ui
-                .tree()
-                .get(parent)
-                .map(|n| n.children().to_vec())
-                .unwrap_or_default();
-            for c in children {
-                self.ui.remove(c);
-            }
+    /// The search text changed: the apps, settings and sums are known at once; files
+    /// are asked for.
+    fn searched(&mut self, apps: &Apps) {
+        let query = self.query();
+        self.close_folder(apps);
+        self.looked = Looked::default();
+        self.look(apps);
+        let sum = matches!(self.results.best, Some(Hit::Sum(_)));
+        if sum || query.chars().count() < find::MIN_CHARS {
+            self.looked.done = true;
+            self.pending.push(Request::StopFinding);
+            self.look(apps);
+        } else {
+            self.pending.push(Request::FindFiles(query, false));
         }
-        // The header, its button and the hint.
-        let searching = !self.query().is_empty();
-        let (title, button) = match (searching, self.mode) {
-            (true, _) => ("Results", "All apps"),
-            (false, Mode::Pinned) => ("Pinned", "All apps"),
-            (false, Mode::All { .. }) => ("All apps", "Pinned"),
+        self.ui.set_scroll_offset(SCROLL_FOUND, 0);
+        self.rebuild(apps);
+    }
+
+    /// Works the results out again from what is known.
+    fn look(&mut self, apps: &Apps) {
+        let query = self.query();
+        self.results = if query.is_empty() {
+            Results::default()
+        } else {
+            let sum = sums::answer(&query, self.rates.as_ref());
+            search::results(apps, &query, &self.launched, &self.usage, sum, &self.looked)
         };
-        self.ui.set_text(self.header, title);
-        let slot = self.all_slot;
-        self.text_button(slot, None, button, Target::AllApps);
-        if !searching {
-            let chip = self.ui.add(
-                self.hint,
-                Node::row()
-                    .height(Size::Fixed(29))
-                    .padding(padding_x(10))
-                    .align(Align::Center)
-                    .radius(BUTTON_RADIUS)
-                    .ring(Paint::Overlay(Overlay::Strong), 1.0),
-            );
-            self.ui.add(
-                chip,
-                Node::label("Type to search").level(TextLevel::Secondary),
-            );
+    }
+
+    /// A change to the list of recent files stopped the search under way: it is asked
+    /// for again.
+    pub fn find_again(&mut self) {
+        let query = self.query();
+        if !self.looked.done && query.chars().count() >= find::MIN_CHARS {
+            self.pending
+                .push(Request::FindFiles(query, self.looked.wide));
         }
-        // The grid: ROWS rows of COLUMNS cells (empty cells keep the columns).
-        let shown = self.shown(apps);
-        for row in shown.chunks(COLUMNS) {
-            let r = self
-                .ui
-                .add(self.grid, Node::row().spacing(GAP).width(Size::Flex(1)));
-            for &index in row {
-                let tile = Node::tile(
-                    self.icon(apps, index),
-                    apps.entries[index].name.clone(),
-                    TILE_ICON,
-                    true,
-                )
-                .width(Size::Flex(1))
-                .height(Size::Fixed(CELL_HEIGHT))
-                .access_role(AccessRole::ListItem);
-                let id = self.ui.add(r, tile);
-                self.targets.push((id, Target::App(index)));
-            }
-            for _ in row.len()..COLUMNS {
-                self.ui
-                    .add(r, Node::row().width(Size::Flex(1)).height(Size::Fixed(1)));
-            }
+    }
+
+    /// Files the search thread found for the newest question.
+    pub fn files_found(&mut self, files: Vec<Found>, done: bool, apps: &Apps) {
+        if self.query().is_empty() {
+            return;
         }
-        // Empty rows keep the grid's height (nothing below it moves).
-        let filled = shown
-            .len()
-            .div_ceil(COLUMNS)
-            .max(usize::from(shown.is_empty()));
-        for _ in filled..self.rows {
-            self.ui.add(
-                self.grid,
-                Node::row()
-                    .width(Size::Fixed(1))
-                    .height(Size::Fixed(CELL_HEIGHT)),
-            );
+        self.looked.files = files;
+        self.looked.done = done;
+        self.refresh(apps);
+        if self.results.nothing && self.looked.store.is_none() && !self.looked.wide {
+            self.pending.push(Request::FindStore(self.query()));
         }
-        if shown.is_empty() {
-            let empty = self.ui.add(
-                self.grid,
-                Node::row()
-                    .padding(inset_left(HEADER_INSET))
-                    .height(Size::Fixed(CELL_HEIGHT)),
-            );
-            self.ui.add(
-                empty,
-                Node::label(if searching {
-                    "No apps match"
-                } else {
-                    "No apps"
+    }
+
+    pub fn store_found(&mut self, app: Option<StoreApp>, apps: &Apps) {
+        if app.is_some() && self.results.nothing {
+            self.looked.store = app;
+            self.refresh(apps);
+        }
+    }
+
+    /// Shows what was found since, keeping the keyboard on the same result.
+    fn refresh(&mut self, apps: &Apps) {
+        let at = self.ui.focused().and_then(|n| self.target(n));
+        let on = match at {
+            Some(Target::Hit(i)) => self.results.hits().nth(i).cloned(),
+            _ => None,
+        };
+        self.look(apps);
+        self.rebuild(apps);
+        if let Some(on) = on {
+            let again = self.results.hits().position(|h| same(h, &on));
+            let node = again.and_then(|i| self.node_of(Target::Hit(i)));
+            self.ui.refocus(Some(node.unwrap_or(self.field)));
+        }
+    }
+
+    /// The app list was read again (`old`: the one before): everything kept by an app's
+    /// place in it follows the app, and what is about an app that is gone goes. The
+    /// search is made again; the keyboard stays on what it was on.
+    pub fn apps_changed(&mut self, old: &Apps, apps: &Apps) {
+        let new = |i: usize| apps.moved(old, i);
+        let focused = self.ui.focused().and_then(|n| self.target(n));
+        let hits: Vec<Hit> = self.results.hits().cloned().collect();
+        // The pinned items' places: they shift when a pin of the dock's is gone.
+        let list = |apps: &Apps| match &self.arrangement {
+            Some(a) => a.clone(),
+            None => Arrangement::of_pins(&apps.pinned_ids()),
+        };
+        let (were, are) = (list(old), list(apps));
+        self.browser = self.browser.and_then(new);
+        for shown in &mut self.recent {
+            shown.app = shown.app.and_then(new);
+        }
+        self.about = self.about.and_then(|(i, store)| Some((new(i)?, store)));
+        self.pending = std::mem::take(&mut self.pending)
+            .into_iter()
+            .filter_map(|request| {
+                Some(match request {
+                    Request::Launch(i) => Request::Launch(new(i)?),
+                    Request::OpenFile(path, i) => Request::OpenFile(path, new(i)?),
+                    Request::Menu(i, at) => Request::Menu(new(i)?, at),
+                    Request::Drag(i) => Request::Drag(new(i)?),
+                    Request::Remove(i) => Request::Remove(new(i)?),
+                    other => other,
                 })
-                .level(TextLevel::Secondary),
-            );
-        }
-        // The recent files, two to a row.
-        let now = crate::recents::now();
-        if self.recent_shown {
-            self.ui.add(
-                self.files_head,
-                Node::label("Recent files")
-                    .text_style(TextStyle::HEADER)
-                    .access_role(AccessRole::Heading(2)),
-            );
-        }
-        if self.recent.is_empty() && self.recent_shown {
-            let empty = self
-                .ui
-                .add(self.files, Node::row().padding(inset_left(HEADER_INSET)));
-            self.ui.add(
-                empty,
-                Node::label("No recent files").level(TextLevel::Secondary),
-            );
-        }
-        for pair in (0..self.recent.len()).collect::<Vec<_>>().chunks(2) {
-            let r = self
-                .ui
-                .add(self.files, Node::row().spacing(GAP).width(Size::Flex(1)));
-            for &i in pair {
-                self.file_row(r, i, now);
-            }
-            if pair.len() == 1 {
-                self.ui
-                    .add(r, Node::row().width(Size::Flex(1)).height(Size::Fixed(1)));
-            }
-        }
-        // The footer.
-        match self.footer_state {
-            Footer::Normal => self.account_row(),
-            Footer::Confirm(action) => self.confirm_row(action),
-        }
-        // Focus stays on the same control when it is still there.
-        if let Some(t) = focused_target {
-            let again = self
-                .targets
-                .iter()
-                .find(|(_, target)| *target == t)
-                .map(|(n, _)| *n)
-                .or_else(|| self.targets.first().map(|(n, _)| *n));
-            self.ui.refocus(again);
-        }
-    }
-
-    /// One recent file: its type's icon (34, as Files shows it), the name,
-    /// "folder · when".
-    fn file_row(&mut self, parent: NodeId, i: usize, now: i64) {
-        let shown = &self.recent[i];
-        let name = shown.file.name.clone();
-        let folder = shown.file.folder.clone();
-        let detail = format!("\u{b7} {}", when(shown.file.at, now));
-        let mime = shown.file.mime.clone();
-        let icon = sash_files::app::type_icon(
-            &self.loader,
-            self.mime.as_ref(),
-            mime == sash_files::mime::FOLDER,
-            &mime,
-        );
-        let opens = shown.app.is_some();
-        let mut node = Node::row()
-            .width(Size::Flex(1))
-            .height(Size::Fixed(ROW))
-            .padding(padding_x(13))
-            .spacing(13)
-            .align(Align::Center)
-            .fill(Paint::Overlay(Overlay::Pressed))
-            .radius(ROW_RADIUS)
-            .access_role(AccessRole::ListItem);
-        node = if opens {
-            node.pressable(name.clone())
-        } else {
-            node.disabled(true).named(name.clone())
-        };
-        let row = self.ui.add(parent, node);
-        self.ui.add(row, Node::icon(icon).icon_size(FILE_ICON));
-        let text = self
-            .ui
-            .add(row, Node::column().spacing(2).width(Size::Flex(1)));
-        self.ui
-            .add(text, Node::label(name).text_style(TextStyle::BODY));
-        // "folder · when": the folder is client text, the time is ours.
-        let line = self.ui.add(text, Node::row().spacing(4));
-        self.ui
-            .add(line, Node::label(folder).level(TextLevel::Secondary));
-        self.ui
-            .add(line, Node::label(detail).level(TextLevel::Secondary));
-        if opens {
-            self.targets.push((row, Target::File(i)));
-        }
-    }
-
-    /// A 34 x 34 glyph button (radius 8, fill 8%; 12% while what it opens is open).
-    fn small_button(
-        &mut self,
-        symbol: Symbol,
-        name: &'static str,
-        target: Option<Target>,
-        open: bool,
-    ) {
-        let fill = if open {
-            Overlay::Strong
-        } else {
-            Overlay::Pressed
-        };
-        let mut node = Node::stack()
-            .width(Size::Fixed(BUTTON))
-            .height(Size::Fixed(BUTTON))
-            .align(Align::Center)
-            .fill(Paint::Overlay(fill))
-            .radius(BUTTON_RADIUS)
-            .checked(open);
-        node = match target {
-            Some(_) => node.pressable(name),
-            None => node.disabled(true).named(name),
-        };
-        let button = self.ui.add(self.footer, node);
-        self.ui.add(
-            button,
-            Node::icon(self.symbol(symbol)).icon_size(FOOTER_GLYPH),
-        );
-        if let Some(t) = target {
-            self.targets.push((button, t));
-        }
-    }
-
-    /// A 34 high text button (radius 8, fill 8%, padding 0 13, gap 8).
-    fn text_button(
-        &mut self,
-        parent: NodeId,
-        symbol: Option<Symbol>,
-        label: &'static str,
-        target: Target,
-    ) {
-        let button = self.ui.add(
-            parent,
-            Node::row()
-                .height(Size::Fixed(BUTTON))
-                .padding(padding_x(13))
-                .spacing(GAP)
-                .align(Align::Center)
-                .fill(Paint::Overlay(Overlay::Pressed))
-                .radius(BUTTON_RADIUS)
-                .pressable(label),
-        );
-        if let Some(symbol) = symbol {
-            self.ui.add(
-                button,
-                Node::icon(self.symbol(symbol)).icon_size(FOOTER_GLYPH),
-            );
-        }
-        self.ui.add(button, Node::label(label));
-        self.targets.push((button, target));
-    }
-
-    /// Your name (an avatar: your picture, else your initials; the name), a button that
-    /// opens its menu (mockup 61), then the power button.
-    fn account_row(&mut self) {
-        let room = self.ui.add(self.footer, Node::row().width(Size::Flex(1)));
-        let mut node = Node::row()
-            .height(Size::Fixed(BUTTON))
-            .padding(Insets {
-                top: 0,
-                right: 13,
-                bottom: 0,
-                left: 0,
             })
-            .spacing(13)
-            .align(Align::Center)
-            .radius(BUTTON as f32 / 2.0)
-            .checked(self.account_open)
-            .pressable("Your account");
-        if self.account_open {
-            node = node.fill(Paint::Overlay(Overlay::Strong));
-        }
-        let account = self.ui.add(room, node);
-        self.targets.push((account, Target::Account));
-        let avatar = Node::stack()
-            .width(Size::Fixed(BUTTON))
-            .height(Size::Fixed(BUTTON))
-            .align(Align::Center)
-            .radius(BUTTON as f32 / 2.0);
-        let (name, initials) = self.account.clone();
-        match self.account_picture.clone() {
-            Some(picture) => {
-                self.ui.add(account, avatar.picture(picture));
-            }
-            None => {
-                let avatar = self.ui.add(account, avatar.fill(Paint::AccentAt(20)));
-                self.ui.add(
-                    avatar,
-                    Node::label(initials)
-                        .text_style(TextStyle::HEADER)
-                        .level(TextLevel::Accent),
-                );
-            }
-        }
-        let name = if self.login_name.is_empty() {
-            name
-        } else {
-            self.login_name.clone()
+            .collect();
+        self.look(apps);
+        let shown = self.items(apps);
+        let moved = |target: Target| {
+            Some(match target {
+                Target::App(i) => Target::App(new(i)?),
+                Target::Inside(i) => Target::Inside(new(i)?),
+                Target::Item(at) => {
+                    let item = were.items.get(at)?;
+                    let at = are.items.iter().position(|i| i == item)?;
+                    shown.iter().find(|(a, _)| *a == at)?;
+                    Target::Item(at)
+                }
+                Target::Hit(n) => {
+                    let hit = match hits.get(n)? {
+                        Hit::App(i) => Hit::App(new(*i)?),
+                        other => other.clone(),
+                    };
+                    Target::Hit(self.results.hits().position(|h| same(h, &hit))?)
+                }
+                Target::Yes(Question::Remove(i)) => Target::Yes(Question::Remove(new(i)?)),
+                other => other,
+            })
         };
-        let label = self
-            .ui
-            .add(account, Node::label(name).text_style(TextStyle::BODY));
-        if self.ui.natural_size_of(label).0 > ACCOUNT_NAME {
-            self.ui.set_width(label, Size::Fixed(ACCOUNT_NAME));
+        let focused = focused.map(moved);
+        let press = self.press.and_then(|(at, what)| Some((at, moved(what)?)));
+        let dragged = self.drag.as_ref().map(|d| moved(d.what));
+        self.press = press;
+        if let Footer::Ask(Question::Remove(i)) = self.footer_state {
+            self.footer_state = match new(i) {
+                Some(i) => Footer::Ask(Question::Remove(i)),
+                None => Footer::Normal,
+            };
         }
-        let open = self.power_open;
-        self.small_button(Symbol::Power, "Power", Some(Target::Power), open);
+        match dragged {
+            Some(Some(what)) => {
+                if let Some(drag) = &mut self.drag {
+                    drag.follow_app(what, new);
+                }
+                self.rebuild(apps);
+            }
+            // What was held is gone.
+            Some(None) => self.cancel_drag(apps),
+            None => self.rebuild(apps),
+        }
+        if let Some(target) = focused {
+            let node = target.and_then(|t| self.node_of(t));
+            self.ui.refocus(Some(node.unwrap_or(self.field)));
+        }
     }
 
-    /// Restart and Shut down ask first (a destructive action).
-    fn confirm_row(&mut self, action: Power) {
-        let (question, verb) = match action {
-            Power::Restart => ("Restart now? Open windows close.", "Restart"),
-            _ => ("Shut down now? Open windows close.", "Shut down"),
-        };
-        self.ui
-            .add(self.footer, Node::label(question).width(Size::Flex(1)));
-        let footer = self.footer;
-        self.text_button(footer, None, "Cancel", Target::Cancel);
-        let yes = self.ui.add(self.footer, Node::button(verb).accent());
-        self.targets.push((yes, Target::Confirm(action)));
+    /// Opens a search result.
+    fn open_hit(&mut self, hit: Hit, apps: &Apps, out: &mut Vec<Request>) {
+        out.push(match hit {
+            Hit::App(i) => Request::Launch(i),
+            Hit::Setting(h) => Request::Settings(settings_list::PAGES[h.page].key),
+            Hit::File(f) => {
+                let mime = self.mime_of(&f);
+                Request::OpenFound(f.path, mime)
+            }
+            Hit::Sum(a) => Request::Copy(a.copied),
+            Hit::Calculator => Request::Calculator,
+            Hit::Store(a) => Request::Store(a.id),
+            Hit::Web => Request::Web(self.query()),
+            Hit::Everywhere => {
+                self.looked.wide = true;
+                self.looked.done = false;
+                self.refresh(apps);
+                self.ui.set_focus(Some(self.field));
+                Request::FindFiles(self.query(), true)
+            }
+        });
     }
 
-    fn target(&self, node: NodeId) -> Option<Target> {
-        self.targets
-            .iter()
-            .find(|(n, _)| *n == node)
-            .map(|(_, t)| t.clone())
+    /// The type of a file by its name ("" while the database is not here).
+    fn mime_of(&self, file: &Found) -> String {
+        let name = file.path.file_name().unwrap_or_default().to_string_lossy();
+        let mime = self.mime.as_ref().map(|m| m.of_name(&name).to_owned());
+        mime.unwrap_or_default()
     }
 
     /// Handles what the widgets reported; returns what the shell must do.
     pub fn handle(&mut self, apps: &Apps) -> Vec<Request> {
-        let mut out = std::mem::take(&mut self.pending);
-        let mut rebuild = false;
-        let select_first = std::mem::take(&mut self.select_first);
+        let mut out = Vec::new();
         for event in self.ui.take_events() {
             match event {
-                UiEvent::Escape => match self.footer_state {
-                    Footer::Normal => out.push(Request::Close),
-                    _ => {
-                        self.footer_state = Footer::Normal;
-                        rebuild = true;
-                    }
-                },
-                UiEvent::TextChanged(_) => rebuild = true,
-                UiEvent::Changed(_) => {}
+                UiEvent::Escape => self.escape(apps, &mut out),
+                UiEvent::TextChanged(_) => self.searched(apps),
                 UiEvent::Menu(node) => {
-                    if let (Some(Target::App(index)), Some(rect)) = (
-                        self.target(node),
-                        self.ui.tree().get(node).map(|n| n.rect()),
-                    ) {
-                        out.push(Request::Menu(index, rect));
-                    }
-                }
-                UiEvent::Scroll(dy) => {
-                    if let Mode::All { offset } = self.mode {
-                        let rows = apps.listed().len().div_ceil(COLUMNS);
-                        let last = rows.saturating_sub(self.rows);
-                        let by = self.ui.wheel_rows(dy) as isize;
-                        let next = offset.saturating_add_signed(by).min(last);
-                        if next != offset {
-                            self.mode = Mode::All { offset: next };
-                            rebuild = true;
-                        }
-                    }
+                    let rect = self.ui.drawn_rect(node).unwrap_or_default();
+                    out.extend(self.menu_for(node, rect, apps));
                 }
                 UiEvent::Activated(node) if node == self.field => {
-                    // Enter in the search field starts the first result.
-                    if let Some(&first) = self.shown(apps).first() {
-                        out.push(Request::Launch(first));
+                    if let Some(best) = self.results.best.clone() {
+                        self.open_hit(best, apps, &mut out);
+                    } else if let Some((_, hits)) = self.results.sections.first()
+                        && let Some(store @ Hit::Store(_)) = hits.first().cloned()
+                    {
+                        self.open_hit(store, apps, &mut out);
                     }
                 }
-                UiEvent::Activated(node) => match self.target(node) {
-                    Some(Target::App(index)) => out.push(Request::Launch(index)),
-                    Some(Target::AllApps) => {
-                        self.ui.clear_field(self.field);
-                        let _ = self.ui.take_events();
-                        self.mode = match self.mode {
-                            Mode::Pinned => Mode::All { offset: 0 },
-                            Mode::All { .. } => Mode::Pinned,
-                        };
-                        rebuild = true;
+                UiEvent::Activated(node) => {
+                    if let Some(target) = self.target(node) {
+                        self.activate(target, node, apps, &mut out);
                     }
-                    Some(Target::File(i)) => {
-                        if let Some(Shown {
-                            file,
-                            app: Some(app),
-                        }) = self.recent.get(i)
-                        {
-                            out.push(Request::OpenFile(file.path.clone(), *app));
-                        }
-                    }
-                    Some(Target::Account) => {
-                        if let Some(rect) = self.ui.tree().get(node).map(|n| n.rect()) {
-                            out.push(Request::AccountMenu(rect));
-                        }
-                    }
-                    Some(Target::Power) => {
-                        if let Some(rect) = self.ui.tree().get(node).map(|n| n.rect()) {
-                            out.push(Request::PowerMenu(rect));
-                        }
-                    }
-                    Some(Target::Confirm(action)) => {
-                        self.footer_state = Footer::Normal;
-                        rebuild = true;
-                        out.push(Request::Power(action));
-                    }
-                    Some(Target::Cancel) => {
-                        self.footer_state = Footer::Normal;
-                        rebuild = true;
-                    }
-                    None => {}
-                },
+                }
+                UiEvent::Changed(_) | UiEvent::Scroll(_) => {}
             }
         }
-        if rebuild {
+        let mut all = std::mem::take(&mut self.pending);
+        all.extend(out);
+        all
+    }
+
+    /// Escape takes the last thing back: a name being typed, a question, an open
+    /// folder, the search; then it closes the launcher.
+    fn escape(&mut self, apps: &Apps, out: &mut Vec<Request>) {
+        if self.renaming.take().is_some() {
             self.rebuild(apps);
+        } else if matches!(self.footer_state, Footer::Ask(_)) {
+            self.footer_state = Footer::Normal;
+            self.rebuild(apps);
+        } else if self.about.take().is_some() {
+            self.rebuild(apps);
+        } else if self.folder.is_some() {
+            self.close_folder(apps);
+        } else if !self.search_text().is_empty() {
+            self.clear_search(apps);
+        } else {
+            out.push(Request::Close);
         }
-        if select_first {
-            // Typed with something else selected: the first result, else the field.
-            let first = self
-                .targets
-                .iter()
-                .find(|(_, t)| matches!(t, Target::App(_)))
-                .map(|(n, _)| *n)
-                .filter(|_| !self.query().is_empty())
-                .unwrap_or(self.field);
-            self.ui.set_focus(Some(first));
+    }
+
+    fn clear_search(&mut self, apps: &Apps) {
+        self.ui.clear_field(self.field);
+        let _ = self.ui.take_events();
+        self.ui.set_focus(Some(self.field));
+        self.results = Results::default();
+        self.looked = Looked::default();
+        self.pending.push(Request::StopFinding);
+        self.rebuild(apps);
+    }
+
+    fn activate(&mut self, target: Target, node: NodeId, apps: &Apps, out: &mut Vec<Request>) {
+        let rect = self.ui.drawn_rect(node).unwrap_or_default();
+        match target {
+            Target::App(i) | Target::Inside(i) => out.push(Request::Launch(i)),
+            Target::Item(at) => match self.items(apps).into_iter().find(|(a, _)| *a == at) {
+                Some((_, Cell::App(i))) => out.push(Request::Launch(i)),
+                Some((_, Cell::Folder(..))) => self.open_folder(at, apps),
+                None => {}
+            },
+            Target::FolderName => self.start_renaming(apps),
+            Target::Show(screen) => {
+                self.screen = screen;
+                self.scroll_to_top();
+                self.close_folder(apps);
+                self.rebuild(apps);
+            }
+            Target::Clear => self.clear_search(apps),
+            Target::File(i) => {
+                if let Some(Shown {
+                    file,
+                    app: Some(app),
+                }) = self.recent.get(i)
+                {
+                    out.push(Request::OpenFile(file.path.clone(), *app));
+                }
+            }
+            Target::Hit(i) => {
+                let hit = self.results.hits().nth(i).cloned();
+                if let Some(hit) = hit {
+                    self.open_hit(hit, apps, out);
+                }
+            }
+            Target::Account => out.push(Request::AccountMenu(rect)),
+            Target::Power => out.push(Request::PowerMenu(rect)),
+            Target::Yes(question) => {
+                self.footer_state = Footer::Normal;
+                self.rebuild(apps);
+                out.push(match question {
+                    Question::Power(action) => Request::Power(action),
+                    Question::Remove(i) => Request::Remove(i),
+                });
+            }
+            Target::Cancel => {
+                self.footer_state = Footer::Normal;
+                self.rebuild(apps);
+            }
+            Target::CloseAbout => {
+                self.about = None;
+                self.rebuild(apps);
+            }
+            Target::Undo => {
+                self.footer_state = Footer::Normal;
+                self.rebuild(apps);
+                out.push(Request::Undo);
+            }
         }
-        out
+    }
+
+    /// The menu of what is at `node`.
+    fn menu_for(&mut self, node: NodeId, rect: Rect, apps: &Apps) -> Option<Request> {
+        match self.target(node)? {
+            Target::App(i) | Target::Inside(i) => Some(Request::Menu(i, rect)),
+            Target::Item(at) => match self.items(apps).into_iter().find(|(a, _)| *a == at)?.1 {
+                Cell::App(i) => Some(Request::Menu(i, rect)),
+                Cell::Folder(..) => None,
+            },
+            Target::File(i) => {
+                let file = &self.recent.get(i)?.file;
+                let file = FileRef {
+                    path: file.path.clone(),
+                    mime: file.mime.clone(),
+                    recent: true,
+                };
+                Some(Request::FileMenu(file, rect))
+            }
+            Target::Hit(i) => {
+                let hit = self.results.hits().nth(i).cloned()?;
+                match hit {
+                    Hit::App(i) => Some(Request::Menu(i, rect)),
+                    Hit::File(f) => {
+                        let mime = self.mime_of(&f);
+                        let file = FileRef {
+                            path: f.path,
+                            mime,
+                            recent: false,
+                        };
+                        Some(Request::FileMenu(file, rect))
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Whether two results are the same thing.
+fn same(a: &Hit, b: &Hit) -> bool {
+    match (a, b) {
+        (Hit::App(a), Hit::App(b)) => a == b,
+        (Hit::Setting(a), Hit::Setting(b)) => a == b,
+        (Hit::File(a), Hit::File(b)) => a.path == b.path,
+        _ => std::mem::discriminant(a) == std::mem::discriminant(b),
     }
 }
 
@@ -1335,8 +1262,9 @@ pub fn account_name() -> String {
         .map_or(user.clone(), str::to_owned)
 }
 
-/// When a recent launch was, as a row's second line: "Today, 14:20", "Yesterday",
-/// a weekday within the week, else "7 Nov".
+/// When a file was last used, after its folder's name (design 78): the time today,
+/// "yesterday", a weekday within the week, "last week", else "12 October" (with the year
+/// when it is another).
 pub fn when(at: i64, now: i64) -> String {
     const DAY: i64 = 86_400;
     let (Some(then), Some(today)) = (clock::local(at), clock::local(now)) else {
@@ -1346,124 +1274,15 @@ pub fn when(at: i64, now: i64) -> String {
     let midnight = |t: i64, l: &clock::Local| {
         t - i64::from(l.hour) * 3600 - i64::from(l.minute) * 60 - i64::from(l.second)
     };
-    let days = (midnight(now, &today) - midnight(at, &then)).div_euclid(DAY);
+    let days = (midnight(now, &today) - midnight(at, &then) + DAY / 2).div_euclid(DAY);
+    let date = then.day_and_month();
+    let (weekday, date) = date.split_once(' ').unwrap_or(("", &date));
     match days {
-        ..=0 => format!("Today, {}", then.time()),
-        1 => "Yesterday".to_owned(),
-        2..=6 => {
-            const NAMES: [&str; 7] = [
-                "Sunday",
-                "Monday",
-                "Tuesday",
-                "Wednesday",
-                "Thursday",
-                "Friday",
-                "Saturday",
-            ];
-            NAMES[then.weekday as usize].to_owned()
-        }
-        _ => {
-            let date = then.date();
-            date.split_once(' ')
-                .map_or(date.clone(), |(_, rest)| rest.to_owned())
-        }
-    }
-}
-
-/// How well app `i` matches `query`, as a sort key (smaller first), or None. The
-/// name decides first (whole name, its start, a later word's start, the initials,
-/// anywhere inside, pieces of its words in order); then the generic name ("Web
-/// browser") and keywords count, keywords only at a word's start, so a keyword
-/// that merely contains the letters never puts an app ahead of one whose name
-/// starts with them. Ties: launched more recently, then the shorter name, then
-/// the list's order.
-fn search_rank(
-    apps: &Apps,
-    i: usize,
-    query: &str,
-    launched: &[String],
-) -> Option<(u8, usize, usize, usize)> {
-    let e = &apps.entries[i];
-    let name = e.name.match_rank(query);
-    let generic = e
-        .generic_name
-        .as_ref()
-        .and_then(|g| g.match_rank(query))
-        .filter(|&r| r <= 4)
-        .map(|r| 10 + r);
-    let keyword = e
-        .keywords
-        .iter()
-        .filter_map(|k| k.match_rank(query))
-        .filter(|&r| r <= 2)
-        .min()
-        .map(|r| 20 + r);
-    let rank = [name, generic, keyword].into_iter().flatten().min()?;
-    let used = launched
-        .iter()
-        .position(|id| *id == e.id)
-        .unwrap_or(usize::MAX);
-    Some((rank, used, e.name.len(), i))
-}
-
-#[cfg(test)]
-mod search_tests {
-    use super::search_rank;
-    use sash_ui::apps::Apps;
-    use sash_ui::desktop;
-
-    fn app(id: &str, name: &str, extra: &str) -> desktop::DesktopEntry {
-        let text =
-            format!("[Desktop Entry]\nType=Application\nName={name}\nExec=/usr/bin/true\n{extra}");
-        desktop::parse(text.as_bytes(), id, "", None).unwrap()
-    }
-
-    fn order(apps: &Apps, query: &str, launched: &[String]) -> Vec<String> {
-        let mut ranked: Vec<_> = (0..apps.entries.len())
-            .filter_map(|i| search_rank(apps, i, query, launched).map(|r| (r, i)))
-            .collect();
-        ranked.sort();
-        ranked
-            .into_iter()
-            .map(|(_, i)| apps.entries[i].id.clone())
-            .collect()
-    }
-
-    /// The owner's examples (2026-12-20): "fi" put Calculator before Files and "se"
-    /// put Discord before Settings, because every app whose name or keywords held
-    /// the letters was listed alphabetically.
-    #[test]
-    fn names_that_start_with_the_query_come_first() {
-        let apps = Apps::from_entries(vec![
-            app("calc.desktop", "Calculator", "Keywords=finance;math;\n"),
-            app(
-                "discord.desktop",
-                "Discord",
-                "GenericName=Internet Messenger\nKeywords=chat;voip;user;\n",
-            ),
-            app("files.desktop", "Files", ""),
-            app("settings.desktop", "Settings", "Keywords=preferences;\n"),
-            app("monitor.desktop", "System monitor", ""),
-        ]);
-        assert_eq!(order(&apps, "fi", &[])[0], "files.desktop");
-        assert_eq!(order(&apps, "fi", &[]), ["files.desktop", "calc.desktop"]);
-        assert_eq!(order(&apps, "se", &[])[0], "settings.desktop");
-        assert_eq!(order(&apps, "mon", &[]), ["monitor.desktop"]);
-        assert_eq!(order(&apps, "symo", &[]), ["monitor.desktop"]);
-        // A keyword that only contains the letters does not match at all.
-        assert!(!order(&apps, "nan", &[]).contains(&"calc.desktop".to_owned()));
-    }
-
-    #[test]
-    fn equal_matches_prefer_the_app_used_last() {
-        let apps = Apps::from_entries(vec![
-            app("a.desktop", "Signal", ""),
-            app("b.desktop", "Sigil", ""),
-        ]);
-        assert_eq!(order(&apps, "si", &[]), ["b.desktop", "a.desktop"]);
-        assert_eq!(
-            order(&apps, "si", &["a.desktop".into()]),
-            ["a.desktop", "b.desktop"]
-        );
+        ..=0 => then.time(),
+        1 => "yesterday".to_owned(),
+        2..=6 => weekday.to_owned(),
+        7..=13 => "last week".to_owned(),
+        _ if then.year == today.year => date.to_owned(),
+        _ => format!("{date} {}", then.year),
     }
 }

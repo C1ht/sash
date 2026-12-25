@@ -162,6 +162,33 @@ pub const PAGES: [Page; 18] = [
     Page::About,
 ];
 
+impl Page {
+    /// Its name in `settings.page`, the page the shell asks for (sash-wm lets through
+    /// only these).
+    pub fn key(self) -> &'static str {
+        match self {
+            Page::Network => "network",
+            Page::Bluetooth => "bluetooth",
+            Page::Displays => "displays",
+            Page::Power => "power",
+            Page::Sound => "sound",
+            Page::Appearance => "appearance",
+            Page::LockScreen => "lock-screen",
+            Page::Desktop => "desktop",
+            Page::Notifications => "notifications",
+            Page::Apps => "apps",
+            Page::Users => "users",
+            Page::Privacy => "privacy",
+            Page::Keyboard => "keyboard",
+            Page::Accessibility => "accessibility",
+            Page::DateTime => "date-time",
+            Page::Storage => "storage",
+            Page::Updates => "updates",
+            Page::About => "about",
+        }
+    }
+}
+
 /// A setting chosen from a short list (a row that opens its choices in place).
 struct Choice {
     key: &'static str,
@@ -459,8 +486,8 @@ pub struct SettingsApp {
     own: Own,
     /// A setting sash-wm sent differs from what Settings held (built again at done).
     values_changed: bool,
-    /// A page the shell asked for, opened with the next `done`.
-    asked_page: Option<Page>,
+    /// A page the shell asked for (and a part of it), opened with the next `done`.
+    asked_page: Option<(Page, Option<&'static str>)>,
     /// A dialog the frame's tests open (overlay.rs).
     #[cfg(test)]
     test_dialog: bool,
@@ -1054,6 +1081,40 @@ impl SettingsApp {
         }
     }
 
+    /// Opens a page the shell asked for: the page itself, not a sub-page of it or
+    /// something laid over it. A dialog already open on that page stays, with what is
+    /// typed in it (a dialog of another page closes with its page).
+    fn open_asked(&mut self, page: Page, part: Option<&'static str>, out: &mut Reaction) {
+        let dialog = self.page == page && self.overlay_shown && self.open.is_none();
+        if self.page == page {
+            // What the page shows in its own place (the lock preset editor, the picture
+            // chooser): closed as by Escape, one step at a time.
+            let info = page_info(page);
+            for _ in 0..8 {
+                if !(info.full)(self) || !(info.escape)(self) {
+                    break;
+                }
+            }
+        }
+        self.open_page(page, out);
+        self.found = part;
+        self.side.close_over();
+        // The keyboard on the page's row, as after a click on it.
+        self.focus_after = (!dialog).then_some(FocusAfter::Target(Target::Page(page)));
+    }
+
+    /// The page asked for, built: at its top, or at the part asked for.
+    fn reveal_asked(&mut self) {
+        self.reveal_page_row();
+        self.ui.set_scroll_offset("settings.page", 0);
+        let tree = self.ui.tree();
+        let top = |n: Option<NodeId>| n.and_then(|n| tree.get(n)).map(|n| n.frame().y);
+        if let (Some(row), Some(view)) = (top(self.found_row), top(Some(self.card))) {
+            self.ui
+                .set_scroll_offset("settings.page", (row - view).max(0));
+        }
+    }
+
     pub fn react(&mut self) -> Reaction {
         let mut out = Reaction::default();
         // A press outside the open menu closes it.
@@ -1544,9 +1605,16 @@ impl SettingsApp {
 
     /// A value sash-wm sent (the page is built again at its done when one changed).
     fn setting_arrived(&mut self, key: String, value: String) {
-        // The menu on your name asked for this page (relayed by sash-wm, never kept).
+        // The shell asked for this page: a button of quick settings, a menu of the dock, the
+        // desktop or your name, or the launcher's search (relayed by sash-wm, never kept).
         if key == "settings.page" {
-            self.asked_page = (value == "users").then_some(Page::Users);
+            self.asked_page = match value.as_str() {
+                "wallpaper" => Some((Page::Appearance, Some("Wallpaper"))),
+                key => PAGES
+                    .into_iter()
+                    .find(|p| p.key() == key)
+                    .map(|p| (p, None)),
+            };
             self.values_changed = true;
             return;
         }
@@ -1565,8 +1633,15 @@ impl SettingsApp {
         if !std::mem::take(&mut self.values_changed) {
             return false;
         }
+        let asked = self.asked_page.take();
+        if let Some((page, part)) = asked {
+            self.open_asked(page, part, &mut Reaction::default());
+        }
         self.apply_theme();
         self.rebuild();
+        if asked.is_some() {
+            self.reveal_asked();
+        }
         true
     }
 
@@ -1777,14 +1852,18 @@ impl App for SettingsApp {
             // being dragged leaves the page as it is.
             Event::SettingsDone if !std::mem::take(&mut self.values_changed) => {}
             Event::SettingsDone => {
-                if let Some(page) = self.asked_page.take() {
+                let asked = self.asked_page.take();
+                if let Some((page, part)) = asked {
                     let mut out = Reaction::default();
-                    self.open_page(page, &mut out);
+                    self.open_asked(page, part, &mut out);
                     self.run_reaction(out, ctl);
                 }
                 let glass = self.glass;
                 self.apply_theme();
                 self.rebuild();
+                if asked.is_some() {
+                    self.reveal_asked();
+                }
                 if glass != self.glass
                     && let Some(surface) = self.surface
                 {

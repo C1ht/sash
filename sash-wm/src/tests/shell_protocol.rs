@@ -466,10 +466,6 @@ fn a_token_from_the_focused_client_activates() {
 /// request starts nothing.
 #[test]
 fn start_files_starts_nothing_when_files_is_missing_or_running() {
-    if crate::programs::find(crate::programs::Program::Files).is_some() {
-        eprintln!("skipped: Files is installed on this machine");
-        return;
-    }
     let mut harness = Harness::new();
     let shell = privileged(&mut harness, Role::Shell);
     harness.run_with_remote(move |server| {
@@ -512,10 +508,6 @@ fn start_files_starts_nothing_when_files_is_missing_or_running() {
 /// request starts nothing.
 #[test]
 fn start_software_starts_nothing_when_software_is_missing_or_running() {
-    if crate::programs::find(crate::programs::Program::Software).is_some() {
-        eprintln!("skipped: Software is installed on this machine");
-        return;
-    }
     let mut harness = Harness::new();
     let shell = privileged(&mut harness, Role::Shell);
     harness.run_with_remote(move |server| {

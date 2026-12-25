@@ -23,7 +23,7 @@ use sash_dm::{FD_VARIABLE, Got, Kind, Secret, receive, send};
 
 use crate::{
     accounts::{Account, GREETER},
-    control::{MAX_CONTROL, Order, Place, Report},
+    control::{Handed, MAX_CONTROL, Opening, Order, Place, Report},
     pam::{self, Talk},
     sessions::Session,
 };
@@ -33,6 +33,12 @@ pub const LOGIN_SERVICE: &str = "sash-dm";
 pub const GREETER_SERVICE: &str = "sash-dm-greeter";
 /// The login screen's compositor.
 const GREETER_ARGV: [&str; 4] = ["/usr/bin/sash-wm", "--greeter", "--backend", "drm"];
+/// Tells the login screen's sash-wm to keep its last picture up once sash-greeter ended
+/// well, until it is told to end (daemon.rs, `Overlap`).
+const STAY_VARIABLE: &str = "SASH_DM_STAY";
+/// The variable naming the pipe an overlapping session's program says with that it is
+/// ready to show (one byte), and that it shows (another).
+pub const NEWS_VARIABLE: &str = "SASH_DM_HANDOVER";
 const PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 /// How long a program asked to end may take before it is killed.
 pub const GRACE: Duration = Duration::from_secs(8);
@@ -66,9 +72,9 @@ pub struct Launch {
     pub argv: Vec<String>,
     pub env: Vec<(String, String)>,
     pub account: Account,
-    /// The one descriptor the program inherits besides its standard ones: the login
-    /// screen's socket. Its number is put in FD_VARIABLE.
-    pub keep: Option<OwnedFd>,
+    /// The one descriptor the program inherits besides its standard ones, and the variable
+    /// its number is put in: the login screen's socket, or an overlapping session's pipe.
+    pub keep: Option<(&'static str, OwnedFd)>,
 }
 
 /// What a worker needs of the machine. PAM's calls give PAM's codes.
@@ -89,6 +95,8 @@ pub trait System {
     fn change_expired(&mut self) -> i32;
     /// PAM's user after the check.
     fn pam_user(&mut self) -> Option<String>;
+    /// Another terminal than `start` was told.
+    fn set_tty(&mut self, tty: &str) -> i32;
     fn put_env(&mut self, name: &str, value: &str) -> i32;
     fn pam_env(&mut self) -> Vec<(String, String)>;
     /// Leaves nothing of an earlier login screen: what its user still runs, and what that
@@ -168,17 +176,20 @@ impl Talk for Line {
     }
 }
 
-/// Runs one worker over `socket`; `greeter` is the login screen's socket, for its worker.
-pub fn run(sys: &mut impl System, socket: UnixStream, greeter: Option<OwnedFd>) -> End {
+/// Runs one worker over `socket`; `handed` is what its program gets.
+pub fn run(sys: &mut impl System, socket: UnixStream, handed: Option<Handed>) -> End {
     let line = Rc::new(RefCell::new(Line {
         socket,
         relay: false,
         words: None,
     }));
     let first = line.borrow_mut().order();
-    let end = match (first, greeter) {
-        (Some(Order::Greet(place)), Some(fd)) => greet(sys, &line, place, fd),
-        (Some(Order::Login(place, name)), None) => login(sys, &line, place, &name),
+    let end = match (first, handed) {
+        (Some(Order::Greet(place)), Some(Handed::Screen(fd))) => greet(sys, &line, place, fd),
+        (Some(Order::Login(place, name)), None) => login(sys, &line, place, &name, None),
+        (Some(Order::Login(place, name)), Some(Handed::News(fd))) => {
+            login(sys, &line, place, &name, Some(fd))
+        }
         _ => return End::Lost,
     };
     sys.end();
@@ -206,7 +217,13 @@ fn greet(sys: &mut impl System, line: &Rc<RefCell<Line>>, place: Place, fd: Owne
     session(sys, line, &account, place, Program::Greeter(fd))
 }
 
-fn login(sys: &mut impl System, line: &Rc<RefCell<Line>>, place: Place, name: &str) -> End {
+fn login(
+    sys: &mut impl System,
+    line: &Rc<RefCell<Line>>,
+    mut place: Place,
+    name: &str,
+    mut news: Option<OwnedFd>,
+) -> End {
     const NOT_NOW: &str = "Logging in is not possible right now.";
     let deny = |why: Option<&str>| {
         let report = Report::Denied(why.map(String::from));
@@ -252,18 +269,43 @@ fn login(sys: &mut impl System, line: &Rc<RefCell<Line>>, place: Place, name: &s
     if !line.borrow_mut().report(&Report::Ready) {
         return End::Lost;
     }
-    let order = line.borrow_mut().order();
-    match order {
-        Some(Order::Open(s)) => session(sys, line, &account, place, Program::User(s)),
-        // The attempt was dropped.
-        _ => End::Done,
+    loop {
+        let order = line.borrow_mut().order();
+        let Some(Order::Open(Opening {
+            session: s,
+            vt,
+            overlap,
+        })) = order
+        else {
+            // The attempt was dropped.
+            return End::Done;
+        };
+        // Only an overlapping session gets the pipe; for any other it is closed here.
+        let news = news.take().filter(|_| overlap);
+        let told = vt == place.vt || sys.set_tty(&format!("tty{vt}")) == pam::SUCCESS;
+        place.vt = vt;
+        let end = if told {
+            session(sys, line, &account, place, Program::User(s, news))
+        } else {
+            End::NoSession
+        };
+        // Nothing of the user's ran: sash-dm opens it the plain way. Not if logind made a
+        // session before something failed: it stays as long as this process does, logind
+        // makes no second one for the same process, and the program would start in the
+        // first one, on the wrong terminal.
+        let made = sys.pam_env().iter().any(|(k, _)| k == "XDG_SESSION_ID");
+        if end != End::NoSession || !overlap || made || !line.borrow_mut().report(&Report::Unopened)
+        {
+            return end;
+        }
     }
 }
 
 enum Program {
     /// The login screen, with its socket.
     Greeter(OwnedFd),
-    User(Session),
+    /// The user's, with the pipe of an overlapping one.
+    User(Session, Option<OwnedFd>),
 }
 
 /// Opens the PAM session, runs the program in it and closes it again, in order.
@@ -288,7 +330,7 @@ fn session(
         ("XDG_SEAT", "seat0"),
         ("XDG_VTNR", &vtnr),
     ];
-    if let Program::User(s) = &program
+    if let Program::User(s, _) = &program
         && !s.desktops.is_empty()
     {
         wants.push(("XDG_CURRENT_DESKTOP", &s.desktops));
@@ -317,10 +359,16 @@ fn session(
         End::NoSession
     } else {
         let (argv, keep) = match program {
-            Program::Greeter(fd) => (GREETER_ARGV.map(String::from).to_vec(), Some(fd)),
-            Program::User(s) => (login_shell(account, s.argv), None),
+            Program::Greeter(fd) => {
+                let argv = GREETER_ARGV.map(String::from).to_vec();
+                (argv, Some((FD_VARIABLE, fd)))
+            }
+            Program::User(s, news) => {
+                let argv = login_shell(account, s.argv);
+                (argv, news.map(|fd| (NEWS_VARIABLE, fd)))
+            }
         };
-        // `launch` takes the login screen's socket along: this process keeps no copy.
+        // `launch` takes the descriptor along: this process keeps no copy.
         let launch = Launch {
             argv,
             env,
@@ -329,7 +377,7 @@ fn session(
         };
         if sys.spawn(launch).is_ok() {
             line.borrow_mut().report(&Report::Started);
-            attend(sys)
+            attend(sys, greeter)
         } else {
             crate::log("the session's program did not start");
             End::NoSession
@@ -345,7 +393,9 @@ fn session(
 }
 
 /// Waits for the program's end; asked to end it, asks it first and kills it after GRACE.
-fn attend(sys: &mut impl System) -> End {
+/// The login screen is killed when asked a second time: once the desktop shows, it gets
+/// less time (daemon.rs, `end_greeter`).
+fn attend(sys: &mut impl System, greeter: bool) -> End {
     let mut asked = false;
     let mut at_most = None;
     loop {
@@ -356,6 +406,10 @@ fn attend(sys: &mut impl System) -> End {
                 asked = true;
                 at_most = Some(GRACE);
                 sys.stop(false);
+            }
+            Wake::Terminate if greeter => {
+                at_most = None;
+                sys.stop(true);
             }
             Wake::Terminate => {}
             Wake::Timeout => {
@@ -394,7 +448,10 @@ fn environment(
     set("USER", &account.name, true);
     set("LOGNAME", &account.name, true);
     set("SHELL", &account.shell.to_string_lossy(), true);
-    env.retain(|(k, _)| k != FD_VARIABLE);
+    env.retain(|(k, _)| ![FD_VARIABLE, NEWS_VARIABLE, STAY_VARIABLE].contains(&k.as_str()));
+    if greeter {
+        env.push((STAY_VARIABLE.to_owned(), "1".to_owned()));
+    }
     env
 }
 
@@ -439,6 +496,8 @@ mod tests {
             p("LANG", "da_DK.UTF-8"),
             p("HOME", "/elsewhere"),
             p("SASH_DM_FD", "5"),
+            p("SASH_DM_HANDOVER", "6"),
+            p("SASH_DM_STAY", "0"),
         ];
         let inherited = vec![
             p("LANG", "C"),
@@ -458,8 +517,11 @@ mod tests {
         assert_eq!(get(&env, "PATH").as_deref(), Some(PATH));
         assert_eq!(get(&env, "XKB_DEFAULT_LAYOUT"), None);
         assert_eq!(get(&env, FD_VARIABLE), None);
+        assert_eq!(get(&env, NEWS_VARIABLE), None);
+        assert_eq!(get(&env, STAY_VARIABLE), None);
         let env = environment(pam, inherited, &alice, true);
         assert_eq!(get(&env, "XKB_DEFAULT_LAYOUT").as_deref(), Some("dk"));
+        assert_eq!(get(&env, STAY_VARIABLE).as_deref(), Some("1"));
     }
 
     /// Run for real through the shells installed here (as the tests' own user; HOME is an

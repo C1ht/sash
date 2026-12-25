@@ -370,11 +370,16 @@ impl TextStyle {
     /// The style as drawn: the ramp scaled by the interface font size
     /// ([`set_font_size`]; 13 draws the ramp as it is).
     pub fn text(self) -> sash_text::Style {
+        self.text_in(false)
+    }
+
+    /// As drawn on a surface that is all in DM Sans (or not).
+    pub(crate) fn text_in(self, dm_sans: bool) -> sash_text::Style {
         let ratio = font_size() as f32 / BASE_FONT_SIZE as f32;
         sash_text::Style {
             size: self.size * ratio,
             weight: self.weight,
-            family: if DM_SANS.load(std::sync::atomic::Ordering::Relaxed) {
+            family: if dm_sans || DM_SANS.load(std::sync::atomic::Ordering::Relaxed) {
                 sash_text::Family::DmSans
             } else {
                 self.family
@@ -391,36 +396,59 @@ impl Default for TextStyle {
     }
 }
 
-/// What a tile shows under its icon (docs/design.md, "Dock": indicators).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Indicator {
-    /// Not running.
-    #[default]
-    None,
-    /// Running: a 5 px dot.
-    Dot,
-    /// Focused (also the launcher open): a 21 x 5 accent pill.
-    Pill,
-    /// Running only on other workspaces (PROPOSAL, owner 2026-12-16): the dot hollow,
-    /// a 5 px ring of 1 px.
-    Elsewhere,
+/// One of a dock tile's windows, as the short line under its icon says it (owner,
+/// 2026-12-23; docs/design.md, "DOCK"): shape as well as colour.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mark {
+    /// The window in front: 21 long, the accent.
+    Front,
+    /// A window: 5 long.
+    Window,
+    /// Minimized, or on a workspace that is not shown: 5 long and dim.
+    Hidden,
 }
 
-/// Where a tile's indicator sits: below the icon, or on the dock's outer edge for a
-/// dock on the left or the right (docs/design.md).
+/// The marks under a tile, in order; none: not running.
+pub type Marks = [Option<Mark>; MARKS];
+/// At most this many marks.
+pub const MARKS: usize = 3;
+
+/// Where a tile's marks sit: below the icon, or on the dock's outer edge for a dock on
+/// the left or the right.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum IndicatorSide {
+pub enum MarkSide {
     #[default]
     Below,
     Left,
     Right,
 }
 
-/// The indicator's metrics (docs/design.md).
-pub const DOT: i32 = 5;
-pub const PILL: (i32, i32) = (21, 5);
-/// The indicator's distance below the tile's icon.
-pub const INDICATOR_GAP: i32 = 8;
+/// The marks' metrics (docs/design.md, "DOCK"): thickness, the lengths, the distance
+/// between two and from the icon, the corners.
+pub const MARK: i32 = 3;
+pub const MARK_FRONT: i32 = 21;
+pub const MARK_WINDOW: i32 = 5;
+pub const MARK_GAP: i32 = 3;
+pub const MARK_OUT: i32 = 5;
+pub const MARK_RADIUS: f32 = 2.0;
+/// The count over a tile's top right corner (docs/design.md, "DOCK"): how far out, how
+/// high, its padding and corners.
+pub const COUNT_OUT: i32 = 5;
+pub const COUNT_HEIGHT: i32 = 19;
+pub const COUNT_PADDING: i32 = 5;
+pub const COUNT_RADIUS: f32 = 10.0;
+/// What a tile draws outside itself, at most: the lit square (6 at most), the marks and
+/// the count.
+pub const TILE_OUT: i32 = MARK_OUT + MARK + 2;
+
+/// The lit square behind a tile (docs/design.md, "DOCK"): 8% under the pointer, 12%
+/// while its menu or panel is open.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Halo {
+    /// How much bigger than the tile it is on each side.
+    pub out: i32,
+    pub radius: f32,
+}
 
 #[derive(Clone)]
 pub struct Icon {
@@ -449,7 +477,7 @@ pub enum ButtonStyle {
     /// The derived accent fill, with text on it.
     Accent,
     /// An app tile: the icon on top, its caption (if shown) under it, the
-    /// indicator below the icon.
+    /// marks below the icon.
     Tile { caption: bool },
     /// A list row (the launcher's Recent): the icon on the left, the label in 17
     /// px, the detail under it in 13 px secondary.
@@ -464,14 +492,18 @@ pub struct Button {
     pub name: Option<Text>,
     pub style: ButtonStyle,
     /// Tiles only.
-    pub indicator: Indicator,
-    pub indicator_side: IndicatorSide,
+    pub marks: Marks,
+    pub mark_side: MarkSide,
+    /// Tiles only: the lit square of the dock (none: the launcher's cell fill).
+    pub halo: Option<Halo>,
+    /// Tiles only: its menu or panel is open (the lit square at 12%).
+    pub lit: bool,
+    /// Tiles only: how much is waiting, over the corner (0: nothing).
+    pub count: u32,
     /// Rows only: the second line.
     pub detail: Option<Text>,
     /// Tiles only: a glyph drawn without the stand-in plate (the dock's launcher).
     pub bare: bool,
-    /// Tiles only: the icon at 50% with the window badge (a minimized window).
-    pub minimized: bool,
 }
 
 /// A slider over `stops` evenly spaced values (docs/design.md, "PANELS": 233 wide,
@@ -495,6 +527,19 @@ pub struct Slider {
     /// A media seek bar (Gallery's video controls, docs/design.md "GALLERY"): the
     /// track in this colour, the accent up to the value, the smaller knob (13).
     pub seek: Option<sash_theme::Color>,
+    /// The dock's panels (docs/design.md, "QUICK SETTINGS (80)"): the track over the
+    /// whole width, the knob with its line and shadow, the wheel moves it; `Muted`
+    /// draws the level in the tertiary colour.
+    pub line: Option<LineLook>,
+    /// How many stops a key, a wheel notch and the pointer move it by (1 with Shift).
+    pub step: u16,
+}
+
+/// How a panel's slider is drawn (`Slider::line`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LineLook {
+    Normal,
+    Muted,
 }
 
 /// A centred slider (docs/design.md, "GALLERY"): track 3, the middle mark 1 x 9, knob
@@ -562,6 +607,9 @@ pub struct TextField {
     pub bare: bool,
     /// A password: drawn as one dot per character, never shown.
     pub masked: bool,
+    /// What it holds is overwritten when it goes, drawn as dots or not (`Node::secret`;
+    /// a masked field always is).
+    pub secret: bool,
     /// The most characters it holds (`MAX_FIELD_CHARS` unless the app says: Files' path
     /// bar holds a whole path).
     pub limit: usize,
@@ -603,7 +651,7 @@ pub(crate) fn wipe(text: String) {
 /// A password field's text is overwritten when the field goes.
 impl Drop for TextField {
     fn drop(&mut self) {
-        if self.masked {
+        if self.secret {
             wipe(std::mem::take(&mut self.text));
         }
     }
@@ -699,6 +747,8 @@ pub struct Node {
     /// Drawn, but nothing else: not focusable, not hit, not announced (a widget fading
     /// out; `Ui::set_inert`).
     pub(crate) inert: bool,
+    /// What it sits in shows its focus: no focus ring (`Node::own_focus`).
+    pub(crate) own_focus: bool,
     pub(crate) parent: Option<NodeId>,
     pub(crate) children: Vec<NodeId>,
     /// What shows of it, logical pixels: its frame cut by its clip.
@@ -750,6 +800,7 @@ impl Node {
             height,
             disabled: false,
             inert: false,
+            own_focus: false,
             parent: None,
             children: Vec::new(),
             rect: Rect::default(),
@@ -831,11 +882,13 @@ impl Node {
                 icon: None,
                 name: None,
                 style: ButtonStyle::Flat,
-                indicator: Indicator::None,
-                indicator_side: IndicatorSide::Below,
+                marks: [None; MARKS],
+                mark_side: MarkSide::Below,
+                halo: None,
+                lit: false,
+                count: 0,
                 detail: None,
                 bare: false,
-                minimized: false,
             }),
             Size::Content,
             Size::Fixed(BUTTON_HEIGHT),
@@ -863,11 +916,13 @@ impl Node {
                 }),
                 name: Some(name),
                 style: ButtonStyle::Tile { caption },
-                indicator: Indicator::None,
-                indicator_side: IndicatorSide::Below,
+                marks: [None; MARKS],
+                mark_side: MarkSide::Below,
+                halo: None,
+                lit: false,
+                count: 0,
                 detail: None,
                 bare: false,
-                minimized: false,
             }),
             Size::Fixed(icon_size),
             Size::Fixed(icon_size + caption_height),
@@ -891,11 +946,13 @@ impl Node {
                 }),
                 name: None,
                 style: ButtonStyle::Row,
-                indicator: Indicator::None,
-                indicator_side: IndicatorSide::Below,
+                marks: [None; MARKS],
+                mark_side: MarkSide::Below,
+                halo: None,
+                lit: false,
+                count: 0,
                 detail: Some(detail.into()),
                 bare: false,
-                minimized: false,
             }),
             Size::Flex(1),
             Size::Fixed(ROW_HEIGHT),
@@ -917,6 +974,7 @@ impl Node {
                 small: false,
                 bare: false,
                 masked: false,
+                secret: false,
                 limit: MAX_FIELD_CHARS,
                 all_selected: false,
                 selected_prefix: None,
@@ -952,7 +1010,15 @@ impl Node {
     /// A password field: one dot per character is drawn, never the text.
     pub fn masked(mut self) -> Self {
         if let Kind::TextField(f) = &mut self.kind {
-            f.masked = true;
+            (f.masked, f.secret) = (true, true);
+        }
+        self
+    }
+
+    /// A password shown as it is typed: overwritten like a masked one.
+    pub fn secret(mut self) -> Self {
+        if let Kind::TextField(f) = &mut self.kind {
+            f.secret = true;
         }
         self
     }
@@ -970,10 +1036,10 @@ impl Node {
         Self::new(Kind::Separator, Size::Fixed(1), Size::Fixed(length))
     }
 
-    /// Where a tile's indicator sits.
-    pub fn indicator_side(mut self, side: IndicatorSide) -> Self {
+    /// Where a tile's marks sit.
+    pub fn mark_side(mut self, side: MarkSide) -> Self {
         if let Kind::Button(b) = &mut self.kind {
-            b.indicator_side = side;
+            b.mark_side = side;
         }
         self
     }
@@ -999,11 +1065,13 @@ impl Node {
                 }),
                 name: Some(name.into()),
                 style: ButtonStyle::Flat,
-                indicator: Indicator::None,
-                indicator_side: IndicatorSide::Below,
+                marks: [None; MARKS],
+                mark_side: MarkSide::Below,
+                halo: None,
+                lit: false,
+                count: 0,
                 detail: None,
                 bare: false,
-                minimized: false,
             }),
             Size::Fixed(BUTTON_HEIGHT),
             Size::Fixed(BUTTON_HEIGHT),
@@ -1071,6 +1139,8 @@ impl Node {
                 compact: false,
                 centred: false,
                 seek: None,
+                line: None,
+                step: 1,
             }),
             Size::Content,
             Size::Fixed(SLIDER_KNOB),
@@ -1119,6 +1189,22 @@ impl Node {
         if let Kind::Slider(s) = &mut self.kind {
             s.compact = true;
             self.height = Size::Fixed(COMPACT_BAR_HEIGHT);
+        }
+        self
+    }
+
+    /// Draws a slider as the dock's panels do (see `Slider::line`).
+    pub fn line(mut self, look: LineLook) -> Self {
+        if let Kind::Slider(s) = &mut self.kind {
+            s.line = Some(look);
+        }
+        self
+    }
+
+    /// A slider that moves by `step` stops, and by one while Shift is held.
+    pub fn step(mut self, step: u16) -> Self {
+        if let Kind::Slider(s) = &mut self.kind {
+            s.step = step.max(1);
         }
         self
     }
@@ -1245,6 +1331,13 @@ impl Node {
         self.access.as_deref()
     }
 
+    /// The box around it already shows that it has the keyboard (an accent line drawn
+    /// only then): no focus ring besides.
+    pub fn own_focus(mut self) -> Self {
+        self.own_focus = true;
+        self
+    }
+
     /// Tiles: a glyph without the stand-in plate. A text field: no fill of its own
     /// (its container draws one).
     pub fn bare(mut self) -> Self {
@@ -1256,10 +1349,10 @@ impl Node {
         self
     }
 
-    /// Tiles: a minimized window (the icon at 50% with the badge).
-    pub fn minimized(mut self, minimized: bool) -> Self {
+    /// Tiles: the lit square behind the icon, `out` bigger on each side.
+    pub fn halo(mut self, out: i32, radius: f32) -> Self {
         if let Kind::Button(b) = &mut self.kind {
-            b.minimized = minimized;
+            b.halo = Some(Halo { out, radius });
         }
         self
     }

@@ -114,7 +114,7 @@ pub(crate) fn set_region(surface: &WlSurface, region: Option<Region>) {
 }
 
 pub fn advertise(display: &DisplayHandle) {
-    display.create_global::<Sash, SashBlurV1, ()>(1, ());
+    display.create_global::<Sash, SashBlurV1, ()>(2, ());
 }
 
 impl GlobalDispatch<SashBlurV1, ()> for Sash {
@@ -138,7 +138,7 @@ impl GlobalDispatch<SashBlurV1, ()> for Sash {
 impl Dispatch<SashBlurV1, ()> for Sash {
     fn request(
         state: &mut Self,
-        _client: &Client,
+        client: &Client,
         _resource: &SashBlurV1,
         request: sash_blur_v1::Request,
         _: &(),
@@ -163,6 +163,15 @@ impl Dispatch<SashBlurV1, ()> for Sash {
                 set_region(&surface, region);
                 state.request_redraw();
             }
+            sash_blur_v1::Request::SetShadow { surface, on } => {
+                // The dock's, its panels' and menus' only: a window has its outline.
+                if !crate::trust::shell_only(client) {
+                    tracing::debug!("a glass shadow asked for by an app: ignored");
+                    return;
+                }
+                crate::glass_shadow::set(&surface, on != 0);
+                state.request_redraw();
+            }
         }
     }
 }
@@ -184,6 +193,45 @@ pub struct Slot {
     at: Rectangle<i32, Physical>,
 }
 
+/// The shape of `surface`'s region in output pixels, drawn with its buffer at `origin`
+/// (global logical) at `scale`; None if it set none or glass is off.
+pub fn shape_of(
+    state: &Sash,
+    surface: &WlSurface,
+    origin: Point<f64, Logical>,
+    scale: Scale<f64>,
+) -> Option<Shape> {
+    let region = region_of(surface).filter(|_| state.glass_enabled())?;
+    let radii = [region.radius * scale.x as f32; 4];
+    Some(if origin.x.fract() == 0.0 && origin.y.fract() == 0.0 {
+        // At rest: the edges go through the output's pinned map, like the
+        // surface drawn over the glass, so the two never sit a pixel apart.
+        let px = state.px(scale.x);
+        let (x, y) = (
+            origin.x as i32 + region.rect.loc.x,
+            origin.y as i32 + region.rect.loc.y,
+        );
+        let (x0, y0) = (px.x(x), px.y(y));
+        let (x1, y1) = (px.x(x + region.rect.size.w), px.y(y + region.rect.size.h));
+        Shape {
+            x: x0 as f32,
+            y: y0 as f32,
+            w: (x1 - x0) as f32,
+            h: (y1 - y0) as f32,
+            radii,
+        }
+    } else {
+        let rect = region.rect.to_f64();
+        Shape {
+            x: ((origin.x + rect.loc.x) * scale.x).round() as f32,
+            y: ((origin.y + rect.loc.y) * scale.y).round() as f32,
+            w: (rect.size.w * scale.x).round() as f32,
+            h: (rect.size.h * scale.y).round() as f32,
+            radii,
+        }
+    })
+}
+
 impl Slot {
     /// A slot for `surface`'s region drawn with its buffer at `origin` (global
     /// logical), at `scale`; None if it set none or glass is off.
@@ -194,35 +242,7 @@ impl Slot {
         scale: Scale<f64>,
         alpha: f32,
     ) -> Option<Self> {
-        let region = region_of(surface)?;
-        let radii = [region.radius * scale.x as f32; 4];
-        let shape = if origin.x.fract() == 0.0 && origin.y.fract() == 0.0 {
-            // At rest: the edges go through the output's pinned map, like the
-            // surface drawn over the glass, so the two never sit a pixel apart.
-            let px = state.px(scale.x);
-            let (x, y) = (
-                origin.x as i32 + region.rect.loc.x,
-                origin.y as i32 + region.rect.loc.y,
-            );
-            let (x0, y0) = (px.x(x), px.y(y));
-            let (x1, y1) = (px.x(x + region.rect.size.w), px.y(y + region.rect.size.h));
-            Shape {
-                x: x0 as f32,
-                y: y0 as f32,
-                w: (x1 - x0) as f32,
-                h: (y1 - y0) as f32,
-                radii,
-            }
-        } else {
-            let rect = region.rect.to_f64();
-            Shape {
-                x: ((origin.x + rect.loc.x) * scale.x).round() as f32,
-                y: ((origin.y + rect.loc.y) * scale.y).round() as f32,
-                w: (rect.size.w * scale.x).round() as f32,
-                h: (rect.size.h * scale.y).round() as f32,
-                radii,
-            }
-        };
+        let shape = shape_of(state, surface, origin, scale)?;
         Self::with_shape(state, surface, shape, alpha)
     }
 

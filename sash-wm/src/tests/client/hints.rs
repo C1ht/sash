@@ -238,6 +238,30 @@ impl TestClient {
         self.events.hints.preferred_scale.get(&scale.id()).copied()
     }
 
+    /// sash_blur_v1 at version 2: a glass panel's region (whole `size`, corners of 26) and
+    /// whether its outer edge is drawn.
+    pub fn glass_panel(
+        &mut self,
+        surface: &wayland_client::protocol::wl_surface::WlSurface,
+        size: (i32, i32),
+        shadow: bool,
+    ) {
+        let name = self
+            .events
+            .globals
+            .iter()
+            .find(|(_, i)| i == "sash_blur_v1")
+            .map(|(n, _)| *n)
+            .expect("sash_blur_v1");
+        let qh = self.qh();
+        let registry = self.events.registry.as_ref().expect("registry");
+        let blur: crate::tests::sash_client::blur::sash_blur_v1::SashBlurV1 =
+            registry.bind(name, 2, &qh, ());
+        blur.set_region(surface, 0, 0, size.0, size.1, 26);
+        blur.set_shadow(surface, u32::from(shadow));
+        self.roundtrip();
+    }
+
     /// Binds wl_output at version 2 (the first with the scale event) and waits for its
     /// events: what a client that knows only integer scales sees.
     pub fn bind_output_v2(&mut self) -> WlOutput {
@@ -289,6 +313,7 @@ impl Dispatch<WlOutput, ()> for Events {
 }
 
 delegate_noop!(Events: WpViewporter);
+delegate_noop!(Events: crate::tests::sash_client::blur::sash_blur_v1::SashBlurV1);
 delegate_noop!(Events: WpViewport);
 
 fn set_active(events: &mut Events, id: ObjectId, active: bool) {

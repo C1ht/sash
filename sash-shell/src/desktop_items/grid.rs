@@ -44,7 +44,7 @@ pub struct Grid {
 
 impl Grid {
     /// The grid on an output of `size` (logical) with the dock on `side` and its zone
-    /// `zone` deep (110 at the default icon size): the usable area is the output less
+    /// `zone` deep (94 at the default icon size): the usable area is the output less
     /// the dock's zone on its edge, and the cells start the outer gap inside it; as
     /// many whole cells as fit.
     pub fn new(size: (i32, i32), side: dock::Side, zone: i32) -> Self {
@@ -264,20 +264,20 @@ mod tests {
         assert_eq!(g.origin, (13, 13));
         // 800 - 26 = 774 wide: 8 cells of 89 with 8 between (8 * 97 - 8 = 768).
         assert_eq!(g.cols, 8);
-        // 600 - 110 - 26 = 464 high: 4 cells of 110 with 8 between (4 * 118 - 8 = 464).
+        // 600 - 94 - 26 = 480 high: 4 cells of 110 with 8 between (4 * 118 - 8 = 464).
         assert_eq!(g.rows, 4);
         assert!(g.bounds().bottom() <= 600 - dock::ZONE - OUTER);
         let left = Grid::new((800, 600), dock::Side::Left, dock::ZONE);
         assert_eq!(left.origin, (dock::ZONE + OUTER, 13));
-        // 600 - 26 = 574 high: 4 rows; 800 - 110 - 26 = 664 wide: 6 columns.
-        assert_eq!((left.cols, left.rows), (6, 4));
+        // 600 - 26 = 574 high: 4 rows; 800 - 94 - 26 = 680 wide: 7 columns.
+        assert_eq!((left.cols, left.rows), (7, 4));
         let right = Grid::new((800, 600), dock::Side::Right, dock::ZONE);
         assert_eq!(right.origin, (13, 13));
         assert!(right.bounds().right() <= 800 - dock::ZONE - OUTER);
-        // A larger dock (89 px icons: a zone of 13 + 131 = 144) leaves fewer rows.
+        // A larger dock (89 px icons: a zone of 13 + 115 = 128) leaves fewer rows.
         let big = Grid::new((800, 600), dock::Side::Bottom, dock::zone(89));
-        assert_eq!(dock::zone(89), 144);
-        assert!(big.bounds().bottom() <= 600 - 144 - OUTER);
+        assert_eq!(dock::zone(89), 128);
+        assert!(big.bounds().bottom() <= 600 - 128 - OUTER);
         assert_eq!(big.rows, 3);
     }
 

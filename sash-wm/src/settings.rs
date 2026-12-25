@@ -217,6 +217,9 @@ pub struct Settings {
     pub dock_icon_size: u32,
     pub dock_autohide: bool,
     pub dock_tray: bool,
+    /// Whether the dock shows the workspaces' numbers (`dock.workspaces`; owner,
+    /// 2026-12-23, design 76).
+    pub dock_workspaces: bool,
     /// What opens the launcher (seat.rs applies it).
     pub launcher_key: LauncherKey,
     /// A rule per app for its notifications (owner, 2026-12-16: the Settings mockup's
@@ -292,6 +295,7 @@ impl Default for Settings {
             dock_icon_size: 55,
             dock_autohide: false,
             dock_tray: true,
+            dock_workspaces: true,
             launcher_key: LauncherKey::SuperSpace,
             notification_apps: String::new(),
             screen_reader: false,
@@ -300,7 +304,7 @@ impl Default for Settings {
 }
 
 /// Every key, in the order they are sent.
-pub const KEYS: [&str; 56] = [
+pub const KEYS: [&str; 57] = [
     "appearance",
     "accent",
     "effects.dim",
@@ -354,6 +358,7 @@ pub const KEYS: [&str; 56] = [
     "dock.icon_size",
     "dock.autohide",
     "dock.tray",
+    "dock.workspaces",
     "launcher.key",
     "notifications.apps",
     "accessibility.screen_reader",
@@ -799,6 +804,7 @@ impl Settings {
             "dock.icon_size" => self.dock_icon_size.to_string(),
             "dock.autohide" => on_off(self.dock_autohide),
             "dock.tray" => on_off(self.dock_tray),
+            "dock.workspaces" => on_off(self.dock_workspaces),
             "launcher.key" => self.launcher_key.key().into(),
             "notifications.apps" => self.notification_apps.clone(),
             "accessibility.screen_reader" => on_off(self.screen_reader),
@@ -918,6 +924,7 @@ impl Settings {
             }
             "dock.autohide" => self.dock_autohide = parse_on_off(value).ok_or(invalid)?,
             "dock.tray" => self.dock_tray = parse_on_off(value).ok_or(invalid)?,
+            "dock.workspaces" => self.dock_workspaces = parse_on_off(value).ok_or(invalid)?,
             "launcher.key" => self.launcher_key = LauncherKey::from_key(value).ok_or(invalid)?,
             "notifications.apps" if notification_rules(value) => {
                 self.notification_apps = value.into()
@@ -1255,6 +1262,8 @@ pub struct SettingsState {
     pub dnd: bool,
     /// The page the shell asked Settings for while that was starting (PAGE_KEY).
     page: Option<(String, std::time::Instant)>,
+    /// The day the shell asked Calendar for while that was starting (DAY_KEY).
+    day: Option<(String, std::time::Instant)>,
     bound: Vec<SashSettingsV1>,
     /// The keymap came from the settings at least once.
     keymap_set: bool,
@@ -1279,12 +1288,17 @@ impl Sash {
         }
         self.settings.path = path;
         self.settings.values = values;
-        for key in KEYS {
-            self.apply_setting(key);
-        }
+        self.apply_every_setting();
         self.apply_kept_monitor();
         // Each display's software brightness on its ramp (brightness.rs).
         self.apply_all_brightness();
+    }
+
+    /// Makes the compositor follow every setting as it is now.
+    pub fn apply_every_setting(&mut self) {
+        for key in KEYS {
+            self.apply_setting(key);
+        }
     }
 
     /// The kept scale (Scale S3; debug builds: SASH_DEBUG_SCALE wins) and the kept
@@ -1466,6 +1480,29 @@ impl Sash {
         self.settings.page = (!told).then(|| (page, std::time::Instant::now()));
     }
 
+    /// The clock panel asked for a day of Calendar: the window used last is told (and
+    /// brought forward), or the next one to start.
+    fn open_calendar_day(&mut self, day: String) {
+        let calendars: Vec<_> = self
+            .settings
+            .bound
+            .iter()
+            .filter(|b| {
+                b.client()
+                    .is_some_and(|c| crate::trust::role_of(&c) == Some(Role::Calendar))
+            })
+            .cloned()
+            .collect();
+        match self.relay_target(&calendars) {
+            Some(bound) => {
+                bound.setting(DAY_KEY.into(), day);
+                bound.done();
+                self.settings.day = None;
+            }
+            None => self.settings.day = Some((day, std::time::Instant::now())),
+        }
+    }
+
     /// Software's word for the shell (an app to pin, an app that is ready): passed on to
     /// the shell only, never kept, logged or recorded.
     fn tell_shell(&self, key: String, value: String) {
@@ -1580,6 +1617,13 @@ impl GlobalDispatch<SashSettingsV1, ()> for Sash {
             bound.setting(PAGE_KEY.into(), page);
             bound.done();
         }
+        if crate::trust::role_of(client) == Some(Role::Calendar)
+            && let Some((day, asked)) = state.settings.day.take()
+            && asked.elapsed() < PAGE_WAIT
+        {
+            bound.setting(DAY_KEY.into(), day);
+            bound.done();
+        }
         state.settings.bound.push(bound);
     }
 
@@ -1626,14 +1670,31 @@ impl Dispatch<SashSettingsV1, ()> for Sash {
                     }
                     return;
                 }
-                // The page Settings opens at: for Settings only, never stored.
+                // The page Settings opens at: for Settings only, never stored; nothing
+                // is opened while locked.
                 if key == PAGE_KEY {
-                    if crate::trust::role_of(client) != Some(Role::Shell) {
+                    if crate::trust::role_of(client) != Some(Role::Shell)
+                        || state.session_lock.active()
+                    {
                         resource.refused(key, Refusal::ReadOnly);
-                    } else if !PAGES.contains(&value.as_str()) {
+                    } else if !PAGES.contains(&value.as_str()) && value != WALLPAPER_PLACE {
                         resource.refused(key, Refusal::InvalidValue);
                     } else {
                         state.open_settings_page(value);
+                    }
+                    return;
+                }
+                // The day Calendar opens at: for Calendar only, never stored or logged;
+                // nothing is opened while locked.
+                if key == DAY_KEY {
+                    if crate::trust::role_of(client) != Some(Role::Shell)
+                        || state.session_lock.active()
+                    {
+                        resource.refused(key, Refusal::ReadOnly);
+                    } else if !valid_day(&value) {
+                        resource.refused(key, Refusal::InvalidValue);
+                    } else {
+                        state.open_calendar_day(value);
                     }
                     return;
                 }
@@ -1712,7 +1773,8 @@ impl Dispatch<SashSettingsV1, ()> for Sash {
 }
 
 /// Who may change a setting: Settings any; the shell only the appearance (quick
-/// settings' Dark mode, owner 2026-12-13) and Do not disturb (2026-12-16); Gallery only the wallpaper ("Set as
+/// settings' Dark mode, owner 2026-12-13), Do not disturb (2026-12-16) and the dock's own
+/// (design 76, 2026-12-23); Gallery only the wallpaper ("Set as
 /// wallpaper", 2026-12-15); every other client none.
 fn may_set(role: Option<Role>, key: &str) -> bool {
     match role {
@@ -1720,6 +1782,7 @@ fn may_set(role: Option<Role>, key: &str) -> bool {
         // The shell drives monitors' brightness (brightness.rs checks which key).
         Some(Role::Shell) => {
             SHELL_KEYS.contains(&key)
+                || (key.starts_with("monitor.") && key.ends_with(".dock_position"))
                 || (crate::brightness::is_key(key) && key != crate::brightness::READ_KEY)
         }
         // The chosen user's (greeter.rs); nothing is saved in greeter mode.
@@ -1730,14 +1793,79 @@ fn may_set(role: Option<Role>, key: &str) -> bool {
     }
 }
 
-/// The settings the shell may change.
-const SHELL_KEYS: [&str; 3] = ["appearance", DND_KEY, PAGE_KEY];
+/// The settings the shell may change: the last four in the dock's own menu (design 76),
+/// with a display's own dock side.
+const SHELL_KEYS: [&str; 8] = [
+    "appearance",
+    DND_KEY,
+    PAGE_KEY,
+    DAY_KEY,
+    "dock_position",
+    "dock.icon_size",
+    "dock.autohide",
+    "dock.workspaces",
+];
 
 /// The page the shell asks Settings to open at (owner, 2026-12-22, the menu on your
-/// name): a request relayed to Settings, not a setting.
+/// name; 2026-12-23, the launcher's search): a request relayed to Settings, not a
+/// setting.
 const PAGE_KEY: &str = "settings.page";
-const PAGES: [&str; 1] = ["users"];
-/// How long Settings has to start for a page asked for.
+/// The pages it may name, every page of Settings; anything else is refused. The
+/// launcher's list and Settings' own have the same names
+/// (tests::settings_page::the_three_lists_are_the_same).
+pub const PAGES: [&str; 18] = [
+    "network",
+    "bluetooth",
+    "displays",
+    "power",
+    "sound",
+    "appearance",
+    "lock-screen",
+    "desktop",
+    "notifications",
+    "apps",
+    "users",
+    "privacy",
+    "keyboard",
+    "accessibility",
+    "date-time",
+    "storage",
+    "updates",
+    "about",
+];
+/// Where the wallpaper is chosen, a part of the Appearance page: the one place besides
+/// the pages the shell may name (the desktop's menu; 2026-12-25).
+pub const WALLPAPER_PLACE: &str = "wallpaper";
+/// The day the clock panel asks Calendar to open at (design 81): a request relayed to
+/// Calendar, not a setting.
+const DAY_KEY: &str = "calendar.day";
+
+/// A day of the calendar as YYYY-MM-DD, nothing else.
+fn valid_day(value: &str) -> bool {
+    let b = value.as_bytes();
+    let digits = |r: std::ops::Range<usize>| {
+        b[r].iter().try_fold(0u32, |n, c| {
+            c.is_ascii_digit().then(|| n * 10 + u32::from(c - b'0'))
+        })
+    };
+    if b.len() != 10 || b[4] != b'-' || b[7] != b'-' {
+        return false;
+    }
+    let (Some(y), Some(m), Some(d)) = (digits(0..4), digits(5..7), digits(8..10)) else {
+        return false;
+    };
+    let leap = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
+    let days = match m {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return false,
+    };
+    y > 0 && (1..=days).contains(&d)
+}
+
+/// How long Settings (or Calendar) has to start for a page or a day asked for.
 const PAGE_WAIT: std::time::Duration = std::time::Duration::from_secs(13);
 
 /// The setting Software may change (the switch on its Updates page).
@@ -2015,6 +2143,8 @@ mod tests {
             ("dock.autohide", ""),
             ("dock.tray", "true"),
             ("dock.tray", ""),
+            ("dock.workspaces", "yes"),
+            ("dock.workspaces", ""),
             ("launcher.key", "Super"),
             ("launcher.key", "super+space"),
             ("launcher.key", "ctrl_escape"),
@@ -2078,6 +2208,7 @@ mod tests {
         assert_eq!(s.get("dock.icon_size").as_deref(), Some("55"));
         assert_eq!(s.get("dock.autohide").as_deref(), Some("off"));
         assert_eq!(s.get("dock.tray").as_deref(), Some("on"));
+        assert_eq!(s.get("dock.workspaces").as_deref(), Some("on"));
         assert_eq!(s.get("launcher.key").as_deref(), Some("super_space"));
         let sizes = DOCK_ICON_SIZES.map(|n| n.to_string());
         let keys = LauncherKey::ALL.map(|k| k.key().to_owned());
@@ -2086,6 +2217,7 @@ mod tests {
             ("dock.icon_size", &sizes[..]),
             ("dock.autohide", &on_off[..]),
             ("dock.tray", &on_off[..]),
+            ("dock.workspaces", &on_off[..]),
             ("launcher.key", &keys[..]),
         ] {
             for value in values {
@@ -2103,18 +2235,32 @@ mod tests {
             DOCK_ICON_SIZES.map(|n| n as i32),
             sash_shell::dock::ICON_SIZES
         );
-        assert!(!s.dock_autohide && !s.dock_tray);
+        assert!(!s.dock_autohide && !s.dock_tray && !s.dock_workspaces);
         assert_eq!(s.launcher_key, LauncherKey::AltF1);
-        // Only Settings may change them.
-        for key in [
-            "dock.icon_size",
-            "dock.autohide",
-            "dock.tray",
-            "launcher.key",
+        // Settings changes them; the shell those its dock's own menu has (design 76).
+        for (key, shell) in [
+            ("dock_position", true),
+            ("monitor.DP-1.dock_position", true),
+            ("dock.icon_size", true),
+            ("dock.autohide", true),
+            ("dock.workspaces", true),
+            ("dock.tray", false),
+            ("launcher.key", false),
+            ("monitor.DP-1.position", false),
+            ("monitor.DP-1.scale", false),
+            ("monitor.DP-1.default_mode", false),
+            ("monitors.primary", false),
         ] {
             assert!(may_set(Some(Role::Settings), key));
-            assert!(!may_set(Some(Role::Shell), key));
-            assert!(!may_set(None, key));
+            assert_eq!(may_set(Some(Role::Shell), key), shell, "{key}");
+            for other in [
+                None,
+                Some(Role::Gallery),
+                Some(Role::Software),
+                Some(Role::Files),
+            ] {
+                assert!(!may_set(other, key), "{key}");
+            }
         }
     }
 

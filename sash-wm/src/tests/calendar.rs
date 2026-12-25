@@ -89,3 +89,93 @@ fn a_second_start_brings_the_window_forward() {
         });
     });
 }
+
+/// The clock panel's day (design 81): only the shell may ask, only real days pass, and
+/// only Calendar hears it, at once or when it has started; nothing is kept.
+#[test]
+fn a_day_asked_for_reaches_calendar_only() {
+    const READ_ONLY: u32 = 2;
+    const INVALID: u32 = 1;
+    const DAY: &str = "calendar.day";
+    let mut harness = Harness::new();
+    harness.server.state.trust.fake_starts = true;
+    let [shell, settings, calendar, late, later] = [
+        Role::Shell,
+        Role::Settings,
+        Role::Calendar,
+        Role::Calendar,
+        Role::Calendar,
+    ]
+    .map(|r| privileged(&mut harness, r));
+    harness.run_with_remote(move |_server| {
+        let mut shell = client(shell);
+        let mut settings = client(settings);
+        shell.roundtrip();
+        settings.roundtrip();
+        let ask = shell.events.settings.object.clone().unwrap();
+        // Not started yet: it waits for the first window, and only that one.
+        ask.set(DAY.into(), "2026-11-10".into());
+        shell.roundtrip();
+        let mut calendar = client(calendar);
+        calendar.roundtrip();
+        assert_eq!(calendar.events.settings.values[DAY], "2026-11-10");
+        let mut late = client(late);
+        late.roundtrip();
+        assert!(!late.events.settings.values.contains_key(DAY), "told once");
+        // Two run: the one with the window used last.
+        let _window = calendar.map_window();
+        calendar.roundtrip();
+        ask.set(DAY.into(), "2028-02-29".into());
+        shell.roundtrip();
+        calendar.roundtrip();
+        late.roundtrip();
+        settings.roundtrip();
+        assert_eq!(calendar.events.settings.values[DAY], "2028-02-29");
+        for c in [&late, &settings, &shell] {
+            assert!(!c.events.settings.values.contains_key(DAY));
+        }
+        let bad = [
+            "",
+            "today",
+            "2026-02-29",
+            "2026-13-01",
+            "2026-00-10",
+            "2026-04-31",
+            "0000-01-01",
+            "2026-1-10",
+            "2026-11-1a",
+            "+026-11-10",
+            "2026-11-100",
+            "2026/11/10",
+        ];
+        for day in bad {
+            ask.set(DAY.into(), day.into());
+        }
+        shell.roundtrip();
+        assert_eq!(shell.events.settings.refused.len(), bad.len());
+        assert!(shell.events.settings.refused.iter().all(|r| r.1 == INVALID));
+        for c in [&mut settings, &mut calendar] {
+            let object = c.events.settings.object.clone().unwrap();
+            object.set(DAY.into(), "2026-11-10".into());
+            c.roundtrip();
+            assert_eq!(
+                c.events.settings.refused,
+                [(DAY.to_owned(), READ_ONLY)],
+                "the shell only"
+            );
+        }
+        shell.events.settings.refused.clear();
+        let _lock = shell.lock();
+        shell.roundtrip();
+        ask.set(DAY.into(), "2026-11-11".into());
+        shell.roundtrip();
+        assert_eq!(
+            shell.events.settings.refused,
+            [(DAY.to_owned(), READ_ONLY)],
+            "locked"
+        );
+        let mut later = client(later);
+        later.roundtrip();
+        assert!(!later.events.settings.values.contains_key(DAY), "not kept");
+    });
+}

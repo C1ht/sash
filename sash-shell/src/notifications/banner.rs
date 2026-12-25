@@ -1,16 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! One notification toast (docs/design.md, "NOTIFICATIONS (mockup 58)", accepted by the
-//! owner 2026-12-20). A glass card 377 wide, radius 21, padding 13, inside its shadow on
-//! its own top-layer surface; only the card (and an open More menu) takes the pointer.
-//! The content row: the app's icon 34 (or a system notice's plate), then the app line
-//! (the app's name, the time, Show all and Close), the title in at most two lines and
-//! the body in at most three (eight when opened), a picture 55 at the right; under it up
-//! to three buttons, the third "More" when there are more. A click on the card elsewhere
-//! is the default action. An inline reply puts a field in the buttons' place (the toast
-//! takes the keyboard only then); a progress bar sits under the title; a pile (more
-//! from the same app) shows two edges under the card. Everything shown is client text,
-//! and what the user writes is theirs: neither is ever logged.
+//! One pop-up notification (docs/design.md, "CLOCK PANEL AND NOTIFICATIONS (81)"). A
+//! glass card 377 wide, radius 21, padding 13, inside its shadow on its own top-layer
+//! surface; only the card (and an open More menu) takes the pointer. The app's icon 34
+//! (or a system notice's glyph), then the title with the time at its end, the body in at
+//! most three lines (eight when opened), and small buttons as wide as their words, the
+//! third "More" when there are more. A picture sits at the right. While the pointer is on
+//! the card the time is a close button (an important one always shows it), with Show all
+//! beside it when the text is cut. The app's name is not drawn; a screen reader reads it.
+//! A click on the card elsewhere is the default action. An inline reply puts a field in
+//! the buttons' place (the pop-up takes the keyboard only then); something under way has
+//! a bar; a pile (more from the same app) shows an edge under the card. Everything shown
+//! is client text, and what the user writes is theirs: neither is ever logged.
 
 use std::{
     cell::{Cell, RefCell},
@@ -22,9 +23,9 @@ use sash_text::ClientText;
 use sash_ui::{
     Align, Canvas, Damage, Edges, Input, Insets, Keyboard, Layer, Node, NodeId, Paint, Painter,
     PanelSpec, Pointer, Rect, Size, TextStyle, Ui, UiEvent, View,
-    canvas::{ShadowMask, to_device},
+    canvas::{OuterEdge, ShadowMask, to_device},
     icon::{IconLoader, IconRaster, IconSource, MAX_ICON_PX, Symbol, SymbolIcon, ThemedIcon},
-    theme::{Surface, TextLevel, Theme, color, glass_tint},
+    theme::{Overlay, Surface, TextLevel, Theme, color, glass_tint},
     tree::PictureSource,
 };
 
@@ -49,8 +50,8 @@ pub const SHADOW: Insets = Insets {
 };
 const LINE: i32 = 18;
 const ICON: i32 = 34;
-const PLATE_RADIUS: f32 = 8.0;
-const PLATE_GLYPH: i32 = 21;
+/// A system notice's glyph, with no plate.
+const NOTICE_GLYPH: i32 = 24;
 const COLUMN_GAP: i32 = 13;
 /// The text column (377 less the padding, the icon and its gap).
 const TEXT: i32 = WIDTH - 2 * PADDING - ICON - COLUMN_GAP;
@@ -59,16 +60,20 @@ const PICTURE_RADIUS: f32 = 8.0;
 const CLOSE: i32 = 21;
 const CLOSE_RADIUS: f32 = 6.0;
 const CLOSE_GLYPH: i32 = 13;
-/// Close's (and Show all's) distance from the card's top and right.
-const CLOSE_INSET: i32 = 10;
+/// Close in the time's place: 3 higher than the line it sits on, 21 high; Show all 5
+/// before it.
+const CLOSE_TOP: i32 = PADDING + (LINE - CLOSE) / 2;
 const CLOSE_GAP: i32 = 5;
-/// Between the time and Close.
+/// Between the title and the time.
 const TIME_GAP: i32 = 8;
-const BUTTON: i32 = 34;
+/// The buttons: 28 high, 10 around their word, 5 apart, 8 under the text and 3 out to
+/// the left.
+const BUTTON: i32 = 28;
+const BUTTON_PADDING: i32 = 10;
 const BUTTON_RADIUS: f32 = 8.0;
-const BUTTON_GAP: i32 = 8;
-/// Above the buttons.
-const BUTTONS_GAP: i32 = 13;
+const BUTTON_GAP: i32 = 5;
+const BUTTONS_GAP: i32 = 8;
+const BUTTONS_OUT: i32 = 3;
 const CHEVRON: i32 = 13;
 const CHEVRON_GAP: i32 = 5;
 const BUTTONS: usize = 3;
@@ -81,18 +86,23 @@ const MENU_ROW_PADDING: i32 = 10;
 /// The menu's right from the card's right, and its gap under the button.
 const MENU_INSET: i32 = 13;
 const MENU_DROP: i32 = 5;
-/// The reply field's accent line, Send and its glyph.
-const REPLY_LINE: f32 = 1.5;
+/// The reply field and Send, 34 high; the field's accent line and its padding; Send's
+/// glyph.
+const REPLY: i32 = 34;
+const REPLY_LINE: f32 = 2.0;
 const SEND_GLYPH: i32 = 17;
-/// The progress row, its track.
-const PROGRESS_ROW: i32 = 21;
+/// The bar of something under way: 5 high, 8 above it and 5 below.
 const TRACK: i32 = 5;
 const TRACK_RADIUS: f32 = 3.0;
-/// A pile's edges: in from each side and lower than the one above, per edge.
+const TRACK_ABOVE: i32 = 8;
+const TRACK_BELOW: i32 = 5;
+/// A pile's edge: 13 in from each side, 8 lower than the card, its corners 17.
 const PILE_IN: i32 = 13;
 const PILE_DROP: i32 = 8;
-/// What a pile adds to the toast's slot (two edges).
-pub const PILE_DEPTH: i32 = 2 * PILE_DROP;
+const PILE_HEIGHT: i32 = 34;
+const PILE_RADIUS: f32 = 17.0;
+/// What a pile adds to the toast's slot.
+pub const PILE_DEPTH: i32 = PILE_DROP;
 const TITLE_LINES: usize = 2;
 const BODY_LINES: usize = 3;
 const OPENED_LINES: usize = 8;
@@ -103,10 +113,10 @@ pub const TITLE: TextStyle = TextStyle::new(13.0, 600).dm_sans();
 const BUTTON_TEXT: TextStyle = TextStyle::new(13.0, 500).dm_sans();
 const BOLD: u16 = 600;
 
-/// The Now playing toast (docs/design.md): one row 55 high, gap 13; the names 168
-/// wide; the controls 34 square, previous and next 17, play and pause 21.
-const COVER: i32 = 55;
-const NAMES: i32 = 168;
+/// A new song: the cover 47, the controls 34 square and 13 apart, previous and next 17,
+/// play and pause 21.
+const COVER: i32 = 47;
+const COVER_GLYPH: i32 = 21;
 const CONTROL: i32 = 34;
 const SKIP_GLYPH: i32 = 17;
 const PLAY_GLYPH: i32 = 21;
@@ -245,9 +255,6 @@ pub fn relative_time(arrived: i64, now: i64) -> Option<String> {
 /// The frame under the content: the two shadows and the outer line outside the card,
 /// the glass (or the opaque chrome) inside, the inner line and the top highlight; an
 /// open More menu's own shadow and fill.
-/// The soft and contact shadows made for (scale, card in device pixels).
-type Masks = ((u32, Rect), ShadowMask, ShadowMask);
-
 struct Frame {
     toast: sash_theme::Toast,
     /// The tint (glass) or the opaque surface.
@@ -256,32 +263,22 @@ struct Frame {
     card: Rc<Cell<Rect>>,
     menu: Rc<Cell<Option<Rect>>>,
     menu_fill: sash_ui::Color,
-    /// Edges under the card (0, or 2 for a pile).
+    /// An edge under the card (a pile).
     piled: bool,
-    /// Masks made for (scale, card in device pixels).
-    masks: RefCell<Option<Masks>>,
+    /// What is outside the card's edge, the shadows kept while it stays.
+    outer: OuterEdge,
+    /// The lines inside it are the glass's; off, the solid look's own.
+    glass: bool,
+    edge: sash_theme::GlassEdge,
 }
 
 impl Frame {
-    fn shadows(&self, canvas: &mut Canvas, shape: Rect, r: f32, s: f32, soft: bool) {
-        let soft_mask =
-            |shape: Rect| ShadowMask::new(shape, r, (21.0 * s).round() as i32, 55.0 * s);
-        let contact = |shape: Rect| ShadowMask::new(shape, r, s.round().max(1.0) as i32, 2.0 * s);
-        if soft {
-            let key = (s.to_bits(), shape);
-            let mut masks = self.masks.borrow_mut();
-            if masks.as_ref().is_none_or(|m| m.0 != key) {
-                *masks = Some((key, soft_mask(shape), contact(shape)));
-            }
-            let (_, a, b) = masks.as_ref().expect("made");
-            canvas.shadow(a, shape, r, color(self.toast.soft_shadow));
-            canvas.shadow(b, shape, r, color(self.toast.contact_shadow));
-        } else {
-            // The menu (0 13 34 and 0 1 2), made each time: it is small and rare.
-            let soft = ShadowMask::new(shape, r, (13.0 * s).round() as i32, 34.0 * s);
-            canvas.shadow(&soft, shape, r, color(self.toast.menu_soft));
-            canvas.shadow(&contact(shape), shape, r, color(self.toast.menu_contact));
-        }
+    /// The More menu's shadows (0 13 34 and 0 1 2), made each time: it is small and rare.
+    fn menu_shadows(&self, canvas: &mut Canvas, shape: Rect, r: f32, s: f32) {
+        let soft = ShadowMask::new(shape, r, (13.0 * s).round() as i32, 34.0 * s);
+        canvas.shadow(&soft, shape, r, color(self.toast.menu_soft));
+        let contact = ShadowMask::new(shape, r, s.round().max(1.0) as i32, 2.0 * s);
+        canvas.shadow(&contact, shape, r, color(self.toast.menu_contact));
     }
 }
 
@@ -295,44 +292,39 @@ impl Painter for Frame {
         };
         let card = place(self.card.get());
         let r = RADIUS * s;
-        self.shadows(canvas, card, r, s, true);
+        self.outer.draw(canvas, card, r, &self.edge);
         if self.piled {
-            // The far edge, then the near one: the tint at 34% and 48%, the inner line
-            // only (docs/design.md).
-            for (k, tint) in [(2, self.toast.pile_far), (1, self.toast.pile_near)] {
-                let sheet = place(Rect::new(
-                    self.card.get().x + k * PILE_IN,
-                    self.card.get().y + k * PILE_DROP,
-                    self.card.get().w - 2 * k * PILE_IN,
-                    self.card.get().h,
-                ));
-                // Only where the card does not cover it (the card is glass).
-                let fill = ShadowMask::sharp(sheet, r, None);
-                canvas.shadow(&fill, card, r, color(tint));
-                let ring = ShadowMask::sharp(sheet, r, Some(line));
-                canvas.shadow(&ring, card, r, color(self.toast.edge));
-            }
+            let c = self.card.get();
+            let sheet = place(Rect::new(
+                c.x + PILE_IN,
+                c.bottom() + PILE_DROP - PILE_HEIGHT,
+                c.w - 2 * PILE_IN,
+                PILE_HEIGHT,
+            ));
+            let under = PILE_RADIUS * s;
+            // Only where the card does not cover it (the card is glass).
+            let fill = ShadowMask::sharp(sheet, under, None);
+            canvas.shadow(&fill, card, r, color(self.toast.pile));
+            let ring = ShadowMask::sharp(sheet, under, Some(line));
+            canvas.shadow(&ring, card, r, color(self.edge.inner));
         }
-        let grown = Rect::new(
-            card.x - line,
-            card.y - line,
-            card.w + 2 * line,
-            card.h + 2 * line,
-        );
-        canvas.ring(grown, r + line as f32, line, color(self.toast.outer));
         canvas.fill_rounded(card, r, self.fill);
-        canvas.ring(card, r, line, color(self.toast.edge));
-        let top = Rect::new(
-            card.x + r.ceil() as i32,
-            card.y + line,
-            (card.w - 2 * r.ceil() as i32).max(0),
-            line,
-        );
-        canvas.fill(top, color(self.toast.highlight));
+        if self.glass {
+            canvas.glass_edge(card, r, &self.edge);
+        } else {
+            canvas.ring(card, r, line, color(self.edge.inner));
+            let top = Rect::new(
+                card.x + r.ceil() as i32,
+                card.y + line,
+                (card.w - 2 * r.ceil() as i32).max(0),
+                line,
+            );
+            canvas.fill(top, color(self.edge.highlight));
+        }
         if let Some(menu) = self.menu.get() {
             let menu = place(menu);
             let r = MENU_RADIUS * s;
-            self.shadows(canvas, menu, r, s, false);
+            self.menu_shadows(canvas, menu, r, s);
             canvas.fill_rounded(menu, r, self.menu_fill);
             canvas.ring(menu, r, line, color(self.toast.menu_edge));
         }
@@ -367,6 +359,14 @@ pub struct Banner {
     card: Rc<Cell<Rect>>,
     menu: Rc<Cell<Option<Rect>>>,
     card_node: Option<NodeId>,
+    /// The time, and what takes its place while the pointer is on the card (Close, and
+    /// Show all); an important one's are always there.
+    time_node: Option<NodeId>,
+    chips: Vec<NodeId>,
+    /// Where More starts, from the card's left.
+    more_x: i32,
+    pointed: bool,
+    now: std::time::Duration,
     menu_node: Option<NodeId>,
     /// A press on the card that hit no control (a click there is Open).
     card_press: bool,
@@ -409,6 +409,11 @@ impl Banner {
             card: Rc::new(Cell::new(Rect::new(0, 0, 0, 0))),
             menu: Rc::new(Cell::new(None)),
             card_node: None,
+            time_node: None,
+            chips: Vec::new(),
+            more_x: 0,
+            pointed: false,
+            now: std::time::Duration::ZERO,
             menu_node: None,
             card_press: false,
             pressed: Vec::new(),
@@ -520,7 +525,7 @@ impl Banner {
             .map(|n| self.ui.natural_size_of(n).1)
             .unwrap_or(0);
         (
-            WIDTH - MENU_INSET - MENU_WIDTH,
+            self.more_x.min(WIDTH - MENU_INSET - MENU_WIDTH),
             card_h - PADDING + MENU_DROP,
         )
     }
@@ -532,7 +537,7 @@ impl Banner {
         let frame = Frame {
             toast,
             fill: if self.glass {
-                glass_tint(theme.tokens.glass)
+                glass_tint(tokens.glass)
             } else {
                 color(theme.tokens.chrome)
             },
@@ -540,7 +545,13 @@ impl Banner {
             menu: self.menu.clone(),
             menu_fill: color(theme.tokens.popover),
             piled: self.pile > 0,
-            masks: RefCell::new(None),
+            outer: OuterEdge::default(),
+            glass: self.glass,
+            edge: if self.glass {
+                theme.tokens.glass_edge()
+            } else {
+                toast.solid_edge()
+            },
         };
         let root = Node::stack()
             .padding(SHADOW)
@@ -548,6 +559,7 @@ impl Banner {
             .named("Notification");
         let mut ui = Ui::new(root, theme, Surface::Chrome);
         ui.set_transparent();
+        ui.set_glass_kind(sash_theme::Glass::Panel);
         ui.set_glass(self.glass);
         ui.set_scale(self.ui.scale());
         // Laid out at once at the size it had (a rebuild at the same size gets no new
@@ -561,8 +573,14 @@ impl Banner {
                 .width(Size::Fixed(WIDTH))
                 .radius(RADIUS)
                 .group()
-                .named("Notification"),
+                .named(if self.note.app.is_empty() {
+                    ClientText::from("Notification")
+                } else {
+                    self.note.app.prefixed("Notification from")
+                }),
         );
+        self.time_node = None;
+        self.chips.clear();
         self.card_node = Some(card);
         if let Some(media) = self.media.clone() {
             self.build_media(&mut ui, card, media);
@@ -573,50 +591,16 @@ impl Banner {
             self.relaid = true;
             return;
         }
-        let content = ui.add(
+        let row = ui.add(
             card,
-            Node::column()
+            Node::row()
                 .width(Size::Fixed(WIDTH))
                 .padding(Insets::all(PADDING))
-                .align(Align::Stretch),
-        );
-        let row = ui.add(
-            content,
-            Node::row()
-                .width(Size::Flex(1))
-                .spacing(COLUMN_GAP)
+                .spacing(COLUMN_GAP - BUTTONS_OUT)
                 .align(Align::Start),
         );
-        self.icon_slot(&mut ui, row, tokens);
-        let column = ui.add(
-            row,
-            Node::column()
-                .width(Size::Fixed(TEXT))
-                .align(Align::Stretch),
-        );
-        let cut = self.text(&mut ui, column);
-
-        // Close always; Show all only when the text is cut (or opened).
-        let mut x = WIDTH - CLOSE_INSET - CLOSE;
-        let close = self.chip(&mut ui, card, x, Symbol::Close, "Close notification");
-        self.targets.push((close, Target::Pressed(Pressed::Close)));
-        if cut || self.opened {
-            x -= CLOSE_GAP + CLOSE;
-            let (glyph, name) = if self.opened {
-                (Symbol::ChevronUp, "Show less")
-            } else {
-                (Symbol::ChevronDown, "Show all")
-            };
-            let chip = self.chip(&mut ui, card, x, glyph, name);
-            self.targets.push((chip, Target::ShowAll));
-        }
-
-        self.field = None;
-        if self.replying {
-            self.reply_row(&mut ui, content);
-        } else {
-            self.buttons(&mut ui, content);
-        }
+        self.icon_slot(&mut ui, row);
+        self.text(&mut ui, row, card);
         ui.resize(w, h);
         self.ui = ui;
         self.menu_node = None;
@@ -630,14 +614,35 @@ impl Banner {
             }
             self.ui.focus_quietly(Some(field));
         }
+        self.show_chips();
         self.relaid = true;
     }
 
-    /// Now playing: the cover 55 (or a plate with the player's icon), the title, the
-    /// artist and the player, then previous, play or pause, and next, one row centred.
+    /// The time, or Close (and Show all) in its place.
+    fn show_chips(&mut self) {
+        let shown = self.pointed || self.note.urgency == Urgency::Critical;
+        let zero = std::time::Duration::ZERO;
+        let now = self.now;
+        for &chip in &self.chips {
+            self.ui.set_inert(chip, !shown);
+            self.ui.fade(chip, if shown { 1.0 } else { 0.0 }, now, zero);
+        }
+        if let Some(time) = self.time_node {
+            self.ui.fade(time, if shown { 0.0 } else { 1.0 }, now, zero);
+        }
+    }
+
+    /// Whether the pointer is on the card (goldens and the shell's own input).
+    pub fn set_pointed(&mut self, on: bool) {
+        if self.pointed != on {
+            self.pointed = on;
+            self.show_chips();
+        }
+    }
+
+    /// A new song: its cover 47 (else the player's icon), the title and the artist, then previous, play or pause, and next, one row centred.
     fn build_media(&mut self, ui: &mut Ui, card: NodeId, m: crate::popover::QuickMedia) {
         use crate::system::media::MediaCall;
-        let tokens = self.tokens();
         let row = ui.add(
             card,
             Node::row()
@@ -660,36 +665,30 @@ impl Banner {
                 );
             }
             None => {
-                let plate = ui.add(
+                let slot = ui.add(
                     row,
                     Node::stack()
                         .width(Size::Fixed(COVER))
                         .height(Size::Fixed(COVER))
-                        .radius(PICTURE_RADIUS)
-                        .align(Align::Center)
-                        .fill(Paint::Token(tokens.overlays[1])),
+                        .align(Align::Center),
                 );
-                let glyph = m.icon.clone().unwrap_or_else(|| {
-                    SymbolIcon::new(self.loader.clone(), Symbol::Play) as Rc<dyn IconSource>
-                });
-                let icon = Node::icon(glyph).icon_size(PLATE_GLYPH);
-                let icon = if m.icon.is_some() {
-                    icon
-                } else {
-                    icon.level(self.glyph_ink())
-                };
-                ui.add(plate, icon);
+                match &m.icon {
+                    Some(icon) => {
+                        ui.add(slot, Node::icon(icon.clone()).icon_size(COVER));
+                    }
+                    None => {
+                        let glyph = SymbolIcon::new(self.loader.clone(), Symbol::Music);
+                        ui.add(slot, Node::icon(glyph).icon_size(COVER_GLYPH));
+                    }
+                }
             }
         }
         let names = ui.add(
             row,
-            Node::column()
-                .width(Size::Fixed(NAMES))
-                .align(Align::Stretch),
+            Node::column().width(Size::Flex(1)).align(Align::Stretch),
         );
         line_row(ui, names, m.title.clone(), TITLE, TextLevel::Primary);
         line_row(ui, names, m.artist.clone(), BODY, TextLevel::Secondary);
-        line_row(ui, names, m.player.clone(), BODY, TextLevel::Tertiary);
         let (play, play_name) = if m.playing {
             (Symbol::Pause, "Pause")
         } else {
@@ -710,7 +709,10 @@ impl Banner {
         if m.can_next {
             controls.push((Symbol::SkipForward, "Next", SKIP_GLYPH, MediaCall::Next));
         }
-        let group = ui.add(row, Node::row().group().named("Playback"));
+        let group = ui.add(
+            row,
+            Node::row().spacing(COLUMN_GAP).group().named("Playback"),
+        );
         for (glyph, name, size, call) in controls {
             let button = ui.add(
                 group,
@@ -732,9 +734,9 @@ impl Banner {
         }
     }
 
-    /// The app's icon 34, or a system notice's plate (a critical one's glyph in the
-    /// danger colour).
-    fn icon_slot(&self, ui: &mut Ui, row: NodeId, tokens: &'static sash_theme::Theme) {
+    /// The app's icon 34, or a system notice's glyph (an important one's in the danger
+    /// colour).
+    fn icon_slot(&self, ui: &mut Ui, row: NodeId) {
         let icon = match (&self.note.plate, &self.note.icon) {
             (Some(_), _) => None,
             (None, NoteIcon::Image { .. }) => self.app_icon.clone(),
@@ -747,34 +749,29 @@ impl Banner {
             ui.add(row, Node::icon(source).icon_size(ICON));
             return;
         }
-        let glyph = self.note.plate.unwrap_or(Symbol::Notifications);
-        let ink = if self.note.urgency == Urgency::Critical && self.note.plate.is_some() {
-            TextLevel::Danger
-        } else if tokens.mode == sash_theme::Mode::Dark {
-            TextLevel::Fixed(sash_theme::BADGE_GLYPH)
-        } else {
-            TextLevel::Fixed(tokens.text)
-        };
-        let plate = ui.add(
+        let slot = ui.add(
             row,
             Node::stack()
                 .width(Size::Fixed(ICON))
                 .height(Size::Fixed(ICON))
-                .radius(PLATE_RADIUS)
-                .align(Align::Center)
-                .fill(Paint::Token(tokens.overlays[1])),
+                .align(Align::Center),
         );
+        let symbol = self.note.plate.unwrap_or(Symbol::Notifications);
         ui.add(
-            plate,
-            Node::icon(SymbolIcon::new(self.loader.clone(), glyph))
-                .icon_size(PLATE_GLYPH)
-                .level(ink),
+            slot,
+            Node::icon(notice_glyph(&self.loader, symbol))
+                .icon_size(NOTICE_GLYPH)
+                .level(if self.note.urgency == Urgency::Critical {
+                    TextLevel::Danger
+                } else {
+                    TextLevel::Primary
+                }),
         );
     }
 
-    /// The app line, the title and the body (and the picture beside them). Whether
-    /// something was cut (Show all).
-    fn text(&mut self, ui: &mut Ui, column: NodeId) -> bool {
+    /// The title with the time, the body, what is under way, the pile's count and the
+    /// buttons (or the reply field), and the picture beside them.
+    fn text(&mut self, ui: &mut Ui, row: NodeId, card: NodeId) {
         let note = self.note.clone();
         let picture = match &note.icon {
             NoteIcon::Image {
@@ -793,19 +790,12 @@ impl Banner {
         } else {
             TEXT
         };
-        // The lines first: whether anything is cut decides Show all.
-        let mut cut = false;
-        let title = ui.wrap(&note.summary, TITLE, width, TITLE_LINES);
-        if let Some(last) = title.last() {
-            cut |= title.len() == TITLE_LINES && ui.text_width(last, TITLE) > width as f32;
-        }
-        let lines = if note.value.is_some() {
-            1
-        } else if self.opened {
+        let lines = if self.opened {
             OPENED_LINES
         } else {
             BODY_LINES
         };
+        let mut cut = false;
         let (plain, styled) = if note.styled.is_plain() {
             let body = ui.wrap(&note.body, BODY, width, lines);
             if let Some(last) = body.last() {
@@ -821,7 +811,46 @@ impl Banner {
             }
             (Vec::new(), body)
         };
+        // The title keeps clear of the time, and of what takes its place.
+        let time_w = self.time.as_ref().map_or(0, |t| {
+            ui.text_width(&ClientText::from(t.as_str()), BODY).ceil() as i32
+        });
+        let shown = if note.summary.is_empty() {
+            &note.app
+        } else {
+            &note.summary
+        };
+        let title_w =
+            |chips: i32| width - TIME_GAP - time_w.max(chips * CLOSE + (chips - 1) * CLOSE_GAP);
+        let mut title = ui.wrap(shown, TITLE, title_w(1), TITLE_LINES);
+        cut |= title.len() == TITLE_LINES
+            && title
+                .last()
+                .is_some_and(|l| ui.text_width(l, TITLE) > title_w(1) as f32);
+        let two = cut || self.opened;
+        if two {
+            title = ui.wrap(shown, TITLE, title_w(2), TITLE_LINES);
+        }
 
+        // The buttons start 3 out from the text: an outer column that wide, and the text
+        // in from it.
+        let outer = ui.add(
+            row,
+            Node::column()
+                .width(Size::Fixed(width + BUTTONS_OUT))
+                .align(Align::Stretch),
+        );
+        let column = ui.add(
+            outer,
+            Node::column()
+                .width(Size::Flex(1))
+                .padding(Insets {
+                    left: BUTTONS_OUT,
+                    ..Insets::default()
+                })
+                .align(Align::Stretch),
+        );
+        let mut title = title.into_iter();
         let head = ui.add(
             column,
             Node::row()
@@ -832,50 +861,35 @@ impl Banner {
         );
         ui.add(
             head,
-            Node::label(note.app.clone())
-                .text_style(BODY)
-                .level(TextLevel::Secondary)
+            Node::label(title.next().unwrap_or_default())
+                .text_style(TITLE)
                 .width(Size::Flex(1)),
         );
         if let Some(time) = self.time.clone() {
-            ui.add(
-                head,
-                Node::label(time)
-                    .text_style(BODY)
-                    .level(TextLevel::Tertiary),
+            self.time_node = Some(
+                ui.add(
+                    head,
+                    Node::label(time)
+                        .text_style(BODY)
+                        .level(TextLevel::Tertiary),
+                ),
             );
         }
-        // The time ends 8 before Close (and Show all).
-        let chips = if cut || self.opened { 2 } else { 1 };
-        let chips_left = WIDTH - CLOSE_INSET - chips * CLOSE - (chips - 1) * CLOSE_GAP;
-        let column_right = PADDING + ICON + COLUMN_GAP + TEXT;
-        let room = column_right - chips_left;
-        ui.add(head, Node::row().width(Size::Fixed(room.max(0))));
-
-        let below = ui.add(
-            column,
-            Node::row()
-                .width(Size::Flex(1))
-                .spacing(COLUMN_GAP)
-                .align(Align::Start),
-        );
-        let words = ui.add(
-            below,
-            Node::column()
-                .width(Size::Fixed(width))
-                .align(Align::Stretch),
-        );
         for line in title {
-            line_row(ui, words, line, TITLE, TextLevel::Primary);
-        }
-        if let Some(value) = note.value {
-            self.progress(ui, words, width, value);
+            line_row(ui, column, line, TITLE, TextLevel::Primary);
         }
         for line in plain {
-            line_row(ui, words, line, BODY, TextLevel::Secondary);
+            line_row(ui, column, line, BODY, TextLevel::Secondary);
         }
         for line in styled {
-            styled_row(ui, words, line);
+            styled_row(ui, column, line);
+        }
+        // Something under way: the bar, then how far it is ("1.2 of 3.4 GB").
+        if let Some(value) = note.value {
+            progress(ui, column, width, value);
+            if !note.detail.is_empty() {
+                line_row(ui, column, note.detail.clone(), BODY, TextLevel::Tertiary);
+            }
         }
         if self.pile > 0 {
             let count = if note.app.is_empty() {
@@ -883,11 +897,27 @@ impl Banner {
             } else {
                 note.app.prefixed(&format!("{} more from", self.pile))
             };
-            line_row(ui, words, count, BODY, TextLevel::Tertiary);
+            line_row(ui, column, count, BODY, TextLevel::Tertiary);
         }
+        self.field = None;
+        if self.replying {
+            self.reply_row(ui, outer);
+        } else {
+            self.buttons(ui, outer, width);
+        }
+
+        let mut right = WIDTH - PADDING;
         if let Some(picture) = picture {
+            right -= PICTURE + COLUMN_GAP;
+            let slot = ui.add(
+                row,
+                Node::row().padding(Insets {
+                    left: BUTTONS_OUT,
+                    ..Insets::default()
+                }),
+            );
             ui.add(
-                below,
+                slot,
                 Node::row()
                     .width(Size::Fixed(PICTURE))
                     .height(Size::Fixed(PICTURE))
@@ -896,13 +926,24 @@ impl Banner {
                     .ring(Paint::Token(self.theme.tokens.toast().ring), 1.0),
             );
         }
-        cut
+        let close = self.chip(ui, card, right - CLOSE, Symbol::Close, "Close notification");
+        self.targets.push((close, Target::Pressed(Pressed::Close)));
+        self.chips.push(close);
+        if two {
+            let (glyph, name) = if self.opened {
+                (Symbol::ChevronUp, "Show less")
+            } else {
+                (Symbol::ChevronDown, "Show all")
+            };
+            let chip = self.chip(ui, card, right - 2 * CLOSE - CLOSE_GAP, glyph, name);
+            self.targets.push((chip, Target::ShowAll));
+            self.chips.push(chip);
+        }
     }
 
-    /// Close or Show all: 21 square, radius 6, the overlay's 12%, its glyph 13, placed
-    /// `x` from the card's left and 10 from its top.
+    /// Close or Show all: 21 square, radius 6, 12%, its glyph 13, `x` from the card's
+    /// left, on the title's line.
     fn chip(&self, ui: &mut Ui, card: NodeId, x: i32, glyph: Symbol, name: &str) -> NodeId {
-        let tokens = self.tokens();
         let chip = ui.add(
             card,
             Node::stack()
@@ -910,179 +951,146 @@ impl Banner {
                 .height(Size::Fixed(CLOSE))
                 .align(Align::Center)
                 .radius(CLOSE_RADIUS)
-                .fill(Paint::Token(tokens.overlays[2]))
-                .at(x, CLOSE_INSET)
+                .fill(Paint::Overlay(Overlay::Strong))
+                .at(x, CLOSE_TOP)
                 .pressable(name.to_owned()),
         );
         ui.add(
             chip,
-            Node::icon(SymbolIcon::new(self.loader.clone(), glyph))
-                .icon_size(CLOSE_GLYPH)
-                .level(self.glyph_ink()),
+            Node::icon(SymbolIcon::new(self.loader.clone(), glyph)).icon_size(CLOSE_GLYPH),
         );
         chip
     }
 
     fn tokens(&self) -> &'static sash_theme::Theme {
-        if self.glass {
-            self.theme.tokens.glassed()
-        } else {
-            self.theme.tokens
-        }
+        self.theme.tokens.placed(sash_theme::Glass::Panel)
     }
 
-    /// A glyph on the glass: white 85% (dark), the text token (light).
-    fn glyph_ink(&self) -> TextLevel {
-        let tokens = self.tokens();
-        if tokens.mode == sash_theme::Mode::Dark {
-            TextLevel::Fixed(sash_theme::BADGE_GLYPH)
-        } else {
-            TextLevel::Fixed(tokens.text)
-        }
-    }
-
-    /// Every action as a button: Open (the default action), then the app's in its
+    /// Every action as a button: the reply first, then Open (the default action; last
+    /// when there is a reply, as a click on the card is the same), and the app's in its
     /// order.
     fn actions(&self) -> Vec<(ClientText, Pressed)> {
         let mut all = Vec::new();
-        if self.note.default_action {
-            all.push((ClientText::from("Open"), Pressed::Open));
-        }
-        if let Some(reply) = &self.note.reply {
-            all.push((reply.button.clone(), Pressed::Replying(true)));
+        let open = self
+            .note
+            .default_action
+            .then(|| (ClientText::from("Open"), Pressed::Open));
+        let reply = self
+            .note
+            .reply
+            .as_ref()
+            .map(|r| (r.button.clone(), Pressed::Replying(true)));
+        let (first, last) = if reply.is_some() {
+            (reply, open)
+        } else {
+            (open, None)
+        };
+        all.extend(first);
+        if self.note.cancel {
+            let stop = Pressed::Action("cancel".to_owned());
+            all.push((ClientText::from("Stop"), stop));
         }
         for action in &self.note.actions {
             all.push((action.label.clone(), Pressed::Action(action.key.clone())));
         }
+        all.extend(last);
         all
     }
 
-    /// Up to three buttons 13 under the text, sharing the width; with more actions the
-    /// third is More.
-    fn buttons(&mut self, ui: &mut Ui, content: NodeId) {
-        let all = self.actions();
+    /// Up to three buttons as wide as their words, the first filled; with more actions
+    /// the third is More. Words too long for the row are cut, the longest first.
+    fn buttons(&mut self, ui: &mut Ui, column: NodeId, width: i32) {
+        let mut all = self.actions();
         if all.is_empty() {
             return;
         }
-        ui.add(content, Node::row().height(Size::Fixed(BUTTONS_GAP)));
+        let more = all.len() > BUTTONS;
+        if more {
+            all.truncate(BUTTONS - 1);
+        }
+        ui.add(column, Node::row().height(Size::Fixed(BUTTONS_GAP)));
         let row = ui.add(
-            content,
+            column,
             Node::row()
                 .width(Size::Flex(1))
                 .spacing(BUTTON_GAP)
                 .group()
                 .named("Actions"),
         );
-        let shown = if all.len() > BUTTONS {
-            BUTTONS - 1
-        } else {
-            all.len()
-        };
-        for (label, pressed) in all.into_iter().take(shown) {
-            if pressed == Pressed::Replying(true) {
-                let n = self.accent_button(ui, row, label);
-                self.targets.push((n, Target::Reply));
-                continue;
-            }
-            let n = self.button(ui, row, label, false);
-            self.targets.push((n, Target::Pressed(pressed)));
-        }
-        if self.actions().len() > BUTTONS {
-            let n = self.button(ui, row, ClientText::from("More"), true);
-            self.targets.push((n, Target::More));
-        }
-    }
-
-    /// A button 34 high (radius 8, the overlay's 8%), its label 13 / 500 centred; More
-    /// has a chevron 5 after its label.
-    fn button(&self, ui: &mut Ui, row: NodeId, label: ClientText, more: bool) -> NodeId {
-        let tokens = self.tokens();
-        let name = if more {
-            ClientText::from("More actions")
-        } else {
-            label.clone()
-        };
-        let button = ui.add(
-            row,
-            Node::row()
-                .width(Size::Flex(1))
-                .height(Size::Fixed(BUTTON))
-                .padding(Insets {
-                    top: 0,
-                    right: PADDING,
-                    bottom: 0,
-                    left: PADDING,
-                })
-                .spacing(CHEVRON_GAP)
-                .align(Align::Center)
-                .fill(Paint::Token(tokens.overlays[1]))
-                .radius(BUTTON_RADIUS)
-                .pressable(name),
-        );
-        // Centred: a flexible space each side.
-        ui.add(button, Node::spacer());
-        ui.add(
-            button,
-            Node::label(label)
-                .text_style(BUTTON_TEXT)
-                .level(TextLevel::Primary),
-        );
+        let mut words: Vec<i32> = all
+            .iter()
+            .map(|(label, _)| ui.text_width(label, BUTTON_TEXT).ceil() as i32)
+            .collect();
+        let mut fixed = 2 * BUTTON_PADDING * words.len() as i32
+            + BUTTON_GAP * (words.len() as i32 - 1)
+            - BUTTONS_OUT;
         if more {
+            let word = ui.text_width(&ClientText::from("More"), BUTTON_TEXT).ceil() as i32;
+            fixed += BUTTON_GAP + 2 * BUTTON_PADDING + word + CHEVRON_GAP + CHEVRON;
+        }
+        while words.iter().sum::<i32>() > width - fixed {
+            let Some(longest) = words.iter_mut().max().filter(|w| **w > 1) else {
+                break;
+            };
+            *longest -= 1;
+        }
+        let more_x =
+            words.iter().sum::<i32>() + words.len() as i32 * (2 * BUTTON_PADDING + BUTTON_GAP);
+        for (i, ((label, pressed), w)) in all.into_iter().zip(words).enumerate() {
+            let n = button(ui, row, label.clone(), i == 0);
+            ui.add(
+                n,
+                Node::label(label)
+                    .text_style(BUTTON_TEXT)
+                    .level(if i == 0 {
+                        TextLevel::Primary
+                    } else {
+                        TextLevel::Secondary
+                    })
+                    .width(Size::Fixed(w)),
+            );
+            let target = if pressed == Pressed::Replying(true) {
+                Target::Reply
+            } else {
+                Target::Pressed(pressed)
+            };
+            self.targets.push((n, target));
+        }
+        if more {
+            let n = button(ui, row, ClientText::from("More actions"), false);
+            ui.add(
+                n,
+                Node::label("More")
+                    .text_style(BUTTON_TEXT)
+                    .level(TextLevel::Secondary),
+            );
             let glyph = if self.menu_open {
                 Symbol::ChevronUp
             } else {
                 Symbol::ChevronDown
             };
             ui.add(
-                button,
+                n,
                 Node::icon(SymbolIcon::new(self.loader.clone(), glyph))
                     .icon_size(CHEVRON)
-                    .level(self.glyph_ink()),
+                    .level(TextLevel::Secondary),
             );
+            // The menu opens under it.
+            self.more_x = PADDING + ICON + COLUMN_GAP - BUTTONS_OUT + more_x;
+            self.targets.push((n, Target::More));
         }
-        ui.add(button, Node::spacer());
-        button
     }
 
-    /// The inline reply's button: the accent, its label in the on-accent text 13 / 600.
-    fn accent_button(&self, ui: &mut Ui, row: NodeId, label: ClientText) -> NodeId {
-        let button = ui.add(
-            row,
-            Node::row()
-                .width(Size::Flex(1))
-                .height(Size::Fixed(BUTTON))
-                .padding(Insets {
-                    top: 0,
-                    right: PADDING,
-                    bottom: 0,
-                    left: PADDING,
-                })
-                .align(Align::Center)
-                .fill(Paint::Accent)
-                .radius(BUTTON_RADIUS)
-                .pressable(label.clone()),
-        );
-        ui.add(button, Node::spacer());
-        ui.add(
-            button,
-            Node::label(label)
-                .text_style(TITLE)
-                .level(TextLevel::OnAccent),
-        );
-        ui.add(button, Node::spacer());
-        button
-    }
-
-    /// The reply field in the buttons' place: the field (black 22%, an accent line of
-    /// 1.5 inside, radius 8), 8 to Send (34 square, the accent, an arrow up 17).
-    fn reply_row(&mut self, ui: &mut Ui, content: NodeId) {
+    /// The reply field in the buttons' place: 34 high, 8%, an accent line of 2 inside;
+    /// 5 to Send (34 round, the accent, an arrow up 17). 3 out to the left, as the
+    /// buttons.
+    fn reply_row(&mut self, ui: &mut Ui, column: NodeId) {
         let Some(reply) = self.note.reply.clone() else {
             return;
         };
-        let toast = self.theme.tokens.toast();
-        ui.add(content, Node::row().height(Size::Fixed(BUTTONS_GAP)));
+        ui.add(column, Node::row().height(Size::Fixed(BUTTONS_GAP)));
         let row = ui.add(
-            content,
+            column,
             Node::row()
                 .width(Size::Flex(1))
                 .spacing(BUTTON_GAP)
@@ -1094,98 +1102,42 @@ impl Banner {
             row,
             Node::row()
                 .width(Size::Flex(1))
-                .height(Size::Fixed(BUTTON))
+                .height(Size::Fixed(REPLY))
                 .align(Align::Center)
                 .radius(BUTTON_RADIUS)
-                .fill(Paint::Token(toast.field))
+                .fill(Paint::Overlay(Overlay::Hover))
                 .ring(Paint::Accent, REPLY_LINE),
         );
         let field = ui.add(
             frame,
             Node::text_field(reply.placeholder.clone(), None)
                 .small()
-                .bare(),
+                .bare()
+                .own_focus()
+                .width(Size::Flex(1)),
         );
         self.field = Some(field);
         self.targets.push((field, Target::Send));
         let send = ui.add(
             row,
             Node::stack()
-                .width(Size::Fixed(BUTTON))
-                .height(Size::Fixed(BUTTON))
+                .width(Size::Fixed(REPLY))
+                .height(Size::Fixed(REPLY))
                 .align(Align::Center)
-                .radius(BUTTON_RADIUS)
+                .radius(REPLY as f32 / 2.0)
                 .fill(Paint::Accent)
                 .pressable(reply.button.clone()),
         );
         ui.add(
             send,
-            Node::icon(SymbolIcon::new(self.loader.clone(), Symbol::ArrowUp))
-                .icon_size(SEND_GLYPH)
-                .level(TextLevel::OnAccent),
+            Node::icon(crate::popover::glyphs::shape(
+                crate::popover::glyphs::Shape::Send,
+                2.2,
+            ))
+            .icon_size(SEND_GLYPH)
+            .level(TextLevel::OnAccent),
         );
         self.targets.push((send, Target::Send));
-    }
-
-    /// The progress row under the title: the track (5 high, radius 3) with the accent
-    /// fill, and Cancel when the app offers it (21 square, the overlay's 8%).
-    fn progress(&mut self, ui: &mut Ui, words: NodeId, width: i32, value: u8) {
-        let toast = self.theme.tokens.toast();
-        let tokens = self.tokens();
-        let row = ui.add(
-            words,
-            Node::row()
-                .width(Size::Flex(1))
-                .height(Size::Fixed(PROGRESS_ROW))
-                .spacing(BUTTON_GAP)
-                .align(Align::Center),
-        );
-        let track_w = if self.note.cancel {
-            width - BUTTON_GAP - CLOSE
-        } else {
-            width
-        };
-        let track = ui.add(
-            row,
-            Node::stack()
-                .width(Size::Fixed(track_w))
-                .height(Size::Fixed(TRACK))
-                .radius(TRACK_RADIUS)
-                .fill(Paint::Token(toast.track))
-                .named(format!("{value}%")),
-        );
-        let filled = track_w * i32::from(value) / 100;
-        if filled > 0 {
-            ui.add(
-                track,
-                Node::row()
-                    .width(Size::Fixed(filled))
-                    .height(Size::Fixed(TRACK))
-                    .radius(TRACK_RADIUS)
-                    .fill(Paint::Accent)
-                    .at(0, 0),
-            );
-        }
-        if self.note.cancel {
-            let chip = ui.add(
-                row,
-                Node::stack()
-                    .width(Size::Fixed(CLOSE))
-                    .height(Size::Fixed(CLOSE))
-                    .align(Align::Center)
-                    .radius(CLOSE_RADIUS)
-                    .fill(Paint::Token(tokens.overlays[1]))
-                    .pressable("Cancel"),
-            );
-            ui.add(
-                chip,
-                Node::icon(SymbolIcon::new(self.loader.clone(), Symbol::Close))
-                    .icon_size(CLOSE_GLYPH)
-                    .level(self.glyph_ink()),
-            );
-            self.targets
-                .push((chip, Target::Pressed(Pressed::Action("cancel".to_owned()))));
-        }
     }
 
     /// The More menu: 178 wide, its right 13 in from the card's, 5 under the buttons;
@@ -1251,7 +1203,14 @@ impl Banner {
             let (x, y) = (x.floor() as i32, y.floor() as i32);
             b.card.get().contains(x, y)
         };
+        self.now = now;
         match input {
+            // The time turns into Close before the press that may follow.
+            Input::Pointer(Pointer::Motion { x, y }) => {
+                let on = inside(self, x, y);
+                self.set_pointed(on);
+            }
+            Input::Pointer(Pointer::Leave) => self.set_pointed(false),
             Input::Pointer(Pointer::Press { x, y }) => {
                 let bare = self.ui.hit(x, y).is_none();
                 self.card_press = bare && inside(self, x, y);
@@ -1352,6 +1311,64 @@ impl Banner {
     /// Whether the Show all chip is offered.
     pub fn has_show_all(&self) -> bool {
         self.can_open()
+    }
+}
+
+/// A small button's box: the first one's filled at 12%.
+fn button(ui: &mut Ui, row: NodeId, name: ClientText, filled: bool) -> NodeId {
+    let mut node = Node::row()
+        .height(Size::Fixed(BUTTON))
+        .padding(Insets {
+            top: 0,
+            right: BUTTON_PADDING,
+            bottom: 0,
+            left: BUTTON_PADDING,
+        })
+        .spacing(CHEVRON_GAP)
+        .align(Align::Center)
+        .radius(BUTTON_RADIUS)
+        .pressable(name);
+    if filled {
+        node = node.fill(Paint::Overlay(Overlay::Strong));
+    }
+    ui.add(row, node)
+}
+
+/// The bar of something under way, `width` wide.
+fn progress(ui: &mut Ui, column: NodeId, width: i32, value: u8) {
+    ui.add(column, Node::row().height(Size::Fixed(TRACK_ABOVE)));
+    let track = ui.add(
+        column,
+        Node::stack()
+            .width(Size::Fixed(width))
+            .height(Size::Fixed(TRACK))
+            .radius(TRACK_RADIUS)
+            .fill(Paint::Overlay(Overlay::Strong))
+            .named(format!("{value}%")),
+    );
+    let done = width * i32::from(value.min(100)) / 100;
+    if done > 0 {
+        ui.add(
+            track,
+            Node::row()
+                .width(Size::Fixed(done))
+                .height(Size::Fixed(TRACK))
+                .radius(TRACK_RADIUS)
+                .fill(Paint::Accent)
+                .at(0, 0),
+        );
+    }
+    ui.add(column, Node::row().height(Size::Fixed(TRACK_BELOW)));
+}
+
+/// A system notice's glyph: the design's own where it has one (Do not disturb's moon,
+/// the battery), else Sash's.
+pub fn notice_glyph(loader: &Rc<RefCell<IconLoader>>, symbol: Symbol) -> Rc<dyn IconSource> {
+    use crate::popover::glyphs::{Shape, shape};
+    match symbol {
+        Symbol::Suspend => shape(Shape::Moon, 1.7),
+        Symbol::Power => shape(Shape::Bolt, 1.7),
+        other => SymbolIcon::new(loader.clone(), other),
     }
 }
 

@@ -272,9 +272,9 @@ fn a_bottom_panel_and_the_usable_area_follow_the_turned_output() {
             layer: Layer::Top,
             namespace: "dock".into(),
             anchor: Anchor::Bottom | Anchor::Left | Anchor::Right,
-            size: (0, 97),
+            size: (0, 81),
             margin: (0, 0, 13, 0),
-            zone: 110,
+            zone: 94,
             keyboard: KeyboardInteractivity::None,
         };
         let layer = panel.map_layer(&spec);
@@ -291,14 +291,14 @@ fn a_bottom_panel_and_the_usable_area_follow_the_turned_output() {
             let configured = *panel.layer_info(&layer).configures.last().unwrap();
             assert_eq!(
                 (configured.1, configured.2),
-                (w as u32, 97),
+                (w as u32, 81),
                 "{transform:?}"
             );
             let (usable, tile) = ask(&server, |h| {
                 let layout = &h.server.state.windows.layout;
                 (layout.area(), layout.rect_of(WindowId(1)))
             });
-            assert_eq!(usable, Rect::new(0, 0, w, h - 110), "{transform:?}");
+            assert_eq!(usable, Rect::new(0, 0, w, h - 94), "{transform:?}");
             assert_eq!(tile, Some(usable), "{transform:?}");
         }
     });

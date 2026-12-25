@@ -1,23 +1,22 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! The dock (docs/design.md, "Dock"; docs/design-reference/): 97 high (55 icons plus
-//! 2 x 21), radius 34, gap 8, 13 from the screen edge, reserving 13 + 97 = 110 (at the
-//! default icon size; `dock.icon_size` scales the icons, the thickness and the zone,
-//! and `dock.tray` off hides the tray capsule). Left to
-//! right: the launcher, the pinned apps, other running apps, one separator, the
-//! minimized windows, the clock. Indicators: none (not running), a 5 px dot (running),
-//! a 21 x 5 accent pill (focused; the launcher while it is open). The right zone holds
-//! the tray capsule (only while there are tray items; CLAUDE.md, "The tray"), the
-//! status button (status.rs: the network, the volume and the power source, one button
-//! that opens quick settings; the bottom dock close-up 10) and the clock.
+//! The dock (docs/design.md, "DOCK"; owner, 2026-12-23, design 76): one bar, the icon plus
+//! 26 high (81), corners 26, 13 from the screen edge, keeping 13 + 81 = 94 free (at the
+//! default icon size; `dock.icon_size` scales the icons, the thickness and the zone).
+//! Left to right: the apps button, the apps and windows of no known app, then, each after
+//! a thin line, the workspaces' numbers, the tray, the sharing button, the status button
+//! (status.rs: network, sound and power; it opens quick settings) and the clock.
 //!
-//! Workspaces (owner, 2026-12-16; step W2; docs/design.md, "Dock", PROPOSAL): once
-//! sash-wm has told the workspaces, the right zone shows a capsule after the tray with
-//! a numbered chip per workspace in use and a + chip for the empty one at the end (a
-//! click shows it); the shown workspace's chip is the accent fill. The dock lists the
-//! windows of every workspace: an app whose windows are all on other workspaces shows
-//! a hollow dot (a 5 px ring) instead of the running dot, and a click on it shows the
-//! workspace of its most recent window.
+//! Under an app a short mark per window, three at most (`Mark`): the one in front long
+//! and in the accent; one out of sight (minimized, or on a workspace not shown) dim. A
+//! minimized window has no tile of its own. A rounded square lights up behind what is
+//! pointed at (8%) and stays, stronger (12%), while its menu or panel is open. A count
+//! sits on an app's corner while messages or calls wait (never anything else).
+//!
+//! The workspaces show once more than one is in use (`dock.workspaces`), the tray while
+//! it has icons (`dock.tray`). Too many apps for the screen: the icons get a size
+//! smaller, one step at a time, and only then are the last tiles left out.
+//!
 //! Pinned apps are kept in the shell's state (pins.rs). Every app tile, pinned or
 //! running, can be moved (owner, 2026-12-12, "like on Windows on the taskbar"): dragged
 //! along the dock it follows the pointer, drawn above the others, and takes its new
@@ -29,9 +28,6 @@
 //! a window, minimized included); the pinned apps' order is saved, a running app's
 //! place is forgotten when its last window closes. New apps join at the end. A
 //! right-click (or the Menu key) opens a tile's menu (menu.rs).
-//!
-//! Opaque for now (the spec's reduce-transparency look: the chrome colour) until the
-//! compositor draws blur (docs/plan.md, "Usable desktop", decision 8).
 
 use std::{
     cell::RefCell,
@@ -41,8 +37,9 @@ use std::{
 };
 
 use sash_text::ClientText;
+use sash_theme::Glass;
 use sash_ui::{
-    Align, Indicator, IndicatorSide, Insets, Node, NodeId, Paint, Rect, Size, Text, TextStyle, Ui,
+    Align, Insets, Mark, MarkSide, Marks, Node, NodeId, Paint, Rect, Size, Text, TextStyle, Ui,
     UiEvent,
     anim::TRAVEL,
     icon::{IconLoader, IconSource, Symbol, SymbolIcon},
@@ -53,6 +50,7 @@ use sash_ui::{
 use crate::{
     apps::Apps,
     clock::Local,
+    look,
     status::{self, Status, StatusIcon},
 };
 
@@ -60,7 +58,9 @@ use crate::{
 /// 2026-12-16) changes the icon, and with it the tile, the dock's thickness and its
 /// zone (`height` and `zone`): the padding, gap and margin stay.
 pub const ICON: i32 = 55;
-pub const PADDING: i32 = 21;
+/// Around the icons: above, below and before the first; after the clock.
+pub const PADDING: i32 = 13;
+const PADDING_END: i32 = 8;
 pub const GAP: i32 = 8;
 pub const HEIGHT: i32 = ICON + 2 * PADDING;
 pub const MARGIN: i32 = 13;
@@ -89,36 +89,42 @@ pub fn icon_size(value: &str) -> i32 {
 /// The icon sizes sash-wm offers (sash-wm's settings.rs, DOCK_ICON_SIZES; docs/design.md,
 /// "Dock", PROPOSAL).
 pub const ICON_SIZES: [i32; 5] = [34, 44, 55, 72, 89];
-pub const RADIUS: f32 = 34.0;
-/// The separator's length, and its margin on each side (docs/design.md, "PANELS":
-/// 1 x 34, margin 0 9).
-const SEPARATOR: i32 = 34;
-const SEPARATOR_MARGIN: i32 = 9;
-/// The right zone: glyphs 21, the clock 72 wide; between its items a 9 px spacer in
-/// the dock's 8 px gap, so 25 between them (the mockup).
-const ZONE_GLYPH: i32 = 21;
-const ZONE_GAP: i32 = 25;
-const CLOCK_WIDTH: i32 = 72;
-/// A right-zone glyph's hit area: the glyph centred in a 34 square (34, the button
-/// height), drawn without a fill until hovered.
-const ZONE_BUTTON: i32 = 34;
-/// The tray capsule (docs/design.md, "PANELS"; mockup 09): 34 high, radius 13, the
-/// overlay at 8%, padding 8 at the ends, items 8 apart; icons 21; the chevron 13, in a
-/// 21 square of radius 6 that reaches 4 into the padding and the gap (mockup 60); the
-/// gap a dragged icon opens is as an icon, radius 6.
-const TRAY_HEIGHT: i32 = 34;
-const TRAY_RADIUS: f32 = 13.0;
-const TRAY_PADDING: i32 = 8;
-const TRAY_GAP: i32 = 8;
+pub const RADIUS: f32 = look::PANEL_RADIUS;
+/// The lit square: 4 bigger than an icon on each side, its corners the icon's plus 4;
+/// 6 bigger than a tray icon, corners 8.
+const LIT_OUT: i32 = 4;
+const TRAY_LIT: (i32, f32) = (6, 8.0);
+/// The lines between the groups: 1 x 34 after the apps, 1 x 21 between the others; 13
+/// from an icon or a number, 8 from a button that has room of its own, 5 before the clock.
+const LINE_LONG: i32 = 34;
+const LINE: i32 = 21;
+const LINE_GAP: i32 = 13;
+const LINE_BUTTON: i32 = 8;
+const LINE_CLOCK: i32 = 5;
+/// The clock: 84 x 55, corners 13 (55 x 55 on a side dock, the hour over the minute).
+const CLOCK: (i32, i32) = (84, 55);
+const CLOCK_RADIUS: f32 = 13.0;
+/// The tray: icons 21, 13 apart; the arrow a 21 square, corners 6, its glyph 15, 8
+/// before the first icon; the gap a dragged icon opens is as an icon.
+const TRAY_GAP: i32 = 13;
 const TRAY_ICON: i32 = 21;
-const TRAY_CHEVRON: i32 = 13;
+const TRAY_CHEVRON: i32 = 15;
 const TRAY_ARROW: i32 = 21;
+const TRAY_ARROW_GAP: i32 = 8;
 const TRAY_ARROW_RADIUS: f32 = 6.0;
-/// The workspaces' chips (PROPOSAL W2): 21 square (the switcher's number chip), radius
-/// 6 (the minimized badge's), the + glyph 15.
-const WORKSPACE_CHIP: i32 = 21;
-const WORKSPACE_CHIP_RADIUS: f32 = 6.0;
-const WORKSPACE_PLUS: i32 = 15;
+/// The workspaces' numbers: 21 square, corners 6, 5 apart.
+const WORKSPACE: i32 = 21;
+const WORKSPACE_RADIUS: f32 = 6.0;
+const WORKSPACE_GAP: i32 = 5;
+/// The sharing button: 34 square, corners 8, the glyph 21.
+const SHARING: i32 = 34;
+const SHARING_RADIUS: f32 = 8.0;
+const SHARING_GLYPH: i32 = 21;
+
+/// The corners of the lit square behind an icon of `icon` px.
+fn lit_radius(icon: i32) -> f32 {
+    sash_ui::ui::radius(Rect::sized(icon, icon), 1.0) + LIT_OUT as f32
+}
 
 /// A tray item as the capsule shows it.
 #[derive(Clone)]
@@ -137,13 +143,25 @@ pub enum TraySpot {
     Slot(usize),
 }
 
+/// A place on the dock that can be pointed at or have a menu.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Spot {
+    Item(Item),
+    Workspace(usize),
+    Arrow,
+    Tray(u64),
+    Sharing,
+    Status,
+    Clock,
+}
+
 /// What a dock tile stands for.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Item {
     Launcher,
     /// An app (an index into `Apps::entries`).
     App(usize),
-    /// A window shown on its own (minimized, or of no known app): its identifier.
+    /// A window of no known app: its identifier.
     Window(String),
 }
 
@@ -151,8 +169,8 @@ pub enum Item {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DockEvent {
     Activated(Item),
-    /// A tile's menu, with the tile's rectangle (the dock surface's coordinates).
-    Menu(Item, Rect),
+    /// The menu of a place, with its rectangle (the dock surface's coordinates).
+    Menu(Spot, Rect),
     /// The status button: quick settings, over its rectangle.
     QuickSettings(Rect),
     /// The clock: the calendar, over the clock's rectangle.
@@ -163,8 +181,6 @@ pub enum DockEvent {
     TrayMore,
     /// A workspace's chip: show that workspace (0 is workspace 1).
     Workspace(usize),
-    /// A tray item's menu (a right click).
-    TrayMenu(u64),
     /// The screen sharing indicator: what is shared, with Stop, over its rectangle.
     Sharing(Rect),
 }
@@ -203,8 +219,65 @@ impl Side {
         }
     }
 
+    /// Its name in the settings.
+    pub fn name(self) -> &'static str {
+        match self {
+            Side::Bottom => "bottom",
+            Side::Left => "left",
+            Side::Right => "right",
+        }
+    }
+
     pub fn vertical(self) -> bool {
         self != Side::Bottom
+    }
+}
+
+/// The apps button's glyph (design 76): three outlined squares and a filled one, 40 at
+/// every icon size, in the middle of the tile. Drawn in the text token; the filled one
+/// at 45% of white where that is 92%.
+struct AppsGlyph {
+    /// The tile it is drawn for.
+    size: i32,
+    drawn: std::cell::RefCell<HashMap<u32, Option<Rc<sash_ui::icon::IconRaster>>>>,
+}
+
+/// The glyph's side, in logical pixels.
+const APPS_GLYPH: f32 = 40.0;
+
+impl IconSource for AppsGlyph {
+    fn raster(&self, px: u32, _scale: f32) -> Option<Rc<sash_ui::icon::IconRaster>> {
+        use sash_ui::icon::{IconRaster, svg};
+        let make = || {
+            // The tile's side in the glyph's own units (24 to a side of 40).
+            let side = 24.0 * self.size as f32 / APPS_GLYPH;
+            let at = (24.0 - side) / 2.0;
+            let shape = format!(
+                "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{side}\" \
+                 height=\"{side}\" viewBox=\"{at} {at} {side} {side}\">\
+                 <g fill=\"none\" stroke=\"#fff\" stroke-width=\"1.9\" \
+                 stroke-linejoin=\"round\">\
+                 <rect x=\"3.8\" y=\"3.8\" width=\"7\" height=\"7\" rx=\"2.2\"/>\
+                 <rect x=\"13.2\" y=\"3.8\" width=\"7\" height=\"7\" rx=\"2.2\"/>\
+                 <rect x=\"3.8\" y=\"13.2\" width=\"7\" height=\"7\" rx=\"2.2\"/></g>\
+                 <rect x=\"13.2\" y=\"13.2\" width=\"7\" height=\"7\" rx=\"2.2\" \
+                 fill=\"#fff\" fill-opacity=\"0.49\"/></svg>"
+            );
+            let drawn = svg::render(shape.as_bytes(), px, svg::GUARD).ok()?;
+            let alpha = drawn
+                .data()
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|p| p[3])
+                .collect();
+            Some(Rc::new(IconRaster::Mask(alpha)))
+        };
+        self.drawn
+            .borrow_mut()
+            .entry(px)
+            .or_insert_with(make)
+            .clone()
     }
 }
 
@@ -213,12 +286,25 @@ pub struct Dock {
     pub side: Side,
     /// The icon size (`dock.icon_size`).
     icon: i32,
-    /// Whether the tray capsule shows (`dock.tray`); the items are kept either way.
+    /// The icon size shown: `icon`, or smaller while the apps would not fit.
+    fitted: i32,
+    /// How long the dock may be (None: not known yet, or no limit: tests).
+    room: Option<i32>,
+    /// Whether the tray shows (`dock.tray`); the items are kept either way.
     tray_shown: bool,
+    /// Whether the workspaces' numbers show (`dock.workspaces`).
+    workspaces_shown: bool,
+    /// The row of the tiles.
+    tiles: NodeId,
     row: NodeId,
     items: Vec<(NodeId, Item)>,
-    /// The app tiles' order (`Item::App` only): those shown, and running apps whose
-    /// windows are all minimized (they keep their place).
+    /// The tile of the window in front.
+    front: Option<Item>,
+    /// What the tiles were built from: every tile wanted (some may be left out), and the
+    /// room there was.
+    wanted_built: Vec<Item>,
+    room_built: Option<i32>,
+    /// The app tiles' order (`Item::App` only).
     order: Vec<Item>,
     /// Where the app tiles were drawn before a move, until `settle` starts their glides.
     moved_from: Option<HashMap<Item, Rect>>,
@@ -235,6 +321,11 @@ pub struct Dock {
     /// and what its picture was drawn from (the state and the theme's colours).
     status: Status,
     quick_open: bool,
+    calendar_open: bool,
+    /// What has its menu or window previews open.
+    lit: Option<Spot>,
+    /// Messages and calls waiting, by app (an index into `Apps::entries`).
+    counts: HashMap<usize, u32>,
     status_drawn: Option<(Status, sash_theme::Color, sash_theme::Color)>,
     /// The tray: what the shell wants shown (the capsule's items, and whether the
     /// chevron shows), and what is built (keys and names; a change rebuilds the dock,
@@ -243,7 +334,7 @@ pub struct Dock {
     /// The gap a dragged icon opens, and whether the popup is open.
     tray_gap: Option<usize>,
     tray_open: bool,
-    tray_capsule: Option<NodeId>,
+    tray_group: Option<NodeId>,
     tray_built: (Vec<(u64, Text)>, bool, Option<usize>),
     tray_nodes: Vec<(NodeId, u64)>,
     chevron: Option<NodeId>,
@@ -274,7 +365,7 @@ fn within(r: Rect, x: f64, y: f64) -> bool {
 }
 
 impl Dock {
-    /// The clock's place on the dock (the calendar popover opens over it).
+    /// The clock's place on the dock (the clock panel opens over it).
     pub fn clock_rect(&self) -> Option<Rect> {
         self.clock
             .and_then(|n| self.ui.tree().get(n))
@@ -287,27 +378,40 @@ impl Dock {
 
     /// A dock with icons of `icon` px (one of ICON_SIZES).
     pub fn sized(theme: Theme, loader: Rc<RefCell<IconLoader>>, side: Side, icon: i32) -> Self {
-        let thickness = height(icon);
-        // A row along the bottom; a column on the left or right edge.
+        // A row along the bottom; a column on the left or right edge. The buttons keep
+        // their size with small icons, so nothing is kept clear above and below.
         let root = if side.vertical() {
-            Node::column().width(Size::Fixed(thickness))
+            Node::column().padding(Insets {
+                top: PADDING,
+                bottom: PADDING_END,
+                ..Insets::default()
+            })
         } else {
-            Node::row().height(Size::Fixed(thickness))
+            Node::row().padding(Insets {
+                left: PADDING,
+                right: PADDING_END,
+                ..Insets::default()
+            })
         }
-        .padding(Insets::all(PADDING))
-        .spacing(GAP)
         .align(Align::Center)
         .named("Dock");
         let mut ui = Ui::new(root, theme, Surface::Chrome);
-        ui.set_panel(RADIUS);
+        look::panel(&mut ui, Glass::Dock, false);
         let row = ui.root();
         Self {
             ui,
             side,
             icon,
+            fitted: icon,
+            room: None,
             tray_shown: true,
+            workspaces_shown: true,
+            tiles: row,
             row,
             items: Vec::new(),
+            front: None,
+            wanted_built: Vec::new(),
+            room_built: None,
             order: Vec::new(),
             moved_from: None,
             held: None,
@@ -318,11 +422,14 @@ impl Dock {
             clock: None,
             status: Status::default(),
             quick_open: false,
+            calendar_open: false,
+            lit: None,
+            counts: HashMap::new(),
             status_drawn: None,
             tray: (Vec::new(), false),
             tray_gap: None,
             tray_open: false,
-            tray_capsule: None,
+            tray_group: None,
             tray_built: (Vec::new(), false, None),
             tray_nodes: Vec::new(),
             chevron: None,
@@ -349,26 +456,213 @@ impl Dock {
         dock.sharing = self.sharing;
         dock.status = self.status;
         dock.quick_open = self.quick_open;
+        dock.calendar_open = self.calendar_open;
+        dock.workspaces_shown = self.workspaces_shown;
+        dock.counts = self.counts.clone();
+        dock.room = self.room;
         dock.ui.set_glass(self.ui.glass());
         dock
     }
 
-    /// The icon size.
-    pub fn icon(&self) -> i32 {
+    /// The icon size shown.
+    pub fn icon_shown(&self) -> i32 {
+        self.fitted
+    }
+
+    /// The icon size asked for (`dock.icon_size`).
+    pub fn icon_wanted(&self) -> i32 {
         self.icon
     }
 
-    /// The dock's thickness (97 at the default size).
+    /// How long the dock may be; takes effect at `update`.
+    pub fn set_room(&mut self, room: Option<i32>) {
+        self.room = room;
+    }
+
+    /// The dock's thickness (81 at the default size).
     pub fn height(&self) -> i32 {
-        height(self.icon)
+        height(self.fitted)
     }
 
-    /// The dock's zone from its edge (110 at the default size).
+    /// The dock's zone from its edge (94 at the default size).
     pub fn zone(&self) -> i32 {
-        zone(self.icon)
+        zone(self.fitted)
     }
 
-    /// Shows or hides the tray capsule (`dock.tray`); takes effect at `update`. The
+    /// Whether the workspaces' numbers may show (`dock.workspaces`); takes effect at
+    /// `update`.
+    pub fn set_workspaces_shown(&mut self, shown: bool) {
+        self.workspaces_shown = shown;
+    }
+
+    pub fn workspaces_shown(&self) -> bool {
+        self.workspaces_shown
+    }
+
+    /// Messages and calls waiting, by app; takes effect at `update`.
+    pub fn set_counts(&mut self, counts: HashMap<usize, u32>) {
+        self.counts = counts;
+    }
+
+    /// What has its menu or its window previews open: lit at 12% until it is closed.
+    pub fn set_lit(&mut self, spot: Option<Spot>) {
+        if self.lit != spot {
+            self.lit = spot;
+            self.sync_lit();
+        }
+    }
+
+    /// The calendar opened or closed: the clock's fill says so.
+    pub fn set_calendar_open(&mut self, open: bool) {
+        self.calendar_open = open;
+        self.sync_lit();
+    }
+
+    /// The fill of the buttons on the right: 12% while what they open is open.
+    fn sync_lit(&mut self) {
+        let lit = self.lit.clone();
+        let mut set = |node: Option<NodeId>, on: bool, radius: f32, rest: Option<Paint>| {
+            if let Some(node) = node {
+                self.ui.set_checked(node, on);
+                self.ui.set_decor(
+                    node,
+                    Decor {
+                        fill: on.then_some(Paint::Overlay(Overlay::Strong)).or(rest),
+                        radius: Some(radius),
+                        ring: None,
+                    },
+                );
+            }
+        };
+        let on = |spot: Spot| lit == Some(spot);
+        set(
+            self.status_button,
+            self.quick_open || on(Spot::Status),
+            status::RADIUS,
+            None,
+        );
+        set(
+            self.clock,
+            self.calendar_open || on(Spot::Clock),
+            CLOCK_RADIUS,
+            None,
+        );
+        // Red either way (the design): its menu open does not hide what it says.
+        set(
+            self.sharing_button,
+            false,
+            SHARING_RADIUS,
+            Some(Paint::DangerAt(16)),
+        );
+        let active = self.workspaces.map_or(0, |(_, active)| active);
+        for (node, w) in self.workspace_nodes.clone() {
+            set(
+                Some(node),
+                w == active || on(Spot::Workspace(w)),
+                WORKSPACE_RADIUS,
+                None,
+            );
+        }
+        for (node, key) in self.tray_nodes.clone() {
+            self.ui
+                .set_tile(node, Marks::default(), 0, lit == Some(Spot::Tray(key)));
+        }
+        self.sync_tray_arrow();
+    }
+
+    /// What is at (x, y), the dock surface's coordinates.
+    pub fn spot_at(&self, x: f64, y: f64) -> Option<(Spot, Rect)> {
+        self.ui.hit(x, y).and_then(|n| self.spot_of(n))
+    }
+
+    /// What `node` stands for, and its rectangle.
+    pub fn spot_of(&self, node: NodeId) -> Option<(Spot, Rect)> {
+        let is = |n: Option<NodeId>| n == Some(node);
+        let spot = if let Some(item) = self.item(node) {
+            Spot::Item(item.clone())
+        } else if let Some((_, w)) = self.workspace_nodes.iter().find(|(n, _)| *n == node) {
+            Spot::Workspace(*w)
+        } else if let Some((_, key)) = self.tray_nodes.iter().find(|(n, _)| *n == node) {
+            Spot::Tray(*key)
+        } else if is(self.chevron) {
+            Spot::Arrow
+        } else if is(self.sharing_button) {
+            Spot::Sharing
+        } else if is(self.status_button) {
+            Spot::Status
+        } else if is(self.clock) {
+            Spot::Clock
+        } else {
+            return None;
+        };
+        Some((spot, self.ui.tree().get(node)?.rect()))
+    }
+
+    /// The keyboard starts at the app in front, else at the first thing on the dock.
+    pub fn focus_first(&mut self) {
+        let front = |i: &Item| match i {
+            Item::Launcher => false,
+            _ => self.front.as_ref() == Some(i),
+        };
+        let at = self.items.iter().find(|(_, i)| front(i)).map(|(n, _)| *n);
+        let at = at.or_else(|| self.stops().first().copied());
+        self.ui.set_focus(at);
+    }
+
+    /// Everything on the dock the keyboard can be on, in order.
+    fn stops(&self) -> Vec<NodeId> {
+        let order = self.ui.tree().order();
+        order
+            .into_iter()
+            .filter(|n| self.spot_of(*n).is_some())
+            .collect()
+    }
+
+    /// The keyboard to the next thing on the dock (`by` 1), or the one before it; it
+    /// goes round at the ends.
+    pub fn focus_step(&mut self, by: i64) {
+        let stops = self.stops();
+        if stops.is_empty() {
+            return;
+        }
+        let at = self
+            .ui
+            .focused()
+            .and_then(|f| stops.iter().position(|n| *n == f));
+        let to = at.map_or(0, |at| (at as i64 + by).rem_euclid(stops.len() as i64));
+        self.ui.set_focus(Some(stops[to as usize]));
+    }
+
+    /// The keyboard to the first thing, or the last.
+    pub fn focus_end(&mut self, last: bool) {
+        let stops = self.stops();
+        let to = if last { stops.last() } else { stops.first() };
+        self.ui.set_focus(to.copied());
+    }
+
+    /// The rectangle of `spot` while it shows.
+    pub fn spot_rect(&self, spot: &Spot) -> Option<Rect> {
+        self.ui
+            .tree()
+            .order()
+            .into_iter()
+            .filter_map(|n| self.spot_of(n))
+            .find(|(s, _)| s == spot)
+            .map(|(_, r)| r)
+    }
+
+    /// The accessible name of what `spot` is: the label pointing at it shows.
+    pub fn spot_name(&self, spot: &Spot) -> Option<Text> {
+        let node = self
+            .ui
+            .tree()
+            .order()
+            .into_iter()
+            .find(|n| self.spot_of(*n).is_some_and(|(s, _)| s == *spot))?;
+        self.ui.tree().get(node)?.name().cloned()
+    }
+
+    /// Shows or hides the tray (`dock.tray`); takes effect at `update`. The
     /// items stay, so turning it on shows them at once.
     pub fn set_tray_shown(&mut self, shown: bool) {
         self.tray_shown = shown;
@@ -438,18 +732,13 @@ impl Dock {
         let mut keys: Vec<&u64> = windows.keys().collect();
         keys.sort();
         // Apps that are there: pinned (in pinned order), then running ones in window
-        // order; `shown` leaves out those whose windows are all minimized.
+        // order.
         let mut there: Vec<usize> = apps.pinned.clone();
-        let mut shown: Vec<usize> = apps.pinned.clone();
         for key in &keys {
-            let w = &windows[key];
-            if let Some(i) = apps.for_app_id(&w.app_id) {
-                if !there.contains(&i) {
-                    there.push(i);
-                }
-                if w.state & MINIMIZED == 0 && !shown.contains(&i) {
-                    shown.push(i);
-                }
+            if let Some(i) = apps.for_app_id(&windows[key].app_id)
+                && !there.contains(&i)
+            {
+                there.push(i);
             }
         }
         self.order
@@ -460,32 +749,20 @@ impl Dock {
             }
         }
         let mut items = vec![Item::Launcher];
-        items.extend(
-            self.order
-                .iter()
-                .filter(|item| matches!(item, Item::App(i) if shown.contains(i)))
-                .cloned(),
-        );
-        // Windows of no known app, then minimized windows, after the separator.
+        items.extend(self.order.iter().cloned());
+        // Windows of no known app, minimized or not, after the apps.
         for key in &keys {
             let w = &windows[key];
-            if w.state & MINIMIZED == 0 && apps.for_app_id(&w.app_id).is_none() {
-                items.push(Item::Window(w.identifier.clone()));
-            }
-        }
-        for key in &keys {
-            let w = &windows[key];
-            if w.state & MINIMIZED != 0 {
+            if apps.for_app_id(&w.app_id).is_none() {
                 items.push(Item::Window(w.identifier.clone()));
             }
         }
         items
     }
 
-    /// Rebuilds the tiles if the set changed, then sets the indicators. Returns
-    /// whether the size may have changed.
     /// The app list was read again: app tiles keep their order under their new
-    /// indexes (`map`, by desktop file id); apps that are gone drop out.
+    /// indexes (`map`, by desktop file id); apps that are gone drop out, and the next
+    /// `update` builds the tiles without them.
     pub fn remap(&mut self, map: impl Fn(usize) -> Option<usize>) {
         let remap = |item: Item| match item {
             Item::App(i) => map(i).map(Item::App),
@@ -499,10 +776,25 @@ impl Dock {
             .into_iter()
             .filter_map(|(node, item)| remap(item).map(|item| (node, item)))
             .collect();
+        let built = self.wanted_built.len();
+        self.wanted_built = std::mem::take(&mut self.wanted_built)
+            .into_iter()
+            .filter_map(remap)
+            .collect();
+        if self.wanted_built.len() < built {
+            // (Never what is wanted: the apps button always is.)
+            self.wanted_built.clear();
+        }
+        self.lit = self.lit.take().and_then(|spot| match spot {
+            Spot::Item(item) => remap(item).map(Spot::Item),
+            other => Some(other),
+        });
         self.moved_from = None;
         self.held = None;
     }
 
+    /// Rebuilds the tiles if the set changed, then sets the indicators. Returns
+    /// whether the size may have changed.
     pub fn update(
         &mut self,
         apps: &Apps,
@@ -511,7 +803,6 @@ impl Dock {
         clock: Option<Local>,
     ) -> bool {
         let wanted = self.wanted(apps, windows);
-        let current: Vec<Item> = self.items.iter().map(|(_, i)| i.clone()).collect();
         let tray_now = if self.tray_shown {
             (
                 self.tray
@@ -525,237 +816,48 @@ impl Dock {
         } else {
             (Vec::new(), false, None)
         };
-        let rebuilt = wanted != current
+        let workspaces = self.workspaces.filter(|_| self.workspaces_shown);
+        let rebuilt = wanted != self.wanted_built
             || self.time.is_none()
             || tray_now != self.tray_built
-            || self.workspaces != self.workspaces_built
-            || self.sharing != self.sharing_built;
+            || workspaces != self.workspaces_built
+            || self.sharing != self.sharing_built
+            || self.room != self.room_built;
         if rebuilt {
-            for child in self
-                .ui
-                .tree()
-                .get(self.row)
-                .map(|n| n.children().to_vec())
-                .unwrap_or_default()
-            {
-                self.ui.remove(child);
-            }
-            self.items.clear();
-            let mut separated = false;
-            let side = match self.side {
-                Side::Bottom => IndicatorSide::Below,
-                Side::Left => IndicatorSide::Left,
-                Side::Right => IndicatorSide::Right,
-            };
-            let vertical = self.side.vertical();
-            let separator = |ui: &mut Ui, row: NodeId| {
-                let (line, margin) = if vertical {
-                    (
-                        Node::separator(SEPARATOR)
-                            .width(Size::Fixed(SEPARATOR))
-                            .height(Size::Fixed(1)),
-                        Insets {
-                            top: SEPARATOR_MARGIN,
-                            bottom: SEPARATOR_MARGIN,
-                            ..Insets::default()
-                        },
-                    )
-                } else {
-                    (
-                        Node::separator(SEPARATOR),
-                        Insets {
-                            left: SEPARATOR_MARGIN,
-                            right: SEPARATOR_MARGIN,
-                            ..Insets::default()
-                        },
-                    )
-                };
-                let wrap = ui.add(row, Node::stack().padding(margin).align(Align::Center));
-                ui.add(wrap, line);
-            };
-            for item in wanted {
-                if matches!(item, Item::Window(_)) && !separated {
-                    // Minimized windows and window tiles follow the separator.
-                    separator(&mut self.ui, self.row);
-                    separated = true;
-                }
-                let node = match &item {
-                    // The launcher's glyph, without a plate (docs/design.md, "PANELS").
-                    Item::Launcher => Node::tile(
-                        SymbolIcon::new(self.loader.clone(), Symbol::Apps),
-                        "Launcher",
-                        self.icon,
-                        false,
-                    )
-                    .bare(),
-                    Item::App(i) => {
-                        let e = &apps.entries[*i];
-                        Node::tile(self.icon_for(apps, *i), e.name.clone(), self.icon, false)
-                    }
-                    Item::Window(id) => {
-                        let w = windows.values().find(|w| &w.identifier == id);
-                        let app_id = w.map_or("", |w| w.app_id.as_str());
-                        let name = w.map(|w| w.title.clone()).unwrap_or_default();
-                        let name = if name.is_empty() {
-                            ClientText::from("Window")
-                        } else {
-                            name
-                        };
-                        let minimized = w.is_some_and(|w| w.state & MINIMIZED != 0);
-                        Node::tile(self.window_icon(apps, app_id), name, self.icon, false)
-                            .minimized(minimized)
-                    }
-                };
-                let id = self.ui.add(self.row, node.indicator_side(side));
-                self.items.push((id, item));
-            }
-            if !separated {
-                separator(&mut self.ui, self.row);
-            }
-            // The right zone (docs/design.md, "PANELS"): the tray capsule (only with
-            // tray items), the network and volume glyphs (quick settings), then the
-            // clock (the calendar). Its items are ZONE_GAP apart, the
-            // first one a 9 px spacer past the dock's gap.
-            let reach = (ZONE_BUTTON - ZONE_GLYPH) / 2;
-            let lead = ZONE_GAP - GAP - reach;
-            let between = ZONE_GAP - 2 * reach;
-            let zone = if vertical {
-                Node::column().padding(Insets {
-                    top: lead,
-                    ..Insets::default()
-                })
-            } else {
-                Node::row().padding(Insets {
-                    left: lead,
-                    ..Insets::default()
-                })
-            };
-            let zone = self
-                .ui
-                .add(self.row, zone.spacing(between).align(Align::Center));
-            self.build_tray(zone, reach, vertical);
             self.tray_built = tray_now;
-            self.build_workspaces(zone, reach, vertical);
-            self.workspaces_built = self.workspaces;
-            self.build_sharing(zone, reach, vertical);
+            self.workspaces_built = workspaces;
             self.sharing_built = self.sharing;
-            // The status button, with `reach` on both sides like the other items, so
-            // its own edge is ZONE_GAP from its neighbours'.
-            let around = if vertical {
-                Insets {
-                    top: reach,
-                    bottom: reach,
-                    ..Insets::default()
-                }
-            } else {
-                Insets {
-                    left: reach,
-                    right: reach,
-                    ..Insets::default()
-                }
-            };
-            let wrap = self.ui.add(zone, Node::stack().padding(around));
-            let button = self.ui.add(
-                wrap,
-                Node::stack()
-                    .width(Size::Fixed(status::BUTTON))
-                    .height(Size::Fixed(status::BUTTON))
-                    .align(Align::Center)
-                    .radius(status::RADIUS)
-                    .pressable(self.status.name()),
-            );
-            let icon = self.ui.add(
-                button,
-                Node::icon(SymbolIcon::new(self.loader.clone(), Symbol::Wifi))
-                    .icon_size(status::BUTTON),
-            );
-            self.status_button = Some(button);
-            self.status_icon = Some(icon);
-            self.status_drawn = None;
-            // The clock is ZONE_GAP from the status button: the zone's spacing reaches
-            // the button's wrap, the clock's leading inset the rest.
-            let (width, inset) = if vertical {
-                (
-                    CLOCK_WIDTH,
-                    Insets {
-                        top: reach,
-                        ..Insets::default()
-                    },
-                )
-            } else {
-                (
-                    CLOCK_WIDTH + reach,
-                    Insets {
-                        left: reach,
-                        ..Insets::default()
-                    },
-                )
-            };
-            let column = self.ui.add(
-                zone,
-                Node::column()
-                    .align(Align::Center)
-                    .width(Size::Fixed(width))
-                    .padding(inset)
-                    .radius(8.0)
-                    .pressable("Clock: calendar"),
-            );
-            self.clock = Some(column);
-            self.time = Some(
-                self.ui
-                    .add(column, Node::label("").text_style(TextStyle::CLOCK)),
-            );
-            self.date = Some(
-                self.ui.add(
-                    column,
-                    Node::label("")
-                        .text_style(TextStyle::SMALL)
-                        .level(TextLevel::Secondary),
-                ),
-            );
+            self.room_built = self.room;
+            self.build(&wanted, apps, windows);
+            self.fit(&wanted, apps, windows);
+            self.wanted_built = wanted;
         }
+        self.front = None;
         for (node, item) in &self.items {
-            let indicator = match item {
-                Item::Launcher if launcher_open => Indicator::Pill,
-                Item::Launcher => Indicator::None,
+            let lit = self.lit == Some(Spot::Item(item.clone()));
+            let (marks, count, lit) = match item {
+                Item::Launcher => {
+                    let open = lit || launcher_open;
+                    let mut marks = Marks::default();
+                    marks[0] = open.then_some(Mark::Front);
+                    (marks, 0, open)
+                }
                 Item::App(i) => {
                     let mine = windows
                         .values()
                         .filter(|w| apps.for_app_id(&w.app_id) == Some(*i));
-                    let mut ind = Indicator::None;
-                    for w in mine {
-                        if w.state & FOCUSED != 0 {
-                            ind = Indicator::Pill;
-                        } else if self.on_shown(w) && ind != Indicator::Pill {
-                            ind = Indicator::Dot;
-                        } else if ind == Indicator::None {
-                            // Only on other workspaces (so far): the hollow dot.
-                            ind = Indicator::Elsewhere;
-                        }
-                    }
-                    ind
+                    let count = self.counts.get(i).copied().unwrap_or(0);
+                    (self.marks_of(mine), count, lit)
                 }
                 Item::Window(id) => {
-                    let found = windows.values().find(|w| &w.identifier == id);
-                    let state = found.map_or(0, |w| w.state);
-                    let shown = match found {
-                        Some(w) => self.on_shown(w),
-                        None => self.active_workspace() == 0,
-                    };
-                    if state & FOCUSED != 0 {
-                        Indicator::Pill
-                    } else if state & MINIMIZED != 0 {
-                        // The badge says it (the mockup: no dot under a minimized
-                        // window).
-                        Indicator::None
-                    } else if !shown {
-                        Indicator::Elsewhere
-                    } else {
-                        Indicator::Dot
-                    }
+                    let mine = windows.values().filter(|w| &w.identifier == id);
+                    (self.marks_of(mine), 0, lit)
                 }
             };
-            self.ui.set_indicator(*node, indicator);
+            if marks[0] == Some(Mark::Front) && *item != Item::Launcher {
+                self.front = Some(item.clone());
+            }
+            self.ui.set_tile(*node, marks, count, lit);
         }
         if !rebuilt && std::mem::take(&mut self.tray_icons_new) && self.tray_shown {
             // The same items: only their pictures may be new.
@@ -764,15 +866,243 @@ impl Dock {
             }
         }
         if let (Some(c), Some(t), Some(d)) = (clock, self.time, self.date) {
-            self.ui.set_text(t, c.time());
-            self.ui.set_text(d, c.date());
+            let time = c.time();
+            if self.side.vertical() {
+                // The hour over the minute (the design); AM or PM is in the name.
+                let digits = time.split(' ').next().unwrap_or_default();
+                let (hour, minute) = digits.split_once(':').unwrap_or((digits, ""));
+                self.ui.set_text(t, hour.to_owned());
+                self.ui.set_text(d, minute.to_owned());
+            } else {
+                self.ui.set_text(t, time.clone());
+                self.ui.set_text(d, c.date());
+            }
+            if let Some(node) = self.clock {
+                self.ui
+                    .set_name(node, format!("Clock: {time}, {}", c.day_and_month()));
+            }
         }
         if rebuilt {
             self.show_held();
+            self.status_drawn = None;
+            self.sync_lit();
         }
         self.sync_status();
         self.sync_tray_arrow();
         rebuilt
+    }
+
+    /// The marks of an app with `windows`: the one in front first, then those on screen,
+    /// then those out of sight; three at most.
+    fn marks_of<'a>(&self, windows: impl Iterator<Item = &'a Win>) -> Marks {
+        let mut found: Vec<Mark> = windows
+            .map(|w| {
+                if w.state & MINIMIZED != 0 || !self.on_shown(w) {
+                    Mark::Hidden
+                } else if w.state & FOCUSED != 0 {
+                    Mark::Front
+                } else {
+                    Mark::Window
+                }
+            })
+            .collect();
+        found.sort_by_key(|m| match m {
+            Mark::Front => 0,
+            Mark::Window => 1,
+            Mark::Hidden => 2,
+        });
+        let mut marks = Marks::default();
+        for (slot, mark) in marks.iter_mut().zip(found) {
+            *slot = Some(mark);
+        }
+        marks
+    }
+
+    /// Too long for the screen: the icons a size smaller, one step at a time, as large
+    /// as fits; when the smallest do not fit either, the last tiles are left out (the
+    /// launcher and Alt+Tab still reach those apps).
+    fn fit(&mut self, wanted: &[Item], apps: &Apps, windows: &HashMap<u64, Win>) {
+        let along = |dock: &mut Self| {
+            let (w, h) = dock.ui.natural_size();
+            if dock.side.vertical() { h } else { w }
+        };
+        let tiles = wanted.len() as i32;
+        let long = along(self);
+        let size = match self.room {
+            None => self.icon,
+            Some(room) => ICON_SIZES
+                .into_iter()
+                .rev()
+                .filter(|size| *size <= self.icon)
+                .find(|size| long + tiles * (size - self.fitted) <= room)
+                .unwrap_or(ICON_SIZES[0]),
+        };
+        if size != self.fitted {
+            self.fitted = size;
+            self.build(wanted, apps, windows);
+        }
+        let over = self.room.map_or(0, |room| along(self) - room);
+        if over > 0 && size == ICON_SIZES[0] {
+            let out = (over + size + GAP - 1) / (size + GAP);
+            let kept = (tiles - out).clamp(1, tiles) as usize;
+            self.build(&wanted[..kept], apps, windows);
+        }
+    }
+
+    /// Makes every part again: the tiles, then each group after its line.
+    fn build(&mut self, wanted: &[Item], apps: &Apps, windows: &HashMap<u64, Win>) {
+        let children = self.ui.tree().get(self.row).map(|n| n.children().to_vec());
+        for child in children.unwrap_or_default() {
+            self.ui.remove(child);
+        }
+        self.items.clear();
+        let vertical = self.side.vertical();
+        let side = match self.side {
+            Side::Bottom => MarkSide::Below,
+            Side::Left => MarkSide::Left,
+            Side::Right => MarkSide::Right,
+        };
+        let icon = self.fitted;
+        self.tiles = self.group(self.row, GAP);
+        for item in wanted {
+            let node = match item {
+                // The apps glyph, without a plate.
+                Item::Launcher => Node::tile(
+                    Rc::new(AppsGlyph {
+                        size: icon,
+                        drawn: Default::default(),
+                    }),
+                    "Apps",
+                    icon,
+                    false,
+                )
+                .bare(),
+                Item::App(i) => Node::tile(self.icon_for(apps, *i), apps.name(*i), icon, false),
+                Item::Window(id) => {
+                    let w = windows.values().find(|w| &w.identifier == id);
+                    let app_id = w.map_or("", |w| w.app_id.as_str());
+                    let name = w.map(|w| w.title.clone()).unwrap_or_default();
+                    let name = if name.is_empty() {
+                        ClientText::from("Window")
+                    } else {
+                        name
+                    };
+                    Node::tile(self.window_icon(apps, app_id), name, icon, false)
+                }
+            };
+            let node = node.mark_side(side).halo(LIT_OUT, lit_radius(icon));
+            let id = self.ui.add(self.tiles, node);
+            self.items.push((id, item.clone()));
+        }
+        // The first line is longer than the others, and 13 from what follows it.
+        let mut first = true;
+        self.build_workspaces(&mut first);
+        self.build_tray(&mut first);
+        self.build_sharing(&mut first);
+        self.line(&mut first, LINE_GAP, LINE_BUTTON);
+        let button = self.ui.add(
+            self.row,
+            Node::stack()
+                .width(Size::Fixed(status::BUTTON))
+                .height(Size::Fixed(status::BUTTON))
+                .align(Align::Center)
+                .radius(status::RADIUS)
+                .pressable(self.status.name()),
+        );
+        let glyph = self.ui.add(
+            button,
+            Node::icon(SymbolIcon::new(self.loader.clone(), Symbol::Wifi))
+                .icon_size(status::BUTTON),
+        );
+        self.status_button = Some(button);
+        self.status_icon = Some(glyph);
+        self.line(&mut first, LINE_BUTTON, LINE_CLOCK);
+        // The time over the date: 21, 1 between, 17; upright the hour over the minute.
+        let (width, top) = if vertical {
+            (CLOCK.1, (CLOCK.1 - 42) / 2)
+        } else {
+            (CLOCK.0, (CLOCK.1 - 39) / 2)
+        };
+        let clock = self.ui.add(
+            self.row,
+            Node::column()
+                .width(Size::Fixed(width))
+                .height(Size::Fixed(CLOCK.1))
+                .align(Align::Center)
+                .padding(Insets {
+                    top,
+                    ..Insets::default()
+                })
+                .spacing(if vertical { 0 } else { 1 })
+                .radius(CLOCK_RADIUS)
+                .pressable("Clock"),
+        );
+        self.clock = Some(clock);
+        self.time = Some(
+            self.ui.add(
+                clock,
+                Node::label("")
+                    .text_style(TextStyle::CLOCK)
+                    .height(Size::Fixed(21)),
+            ),
+        );
+        let second = if vertical {
+            Node::label("")
+                .text_style(TextStyle::CLOCK)
+                .height(Size::Fixed(21))
+        } else {
+            Node::label("")
+                .text_style(TextStyle::SMALL)
+                .level(TextLevel::Secondary)
+                .height(Size::Fixed(17))
+        };
+        self.date = Some(self.ui.add(clock, second));
+    }
+
+    /// A row along the dock (a column on a side dock) with `spacing` between its parts.
+    fn group(&mut self, parent: NodeId, spacing: i32) -> NodeId {
+        let node = if self.side.vertical() {
+            Node::column()
+        } else {
+            Node::row()
+        };
+        self.ui
+            .add(parent, node.spacing(spacing).align(Align::Center))
+    }
+
+    /// The thin line between two groups, `before` and `after` it clear. The first one,
+    /// after the apps, is longer.
+    fn line(&mut self, first: &mut bool, before: i32, after: i32) {
+        let (long, before) = if std::mem::take(first) {
+            (LINE_LONG, LINE_GAP)
+        } else {
+            (LINE, before)
+        };
+        let vertical = self.side.vertical();
+        let (around, w, h) = if vertical {
+            let around = Insets {
+                top: before,
+                bottom: after,
+                ..Insets::default()
+            };
+            (around, long, 1)
+        } else {
+            let around = Insets {
+                left: before,
+                right: after,
+                ..Insets::default()
+            };
+            (around, 1, long)
+        };
+        let wrap = self.ui.add(self.row, Node::stack().padding(around));
+        self.ui.add(
+            wrap,
+            Node::row()
+                .width(Size::Fixed(w))
+                .height(Size::Fixed(h))
+                .fill(Paint::Hairline)
+                .radius(0.0),
+        );
     }
 
     /// Whether the screen sharing indicator shows (sash-wm says capture sessions are
@@ -786,44 +1116,29 @@ impl Dock {
         self.sharing_button
     }
 
-    /// The screen sharing indicator (owner, 2026-12-17; docs/design.md, "Dock",
-    /// PROPOSAL): while sash-wm serves capture sessions, a button the size of the status
-    /// button, before it: the desktop glyph in the danger token on the danger colour at
-    /// 16% (the destructive button's fill), named "Screen sharing". It cannot be hidden
-    /// by apps (it follows sash-wm's count); a click lists what is shared, with Stop.
-    fn build_sharing(&mut self, zone: NodeId, reach: i32, vertical: bool) {
+    /// The screen sharing indicator (owner, 2026-12-17): while sash-wm serves capture
+    /// sessions, a red button before the status button. It cannot be hidden by apps (it
+    /// follows sash-wm's count); a click lists what is shared, with Stop.
+    fn build_sharing(&mut self, first: &mut bool) {
         self.sharing_button = None;
         if !self.sharing {
             return;
         }
-        let around = if vertical {
-            Insets {
-                top: reach,
-                bottom: reach,
-                ..Insets::default()
-            }
-        } else {
-            Insets {
-                left: reach,
-                right: reach,
-                ..Insets::default()
-            }
-        };
-        let wrap = self.ui.add(zone, Node::stack().padding(around));
+        self.line(first, LINE_GAP, LINE_GAP);
         let button = self.ui.add(
-            wrap,
+            self.row,
             Node::stack()
-                .width(Size::Fixed(status::BUTTON))
-                .height(Size::Fixed(status::BUTTON))
+                .width(Size::Fixed(SHARING))
+                .height(Size::Fixed(SHARING))
                 .align(Align::Center)
-                .radius(status::RADIUS)
+                .radius(SHARING_RADIUS)
                 .fill(Paint::DangerAt(16))
                 .pressable("Screen sharing: show what is shared"),
         );
         self.ui.add(
             button,
             Node::icon(SymbolIcon::new(self.loader.clone(), Symbol::Desktop))
-                .icon_size(ZONE_GLYPH)
+                .icon_size(SHARING_GLYPH)
                 .level(TextLevel::Danger),
         );
         self.sharing_button = Some(button);
@@ -842,12 +1157,11 @@ impl Dock {
     /// Quick settings opened or closed: the status button's fill says so.
     pub fn set_quick_open(&mut self, open: bool) {
         self.quick_open = open;
-        self.sync_status();
+        self.sync_lit();
     }
 
     /// The status button's picture (drawn again only when the state or the theme's
-    /// colours changed), its name, and its fill: none at rest, 12% while quick
-    /// settings is open.
+    /// colours changed) and its name.
     fn sync_status(&mut self) {
         let (Some(button), Some(icon)) = (self.status_button, self.status_icon) else {
             return;
@@ -862,15 +1176,6 @@ impl Dock {
             self.ui.set_name(button, self.status.name());
             self.status_drawn = Some(drawn);
         }
-        self.ui.set_checked(button, self.quick_open);
-        self.ui.set_decor(
-            button,
-            Decor {
-                fill: self.quick_open.then_some(Paint::Overlay(Overlay::Strong)),
-                radius: Some(status::RADIUS),
-                ring: None,
-            },
-        );
     }
 
     /// What the tray shows: the icons in it, whether the arrow shows (some are in the
@@ -897,11 +1202,12 @@ impl Dock {
             (Side::Left, false) | (Side::Right, true) => Symbol::ChevronRight,
             (Side::Right, false) | (Side::Left, true) => Symbol::ChevronLeft,
         };
+        let lit = self.tray_open || self.lit == Some(Spot::Arrow);
         self.ui.set_checked(arrow, self.tray_open);
         self.ui.set_decor(
             arrow,
             Decor {
-                fill: self.tray_open.then_some(Paint::Overlay(Overlay::Strong)),
+                fill: lit.then_some(Paint::Overlay(Overlay::Strong)),
                 radius: Some(TRAY_ARROW_RADIUS),
                 ring: None,
             },
@@ -937,12 +1243,12 @@ impl Dock {
     /// Where in the tray a dragged icon is, across the dock's whole thickness (None:
     /// beside the tray).
     pub fn tray_spot(&self, x: f64, y: f64) -> Option<TraySpot> {
-        let capsule = self.ui.tree().get(self.tray_capsule?)?.rect();
+        let group = self.ui.tree().get(self.tray_group?)?.rect();
         let vertical = self.side.vertical();
         let (at, from, to) = if vertical {
-            (y, capsule.y, capsule.bottom())
+            (y, group.y - TRAY_GAP, group.bottom() + TRAY_GAP)
         } else {
-            (x, capsule.x, capsule.right())
+            (x, group.x - TRAY_GAP, group.right() + TRAY_GAP)
         };
         if at < f64::from(from) || at >= f64::from(to) {
             return None;
@@ -957,7 +1263,7 @@ impl Dock {
         Some(TraySpot::Slot(before))
     }
 
-    /// The capsule's tray items and their rectangles, and the chevron's.
+    /// The tray's icons and their rectangles, and the arrow's.
     pub fn tray_rects(&self) -> (Vec<(u64, Rect)>, Option<Rect>) {
         let rect = |n: NodeId| self.ui.tree().get(n).map(|n| n.rect());
         (
@@ -985,81 +1291,33 @@ impl Dock {
         crate::tray::popup::glide(&mut self.ui, icons, before, landed, now);
     }
 
-    /// The capsule, first in the right zone, when there is something to show: the
-    /// chevron (pointing away from the screen edge), then the items. It sits
-    /// ZONE_GAP from its neighbours' glyphs: the zone's spacing reaches their boxes,
-    /// `reach` more on each side the rest.
-    fn build_tray(&mut self, zone: NodeId, reach: i32, vertical: bool) {
+    /// The tray, when there is something to show: the arrow, then the icons.
+    fn build_tray(&mut self, first: &mut bool) {
         self.tray_nodes.clear();
         self.chevron = None;
-        self.tray_capsule = None;
+        self.tray_group = None;
         let (tiles, more) = self.tray.clone();
         let gap = self.tray_gap;
         if !self.tray_shown || (tiles.is_empty() && !more && gap.is_none()) {
             return;
         }
-        let around = if vertical {
-            Insets {
-                top: reach,
-                bottom: reach,
-                ..Insets::default()
-            }
-        } else {
-            Insets {
-                left: reach,
-                right: reach,
-                ..Insets::default()
-            }
-        };
-        let wrap = self.ui.add(zone, Node::stack().padding(around));
-        // The arrow's square starts 4 in and ends 4 before the first icon.
-        let lead = if more {
-            TRAY_PADDING - (TRAY_ARROW - TRAY_CHEVRON) / 2
-        } else {
-            TRAY_PADDING
-        };
-        let (capsule, icons, ends) = if vertical {
-            (
-                Node::column().width(Size::Fixed(TRAY_HEIGHT)),
-                Node::column(),
-                Insets {
-                    top: lead,
-                    bottom: TRAY_PADDING,
-                    ..Insets::default()
-                },
-            )
-        } else {
-            (
-                Node::row().height(Size::Fixed(TRAY_HEIGHT)),
-                Node::row(),
-                Insets {
-                    left: lead,
-                    right: TRAY_PADDING,
-                    ..Insets::default()
-                },
-            )
-        };
-        let capsule = self.ui.add(
-            wrap,
-            capsule
-                .padding(ends)
-                .spacing(TRAY_GAP - (TRAY_ARROW - TRAY_CHEVRON) / 2)
-                .align(Align::Center)
-                .fill(Paint::Overlay(Overlay::Pressed))
-                .radius(TRAY_RADIUS)
-                .group()
-                .named("Tray"),
+        let long = *first;
+        self.line(
+            first,
+            LINE_GAP,
+            if more && !long { LINE_BUTTON } else { LINE_GAP },
         );
-        self.tray_capsule = Some(capsule);
+        let group = self.group(self.row, TRAY_ARROW_GAP);
+        self.tray_group = Some(group);
         if more {
             let arrow = self.ui.add(
-                capsule,
+                group,
                 Node::stack()
                     .width(Size::Fixed(TRAY_ARROW))
                     .height(Size::Fixed(TRAY_ARROW))
                     .align(Align::Center)
                     .radius(TRAY_ARROW_RADIUS)
-                    .pressable("Hidden tray icons"),
+                    .pressable("Hidden icons"),
             );
             // Its direction and look: `sync_tray_arrow`.
             self.ui.add(
@@ -1072,9 +1330,7 @@ impl Dock {
         if tiles.is_empty() && gap.is_none() {
             return;
         }
-        let icons = self
-            .ui
-            .add(capsule, icons.spacing(TRAY_GAP).align(Align::Center));
+        let icons = self.group(group, TRAY_GAP);
         let count = tiles.len();
         for (i, tile) in tiles.into_iter().map(Some).chain([None]).enumerate() {
             if gap.is_some_and(|g| g.min(count) == i) {
@@ -1092,115 +1348,60 @@ impl Dock {
             };
             let node = self.ui.add(
                 icons,
-                Node::tile(tile.icon.clone(), tile.name.clone(), TRAY_ICON, false).bare(),
+                Node::tile(tile.icon.clone(), tile.name.clone(), TRAY_ICON, false)
+                    .bare()
+                    .halo(TRAY_LIT.0, TRAY_LIT.1),
             );
             self.tray_nodes.push((node, tile.key));
         }
     }
 
-    /// The workspaces' capsule (docs/design.md, "Dock", PROPOSAL W2), after the tray:
-    /// as the tray capsule (34 across, radius 13, the 8% fill, ends 8, gap 8), a chip
-    /// 21 square, radius 6, per workspace in use, its number 13/600; the shown one the
-    /// accent fill with the on-accent text, the others the secondary text with no fill;
-    /// then a + chip (the glyph 15) for the empty workspace at the end, unless it is
-    /// the shown one (then it has its number). Nothing until sash-wm told the
-    /// workspaces.
-    fn build_workspaces(&mut self, zone: NodeId, reach: i32, vertical: bool) {
+    /// The workspaces' numbers, once more than one is in use (the empty one at the end
+    /// counts only while it is the one shown): the shown one on 12%, the others quieter.
+    /// Nothing until sash-wm told the workspaces.
+    fn build_workspaces(&mut self, first: &mut bool) {
         self.workspace_nodes.clear();
-        let Some((count, active)) = self.workspaces else {
+        let Some((count, active)) = self.workspaces.filter(|_| self.workspaces_shown) else {
             return;
         };
-        let around = if vertical {
-            Insets {
-                top: reach,
-                bottom: reach,
-                ..Insets::default()
-            }
-        } else {
-            Insets {
-                left: reach,
-                right: reach,
-                ..Insets::default()
-            }
-        };
-        let wrap = self.ui.add(zone, Node::stack().padding(around));
-        let (capsule, ends) = if vertical {
-            (
-                Node::column().width(Size::Fixed(TRAY_HEIGHT)),
-                Insets {
-                    top: TRAY_PADDING,
-                    bottom: TRAY_PADDING,
-                    ..Insets::default()
-                },
-            )
-        } else {
-            (
-                Node::row().height(Size::Fixed(TRAY_HEIGHT)),
-                Insets {
-                    left: TRAY_PADDING,
-                    right: TRAY_PADDING,
-                    ..Insets::default()
-                },
-            )
-        };
-        let capsule = self.ui.add(
-            wrap,
-            capsule
-                .padding(ends)
-                .spacing(TRAY_GAP)
-                .align(Align::Center)
-                .fill(Paint::Overlay(Overlay::Pressed))
-                .radius(TRAY_RADIUS)
-                .group()
-                .named("Workspaces"),
-        );
-        // The empty one at the end shows as + unless it is the shown one.
-        let numbered = if active + 1 == count {
+        let used = if active + 1 == count {
             count
         } else {
             count - 1
         };
-        for index in 0..count {
+        if used < 2 {
+            return;
+        }
+        self.line(first, LINE_GAP, LINE_GAP);
+        let group = self.group(self.row, WORKSPACE_GAP);
+        self.ui.set_name(group, "Workspaces");
+        for index in 0..used {
             let shown = index == active;
-            let name = if index < numbered {
-                if shown {
-                    format!("Workspace {} (shown)", index + 1)
-                } else {
-                    format!("Workspace {}", index + 1)
-                }
+            let name = if shown {
+                format!("Workspace {} (shown)", index + 1)
             } else {
-                "New workspace".to_owned()
+                format!("Workspace {}", index + 1)
             };
-            let mut chip = Node::stack()
-                .width(Size::Fixed(WORKSPACE_CHIP))
-                .height(Size::Fixed(WORKSPACE_CHIP))
-                .align(Align::Center)
-                .radius(WORKSPACE_CHIP_RADIUS)
-                .pressable(name);
-            if shown {
-                chip = chip.fill(Paint::Accent);
-            }
-            let chip = self.ui.add(capsule, chip);
-            if index < numbered {
-                self.ui.add(
-                    chip,
-                    Node::label((index + 1).to_string())
-                        .text_style(TextStyle::HEADER)
-                        .level(if shown {
-                            TextLevel::OnAccent
-                        } else {
-                            TextLevel::Secondary
-                        }),
-                );
-            } else {
-                self.ui.add(
-                    chip,
-                    Node::icon(SymbolIcon::new(self.loader.clone(), Symbol::Plus))
-                        .icon_size(WORKSPACE_PLUS)
-                        .level(TextLevel::Secondary),
-                );
-            }
-            self.workspace_nodes.push((chip, index));
+            let square = self.ui.add(
+                group,
+                Node::stack()
+                    .width(Size::Fixed(WORKSPACE))
+                    .height(Size::Fixed(WORKSPACE))
+                    .align(Align::Center)
+                    .radius(WORKSPACE_RADIUS)
+                    .pressable(name),
+            );
+            self.ui.add(
+                square,
+                Node::label((index + 1).to_string())
+                    .text_style(TextStyle::HEADER)
+                    .level(if shown {
+                        TextLevel::Primary
+                    } else {
+                        TextLevel::Tertiary
+                    }),
+            );
+            self.workspace_nodes.push((square, index));
         }
     }
 
@@ -1245,17 +1446,9 @@ impl Dock {
                     .find(|(n, _)| *n == node)
                     .map(|(_, key)| DockEvent::Tray(*key)),
                 UiEvent::Activated(node) => self.item(node).cloned().map(DockEvent::Activated),
-                UiEvent::Menu(node) if self.tray_nodes.iter().any(|(n, _)| *n == node) => {
-                    let key = self.tray_nodes.iter().find(|(n, _)| *n == node)?.1;
-                    Some(DockEvent::TrayMenu(key))
-                }
-                // The launcher's tile has no menu.
                 UiEvent::Menu(node) => self
-                    .item(node)
-                    .filter(|i| **i != Item::Launcher)
-                    .cloned()
-                    .zip(self.ui.tree().get(node).map(|n| n.rect()))
-                    .map(|(item, rect)| DockEvent::Menu(item, rect)),
+                    .spot_of(node)
+                    .map(|(spot, rect)| DockEvent::Menu(spot, rect)),
                 _ => None,
             })
             .collect()
@@ -1468,7 +1661,7 @@ impl Dock {
         Some(slot)
     }
 
-    /// The size the dock asks for: its content along its edge, its thickness (97 at
+    /// The size the dock asks for: its content along its edge, its thickness (81 at
     /// the default size) across.
     pub fn size(&mut self) -> (u32, u32) {
         let (w, h) = self.ui.natural_size();
@@ -1522,6 +1715,14 @@ mod tests {
         Dock::new(Theme::dark(), loader, Side::Bottom)
     }
 
+    fn marks(dock: &Dock, item: &Item) -> Marks {
+        let node = dock.node_of(item).expect("a tile");
+        match &dock.ui.tree().get(node).unwrap().kind {
+            sash_ui::tree::Kind::Button(b) => b.marks,
+            _ => Marks::default(),
+        }
+    }
+
     fn shown(dock: &mut Dock, apps: &Apps, windows: &HashMap<u64, Win>) -> Vec<Item> {
         dock.update(apps, windows, false, None);
         let size = dock.size();
@@ -1534,7 +1735,7 @@ mod tests {
     #[test]
     fn the_icon_size_sizes_the_tiles_the_thickness_and_the_zone() {
         assert_eq!((height(ICON), zone(ICON)), (HEIGHT, ZONE));
-        assert_eq!((HEIGHT, ZONE), (97, 110), "the default: 13 + 97 = 110");
+        assert_eq!((HEIGHT, ZONE), (81, 94), "the default: 13 + 81 = 94");
         assert_eq!(icon_size(""), ICON);
         assert_eq!(icon_size("56"), ICON);
         assert_eq!(icon_size("89"), 89);
@@ -1559,7 +1760,7 @@ mod tests {
             for item in d.items() {
                 let r = d.tile_rect(&item).expect("a tile");
                 assert_eq!((r.w, r.h), (icon, icon), "{icon}: a square tile");
-                assert_eq!(r.y, PADDING, "{icon}: 21 from the dock's edge");
+                assert_eq!(r.y, PADDING, "{icon}: 13 from the dock's edge");
             }
             // Larger icons, a longer dock.
             assert_eq!(d.size().0 > width, icon > ICON, "{icon}");
@@ -1569,7 +1770,157 @@ mod tests {
         }
     }
 
-    /// `dock.tray` off (owner, 2026-12-16): no capsule and no chevron; the items are
+    /// Too many apps (design 76): the icons get a size smaller, one step at a time, only
+    /// as far as needed, and grow back; only then are the last tiles left out.
+    #[test]
+    fn too_many_apps_make_the_icons_smaller_before_any_is_left_out() {
+        let entries = (0..30)
+            .map(|i| {
+                let text =
+                    format!("[Desktop Entry]\nType=Application\nName=App {i}\nExec=/bin/true\n");
+                desktop::parse(text.as_bytes(), &format!("app{i}.desktop"), "", None)
+                    .expect("entry")
+            })
+            .collect();
+        let mut apps = Apps::from_entries(entries);
+        let windows = HashMap::new();
+        for side in [Side::Bottom, Side::Left] {
+            let mut dock = dock().remade(side, 72);
+            let mut sizes = Vec::new();
+            for n in 1..=30 {
+                apps.pinned = (0..n).collect();
+                dock.set_room(Some(1254));
+                let tiles = shown(&mut dock, &apps, &windows).len();
+                let (w, h) = dock.size();
+                let long = if side.vertical() { h } else { w };
+                assert!(long <= 1254, "{side:?}, {n} apps: {long} long");
+                assert!(
+                    tiles == n || dock.icon_shown() == 34,
+                    "left out only at the smallest"
+                );
+                assert_eq!(dock.height(), dock.icon_shown() + 26);
+                if sizes.last() != Some(&dock.icon_shown()) {
+                    sizes.push(dock.icon_shown());
+                }
+            }
+            assert_eq!(sizes, [72, 55, 44, 34], "{side:?}: one step at a time");
+            assert!(dock.app_tiles().len() < 30);
+            apps.pinned.truncate(5);
+            shown(&mut dock, &apps, &windows);
+            assert_eq!((dock.icon_shown(), dock.icon_wanted()), (72, 72), "back");
+        }
+    }
+
+    /// The marks (design 76): one per window, the one in front first, then those on
+    /// screen, then those minimized or on another workspace; three at most.
+    #[test]
+    fn a_mark_per_window_the_one_in_front_first() {
+        let mut apps = apps();
+        apps.pinned = vec![0, 1];
+        let mut dock = dock();
+        dock.set_workspaces(3, 0);
+        let mut windows = HashMap::new();
+        shown(&mut dock, &apps, &windows);
+        assert_eq!(marks(&dock, &Item::App(0)), [None; 3], "not open");
+        windows.insert(1, win("a", "foot", MINIMIZED));
+        windows.insert(2, win("b", "foot", 0));
+        windows.insert(3, win("c", "foot", FOCUSED));
+        let mut far = win("d", "firefox", 0);
+        far.workspace = 1;
+        windows.insert(4, far);
+        shown(&mut dock, &apps, &windows);
+        assert_eq!(
+            marks(&dock, &Item::App(0)),
+            [Some(Mark::Front), Some(Mark::Window), Some(Mark::Hidden)]
+        );
+        assert_eq!(
+            marks(&dock, &Item::App(1)),
+            [Some(Mark::Hidden), None, None]
+        );
+        windows.insert(5, win("e", "foot", 0));
+        shown(&mut dock, &apps, &windows);
+        assert_eq!(
+            marks(&dock, &Item::App(0)),
+            [Some(Mark::Front), Some(Mark::Window), Some(Mark::Window)]
+        );
+        // A window of no known app has its own tile, minimized or not.
+        windows.insert(6, win("x", "unknown", MINIMIZED));
+        shown(&mut dock, &apps, &windows);
+        let own = Item::Window("x".into());
+        assert_eq!(marks(&dock, &own), [Some(Mark::Hidden), None, None]);
+    }
+
+    /// The numbers show once more than one workspace is in use (the empty one at the end
+    /// only while it is shown), and never with `dock.workspaces` off.
+    #[test]
+    fn the_workspaces_show_from_two_in_use() {
+        let apps = apps();
+        let windows = HashMap::new();
+        let mut dock = dock();
+        for (count, active, want) in [(1, 0, 0), (2, 0, 0), (2, 1, 2), (3, 0, 2), (3, 2, 3)] {
+            dock.set_workspaces(count, active);
+            shown(&mut dock, &apps, &windows);
+            let chips = dock.workspace_chips();
+            assert_eq!(chips.len(), want, "{count} workspaces, {active} shown");
+            if want > 0 {
+                assert_eq!(chips.iter().position(|(_, on)| *on), Some(active));
+            }
+        }
+        dock.set_workspaces_shown(false);
+        shown(&mut dock, &apps, &windows);
+        assert_eq!(dock.workspace_chips(), []);
+    }
+
+    /// The design's own numbers along the bar, with everything shown.
+    #[test]
+    fn the_bar_is_the_design() {
+        let mut apps = apps();
+        apps.pinned = vec![0, 1, 2, 3];
+        let windows = HashMap::new();
+        let mut d = dock();
+        let loader = Rc::new(RefCell::new(IconLoader::system()));
+        let tile = |key| TrayTile {
+            key,
+            icon: SymbolIcon::new(loader.clone(), Symbol::App),
+            name: "Item".into(),
+        };
+        d.set_tray(vec![tile(1), tile(2)], true, None);
+        d.set_workspaces(3, 0);
+        d.set_sharing(true);
+        for side in [Side::Bottom, Side::Left] {
+            let mut d = d.remade(side, ICON);
+            d.set_sharing(true);
+            shown(&mut d, &apps, &windows);
+            let at = |spot: Spot| {
+                let r = d.spot_rect(&spot).unwrap_or_else(|| panic!("{spot:?}"));
+                if side.vertical() {
+                    (r.y, r.h, r.x, r.w)
+                } else {
+                    (r.x, r.w, r.y, r.h)
+                }
+            };
+            assert_eq!(at(Spot::Item(Item::Launcher)), (13, 55, 13, 55));
+            assert_eq!(at(Spot::Item(Item::App(3))), (265, 55, 13, 55), "63 apart");
+            // The line at 333; what follows 13 after it.
+            assert_eq!(at(Spot::Workspace(0)), (347, 21, 30, 21));
+            assert_eq!(at(Spot::Workspace(1)).0, 373);
+            // The line at 407.
+            assert_eq!(at(Spot::Arrow), (416, 21, 30, 21));
+            assert_eq!(at(Spot::Tray(1)), (445, 21, 30, 21));
+            assert_eq!(at(Spot::Tray(2)).0, 479);
+            // The line at 513.
+            assert_eq!((at(Spot::Sharing).0, at(Spot::Sharing).1), (527, 34));
+            // The line at 574, then the one at 646.
+            assert_eq!(at(Spot::Status), (583, 55, 13, 55));
+            let long = if side.vertical() { 55 } else { 84 };
+            assert_eq!(at(Spot::Clock), (652, long, 13, 55));
+            let size = d.size();
+            let whole = if side.vertical() { size.1 } else { size.0 };
+            assert_eq!(whole as i32, 652 + long + 8);
+        }
+    }
+
+    /// `dock.tray` off (owner, 2026-12-16): no icons and no arrow; the items are
     /// kept, so on again they show at once.
     #[test]
     fn the_tray_can_be_hidden_and_keeps_its_items() {
@@ -1631,6 +1982,25 @@ mod tests {
         );
     }
 
+    /// A removed app's tile goes from what is drawn too, pinned or not.
+    #[test]
+    fn a_removed_app_leaves_no_tile() {
+        let mut apps = apps();
+        apps.pinned = vec![0, 1];
+        let mut dock = dock();
+        let windows = HashMap::new();
+        let _ = shown(&mut dock, &apps, &windows);
+        let tiles = |d: &Dock| d.ui.tree().get(d.tiles).unwrap().children().len();
+        let (before, wide) = (tiles(&dock), dock.size().0);
+        let mut new = Apps::from_entries(vec![apps.entries[1].clone()]);
+        new.set_pinned_ids(&apps.pinned_ids());
+        dock.remap(|i| new.moved(&apps, i));
+        assert!(dock.update(&new, &windows, false, None), "built again");
+        assert_eq!(tiles(&dock), before - 1);
+        assert_eq!(dock.items(), vec![Item::Launcher, Item::App(0)]);
+        assert!(dock.size().0 < wide);
+    }
+
     /// Owner, 2026-12-12: every app tile moves, pinned or running ("like on Windows on
     /// the taskbar"); a running app's place lasts while it has a window, minimized
     /// windows included; the pinned order follows the dock and is what is saved.
@@ -1665,18 +2035,13 @@ mod tests {
         );
         assert_eq!(dock.pinned_order(&apps), vec![browser, foot]);
         assert!(!dock.move_tile(&app(foot), 9), "clamped: already last");
-        // Every window of Fourth minimized: its tile goes, its place stays.
+        // Every window of Fourth minimized: its tile stays, its mark dims.
         windows.get_mut(&2).unwrap().state = MINIMIZED;
-        assert_eq!(
-            shown(&mut dock, &apps, &windows),
-            vec![app(browser), app(other), app(foot)]
-        );
+        assert_eq!(shown(&mut dock, &apps, &windows)[0], app(fourth));
+        assert_eq!(marks(&dock, &app(fourth)), [Some(Mark::Hidden), None, None]);
         windows.get_mut(&2).unwrap().state = 0;
-        assert_eq!(
-            shown(&mut dock, &apps, &windows)[0],
-            app(fourth),
-            "restored where it was"
-        );
+        shown(&mut dock, &apps, &windows);
+        assert_eq!(marks(&dock, &app(fourth)), [Some(Mark::Window), None, None]);
         // Pinning a running app keeps its place; the saved order takes it there.
         apps.pinned.push(other);
         assert_eq!(dock.pinned_order(&apps), vec![browser, other, foot]);

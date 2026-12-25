@@ -1,8 +1,8 @@
 SASH DESIGN SPEC (frozen 2026-11-07, from the design canvas)
 
 Scale: Fibonacci 1 2 3 5 8 13 21 34 55 89 144 233 377 610 987 1597.
-Radius = min(shorter side x 0.236, 21). Exceptions set by hand: dock and
-launcher panel 34; resizable windows 13. Inner radius = outer radius
+Radius = min(shorter side x 0.236, 21). Exceptions set by hand: the dock
+34 (later 26, and the panels); resizable windows 13. Inner radius = outer radius
 minus padding where nested (dock 34, padding 21, icons 13).
 
 Colours, dark: chrome/bar #15191C, unfocused bar #1B2024, page #1D2226,
@@ -23,9 +23,9 @@ headers 13/600. Clock 17/500 tabular, date 13/400. Terminal 13 on 17.
 
 Gaps: outer 13, inner 8 (each interior edge insets 4), everywhere:
 tiling, snap zones, maximize. Fullscreen none. Dock margin 13, dock zone
-13 + 97 = 110 from the screen edge (at the default icon size; `dock.icon_size` changes
-it, `dock.autohide` reserves none); windows start 123 from the screen
-edge (zone 110 + outer gap 13), so 13 px from the dock. Every tile is a
+13 + 81 = 94 from the screen edge (at the default icon size; `dock.icon_size` changes
+it, `dock.autohide` reserves none); windows start 107 from the screen
+edge (zone 94 + outer gap 13), so 13 px from the dock. Every tile is a
 fully rounded rectangle with a hairline on all edges (the old corner rule
 and the no-border-on-screen-edge rule are removed). Minimum tile 233 x 144.
 
@@ -71,40 +71,16 @@ text on glass. Reduce transparency: opaque chrome colour. A tint below
 about 68% fails 4.5:1 over a white wallpaper (my calculation, to be
 confirmed by a test). Glass A (82%, blur 55, saturation 110%) was rejected.
 
-Dock (PROPOSAL, owner 2026-12-16, `dock.icon_size`): the icon size is a setting,
-34, 44, 55 (default), 72 or 89, called Extra small, Small, Medium, Large and Extra large
-in Settings (owner, 2026-12-22; the words get 89 beside the slider, PROPOSAL); the tile is the icon, the dock is icon + 2 x 21 thick
-and its zone 13 more (76/89, 86/99, 97/110, 114/127, 131/144); padding, gap, margin,
-radius 34, separator, badge and the right zone keep their sizes. The values below are
-at the default size.
+Dock: see "DOCK" (design 76), which replaces the lines that were here.
 Dock (PROPOSAL, owner 2026-12-16, `dock.autohide`): hiding, it reserves no zone and
 sits off its edge; a 1 px strip along the edge brings it back; it hides 377 ms after
 the pointer left it (unless a menu, a popover, the launcher or a drag holds it) and
 slides across its edge in 233 ms on the motion curve (at once with Animations off).
-Dock (PROPOSAL, W2, 2026-12-16, workspaces): in the right zone after the tray, a
-capsule as the tray's (34 across, radius 13, fill 8%, ends 8, gap 8) with a chip per
-workspace in use: 21 square, radius 6, the number 13/600; the shown workspace's chip
-the accent fill with the on-accent text, the others no fill and the secondary text;
-then a + chip (the glyph 15, secondary) for the empty workspace at the end (absent
-while that one is shown: it has its number). A click shows that workspace. The dock
-lists the windows of every workspace; an app (or a window tile) whose windows are all
-on other workspaces shows a hollow dot, a 5 px ring of 1 px in the running dot's
-colour, instead of the filled one; a click on it shows its workspace.
-Dock: 97 high (55 icon + 2 x 21), radius 34, gap 8, one separator, then
-minimized windows (dimmed icon plus a 21 px window badge), tray glyphs
-24 px at 1.75 stroke, clock. Indicators: none (not running), 5 px dot
-(running), 21 x 5 accent pill (focused; also launcher open). Position is
-a setting: bottom, left or right, per monitor. Side docks stack
-vertically, indicators on the outer edge, launcher opens beside the dock,
-vertically centred.
+Position is a setting: bottom, left or right, per monitor.
 
-Launcher: 987 x 610, radius 34, padding 34, glass B. Search 55 high,
-radius 13, text 21. Content area 377: pinned grid of 5 columns (cells 124 x
-152, icons 89 radius 21, labels 13), headers 13/600; Recent plate 233 x 377
-radius 21 padding 21, rows 55 (icon 34 radius 8, name 17, time 13); footer
-pills 34 high radius 8, 55 above them. Selection: 8% cell fill. Keyboard
-focus: 2 px accent ring 3 px off the icon. Bottom dock: centred, 21 above
-the dock. No shadows on icons.
+Launcher: see "LAUNCHER".
+
+Keyboard focus: 2 px accent ring 3 px off the widget.
 
 Icons (STAND-INS, a designer must replace them): ink plate gradient
 #1A1D21 to #0D0D0F, inner edge white 10%, top highlight 14%, glyph stroke
@@ -118,13 +94,86 @@ Open: dock-on-side details beyond the mirror; the browser draws its own
 tab strip under our 34 px bar (keep both for now); cursor size default 24,
 now a setting; light glass B; real icon set.
 
+SHARED PANEL AND MENU LOOK (owner, 2026-12-23, from the designs 76, 78, 80 and 81; logical
+px at 1x; sash-shell/src/look.rs, sash-theme's `Glass`)
+
+It supersedes the older corners, tints, fills and menu looks of the dock, the launcher,
+quick settings, the clock panel and every shell menu where they differ. Pop-up
+notifications take the panel's glass and keep their own edge ("CLOCK PANEL AND NOTIFICATIONS
+(81)"). The glass windows, the switchers and the indicators keep theirs.
+
+- Corners: the dock and the panels 26 (an icon's 13 and the 13 around it), pop-up
+  notifications and the popup of hidden icons 21, menus 13, a menu's rows 8. Padding:
+  panels 13, menus 5.
+- A menu's row: 34 high, padding 0 10, a glyph of 17, 10, the name 13/500, quiet text or an
+  arrow of 13 at the right end. A part's name 25 high, 13/500, quiet. The line between
+  parts 1 px, 5 above and below, 8 in from the sides. Widths: a menu 233, a submenu 165,
+  the dock's own menu 291, a panel 377.
+- Where: 8 from the dock, centred on what was clicked, 13 from the screen's edges.
+- Text: DM Sans, on every one of them (the four designs; `look::panel`).
+- One at a time: a press on the dock closes the launcher or the panel that is open, and does
+  what it does there; what opened a panel only closes it.
+- Colours (the tests read these lines; the menus' light lines and quiet text are a
+  PROPOSAL: the design draws only the dock and the panels in light):
+  - dock dark: tint #15191C at 62%, edge white 8%, highlight white 10%, pointed at white
+    8%, chosen white 12%, quiet text white 72%, lines white 20%.
+  - dock light: tint #E8ECF1 at 72%, edge white 28%, highlight white 55%, pointed at
+    #1B2126 at 8%, chosen #1B2126 at 12%, quiet text #4C555C, lines #1B2126 at 20%.
+  - panel dark: tint #15191C at 74%, edge white 8%, highlight white 10%, pointed at white
+    8%, chosen white 12%, quiet text white 72%, lines white 12%.
+  - panel light: tint #ECF0F4 at 80%, edge white 28%, highlight white 55%, pointed at
+    #1B2126 at 8%, chosen #1B2126 at 12%, quiet text #454D54, lines #1B2126 at 12%.
+  - menu dark: tint #21262B at 86%, edge white 8%, highlight white 10%, pointed at white
+    8%, chosen white 12%, quiet text white 72%, lines white 10%.
+  - menu light: tint #F8FAFC at 90%, edge white 28%, highlight white 55%, pointed at
+    #1B2126 at 8%, chosen #1B2126 at 12%, quiet text #454D54, lines #1B2126 at 10%.
+  - menu over a panel dark: tint #23282D at 98%, edge white 8%, highlight white 10%,
+    pointed at white 8%, chosen white 12%, quiet text white 72%, lines white 10%.
+  - menu over a panel light: tint #F8FAFC at 98%, edge white 28%, highlight white 55%,
+    pointed at #1B2126 at 8%, chosen #1B2126 at 12%, quiet text #454D54, lines #1B2126 at
+    10%.
+- Transparency (the setting) moves a tint 20 points up or down; a menu is never clearer
+  than above (PROPOSAL). With the glass effect off the same tints are solid.
+- The edge and the shadows: "THE EDGE OF THE GLASS", below.
+
+THE EDGE OF THE GLASS (owner, 2026-12-24, from the designs 76 to 81; supersedes every older
+line about a glass panel's edge, highlight or shadow; logical px)
+
+- Three lines, each one hairline (1 px times the scale, rounded, at least one device pixel),
+  and two shadows (the tests read these lines):
+  - glass edge dark: inner edge white 8%, top highlight white 10%, outer edge black 10%,
+    contact shadow 0 1 2 black 20%, soft shadow 0 21 55 black 25%.
+  - glass edge light: inner edge white 28%, top highlight white 55%, outer edge black 10%,
+    contact shadow 0 1 2 black 20%, soft shadow 0 21 55 black 25%.
+- Inner edge: a ring just inside the rounded shape, all the way round.
+- Top highlight: over the ring, in the same top row of pixels: the shape less the same shape
+  one hairline lower. It follows the corners and thins out to nothing on the curve. So the
+  top row in dark has 1 - 0.92 x 0.90 = 17.2% white, the sides 8%.
+- Outer edge: a ring just outside the shape. It and the shadows are only outside it: the
+  glass is never darker for them, and the panel's size, margin and blur do not change.
+- Where: the dock, its menus and submenus, the panels, the launcher, the tray popup, the
+  volume and brightness indicator, the window and workspace switchers, the emoji picker,
+  the windows shown over the dock, Identify, the desktop's menu, the screenshot tool's bar,
+  countdown and card, and the toasts. Not the lock screen (its cards keep their own edge),
+  windows (their outline) or a toast's More menu (its own line and shadows).
+- Who draws what: the panel its two inside lines (`Canvas::glass_edge`); sash-wm what is
+  outside, under the panel's surface (sash_blur_v1.set_shadow), because the surfaces end at
+  the panel's edge. A toast and the screenshot tool's bar draw all of it themselves: a
+  toast's surface has the room, and the tool's shows its own frozen picture under the bar.
+- The shadow fades with a menu and the launcher as they come and go, and slides out with an
+  auto-hiding dock (as strong as the part of the dock still on the screen). The indicator's
+  and Identify's goes when they start to fade out.
+- With the glass effect off nothing of this is drawn, and the solid look keeps its lines, the
+  second one row lower and between the corners only:
+  - glass off dark: dock and panel white 8% and white 10%, menu white 8% and white 10%.
+  - glass off light: dock and panel white 28% and white 55%, menu black 10% and white 55%.
+
 PANELS (owner, 2026-12-12, from the mockups 08, 09, 11, 12, 13; these
 values supersede the lines above where they differ; all logical px at 1x)
 
 Glass (replaces Glass B; Glass A is the chosen look after all): tint
-#15191C at 82%, blur 55, saturation 110%; inner edge white 8%, outer edge
-black 8%, top highlight inset 1 px white 10%; shadow 0 1 2 black 20% +
-0 21 55 black 25%. Used by the dock, the launcher, quick settings, the
+#15191C at 82%, blur 55, saturation 110%; its edge and shadows: "THE EDGE OF
+THE GLASS". Used by the dock, the launcher, quick settings, the
 calendar, and the Settings window (window glass: radius 13, outline white
 14% focused, the focused window shadow). Light glass: not drawn yet (tint
 #F3F5F7, same alpha and blur, to verify). Reduce transparency (glass
@@ -163,97 +212,82 @@ with its secondary at 72%; accent presets (dark) #5EC4BE (default),
 values not drawn yet). Ramp addition: 11 (week numbers only). Chrome glyph
 stroke 1.8 at 24.
 
-Launcher (owner, 2026-12-12: smaller than the mockup, every part on the
-ramp; 2026-12-13: a little larger again, so it is wider than a dock with a few
-apps; 843, 712 and 97 are scaled or summed, not ramp values): 843 x 712,
-radius 34, padding 21, glass. Changed from the list below: cells 97 high
-(padding-top 8, icon 55, the 34 caption), width shared by 6 columns; the
-section gaps 21 (search to header, grid to "Recent files", rows to divider,
-divider to footer); rows 396 wide; the search field 801 wide (the width less
-the padding).
-The rest is unchanged. The mockup's values, kept for reference:
-Launcher: 987 x 885, radius 34, padding 34, glass.
-- Search: 919 x 55, radius 13, fill white 8%, padding 0 13 0 21, icon 21,
-  gap 13, placeholder "Search apps and files" 21/500 at 62%; hint chip
-  "Type to search" 29 high, radius 8, 1 px outline white 12%, padding
-  0 10, 13/400 at 62%.
-  - Every text field, focused (PROPOSAL, 2026-12-14): the caret, 2 wide and the
-    middle 40% of the field's height, in the accent, after the text; in an empty
-    field at the start, over the placeholder, so a focused field shows before
-    anything is typed.
-- Header row 34 below the search: 34 high, "Pinned" 13/600 inset 8;
-  "All apps" button 34 high, radius 8, fill 8%, padding 0 13, 13/400.
-- Pinned grid 8 below: 6 columns x 3 rows, cell 146.5 x 142, gap 8; cell
-  padding-top 12, icon 89 (radius 21), gap 10, label 13/400. Selected
-  cell: fill 8%, radius 21; unselected: no fill.
-- "Recent files" 21 below the grid: 21 high, 13/600 inset 8; rows 8 below:
-  2 x 2, 455.5 x 55, gap 8, fill 8%, radius 13, padding 0 13, gap 13; icon
-  box 34 radius 8 fill 8%, glyph 21; name 17/400; location · time 13/400
-  at 62%.
-  Superseded (owner, 2026-12-16, the launcher close-up 09): the icon is the file
-  type's own, 34, from the icon theme (the one Files shows for that file), with no
-  box behind it.
-- Divider 21 below the rows: 1 px white 12%. Footer 20 below it, 34 high:
-  avatar 34 (circle, accent at 20%, initials 13/600 in the accent), user
-  name 17/400, gap 13; on the right lock, sleep and power: 34 x 34,
-  radius 8, fill 8%, glyph 15, gap 8.
-  Superseded (owner, 2026-12-16, the launcher close-up 09): on the right one power
-  button only, 34 x 34, radius 8, glyph 15, fill 8% (12% while its menu is open).
-  It opens the power menu above it, right edges in line, 8 apart: 208 wide,
-  padding 5, radius 13, the popover token (#262C31) with a 1 px inner line at
-  white 10%; rows Lock, Log out, a line, Sleep, Restart, Shut down; rows 34 high,
-  radius 8, padding 0 10, glyph 17 (the chrome set's lock, logout, moon, refresh,
-  power), gap 10, label 13/500; the row under the pointer fill 8%; the line 1 px
-  white 10%, 5 above and below, 8 in from the sides. Esc, a press outside or a
-  row closes it; Up and Down move through the rows. Restart and Shut down still
-  ask first, in the footer's place ("Restart now?" / "Shut down now?").
-- The keyboard (owner, 2026-12-17; PROPOSAL): the selected item is the one with the
-  keyboard focus, shown by sash-ui's focus ring (2 px accent, 3 off), no other style.
-  From the search field Down selects the grid's first app; in the grid Left and Right
-  move within the row, Up and Down a row (into a shorter row: its last app), Up from
-  the top row back to the field, Home and End the first and last app, Page Up and
-  Page Down a page of rows; All apps scrolls a row at a time to keep the selected app
-  shown. Down from the grid's last row goes to the recent files (the left row under
-  columns 1 to 3, the right under 4 to 6), then the footer; Up comes back the same
-  way. Enter opens, the Menu key or Shift+F10 opens the app's menu, Escape closes, Tab
-  and Shift+Tab go through the sections. Typing (Space and Backspace included) always
-  edits the search: with an item selected, the first result is selected after it.
-- Dragging an app out (owner, 2026-12-17; PROPOSAL): a press on an app that moves 8
-  (the desktop's drag start) drags it, only while the desktop shows its items. The
-  launcher gets out of the way at once (it closes when the drag ends); the drag
-  picture is the app's icon at the desktop's 55, held by its middle, no badge; over
-  the desktop the flashlight shows where it lands (folders are not targets); a drop
-  there adds the shortcut on that cell, or the next free one. Anywhere else, or
-  Escape, makes nothing. If the drag has not been heard of 144 ms after it took the
-  pointer (it started over another app's window), the launcher gets out of the way
-  then.
-- Bottom dock: centred, 21 above the dock (unchanged).
+Every text field, focused (PROPOSAL, 2026-12-14): the caret, 2 wide and the middle 40% of
+the field's height, in the accent, after the text; in an empty field at the start, over the
+placeholder, so a focused field shows before anything is typed.
 
-Dock: hugs its content, centred, 13 from the screen edge; 97 high, radius
-34, padding 0 21, gap 8, glass. First tile: the launcher glyph (no plate),
-44 in the 55 tile (the mockups' four rounded squares, the last filled at
-45%; drawn with the chrome set's layout-grid).
-Icons 55. Indicators 8 below the icon: focused 21 x 5 radius 3 accent;
-running 5 x 5 radius 3 white 62%; idle none. Separator 1 x 34 white 12%,
-margin 0 9. Minimized: icon at 50%, badge 21 x 21 radius 6, fill #15191C,
-inset 1 px white 14%, offset -5 right and bottom; in it the mockup's
-window glyph white 85% (an 8 x 8 square, radius 1.8, stroke 1.5, in an 11
-box). Right zone, its items 25 apart (a 9 spacer in the dock's 8 gap):
-tray capsule (only with tray items) 34 high, radius 13, fill 8%, padding
-0 8, gap 8, icons 21, first in the right zone; in it the up-chevron 13 at
-62% (the secondary token) before the icons. PROPOSAL (T1): the chevron
-shows only when some items are not in the capsule (owner: "more than 3";
-Passive items count, see docs/plan.md); on a left or right dock it points
-away from the screen edge; the capsule shows at most 3 icons. The mockup's
-chevron has stroke 2.4; Tabler's chevron-up (used) has stroke 2, as every
-chrome glyph. PROPOSAL (T2): a tray item's menu uses the dock's menu style;
-the check glyph (15) before a chosen check or radio entry, chevron-right before
-an entry with a submenu, a Back row with chevron-left first in a submenu. The network glyph 21; the volume glyph 21; the
-clock 72 wide, centred, 17/500 + 13/400 at 62%. The network and
-volume glyphs open quick settings; the clock opens the calendar.
-Superseded (owner, 2026-12-16, the bottom dock close-up 10): the network and volume
-glyphs become one status button, 55 x 55, radius 13, that opens quick settings: no
-fill at rest, the hover under the pointer, 12% while quick settings is open. Network
+LAUNCHER (owner, 2026-12-23, design 78 "The app launcher, redesigned"; logical px at 1x; it
+replaces every earlier launcher value; sash-shell/src/launcher)
+
+- The panel: 843 wide, radius 26, the panel glass, 8 from the dock and centred on it (dock at
+  a side: 8 beside it, centred on the height). As tall as the pinned apps need, up to three
+  rows: 672 with three, 549 with two, 426 with one; 147 less with no recent files. The height
+  is set when it opens and stays while it is open. Under 900 wide: 5 or 4 apps across, 13 from
+  the edges; under 800 high: two rows, then it scrolls (one row where two do not fit,
+  PROPOSAL). Lines 1 px, 13 from the sides.
+- Search line 68 high, padding 0 17 0 26, gap 13: the glyph 21, the text 21/500, the caret, no
+  box and no ring (the caret shows the keyboard). "Pinned" and "All apps" 34 high, padding 0
+  13, radius 8, 2 apart, 13/500, quiet; the chosen one on 12% in the text token. While
+  searching a Clear of 34 x 34, glyph 17, takes their place, and the rest of the best match's
+  name follows the caret in quiet text (white 62%).
+- Pinned apps: padding 13; cells 136 x 123, radius 13, six across; the icon 72, 13 from the
+  top, the name 8 under it, 20 high, 13/500, at most 120 wide. Pointed at: 8%. With the
+  keyboard: 8% and a 2 px accent ring inside the cell. A folder: a plate of 72, radius 17, on
+  12%, with its first four icons at 24, 6 apart. More than 18: the grid scrolls, the rest
+  stays.
+- Recent files: a header 34 high, 13/600 quiet; two columns of rows 47 high, radius 13,
+  padding 0 13, gap 13: the type's icon 34, the name 13/500 over "Documents, 14:20" (then
+  yesterday, the weekday, last week, "12 October") in quiet text; no fill until pointed at. A
+  file that nothing opens is quiet and is no control.
+- Footer 60 high, padding 0 13: your name 44 high, radius 13, padding 0 13 0 5, gap 10, the
+  avatar 34, the name 13/500; power 44 x 44, radius 13, glyph 19. 8% when pointed at, 12%
+  while its menu is open.
+- All apps: the same cells from A to Z; an app installed less than a day ago first, with
+  "New" (11, the accent) under its name. The scroll bar 3 wide, 5 from the right, 13 from
+  the top and bottom.
+- Results: padding 8 13. The best match 72 high, radius 13, on 12%: the icon 47, the name
+  17/500 over what it is, "Enter opens" at the right. Then Apps, Files and Settings, three
+  each: headers 34, rows 47.
+- A sum: a card 144 high, padding 0 21, radius 13, on 12%: the sum in quiet text, the result
+  47/500, "Enter copies it"; under "Also", "Open in Calculator". A currency shows the date of
+  its rates.
+- Nothing found: 200 high, "Nothing here is called ..." 21/600 and a quiet line, in the
+  middle; "Look somewhere else": the app in the store ("Enter shows it", on 12%), "Look in
+  every folder", "Search the web". While it is still looking: "Looking in your folders..."
+  (PROPOSAL).
+- An open folder: the part between the search line and the footer dimmed with #0A0C0E at 45%;
+  a card 460 wide, padding 21 26, radius 21, the popover token, a hairline, the shadow 0 13 34
+  black 45%; its name 17/600, then rows of three. A click on the name, or F2, changes it.
+  "About this app" is the same card with the icon, the name, what the app says about itself,
+  where it comes from, and Close (PROPOSAL).
+- Rearranging: the held icon follows the pointer, turned 3 degrees, with a shadow; its own
+  place is at 28%; the app or folder it would go into has 12%. The others glide (233 ms).
+  Within 34 of an icon's middle it makes a folder, elsewhere it moves (PROPOSAL). The held
+  icon's shadow is 0 13 13 black 40%.
+- A question takes the footer's place, padding 0 13 0 26, gap 8: "Restart now?" 13/600, "Open
+  windows close. Save your work first." in quiet text (PROPOSAL: Sash cannot know which files
+  are unsaved, as the design's words say), Cancel 34 high on 8% and the action in the danger
+  colour on itself at 16% (4.41:1 in dark over a middling wallpaper, under 4.5:1; reported). Removing an app asks the same way. What was done with an Undo
+  stands there too (PROPOSAL).
+- Its menus are the menu over a panel: an app's and a file's 233 wide, your name's 233
+  (ACCOUNT MENU), power's 165 with Sleep, Restart and Shut down. "Open with" shows the apps
+  in the menu's own place, with Back (PROPOSAL).
+- Keys: typing always searches; Enter opens the best match; the arrows go through the apps,
+  the files and the footer; Tab goes from part to part; Ctrl+1 to 9 opens that pinned app;
+  Escape clears the search first, then closes; the Menu key or Shift+F10 opens the menu.
+  PROPOSAL: Ctrl and an arrow moves the selected app, Ctrl+Shift+Left or Right puts it in a
+  folder with that neighbour, Ctrl+Up takes it out of the open folder, F2 names a folder.
+- Dragging an app past the panel's edge, while the desktop shows its items, puts it on the
+  desktop: the launcher gets out of the way, the picture is the icon at 55; anywhere else, or
+  Escape, makes nothing.
+- It opens in 144 ms, fading and rising 13; at once with Animations off.
+- "Search the web" opens duckduckgo.com in the default browser (PROPOSAL: the design names
+  none).
+
+Dock: see "DOCK" (design 76). Its status button is the one below.
+The status button (owner, 2026-12-16, the bottom dock close-up 10): 55 x 55, radius 13,
+opens quick settings: no fill at rest, the hover under the pointer, 12% while quick
+settings is open. Network
 (21 at 5,8) and volume (21 at 29,8) side by side, 3 apart, power (21 x 11 at 17,31)
 centred beneath them, 2 lower; the mockup's own glyphs (stroke 1.7 on a 24 grid, the
 battery 1.63 on 23 x 12), in the text token at 85%, dim parts at 40%. Network shows
@@ -266,37 +300,8 @@ wide), the danger token under 15%, a bolt while it charges, a plug with no batte
 Read every 5 s (the network every 10 s; PROPOSAL); the volume keys and quick
 settings show at once.
 
-Dock popovers (quick settings, calendar): 377 wide, padding 21, radius 21,
-glass; 8 above the dock zone (118 from a bottom screen edge), centred on
-the control that opened them, kept 13 from the screen edges.
-
-Quick settings, top to bottom:
-- Tiles, 2 columns, gap 8: 55 high, radius 13, padding 0 13, gap 10,
-  glyph 21, title 13/600, state 13/400. On: accent fill, #0B1F1E text,
-  state at 72%. Off: fill 8%, title 92%, state 62%. Wi-Fi, Bluetooth,
-  Do not disturb, Dark mode, Microphone, Keep awake.
-- 13; volume: a 34 high bar, radius 13, fill 8%, accent fill to the level
-  (radius 13), glyph 20 at 10, 7; beside it a 34 x 34 radius 13 output
-  button (chevron 15). 8; brightness: the same bar with the sun glyph 20.
-- 13; (media card: not built, no media source).
-- 13; footer: "All settings" 34 high, radius 8, fill 8%, padding 0 13,
-  gap 8, glyph 15; on the right lock and power, 34 x 34 radius 8 fill 8%,
-  glyph 15, gap 8.
-
-Calendar:
-- Header: time 34/500 (line 1.1); date 13/400 at 62%, 4 below; on the
-  right "Week N" and the time zone city, 13/400 at 62%, right aligned.
-- 13; divider 1 px white 12%; 8; month row 34 high: month and year
-  17/600, previous and next glyphs 13 apart.
-- Grid of 8 columns (week number, Monday to Sunday), rows 34: weekday
-  initials 13 at 62%; week numbers 11 at 38%; days 13; today a 34 circle,
-  accent fill, #0B1F1E 13/600; a day with events a 4 x 4 accent dot 3
-  from the cell bottom.
-- 13; agenda card: radius 13, fill 8%, padding 8 13; "Today" 13/600; rows
-  55: accent bar 3 x 34 radius 2, gap 13, title 13/600, detail 13 at 62%,
-  time 13 at 62%.
-- 13; footer: "Open Calendar" 34 high radius 8 fill 8% padding 0 13 gap 8;
-  on the right "Date and time settings" 13 at 62%.
+Dock popovers: "QUICK SETTINGS (80)" and "CLOCK PANEL AND NOTIFICATIONS (81)" (owner,
+2026-12-23); they replaced the quick settings and calendar values that were here.
 
 Settings window: 1220 x 980 (bar 34 + content 946), radius 13, window
 glass; the bar is the window glass (no separate bar tone), title 13/500.
@@ -1456,8 +1461,8 @@ own.
 TRAY POPUP (mockup 60) (owner, 2026-12-22; "Tray: the popup for hidden icons, with
 dimensions"; logical px at 1x)
 
-- The arrow: a 13 glyph in a 21 square, radius 6, first in the capsule, 4 from its edge
-  and 4 before the first icon (the capsule stays 116 with three icons). Closed: it points
+- The arrow (design 76): a 15 glyph in a 21 square, radius 6, 8 before the first icon; no
+  capsule. Closed: it points
   away from the dock in the secondary token (white 62%). Open: back at the dock, the text
   token (white 92%) on white 12%.
 - The popup: the dock's glass, radius 21, padding 13; 8 from the dock, centred on the
@@ -1469,9 +1474,9 @@ dimensions"; logical px at 1x)
   app's status line 13/400 at white 72%; #15191C at 86%, a 1 px line white 14%, radius 8,
   padding 5 and 10; 8 above the popup (or 8 from the dock), centred on the icon; at most
   377 of text (PROPOSAL). Light (PROPOSAL): white 86%, #1B2126 at 14% and 72%.
-- The menu: the dock menu (233 wide), 8 above the popup, centred on the icon; the app's
-  rows, a line, "Show in the dock" or "Hide in the popup" (no pin glyph in the bundled
-  set: its place stays empty, as for "Pin to dock").
+- The menu: the dock's menu (233 wide), 8 above the popup, centred on the icon; the app's
+  rows (their names start at the edge; a place for the check only when one of them has
+  one), a line, "Show in the dock" or "Hide in the popup" with the eye glyph.
 - Dragging: the icon at its size under the pointer; its cell in the popup white 5%,
   radius 8; the gap in the tray 21 wide, white 12%, radius 6. An icon from the dock keeps
   its own gap open until it is over another place (PROPOSAL).
@@ -1487,12 +1492,11 @@ close-up with dimensions"; logical px at 1x)
 
 - Shown when a volume or brightness key is used. 377 x 55, radius 21, padding 0 16
   0 10, gap 13: the bar (takes the rest, 304 wide) and the value.
-- Glass "as the dock" with the mockup's own values: dark: tint #15191C at 62%, inner
-  edge white 8%, top highlight white 10%, track white 8%, muted fill white 22%;
-  light: tint #E8ECF1 at 62%, inner edge white 38%, top highlight white 55%, track
-  white 34%, muted fill #12161A at 16%. Blur 55, saturation 135% (the compositor's
-  blur has one saturation: 110%, as the dock). Shadow 0 1 2 black 20% + 0 21 55
-  black 25% (not drawn: no surface has shadows yet).
+- Glass "as the dock" with the mockup's own values: dark: tint #15191C at 62%, track
+  white 8%, muted fill white 22%; light: tint #E8ECF1 at 62%, track white 34%, muted
+  fill #12161A at 16%. Blur 55, saturation 135% (the compositor's blur has one
+  saturation: 110%, as the dock). Its edge and shadows: "THE EDGE OF THE GLASS" (the
+  mockup's light inner edge was white 38%).
 - The bar: 34 high, radius 13; the fill the accent, never narrower than 40:
   fill = 40 + level x (bar - 40). The glyph 20 at 10 from the bar's edge, on the
   on-accent text colour. Volume: two waves from 50 up, one below 50, none at 0;
@@ -1575,109 +1579,90 @@ are Claude's)
   three-finger swipe, the window switcher's divider and other workspaces' windows (they
   need their setting first).
 
-QUICK SETTINGS CLOSE-UP (owner, 2026-12-15, mockup 11c; supersedes mockup 12's
-quick settings where they differ). Panel 377 wide, padding 21, radius 21, as tall as
-its content: 490 shut, each app row adds 34 (678 with five apps and Now playing).
-Glass as the dock. Gaps: 8 inside a group, 13 between groups. Order: the six tiles
-(two columns, 55 high, radius 13), 8, the Layout card, 13, the volume bar and its
-arrow, [8, the app list], 8, brightness, 13, [Now playing, 13], the bottom row.
-- Layout card: 55 high, radius 13, white 8%, padding 0 10 0 13, the glyph, "Layout"
-  13/600, then the switch: a 34-high track, white 8%, radius 10, padding 3, 2 between
-  segments; segments 28 high, radius 7, 10 either side of the word; the chosen one
-  the accent with the on-accent text at 600, the other the secondary text at 500.
-  Tiled is tile all, Floating float all, on this monitor (the default stays in
-  Settings).
-- Volume arrow: 34 square, radius 13, 8 from the bar; right while shut, down while
-  open (open: the overlay at 12%; the mockup's 14% inner edge is not drawn, known).
-- App list: one card, white 8%, radius 13, padding 5 above and below, 10 left, 13
-  right; rows 34 high, 10 apart inside: icon 21 (a click mutes), name 13/500 in a
-  fixed 96, a compact bar 21 high radius 8 (track as the indicator's, the accent to
-  the level), the level right-aligned in 26. Muted: the name secondary, the fill the
-  indicator's muted fill, a crossed speaker for the number. Newest first, at most six
-  rows; more scroll inside (the wheel, or Previous and More apps under the rows).
-  "System sounds" (the mockup's last row) is not shown: wpctl lists no such stream.
-- Now playing: 55 high, radius 13, white 8%, padding 0 13 0 10; cover 34 (the
-  player's icon without one), title 13/600 over artist 13 secondary, then previous
-  17, play or pause 21, next 17, 10 apart. Only while something plays or is paused.
-  The cover's corners: radius 8 (PROPOSAL, 2026-12-17: the radius rule, min(34 x
-  0.236, 21) = 8; the mockup gives none). The player's icon is not cut. The lock
-  screen's art keeps its own values (55, radius 13; the 1 x 1 widget 44, radius 13).
-- Not built: the 160 ms list opening and the panel growing upward as one motion
-  (the panel takes its new height at once).
-- Brightness of several displays (owner, 2026-12-20), PROPOSAL: the bar is the
-  brightness of the display whose dock opened the panel. With other displays whose
-  brightness can change, an arrow follows the bar exactly as the volume's (34 square,
-  radius 13, 8 from the bar, right while shut, down while open, the overlay at 12%
-  open), named "Other displays' brightness". Open, 8 below it, the list in the app
-  list's card (white 8%, radius 13, padding 5 above and below, 10 left and right),
-  rows 34 high, 10 apart inside: the display's name 13/500 ("Display 2, 27 inch": its
-  number and inches, never the monitor's own name) in a fixed 127 (the app list's
-  icon, gap and name together, so the bars line up), the compact bar (21 high, radius
-  8, the indicator's track, the accent to the level), the level right-aligned in 26;
-  a display not read yet says "Reading…" (13 secondary) in the bar's place. At most
-  six rows. No new colour, size or radius.
+QUICK SETTINGS (80) (owner, 2026-12-23, "Quick settings, redesigned every state, with
+dimensions"; logical px at 1x; DM Sans; sash-shell/src/popover/quick.rs and lists.rs)
+
+It replaces the mockups 11c, 12 and 50. Glass, corners, fills, quiet text and lines are the
+panel's in "SHARED PANEL AND MENU LOOK". 377 wide, padding 13, radius 26. 440 high as it
+opens while something plays, 371 with nothing playing. 8 above the dock's zone, centred on
+its button; beside a dock on a side, its bottom in line with the dock's; 13 from the
+screen's edges, then it scrolls. Lines are 1 px, 8 above and below but for: none under the
+one after Wi-Fi and Bluetooth, and 5 on Now playing's side of the two around it.
+
+- Wi-Fi and Bluetooth: side by side, 5 apart (PROPOSAL), 55 high, radius 13. A circle of 34
+  with a glyph of 19 (stroke 1.8), 8 from the left; 10; the name 13/600 over the state,
+  quiet. The circle is the accent when on, else 12%. An arrow 28 wide, as tall as the row
+  (chevron 15, stroke 2), opens the list; the rest of the row switches. With a cable:
+  "Wired"; the row and its arrow open the Wi-Fi list. No Bluetooth in the computer: Wi-Fi
+  takes the whole row. Nothing known about Wi-Fi: "Unavailable" (PROPOSAL).
+- The four (Do not disturb, Dark mode, Microphone, Keep awake): 87 x 84 each; a circle of
+  44 (glyph 21, stroke 1.8) 8 from the top, the name 7 under it; the accent and the text
+  token when on, else 12% and quiet.
+- A slider's row: 44 high, the glyph 21 at 15 from the left, 13, the slider, then either 13
+  and an arrow 34 square (radius 8, chevron 15; 12% while open) or 13 of padding. The track
+  5 high with round ends, the accent over 12%; the knob 17 round, white, with a 1 px line of
+  black 12% and a shadow 0 1 3 of black 35%. The whole row drags it; a notch of the wheel is
+  5, and with Shift the volume moves by 1; brightness always by 5 (its setting's steps). A
+  click on the speaker mutes: the track goes grey and keeps its level. Nothing to control:
+  the glyph and "No sound output" or "Brightness can't be changed here" (PROPOSAL).
+- The volume's arrow opens the apps in place: rows 39 high, 13 apart inside, the app's icon
+  21 (a click mutes; half as strong while muted), its name 13/500 in 76, a slider, the level
+  in 26 at the right (a crossed speaker of 17 while muted). Six rows, then that part
+  scrolls. Under them "Play on" (a heading 29 high, 13/600, quiet) and rows 34 high, radius
+  8, padding 0 10: a tick of 17 in the accent at the one in use, the name, a headset's
+  battery.
+- With another display whose brightness can change, brightness has the same arrow: rows 39
+  high from 49, the display's name in 100 ("Display 2, 27 inch": never the monitor's own
+  name), a slider, the level. One not read yet says "Reading…" (PROPOSAL).
+- Layout: 44 high, the glyph 21, "Layout" 13/500, then Tiled and Floating: 28 high, padding
+  0 13, radius 6, 2 apart; the chosen one 12%, the other quiet.
+- Now playing: 55 high, 8 from the left; the cover 34 (radius 8, PROPOSAL; the player's icon
+  without one), 10, the title 13/600 over the artist, quiet; previous and next 17, play or
+  pause 21, each in 34. Only while something plays or is paused. The lock screen's art
+  keeps its own values (55, radius 13; the 1 x 1 widget 44, radius 13).
+- The footer: 34 high; "All settings" with a glyph of 17, padding 0 13 0 10, gap 8; the
+  battery in words, quiet, at the right ("72%, about 3 hours"), none without a battery.
+  Lock and power are in the launcher only.
+- Not built: opening a list as one motion (the panel takes its new height at once).
 - Brightness writes (owner, 2026-12-20), PROPOSAL: a monitor driven over DDC/CI gets
   at most one write every 250 ms; the newest value wins and the last one is always
   written (the bar moves at once).
 
-QUICK SETTINGS LISTS (mockup 50, owner, 2026-12-17; PROPOSAL where the mockup gives no
-value; logical px at 1x)
-- The Wi-Fi and Bluetooth tiles each have an arrow: the tile's last 34, as tall as the
-  tile, a target of its own holding a 15 chevron (the tile's secondary text level); no
-  outline at rest. A click on the tile switches it, a click on the arrow opens the
-  list; the name and the state end 4 before the arrow (gap 10, margin -6) and shorten
-  with three dots. An off tile keeps its arrow. Under the pointer the arrow takes
-  sash-ui's hover (the overlay at 5% and a hairline) with radius 13 on all corners:
-  the mockup's on-accent 12% with only the right corners rounded is not drawn (known).
-- The page replaces the panel: 377 x 490 (padding 21, the content at least 448), the
-  same glass; it grows upward for an open row and stops 21 below the top of the screen.
-- Header 34 high, 10 apart: back 34 square, radius 13, white 8%, chevron 15; the title
-  17/600; the switch 44 x 25 (sash-ui's toggle).
-- 13 below, what is connected: an accent tile 55 high, radius 13, padding 0 13, gap 10:
-  the glyph 21 and the name 13/600 in the on-accent text, the state 13 in the on-accent
-  secondary ("Connected, secured", "Connected", "Connecting...", "Connected, battery
-  80%"), and Disconnect: 28 high, radius 7, padding 0 10, 13/600 on-accent, its fill the
-  on-accent token at 12%. Several connected devices: one tile each, 8 apart.
-- A section: 13 above, its name 13/500 at the secondary level, 21 high, padding 0 5;
-  then the list: white 8%, radius 13, padding 5; rows 34 high, radius 8, padding 0 8,
-  gap 10: the glyph 21 (the text level), the name 13/500 (one line, three dots), at the
-  end a 15 lock (the tertiary level) on a secured network, or a word at the secondary
-  level ("Pair", "Could not connect", "Not supported"), or the busy glyph 15 and
-  "Connecting" / "Pairing".
-- Signal: three arcs; the ones a network lacks at 35% of the glyph's opacity (the
-  mockup: white 30% next to 85%); one arc from any signal, two from 40%, three from 70%
-  (as the status button).
-- Wi-Fi: the connected tile, a Wired row in a list of its own while a cable is in (the
-  cable glyph, "Wired", its state), "Known networks", "Other networks". Bluetooth: the
-  connected tiles, "Your devices", "Nearby". Glyphs from the mockup: headphones
-  (connected audio), earbuds (audio in the lists), keyboard, mouse, phone, a screen
-  (display); a computer the Desktop symbol, anything else the Bluetooth symbol.
-- The open row (a password, or a pairing's question): white 8%, radius 8, padding 0 8
-  8; its name line 34 (the name 13/600), then the field 34 (sash-ui's compact field:
-  white 8%, radius 8; the mockup's black 22% with a 1.5 accent line has no token, the
-  focus ring shows focus), the eye 34 square beside it (glyph 17, secondary), 8, then
-  Cancel (white 8%, 13/500) and the action (the accent, 13/600 on-accent; Connect,
-  Pair, Confirm) 34 high, radius 8, 8 apart, sharing the width. A wrong password opens
-  the row again with the placeholder "Wrong password, try again". A pairing asks
-  "Does the device show 123456?" (Cancel, Confirm), or for the PIN or the code (a field,
-  Cancel, Pair), or shows "Type 123456 on the device, then Enter" (Cancel).
-- The bottom: "Network settings" / "Bluetooth settings", the All settings pill (34 high,
-  radius 8, glyph 15, padding 0 13, gap 8) at the bottom of the 448, at least 13 below
-  the lists. It opens Settings (there is no way yet to open it at a page).
-- Switched off: one line at the secondary level in the lists' place ("Wi-Fi is off.",
-  "Bluetooth is off.", or "... is off by a switch on the computer." with the switch
-  unavailable). Nothing found yet: "Looking for networks..." / "Looking for devices...".
+The Wi-Fi and Bluetooth lists (design 80):
+- The page replaces the panel: 377 x 528 whatever it holds (less on a small screen), the
+  same glass. The header and the footer stay, the middle scrolls.
+- The header: 34 high, 8 apart: Back 34 square, radius 8, chevron 17; the title 17/600; the
+  switch 44 x 25.
+- What is connected: 55 high, padding 0 8, gap 10: the accent circle of 34, the name 13/600
+  over the state ("Connected", "Battery 80%"), quiet, and Disconnect: 28 high, radius 6,
+  padding 0 10, 8%.
+- A part's name: 29 high, 13/600, quiet, 10 in: "Known" and "Other networks"; "Your devices"
+  and "Nearby".
+- A row: 39 high, radius 8, padding 0 13 0 8, gap 10; a glyph of 19 (stroke 1.75) in a box
+  of 34, the name 13/500, then a lock of 15, or a quiet word ("Pair", "Not nearby", "Could
+  not connect", "Not supported"), or a ring glyph of 17 and "Connecting" or "Pairing" (it
+  stands still: no frames while idle). The one under the pointer 8%.
+- Signal: three arcs; the ones a network lacks at 35% of the glyph's opacity; one arc from
+  any signal, two from 40%, three from 70% (as the status button).
+- A row opened for a password or a code: radius 13, 8%, padding 0 8 8: the row, then a field
+  34 high, radius 8, an accent line of 2 inside, padding 0 5 0 10, with the eye 17 in 28;
+  8; Cancel (8%) and the action (the accent; Connect, Pair, Confirm), 34 high, radius 8, 8
+  apart, half each. A wrong password opens the row again with "Wrong password, try again". A
+  pairing asks "Does the device show 123456?" (Cancel, Confirm), or for the PIN or the code
+  (a field, Cancel, Pair), or shows "Type 123456 on the device, then Enter" (Cancel).
+- The footer: "Network settings" or "Bluetooth settings", as "All settings"; each opens
+  Settings at its own page.
+- Switched off: two lines in the middle, 3 apart (PROPOSAL): "Wi-Fi is off" over "Turn it on
+  to see networks". Nothing found yet: "Looking for networks…" or "Looking for devices…".
 - Behaviour: opening the Wi-Fi page asks for a scan, the Bluetooth page starts a search
   (stopped on Back, on closing, or after 120 s); both are read again every 3 s while
   quick settings is open; rows keep the places they were first shown in while the page
   is open. A known network joins with one click; a new open network at once; a new
   secured one opens its row (Enter connects, Escape closes the row). A device of yours
-  connects with one click and moves into an accent tile once connected; Pair pairs,
-  trusts and connects. Back or Escape returns to the panel (the focus on the arrow); a
-  second Escape closes it.
-- Keyboard: each list is one tab stop, the arrows walk its rows (Tab walks the open row's
-  field and buttons); the lower list shows what fits and scrolls one row at a time with
-  the wheel, or with the arrow keys past its first or last row shown.
+  connects with one click; Pair pairs, trusts and connects. Back or Escape returns to the
+  panel (the focus on the arrow); a second Escape closes it.
+- Keyboard: Tab goes part to part, the arrows walk a list's rows (Tab walks the open row's
+  field and buttons), and a row with the focus scrolls into view.
 
 GALLERY (owner, 2026-12-15, from the mockup 25 "Photos app": Library, Viewer, Video,
 Edit; the app is called Gallery; logical px at 1x)
@@ -2142,7 +2127,7 @@ The desktop folder's items on the wallpaper's own surface (the background layer)
 surface of their own. No mockup: every value below not taken from another section is
 a PROPOSAL.
 - The grid: fixed cells 89 x 110 (PROPOSAL: the Fibonacci scale), 8 apart (the inner
-  gap), from the top-left of the usable area: the dock's zone (13 + 97) taken off the
+  gap), from the top-left of the usable area: the dock's zone (13 + 81) taken off the
   dock's edge, then the outer gap 13 on every side. Filled top to bottom, then left to
   right; as many whole cells as fit.
 - A cell: radius 13 (Files' cells), padding 8 5 5 (PROPOSAL); the icon 55 (PROPOSAL;
@@ -2294,7 +2279,7 @@ From the mockup unless marked PROPOSAL. Fonts DM Sans (as the mockup).
   (the folder's default app, as Show in folder). Delete: to the Trash (PROPOSAL, the
   mockup says removes), the card then says "Moved to the Trash" with Undo, which brings
   it back. Not saved but copied: "Screenshot copied" / "It could not be saved", no
-  buttons. No slide-in (PROPOSAL: no motion yet) and no shadow.
+  buttons. No slide-in (PROPOSAL: no motion yet).
 - The file: "Screenshot YYYY-MM-DD HH-MM-SS.png" in Pictures / Screenshots (0600), the
   same picture on the clipboard (when the option is on).
 
@@ -2317,66 +2302,116 @@ No mockup: every value below not taken from another section is a PROPOSAL.
   Enter or Space on a choice chooses it; Escape cancels. The surface going away or the
   session locking answers Cancel. No preview, no "Include the pointer" (PROPOSAL: the
   pointer is never in the stream).
-- The indicator: while sash-wm serves any capture session, a button before the status
-  button in the dock's right zone, the status button's size (55, radius 13), filled
-  with the danger colour at 16% (the destructive button's fill) with the desktop glyph
-  (21) in the danger text token (PROPOSAL); named "Screen sharing: show what is
-  shared". It follows sash-wm's own count; no animation. While sharing the dock stays
-  shown, also with `dock.autohide` on (owner, 2026-12-17), except over a fullscreen
+- The indicator: while sash-wm serves any capture session, the dock's sharing button and
+  its menu ("DOCK"). It follows sash-wm's own count; no animation. While sharing the dock
+  stays shown, also with `dock.autohide` on (owner, 2026-12-17), except over a fullscreen
   window.
-- Its menu (the dock's menu style, above it): the header "Sharing your screen", then
-  "Stop sharing with «app id»" per cast ("Stop sharing with an app" when the app has no
-  id); with no cast the shell knows of, one "Stop sharing" row that stops every
-  capture.
 
-DOCK APP MENU (mockup 52 "Dock right-click menu on an app, version 2 with window
-previews", owner, 2026-12-18; logical px at 1x; PROPOSAL where marked)
-- The panel: the launcher's power menu's (padding 5, radius 13, the popover token with a
-  1 px inner line at white 10%), 233 wide whatever the titles. Rows as the power menu's:
-  34 high, radius 8, padding 0 10, glyph 17 (the chrome set; a row with no glyph keeps
-  its empty 17 place), gap 10, label 13/500; the row under the pointer fill 8%; the
-  keyboard's focus the 2 px accent ring. The line 1 px white 10%, 5 above and below, 8
-  in from the sides.
-- The section name "Windows": 21 high, padding 0 10, 13/500 in the labels colour.
-- A window row: 65 high, radius 8; 5 in, the preview 89 x 55 (radius 5, the preview
-  backdrop under it, a 1 px line in the preview edge colour around it), 10, the title
-  13/500 on at most two lines of 17 (then three dots), under it the status 13/400 in
-  the labels colour ("In front", "Minimized", else "Workspace N"), 10 before the edge
-  (the text 109 wide). The picture is the window's live picture drawn by sash-wm,
-  fitted into the preview keeping its shape and centred; a minimized window shows its
-  last picture at 50% and its title in the secondary token.
-- The close chip on the row under the pointer (or the row with the keyboard's focus):
-  21 square, radius 6, the close chip colour with a 1 px inner line in the preview edge
-  colour, the close glyph 13 in the text token, 3 in from the preview's top right
+DOCK (design 76 "The dock, redesigned", owner, 2026-12-23; logical px at 1x; PROPOSAL where
+marked). It replaces the dock of the mockups 09 and 10, the workspace capsule (W2) and the
+app menu of mockup 52. Its glass, corners, padding, rows and lines are "SHARED PANEL AND
+MENU LOOK".
+
+The bar
+- The icon plus 26: 81 high with icons of 55, radius 26, 13 from the screen's edge; its
+  zone 94. `dock.icon_size` 34, 44, 55, 72, 89: 60, 70, 81, 98, 115. Padding 13 before the
+  first icon and 8 after the clock; the icons 8 apart. Only the apps change size.
+- The apps button: four rounded squares 40 across at every icon size, three outlined
+  (stroke 1.9), the fourth filled at 45%.
+- Too many things for the screen: the icons get smaller, one of the five sizes at a time,
+  down to 34, before anything is left out.
+- Pointed at: a square of 8% behind the icon, 4 bigger on each side, its corners the icon's
+  plus 4; with its menu, its windows or a file over it the same at 12%. 6 bigger and
+  corners 8 behind a tray icon. The clock and the status button light up as 55 high buttons.
+- Marks under an app, 3 high, 5 below the icon, 3 apart, one per window, three at most:
+  21 wide in the accent for the window in front (also under the apps button while the
+  launcher is open), 5 wide at white 62% for another window in sight, 5 wide at 30% for one
+  out of sight (minimized or on another workspace). On a side dock they are beside the icon
+  on the outer edge, 5 from it. Minimized windows have no tiles of their own.
+- A count on an app's icon: messages, mail and calls waiting in the notification list
+  (categories im, email and call); an accent pill at the icon's upper right corner; no
+  bouncing.
+- Lines between the groups, white 20%: 1 x 34 after the apps, 1 x 21 between the others.
+- Workspaces, once there is more than one: numbers 13/600 in squares of 21, radius 6, 5
+  apart; the one shown on 12%. `dock.workspaces` off hides them.
+- The tray: icons 21, 13 apart, no capsule. The arrow: "TRAY POPUP".
+- The sharing button: 34 square, radius 8, the danger colour at 16%, the desktop glyph 21.
+- The clock: 84 x 55, radius 13: the time 17/500, the date 13/400 quiet; on a side dock 55
+  x 55, the hour over the minute.
+- `dock.autohide` (PROPOSAL, 2026-12-16): see above, unchanged.
+
+What happens
+- A click on an app: not open, it opens; open, it comes to the front; in front, it is
+  minimized; with several windows they are shown (the window cards) to choose from. A
+  middle click or Shift+click: a new window. The same thing clicked again closes its menu.
+- The pointer resting 400 ms: an open app shows its windows, anything else its name (the
+  tray's label). From one to the next at once; gone 233 ms after the pointer left
+  (PROPOSAL), unless it went to the cards.
+- The wheel on an app goes through its windows in the order they opened; on network and
+  sound it changes the volume.
+- Files dragged onto an app open in it when they are let go; held there for 500 ms its
+  newest window comes up and the drag goes on. An app that opens no files refuses them. An
+  app that takes one file is started once a file, at most 8 times (PROPOSAL).
+- The keyboard: Super+T. It starts at the app in front, else the apps button; the arrows
+  move and go round, Home and End, Enter opens, the Menu key opens the menu; Escape or
+  Super+T again gives the keyboard back. A hidden dock slides in meanwhile. An open panel,
+  menu or launcher closes for it; a question (a password, a consent, logging out, the
+  screenshot tool) does not, and Super+T does nothing there or while locked.
+
+The window cards (resting on an app, and the click on one with several windows)
+- Padding 5, radius 15, 8 from the dock. A card 177 wide, radius 10: the picture 167 x 104,
+  radius 8, 5 in; 8 below it the title 13/500 on one line, 3 further in. At most four, the
+  newest first, side by side, then "Show all N windows" (PROPOSAL); one above the other on
+  a side dock (PROPOSAL). The close chip 21, radius 6, 5 from the picture's upper right
   corner.
-- Colours: dark: labels white 72%, preview backdrop white 6%, preview edge white 14%,
-  close chip #15191C at 86% (the mockup's). PROPOSAL, light: labels #1B2126 at 72%,
-  preview backdrop #1B2126 at 6%, preview edge #1B2126 at 14%, close chip white 86%.
-- Glyphs: New window plus, Open app-window, Show all windows copy, Add to desktop the
-  desktop glyph, Move left and right (up and down) the arrows, Close the close glyph; an
-  app's own action its Icon from the theme. Pin and Unpin and Move to workspace have no
-  glyph in the chrome set (empty place, PROPOSAL).
-- Order: New window (Open when not running; none for Settings once open; an action
-  named "new-window" takes its place), the app's own actions from its desktop file (at
-  most 8), then from two windows up a line, "Windows", a row per window (the newest
-  first, at most 4), Show all windows ("Show all N windows" past 4); a line; Pin to dock
-  or Unpin from dock, Add to desktop (desktop items on), Move left and Move right (up
-  and down on a side dock), Move to workspace N (one window), Move to display N (one
-  window, PROPOSAL below), Close window or Close all windows. A window's own tile (minimized, or no known app): the app's rows, a line,
-  Restore (Show window when not minimized), the pin, Add to desktop and workspace
-  rows (kept from the earlier menu), Close window.
-- Move to display N (owner, 2026-12-20; changes mockup 52; PROPOSAL): only with two or
-  more displays, for one window (an app with one window, or a window's own tile), a row
-  "Move to display N" for every display but the window's own, by number (connector
-  order, as Settings and Identify), right after the workspace rows; no glyph (as Move
-  to workspace). It moves the window to that display's shown workspace.
-- Force quit (owner, 2026-12-22; changes mockup 52; PROPOSAL): the last row, after Close
-  window or Close all windows, while the app has a window; no glyph; the label in the
-  danger token. The first press changes the label to "Quit and lose changes?" and the menu
-  stays; a press at least 377 ms later (so not a double click) ends the app; Esc or a
-  press outside cancels.
-- Keys: Up and Down move, Enter chooses, Delete closes the window on the row with the
-  focus, Esc closes the menu. A choice, a press outside or Esc closes it.
+
+The menus (a right click, or the Menu key), in this order: what the thing can do, its
+windows, what the dock can do, then closing. Red only for Force quit and Stop sharing.
+- An app: New window (Open when it is closed; none for Settings; an action named
+  "new-window" takes its place; "Ctrl+N" beside it for the Text Editor only, whose key is
+  known), its own actions (at most 8); from two windows "Windows" and a row each (65 high:
+  the picture 89 x 55, radius 5, 5 in; the title and under it In front, Minimized or
+  Workspace N), at most four, then "Show all N windows"; Keep in dock (an accent check while
+  it is), Add to desktop (closed apps), Move to; Close window or Close all windows, Force
+  quit.
+- Move to, a submenu of 165 beside its row, 7 over the menu's edge, never lower than the
+  menu (PROPOSAL): Workspace N and New workspace, Display N, Left and Right in the dock (Up
+  and Down on a side dock). It moves every window of the app (PROPOSAL). Submenus open by a
+  click, Enter or Right and close by Left, Escape or the row again (PROPOSAL).
+- Files: "Places" with Home, Documents, Downloads, Pictures (those there are) and Trash
+  with how many things are in it.
+- An app that is playing: its icon 34, the title 13/600 and the artist 13/400, then
+  Previous 34, Play or Pause 44 in the accent and Next 34, 13 apart; Show window instead of
+  New window.
+- The apps button: Files, Terminal (the user's terminal: the pinned, else the last used,
+  else any app of that category; PROPOSAL), System monitor, Settings; Show desktop Super+D;
+  Lock Super+L, Power (Sleep, Restart, Shut down, Log out). Restart and Shut down ask once
+  more in their row, as Force quit does ("Quit and lose changes?"; a second press at least
+  377 ms later).
+- Between things, the dock's own, 291 wide, rows 44: Position (a side another display
+  touches is grey), Icon size (a slider of 148 with the five sizes; it takes effect when it
+  is let go, PROPOSAL), Hide by itself, Show workspaces; Dock settings. It stays open while
+  they are used. The design leaves the slider to the browser; on light glass it has a 1 px
+  line of #454D54 just outside its white knob (the quiet text's colour, PROPOSAL).
+- A workspace: "Workspace N" and its windows with the app's name (four with pictures, eight
+  more by name, PROPOSAL), Bring all windows here (grey on the one shown), Close all
+  windows.
+- The sharing button: "Sharing your screen", a row per app with Stop, then Stop sharing.
+- Network and sound: "Play sound on" and the outputs (at most 8), a check on the one used;
+  Mute microphone; Network, Sound and Power settings.
+- The clock: Do not disturb; Copy date and time, Open Calendar; Date and time settings.
+- A menu that lists something still being read opens when it has come, or without it after
+  233 ms (PROPOSAL).
+- Opening: a menu, the cards and the panels fade in and move 8 away from the dock in 120
+  ms; at once with Animations off. Escape, a press outside or the same thing again closes
+  them.
+- Keys in a menu: Up and Down, Enter; Delete closes the window on the row.
+
+Colours not in the shared look (a test reads these lines):
+- dark: labels white 72%, preview backdrop white 6%, preview edge white 14%, close chip
+  #15191C at 86%.
+- PROPOSAL, light: labels #1B2126 at 72%, preview backdrop #1B2126 at 6%, preview edge
+  #1B2126 at 14%, close chip white 86%.
 
 APPS AT SMALL WINDOW SIZES (owner, 2026-12-19; logical px at 1x; all PROPOSAL)
 - Scrolling (PROPOSAL, 2026-12-23): a wheel notch goes 55 at the normal scroll speed, in
@@ -2419,112 +2454,116 @@ at 1x; all PROPOSAL)
   under 700. The Text Editor's find and replace fields narrow to 89 at the least (the
   rest of the find row with its padding: 300).
 
-NOTIFICATIONS (mockup 58) (2026-12-20; the owner's mockup 58 "Notifications every kind,
-with dimensions"; docs/notifications-redesign-investigation.md; logical px at 1x)
+CLOCK PANEL AND NOTIFICATIONS (81) (owner, 2026-12-23, "Clock panel and notifications,
+redesigned, with dimensions"; logical px at 1x; sash-shell/src/popover/clock_panel.rs and
+sash-shell/src/notifications/banner.rs)
 
-Accepted by the owner (2026-12-20). It is taken from the mockup unless it says
-otherwise, and supersedes the B4 and B4b PROPOSALS (PANELS) where they differ. The
-mockup is dark only: every light value is still a PROPOSAL. Font DM Sans (as the
-mockup, the lock screen and the screenshot tool).
+It replaces the calendar popover, "NOTIFICATIONS (mockup 58)" but for a pop-up's edge, and
+the B4 and B4b PROPOSALS (PANELS) where they differ. Font DM Sans. The design draws the
+panel in both appearances and pop-ups in dark only: every light value of a pop-up's own is a
+PROPOSAL.
 
-- Colours in one line (the tests read it): dark: soft shadow black 25%, contact shadow
-  black 20%, outer line black 8%, inner line white 8%, top highlight white 10%, picture
-  ring white 14%, reply field black 22%, progress track white 12%, screen pile #15191C at
-  48% and #15191C at 34%, list pile white 6% and white 4%, menu line white 10%, menu
-  shadows black 45% and black 25%; (the light values are a PROPOSAL) light: soft
-  shadow black 14%, contact
-  shadow black 10%, outer line black 8%, inner line white 38%, top highlight white 55%,
-  picture ring black 10%, reply field white 46%, progress track white 46%, screen pile
-  #E8ECF1 at 48% and #E8ECF1 at 34%, list pile black 4% and black 3%, menu line black 8%,
-  menu shadows black 22% and black 12%.
+- Colours in one line (the tests read it; a toast's edge and shadows are "THE EDGE OF THE
+  GLASS", these are its edge with the glass effect off, as it was, and what is its own):
+  dark, glass off: soft shadow black 25%, contact shadow black 20%, outer line black 8%,
+  inner line white 8%, top highlight white 10%, picture ring white 10%, pile #15191C at 56%,
+  menu line white 10%, menu shadows black 45% and black 25%; (the light values are a
+  PROPOSAL) light, glass off: soft shadow black 14%, contact shadow black 10%, outer line
+  black 8%, inner line white 38%, top highlight white 55%, picture ring black 10%, pile
+  #ECF0F4 at 60%, menu line black 8%, menu shadows black 22% and black 12%.
+  - The pile is the panel's tint at three quarters.
+
+The clock panel: 377 wide, padding 13, radius 26, the panel's glass, fills, quiet text and
+lines ("SHARED PANEL AND MENU LOOK"), 8 above the dock. 672 high with three notifications
+and two events, 507 with no notifications. Lines are 1 px, 8 above and below.
+- The heading, 34 high: "Notifications" or "No notifications" 17/600, 8 in; Do not disturb
+  34 round with a moon of 17, the accent while on; 5; "Clear", quiet, 34 high, padding 0 10,
+  radius 8. Clear leaves the important ones.
+- A notification: a row at least 55 high, radius 13, padding 9 10 9 8, gap 10: the app's icon
+  34 (a system notice's glyph 21), the title 13/600 with the time at the right, 8 apart, the
+  body on one line, quiet. Pointed at, or with the keyboard: 8%, and the time is a close
+  button 21 square, radius 6, 12%, glyph 13 at a stroke of 2. Something under way has a
+  bar 5 high, 7 above and 3 below. A click opens it in its app.
+  - Pulled sideways past 89 (PROPOSAL) it is cleared; short of that it glides back in 233 ms
+    (PROPOSAL). Delete clears the one with the keyboard (PROPOSAL).
+  - Several from one app are one row with "3 more from Telegram" until clicked. Opened: a line
+    34 high (the app's icon 21, its name 13/600, "Show less"), then rows 47 high, padding 5
+    10 5 8, their words in line with the others'.
+  - Important first, then the newest. Three show; more scroll in their own part.
+- The month: 34 high, its name 17/600, "Week 45" quiet, two arrows 34 square (17, stroke 2).
+  The weekdays 25 high, quiet; always six rows of 31. A day is 13/500 in a circle of 28:
+  today the accent, 600; the chosen one a line of 1.5 in the text token; another month's days
+  at 62% of the quiet text; a day with events a dot of 4 in the accent under its number. The
+  arrow keys walk the days, Page Up, Page Down and the wheel turn the months.
+- The day: "Today" or its name, a heading 29 high, 13/600, quiet; two events, 44 high,
+  padding 0 10 0 8: the time in 42 (or "All day"), 13, the name 13/600 over the place (else
+  the first line of its notes), quiet. "Nothing planned" with none. Two clicks on a day
+  within 400 ms (PROPOSAL) open Calendar on it.
+- The footer, 34 high: "Open Calendar" (glyph 17, padding 0 13 0 10, gap 8) and the city at
+  the right, quiet.
+- A small screen: the events go first, then the third notification, then the second and the
+  panel scrolls (PROPOSAL).
+
+Pop-ups:
 - The surface: each toast is its own top-layer surface, the card inside its shadow
   (55 to the left, 21 above, 76 below, 21 to the right, the right margin itself); only
   the card (and an open More menu) takes the pointer (an input region).
 
 - The toast (every kind keeps this frame):
-  - Shape: 377 wide, padding 13, radius 21.
-  - Glass: the glass tint (#15191C at 62%; light #E8ECF1 at 62%), the chosen blur
+  - Shape: 377 wide, padding 13, radius 21, 13 between the icon and the text.
+  - Glass: the panel's (#15191C at 74%; light #ECF0F4 at 80%), the chosen blur
     (Medium 55), saturation 135%.
-  - The edge, painted back to front:
-    1. soft shadow 0 21 55 black 25%;
-    2. contact shadow 0 1 2 black 20%;
-    3. outer line: a 1 px ring just outside the shape, black 8%;
-    4. the glass;
-    5. inner line: a 1 px ring just inside, white 8% (light 38%, the osd's);
-    6. top highlight: the shape less itself moved 1 px down, white 10% (light 55%).
-  - Edge rules: shadows and the outer line only outside the shape (nothing under the
-    glass); the shape snapped to whole pixels first; every line 1 px at 1x, growing with
-    the scale, taking no layout room. Light shadows: 10% and 14% (the spec's light glass
-    shadows).
-- The content row: the app icon 34, 13, then the text column (304 wide; less 13 + 55
-  with a picture).
-  - A system notice (the shell's own) has a plate instead: 34, radius 8, white 8%, the
-    glyph 21 at a 1.7 stroke, white 85% (light: the text token). A critical one's glyph
-    is the danger colour (#F2879B, light #B4233F); urgency changes nothing else in the
-    look.
-  - Theme icons are drawn at 34 as given.
-- Text: 13 everywhere, lines 18 (13 at 1.35; the mockup's 17.55 rounded, as the
-  screenshot card).
-  - The app line: the app name in the glassed secondary (white 72%; light #1B2126 at
-    80%) at the left; the time in the glassed tertiary (white 55%; light the muted text)
-    at the right, never wrapped, 8 apart.
-  - The title 13 / 600, at most 2 lines.
-  - The body in the glassed secondary, at most 3 lines; opened, at most 8; each cut
-    with an ellipsis.
-  - A pile's count line ("3 more from Telegram") in the glassed tertiary.
-  - Times: "now" under a minute, "N min ago" under an hour, then the time of day
-    past the hour.
-- Heights: 26 + 18 x the lines (the app line counted), plus 13 + 34 with buttons.
+  - The edge, painted back to front: the soft shadow, the contact shadow, the outer edge,
+    the glass, the inner edge, the top highlight ("THE EDGE OF THE GLASS"). The shape is
+    snapped to whole pixels first; the lines take no layout room.
+- The icon: the app's, 34. A system notice (the shell's own) has a bare glyph of 24 (stroke
+  1.7) in a box of 34; an important one's is the danger colour (#F2879B, light #B4233F).
+  Urgency changes nothing else in the look.
+- Text: 13 in lines of 18.
+  - The title 13/600 in at most 2 lines (PROPOSAL), the time at its end, 8 apart, never
+    wrapped. The body quiet, at most 3 lines; opened, at most 8 (PROPOSAL); cut with an
+    ellipsis. A pile's count line ("3 more from Telegram").
+  - The time and the count line: the design's white 62% dark, #4C555C light.
+  - The app's name is not drawn; a screen reader reads it.
+  - Times: "now" under a minute, "N min ago" under an hour, then the time of day.
 - Buttons:
-  - 13 under the text, 34 high, radius 8, 8 apart, sharing the width, the overlay's 8%,
-    13 / 500, in the app's order.
-  - An inline-reply action is the accent with the on-accent text at 13 / 600.
-  - More than three: the third is "More" with a chevron 13 at a 2 stroke, 5 after its
-    label. It opens a menu 178 wide, its right 13 in from the toast's right, 5 under the
-    button: the popover token, radius 13, padding 5, an inner line white 10%, no outer
-    line, shadow 0 1 2 black 25% + 0 13 34 black 45%; rows 34, radius 8, padding 0 10,
-    13 / 500, the row under the pointer 8%.
-- Close and Show all:
-  - 21 square, radius 6, the overlay's 12%, glyph 13 at a 2 stroke, white 85% (close;
-    chevron down to open, up to shut); 10 from the top and the right, 5 apart, in the
-    time's place.
-  - Close always shown, the time moving left of it (8 apart); Show all only when the
-    text is cut (owner, 2026-12-20). A click on the card elsewhere is the default action,
-    as is the Open button.
+  - 8 under the text and 3 out to its left, 28 high, padding 0 10, radius 8, 5 apart, as
+    wide as their word, 13/500; the first 12%, the others bare and quiet. A reply comes
+    first.
+  - More than three (not in the design, kept as it was): the third is "More" with a chevron
+    13 at a 2 stroke, 5 after its label. It opens a menu 178 wide, 5 under the button: the
+    popover token, radius 13, padding 5, the menu line inside, no outer line, the menu
+    shadows (0 1 2 and 0 13 34); rows 34, radius 8, padding 0 10, 13/500, the row under the
+    pointer 8%.
+- Close and Show all: 21 square, radius 6, 12%, glyph 13 at a 2 stroke, on the title's line.
+  - Close takes the time's place while the pointer is on the toast; an important one's is
+    always there.
+  - Show all (a chevron), 5 to its left, only when the text is cut (not in the design;
+    owner, 2026-12-20). A click on the card elsewhere is the default action, as is Open.
 - Reply: the field takes the buttons' place.
-  - The field: 34 high, radius 8, fill black 22% (light: white 46%, PROPOSAL), an inset
-    line of 1.5 in the accent, padding 0 10, text 13 in the text token.
-  - 8 to Send: 34 square, radius 8, the accent, an arrow-up glyph 17 at a 2 stroke in
-    the on-accent text.
+  - The field: 34 high, radius 8, 8%, an accent line of 2 inside, padding 0 10, 13/500.
+  - 5 to Send: 34 round, the accent, an arrow up of 17 at a 2.2 stroke.
   - Enter sends and closes the toast; Esc brings the buttons back.
-- A picture (image-data; image-path is refused): 55 square, radius 8, cover-fit,
-  13 from the text at the top right; a 1 px ring outside it of white 14% (light black
-  10%, PROPOSAL). The app icon stays.
-- Progress (`value` 0 to 100):
-  - Under the title, a row 21 high, gap 8: the track 5 high, radius 3, white 12% (light:
-    the light glass's strong fill), the fill the accent.
-  - Cancel (an action keyed `cancel`) 21 square, radius 6, the overlay's 8%, the close
-    glyph 13.
-  - Under it the body on one line in the glassed secondary (tabular figures when
-    sash-text has them). No countdown while a value is given.
-- The screenshot card: as "SCREENSHOT TOOL (mockup 56)" (the mockup draws its picture
-  111 x 89; that section's 55 to 144 wide holds).
-- Now playing (owner decision 15):
-  - One row, centred, gap 13, 81 high.
-  - The cover 55, radius 8, the picture ring. No cover: a plate 55, radius 8, white 8%,
-    a music-note glyph 21 at a 1.7 stroke, white 85%.
-  - The names (168 wide with three controls): title 13 / 600, artist glassed secondary,
-    player glassed tertiary, each on one line with an ellipsis.
-  - The controls 34 square, side by side, bare (under the pointer white 8%, radius 8):
-    previous and next glyphs 17, pause and play 21, stroke 1.8, white 96%. A player that
-    cannot skip shows play or pause only.
-- A pile (several from one app on the screen): two glass edges under the toast. The
-  first is 13 in from each side, 8 lower, the tint at 48%. The second is 26 in, 16
-  lower, the tint at 34%. Both radius 21, the same blur, the inner line only, no
-  shadows. The slot is 16 taller.
-- The Do not disturb summary: the plate with the moon glyph, the app line "Do not
-  disturb", "N notifications came in", "From A, B and C." (more than three: "From A, B
-  and N others"), and the button "Show them".
+- A picture (image-data; image-path is refused): 55 square, radius 8, cover-fit, 13 from the
+  text at the right; the 1 px picture ring outside it. The app icon stays.
+- Something under way (`value` 0 to 100): the body, 8, a bar 5 high (radius 3, the accent
+  over 12%), 5, the body's second line as the time is ("1.2 of 3.4 GB"), then the buttons
+  (an action keyed `cancel` is Stop). No countdown while a value is given.
+- The screenshot card: as "SCREENSHOT TOOL (mockup 56)".
+- A new song: one row, centred, gap 13, 73 high: the cover 47 (radius 8, PROPOSAL, with the
+  picture ring; the player's icon without one), the title 13/600 over the artist, quiet, then
+  previous 17, play or pause 21 and next 17, each in 34, radius 8, bare. A player that cannot
+  skip shows play or pause only.
+- A pile (several from one app on the screen): one edge under the toast, 13 in from each
+  side, 8 lower, 34 high, radius 17, the pile colour and the inner line; no blur or shadow
+  of its own (one blur region per surface), drawn only where the card does not cover it. The
+  slot is 8 taller.
+- After Do not disturb: the moon, "6 came in while it was quiet", "Telegram, Discord and
+  Thunderbird", and "Show them".
+- The battery (from the design's example): at 5% an important "Battery at 5%", "Plug in soon.
+  The computer sleeps at 2%."; at 2% the computer locks and sleeps, once a
+  discharge: again only after it was above 5% or charging for 144 s (PROPOSAL). Never
+  while plugged in; a shell that starts at 2% only warns.
 - On the screen:
   - The main display's usable area, top right: 21 from the top and the right, 13
     between toasts, the newest on top, three at most (a pile counts once); a fourth
@@ -2533,41 +2572,17 @@ mockup, the lock screen and the screenshot tool).
     shows.
   - The others slide down when one comes: 233 ms on the design's curve (the Motion
     ramp; decided 2026-12-20).
-- The list (the calendar popover, 377 wide, padding 21, the glass):
-  - The header: 34 high, 8 into the padding. "Notifications" 17 / 600, 8 to "N new" 13
-    in the glassed tertiary on the same baseline. "Clear all" is a bare text button, 13,
-    glassed secondary.
-  - A card: radius 13, the overlay's 8%, padding 10 13 10 10, gap 10, the icon 34 or the
-    plate. The title 13 / 600 on one line, with the time of day in the glassed tertiary
-    at the right. The body in the glassed secondary, at most 2 lines. The app's name in
-    the glassed tertiary. A picture 34 square, radius 8, its ring, at the right. Cards
-    5 apart.
-  - Under the pointer the time gives way to Clear (21 square, 8 from the top and the
-    right, the overlay's 12%, the close glyph 13); same decision as Close above.
-  - A pile: two edges under the card, 8 and 16 in from the sides, 5 lower each, 34 high,
-    radius 13, white 6% and 4% (light: black 4% and 3%, PROPOSAL).
-  - An opened group: a line 34 high, padding 0 8 0 10, gap 8: the app's name 13 / 600,
-    "Show less" (a bare text button, glassed secondary), Clear for the app (21 square).
-    Then its cards without the app line, 13 under the group.
-  - Order: critical first, then the newest. Empty: "No notifications" in the glassed
-    secondary where the cards would be. It scrolls inside the popover (replacing
-    the 3 to a page): at most 377 high, then it scrolls (PROPOSAL, 2026-12-20).
-- As built (2026-12-20), where it differs: the picture sits below the app line (so Close
-  never covers it); a pile's edges on the screen get no blur of their own (one blur
-  region per surface) and are drawn only where the card does not cover them; the list's
-  Clear is always shown (left of the time's place) and a pile opens by its "N more" text
-  button; the Now playing toast has no Close and, with no cover, shows the player's
-  icon (else the play glyph: there is no music-note glyph in the set) on the plate; the
-  Now playing names are DM Sans 13 like the rest of the toast.
+  - Sounds (owner, 2026-12-24): one short sound for a toast that is on the screen, 100 ms
+    after it is drawn (PROPOSAL), so several that come together make one. None for the Now
+    playing toast or a player's own, for a change in place, or while locked.
 
 ACCOUNT MENU (mockup 61) (owner, 2026-12-22; "Launcher: the menu on your name, with
 dimensions")
 
-- Your name in the launcher's footer is a button: 34 high, radius 17, the avatar 34, 13,
-  the name (body text), 13. No fill at rest, the toolkit's hover, the overlay at 12% while
-  its menu is open. The name is cut past 233 (PROPOSAL).
-- The menu is the power menu's box (208 wide, padding 5, radius 13, the popover token, the
-  hairline), its left edge in line with the name's, 8 above it.
+- Your name in the launcher's footer is a button ("LAUNCHER"). The name is cut past 233
+  (PROPOSAL).
+- The menu is 233 wide (design 78), in the look of the menus over a panel, its left edge in
+  line with the name's, 8 above it.
 - First row 55 high: avatar 34, 10, the full name 13/600, "Account settings" in the menu's
   label colour. Rows 34 high as in the power menu, "Super+L" at the right of Lock. Lines as
   there. "Switch to" is a section label (21 high); a person's row has an avatar of 21 in the
@@ -2585,8 +2600,8 @@ EMOJI PICKER (mockup 68) (owner, 2026-12-22; "Emoji picker: in place, states, ho
 with dimensions")
 
 - 377 x 404, radius 21, padding 13. Glass: the page tone at 80% (dark #15191C) over blur 55
-  at saturation 135%; the edge white 14%. DM Sans. No shadows, as the other popovers. The
-  light values are PROPOSAL.
+  at saturation 135%; its edge and shadows: "THE EDGE OF THE GLASS". DM Sans. The light
+  values are PROPOSAL.
 - Search: 34 high, radius 8, the overlay at 8%, padding 0 10, gap 10, the glyph 15, the text
   13/500; Clear 21 x 21 with a glyph of 13 while there is text. "Search emoji", on the last
   tab "Search characters".

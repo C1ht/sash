@@ -114,6 +114,7 @@ fn defaults() -> SettingsApp {
         ("dock.icon_size", "55"),
         ("dock.autohide", "off"),
         ("dock.tray", "on"),
+        ("dock.workspaces", "on"),
         ("launcher.key", "super_space"),
         ("notifications.apps", ""),
         ("notifications.dnd", "off"),
@@ -190,9 +191,10 @@ fn the_shortcut_list() {
     // Super+Shift+S (the screenshot tool without a Print key, 2026-12-19), and
     // Super+Ctrl+arrows (focus the monitor that way, multi-monitor M1), and the screen
     // reader's Super+Alt+S and its stand-in (2026-12-20), and the emoji picker's Super+.
-    // (2026-12-22).
-    assert_eq!(seen.len(), 71, "{seen:?}");
+    // (2026-12-22), and Super+T (the dock's keyboard, 2026-12-23).
+    assert_eq!(seen.len(), 72, "{seen:?}");
     assert!(seen.iter().any(|t| t == "Super+."), "the emoji picker");
+    assert!(seen.iter().any(|t| t == "Super+T"), "the dock");
     assert!(seen.iter().any(|t| t == "Super+Alt+S"), "the screen reader");
     assert!(
         seen.iter().any(|t| t == "Super+Ctrl+Left"),
@@ -1047,6 +1049,7 @@ fn paired() -> sash_shell::system::bluetooth::BluetoothState {
         kind,
         connected,
         battery: None,
+        heard: false,
     };
     BluetoothState {
         powered: true,
@@ -3098,6 +3101,10 @@ fn the_desktop_and_dock_page() {
         press_named(&mut app, "Show the tray").settings,
         vec![("dock.tray", "off".to_owned())]
     );
+    assert_eq!(
+        press_named(&mut app, "Show workspaces").settings,
+        vec![("dock.workspaces", "off".to_owned())]
+    );
     // The launcher's key: a dropdown.
     let _ = press_named(&mut app, "Open the launcher with");
     let _ = draw(&mut app);
@@ -3358,6 +3365,14 @@ fn the_apps_page_to_the_mockup() {
         "Escape closed the question"
     );
     assert!(asked.borrow().is_empty());
+    // Another page asked for by the shell: not asked again on coming back.
+    let _ = press_named(&mut app, "Uninstall Mail");
+    for page in ["bluetooth", "apps"] {
+        assert!(app.settings_arrived_for_tests(&[("settings.page", page)]));
+        let _ = draw(&mut app);
+        assert!(named(&app, "Cancel").is_none(), "{page}");
+    }
+    assert!(asked.borrow().is_empty());
     let _ = press_named(&mut app, "Uninstall Mail");
     let _ = draw(&mut app);
     let r = press_named(&mut app, "Uninstall");
@@ -3561,4 +3576,39 @@ fn clearing_picked_emoji_with_undo() {
     let _ = draw(&mut app);
     assert!(named(&app, "Clear emoji you picked").is_some());
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The shell asks for a page (2026-12-25): the page itself at its top, from further down
+/// it, from its sub-page or from what it shows in its place, with the keyboard on its
+/// row; the wallpaper scrolls into view with its outline. An unknown name does nothing.
+#[test]
+fn a_page_the_shell_asks_for_opens_at_its_top() {
+    let mut app = sample();
+    let ask = |app: &mut SettingsApp, page: &str| {
+        assert!(app.settings_arrived_for_tests(&[("settings.page", page)]));
+        let _ = draw_at(app, (900, 400));
+        app.ui.scroll_offset("settings.page").expect("the page").0
+    };
+    app.open_for_tests(Page::Appearance);
+    let _ = draw_at(&mut app, (900, 400));
+    app.ui.set_scroll_offset("settings.page", 120);
+    let scrolled = app.ui.scroll_offset("settings.page").unwrap().0;
+    assert!(scrolled > 0, "a page longer than the window");
+    assert_eq!(ask(&mut app, "appearance"), 0, "the same page, at its top");
+    assert_eq!(app.ui.focused(), named(&app, "Appearance"));
+    assert!(ask(&mut app, "wallpaper") > 0);
+    assert_eq!((app.page, app.found), (Page::Appearance, Some("Wallpaper")));
+    assert!(app.ui.fully_shown(app.outlined().expect("outlined")));
+    let _ = ask(&mut app, "keyboard");
+    let shortcuts = named(&app, "Shortcuts").expect("the row");
+    let _ = press(&mut app, shortcuts);
+    let _ = draw_at(&mut app, (900, 400));
+    assert!(app.shortcuts.is_some());
+    assert_eq!(ask(&mut app, "keyboard"), 0);
+    assert_eq!(app.shortcuts, None, "not the list in its place");
+    app.sub = Some(1);
+    assert_eq!(ask(&mut app, "sound"), 0);
+    assert_eq!((app.page, app.sub), (Page::Sound, None));
+    let _ = ask(&mut app, "no-such-page");
+    assert_eq!(app.page, Page::Sound);
 }

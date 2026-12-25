@@ -117,6 +117,7 @@ fn defaults() -> SettingsApp {
         ("dock.icon_size", "55"),
         ("dock.autohide", "off"),
         ("dock.tray", "on"),
+        ("dock.workspaces", "on"),
         ("launcher.key", "super_space"),
         ("notifications.apps", ""),
         ("notifications.dnd", "off"),

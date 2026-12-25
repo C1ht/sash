@@ -5,6 +5,7 @@
 use std::{
     cell::RefCell,
     collections::HashMap,
+    fs::File,
     io::{self, Read, Write},
     os::{
         fd::{AsFd, BorrowedFd, OwnedFd},
@@ -24,7 +25,7 @@ use sash_dm::{Got, Kind, MAX_FRAME, Reply, Request, Secret, receive, send};
 
 use crate::{
     accounts::{Account, GREETER, person},
-    control::Place,
+    control::{Handed, Place},
     daemon::{Daemon, Event, Exit, Host, Limits},
     pam::{self, Talk},
     sessions::Session,
@@ -47,6 +48,35 @@ pub enum Stage {
     Behind(bool),
     /// Programs do not end when asked, only when killed.
     Stubborn,
+    /// Something of the login screen's user runs outside its session.
+    Outside,
+    /// It does not die while the login screen is there.
+    OutsideStays,
+    /// Hanging up the login screen's terminal fails (true), or works again.
+    NoHangUp(bool),
+    /// What has the session's terminal does not let go of it before that is given back.
+    Holds,
+    /// Someone goes to a third console while the session's terminal is given back.
+    WalksOff,
+    /// logind makes a session, but something after that fails.
+    HalfOpen,
+    /// Programs do not even end when killed (stuck in the kernel).
+    Unkillable,
+    /// Workers give a program all the time (8 s, really) before they kill it themselves.
+    Patient,
+    /// The login screen does not let go of the display while it runs.
+    Clings,
+    /// Every other terminal is in use (true), or no longer.
+    NoSecond(bool),
+    /// Something of each session goes on after it: logind keeps it as closing, and its
+    /// terminal with it, until `World::let_go`.
+    Leftovers,
+    /// No session opens while the login screen is there.
+    NoOpenThere,
+    /// PAM takes until `go_on` to open a session.
+    SlowOpen,
+    /// What is in the login screen's session beside sash-wm does not die.
+    Immortal,
 }
 
 #[derive(Default)]
@@ -59,6 +89,27 @@ struct State {
     no_open: bool,
     behind: bool,
     stubborn: bool,
+    unkillable: bool,
+    outside: bool,
+    outside_stays: bool,
+    no_hang_up: bool,
+    holds: bool,
+    walks_off: bool,
+    half_open: bool,
+    patient: bool,
+    clings: bool,
+    no_second: bool,
+    leftovers: bool,
+    /// The session's terminal, and those of closing sessions.
+    second: Option<u8>,
+    held: Vec<u8>,
+    no_open_there: bool,
+    slow_open: bool,
+    immortal: bool,
+    /// How many processes the login screen has beside sash-wm.
+    others: usize,
+    /// The session's terminal is in front.
+    second_front: bool,
     /// Slow users whose PAM may go on.
     released: Vec<String>,
     /// Running workers: their number and who they are for.
@@ -152,9 +203,16 @@ impl World {
                 hello: PATIENCE,
                 leave: ms(200),
                 end: ms(400),
+                last: ms(400),
                 wait: ms(1),
                 look: ms(20),
                 begins: 1000,
+                // Longer than any test waits: each shortens the one it is about.
+                open: 10 * PATIENCE,
+                ready: 10 * PATIENCE,
+                shown: 10 * PATIENCE,
+                quit: ms(100),
+                glance: ms(2),
                 ..Limits::REAL
             },
         }
@@ -178,6 +236,23 @@ impl World {
             Stage::NoOpen => s.no_open = true,
             Stage::Behind(b) => s.behind = b,
             Stage::Stubborn => s.stubborn = true,
+            Stage::Unkillable => s.unkillable = true,
+            Stage::Outside => s.outside = true,
+            Stage::OutsideStays => {
+                s.outside = true;
+                s.outside_stays = true;
+            }
+            Stage::NoHangUp(on) => s.no_hang_up = on,
+            Stage::Holds => s.holds = true,
+            Stage::WalksOff => s.walks_off = true,
+            Stage::HalfOpen => s.half_open = true,
+            Stage::Patient => s.patient = true,
+            Stage::Clings => s.clings = true,
+            Stage::NoSecond(on) => s.no_second = on,
+            Stage::Leftovers => s.leftovers = true,
+            Stage::NoOpenThere => s.no_open_there = true,
+            Stage::SlowOpen => s.slow_open = true,
+            Stage::Immortal => s.immortal = true,
         }
     }
 
@@ -200,13 +275,34 @@ impl World {
         );
         let class = ("XDG_SESSION_CLASS".to_owned(), "greeter".to_owned());
         assert!(program.env.contains(&class));
-        let socket = UnixStream::from(program.keep.take().expect("its socket"));
+        assert!(program.env.contains(&("SASH_DM_STAY".into(), "1".into())));
+        self.shared.state().others = 1;
+        let (name, socket) = program.keep.take().expect("its socket");
+        assert_eq!(name, "SASH_DM_FD");
+        let socket = UnixStream::from(socket);
         socket.set_read_timeout(Some(PATIENCE)).unwrap();
         Screen {
             socket,
             program,
             number: 0,
         }
+    }
+
+    /// Someone goes to the session's terminal (true) or back to the login screen's.
+    pub fn go_to(&self, second: bool) {
+        let mut s = self.shared.state();
+        s.behind = false;
+        s.second_front = second;
+    }
+
+    /// What was left of the sessions on `vt` ends, and logind lets go of it.
+    pub fn let_go(&self, vt: u8) {
+        self.shared.state().held.retain(|h| *h != vt);
+    }
+
+    /// Something else starts in the login screen's session.
+    pub fn intruder(&self) {
+        self.shared.state().others += 1;
     }
 
     pub fn terminate(&self) {
@@ -265,11 +361,18 @@ pub struct Program {
     pub argv: Vec<String>,
     pub env: Vec<(String, String)>,
     pub kept: bool,
-    keep: Option<OwnedFd>,
+    keep: Option<(&'static str, OwnedFd)>,
     wake: Sender<Wake>,
 }
 
 impl Program {
+    /// The desktop's end of its pipe.
+    pub fn news(&mut self) -> File {
+        let (name, pipe) = self.keep.take().expect("its pipe");
+        assert_eq!(name, "SASH_DM_HANDOVER");
+        pipe.into()
+    }
+
     /// It ends (true: with 0).
     pub fn end(&self, clean: bool) {
         let _ = self.wake.send(Wake::Ended(clean));
@@ -334,6 +437,12 @@ impl Screen {
         ));
     }
 
+    /// sash-greeter ends after an accepted login, and sash-wm closes its copies of the
+    /// socket and stays. What else runs there is for sash-dm to clear away.
+    pub fn hang_up(&self) {
+        self.socket.shutdown(std::net::Shutdown::Both).unwrap();
+    }
+
     /// sash-dm closed its end (replies still waiting are skipped).
     pub fn closed(&mut self) {
         while self.next().is_some() {}
@@ -356,14 +465,15 @@ impl Host for FakeHost {
         std::mem::take(&mut self.shared.events.lock().unwrap().0)
     }
 
-    fn spawn(&mut self, greeter: Option<OwnedFd>) -> io::Result<(u32, UnixStream)> {
+    fn spawn(&mut self, handed: Handed) -> io::Result<(u32, UnixStream)> {
         let (ours, theirs) = sash_dm::pair()?;
         let id = self.shared.next.fetch_add(1, Ordering::Relaxed);
         let (wake, woken) = mpsc::channel();
         {
             let mut s = self.shared.state();
-            let who = if greeter.is_some() { GREETER } else { "" };
-            if greeter.is_none() {
+            let login = matches!(handed, Handed::News(_));
+            let who = if login { "" } else { GREETER };
+            if login {
                 s.logins += 1;
                 s.most_logins = s.most_logins.max(s.logins);
             }
@@ -382,11 +492,12 @@ impl Host for FakeHost {
                 id,
                 who: String::new(),
                 talk: None,
+                tty: String::new(),
                 env: Vec::new(),
                 wake,
                 woken,
             };
-            let end = worker::run(&mut sys, theirs, greeter);
+            let end = worker::run(&mut sys, theirs, Some(handed));
             shared.gone(id, Some(end as i32));
         });
         Ok((id, ours))
@@ -414,18 +525,114 @@ impl Host for FakeHost {
     }
 
     fn session(&self, id: &str) -> Option<Session> {
-        (id == "sash.desktop").then(|| Session {
-            argv: vec!["/usr/bin/sash-wm".into(), "x y".into()],
+        let argv = match id {
+            "sash.desktop" => vec!["/usr/bin/sash-wm".into(), "x y".into()],
+            "real.desktop" => ["/usr/bin/sash-wm", "--backend", "drm"]
+                .map(String::from)
+                .to_vec(),
+            _ => return None,
+        };
+        Some(Session {
+            argv,
             desktops: "Sash:Other".into(),
         })
     }
 
+    fn overlaps(&self, session: &Session) -> bool {
+        crate::sessions::is_sash(session)
+    }
+
+    fn clear(&mut self, worker: u32) -> bool {
+        let mut s = self.shared.state();
+        if s.workers.get(&worker).is_none_or(|w| w.who != GREETER) {
+            return false;
+        }
+        if s.others > 0 {
+            if !s.immortal {
+                s.others = 0;
+            }
+            s.steps.push("clear".into());
+            return false;
+        }
+        true
+    }
+
+    fn alone(&mut self, worker: u32) -> bool {
+        if !self.clear(worker) {
+            return false;
+        }
+        let mut s = self.shared.state();
+        if s.outside {
+            s.outside = s.outside_stays;
+            s.steps.push("outside killed".into());
+            return false;
+        }
+        true
+    }
+
+    fn finish_screen(&mut self) {
+        self.shared.step("screen finish".into());
+        self.shared.state().outside = false;
+    }
+
+    fn hang_up_vt(&mut self) -> bool {
+        self.shared.step("vt hang up".into());
+        !self.shared.state().no_hang_up
+    }
+
+    fn second_vt(&mut self) -> Option<u8> {
+        if self.shared.state().no_second {
+            return None;
+        }
+        self.shared.step("second taken".into());
+        let mut s = self.shared.state();
+        assert_eq!(s.second, None, "one at a time");
+        s.second = (9..).find(|vt| !s.held.contains(vt));
+        s.second
+    }
+
+    fn bring_second(&mut self) {
+        self.shared.step("second bring".into());
+        self.shared.state().second_front = true;
+    }
+
+    fn show_second(&mut self) {
+        self.shared.step("second show".into());
+        let mut s = self.shared.state();
+        let there = s.workers.values().any(|w| w.who == GREETER);
+        s.second_front = !(s.clings && there);
+    }
+
+    fn second_in_front(&self) -> bool {
+        let s = self.shared.state();
+        s.second_front && !s.behind
+    }
+
+    fn release_second(&mut self) -> bool {
+        self.shared.step("second release".into());
+        let mut s = self.shared.state();
+        s.holds = false;
+        let vt = s.second.take().expect("taken");
+        if s.leftovers {
+            s.held.push(vt);
+        }
+        s.behind |= std::mem::take(&mut s.walks_off);
+        s.second_front && !s.behind
+    }
+
+    fn park_vt(&mut self) {
+        self.shared.step("vt park".into());
+    }
+
     fn show_vt(&mut self) {
         self.shared.step("vt show".into());
+        let mut s = self.shared.state();
+        s.second_front &= s.holds;
     }
 
     fn vt_in_front(&self) -> bool {
-        !self.shared.state().behind
+        let s = self.shared.state();
+        !s.behind && !s.second_front
     }
 
     fn blank_vt(&mut self) {
@@ -447,6 +654,7 @@ struct FakeSystem {
     id: u32,
     who: String,
     talk: Option<Rc<RefCell<dyn Talk>>>,
+    tty: String,
     env: Vec<(String, String)>,
     wake: Sender<Wake>,
     woken: Receiver<Wake>,
@@ -495,6 +703,7 @@ impl System for FakeSystem {
         talk: Rc<RefCell<dyn Talk>>,
     ) -> Result<(), i32> {
         assert_eq!(tty, "tty8");
+        self.tty = tty.into();
         assert_eq!(service == worker::GREETER_SERVICE, user == GREETER);
         if user == "nopam" {
             return Err(pam::SYSTEM_ERR);
@@ -505,17 +714,25 @@ impl System for FakeSystem {
 
     fn authenticate(&mut self) -> i32 {
         self.step("authenticate");
-        if self.who == "slow" {
-            let s = self.shared.state();
-            let _s = self
+        let wait = |sys: &Self| {
+            let s = sys.shared.state();
+            let _s = sys
                 .shared
                 .changed
-                .wait_timeout_while(s, PATIENCE, |s| !s.released.contains(&self.who))
+                .wait_timeout_while(s, PATIENCE, |s| !s.released.contains(&sys.who))
                 .unwrap();
+        };
+        if self.who == "slow" {
+            wait(self);
         }
         let Ok(Some(password)) = self.ask(Kind::Secret, "Password: ") else {
             return pam::CONV_ERR;
         };
+        // It thinks about the answer.
+        if self.who == "thinker" {
+            self.step("thinks");
+            wait(self);
+        }
         if self.who == "locked" {
             let _ = self.ask(Kind::Error, "The account is locked.");
             return pam::AUTH_ERR;
@@ -553,7 +770,14 @@ impl System for FakeSystem {
         })
     }
 
+    fn set_tty(&mut self, tty: &str) -> i32 {
+        self.step(tty);
+        self.tty = tty.into();
+        pam::SUCCESS
+    }
+
     fn put_env(&mut self, name: &str, value: &str) -> i32 {
+        self.env.retain(|(k, _)| k != name);
         self.env.push((name.into(), value.into()));
         pam::SUCCESS
     }
@@ -587,7 +811,33 @@ impl System for FakeSystem {
         // The message of the day: said to nobody; a question has no answer here.
         assert!(matches!(self.ask(Kind::Info, "Welcome"), Ok(None)));
         assert!(self.ask(Kind::Secret, "Keyring password: ").is_err());
+        // logind makes no session when the two do not agree.
+        let vt = self.env.iter().find(|(k, _)| k == "XDG_VTNR");
+        assert_eq!(vt.map(|(_, v)| format!("tty{v}")).as_ref(), Some(&self.tty));
+        // The login screen's terminal is nobody else's, ever.
+        assert_eq!(self.tty == "tty8", self.who == GREETER, "{}", self.tty);
+        let beside = self.who != GREETER && {
+            let s = self.shared.state();
+            s.workers.values().any(|w| w.who == GREETER)
+        };
+        if self.who != GREETER && self.shared.state().slow_open {
+            self.step("opening");
+            let s = self.shared.state();
+            let _s = self
+                .shared
+                .changed
+                .wait_timeout_while(s, PATIENCE, |s| !s.released.contains(&self.who))
+                .unwrap();
+        }
         if self.shared.state().no_open || self.who == "nosession" {
+            return pam::SYSTEM_ERR;
+        }
+        if self.shared.state().no_open_there && beside {
+            self.step("not there");
+            return pam::SYSTEM_ERR;
+        }
+        if self.shared.state().half_open && beside {
+            self.env.push(("XDG_SESSION_ID".into(), "c1".into()));
             return pam::SYSTEM_ERR;
         }
         if !self.shared.state().no_logind {
@@ -633,7 +883,14 @@ impl System for FakeSystem {
 
     fn wait(&mut self, at_most: Option<Duration>) -> Wake {
         // The worker's own grace, shortened like the other times.
-        let wait = at_most.map_or(PATIENCE, |_| Duration::from_millis(100));
+        let patient = self.shared.state().patient;
+        let wait = at_most.map_or(10 * PATIENCE, |_| {
+            if patient {
+                PATIENCE
+            } else {
+                Duration::from_millis(100)
+            }
+        });
         match self.woken.recv_timeout(wait) {
             Ok(wake) => wake,
             Err(RecvTimeoutError::Timeout) if at_most.is_some() => Wake::Timeout,
@@ -643,7 +900,8 @@ impl System for FakeSystem {
 
     fn stop(&mut self, kill: bool) {
         self.step(if kill { "killed" } else { "asked to end" });
-        if kill || !self.shared.state().stubborn {
+        let s = self.shared.state();
+        if !s.unkillable && (kill || !s.stubborn) {
             let _ = self.wake.send(Wake::Ended(false));
         }
     }

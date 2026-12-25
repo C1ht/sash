@@ -33,6 +33,7 @@ use std::{
     process::ExitCode,
 };
 
+use control::Handed;
 use nix::{
     sys::{
         prctl,
@@ -46,6 +47,11 @@ use nix::{
 /// a journal that is away does not end the process (and the session with it).
 fn log(what: &'static str) {
     let _ = writeln!(io::stderr(), "sash-dm: {what}");
+}
+
+/// Why a session got no terminal: fixed words and numbers.
+fn log_no_terminal(why: &vt::NoTerminal) {
+    let _ = writeln!(io::stderr(), "sash-dm: {why}");
 }
 
 const USAGE: &str = "usage: sash-dm [--vt <1-12>]\n\
@@ -119,7 +125,7 @@ fn worker() -> ExitCode {
         return ExitCode::from(worker::End::Lost as u8);
     }
     let end = match sockets() {
-        Ok((control, greeter)) => worker::run(&mut system::Machine::new(), control, greeter),
+        Ok((control, handed)) => worker::run(&mut system::Machine::new(), control, handed),
         Err(_) => {
             eprintln!("sash-dm: --worker is for sash-dm itself");
             worker::End::Lost
@@ -128,19 +134,26 @@ fn worker() -> ExitCode {
     ExitCode::from(end as u8)
 }
 
-/// The worker's sockets, moved from descriptors 0 and 1 to close-on-exec ones above 2, so
+/// The worker's sockets (or its socket and pipe), moved from descriptors 0 and 1 to close-on-exec ones above 2, so
 /// neither PAM's helpers nor the session get them; /dev/null takes their places.
-fn sockets() -> io::Result<(UnixStream, Option<OwnedFd>)> {
-    let is_socket = |fd: &OwnedFd| {
-        fstat(fd).is_ok_and(|s| s.st_mode & SFlag::S_IFMT.bits() == SFlag::S_IFSOCK.bits())
+fn sockets() -> io::Result<(UnixStream, Option<Handed>)> {
+    let is = |fd: &OwnedFd, kind: SFlag| {
+        fstat(fd).is_ok_and(|s| s.st_mode & SFlag::S_IFMT.bits() == kind.bits())
     };
     let control = io::stdin().as_fd().try_clone_to_owned()?;
-    let greeter = io::stdout().as_fd().try_clone_to_owned()?;
-    if !is_socket(&control) {
+    let other = io::stdout().as_fd().try_clone_to_owned()?;
+    if !is(&control, SFlag::S_IFSOCK) {
         return Err(io::ErrorKind::InvalidInput.into());
     }
     let null = File::options().read(true).write(true).open("/dev/null")?;
     unistd::dup2_stdin(&null)?;
     unistd::dup2_stdout(&null)?;
-    Ok((control.into(), Some(greeter).filter(is_socket)))
+    let handed = if is(&other, SFlag::S_IFSOCK) {
+        Some(Handed::Screen(other))
+    } else if is(&other, SFlag::S_IFIFO) {
+        Some(Handed::News(other))
+    } else {
+        None
+    };
+    Ok((control.into(), handed))
 }

@@ -4870,7 +4870,7 @@ installs both files on every run (its comment now names FileChooser).
 ## Dock app menu to mockup 52 (owner, 2026-12-18)
 
 The dock's right-click menu on an app is rebuilt to mockup 52 ("Dock right-click menu on
-an app, version 2 with window previews"); values in docs/design.md, "DOCK APP MENU".
+an app, version 2 with window previews"); values in docs/design.md, "DOCK".
 Only the dock's app and window menus changed; the tray, desktop, sharing and launcher
 menus keep their look.
 
@@ -6948,6 +6948,22 @@ Steps N0 to N4 on the branch, one commit each (CLAUDE.md "Notifications redesign
   group, "N new" since the list was last closed, scrolling past 377).
 - N4: the Now playing toast (a track change is told by the player, title and artist,
   not `mpris:trackid`, which the media worker does not read).
+- One toast per song (owner, 2026-12-23): the app's own toast is known as the player's by
+  any name either gives or the installed app both lead to, and as the song's by the title,
+  or title and artist, in its summary, or in its body under a heading such as "Now
+  playing". A note of the playing app that names no known song waits 300 ms (PROPOSAL) for
+  the player's news, because it often comes first; one already shown goes when they come.
+- Sounds only with a toast (owner, 2026-12-24: pops at random). A note used to sound when it
+  arrived, so every new song did, and so did notes behind a full-screen window. Now the
+  centre reports a toast once, when it first comes on the screen, and the shell sounds
+  100 ms after it is drawn if it still shows: one sound for all that came together (a
+  critical one's first). Toasts that waited behind a full-screen window sound once, together,
+  when they show; ones that already sounded do not again. Silent: Now playing; a player's own
+  toasts, unless critical, of a known category, or from a browser or messaging app; updates;
+  what is closed at once; anything while locked. The sounds are given to the shell by main.rs
+  only (`with_sounds`): before, every sash-wm test that showed a toast played a real one. A
+  sound that has not ended after 8 s is stopped. Each one played logs "notification sound"
+  with new toast, critical, category or named by the app, and nothing else.
 - Known limits: "held" counts any display's focused full-screen window; the toast's
   More menu grows the surface rather than being a popup; Now playing cannot Raise a
   player with no window (no MPRIS Raise call); pile edges are not blurred; light values
@@ -6975,6 +6991,12 @@ Steps N0 to N4 on the branch, one commit each (CLAUDE.md "Notifications redesign
 - Its own thread writes (a queue of 4096 lines, never waited for; excess lines are dropped)
   and syncs at most every 2 s, so the main loop hanging does not lose lines and a hard reset
   loses about 2 s. At 4 MiB the middle goes: the first 512 KiB and the last 2 MiB stay.
+- SIGTERM, SIGINT and SIGHUP are blocked at the very start of `main`, before this thread
+  (`sash-wm/src/signals.rs`, 2026-12-23): it used to be started first and did not block them,
+  so one of them could end the process at once, with settings and log lines lost. Every fork
+  gives its child an empty mask back, so the shell, the apps, Xwayland and Orca can be
+  ended with them; before, everything sash-wm started had them blocked. A second one while
+  sash-wm is ending changes nothing.
 - An error that ends sash-wm ("no connected display") is in the log too. Panics in sash-wm
   and sash-shell are written by place, with the message only when it is fixed text.
 - Known limits: other first-party apps' stderr and what the kernel or driver says are not in
@@ -7046,7 +7068,8 @@ Steps N0 to N4 on the branch, one commit each (CLAUDE.md "Notifications redesign
   (`Menu::for_account`): Account settings, Lock, Log out, and the other people. The
   launcher stays open when the menu closes. The power menu is unchanged (the mockup only
   proposes taking Lock and Log out out of it).
-- Account settings opens Settings on Users: the shell sets `settings.page` to `users`, which
+- Account settings opens Settings on Users: the shell sets `settings.page` to `users` (other
+  pages since design 78, below), which
   sash-wm passes to Settings only (kept at most 13 s for one that is starting). It is a
   request, not a setting: never stored, and only the shell may send it.
 - People (`system/people.rs`): AccountsService's users and logind's sessions on this seat,
@@ -7402,7 +7425,7 @@ unverified: docs/sash-dm.md.
   to say hello (after its first picture) and 5 s to leave; 8 s from SIGTERM to SIGKILL for a
   session; 7 failures of the login screen in a row (showing nothing counts as 2; one that ran
   2 minutes starts over), with waits of 0.5, 1, 2, 4, 10 and 30 s; a session that fails
-  within 10 s "didn't start"; systemd starts a crashed sash-dm after 10 s.
+  within 15 s "didn't start"; systemd starts a crashed sash-dm after 10 s.
 - `cleanup.rs`: before each login screen, no lingering, no process of its user, and a home of
   root's with only the last choices in it. For the uid of `sash-dm` between 1 and 999 only.
 - An attempt dropped with nothing answered is killed, one with an answer is seen through:
@@ -7413,6 +7436,9 @@ unverified: docs/sash-dm.md.
   sash-shell.
 - tools/install-sash.sh installs the service, the user, the folders and the PAM files, all
   under /usr/lib, and enables nothing.
+- Every session is on a terminal of its own (7 to 12, then 13 to 62), never the login
+  screen's: a program left running after logging out can get its session's terminal back from
+  logind. Nobody's programs are killed at logout. docs/sash-dm.md, "Which terminal".
 - Known limits: docs/sash-dm.md. The keyring opens with the login's password
   (data/pam.d/sash-dm; owner, 2026-12-23).
 
@@ -7511,3 +7537,284 @@ layout set in settings like it should be absolutely identical looking and in beh
   picture kept as drawn (blurred, a colour) is scaled to cover a display of another size.
 - Not verified: a real login, the real NetworkManager, AccountsService and logind as the
   greeter's user, and several real displays.
+
+## A shorter start on the hardware (owner, 2026-12-23), as built
+
+The owner, after the first login with sash-dm: a smaller transition from the login screen
+to the desktop. Measured there, from the desktop's sash-wm main: first frame's modeset
+about 0.6 s, sash-shell started at 0.64 s; 160 ms from the login screen's end to its
+process being gone.
+
+- The shell (in greeter mode sash-greeter) is started before the GPU is set up. Its
+  requests wait until the event loop runs, when every global exists; the settings are
+  loaded after the outputs, as before. If the backend does not start, the program is ended
+  by its pidfd (SIGTERM, SIGKILL after 500 ms) and reaped. Nested: the old order.
+- takeover.rs: with one display on our CRTC and connector and nothing else on (but our
+  primary plane, and the CRTC's cursor and overlay planes, which the first frame
+  replaces), no variable refresh, colour matrix, degamma, HDR, other colour space or bad
+  link, `reset_state` is left out: one modeset when another mode runs; a page flip when
+  ours runs already, on DisplayPort only and if a test commit without a modeset passes.
+  Elsewhere (HDMI) the kernel does not tell a link that needs its modeset, so our own mode
+  is reset too until hardware has shown that a flip is safe (but for the handover, below).
+  Everything else is reset as
+  before; the reset does not clear the colour matrix, degamma, HDR or colour space, so what
+  they do is as it was. A display that goes and comes back before the first frame is reset.
+  If the first frame then fails, or its flip does not come in 2 s, the reset is done and
+  the frame drawn again at once, before the renderer recovery counts anything.
+- startup.rs: that first frame waits until the shell's background and every other surface
+  it has made have a picture, at most 500 ms (PROPOSAL). No frame callback, gamma ramp,
+  lock confirmation or watchdog meanwhile. After a reset nothing waits.
+- The input devices (about 360 ms, the event loop stands still) are opened after the first
+  frame with the shell's picture, at the latest 500 ms after the start; the login screen's
+  before it is served, so no letter of a password typed at its first picture is lost. A
+  paused session opens them after its resume. A failure ends sash-wm with its message and
+  the console restored. Until then no key works, the VT switch neither.
+- The login screen's sash-wm ends with `_exit` once the display is given up.
+- The log has `start-up` lines with the time since main: GPU ready, display checked,
+  backend ready, the shell has drawn, first frame committed, first frame on the display,
+  input devices open; and "the display's mode at start" (found, wanted) and "taking the display over" (how, why).
+- The startup apps start once the shell runs (its first answer from sash-wm), so a start
+  that fails leaves none of them behind.
+- The shell's first wallpaper at login (SASH_LOGIN only) waits for the chosen picture:
+  its surfaces, on every monitor, are made once it is decoded, at the latest after 377 ms
+  (PROPOSAL; sash-wm's 500 ms less the time to draw), then with the stand-in. A picture
+  that does not load ends the wait at once; none chosen, a restarted shell and the lock
+  screen never wait. Decoding starts, at every shell start, when the settings arrive: they
+  tell the main display's size and scale before any surface has one. Measured (release,
+  made-up pictures, file cached, to 3440x1440, median of 15): 3440x1440 JPEG 30 ms, PNG
+  49; 3840x2160 144 and 176 (scaling is most of it); 6000x4000 177 and 269.
+- Known limits: a monitor of another size than the main one shows the stand-in, as before;
+  a picture slower than the wait too, until it is ready; when the display had to be reset,
+  the first frame may come before the wallpaper; the gamma ramp comes with the second
+  frame, as before.
+- Tests: takeover, startup, tests/start_up.rs, tests/first_wallpaper.rs. Not verified:
+  everything on a real display.
+
+## The handover from the login screen (owner, 2026-12-23), sash-wm's side as built
+
+The login screen stays in front until the desktop's first frame, so that the monitor never
+loses its signal and the text console never shows. sash-dm's side: docs/sash-dm.md.
+
+- The desktop (handover.rs). SASH_DM_HANDOVER names the write end of a pipe: taken as
+  main's first steps, checked (a number above 2, open, a pipe, write-only), close-on-exec,
+  non-blocking, the variable removed. Anything else, greeter mode and a nested run: ignored.
+  `R` and `S` are written once each, in this order; a closed reader changes nothing.
+- Its start with its session not in front (drm/waiting.rs): GPU, renderer, outputs (at the
+  mode tried first), shell and wallpaper; no heads, so no frame, watchdog, recovery, ramp or
+  input device. READY once the shell has drawn, at the latest 1 s after the event loop runs
+  (PROPOSAL). It then waits with no timer, for ever if need be. On the activation it asks
+  every 4 ms whether it is DRM master (systemd sends the session's state before it resumes
+  the devices), for at most 3 s (PROPOSAL), then ends with an error; then test commits,
+  heads, first frame, SHOWN at its flip. Master lost again meanwhile: it waits again. Already in front at the start: as always, both bytes still sent. No EGL
+  or GBM while the login screen is in front (whether NVIDIA's driver gives them to a
+  session that is not in front is not verified): it waits for its session for as long as it
+  takes (or until SIGTERM, SIGINT or SIGHUP), says READY only then, and starts as before the
+  handover, input devices first. The event loop does not run meanwhile.
+- The way out (drm/guard.rs): a terminal in graphics mode has its own keyboard off, so no key
+  works before the input devices are open. They are opened at the activation itself, before
+  the display is asked for (about a third of a second, under the login screen's picture;
+  logind counts the session as active before it says so, so they open live), and follow the
+  session while it waits. A thread that needs no event loop and no logind watches
+  /sys/class/tty/tty0/active and ends the process (exit 1) once our terminal was in front for
+  8 s (PROPOSAL; plus 0.2 s for the log) without them open and the event loop having gone
+  round after its first 0.5 s with the display. Another terminal in front stops the count.
+  Not covered: a process stuck in the kernel, a hang later on, a seat with no keyboard, a
+  start with no XDG_VTNR (a warning in the log).
+- Taking the display (drm/taking.rs): if it fails as planned while it is ours, the displays
+  are looked at again and it starts with the reset, once; then sash-wm ends with an error.
+- Nothing the state does while the display is taken calls back into the backend (read through
+  every hook: night light, brightness, mode, screen power, input settings, buffer import,
+  leaving; a test holds it busy). A call that did would be left out with an error in the log,
+  not a panic.
+- Taking over (drm/takeover.rs): on a connector that does not tell a bad link (HDMI) our
+  running mode is now flipped to if, before the switch (at READY) and after it, our CRTC and
+  connector alone were on at exactly our mode with nothing left over, and our primary plane
+  shows the same framebuffer both times (nobody set a mode or drew in between), and the test
+  commit without a modeset passes. Else the reset, as before. The first flip refused, or not
+  there after 500 ms (PROPOSAL): the reset, once.
+- The login screen (greeter.rs). With SASH_DM_STAY=1 its sash-wm stays after sash-greeter's
+  exit with 0: that is reaped first, then its copies of the daemon's socket are closed
+  (sash-dm sees the hang-up and finds sash-wm alone: greeter mode starts nothing else), every
+  client is cut off and none taken, nothing is drawn, only the VT switch keys work. SIGTERM
+  ends it: with the display still its own as before (daylight, exit), else nothing is
+  committed. By itself after 13 s (PROPOSAL), or when a display comes or goes while it is in
+  front. Losing the terminal it puts nothing back and never takes the display again.
+  sash-greeter does not rise off the top then: that left an empty screen up. Its last picture
+  is kept from the moment its surfaces are gone, also while a crashed one is started again.
+- Read in the sources: libseat 0.9.3 opens devices of an inactive session, and ignores that
+  logind says they are paused; logind takes DRM master from the old session before the kernel
+  switches; NVIDIA 620.85.02 turns the outputs off when master is dropped only without its
+  framebuffer console (nvidia-drm fbdev=0; it is 1 here); the kernel turns a CRTC off when
+  the program whose framebuffer it shows closes the device, so the login screen must live
+  until our first frame; logind puts a terminal in graphics mode when its session's
+  compositor takes control of it, not before.
+- Known limits: the desktop's ramp comes with its first flip, so a night light or software
+  brightness unlike the login screen's changes one frame late; the pointer jumps to where the
+  desktop puts it; the login screen's last view stays as it was, field included; several
+  displays are reset as before; a login screen that is to stay does not rise for other
+  desktops' sessions either.
+- Tests: handover.rs, drm/waiting.rs, takeover.rs, taking.rs (with a stand-in device),
+  guard.rs, session.rs, tests/handover.rs, tests/handover_input.rs. Not verified: everything
+  on a real display, with a real logind and the NVIDIA driver; drm/mod.rs, which carries the
+  decisions out on the device, has no test of its own.
+
+## The login that could not start (owner's try, 2026-12-24), as fixed
+
+- "No terminal is free": VT_DISALLOCATE answers EBUSY also for a terminal the kernel never
+  made, as long as nothing is selected in any console (`vc_is_sel` compares two null
+  pointers; Linux 6.12 and 7.3, vt_ioctl.c). After a start only 1 to 6, the login screen's and
+  63 are made. sash-dm now looks after EBUSY whether /sys/class/vc has the terminal
+  (docs/sash-dm.md, "Which terminal"). Why there is none is logged: counts, number, step,
+  errno.
+- The stand-in instead of the owner's picture: sash-wm's tests start the real sash-shell,
+  which shared its empty settings into /var/lib/sash/greeter over the owner's. Only the shell
+  of a session sash-wm runs shares now; the login screen logs why it shows no picture.
+- The tests that start real programs do so sealed (tests/sealed.rs: user, mount and network
+  namespaces; read-only but for the scratch folder; nothing is started when that fails). A run
+  of every test program of the workspace with decoys for the buses and PipeWire, an overlay
+  over the home folder and a scratch /var/lib/sash (2026-12-25) found two more: the
+  notification sound was really played (now only main.rs has the player, `with_sounds`), and
+  the portal's test reached the system bus. Run again after both were fixed: no connection to
+  the decoys and nothing in /var/lib/sash; what is left in the home folder are caches of
+  cargo, GStreamer and the graphics driver. (Two tests fail in that view only, because root's
+  files look like nobody's there. Ignored tests were not run.)
+- Programs started by path (2026-12-25): the same run with stand-ins laid over systemctl,
+  systemd-inhibit, loginctl, pw-play, wpctl, flatpak, pkexec, df, find, nvidia-smi, sudo, the
+  terminals and Sash's own programs. No test started one to act on the computer (only a login
+  shell's /etc/profile, and Settings' own find on a scratch folder). Three could have, and no
+  longer can: the login screen had systemctl unless a test replaced it, Keep awake started
+  systemd-inhibit in any shell, and sash-wm in tests found the installed programs. Now the two
+  main files give the first two, and `programs::find` finds nothing in tests, so nine tests
+  that were skipped where Sash is installed run there too.
+- Both passed every test, because the tests' host was made up. New: tools/vm/login.py runs
+  the real sash-dm in the test guest, and tools/check-terminals.sh tries the terminals of the
+  owner's own kernel (docs/sash-dm.md, "Tests").
+
+## The dock, redesigned (design 76, owner, 2026-12-23), as built
+
+- Values: docs/design.md, "DOCK" and "SHARED PANEL AND MENU LOOK" (sash-shell/src/look.rs,
+  `sash_theme::Glass`). Code: sash-shell/src/dock.rs (the bar), menu/dock.rs (its menus and
+  window cards), shell/dock_menus.rs (what they list and do), shell/dock_input.rs (resting,
+  the wheel, dropped files, mod+T, counts).
+- New setting on the closed list: `dock.workspaces` (on, off; default on), in the dock's
+  own menu and Settings > Desktop and dock. New key: mod+T.
+- sash_shell_v1 version 27 (the shell only): `show_desktop` (what mod+D does; nothing while
+  locked or while a tile is dragged); `focus_dock` (mod+T: the display's number; the shell
+  answers by asking on_demand for that dock within a second, once; never while locked, on
+  the login screen or while a question has the keyboard); a set_menu_preview
+  picture in a place over 55 high gets corners of 8. No window's pixels reach the shell.
+- A dock takes no keyboard unless mod+T asked: a click on it leaves the keyboard with the
+  window. While it has the keyboard the window it goes back to still counts as in front.
+- Menus, cards and panels opening (120 ms) are drawn by sash-wm (ghosts.rs, `Opening`).
+- sash-ui: a group inside a group is one item of the outer one for the arrows; popups of
+  popups; a wheel or drop on a layer surface as before.
+- Files dropped on an app: the paths go to that app alone, in its start or through
+  sash-wm's open requests; never logged. Files' places and the Trash count are read on a
+  worker thread when the menu opens.
+- One panel or menu at a time: a press on the dock closes the panel that is open and goes on;
+  mod+T closes the shell's own panel, menu or launcher (what has a dismiss grab) and goes to
+  the dock; it does nothing while a question has the keyboard. Tested at every side
+  (tests/dock_use.rs).
+- Not drawn: the design's shadows (the surfaces have no room for them).
+- Known limits: the count needs a notification that names its app and category; "Ctrl+N"
+  only beside the Text Editor; a side dock's marks are beside the icon.
+
+## The launcher of design 78 (owner, 2026-12-23), as built
+
+- docs/design.md, "LAUNCHER" and "ACCOUNT MENU". Code: sash-shell/src/launcher.rs and
+  launcher/ (view, keys, drag, search, find, sums, arrangement, usage, forget,
+  settings_list, held), sash-shell/src/shell/launch.rs, menu.rs. Tests: tests/launcher.rs.
+- Its pins are its own. Until the first change there it shows the dock's pins (with no file);
+  after that `~/.local/state/sash/launcher` (0600, through the state writer) holds the order
+  and the folders. A folder's name is the user's text on disk. The dock's `pinned` file is
+  never changed by it.
+- `~/.local/state/sash/apps-seen` (0600): app ids, when each was first seen (for "New"; the
+  apps of the first run are never new) and how often each was started from the shell.
+- Either file broken (not text, too long): kept as `<name>.old` (0600, one copy) before the
+  first write; one that cannot be read is not written that session. Lines of a kind not
+  known are written back.
+- Search order: the name's start, other parts of the name, the generic name and keywords;
+  within one, the most started, then the last started. "fi" still gives Files first.
+- Files are found by name only on a worker thread: under the home folder, no hidden folders,
+  no links, one filesystem, at most 1.5 s, 8 folders deep and 233 000 entries; the next key
+  stops it. "Look in every folder" (only when pressed) takes hidden folders and the mounted
+  drives too: 21 s, 21 deep, 3 000 000 entries. No index; nothing is logged or kept.
+- Sums use sash-calculator's engine. A currency only from the rates the Calculator saved,
+  with their date, while `calculator.online` is on; the launcher never fetches.
+- The store: the catalogue already on the computer, read on the same worker when nothing else
+  is found, forgotten when the launcher closes. "Search the web" opens the default browser at
+  one address (`WEB_SEARCH`, a PROPOSAL) and only when pressed.
+- Remove shows for the user's own Flatpak apps only and asks in the footer.
+- A setting found opens Settings at its page: the shell sends `settings.page` with one name
+  of a fixed list (sash-wm `settings::PAGES`, the launcher's `settings_list` and Settings'
+  `Page::key` are the same, tested). The store's row opens Software at that app's page
+  through sash_software_v1's `open`, now the shell's too. Both are refused while locked
+  (docs/trust.md; tests: settings_page, software_open).
+- The shell's other ways into Settings (2026-12-25): "Network settings" and "Bluetooth
+  settings" under quick settings' lists open those pages, and the desktop's Wallpaper row
+  opens Appearance scrolled to its wallpaper (`settings.page` takes `wallpaper` for that).
+  "All settings", and Settings started as an app, open it where it was. A page asked for
+  shows itself at its top, not its sub-page or what it shows in its place, with the keyboard
+  on its row; a dialog open on that page stays with what is typed in it, one on another
+  page closes with its page. Tests: sash-wm settings_buttons, sash-settings look and network.
+- The browser the web row names comes from the mimeapps.list files, read on the worker each
+  time the launcher opens; until they are read it is the one known from last time.
+- The default apps and the system's file types are read on that worker too; a file pressed
+  in the milliseconds before they are here waits for them. The recent files at opening are
+  still read on the main loop: the panel's height needs them (known limit).
+- Known limits: a setting found opens its page, not the row itself. No Guest. The question
+  before a restart cannot name unsaved files. The recent files and the apps that open them
+  are still read on the main loop as it opens, as before.
+
+### Quick settings (design 80), the clock panel and pop-ups (design 81), as built
+
+- `popover/{quick,lists,clock_panel,glyphs}.rs`, `notifications/banner.rs`, `events.rs`.
+- The clock panel reads Calendar's store on the "sash-events" thread, only while it is
+  open; nothing is written, names are client text.
+- `calendar.day` (sash_settings_v1, shell only, a checked date) is relayed to Calendar
+  only, kept at most 13 s while it starts, never stored, refused while locked. No protocol
+  version changed.
+- The battery (`shell/low_battery.rs`): at 5% while discharging one important
+  notification; at 2%, read again at least 4 s later, the session locks and sleeps, once
+  per discharge, only when sash-wm runs the session. Ready again after a level above 5%
+  or 144 s of charging (PROPOSAL); not when the shell never saw the level above 2%, a
+  charger is online, a level is unknown, or the battery is a peripheral's (its scope, or
+  its place under USB or an input device) or a UPS's.
+- A `value` notification's second body line shows under its bar. Clear leaves important
+  notifications.
+- Known limits: brightness moves in steps of 5 also with Shift; Files sends no copy
+  progress; the spinner stands still.
+
+### The edge of the glass (owner, 2026-12-24), as built
+
+- Values and shapes: docs/design.md, "THE EDGE OF THE GLASS"; `Theme::glass_edge` has them.
+- Inside the panel: `Canvas::glass_edge` (sash-ui), one function for `Ui::draw`, the
+  screenshot tool, the toasts, the indicator, the switchers and Identify. The highlight is
+  the rounded shape less itself one hairline lower, so it is in the ring's own top row and
+  follows the corners.
+- Outside it: `sash-wm/src/glass_shadow.rs`, one shader element right under the panel's
+  surface and above its blur, from the panel's blur region, cut out under the panel.
+  sash_blur_v1 version 2 has `set_shadow`, obeyed from the shell only.
+- Why sash-wm and not room in the surfaces: a shadow of 21 and 55 needs 34 to 76 px more on
+  each side, which would change every panel's size, margins, reserved zone, input region,
+  popup placement and memory. The compositor needs none of that, and the shadow follows a
+  popup, a fade, the dock's slide and the scale by itself.
+- The element and its commit stay the same while nothing changes, so a still panel costs no
+  frame and no damage.
+- Toasts and the screenshot tool's bar draw the same outer edge themselves
+  (`canvas::OuterEdge`) and never ask sash-wm, so no shadow is drawn twice.
+- Changed looks beside the dock, panels and menus: light menus' inner edge was black 10%;
+  the light indicator's, switchers', Identify's and toasts' was white 38%; light toasts'
+  shadows were 14% and 10%; toasts' outer line was 8%.
+- Cost, whole frames with the dock, a panel and a menu over ten windows (release, headless
+  GPU, `gpu_glass_shadow_cost`, two runs of 300 each), without and with what is outside the
+  edge: at 3440x1440 p50 0.92 to 0.96 ms and 0.96 ms, p95 2.34 and 2.36 to 2.39 ms; at
+  5120x1440 p50 0.99 and 1.03 ms, p95 2.37 and 2.42 to 2.43 ms.
+- Tests: sash-ui/tests/glass_edge.rs (top row, sides, corner, worked out by hand),
+  sash-wm/src/tests/glass_shadow.rs (who may ask; the shader against the CSS's sums on the
+  light page, with `--ignored`). `gpu_capture_glass` makes the before and after pictures.
+  In a test the light theme is `state.appearance`; `settings.values.appearance` alone does
+  not change what sash-wm draws.
+- Known limits: a menu's shadow falls on the dock under it; it stops at its own
+  display's edge; the indicator's and Identify's come at once and go as they start to
+  fade out.

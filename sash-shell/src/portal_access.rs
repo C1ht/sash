@@ -745,6 +745,11 @@ mod real_portal {
             std::process::Command::new(bin)
                 .env_clear()
                 .env("DBUS_SESSION_BUS_ADDRESS", bus.address())
+                // Never the computer's own system bus.
+                .env(
+                    "DBUS_SYSTEM_BUS_ADDRESS",
+                    format!("unix:path={}", dir.join("no-bus").display()),
+                )
                 .env("XDG_CURRENT_DESKTOP", "Sash")
                 .env("XDG_DESKTOP_PORTAL_DIR", dir.join("portals"))
                 .env("XDG_CONFIG_HOME", dir.join("config"))

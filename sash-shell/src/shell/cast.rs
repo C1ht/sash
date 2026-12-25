@@ -21,7 +21,7 @@ use std::sync::{Arc, Mutex};
 use sash_text::ClientText;
 use sash_ui::{
     Input, View,
-    app::{CaptureFrame, CaptureSource, Ctl, PopupSide, SurfaceId},
+    app::{CaptureFrame, CaptureSource, Ctl, SurfaceId},
     geometry::Rect,
 };
 
@@ -29,7 +29,6 @@ use super::Shell;
 use crate::{
     cast_picker::{self, Answer, CastPicker, Choice, Offered},
     dock,
-    menu::Menu,
     screencast::{Casts, MONITOR, Request, Started, WINDOW},
 };
 
@@ -187,12 +186,16 @@ impl Shell {
     /// The asking app as the user knows it: its installed entry's name when its id
     /// names one, else the id as the portal gave it (client text either way).
     fn cast_app_name(&self, app: &ClientText) -> ClientText {
+        self.cast_app(app)
+            .map_or_else(|| app.clone(), |i| self.apps.entries[i].name.clone())
+    }
+
+    fn cast_app(&self, app: &ClientText) -> Option<usize> {
         let stem = |id: &str| ClientText::from(id.strip_suffix(".desktop").unwrap_or(id));
         self.apps
             .entries
             .iter()
-            .find(|e| !app.is_empty() && stem(&e.id).cmp_caseless(app).is_eq())
-            .map_or_else(|| app.clone(), |e| e.name.clone())
+            .position(|e| !app.is_empty() && stem(&e.id).cmp_caseless(app).is_eq())
     }
 
     pub(super) fn cast_picker_configured(&mut self, size: (u32, u32)) {
@@ -432,10 +435,7 @@ impl Shell {
     pub(super) fn sharing_menu(&mut self, anchor: Rect, ctl: &mut Ctl) {
         // Over the dock it was pressed on (every dock has the indicator).
         let k = self.dock_in_use.min(self.docks.len() - 1);
-        let Some(parent) = self.docks[k].surface else {
-            return;
-        };
-        let rows: Vec<(u64, ClientText)> = self
+        let rows: Vec<(u64, Option<usize>, ClientText)> = self
             .cast_ui
             .active
             .iter()
@@ -445,17 +445,12 @@ impl Shell {
                     .casts()
                     .and_then(|c| c.app_of(a.id))
                     .unwrap_or_default();
-                (a.id, self.cast_app_name(&app))
+                let index = self.cast_app(&app);
+                (a.id, index, self.cast_app_name(&app))
             })
             .collect();
-        let menu = Menu::for_sharing(self.theme, &rows);
-        let anchor = super::tray::as_tile(self.dock().side, self.dock().icon(), anchor);
-        let side = match self.dock().side {
-            dock::Side::Bottom => PopupSide::Above,
-            dock::Side::Left => PopupSide::Right,
-            dock::Side::Right => PopupSide::Left,
-        };
-        self.open_menu(menu, parent, anchor, side, ctl);
+        let menu = self.cast_rows(rows);
+        self.open_dock_menu(k, Some(dock::Spot::Sharing), anchor, menu, ctl);
     }
 
     /// What the picker offers, in order (tests).

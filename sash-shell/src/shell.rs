@@ -23,8 +23,9 @@ use sash_ui::{
 use crate::{
     apps::{self, Apps},
     clock,
-    dock::{self, Dock, DockEvent, FOCUSED, Item, MINIMIZED, Win},
-    launcher::{self, Launcher, Power, Request},
+    dock::{self, Dock, DockEvent, FOCUSED, Item, Spot, Win},
+    launcher::{Launcher, Power},
+    look,
     menu::{self, Action, Menu, Owner},
     notifications::Center,
     pins,
@@ -45,17 +46,23 @@ mod account;
 mod auth;
 mod cast;
 mod desktop;
+mod dock_input;
+mod dock_menus;
+pub use dock_menus::{Places, ReadPlaces};
 mod docks;
 mod drives;
 mod emoji;
 mod identify;
 mod keyring;
+mod launch;
 mod lights;
 mod lock;
+mod low_battery;
 pub use lock::LockPhase;
 pub(crate) use lock::layout_label;
 mod notify;
 mod osd;
+mod panels;
 mod portal_ui;
 mod screenshot;
 pub mod software;
@@ -66,7 +73,10 @@ mod update;
 mod workspaces;
 
 use identify::IDENTIFY_TIMER;
-use notify::{BannerSurface, NOTIFY_MINUTE, NOTIFY_SLIDE, NOTIFY_TIMER, NOTIFY_WAKE};
+use notify::{
+    BannerSurface, NOTIFY_MINUTE, NOTIFY_SLIDE, NOTIFY_SONG, NOTIFY_SOUND, NOTIFY_TIMER,
+    NOTIFY_WAKE,
+};
 use osd::{OSD_TIMER, OsdSurface};
 use tray::{TRAY_LABEL_TIMER, TRAY_WAKE};
 
@@ -106,6 +116,12 @@ const KEYBOARD_MONITOR_WAKE: u64 = 45;
 pub(super) const EARLY_WINDOWS: usize = 4096;
 /// The wallpaper was decoded on its worker (load_wallpaper).
 const WALLPAPER_WAKE: u64 = 47;
+/// At login the wallpapers are made once the chosen picture is decoded, so the first thing
+/// the display shows is the desktop as it will be; after this long (PROPOSAL) with the
+/// stand-in. sash-wm holds its first frame for 500 ms: the rest is for drawing.
+const FIRST_WALLPAPER_WAIT: Duration = Duration::from_millis(377);
+pub const FIRST_WALLPAPER_TIMER: u64 = 50;
+const STARTUP_APPS_TIMER: u64 = 51;
 /// The look is shared with the login screen (LOOK_WAIT after the settings changed).
 const LOOK_TIMER: u64 = 49;
 const LOOK_WAIT: Duration = Duration::from_secs(1);
@@ -250,6 +266,27 @@ pub struct Shell {
     /// and launcher came from (what they act on and what keeps them shown).
     dock_in_use: usize,
     menu_dock: usize,
+    /// The open menu is a dock's: which, and what of it is lit (dock_menus.rs).
+    dock_menu_open: Option<dock_menus::DockMenu>,
+    /// The submenu open beside the menu; a menu waiting for what it lists.
+    submenu: Option<dock_menus::OpenSubmenu>,
+    dock_waiting: Option<dock_menus::Waiting>,
+    /// The icon size chosen on the dock menu's slider, while it is held.
+    icon_size_wanted: Option<i32>,
+    /// The Files menu's folders, and the sound outputs, as last read.
+    read_places: Option<ReadPlaces>,
+    places: Places,
+    places_job: Option<std::sync::mpsc::Receiver<Places>>,
+    sound_outputs: Vec<crate::system::audio::Endpoint>,
+    sound_input: bool,
+    /// What the pointer rests on; files dragged over an app; files waiting for the token
+    /// their app starts with (client text); the dock with the keyboard (dock_input.rs).
+    peek: dock_input::Peek,
+    dock_drop: Option<dock_input::DropOver>,
+    drops: HashMap<u64, (String, Vec<String>)>,
+    dock_keys: Option<usize>,
+    /// The dock the compositor says has the keyboard now.
+    dock_focused: Option<usize>,
     popover_dock: usize,
     launcher_dock: usize,
     /// Each window's monitor and its workspace there (sash_shell_output_v1), and each
@@ -267,6 +304,11 @@ pub struct Shell {
     /// The output the main wallpaper was made on, once a primary other than the first
     /// moved it there (M4); None: made with no output (the first).
     wallpaper_output: Option<sash_ui::app::OutputId>,
+    /// No wallpaper surface is made yet: the login waits for the picture
+    /// (FIRST_WALLPAPER_WAIT).
+    wallpaper_waits: bool,
+    /// Starts the startup apps, once (with_login).
+    startup_apps: Option<Box<dyn FnOnce()>>,
     lock_others: Vec<SurfaceId>,
     /// The clock on each other monitor's lock surface once configured (owner,
     /// 2026-12-20): the lock screen's idle view with the clock only.
@@ -308,6 +350,7 @@ pub struct Shell {
     pub launcher_open: bool,
     pub launcher: Launcher,
     launcher_surface: Option<SurfaceId>,
+    launch: launch::LauncherSide,
     /// An app dragged out of the launcher towards the desktop: its desktop file id
     /// (indices change when the apps are read again), until the drag ends.
     launcher_drag: Option<String>,
@@ -372,8 +415,15 @@ pub struct Shell {
     pub popover: Option<Popover>,
     popover_surface: Option<SurfaceId>,
     popover_size: (u32, u32),
+    /// What it was opened from (the dock's coordinates) and its display's size.
+    popover_control: Rect,
+    popover_output: (u32, u32),
+    /// What the panels read off the main loop (panels.rs).
+    panels: panels::Panels,
     /// Keep awake's inhibitor, while on.
     keep_awake: Option<crate::power::KeepAwake>,
+    /// How Keep awake starts (`with_keep_awake`); without it, it does not.
+    awake: Option<crate::power::Awake>,
     /// What sash-wm was last told about Keep awake (set_keep_awake).
     keep_awake_sent: bool,
     /// Do not disturb: session state (resets at login; CLAUDE.md, "Notifications"),
@@ -396,14 +446,16 @@ pub struct Shell {
     playing_note: Option<u32>,
     last_track: Option<(u64, sash_text::ClientText, sash_text::ClientText)>,
     media_seen: bool,
-    /// When the calendar's list was last closed (seconds since the epoch): later notes
-    /// are "new".
-    notes_seen: i64,
+    /// The playing app's notes that may be about a song the player has not told yet, and
+    /// when each is shown after all (notify.rs, SONG_WAIT).
+    song_notes: Vec<(Duration, Box<crate::notifications::Note>)>,
     /// The Do not disturb summary's id while it is held (its Show them opens the
     /// list).
     summary_note: Option<u32>,
-    /// A notification sound is playing (one at a time).
-    chiming: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// Plays the notification sounds (main.rs only; None: silent).
+    sounder: Option<crate::notifications::Sounder>,
+    /// Toasts new on the screen that may sound once they are drawn (notify.rs).
+    to_sound: Vec<u32>,
     /// The polkit agent and its prompt (auth.rs).
     auth: auth::AuthState,
     /// The emoji picker, while it is open (emoji.rs).
@@ -514,11 +566,12 @@ pub struct Shell {
     /// The power supplies to read for the dock's status button (status.rs; tests
     /// give none and read nothing), and the status timer's count.
     status_watch: Option<std::path::PathBuf>,
+    low_battery: low_battery::LowBattery,
     status_ticks: u32,
 }
 
 /// The dock's layer surface on `side`: anchored to that edge only (centred along it),
-/// `margins` from it (13; pushed off the edge while it hides), reserving `zone` (13 + 97
+/// `margins` from it (13; pushed off the edge while it hides), reserving `zone` (13 + 81
 /// at the default icon size; nothing while it hides by itself).
 fn dock_spec(side: dock::Side, size: (u32, u32), zone: i32, margins: [i32; 4]) -> PanelSpec {
     PanelSpec {
@@ -608,6 +661,16 @@ impl Shell {
         self.recent_files = recent_files;
         self.launcher.set_account(account);
         self.account = account.to_owned();
+        self
+    }
+
+    /// The session's login start (main.rs): the first wallpaper waits for its picture
+    /// (FIRST_WALLPAPER_WAIT; a restarted shell shows what it can at once), and
+    /// `startup_apps` starts them once the compositor has answered. Earlier they would run
+    /// without a desktop when it cannot start.
+    pub fn with_login(mut self, startup_apps: Box<dyn FnOnce()>) -> Self {
+        self.wallpaper_waits = true;
+        self.startup_apps = Some(startup_apps);
         self
     }
 
@@ -701,7 +764,7 @@ impl Shell {
         {
             apps.set_pinned_ids(&ids);
         }
-        Self {
+        let mut shell = Self {
             state_dir,
             recent_files: None,
             menu: None,
@@ -712,6 +775,7 @@ impl Shell {
             popover_surface: None,
             popover_size: (0, 0),
             keep_awake: None,
+            awake: None,
             keep_awake_sent: false,
             do_not_disturb: false,
             notification_rules: HashMap::new(),
@@ -732,11 +796,15 @@ impl Shell {
             sliding: false,
             minute_armed: false,
             summary_note: None,
-            notes_seen: 0,
+            panels: panels::Panels::default(),
+            popover_control: Rect::new(0, 0, 0, 0),
+            popover_output: (0, 0),
             playing_note: None,
             last_track: None,
             media_seen: false,
-            chiming: Default::default(),
+            song_notes: Vec::new(),
+            sounder: None,
+            to_sound: Vec::new(),
             auth: auth::AuthState::default(),
             emoji: None,
             keyring: keyring::KeyringState::default(),
@@ -777,6 +845,7 @@ impl Shell {
             update_path: None,
             update: None,
             status_watch: None,
+            low_battery: Default::default(),
             status_ticks: 0,
             apps,
             theme,
@@ -786,6 +855,20 @@ impl Shell {
             )],
             dock_in_use: 0,
             menu_dock: 0,
+            dock_menu_open: None,
+            submenu: None,
+            dock_waiting: None,
+            icon_size_wanted: None,
+            read_places: None,
+            places: Places::default(),
+            places_job: None,
+            sound_outputs: Vec::new(),
+            sound_input: false,
+            peek: Default::default(),
+            dock_drop: None,
+            drops: HashMap::new(),
+            dock_keys: None,
+            dock_focused: None,
             popover_dock: 0,
             launcher_dock: 0,
             window_outputs: HashMap::new(),
@@ -793,6 +876,7 @@ impl Shell {
             output_floating: HashMap::new(),
             output_sizes: HashMap::new(),
             launcher: Launcher::new(theme, loader.clone()),
+            launch: launch::LauncherSide::default(),
             loader,
             settings: HashMap::new(),
             wallpaper_path: String::new(),
@@ -821,6 +905,8 @@ impl Shell {
             outputs: Vec::new(),
             extra_wallpapers: Vec::new(),
             wallpaper_output: None,
+            wallpaper_waits: false,
+            startup_apps: None,
             lock_others: Vec::new(),
             lock_clocks: HashMap::new(),
             lock_sizes: HashMap::new(),
@@ -837,13 +923,19 @@ impl Shell {
             press_modifiers: sash_ui::Modifiers::default(),
             press_closed_launcher: false,
             launcher_open: false,
-        }
+        };
+        shell.load_launcher();
+        shell
     }
 
-    /// The outputs changed (multi-monitor M1): a wallpaper on each output but the
+    /// The outputs' wallpapers (multi-monitor M1): one on each output but the
     /// primary's (the main wallpaper's, with the desktop items), and none on outputs
     /// that are gone. Another primary chosen (M4) takes the main wallpaper.
-    fn outputs_changed(&mut self, list: Vec<sash_ui::app::OutputInfo>, ctl: &mut Ctl) {
+    fn sync_wallpapers(&mut self, list: &[sash_ui::app::OutputInfo], ctl: &mut Ctl) {
+        if self.wallpaper_waits {
+            // Made together when the wait ends.
+            return;
+        }
         let first = list.first().map(|o| o.id);
         let main = list.iter().find(|o| o.primary).map(|o| o.id).or(first);
         // The main wallpaper was made with no output (sash-wm's choice: the first at
@@ -875,6 +967,37 @@ impl Shell {
             let surface = ctl.create_layer(spec);
             self.extra_wallpapers.push((output.id, surface));
         }
+    }
+
+    /// The login's wait for the first picture is over: the wallpapers are made.
+    fn end_wallpaper_wait(&mut self, ctl: &mut Ctl) {
+        if !std::mem::take(&mut self.wallpaper_waits) {
+            return;
+        }
+        let list = self.outputs.clone();
+        let mut spec = wallpaper_spec();
+        spec.output = self.primary_output();
+        self.wallpaper_output = spec.output;
+        self.wallpaper_surface = Some(ctl.create_layer(spec));
+        self.sync_wallpapers(&list, ctl);
+    }
+
+    /// The size of the main display's wallpaper as the settings tell it, logical and in
+    /// pixels: known before any surface is, so the picture is decoded sooner. The
+    /// surface's own size counts once it has one.
+    fn expected_wallpaper(&self) -> Option<((u32, u32), (u32, u32))> {
+        let get = |key: &str| self.settings.get(key).map(String::as_str);
+        let connector = get("monitors.primary")?;
+        let (w, h) = get(&format!("monitor.{connector}.logical"))?.split_once('x')?;
+        let size: (u32, u32) = (w.parse().ok()?, h.parse().ok()?);
+        let scale: f64 = get(&format!("monitor.{connector}.scale"))?.parse().ok()?;
+        (size.0 > 0 && size.1 > 0 && (1.0..=2.0).contains(&scale))
+            .then(|| (size, sash_ui::app::buffer_size(size, scale)))
+    }
+
+    /// The outputs changed: their wallpapers, docks and what is kept for each.
+    fn outputs_changed(&mut self, list: Vec<sash_ui::app::OutputInfo>, ctl: &mut Ctl) {
+        self.sync_wallpapers(&list, ctl);
         // What was kept per output goes with it: output ids are used again by a later
         // output (optimisation pass, 2026-12-20).
         let known = |id: &sash_ui::app::OutputId| list.iter().any(|o| o.id == *id);
@@ -963,6 +1086,18 @@ impl Shell {
     /// Makes the wallpaper and the dock, and starts the clock.
     pub fn start(&mut self, ctl: &mut Ctl) {
         self.epoch = ctl.epoch();
+        if self.wallpaper_waits && self.wallpaper_job.is_some() {
+            ctl.timer(FIRST_WALLPAPER_TIMER, FIRST_WALLPAPER_WAIT);
+        } else if self.wallpaper_waits {
+            // No picture chosen, or nothing known of it: nothing to wait for.
+            self.end_wallpaper_wait(ctl);
+        } else {
+            self.wallpaper_surface = Some(ctl.create_layer(wallpaper_spec()));
+        }
+        if self.startup_apps.is_some() {
+            // After this turn's requests: the dock and the wallpaper do not wait for them.
+            ctl.timer(STARTUP_APPS_TIMER, Duration::ZERO);
+        }
         let backends = Backends {
             audio: self.audio_backend.take(),
             brightness: self.brightness_backend.take(),
@@ -976,7 +1111,9 @@ impl Shell {
             }));
         }
         self.start_lights(ctl);
-        self.wallpaper_surface = Some(ctl.create_layer(wallpaper_spec()));
+        // Files from other apps (the desktop, an app on the dock), apps dragged out of the
+        // launcher and the tray's icons.
+        ctl.accept_drops(desktop::DROPS);
         self.refresh_dock(ctl);
         self.start_status(ctl);
         if self.outputs.len() >= 2 {
@@ -1017,11 +1154,16 @@ impl Shell {
 
     /// Brings every dock up to date and asks for a new size where it changed.
     fn refresh_dock(&mut self, ctl: &mut Ctl) {
+        self.count_waiting();
         let now = clock::now();
         let launcher = self.launcher_shown();
         let launcher_dock = self.launcher_dock;
         let shown = self.shown_windows();
-        let reserve = self.dock_reserve();
+        let autohide = self.dock_autohide;
+        for k in 0..self.docks.len() {
+            let room = self.dock_room(k);
+            self.docks[k].dock.set_room(room);
+        }
         for (k, slot) in self.docks.iter_mut().enumerate() {
             slot.dock.set_shown_windows(shown.clone());
             slot.dock.update(
@@ -1034,6 +1176,7 @@ impl Shell {
             if size != slot.size {
                 slot.size = size;
                 if let Some(surface) = slot.surface {
+                    let reserve = if autohide { 0 } else { slot.dock.zone() };
                     ctl.resize(surface, size, reserve);
                 }
             }
@@ -1046,11 +1189,11 @@ impl Shell {
     /// Makes dock `k`'s surface (shown) on its output and, while it hides by itself,
     /// its edge strip.
     fn make_dock_surface(&mut self, k: usize, ctl: &mut Ctl) {
-        let reserve = self.dock_reserve();
         let autohide = self.dock_autohide;
         let Some(slot) = self.docks.get_mut(k) else {
             return;
         };
+        let reserve = if autohide { 0 } else { slot.dock.zone() };
         slot.hidden = false;
         slot.pointer_on_dock = false;
         slot.hide_at = None;
@@ -1070,20 +1213,37 @@ impl Shell {
         self.sync_autohide(ctl);
     }
 
-    /// What a dock reserves from its edge: its zone, or nothing while it hides by
-    /// itself (windows use the space; it slides in over them).
-    fn dock_reserve(&self) -> i32 {
+    /// The part of dock `k`'s zone the compositor does not leave out of the usable
+    /// area: what panels placed beside the dock (the launcher, the popovers) add. A dock
+    /// reserves its zone, or nothing while it hides by itself (windows use the space; it
+    /// slides in over them).
+    fn dock_unreserved(&self, k: usize) -> i32 {
         if self.dock_autohide {
-            0
+            self.docks[k.min(self.docks.len() - 1)].dock.zone()
         } else {
-            self.docks[0].dock.zone()
+            0
         }
     }
 
-    /// The part of the dock's zone the compositor does not leave out of the usable
-    /// area: what panels placed beside the dock (the launcher, the popovers) add.
-    fn dock_unreserved(&self) -> i32 {
-        self.docks[0].dock.zone() - self.dock_reserve()
+    /// How long dock `k` may be: its monitor's edge less 13 at both ends (None before
+    /// the monitor's size is known).
+    fn dock_room(&self, k: usize) -> Option<i32> {
+        let slot = &self.docks[k];
+        let (w, h) = self.dock_output_size(k);
+        let edge = if slot.dock.side.vertical() { h } else { w } as i32;
+        (edge > 0).then_some(edge - 2 * dock::MARGIN)
+    }
+
+    /// The size of dock `k`'s monitor (logical; the main one's while it is not known).
+    fn dock_output_size(&self, k: usize) -> (u32, u32) {
+        match self.docks[k].output {
+            Some(output) if k > 0 => self
+                .output_sizes
+                .get(&output)
+                .copied()
+                .unwrap_or(self.wallpaper_size),
+            _ => self.wallpaper_size,
+        }
     }
 
     /// Whether dock `k` stays shown whatever the pointer does: its menu, its popover or
@@ -1095,14 +1255,10 @@ impl Shell {
         // The tray (and its menus) is on the first dock only.
         let tray_menu = k == 0 && matches!(owner, Some(Owner::TrayMenu(_)));
         let tray_popup = k == 0 && self.tray_popup_open();
-        let dock_menu = self.menu_dock == k
-            && matches!(
-                owner,
-                Some(Owner::DockApp(_) | Owner::DockWindow(_) | Owner::Sharing)
-            );
         tray_menu
             || tray_popup
-            || dock_menu
+            || self.dock_menu_waits(k)
+            || self.peek_holds(k)
             || (self.popover.is_some() && self.popover_dock == k)
             || (self.launcher_shown() && self.launcher_dock == k)
             || self.drag.as_ref().is_some_and(|d| d.dock == k)
@@ -1175,8 +1331,9 @@ impl Shell {
     }
 
     /// Tells the compositor where each window's tile is, when it changed: on the dock
-    /// of the window's own monitor (multi-monitor M1.8b), a window on screen has its
-    /// app's tile (else its own); a minimized one its own tile.
+    /// of the window's own monitor (multi-monitor M1.8b), its app's (a window of no known
+    /// app its own). A tile left out for want of room: the apps button, so a minimized
+    /// window still goes to the dock.
     fn report_icons(&mut self, ctl: &mut Ctl) {
         let mut now = HashMap::new();
         for w in self.windows.values() {
@@ -1184,15 +1341,14 @@ impl Shell {
             let Some(surface) = slot.surface else {
                 continue;
             };
-            let own = Item::Window(w.identifier.clone());
-            let tile = if w.state & MINIMIZED != 0 {
-                slot.dock.tile_rect(&own)
-            } else {
-                self.apps
-                    .for_app_id(&w.app_id)
-                    .and_then(|i| slot.dock.tile_rect(&Item::App(i)))
-                    .or_else(|| slot.dock.tile_rect(&own))
+            let item = match self.apps.for_app_id(&w.app_id) {
+                Some(i) => Item::App(i),
+                None => Item::Window(w.identifier.clone()),
             };
+            let tile = slot
+                .dock
+                .tile_rect(&item)
+                .or_else(|| slot.dock.tile_rect(&Item::Launcher));
             if let Some(rect) = tile {
                 now.insert(w.identifier.clone(), (surface, rect));
             }
@@ -1230,6 +1386,7 @@ impl Shell {
         self.close_menu(ctl);
         // A dock's menu belongs to the dock it came from.
         self.menu_dock = self.dock_in_use;
+        menu.set_glass(self.glass() && ctl.has_blur());
         let size = menu.size();
         let surface = ctl.create_popup(PopupSpec {
             parent,
@@ -1238,24 +1395,41 @@ impl Shell {
             gap: menu::GAP,
             size,
         });
+        self.blur(Some(surface), size, look::MENU_RADIUS as u32, ctl);
         self.menu = Some(menu);
         self.menu_surface = Some(surface);
     }
 
     fn close_menu(&mut self, ctl: &mut Ctl) {
+        self.close_submenu(ctl);
+        self.hide_peek(ctl);
+        self.dock_waiting = None;
+        self.send_icon_size(ctl);
         let power = self.power_menu_open() || self.account_menu_open();
         // The dock app menu's window pictures go with it.
         if self.menu.as_ref().is_some_and(|m| !m.previews().is_empty()) {
             ctl.clear_menu_previews();
         }
         if let Some(surface) = self.menu_surface.take() {
+            self.blurred.remove(&surface);
             ctl.destroy(surface);
         }
         self.menu = None;
         if power {
             self.power_menu_closed(ctl);
         }
+        if self.dock_menu_open.take().is_some() {
+            if self.dock_keys.is_some() {
+                ctl.timer(dock_menus::DOCK_KEYS_TIMER, dock_menus::DOCK_KEYS_WAIT);
+            }
+            self.sync_lit(ctl);
+        }
         self.sync_autohide(ctl);
+    }
+
+    fn submenu_at(&mut self, surface: SurfaceId) -> Option<&mut dock_menus::OpenSubmenu> {
+        let ours = self.submenu_surface() == Some(surface);
+        self.submenu.as_mut().filter(|_| ours)
     }
 
     fn power_menu_open(&self) -> bool {
@@ -1301,67 +1475,6 @@ impl Shell {
         }
     }
 
-    /// A dock tile's menu.
-    fn dock_menu(&mut self, item: Item, anchor: Rect, ctl: &mut Ctl) {
-        let k = self.dock_in_use;
-        let Some(parent) = self.docks[k].surface else {
-            return;
-        };
-        let vertical = self.docks[k].dock.side.vertical();
-        let desktop = self.desktop.is_some();
-        let menu = match &item {
-            Item::Launcher => return,
-            Item::App(index) => {
-                let windows: Vec<&Win> = self
-                    .windows
-                    .values()
-                    .filter(|w| self.apps.for_app_id(&w.app_id) == Some(*index))
-                    .collect();
-                let place = self.docks[k].dock.place(&item);
-                let displays = match windows.as_slice() {
-                    [win] => self.other_displays(&win.identifier),
-                    _ => Vec::new(),
-                };
-                let workspaces = match windows.as_slice() {
-                    [win] => self.workspace_choice(k, &win.identifier),
-                    _ => None,
-                };
-                Menu::for_app_in(
-                    self.theme,
-                    &self.loader,
-                    &self.apps,
-                    *index,
-                    &windows,
-                    place,
-                    vertical,
-                    desktop,
-                    workspaces,
-                    &displays,
-                )
-            }
-            Item::Window(identifier) => {
-                let Some(win) = self.windows.values().find(|w| &w.identifier == identifier) else {
-                    return;
-                };
-                Menu::for_window_in(
-                    self.theme,
-                    &self.loader,
-                    &self.apps,
-                    win,
-                    desktop,
-                    self.workspace_choice(k, identifier),
-                    &self.other_displays(identifier),
-                )
-            }
-        };
-        let side = match self.docks[k].dock.side {
-            dock::Side::Bottom => PopupSide::Above,
-            dock::Side::Left => PopupSide::Right,
-            dock::Side::Right => PopupSide::Left,
-        };
-        self.open_menu(menu, parent, anchor, side, ctl);
-    }
-
     /// What a menu row asked for.
     fn menu_actions(&mut self, actions: Vec<Action>, owner: Owner, now: Duration, ctl: &mut Ctl) {
         if actions.is_empty() {
@@ -1384,10 +1497,12 @@ impl Shell {
                     }
                 }
                 Action::Pin(index) => {
+                    self.keep_launchers_own(&owner);
                     self.apps.pin(index);
                     pins_changed = true;
                 }
                 Action::Unpin(index) => {
+                    self.keep_launchers_own(&owner);
                     self.apps.unpin(index);
                     pins_changed = true;
                 }
@@ -1411,20 +1526,29 @@ impl Shell {
                     }
                 }
                 Action::ShowAll(identifier) => ctl.show_app_windows(&identifier),
-                Action::AppAction(index, action) => self.start_action(index, action, ctl),
-                Action::MoveToWorkspace(identifier, index) => {
-                    // To the workspace of the monitor whose dock the menu is on.
-                    match self.docks.get(self.menu_dock).and_then(|d| d.output) {
-                        Some(output) if self.menu_dock > 0 => {
-                            ctl.move_to_output_workspace(output, &identifier, index)
-                        }
-                        _ => ctl.move_to_workspace(&identifier, index),
+                Action::AppAction(index, action) => {
+                    self.start_action(index, action, ctl);
+                    if matches!(owner, Owner::LauncherApp(_)) {
+                        self.close_launcher(ctl);
                     }
                 }
-                Action::MoveToDisplay(identifier, output) => {
+                Action::Here(index, row) => self.launcher_row(row, index, ctl),
+                Action::File(row) => {
+                    if let Owner::LauncherFile(file) = owner.clone() {
+                        self.file_action(row, file, ctl);
+                    }
+                }
+                Action::MoveToWorkspace(identifiers, index) => {
+                    // To the workspace of the monitor whose dock the menu is on.
+                    let k = self.menu_dock.min(self.docks.len() - 1);
+                    self.send_windows(k, &identifiers, index, ctl);
+                }
+                Action::MoveToDisplay(identifiers, output) => {
                     // To that display's shown workspace (owner, 2026-12-20).
                     if let Some((_, shown)) = self.output_workspaces.get(&output) {
-                        ctl.move_to_output_workspace(output, &identifier, *shown);
+                        for identifier in identifiers {
+                            ctl.move_to_output_workspace(output, &identifier, *shown);
+                        }
                     }
                 }
                 Action::Power(power) => self.launcher_power(power, ctl),
@@ -1439,6 +1563,21 @@ impl Shell {
                     }
                 }
                 Action::Desktop(action) => self.desktop_menu_action(action, ctl),
+                // Copied before its menu closed.
+                Action::Submenu | Action::CopyClock => {}
+                action @ (Action::Folder(_)
+                | Action::Media(_)
+                | Action::ShowDesktop
+                | Action::PowerNow(_)
+                | Action::DockSide(_)
+                | Action::DockIconSize(_)
+                | Action::DockAutohide(_)
+                | Action::DockWorkspaces(_)
+                | Action::SettingsPage(_)
+                | Action::Output(_)
+                | Action::MuteMicrophone(_)
+                | Action::DoNotDisturb(_)
+                | Action::OpenCalendar) => self.dock_menu_action(action, ctl),
                 Action::TrayEntry(_)
                 | Action::TraySubmenu(_)
                 | Action::TrayBack
@@ -1612,7 +1751,14 @@ impl Shell {
         let icon = dock::icon_size(get("dock.icon_size"));
         let autohide = get("dock.autohide") == "on";
         let tray_shown = get("dock.tray") != "off";
+        let workspaces_shown = get("dock.workspaces") != "off";
         let wallpaper = get("wallpaper").to_owned();
+        if let (Some(menu), Some(surface)) = (&mut self.menu, self.menu_surface) {
+            menu.follow_settings(autohide, workspaces_shown);
+            for rect in menu.ui.take_damage().rects() {
+                ctl.damage(surface, *rect);
+            }
+        }
         // The icon theme and the interface font size: everything is drawn again.
         let icon_theme = get("icon_theme").to_owned();
         let font = get("font.size")
@@ -1676,12 +1822,8 @@ impl Shell {
         for (surface, size) in docks {
             self.blur(surface, size, dock::RADIUS as u32, ctl);
         }
-        self.blur(
-            self.launcher_surface,
-            (launcher::WIDTH as u32, launcher::HEIGHT as u32),
-            launcher::RADIUS as u32,
-            ctl,
-        );
+        self.launcher.set_animations(self.animations());
+        self.blur_launcher(ctl);
         let popover_size = self.popover_size;
         self.blur(
             self.popover_surface,
@@ -1708,7 +1850,7 @@ impl Shell {
         let tint_changed = sash_ui::theme::apply_transparency(
             self.settings.get("transparency").map_or("", String::as_str),
         );
-        let reshaped = side != self.dock().side || icon != self.dock().icon();
+        let reshaped = side != self.dock().side || icon != self.dock().icon_wanted();
         if theme != self.theme || reshaped || tint_changed {
             // Made again by the next key, in the new look or place.
             self.close_osd(ctl);
@@ -1758,8 +1900,8 @@ impl Shell {
             // Hiding by itself it reserves nothing, and its edge strip brings it back;
             // else it reserves its zone again and stays.
             self.dock_autohide = autohide;
-            let reserve = self.dock_reserve();
             for slot in &mut self.docks {
+                let reserve = if autohide { 0 } else { slot.dock.zone() };
                 match (autohide, slot.edge.take()) {
                     (true, None) => {
                         let mut spec = edge_spec(slot.dock.side);
@@ -1779,6 +1921,12 @@ impl Shell {
             self.close_popover(ctl);
             self.sync_autohide(ctl);
         }
+        if workspaces_shown != self.dock().workspaces_shown() {
+            for slot in &mut self.docks {
+                slot.dock.set_workspaces_shown(workspaces_shown);
+            }
+            self.refresh_dock(ctl);
+        }
         if tray_shown != self.dock().tray_shown() {
             // The items stay watched: on again, they show at once. The tray is on the
             // primary's dock only.
@@ -1797,10 +1945,13 @@ impl Shell {
         }
         if (0..self.docks.len()).any(|k| self.side_of_dock(k) != self.docks[k].dock.side) {
             self.sync_dock_sides(ctl);
-        } else if icon != self.dock().icon() {
+        } else if icon != self.dock().icon_wanted() {
             // Another icon size: the same surfaces, a new size and zone (refresh_dock);
-            // menus and popovers placed over the old tiles close.
-            self.close_menu(ctl);
+            // menus and popovers placed over the old tiles close, but the one it was
+            // chosen in.
+            if self.menu.as_ref().is_none_or(|m| m.owner != Owner::Dock) {
+                self.close_menu(ctl);
+            }
             self.close_popover(ctl);
             self.drag = None;
             self.icon_rects.clear();
@@ -1826,6 +1977,12 @@ impl Shell {
         }
         if wallpaper != self.wallpaper_path {
             self.wallpaper_path = wallpaper;
+            if self.wallpaper_px == (0, 0)
+                && let Some((size, px)) = self.expected_wallpaper()
+            {
+                self.wallpaper_size = size;
+                self.wallpaper_px = px;
+            }
             self.load_wallpaper(ctl);
         }
         // The lock preset in use: its widgets and its picture (made ready at once, so
@@ -1975,7 +2132,8 @@ impl Shell {
     fn prepare_lock_glass(&mut self, scale: f32) {
         self.lock_scale = scale;
         let (w, h) = self.wallpaper_px;
-        if w == 0 || h == 0 {
+        // Not before the wallpaper has its surface: the scale comes with it.
+        if w == 0 || h == 0 || self.wallpaper_surface.is_none() {
             return;
         }
         let source = self.lock_source();
@@ -2192,6 +2350,12 @@ impl Shell {
             ctl.damage_all(*surface);
         }
         self.damage_lock(ctl);
+        self.end_wallpaper_wait(ctl);
+    }
+
+    /// Whether the first wallpaper still waits for its picture (tests).
+    pub fn wallpaper_waiting(&self) -> bool {
+        self.wallpaper_waits
     }
 
     /// The first pixel of the desktop picture shown, if any (tests).
@@ -2234,6 +2398,9 @@ impl Shell {
         if self.blurred.get(&surface) != Some(&region) {
             self.blurred.insert(surface, region);
             ctl.set_blur(surface, region);
+            // These are whole panels: sash-wm draws the glass's outer edge and shadows
+            // around them (a toast and the screenshot tool draw their own).
+            ctl.set_glass_shadow(surface, region.is_some());
         }
     }
 
@@ -2275,6 +2442,7 @@ impl Shell {
                 .as_ref()
                 .map(popover::QuickBluetooth::from_state),
             floating: self.floating_of(self.popover_dock),
+            battery: self.battery_words(),
         }
     }
 
@@ -2309,6 +2477,7 @@ impl Shell {
         };
         let held = self.level_set.is_some_and(|t| t.elapsed() < LEVEL_HOLD);
         let (mut read_audio, mut read_brightness) = (false, false);
+        let mut endpoints = None;
         for reply in system.replies() {
             match reply {
                 Reply::Wifi(state) => self.wifi = state,
@@ -2316,16 +2485,24 @@ impl Shell {
                 // The apps playing sound, for quick settings' list (client text). Held
                 // still for a moment after a slider moved, as the levels are.
                 Reply::Endpoints(found) => {
+                    let outputs = found.as_ref().map(|e| e.outputs.clone());
+                    let input = found.as_ref().is_some_and(|e| !e.inputs.is_empty());
+                    endpoints = Some((outputs.unwrap_or_default(), input));
                     let still = self.stream_set.is_some_and(|t| t.elapsed() < LEVEL_HOLD);
                     if !still && self.popover.is_some() {
-                        let streams = found.map(|e| e.streams).unwrap_or_default();
+                        let found = found.unwrap_or_default();
+                        let outputs = self.quick_outputs(found.outputs);
+                        if let Some(p) = &mut self.popover {
+                            p.set_outputs(outputs);
+                        }
+                        let streams = found.streams;
                         let icons = self.stream_icons(&streams);
                         if let Some(p) = &mut self.popover {
                             p.set_streams(streams, icons);
                         }
                     }
                 }
-                // Quick settings' lists connect, join and pair (mockup 50); Settings
+                // Quick settings' lists connect, join and pair (design 80); Settings
                 // forgets.
                 Reply::DeviceDone(..)
                 | Reply::Paired(..)
@@ -2363,6 +2540,9 @@ impl Shell {
         }
         self.flush_popover(ctl);
         self.osd_replied(read_audio, read_brightness, ctl);
+        if let Some((outputs, input)) = endpoints {
+            self.endpoints_arrived(outputs, input, ctl);
+        }
         self.sync_status(ctl);
     }
 
@@ -2410,17 +2590,11 @@ impl Shell {
         if self.launcher_open {
             self.close_launcher(ctl);
         }
+        self.close_menu(ctl);
         // Over the dock it came from (multi-monitor M1.8b), on that dock's monitor.
         let k = self.dock_in_use.min(self.docks.len() - 1);
         self.popover_dock = k;
-        let output_size = match self.docks[k].output {
-            Some(output) if k > 0 => self
-                .output_sizes
-                .get(&output)
-                .copied()
-                .unwrap_or(self.wallpaper_size),
-            _ => self.wallpaper_size,
-        };
+        let output_size = self.dock_output_size(k);
         let glass = self.glass();
         let mut p = match kind {
             popover::Kind::QuickSettings => {
@@ -2438,11 +2612,6 @@ impl Shell {
                 let mut p = Popover::quick_settings(self.theme, glass, self.loader.clone(), quick);
                 p.set_media(media);
                 p.set_lists(self.wifi.as_ref(), self.bluetooth.as_ref());
-                p.set_max_height(popover::max_height(
-                    self.docks[k].dock.side,
-                    output_size.1,
-                    self.docks[k].dock.zone(),
-                ));
                 p
             }
             popover::Kind::Calendar => Popover::calendar(
@@ -2454,19 +2623,34 @@ impl Shell {
                 self.apps.calendar.is_some(),
             ),
         };
+        p.set_motion(self.animations());
+        p.set_max_height(popover::max_height(
+            self.docks[k].dock.side,
+            output_size.1,
+            self.docks[k].dock.zone(),
+        ));
         if kind == popover::Kind::Calendar {
             // The list, before the size is asked for.
             p.set_notes(self.note_items());
+            p.set_quick(popover::Quick {
+                do_not_disturb: self.do_not_disturb,
+                ..Default::default()
+            });
             self.listed = Some(self.center.revision());
+            self.open_events(ctl);
+        } else {
+            self.read_battery_time(ctl);
         }
+        self.popover_control = control;
+        self.popover_output = output_size;
         let size = p.size();
-        let mut spec = popover::spec(
+        let mut spec = popover::panel_spec(
             self.docks[k].dock.side,
             output_size,
             self.docks[k].size,
             control,
             size,
-            self.dock_unreserved(),
+            self.dock_unreserved(k),
         );
         spec.output = self.docks[k].output;
         let surface = ctl.create_layer(spec);
@@ -2476,6 +2660,8 @@ impl Shell {
             self.flush_dock(ctl);
         }
         self.popover = Some(p);
+        self.sync_lit(ctl);
+        self.ask_events();
         self.popover_surface = Some(surface);
         self.popover_size = size;
         self.blur(Some(surface), size, popover::RADIUS as u32, ctl);
@@ -2489,10 +2675,17 @@ impl Shell {
             self.blurred.remove(&surface);
             ctl.destroy(surface);
         }
+        self.popover_gone(ctl);
+    }
+
+    /// Quick settings or the clock panel is gone, closed here or by the compositor.
+    fn popover_gone(&mut self, ctl: &mut Ctl) {
+        self.panels.events = None;
         let kind = self.popover.take().map(|p| p.kind);
+        self.secure_input(ctl);
         let quick = kind == Some(popover::Kind::QuickSettings);
         if kind == Some(popover::Kind::Calendar) {
-            self.notes_seen = sash_ui::clock::epoch_now();
+            self.sync_lit(ctl);
         }
         if quick && let Some(slot) = self.docks.get_mut(self.popover_dock) {
             slot.dock.set_quick_open(false);
@@ -2516,6 +2709,21 @@ impl Shell {
         if size != self.popover_size {
             self.popover_size = size;
             ctl.resize(surface, size, 0);
+            // Beside a dock on a side its bottom edge stays, unless it grew too tall.
+            let k = self.popover_dock.min(self.docks.len() - 1);
+            let spec = popover::panel_spec(
+                self.docks[k].dock.side,
+                self.popover_output,
+                self.docks[k].size,
+                self.popover_control,
+                size,
+                self.dock_unreserved(k),
+            );
+            if self.docks[k].dock.side != dock::Side::Bottom
+                && let Some(margins) = spec.margins
+            {
+                ctl.set_margins(surface, margins);
+            }
         }
         for rect in damage.rects() {
             ctl.damage(surface, *rect);
@@ -2536,7 +2744,7 @@ impl Shell {
                 }
                 Request::KeepAwake(on) => {
                     if on {
-                        self.keep_awake = crate::power::KeepAwake::start();
+                        self.keep_awake = self.awake.and_then(|start| start());
                         ctl.timer(KEEP_AWAKE_TIMER, Duration::from_secs(1));
                     } else {
                         self.keep_awake = None;
@@ -2550,19 +2758,30 @@ impl Shell {
                     ctl.set_setting(DND_KEY, value);
                     self.set_dnd(on, ctl);
                 }
-                Request::Settings => {
+                Request::Settings(page) => {
                     self.close_popover(ctl);
-                    self.open_settings(ctl);
-                }
-                Request::OpenCalendar => {
-                    self.close_popover(ctl);
-                    if let Some(index) = self.apps.calendar {
-                        self.start_app(index, ctl);
+                    match page {
+                        Some(page) => self.open_settings_at(page, ctl),
+                        None => self.open_settings(ctl),
                     }
                 }
-                Request::Power(power) => {
+                Request::OpenCalendar(day) => {
                     self.close_popover(ctl);
-                    self.power(power, ctl);
+                    self.open_calendar_at(day, ctl);
+                }
+                Request::OpenNote(id) => self.open_note(id, ctl),
+                Request::MuteOutput(muted) => {
+                    if let (Some(system), Some(level)) = (&self.system, &mut self.audio.0) {
+                        system.send(SystemRequest::SetMute(Device::Output, muted));
+                        level.muted = muted;
+                        self.level_set = Some(Instant::now());
+                    }
+                }
+                Request::Output(id) => {
+                    if let Some(system) = &self.system {
+                        system.send(SystemRequest::SetDefault(id));
+                        self.stream_set = Some(Instant::now());
+                    }
                 }
                 Request::Close => self.close_popover(ctl),
                 Request::Dismiss(id) => self.dismiss_note(id, ctl),
@@ -2747,84 +2966,12 @@ impl Shell {
         }
     }
 
-    fn open_launcher(&mut self, from: Option<usize>, ctl: &mut Ctl) {
-        if self.launcher_open {
-            return;
-        }
-        let k = from
-            .unwrap_or_else(|| self.active_dock())
-            .min(self.docks.len() - 1);
-        self.launcher_dock = k;
-        // From a dock tile, on that dock's monitor; by its key, sash-wm's choice (the
-        // active monitor).
-        let output = from.and_then(|k| self.docks.get(k)).and_then(|d| d.output);
-        self.close_popover(ctl);
-        self.rescan_apps(ctl);
-        // Your picture may have changed with no word from AccountsService.
-        self.check_account_picture();
-        self.check_people();
-        // The recent files and their default apps, read now (the list changes while
-        // the launcher is closed); none read or shown while `privacy.recent_files` is
-        // off (owner, 2026-12-16).
-        let remember = self
-            .settings
-            .get("privacy.recent_files")
-            .is_none_or(|v| v != "off");
-        self.launcher.set_recent_shown(remember);
-        let files = self
-            .recent_files
-            .as_deref()
-            .filter(|_| remember)
-            .map(recent_files::load)
-            .unwrap_or_default();
-        let lists = if files.is_empty() {
-            Vec::new()
-        } else {
-            recent_files::mimeapps_lists()
-        };
-        let files = files
-            .into_iter()
-            .map(|f| {
-                let app = recent_files::default_app(&self.apps, &f.mime, &lists);
-                (f, app)
-            })
-            .collect();
-        self.launcher
-            .set_launched(self.recents.iter().map(|r| r.id.clone()).collect());
-        self.launcher.reset(&self.apps, files);
-        // Apps are dragged out only onto the desktop's items (none while they are off).
-        self.launcher.set_drag_out(self.desktop.is_some());
-        // Beside the dock: above a bottom dock, next to a side one (vertically centred).
-        let surface = ctl.create_layer(PanelSpec {
-            layer: Layer::Overlay,
-            anchor: edge(self.dock().side),
-            size: (launcher::WIDTH as u32, launcher::HEIGHT as u32),
-            exclusive_zone: 0,
-            // Beside the dock's zone (the usable area leaves it out, unless the dock
-            // hides by itself).
-            margin: launcher::MARGIN + self.dock_unreserved(),
-            margins: None,
-            namespace: "launcher".into(),
-            keyboard: Keyboard::Exclusive,
-            output,
-        });
-        ctl.dismiss_grab(surface);
-        self.launcher_surface = Some(surface);
-        self.launcher_open = true;
-        self.blur(
-            Some(surface),
-            (launcher::WIDTH as u32, launcher::HEIGHT as u32),
-            launcher::RADIUS as u32,
-            ctl,
-        );
-        self.refresh_dock(ctl);
-    }
-
     /// Reads the desktop files again when an applications folder changed (an app
     /// installed or removed, from Software or a package manager; owner, 2026-12-14,
     /// CLAUDE.md "Software"): when the launcher opens, and when a window of an app
-    /// with no entry appears. Indexes into the old list (the dock's order, an app's
-    /// menu) are mapped by desktop file id; not during a dock drag.
+    /// with no entry appears. Indexes into the old list (the dock's order, what the
+    /// launcher shows, files dragged over an app) are mapped by desktop file id; a menu
+    /// about apps closes. Not during a dock drag.
     fn rescan_apps(&mut self, ctl: &mut Ctl) {
         if self.drag.is_some() {
             return;
@@ -2834,35 +2981,28 @@ impl Shell {
         };
         if matches!(
             self.menu.as_ref().map(|m| &m.owner),
-            Some(Owner::DockApp(_) | Owner::LauncherApp(_))
+            Some(
+                Owner::DockApp(_)
+                    | Owner::AppsButton
+                    | Owner::LauncherApp(_)
+                    | Owner::LauncherFile(_)
+            )
         ) {
             self.close_menu(ctl);
         }
+        self.hide_peek(ctl);
         let old = std::mem::replace(&mut self.apps, apps);
         // An app was installed or removed: its icon files may be new (owner, 2026-12-20).
         self.loader.borrow_mut().refresh();
         let new = &self.apps;
         for slot in &mut self.docks {
-            slot.dock
-                .remap(|i| old.entries.get(i).and_then(|e| new.by_id(&e.id)));
+            slot.dock.remap(|i| new.moved(&old, i));
         }
-        self.refresh_dock(ctl);
-    }
-
-    fn close_launcher(&mut self, ctl: &mut Ctl) {
-        // Its menu goes first (a popup never outlives its parent).
-        if matches!(
-            self.menu.as_ref().map(|m| &m.owner),
-            Some(Owner::LauncherApp(_) | Owner::LauncherPower | Owner::LauncherAccount)
-        ) {
-            self.close_menu(ctl);
-        }
-        if let Some(surface) = self.launcher_surface.take() {
-            self.blurred.remove(&surface);
-            ctl.destroy(surface);
-        }
-        self.launcher_open = false;
-        self.launcher_hidden = false;
+        self.dock_apps_moved(&old, ctl);
+        self.count_waiting();
+        // Also while it is closed: it may be drawn again before it opens.
+        self.launcher.apps_changed(&old, &self.apps);
+        self.damage_launcher(ctl);
         self.refresh_dock(ctl);
     }
 
@@ -2883,11 +3023,10 @@ impl Shell {
     /// Starts app `index`'s desktop action `action` (the dock menu, mockup 52) with a
     /// token asked for with the dock.
     fn start_action(&mut self, index: usize, action: usize, ctl: &mut Ctl) {
-        if index >= self.apps.entries.len() {
+        let Some(id) = self.apps.entries.get(index).map(|e| e.id.clone()) else {
             return;
-        }
+        };
         self.next_tag += 1;
-        let id = self.apps.entries[index].id.clone();
         self.launches.insert(self.next_tag, (id, Some(action)));
         let surface = self.docks[self.menu_dock.min(self.docks.len() - 1)].surface;
         ctl.token(self.next_tag, surface);
@@ -2896,6 +3035,9 @@ impl Shell {
     /// Starts app `index` with a token asked for with `surface` (the launcher, the
     /// dock or the desktop).
     fn start_app_from(&mut self, index: usize, surface: Option<SurfaceId>, ctl: &mut Ctl) {
+        let Some(id) = self.apps.entries.get(index).map(|e| e.id.clone()) else {
+            return;
+        };
         if self.apps.is_built_in(index) {
             if self.apps.settings == Some(index) {
                 self.open_settings(ctl);
@@ -2914,17 +3056,13 @@ impl Shell {
             } else {
                 self.open_files(ctl);
             }
-            let id = self.apps.entries[index].id.clone();
-            recents::note(&mut self.recents, &id, recents::now());
-            self.save_recents();
+            self.note_start(&id);
             return;
         }
         self.next_tag += 1;
-        let id = self.apps.entries[index].id.clone();
         self.launches.insert(self.next_tag, (id.clone(), None));
         ctl.token(self.next_tag, surface);
-        recents::note(&mut self.recents, &id, recents::now());
-        self.save_recents();
+        self.note_start(&id);
     }
 
     /// Brings the Settings window forward, or asks sash-wm to start Settings (one
@@ -3127,77 +3265,6 @@ impl Shell {
         }
     }
 
-    /// What the launcher asked for.
-    fn launcher_requests(&mut self, requests: Vec<Request>, ctl: &mut Ctl) {
-        for request in requests {
-            match request {
-                Request::Launch(index) => {
-                    self.start_app(index, ctl);
-                    self.close_launcher(ctl);
-                }
-                Request::OpenFile(path, app) => {
-                    // A path that is not UTF-8 cannot go through the Exec field codes
-                    // (nor through sash-wm to the Text Editor, Gallery or Files).
-                    if let Some(path) = path.to_str() {
-                        if self.apps.text_editor == Some(app) && ctl.has_text_editor() {
-                            ctl.open_in_text_editor(path);
-                        } else if self.apps.gallery == Some(app) && ctl.has_gallery() {
-                            ctl.open_in_gallery(path);
-                        } else if self.apps.files_app == Some(app) && ctl.has_files() {
-                            // A recent folder whose default is Files.
-                            ctl.open_in_files(path);
-                        } else {
-                            apps::launch_with(&self.apps.entries[app], &[path], None);
-                        }
-                    }
-                    self.close_launcher(ctl);
-                }
-                Request::Power(power) => {
-                    if power == Power::Suspend {
-                        self.close_launcher(ctl);
-                    }
-                    self.power(power, ctl);
-                }
-                Request::AccountMenu(button) => self.open_account_menu(button, ctl),
-                Request::PowerMenu(button) => {
-                    if let Some(parent) = self.launcher_surface {
-                        let menu = Menu::for_power(self.theme, &self.loader);
-                        // Centred on an anchor as wide as the menu whose right edge is
-                        // the button's: their right edges line up.
-                        let anchor = Rect {
-                            x: button.right() - menu::POWER_WIDTH,
-                            y: button.y,
-                            w: menu::POWER_WIDTH,
-                            h: button.h,
-                        };
-                        self.open_menu(menu, parent, anchor, PopupSide::Above, ctl);
-                        self.launcher.set_power_open(true, &self.apps);
-                    }
-                }
-                Request::Close => self.close_launcher(ctl),
-                Request::Drag(index) => self.drag_from_launcher(index, ctl),
-                Request::Menu(index, anchor) => {
-                    if let Some(parent) = self.launcher_surface {
-                        let desktop = self.desktop.is_some();
-                        let has_window = self
-                            .windows
-                            .values()
-                            .any(|w| self.apps.for_app_id(&w.app_id) == Some(index));
-                        let menu = Menu::for_launcher_app(
-                            self.theme, &self.apps, index, desktop, has_window,
-                        );
-                        self.open_menu(menu, parent, anchor, PopupSide::Below, ctl);
-                    }
-                }
-            }
-        }
-        if let Some(surface) = self.launcher_surface {
-            for rect in self.launcher.ui.take_damage().rects() {
-                ctl.damage(surface, *rect);
-            }
-        }
-    }
-
     /// Sash's own app at `index`, if it is one.
     fn own_app(&self, index: usize) -> Option<OwnApp> {
         let a = &self.apps;
@@ -3260,9 +3327,9 @@ impl Shell {
         match self.own_app(index) {
             Some(app) if app != OwnApp::Settings && has_window => {
                 ctl.start_new(app);
-                let id = self.apps.entries[index].id.clone();
-                recents::note(&mut self.recents, &id, recents::now());
-                self.save_recents();
+                if let Some(id) = self.apps.entries.get(index).map(|e| e.id.clone()) {
+                    self.note_start(&id);
+                }
             }
             _ => self.start_app(index, ctl),
         }
@@ -3279,23 +3346,22 @@ impl Shell {
             }
             Item::Window(identifier) => ctl.activate(&identifier),
             Item::App(index) => {
-                let mine: Vec<&Win> = self
-                    .windows
-                    .values()
-                    .filter(|w| self.apps.for_app_id(&w.app_id) == Some(index))
-                    .collect();
+                let mine = self.windows_of(index);
+                if mine.len() > 1 {
+                    // Several: which one is asked.
+                    let k = self.dock_in_use.min(self.docks.len() - 1);
+                    let item = Item::App(index);
+                    let menu = self.windows_menu(k, index);
+                    if let Some(rect) = self.docks[k].dock.tile_rect(&item) {
+                        self.open_dock_menu(k, Some(Spot::Item(item)), rect, menu, ctl);
+                    }
+                    return;
+                }
                 let focused = mine.iter().find(|w| w.state & FOCUSED != 0);
-                // A window on the shown workspace wins over a more recent one on
-                // another (which sash-wm shows by switching; owner, 2026-12-16); with
-                // several monitors, shown on its own monitor (it is focused there).
-                let here = mine
-                    .iter()
-                    .filter(|w| self.window_shown(w))
-                    .max_by_key(|w| w.focused_at);
                 if let Some(w) = focused {
                     // Clicking the focused app minimizes its window.
                     ctl.minimize(&w.identifier.clone());
-                } else if let Some(w) = here.or_else(|| mine.iter().max_by_key(|w| w.focused_at)) {
+                } else if let Some(w) = mine.first() {
                     ctl.activate(&w.identifier.clone());
                 } else {
                     self.start_app(index, ctl);
@@ -3338,6 +3404,10 @@ impl App for Shell {
             if let Some(p) = &mut self.popover {
                 p.ui.draw(canvas);
             }
+        } else if let Some(ui) = self.peek_ui(surface) {
+            ui.draw(canvas);
+        } else if let Some(open) = self.submenu_at(surface) {
+            open.ui().draw(canvas);
         } else if let Some(ui) = self.tray_ui_of(surface) {
             ui.draw(canvas);
         } else if let Some(i) = self.banner_index(surface) {
@@ -3413,6 +3483,9 @@ impl App for Shell {
             || (Some(surface) == self.popover_surface
                 && self.popover.as_ref().is_some_and(|p| p.ui.animating()))
             || self.tray_animating(surface)
+            || self.peek_animating(surface)
+            || (Some(surface) == self.submenu_surface()
+                && self.submenu.as_ref().is_some_and(|s| s.animating()))
             || self
                 .banner_index(surface)
                 .is_some_and(|i| self.banners[i].banner.ui.animating())
@@ -3465,6 +3538,18 @@ impl App for Shell {
         }
         if let Some(ui) = self.tray_ui_of(surface) {
             for rect in View::frame(ui, now).rects() {
+                ctl.damage(surface, *rect);
+            }
+            return;
+        }
+        if let Some(ui) = self.peek_ui(surface) {
+            for rect in View::frame(ui, now).rects() {
+                ctl.damage(surface, *rect);
+            }
+            return;
+        }
+        if let Some(open) = self.submenu_at(surface) {
+            for rect in View::frame(open.ui(), now).rects() {
                 ctl.damage(surface, *rect);
             }
             return;
@@ -3855,6 +3940,14 @@ impl Shell {
                     if k == 0 {
                         self.place_tray_popup(ctl);
                     }
+                } else if let Some(open) = self.submenu_at(surface) {
+                    View::configure(open.ui(), size);
+                } else if let Some(ui) = self.peek_ui(surface) {
+                    View::configure(ui, size);
+                    let previews = self.peek_menu(surface).map(|m| m.previews());
+                    for (identifier, slot) in previews.unwrap_or_default() {
+                        ctl.set_menu_preview(surface, &identifier, slot);
+                    }
                 } else if let Some(ui) = self.tray_ui_of(surface) {
                     View::configure(ui, size);
                 } else if Some(surface) == self.popover_surface {
@@ -3872,13 +3965,15 @@ impl Shell {
                 } else if Some(surface) == self.launcher_surface {
                     // Hidden for its drag (1 x 1): its page keeps its size.
                     if !self.launcher_hidden {
-                        // A short output gives a shorter launcher: fewer grid rows.
-                        self.launcher.fit(size.1 as i32, &self.apps);
                         View::configure(&mut self.launcher.ui, size);
                     }
                 } else if let Some(i) = self.banner_index(surface) {
+                    let first = self.banners[i].pixels == (0, 0);
                     self.banners[i].pixels = size;
                     View::configure(&mut self.banners[i].banner.ui, size);
+                    if first {
+                        self.banner_drawn(i, ctl);
+                    }
                 } else if let Some(s) = self.osd.as_mut().filter(|s| s.surface == surface) {
                     View::configure(&mut s.osd.ui, size);
                 } else if let Some(s) = self.identify.iter_mut().find(|s| s.surface == surface) {
@@ -3911,8 +4006,15 @@ impl Shell {
                 {
                     // Another monitor's size (its popovers are placed by it).
                     self.output_sizes.insert(*output, size);
+                    // How long that monitor's dock may be.
+                    self.refresh_dock(ctl);
                 } else if Some(surface) == self.wallpaper_surface {
+                    let new = self.wallpaper_size != size;
                     self.wallpaper_size = size;
+                    if new {
+                        // How long the dock may be.
+                        self.refresh_dock(ctl);
+                    }
                     let px = sash_ui::app::buffer_size(size, ctl.scale(surface));
                     // A configure at the same size keeps the decoded picture (and the
                     // lock glass made from it); a new size is decoded on the worker
@@ -3923,15 +4025,14 @@ impl Shell {
                 }
             }
             Event::Closed { surface } => {
+                if Some(surface) == self.submenu_surface() {
+                    self.close_submenu(ctl);
+                }
                 if Some(surface) == self.menu_surface {
                     // Dismissed by the compositor (a press outside it).
-                    let power = self.power_menu_open() || self.account_menu_open();
-                    self.menu_surface = None;
-                    self.menu = None;
-                    if power {
-                        self.power_menu_closed(ctl);
-                    }
+                    self.close_menu(ctl);
                 }
+                self.peek_closed(surface, ctl);
                 if let Some(k) = self.dock_index(surface) {
                     self.docks[k].surface = None;
                 }
@@ -3972,24 +4073,11 @@ impl Shell {
                 }
                 if Some(surface) == self.launcher_surface {
                     self.launcher_surface = None;
-                    self.launcher_open = false;
-                    self.launcher_hidden = false;
+                    self.launcher_gone(ctl);
                 }
                 if Some(surface) == self.popover_surface {
                     self.popover_surface = None;
-                    let quick = self
-                        .popover
-                        .take()
-                        .is_some_and(|p| p.kind == popover::Kind::QuickSettings);
-                    if quick && let Some(slot) = self.docks.get_mut(self.popover_dock) {
-                        slot.dock.set_quick_open(false);
-                        self.flush_dock(ctl);
-                    }
-                    if quick && let Some(system) = &self.system {
-                        system.send(SystemRequest::Wifi(WifiRequest::Watch(false)));
-                        system.send(SystemRequest::Bluetooth(BluetoothRequest::Watch(false)));
-                        system.send(SystemRequest::WatchStreams(false));
-                    }
+                    self.popover_gone(ctl);
                 }
                 self.tray_surface_closed(surface, ctl);
                 self.log_out_closed(surface);
@@ -4040,6 +4128,7 @@ impl Shell {
                         if self.launcher_open {
                             self.close_launcher(ctl);
                         }
+                        self.dock_pressed_beside_panel(k, &input, ctl);
                     }
                     if let Input::Pointer(
                         Pointer::Press { x, y } | Pointer::Menu { x, y } | Pointer::Middle { x, y },
@@ -4047,6 +4136,25 @@ impl Shell {
                     {
                         self.dock_pressed_beside_tray(x, y, ctl);
                     }
+                    let key = matches!(input, Input::Key(_));
+                    let input = match input {
+                        Input::Key(key) if self.dock_keys == Some(k) => {
+                            match self.dock_key(k, key, ctl) {
+                                Some(key) => Input::Key(key),
+                                None => return,
+                            }
+                        }
+                        Input::Pointer(p) if !self.peek_input(k, &p, ctl) => return,
+                        input => input,
+                    };
+                    let between = match input {
+                        Input::Pointer(Pointer::Menu { x, y })
+                            if self.docks[k].dock.spot_at(x, y).is_none() =>
+                        {
+                            Some(Rect::new(x as i32, y as i32, 1, 1))
+                        }
+                        _ => None,
+                    };
                     let input = if k == 0 {
                         self.tray_input(input, false, ctl)
                     } else {
@@ -4066,7 +4174,7 @@ impl Shell {
                         match event {
                             DockEvent::Activated(item) if shift_click => self.new_window(item, ctl),
                             DockEvent::Activated(item) => self.activate(item, ctl),
-                            DockEvent::Menu(item, rect) => self.dock_menu(item, rect, ctl),
+                            DockEvent::Menu(spot, rect) => self.dock_menu(Some(spot), rect, ctl),
                             DockEvent::QuickSettings(rect) => {
                                 self.toggle_popover(popover::Kind::QuickSettings, rect, ctl)
                             }
@@ -4075,7 +4183,6 @@ impl Shell {
                             }
                             DockEvent::Tray(key) => self.tray_click(key, ctl),
                             DockEvent::TrayMore => self.toggle_tray_popup(ctl),
-                            DockEvent::TrayMenu(key) => self.tray_menu_asked(key, false, ctl),
                             DockEvent::Workspace(index) => {
                                 // This dock's monitor's workspace.
                                 match self.docks[k].output {
@@ -4087,13 +4194,29 @@ impl Shell {
                             }
                             DockEvent::Sharing(rect) => self.sharing_menu(rect, ctl),
                         }
+                        // Used by the keyboard: it goes back, unless a menu has it.
+                        if key && !self.dock_menu_waits(k) && !self.tray_menu_asked_for() {
+                            self.end_dock_keys(ctl);
+                        }
+                    }
+                    if let Some(rect) = between {
+                        // Between things: the dock's own menu.
+                        self.dock_menu(None, rect, ctl);
                     }
                 } else if Some(surface) == self.menu_surface {
                     let Some(menu) = &mut self.menu else {
                         return;
                     };
+                    let let_go = matches!(
+                        input,
+                        Input::Key(_) | Input::Pointer(Pointer::Release { .. } | Pointer::Leave)
+                    );
+                    let escape = matches!(input, Input::Key(Key::Escape));
+                    let into = matches!(input, Input::Key(Key::Right))
+                        .then(|| menu.focused_submenu())
+                        .flatten();
                     let delete = matches!(input, Input::Key(Key::Delete)) && menu.delete_key();
-                    if !delete {
+                    if !delete && into.is_none() {
                         let damage = View::input(&mut menu.ui, input, now);
                         for rect in damage.rects() {
                             ctl.damage(surface, *rect);
@@ -4101,15 +4224,32 @@ impl Shell {
                     }
                     // The close chip shows on the row under the pointer or the ring.
                     menu.sync_chips(now);
+                    let owner = menu.owner.clone();
+                    let outcome = menu.take();
                     for rect in menu.ui.take_damage().rects() {
                         ctl.damage(surface, *rect);
                     }
-                    let owner = menu.owner.clone();
-                    let outcome = menu.take();
+                    let from_dock = self.dock_menu_open.is_some();
+                    if outcome.actions.contains(&Action::CopyClock) {
+                        self.copy_clock(ctl);
+                    }
                     if outcome.close {
                         self.close_menu(ctl);
+                        if from_dock && !escape {
+                            self.end_dock_keys(ctl);
+                        }
                     }
                     self.menu_actions(outcome.actions, owner, now, ctl);
+                    if let Some(row) = outcome.open.or(into) {
+                        self.toggle_submenu(row, ctl);
+                    }
+                    if let_go {
+                        self.send_icon_size(ctl);
+                    }
+                } else if Some(surface) == self.submenu_surface() {
+                    self.submenu_input(input, now, ctl);
+                } else if self.peek_surface() == Some(surface) {
+                    self.peek_panel_input(input, now, ctl);
                 } else if Some(surface) == self.tray_popup_surface() {
                     self.tray_popup_input(input, now, ctl);
                 } else if Some(surface) == self.popover_surface {
@@ -4122,6 +4262,8 @@ impl Shell {
                     }
                     let requests = p.handle();
                     self.popover_requests(requests, ctl);
+                    self.ask_events();
+                    self.secure_input(ctl);
                 } else if let Some(i) = self.banner_index(surface) {
                     self.banner_input(i, input, now, ctl);
                 } else if Some(surface) == self.osd_surface() {
@@ -4169,6 +4311,9 @@ impl Shell {
             Event::KeyboardFocus { surface, focused } => {
                 if Some(surface) == self.wallpaper_surface {
                     self.desktop_keyboard(focused, ctl);
+                }
+                if let Some(k) = self.dock_index(surface) {
+                    self.dock_keyboard(k, focused, ctl);
                 }
             }
             Event::Outputs(list) => self.outputs_changed(list, ctl),
@@ -4315,7 +4460,16 @@ impl Shell {
                         }
                     }
                     ShellEvent::MenuPreviewPlaced { identifier, rect } => {
-                        if let (Some(menu), Some(surface)) = (&mut self.menu, self.menu_surface)
+                        if let Some(surface) = self.peek_surface()
+                            && let Some(menu) = self.peek_menu(surface)
+                        {
+                            if menu.placed(&identifier, rect) {
+                                for rect in menu.ui.take_damage().rects() {
+                                    ctl.damage(surface, *rect);
+                                }
+                            }
+                        } else if let (Some(menu), Some(surface)) =
+                            (&mut self.menu, self.menu_surface)
                             && menu.placed(&identifier, rect)
                         {
                             for rect in menu.ui.take_damage().rects() {
@@ -4325,6 +4479,7 @@ impl Shell {
                     }
                     ShellEvent::WindowClosed { window } => {
                         self.windows.remove(&window);
+                        self.sync_peek(ctl);
                         self.log_out_progress(ctl);
                         self.refresh_note_hold(ctl);
                     }
@@ -4358,6 +4513,7 @@ impl Shell {
                         self.emoji_show(display, way, at, ctl)
                     }
                     ShellEvent::EmojiHide => self.emoji_hide(ctl),
+                    ShellEvent::FocusDock { display } => self.focus_dock(display, ctl),
                     ShellEvent::EmojiKey(input, modifiers) => {
                         self.emoji_input(input, modifiers, ctl)
                     }
@@ -4395,7 +4551,7 @@ impl Shell {
                 if self.tray_token(tag, Some(token.clone())) {
                     return;
                 }
-                if self.desktop_token(tag, &token) {
+                if self.desktop_token(tag, &token) || self.drop_token(tag, Some(&token)) {
                     return;
                 }
                 if let Some((id, action)) = self.launches.remove(&tag)
@@ -4414,6 +4570,14 @@ impl Shell {
             Event::Timer { tag, .. } => {
                 if tag == CLOCK_TIMER {
                     self.tick(ctl);
+                }
+                if tag == FIRST_WALLPAPER_TIMER {
+                    self.end_wallpaper_wait(ctl);
+                }
+                if tag == STARTUP_APPS_TIMER
+                    && let Some(start) = self.startup_apps.take()
+                {
+                    start();
                 }
                 if tag == LOOK_TIMER {
                     self.share_login_look();
@@ -4439,6 +4603,12 @@ impl Shell {
                 if tag == NOTIFY_TIMER {
                     self.notify_timer(ctl);
                 }
+                if tag == NOTIFY_SONG {
+                    self.song_notes_due(ctl);
+                }
+                if tag == NOTIFY_SOUND {
+                    self.sound_due();
+                }
                 if tag == NOTIFY_SLIDE {
                     self.slide_banners(ctl);
                 }
@@ -4455,6 +4625,19 @@ impl Shell {
                     self.chooser_token(tag, None, ctl);
                     self.token_waited(tag, ctl);
                     self.tray_token(tag, None);
+                    self.drop_token(tag, None);
+                }
+                if tag == dock_input::PEEK_TIMER {
+                    self.peek_timer(ctl);
+                }
+                if tag == dock_input::DROP_TIMER {
+                    self.dock_drop_timer(ctl);
+                }
+                if tag == dock_menus::DOCK_KEYS_TIMER {
+                    self.dock_keys_checked(ctl);
+                }
+                if tag == dock_menus::DOCK_MENU_TIMER {
+                    self.waiting_menu(None, ctl);
                 }
                 if tag == lock::LOCK_IDLE_TIMER {
                     self.lock_idle_timer(ctl);
@@ -4523,11 +4706,24 @@ impl Shell {
                 self.tray_dropped(surface, (x, y), ctl);
             }
             Event::DragEnded { .. } if self.tray_dragging() => self.tray_drag_ended(ctl),
+            Event::DragOver { surface, x, y }
+                if self.launcher_drag.is_none()
+                    && let Some(k) = self.dock_index(surface) =>
+            {
+                self.dock_drag_over(k, x, y, ctl);
+            }
+            Event::Dropped { surface, data, .. }
+                if self.launcher_drag.is_none() && self.dock_index(surface).is_some() =>
+            {
+                self.dock_dropped(data, ctl);
+            }
             Event::DragOver { surface, x, y } => {
+                self.dock_drag_left(ctl);
                 self.launcher_drag_seen(ctl);
                 self.desktop_drag_over(surface, x, y, ctl);
             }
             Event::DragLeft { .. } => {
+                self.dock_drag_left(ctl);
                 self.launcher_drag_seen(ctl);
                 self.desktop_drag_left(ctl);
             }
@@ -4546,6 +4742,7 @@ impl Shell {
                 }
             }
             Event::DragEnded { .. } => {
+                self.dock_drag_left(ctl);
                 self.launcher_drag_seen(ctl);
                 self.launcher_drag_ended(ctl);
                 self.desktop_drag_ended(ctl);
@@ -4557,8 +4754,14 @@ impl Shell {
                 if tag == lights::LIGHTS_WAKE {
                     self.lights_arrived(ctl);
                 }
+                if tag == panels::PANEL_WAKE {
+                    self.panels_arrived(ctl);
+                }
                 if tag == NOTIFY_WAKE {
                     self.notifications_arrived(ctl);
+                }
+                if tag == dock_menus::DOCK_WAKE {
+                    self.places_arrived(ctl);
                 }
                 if tag == TRAY_WAKE {
                     self.tray_arrived(ctl);
@@ -4604,6 +4807,9 @@ impl Shell {
                 }
                 if tag == KEYBOARD_MONITOR_WAKE {
                     self.screen_reader_keys(ctl);
+                }
+                if tag == launch::FIND_WAKE {
+                    self.launcher_answers(ctl);
                 }
                 if tag == WALLPAPER_WAKE {
                     self.wallpaper_arrived(ctl);

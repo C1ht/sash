@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Software's protocol, sash_software_v1 (owner, 2026-12-16; CLAUDE.md, "Software"):
-//! Settings opens Software at its Updates or at one app's page through sash-wm, as the
+//! Settings, and the shell (owner, 2026-12-23: the launcher's row for an app of the
+//! store), open Software at its Updates or at one app's page through sash-wm, as the
 //! shell opens folders in Files. sash-wm starts Software (from the fixed list, with its
 //! own role) when it is not running, keeps the places until it binds, passes them on
 //! and brings its window forward. A place may name an app the user has: never logged
@@ -41,11 +42,11 @@ pub fn advertise(display: &DisplayHandle) {
     display.create_global::<Sash, SashSoftwareV1, ()>(1, ());
 }
 
-/// Settings sends; Software receives; nobody else sees the global.
+/// Settings and the shell send; Software receives; nobody else sees the global.
 fn may_bind(client: &Client) -> bool {
     matches!(
         crate::trust::role_of(client),
-        Some(Role::Settings | Role::Software)
+        Some(Role::Settings | Role::Shell | Role::Software)
     )
 }
 
@@ -126,10 +127,16 @@ impl Dispatch<SashSoftwareV1, ()> for Sash {
         _data_init: &mut DataInit<'_, Self>,
     ) {
         use sash_software_v1::Request;
-        let sender = crate::trust::role_of(client) == Some(Role::Settings);
+        let sender = matches!(
+            crate::trust::role_of(client),
+            Some(Role::Settings | Role::Shell)
+        );
         match request {
             Request::Destroy => {}
             _ if !sender => tracing::debug!("a Software request from Software: ignored"),
+            _ if state.session_lock.active() => {
+                tracing::debug!("a place for Software refused: locked");
+            }
             Request::Open { place } if valid_place(&place) => state.open_in_software(place),
             Request::Open { .. } => tracing::debug!("a place for Software refused"),
         }

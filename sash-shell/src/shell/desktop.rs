@@ -158,8 +158,6 @@ impl Shell {
             dragging: false,
         });
         ctl.set_keyboard(wallpaper, Keyboard::OnDemand);
-        // Files from other apps, and apps dragged out of the launcher.
-        ctl.accept_drops(DROPS);
         let size = (self.wallpaper_size.0 as i32, self.wallpaper_size.1 as i32);
         if let Some(d) = &mut self.desktop
             && size.0 > 0
@@ -233,8 +231,7 @@ impl Shell {
                     _ => self.open_files(ctl),
                 }
             }
-            // Settings cannot be asked for a page yet: it opens where it was.
-            Request::Wallpaper => self.open_settings(ctl),
+            Request::Wallpaper => self.open_settings_at("wallpaper", ctl),
         }
     }
 
@@ -339,7 +336,8 @@ impl Shell {
             return;
         };
         let rows = d.desktop.menu_rows(items, &self.apps, true);
-        let mut menu = Menu::for_desktop(self.theme, &self.apps, rows);
+        let mut menu = Menu::for_desktop(self.theme, &self.loader, &self.apps, rows);
+        menu.set_glass(self.glass() && ctl.has_blur());
         self.close_menu(ctl);
         let (w, h) = menu.size();
         let (sw, sh) = (self.wallpaper_size.0 as i32, self.wallpaper_size.1 as i32);
@@ -362,6 +360,7 @@ impl Shell {
             output: None,
         });
         ctl.dismiss_grab(surface);
+        self.blur(Some(surface), (w, h), crate::look::MENU_RADIUS as u32, ctl);
         self.menu = Some(menu);
         self.menu_surface = Some(surface);
     }
@@ -433,10 +432,11 @@ impl Shell {
             return;
         };
         // Its menu goes first (a popup never outlives its parent's place).
-        if matches!(
-            self.menu.as_ref().map(|m| &m.owner),
-            Some(Owner::LauncherApp(_) | Owner::LauncherPower | Owner::LauncherAccount)
-        ) {
+        if self
+            .menu
+            .as_ref()
+            .is_some_and(|m| super::launch::of_launcher(&m.owner))
+        {
             self.close_menu(ctl);
         }
         self.launcher_hidden = true;

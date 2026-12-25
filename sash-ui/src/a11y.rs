@@ -298,7 +298,8 @@ pub fn plan(request: &ActionRequest, name: &Text, parts: &[Part<'_>]) -> Option<
             let to = v.round().clamp(0.0, f64::from(s.stops - 1)) as i64;
             let by = to - i64::from(s.value);
             let key = if by > 0 { Key::Right } else { Key::Left };
-            let keys = vec![key; (by.unsigned_abs() as usize).min(MAX_KEYS)];
+            let steps = by.unsigned_abs() as usize / usize::from(s.step.max(1));
+            let keys = vec![key; steps.min(MAX_KEYS)];
             Some(plan(true, false, keys))
         }
         _ => None,
@@ -644,7 +645,7 @@ impl Builder<'_> {
                 out.set_numeric_value(f64::from(s.value));
                 out.set_min_numeric_value(0.0);
                 out.set_max_numeric_value(f64::from(s.stops - 1));
-                out.set_numeric_value_step(1.0);
+                out.set_numeric_value_step(f64::from(s.step));
                 if tree.is_focusable(id) {
                     out.add_action(AxAction::Increment);
                     out.add_action(AxAction::Decrement);

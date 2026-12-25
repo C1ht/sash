@@ -106,7 +106,7 @@ impl Shell {
 
     /// The monitor the docks after the first are not on: the primary (else the first
     /// output told).
-    fn main_output(&self) -> Option<OutputId> {
+    pub(super) fn main_output(&self) -> Option<OutputId> {
         self.outputs
             .iter()
             .find(|o| o.primary)
@@ -224,15 +224,6 @@ impl Shell {
         )
     }
 
-    /// Whether window `identifier` is shown on its monitor's shown workspace (one
-    /// monitor: on the shown workspace).
-    pub(super) fn window_shown(&self, w: &crate::dock::Win) -> bool {
-        match self.shown_windows() {
-            Some(shown) => shown.contains(&w.identifier),
-            None => w.workspace == self.docks[0].dock.active_workspace(),
-        }
-    }
-
     /// A dock for every output but the primary (made at once once the shell started),
     /// and none for outputs that are gone. The primary's dock stays where it is.
     pub(super) fn sync_docks(&mut self, ctl: &mut Ctl) {
@@ -311,7 +302,7 @@ impl Shell {
             }
             let side = self.side_for_output(Some(output));
             let first = &self.docks[0].dock;
-            let mut dock = first.remade(side, first.icon());
+            let mut dock = first.remade(side, first.icon_wanted());
             dock.set_tray_shown(false);
             dock.set_quick_open(false);
             if let Some((count, active)) = self.output_workspaces.get(&output) {
@@ -388,7 +379,7 @@ impl Shell {
                 self.blurred.remove(&surface);
                 ctl.destroy(surface);
             }
-            let icon = slot.dock.icon();
+            let icon = slot.dock.icon_wanted();
             slot.dock = slot.dock.remade(sides[k], icon);
             slot.size = (0, 0);
         }

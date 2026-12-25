@@ -203,7 +203,7 @@ impl Transaction {
     /// Starts `service` for `user` on `tty`.
     pub fn start(service: &str, user: &str, tty: &str, talk: Shared) -> Result<Self, i32> {
         let c = |s: &str| CString::new(s).map_err(|_| SYSTEM_ERR);
-        let (service, user, tty) = (c(service)?, c(user)?, c(tty)?);
+        let (service, user) = (c(service)?, c(user)?);
         let talk = Box::new(talk);
         let conv = Conv {
             conv: converse,
@@ -221,13 +221,21 @@ impl Transaction {
             _talk: talk,
             last: SUCCESS,
         };
-        // SAFETY: a started handle and a valid string, which PAM copies.
-        this.last = unsafe { pam_set_item(this.handle, ITEM_TTY, tty.as_ptr().cast()) };
-        if this.last == SUCCESS {
-            Ok(this)
-        } else {
-            Err(this.last)
+        match this.set_tty(tty) {
+            SUCCESS => Ok(this),
+            code => Err(code),
         }
+    }
+
+    /// The terminal the modules are told. logind makes no session when it is another one
+    /// than XDG_VTNR says.
+    pub fn set_tty(&mut self, tty: &str) -> i32 {
+        let Ok(tty) = CString::new(tty) else {
+            return SYSTEM_ERR;
+        };
+        // SAFETY: a started handle and a valid string, which PAM copies.
+        self.last = unsafe { pam_set_item(self.handle, ITEM_TTY, tty.as_ptr().cast()) };
+        self.last
     }
 
     fn call(&mut self, f: unsafe extern "C" fn(*mut Handle, c_int) -> c_int, flags: c_int) -> i32 {

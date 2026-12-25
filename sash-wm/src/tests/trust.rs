@@ -14,6 +14,9 @@ use std::{
 };
 
 use wayland_client::Connection;
+use wayland_protocols_wlr::layer_shell::v1::client::{
+    zwlr_layer_shell_v1::Layer, zwlr_layer_surface_v1::KeyboardInteractivity,
+};
 
 use smithay::backend::input::ButtonState;
 
@@ -210,6 +213,27 @@ fn helper_process() {
             let _ = stream.read(&mut [0; 1]);
             std::process::exit(1);
         }
+        // The same, accepted: draws its screen, waits for a word on the daemon's socket,
+        // and ends with 0. Lists whether it was told that its picture stays.
+        "greeter-accepted" => {
+            use std::io::Read;
+            let mut client = from_env();
+            let fd: i32 = std::env::var(crate::greeter::DAEMON_FD)
+                .expect("fd")
+                .parse()
+                .expect("fd");
+            // Safety: as above.
+            let mut stream = unsafe { UnixStream::from_raw_fd(fd) };
+            client.map_layer(&super::client::layer::LayerSpec::centered(
+                Layer::Overlay,
+                (200, 100),
+                KeyboardInteractivity::Exclusive,
+            ));
+            let stay = std::env::var(crate::greeter::STAY_ENV).unwrap_or_default();
+            std::fs::write(&out, format!("stay={stay}\nend\n")).expect("write");
+            let _ = stream.read(&mut [0; 1]);
+            std::process::exit(0);
+        }
         // Another program: lists the descriptors it got and the variable.
         "descriptors" => {
             let mut file = std::fs::File::create(&out).expect("helper output");
@@ -220,6 +244,11 @@ fn helper_process() {
             }
             if std::env::var_os(crate::greeter::DAEMON_FD).is_some() {
                 writeln!(file, "variable").expect("write");
+            }
+            for name in [crate::greeter::STAY_ENV, crate::handover::HANDOVER_FD] {
+                if std::env::var_os(name).is_some() {
+                    writeln!(file, "{name}").expect("write");
+                }
             }
             writeln!(file, "end").expect("write");
         }
@@ -234,6 +263,46 @@ fn helper_process() {
                 "the variable is gone"
             );
             assert!(take_daemon_socket(greeter).expect("unset").is_none());
+            std::fs::write(&out, "end\n").expect("write");
+        }
+        // sash-wm's own start with a handover: the pipe is taken, and a program started
+        // then (`descriptors`) gets neither it nor the variable.
+        "take-handover" => {
+            use std::os::fd::AsRawFd;
+            let name = crate::handover::HANDOVER_FD;
+            let number: i32 = std::env::var(name).expect("fd").parse().expect("fd");
+            let mut handover = crate::handover::take().expect("a pipe").expect("named");
+            assert!(std::env::var_os(name).is_none(), "the variable is gone");
+            assert!(crate::handover::take().expect("unset").is_none());
+            // Safety: only looked at.
+            let fd = unsafe { std::os::fd::BorrowedFd::borrow_raw(number) };
+            let pipe =
+                std::fs::read_link(format!("/proc/self/fd/{}", fd.as_raw_fd())).expect("the pipe");
+            let mut child = Command::new(std::env::current_exe().expect("exe"));
+            child
+                .args(std::env::args_os().skip(1).collect::<Vec<OsString>>())
+                .env("SASH_TRUST_HELPER", "descriptors")
+                .env("SASH_TRUST_OUT", &out);
+            assert!(child.status().expect("child").success());
+            let list = std::fs::read_to_string(&out).expect("the list");
+            assert!(!list.contains(&pipe.display().to_string()), "{list}");
+            assert!(!list.contains(name), "{list}");
+            handover.ready();
+            handover.shown();
+        }
+        // The same with something that is not the write end of a pipe: refused, and the
+        // variable gone all the same.
+        "refuse-handover" => {
+            assert!(crate::handover::take().is_err());
+            assert!(std::env::var_os(crate::handover::HANDOVER_FD).is_none());
+            std::fs::write(&out, "end\n").expect("write");
+        }
+        "take-stay-greeter" | "take-stay-session" => {
+            use crate::greeter::{STAY_ENV, take_stay};
+            let greeter = mode == "take-stay-greeter";
+            assert_eq!(take_stay(greeter), greeter);
+            assert!(std::env::var_os(STAY_ENV).is_none());
+            assert!(!take_stay(greeter), "gone");
             std::fs::write(&out, "end\n").expect("write");
         }
         other => panic!("unknown helper mode {other}"),
@@ -535,60 +604,12 @@ fn a_privileged_clients_own_descriptor_never_becomes_a_connection() {
     });
 }
 
-/// The executable cargo's JSON messages report for the binary target `name`.
-fn built_executable(messages: &str, name: &str) -> Option<std::path::PathBuf> {
-    let target = format!("\"name\":\"{name}\"");
-    let line = messages
-        .lines()
-        .rfind(|l| l.contains("\"reason\":\"compiler-artifact\"") && l.contains(&target))?;
-    let start = line.find("\"executable\":\"")? + "\"executable\":\"".len();
-    let mut path = String::new();
-    let mut chars = line[start..].chars();
-    while let Some(c) = chars.next() {
-        match c {
-            '"' => return Some(path.into()),
-            '\\' => path.push(chars.next()?),
-            c => path.push(c),
-        }
-    }
-    None
-}
-
-/// The shell binary for this profile, built now; cargo says where it put it (the
-/// directory layout differs between cargo versions).
-fn shell_binary() -> PathBuf {
-    let release = !cfg!(debug_assertions);
-    let mut build = Command::new(env!("CARGO"));
-    build
-        .args([
-            "build",
-            "-q",
-            "-p",
-            "sash-shell",
-            "--bin",
-            "sash-shell",
-            "--message-format=json",
-            "--manifest-path",
-        ])
-        .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/../Cargo.toml"));
-    if release {
-        build.arg("--release");
-    }
-    let output = build.output().expect("cargo build");
-    assert!(output.status.success(), "sash-shell builds");
-    let shell = built_executable(&String::from_utf8_lossy(&output.stdout), "sash-shell")
-        .expect("cargo reports the sash-shell executable");
-    assert!(shell.exists(), "{shell:?}");
-    shell
-}
-
 /// Startup apps (owner, 2026-12-13): the real shell started with SASH_LOGIN=1 starts
 /// the enabled autostart entries, unprivileged; one turned off, one for another
 /// desktop and one hidden by the user's override never start. Every folder is a
 /// scratch one (never the owner's ~/.config or /etc/xdg).
 #[test]
 fn the_real_shell_starts_the_autostart_entries_at_login_unprivileged() {
-    let shell = shell_binary();
     let exe = std::env::current_exe().expect("the test binary");
     let dir = Scratch::new();
     let mut harness = process_harness();
@@ -597,7 +618,6 @@ fn the_real_shell_starts_the_autostart_entries_at_login_unprivileged() {
     let system = dir.file("etc/autostart");
     std::fs::create_dir_all(&user).expect("user autostart");
     std::fs::create_dir_all(&system).expect("system autostart");
-    std::fs::create_dir_all(dir.file("home")).expect("home");
     use std::os::unix::fs::PermissionsExt;
     let script = |name: &str, mode: &str, target: &Path| {
         let path = dir.file(name);
@@ -647,32 +667,10 @@ fn the_real_shell_starts_the_autostart_entries_at_login_unprivileged() {
     )
     .expect("override");
 
-    let mut command = Command::new(&shell);
+    let mut command = super::sealed::shell(&dir, &harness);
     command
-        .env_clear()
-        .env("HOME", dir.file("home"))
-        .env("XDG_CONFIG_HOME", dir.file("config"))
         .env("XDG_CONFIG_DIRS", dir.file("etc"))
-        .env("XDG_DATA_HOME", dir.file("no-data-home"))
-        .env("XDG_DATA_DIRS", dir.file("no-data"))
-        .env("PATH", "/usr/bin:/bin")
-        .env(crate::shell_process::LOGIN_VARIABLE, "1")
-        .env(
-            "XDG_RUNTIME_DIR",
-            std::env::var_os("XDG_RUNTIME_DIR").expect("XDG_RUNTIME_DIR"),
-        )
-        // Never the owner's session bus (see the test above).
-        .env(
-            "DBUS_SESSION_BUS_ADDRESS",
-            format!("unix:path={}", dir.file("no-bus").display()),
-        )
-        // Nor the owner's system bus (UDisks2, NetworkManager, BlueZ).
-        .env(
-            "DBUS_SYSTEM_BUS_ADDRESS",
-            format!("unix:path={}", dir.file("no-bus").display()),
-        )
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
+        .env(crate::shell_process::LOGIN_VARIABLE, "1");
     let pid = harness
         .server
         .state
@@ -710,7 +708,6 @@ fn the_real_shell_starts_the_autostart_entries_at_login_unprivileged() {
 /// gets none of them: the environment is cleaned and the socket is close-on-exec.
 #[test]
 fn the_real_shell_gets_privilege_and_the_apps_it_starts_do_not() {
-    let shell = shell_binary();
     let exe = std::env::current_exe().expect("the test binary");
 
     let dir = Scratch::new();
@@ -719,7 +716,6 @@ fn the_real_shell_gets_privilege_and_the_apps_it_starts_do_not() {
     // The terminal entry runs a script that starts this binary's helper in "child"
     // mode (the shell gives apps a clean environment, so the script sets the helper's
     // variables itself).
-    std::fs::create_dir_all(dir.file("home")).expect("home");
     let apps = dir.file("data/applications");
     std::fs::create_dir_all(&apps).expect("applications dir");
     let script = dir.file("child.sh");
@@ -745,32 +741,8 @@ fn the_real_shell_gets_privilege_and_the_apps_it_starts_do_not() {
     )
     .expect("entry");
 
-    let mut command = Command::new(&shell);
-    command
-        .env_clear()
-        .env("HOME", dir.file("home"))
-        .env("XDG_DATA_HOME", dir.file("no-data-home"))
-        .env("XDG_DATA_DIRS", dir.file("data"))
-        .env("PATH", "/usr/bin:/bin")
-        // As sash-wm's clean environment keeps it: the socket lives there.
-        .env(
-            "XDG_RUNTIME_DIR",
-            std::env::var_os("XDG_RUNTIME_DIR").expect("XDG_RUNTIME_DIR"),
-        )
-        // Never the owner's session bus: the shell would become its notification
-        // server (CLAUDE.md, "Notifications") and its portal backend. A bus that does
-        // not exist.
-        .env(
-            "DBUS_SESSION_BUS_ADDRESS",
-            format!("unix:path={}", dir.file("no-bus").display()),
-        )
-        // Nor the owner's system bus (UDisks2, NetworkManager, BlueZ).
-        .env(
-            "DBUS_SYSTEM_BUS_ADDRESS",
-            format!("unix:path={}", dir.file("no-bus").display()),
-        )
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
+    let mut command = super::sealed::shell(&dir, &harness);
+    command.env("XDG_DATA_DIRS", dir.file("data"));
     let pid = harness
         .server
         .state
@@ -857,38 +829,9 @@ fn a_real_greeter_exiting_with_0_ends_greeter_mode() {
 #[test]
 fn the_real_shell_exits_when_its_program_is_replaced() {
     use std::os::unix::fs::PermissionsExt;
-    let built = shell_binary();
     let dir = Scratch::new();
-    let bin = dir.file("bin");
-    std::fs::create_dir_all(&bin).expect("bin");
-    std::fs::create_dir_all(dir.file("home")).expect("home");
-    let program = bin.join("sash-shell");
-    std::fs::copy(&built, &program).expect("copy the shell");
-    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).expect("chmod");
     let mut harness = process_harness();
-    let mut command = Command::new(&program);
-    command
-        .env_clear()
-        .env("HOME", dir.file("home"))
-        .env("XDG_DATA_HOME", dir.file("no-data-home"))
-        .env("XDG_DATA_DIRS", dir.file("no-data"))
-        .env("XDG_CONFIG_HOME", dir.file("config"))
-        .env("PATH", "/usr/bin:/bin")
-        .env(
-            "XDG_RUNTIME_DIR",
-            std::env::var_os("XDG_RUNTIME_DIR").expect("XDG_RUNTIME_DIR"),
-        )
-        // Never the owner's buses (see the tests above).
-        .env(
-            "DBUS_SESSION_BUS_ADDRESS",
-            format!("unix:path={}", dir.file("no-bus").display()),
-        )
-        .env(
-            "DBUS_SYSTEM_BUS_ADDRESS",
-            format!("unix:path={}", dir.file("no-bus").display()),
-        )
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
+    let (command, program) = super::sealed::shell_copy(&dir, &harness);
     let pid = harness
         .server
         .state
@@ -904,8 +847,8 @@ fn the_real_shell_exits_when_its_program_is_replaced() {
     };
     harness.run_until("the shell's dock", dock_mapped);
     // A new program: complete under a temporary name, then one rename.
-    let next = bin.join(".sash-shell.new");
-    std::fs::copy(&built, &next).expect("copy the new shell");
+    let next = program.with_file_name(".sash-shell.new");
+    std::fs::copy(&program, &next).expect("copy the new shell");
     std::fs::set_permissions(&next, std::fs::Permissions::from_mode(0o755)).expect("chmod");
     std::fs::rename(&next, &program).expect("rename over the old one");
     let asked = Instant::now();

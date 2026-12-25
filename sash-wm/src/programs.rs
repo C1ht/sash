@@ -100,10 +100,12 @@ pub fn find(program: Program) -> Option<PathBuf> {
             .map(|name| dir.join(name))
             .find(|p| is_executable_file(p));
     }
-    candidates(program)
-        .iter()
-        .map(PathBuf::from)
-        .find(|p| trusted(p))
+    // Tests find none, so none can start what is installed on the computer they run on.
+    let installed = candidates(program).iter().map(PathBuf::from);
+    if cfg!(test) {
+        return None;
+    }
+    installed.into_iter().find(|p| trusted(p))
 }
 
 /// A regular file with an execute bit.

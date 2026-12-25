@@ -56,7 +56,7 @@ fn card(theme: Theme, glass: bool, number: &str) -> (Ui, NodeId) {
         card.fill(Paint::Token(
             sash_ui::theme::transparency().tint(colours.tint),
         ))
-        .ring(Paint::Token(colours.edge), 1.0)
+        .painter(crate::look::GlassEdge::of(&theme, RADIUS))
     } else {
         card.fill(Paint::Surface(Surface::Chrome))
             .ring(Paint::Hairline, 1.0)
@@ -172,6 +172,8 @@ impl Shell {
             s.ui.fade(s.card, 0.0, now, out);
             s.gone_at = Some(now + out);
             let surface = s.surface;
+            // As the indicator: its shadow goes first.
+            ctl.set_glass_shadow(surface, false);
             let damage = s.ui.take_damage();
             for rect in damage.rects() {
                 ctl.damage(surface, *rect);

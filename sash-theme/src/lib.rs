@@ -87,18 +87,25 @@ pub const ICON_PLATE_HIGHLIGHT: Color = WHITE.at(14);
 pub const ICON_GLYPH: Color = WHITE.at(96);
 pub const ICON_GLYPH_SECOND: Color = WHITE.at(45);
 
-/// The glass's edges (docs/design.md, "PANELS"): an inner edge of white 8% and a top
-/// highlight of white 10%, over the tint.
-pub const GLASS_EDGE: Color = WHITE.at(8);
-pub const GLASS_HIGHLIGHT: Color = WHITE.at(10);
+/// An open folder's card in the launcher: its shadow (0 13 34; design 78).
+pub const LAUNCHER_CARD_SHADOW: Color = BLACK.at(45);
+
+/// Over the launcher's content while a folder is open in it (design 78).
+pub const LAUNCHER_SCRIM: Color = Color::hex(0x0A0C0E).at(45);
+
+/// The soft and the contact shadow under a glass panel, as CSS `box-shadow: 0 DOWN BLUR`
+/// in logical pixels; their colours are in [`GlassEdge`].
+pub const GLASS_SOFT: (i32, i32) = (21, 55);
+pub const GLASS_CONTACT: (i32, i32) = (1, 2);
 /// A toggle's and a slider's knob (docs/design.md, "PANELS": knob white).
 pub const KNOB: Color = WHITE;
+/// A panel slider's knob: the 1 px line just outside it and its shadow (0 1 3)
+/// (docs/design.md, "QUICK SETTINGS (80)").
+pub const KNOB_LINE: Color = BLACK.at(12);
+pub const KNOB_SHADOW: Color = BLACK.at(35);
 /// The kind "Other" on the Disk Map (docs/design.md, "DISK MAP").
 pub const MAP_OTHER: Color = Color::hex(0x9AA3AA);
-/// The minimized badge (docs/design.md, "PANELS": fill #15191C, inset 1 px white 14%;
-/// the mockup's window glyph in white 85%).
-pub const BADGE_FILL: Color = Color::hex(0x15191C);
-pub const BADGE_EDGE: Color = WHITE.at(14);
+/// A glyph on a dark plate in a pop-up notification and the screenshot tool (white 85%).
 pub const BADGE_GLYPH: Color = WHITE.at(85);
 /// Behind the authentication prompt (docs/design.md, "Authentication prompt",
 /// PROPOSAL): the whole output dimmed, black 55%, in both appearances.
@@ -253,6 +260,32 @@ impl Accent {
     }
 }
 
+/// The mark under a dock icon of a window out of sight (docs/design.md, "DOCK").
+pub const fn hidden_mark(mode: Mode) -> Color {
+    match mode {
+        Mode::Dark => WHITE.at(30),
+        Mode::Light => Theme::LIGHT.text.at(30),
+    }
+}
+
+/// What a glass surface is (docs/design.md, "SHARED PANEL AND MENU LOOK"): the tint, the
+/// quiet text, what lights up and the lines follow it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Glass {
+    /// A glass window, a pop-up notification, the switchers and the indicators: the
+    /// tokens of `Theme::on_glass`.
+    #[default]
+    Window,
+    /// The dock, and the popup of hidden tray icons.
+    Dock,
+    /// The launcher, quick settings and the clock panel: a little less clear.
+    Panel,
+    /// Every menu, window previews and labels.
+    Menu,
+    /// A menu that opens over a panel (the launcher's): all but solid.
+    MenuOnPanel,
+}
+
 /// The tokens of one appearance (docs/design.md, "Colours").
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Theme {
@@ -399,6 +432,130 @@ impl Theme {
             Mode::Light => 1,
         };
         &Theme::ALL[m][accent as usize]
+    }
+
+    /// The tint of `glass` (docs/design.md, "SHARED PANEL AND MENU LOOK").
+    pub const fn tint_of(&self, glass: Glass) -> Color {
+        match (self.mode, glass) {
+            (_, Glass::Window) => self.glass,
+            (Mode::Dark, Glass::Dock) => Color::hex(0x15191C).at(62),
+            (Mode::Dark, Glass::Panel) => Color::hex(0x15191C).at(74),
+            (Mode::Dark, Glass::Menu) => Color::hex(0x21262B).at(86),
+            (Mode::Dark, Glass::MenuOnPanel) => Color::hex(0x23282D).at(98),
+            (Mode::Light, Glass::Dock) => Color::hex(0xE8ECF1).at(72),
+            (Mode::Light, Glass::Panel) => Color::hex(0xECF0F4).at(80),
+            (Mode::Light, Glass::Menu) => Color::hex(0xF8FAFC).at(90),
+            (Mode::Light, Glass::MenuOnPanel) => Color::hex(0xF8FAFC).at(98),
+        }
+    }
+
+    /// The edge of every glass panel, menu, toast and indicator (docs/design.md, "THE EDGE
+    /// OF THE GLASS"; owner, 2026-12-24).
+    pub const fn glass_edge(&self) -> GlassEdge {
+        let (inner, highlight) = match self.mode {
+            Mode::Dark => (WHITE.at(8), WHITE.at(10)),
+            Mode::Light => (WHITE.at(28), WHITE.at(55)),
+        };
+        GlassEdge {
+            inner,
+            highlight,
+            outer: BLACK.at(10),
+            contact: BLACK.at(20),
+            soft: BLACK.at(25),
+        }
+    }
+
+    /// The 1 px line just inside the edge of `glass`, and the line under its top, with
+    /// the glass effect off: that look is as it was before `glass_edge`.
+    pub const fn solid_edge_of(&self, glass: Glass) -> (Color, Color) {
+        match (self.mode, glass) {
+            (_, Glass::Window) | (Mode::Dark, _) => (WHITE.at(8), WHITE.at(10)),
+            (Mode::Light, Glass::Dock | Glass::Panel) => (WHITE.at(28), WHITE.at(55)),
+            // A white line would not show on a menu's near-white glass: the design's
+            // outer line, drawn inside (PROPOSAL).
+            (Mode::Light, Glass::Menu | Glass::MenuOnPanel) => (BLACK.at(10), WHITE.at(55)),
+        }
+    }
+
+    /// The 1 px line just outside a slider's white knob on the dock's, a panel's or a
+    /// menu's light glass, where white on near-white would not show: the quiet text's
+    /// colour (docs/design.md, "DOCK", PROPOSAL). None where the knob shows by itself, and
+    /// in every window.
+    pub const fn knob_edge(self, glass: Glass) -> Option<Color> {
+        match (self.mode, glass) {
+            (_, Glass::Window) | (Mode::Dark, _) => None,
+            (Mode::Light, _) => Some(self.on(glass).secondary),
+        }
+    }
+
+    /// The tokens as they are on the dock, a panel or a menu (owner, 2026-12-23): what
+    /// is pointed at 8%, what is chosen or open 12%, both of the text's colour; quiet
+    /// text white 72% (light #454D54, on the dock #4C555C); the lines between parts
+    /// 12% in a panel, 10% in a menu, 20% on the dock. `Glass::Window` is `on_glass`.
+    pub const fn on(self, glass: Glass) -> Theme {
+        let ink = match (self.mode, glass) {
+            (_, Glass::Window) => return self.on_glass(),
+            (Mode::Dark, _) => WHITE,
+            (Mode::Light, _) => self.text,
+        };
+        let line = match glass {
+            Glass::Dock => 20,
+            Glass::Menu | Glass::MenuOnPanel => 10,
+            _ => 12,
+        };
+        let (quiet, faint) = match (self.mode, glass) {
+            (Mode::Dark, _) => (WHITE.at(72), WHITE.at(62)),
+            (Mode::Light, Glass::Dock) => (Color::hex(0x4C555C), Color::hex(0x4C555C)),
+            (Mode::Light, _) => (Color::hex(0x454D54), Color::hex(0x4C555C)),
+        };
+        Theme {
+            glass: self.tint_of(glass),
+            overlays: [ink.at(8), ink.at(12), ink.at(12)],
+            hairline: ink.at(line),
+            secondary: quiet,
+            muted: quiet,
+            tertiary: faint,
+            ..self
+        }
+    }
+
+    /// Every theme of `ALL` on the dock, a panel, a menu and a menu over a panel.
+    const PLACED: [[[Theme; 8]; 2]; 4] = {
+        const KINDS: [Glass; 4] = [Glass::Dock, Glass::Panel, Glass::Menu, Glass::MenuOnPanel];
+        let mut all = [Theme::ALL; 4];
+        let mut k = 0;
+        while k < 4 {
+            let mut m = 0;
+            while m < 2 {
+                let mut i = 0;
+                while i < 8 {
+                    all[k][m][i] = all[k][m][i].on(KINDS[k]);
+                    i += 1;
+                }
+                m += 1;
+            }
+            k += 1;
+        }
+        all
+    };
+
+    /// This theme on `glass` (itself when it is not one of the presets).
+    pub fn placed(&'static self, glass: Glass) -> &'static Theme {
+        let k = match glass {
+            Glass::Window => return self.glassed(),
+            Glass::Dock => 0,
+            Glass::Panel => 1,
+            Glass::Menu => 2,
+            Glass::MenuOnPanel => 3,
+        };
+        for m in 0..2 {
+            for i in 0..8 {
+                if Theme::ALL[m][i] == *self {
+                    return &Theme::PLACED[k][m][i];
+                }
+            }
+        }
+        self
     }
 
     /// The tokens as they are on glass (owner, 2026-12-15): dark: secondary text
@@ -622,15 +779,11 @@ impl Theme {
         match self.mode {
             Mode::Dark => Osd {
                 tint: Color::hex(0x15191C).at(62),
-                edge: WHITE.at(8),
-                highlight: WHITE.at(10),
                 track: WHITE.at(8),
                 muted: WHITE.at(22),
             },
             Mode::Light => Osd {
                 tint: Color::hex(0xE8ECF1).at(62),
-                edge: WHITE.at(38),
-                highlight: WHITE.at(55),
                 track: WHITE.at(34),
                 muted: Color::hex(0x12161A).at(16),
             },
@@ -639,7 +792,7 @@ impl Theme {
 }
 
 impl Theme {
-    /// The dock's menu on an app (docs/design.md, "DOCK APP MENU (mockup 52)"): the
+    /// The dock's menu on an app (docs/design.md, "DOCK"): the
     /// rest is the popover token, the hairline, the overlays and the text tokens. Dark:
     /// the mockup's; light: PROPOSAL.
     pub const fn dock_menu(&self) -> DockMenu {
@@ -692,9 +845,9 @@ impl Theme {
 }
 
 impl Theme {
-    /// A notification toast's own colours (docs/design.md, "NOTIFICATIONS (mockup 58)").
-    /// Dark: the mockup's; light: PROPOSAL. The tint, the text and the fills are the
-    /// glass tokens.
+    /// A pop-up notification's own colours (docs/design.md, "CLOCK PANEL AND
+    /// NOTIFICATIONS (81)"). Dark: the design's; light: PROPOSAL. The tint, the text and
+    /// the fills are the panel's (`Glass::Panel`).
     pub const fn toast(&self) -> Toast {
         match self.mode {
             Mode::Dark => Toast {
@@ -703,13 +856,8 @@ impl Theme {
                 outer: BLACK.at(8),
                 edge: WHITE.at(8),
                 highlight: WHITE.at(10),
-                ring: WHITE.at(14),
-                field: BLACK.at(22),
-                track: WHITE.at(12),
-                pile_near: Color::hex(0x15191C).at(48),
-                pile_far: Color::hex(0x15191C).at(34),
-                list_pile_near: WHITE.at(6),
-                list_pile_far: WHITE.at(4),
+                ring: WHITE.at(10),
+                pile: Color::hex(0x15191C).at(56),
                 menu_edge: WHITE.at(10),
                 menu_soft: BLACK.at(45),
                 menu_contact: BLACK.at(25),
@@ -721,12 +869,7 @@ impl Theme {
                 edge: WHITE.at(38),
                 highlight: WHITE.at(55),
                 ring: BLACK.at(10),
-                field: WHITE.at(46),
-                track: WHITE.at(46),
-                pile_near: Color::hex(0xE8ECF1).at(48),
-                pile_far: Color::hex(0xE8ECF1).at(34),
-                list_pile_near: BLACK.at(4),
-                list_pile_far: BLACK.at(3),
+                pile: Color::hex(0xECF0F4).at(60),
                 menu_edge: BLACK.at(8),
                 menu_soft: BLACK.at(22),
                 menu_contact: BLACK.at(12),
@@ -735,33 +878,39 @@ impl Theme {
     }
 }
 
-/// A notification toast's own colours (mockup 58).
+/// A pop-up notification's own colours (design 81).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Toast {
-    /// The soft shadow (0 21 55) and the contact shadow (0 1 2), outside the shape.
+    /// With the glass effect off only (on: [`Theme::glass_edge`]): the soft shadow (0 21
+    /// 55) and the contact shadow (0 1 2), outside the shape.
     pub soft_shadow: Color,
     pub contact_shadow: Color,
-    /// The 1 px line just outside the shape.
+    /// The 1 px line just outside the shape (glass off).
     pub outer: Color,
-    /// The 1 px line just inside, and the top highlight.
+    /// The 1 px line just inside, and the top highlight (glass off).
     pub edge: Color,
     pub highlight: Color,
     /// The 1 px ring around a picture or a cover.
     pub ring: Color,
-    /// The reply field's fill.
-    pub field: Color,
-    /// A progress bar's track.
-    pub track: Color,
-    /// The two sheets under a pile on the screen.
-    pub pile_near: Color,
-    pub pile_far: Color,
-    /// The two edges under a pile in the list.
-    pub list_pile_near: Color,
-    pub list_pile_far: Color,
+    /// The edge under a pile: the panel's tint at three quarters.
+    pub pile: Color,
     /// The More menu's inner line and its two shadows (0 13 34, 0 1 2).
     pub menu_edge: Color,
     pub menu_soft: Color,
     pub menu_contact: Color,
+}
+
+impl Toast {
+    /// The card's edge with the glass effect off.
+    pub const fn solid_edge(&self) -> GlassEdge {
+        GlassEdge {
+            inner: self.edge,
+            highlight: self.highlight,
+            outer: self.outer,
+            contact: self.contact_shadow,
+            soft: self.soft_shadow,
+        }
+    }
 }
 
 /// The dock app menu's own colours (mockup 52).
@@ -1027,15 +1176,24 @@ impl Theme {
     }
 }
 
+/// What a glass panel's edge is made of, each 1 px (one hairline) wide: `inner` a ring just
+/// inside the shape, `highlight` over it along the top (the shape less itself moved 1 px
+/// down), `outer` a ring just outside; and the two shadows, outside the shape only.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GlassEdge {
+    pub inner: Color,
+    pub highlight: Color,
+    pub outer: Color,
+    pub contact: Color,
+    pub soft: Color,
+}
+
 /// The volume and brightness indicator's own colours; the fill is the accent, the
 /// glyph on it the on-accent text, the number the text token.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Osd {
     /// The glass tint over the blur.
     pub tint: Color,
-    /// The inner edge and the top highlight (1 px).
-    pub edge: Color,
-    pub highlight: Color,
     /// The bar's track, and its fill while muted.
     pub track: Color,
     pub muted: Color,
@@ -1067,7 +1225,7 @@ impl Transparency {
         Self::ALL.into_iter().find(|t| t.key() == value)
     }
 
-    /// The tint's alpha in percent: less transparency, more tint.
+    /// The glass tint's alpha in percent for a tint of 62%: less transparency, more tint.
     pub const fn tint_alpha(self) -> u8 {
         match self {
             Self::Low => 82,
@@ -1076,9 +1234,16 @@ impl Transparency {
         }
     }
 
-    /// `tint` (a glass tint) at this transparency.
+    /// `tint` (a glass tint) at this transparency: 20 points more or less than the
+    /// design's. A menu (86% and up) is never clearer than the design's, so its text
+    /// stays readable.
     pub const fn tint(self, tint: Color) -> Color {
-        tint.at(self.tint_alpha())
+        let shift = self.tint_alpha() as i32 - Self::Medium.tint_alpha() as i32;
+        if shift < 0 && tint.alpha >= 86 {
+            return tint;
+        }
+        let alpha = tint.alpha as i32 + shift;
+        tint.at(if alpha > 100 { 100 } else { alpha as u8 })
     }
 }
 
@@ -1495,21 +1660,19 @@ mod tests {
         for (theme, text) in [
             (
                 Theme::DARK,
-                "dark: tint #15191C at 62%, inner edge white 8%, top highlight white 10%, track white 8%, muted fill white 22%",
+                "dark: tint #15191C at 62%, track white 8%, muted fill white 22%",
             ),
             (
                 Theme::LIGHT,
-                "light: tint #E8ECF1 at 62%, inner edge white 38%, top highlight white 55%, track white 34%, muted fill #12161A at 16%",
+                "light: tint #E8ECF1 at 62%, track white 34%, muted fill #12161A at 16%",
             ),
         ] {
             assert!(spec.contains(text), "{text}");
             let o = theme.osd();
             let line = format!(
-                "tint {} at {}%, inner edge white {}%, top highlight white {}%, track white {}%, muted fill {}",
+                "tint {} at {}%, track white {}%, muted fill {}",
                 hex(o.tint),
                 percent(o.tint),
-                percent(o.edge),
-                percent(o.highlight),
                 percent(o.track),
                 if o.muted.rgb == WHITE.rgb {
                     format!("white {}%", percent(o.muted))
@@ -1521,7 +1684,7 @@ mod tests {
         }
     }
 
-    /// The dock app menu's colours are docs/design.md's ("DOCK APP MENU").
+    /// The dock app menu's colours are docs/design.md's ("DOCK").
     #[test]
     fn the_dock_menu_colours_are_the_design() {
         let spec = SPEC.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -1542,7 +1705,28 @@ mod tests {
         }
     }
 
-    /// The toast's colours are docs/design.md's ("NOTIFICATIONS (mockup 58)").
+    /// A slider's knob shows on every menu's glass, whatever is behind it: by itself, or
+    /// by its line (3:1). Windows draw it as before.
+    #[test]
+    fn a_sliders_knob_shows_on_a_menu() {
+        for theme in [Theme::DARK, Theme::LIGHT] {
+            assert_eq!(theme.knob_edge(Glass::Window), None);
+            for glass in [Glass::Menu, Glass::MenuOnPanel] {
+                for behind in [Color::hex(0x5A636A), WHITE, BLACK] {
+                    let ground = over(theme.on(glass).glass, behind);
+                    let seen = theme.knob_edge(glass).unwrap_or(KNOB);
+                    let ratio = contrast(seen, ground);
+                    assert!(ratio >= 3.0, "{:?} {glass:?}: {ratio:.2}", theme.mode);
+                }
+            }
+        }
+        let edge = hex(Theme::LIGHT.knob_edge(Glass::Menu).expect("a line"));
+        let spec = SPEC.split_whitespace().collect::<Vec<_>>().join(" ");
+        let line = format!("a 1 px line of {edge} just outside its white knob");
+        assert!(spec.contains(&line), "docs/design.md lacks: {line}");
+    }
+
+    /// The toast's colours are docs/design.md's ("CLOCK PANEL AND NOTIFICATIONS (81)").
     #[test]
     fn the_toast_colours_are_the_design() {
         let spec = SPEC.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -1554,9 +1738,8 @@ mod tests {
         for (theme, mode) in [(Theme::DARK, "dark"), (Theme::LIGHT, "light")] {
             let t = theme.toast();
             let line = format!(
-                "{mode}: soft shadow {}, contact shadow {}, outer line {}, inner line {}, \
-                 top highlight {}, picture ring {}, reply field {}, progress track {}, \
-                 screen pile {} and {}, list pile {} and {}, menu line {}, menu shadows {} \
+                "{mode}, glass off: soft shadow {}, contact shadow {}, outer line {}, inner line {}, \
+                 top highlight {}, picture ring {}, pile {}, menu line {}, menu shadows {} \
                  and {}",
                 named(t.soft_shadow),
                 named(t.contact_shadow),
@@ -1564,12 +1747,7 @@ mod tests {
                 named(t.edge),
                 named(t.highlight),
                 named(t.ring),
-                named(t.field),
-                named(t.track),
-                named(t.pile_near),
-                named(t.pile_far),
-                named(t.list_pile_near),
-                named(t.list_pile_far),
+                named(t.pile),
                 named(t.menu_edge),
                 named(t.menu_soft),
                 named(t.menu_contact),
@@ -1634,6 +1812,180 @@ mod tests {
                 assert_eq!(t.glassed().accent, t.accent);
                 assert_ne!(t.glassed(), t);
             }
+        }
+    }
+
+    /// The edge of the glass is docs/design.md's ("THE EDGE OF THE GLASS"), in numbers and
+    /// in the words the tests read; what the glass off keeps is there too.
+    #[test]
+    fn the_edge_of_the_glass_is_the_design() {
+        let spec = SPEC.split_whitespace().collect::<Vec<_>>().join(" ");
+        let named = |c: Color| match c.rgb {
+            0xFFFFFF => format!("white {}%", percent(c)),
+            0x000000 => format!("black {}%", percent(c)),
+            _ => format!("{} at {}%", hex(c), percent(c)),
+        };
+        for (theme, mode, inner, highlight) in [
+            (Theme::DARK, "dark", 8, 10),
+            (Theme::LIGHT, "light", 28, 55),
+        ] {
+            let e = theme.glass_edge();
+            // The owner's numbers (2026-12-24).
+            assert_eq!(e.inner, WHITE.at(inner));
+            assert_eq!(e.highlight, WHITE.at(highlight));
+            assert_eq!(e.outer, BLACK.at(10));
+            assert_eq!(e.contact, BLACK.at(20));
+            assert_eq!(e.soft, BLACK.at(25));
+            let line = format!(
+                "glass edge {mode}: inner edge {}, top highlight {}, outer edge {}, contact \
+                 shadow 0 {} {} {}, soft shadow 0 {} {} {}",
+                named(e.inner),
+                named(e.highlight),
+                named(e.outer),
+                GLASS_CONTACT.0,
+                GLASS_CONTACT.1,
+                named(e.contact),
+                GLASS_SOFT.0,
+                GLASS_SOFT.1,
+                named(e.soft),
+            );
+            assert!(spec.contains(&line), "docs/design.md lacks: {line}");
+            let solid = |glass| {
+                let (edge, under) = theme.solid_edge_of(glass);
+                format!("{} and {}", named(edge), named(under))
+            };
+            let line = format!(
+                "glass off {mode}: dock and panel {}, menu {}",
+                solid(Glass::Dock),
+                solid(Glass::Menu)
+            );
+            assert!(spec.contains(&line), "docs/design.md lacks: {line}");
+            assert_eq!(solid(Glass::Dock), solid(Glass::Panel));
+            assert_eq!(solid(Glass::Menu), solid(Glass::MenuOnPanel));
+        }
+    }
+
+    /// The dock, panel and menu glass is docs/design.md's ("SHARED PANEL AND MENU
+    /// LOOK"), and text on it keeps 4.5:1 (glyphs and the accent 3:1) over a middling
+    /// wallpaper and over white and black where the design's own tint allows it.
+    #[test]
+    fn the_placed_glass_is_the_design_and_readable() {
+        let spec = SPEC.split_whitespace().collect::<Vec<_>>().join(" ");
+        let named = |c: Color| match c.rgb {
+            0xFFFFFF => format!("white {}%", percent(c)),
+            0x000000 => format!("black {}%", percent(c)),
+            _ if c.alpha == 100 => hex(c),
+            _ => format!("{} at {}%", hex(c), percent(c)),
+        };
+        for (theme, mode) in [(Theme::DARK, "dark"), (Theme::LIGHT, "light")] {
+            for (glass, name) in [
+                (Glass::Dock, "dock"),
+                (Glass::Panel, "panel"),
+                (Glass::Menu, "menu"),
+                (Glass::MenuOnPanel, "menu over a panel"),
+            ] {
+                let t = theme.on(glass);
+                let GlassEdge {
+                    inner, highlight, ..
+                } = theme.glass_edge();
+                let line = format!(
+                    "{name} {mode}: tint {}, edge {}, highlight {}, pointed at {}, chosen {}, \
+                     quiet text {}, lines {}",
+                    named(t.glass),
+                    named(inner),
+                    named(highlight),
+                    named(t.overlays[0]),
+                    named(t.overlays[1]),
+                    named(t.secondary),
+                    named(t.hairline),
+                );
+                assert!(spec.contains(&line), "docs/design.md lacks: {line}");
+                for (over_what, behind) in [
+                    ("middling", Color::hex(0x5A636A)),
+                    ("white", WHITE),
+                    ("black", BLACK),
+                ] {
+                    let ground = over(t.glass, behind);
+                    let ratios = [
+                        ("text", contrast(t.text, ground)),
+                        ("quiet", contrast(t.secondary, ground)),
+                        ("text, lit", contrast(t.text, over(t.overlays[1], ground))),
+                        ("danger", contrast(t.danger, ground)),
+                    ];
+                    for (what, ratio) in ratios {
+                        // Over the worst wallpaper only a menu is dense enough to
+                        // promise it; the others are printed for the owner.
+                        let must = matches!(glass, Glass::Menu | Glass::MenuOnPanel)
+                            && what != "danger"
+                            || over_what == "middling" && theme.mode == Mode::Dark;
+                        if must {
+                            assert!(
+                                ratio >= 4.5,
+                                "{name} {mode} {what} over {over_what}: {ratio:.2}"
+                            );
+                        } else if ratio < 4.5 {
+                            println!("{name} {mode} {what} over {over_what}: {ratio:.2}");
+                        }
+                    }
+                }
+            }
+            for accent in Accent::ALL {
+                let t = Theme::with_accent(theme.mode, accent);
+                assert_eq!(t.placed(Glass::Menu).accent, t.accent);
+                assert_eq!(*t.placed(Glass::Panel), t.on(Glass::Panel));
+                assert_eq!(t.placed(Glass::Window), t.glassed());
+            }
+        }
+        // The setting moves the design's tint; a menu never gets clearer.
+        let panel = Theme::DARK.on(Glass::Panel).glass;
+        assert_eq!(Transparency::Medium.tint(panel), panel);
+        assert_eq!(Transparency::Low.tint(panel).alpha, 94);
+        assert_eq!(Transparency::High.tint(panel).alpha, 54);
+        let menu = Theme::LIGHT.on(Glass::Menu).glass;
+        assert_eq!(Transparency::Low.tint(menu).alpha, 100);
+        assert_eq!(Transparency::High.tint(menu), menu);
+    }
+
+    /// The launcher's own pairs (docs/design.md, "LAUNCHER"): readable over a middling
+    /// wallpaper, dark, as the other glass; the rest is printed for the owner.
+    #[test]
+    fn the_launchers_text_is_readable() {
+        for theme in [Theme::DARK, Theme::LIGHT] {
+            let t = theme.on(Glass::Panel);
+            for (over_what, behind) in [
+                ("middling", Color::hex(0x5A636A)),
+                ("white", WHITE),
+                ("black", BLACK),
+            ] {
+                let ground = over(t.glass, behind);
+                let lit = over(t.overlays[1], ground);
+                for (what, ratio) in [
+                    ("the completion", contrast(t.tertiary, ground)),
+                    ("\"New\"", contrast(t.accent, ground)),
+                    ("quiet on the best match", contrast(t.secondary, lit)),
+                    (
+                        "the question's action",
+                        contrast(t.danger, over(t.danger.at(16), ground)),
+                    ),
+                ] {
+                    if ratio < 4.5 {
+                        println!("{:?} {what} over {over_what}: {ratio:.2}", theme.mode);
+                    }
+                    // The question's action is the design's own pair, 4.41 there: reported
+                    // to the owner, the token not changed.
+                    if over_what == "middling" && theme.mode == Mode::Dark {
+                        let floor = if what == "the question's action" {
+                            4.4
+                        } else {
+                            4.5
+                        };
+                        assert!(ratio >= floor, "{what}: {ratio:.2}");
+                    }
+                }
+            }
+            // The folder's card is solid.
+            assert!(contrast(theme.text, theme.popover) >= 4.5);
+            assert!(contrast(theme.secondary, theme.popover) >= 4.5);
         }
     }
 
@@ -1734,21 +2086,8 @@ mod tests {
         assert_eq!(Theme::DARK.tertiary, WHITE.at(45));
         assert_eq!(Theme::DARK.faint, WHITE.at(38));
         assert_eq!(Theme::DARK.on_accent_secondary, Color::hex(0x0B1F1E).at(72));
-        for text in [
-            "inner edge white 8%",
-            "top highlight inset 1 px white 10%",
-            "knob 21 white",
-            "badge 21 x 21 radius 6, fill #15191C",
-            "inset 1 px white 14%",
-            "window glyph white 85%",
-        ] {
-            assert!(spec.contains(text), "{text}");
-        }
-        assert_eq!(GLASS_EDGE, WHITE.at(8));
-        assert_eq!(GLASS_HIGHLIGHT, WHITE.at(10));
-        assert_eq!(BADGE_FILL, Color::hex(0x15191C));
+        assert!(spec.contains("knob 21 white"));
         assert_eq!(SCRIM, BLACK.at(55));
-        assert_eq!(BADGE_EDGE, WHITE.at(14));
         assert_eq!(BADGE_GLYPH, WHITE.at(85));
         let swatches = Accent::ALL
             .iter()

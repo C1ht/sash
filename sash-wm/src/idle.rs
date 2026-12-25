@@ -97,7 +97,7 @@ pub struct Idle {
     screen_off: bool,
     /// The session is switched away (DRM: another VT): sash-wm sees none of the user's
     /// input, so the clock is held; coming back counts as input.
-    away: bool,
+    pub away: bool,
     /// Surfaces with an idle inhibitor (one entry per inhibitor; dead ones are skipped).
     inhibitors: Vec<WlSurface>,
     /// A shown window's inhibitor (or Keep awake) holds the clock.

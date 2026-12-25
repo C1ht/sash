@@ -82,7 +82,7 @@ impl Shell {
             &self.account_ui.others,
         );
         let anchor = Rect {
-            w: menu::POWER_WIDTH,
+            w: menu::ACCOUNT_WIDTH,
             ..button
         };
         self.open_menu(menu, parent, anchor, PopupSide::Above, ctl);
@@ -98,9 +98,14 @@ impl Shell {
 
     pub(super) fn open_users_page(&mut self, ctl: &mut Ctl) {
         self.close_launcher(ctl);
+        self.open_settings_at("users", ctl);
+    }
+
+    /// Settings, at one of the places sash-wm knows (its PAGES and WALLPAPER_PLACE).
+    pub(super) fn open_settings_at(&mut self, page: &str, ctl: &mut Ctl) {
         self.open_settings(ctl);
         // sash-wm keeps it for Settings while that starts.
-        ctl.set_setting("settings.page", "users");
+        ctl.set_setting("settings.page", page);
     }
 
     /// Yours is locked, then theirs shows. Never without the lock.

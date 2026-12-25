@@ -20,7 +20,6 @@ use super::Shell;
 use crate::{
     apps,
     notifications::Note,
-    recents,
     system::wifi::{Link, WifiState},
 };
 
@@ -154,8 +153,7 @@ impl Shell {
             .and_then(|i| self.apps.entries.get(i))
         {
             apps::launch(entry, (!token.is_empty()).then_some(token));
-            recents::note(&mut self.recents, &entry_id, recents::now());
-            self.save_recents();
+            self.note_start(&entry_id);
         }
     }
 

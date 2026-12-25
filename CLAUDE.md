@@ -100,6 +100,8 @@ change this file without the owner's approval.
     maximize. Fullscreen has no gaps.
   - No corner rule and no screen-edge border rule: every corner is
     rounded and every edge has the hairline border.
+  - Superseded (owner, 2026-12-23, "The redesigns 76, 78, 80 and 81"): the dock's zone is
+    13 + 81 = 94 px and windows start 107 px from that edge.
   - The dock's zone is 13 + 97 = 110 px for a dock at the bottom, left or
     right; windows start 123 px from that screen edge (zone plus outer
     gap). At other `dock.icon_size` values the zone is the icon
@@ -897,7 +899,8 @@ change this file without the owner's approval.
 - Your name in the launcher's footer opens a menu: Account settings, Lock, Log out and
   Switch to (docs/design.md, "ACCOUNT MENU"). The launcher stays open when it closes. The
   power menu keeps Lock and Log out.
-- `settings.page` (only `users`) is a request, not a setting: only the shell sends it,
+- `settings.page` (every page of Settings by its fixed name, and `wallpaper`; owner,
+  2026-12-23 and 2026-12-25; refused while locked) is a request, not a setting: only the shell sends it,
   sash-wm passes it to Settings only (kept at most 13 s while that starts), never stored.
 - The other people come from AccountsService and logind on sash-shell's own thread. A
   person whose session runs can be switched to: yours is locked first, and logind's
@@ -927,6 +930,47 @@ change this file without the owner's approval.
   never logged or recorded.
 - Known limits: no dead keys or paste in its search; not read out by the screen reader until
   A3. Details: docs/plan.md ("The emoji picker").
+
+## The redesigns 76, 78, 80 and 81 (owner, 2026-12-23)
+
+- The dock (76), the launcher (78), quick settings (80), and the clock panel and pop-ups (81)
+  follow the owner's designs ("just add whatever the mockups show"); values in
+  docs/design.md. They supersede the older looks of these panels (mockups 08, 09, 11, 11c, 52,
+  58 and 61) where they differ.
+- Dock: zone 94, windows from 107. `dock.workspaces` (its workspace numbers). Super+T gives
+  the dock the keyboard; otherwise the dock never takes it. Its own menu sets its side, size,
+  auto-hide and workspace numbers. sash_shell_v1 version 27: `show_desktop`, `focus_dock`
+  (shell only, never while locked).
+- Launcher: its own pins and folders (`~/.local/state/sash/launcher`; until changed there, the
+  dock's pins) and `apps-seen` (both 0600; a broken one is kept as `.old`). Search: the name's
+  start, its other parts, the generic name and keywords, then the most started, then the
+  last. It also finds settings, files by name (a worker thread, capped, no index), sums
+  (sash-calculator's engine; saved rates only) and apps in the catalogue. "Search the web"
+  opens the browser only when pressed (DuckDuckGo, PROPOSAL). Searches and file names are
+  never logged or kept. No Guest.
+- `settings.page` and `calendar.day` are requests from the shell only, never stored, refused
+  while locked; Software's `open` is the shell's too. A button about one subject opens
+  Settings at that page.
+- Low battery: one important notification at 5%; at 2% the session locks and sleeps, once per
+  discharge.
+- One notification per song (owner, 2026-12-23): the player's own toast for the song Sash
+  shows is dropped (300 ms to know, PROPOSAL).
+- Sounds (owner, 2026-12-25), superseding when one plays in "Notifications redesign": only
+  with a toast that shows, one for those that come together; never for a song, an update, or
+  while locked. Each one played is logged in fixed words.
+- The edge of the glass (owner, 2026-12-24; docs/design.md, "THE EDGE OF THE GLASS"): one shared
+  function draws the inner ring and the top highlight; sash-wm draws the outer ring and the
+  shadow under the panel (`sash_blur_v1` version 2, the shell only), so no panel's size,
+  margin, blur or input region changes. Window outlines, the lock screen and the opaque look
+  keep their own.
+
+## Tests touch nothing real (owner's data, 2026-12-25)
+
+- sash-wm's tests once wiped the owner's shared login picture and played sounds. Tests that
+  start a real program do it sealed (sash-wm/src/tests/sealed.rs); only a program's main.rs
+  gives it the sound player, systemctl and systemd-inhibit; only the shell of a session
+  sash-wm runs writes to /var/lib/sash. An older worktree's sash-wm tests are not run before
+  it has these changes.
 
 ## The keyring dialog (owner, 2026-12-22)
 
@@ -1036,6 +1080,18 @@ change this file without the owner's approval.
 - The keyring opens with the login password (owner, 2026-12-23): optional pam_oo7 and
   pam_gnome_keyring lines in data/pam.d/sash-dm. Flatpak's Secret portal, K3 and K4 still need
   a yes.
+- From the login to the desktop with no black in between (owner, 2026-12-23): superseding "a
+  session starts only after the login screen's process has exited" for Sash's own desktop: the
+  login screen's sash-wm (nothing else of it) may stay until the desktop's first picture
+  shows. sash-dm decides, with deadlines of its own, and passes nothing between the two; the
+  desktop tells it two bytes on a pipe (ready, shown). Any other session, or any failure: the
+  login screen ends first, as before.
+- Every session has a terminal of its own (7 to 12, then 13 to 62), never the login screen's;
+  a terminal is hung up between two users. What sash-dm leaves running at SIGTERM is bounded
+  (29 s). A desktop in front that has no working key after 8.2 s ends itself.
+- Before every change to the login: the scenario in the test guest (tools/vm/login-build.sh,
+  tools/vm/login.py), then the owner's try by hand, the safety timer first (docs/sash-dm.md).
+  tools/check-terminals.sh is run by the owner only.
 - tools/install-sash.sh installs its files and enables nothing. Claude never runs sash-dm and
   never enables, disables, starts or stops a login service. Tests use fakes: never the real
   PAM, logind, a terminal or a display. A new build is taken at the computer's next start.
@@ -3394,7 +3450,8 @@ change this file without the owner's approval.
     default 5; owner, 2026-12-16) and `power.sleep`
   - the dock (owner, 2026-12-16): `dock.icon_size` (34, 44, 55, 72, 89; default 55),
     named Extra small, Small, Medium, Large and Extra large in Settings (owner, 2026-12-22),
-    `dock.autohide` (default off), `dock.tray` (default on); the launcher key,
+    `dock.autohide` (default off), `dock.tray` (default on), `dock.workspaces` (default on;
+    owner, 2026-12-23); the launcher key,
     `launcher.key` (super_space, super, alt_f1; default super_space)
   - privacy (owner, 2026-12-16): `privacy.location`, `privacy.camera`,
     `privacy.microphone` (on, off; default on: off turns that portal off for every app

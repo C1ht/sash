@@ -319,11 +319,21 @@ enum Area {
     Days { node: NodeId, days: Vec<Date> },
 }
 
+/// A day as sash-wm passes it on: YYYY-MM-DD.
+fn parse_day(value: &str) -> Option<Date> {
+    let mut parts = value.splitn(3, '-');
+    let year = parts.next()?.parse().ok()?;
+    let month = parts.next()?.parse().ok()?;
+    Date::new(year, month, parts.next()?.parse().ok()?)
+}
+
 pub struct CalendarApp {
     pub ui: Ui,
     surface: Option<SurfaceId>,
     loader: Icons,
     theme: Theme,
+    /// The day the clock panel asked for, until the values are all here.
+    asked_day: Option<Date>,
     values: HashMap<String, String>,
     glass: bool,
     blur: bool,
@@ -409,6 +419,7 @@ impl CalendarApp {
             surface: None,
             loader: Rc::new(RefCell::new(IconLoader::system())),
             theme,
+            asked_day: None,
             values: HashMap::new(),
             glass: false,
             blur: false,
@@ -500,9 +511,31 @@ impl CalendarApp {
 
     /// Sets a setting as sash-wm would send it, then its "done".
     pub fn set_value_for_tests(&mut self, key: &str, value: &str) {
-        self.values.insert(key.to_owned(), value.to_owned());
+        self.value_arrived(key.to_owned(), value.to_owned());
         self.apply_theme();
+        self.go_asked();
         self.rebuild();
+    }
+
+    pub fn shown_for_tests(&self) -> (View, Date) {
+        (self.view, self.day)
+    }
+
+    /// A value sash-wm sent.
+    fn value_arrived(&mut self, key: String, value: String) {
+        // The clock panel asked for this day (relayed by sash-wm, never kept).
+        if key == "calendar.day" {
+            self.asked_day = parse_day(&value);
+        } else {
+            self.values.insert(key, value);
+        }
+    }
+
+    /// Goes to the day the clock panel asked for, if it did.
+    fn go_asked(&mut self) {
+        if let Some(day) = self.asked_day.take() {
+            self.go(View::Day, day);
+        }
     }
 
     /// Input as the window gets it, without a compositor.
@@ -2603,12 +2636,11 @@ impl App for CalendarApp {
                 }
                 self.flush(ctl);
             }
-            Event::Setting { key, value } => {
-                self.values.insert(key, value);
-            }
+            Event::Setting { key, value } => self.value_arrived(key, value),
             Event::SettingsDone => {
                 let glass = self.glass;
                 self.apply_theme();
+                self.go_asked();
                 self.rebuild();
                 if glass != self.glass {
                     self.apply_blur(ctl);

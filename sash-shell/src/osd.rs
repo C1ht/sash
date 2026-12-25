@@ -9,11 +9,11 @@
 use std::{cell::RefCell, rc::Rc, time::Duration};
 
 use sash_ui::{
-    Align, Canvas, Edges, Insets, Keyboard, Layer, Node, NodeId, Paint, PanelSpec, Rect, Size,
-    TextStyle, Ui, UiEvent,
+    Align, Edges, Insets, Keyboard, Layer, Node, NodeId, Paint, PanelSpec, Size, TextStyle, Ui,
+    UiEvent,
     icon::{IconLoader, Symbol, SymbolIcon},
     theme::{Surface, Theme},
-    tree::{BarLook, Painter},
+    tree::BarLook,
 };
 
 use crate::dock;
@@ -73,21 +73,6 @@ pub struct Osd {
     leaving: bool,
 }
 
-/// The top highlight inside the card's edge (1 px, between the corners).
-struct Highlight(sash_theme::Color);
-
-impl Painter for Highlight {
-    fn paint(&self, canvas: &mut Canvas, rect: Rect) {
-        let s = canvas.scale();
-        let line = (s.round() as i32).max(1);
-        let r = (RADIUS * s).ceil() as i32;
-        canvas.fill(
-            Rect::new(rect.x + r, rect.y + line, (rect.w - 2 * r).max(0), line),
-            sash_ui::theme::color(self.0),
-        );
-    }
-}
-
 impl Osd {
     pub fn new(theme: Theme, glass: bool, loader: Rc<RefCell<IconLoader>>, kind: Kind) -> Self {
         let colours = theme.tokens.osd();
@@ -113,8 +98,7 @@ impl Osd {
             card.fill(Paint::Token(
                 sash_ui::theme::transparency().tint(colours.tint),
             ))
-            .ring(Paint::Token(colours.edge), 1.0)
-            .painter(Rc::new(Highlight(colours.highlight)))
+            .painter(crate::look::GlassEdge::of(&theme, RADIUS))
         } else {
             // Glass off: the opaque chrome colour, as the dock.
             card.fill(Paint::Surface(Surface::Chrome))
@@ -314,12 +298,12 @@ mod tests {
 
     #[test]
     fn it_sits_where_the_mockup_puts_it() {
-        // The card's bottom: 8 above the dock's zone (13 + 97), or 34 above the edge.
-        assert_eq!(bottom(dock::Side::Bottom, dock::ZONE) + RISE, 110 + 8);
+        // The card's bottom: 8 above the dock's zone (13 + 81), or 34 above the edge.
+        assert_eq!(bottom(dock::Side::Bottom, dock::ZONE) + RISE, 94 + 8);
         assert_eq!(bottom(dock::Side::Left, dock::ZONE) + RISE, 34);
         assert_eq!(bottom(dock::Side::Right, dock::ZONE) + RISE, 34);
-        // A larger dock (89 px icons): 8 above its zone of 144.
-        assert_eq!(bottom(dock::Side::Bottom, dock::zone(89)) + RISE, 144 + 8);
+        // A larger dock (89 px icons): 8 above its zone of 128.
+        assert_eq!(bottom(dock::Side::Bottom, dock::zone(89)) + RISE, 128 + 8);
         let s = spec(dock::Side::Bottom, dock::ZONE);
         assert_eq!(s.exclusive_zone, -1);
         assert_eq!(s.keyboard, Keyboard::None);

@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Opening Software at a place through sash-wm (owner, 2026-12-16; CLAUDE.md
-//! "Software"): sash_software_v1 is seen by Settings and Software only; only Settings
-//! sends; a place ("updates" or an app id) waits for Software (which is started) and
+//! "Software"): sash_software_v1 is seen by Settings, the shell and Software only;
+//! Settings and the shell (owner, 2026-12-23: the launcher's store row) send, never
+//! while locked; a place ("updates" or an app id) waits for Software (which is started) and
 //! reaches it when it binds; a running Software gets it at once; anything else is
 //! refused.
 
@@ -32,11 +33,11 @@ fn software_running(harness: &mut Harness) {
         .push((u32::MAX, Role::Software));
 }
 
-/// Who sees sash_software_v1: Settings and Software; not the shell, Files, the Text
+/// Who sees sash_software_v1: Settings, the shell and Software; not Files, the Text
 /// Editor, Gallery, the System monitor, the Calculator, Calendar or an
 /// ordinary client.
 #[test]
-fn only_settings_and_software_see_the_protocol() {
+fn only_settings_the_shell_and_software_see_the_protocol() {
     let mut harness = Harness::new();
     let socket = harness.socket_path();
     let streams: Vec<_> = [
@@ -58,7 +59,7 @@ fn only_settings_and_software_see_the_protocol() {
             let mut c = client(stream);
             c.roundtrip();
             let sees = c.events.software.object.is_some();
-            let should = matches!(role, Role::Settings | Role::Software);
+            let should = matches!(role, Role::Settings | Role::Shell | Role::Software);
             assert_eq!(sees, should, "{role:?}");
         }
         let mut c = TestClient::connect(&socket);
@@ -116,6 +117,57 @@ fn places_wait_for_software_and_are_passed_on() {
     });
 }
 
+/// The shell sends by the same rules: a bad place is refused, at most 16 wait, and
+/// nothing is passed on while locked, from Settings either.
+#[test]
+fn the_shell_opens_places_too_but_not_while_locked() {
+    let mut harness = Harness::new();
+    let shell = privileged(&mut harness, Role::Shell);
+    let settings = privileged(&mut harness, Role::Settings);
+    let software = privileged(&mut harness, Role::Software);
+    software_running(&mut harness);
+    harness.run_with_remote(move |server| {
+        let waiting = move |n: usize| {
+            server.on_server(move |h| assert_eq!(h.server.state.software.waiting(), n));
+        };
+        let mut shell = client(shell);
+        shell.roundtrip();
+        let object = shell.events.software.object.clone().expect("bound");
+        for bad in [
+            "",
+            "Updates",
+            "org.gnome",
+            "../org.gnome.Maps",
+            "/usr/bin/x",
+        ] {
+            object.open(bad.into());
+        }
+        shell.roundtrip();
+        waiting(0);
+        for _ in 0..MAX_WAITING + 4 {
+            object.open("org.gnome.Maps".into());
+        }
+        shell.roundtrip();
+        waiting(MAX_WAITING);
+        let mut software = client(software);
+        software.roundtrip();
+        software.roundtrip();
+        assert_eq!(software.events.software.got.len(), MAX_WAITING);
+        assert!(shell.events.software.got.is_empty(), "never to the shell");
+        let mut settings = client(settings);
+        settings.roundtrip();
+        let _lock = shell.lock();
+        object.open("org.gnome.Maps".into());
+        shell.roundtrip();
+        let theirs = settings.events.software.object.clone().expect("bound");
+        theirs.open("updates".into());
+        settings.roundtrip();
+        software.roundtrip();
+        assert_eq!(software.events.software.got.len(), MAX_WAITING, "locked");
+        waiting(0);
+    });
+}
+
 /// At most 16 places wait; Software going away drops them.
 #[test]
 fn at_most_sixteen_places_wait() {
@@ -142,10 +194,6 @@ fn at_most_sixteen_places_wait() {
 /// waits; Settings stays connected.
 #[test]
 fn nothing_waits_when_software_is_missing() {
-    if crate::programs::find(crate::programs::Program::Software).is_some() {
-        eprintln!("skipped: Software is installed on this machine");
-        return;
-    }
     let mut harness = Harness::new();
     let settings = privileged(&mut harness, Role::Settings);
     harness.run_with_remote(move |server| {

@@ -38,6 +38,14 @@ enum Part {
     Code(Code),
 }
 
+/// What a command does with files given to it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Takes {
+    Nothing,
+    One,
+    Many,
+}
+
 /// A parsed `Exec` value: arguments made of literal text and field codes. There is no
 /// `Debug` output of the content (it comes from a file).
 #[derive(Clone, PartialEq, Eq)]
@@ -154,6 +162,23 @@ impl Exec {
         }
     }
 
+    /// How many files or addresses the command takes.
+    pub fn takes(&self) -> Takes {
+        let codes = || {
+            self.args.iter().flatten().filter_map(|p| match p {
+                Part::Code(code) => Some(code),
+                Part::Lit(_) => None,
+            })
+        };
+        if codes().any(|c| matches!(c, Code::Files | Code::Urls)) {
+            Takes::Many
+        } else if codes().any(|c| matches!(c, Code::File | Code::Url)) {
+            Takes::One
+        } else {
+            Takes::Nothing
+        }
+    }
+
     /// Build the argument vector. `files` are paths or URLs, as the caller decides; with
     /// none, the file codes vanish (an argument made of nothing else disappears). `%f` and
     /// `%u` take the first one. `%F` and `%U` standing alone as an argument take them all;
@@ -241,6 +266,20 @@ mod tests {
 
     fn v(items: &[&str]) -> Option<Vec<String>> {
         Some(items.iter().map(|s| (*s).to_owned()).collect())
+    }
+
+    #[test]
+    fn how_many_files_a_command_takes() {
+        for (exec, takes) in [
+            ("foo", Takes::Nothing),
+            ("foo %i %c", Takes::Nothing),
+            ("foo %f", Takes::One),
+            ("foo --open=%u", Takes::One),
+            ("foo %F", Takes::Many),
+            ("foo %u %U", Takes::Many),
+        ] {
+            assert_eq!(Exec::parse(exec).unwrap().takes(), takes, "{exec}");
+        }
     }
 
     #[test]
