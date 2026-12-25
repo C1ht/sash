@@ -1086,6 +1086,12 @@ change this file without the owner's approval.
   shows. sash-dm decides, with deadlines of its own, and passes nothing between the two; the
   desktop tells it two bytes on a pipe (ready, shown). Any other session, or any failure: the
   login screen ends first, as before.
+- The login screen rises off the desktop like the lock screen (owner, 2026-12-25): it fades to
+  its picture and clock; the user's own shell draws the same view (nothing passes from the
+  login screen) and sash-wm lets it rise with the unlock's 233 ms and curve once the desktop
+  under it is drawn. Only a picture: no keyboard, pointer or lock, in no screenshot, at most
+  987 ms (PROPOSAL); a real lock ends it. Not with Animations off, through another login
+  manager, or when anything about it fails.
 - Every session has a terminal of its own (7 to 12, then 13 to 62), never the login screen's;
   a terminal is hung up between two users. What sash-dm leaves running at SIGTERM is bounded
   (29 s). A desktop in front that has no working key after 8.2 s ends itself.

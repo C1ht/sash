@@ -950,6 +950,11 @@ impl Ctl {
         }
     }
 
+    /// A detached Ctl's `surface` is on a display of `scale` (apps' tests).
+    pub fn set_scale_for_tests(&mut self, surface: SurfaceId, scale: f64) {
+        self.scales.insert(surface, scale);
+    }
+
     /// The scale `surface` is drawn at (buffer pixels per logical pixel: 1, 1.25, ...;
     /// 1 until the compositor says otherwise). Everything the app is given and gives is
     /// logical; only the canvas is in buffer pixels (it carries the same scale). For

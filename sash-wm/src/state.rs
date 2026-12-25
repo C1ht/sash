@@ -133,6 +133,8 @@ pub struct Sash {
     /// What each window looked like last frame, and the windows closing (ghosts.rs).
     /// Rendering takes `&Sash`, hence the cell.
     pub ghosts: std::cell::RefCell<crate::ghosts::Ghosts>,
+    /// The login screen's picture over the first desktop (arrival.rs).
+    pub arrival: crate::arrival::Cell,
     /// The background blur kept between frames (blur.rs).
     pub blur: std::cell::RefCell<crate::blur::Cache>,
     /// The outer edge and shadows under the shell's glass (glass_shadow.rs).
@@ -304,6 +306,7 @@ impl Sash {
             dim: true,
             motion: Default::default(),
             ghosts: Default::default(),
+            arrival: Default::default(),
             blur: Default::default(),
             glass_shadows: Default::default(),
             accent: sash_theme::Accent::default(),
@@ -473,7 +476,7 @@ impl Sash {
         }
         let motion = &self.motion;
         ghosts.keep_title_fades(|id| motion.focus_progress(id).is_some());
-        moving || preview || ghosts.active(now)
+        moving || preview || ghosts.active(now) || self.arrival.get_mut().is_shown()
     }
 
     /// Called by the backend after a frame for `output` reached the screen.

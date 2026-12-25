@@ -7,7 +7,7 @@
 # OUTDIR. QEMU runs as you, shows nothing on the host, and is ended at the end.
 #
 #   tools/vm/login-build.sh ~/.cache/sash/vm new
-#   python3 -I tools/vm/login.py ~/.cache/sash/vm/new.iso [OUTDIR]
+#   python3 -I tools/vm/login.py ~/.cache/sash/vm/new.iso [OUTDIR [PART...]]
 
 import base64
 import os
@@ -23,6 +23,8 @@ import vm as vmlib  # noqa: E402
 
 ISO = os.path.abspath(sys.argv[1])
 OUT = sys.argv[2] if len(sys.argv) > 2 else os.path.join(vmlib.CACHE, "login-out")
+# Only these parts (functions below), from a login screen started by hand; to look into one.
+ONLY = sys.argv[3:]
 WORK = os.path.join(vmlib.CACHE, "login")
 DISK = os.path.join(vmlib.CACHE, "guest", "guest.qcow2")
 # The two halves of alice's picture, and where to look for them (1920 x 1200).
@@ -191,8 +193,17 @@ def in_the_desktop(command):
     time.sleep(1)
 
 
-def picture(path, name):
-    raw = b"".join(b"\0" + bytes(LEFT) * 640 + bytes(RIGHT) * 640 for _ in range(800))
+def halves(_):
+    return bytes(LEFT) * 640 + bytes(RIGHT) * 640
+
+
+def ladder(row):
+    """Every row of its own colour, none like the desktop's: a row says where it was."""
+    return bytes((255, row // 4, 255 - row // 4)) * 1280
+
+
+def picture(path, name, row=halves):
+    raw = b"".join(b"\0" + row(y) for y in range(800))
     chunk = lambda kind, data: (struct.pack(">I", len(data)) + kind + data
                                 + struct.pack(">I", zlib.crc32(kind + data)))
     png = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 1280, 800, 8, 2, 0, 0, 0))
@@ -313,6 +324,87 @@ def by_hand():
     until(lambda: not session_of("alice"), 10)
     log_in("alice", 7, "once it has ended")
     log_out("alice", "logging out of 7 again")
+
+
+def the_slide():
+    """After the password: the login screen's last picture stands, then leaves by the top
+    with the desktop under it. Seen from outside, in the pictures of the guest's display;
+    the picture the user shared is not their wallpaper this once, to tell them apart."""
+    log_in("alice", 7, "before the slide")
+    time.sleep(2)
+    picture(f"/var/lib/sash/greeter/{run('id -u alice')}/background.png", "alice", ladder)
+    log_out("alice", "logging out before the slide")
+    time.sleep(1.5)
+    check("the slide: the login screen has the other picture", at(look(), 30, 600)[0] > 240,
+          at(look(), 30, 600))
+    # Not over the turn of a minute: the clock is in the picture.
+    until(lambda: int(run("date +%S").lstrip("0") or 0) < 40, 30, 1)
+    journal = Journal(TRY)
+    type_password("pwalice")
+    frames = []
+    end = time.monotonic() + 5
+    while time.monotonic() < end:
+        path = os.path.join(WORK, "slide.ppm")
+        vm.screendump(path, "ppm")
+        width, height, data = pixels(path)
+        line = 3 * width
+        # How much of the left edge is the picture's: all, then less, then nothing (14 px
+        # in: between the pointer, in the corner, and the login screen's pills).
+        rows = 0
+        while rows < height and data[rows * line + 42] > 240:
+            rows += 1
+        frames.append((time.monotonic(), rows, data))
+        if rows == 0 and sum(1 for f in frames if f[1] == 0) > 25:
+            break
+    desktop_on("alice", 7)
+    time.sleep(1)
+    width, height, last = look()
+    line = 3 * width
+    whole = [f for f in frames if f[1] == height]
+    moving = [f for f in frames if 0 < f[1] < height]
+    heights = [f[1] for f in frames]
+    print("      rows of it, picture by picture:", re.sub(r"(\b\d+\b)( \1\b)+", r"\1 ..",
+                                                        " ".join(map(str, heights))))
+    # Every picture from the last whole one on, to look at.
+    later = frames[len(frames) - next((i for i, f in enumerate(reversed(frames))
+                                       if f[1] == height), 0) - 1:]
+    for i, frame in enumerate(later[:8]):
+        open(os.path.join(OUT, f"slide-{i}.ppm"), "wb").write(
+            b"P6\n%d %d\n255\n" % (width, height) + frame[2])
+    check("the slide: it is seen on its way", moving, f"{len(moving)} pictures")
+    check("the slide: it only rises, and is gone", heights == sorted(heights, reverse=True)
+          and heights[-1] == 0)
+    check("the slide: no black picture", not any(max(f[2][::997]) < 8 for f in frames),
+          f"{len(frames)} pictures")
+    if not whole or not moving:
+        return
+    stood = whole[-1][2]
+    same = 0
+    for frame in reversed(whole):
+        if frame[2] != stood:
+            break
+        same += 1
+    span = whole[-1][0] - whole[-same][0]
+    check("the slide: the picture stands still before it, to the pixel", span > 0.3,
+          f"{same} equal pictures over {span * 1000:.0f} ms")
+    shot_path = os.path.join(OUT, "slide-stands.ppm")
+    open(shot_path, "wb").write(b"P6\n%d %d\n255\n" % (width, height) + stood)
+
+    def differ(a, b, first_row):
+        """Pixels that differ, but for the desktop's pointer in the corner (24 x 24)."""
+        return sum(a[i:i + 3] != b[i:i + 3] and not (
+            first_row + i // line < 24 and i % line < 72) for i in range(0, len(a), 3))
+    # What rises is what stood, the clock in it: the session drew the login screen's picture.
+    off = [differ(f[2][:f[1] * line], stood[(height - f[1]) * line:], 0) for f in moving]
+    check("the slide: what rises is the login screen's picture, to the pixel", not any(off),
+          f"pixels that differ: {off}")
+    # Under it the finished desktop: the dock is there from the first row that shows.
+    off = [differ(f[2][f[1] * line:], last[f[1] * line:], f[1]) * 3
+           / max(1, len(last) - f[1] * line) for f in moving]
+    check("the slide: the desktop under it is finished", max(off) < 0.01,
+          "at most %.2f%% of it still changed" % (100 * max(off)))
+    print("     ", re.findall(r"start-up.*", journal.text())[-12:])
+    log_out("alice", "logging out after the slide")
 
 
 def the_plain_way():
@@ -472,7 +564,14 @@ def journals(name):
 def main():
     try:
         set_up()
-        for part in (self_check, by_hand, the_plain_way, none_free, another_person,
+        if ONLY:
+            start_by_hand()
+            greeter_shows(8)
+            for part in ONLY:
+                globals()[part]()
+            journals("journal-by-hand.txt")
+            return
+        for part in (self_check, by_hand, the_slide, the_plain_way, none_free, another_person,
                      quick_switch, stopping, safety_timer, killed):
             print(f"== {part.__name__}", flush=True)
             part()

@@ -267,7 +267,7 @@ impl Greeter {
 }
 
 impl Paper {
-    fn wallpaper(&self, look: &LoginLook) -> Wallpaper<'_> {
+    pub(crate) fn wallpaper(&self, look: &LoginLook) -> Wallpaper<'_> {
         match &self.pixels {
             Some(pixels) => Wallpaper::Pixels(pixels, self.size),
             None => {

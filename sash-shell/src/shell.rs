@@ -43,6 +43,7 @@ use crate::{
 };
 
 mod account;
+pub mod arrival;
 mod auth;
 mod cast;
 mod desktop;
@@ -307,6 +308,8 @@ pub struct Shell {
     /// No wallpaper surface is made yet: the login waits for the picture
     /// (FIRST_WALLPAPER_WAIT).
     wallpaper_waits: bool,
+    /// The login screen's last picture, until sash-wm has it (arrival.rs).
+    arriving: Option<arrival::Arriving>,
     /// Starts the startup apps, once (with_login).
     startup_apps: Option<Box<dyn FnOnce()>>,
     lock_others: Vec<SurfaceId>,
@@ -906,6 +909,7 @@ impl Shell {
             extra_wallpapers: Vec::new(),
             wallpaper_output: None,
             wallpaper_waits: false,
+            arriving: None,
             startup_apps: None,
             lock_others: Vec::new(),
             lock_clocks: HashMap::new(),
@@ -1086,6 +1090,7 @@ impl Shell {
     /// Makes the wallpaper and the dock, and starts the clock.
     pub fn start(&mut self, ctl: &mut Ctl) {
         self.epoch = ctl.epoch();
+        self.start_arrival(ctl);
         if self.wallpaper_waits && self.wallpaper_job.is_some() {
             ctl.timer(FIRST_WALLPAPER_TIMER, FIRST_WALLPAPER_WAIT);
         } else if self.wallpaper_waits {
@@ -3373,7 +3378,9 @@ impl Shell {
 
 impl App for Shell {
     fn draw(&mut self, surface: SurfaceId, canvas: &mut Canvas) {
-        if self.lock_clocks.contains_key(&surface) {
+        if self.draw_arrival(surface, canvas) {
+            // The login screen's last picture.
+        } else if self.lock_clocks.contains_key(&surface) {
             // Another monitor's lock surface: the lock screen's picture and its clock.
             self.lock_clock_draw(surface, canvas);
         } else if self.lock_others.contains(&surface)
@@ -3918,7 +3925,9 @@ impl Shell {
     fn handle_event(&mut self, event: Event, ctl: &mut Ctl) {
         match event {
             Event::Configured { surface, size } => {
-                if Some(surface) == self.lock.surface {
+                if self.arrival_configured(surface, size, ctl) {
+                    // The login screen's last picture.
+                } else if Some(surface) == self.lock.surface {
                     self.lock_sizes.insert(surface, size);
                     self.lock_configured(size, ctl);
                 } else if self.lock_others.contains(&surface)
@@ -4025,6 +4034,7 @@ impl Shell {
                 }
             }
             Event::Closed { surface } => {
+                self.arrival_closed(surface, ctl);
                 if Some(surface) == self.submenu_surface() {
                     self.close_submenu(ctl);
                 }
@@ -4571,6 +4581,9 @@ impl Shell {
                 if tag == CLOCK_TIMER {
                     self.tick(ctl);
                 }
+                if tag == arrival::ARRIVAL_TIMER {
+                    self.arrival_timer(ctl);
+                }
                 if tag == FIRST_WALLPAPER_TIMER {
                     self.end_wallpaper_wait(ctl);
                 }
@@ -4810,6 +4823,9 @@ impl Shell {
                 }
                 if tag == launch::FIND_WAKE {
                     self.launcher_answers(ctl);
+                }
+                if tag == arrival::ARRIVAL_WAKE {
+                    self.arrival_decoded(ctl);
                 }
                 if tag == WALLPAPER_WAKE {
                     self.wallpaper_arrived(ctl);

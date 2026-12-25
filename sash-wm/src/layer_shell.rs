@@ -87,6 +87,9 @@ pub struct LayerEntry {
     needs_configure: bool,
     /// Where it is placed (the configured size), in its monitor's coordinates.
     pub rect: Rect,
+    /// The login screen's picture, drawn by the shell (arrival.rs): only a picture, drawn
+    /// by `render::arrival_elements` alone.
+    pub arrival: bool,
     /// The monitor it is on (monitors.rs): the output it named, else the active
     /// monitor when it was made (plan, section 3.3).
     pub monitor: crate::monitors::MonitorId,
@@ -202,6 +205,9 @@ fn pure_mapped(entry: &LayerEntry) -> Option<LayerSurface> {
 }
 
 fn interactivity(entry: &LayerEntry) -> KeyboardInteractivity {
+    if entry.arrival {
+        return KeyboardInteractivity::None;
+    }
     cached(&entry.handle).keyboard_interactivity
 }
 
@@ -299,8 +305,20 @@ impl WlrLayerShellHandler for Sash {
             .iter()
             .filter(|e| e.monitor == monitor)
             .count();
+        // The login screen's picture over the first desktop (arrival.rs).
+        let arrival = namespace == crate::arrival::NAMESPACE
+            && surface
+                .wl_surface()
+                .client()
+                .is_some_and(|c| crate::trust::role_of(&c) == Some(crate::trust::Role::Shell));
+        let late = arrival
+            && (!self.arrival.get_mut().is_open()
+                || !self.motion.enabled()
+                || self.session_lock.active());
         let refusal = if namespace.len() > NAMESPACE {
             Some("namespace too long")
+        } else if late {
+            Some("no login is being handed over")
         } else if of_client >= PER_CLIENT {
             Some("too many layer surfaces for this client")
         } else if on_monitor >= PER_OUTPUT {
@@ -332,6 +350,7 @@ impl WlrLayerShellHandler for Sash {
             mapped: None,
             needs_configure: true,
             rect: Rect::default(),
+            arrival,
             monitor,
         });
         // Its scale objects were made before it had a monitor (the active one's scale
@@ -362,6 +381,10 @@ impl Sash {
         record!(self, "layer_destroyed", "layer" => entry.id.0, "namespace" => entry.namespace.clone());
         if self.layers.on_demand == Some(entry.id) {
             self.layers.on_demand = None;
+        }
+        if entry.arrival && entry.mapped.is_none() {
+            // The shell took it back undrawn: there is none.
+            self.arrival.get_mut().stop_waiting();
         }
         self.update_layers();
         self.sync_keyboard_focus();
@@ -476,10 +499,23 @@ impl Sash {
             e.mapped.is_some()
                 && (greeter.is_some() || cached(&e.handle).layer == Layer::Background)
         });
-        if !drawn || entries.iter().any(|e| e.mapped.is_none()) {
+        if !drawn || entries.iter().any(|e| e.mapped.is_none()) || self.arrival_missing() {
             return Picture::Nothing;
         }
         Picture::Drawn
+    }
+
+    /// The shell's surface with the login screen's picture on `monitor`, once drawn
+    /// (arrival.rs), and where it goes.
+    pub fn arrival_surface(
+        &self,
+        monitor: crate::monitors::MonitorId,
+    ) -> Option<(WlSurface, Point<i32, Logical>)> {
+        self.layers
+            .entries
+            .iter()
+            .find(|e| e.arrival && e.monitor == monitor && e.mapped.is_some())
+            .map(|e| (e.handle.wl_surface().clone(), draw_origin(e)))
     }
 
     /// Places every layer surface again, gives each monitor's usable area to its layout
@@ -776,7 +812,7 @@ impl Sash {
         let shift = at.shift;
         for level in levels {
             let mut stacked = self.layers.stacked(*level, monitor);
-            stacked.retain(|e| pick(e));
+            stacked.retain(|e| !e.arrival && pick(e));
             // Popups of a layer are above all its surfaces.
             for entry in stacked.iter().rev() {
                 for (popup, origin) in layer_popups(entry) {
@@ -844,7 +880,7 @@ impl Sash {
     ) -> Vec<(WlSurface, Point<i32, Logical>)> {
         let monitor = self.windows.id;
         let mut stacked = self.layers.stacked(level, monitor);
-        stacked.retain(|e| pick(e));
+        stacked.retain(|e| !e.arrival && pick(e));
         let mut out: Vec<(WlSurface, Point<i32, Logical>)> = Vec::new();
         for entry in stacked.iter().rev() {
             out.extend(

@@ -182,9 +182,8 @@ is no black in between (owner, 2026-12-23). One rule was changed for it: the log
 stay open until the desktop's first picture shows. Every other rule stays.
 
 1. The login was accepted and a session named. It overlaps only if the session's root-owned
-   file says exactly `/usr/bin/sash-wm --backend drm`, that program is root's alone to
-   write, and the login screen's terminal is in front. Neither the login screen nor the user
-   has a say in it.
+   file says exactly `/usr/bin/sash-wm --backend drm` and that program is root's alone to
+   write. Neither the login screen nor the user has a say in it.
 2. sash-greeter ends, and sash-wm closes its copies of the socket. sash-dm does not take
    that as proof: it asks the kernel what is in the login screen's session, kills all but
    its worker and that worker's one child (sash-wm), and whatever else runs as the user
@@ -210,7 +209,7 @@ stay open until the desktop's first picture shows. Every other rule stays.
 
 | What goes wrong | What happens |
 | --- | --- |
-| Another program is still in the login screen's session after 1 s; another console is in front | The plain way: the login screen ends first, then the session starts. |
+| Another program is still in the login screen's session after 1 s | The plain way: the login screen ends first, then the session starts. |
 | No terminal is free | No session ("Which terminal"). |
 | An older sash-wm that ends by itself with sash-greeter | The plain way. |
 | logind made a session on the second terminal, but something after that failed | The login screen again; it says that the session did not start. logind makes no second session for the same process, so there is no other try. |
@@ -221,7 +220,7 @@ stay open until the desktop's first picture shows. Every other rule stays.
 | The desktop is slower than 3 s in front | The login screen ends first and its picture goes with it: black until the desktop draws. That costs the clean transition and nothing else, also when it happens just as the desktop takes the display: it then starts from a display that is off. |
 | The desktop hangs in front before any key works | It ends itself after 8.2 s; the login screen comes back and says so. |
 | The desktop ends before it shows | The login screen ends; when it is gone a new one comes and says that the session did not start. |
-| Someone goes to another console before the switch | They stay there. The login screen ends; the desktop is on its own terminal. |
+| Someone goes to another console before the switch, also while the login screen still fades | They stay there. The login screen ends; the desktop is on its own terminal. |
 | Someone goes back to the login screen after the switch | It ends at once. |
 | The login screen does not let go of the display | Killed at the deadline; then the same switch is asked for once more. |
 | SIGTERM | Both sessions are ended and closed, both terminals are given back. |
@@ -233,6 +232,26 @@ systemd starts only by stopping sash-dm, and the session with it.
 PROPOSAL, all of them (sash-dm/src/daemon.rs, `Limits::REAL`): opening
 7 s, ready 3 s, shown 3 s (together the 13 s after which the login screen's sash-wm goes by
 itself), 1 s to end, a look every 10 ms while it lasts.
+
+### The slide
+
+After the password the login screen's picture rises off the top over the desktop, as the lock
+screen does when it is unlocked (owner, 2026-12-25). sash-dm has no part in it and still
+passes nothing on. Both sides draw the same picture:
+
+1. Accepted, the login screen fades everything but the lock screen's clock and picture out
+   (144 ms, at most 377 ms PROPOSAL), then ends. That picture stays on the display.
+2. The desktop's sash-wm tells the user's own shell that this is such a login. The shell draws
+   the clock and picture itself, from the files the user's shell shares for the login screen
+   (`/var/lib/sash/greeter/<uid>/`), with the same code. The first frame has it on top.
+3. `S` goes out at that frame, as before, and the login screen's sash-wm ends as before. The
+   picture then rises, once every display shows it and the desktop under it is drawn.
+
+It is a picture and no lock: the keyboard and the mouse belong to the desktop from the first
+frame. It is gone at the latest 987 ms (PROPOSAL) after it showed; a real lock ends it at
+once. If anything about it fails, the desktop just shows. There is none with Animations off,
+the plain way, or for another desktop. How it is built: docs/plan.md, "The login screen
+rises off the desktop".
 
 ### Between the login screen and the desktop
 
@@ -560,15 +579,17 @@ Seen in the virtual machine (2026-12-24: Linux 6.12, systemd 257, Debian's PAM, 
 graphics card; tools/vm/login.py): PAM with a right and a wrong password; logind's sessions, the
 greeter's and the user's beside each other; every step on the terminals; the overlap with
 `R` and `S`; several logins, a second person, a program left running; Ctrl+Alt+F keys; SIGTERM,
-SIGKILL and the safety timer; the service from a start of the computer, its giving up and the
+SIGKILL and the safety timer; the slide (2026-12-25: 0 pixels of the rising picture differ
+from the login screen's last one, no black picture, the desktop finished under it); the service from a start of the computer, its giving up and the
 text login after it.
 
 What that cannot show, and only the owner's run can:
 
 - this computer's kernel (7.3) and systemd (262): their source was read, and
   tools/check-terminals.sh tries the terminals;
-- its graphics driver (NVIDIA above all): that the picture stays lit between the login screen
-  and the desktop, that one hands the display to the other, how long the desktop needs. In the
+- its graphics driver (NVIDIA above all). That the login screen hands the display to the
+  desktop there without a mode change was seen by the owner (5120x1440 at 240 Hz, first frame
+  797 ms after the start); the slide on it was not yet. In the
   virtual machine pictures were taken up to 0.3 s apart, so a shorter black moment there would
   have been missed too;
 - its monitors: a mode change, several displays, HDMI;

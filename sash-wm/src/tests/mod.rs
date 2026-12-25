@@ -4,6 +4,7 @@
 
 mod account_menu;
 mod arrangement;
+mod arrival;
 mod brightness;
 mod calculator;
 mod calendar;

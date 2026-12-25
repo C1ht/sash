@@ -1213,7 +1213,8 @@ pub fn output_elements(
             Arrival::InPlace => locked_elements(state, renderer, scale),
         };
     }
-    let mut out = leaving_lock_elements(state, renderer, scale);
+    let mut out = arrival_elements(state, renderer, scale);
+    out.extend(leaving_lock_elements(state, renderer, scale));
     out.extend(session_elements(state, renderer, scale, Shot::Live));
     out
 }
@@ -1267,6 +1268,57 @@ fn leaving_lock_elements(
     }
     state.request_redraw();
     snap_elements(snap, &context, lifted_by(state, scale, lift), 1.0)
+}
+
+/// The login screen's picture over the first desktop (arrival.rs): kept as this display's
+/// first frame finds it, then rising off the top as the lock screen does.
+fn arrival_elements(
+    state: &Sash,
+    renderer: &mut GlesRenderer,
+    scale: Scale<f64>,
+) -> Vec<OutputElement> {
+    // (Looks at the arrival too: before it is borrowed.)
+    let desktop_drawn = state.shell_picture() != crate::backend::drm::Picture::Nothing;
+    let mut arrival = state.arrival.borrow_mut();
+    if !state.motion.enabled() || !(arrival.is_open() || arrival.is_shown()) {
+        return Vec::new();
+    }
+    let monitor = state.windows.id;
+    let now = state.motion.frame_time();
+    let context = smithay::backend::renderer::Renderer::context_id(renderer);
+    if arrival.is_open()
+        && !arrival.has(monitor)
+        && let Some((surface, origin)) = state.arrival_surface(monitor)
+    {
+        let surfaces: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
+            render_elements_from_surface_tree(
+                renderer,
+                &surface,
+                state.px(scale.x).point(origin),
+                scale,
+                1.0,
+                Kind::Unspecified,
+            );
+        let picture = crate::ghosts::LauncherSnap {
+            surfaces: crate::ghosts::Ghost::surfaces_of(&surfaces, scale),
+            scale: scale.x,
+            context: context.clone(),
+            edge: None,
+        };
+        arrival.keep(monitor, picture, now);
+    }
+    let Some(risen) = arrival.risen(now, desktop_drawn) else {
+        return Vec::new();
+    };
+    state.request_redraw();
+    let lift = crate::ghosts::lock_lift(now.checked_sub(risen).unwrap_or(now), now, false);
+    match arrival.picture(monitor) {
+        // Made for another renderer or size: the desktop just shows.
+        Some(snap) if snap.context == context && snap.scale == scale.x => {
+            snap_elements(snap, &context, lifted_by(state, scale, lift), 1.0)
+        }
+        _ => Vec::new(),
+    }
 }
 
 /// A kept picture's surfaces moved by `offset`, at `alpha`.

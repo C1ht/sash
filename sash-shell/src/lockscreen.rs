@@ -169,7 +169,7 @@ const POWER_GAP: i32 = 13;
 const POWER_GLYPH: i32 = 19;
 
 // Motion (docs/design.md, "Motion"): out 144 ms, in 233 ms rising 13 px.
-const OUT: Duration = Duration::from_millis(144);
+pub(crate) const OUT: Duration = Duration::from_millis(144);
 const IN: Duration = Duration::from_millis(233);
 const RISE: i32 = 13;
 

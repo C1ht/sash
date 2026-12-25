@@ -415,6 +415,8 @@ impl Sash {
                     asked: Some(now),
                     ..Default::default()
                 };
+                // A lock wins over the login screen's picture (arrival.rs).
+                self.end_arrival();
                 self.begin_lock();
                 if self.session_lock.dark {
                     self.confirm_lock();

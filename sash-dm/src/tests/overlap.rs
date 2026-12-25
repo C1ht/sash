@@ -162,16 +162,12 @@ fn other_sessions_wait_for_the_login_screen() {
     assert_eq!(dm.join(), Exit::Stopped);
 }
 
-/// Where an overlap is not possible, Sash's desktop starts the plain way: someone at another console, something in the login screen's session that does
-/// not go, a login screen that never hangs up, or an older sash-wm that ends by itself.
+/// Where an overlap is not possible, Sash's desktop starts the plain way: something in the
+/// login screen's session that does not go, a login screen that never hangs up, or an older sash-wm that ends by itself.
 #[test]
 fn the_plain_way_instead() {
     type Play = fn(&World, &Screen);
-    let plays: [(&str, Play); 4] = [
-        ("elsewhere", |w, s| {
-            w.set(Stage::Behind(true));
-            s.hang_up();
-        }),
+    let plays: [(&str, Play); 3] = [
         ("immortal", |w, s| {
             w.set(Stage::Immortal);
             s.hang_up();
@@ -191,7 +187,6 @@ fn the_plain_way_instead() {
         before(&world, "sash-dm close", "second taken");
         before(&world, "second bring", "alice prepare");
         assert_eq!(count(&world, "second taken"), 1, "{name}");
-        world.set(Stage::Behind(false));
         session.end(true);
         let screen = world.screen();
         world.terminate();
@@ -500,6 +495,22 @@ fn the_login_screen_clings_to_the_display() {
 /// Someone at another console is left there, whenever they go, and the login screen ends.
 #[test]
 fn someone_goes_elsewhere() {
+    // While the login screen fades, before it has gone (owner's slide, 2026-12-25).
+    let world = World::new();
+    let dm = world.run();
+    let screen = accept(&world);
+    world.set(Stage::Behind(true));
+    screen.hang_up();
+    let mut session = world.program();
+    session.news().write_all(b"R").unwrap();
+    world.wait_for("vt park");
+    assert_eq!(
+        count(&world, "second show") + count(&world, "second bring"),
+        0
+    );
+    world.set(Stage::Behind(false));
+    session.end(true);
+    and_again(&world, dm);
     // Before the switch.
     let world = World::new();
     let dm = world.run();

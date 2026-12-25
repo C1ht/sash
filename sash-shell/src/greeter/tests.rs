@@ -1025,12 +1025,70 @@ fn it_leaves_off_the_top() {
     g.look = LoginLook::parse("effects.animations=off\n");
     g.finish(&mut ctl);
     assert!(g.leaving.is_none());
-    // Its last picture stays up until the desktop's (SASH_DM_STAY): it does not rise.
-    let (mut g, mut ctl) = greeter(None, None);
+}
+
+/// A greeter that stays, laid out and drawn, with Sash or Hyprland chosen.
+fn staying(session: &str, look: &str) -> (Greeter, Ctl, SurfaceId) {
+    let (g, mut ctl) = greeter(None, None);
+    let mut g = g.with_stay(true).with_fixed_clock("14:32", "Friday");
+    g.sessions.retain(|s| s.id == session);
+    g.screen = None;
+    g.use_look(&mut ctl);
     g.animated = true;
-    let mut g = g.with_stay(true);
+    g.look = LoginLook::parse(look);
+    let surface = g.surface().unwrap();
+    lay_out(&mut g, &mut ctl, (640, 480));
+    (g, ctl, surface)
+}
+
+/// When it stays and Sash comes, all but the clock fades out, then it ends: at the end
+/// the picture is what another display shows, pixel for pixel.
+#[test]
+fn it_fades_to_the_clock_before_the_desktop() {
+    const SIZE: (u32, u32) = (640, 480);
+    let paint = |f: &mut dyn FnMut(&mut Canvas)| {
+        let mut pixels = vec![0u8; (SIZE.0 * SIZE.1 * 4) as usize];
+        let all = Rect::new(0, 0, SIZE.0 as i32, SIZE.1 as i32);
+        f(&mut Canvas::new(&mut pixels, SIZE.0, SIZE.1, all).unwrap());
+        pixels
+    };
+    let (mut g, mut ctl, surface) = staying("sash.desktop", "");
+    let before = paint(&mut |c| g.draw(surface, c));
     g.finish(&mut ctl);
-    assert!(g.started().load(Ordering::SeqCst) && g.leaving.is_none());
+    assert!(g.started().load(Ordering::SeqCst) && g.last.is_some());
+    assert!(g.animating(surface));
+    let start = ctl.now();
+    // It starts as it was (the clock runs: a few milliseconds may have passed).
+    g.last.as_mut().unwrap().frame(Duration::ZERO);
+    assert!(paint(&mut |c| g.draw(surface, c)) == before);
+    give(&mut g, &mut ctl, Input::Text("late".into()));
+    assert_eq!(field_text(&g), "", "nothing is typed any more");
+    let later = |n| start + Duration::from_millis(n);
+    g.frame(surface, later(72), &mut ctl);
+    let half = paint(&mut |c| g.draw(surface, c));
+    g.frame(surface, later(400), &mut ctl);
+    let end = paint(&mut |c| g.draw(surface, c));
+    assert!(before != half && half != end);
+    let mut clock = LockScreen::clock_view(g.loader.clone(), g.clock_shown(), g.look.preset.look());
+    clock.configure(SIZE);
+    let paper = g.paper.as_ref().unwrap();
+    let other = paint(&mut |c| clock.draw(c, paper.wallpaper(&g.look)));
+    assert!(end == other, "the end is the clock view");
+    // Shown: the next frame ends it (`frame` asks for nothing more).
+    assert!(g.last.as_mut().unwrap().frame(later(410)).is_none());
+}
+
+/// Another desktop, or animations off: it ends at once with its picture as it is.
+#[test]
+fn nothing_fades_for_another_desktop_or_without_animations() {
+    for (session, look) in [
+        ("hyprland.desktop", ""),
+        ("sash.desktop", "effects.animations=off\n"),
+    ] {
+        let (mut g, mut ctl, _) = staying(session, look);
+        g.finish(&mut ctl);
+        assert!(g.last.is_none() && g.leaving.is_none(), "{session}");
+    }
 }
 
 /// A connected Wi-Fi that must only be read.

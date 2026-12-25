@@ -77,7 +77,7 @@ use smithay::{
         },
         drm::{
             DrmDevice, DrmDeviceFd, DrmError, DrmEvent, DrmEventMetadata, DrmEventTime, DrmSurface,
-            compositor::{DrmCompositor, FrameError, FrameFlags},
+            compositor::{DrmCompositor, FrameError, FrameFlags, PrimaryPlaneElement},
             exporter::gbm::GbmFramebufferExporter,
         },
         egl::{EGLContext, EGLDisplay},
@@ -1201,6 +1201,8 @@ pub fn start(
     if waits {
         start_waiting(&drm, state)?;
     } else {
+        // The login screen is gone already: nothing rises (arrival.rs).
+        state.end_arrival();
         // The first frames; the ramps follow their page flips. A frame that waits for the
         // shell is drawn when it is there; the timer ends the wait, and the input devices'.
         {
@@ -2201,6 +2203,8 @@ impl Drm {
         if !waiting.turn.say_ready(state.shell_picture(), late) {
             return;
         }
+        // The login screen's picture (arrival.rs) is there by now, or not waited for again.
+        state.arrival.get_mut().ready(Instant::now());
         if let Some(planned) = self.planned.first() {
             waiting.before = look_before(&self.device, planned);
         }
@@ -2229,6 +2233,9 @@ impl Drm {
                 return Ok(false);
             }
         };
+        if state.arrival.get_mut().is_late(Instant::now()) {
+            state.end_arrival();
+        }
         self.heads = heads;
         self.first = FirstFlip::new(how, true);
         self.startup = Startup::new(now(), self.first.taken_over());
@@ -2489,9 +2496,18 @@ impl Drm {
         let unchanged = result.as_ref().is_ok_and(|f| f.is_empty);
         let outcome: Result<bool, Failure> = match result {
             Ok(frame) if frame.is_empty => Ok(false),
-            Ok(_) => match self.injected_fault() {
+            Ok(frame) => match self.injected_fault() {
                 Some(failure) => Err(failure),
                 None => {
+                    // Without a fence the kernel can wait for (software drawing, an older
+                    // driver) the frame is finished first: else the display shows it half
+                    // drawn (seen in the test guest, 2026-12-25).
+                    if frame.needs_sync()
+                        && let PrimaryPlaneElement::Swapchain(drawn) = &frame.primary_element
+                        && drawn.sync.wait().is_err()
+                    {
+                        tracing::warn!("waiting for the drawing was interrupted");
+                    }
                     let feedback = self.presentation_feedback(h, m, state);
                     match self.heads[h].compositor.queue_frame(Some(feedback)) {
                         Ok(()) => Ok(true),
@@ -2907,6 +2923,10 @@ impl Drm {
         }
         self.heads[h].watchdog.flipped();
         self.first.flipped();
+        if let Some(m) = self.monitor_of(h, state) {
+            let id = state.windows.monitor(m).id;
+            state.arrival_flipped(id);
+        }
         if self.startup.flipped() {
             log_step(state, "first frame on the display", None);
             if let Some(handover) = &mut state.handover {

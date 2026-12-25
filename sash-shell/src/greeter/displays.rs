@@ -11,7 +11,8 @@
 //! the top as the lock screen does (the same 233 ms and curve; at once with animations
 //! off), over nothing: there is no session under it yet. When sash-wm keeps the last
 //! picture until the desktop's first one (`with_stay`), it does not rise: it would leave an
-//! empty screen up for that time.
+//! empty screen up for that time. It fades to the clock instead (last.rs), and the desktop
+//! lets that rise.
 
 use std::time::Duration;
 
@@ -277,6 +278,9 @@ impl Greeter {
     /// The session starts once the greeter is gone: the screens rise off the top, then
     /// it exits.
     pub(super) fn leave(&mut self, ctl: &mut Ctl) {
+        if self.fade_to_last(ctl) {
+            return;
+        }
         if self.stays || !self.animations() || self.size.is_none() {
             ctl.quit();
             return;
@@ -285,10 +289,20 @@ impl Greeter {
         ctl.timer(LEAVE_TIMER, LEAVE_STEP);
     }
 
+    /// Leaves as after sash-dm's yes (tests).
+    pub fn leave_for_tests(&mut self, ctl: &mut Ctl) {
+        self.leave(ctl);
+    }
+
     pub(super) fn leave_step(&mut self, ctl: &mut Ctl) {
         let Some(start) = self.leaving else {
             return;
         };
+        if self.last.is_some() {
+            // sash-wm showed no frame of it: the session does not wait.
+            ctl.quit();
+            return;
+        }
         let t = ctl.now().saturating_sub(start).as_secs_f32() / LEAVE.as_secs_f32();
         for (surface, ((_, h), _)) in &self.sizes {
             ctl.set_margins(*surface, risen(*h, t));

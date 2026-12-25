@@ -31,6 +31,7 @@ macro_rules! record_context {
 }
 
 mod activation;
+mod arrival;
 mod backend;
 mod blur;
 mod brightness;
@@ -353,6 +354,10 @@ fn run(
             // The shell (or the login screen) loads while the GPU is set up. It is not
             // served before the event loop runs, and by then every global exists.
             server.state.backend_starting();
+            if server.state.handover.is_some() {
+                // The login screen's picture rises off the desktop (arrival.rs).
+                server.state.arrival.get_mut().expect();
+            }
             start_programs(&mut server.state, greeter, backend, log, (daemon, stay));
             let options = backend::drm::Options {
                 kept_modes: !args.greeter,

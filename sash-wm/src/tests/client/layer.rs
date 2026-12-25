@@ -213,6 +213,11 @@ impl TestClient {
 
     /// Acks the latest configure and commits a buffer of its size (at least 1x1).
     pub fn ack_and_commit_layer(&mut self, layer: &TestLayer) {
+        self.commit_layer_colour(layer, 0xff20_4060);
+    }
+
+    /// `ack_and_commit_layer` in `colour` (ARGB).
+    pub fn commit_layer_colour(&mut self, layer: &TestLayer, colour: u32) {
         let (serial, w, h) = *self
             .layer_info(layer)
             .configures
@@ -220,7 +225,7 @@ impl TestClient {
             .expect("configured");
         layer.layer.ack_configure(serial);
         let size = ((w as i32).max(1), (h as i32).max(1));
-        let buffer = self.buffer(size, 0xff20_4060);
+        let buffer = self.buffer(size, colour);
         layer.surface.attach(Some(&buffer), 0, 0);
         layer.surface.damage_buffer(0, 0, size.0, size.1);
         layer.surface.commit();

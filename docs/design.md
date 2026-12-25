@@ -1415,6 +1415,12 @@ from "Motion" above; with Animations off everything jumps):
   13 px.
 - A question (Restart, Power off) opens with the focus on Cancel.
 
+After a login (owner, 2026-12-25), over the first desktop: the same rise as at an unlock
+(233 ms, the same curve). Before it, on the login screen, all but the picture, the date and
+the time fades out in 144 ms, in place. The picture then stands still until the desktop is
+ready under it: at most 377 ms on the display (PROPOSAL), gone after 987 ms whatever happens
+(PROPOSAL). Animations off: neither.
+
 LOGIN SCREEN (owner, 2026-12-16: "looks like the lock screen"; 2026-12-23: "it should
 look identical, use the same widgets and stuff"; sash-greeter, for
 Sash's own sash-dm). It is the chosen user's lock screen

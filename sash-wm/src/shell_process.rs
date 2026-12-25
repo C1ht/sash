@@ -41,6 +41,9 @@ pub const MAX_STARTS: usize = 5;
 pub const WINDOW: Duration = Duration::from_secs(60);
 /// Set to 1 for the shell's login start only.
 pub const LOGIN_VARIABLE: &str = "SASH_LOGIN";
+/// Set to 1 for the shell's login start when sash-dm hands the login screen over: the shell
+/// draws the login screen's last picture once more, and it rises off the desktop (arrival.rs).
+pub const ARRIVAL_VARIABLE: &str = "SASH_ARRIVAL";
 /// Set to 1 on every start while sash-wm runs its own session (DRM): the shell then
 /// registers the session's polkit agent. Never nested, where the session is another
 /// desktop's (docs/polkit-investigation.md).
@@ -127,8 +130,8 @@ impl Sash {
         }) {
             command.stderr(log);
         }
-        if std::mem::take(&mut self.shell_process.login) {
-            command.env(LOGIN_VARIABLE, "1");
+        for variable in self.login_variables() {
+            command.env(variable, "1");
         }
         if self.shell_process.own_session {
             command.env(OWN_SESSION_VARIABLE, "1");
@@ -139,12 +142,27 @@ impl Sash {
         }
     }
 
+    /// What the shell is told on this start: that it is the login's, and that it draws the
+    /// login screen's picture once more.
+    pub(crate) fn login_variables(&mut self) -> Vec<&'static str> {
+        if !std::mem::take(&mut self.shell_process.login) {
+            return Vec::new();
+        }
+        let mut out = vec![LOGIN_VARIABLE];
+        if self.arrival.get_mut().is_open() {
+            out.push(ARRIVAL_VARIABLE);
+        }
+        out
+    }
+
     /// The shell's connection closed: start it again after the backoff, or give up.
     pub fn shell_closed(&mut self, pid: u32) {
         if self.shell_process.pid != Some(pid) {
             return;
         }
         self.shell_process.pid = None;
+        // The next one is not told to draw it.
+        self.arrival.get_mut().stop_waiting();
         self.brightness_shell_gone();
         if self.shell_process.pending || self.shell_process.gave_up {
             return;

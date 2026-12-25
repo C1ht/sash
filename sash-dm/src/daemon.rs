@@ -1022,14 +1022,16 @@ impl<H: Host> Daemon<H> {
 
     /// sash-greeter closed its socket after an accepted login: it is gone, or was taken
     /// over and pretends to be. If Sash's desktop comes next, sash-wm may stay for its
-    /// picture, once nothing else is left there; for any other session it goes now.
+    /// picture, once nothing else is left there; for any other session it goes now. With
+    /// another console in front by now (someone switched while the login screen faded) it is
+    /// the same, and `follow` leaves them there: the plain way would take them away.
     fn hung_up(&mut self) {
         let now = self.host.now();
         let overlaps = match &self.attempt {
             Some(Attempt {
                 phase: Phase::Leaving(session),
                 ..
-            }) => self.host.overlaps(session) && self.host.vt_in_front(),
+            }) => self.host.overlaps(session),
             _ => false,
         };
         let Some(g) = &mut self.greeter else {

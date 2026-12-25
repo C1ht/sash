@@ -24,6 +24,7 @@
 
 pub mod data;
 mod displays;
+mod last;
 mod look;
 
 use std::{
@@ -125,6 +126,8 @@ pub struct Greeter {
     touched: bool,
     /// When the screens began to rise off the top.
     leaving: Option<Duration>,
+    /// Everything but the clock fades out (last.rs).
+    last: Option<last::Last>,
     /// The picture stays when this program ends (`with_stay`).
     stays: bool,
     /// The login screen was made again this many times.
@@ -183,10 +186,10 @@ type Dimensions = ((u32, u32), (u32, u32));
 
 /// The chosen user's lock screen picture (login_background; None: they have none) at a
 /// size, and whose it is.
-struct Paper {
-    pixels: Option<Vec<u8>>,
-    size: (u32, u32),
-    uid: Option<u32>,
+pub(crate) struct Paper {
+    pub(crate) pixels: Option<Vec<u8>>,
+    pub(crate) size: (u32, u32),
+    pub(crate) uid: Option<u32>,
 }
 
 impl Greeter {
@@ -215,6 +218,7 @@ impl Greeter {
             sizes: HashMap::new(),
             touched: false,
             leaving: None,
+            last: None,
             stays: false,
             reopened: 0,
             size: None,
@@ -272,7 +276,7 @@ impl Greeter {
     }
 
     /// Whether sash-wm keeps the last picture on the display once this program ended, until
-    /// the desktop shows (the variable SASH_DM_STAY): the screen then leaves as it is.
+    /// the desktop shows (the variable SASH_DM_STAY): it then ends on the clock (last.rs).
     pub fn with_stay(mut self, on: bool) -> Self {
         self.stays = on;
         self
@@ -803,7 +807,11 @@ impl Greeter {
 
 impl App for Greeter {
     fn draw(&mut self, surface: SurfaceId, canvas: &mut Canvas) {
-        if Some(surface) == self.surface {
+        if Some(surface) == self.surface
+            && let Some(last) = &mut self.last
+        {
+            last.draw(canvas);
+        } else if Some(surface) == self.surface {
             self.drawn = true;
             self.draw_screen(canvas);
         } else {
@@ -847,7 +855,9 @@ impl App for Greeter {
 
     fn animating(&self, surface: SurfaceId) -> bool {
         Some(surface) == self.surface
-            && (self.socket.is_some() || self.screen.as_ref().is_some_and(LockScreen::animating))
+            && (self.socket.is_some()
+                || self.last.is_some()
+                || self.screen.as_ref().is_some_and(LockScreen::animating))
     }
 
     fn frame(&mut self, surface: SurfaceId, now: Duration, ctl: &mut Ctl) {
@@ -858,6 +868,17 @@ impl App for Greeter {
         // picture is on the screen.
         if self.drawn && self.socket.is_some() {
             self.connect(ctl);
+        }
+        if let Some(last) = &mut self.last {
+            match last.frame(now) {
+                Some(rects) => {
+                    for rect in rects {
+                        ctl.damage(surface, rect);
+                    }
+                }
+                None => ctl.quit(),
+            }
+            return;
         }
         if let Some(screen) = &mut self.screen {
             for rect in screen.frame_damage(now) {

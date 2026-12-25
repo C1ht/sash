@@ -77,6 +77,10 @@ fn main() {
     if std::env::var_os("SASH_OWN_SESSION").is_some_and(|v| v == "1") {
         sash_shell::session_env::export_session();
     }
+    // What this user's shells share with the login screen: only when sash-wm runs the
+    // session (nested, and in the tests that start this program, the settings are others).
+    let shared =
+        sash_shell::login_background::dir_for(std::env::var_os("SASH_OWN_SESSION").as_deref());
     let mut shell = Shell::new(Apps::scan(), recents::state_dir())
         .with_user(recent_files::path(), &launcher::account_name())
         .with_login_name(&std::env::var("USER").unwrap_or_default())
@@ -153,12 +157,8 @@ fn main() {
         .with_lock_pam(Some(sash_shell::pam::Service::system()))
         .with_power(sash_shell::power::systemctl)
         .with_keep_awake(Some(sash_shell::power::KeepAwake::start))
-        // The lock screen's look and picture, shared with the login screen: only here, and
-        // only when sash-wm runs the session (nested, and in the tests that start this
-        // program, the settings are others).
-        .with_login_background(sash_shell::login_background::dir_for(
-            std::env::var_os("SASH_OWN_SESSION").as_deref(),
-        ))
+        // The lock screen's look and picture, shared with the login screen: only here.
+        .with_login_background(shared.clone())
         .with_logind(std::env::var_os("SASH_OWN_SESSION").is_some_and(|v| v == "1"))
         // What plays, for the lock screen's media card (MPRIS on the session bus,
         // CLAUDE.md, "The media card"); only here, never in tests.
@@ -227,6 +227,13 @@ fn main() {
         shell = shell.with_login(Box::new(|| {
             sash_shell::login::start_autostart(true);
         }));
+        // sash-wm takes over from the login screen: its last picture rises off the desktop.
+        if let (Some(dir), Some(uid)) = (shared, sash_shell::login_background::own_uid())
+            && std::env::var_os(sash_shell::shell::arrival::ARRIVAL_VARIABLE)
+                .is_some_and(|v| v == "1")
+        {
+            shell = shell.with_arrival(&dir, uid);
+        }
     }
     let result = Runtime::connect_env(shell, |shell, ctl| shell.start(ctl)).and_then(Runtime::run);
     if let Err(err) = result {

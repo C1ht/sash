@@ -7639,7 +7639,8 @@ loses its signal and the text console never shows. sash-dm's side: docs/sash-dm.
   ends it: with the display still its own as before (daylight, exit), else nothing is
   committed. By itself after 13 s (PROPOSAL), or when a display comes or goes while it is in
   front. Losing the terminal it puts nothing back and never takes the display again.
-  sash-greeter does not rise off the top then: that left an empty screen up. Its last picture
+  sash-greeter does not rise off the top then: that left an empty screen up (it fades to
+  the clock, and the desktop lets that rise: next section). Its last picture
   is kept from the moment its surfaces are gone, also while a crashed one is started again.
 - Read in the sources: libseat 0.9.3 opens devices of an inactive session, and ignores that
   logind says they are paused; logind takes DRM master from the old session before the kernel
@@ -7650,13 +7651,56 @@ loses its signal and the text console never shows. sash-dm's side: docs/sash-dm.
   compositor takes control of it, not before.
 - Known limits: the desktop's ramp comes with its first flip, so a night light or software
   brightness unlike the login screen's changes one frame late; the pointer jumps to where the
-  desktop puts it; the login screen's last view stays as it was, field included; several
-  displays are reset as before; a login screen that is to stay does not rise for other
-  desktops' sessions either.
+  desktop puts it; several displays are reset as before; a login screen that is to stay does
+  not rise for other desktops' sessions, and its last view stays as it was there.
 - Tests: handover.rs, drm/waiting.rs, takeover.rs, taking.rs (with a stand-in device),
   guard.rs, session.rs, tests/handover.rs, tests/handover_input.rs. Not verified: everything
   on a real display, with a real logind and the NVIDIA driver; drm/mod.rs, which carries the
   decisions out on the device, has no test of its own.
+
+## The login screen rises off the desktop (owner, 2026-12-25), as built
+
+- Nothing passes from the login screen to the session. Both end and start on the lock
+  screen's `LockScreen::clock_view` (picture, date, time: what the other displays show
+  already), made by the same code from the same files, so the two are the same pixels
+  (sash-shell/tests/login_to_desktop.rs: none may differ, at scales 1, 1.5 and 2).
+- The login screen (greeter/last.rs): with SASH_DM_STAY, Sash chosen and animations on, its
+  view and the clock view are mixed over 144 ms, only in the 64 px squares that differ, so
+  the clock stands still. sash-greeter ends when sash-wm says the last mix shows, at the
+  latest after 377 ms (PROPOSAL). Input does nothing meanwhile.
+- The shell (shell/arrival.rs): SASH_ARRIVAL=1 on the login's start. It reads the user's
+  shared look and picture before it shares anything itself, decodes the picture on a thread at
+  the main display's size, and makes one overlay surface named "arrival" per display. No
+  picture within 377 ms, or the display's size unknown: it makes one and takes it back
+  undrawn, which tells sash-wm to wait no longer. It keeps nothing once they are closed.
+- sash-wm (arrival.rs): the namespace is taken only from the shell, only after a start with
+  SASH_DM_HANDOVER and until the first page flip, not with animations off or on a locked
+  session; else the surface is closed at once. It is never hit, never has the keyboard and
+  is in no screenshot. The first frame waits for it within the caps for the wallpaper and
+  dock (1 s to READY). That frame keeps its textures; at the flip the shell's surfaces are
+  closed, so nothing of the shell's can hold it up. It rises by `ghosts::lock_lift` (the
+  lock's 233 ms and curve) once every display has flipped and the desktop under it is drawn,
+  at the latest 377 ms after the first flip (PROPOSAL). A late frame moves it by 34 ms at
+  most (PROPOSAL), so none is skipped. Gone 987 ms after it showed (PROPOSAL), or after 2 s
+  if no flip is ever reported (PROPOSAL).
+- Someone who went to another console first and comes to the desktop more than 3 s
+  (PROPOSAL) after READY gets none. sash-dm overlaps also when they went there while the
+  login screen fades (it asked for the login screen's terminal in front before, and took
+  them away from their console): they stay there, as when they go a moment later.
+- Found with it: a frame was given to the display before it was finished where the kernel
+  has no fence to wait for (`needs_sync`: software drawing, NVIDIA before 560.35.3); in the
+  guest half-drawn first frames were seen. sash-wm now waits for the drawing there.
+- A lock request ends it before the lock begins: `ext-session-lock` and `locked` are untouched.
+- Known limits: if the user changed their look since their shell last shared it, both still
+  show the shared one. If the minute turns while the desktop starts, the clock in the picture
+  turns with it. If the first frame cannot be taken as planned and the display is reset, the
+  monitor is black for that time as before, then the picture shows and rises.
+- Time, in the guest (8 logins each, medians, software drawing), before and after: password
+  accepted to the session's start 87 and 259 ms (the fade); sash-wm's start to the first
+  frame 221 and 249 ms; in all 328 and 539 ms, the login screen's picture showing all along.
+- Tests: arrival.rs, tests/arrival.rs (`gpu_arrival` draws it, two displays, three scales),
+  greeter/last.rs, greeter/tests.rs, tests/login_to_desktop.rs, and `the_slide` in
+  tools/vm/login.py, in the guest's own pictures.
 
 ## The login that could not start (owner's try, 2026-12-24), as fixed
 
