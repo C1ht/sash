@@ -161,10 +161,18 @@ such as window titles and notifications, is never logged.
     <td align="center">System monitor</td>
     <td align="center">Calculator</td>
   </tr>
+  <tr>
+    <td><img src="docs/screenshots/readme/terminal.webp" alt="The Terminal with three tabs, coloured output and a chart of the week's wind drawn in text"></td>
+    <td><img src="docs/screenshots/readme/terminal-search.webp" alt="The Terminal in the light theme, searching for the word wind, with every place it was found marked"></td>
+  </tr>
+  <tr>
+    <td align="center">Terminal</td>
+    <td align="center">Search in the Terminal, light theme</td>
+  </tr>
 </table>
 
 <details>
-<summary><b>More of the apps</b>: the Disk Map, more of Settings, archives, the picture viewer, an app's page</summary>
+<summary><b>More of the apps</b>: the Disk Map, more of Settings, archives, the picture viewer, an app's page, the Terminal</summary>
 <br>
 
 ![The Disk Map in Settings: every folder as a box as large as the space it takes](docs/screenshots/readme/settings-disk-map.webp)
@@ -202,6 +210,14 @@ such as window titles and notifications, is never logged.
 ![Calendar showing a month](docs/screenshots/readme/calendar-month.webp)
 
 *Calendar: a month.*
+
+![The Terminal with the name of a file underlined and a note that Ctrl and a click opens it in the Text Editor at line 12](docs/screenshots/readme/terminal-link.webp)
+
+*Terminal: a file and its line, opened with Ctrl+click.*
+
+![Two tiles: the Text Editor on the left and the Terminal with its tabs on the right](docs/screenshots/readme/terminal-tiled.webp)
+
+*Terminal: in a tile beside the Text Editor.*
 
 </details>
 
